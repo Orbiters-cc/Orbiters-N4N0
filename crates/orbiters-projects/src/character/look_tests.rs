@@ -10,6 +10,11 @@ const GOLD: [u8; 4] = [255, 200, 40, 255];
 
 /// Pictures: 5 the red base, 6 half gold and half black, 7 a mask that is white on its left half (red channel) and right (green).
 fn load_with(shader: &str, textures: &[(&str, &str)], floats: &str, colors: &str) -> Character {
+    load_by(shader, "", textures, floats, colors)
+}
+
+/// The same with a shader's file that says its version and declares these numbers (`_Name = its default`).
+fn load_by(shader: &str, says: &str, textures: &[(&str, &str)], floats: &str, colors: &str) -> Character {
     let maps: String = textures
         .iter()
         .map(|(k, g)| format!("    - {k}:\n        m_Texture: {{fileID: 2800000, guid: {}}}\n        m_Scale: {{x: 1, y: 1}}\n        m_Offset: {{x: 0, y: 0}}\n", g.repeat(32)))
@@ -17,6 +22,11 @@ fn load_with(shader: &str, textures: &[(&str, &str)], floats: &str, colors: &str
     let lines = |t: &str, sep: char| t.split(sep).filter(|v| !v.trim().is_empty()).map(|v| format!("    - {}\n", v.trim())).collect::<String>();
     let (_d, s) = material_fixture(shader, &format!("    m_TexEnvs:\n{maps}    m_Floats:\n{}    m_Colors:\n{}", lines(floats, ','), lines(colors, ';')));
     let dir = s.project.join("Assets");
+    if let Some((version, numbers)) = says.split_once(':') {
+        let numbers: String = numbers.split(',').filter_map(|n| n.split_once('=')).map(|(n, v)| format!("    [ThryToggleUI(true)] {} (\"<size=13><b>A number (0, 1)</b></size>--{{offset:1}}\", Range(0, 1)) = {}\n", n.trim(), v.trim())).collect();
+        let label = format!("    [HideInInspector] shader_master_label (\"<color=#E75898ff>Poiyomi {version}</color>\", Float) = 0\n");
+        fs::write(dir.join("Style.shader"), format!("Shader \"{shader}\"\n{{\nProperties\n{{\n{label}{numbers}}}\nSubShader {{ }}\n}}\n")).unwrap();
+    }
     let halves = |a: [u8; 4], b: [u8; 4]| image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if x < 4 { a } else { b }));
     for (guid, img) in [("5", halves(RED, RED)), ("6", halves(GOLD, [0, 0, 0, 255])), ("7", halves([255, 0, 0, 255], [0, 255, 0, 255])), ("8", halves(GOLD, GOLD))] {
         img.save(dir.join(format!("P{guid}.png"))).unwrap();
@@ -180,6 +190,131 @@ fn a_shifted_hue_is_seen() {
     assert!(close(base(&c, 0.5), [0, 200, 0, 255]), "{:?}", base(&c, 0.5));
     let c = load_with("lilToon", &[("_MainTex", "5")], "_lilToonVersion: 44", "_MainTexHSVG: {r: 0.6666667, g: 1, b: 1, a: 1}");
     assert!(close(base(&c, 0.5), [0, 0, 200, 255]), "{:?}", base(&c, 0.5));
+}
+
+/// One hue shift is another colour in every generation of Poiyomi. Its material does not say which: its shader's file does, and
+/// a number saved before the shader had it has the shader's own default.
+#[test]
+fn a_hue_is_turned_as_its_shader_turns_it() {
+    let red = [("_MainTex", "5")];
+    let shifted = |says: &str, more: &str| base(&load_by(POIYOMI, says, &red, &format!("_MainColorAdjustToggle: 1, _MainHueShiftToggle: 1{more}"), ""), 0.5);
+    const HAS: &str = "_MainColorAdjustToggle = 0, _MainHueShiftToggle = 0, _MainHueShift = 0";
+    // A third of a turn, from red: green, or OKLab's.
+    let (plain, lab) = ([0, 200, 0, 255], [0, 136, 0, 255]);
+    let third = ", _MainHueShift: 0.3333333";
+    for (says, more, wanted) in [
+        (format!("8.0.426: {HAS}"), "", plain),
+        (format!("9.0.57: {HAS}"), "", lab),
+        // (Left by a newer shader.)
+        (format!("9.0.57: {HAS}"), ", _MainHueShiftColorSpace: 1", lab),
+        (format!("9.3.64: {HAS}, _MainHueShiftColorSpace = 0"), "", lab),
+        (format!("9.3.64: {HAS}, _MainHueShiftColorSpace = 0"), ", _MainHueShiftColorSpace: 1", plain),
+        // Switched on in the material, and no part of the shader it has now.
+        ("9.3.64: _EnableEmission = 0".into(), "", RED),
+    ] {
+        let c = shifted(&says, &format!("{third}{more}"));
+        assert!(close(c, wanted), "{says}{more}: {c:?}");
+    }
+    // The oldest turns about grey, a sixth of a turn from red no full yellow, and has no switch for the rest.
+    let sixth = |says: &str| base(&load_by(POIYOMI, says, &red, "_MainHueShiftToggle: 1, _MainHueShift: 0.1666667", ""), 0.5);
+    let c = sixth("V7.0.17: _MainHueShiftToggle = 0");
+    assert!(close(c, [167, 167, 0, 255]), "{c:?}");
+    let c = sixth("Pro V7.3.050: _MainHueShiftToggle = 0");
+    assert!(close(c, [200, 200, 0, 255]), "{c:?}");
+    // Its saturation is always there and comes before the colour; the next one's is part of the switch.
+    for (version, wanted) in [("V7.0.17", [115, 0, 0, 255]), ("Pro V7.3.050", RED)] {
+        let c = load_by(POIYOMI, &format!("{version}: _MainHueShiftToggle = 0, _Saturation = 0"), &red, "_MainHueShiftToggle: 0, _Saturation: -1", "_Color: {r: 1, g: 0, b: 0, a: 1}");
+        assert!(close(base(&c, 0.5), wanted), "{version}: {:?}", base(&c, 0.5));
+    }
+}
+
+/// Brightness was added before Poiyomi 9 and multiplies since; each part of the colour adjustment has its own mask.
+#[test]
+fn a_colour_adjustment_is_that_of_its_shader() {
+    const HAS: &str = "_MainColorAdjustToggle = 0, _MainBrightness = 0, _Saturation = 0, _MainBrightnessGlobalMask = 0, _ColorGradingToggle = 0";
+    let adjusted = |version: &str, maps: &[(&str, &str)], more: &str| {
+        let c = load_by(POIYOMI, &format!("{version}: {HAS}"), maps, &format!("_MainColorAdjustToggle: 1, {more}"), "");
+        (base(&c, 0.2), base(&c, 0.8))
+    };
+    let red = [("_MainTex", "5")];
+    let (c, _) = adjusted("8.0.426", &red, "_MainBrightness: 0.2");
+    assert!(close(c, [225, 124, 124, 255]), "{c:?}");
+    let (c, _) = adjusted("9.1.30", &red, "_MainBrightness: -0.5");
+    assert!(close(c, [147, 0, 0, 255]), "{c:?}");
+    // Darker only where the first global mask's green says: on the right.
+    let (left, right) = adjusted("9.1.30", &[("_MainTex", "5"), ("_GlobalMaskTexture0", "7")], "_MainBrightness: -1, _MainBrightnessGlobalMask: 2");
+    assert!(close(left, RED) && close(right, [0; 4]), "{left:?} {right:?}");
+    // A gradient in place of the colours: gold for the dark, black for the bright.
+    let maps = [("_MainTex", "5"), ("_MainGradationTex", "6")];
+    let (c, _) = adjusted("9.1.30", &maps, "_ColorGradingToggle: 1, _MainGradationStrength: 1");
+    assert!(close(c, [0, 147, 5, 255]), "{c:?}");
+    let (c, _) = adjusted("9.1.30", &maps, "_ColorGradingToggle: 0, _MainGradationStrength: 1");
+    assert!(close(c, RED), "{c:?}");
+}
+
+/// Colours chosen once for the whole material, and those laid by the channels of one mask.
+#[test]
+fn theme_and_mask_colours_are_seen() {
+    let theme = "_GlobalThemeColor1: {r: 0, g: 0, b: 2, a: 1}; _Color: {r: 1, g: 1, b: 1, a: 1}";
+    let has = "_ColorThemeIndex = 0, _GlobalThemeHue1 = 0, _GlobalThemeValue1 = 0";
+    let c = load_by(POIYOMI, &format!("9.3.64: {has}"), &[], "_ColorThemeIndex: 2", theme);
+    assert!(c.materials[0].color[0] < 0.01 && c.materials[0].color[2] >= 1., "{:?}", c.materials[0].color);
+    let c = load_by(POIYOMI, &format!("9.3.64: {has}"), &[], "_ColorThemeIndex: 2, _GlobalThemeHue1: 0.3333333, _GlobalThemeValue1: -0.75", theme);
+    // From blue on to red, a quarter as bright.
+    let m = c.materials[0].color;
+    assert!((m[0] - 0.735).abs() < 0.02 && m[1] < 0.01 && m[2] < 0.01, "{m:?}");
+
+    let maps = [("_MainTex", "5"), ("_RGBMask", "7")];
+    let colors = "_RedColor: {r: 0, g: 0, b: 1, a: 1}; _GreenColor: {r: 1, g: 1, b: 1, a: 1}; _BlueColor: {r: 0, g: 1, b: 0, a: 0}; _AlphaColor: {r: 0, g: 1, b: 0, a: 0}";
+    let c = load_by(POIYOMI, "8.0.426: _RGBMaskEnabled = 0", &maps, "_RGBMaskEnabled: 1", colors);
+    assert!(close(base(&c, 0.2), [0, 0, 255, 255]) && close(base(&c, 0.8), [255; 4]), "{:?} {:?}", base(&c, 0.2), base(&c, 0.8));
+    // Each switched on by itself, in the way it says (2: times), by the channel it says.
+    let has = "9.3.64: _RGBMaskEnabled = 0, _RGBARedEnable = 0, _RGBAGreenEnable = 0, _RGBAGreenBlendType = 0, _RgbGreenMaskChannel = 0";
+    let c = load_by(POIYOMI, has, &maps, "_RGBMaskEnabled: 1, _RGBARedEnable: 0, _RGBAGreenEnable: 1, _RGBAGreenBlendType: 2, _RgbGreenMaskChannel: 1", colors.replace("_GreenColor: {r: 1", "_GreenColor: {r: 0").as_str());
+    assert!(close(base(&c, 0.2), RED) && close(base(&c, 0.8), [0; 4]), "{:?} {:?}", base(&c, 0.2), base(&c, 0.8));
+}
+
+/// A detail picture, a glow and a decal of another hue, and the last word on the whole picture.
+#[test]
+fn what_else_changes_a_colour_is_seen() {
+    let red = [("_MainTex", "5")];
+    let c = load_by(POIYOMI, "9.3.64: _DetailEnabled = 0, _DetailBrightness = 1", &red, "_DetailEnabled: 1, _DetailBrightness: 0.5", "");
+    assert!(close(base(&c, 0.5), [147, 0, 0, 255]), "{:?}", base(&c, 0.5));
+    let glowing = "_EnableEmission: 1, _EmissionStrength: 1, _EmissionHueShiftEnabled: 1, _EmissionHueShift: 0.3333333";
+    let has = "8.0.426: _EnableEmission = 0, _EmissionHueShiftEnabled = 0";
+    let c = load_by(POIYOMI, has, &red, glowing, "_EmissionColor: {r: 1, g: 0, b: 0, a: 1}");
+    let e = c.materials[0].emission;
+    assert!(e[0] < 0.02 && e[1] > 0.95 && e[2] < 0.02, "{e:?}");
+    let c = load_by(
+        POIYOMI,
+        "8.0.426: _DecalEnabled = 0, _DecalHueShiftEnabled = 0",
+        &[],
+        "_DecalEnabled: 1, _DecalBlendAlpha: 1, _DecalHueShiftEnabled: 1, _DecalHueShift: 0.3333333",
+        "_DecalColor: {r: 1, g: 0, b: 0, a: 1}",
+    );
+    assert!(close(base(&c, 0.5), [0, 255, 0, 255]), "{:?}", base(&c, 0.5));
+    let c = load_by(POIYOMI, "9.3.64: _PostProcess = 0, _PPSaturation = 1, _PPBrightness = 1", &[], "_PostProcess: 1, _PPSaturation: 0, _PPBrightness: 0.5", "_Color: {r: 0, g: 1, b: 0, a: 1}");
+    // 0.59 of white, half as bright.
+    assert!(close(base(&c, 0.5), [148, 148, 148, 255]), "{:?}", base(&c, 0.5));
+}
+
+/// lilToon corrects the picture and tints it then; VRChat's own toon shader has a hue and four colours of its own.
+#[test]
+fn the_other_toon_shaders_colours_are_seen() {
+    let c = load_with("lilToon", &[("_MainTex", "5")], "_lilToonVersion: 44", "_MainTexHSVG: {r: 0.3333333, g: 1, b: 1, a: 1}; _Color: {r: 0, g: 1, b: 0, a: 1}");
+    assert!(close(base(&c, 0.5), [0, 200, 0, 255]), "{:?}", base(&c, 0.5));
+    let c = load_with("lilToon", &[("_MainTex", "5"), ("_MainGradationTex", "6")], "_lilToonVersion: 44, _MainGradationStrength: 1", "");
+    assert!(close(base(&c, 0.5), [0, 147, 5, 255]), "{:?}", base(&c, 0.5));
+    let toon = |keyword: &str, maps: &[(&str, &str)], floats: &str, colors: &str| {
+        load_with("VRChat/Mobile/Toon Standard", maps, floats, &format!("{colors}\n  m_ValidKeywords:\n  - {keyword}"))
+    };
+    let maps = [("_MainTex", "5"), ("_ColorMask", "7")];
+    let c = toon("USE_HUE_SHIFT", &[("_MainTex", "5"), ("_HueShiftMask", "7")], "_HueShift: 1.0471976, _HueShiftMaskChannel: 3", "_Color: {r: 1, g: 1, b: 1, a: 1}");
+    assert!(close(base(&c, 0.5), [167, 167, 0, 255]), "{:?}", base(&c, 0.5));
+    let blue = "_ColorMaskColor1: {r: 0, g: 0, b: 1, a: 1}; _ColorMaskColor2: {r: 0, g: 0, b: 1, a: 0}; _ColorMaskColor3: {r: 0, g: 0, b: 1, a: 0}; _ColorMaskColor4: {r: 0, g: 0, b: 1, a: 0}";
+    let c = toon("USE_COLOR_MASK", &maps, "", blue);
+    // The red's own grey, 0.3 of it, in blue.
+    assert!(close(base(&c, 0.2), [0, 0, 116, 255]) && close(base(&c, 0.8), RED), "{:?} {:?}", base(&c, 0.2), base(&c, 0.8));
 }
 
 const ASTRAL: &str = "_PupilSize: 0.45, _PupilMergeStrength: 0.1, _VerticalLineLength: 0.5, _VerticalLineThickness: 0.5, _HorizontalLineLength: 0.5, _HorizontalLineThickness: 0.25, _DotCount: 3, _DotDistance: 0.4, _DotSize: 0.5, _VignetteThickness: 0.4, _VignetteFalloff: 0.1, _Contrast: 0.5, _MinValue: 1, _VignetteTransparency: 0";

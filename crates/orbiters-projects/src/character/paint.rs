@@ -20,17 +20,38 @@ struct Map {
     disc: bool,
     /// Which of a stack of pictures.
     frame: u32,
-    hue: Hue,
 }
 
-/// A hue shift: by how much, plain or in OKLab, and shifted or chosen.
-type Hue = Option<(f32, bool, bool)>;
+/// A hue shift, in turns, as its shader computes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hue {
+    by: f32,
+    way: Way,
+    /// Of the colour's own hue; else from red.
+    shift: bool,
+    /// What an emission's shift does as well.
+    saturation: f32,
+}
+
+/// How a hue is turned. The three give plainly different colours for one number: a third of a turn makes red green in HSV, and
+/// a duller and lighter green in OKLab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// Poiyomi 7.3 to 8, and a choice from 9.0.61 on.
+    Hsv,
+    /// Poiyomi 9, where the choice is not another.
+    Oklab,
+    /// About the grey axis: Poiyomi 7.0 and VRChat's own toon shader.
+    Grey,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Mask {
     map: Option<Map>,
     channel: usize,
     invert: bool,
+    /// Added to what the picture says.
+    plus: f32,
     /// One more mask, its channel, and how the two meet (Poiyomi's numbers).
     more: Option<(Map, usize, i64)>,
     dissolve: Option<Dissolve>,
@@ -101,12 +122,20 @@ struct Place {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
-    /// Hue (turns; HSV, or OKLab), gamma, saturation and brightness, each where its mask says (R hue, A gamma, B saturation, G
-    /// brightness).
-    Adjust { mask: Option<Map>, hue: Hue, saturation: f32, brightness: f32, gamma: f32 },
+    /// A hue shift where its mask says, or by as much less as its mask is dark.
+    Hue { mask: Mask, hue: Hue, less: bool },
+    /// Every channel looked up in a gradient.
+    Ramp { map: Map, strength: f32, mask: Mask },
+    /// Gamma, saturation and brightness, each where its own mask says; brightness added, or times.
+    Adjust { gamma: (f32, Mask), saturation: (f32, Mask), brightness: (f32, Mask), adds: bool },
     /// lilToon's: hue, saturation, value, gamma.
     Tone { mask: Option<Map>, hsvg: [f32; 4] },
-    Layer { map: Option<Map>, place: Option<Place>, clip: bool, color: [f32; 4], amount: f32, mask: Mask, blend: Blend, of_base: f32 },
+    /// Times a picture and its tint.
+    Detail { map: Option<Map>, tint: [f32; 3], amount: f32, mask: Mask },
+    /// VRChat's own toon shader: the base's grey in a colour for each channel of a mask.
+    Dye { mask: Map, colors: [[f32; 4]; 4], adds: bool },
+    /// `plus` is added to how much of it is there.
+    Layer { map: Option<Map>, place: Option<Place>, clip: bool, color: [f32; 4], amount: f32, plus: f32, hue: Option<Hue>, mask: Mask, blend: Blend, of_base: f32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,9 +144,58 @@ struct Glow {
     place: Option<Place>,
     color: [f32; 3],
     strength: f32,
+    hue: Option<Hue>,
     mask: Mask,
     of_base: f32,
     over: Over,
+}
+
+/// Poiyomi's last word on the whole picture. What is not in proportion to the light is as it is in full light.
+#[derive(Clone, Debug, PartialEq)]
+struct Post {
+    hue: Option<Hue>,
+    tint: [f32; 3],
+    saturation: f32,
+    brightness: f32,
+    hdr: f32,
+    contrast: f32,
+    lightness: f32,
+    mask: Mask,
+}
+
+impl Post {
+    fn read(p: &Props, hue: Option<Hue>) -> Option<Self> {
+        let (a, b) = (p.linear("_PPTint", [1.; 4]), p.linear("_PPRGB", [1.; 4]));
+        let s = Self {
+            hue: hue.filter(|h| h.by != 0. || !h.shift),
+            tint: std::array::from_fn(|i| a[i] * b[i]),
+            saturation: p.number("_PPSaturation", 1.),
+            brightness: p.number("_PPBrightness", 1.),
+            hdr: p.number("_PPHDR", 0.),
+            contrast: p.number("_PPContrast", 1.),
+            lightness: p.number("_PPLightness", 0.),
+            mask: Mask {
+                map: map(p, "_PPMask", "_PPMaskUV"),
+                channel: p.number("_PPMaskChannel", 0.).round() as usize,
+                invert: p.switched("_PPMaskInvert"),
+                ..Mask::default()
+            },
+        };
+        let same = Self { hue: None, tint: [1.; 3], saturation: 1., brightness: 1., hdr: 0., contrast: 1., lightness: 0., mask: s.mask.clone() };
+        (s != same).then_some(s)
+    }
+
+    /// A surface's colour, or a light of its own: that takes only what is in proportion.
+    fn on(&self, pics: &Pictures, uv: Vec2, from: Vec3, light: bool) -> Vec3 {
+        let mut c = self.hue.map_or(from, |h| h.on(from)) * Vec3::from(self.tint);
+        c = Vec3::splat(c.dot(LUMA)).lerp(c, self.saturation);
+        if !light {
+            c = c.lerp(c.map(srgb_to_linear), self.hdr);
+            c = Vec3::splat(0.5).lerp(c, self.contrast);
+        }
+        c = c * self.brightness + if light { 0. } else { self.lightness };
+        from.lerp(c, self.mask.at(pics, uv)).max(Vec3::ZERO)
+    }
 }
 
 /// What a glow leaves of the colour under it.
@@ -135,7 +213,10 @@ enum Over {
 pub(crate) struct Paint {
     /// The base colour picture is not laid by the mesh's UV.
     around: Option<Map>,
+    /// What is done to the picture before its colour, and after.
+    first: Vec<Step>,
     base: Vec<Step>,
+    post: Option<Post>,
     glow: Vec<Glow>,
     holes: Option<Holes>,
 }
@@ -167,26 +248,60 @@ impl Holes {
 
 impl Default for Mask {
     fn default() -> Self {
-        Self { map: None, channel: 0, invert: false, more: None, dissolve: None }
+        Self { map: None, channel: 0, invert: false, plus: 0., more: None, dissolve: None }
     }
 }
 
 fn map(p: &Props, name: &str, uv: &str) -> Option<Map> {
     let (guid, scale, offset) = p.placed(name)?;
     let uv = p.f(uv, 0.).round() as i64;
-    Some(Map { guid, scale, offset, mesh: uv == 0, disc: uv == 9, frame: 0, hue: None })
+    Some(Map { guid, scale, offset, mesh: uv == 0, disc: uv == 9, frame: 0 })
 }
 
 fn matcap(p: &Props, name: &str) -> Option<Map> {
     let (guid, ..) = p.placed(name)?;
-    Some(Map { guid, scale: [1.; 2], offset: [0.; 2], mesh: false, disc: true, frame: 0, hue: None })
+    Some(Map { guid, scale: [1.; 2], offset: [0.; 2], mesh: false, disc: true, frame: 0 })
 }
 
 /// Poiyomi's numbered mask (1 is the first picture's red) and how it meets another.
 fn global(p: &Props, index: &str, blend: &str) -> Option<(Map, usize, i64)> {
-    let i = (p.f(index, 0.).round() as usize).checked_sub(1)?;
+    let i = (p.number(index, 0.).round() as usize).checked_sub(1)?;
     let name = format!("_GlobalMaskTexture{}", i / 4);
     Some((map(p, &name, &format!("{name}UV"))?, i % 4, p.f(blend, 2.).round() as i64))
+}
+
+/// The theme colour (linear) that stands in a colour's place, its own hue, saturation and value shifts done.
+pub(crate) fn theme_color(p: &Props, index: &str) -> Option<[f32; 3]> {
+    let n = p.number(index, 0.).round() as i64 - 1;
+    let c = p.color(&format!("_GlobalThemeColor{n}")).filter(|_| (0..4).contains(&n))?;
+    let of = |k: &str| p.number(&format!("_GlobalTheme{k}{n}"), 0.);
+    let (hue, saturation, value) = (of("Hue"), of("Saturation"), of("Value"));
+    let c = Vec3::new(c[0], c[1], c[2]);
+    if (hue, saturation, value) == (0., 0., 0.) {
+        return Some(c.to_array());
+    }
+    // How far it is brighter than white is put back after.
+    let bright = c.max_element().max(1.);
+    let v = hsv(c / bright);
+    Some((from_hsv(Vec3::new(v.x + hue, (v.y + saturation).clamp(0., 1.), (v.z + value).clamp(0., 1.))) * bright).to_array())
+}
+
+/// Which Poiyomi: what its file says; its name (the older ones are kept as `old versions/8.1`), else what the material has.
+fn poiyomi_version(shader: &str, p: &Props) -> [u32; 2] {
+    if let Some(v) = p.says.as_ref().and_then(|s| s.version) {
+        return v;
+    }
+    let named = shader.split_once("old versions/").and_then(|(_, rest)| {
+        let mut n = rest.split(['/', '.']);
+        Some([n.next()?.parse().ok()?, n.next()?.parse().ok()?])
+    });
+    named.unwrap_or(if p.has("_MainHueShiftToggle") && !p.has("_MainColorAdjustToggle") && !p.has("_ColorGradingToggle") {
+        [7, 3]
+    } else if p.has("_MainColorAdjustToggle") && !p.has("_ColorGradingToggle") && !p.has("_MainHueShiftColorSpace") {
+        [8, 1]
+    } else {
+        [9, 3]
+    })
 }
 
 impl Paint {
@@ -195,26 +310,49 @@ impl Paint {
         let paint = if p.has("_lilToonVersion") || shader.contains("liltoon") {
             Self::lil_toon(p)
         } else if shader.contains("poiyomi") || (shader.is_empty() && p.has("_LightingMode") && p.has("_LightingShadowColor")) {
-            Self::poiyomi(p)
+            Self::poiyomi(p, poiyomi_version(shader, p))
         } else if p.has("_1st_ShadeColor") {
             Self::unity_toon(p)
+        } else if shader.starts_with("vrchat/mobile/toon standard") && (p.keyword("USE_HUE_SHIFT") || p.keyword("USE_COLOR_MASK")) {
+            Self::vrchat_toon(p)
         } else {
             return None;
         };
         Some(paint)
     }
 
-    fn poiyomi(p: &Props) -> Self {
-        let on = |k: &str| p.f(k, 0.) > 0.5;
+    /// VRChat's own toon shader: only what its look does not already say.
+    fn vrchat_toon(p: &Props) -> Self {
+        let mut s = Self::default();
+        let by = p.f("_HueShift", 0.) / std::f32::consts::TAU;
+        if p.keyword("USE_HUE_SHIFT") && by != 0. {
+            let mask = Mask { map: map(p, "_HueShiftMask", ""), channel: p.f("_HueShiftMaskChannel", 1.).round() as usize, ..Mask::default() };
+            s.base.push(Step::Hue { mask, hue: Hue { by, way: Way::Grey, shift: true, saturation: 0. }, less: false });
+        }
+        if let Some(mask) = map(p, "_ColorMask", "").filter(|_| p.keyword("USE_COLOR_MASK")) {
+            let colors = std::array::from_fn(|i| p.linear(&format!("_ColorMaskColor{}", i + 1), [1.; 4]));
+            s.base.push(Step::Dye { mask, colors, adds: p.f("_ColorMaskBlendMode", 0.) > 0.5 });
+        }
+        s
+    }
+
+    fn poiyomi(p: &Props, version: [u32; 2]) -> Self {
+        let on = |k: &str| p.switched(k);
+        // Saved before the shader learnt a choice, a material has that choice's default.
+        let hue = |by: &str, way: &str, shift: &str| Hue {
+            by: p.f(by, 0.),
+            way: match version {
+                v if v < [7, 3] => Way::Grey,
+                v if v < [9, 0] => Way::Hsv,
+                _ if p.number(way, 0.) > 0.5 => Way::Hsv,
+                _ => Way::Oklab,
+            },
+            shift: p.number(shift, 1.) > 0.5,
+            saturation: 0.,
+        };
         let color = |k: &str, theme: &str| {
             let own = p.linear(k, [1.; 4]);
-            match p.f(theme, 0.).round() as i64 {
-                n @ 1..=4 if p.has(&format!("_GlobalThemeColor{}", n - 1)) => {
-                    let c = p.linear(&format!("_GlobalThemeColor{}", n - 1), own);
-                    [c[0], c[1], c[2], own[3]]
-                }
-                _ => own,
-            }
+            theme_color(p, theme).map_or(own, |c| [c[0], c[1], c[2], own[3]])
         };
         let laid_as = |k: &str| match p.f(k, 0.).round() as i64 {
             1 => Blend::Darken,
@@ -238,18 +376,57 @@ impl Paint {
             add: if invert { -add } else { add },
             invert,
         });
-        if on("_MainColorAdjustToggle") {
-            let hue = on("_MainHueShiftToggle").then(|| {
-                // Before OKLab was a choice the shift was the plain one.
-                (p.f("_MainHueShift", 0.), p.f("_MainHueShiftColorSpace", 1.) > 0.5, p.f("_MainHueShiftSelectOrShift", 1.) > 0.5)
-            });
+        if version < [8, 0] {
+            // There the masked colours come first.
+            Self::four_colors(p, version, &color, &laid_as, &mut s);
+        }
+        if version < [7, 3] {
+            // Always there, and on the picture before its colour.
+            let saturation = (p.f("_Saturation", 0.), Mask::default());
+            if saturation.0 != 0. {
+                s.first.push(Step::Adjust { gamma: (1., Mask::default()), saturation, brightness: (0., Mask::default()), adds: true });
+            }
+            if on("_MainHueShiftToggle") {
+                let mask = Mask { map: map(p, "_MainHueShiftMask", "_MainHueShiftMaskUV"), ..Mask::default() };
+                s.base.push(Step::Hue { mask, hue: hue("_MainHueShift", "", ""), less: p.number("_MainHueShiftReplace", 1.) < 0.5 });
+            }
+        } else if on(if version < [8, 0] { "_MainHueShiftToggle" } else { "_MainColorAdjustToggle" }) {
+            let picture = map(p, "_MainColorAdjustTexture", "_MainColorAdjustTextureUV");
+            let mask = |channel: usize, k: &str| Mask {
+                map: picture.clone(),
+                channel,
+                more: global(p, &format!("_Main{k}GlobalMask"), &format!("_Main{k}GlobalMaskBlendType")),
+                ..Mask::default()
+            };
+            if on("_MainHueShiftToggle") {
+                let hue = hue("_MainHueShift", "_MainHueShiftColorSpace", "_MainHueShiftSelectOrShift");
+                s.base.push(Step::Hue { mask: mask(0, "Hue"), hue, less: p.number("_MainHueShiftReplace", 1.) < 0.5 });
+            }
+            let strength = p.f("_MainGradationStrength", 0.);
+            if let Some(map) = map(p, "_MainGradationTex", "").filter(|_| on("_ColorGradingToggle") && strength != 0.) {
+                s.base.push(Step::Ramp { map, strength, mask: Mask::default() });
+            }
             s.base.push(Step::Adjust {
-                mask: map(p, "_MainColorAdjustTexture", "_MainColorAdjustTextureUV"),
-                hue,
-                saturation: p.f("_Saturation", 0.),
-                brightness: p.f("_MainBrightness", 0.),
-                gamma: p.f("_MainGamma", 1.),
+                gamma: (p.number("_MainGamma", 1.), mask(3, "Gamma")),
+                saturation: (p.f("_Saturation", 0.), mask(2, "Saturation")),
+                brightness: (p.f("_MainBrightness", 0.), mask(1, "Brightness")),
+                adds: version < [9, 0],
             });
+        }
+        if on("_DetailEnabled") {
+            // Twice the middle grey of a detail picture is nothing at all, and so is none.
+            let map = map(p, "_DetailTex", "_DetailTexUV");
+            let gain = p.number("_DetailBrightness", 1.) * if map.is_some() { 4.594_793_8 } else { 1. };
+            let c = color("_DetailTint", "_DetailTintThemeIndex");
+            let mask = Mask {
+                map: self::map(p, "_DetailMask", "_DetailMaskUV"),
+                more: global(p, "_DetailTexGlobalMask", "_DetailTexGlobalMaskBlendType"),
+                ..Mask::default()
+            };
+            s.base.push(Step::Detail { map, tint: [c[0] * gain, c[1] * gain, c[2] * gain], amount: p.number("_DetailTexIntensity", 1.), mask });
+        }
+        if version >= [8, 0] {
+            Self::four_colors(p, version, &color, &laid_as, &mut s);
         }
         for (i, n) in ["", "1", "2", "3"].into_iter().enumerate() {
             if !on(&format!("_DecalEnabled{n}")) {
@@ -274,8 +451,10 @@ impl Paint {
                 channel: p.f(&format!("_Decal{i}MaskChannel"), i as f32).round() as usize,
                 invert: false,
                 more: global(p, &format!("_Decal{i}GlobalMask"), &format!("_Decal{i}GlobalMaskBlendType")),
-                dissolve: None,
+                ..Mask::default()
             };
+            let hue = on(&format!("_DecalHueShiftEnabled{n}"))
+                .then(|| hue(&format!("_DecalHueShift{n}"), &format!("_DecalHueShiftColorSpace{n}"), &format!("_DecalHueShiftSelectOrShift{n}")));
             let tint = color(&format!("_DecalColor{n}"), &format!("_DecalColor{n}ThemeIndex"));
             let blend = laid_as(&format!("_DecalBlendType{n}"));
             let amount = p.f(&format!("_DecalBlendAlpha{n}"), 1.);
@@ -286,12 +465,13 @@ impl Paint {
                     place: place.clone(),
                     color: [tint[0], tint[1], tint[2]],
                     strength: shine,
+                    hue,
                     mask: mask.clone(),
                     of_base: 0.,
                     over: Over::Nothing,
                 });
             }
-            s.base.push(Step::Layer { map, place, clip: false, color: tint, amount, mask, blend, of_base: 0. });
+            s.base.push(Step::Layer { map, place, clip: false, color: tint, amount, plus: 0., hue, mask, blend, of_base: 0. });
         }
         for (i, n) in ["", "2", "3", "4"].into_iter().enumerate() {
             let key = |k: &str| format!("_Matcap{n}{k}");
@@ -306,8 +486,9 @@ impl Paint {
                 channel: p.f(&key("MaskChannel"), 0.).round() as usize,
                 invert: on(&key("MaskInvert")),
                 more: global(p, &key("MaskGlobalMask"), &key("MaskGlobalMaskBlendType")),
-                dissolve: None,
+                ..Mask::default()
             };
+            let hue = on(&key("HueShiftEnabled")).then(|| hue(&key("HueShift"), &key("HueShiftColorSpace"), &key("HueSelectOrShift")));
             let picture = matcap(p, &format!("_Matcap{n}"));
             let mut lay = |k: &str, default: f32, blend: Blend| {
                 let amount = p.f(&key(k), default);
@@ -318,6 +499,8 @@ impl Paint {
                         clip: false,
                         color: tint,
                         amount,
+                        plus: 0.,
+                        hue,
                         mask: mask.clone(),
                         blend,
                         of_base: p.f(&key("BaseColorMix"), 0.),
@@ -331,7 +514,7 @@ impl Paint {
             lay("Mixed", 0., Blend::Mixed);
             let shine = p.f(&key("EmissionStrength"), 0.) * tint[3];
             if shine > 0. {
-                s.glow.push(Glow { map: picture, place: None, color: [tint[0], tint[1], tint[2]], strength: shine, mask, of_base: 0., over: Over::Nothing });
+                s.glow.push(Glow { map: picture, place: None, color: [tint[0], tint[1], tint[2]], strength: shine, hue, mask, of_base: 0., over: Over::Nothing });
             }
         }
         if let Some(mut film) = map(p, "_FlipbookTexArray", "_FlipbookTexArrayUV").filter(|_| on("_EnableFlipbook")) {
@@ -342,8 +525,7 @@ impl Paint {
                 _ => p.f("_FlipbookFrameOffset", 0.),
             }
             .max(0.) as u32;
-            film.hue = on("_FlipbookHueShiftEnabled")
-                .then(|| (p.f("_FlipbookHueShift", 0.), p.f("_FlipbookHueShiftColorSpace", 0.) > 0.5, p.f("_FlipbookHueSelectOrShift", 1.) > 0.5));
+            let hue = on("_FlipbookHueShiftEnabled").then(|| hue("_FlipbookHueShift", "_FlipbookHueShiftColorSpace", "_FlipbookHueSelectOrShift"));
             let [w, h, x, y] = p.color("_FlipbookScaleOffset").unwrap_or([1., 1., 0., 0.]);
             let place = film.mesh.then(|| Place {
                 at: [0.5 + x, 0.5 + y],
@@ -365,9 +547,9 @@ impl Paint {
             let map = Some(film);
             if shine > 0. {
                 let (map, place, mask) = (map.clone(), place.clone(), mask.clone());
-                s.glow.push(Glow { map, place, color: [tint[0], tint[1], tint[2]], strength: shine, mask, of_base: 0., over: Over::Nothing });
+                s.glow.push(Glow { map, place, color: [tint[0], tint[1], tint[2]], strength: shine, hue, mask, of_base: 0., over: Over::Nothing });
             }
-            s.base.push(Step::Layer { map, place, clip: false, color: tint, amount, mask, blend: laid_as("_FlipbookBlendType"), of_base: 0. });
+            s.base.push(Step::Layer { map, place, clip: false, color: tint, amount, plus: 0., hue, mask, blend: laid_as("_FlipbookBlendType"), of_base: 0. });
         }
         for (i, n) in ["", "1", "2", "3"].into_iter().enumerate() {
             let key = |k: &str| format!("_{k}{n}");
@@ -399,18 +581,61 @@ impl Paint {
                 place: None,
                 color: [c[0], c[1], c[2]],
                 strength,
+                hue: on(&key("EmissionHueShiftEnabled")).then(|| Hue {
+                    saturation: p.number(&key("EmissionSaturation"), 0.),
+                    ..hue(&key("EmissionHueShift"), &key("EmissionHueShiftColorSpace"), &key("EmissionHueSelectOrShift"))
+                }),
                 mask: Mask {
                     map: map(p, &key("EmissionMask"), &format!("_EmissionMask{n}UV")),
                     channel: p.f(&format!("_EmissionMask{n}Channel"), 0.).round() as usize,
                     invert: on(&format!("_EmissionMaskInvert{n}")) || on(&format!("_EmissionMask{n}Invert")),
                     more: global(p, &format!("_EmissionMask{i}GlobalMask"), &format!("_EmissionMask{i}GlobalMaskBlendType")),
-                    dissolve: None,
+                    ..Mask::default()
                 },
                 of_base: p.f(&key("EmissionBaseColorAsMap"), 0.),
                 over: if on(&format!("_EmissionReplace{i}")) { Over::Bright } else { Over::Nothing },
             });
         }
+        if on("_PostProcess") {
+            s.post = Post::read(p, Some(hue("_PPHue", "_PPHueShiftColorSpace", "_ppHueSelectOrShift")));
+        }
         s
+    }
+
+    /// Poiyomi's four colours, each where a channel of one mask says.
+    fn four_colors(p: &Props, version: [u32; 2], color: &impl Fn(&str, &str) -> [f32; 4], laid_as: &impl Fn(&str) -> Blend, s: &mut Self) {
+        // Which mask the vertices are is not in a picture.
+        if !p.switched("_RGBMaskEnabled") || p.switched("_RGBUseVertexColors") || p.number("_RGBMaskType", 0.) > 0.5 {
+            return;
+        }
+        let each = version >= [9, 0];
+        for (i, name) in ["Red", "Green", "Blue", "Alpha"].into_iter().enumerate() {
+            if each && !p.switched(&format!("_RGBA{name}Enable")) {
+                continue;
+            }
+            // (Named so in 7.3.)
+            let map = map(p, &format!("_{name}Texture"), &format!("_{name}TextureUV")).or_else(|| map(p, &format!("_{name}Texure"), &format!("_RGB{name}_UV")));
+            let tint = color(&format!("_{name}Color"), &format!("_{name}ColorThemeIndex"));
+            let add = p.f(&format!("_{name}AlphaAdd"), 0.);
+            let mask = Mask {
+                map: self::map(p, "_RGBMask", "_RGBMaskUV"),
+                channel: if each { p.number(&format!("_Rgb{name}MaskChannel"), i as f32).round() as usize } else { i },
+                plus: if each { 0. } else { add },
+                more: global(p, &format!("_Rgb{name}GlobalMaskChannel"), &format!("_Rgb{name}GlobalMaskBlendType")),
+                ..Mask::default()
+            };
+            let blend = match each {
+                true => laid_as(&format!("_RGBA{name}BlendType")),
+                false if p.switched("_RGBBlendMultiplicative") => Blend::Multiply,
+                false => Blend::Replace,
+            };
+            let shine = p.number(&format!("_RGBA{name}EmissionStrength"), 0.) * (tint[3] + add).clamp(0., 1.);
+            if each && shine > 0. {
+                let color = [tint[0], tint[1], tint[2]];
+                s.glow.push(Glow { map: map.clone(), place: None, color, strength: shine, hue: None, mask: mask.clone(), of_base: 0., over: Over::Nothing });
+            }
+            s.base.push(Step::Layer { map, place: None, clip: false, color: tint, amount: 1., plus: if each { add } else { 0. }, hue: None, mask, blend, of_base: 0. });
+        }
     }
 
     fn lil_toon(p: &Props) -> Self {
@@ -431,7 +656,11 @@ impl Paint {
             invert: false,
         });
         if let Some(hsvg) = p.color("_MainTexHSVG").filter(|v| *v != [0., 1., 1., 1.]) {
-            s.base.push(Step::Tone { mask: map(p, "_MainColorAdjustMask", ""), hsvg });
+            s.first.push(Step::Tone { mask: map(p, "_MainColorAdjustMask", ""), hsvg });
+        }
+        let strength = p.f("_MainGradationStrength", 0.);
+        if let Some(map) = map(p, "_MainGradationTex", "").filter(|_| strength != 0.) {
+            s.first.push(Step::Ramp { map, strength, mask: whole("_MainColorAdjustMask") });
         }
         for (flag, tint, k) in [("_UseMain2ndTex", "_Color2nd", "_Main2nd"), ("_UseMain3rdTex", "_Color3rd", "_Main3rd")] {
             let name = format!("{k}Tex");
@@ -455,6 +684,8 @@ impl Paint {
                 clip: on(&format!("{name}IsDecal")),
                 color: p.linear(tint, [1.; 4]),
                 amount: 1.,
+                plus: 0.,
+                hue: None,
                 mask: Mask { dissolve: Dissolve::read(p, k), ..whole(&format!("{k}BlendMask")) },
                 blend: blend(&format!("{name}BlendMode"), 0.),
                 of_base: 0.,
@@ -468,6 +699,8 @@ impl Paint {
                     clip: false,
                     color: p.linear(tint, [1.; 4]),
                     amount: p.f(&format!("{k}Blend"), 1.),
+                    plus: 0.,
+                    hue: None,
                     mask: whole(&format!("{k}BlendMask")),
                     blend: blend(&format!("{k}BlendMode"), 1.),
                     of_base: p.f(&format!("{k}MainStrength"), 0.),
@@ -492,6 +725,8 @@ impl Paint {
                     clip: false,
                     color: c,
                     amount: strength / c[3],
+                    plus: 0.,
+                    hue: None,
                     mask: whole(&format!("{k}BlendMask")),
                     blend: how,
                     of_base,
@@ -503,6 +738,7 @@ impl Paint {
                 place: None,
                 color: [c[0], c[1], c[2]],
                 strength,
+                hue: None,
                 mask: whole(&format!("{k}BlendMask")),
                 of_base,
                 over: if how == Blend::Replace { Over::Cover } else { Over::Nothing },
@@ -520,6 +756,8 @@ impl Paint {
                 clip: false,
                 color: p.linear("_MatCapColor", [1.; 4]),
                 amount: 1.,
+                plus: 0.,
+                hue: None,
                 mask: Mask { map: map(p, "_Set_MatcapMask", ""), channel: 1, invert: p.f("_Inverse_MatcapMask", 0.) > 0.5, ..Mask::default() },
                 blend: if p.f("_Is_BlendAddToMatCap", 1.) > 0.5 { Blend::Add } else { Blend::Multiply },
                 of_base: 0.,
@@ -532,6 +770,7 @@ impl Paint {
                 place: None,
                 color: [c[0], c[1], c[2]],
                 strength: 1.,
+                hue: None,
                 mask: Mask::default(),
                 of_base: 0.,
                 over: Over::Nothing,
@@ -542,9 +781,14 @@ impl Paint {
 
     fn maps(&self) -> Vec<&Map> {
         let mut out: Vec<&Map> = self.around.iter().collect();
-        for s in &self.base {
+        for s in self.first.iter().chain(&self.base) {
             match s {
-                Step::Adjust { mask, .. } | Step::Tone { mask, .. } => out.extend(mask),
+                Step::Tone { mask, .. } => out.extend(mask),
+                Step::Hue { mask, .. } => out.extend(mask.maps()),
+                Step::Ramp { map, mask, .. } => out.extend(std::iter::once(map).chain(mask.maps())),
+                Step::Adjust { gamma, saturation, brightness, .. } => out.extend([gamma, saturation, brightness].into_iter().flat_map(|m| m.1.maps())),
+                Step::Detail { map, mask, .. } => out.extend(map.iter().chain(mask.maps())),
+                Step::Dye { mask, .. } => out.push(mask),
                 Step::Layer { map, mask, .. } => {
                     out.extend(map);
                     out.extend(mask.maps());
@@ -558,12 +802,13 @@ impl Paint {
         if let Some(h) = &self.holes {
             out.push(&h.map);
         }
+        out.extend(self.post.iter().flat_map(|p| p.mask.maps()));
         out
     }
 
     /// Its base colour is not the main picture as it is.
     fn covers(&self) -> bool {
-        self.around.is_some() || self.holes.is_some() || !self.base.is_empty() || self.glow.iter().any(|g| g.over != Over::Nothing)
+        self.around.is_some() || self.holes.is_some() || !self.first.is_empty() || !self.base.is_empty() || self.post.is_some() || self.glow.iter().any(|g| g.over != Over::Nothing)
     }
 }
 
@@ -578,8 +823,8 @@ impl Mask {
         }
         let of = |m: &Map, channel: usize| pics.at(m, uv)[channel.min(3)];
         let v = self.map.as_ref().map_or(1., |m| of(m, self.channel));
-        let v = if self.invert { 1. - v } else { v };
-        let Some((m, channel, how)) = &self.more else { return v.clamp(0., 1.) };
+        let v = (if self.invert { 1. - v } else { v } + self.plus).clamp(0., 1.);
+        let Some((m, channel, how)) = &self.more else { return v };
         let w = of(m, *channel);
         (match how {
             0 => w,
@@ -687,10 +932,15 @@ impl Pictures {
     /// The colour at the mesh's own UV; what cannot be read is Unity's white.
     fn at(&self, m: &Map, uv: Vec2) -> [f32; 4] {
         let Some(d) = self.of(m) else { return [1.; 4] };
-        let c = if m.mesh { d.sample(uv * Vec2::from(m.scale) + Vec2::from(m.offset)) } else { d.mean[usize::from(m.disc)] };
-        let Some((by, plain, shift)) = m.hue else { return c };
-        let v = hue_shift(Vec3::new(c[0], c[1], c[2]), by, plain, shift).max(Vec3::ZERO);
-        [v.x, v.y, v.z, c[3]]
+        if m.mesh { d.sample(uv * Vec2::from(m.scale) + Vec2::from(m.offset)) } else { d.mean[usize::from(m.disc)] }
+    }
+
+    /// Each channel looked up along a gradient, by and as the values the eye knows.
+    fn ramp(&self, m: &Map, c: Vec3) -> Vec3 {
+        let Some(d) = self.of(m) else { return c };
+        let half = 0.5 / d.image.width() as f32;
+        // Its ends hold: it does not start again.
+        Vec3::from_array(std::array::from_fn(|i| srgb_to_linear(d.sample(Vec2::new((f32::from(to_srgb(c[i])) / 255.).clamp(half, 1. - half), 0.5))[i])))
     }
 
     /// The colour of a layer there, nothing outside of what it is clipped to.
@@ -731,6 +981,7 @@ impl Glow {
     fn at(&self, pics: &Pictures, uv: Vec2, base: Vec3) -> (Vec3, f32) {
         let c = pics.layer(&self.map, &self.place, false, uv);
         let light = Vec3::new(c[0], c[1], c[2]) * Vec3::from(self.color) * Vec3::ONE.lerp(base, self.of_base.clamp(0., 1.));
+        let light = self.hue.map_or(light, |h| h.on(light));
         let cover = self.strength * c[3] * self.mask.at(pics, uv);
         ((light * cover).max(Vec3::ZERO), cover)
     }
@@ -769,11 +1020,31 @@ fn from_hsv(c: Vec3) -> Vec3 {
     Vec3::new(k(1.), k(2. / 3.), k(1. / 3.)).clamp(Vec3::ZERO, Vec3::ONE).map(|v| c.z * (1. - c.y + c.y * v))
 }
 
-/// Poiyomi's hue shift by `by` turns: of the colour's own hue, or from red when it selects one.
-fn hue_shift(c: Vec3, by: f32, plain: bool, shift: bool) -> Vec3 {
-    if plain {
-        let v = hsv(c);
-        return from_hsv(Vec3::new(if shift { v.x } else { 0. } + by, v.y, v.z));
+/// How bright each colour counts, as these shaders have it.
+const LUMA: Vec3 = Vec3::new(0.3, 0.59, 0.11);
+
+impl Hue {
+    fn on(&self, c: Vec3) -> Vec3 {
+        let c = hue_shift(c, self.by, self.way, self.shift).max(Vec3::ZERO);
+        c.lerp(Vec3::splat(c.dot(LUMA)), -self.saturation).max(Vec3::ZERO)
+    }
+}
+
+/// A hue shift by `by` turns: of the colour's own hue, or from red when it selects one.
+fn hue_shift(c: Vec3, by: f32, way: Way, shift: bool) -> Vec3 {
+    if by == 0. && shift {
+        return c;
+    }
+    match way {
+        Way::Hsv => {
+            let v = hsv(c);
+            return from_hsv(Vec3::new(if shift { v.x } else { 0. } + by, v.y, v.z));
+        }
+        Way::Grey => {
+            let ((sin, cos), k) = ((by * std::f32::consts::TAU).sin_cos(), Vec3::splat(0.57735));
+            return c * cos + k.cross(c) * sin + k * k.dot(c) * (1. - cos);
+        }
+        Way::Oklab => {}
     }
     let c = c.max(Vec3::ZERO);
     let l = Vec3::new(c.dot(Vec3::new(0.41222146, 0.53633255, 0.051445995)), c.dot(Vec3::new(0.2119035, 0.6806995, 0.10739696)), c.dot(Vec3::new(0.08830246, 0.28171885, 0.6299787)));
@@ -801,20 +1072,44 @@ impl Job {
     /// The base colour at the mesh's UV, linear, and how much of it is there.
     fn base(&self, pics: &Pictures, uv: Vec2) -> (Vec3, f32) {
         let c = self.main.as_ref().map_or([1.; 4], |m| pics.at(m, uv));
-        let mut base = Vec3::new(c[0], c[1], c[2]) * Vec3::from_array(std::array::from_fn(|i| srgb_to_linear(self.color[i])));
-        let mut alpha = c[3];
-        for s in &self.paint.base {
+        let base = Self::laid(&self.paint.first, pics, uv, Vec3::new(c[0], c[1], c[2]));
+        let base = Self::laid(&self.paint.base, pics, uv, base * Vec3::from_array(std::array::from_fn(|i| srgb_to_linear(self.color[i]))));
+        let alpha = self.paint.holes.as_ref().map_or(c[3], |h| h.at(pics, uv, c[3]));
+        (base.max(Vec3::ZERO), alpha)
+    }
+
+    /// `base` with each of these done to it in turn.
+    fn laid(steps: &[Step], pics: &Pictures, uv: Vec2, mut base: Vec3) -> Vec3 {
+        for s in steps {
             match s {
-                Step::Adjust { mask, hue, saturation, brightness, gamma } => {
-                    let m = mask.as_ref().map_or([1.; 4], |m| pics.at(m, uv));
-                    if let Some((by, plain, shift)) = *hue {
-                        base = base.lerp(hue_shift(base, by, plain, shift), m[0]);
+                Step::Hue { mask, hue, less } => {
+                    let m = mask.at(pics, uv);
+                    base = if *less { Hue { by: (hue.by - (1. - m)).rem_euclid(1.), ..*hue }.on(base) } else { base.lerp(hue.on(base), m) };
+                }
+                Step::Ramp { map, strength, mask } => base = base.lerp(pics.ramp(map, base), strength * mask.at(pics, uv)),
+                Step::Adjust { gamma, saturation, brightness, adds } => {
+                    if gamma.0 != 1. {
+                        base = base.lerp(base.abs().powf(gamma.0), gamma.1.at(pics, uv));
                     }
-                    if *gamma != 1. {
-                        base = base.lerp(base.abs().powf(*gamma), m[3]);
+                    if saturation.0 != 0. {
+                        base = base.lerp(Vec3::splat(base.dot(LUMA)), -saturation.0 * saturation.1.at(pics, uv));
                     }
-                    base = base.lerp(Vec3::splat(base.dot(Vec3::new(0.3, 0.59, 0.11))), -saturation * m[2]);
-                    base = base.lerp(base * (brightness + 1.), m[1]).clamp(Vec3::ZERO, Vec3::ONE);
+                    if brightness.0 != 0. {
+                        let m = brightness.0 * brightness.1.at(pics, uv);
+                        base = if *adds { base + m } else { base * (1. + m) };
+                    }
+                    base = base.clamp(Vec3::ZERO, Vec3::ONE);
+                }
+                Step::Detail { map, tint, amount, mask } => {
+                    let c = map.as_ref().map_or([1.; 4], |m| pics.at(m, uv));
+                    base *= Vec3::ONE.lerp(Vec3::new(c[0], c[1], c[2]) * Vec3::from(*tint), amount * mask.at(pics, uv));
+                }
+                Step::Dye { mask, colors, adds } => {
+                    let (grey, m) = (base.dot(LUMA), pics.at(mask, uv));
+                    for (c, m) in colors.iter().zip(m) {
+                        let own = Vec3::new(c[0], c[1], c[2]);
+                        base = base.lerp(if *adds { own + grey } else { own * grey }, m * c[3]);
+                    }
                 }
                 Step::Tone { mask, hsvg } => {
                     let m = mask.as_ref().map_or(1., |m| pics.at(m, uv)[0]);
@@ -822,18 +1117,16 @@ impl Job {
                     let to = from_hsv(Vec3::new(v.x + hsvg[0], (v.y * hsvg[1]).clamp(0., 1.), (v.z * hsvg[2]).clamp(0., 1.)));
                     base = base.lerp(to, m);
                 }
-                Step::Layer { map, place, clip, color, amount, mask, blend: how, of_base } => {
+                Step::Layer { map, place, clip, color, amount, plus, hue, mask, blend: how, of_base } => {
                     let c = pics.layer(map, place, *clip, uv);
                     let laid = Vec3::new(c[0] * color[0], c[1] * color[1], c[2] * color[2]) * Vec3::ONE.lerp(base, of_base.clamp(0., 1.));
-                    let there = (c[3] * color[3] * amount * mask.at(pics, uv)).clamp(0., 1.);
+                    let laid = hue.map_or(laid, |h| h.on(laid));
+                    let there = ((c[3] * color[3] + plus).max(0.) * amount * mask.at(pics, uv)).clamp(0., 1.);
                     base = base.lerp(blend(base, laid, *how), there);
                 }
             }
         }
-        if let Some(h) = &self.paint.holes {
-            alpha = h.at(pics, uv, alpha);
-        }
-        (base.max(Vec3::ZERO), alpha)
+        base
     }
 
     /// What glows there, and the base colour that is left under it.
@@ -852,6 +1145,9 @@ impl Job {
         let bright = laid.max_element().min(1.);
         glow += laid.min(Vec3::ONE) * bright;
         base *= left * (1. - bright);
+        if let Some(p) = &self.paint.post {
+            (glow, base) = (p.on(pics, uv, glow, true), p.on(pics, uv, base, false));
+        }
         (glow, base, alpha)
     }
 
@@ -882,7 +1178,13 @@ impl Job {
         // A picture that cannot be read lays nothing on: never a white body.
         let mut job = self.clone();
         let lost = |m: &Option<Map>| m.as_ref().is_some_and(|m| pics.of(m).is_none());
-        job.paint.base.retain(|s| !matches!(s, Step::Layer { map, .. } if lost(map)));
+        for steps in [&mut job.paint.first, &mut job.paint.base] {
+            steps.retain(|s| match s {
+                Step::Layer { map, .. } | Step::Detail { map, .. } => !lost(map),
+                Step::Dye { mask, .. } => pics.of(mask).is_some(),
+                _ => true,
+            });
+        }
         job.paint.glow.retain(|g| !lost(&g.map));
         if job.paint.holes.as_ref().is_some_and(|h| pics.of(&h.map).is_none()) {
             job.paint.holes = None;
@@ -908,7 +1210,7 @@ impl Job {
         }
         if !job.paint.glow.is_empty() {
             let of_base = job.paint.glow.iter().any(|g| g.of_base > 0.);
-            let glowing = Paint { glow: job.paint.glow.clone(), ..Paint::default() };
+            let glowing = Paint { glow: job.paint.glow.clone(), post: job.paint.post.clone(), ..Paint::default() };
             let maps = glowing.maps().into_iter().chain(job.main.iter().filter(|_| of_base));
             let size = Self::size(pics, maps, 1024).unwrap_or((1, 1));
             let light = job.render(size, limits, |uv| job.lit(pics, uv).0)?;
@@ -958,7 +1260,7 @@ impl Jobs {
             return true;
         }
         let around = paint.around.clone();
-        let main = around.or_else(|| main.clone().map(|guid| Map { guid, scale: m.tiling, offset: m.offset, mesh: true, disc: false, frame: 0, hue: None }));
+        let main = around.or_else(|| main.clone().map(|guid| Map { guid, scale: m.tiling, offset: m.offset, mesh: true, disc: false, frame: 0 }));
         let job = Job { paint, main, color: m.color, tiling: m.tiling, offset: m.offset, side };
         match self.0.iter_mut().find(|j| j.0 == job) {
             Some(j) => j.1.push(at),

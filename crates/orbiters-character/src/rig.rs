@@ -286,6 +286,11 @@ impl Rig {
         })
     }
 
+    /// The bone its head hangs from: hair, ears and hats too.
+    pub fn head_bone(&self) -> usize {
+        self.head
+    }
+
     fn turn(&self, s: &mut Skeleton, bone: usize, d: Quat) {
         s.set_world_rot(bone, d * self.n[bone]);
     }

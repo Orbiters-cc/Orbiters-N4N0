@@ -1621,6 +1621,8 @@ struct Teardown<'a> {
 
 impl Drop for Teardown<'_> {
     fn drop(&mut self) {
+        use crate::ipc::{leaving_at, At};
+        leaving_at(At::PlaySpace);
         self.tab.hidden(self.backend);
         // Always: the menu may have closed on this turn's effects after its state was reported, unheard yet.
         self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false, called: false });
@@ -1631,6 +1633,7 @@ impl Drop for Teardown<'_> {
             }
         }
         self.walk.stop(Instant::now());
+        leaving_at(At::Overlays);
         self.menu.destroy(self.overlay);
         self.coverage.destroy(self.overlay);
         self.quit_veil.destroy(self.overlay);
@@ -1648,9 +1651,11 @@ impl Drop for Teardown<'_> {
         let _ = self.overlay.destroy(self.main);
         // Last: a worker stuck in a call into a SteamVR that hangs must not hold up the rest. Then the process ends without
         // unloading SteamVR's client under that call; the journal, written to survive a kill, keeps what is owed.
+        leaving_at(At::Booster);
         if !self.booster.teardown(self.steamvr_gone) {
             std::process::exit(if self.steamvr_gone { EXIT_STEAMVR_GONE } else { 0 });
         }
+        leaving_at(At::Threads);
     }
 }
 
@@ -1762,6 +1767,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
+    // Let go of right after it, and before the graphics and SteamVR's client.
+    let _saved = crate::ipc::Saved;
     let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
@@ -1826,6 +1833,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         t.menu.worlds.view.input_turn(turn);
         if client.should_close() {
             vr_log::line(&format!("overlay: its link to the service ended: {}", client.ended_because().unwrap_or_else(|| "no reason given".into()))); // i18n: not shown (a log's line)
+            crate::ipc::leaving_at(crate::ipc::At::Threads);
             return Ok(Ended::Closed);
         }
         while let Some(e) = steamvr.poll_event() {

@@ -143,12 +143,13 @@ impl Family {
         let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let told = over.clone();
         let thread = std::thread::Builder::new().name("quit-follows".into()).spawn(move || {
-            let mut left: Vec<Left> = known.iter().map(|k| Left { what: k.what, ended: None, gone: None }).collect();
+            let mut left: Vec<Left> = known.iter().map(|k| Left { what: k.what, ended: None, held: None, gone: None }).collect();
             loop {
                 let last = told.load(Ordering::Acquire);
                 for (k, l) in known.iter().zip(&mut left).filter(|(_, l)| l.gone.is_none()) {
                     if l.ended.is_none() && k.ending() {
                         l.ended = Some(begun.elapsed());
+                        l.held = k.exit_code().and_then(crate::ipc::held_at);
                     }
                     if !k.still_there() {
                         l.gone = Some(begun.elapsed());
@@ -340,12 +341,16 @@ impl Known {
 
     /// Its exit code is set: none of its own code runs any more, though Windows may still be busy letting go of it.
     fn ending(&self) -> bool {
+        self.exit_code().is_some()
+    }
+
+    fn exit_code(&self) -> Option<i32> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::{HANDLE, STILL_ACTIVE};
         use windows::Win32::System::Threading::GetExitCodeProcess;
         let mut code = 0;
         // SAFETY: a handle this list owns, and a number of this frame.
-        unsafe { GetExitCodeProcess(HANDLE(self.handle.as_raw_handle()), &mut code) }.is_ok() && code != STILL_ACTIVE.0 as u32
+        unsafe { GetExitCodeProcess(HANDLE(self.handle.as_raw_handle()), &mut code) }.is_ok().then_some(code).filter(|c| *c != STILL_ACTIVE.0 as u32).map(|c| c as i32)
     }
 
     fn alive(&self) -> bool {
@@ -380,6 +385,10 @@ impl Known {
     /// Only Windows tells a program's end from the time it is gone.
     fn ending(&self) -> bool {
         false
+    }
+
+    fn exit_code(&self) -> Option<i32> {
+        None
     }
 
     fn ours(&self) -> Option<sysinfo::System> {

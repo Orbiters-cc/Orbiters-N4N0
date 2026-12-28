@@ -143,6 +143,8 @@ pub struct App {
     cached_version: Option<(bool, orbiters_i18n::Language, String, String)>,
     /// Cached sidebar OSC port label `(lang, port, formatted)` to avoid per-frame `tr!`.
     cached_osc: Option<(orbiters_i18n::Language, u16, String)>,
+    /// Last: dropped after every other part of the window.
+    _saved: crate::ipc::Saved,
 }
 
 /// How long an inactive page keeps its decoded textures and 3D views before releasing them ([`pages::lifecycle::UNSEEN_FOR`]).
@@ -287,6 +289,7 @@ impl App {
             cached_subtitle: (0, String::new(), String::new()),
             cached_version: None,
             cached_osc: None,
+            _saved: crate::ipc::Saved,
         }
     }
 
@@ -2462,7 +2465,7 @@ impl eframe::App for App {
         self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
-        crate::ipc::LEAVING.store(true, std::sync::atomic::Ordering::Release);
+        crate::ipc::leaving_at(crate::ipc::At::Pages);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

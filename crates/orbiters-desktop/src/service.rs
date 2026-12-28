@@ -1417,7 +1417,7 @@ fn overlay_due(exited: Option<Option<i32>>, since: Duration, started_for: Option
 /// Keep Windows exception codes in the form used by Application Error records.
 fn overlay_exit(code: Option<i32>) -> String {
     match code {
-        Some(0) => "closed or retry".into(), // i18n: not shown (local exit journal)
+        Some(code) if code == 0 || crate::ipc::held_at(code).is_some() => "closed or retry".into(), // i18n: not shown (local exit journal)
         Some(crate::overlay::EXIT_STEAMVR_GONE) => "SteamVR gone".into(), // i18n: not shown (local exit journal)
         Some(code) => format!("unexpected exit {code} (0x{:08X})", code as u32), // i18n: not shown (local exit journal)
         None => "terminated without an exit code".into(), // i18n: not shown (local exit journal)
@@ -1528,6 +1528,8 @@ fn short_errors(prior: u32, exited: Option<Option<i32>>, lived: Duration) -> u32
     match exited {
         None => prior,
         Some(Some(0)) | Some(Some(crate::overlay::EXIT_STEAMVR_GONE)) => 0,
+        // Told to close, and ended by itself where it was held.
+        Some(Some(code)) if crate::ipc::held_at(code).is_some() => 0,
         Some(_) if lived >= OVERLAY_LIVED => 0,
         Some(_) => prior.saturating_add(1),
     }

@@ -4,7 +4,7 @@ use prefab::{MatSource, MeshSource, Renderer};
 use scene::model::ModelMesh;
 use std::collections::HashSet;
 
-pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &mut Loader) -> Result<()> {
+pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &mut Loader, parts: &mut cache::Parts) -> Result<()> {
     let mut lower = HashSet::new();
     let mut filters = HashMap::new();
     let mut renderers = vec![];
@@ -25,6 +25,9 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     renderers.sort_by_key(|&(o, k, _)| (o, k));
     let mut slots = Vec::new();
     let mut total = 0;
+    // The materials do not wait for the meshes, and their pictures are decoded meanwhile.
+    let seen = renderers.iter().filter(|(_, k, r)| !lower.contains(k) && (r.skinned || filters.contains_key(&r.game_object)));
+    let mut looks = pictures::Looks::ahead(loader, seen.flat_map(|(_, _, r)| &r.materials), parts)?;
     let eye = d.get("customEyeLookSettings");
     let lids = eye.get("eyelidsBlendshapes");
     let lid_indices: [Option<usize>; 3] = std::array::from_fn(|i| {
@@ -37,7 +40,20 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     let visemes = d.get("VisemeBlendShapes").items();
     c.visemes.resize(visemes.len().max(15), None);
     let mut inferred = [None; 15];
-    for (o, k, r) in renderers {
+    let key = key(c, rig, &renderers, &filters, &lower, d);
+    let kept = key.and_then(|key| parts.meshes(key));
+    let (said, missed) = (c.left_out.len(), loader.missing.len());
+    let again = kept.is_some();
+    if let Some((of, meshes, (eyelids, visemes))) = kept {
+        slots = of.slots.iter().map(|s| s.map_or(MatSource::None, |(r, m)| renderers[r].2.materials[m].clone())).collect();
+        (c.meshes, c.eyelids, c.visemes) = (meshes, eyelids, visemes);
+        c.meshes.iter_mut().for_each(|m| m.tangents = vec![]);
+        c.left_out.extend(of.left_out.iter().cloned());
+        loader.missing.extend(of.missing.iter().cloned());
+        loader.files.extend(of.files.iter().map(|f| f.0.clone()));
+        parts.meshes = Some(of);
+    }
+    for &(o, k, r) in renderers.iter().filter(|_| !again) {
         if lower.contains(&k) {
             continue;
         }
@@ -52,6 +68,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                 || (k == id(eye.get("eyelidsSkinnedMesh")) && lid_indices.contains(&Some(i)))
                 || (k == id(d.get("VisemeSkinnedMesh")) && visemes.iter().any(|v| v.as_str() == Some(n)))
         };
+        let t = takes("  a mesh read");
         let found = match source {
             MeshSource::Asset(reference) => {
                 reference
@@ -91,6 +108,8 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                 continue;
             }
         };
+        drop(t);
+        let _t = takes("  a mesh made");
         total += model.triangles();
         ensure!(model.triangles() <= loader.limits.max_model_triangles && total <= loader.limits.max_loaded_triangles, "Too many triangles in this avatar");
         ensure!(model.positions.len() <= loader.limits.max_model_memory / 80, "Avatar mesh is too large");
@@ -182,19 +201,60 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             let offsets = offsets(shape, weight, &m);
             m.shapes.push(Shape { name: name.to_owned(), weight, offsets });
         }
-        shape_normals(&mut m, loader.limits)?;
         c.meshes.push(m);
     }
-    for (slot, fallback) in c.visemes.iter_mut().zip(inferred) {
-        *slot = slot.or(fallback);
-    }
-    pictures::read(c, loader, &slots)?;
-    for m in &mut c.meshes {
-        if m.submeshes.iter().any(|s| c.materials[s.material].normal_picture.is_some()) {
-            m.tangents = tangents(&m.positions, &m.normals, &m.uvs, &m.indices);
+    if !again {
+        let _t = takes("  expression normals");
+        shape_normals(&mut c.meshes, loader.limits)?;
+        for (slot, fallback) in c.visemes.iter_mut().zip(inferred) {
+            *slot = slot.or(fallback);
         }
+        let met = |slot: &MatSource| renderers.iter().enumerate().find_map(|(i, (_, _, r))| Some((i, r.materials.iter().position(|m| m == slot)?)));
+        parts.meshes = key.map(|key| cache::Meshes {
+            key,
+            files: cache::Meshes::files(&loader.files, loader.scene.as_deref().unwrap_or(std::path::Path::new(""))),
+            slots: slots.iter().map(met).collect(),
+            left_out: c.left_out[said..].to_vec(),
+            missing: loader.missing[missed..].to_vec(),
+        });
+    }
+    let t = takes("  materials and pictures");
+    pictures::read(c, loader, &slots, &mut looks, parts)?;
+    drop(t);
+    let _t = takes("  tangents");
+    let bumpy: Vec<usize> = (0..c.meshes.len()).filter(|&i| c.meshes[i].submeshes.iter().any(|s| c.materials[s.material].normal_picture.is_some())).collect();
+    let made = build::in_parallel(&bumpy, loader.limits, |&i| {
+        let m = &c.meshes[i];
+        tangents(&m.positions, &m.normals, &m.uvs, &m.indices)
+    });
+    for (i, tangents) in bumpy.into_iter().zip(made) {
+        c.meshes[i].tangents = tangents;
     }
     Ok(())
+}
+
+/// All that the meshes are made by, but for the files they are read from ([`cache::Meshes`]). None: one of them is in the scene's own
+/// file, which was saved, or it is not known where one is.
+fn key(c: &Character, rig: &Rig, renderers: &[(usize, i64, &Renderer)], filters: &HashMap<i64, &MeshSource>, lower: &HashSet<i64>, d: &Value) -> Option<u64> {
+    let mut all = vec![];
+    for (o, k, r) in renderers {
+        let source = if r.skinned { &r.mesh } else { filters.get(&r.game_object).copied().unwrap_or(&MeshSource::None) };
+        if matches!(source, MeshSource::Asset(r) if r.guid.is_none()) {
+            return None;
+        }
+        all.push((o, k, r, source, lower.contains(k)));
+    }
+    let sorted = |m: &HashMap<i64, usize>| {
+        let mut all: Vec<_> = m.iter().map(|(k, v)| (*k, *v)).collect();
+        all.sort_unstable();
+        all
+    };
+    let mut hung: Vec<_> = rig.hung.iter().collect();
+    hung.sort_unstable();
+    let face = ["customEyeLookSettings", "VisemeSkinnedMesh", "VisemeBlendShapes"].map(|k| d.get(k));
+    let bones = serde_json::to_vec(&(&c.skeleton, &c.humanoid, c.view_position)).ok()?;
+    let rest = format!("{all:?} {:?} {:?} {:?} {:?} {hung:?} {face:?}", sorted(&rig.transforms), sorted(&rig.objects), rig.active, rig.target);
+    Some(scene::model::xxh64(rest.as_bytes(), scene::model::xxh64(&bones, 0)))
 }
 
 fn skin(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, model: &ModelMesh, m: &mut Mesh) -> Result<()> {
@@ -345,22 +405,14 @@ fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -> Vec<(u32,
 
 // Accumulate face areas across UV seams. A vertex can turn even if it
 // does not move, when the other corners of its triangle move.
-fn shape_normals(m: &mut Mesh, limits: &Limits) -> Result<()> {
-    if m.shapes.is_empty() {
-        return Ok(());
+fn shape_normals(meshes: &mut [Mesh], limits: &Limits) -> Result<()> {
+    /// The corners of one place, whichever triangle they are of, and how each place stands at rest.
+    struct Places {
+        group: Vec<usize>,
+        count: usize,
+        base: Vec<Vec3>,
     }
-    let mut groups = HashMap::new();
-    let group: Vec<_> = m
-        .positions
-        .iter()
-        .map(|p| {
-            let next = groups.len();
-            *groups.entry(p.to_array().map(f32::to_bits)).or_insert(next)
-        })
-        .collect();
-    let count = groups.len();
-    drop(groups);
-    let normals = |pos: &[Vec3]| {
+    fn normals(m: &Mesh, group: &[usize], count: usize, pos: &[Vec3]) -> Vec<Vec3> {
         let mut sums = vec![Vec3::ZERO; count];
         for tri in m.indices.chunks_exact(3) {
             let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| pos[i as usize]);
@@ -373,19 +425,34 @@ fn shape_normals(m: &mut Mesh, limits: &Limits) -> Result<()> {
             *n = n.normalize_or_zero()
         }
         sums
-    };
-    let base = normals(&m.positions);
-    let mut moved = m.positions.clone();
-    for shape in &mut m.shapes {
-        if shape.offsets.is_empty() {
-            continue;
+    }
+    let places = build::in_parallel(meshes, limits, |m| {
+        if m.shapes.is_empty() {
+            return None;
         }
+        let mut groups = HashMap::new();
+        let group: Vec<_> = m
+            .positions
+            .iter()
+            .map(|p| {
+                let next = groups.len();
+                *groups.entry(p.to_array().map(f32::to_bits)).or_insert(next)
+            })
+            .collect();
+        let count = groups.len();
+        let base = normals(m, &group, count, &m.positions);
+        Some(Places { group, count, base })
+    });
+    let shapes: Vec<(usize, usize)> = meshes.iter().enumerate().flat_map(|(i, m)| (0..m.shapes.len()).filter(|&j| !m.shapes[j].offsets.is_empty()).map(move |j| (i, j))).collect();
+    let made = build::in_parallel(&shapes, limits, |&(i, j)| -> Result<Vec<(u32, Vec3, Vec3)>> {
         limits.check("reading expression normals")?;
-        moved.copy_from_slice(&m.positions);
+        let (m, Some(Places { group, count, base })) = (&meshes[i], &places[i]) else { return Ok(vec![]) };
+        let shape = &m.shapes[j];
+        let mut moved = m.positions.clone();
         for &(i, d, _) in &shape.offsets {
             moved[i as usize] += d
         }
-        let new = normals(&moved);
+        let new = normals(m, group, *count, &moved);
         let mut changed = Vec::with_capacity(shape.offsets.len());
         let mut offsets = shape.offsets.iter().peekable();
         for (i, &g) in group.iter().enumerate() {
@@ -396,7 +463,10 @@ fn shape_normals(m: &mut Mesh, limits: &Limits) -> Result<()> {
                 changed.push((i as u32, Vec3::ZERO, dn));
             }
         }
-        shape.offsets = changed;
+        Ok(changed)
+    });
+    for ((i, j), changed) in shapes.into_iter().zip(made) {
+        meshes[i].shapes[j].offsets = changed?;
     }
     Ok(())
 }

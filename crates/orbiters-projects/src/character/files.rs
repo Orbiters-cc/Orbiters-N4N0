@@ -1,0 +1,268 @@
+//! The picture files of an avatar: each is read once, however many of its materials use it and for whatever, and made as large as each
+//! of them asks. What came out of a file that is as it was comes from the character kept before ([`super::cache::Parts`]).
+use super::*;
+use paint::Decoded;
+use scene::texture;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
+
+/// What the avatar wants of one file.
+struct One {
+    guid: String,
+    frame: u32,
+    /// As a picture of its own: its place among those, linear, and how large.
+    plain: Vec<(usize, bool, u32)>,
+    /// As a layer to paint with, and how large.
+    layer: Option<u32>,
+    /// As a map of a surface.
+    map: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Files(Vec<One>);
+
+/// What came of the files.
+#[derive(Default)]
+pub(super) struct Read {
+    pub plain: HashMap<usize, Result<Picture, String>>,
+    pub layers: paint::Pictures,
+    pub maps: HashMap<String, Result<image::RgbaImage, String>>,
+    /// The layers that could not be read.
+    pub lost: std::collections::HashSet<String>,
+}
+
+/// How many bytes of whole pictures are there at a time: a few very large ones wait for each other.
+const ROOM: u64 = 512 << 20;
+struct Room(Mutex<u64>, Condvar);
+struct Taken(Arc<Room>, u64);
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+impl Room {
+    fn take(self: &Arc<Self>, bytes: u64) -> Taken {
+        let bytes = bytes.min(ROOM);
+        let mut free = held(&self.0);
+        while *free < bytes {
+            free = self.1.wait(free).unwrap_or_else(|e| e.into_inner());
+        }
+        *free -= bytes;
+        Taken(self.clone(), bytes)
+    }
+
+    /// The same without waiting.
+    fn take_now(self: &Arc<Self>, bytes: u64) -> Option<Taken> {
+        let bytes = bytes.min(ROOM);
+        let mut free = held(&self.0);
+        *free = free.checked_sub(bytes)?;
+        Some(Taken(self.clone(), bytes))
+    }
+}
+impl Drop for Taken {
+    fn drop(&mut self) {
+        *held(&self.0 .0) += self.1;
+        self.0 .1.notify_all();
+    }
+}
+
+type Whole = Result<(image::RgbaImage, Taken), String>;
+
+/// Whole pictures decoded while the meshes are still being read: what the materials ask for is known before. As many as there is
+/// room for; the others are decoded when it is their turn.
+pub(super) struct Ahead(Arc<Coming>);
+struct Coming {
+    todo: Mutex<Vec<PathBuf>>,
+    /// None: one of the threads is at it.
+    here: Mutex<HashMap<PathBuf, Option<Whole>>>,
+    came: Condvar,
+    room: Arc<Room>,
+    stop: AtomicBool,
+}
+
+impl Ahead {
+    pub(super) fn new(mut files: Vec<PathBuf>, limits: &Limits) -> Self {
+        files.retain(|p| !is_native(p));
+        files.sort_by_cached_key(|p| p.metadata().map_or(0, |m| m.len()));
+        files.dedup();
+        let threads = limits.threads.min(files.len());
+        let coming = Arc::new(Coming { todo: Mutex::new(files), here: Mutex::default(), came: Condvar::new(), room: Arc::new(Room(Mutex::new(ROOM), Condvar::new())), stop: AtomicBool::new(false) });
+        let language = orbiters_i18n::language();
+        for _ in 0..threads {
+            let (c, limits) = (coming.clone(), limits.clone());
+            let work = move || {
+                limits.lower_priority();
+                orbiters_i18n::in_language(language, || c.work(&limits));
+            };
+            if std::thread::Builder::new().name("home-character-ahead".into()).spawn(work).is_err() {
+                break;
+            }
+        }
+        Self(coming)
+    }
+
+    /// Nothing more is begun.
+    fn stop(&self) {
+        held(&self.0.todo).clear();
+        self.0.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// It is there, or will be in a moment.
+    fn has(&self, path: &Path) -> bool {
+        held(&self.0.here).contains_key(path)
+    }
+
+    fn take(&self, path: &Path) -> Option<Whole> {
+        let mut here = held(&self.0.here);
+        while matches!(here.get(path), Some(None)) {
+            here = self.0.came.wait(here).unwrap_or_else(|e| e.into_inner());
+        }
+        here.remove(path).flatten()
+    }
+}
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Coming {
+    fn work(&self, limits: &Limits) {
+        /// Whatever becomes of it, nobody waits for it for ever.
+        struct Promise<'a>(&'a Coming, PathBuf, Option<Whole>);
+        impl Drop for Promise<'_> {
+            fn drop(&mut self) {
+                let made = self.2.take().unwrap_or_else(|| Err("could not be read".into()));
+                held(&self.0.here).insert(std::mem::take(&mut self.1), Some(made));
+                self.0.came.notify_all();
+            }
+        }
+        loop {
+            let (mut promise, room) = {
+                let mut todo = held(&self.todo);
+                let Some(path) = todo.last().cloned() else { return };
+                let Some(room) = self.room.take_now(weighs(&path)) else { return };
+                todo.pop();
+                held(&self.here).insert(path.clone(), None);
+                (Promise(self, path, None), room)
+            };
+            if self.stop.load(Ordering::Relaxed) || limits.check("reading avatar pictures").is_err() {
+                return;
+            }
+            promise.2 = Some(whole(&promise.1, limits, room));
+        }
+    }
+}
+
+fn is_native(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("asset"))
+}
+
+fn whole(path: &Path, limits: &Limits, room: Taken) -> Whole {
+    let _t = takes("      a file decoded");
+    texture::decode(path, limits.max_texture_bytes).map(|img| (img, room)).map_err(|e| e.to_string())
+}
+
+/// Of the size its head says; a Photoshop file's is not looked for.
+fn weighs(path: &Path) -> u64 {
+    image::image_dimensions(path).map_or(64 << 20, |(w, h)| u64::from(w) * u64::from(h) * 4)
+}
+
+impl Files {
+    fn of(&mut self, guid: &str, frame: u32) -> &mut One {
+        let at = self.0.iter().position(|o| o.guid == guid && o.frame == frame).unwrap_or_else(|| {
+            self.0.push(One { guid: guid.into(), frame, plain: vec![], layer: None, map: false });
+            self.0.len() - 1
+        });
+        &mut self.0[at]
+    }
+
+    pub(super) fn plain(&mut self, at: usize, guid: &str, linear: bool, side: u32) {
+        self.of(guid, 0).plain.push((at, linear, side));
+    }
+
+    /// As large as the most demanding material asks: a mask or a layer is seldom seen closer.
+    pub(super) fn layer(&mut self, guid: &str, frame: u32, side: u32) {
+        let one = self.of(guid, frame);
+        one.layer = Some(one.layer.map_or(side, |s| s.max(side)));
+    }
+
+    pub(super) fn map(&mut self, guid: &str) {
+        self.of(guid, 0).map = true;
+    }
+
+    pub(super) fn read(self, loader: &mut Loader, ahead: &Ahead) -> Result<Read> {
+        let limits = loader.limits;
+        let mut jobs: Vec<(One, Option<PathBuf>)> = self.0.into_iter().map(|o| (loader.assets.path(&o.guid), o)).map(|(p, o)| (o, p)).collect();
+        ahead.stop();
+        // Those that are there first: they hold the room the others need. Then the largest, so that none is waited for at the end.
+        jobs.sort_by_cached_key(|(_, p)| {
+            let there = p.as_ref().is_some_and(|p| ahead.has(p));
+            std::cmp::Reverse((there, p.as_ref().and_then(|p| p.metadata().ok()).map_or(0, |m| m.len())))
+        });
+        let done = build::in_parallel(&jobs, limits, |(one, path)| one.read(path.as_deref(), limits, ahead));
+        loader.files.extend(jobs.iter().filter_map(|j| j.1.clone()));
+        let mut all = Read::default();
+        for ((one, _), (plain, layer, map)) in jobs.into_iter().zip(done) {
+            all.plain.extend(plain);
+            match layer {
+                Some(Ok(d)) => all.layers.add(&one.guid, one.frame, d),
+                Some(Err(e)) => {
+                    loader.missing.push(format!("Picture {}: {e}", one.guid));
+                    all.lost.insert(one.guid.clone());
+                }
+                None => {}
+            }
+            if let Some(map) = map {
+                all.maps.insert(one.guid, map);
+            }
+        }
+        limits.check("reading avatar pictures")?;
+        Ok(all)
+    }
+}
+
+type Made<T> = Result<T, String>;
+
+impl One {
+    #[allow(clippy::type_complexity)]
+    fn read(&self, path: Option<&Path>, limits: &Limits, ahead: &Ahead) -> (Vec<(usize, Made<Picture>)>, Option<Made<Decoded>>, Option<Made<image::RgbaImage>>) {
+        let Some(path) = path else {
+            let e = "missing picture".to_string();
+            return (self.plain.iter().map(|p| (p.0, Err(e.clone()))).collect(), self.layer.map(|_| Err(e)), self.map.then(|| Err("missing surface map".into())));
+        };
+        // Unity's own files hold layers only; any other is one picture for all.
+        let native = is_native(path);
+        let whole = (!native || self.map || !self.plain.is_empty()).then(|| {
+            if let Some(whole) = ahead.take(path) {
+                return whole;
+            }
+            let room = ahead.0.room.take(weighs(path));
+            limits.check("reading avatar pictures").map_err(|e| e.to_string())?;
+            whole(path, limits, room)
+        });
+        let of_whole = || match &whole {
+            Some(Ok((img, _))) => Ok(img),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err(String::new()),
+        };
+        let _t = takes("      a picture written");
+        let plain = self.plain.iter().map(|&(at, linear, side)| {
+            let made = of_whole().and_then(|img| {
+                limits.check("resizing avatar pictures").map_err(|e| e.to_string())?;
+                let enc = texture::encode(img, side, true).map_err(|e| e.to_string())?;
+                Ok(Picture { width: enc.width, height: enc.height, linear, data: enc.bytes })
+            });
+            (at, made)
+        });
+        let plain = plain.collect();
+        let map = self.map.then(|| of_whole().map(surface::small));
+        let layer = self.layer.map(|side| {
+            if native {
+                limits.check("reading avatar pictures").and_then(|()| Decoded::native(path, self.frame, side)).map_err(|e| e.to_string())
+            } else {
+                of_whole().map(|img| Decoded::of(img, true, path, side))
+            }
+        });
+        (plain, layer, map)
+    }
+}

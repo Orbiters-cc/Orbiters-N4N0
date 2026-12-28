@@ -24,7 +24,7 @@ use std::time::UNIX_EPOCH;
 pub struct Assets {
     pub project: PathBuf,
     /// From `Library/SourceAssetDB`, when the project has one.
-    library: HashMap<String, PathBuf>,
+    library: lmdb::Library,
     state: Mutex<State>,
     cache: Option<PathBuf>,
     limits: Limits,
@@ -54,7 +54,7 @@ impl Assets {
     pub fn empty(project: &Path) -> Self {
         Self {
             project: project.to_path_buf(),
-            library: HashMap::new(),
+            library: lmdb::Library::default(),
             state: Mutex::new(State { phase: 2, names: Some(HashMap::new()), ..Default::default() }),
             cache: None,
             limits: Limits::default(),
@@ -73,7 +73,7 @@ impl Assets {
         if let Some(p) = self.library.get(guid) {
             let ok = *s.exists.entry(p.clone()).or_insert_with(|| p.exists());
             if ok {
-                return Some(p.clone());
+                return Some(p);
             }
         } else if self.prefer_imported && self.from_library && !s.scanned.contains_key(guid) {
             s.unindexed = true;
@@ -205,7 +205,7 @@ fn likely(asset: &str) -> bool {
 /// Indexes `project`'s assets: Unity's database when the project has one, else (and for what it lacks) the `.meta`
 /// files, their GUIDs read before taken from `cache` (a file in the app's cache folder).
 pub fn index(project: &Path, cache: Option<&Path>, limits: &Limits) -> anyhow::Result<Assets> {
-    let library = lmdb::guid_to_path(project).unwrap_or_default();
+    let library = lmdb::library(project).unwrap_or_default();
     let from_library = !library.is_empty();
     Ok(Assets {
         project: project.to_path_buf(),
@@ -346,7 +346,7 @@ pub mod lmdb {
     /// The largest database read (Unity's is tens of megabytes for a large project): it is read whole.
     const MAX_BYTES: u64 = 1 << 30;
 
-    impl Db<'_> {
+    impl<'a> Db<'a> {
         fn u16(&self, at: usize) -> Option<u16> {
             Some(u16::from_le_bytes(self.b.get(at..at + 2)?.try_into().ok()?))
         }
@@ -358,7 +358,7 @@ pub mod lmdb {
         }
 
         /// Every (key, flags, value) of the tree under page `pg`.
-        fn walk(&self, pg: u64, depth: usize, out: &mut Vec<(Vec<u8>, u16, Vec<u8>)>) -> Option<()> {
+        fn walk(&self, pg: u64, depth: usize, out: &mut Vec<(&'a [u8], u16, &'a [u8])>) -> Option<()> {
             if depth > 32 || out.len() > 2_000_000 {
                 return None;
             }
@@ -373,7 +373,7 @@ pub mod lmdb {
             for i in 0..keys {
                 let node = p + self.u16(p + HEADER + 2 * i)? as usize;
                 let (lo, hi, fl, ks) = (self.u16(node)? as u64, self.u16(node + 2)? as u64, self.u16(node + 4)?, self.u16(node + 6)? as usize);
-                let key = self.b.get(node + 8..node + 8 + ks)?.to_vec();
+                let key = self.b.get(node + 8..node + 8 + ks)?;
                 if flags & 0x01 != 0 {
                     self.walk(lo | hi << 16 | (fl as u64) << 32, depth + 1, out)?;
                 } else if flags & 0x02 != 0 {
@@ -382,9 +382,9 @@ pub mod lmdb {
                     let value = if fl & 0x01 != 0 {
                         // On overflow pages.
                         let ov = usize::try_from(self.u64(at)?).ok()?.checked_mul(self.page)? + HEADER;
-                        self.b.get(ov..ov + size)?.to_vec()
+                        self.b.get(ov..ov + size)?
                     } else {
-                        self.b.get(at..at + size)?.to_vec()
+                        self.b.get(at..at + size)?
                     };
                     out.push((key, fl, value));
                 }
@@ -407,7 +407,7 @@ pub mod lmdb {
         let mut out = HashMap::new();
         for (key, fl, value) in main {
             if fl & 0x02 != 0 && value.len() >= 48 {
-                let name = key.strip_suffix(&[0]).unwrap_or(&key).to_vec();
+                let name = key.strip_suffix(&[0]).unwrap_or(key).to_vec();
                 out.insert(name, u64::from_le_bytes(value[40..48].try_into().ok()?));
             }
         }
@@ -415,29 +415,79 @@ pub mod lmdb {
     }
 
     /// A GUID as Unity's database keys it (16 bytes, each byte's two hex digits swapped) as `.meta` files write it.
+    #[cfg(test)]
     fn guid_hex(k: &[u8]) -> String {
         k.iter().map(|b| format!("{:x}{:x}", b & 0xf, b >> 4)).collect()
+    }
+
+    /// The other way round: a GUID as `.meta` files write it, as the database keys it.
+    fn guid_key(guid: &str) -> Option<[u8; 16]> {
+        let digit = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        };
+        let guid: &[u8; 32] = guid.as_bytes().try_into().ok()?;
+        let mut key = [0; 16];
+        for (k, two) in key.iter_mut().zip(guid.chunks_exact(2)) {
+            *k = digit(two[0])? | digit(two[1])? << 4;
+        }
+        Some(key)
     }
 
     fn c_string(v: &[u8]) -> String {
         String::from_utf8_lossy(v.split(|&c| c == 0).next().unwrap_or(v)).into_owned()
     }
 
-    /// Every asset Unity knew of in `project`: its GUID and file (packages at the folders Unity found them in).
-    pub fn guid_to_path(project: &Path) -> Option<HashMap<String, PathBuf>> {
+    /// Every asset Unity knew of in a project: its GUID and file (packages at the folders Unity found them in). A project has many
+    /// more of them than are asked for, so a file's path is made when it is.
+    #[derive(Default)]
+    pub struct Library {
+        project: PathBuf,
+        bytes: Vec<u8>,
+        /// Where each file's name is in `bytes`.
+        names: HashMap<[u8; 16], (usize, usize)>,
+        roots: Vec<(String, PathBuf)>,
+    }
+
+    impl Library {
+        pub fn get(&self, guid: &str) -> Option<PathBuf> {
+            let &(at, size) = self.names.get(&guid_key(guid)?)?;
+            let rel = c_string(self.bytes.get(at..at + size)?);
+            let root = self.roots.iter().find(|(l, _)| rel.len() > l.len() && rel.starts_with(l.as_str()) && rel.as_bytes()[l.len()] == b'/');
+            Some(root.map_or_else(|| self.project.join(&rel), |(l, p)| p.join(&rel[l.len() + 1..])))
+        }
+
+        pub fn len(&self) -> usize {
+            self.names.len()
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.names.is_empty()
+        }
+    }
+
+    pub fn library(project: &Path) -> Option<Library> {
         let path = project.join("Library/SourceAssetDB");
         if std::fs::metadata(&path).ok()?.len() > MAX_BYTES {
             return None;
         }
         let bytes = std::fs::read(path).ok()?;
-        let (db, tables) = tables(&bytes)?;
+        let (names, roots) = named(&bytes, project)?;
+        Some(Library { project: project.to_path_buf(), names, roots, bytes })
+    }
+
+    type Names = HashMap<[u8; 16], (usize, usize)>;
+
+    fn named(bytes: &[u8], project: &Path) -> Option<(Names, Vec<(String, PathBuf)>)> {
+        let (db, tables) = tables(bytes)?;
         // Where each root folder is (`Packages/com.x` may be in Library/PackageCache under a versioned name).
         let mut roots: Vec<(String, PathBuf)> = Vec::new();
         if let Some(&r) = tables.get(b"RootFolders".as_slice()) {
             let mut list = Vec::new();
             db.walk(r, 0, &mut list)?;
             for (k, _, v) in list {
-                let logical = c_string(&k);
+                let logical = c_string(k);
                 // The value ends with the folder's absolute path.
                 let physical = v
                     .split(|&c| c == 0)
@@ -452,20 +502,9 @@ pub mod lmdb {
         let &table = tables.get(b"GuidToPath".as_slice())?;
         let mut list = Vec::new();
         db.walk(table, 0, &mut list)?;
-        let mut out = HashMap::with_capacity(list.len());
-        for (k, _, v) in list {
-            if k.len() != 16 {
-                continue;
-            }
-            let rel = c_string(&v);
-            let path = roots
-                .iter()
-                .find(|(l, _)| rel.len() > l.len() && rel.starts_with(l.as_str()) && rel.as_bytes()[l.len()] == b'/')
-                .map(|(l, p)| p.join(&rel[l.len() + 1..]))
-                .unwrap_or_else(|| project.join(&rel));
-            out.insert(guid_hex(&k), path);
-        }
-        Some(out)
+        let at = |v: &[u8]| v.as_ptr() as usize - bytes.as_ptr() as usize;
+        let names = list.into_iter().filter_map(|(k, _, v)| Some((<[u8; 16]>::try_from(k).ok()?, (at(v), v.len())))).collect();
+        Some((names, roots))
     }
 
     #[cfg(test)]
@@ -474,6 +513,8 @@ pub mod lmdb {
         fn guids_read_as_meta_files_write_them() {
             let raw = [0x19u8, 0x1b, 0x00, 0xbe, 0xb3, 0x3c, 0x02, 0x48, 0xa3, 0xb1, 0x2a, 0xc0, 0x83, 0xe0, 0x3a, 0x2a];
             assert_eq!(super::guid_hex(&raw), "91b100eb3bc320843a1ba20c380ea3a2");
+            assert_eq!(super::guid_key("91b100eb3bc320843a1ba20c380ea3a2"), Some(raw));
+            assert!(super::guid_key("91b100eb3bc320843a1ba20c380ea3a").is_none() && super::guid_key("X1b100eb3bc320843a1ba20c380ea3a2").is_none());
             assert!(super::tables(&[0u8; 100]).is_none());
             assert!(super::tables(&vec![0xffu8; 70000]).is_none());
         }

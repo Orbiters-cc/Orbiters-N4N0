@@ -15,12 +15,17 @@ fn load_with(shader: &str, textures: &[(&str, &str)], floats: &str, colors: &str
 
 /// The same with a shader's file that says its version and declares these numbers (`_Name = its default`).
 fn load_by(shader: &str, says: &str, textures: &[(&str, &str)], floats: &str, colors: &str) -> Character {
+    let (_d, s) = project_by(shader, says, textures, floats, colors);
+    Character::clone(&load(&s, &Limits::default()).unwrap())
+}
+
+pub(super) fn project_by(shader: &str, says: &str, textures: &[(&str, &str)], floats: &str, colors: &str) -> (tempfile::TempDir, Source) {
     let maps: String = textures
         .iter()
         .map(|(k, g)| format!("    - {k}:\n        m_Texture: {{fileID: 2800000, guid: {}}}\n        m_Scale: {{x: 1, y: 1}}\n        m_Offset: {{x: 0, y: 0}}\n", g.repeat(32)))
         .collect();
     let lines = |t: &str, sep: char| t.split(sep).filter(|v| !v.trim().is_empty()).map(|v| format!("    - {}\n", v.trim())).collect::<String>();
-    let (_d, s) = material_fixture(shader, &format!("    m_TexEnvs:\n{maps}    m_Floats:\n{}    m_Colors:\n{}", lines(floats, ','), lines(colors, ';')));
+    let (d, s) = material_fixture(shader, &format!("    m_TexEnvs:\n{maps}    m_Floats:\n{}    m_Colors:\n{}", lines(floats, ','), lines(colors, ';')));
     let dir = s.project.join("Assets");
     if let Some((version, numbers)) = says.split_once(':') {
         let numbers: String = numbers.split(',').filter_map(|n| n.split_once('=')).map(|(n, v)| format!("    [ThryToggleUI(true)] {} (\"<size=13><b>A number (0, 1)</b></size>--{{offset:1}}\", Range(0, 1)) = {}\n", n.trim(), v.trim())).collect();
@@ -42,7 +47,7 @@ fn load_by(shader: &str, says: &str, textures: &[(&str, &str)], floats: &str, co
     let film = film.replace("Format: 96", "Format: 109").replace("data: 16", "data: 32").replace("000000000000000045fe000000005050", fine);
     fs::write(dir.join("PA.asset"), film).unwrap();
     fs::write(dir.join("PA.asset.meta"), format!("guid: {}\n", "a".repeat(32))).unwrap();
-    Character::clone(&load(&s, &Limits::default()).unwrap())
+    (d, s)
 }
 
 fn close(a: [u8; 3], b: [u8; 4]) -> bool {

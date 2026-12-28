@@ -13,6 +13,11 @@ harness = false
 required-features = ["character-proof"]
 
 [[example]]
+name = "character_load"
+harness = false
+required-features = ["character-proof"]
+
+[[example]]
 name = "character_survey"
 harness = false
 required-features = ["character-proof"]

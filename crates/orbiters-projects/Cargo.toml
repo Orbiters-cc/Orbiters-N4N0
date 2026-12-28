@@ -12,6 +12,11 @@ name = "character_proof"
 harness = false
 required-features = ["character-proof"]
 
+[[example]]
+name = "character_survey"
+harness = false
+required-features = ["character-proof"]
+
 [dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "dx12", "vulkan", "metal", "wgsl"], optional = true }
 pollster = { workspace = true, optional = true }

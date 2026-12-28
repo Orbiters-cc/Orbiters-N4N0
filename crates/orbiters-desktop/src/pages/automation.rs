@@ -17,6 +17,7 @@ pub mod look;
 pub mod osc;
 mod osc_editor;
 mod osc_fields;
+mod own_fields;
 pub mod play;
 pub mod share;
 pub mod store;

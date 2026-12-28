@@ -256,6 +256,12 @@ pub fn backgrounds_dir() -> PathBuf {
     local_data_root().join("Desktop").join("Backgrounds")
 }
 
+/// The sounds a person chose for their automations to play, kept here as what they play (`own_sounds` of the desktop app): theirs,
+/// not something to make again.
+pub fn sounds_dir() -> PathBuf {
+    local_data_root().join("Desktop").join("Sounds")
+}
+
 /// Speech models N4N0 downloads when the person asks for them.
 pub fn models_dir() -> PathBuf {
     local_data_root().join("Models")

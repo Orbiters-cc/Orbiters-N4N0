@@ -248,6 +248,41 @@ pub fn play(cue: Cue, volume: f32) {
     });
 }
 
+/// What a notification plays: one of ours, or a sound of the person's own kept on this computer ([`crate::own_sounds`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Played {
+    Cue(Cue),
+    File(std::path::PathBuf),
+}
+
+impl Played {
+    /// The one whose rules it goes by.
+    pub fn cue(&self) -> Cue {
+        match self {
+            Played::Cue(cue) => *cue,
+            Played::File(_) => Cue::Other,
+        }
+    }
+
+    fn play(self, volume: f32) {
+        match self {
+            Played::Cue(cue) => play(cue, volume),
+            Played::File(path) => play_file(path, volume),
+        }
+    }
+}
+
+/// The sound kept at `path`, on a thread of its own; never in a test.
+fn play_file(path: std::path::PathBuf, volume: f32) {
+    if cfg!(test) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("notify-sound".into()).spawn(move || match crate::own_sounds::read(&path) {
+        Ok(sound) => player().output.play(&Arc::new(sound.louder(20.0 * (volume.clamp(0.01, 1.0) as f64).log10()))),
+        Err(e) => orbiters_core::log_warn!("a sound of the person's own did not play: {e:#}"), // i18n: not shown (the log)
+    });
+}
+
 /// N4N0's microphone opened (`open`) or closed (batch 1228 N3): a short tick, higher when it opens, whatever started it, so
 /// the person hears that N4N0 listens with their eyes elsewhere. The sounds' own switch and volume (Settings › Sounds), and no
 /// other rule: like a send, it answers the person's own act. Never in a test.
@@ -280,6 +315,11 @@ impl super::Controller {
     /// `cue` happened (about `person`, when it came from someone): played and shown as a bottom-right desktop
     /// notification card if the rules let it (see the module). Returns whether it fired.
     pub(super) fn notify_sound_with(&self, cue: Cue, person: Option<&str>, notice: DesktopNotice) -> bool {
+        self.notify_played(Played::Cue(cue), cue, person, notice)
+    }
+
+    /// The same, with a sound of the person's own in `cue`'s place.
+    pub(super) fn notify_played(&self, sound: Played, cue: Cue, person: Option<&str>, notice: DesktopNotice) -> bool {
         let snap = self.view();
         let settings = snap.settings.sounds.clone();
         let quiet = Quiet {
@@ -292,7 +332,7 @@ impl super::Controller {
         if allowed(cue, &settings, quiet, looked_at, last.map(|t| t.elapsed())) {
             *last = Some(Instant::now());
             drop(last);
-            play(cue, settings.volume);
+            sound.play(settings.volume);
             desktop_notify::push(notice);
             true
         } else {
@@ -302,13 +342,23 @@ impl super::Controller {
 
     /// `cue` alone, by the same rules, with nothing shown (a flow that only plays a sound).
     pub(super) fn notify_sound_alone(&self, cue: Cue) {
+        self.notify_alone(Played::Cue(cue));
+    }
+
+    /// The same of a sound of the person's own.
+    pub(super) fn notify_file_alone(&self, path: std::path::PathBuf) {
+        self.notify_alone(Played::File(path));
+    }
+
+    fn notify_alone(&self, sound: Played) {
+        let cue = sound.cue();
         let snap = self.view();
         let settings = snap.settings.sounds.clone();
         let quiet = Quiet { windows: windows_quiet(), vrchat_busy: snap.launcher.me.as_ref().is_some_and(|me| me.status == orbiters_core::launcher::Status::Busy) };
         let mut last = LAST.locked();
         if allowed(cue, &settings, quiet, false, last.map(|t| t.elapsed())) {
             *last = Some(Instant::now());
-            play(cue, settings.volume);
+            sound.play(settings.volume);
         }
     }
 

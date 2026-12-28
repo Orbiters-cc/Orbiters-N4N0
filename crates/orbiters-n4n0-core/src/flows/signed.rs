@@ -46,7 +46,7 @@ impl Step {
             Step::Invite | Step::Bring { .. } | Step::AskInvite { .. } | Step::Answer { .. } => true,
             // Put on by VRChat's website.
             Step::Avatar { .. } => true,
-            Step::Tell { .. } | Step::Sound { .. } | Step::Music { .. } | Step::Wait { .. } | Step::Until { .. } | Step::Loop { .. } | Step::If { .. } | Step::Stop | Step::Group { .. } | Step::Switch { .. } => false,
+            Step::Tell { .. } | Step::Sound { .. } | Step::SoundFile { .. } | Step::Music { .. } | Step::Wait { .. } | Step::Until { .. } | Step::Loop { .. } | Step::If { .. } | Step::Stop | Step::Group { .. } | Step::Switch { .. } => false,
             // Said to the game on this computer.
             Step::State { .. } | Step::Picture | Step::Parameter { .. } | Step::Osc { .. } | Step::Close => false,
             // Another account's, or a channel's address.

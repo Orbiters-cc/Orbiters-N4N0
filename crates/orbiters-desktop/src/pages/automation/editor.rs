@@ -11,6 +11,7 @@ use super::draw::{self, Tint, TILE};
 use super::learn::Ear;
 use super::feel_fields;
 use super::osc_fields;
+use super::own_fields;
 use crate::automations_view::{Address, Command, Old};
 use crate::controller::friend_watch;
 use crate::controller::vrchat_data::{Request, Response as Answer, Scope};
@@ -167,7 +168,8 @@ pub struct Editor {
     search: String,
     /// The worlds the person was in, the last one first, read from their history once a block asks.
     worlds: Option<Arc<Mutex<Vec<Person>>>>,
-    /// The world of the link that was pasted last: its id, and what VRChat says of it (none: nothing yet; none in it: no such world).
+    /// The world of the link, or the avatar of the ID, that was pasted last: its id, and what VRChat says of it (none: nothing yet; none in
+    /// it: no such one).
     linked: Option<(String, Arc<Mutex<Option<Option<Person>>>>)>,
     /// The account's favourite avatars, asked for once a block needs them.
     favourites: Option<crate::avatar_gun_picker::Store>,
@@ -183,6 +185,8 @@ pub struct Editor {
     channel: Option<(String, String, bool)>,
     /// The channel added last: on its way to where it is kept.
     added: String,
+    /// A sound of the person's own being chosen.
+    sound: own_fields::Choosing,
     /// The next control drawn in what just opened takes the keyboard (it was opened by a key).
     by_key: bool,
 }
@@ -355,6 +359,7 @@ pub(super) fn step_bits(step: &Step) -> Vec<Bit> {
             vec![Bit::Words(draw::tell_name().into()), Bit::Value(Field::Value, said)]
         }
         Step::Sound { sound } => vec![Bit::Words(tr("Play a sound").into()), Bit::Value(Field::Value, sound.name().into())],
+        Step::SoundFile { sound } => vec![Bit::Words(tr("Play a sound").into()), chosen(&sound.name)],
         Step::Status { status } => vec![Bit::Words(tr("Set my status to").into()), Bit::Value(Field::Value, automations::status_name(*status).into())],
         Step::Invite => vec![Bit::Words(tr("Invite them here").into())],
         Step::Picture => vec![Bit::Words(tr("Take a picture").into())],
@@ -764,6 +769,7 @@ impl Editor {
             ear: Ear::default(),
             channel: None,
             added: String::new(),
+            sound: Default::default(),
             by_key: false,
         }
     }
@@ -958,7 +964,7 @@ impl Editor {
             }
             Do::Step(key, step) => {
                 // What is told, and which sound, is well as it is; the rest is asked for.
-                let asks = !matches!(step, Step::Tell { .. } | Step::Sound { .. } | Step::Invite | Step::Picture | Step::StatusAsked | Step::Close);
+                let asks = !matches!(step, Step::Tell { .. } | Step::Sound { .. } | Step::SoundFile { .. } | Step::Invite | Step::Picture | Step::StatusAsked | Step::Close);
                 match (self.steps.iter().position(|k| *k == key), self.elses.iter().position(|k| *k == key)) {
                     (Some(i), _) => self.flow.steps[i] = step,
                     (None, Some(i)) => self.flow.otherwise[i] = step,
@@ -1737,27 +1743,26 @@ impl Editor {
                     osc_fields::step(ui, cx, &mut self.times, key, &mut step, self.flow.start.brings());
                     return self.put(slot, step);
                 }
-                let avatars = matches!(self.step(slot), Some(Step::Avatar { .. })).then(|| self.avatars(ui.ctx(), cx));
+                if let Some(mut step) = self.step(slot).filter(|s| matches!(s, Step::Sound { .. } | Step::SoundFile { .. })).cloned() {
+                    own_fields::sounds(ui, &mut self.sound, key, &mut step);
+                    return self.put(slot, step);
+                }
+                let worn = match self.step(slot) { Some(Step::Avatar { avatar }) => Some(avatar.clone()), _ => None };
+                let avatars = worn.map(|a| self.avatars(ui.ctx(), cx, &[a])).unwrap_or_default();
+                let no_avatar = own_fields::no_avatar(&self.search);
                 let parameters = matches!(self.step(slot), Some(Step::Parameter { .. })).then(|| self.parameters(cx));
                 let switches = self.switches(cx, slot);
                 let step = match slot { Slot::Step(i) => self.flow.steps.get_mut(i), Slot::Else(i) => self.flow.otherwise.get_mut(i), _ => None };
                 let Some(step) = step else { return };
                 match step {
                     Step::Wait { seconds } => {
-                        let mut all = vec![5u32, 10, 30, 60, 120, 300, 600, 900, 1_800, 3_600];
-                        if !all.contains(seconds) {
-                            all.push(*seconds);
-                            all.sort_unstable();
-                        }
-                        let names: Vec<String> = all.iter().map(|s| flows::lasts(*s)).collect();
-                        let chips = all.iter().zip(&names).map(|(s, n)| Chip::new(n).selected(s == seconds).id_salt(("flow-wait", *s))).collect();
-                        if let Some(at) = chips_row(ui, chips) {
-                            *seconds = all[at];
+                        if own_fields::wait(ui, &mut self.times, key, seconds) {
                             acts.push(Do::Close);
                         }
                     }
                     Step::Avatar { avatar } => {
-                        one(ui, "flow-avatar", avatar, &mut self.search, &avatars.unwrap_or_default(), icons::PERSON_ARMS_SPREAD, tr("Find one of your avatars"), tr("Neither worn now nor in your favourites"));
+                        one(ui, "flow-avatar", avatar, &mut self.search, &avatars, icons::PERSON_ARMS_SPREAD, own_fields::find_avatar(), no_avatar);
+                        own_fields::named(std::slice::from_mut(avatar), &avatars);
                     }
                     Step::State { state } => {
                         let all: Vec<Person> = cx.snap.n4n0.states.avatars.iter().flat_map(|a| a.states.iter().map(move |s| (a, s))).map(|(a, s)| Person::new(&s.id, &a.name.as_ref().filter(|_| !a.worn).map_or_else(|| s.name.clone(), |n| tr!("{state} · {avatar}", state = s.name, avatar = n)))).collect();
@@ -1812,12 +1817,6 @@ impl Editor {
                         ui.add_space(10.0);
                         blanks_row(ui, text, friend, came, flows::TEXT_MOST);
                     }
-                    Step::Sound { sound } => {
-                        let chips = Sound::ALL.iter().map(|s| Chip::new(s.name()).icon(icons::SPEAKER_HIGH).selected(s == sound).id_salt(("flow-sound", s.name()))).collect();
-                        if let Some(at) = chips_row(ui, chips) {
-                            *sound = Sound::ALL[at];
-                        }
-                    }
                     Step::Status { status } => {
                         let chips = draw::statuses().iter().map(|(s, name, color)| Chip::new(name).icon(icons::CIRCLE).tone(*color).selected(s == status).id_salt(("flow-set-status", *name))).collect();
                         if let Some(at) = chips_row(ui, chips) {
@@ -1838,7 +1837,8 @@ impl Editor {
         let me = cx.snap.launcher.me.as_ref().map(|m| m.id.clone()).unwrap_or_default();
         let worlds = matches!(check, Check::More(More::World { .. })).then(|| self.worlds(ui.ctx(), cx));
         let no_world = self.no_world();
-        let avatars = matches!(check, Check::More(More::Avatar { .. })).then(|| self.avatars(ui.ctx(), cx));
+        let avatars = match &*check { Check::More(More::Avatar { avatars, .. }) => self.avatars(ui.ctx(), cx, avatars), _ => Vec::new() };
+        let no_avatar = own_fields::no_avatar(&self.search);
         let switches = self.switches(cx, slot);
         match check {
             Check::Later(_) => {}
@@ -1887,7 +1887,8 @@ impl Editor {
             Check::More(More::Avatar { avatars: chosen, not }) => {
                 yes_or_not(ui, not, tr("One of these"), tr("None of these"));
                 ui.add_space(12.0);
-                pick(ui, "flow-avatars", chosen, &mut self.search, &avatars.unwrap_or_default(), icons::PERSON_ARMS_SPREAD, tr("Find one of your avatars"), tr("Neither worn now nor in your favourites"));
+                pick(ui, "flow-avatars", chosen, &mut self.search, &avatars, icons::PERSON_ARMS_SPREAD, own_fields::find_avatar(), no_avatar);
+                own_fields::named(chosen, &avatars);
             }
             Check::More(More::Access { any_of }) => {
                 let chips = flows::ACCESS.iter().map(|a| Chip::new(flows::access_name(*a)).selected(any_of.contains(a)).id_salt(("flow-access", *a as u8))).collect();
@@ -2500,8 +2501,9 @@ impl Editor {
         all.into_iter().map(|n| (n.clone(), st.switches.contains(&n))).collect()
     }
 
-    /// The avatars a check may name: the one worn, those with states in N4N0, the favourites.
-    fn avatars(&mut self, ctx: &egui::Context, cx: &Cx) -> Vec<Person> {
+    /// The avatars a block may name: the one worn, those with states in N4N0, the favourites, and the one whose ID was pasted, by its name
+    /// once VRChat said it and by that ID until then. `chosen`: one of them that still goes by its ID is asked for too.
+    fn avatars(&mut self, ctx: &egui::Context, cx: &Cx, chosen: &[Person]) -> Vec<Person> {
         let store = self.favourites.get_or_insert_with(Default::default);
         store.follow(Some(cx.ctl), cx.snap);
         if *store.stage() == crate::avatar_gun_picker::Stage::Loading || store.groups().iter().any(|g| g.avatars.is_none() && g.error.is_none()) {
@@ -2522,6 +2524,10 @@ impl Editor {
         }
         for a in store.groups().iter().filter_map(|g| g.avatars.as_ref()).flatten() {
             add(&a.id, &a.name);
+        }
+        let pasted = own_fields::avatar_in(&self.search).or_else(|| chosen.iter().find(|p| p.name == p.id).and_then(|p| own_fields::avatar_in(&p.id)));
+        if let Some(id) = pasted.filter(|id| !all.iter().any(|p| p.id == *id)).map(str::to_string) {
+            all.push(self.linked(ctx, cx, &id).unwrap_or_else(|| Person::new(&id, &id)));
         }
         all
     }
@@ -2557,16 +2563,18 @@ impl Editor {
         all
     }
 
-    /// The world a pasted link is of, by its name; none: not known yet, or there is none. VRChat is asked once.
+    /// The world a pasted link is of, or the avatar of an ID, by its name; none: not known yet, or there is none. VRChat is asked once.
     fn linked(&mut self, ctx: &egui::Context, cx: &Cx, id: &str) -> Option<Person> {
         if self.linked.as_ref().is_none_or(|l| l.0 != id) {
             let found: Arc<Mutex<Option<Option<Person>>>> = Arc::default();
             let scope = Scope::of(cx.snap);
             if scope.signed_in() {
                 let (to, ctx, ctl, world) = (found.clone(), ctx.clone(), cx.ctl.clone(), id.to_string());
-                let _ = std::thread::Builder::new().name("flow-linked-world".into()).spawn(move || {
-                    let named = match ctl.vrchat_data(scope, Request::WorldDetails { world: world.clone() }) {
+                let _ = std::thread::Builder::new().name("flow-linked".into()).spawn(move || {
+                    let asked = if world.starts_with("avtr_") { Request::AvatarCard { id: world.clone() } } else { Request::WorldDetails { world: world.clone() } };
+                    let named = match ctl.vrchat_data(scope, asked) {
                         Ok(Answer::WorldDetails(w)) if !w.name.trim().is_empty() => Some(Person::new(&world, w.name.trim())),
+                        Ok(Answer::AvatarCard(Some(a))) if !a.name.trim().is_empty() => Some(Person::new(&world, a.name.trim())),
                         _ => None,
                     };
                     *to.locked() = Some(named);
@@ -2788,7 +2796,7 @@ pub(super) fn choices(ui: &mut Ui, choices: &[&Choice], columns: usize, current:
 fn on_says(flow: &Flow) -> &'static str {
     if !flow.on {
         tr("Off")
-    } else if flow.all_steps().all(|s| matches!(s, Step::Tell { .. } | Step::Sound { .. })) {
+    } else if flow.all_steps().all(|s| matches!(s, Step::Tell { .. } | Step::Sound { .. } | Step::SoundFile { .. })) {
         tr("On. It tells you, and does nothing else.")
     } else {
         tr("On. Only you notice what it does.")

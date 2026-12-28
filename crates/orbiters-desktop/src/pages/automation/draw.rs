@@ -89,7 +89,7 @@ pub fn step_glyph(step: &Step) -> &'static str {
         // A Mac has no headset: it is told by a notification.
         Step::Tell { .. } if cfg!(target_os = "macos") => icons::BELL,
         Step::Tell { .. } => icons::VIRTUAL_REALITY,
-        Step::Sound { .. } => icons::SPEAKER_HIGH,
+        Step::Sound { .. } | Step::SoundFile { .. } => icons::SPEAKER_HIGH,
         Step::Status { .. } | Step::StatusAsked => icons::PERSON,
         Step::Invite => icons::DOOR_OPEN,
         Step::Wait { .. } => icons::HOURGLASS_MEDIUM,

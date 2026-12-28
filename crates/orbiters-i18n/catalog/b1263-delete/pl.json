@@ -1,0 +1,11 @@
+{
+  "Delete the selected": "Usuń zaznaczone",
+  "Delete the {count} selected?": "Usunąć zaznaczone: {count}?",
+  "Delete this picture?": "Usunąć to zdjęcie?",
+  "Delete this 3D capture?": "Usunąć to przechwycenie 3D?",
+  "Moves them to the Recycle Bin.": "Przenosi je do Kosza.",
+  "Moves them to the Trash.": "Przenosi je do Kosza.",
+  "What is on Orbiters stays there.": "To, co jest na Orbiters, tam zostaje.",
+  "{name} was not deleted: {error}": "Nie usunięto {name}: {error}",
+  "Moved to the {bin}": "Przeniesiono: {bin}"
+}

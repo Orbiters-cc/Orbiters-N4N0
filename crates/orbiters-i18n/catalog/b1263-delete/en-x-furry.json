@@ -1,0 +1,11 @@
+{
+  "Delete the selected": "Delete the selected",
+  "Delete the {count} selected?": "Delete the {count} selected?",
+  "Delete this picture?": "Delete this picture?",
+  "Delete this 3D capture?": "Delete this 3D capture?",
+  "Moves them to the Recycle Bin.": "Moves them to the Recycle Bin.",
+  "Moves them to the Trash.": "Moves them to the Trash.",
+  "What is on Orbiters stays there.": "What is on Orbiters stays there.",
+  "{name} was not deleted: {error}": "{name} was not deleted: {error}",
+  "Moved to the {bin}": "Moved to the {bin}"
+}

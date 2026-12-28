@@ -1,0 +1,11 @@
+{
+  "Delete the selected": "删除所选项",
+  "Delete the {count} selected?": "要删除所选的 {count} 项吗?",
+  "Delete this picture?": "要删除这张照片吗?",
+  "Delete this 3D capture?": "要删除这个 3D 捕捉吗?",
+  "Moves them to the Recycle Bin.": "将它们移到回收站。",
+  "Moves them to the Trash.": "将它们移到废纸篓。",
+  "What is on Orbiters stays there.": "Orbiters 上的内容会保留。",
+  "{name} was not deleted: {error}": "{name} 未删除:{error}",
+  "Moved to the {bin}": "已移到{bin}"
+}

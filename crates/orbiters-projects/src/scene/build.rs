@@ -797,8 +797,10 @@ pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_name
                 // A model's own material as its import made it, its properties read as a `.mat` file's.
                 if let Some(a) = loader.artifact(guid, &path, prefab::only_unity_reads(&ext)) {
                     if let Ok(v) = a.object(r.file_id, 21) {
-                        let (name, shader, props) = material::props_of(&v);
+                        let (name, shader, mut props) = material::props_of(&v);
+                        let of = shader.as_ref().and_then(|s| s.guid.clone());
                         let shader_name = shader_name_of(loader, shader, shader_names);
+                        props.says = of.and_then(|g| loader.says.get(&g).cloned());
                         return Ok(look_of(loader, &name, &shader_name, &props));
                     }
                 }
@@ -821,9 +823,11 @@ pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_name
 fn mat_file(loader: &mut Loader, path: &Path, shader_names: &mut HashMap<String, String>) -> anyhow::Result<Look> {
     let text = std::fs::read_to_string(path).with_context(|| tr!("reading {name}", name = prefab::rel(loader.assets, path)))?;
     loader.files.push(path.to_path_buf());
-    let (name, shader, props) =
+    let (name, shader, mut props) =
         material::props(&text).with_context(|| tr!("{name} is not a material Unity saved as text", name = prefab::rel(loader.assets, path)))?;
+    let of = shader.as_ref().and_then(|s| s.guid.clone());
     let shader_name = shader_name_of(loader, shader, shader_names);
+    props.says = of.and_then(|g| loader.says.get(&g).cloned());
     Ok(look_of(loader, &name, &shader_name, &props))
 }
 
@@ -857,6 +861,14 @@ fn shader_name_of(loader: &mut Loader, shader: Option<super::yaml::Ref>, shader_
                                 let n = file.read(&mut head).ok()?;
                                 let text = String::from_utf8_lossy(&head[..n]);
                                 let name = material::shader_name(&text);
+                                if loader.character && name.as_ref().is_some_and(|n| n.contains("poiyomi")) {
+                                    // Its version and what it declares, which its properties alone do not tell.
+                                    let mut whole = head[..n].to_vec();
+                                    let _ = (&mut file).take(3 << 20).read_to_end(&mut whole);
+                                    if let Some(says) = material::Says::read(&String::from_utf8_lossy(&whole)) {
+                                        loader.says.insert(g.clone(), std::sync::Arc::new(says));
+                                    }
+                                }
                                 if let Some(name) = name.as_ref().filter(|n| loader.character && !n.contains("poiyomi") && !n.contains("liltoon")) {
                                     let mut whole = String::from_utf8_lossy(&head[..n]).into_owned();
                                     if n == head.len() {

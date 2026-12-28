@@ -377,7 +377,11 @@ fn every_setting_of_the_registry_is_drawn_where_it_says() {
                         if drawn(&h, e) {
                             wrong.push(format!("dependencies {state}: {} is drawn while {when:?}", e.id));
                         }
-                        let parent = registry::entry(needs.parent).expect("its parent is an entry");
+                        let mut parent = registry::entry(needs.parent).expect("its parent is an entry");
+                        // (One that is hidden itself is shown by its own parent: the first of the chain that shows.)
+                        while let Some((above, _)) = super::hidden_by(parent, &h.snap) {
+                            parent = registry::entry(above.parent).expect("its parent is an entry");
+                        }
                         if parent.group != e.group || !drawn(&h, parent) {
                             wrong.push(format!("dependencies {state}: {} is hidden, and {} that shows it is not drawn beside it", e.id, parent.id));
                         }

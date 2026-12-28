@@ -29,6 +29,7 @@ pub mod boop_picker;
 pub mod friend_note;
 pub mod pick_field;
 pub(crate) mod grown;
+pub(crate) mod logo_menu;
 pub mod vrchat_sign_in;
 pub mod friend_alerts;
 pub mod copy_menu;

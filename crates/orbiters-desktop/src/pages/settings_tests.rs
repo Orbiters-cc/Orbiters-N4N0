@@ -1463,6 +1463,8 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("launcher/vr_start.rs"),
         // VRChat's sign-in, one form here and in place (batch 1260).
         include_str!("vrchat_sign_in.rs"),
+        // The names of the logo's animations, on its button (batch 1261).
+        include_str!("../../../orbiters-ui/src/n4n0_logo/duos.rs"),
     ]
     .concat();
     let named = ENTRIES.iter().flat_map(|e| e.controls.iter().copied()).chain(registry::ACTIONS.iter().map(|(_, k)| *k));

@@ -75,6 +75,7 @@ mod b1260_quick;
 mod b1260_people;
 mod b1260_avatar;
 mod b1260_wear;
+mod b1261_logo;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -3794,6 +3795,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1260_avatar::append(&mut scenarios);
     // Batch 1260: an avatar put on with no VRChat sign-in.
     b1260_wear::append(&mut scenarios);
+    // Batch 1261: the N4N0 mark's animations.
+    b1261_logo::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4025,7 +4028,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(scale), focused: Some(true), ..Default::default() });
         // A scene that shows a tooltip (`-tooltip`): the pointer comes once and stays still, as a hand on a mouse does; sent
         // again each frame, egui takes it for a move and never opens the tooltip.
-        let there = b1260_avatar::pointer(&ctx, &mut app, sc.name).or(sc.pointer);
+        let there = b1260_avatar::pointer(&ctx, &mut app, sc.name).or_else(|| b1261_logo::pointer(&ctx, sc.name, f)).or(sc.pointer);
         if let Some(p) = there.filter(|_| f == 0 || !sc.name.ends_with("-tooltip")) {
             input.events.push(Event::PointerMoved(p));
         }
@@ -4178,6 +4181,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1260_people::stage(&ctx, &mut app, sc.name, f);
         b1246_automations::stage(&ctx, &mut app, sc, f);
         b1239_toasts::stage(&ctx, &mut app, sc.name, f);
+        b1261_logo::stage(&mut app, sc.name, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);
@@ -4211,7 +4215,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         // Batch 1260: a "Sign in" or the Explorer points pressed where they were drawn.
-        if let Some(p) = b1260_people::press(&ctx, sc.name, f) {
+        if let Some(p) = b1260_people::press(&ctx, sc.name, f).or_else(|| b1261_logo::press(&ctx, sc.name, f)) {
             input.events.push(Event::PointerMoved(p));
             input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
             release = Some(p);

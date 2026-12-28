@@ -154,6 +154,29 @@ pub enum WindowTheme {
     Ascii,
 }
 
+/// How the N4N0 mark appears, and answers the pointer (batch 1261; drawn by `orbiters_ui::n4n0_logo`, by the same ids).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogoAnimation {
+    Departures,
+    CityBlock,
+    InOneGo,
+    #[default]
+    Typed,
+}
+
+impl LogoAnimation {
+    /// As it is written.
+    pub const fn id(self) -> &'static str {
+        match self {
+            LogoAnimation::Departures => "departures",
+            LogoAnimation::CityBlock => "city_block",
+            LogoAnimation::InOneGo => "in_one_go",
+            LogoAnimation::Typed => "typed",
+        }
+    }
+}
+
 /// The corners of what the window draws, by the website's ids (`CornerStylePicker.jsx`). The window's own have been the
 /// website's squircles all along, so that is what they are unless others are chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +258,8 @@ pub struct AppearanceSettings {
     pub frames: Option<Fill>,
     /// What glass is like, where one of the two is of it (batch 1260).
     pub glass: GlassLook,
+    /// The N4N0 mark's animation (batch 1261), `None` until chosen: read it by [`Self::logo`].
+    pub logo: Option<LogoAnimation>,
 }
 
 /// What glass is like, each in percent of what it is by itself ([`GlassLook::USUAL`]). Words are readable on it whatever is chosen
@@ -402,6 +427,7 @@ impl Default for AppearanceSettings {
             elements: None,
             frames: None,
             glass: GlassLook::USUAL,
+            logo: None,
         }
     }
 }
@@ -426,6 +452,10 @@ impl AppearanceSettings {
 
     pub fn retro_pictures(&self) -> bool {
         self.retro_pictures.unwrap_or(false)
+    }
+
+    pub fn logo(&self) -> LogoAnimation {
+        self.logo.unwrap_or_default()
     }
 
     pub fn corners(&self) -> Corners {
@@ -464,6 +494,7 @@ impl AppearanceSettings {
             custom: self.custom,
             retro_color: self.retro_color,
             retro_pictures: self.retro_pictures,
+            logo: self.logo,
             ..Self::default()
         };
     }
@@ -612,6 +643,27 @@ mod tests {
         assert!(mine.appearance.has_glass() && !mine.appearance.is_orbiters());
         mine.appearance.reset();
         assert!(mine.appearance.is_orbiters());
+    }
+
+    /// Batch 1261: Typed until another is chosen and for one this version does not know; a choice is written by its id, and is no part of
+    /// the colours and shapes a reset puts back.
+    #[test]
+    fn the_logo_is_typed_until_another_is_chosen() {
+        let read = |json: &str| crate::json_lenient::<crate::settings::Settings>(json);
+        let (old, dropped) = read(r#"{ "appearance": { "version": 2 } }"#);
+        assert!(dropped.is_empty());
+        assert_eq!((old.appearance.logo, old.appearance.logo()), (None, LogoAnimation::Typed));
+        let (newer, dropped) = read(r#"{ "appearance": { "logo": "origami", "frames": "plain" } }"#);
+        assert_eq!((newer.appearance.logo(), newer.appearance.frames, dropped.len()), (LogoAnimation::Typed, Some(Fill::Plain), 1));
+        for logo in [LogoAnimation::Departures, LogoAnimation::CityBlock, LogoAnimation::InOneGo, LogoAnimation::Typed] {
+            let mut a = AppearanceSettings { logo: Some(logo), ..Default::default() };
+            let text = serde_json::to_string(&a).unwrap();
+            assert!(text.contains(&format!(r#""logo":"{}""#, logo.id())), "{text}");
+            assert_eq!(serde_json::from_str::<AppearanceSettings>(&text).unwrap(), a);
+            assert!(a.is_orbiters());
+            a.reset();
+            assert_eq!(a.logo(), logo);
+        }
     }
 
     #[test]

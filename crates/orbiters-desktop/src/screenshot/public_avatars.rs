@@ -149,7 +149,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             "public-avatars-worn" => s.public_avatars.equip = equip(EquipState::Worn),
             "public-avatars-other-account" => s.public_avatars.equip = equip(EquipState::Failed(Why::OtherAccount)),
             "public-avatars-not-running" => s.vrchat.running = false,
-            // (With VRChat closed the sign-in is asked for; in the game OSC does: the `b1260-wear` scenes.)
+            // (With VRChat closed the sign-in is asked for; in the game OSC does: the `osc-wear-*` scenes.)
             "public-avatars-signed-out" | "public-avatars-signed-out-picked" => (s.vrchat_login.user, s.vrchat.running) = (None, false),
             "public-avatars-not-running-several" => {
                 s.vrchat.running = false;

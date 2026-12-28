@@ -1,4 +1,4 @@
-//! `b1260-wear-*` scenes (batch 1260): nobody signed in to VRChat here while it plays, so that an avatar is put on over OSC alone: under
+//! `osc-wear-*` scenes (batch 1260): nobody signed in to VRChat here while it plays, so that an avatar is put on over OSC alone: under
 //! Home's Wearing, and in Public Avatars, why VRChat did not switch (its OSC off, known to be on, not known). Made-up avatars only.
 
 use super::{b1252_home, public_avatars, Page, Scenario};
@@ -6,11 +6,11 @@ use crate::app::App;
 use crate::controller::public_avatars::{Equip, EquipState, Why};
 use crate::osc_off::OscOff;
 
-const HOME: [&str; 3] = ["b1260-wear-osc-off", "b1260-wear-not-followed", "b1260-wear-not-known"];
-const PUBLIC: [&str; 4] = ["b1260-wear-public", "b1260-wear-public-osc-off", "b1260-wear-public-not-followed", "b1260-wear-public-not-known"];
+const HOME: [&str; 3] = ["osc-wear-osc-off", "osc-wear-not-followed", "osc-wear-not-known"];
+const PUBLIC: [&str; 4] = ["osc-wear-public", "osc-wear-public-osc-off", "osc-wear-public-not-followed", "osc-wear-public-not-known"];
 
 fn why(name: &str) -> Option<Why> {
-    match name.trim_start_matches("b1260-wear-").trim_start_matches("public-") {
+    match name.trim_start_matches("osc-wear-").trim_start_matches("public-") {
         "osc-off" => Some(Why::OscOff(OscOff::Vrchat)),
         "not-followed" => Some(Why::NotFollowedByOsc { heard: true, sign_in: true }),
         "not-known" => Some(Why::NotFollowedByOsc { heard: false, sign_in: true }),

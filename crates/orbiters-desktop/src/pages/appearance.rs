@@ -101,7 +101,11 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
     let reduced = draft.reduce_motion;
     let orbit = &mut draft.orbit;
     let a = &mut draft.appearance;
-    card(ui, 1, looks::THEME, icons::SPARKLE, tr("How everything in the window is drawn"), &mut |ui| changed |= looks::theme_card(ui, &mut state.looks, a));
+    card(ui, 1, looks::THEME, icons::SPARKLE, tr("How everything in the window is drawn"), &mut |ui| {
+        changed |= looks::theme_card(ui, &mut state.looks, a);
+        widgets::separator(ui);
+        logo_row(ui, a);
+    });
     // Retro has its colours, letters and ground of its own. The panels beside VRChat's menus keep these ([`looks::needs_look`]), and the
     // window has them back with Normal.
     // Pixel art and ASCII are drawn in the person's own colours, ASCII in letters of its own.
@@ -139,6 +143,21 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
         changed = true;
     }
     changed
+}
+
+/// The mark's animation: its grid, as pressing the mark in the sidebar opens it (it keeps what is chosen itself).
+fn logo_row(ui: &mut Ui, a: &AppearanceSettings) {
+    use super::logo_menu::{ask, chosen, ABOUT, TITLE};
+    let name = chosen(a).name();
+    let button = || Button::new(name).icon(icons::GRID_FOUR).size(Size::Sm).id_salt("appearance-logo");
+    let wide = button().desired_width(ui);
+    widgets::field(ui, tr(TITLE), Some(tr(ABOUT)), wide, |ui| {
+        let resp = button().show(ui);
+        widgets::mark_control("appearance-logo", "button", resp.rect);
+        if resp.clicked() {
+            ask(&resp);
+        }
+    });
 }
 
 // --- What every choice here is made of ---

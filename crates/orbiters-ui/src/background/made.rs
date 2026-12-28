@@ -242,6 +242,33 @@ pub fn neon_glyphs() -> Vec<(usize, usize, Vec<u8>)> {
     atlas(NEON_CHARACTERS, [NEON_CELL; 2], NEON_CELL as f32 * 0.74, NEON_COLUMNS, 2.0)
 }
 
+/// The characters any background can be drawn in ([`letters`]), before they are put in order of their ink.
+const RAMP: &str = " .':-=+*x%#@";
+/// And those that follow an edge.
+const EDGES: &str = "|/-\\";
+
+/// The characters' style: sixteen characters in a row, with every smaller level.
+pub struct Letters {
+    pub levels: Vec<(usize, usize, Vec<u8>)>,
+    /// How many of them are the ramp, from none to the most ink.
+    pub ramp: usize,
+    /// Where `| / - \` are.
+    pub edges: [f32; 4],
+}
+
+/// Draws them: the ramp in the order of the ink each has in this computer's own font, then the edges'.
+pub fn letters() -> Letters {
+    let drawn = |text: &str| atlas(text, CELL, 78.0, 16, 3.0);
+    let first = drawn(&format!("{RAMP}{EDGES}"));
+    let ramp = RAMP.chars().count();
+    let (w, h, bytes) = &first[0];
+    let ink = |i: usize| (0..*h).flat_map(|y| (0..CELL[0]).map(move |x| y * w + i * CELL[0] + x)).map(|k| u64::from(bytes[k])).sum::<u64>();
+    let mut order: Vec<(u64, char)> = RAMP.chars().enumerate().map(|(i, c)| (ink(i), c)).collect();
+    order.sort_by_key(|(ink, _)| *ink);
+    let sorted: String = order.iter().map(|(_, c)| *c).chain(EDGES.chars()).collect();
+    Letters { levels: drawn(&sorted), ramp, edges: std::array::from_fn(|i| (ramp + i) as f32) }
+}
+
 /// `characters` in this computer's fixed-width font, each centred in a cell of `cell` pixels as a canvas's middle baseline
 /// sets it (`down` pixels lower), `columns` to a row; with every smaller level.
 fn atlas(characters: &str, cell: [usize; 2], px: f32, columns: usize, down_by: f32) -> Vec<(usize, usize, Vec<u8>)> {
@@ -325,6 +352,11 @@ mod tests {
         if crate::fonts::glyph_font().is_some() {
             assert!((1..10).all(|i| ink(i) > 10_000));
         }
+        // The style's: one row of sixteen, each of the ramp with no less ink than the one before.
+        let l = letters();
+        assert_eq!((l.levels[0].0, l.levels[0].1, l.ramp), (960, 100, 12));
+        let of = |i: usize| (0..100).flat_map(|y| (0..60).map(move |x| y * 960 + i * 60 + x)).map(|k| u32::from(l.levels[0].2[k])).sum::<u32>();
+        assert!((1..l.ramp).all(|i| of(i) >= of(i - 1)) && of(0) == 0);
         // Neon Glyphs' atlas: 47 characters in rows of 16, each with ink.
         let n = neon_glyphs();
         assert_eq!((n[0].0, n[0].1), (1024, 192));

@@ -75,8 +75,35 @@ pub enum Background {
     LeafShadow,
     /// Knitted wool through a macro lens (batch 1232).
     WoolStitches,
+    // Orbiters' own that answer the pointer (batch 1260).
+    SheddingMoon,
+    LanternHill,
+    RingedGiant,
+    KoiPond,
+    RainOnGlass,
+    DottedNebula,
     /// The person's own picture, kept in [`crate::paths::backgrounds_dir`].
     Picture,
+}
+
+/// How a background is drawn, whichever it is, the person's own picture or video too (batch 1260).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackgroundStyle {
+    #[default]
+    Normal,
+    PixelArt,
+    Ascii,
+}
+
+/// How big the pixels or the characters of a [`BackgroundStyle`] are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackgroundGrain {
+    Small,
+    #[default]
+    Medium,
+    Large,
 }
 
 /// The colours a background is drawn in.
@@ -159,6 +186,8 @@ pub struct AppearanceSettings {
     pub size: InterfaceSize,
     pub background: Background,
     pub background_colors: BackgroundColors,
+    pub background_style: BackgroundStyle,
+    pub background_grain: BackgroundGrain,
     /// An animated background moves (it stands still otherwise, as with reduced motion).
     pub animate: bool,
     /// It moves while VRChat or SteamVR runs too.
@@ -226,6 +255,8 @@ pub struct CustomLook {
     pub lens_shape: LensShape,
     /// How fast a video plays: seconds of it in one, [`SPEEDS`]' least to its most.
     pub speed: f32,
+    /// Rain runs down a pane before it (batch 1260).
+    pub rain: bool,
 }
 
 /// The speeds a video of the person's own may play at behind the pages.
@@ -238,7 +269,7 @@ pub const FILTER_MOST: f32 = 0.95;
 
 impl Default for CustomLook {
     fn default() -> Self {
-        Self { filter_color: None, filter_opacity: FILTER_OPACITY, blur: CustomBlur::Off, blur_amount: 0.4, lens_shape: LensShape::Round, speed: 1.0 }
+        Self { filter_color: None, filter_opacity: FILTER_OPACITY, blur: CustomBlur::Off, blur_amount: 0.4, lens_shape: LensShape::Round, speed: 1.0, rain: false }
     }
 }
 
@@ -292,6 +323,8 @@ impl Default for AppearanceSettings {
             size: InterfaceSize::Default,
             background: DEFAULT_BACKGROUND,
             background_colors: DEFAULT_BACKGROUND_COLORS,
+            background_style: BackgroundStyle::Normal,
+            background_grain: BackgroundGrain::Medium,
             animate: true,
             animate_while_playing: false,
             picture: String::new(),
@@ -337,6 +370,7 @@ impl AppearanceSettings {
         let drawn = |a: &Self| (a.theme(), a.corners(), a.elements(), a.frames());
         drawn(self) == drawn(&d)
             && self.tint == d.tint && self.accent == d.accent && self.font == d.font && self.size == d.size && self.background == d.background && self.background_colors == d.background_colors
+            && self.background_style == d.background_style
     }
 
     /// Back to Orbiters' look; the switches about motion stay, and so do the picture kept and its filter, and the retro theme's
@@ -388,6 +422,24 @@ mod tests {
         let mut a = AppearanceSettings { background: Background::WoolStitches, picture: "0123abcd.mp4".into(), custom: c, ..Default::default() };
         a.reset();
         assert_eq!((a.custom, a.picture.as_str(), a.background), (c, "0123abcd.mp4", AppearanceSettings::default().background));
+    }
+
+    /// Batch 1260: settings of before draw their background as it is; a style is read by its name, is no longer Orbiters' own
+    /// look, and goes with a reset; rain over one's own picture stays with the picture.
+    #[test]
+    fn a_background_s_style_is_kept_and_goes_with_a_reset() {
+        let (old, _) = crate::json_lenient::<crate::settings::Settings>(r#"{ "appearance": { "background": "grainient" } }"#);
+        assert_eq!((old.appearance.background_style, old.appearance.custom.rain), (BackgroundStyle::Normal, false));
+        let (read, dropped) = crate::json_lenient::<crate::settings::Settings>(
+            r#"{ "appearance": { "background": "koi-pond", "background_style": "pixel-art", "background_grain": "huge", "custom": { "rain": true } } }"#,
+        );
+        let mut a = read.appearance;
+        assert_eq!((a.background, a.background_style, a.background_grain), (Background::KoiPond, BackgroundStyle::PixelArt, BackgroundGrain::Medium));
+        assert_eq!(dropped.len(), 1, "only the size it does not know: {dropped:?}");
+        let styled = AppearanceSettings { background_style: BackgroundStyle::Ascii, ..Default::default() };
+        assert!(!styled.is_orbiters());
+        a.reset();
+        assert!(a.is_orbiters() && a.custom.rain);
     }
 
     /// Batch 1232: a kept video is shown like a picture; anything else, a path or a capital letter, never.

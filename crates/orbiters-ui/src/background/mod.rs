@@ -10,8 +10,10 @@ mod glow_cache;
 mod made;
 mod scenes;
 mod stage;
+mod touch;
 
 pub use glow_cache::paint_glow;
+pub use touch::{Hand, Touching};
 pub use stage::{system_reduces_motion, Motion, Stage, CROSSFADE, SHOWN_BY};
 
 use crate::look;
@@ -38,10 +40,25 @@ pub enum Scene {
     WindowLight,
     /// Knitted wool through a macro lens, drifting slowly (batch 1232): `wool-stitches`.
     WoolStitches,
+    // Orbiters' own that answer the pointer (batch 1260).
+    /// A moon the wind takes grain by grain: `shedding-moon`.
+    SheddingMoon,
+    /// A lantern in a tree on a hill, a moon behind it: `lantern-hill`.
+    LanternHill,
+    /// A banded planet in its rings: `ringed-giant`.
+    RingedGiant,
+    /// Koi under rippling water: `koi-pond`.
+    KoiPond,
+    /// A street's lights behind a wet pane: `rain-on-glass`.
+    RainOnGlass,
+    /// Gas printed in dots: `dotted-nebula`.
+    DottedNebula,
+    /// A picture or a video of the person's own under a finish ([`paint_media`]): never chosen by itself, so not in [`Scene::ALL`].
+    Media,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 10] = [
+    pub const ALL: [Scene; 16] = [
         Scene::None,
         Scene::AeroShards,
         Scene::AeroShards2,
@@ -52,6 +69,12 @@ impl Scene {
         Scene::GradientAscii,
         Scene::WindowLight,
         Scene::WoolStitches,
+        Scene::SheddingMoon,
+        Scene::LanternHill,
+        Scene::RingedGiant,
+        Scene::KoiPond,
+        Scene::RainOnGlass,
+        Scene::DottedNebula,
     ];
 
     /// The website's id.
@@ -67,6 +90,13 @@ impl Scene {
             Scene::GradientAscii => "gradient-ascii",
             Scene::WindowLight => "leaf-shadow",
             Scene::WoolStitches => "wool-stitches",
+            Scene::SheddingMoon => "shedding-moon",
+            Scene::LanternHill => "lantern-hill",
+            Scene::RingedGiant => "ringed-giant",
+            Scene::KoiPond => "koi-pond",
+            Scene::RainOnGlass => "rain-on-glass",
+            Scene::DottedNebula => "dotted-nebula",
+            Scene::Media => "picture",
         }
     }
 
@@ -81,6 +111,12 @@ impl Scene {
             Scene::GradientAscii => 0.5,
             // Few small lights at a time vanish under less (the website's, `personalization.css`).
             Scene::NeonGlyphs => 0.72,
+            // Pictures of something, most of them dark: they need more to be made out.
+            Scene::KoiPond => 0.5,
+            Scene::RainOnGlass => 0.75,
+            Scene::SheddingMoon | Scene::LanternHill | Scene::RingedGiant | Scene::DottedNebula => 0.6,
+            // (What it is laid at is the caller's: its filter.)
+            Scene::Media => 1.0,
             _ => 0.38,
         }
     }
@@ -93,6 +129,12 @@ impl Scene {
             Scene::NeonGlyphs => [Color32::from_rgb(0x07, 0x06, 0x0d), Color32::from_rgb(0x6f, 0xd6, 0xf7), Color32::from_rgb(0xea, 0x6f, 0xe0)],
             // The reference's first look: charcoal yarn, snowflakes in off-white (the middle is between them).
             Scene::WoolStitches => [Color32::from_rgb(0x36, 0x31, 0x3d), Color32::from_rgb(0x95, 0x91, 0x94), Color32::from_rgb(0xf4, 0xf1, 0xec)],
+            Scene::SheddingMoon => [Color32::from_rgb(0x12, 0x0f, 0x17), Color32::from_rgb(0x89, 0x6a, 0xbd), Color32::from_rgb(0xd9, 0xc9, 0xff)],
+            Scene::LanternHill => [Color32::from_rgb(0x12, 0x0f, 0x17), Color32::from_rgb(0x89, 0x6a, 0xbd), Color32::from_rgb(0xff, 0xcf, 0x9a)],
+            Scene::RingedGiant => [Color32::from_rgb(0x12, 0x0f, 0x17), Color32::from_rgb(0x9a, 0x6a, 0x4e), Color32::from_rgb(0xf1, 0xdc, 0xae)],
+            Scene::KoiPond => [Color32::from_rgb(0x06, 0x23, 0x2b), Color32::from_rgb(0x2f, 0x9d, 0x8f), Color32::from_rgb(0xff, 0x6b, 0x3d)],
+            Scene::RainOnGlass => [Color32::from_rgb(0x0b, 0x0f, 0x1c), Color32::from_rgb(0x4a, 0x6f, 0xb5), Color32::from_rgb(0xff, 0xb5, 0x6b)],
+            Scene::DottedNebula => [Color32::from_rgb(0x0d, 0x0a, 0x14), Color32::from_rgb(0x7d, 0x2b, 0x55), Color32::from_rgb(0xff, 0x3f, 0x6e)],
             _ => [Color32::from_rgb(0x12, 0x0f, 0x17), Color32::from_rgb(0x89, 0x6a, 0xbd), Color32::from_rgb(0xa8, 0x55, 0xf7)],
         }
     }
@@ -101,18 +143,117 @@ impl Scene {
 /// The website's signature colour unless another is chosen (Gradient ASCII's accent).
 pub const PRIMARY: Color32 = Color32::from_rgb(0x33, 0x8e, 0xf7);
 
+/// How a background is drawn, whichever it is (batch 1260).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Style {
+    /// As it is.
+    #[default]
+    Normal,
+    /// Big pixels in few colours, dithered.
+    Pixels,
+    /// Coloured characters of a fixed-width font.
+    Characters,
+}
+
+/// How big a style's pixels or characters are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Grain {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl Grain {
+    pub const ALL: [Grain; 3] = [Grain::Small, Grain::Medium, Grain::Large];
+}
+
+/// What is done to a background's picture before it is laid behind the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Finish {
+    pub style: Style,
+    pub grain: Grain,
+    /// Rain runs down a pane before it (Rain on Glass always has it).
+    pub rain: bool,
+}
+
+impl Finish {
+    /// Whether it changes anything.
+    pub fn changes(self) -> bool {
+        self.style != Style::Normal || self.rain
+    }
+
+    /// The height of a cell of its style, in points.
+    fn cell(self) -> Option<f32> {
+        let of = |[small, medium, large]: [f32; 3]| match self.grain {
+            Grain::Small => small,
+            Grain::Medium => medium,
+            Grain::Large => large,
+        };
+        match self.style {
+            Style::Normal => None,
+            Style::Pixels => Some(of([3.0, 5.0, 8.0])),
+            Style::Characters => Some(of([10.0, 15.0, 20.0])),
+        }
+    }
+}
+
+/// What pipelines a background needs: they are made, and refused, by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub scene: Scene,
+    pub style: Style,
+    pub rain: bool,
+}
+
+impl Key {
+    /// Every scene as it is, and every finish (over the person's own picture: a finish's shaders are the same over any).
+    pub fn every() -> Vec<Key> {
+        let finishes = [(Style::Normal, true), (Style::Pixels, false), (Style::Characters, true)];
+        Scene::ALL.into_iter().skip(1).map(Key::from).chain(finishes.map(|(style, rain)| Key { scene: Scene::Media, style, rain })).collect()
+    }
+
+    /// The person's own picture under `finish`.
+    pub fn media(finish: Finish) -> Key {
+        Key { scene: Scene::Media, style: finish.style, rain: finish.rain }
+    }
+}
+
+impl From<Scene> for Key {
+    fn from(scene: Scene) -> Key {
+        Key { scene, style: Style::Normal, rain: scene == Scene::RainOnGlass }
+    }
+}
+
+impl From<&Backdrop> for Key {
+    fn from(b: &Backdrop) -> Key {
+        Key { scene: b.scene, style: b.finish.style, rain: b.finish.rain || b.scene == Scene::RainOnGlass }
+    }
+}
+
+/// A picture of the person's own (or the one of a video that shows now), small, for a finish to be laid over.
+#[derive(Clone, Debug)]
+pub struct Media {
+    pub image: std::sync::Arc<egui::ColorImage>,
+    /// Goes up with each picture.
+    pub version: u64,
+    /// Whether it was drawn: until then (the pipelines are being made) the caller shows the picture itself.
+    pub drawn: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// A background as chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Backdrop {
     pub scene: Scene,
     pub colors: [Color32; 3],
     pub primary: Color32,
+    pub finish: Finish,
 }
 
 impl Backdrop {
     /// `scene` in the website's own colours.
     pub fn of(scene: Scene) -> Self {
-        Self { scene, colors: scene.colors(), primary: PRIMARY }
+        Self { scene, colors: scene.colors(), primary: PRIMARY, finish: Finish::default() }
     }
 
     /// `scene` in colours stepped from `primary` as the website's own step (near black, a muted middle, the colour itself):
@@ -124,9 +265,18 @@ impl Backdrop {
             Scene::WindowLight => [of(0.13, 0.02), of(0.68, 0.15), of(0.25, 0.08)],
             // A yarn as dark as the reference's charcoal, the motif in the colour itself, light enough to be wool.
             Scene::WoolStitches => [of(0.3, 0.035), of(0.55, 0.1), of(0.8, 0.16)],
+            // A moon and a lantern are light, in whatever colour.
+            Scene::SheddingMoon | Scene::LanternHill | Scene::RingedGiant | Scene::RainOnGlass => [of(0.17, 0.02), of(0.56, 0.12), of(0.84, 0.1)],
+            // The water in the colour, the fish across the wheel from it.
+            Scene::KoiPond => [of(0.23, 0.04), of(0.58, 0.1), look::Oklch { l: 0.7, c: k.c.min(0.18), h: k.h + 160.0 }.color()],
             _ => [of(0.18, 0.025), of(0.58, 0.12), of(0.64, 0.2)],
         };
-        Self { scene, colors, primary }
+        Self { scene, colors, primary, finish: Finish::default() }
+    }
+
+    /// The same under `finish`.
+    pub fn finished(self, finish: Finish) -> Self {
+        Self { finish, ..self }
     }
 
     /// The brightest it can be over the width of a word: what [`Backdrop::veil`] reckons with.
@@ -152,6 +302,16 @@ impl Backdrop {
             Scene::PatternWaves => lit(brightest(&[a, b, c]), 0.1),
             // The motif's yarn where the light and its sheen catch it, with its bloom.
             Scene::WoolStitches => brightest(&[lit(c, 0.1), a]),
+            Scene::SheddingMoon | Scene::RingedGiant => brightest(&[a, b, c]),
+            // The lantern and what it lights.
+            Scene::LanternHill => brightest(&[lit(c, 0.35), a, b]),
+            // The koi's pale coats, longer than a word.
+            Scene::KoiPond => brightest(&[lit(c, 0.62), lit(b, 0.2)]),
+            // Lights that overlap.
+            Scene::RainOnGlass => brightest(&[lit(c, 0.3), lit(b, 0.3), a]),
+            Scene::DottedNebula => brightest(&[lit(c, 0.1), a, b]),
+            // Told by the caller ([`under_filtered`]).
+            Scene::Media => Color32::WHITE,
         }
     }
 
@@ -202,14 +362,16 @@ pub struct Time {
     /// Where the pointer is over the window, from its middle (-0.5 to 0.5 across and down), while it is there and the window
     /// in front; nothing otherwise. Aero Shards 2 leans its camera toward it (react-bits' parallax).
     pub lean: [f32; 2],
+    /// What the pointer does, for a scene that answers it.
+    pub hand: Hand,
 }
 
 impl Time {
-    pub const STILL: Time = Time { moved: 0.0, still: true, lean: [0.0; 2] };
+    pub const STILL: Time = Time { moved: 0.0, still: true, lean: [0.0; 2], hand: Hand::NONE };
 
     /// Moved for `moved` seconds, with no pointer to lean toward.
     pub const fn moved(moved: f64) -> Time {
-        Time { moved, still: false, lean: [0.0; 2] }
+        Time { moved, still: false, lean: [0.0; 2], hand: Hand::NONE }
     }
 }
 
@@ -250,6 +412,20 @@ impl Scene {
 
 /// Paints `backdrop` over `rect`. `id` names its textures: keep it stable. Nothing is drawn for [`Scene::None`].
 pub fn paint(painter: &Painter, id: Id, rect: Rect, backdrop: &Backdrop, time: Time, laid: Laid) {
+    lay(painter, id, rect, backdrop, None, time, laid);
+}
+
+/// Paints a picture of the person's own over `rect`, "cover", under `finish` and the website's wash (their filter and the
+/// veil are laid over it by the caller).
+pub fn paint_media(painter: &Painter, id: Id, rect: Rect, media: &Media, finish: Finish, time: Time, laid: Laid) {
+    if !finish.changes() {
+        return;
+    }
+    let page = crate::theme::ink_950();
+    lay(painter, id, rect, &Backdrop { scene: Scene::Media, colors: [page; 3], primary: page, finish }, Some(media), time, laid);
+}
+
+fn lay(painter: &Painter, id: Id, rect: Rect, backdrop: &Backdrop, media: Option<&Media>, time: Time, laid: Laid) {
     if backdrop.scene == Scene::None || rect.width() < 1.0 || rect.height() < 1.0 || laid.fade <= 0.002 {
         return;
     }
@@ -257,19 +433,28 @@ pub fn paint(painter: &Painter, id: Id, rect: Rect, backdrop: &Backdrop, time: T
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.insert_temp(Id::unique(PAINTED), pass));
     let frame = if time.still { -1 } else { (time.moved * backdrop.scene.fps()).floor() as i64 };
+    // A video's next picture is another frame too; without rain, nothing else is.
+    let frame = match media {
+        Some(m) => m.version as i64 * 1_000_000 + if backdrop.finish.rain { frame.rem_euclid(1_000_000) } else { 0 },
+        None => frame,
+    };
     let of = |c: Color32| [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0];
     let [a, b, c] = backdrop.colors;
-    let over = Over {
+    let mut over = Over {
         frame: [rect.width(), rect.height(), if laid.picture { laid.fade } else { backdrop.scene.opacity() * laid.fade }, laid.veil.clamp(0.0, 1.0) * laid.fade],
         extra: [0.0, ctx.pixels_per_point(), 1.0, if laid.picture { 1.0 } else { 0.0 }],
         a: of(a),
         b: of(b),
         c: of(c),
         page: { let [r, g, b, _] = of(crate::theme::ink_950()); [r, g, b, laid.radius] },
+        fit: [1.0, 1.0, 0.0, 0.0],
     };
     let size = laid.size.unwrap_or(rect.size());
+    if let Some(g) = scenes::finish::grid(backdrop.finish, [size.x, size.y], ctx.pixels_per_point()) {
+        over.fit = [g.fit[0], g.fit[1], if backdrop.finish.style == Style::Characters { 2.0 } else { 0.0 }, 0.0];
+    }
     let opaque = !laid.picture && laid.radius <= 0.5 && laid.fade >= 0.999;
-    let callback = BackgroundCallback { id, backdrop: *backdrop, time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), picture_tile: laid.picture, opaque, over, pass, rect, ctx: ctx.clone() };
+    let callback = BackgroundCallback { id, backdrop: *backdrop, media: media.cloned(), time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), picture_tile: laid.picture, opaque, over, pass, rect, ctx: ctx.clone() };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
@@ -303,7 +488,8 @@ pub fn take_refused() -> Vec<&'static str> {
 /// The scenes a renderer refused: their pipelines, or a picture of them.
 pub fn refused(resources: &egui_wgpu::CallbackResources) -> Vec<Scene> {
     let Some(res) = resources.get::<BackgroundResources>() else { return Vec::new() };
-    Scene::ALL.into_iter().filter(|s| res.refused.contains(s) || res.pipelines.refused(*s)).collect()
+    let refused = |scene: Scene| res.refused.iter().any(|k| k.scene == scene) || res.pipelines.any_refused(scene);
+    Scene::ALL.into_iter().chain([Scene::Media]).filter(|s| refused(*s)).collect()
 }
 
 /// `scene` refused by the GPU for `error`: left out from now on; what the GPU said goes to the standard error, the scene's
@@ -345,6 +531,7 @@ struct Over {
     b: [f32; 4],
     c: [f32; 4],
     page: [f32; 4],
+    fit: [f32; 4],
 }
 
 /// GPU objects of the backgrounds, kept in egui-wgpu's callback resources: pipelines made the first time a scene shows,
@@ -353,11 +540,15 @@ pub struct BackgroundResources {
     pipelines: Pipelines,
     onto: Onto,
     /// Scenes a picture of which the GPU refused: never drawn again here.
-    refused: std::collections::HashSet<Scene>,
+    refused: std::collections::HashSet<Key>,
     /// Scenes whose draw pass already passed GPU error-scope validation once: subsequent animation frames record
     /// directly into egui's command encoder without per-frame error-scope roundtrips or extra command buffer submits.
-    verified: std::collections::HashSet<Scene>,
+    verified: std::collections::HashSet<Key>,
     sampler: wgpu::Sampler,
+    /// Pixels are laid as they are, with nothing between them.
+    nearest: wgpu::Sampler,
+    /// The atlas of the characters' style, once one was drawn.
+    letters: Option<wgpu::TextureView>,
     linear_target: bool,
     shown: HashMap<Id, Shown>,
     /// Cached quarter-res glow background (`paint_glow`).
@@ -461,7 +652,8 @@ pub(crate) fn again(device: &wgpu::Device, queue: &wgpu::Queue, resources: &mut 
                 // The copy holds gamma-encoded colours.
                 let Some(mut over) = shown.last_over else { continue };
                 over.extra[0] = 0.0;
-                let (uniforms, bind) = shown.again.get_or_insert_with(|| again_of(device, &pipelines.scene, bytemuck::bytes_of(&over), &shown.scene.output().create_view(&Default::default()), &res.sampler));
+                let sampler = if shown.scene.in_pixels() { &res.nearest } else { &res.sampler };
+                let (uniforms, bind) = shown.again.get_or_insert_with(|| again_of(device, &pipelines.scene, bytemuck::bytes_of(&over), &shown.scene.output().create_view(&Default::default()), sampler));
                 queue.write_buffer(uniforms, 0, bytemuck::bytes_of(&over));
                 all.push(Again { pipeline: pipelines.scene.clone(), bind: bind.clone() });
             }
@@ -507,22 +699,27 @@ fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
-/// Asks for the pipelines of `scene` ahead of its first frame (a window's opening, batch 1230): made on their own thread as
+fn nearest(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor { label: Some("orbiters background pixels"), ..Default::default() }) // i18n: not shown (names a graphics debugger shows)
+}
+
+/// Asks for the pipelines of a background (a scene, or a [`Key`]) ahead of its first frame (a window's opening, batch 1230): made on their own thread as
 /// when it first shows, `woken` when they are there. Whether the scene can be drawn now (or never will be: none, refused),
 /// so that the window's first frame has its background rather than the background coming in a moment after.
-pub fn ahead(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources, scene: Scene, woken: impl FnOnce() + Send + 'static) -> bool {
-    if scene == Scene::None {
+pub fn ahead(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources, what: impl Into<Key>, woken: impl FnOnce() + Send + 'static) -> bool {
+    let key = what.into();
+    if key.scene == Scene::None {
         return true;
     }
     let Some(res) = resources.get_mut::<BackgroundResources>() else { return true };
-    res.pipelines.of(device, scene, woken).is_some() || res.pipelines.refused(scene)
+    res.pipelines.of(device, key, woken).is_some() || res.pipelines.refused(key)
 }
 
 /// Room for the backgrounds of render targets of `format` (call once per renderer): nothing is compiled until one shows.
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
     let onto = Onto { format, samples: msaa_samples };
     let pipelines = Pipelines::new(onto, false);
-    resources.insert(BackgroundResources { pipelines, onto, refused: Default::default(), verified: Default::default(), sampler: sampler(device), linear_target: format.is_srgb(), shown: HashMap::new(), glow: None, drawn: 0, painted: Vec::new(), painted_in: 0 });
+    resources.insert(BackgroundResources { pipelines, onto, refused: Default::default(), verified: Default::default(), sampler: sampler(device), nearest: nearest(device), letters: None, linear_target: format.is_srgb(), shown: HashMap::new(), glow: None, drawn: 0, painted: Vec::new(), painted_in: 0 });
 }
 
 /// Immediately releases every cached background scene render target (keeps compiled pipelines so restoring is instant).
@@ -583,12 +780,12 @@ impl Alone {
     /// Encodes one picture of it at `css` points; the (RGBA8) texture it is in.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, backdrop: &Backdrop, time: Time, css: [f32; 2], ppp: f32) -> Option<wgpu::Texture> {
-        if self.scene.as_ref().is_none_or(|s| !s.fits(backdrop.scene, css, ppp, false)) {
-            let made = self.pipelines.of(device, backdrop.scene, || {})?;
-            self.scene = Scenic::new(device, queue, made, &self.sampler, backdrop.scene, css, ppp, false);
+        if self.scene.as_ref().is_none_or(|s| !s.fits(backdrop, None, css, ppp, false)) {
+            let made = self.pipelines.of(device, Key::from(backdrop), || {})?;
+            self.scene = Scenic::new(device, queue, made, &self.sampler, backdrop, None, css, ppp, false);
         }
         let scene = self.scene.as_mut()?;
-        scene.draw(queue, encoder, backdrop, time);
+        scene.draw(queue, encoder, backdrop, None, time);
         Some(scene.output().clone())
     }
 }
@@ -596,6 +793,7 @@ impl Alone {
 struct BackgroundCallback {
     id: Id,
     backdrop: Backdrop,
+    media: Option<Media>,
     time: Time,
     frame: i64,
     css: [f32; 2],
@@ -612,22 +810,29 @@ impl BackgroundCallback {
     /// `None` while the scene's pipelines are being made.
     fn begin(&self, device: &wgpu::Device, queue: &wgpu::Queue, res: &mut BackgroundResources) -> Option<Shown> {
         let ctx = self.ctx.clone();
-        let made = res.pipelines.of(device, self.backdrop.scene, move || ctx.request_repaint())?;
-        let scene = Scenic::new(device, queue, made, &res.sampler, self.backdrop.scene, self.css, self.ppp, self.picture_tile)?;
+        let made = res.pipelines.of(device, Key::from(&self.backdrop), move || ctx.request_repaint())?;
+        let scene = Scenic::new(device, queue, made, &res.sampler, &self.backdrop, self.media.as_ref(), self.css, self.ppp, self.picture_tile)?;
         let uniforms = egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
             contents: bytemuck::bytes_of(&self.over),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let view = scene.output().create_view(&Default::default());
+        let sampler = if scene.in_pixels() { &res.nearest } else { &res.sampler };
+        let letters = scene.in_characters().then(|| res.letters.get_or_insert_with(|| scenes::letters(device, queue).create_view(&Default::default())).clone());
+        let written = letters.as_ref().map(|l| wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(l) });
+        let entries: Vec<_> = [
+            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+        ]
+        .into_iter()
+        .chain(written)
+        .collect();
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
             layout: &scene.composite()?.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&res.sampler) },
-            ],
+            entries: &entries,
         });
         Some(Shown { scene, drawn: None, uniforms, last_over: None, bind, pass: self.pass, again: None })
     }
@@ -644,11 +849,12 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(res) = resources.get_mut::<BackgroundResources>() else { return Vec::new() };
         res.shown.retain(|_, s| s.pass + FORGET_AFTER > self.pass);
-        if res.refused.contains(&self.backdrop.scene) {
+        let key = Key::from(&self.backdrop);
+        if res.refused.contains(&key) {
             res.shown.remove(&self.id);
             return Vec::new();
         }
-        let kept = res.shown.remove(&self.id).filter(|s| s.scene.fits(self.backdrop.scene, self.css, self.ppp, self.picture_tile));
+        let kept = res.shown.remove(&self.id).filter(|s| s.scene.fits(&self.backdrop, self.media.as_ref(), self.css, self.ppp, self.picture_tile));
         let mut shown = match kept {
             Some(s) => s,
             None => match self.begin(device, queue, res) {
@@ -659,31 +865,34 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         shown.pass = self.pass;
         let mut drawn = Vec::new();
         if shown.drawn != Some((self.backdrop, self.frame)) {
-            let guard = cfg!(test) || !res.verified.contains(&self.backdrop.scene);
+            let guard = cfg!(test) || !res.verified.contains(&key);
             if guard {
                 // First draw (or under test fault injection): in a command buffer of its own, watched: one the GPU refuses
                 // is never submitted, and the window's frame, which egui records in another, stays whole.
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("orbiters background") }); // i18n: not shown (names a graphics debugger shows)
                 let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
                 let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-                shown.scene.draw(queue, &mut encoder, &self.backdrop, self.time);
+                shown.scene.draw(queue, &mut encoder, &self.backdrop, self.media.as_ref(), self.time);
                 let commands = encoder.finish();
                 let failed = [crate::offscreen::block_on(internal.pop()), crate::offscreen::block_on(validation.pop())].into_iter().flatten().next();
                 #[cfg(test)]
                 let failed = failed.or_else(|| test_failure(device, &shown.uniforms));
                 if let Some(error) = failed {
                     note_refusal(self.backdrop.scene, &error);
-                    res.refused.insert(self.backdrop.scene);
+                    res.refused.insert(key);
                     return Vec::new();
                 }
-                res.verified.insert(self.backdrop.scene);
+                res.verified.insert(key);
                 drawn.push(commands);
             } else {
                 // Scene already validated on this device: record directly into egui's command encoder with zero error-scope sync.
-                shown.scene.draw(queue, egui_encoder, &self.backdrop, self.time);
+                shown.scene.draw(queue, egui_encoder, &self.backdrop, self.media.as_ref(), self.time);
             }
             shown.drawn = Some((self.backdrop, self.frame));
             res.drawn += 1;
+            if let Some(m) = &self.media {
+                m.drawn.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         let mut over = self.over;
         over.extra[0] = if res.linear_target { 1.0 } else { 0.0 };
@@ -844,6 +1053,52 @@ mod tests {
         assert_eq!(counts(&textures.read().callback_resources).1, 0);
     }
 
+    /// Batch 1260: a style is a picture of its own over a scene and over a person's picture, each of its pixels one flat colour
+    /// of whole screen pixels, its characters more than one brightness; and a still picture under it is drawn once, however
+    /// often the page over it draws. On the offscreen GPU (skipped without one).
+    #[test]
+    fn styles_are_drawn_over_scenes_and_pictures_and_cost_nothing_at_rest() {
+        let Ok(mut gpu) = crate::offscreen::Offscreen::new() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let textures = gpu.textures().clone();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 120.0));
+        let mut t = 0.0;
+        let mut run = |gpu: &mut crate::offscreen::Offscreen, draw: &dyn Fn(&Painter)| {
+            t += 0.01;
+            let input = egui::RawInput { screen_rect: Some(rect), time: Some(t), ..Default::default() };
+            let image = gpu.frame(&ctx, input, |ui| draw(ui.painter()), true).expect("a frame").expect("its picture");
+            (counts(&textures.read().callback_resources).0, image)
+        };
+        // A tall gradient: the middle of it shows, whole across.
+        let picture = egui::ColorImage::new([64, 64], (0..64 * 64).map(|i| Color32::from_rgb((i % 64 * 4) as u8, (i / 64 * 4) as u8, 90)).collect());
+        let media = Media { image: std::sync::Arc::new(picture), version: 0, drawn: Default::default() };
+        let laid = Laid { picture: true, ..Laid::PAGE };
+        for style in [Style::Pixels, Style::Characters] {
+            let finish = Finish { style, ..Default::default() };
+            let scene = Backdrop::of(Scene::RingedGiant).finished(finish);
+            let over_scene = |p: &Painter| paint(p, Id::unique("styled"), rect, &scene, Time::STILL, laid);
+            let over_picture = |p: &Painter| paint_media(p, Id::unique("styled-picture"), rect, &media, finish, Time::moved(1.0), laid);
+            for draw in [&over_scene as &dyn Fn(&Painter), &over_picture] {
+                let before = run(&mut gpu, &|_| {}).0;
+                let (n, image) = run(&mut gpu, draw);
+                assert_eq!(n - before, 1, "{style:?}");
+                assert_eq!(run(&mut gpu, draw).0, n, "{style:?}: at rest it was drawn again");
+                let at = |x: usize, y: usize| image.pixels[y * image.size[0] + x];
+                // (Five points a pixel, at one screen pixel a point.)
+                let flat = (0..24).flat_map(|y| (0..40).map(move |x| (x * 5, y * 5))).all(|(x, y)| (0..25).all(|i| at(x + i % 5, y + i / 5) == at(x, y)));
+                assert_eq!(flat, style == Style::Pixels, "{style:?}");
+                let colours: std::collections::HashSet<_> = image.pixels.iter().collect();
+                assert!(colours.len() > 3, "{style:?}: {} colours", colours.len());
+            }
+        }
+        assert!(media.drawn.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(refused(&textures.read().callback_resources).is_empty());
+    }
+
     /// Public 0.3.11 (batch 1129 E round 3): DX12's compiler, optimizing as in a release build, refused Aero Shards' glass shader
     /// (FXC X4576), which a debug build's unoptimized compile and Vulkan both took: every picture of it threw the window's frame
     /// away (black frames). Here as the person's window draws: on the window's backend, on each GPU it may draw on (the
@@ -862,9 +1117,9 @@ mod tests {
             let name = adapter.get_info().name;
             let mut gpu = crate::offscreen::Offscreen::on(adapter).unwrap_or_else(|e| panic!("{name}: {e:#}"));
             for format in [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm] {
-                for scene in Scene::ALL.into_iter().skip(1) {
-                    let made = scenes::Made::make(gpu.device(), scene, scenes::Onto { format, samples: 1 });
-                    assert!(!made.refused(), "{scene:?} on {name} ({format:?}): its pipelines were refused (see the standard error)");
+                for key in Key::every() {
+                    let made = scenes::Made::make(gpu.device(), key, scenes::Onto { format, samples: 1 });
+                    assert!(!made.refused(), "{key:?} on {name} ({format:?}): its pipelines were refused (see the standard error)");
                 }
             }
             let textures = gpu.textures().clone();

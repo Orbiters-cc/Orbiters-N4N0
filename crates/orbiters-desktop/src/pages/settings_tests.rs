@@ -1040,8 +1040,34 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("appearance.retro-pictures", of_theme(true)),
         ("appearance.background-colors", vec![("a background", |h| h.snap.settings.appearance.background = Background::Grainient, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")), ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background"))]),
         (
+            "appearance.background-style",
+            vec![
+                ("a background", |h| h.snap.settings.appearance.background = Background::KoiPond, None),
+                ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), None),
+                ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")),
+            ],
+        ),
+        (
+            "appearance.background-grain",
+            vec![
+                ("pixel art", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.background_style) = (Background::KoiPond, orbiters_core::appearance::BackgroundStyle::PixelArt), None),
+                ("no style", |h| h.snap.settings.appearance.background = Background::KoiPond, Some("Shown with the Pixel art or ASCII style")),
+            ],
+        ),
+        (
+            "appearance.rain",
+            vec![
+                ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), None),
+                ("a scene", |h| h.snap.settings.appearance.background = Background::KoiPond, Some("Shown with a picture of your own as the background")),
+            ],
+        ),
+        (
             "appearance.motion",
             vec![
+                ("one's own picture in the rain", |h| {
+                    let a = &mut h.snap.settings.appearance;
+                    (a.background, a.picture, a.custom.rain) = (Background::Picture, "0123456789abcdef.jpg".into(), true);
+                }, None),
                 ("a background", |h| h.snap.settings.appearance.background = Background::LeafShadow, None),
                 ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")),
                 ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background")),

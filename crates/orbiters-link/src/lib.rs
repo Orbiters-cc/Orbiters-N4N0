@@ -392,6 +392,8 @@ pub(crate) struct Inner {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     lan: Mutex<Option<lan::Lan>>,
     lan_allowed: bool,
+    /// When a large reply of each kind last left.
+    pub(crate) large: Mutex<HashMap<u16, Instant>>,
     /// Tests: the direct path a request came by is gone by the time its reply is ready.
     pub(crate) no_way_back: std::sync::atomic::AtomicBool,
 }
@@ -564,6 +566,7 @@ impl Link {
             tasks: Mutex::default(),
             lan: Mutex::new(None),
             lan_allowed: config.lan_discovery && config.bind == Bind::Network,
+            large: Mutex::default(),
             no_way_back: std::sync::atomic::AtomicBool::new(false),
         });
         let router = Router::builder(endpoint)
@@ -606,6 +609,12 @@ impl Link {
             }
         });
         locked(&self.inner.tasks).push(task);
+    }
+
+    /// Whether something else than answers of `kind` is on its way to another device: a file, or large answers one after another.
+    pub fn sends_besides(&self, kind: wire::Kind) -> bool {
+        let i = &self.inner;
+        i.uploads.available_permits() < i.limits.uploads.max(1) || locked(&i.large).iter().any(|(k, at)| *k != kind.id && at.elapsed() < rpc::ONE_AFTER_ANOTHER)
     }
 
     pub fn counters(&self) -> Arc<Counters> {

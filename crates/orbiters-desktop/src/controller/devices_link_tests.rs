@@ -408,3 +408,83 @@ fn a_real_capture_is_made_on_the_other_computer() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The packed avatars of one computer, for a test.
+#[derive(Default)]
+struct Shelf {
+    found: Mutex<Option<orbiters_avatar_link::Found>>,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl orbiters_avatar_link::Shelf for Shelf {
+    fn find(&self, _: &str, _: bool) -> Option<orbiters_avatar_link::Found> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.found.locked().clone()
+    }
+    fn make(&self, _: &str) -> bool {
+        false
+    }
+    fn kept(&self, _: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// The avatar a project of the other computer has comes over the real link into this one's view, past the actor; and nothing does once
+/// the person shares no projects on either side, or to a computer that left.
+#[test]
+fn the_avatar_worn_comes_from_the_computer_with_its_project_while_projects_are_shared() {
+    use orbiters_avatar_link::{Command as Avatar, Stage};
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let id = "avtr_00000000-0000-4000-8000-00000000000a";
+    let mut c = orbiters_character::made_up::character(orbiters_character::made_up::Build::HUMAN);
+    c.avatar_id = id.into();
+    let (list, parts) = orbiters_character::packed::pack(&c, &|| false).unwrap();
+    let packed = orbiters_core::paths::local_data_root().join("link-e2e-avatar.n4a");
+    std::fs::write(&packed, list.file(&parts).unwrap()).unwrap();
+    let (mine, theirs) = (Arc::new(Shelf::default()), Arc::new(Shelf::default()));
+    *theirs.found.locked() = Some(orbiters_avatar_link::Found { chosen: false, saved: 1, packed: Some(packed), current: true });
+    for (d, shelf) in [(&a, &mine), (&b, &theirs)] {
+        crate::device_link::TEST_SHELVES.locked().insert(d.actor.engine.id().to_string(), shelf.clone());
+    }
+    let want = |d: &Dev, avatar: Option<&str>| {
+        d.ctl.devices_command(crate::devices::Command { generation: d.ctl.view().devices.generation, action: Action::Avatar(Avatar::Want(avatar.map(Into::into))) })
+    };
+    let stage = |d: &Dev| d.ctl.view().devices.avatar.as_ref().map(|s| s.stage);
+    link_on(&a);
+    link_on(&b);
+    until(&mut a, &mut b, "both share", |a, b| [a, b].iter().all(|d| d.actor.direct.as_ref().is_some_and(|l| l.avatars.running())));
+    want(&a, Some(id));
+    until(&mut a, &mut b, "all of it is here", |a, _| stage(a) == Some(Stage::All));
+    let v = a.status().avatar.unwrap();
+    let part = |hash| std::fs::read(orbiters_avatar_link::part_file(v.folder.as_ref().unwrap(), hash)).unwrap();
+    assert!(v.version == Some(list.version()) && list.sections.iter().zip(&parts).all(|(s, bytes)| part(&s.hash) == *bytes));
+
+    // Not shared any more there: nobody has it, and nobody looked for it.
+    want(&a, None);
+    let share = |d: &Dev, on: bool| d.ctl.update(|s| s.settings.devices.share_projects = on);
+    share(&b, false);
+    until(&mut a, &mut b, "it stops there", |_, b| !b.actor.direct.as_ref().unwrap().avatars.running());
+    let asked = theirs.asked.load(Ordering::SeqCst);
+    want(&a, Some(id));
+    until(&mut a, &mut b, "nowhere", |a, _| stage(a) == Some(Stage::Nowhere));
+    assert_eq!(theirs.asked.load(Ordering::SeqCst), asked);
+    // Nor here: nothing of it is said, and nothing kept.
+    share(&b, true);
+    share(&a, false);
+    until(&mut a, &mut b, "it stops here", |a, b| stage(a).is_none() && a.status().avatar.is_none() && b.actor.direct.as_ref().unwrap().avatars.running());
+    assert_eq!(theirs.asked.load(Ordering::SeqCst), asked);
+    share(&a, true);
+    until(&mut a, &mut b, "it shares again", |a, _| a.actor.direct.as_ref().unwrap().avatars.running());
+    want(&a, Some(id));
+    until(&mut a, &mut b, "it comes again", |a, _| stage(a) == Some(Stage::All));
+    // Removed: gone at once, with the link.
+    let asked = theirs.asked.load(Ordering::SeqCst);
+    let gone = a.actor.engine.id().to_string();
+    b.press(Action::Remove(gone));
+    want(&a, None);
+    want(&a, Some(id));
+    a.ctl.devices_command(crate::devices::Command { generation: a.ctl.view().devices.generation, action: Action::Avatar(Avatar::Again) });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(theirs.asked.load(Ordering::SeqCst), asked, "a removed computer is told nothing");
+}

@@ -46,6 +46,28 @@ impl Folders {
         self.0.join("coming")
     }
 
+    /// One that came from another computer, looked at and whole: kept, until something newer of it is.
+    pub fn keep(&self, avatar: &str, device: &str, bytes: &[u8]) -> Result<()> {
+        let path = file(&self.elsewhere(), avatar).context("not an avatar")?;
+        write(&path.with_extension("json"), &serde_json::to_vec(&Sender { device: device.into() })?)?;
+        write(&path, bytes)?;
+        self.tidy(BUDGET, SystemTime::now());
+        Ok(())
+    }
+
+    /// Those that came from other computers than these go: one was removed, or nothing is shared any more.
+    pub fn keep_only_from(&self, devices: &[String]) {
+        for e in fs::read_dir(self.elsewhere()).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.extension().is_some_and(|x| x == "n4a") {
+                let from = fs::read(path.with_extension("json")).ok().and_then(|b| serde_json::from_slice::<Sender>(&b).ok());
+                if !from.is_some_and(|f| devices.contains(&f.device)) {
+                    remove(&path);
+                }
+            }
+        }
+    }
+
     /// The least recently used go until the others are within `budget`, and what nobody looked at for long.
     pub fn tidy(&self, budget: u64, now: SystemTime) {
         let mut all = vec![];
@@ -70,6 +92,12 @@ impl Folders {
             total -= size;
         }
     }
+}
+
+/// Beside a kept one that came from another computer.
+#[derive(Serialize, Deserialize)]
+struct Sender {
+    device: String,
 }
 
 fn remove(path: &Path) {
@@ -203,6 +231,23 @@ mod tests {
         assert_ne!(second.version(), first.version());
         assert!(kept(&folders, avatar).unwrap().1.is_of(&State::of(&source)));
         assert_eq!(fs::read_dir(folders.packed()).unwrap().count(), 2, "the file and its note, nothing half written");
+    }
+
+    #[test]
+    fn what_a_removed_computer_gave_goes_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::at(dir.path().into());
+        let avatars = [1, 2].map(|n| format!("avtr_00000000-0000-4000-8000-00000000000{n}"));
+        folders.keep(&avatars[0], "here", b"a").unwrap();
+        folders.keep(&avatars[1], "gone", b"b").unwrap();
+        let there = || [&avatars[0], &avatars[1]].map(|a| file(&folders.elsewhere(), a).unwrap().is_file());
+        folders.keep_only_from(&["here".into(), "gone".into()]);
+        assert_eq!(there(), [true, true]);
+        folders.keep_only_from(&["here".into()]);
+        assert_eq!(there(), [true, false]);
+        folders.keep_only_from(&[]);
+        assert_eq!(fs::read_dir(folders.elsewhere()).unwrap().count(), 0);
+        assert!(folders.keep("../a", "here", b"a").is_err());
     }
 
     #[test]

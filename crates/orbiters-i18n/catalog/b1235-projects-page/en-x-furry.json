@@ -122,7 +122,7 @@
   "What you saved during a change is in a folder beside this one, with “saved” in its name.": "What you saved during a change sits in a folder beside this one with “saved” in its name.",
   "Which one is current?": "Which copy is the real deal? o.o",
   "Your last choice was not carried out: something changed on {device} first. If there is still a question here, answer it again.": "Your last choice was not carried out: something changed on {device} first. If there is still a prompt here, answer it again.",
-  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Turned off, nothing goes across and the copies stay.": "Your projects appear on your other computers (hidden ones too) and can be synced straight between them. Switched off, nothing travels and copies stay put.",
+  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Home shows the avatar you wear from the computer that has its project. Turned off, nothing goes across and the copies stay.": "Your projects appear on your other computers (hidden ones too) and can be synced straight between them. Your Den shows the avatar you wear from whichever computer has its project. Switched off, nothing travels and copies stay put.",
   "window layout": "pane layout",
   "{count} on another computer": "{count} over on another rig",
   "{count} on other computers": "{count} over on other rigs",

@@ -212,6 +212,10 @@ pub struct AccountLink {
     pub history: orbiters_records::Exchange,
     pub projects: orbiters_project_sync::Exchange,
     pub reconstruction: orbiters_device_reconstruct::Exchange,
+    /// The avatar worn, from the computer that has its project.
+    pub avatars: orbiters_avatar_link::Exchange,
+    /// The computers whose avatars are kept.
+    avatars_of: Option<Vec<orbiters_link::DeviceId>>,
     /// The other devices' picture and video indexes.
     pictures: Option<crate::device_pictures::Pictures>,
     wake: Wake,
@@ -227,6 +231,7 @@ pub struct AccountLink {
 impl Drop for AccountLink {
     /// The pictures first (their threads use the link): stopped and joined before the endpoint closes.
     fn drop(&mut self) {
+        self.avatars.stop();
         self.reconstruction.stop();
         self.projects.stop();
         self.history.stop();
@@ -238,6 +243,10 @@ impl Drop for AccountLink {
 /// Tests: the free space each device's disks report (by device id): a test makes one "full".
 #[cfg(test)]
 pub(crate) static TEST_FREE: std::sync::LazyLock<Mutex<HashMap<String, crate::device_pictures::Free>>> = std::sync::LazyLock::new(Mutex::default);
+
+/// Tests: the packed avatars of each device (by device id).
+#[cfg(test)]
+pub(crate) static TEST_SHELVES: std::sync::LazyLock<Mutex<HashMap<String, Arc<dyn orbiters_avatar_link::Shelf>>>> = std::sync::LazyLock::new(Mutex::default);
 
 #[cfg(test)]
 pub(crate) static TEST_SCANS: std::sync::LazyLock<Mutex<HashMap<String, crate::device_pictures::Scan>>> = std::sync::LazyLock::new(Mutex::default);
@@ -313,7 +322,8 @@ impl AccountLink {
         let history = orbiters_records::Exchange::with_wake(Arc::new(move || show_history(ToActor::Show)));
         let projects = orbiters_project_sync::Exchange::default();
         let reconstruction = orbiters_device_reconstruct::Exchange::default();
-        let handlers = reconstruction.handlers(projects.handlers(history.handlers(served.1.handlers(handlers))));
+        let avatars = orbiters_avatar_link::Exchange::default();
+        let handlers = avatars.handlers(reconstruction.handlers(projects.handlers(history.handlers(served.1.handlers(handlers)))));
         let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
             Ok(running) => running,
             Err(orbiters_link::LinkError::Start(_)) => {
@@ -348,7 +358,7 @@ impl AccountLink {
         let mut link = AccountLink {
             #[cfg(target_os = "macos")]
             local_denied,
-            running, history, projects, reconstruction, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
+            running, history, projects, reconstruction, avatars, avatars_of: None, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
         link.turn(engine, 0);
         Some(link)
     }
@@ -388,6 +398,45 @@ impl AccountLink {
                 self.data.join("link").join(self.id.to_string()).join("projects"),
                 orbiters_pictures::at_rest_key(&engine.key().to_bytes()), current, playing, Arc::new(move || wake(ToActor::Show)),
             )
+        });
+    }
+
+    /// The avatar worn, both ways: another computer's Home asks for one of this computer's projects, this one's for one of theirs. `shown`: what
+    /// there is to say of the one asked for changed.
+    pub fn avatars_turn(&mut self, on: bool, verified: Option<Instant>, current: crate::device_pictures::Current, playing: crate::device_pictures::Current, shown: Arc<dyn Fn() + Send + Sync>) {
+        let peers = self.roster.approved();
+        if on && verified.is_some() && self.avatars_of.as_ref() != Some(&peers) {
+            // What a computer gave that is no longer the person's goes.
+            orbiters_projects::character::packed::Folders::default().keep_only_from(&peers.iter().map(|d| orbiters_avatar_link::peer(*d)).collect::<Vec<_>>());
+            self.avatars_of = Some(peers.clone());
+        }
+        // (With a single computer there is nobody to ask, and nobody asks.)
+        if !on || (peers.is_empty() && !self.avatars.running()) {
+            self.avatars.stop();
+            return;
+        }
+        #[cfg(test)]
+        if !TEST_SHELVES.locked().contains_key(&self.id.to_string()) {
+            return;
+        }
+        self.avatars.turn(&self.running, peers, verified.map(|at| at + SERVE_GRACE), || {
+            let link = Arc::downgrade(&self.running);
+            #[cfg(not(test))]
+            let (shelf, coming) = {
+                let playing = playing.clone();
+                (Arc::new(crate::avatar_pack::Packs::new(move || playing())), orbiters_projects::character::packed::Folders::default().coming())
+            };
+            #[cfg(test)]
+            let (shelf, coming) = (TEST_SHELVES.locked().get(&self.id.to_string()).cloned().expect("a shelf of its own"), self.data.join("link").join(self.id.to_string()).join("avatar"));
+            orbiters_avatar_link::Host {
+                coming,
+                current,
+                playing,
+                busy: Arc::new(move || link.upgrade().is_some_and(|l| l.sends_besides(orbiters_link::wire::AVATAR))),
+                shelf,
+                wake: shown,
+                free: Arc::new(orbiters_core::disk::free_space),
+            }
         });
     }
 

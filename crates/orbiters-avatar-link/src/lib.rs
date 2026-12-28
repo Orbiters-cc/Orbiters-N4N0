@@ -20,8 +20,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::Instant;
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 pub use wire::Version;
+
+/// Home says again and again which avatar it wants, while it shows: this long after the last time nobody does.
+pub const WANTED_FOR: Duration = Duration::from_secs(60);
 
 type Says = Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -64,7 +68,7 @@ pub struct Host {
     pub free: FreeSpace,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
     /// Asked for, nothing here yet.
     Looking,
@@ -81,7 +85,7 @@ pub enum Stage {
     Kept,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Why {
     /// It is being read and packed there.
     Making,
@@ -100,7 +104,7 @@ pub enum Why {
 }
 
 /// How the avatar asked for is coming.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub avatar: String,
     /// The computer it comes from.
@@ -114,6 +118,17 @@ pub struct Snapshot {
     pub total: u64,
 }
 
+/// What the window with Home says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    /// [`Exchange::want`].
+    Want(Option<String>),
+    /// [`Exchange::checked`].
+    Checked { version: Version, good: bool },
+    /// [`Exchange::again`].
+    Again,
+}
+
 pub fn list_file(folder: &Path, version: &Version) -> PathBuf {
     folder.join(format!("{}.list", blake3::Hash::from_bytes(*version).to_hex()))
 }
@@ -121,15 +136,16 @@ pub fn part_file(folder: &Path, hash: &[u8; 32]) -> PathBuf {
     folder.join(blake3::Hash::from_bytes(*hash).to_hex().as_str())
 }
 
-fn peer(id: DeviceId) -> String {
+/// A computer, as [`Snapshot::device`] names it.
+pub fn peer(id: DeviceId) -> String {
     URL_SAFE_NO_PAD.encode(id.as_bytes())
 }
 
 #[derive(Default)]
 struct Shared {
     service: Mutex<Option<Arc<Service>>>,
-    /// The avatar Home wants, while it does.
-    want: Mutex<Option<String>>,
+    /// The avatar Home wants, and when it last said so.
+    want: Mutex<Option<(String, Instant)>>,
 }
 
 #[derive(Clone, Default)]
@@ -208,12 +224,25 @@ impl Exchange {
         }
     }
 
-    /// The avatar Home shows and no project of this computer has; none when it shows none, or not now.
+    /// A computer of the person's is there, or was.
+    pub fn running(&self) -> bool {
+        self.0.service.locked().is_some()
+    }
+
+    pub fn command(&self, command: Command) {
+        match command {
+            Command::Want(avatar) => self.want(avatar.as_deref()),
+            Command::Checked { version, good } => self.checked(&version, good),
+            Command::Again => self.again(),
+        }
+    }
+
+    /// The avatar Home shows and no project of this computer has; none when it shows none, or not now. Forgotten after
+    /// [`WANTED_FOR`]: a window that is gone wants nothing.
     pub fn want(&self, avatar: Option<&str>) {
-        let mut want = self.0.want.locked();
-        if want.as_deref() != avatar {
-            *want = avatar.map(str::to_string);
-            drop(want);
+        let avatar = avatar.filter(|a| orbiters_character::packed::is_avatar(a));
+        let before = std::mem::replace(&mut *self.0.want.locked(), avatar.map(|a| (a.to_string(), Instant::now())));
+        if before.as_ref().map(|b| b.0.as_str()) != avatar {
             if let Some(s) = self.service() {
                 s.wake();
             }
@@ -242,6 +271,12 @@ impl Exchange {
 
     fn service(&self) -> Option<Arc<Service>> {
         self.0.service.locked().clone()
+    }
+}
+
+impl Shared {
+    fn wanted(&self) -> Option<String> {
+        self.want.locked().as_ref().filter(|w| w.1.elapsed() < WANTED_FOR).map(|w| w.0.clone())
     }
 }
 

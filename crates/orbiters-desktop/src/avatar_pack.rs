@@ -2,7 +2,6 @@
 //! ([`Shelf`]), and the process that reads one from its project and packs it (`--pack-avatar`; a project's takes hundreds of
 //! megabytes, which the service would keep). One at a time, and none while a game runs. `docs/avatar-link-design.md`.
 use crate::children::{self, Tie};
-use crate::home_character::copies::Copies;
 use orbiters_avatar_link::{Found, Shelf};
 use orbiters_core::locks::*;
 use orbiters_projects::character::{self, packed::{self, Folders, State}, Source};
@@ -14,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const ARGUMENT: &str = "--pack-avatar";
+/// Which copy of an avatar the person chose, by avatar (`home_character::copies` writes it, in the window).
+pub const CHOSEN: &str = "avatar-copies.json";
 /// A project on a slow disk, never opened in Unity here, has every `.meta` file of it read.
 const READS_FOR: Duration = Duration::from_secs(600);
 /// How soon a game that starts, and the end of the process, are seen.
@@ -117,9 +118,15 @@ impl Packs {
 }
 
 impl Inner {
-    /// Where the avatar is read from, and whether the hand chose it. (The choice is the window's to write: read each time.)
+    /// The copy chosen by hand. (The window writes it: read each time.)
+    fn chosen(&self, avatar: &str) -> Option<Source> {
+        let all: BTreeMap<String, Source> = serde_json::from_slice(&std::fs::read(self.home.join(CHOSEN)).ok()?).ok()?;
+        all.get(avatar).cloned()
+    }
+
+    /// Where the avatar is read from, and whether the hand chose it.
     fn source(&self, avatar: &str) -> Option<(Source, bool)> {
-        let chosen = Copies::new(self.home.clone()).of(avatar).map(|s| (s, true));
+        let chosen = self.chosen(avatar).filter(|s| s.scene_or_prefab.is_file()).map(|s| (s, true));
         chosen.or_else(|| character::find(avatar, &(self.projects)()).map(|s| (s, false)))
     }
 
@@ -175,7 +182,7 @@ impl Shelf for Packs {
             return match kept {
                 Some((path, note)) => Some(Found { chosen: note.chosen, saved: note.saved(), packed: Some(path), current: false }),
                 // It is in a project here, by the lists of this app alone.
-                None => (Copies::new(self.0.home.clone()).chose(avatar) || (self.0.projects)().iter().any(|p| p.avatars.iter().any(|a| a.id == avatar))).then(Found::default),
+                None => (self.0.chosen(avatar).is_some() || (self.0.projects)().iter().any(|p| p.avatars.iter().any(|a| a.id == avatar))).then(Found::default),
             };
         }
         let (source, chosen) = self.0.source(avatar)?;
@@ -243,15 +250,15 @@ mod tests {
 
     #[test]
     fn it_is_packed_once_from_the_copy_chosen_and_never_beside_a_game() {
-        let dir = crate::home_character::own::tests::folder("packs");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("orbiters-packs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("home")).unwrap();
         let scene = |name: &str| {
             let path = dir.join(name);
             std::fs::write(&path, "%YAML").unwrap();
             Source { project: dir.clone(), scene_or_prefab: path, object: "Fox".into(), avatar_id: String::new() }
         };
         let (hand, end, killed, game) = (scene("Hand.unity"), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        Copies::new(dir.join("home")).choose(AVATAR, Some(hand.clone()));
+        std::fs::write(dir.join("home").join(CHOSEN), serde_json::to_vec(&BTreeMap::from([(AVATAR, &hand)])).unwrap()).unwrap();
         let (e, k, g, h) = (end.clone(), killed.clone(), game.clone(), hand.clone());
         let packs = Packs(Arc::new(Inner {
             folders: Folders::at(dir.join("kept")),

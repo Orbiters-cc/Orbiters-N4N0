@@ -10,17 +10,12 @@ pub struct Copies(Kept<Source>);
 
 impl Copies {
     pub fn new(folder: PathBuf) -> Self {
-        Self(Kept::new(folder, "avatar-copies.json"))
+        Self(Kept::new(folder, crate::avatar_pack::CHOSEN))
     }
 
     /// The copy chosen for this avatar, while its file is there. (Reads the file the first time.)
     pub fn of(&self, avatar: &str) -> Option<Source> {
         self.0.of(avatar).filter(|s| s.scene_or_prefab.is_file())
-    }
-
-    /// One was chosen for this avatar, wherever its file is by now. (Reads this app's own file the first time.)
-    pub fn chose(&self, avatar: &str) -> bool {
-        self.0.of(avatar).is_some()
     }
 
     /// One was chosen for this avatar, as far as is known by now: for a frame, which waits for no file.

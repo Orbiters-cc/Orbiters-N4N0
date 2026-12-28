@@ -94,6 +94,10 @@ pub(crate) async fn serve(inner: Weak<Inner>, conn: Connection, alpn: &'static [
     }
 }
 
+/// An answer of this many bytes is somebody copying something, and another one follows it within this long while they do.
+const LARGE: usize = 64 << 10;
+pub(crate) const ONE_AFTER_ANOTHER: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Writes a reply, within the stall deadline: a device that stops reading does not hold the stream.
 async fn reply(inner: &Inner, mut send: SendStream, status: Status, body: &[u8]) {
     let head = wire::rpc_reply_head(status, body.len() as u32);
@@ -212,7 +216,12 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
         return reply(&inner, send, Status::Failed, b"not ready").await;
     }
     match answer {
-        Ok(b) if b.len() as u64 <= spec.max_reply as u64 => reply(&inner, send, Status::Ok, &b).await,
+        Ok(b) if b.len() as u64 <= spec.max_reply as u64 => {
+            if b.len() >= LARGE {
+                crate::locked(&inner.large).insert(kind, std::time::Instant::now());
+            }
+            reply(&inner, send, Status::Ok, &b).await
+        }
         Ok(_) => reply(&inner, send, Status::Failed, b"reply too large").await,
         Err(why) => {
             let why = &why.as_bytes()[..why.len().min(200)];

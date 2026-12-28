@@ -134,7 +134,7 @@
   "What you saved during a change is in a folder beside this one, with “saved” in its name.": "Сохранённое тобой во время изменения лежит в папке рядом, в её имени есть «saved».",
   "Which one is current?": "Какой из них нынешний?",
   "Your last choice was not carried out: something changed on {device} first. If there is still a question here, answer it again.": "Прошлый выбор не выполнен: сначала что-то изменилось на {device}. Если вопрос ещё здесь, ответь снова.",
-  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Turned off, nothing goes across and the copies stay.": "Твои проекты, и скрытые тоже, видны на других твоих компьютерах, и их можно переносить с одного на другой напрямую. Если выключить, ничего не передаётся, а копии остаются.",
+  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Home shows the avatar you wear from the computer that has its project. Turned off, nothing goes across and the copies stay.": "Твои проекты, и скрытые тоже, видны на других твоих компьютерах, и их можно переносить с одного на другой напрямую. На главной виден твой надетый аватар с того компьютера, где лежит его проект. Если выключить, ничего не передаётся, а копии остаются.",
   "logs": "журналы",
   "window layout": "расположение окон",
   "{count} on another computer": "{count} на другом компьютере",

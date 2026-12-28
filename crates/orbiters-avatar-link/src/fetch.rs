@@ -72,7 +72,7 @@ impl Service {
         let mut since = Instant::now();
         while !self.stop.load(Ordering::Acquire) {
             let Some(shared) = self.shared.upgrade() else { return };
-            let want = shared.want.locked().clone();
+            let want = shared.wanted();
             drop(shared);
             if want != wanted {
                 let _ = fs::remove_dir_all(&self.host.coming);
@@ -132,7 +132,7 @@ impl Service {
 
     /// Whether to go on with this avatar from this computer.
     fn going(&self, avatar: &str, d: DeviceId) -> bool {
-        self.valid(d) && !(self.host.playing)() && self.shared.upgrade().is_some_and(|s| s.want.locked().as_deref() == Some(avatar))
+        self.valid(d) && !(self.host.playing)() && self.shared.upgrade().is_some_and(|s| s.wanted().as_deref() == Some(avatar))
     }
 
     /// What is kept of it: the file, and what is in it.
@@ -146,8 +146,9 @@ impl Service {
     fn round(&self, avatar: &str) -> (Duration, bool) {
         let peers: Vec<DeviceId> = self.peers.locked().iter().copied().filter(|d| self.direct(*d)).collect();
         let kept = self.kept(avatar);
-        // All of it is here and waits to be looked at: that is what there is to compare with.
-        let here = self.view.locked().as_ref().filter(|v| v.stage == Stage::All).and_then(|v| v.version);
+        // All of it is here and waits to be looked at: that is what there is to compare with. (Unless somebody cleaned up.)
+        let there = |v: &&Snapshot| v.folder.as_ref().zip(v.version.as_ref()).is_some_and(|(folder, version)| list_file(folder, version).is_file());
+        let here = self.view.locked().as_ref().filter(|v| v.stage == Stage::All).filter(there).and_then(|v| v.version);
         let have = here.or(kept.as_ref().map(|k| k.1.version()));
         let mut best: Option<(DeviceId, Said)> = None;
         for d in &peers {

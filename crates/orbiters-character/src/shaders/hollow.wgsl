@@ -37,7 +37,7 @@ fn fs_hollow(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     }
     n = normalize(n);
     n *= select(-1.0, 1.0, dot(n, g.cam.xyz - p) > 0.0);
-    // How far it looks round: a hand's breadth.
+    // How far it looks round: from under a chin to between an arm and the chest.
     let reach = g.rich.y * g.root.w;
     let q0 = g.vp * vec4<f32>(p, 1.0);
     let q1 = g.vp * vec4<f32>(p + g.up.xyz * reach, 1.0);
@@ -49,15 +49,24 @@ fn fs_hollow(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     let c = vec2<i32>(clip.xy) & vec2<i32>(3);
     let turn = 6.2831853 * f32(c.x * 4 + ((c.y + c.x * 2) & 3)) / 16.0;
     var closed = 0.0;
-    let count = 12;
+    let count = 24;
     for (var i = 0; i < count; i++) {
         let a = turn + f32(i) * 2.3999632;
-        let far = wide * sqrt((f32(i) + 0.5) / f32(count));
-        let v = place(at + vec2<i32>(vec2<f32>(cos(a), sin(a)) * far), size).xyz - p;
+        // Closer together near by: what touches counts most.
+        let t = (f32(i) + 0.5) / f32(count);
+        let v = place(at + vec2<i32>(round(vec2<f32>(cos(a), sin(a)) * wide * t * sqrt(t))), size).xyz - p;
         let d = length(v);
-        let up = dot(v, n) - 0.012 * reach - 0.12 * d;
-        closed += max(up, 0.0) / max(d, 0.04 * reach) * saturate(1.0 - d * d / (reach * reach));
+        let up = dot(v, n) - 0.006 * reach - 0.10 * d;
+        let near = saturate(1.0 - d * d / (reach * reach));
+        // Most light comes from above: what hangs over a place keeps more of it away than what is beside it.
+        let over = clamp(0.62 + 1.5 * v.y / max(d, 1e-5), 0.30, 1.7);
+        closed += over * max(up, 0.0) / max(d, 0.03 * reach) * near;
     }
-    let open = saturate(1.0 - 5.4 * closed / f32(count));
-    return vec4<f32>(open, open, open, 1.0);
+    // The ground is near the soles, and is not in the depths.
+    let ground = exp(-max(p.y, 0.0) / (0.06 * g.root.w)) * (0.5 - 0.5 * n.y);
+    // A face is read by its own features: only its underside is shaded as the rest.
+    let face = (1.0 - smoothstep(0.8, 1.25, distance(p, g.face.xyz) / max(g.face.w, 1e-4))) * smoothstep(-0.65, -0.25, n.y);
+    let deep = g.rich.z * (1.0 - 0.7 * face);
+    let open = 0.22 + 0.78 * exp(-deep * max(closed / f32(count) - 0.012, 0.0) - 1.1 * ground);
+    return vec4<f32>(open);
 }

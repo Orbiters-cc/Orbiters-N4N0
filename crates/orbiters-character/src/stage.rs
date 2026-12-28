@@ -38,7 +38,11 @@ const GLOW: f32 = 0.13;
 const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// How dark what is closed in gets, and how far round it that is looked for, in hip heights.
 const CLOSED: f32 = 0.95;
-const ROUND: f32 = 0.22;
+const ROUND: f32 = 0.42;
+/// How fast it closes.
+const DEEP: f32 = 60.0;
+/// How far a face goes round the middle between its eyes, of the way from there down to the shoulders.
+const FACE: f32 = 0.62;
 
 /// What makes the picture richer and is not needed for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +87,8 @@ struct Globals {
     behind: [Vec4; 4],
     back: Mat4,
     rich: Vec4,
+    face: Vec4,
+    bulk: [Vec4; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1019,6 +1025,15 @@ impl Stage {
         let edge = Vec4::new(cut(need[0].x <= 0.0), cut(need[0].y <= 0.0), cut(need[1].x >= shot.page[0]), 0.0);
         let mut back = light.behind.map(|c| c.extend(0.0));
         back[0].w = if glows { GLOW } else { 0.0 };
+        let eyes = [Part::EyeL, Part::EyeR].map(|e| p.rig.part(&p.skel, e).0);
+        let eyes = (eyes[0] + eyes[1]) * 0.5;
+        // What keeps light from behind away from what stands before it (a skull with its cheeks and their fur).
+        let b = &p.rig.body;
+        let (head, turn) = p.rig.part(&p.skel, Part::Head);
+        let (chest, hips) = (p.rig.part(&p.skel, Part::UpperChest).0, p.rig.part(&p.skel, Part::Hips).0);
+        let skull = head + turn * Vec3::Y * (b.eyes_up * u);
+        let bulk = [skull.extend(b.head_side * 1.7), chest.extend(b.chest_front), chest.lerp(hips, 0.5).extend(b.waist_front), hips.extend(b.waist_front)];
+        let bulk = bulk.map(|v| v.truncate().extend((v.w * u).max(1e-3)));
         let globals = Globals {
             vp,
             light_vp,
@@ -1045,7 +1060,9 @@ impl Stage {
             root: Vec3::new(root.x, 0.0, root.z).extend(u),
             behind: back,
             back: vp.inverse(),
-            rich: Vec4::new(if self.rich.hollows { CLOSED * solid } else { 0.0 }, ROUND, 0.0, 0.0),
+            rich: Vec4::new(if self.rich.hollows { CLOSED * solid } else { 0.0 }, ROUND, DEEP, 0.0),
+            face: eyes.extend(FACE * (p.rig.body.eyes - p.rig.body.shoulders).max(0.05) * u),
+            bulk,
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&self.matrices));

@@ -37,8 +37,12 @@ struct Globals {
     behind: array<vec4<f32>, 4>,
     // From the picture's clip space to metres.
     back: mat4x4<f32>,
-    // How dark what is closed in gets, and how far round it is looked, in hip heights.
+    // How dark what is closed in gets; how far round it is looked, in hip heights; how fast it closes.
     rich: vec4<f32>,
+    // The middle between the eyes, and how far the face goes round it.
+    face: vec4<f32>,
+    // The skull, and the trunk from the chest down: middles, and how far each goes round it.
+    bulk: array<vec4<f32>, 4>,
 };
 struct Skin {
     // How wet it is.
@@ -129,6 +133,21 @@ fn ambient(n: vec3<f32>) -> vec3<f32> {
 // How much what is drawn here is a flat card shaded as if it were something round, as the hairs of a tail are: seen from ahead, it
 // says of itself that it is an edge everywhere. Set by who draws such.
 var<private> card: f32 = 0.0;
+// How much of the light from behind on its left, on its right and from straight behind gets here. Set by who has it.
+var<private> passing: vec3<f32> = vec3<f32>(1.0);
+// How much of what comes from there passes the skull and the trunk: the side of a muzzle has the head behind it, an arm before the
+// chest has the chest. On themselves they keep nothing away.
+fn passes(p: vec3<f32>, to: vec3<f32>) -> f32 {
+    var k = 1.0;
+    for (var i = 0; i < 4; i++) {
+        let b = g.bulk[i];
+        let v = b.xyz - p;
+        let t = dot(v, to);
+        let off = length(v - to * t);
+        k *= 1.0 - smoothstep(0.10, 0.45, t / b.w) * (1.0 - smoothstep(0.65, 1.0, off / b.w));
+    }
+    return k;
+}
 // Edges lit from behind, and a lamp of the animation's: on every kind of material.
 fn edges(s: Surf, world: vec3<f32>, v: vec3<f32>, nv: f32, f0: vec3<f32>) -> vec3<f32> {
     let edge = 1.0 - 0.88 * card;
@@ -143,13 +162,13 @@ fn edges(s: Surf, world: vec3<f32>, v: vec3<f32>, nv: f32, f0: vec3<f32>) -> vec
     // Light from behind glances off what is smooth; fur takes it in.
     let glance = mix(1.0, 0.22, smoothstep(0.45, 0.85, s.rough));
     let thin = graze * (0.09 + 0.38 * s.albedo) + sharp * (0.30 + 0.40 * s.albedo);
-    var c = g.rim_l.rgb * (broad * (diff * left * 0.9 + glance * ggx(s.n, v, g.rim_l_dir.xyz, rough, f0)) + left * thin);
-    c += g.rim_r.rgb * (broad * (diff * right * 0.9 + glance * ggx(s.n, v, g.rim_r_dir.xyz, rough, f0)) + right * thin);
+    var c = g.rim_l.rgb * passing.x * (broad * (diff * left * 0.9 + glance * ggx(s.n, v, g.rim_l_dir.xyz, rough, f0)) + left * thin);
+    c += g.rim_r.rgb * passing.y * (broad * (diff * right * 0.9 + glance * ggx(s.n, v, g.rim_r_dir.xyz, rough, f0)) + right * thin);
     // What is behind it shines round its edges.
     let q = g.vp * vec4<f32>(world, 1.0);
     let at = saturate(q.xy / q.w * vec2<f32>(0.5, -0.5) + 0.5);
     let page = mix(mix(g.behind[0].rgb, g.behind[1].rgb, at.x), mix(g.behind[2].rgb, g.behind[3].rgb, at.x), at.y);
-    c += page * (pow(1.0 - nv, 4.0) * edge * (0.30 + 0.70 * s.albedo));
+    c += page * (pow(1.0 - nv, 4.0) * edge * passing.z * (0.30 + 0.70 * s.albedo));
     if (g.lamp.w > 0.5) {
         let to = (g.lamp.xyz - world) / g.root.w;
         let far = length(to);

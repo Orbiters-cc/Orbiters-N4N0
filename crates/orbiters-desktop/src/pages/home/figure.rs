@@ -605,7 +605,7 @@ mod tests {
         let at = place(page(1280.0, 820.0), true).unwrap();
         assert_eq!((at.lane.left, at.rail), (216.0, false));
         assert!((at.lane.right - at.lane.left - 231.7).abs() < 0.5, "{at:?}");
-        assert_eq!(at.lane.floor, 724.0);
+        assert_eq!(at.lane.floor, 820.0 - UNDER_FEET);
         assert!((page(1280.0, 820.0).left() + MARGIN + at.aside - at.lane.right).abs() < 0.01, "the content begins where the lane ends");
         assert!(matches!(side(1048.0), Side::Column(w) if (w - 314.4).abs() < 0.01));
         let least = place(page(1040.0, 700.0), true).unwrap();

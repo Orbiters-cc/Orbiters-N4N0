@@ -101,6 +101,10 @@ fn eyes(at: Vec3, down: f32, yaw: f32) -> [Look; 2] {
 #[test]
 fn what_its_wearer_sees_of_it() {
     let Some((d, q)) = card() else { return };
+    // (For the overlay's own trial in the VR sandbox: `ORBITERS_SHOW_CHARACTER`.)
+    if let Some(folder) = std::env::var_os("ORBITERS_CHARACTER_PICTURES").map(std::path::PathBuf::from) {
+        std::fs::write(folder.join("made-up.character"), character(Build::DIGITIGRADE).write().unwrap()).unwrap();
+    }
     let mut room = Room::new(d, q, Build::DIGITIGRADE);
     let at = room.eyes;
     for (name, down) in [("down", 62.0), ("ahead", 15.0)] {

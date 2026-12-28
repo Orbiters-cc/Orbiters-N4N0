@@ -41,6 +41,7 @@ const KEPT_FOR: Duration = Duration::from_millis(80);
 /// SteamVR's count of its frames says nothing once it has not moved for this long: it does not count, or shows none.
 const STANDS_STILL: Duration = Duration::from_millis(250);
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Calibrate {
     Start,

@@ -26,7 +26,6 @@ const HANDS_EVERY: Duration = Duration::from_millis(25);
 
 /// What of the overlay's turn it reads.
 pub struct Cx<'a> {
-    pub overlay: &'a vr::Overlay<'a>,
     pub steamvr: &'a vr::Client,
     pub snap: &'a Snapshot,
     pub backend: &'a Ctl,
@@ -60,6 +59,8 @@ pub struct WornHost {
     hands_read: Option<Instant>,
 }
 
+/// What the wheel menu and the hand's menu ask of it: its mirror, and the trackers' line-up while the game loads (batch 1264, part C).
+#[allow(dead_code)]
 impl WornHost {
     /// It is worn, seen or about to be: the hands' buttons are read for its fingers.
     pub fn active(&self) -> bool {
@@ -114,7 +115,9 @@ impl WornHost {
             d.ask(|a| a.calibrate = Some(what));
         }
     }
+}
 
+impl WornHost {
     /// Once a turn of the overlay's loop.
     pub fn update(&mut self, cx: &Cx, now: Instant) {
         #[cfg(windows)]
@@ -145,12 +148,20 @@ impl WornHost {
             self.failed = false;
             self.avatar = avatar.map(|a| (a.to_string(), now));
         }
-        if self.told != self.avatar.is_some() {
-            self.told = self.avatar.is_some();
-            cx.backend.avatar_in_vr(self.told);
-        }
         #[cfg(windows)]
         self.draw(cx, say, now);
+        // (Said while the last of it fades still: the window's own comes once this one's memory is free.)
+        let here = self.active() || self.fades();
+        if std::mem::replace(&mut self.told, here) != here {
+            cx.backend.avatar_in_vr(here);
+        }
+    }
+
+    fn fades(&self) -> bool {
+        #[cfg(windows)]
+        return !self.going.is_empty();
+        #[cfg(not(windows))]
+        false
     }
 
     /// The one worn fades away, and all it holds goes.

@@ -2425,7 +2425,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         stall.note(began_codes.elapsed(), || t.codes.doing());
         meter.add(crate::perf::Part::Translate, began);
         orbit::block::step("the avatar worn"); // i18n: not shown (a log's word)
-        t.worn.update(&worn::Cx { overlay: &overlay, steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz }, Instant::now());
+        t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz }, Instant::now());
         part = Instant::now();
         actions.finish_frame(&steamvr, vrchat_scene && !dashboard, t.orbit.as_ref().is_some_and(|o| o.ours_up()));
         meter.add(crate::perf::Part::SteamVr, part);

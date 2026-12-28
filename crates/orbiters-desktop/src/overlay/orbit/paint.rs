@@ -384,8 +384,8 @@ impl Panels {
                 let skin_for = (chosen.accent, orbiters_i18n::language(), orbiters_ui::theme::generation());
                 if self.stage.skin_for != skin_for { self.stage.skin_for = skin_for; self.stage.skin = page_skin(chosen.accent); }
                 let pictures = self.stage.host.paint_pictures(retro && !retro_here);
-                let hide_keyboard = self.facts.desktop;
-                let field_focused = !self.facts.desktop || self.menu_typing;
+                let hide_keyboard = self.facts.no_page_keys();
+                let field_focused = !hide_keyboard || self.menu_typing;
                 self.stage.host.dirty = false;
                 page_painter::Scene::Menu { menu: std::sync::Arc::new(self.stage.host.menu.clone()), skin: self.stage.skin.clone(), retro, hide_keyboard, field_focused, pictures }
             }
@@ -569,8 +569,8 @@ impl Panels {
                     (panel.hover, panel.pressed)
                 };
                 let retro = self.stage.retro;
-                let hide_keyboard = self.facts.desktop;
-                let field_focused = !self.facts.desktop || self.menu_typing;
+                let hide_keyboard = self.facts.no_page_keys();
+                let field_focused = !hide_keyboard || self.menu_typing;
                 let stage = &mut self.stage;
                 let host = &stage.host;
                 let picture = |id: &str| -> Option<TextureId> { host.picture(id, retro && !retro_here) };
@@ -960,8 +960,8 @@ impl Panels {
                     let host = &stage.host;
                     let picture = |id: &str| -> Option<TextureId> { host.picture(id, retro && !retro_here) };
                     let view = View { menu: &host.menu, hover, pressed, picture: &picture, time, skin: &stage.skin };
-                    let hide_keyboard = self.facts.desktop;
-                    let field_focused = !self.facts.desktop || self.menu_typing;
+                    let hide_keyboard = self.facts.no_page_keys();
+                    let field_focused = !hide_keyboard || self.menu_typing;
                     self.drawn.pass();
                     stage.canvas.paint(time, |p| {
                         draw_menu_sheet(p, &view, &self.facts, retro, hide_keyboard, field_focused);

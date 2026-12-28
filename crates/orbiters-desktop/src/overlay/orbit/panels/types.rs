@@ -883,6 +883,9 @@ pub struct Facts {
     pub waiting: usize,
     /// VRChat in desktop mode: no fast walk, no tracking, and a real keyboard.
     pub desktop: bool,
+    /// The menus stand still in the room: what is typed has a keyboard of its own under the page, and the page draws none
+    /// ([`crate::overlay::orbit::keyboard`]). On the hand that holds them the keys are the page's.
+    pub keys_apart: bool,
     pub fast_walk: bool,
     /// What would make it the better way, when it is on and goes through the play space.
     pub fast_walk_lesser: Option<&'static str>,
@@ -1082,6 +1085,11 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// The page typed in draws no keys of its own: a screen's has the computer's keyboard, one that stands in the room the headset's.
+    pub fn no_page_keys(&self) -> bool {
+        self.desktop || self.keys_apart
+    }
+
     /// A Mac overlay must not offer a Play action the window will ignore.
     pub fn offers_hand_player(&self) -> bool {
         !self.mac || crate::hand_player::SUPPORTED

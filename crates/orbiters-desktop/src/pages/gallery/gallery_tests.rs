@@ -1077,13 +1077,61 @@ fn clicking_video_tile_opens_in_app_viewer_and_closing_keeps_scroll_position() {
     // Close with Escape and verify scroll position is preserved.
     g.frame(&mut state,
         vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
-    g.frame(&mut state, vec![]);
+    // (On its way back into its tile.)
+    g.frames(&mut state, 40);
     assert!(state.video_viewer.is_none(), "Escape must close the video viewer");
     assert!(
         (state.scroll_offset - scrolled).abs() < 2.0,
         "closing the video viewer must return to the same scroll position (was {scrolled}, now {})",
         state.scroll_offset
     );
+}
+
+/// A tile clicked, a video's or a picture's: its window leaves from the tile, comes to rest in the middle, and Escape brings it back onto the
+/// tile. (A picture's opened from nearly its full size: on the frame of the click the grid had drawn its card as any
+/// other, and the window took it for gone.)
+#[test]
+fn a_clicked_tiles_window_grows_out_of_it_and_goes_back_into_it() {
+    use egui::{Event, Modifiers, PointerButton};
+    for video in [true, false] {
+        let (mut g, mut state) = Tall::new();
+        if !video {
+            for e in state.locals.iter_mut().chain(&mut state.fixture_extra) {
+                e.local = Some(controller::Local::Picture(format!("nonexistent-test-{}.png", e.key).into()));
+            }
+            state.shown_key = None;
+            state.listed = None;
+        }
+        g.frames(&mut state, 8);
+        g.wheel(&mut state, -320.0);
+        let (key, tile) = state.cards.iter().find(|(_, r)| r.top() >= 180.0 && r.bottom() <= 680.0).map(|(k, r)| (k.clone(), *r)).expect("a card in view");
+        let window = |s: &State| s.video_viewer.as_ref().map(|v| v.window()).or(s.dialog.as_ref().map(|d| d.window_rect())).filter(|r| r.is_positive());
+        let far = |a: Rect, b: Rect| (a.min - b.min).length().max((a.max - b.max).length());
+        for pressed in [true, false] {
+            let at = tile.center();
+            g.frame(&mut state, vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        let mut way = Vec::new();
+        for _ in 0..80 {
+            way.extend(window(&state));
+            g.frame(&mut state, vec![]);
+        }
+        assert_eq!(state.video_viewer.is_some(), video);
+        assert!(far(way[0], tile) < 3.0, "video {video}: it leaves from {:?}, its tile is at {tile:?}", way[0]);
+        let open = *way.last().unwrap();
+        assert!(open.width() > 1.5 * tile.width() && (open.center().x - 550.0).abs() < 2.0, "video {video}: open at {open:?}");
+        assert!(way.iter().any(|r| r.width() > tile.width() + 20.0 && r.width() < open.width() - 20.0), "video {video}: nothing between");
+
+        let mut last = open;
+        g.frame(&mut state, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        for _ in 0..80 {
+            let Some(now) = window(&state) else { break };
+            last = now;
+            g.frame(&mut state, vec![]);
+        }
+        assert!(state.video_viewer.is_none() && state.dialog.is_none(), "video {video}: closed");
+        assert!(far(last, state.cards[&key]) < 3.0, "video {video}: it went to {last:?}, its tile is at {:?}", state.cards[&key]);
+    }
 }
 
 #[test]

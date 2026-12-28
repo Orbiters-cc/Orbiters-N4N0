@@ -924,7 +924,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 47] = [
+const DEPENDENT: [&str; 50] = [
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -939,8 +939,11 @@ const DEPENDENT: [&str; 47] = [
     "appearance.retro-color",
     "appearance.retro-pictures",
     "appearance.background-colors",
+    "appearance.background-style",
+    "appearance.background-grain",
     "appearance.motion",
     "appearance.picture",
+    "appearance.rain",
     "appearance.speed",
     "appearance.filter",
     "appearance.filter-opacity",
@@ -1040,8 +1043,34 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("appearance.retro-pictures", of_theme(true)),
         ("appearance.background-colors", vec![("a background", |h| h.snap.settings.appearance.background = Background::Grainient, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")), ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background"))]),
         (
+            "appearance.background-style",
+            vec![
+                ("a background", |h| h.snap.settings.appearance.background = Background::KoiPond, None),
+                ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), None),
+                ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")),
+            ],
+        ),
+        (
+            "appearance.background-grain",
+            vec![
+                ("pixel art", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.background_style) = (Background::KoiPond, Some(orbiters_core::appearance::BackgroundStyle::PixelArt)), None),
+                ("no style", |h| h.snap.settings.appearance.background = Background::KoiPond, Some("Shown with the Pixel art or ASCII style")),
+            ],
+        ),
+        (
+            "appearance.rain",
+            vec![
+                ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), None),
+                ("a scene", |h| h.snap.settings.appearance.background = Background::KoiPond, Some("Shown with a picture of your own as the background")),
+            ],
+        ),
+        (
             "appearance.motion",
             vec![
+                ("one's own picture in the rain", |h| {
+                    let a = &mut h.snap.settings.appearance;
+                    (a.background, a.picture, a.custom.rain) = (Background::Picture, "0123456789abcdef.jpg".into(), true);
+                }, None),
                 ("a background", |h| h.snap.settings.appearance.background = Background::LeafShadow, None),
                 ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")),
                 ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background")),
@@ -1418,7 +1447,7 @@ fn appearance_is_chosen_in_one_press_and_put_back_in_one() {
     };
     let tile = |h: &Harness, key: &str, n: usize| h.state.seen_controls.iter().filter(|(_, k, _)| k == key).nth(n).map(|(_, _, r)| *r).unwrap_or_else(|| panic!("{key} {n}"));
     let mut h = Harness::new();
-    h.size = vec2(1280.0, 3400.0);
+    h.size = vec2(1280.0, 4400.0);
     h.snap.settings.appearance = AppearanceSettings::default();
     h.open("appearance");
     let (_, on) = orbiters_ui::widgets::control(&h.ctx, "Reset").expect("Reset is drawn");

@@ -6,6 +6,8 @@
 //! - `mac-video-trim-crop`: Trim & crop, its start and end set at the playhead, cropped to 9:16;
 //! - `mac-video-exported`: Save copy pressed and done (a Mac encodes every copy again);
 //! - `mac-video-copy-open`: Open copy pressed: the copy plays;
+//! - `mac-video-opening`, `mac-video-closing`: the video's tile clicked, its window on its way out of it, and on its way back (`--sequence` for the way);
+//! - `mac-video-full-screen`: the button pressed, the video over the whole window, its controls still there;
 //! - `mac-video-folders`: Manage folders, the videos folder among the folders always included;
 //! - `mac-manual-3d-card`: the capture element's Manual 3D pic card, as a Mac's desktop says where it starts.
 //!
@@ -19,7 +21,7 @@ use egui::{Event, Key, Modifiers, Pos2};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub(super) const NAMES: [&str; 8] = [
+pub(super) const NAMES: [&str; 11] = [
     "mac-video-gallery",
     "mac-video-playing",
     "mac-video-paused-seek",
@@ -28,6 +30,9 @@ pub(super) const NAMES: [&str; 8] = [
     "mac-video-copy-open",
     "mac-video-folders",
     "mac-manual-3d-card",
+    "mac-video-opening",
+    "mac-video-closing",
+    "mac-video-full-screen",
 ];
 
 /// The frame the viewer opens on (the list read and its thumbnails drawn before it).
@@ -40,6 +45,9 @@ fn frames(name: &str) -> u32 {
         "mac-video-trim-crop" => OPEN + 170,
         "mac-video-exported" => OPEN + 220,
         "mac-video-copy-open" => OPEN + 330,
+        "mac-video-opening" => OPEN + 9,
+        "mac-video-closing" => OPEN + 110,
+        "mac-video-full-screen" => OPEN + 120,
         _ => 150,
     }
 }
@@ -169,6 +177,10 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, even
     }
     if f == OPEN {
         if let Some(video) = opened(&scene_dir(name)) {
+            // Clicked where its tile is, as a person does.
+            if let Some(r) = app.sessions_mut().gallery_mut().card_at(&video.to_string_lossy()).filter(|_| matches!(name, "mac-video-opening" | "mac-video-closing")) {
+                return Some(r.center());
+            }
             app.sessions_mut().gallery_mut().open_key(ctx, &video.to_string_lossy());
         }
         return None;
@@ -178,6 +190,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, even
     match (name, at) {
         // Playing: real playback under way before the picture.
         ("mac-video-playing", 120) => wait(Duration::from_secs(5), || app_position(app).is_some_and(|p| p > 1.0)),
+        ("mac-video-closing", 100) => events.push(key(Key::Escape)),
+        ("mac-video-full-screen", 20) => wait(Duration::from_secs(5), || app_position(app).is_some_and(|p| p > 0.2)),
+        ("mac-video-full-screen", 60) => return press(ctx, "Fullscreen"),
         // Paused, five seconds on, a frame forward and one back (each way of stepping), then one forward: paused between keyframes.
         ("mac-video-paused-seek", 20) => wait(Duration::from_secs(5), || app_position(app).is_some_and(|p| p > 0.2)),
         ("mac-video-paused-seek", 30) => events.push(key(Key::Space)),

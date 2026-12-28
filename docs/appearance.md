@@ -56,6 +56,15 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
 - egui draws the whole window for a frame: while a scene moves, the window is drawn at the scene's rate. That is why the
   rates are low, share one clock with the other decorations, and stop so soon.
 
+- **Orbiters' own scenes** (batch 1260, `background/alive.rs`): Shedding Moon, Lantern Hill, Ringed Giant, Koi Pond, Rain on
+  Glass and Dotted Nebula, one pass each (Rain on Glass three), 15 pictures a second. They answer the pointer: `touch.rs`
+  keeps where it is, ten places it went by and six presses, only while the background moves. A press on a button is the
+  button's alone.
+- **Style** (batch 1260, `background/finish.rs`): Normal, Pixel art or ASCII over whichever background shows, one's own
+  picture or video too, in three sizes. A pass makes one texel a pixel or a character after the scene is drawn, itself drawn
+  at three pixels a cell or less; the composite draws the letters. Never brighter than the scene's `peak`, so the veil holds.
+  The why and the figures: `docs/looks2-design.md`.
+
 ## A picture or a video of one's own
 
 `crate::wallpaper_picture`, `crate::wallpaper_video` (batch 1232 for videos, the filter and the blur):
@@ -83,6 +92,10 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
 - The blur: Gaussian, Lens (round, hexagon, pentagon, octagon or star: `photo::blur::lens_shaped`, round is the photo
   editor's lens blur unchanged) or Directional, 5 to 100 %. Drawn on the CPU at a small working size (where the blur reaches
   about eight pixels; a video's at most 720 px tall), once for a picture, per picture for a video.
+
+- Under a style, or with *Rain on it*, it is read small (480 or 960 pixels) and handed to the GPU as it is
+  (`background::paint_media`); until that is drawn, and if the GPU refuses it, the picture shows plain. Rain moves over a
+  still picture by the rules every background has.
 
 ## A capture as background
 

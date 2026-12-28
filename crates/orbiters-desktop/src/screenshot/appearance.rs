@@ -46,6 +46,7 @@ fn custom_of(variant: &str) -> Option<CustomLook> {
         "blur-lens" => CustomLook { blur: CustomBlur::Lens, blur_amount: 0.6, ..d },
         "blur-lens-star" => CustomLook { blur: CustomBlur::Lens, blur_amount: 1.0, lens_shape: LensShape::Star, ..d },
         "blur-lens-hexagon" => CustomLook { blur: CustomBlur::Lens, blur_amount: 1.0, lens_shape: LensShape::Hexagon, ..d },
+        "rain" => CustomLook { rain: true, ..d },
         "blur-directional" => CustomLook { blur: CustomBlur::Directional, blur_amount: 1.0, ..d },
         _ => return None,
     })
@@ -68,6 +69,12 @@ fn look_of(name: &str) -> Option<AppearanceSettings> {
         a.custom = custom_of(variant)?;
         a.picture = if variant == "video" { sample_video()? } else { sample_picture()? };
         return Some(a);
+    }
+    // `-pixels-bg-<background>`, `-ascii-bg-<background>`: under a style (batch 1260).
+    if rest.contains("pixels-bg-") {
+        a.background_style = Some(orbiters_core::appearance::BackgroundStyle::PixelArt);
+    } else if rest.contains("ascii-bg-") {
+        a.background_style = Some(orbiters_core::appearance::BackgroundStyle::Ascii);
     }
     if let Some((_, id)) = rest.split_once("bg-") {
         a.background = crate::appearance::background_named(id)?;
@@ -158,6 +165,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-page-plain",
         // Batch 1232: Wool Stitches; one's own picture under its filter and blur, at the default and the extremes; a video.
         "appearance-bg-wool-stitches",
+        // Batch 1260: scenes that answer the pointer, and the styles over a scene and over one's own picture.
+        "appearance-bg-koi-pond",
+        "appearance-custom-rain",
         "appearance-custom-default",
         "appearance-custom-filter-none",
         "appearance-custom-filter-white",
@@ -183,6 +193,17 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-home-bg-neon-glyphs",
         "appearance-home-bg-picture",
         "appearance-home-bg-wool-stitches",
+        "appearance-home-bg-shedding-moon",
+        "appearance-home-bg-lantern-hill",
+        "appearance-home-bg-ringed-giant",
+        "appearance-home-bg-koi-pond",
+        "appearance-home-bg-rain-on-glass",
+        "appearance-home-bg-dotted-nebula",
+        "appearance-home-pixels-bg-koi-pond",
+        "appearance-home-ascii-bg-ringed-giant",
+        "appearance-home-pixels-bg-picture",
+        "appearance-home-ascii-bg-picture",
+        "appearance-home-custom-rain",
         "appearance-home-custom-default",
         "appearance-home-custom-filter-none",
         "appearance-home-custom-filter-white",

@@ -549,6 +549,16 @@ impl App {
         self.settings.stage_vrchat(true);
     }
 
+    /// The web pages the frame asked for (`Context::open_url`) open in the browser. The window's own library has that part
+    /// left out and drops them without a word, so a link in someone's profile did nothing; the overlay has its own (`tab.rs`).
+    fn open_links(&mut self, ctx: &egui::Context) {
+        for url in links_asked(ctx) {
+            if let Err(e) = crate::controller::open_url(&url) {
+                self.toasts.push(ctx, toast::Kind::Error, e.to_string());
+            }
+        }
+    }
+
     pub fn toasts_mut(&mut self) -> &mut toast::Toasts {
         &mut self.toasts
     }
@@ -1617,9 +1627,9 @@ impl App {
         if snap.settings.orbit.rendering.is_optimized() || crate::appearance::retro_of(&snap.settings.appearance).is_some() {
             return true;
         }
-        let scene = crate::appearance::backdrop(&snap.settings.appearance).scene;
+        let made_for = crate::appearance::made_for(&snap.settings.appearance);
         let woken = ctx.clone();
-        orbiters_ui::background::ahead(&gpu.device, &mut gpu.textures.write().callback_resources, scene, move || woken.request_repaint())
+        orbiters_ui::background::ahead(&gpu.device, &mut gpu.textures.write().callback_resources, made_for, move || woken.request_repaint())
     }
 
     /// What the page about to show asks for at its first frame is asked now, so that it is there (or nearly) when the
@@ -2284,6 +2294,7 @@ impl eframe::App for App {
             let worked = crate::flight::thread_cpu_ns().saturating_sub(worked) / 1_000_000;
             orbiters_core::log_info!("the page {page} took {ms} ms to draw, {worked} ms of them at work", page = orbiters_core::app_log::Word(page), ms = took.as_millis() as u64, worked = worked); // i18n: not shown (the log)
         }
+        self.open_links(ui.ctx());
         orbiters_core::start_trace::stage("drawn");
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();
@@ -3242,5 +3253,41 @@ mod tests {
         app.focus_recorded_video(&ctx, &second_video, 2.0);
         assert_eq!(app.page, Page::Sessions, "remains on Photos & captures");
         assert_eq!(app.sessions.gallery_mut().focused_video_key(), Some(second_video.to_string_lossy().as_ref()));
+    }
+}
+
+/// Takes the web pages asked for out of the frame's output, and leaves the rest of it (a text copied) where it is.
+fn links_asked(ctx: &egui::Context) -> Vec<String> {
+    ctx.output_mut(|out| {
+        let mut links = Vec::new();
+        out.commands.retain(|command| match command {
+            egui::OutputCommand::OpenUrl(open) => {
+                links.push(open.url.clone());
+                false
+            }
+            _ => true,
+        });
+        links
+    })
+}
+
+#[cfg(test)]
+mod link_tests {
+    /// A link clicked in a profile reaches the browser, once, and a text copied in the same frame is still copied.
+    #[test]
+    fn a_link_asked_for_in_a_frame_is_taken_once() {
+        let ctx = egui::Context::default();
+        let mut taken = Vec::new();
+        let mut again = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().open_url(egui::OpenUrl::new_tab("https://example.com/me"));
+            ui.ctx().copy_text("a name".into());
+            taken.extend(super::links_asked(ui.ctx()));
+            again.extend(super::links_asked(ui.ctx()));
+        });
+        out.textures_delta.clear();
+        assert_eq!(taken, ["https://example.com/me"]);
+        assert!(again.is_empty());
+        assert!(matches!(out.platform_output.commands.as_slice(), [egui::OutputCommand::CopyText(t)] if t == "a name"));
     }
 }

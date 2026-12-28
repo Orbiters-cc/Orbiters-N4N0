@@ -460,6 +460,12 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.background-colors", Appearance, appearance::BACKGROUND, mark("Background's colors"), mark("The colors the background is drawn in."), mark("wallpaper palette color"))
         .needs("appearance.background", appearance::needs_background)
         .controls(&["appearance-background-colors"]),
+    e("appearance.background-style", Appearance, appearance::BACKGROUND, appearance::STYLE, appearance::STYLE_ABOUT, mark("pixel art ascii retro dither characters text mode 8-bit wallpaper picture video"))
+        .needs("appearance.background", appearance::needs_any)
+        .controls(&["appearance-background-style"]),
+    e("appearance.background-grain", Appearance, appearance::BACKGROUND, appearance::GRAIN, mark("How big the style's pixels or characters are."), mark("pixel art ascii small medium large resolution grid"))
+        .needs("appearance.background-style", appearance::needs_style)
+        .controls(&["appearance-background-grain"]),
     e("appearance.motion", Appearance, appearance::BACKGROUND, mark("Motion"), appearance::MOTION_WHY, mark("animate animation motion still wallpaper performance game frame rate video"))
         .needs("appearance.background", appearance::needs_motion)
         .controls(&["appearance-motion"]),
@@ -478,6 +484,9 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.blur", Appearance, appearance::BACKGROUND, mark("Blur"), appearance::BLUR_ABOUT, mark("soft gaussian lens bokeh directional blur strength shape hexagon wallpaper picture video"))
         .needs("appearance.background", appearance::needs_picture)
         .controls(&["appearance-blur", "appearance-blur-amount", "appearance-lens-shape"]),
+    e("appearance.rain", Appearance, appearance::BACKGROUND, appearance::RAIN, appearance::RAIN_ABOUT, mark("raindrops water drops wet window weather wallpaper picture video"))
+        .needs("appearance.background", appearance::needs_picture)
+        .controls(&["appearance-rain"]),
     e("appearance.home-avatar", Appearance, appearance::HOME, appearance::HOME_AVATAR, appearance::HOME_AVATAR_ABOUT, mark("character model figure standing animation 3D wearing Unity")).controls(&["appearance-home-avatar"]),
     // N4N0 companion.
     e("n4n0.enabled", N4n0, "N4N0", "N4N0", mark("The panel, the AFK message, held parameters, saved videos."), mark("on off enable disable companion bot")).controls(&["n4n0-enabled"]),

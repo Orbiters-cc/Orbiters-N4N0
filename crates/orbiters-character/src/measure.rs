@@ -72,6 +72,8 @@ pub struct Body {
     pub head_back: f32,
     /// The eyes above the head's bone; the shoulder joints above and ahead of the upper chest's.
     pub eyes_up: f32,
+    /// The tip of the nose, or of the snout, above it.
+    pub nose_up: f32,
     pub shoulders_up: f32,
     pub shoulders_ahead: f32,
     /// Half the distance between the feet.
@@ -302,6 +304,7 @@ const HEAD: u8 = 2;
 const TRUNK: u8 = 4;
 /// Anywhere under the head: hair, ears, hats.
 const ON_HEAD: u8 = 8;
+const THIGH: u8 = 16;
 
 /// The skeleton with its root at the origin, unturned, its own scale kept; and how high its soles are above that.
 pub(crate) fn upright(c: &Character) -> Skeleton {
@@ -328,6 +331,9 @@ fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
         if s.under(i, b.head) {
             *k |= ON_HEAD;
         }
+        if b.legs.iter().any(|leg| s.under(i, leg.thigh) && !s.under(i, leg.shin)) {
+            *k |= THIGH;
+        }
         if trunk.contains(&i) {
             *k |= TRUNK;
         }
@@ -344,7 +350,7 @@ fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
         // A hundred thousand corners say no more than ten thousand.
         let step = (at.len() / 20_000).max(1);
         for v in (0..at.len()).step_by(step) {
-            let (mut p, mut all, mut by) = (Vec3::ZERO, 0.0, [0.0f32; 4]);
+            let (mut p, mut all, mut by) = (Vec3::ZERO, 0.0, [0.0f32; 5]);
             for (j, w) in m.joints[v].iter().zip(m.weights[v]) {
                 if w <= 0.0 {
                     continue;
@@ -367,6 +373,7 @@ fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
 }
 
 pub(crate) struct Measured {
+    pub arm_clearance: f32,
     /// Metres from the soles to the hips, and where the soles are above the avatar's own origin.
     pub unit: f32,
     pub floor: f32,
@@ -431,7 +438,9 @@ pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32) -> Resu
         _ if (head.y..height * unit).contains(&view.y) => view,
         _ => Vec3::new(head.x, head.y + (height * unit - head.y) * 0.45, on_head.iter().map(|p| p.z).fold(head.z, f32::max) - 0.03 * unit),
     };
-    let muzzle = on_head.iter().filter(|p| p.x.abs() < 0.02 * unit && p.y < eye_mid.y).map(|p| p.z).fold(eye_mid.z, f32::max);
+    // The nose is what is farthest ahead below the eyes: a snout's end too.
+    let ahead = on_head.iter().filter(|p| p.x.abs() < 0.02 * unit && p.y < eye_mid.y).fold(eye_mid, |a, p| if p.z > a.z { *p } else { a });
+    let muzzle = ahead.z;
     let size = (height * unit - head.y).max(0.02 * unit);
     let near_eyes = || on_head.iter().filter(|p| (p.y - eye_mid.y).abs() < 0.3 * size && p.z < eye_mid.z);
     let side = part_of(&mut near_eyes().map(|p| (p.x - head.x).abs()).collect::<Vec<_>>(), 0.95).unwrap_or(0.4 * size);
@@ -458,6 +467,8 @@ pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32) -> Resu
     let (waist, breast) = (slab(at[b.trunk.get(1).unwrap_or(&b.trunk[0]).0].y), slab((shoulder.y + chest.y) * 0.5));
     let long = |a: usize, b: usize| (at[b] - at[a]).length() / unit;
     let tail = b.tails.first().map_or(0.0, |t| t.windows(2).map(|p| long(p[0], p[1])).sum());
+    // What is as large as on the body the animations were composed on.
+    let face = unit * (skull / unit / Body::REFERENCE.head_up).clamp(0.5, 1.6);
     let body = Body {
         height,
         top: top.clamp(height, height * 1.6),
@@ -487,17 +498,24 @@ pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32) -> Resu
         head_front: ((muzzle - head.z) / unit).max(0.02),
         head_back: (back / unit).max(0.02),
         eyes_up: (eye_mid.y - head.y) / unit,
+        nose_up: (ahead.y.clamp(eye_mid.y - 0.12 * face, eye_mid.y - 0.02 * face) - head.y) / unit,
         shoulders_up: (shoulder.y - chest.y) / unit,
         shoulders_ahead: (shoulder.z - chest.z) / unit,
         stand_half: at[b.legs[0].foot].x.abs() / unit,
     };
+    // Include the thighs: a trunk-only section misses the widest part
+    // of a muscular body. Ignore stray vertices and distant attachments.
+    let mut sides: Vec<_> = held(THIGH | TRUNK).filter(|p| (p.y - unit).abs() < 0.20 * unit && p.z.abs() < 0.35 * unit).map(|p| p.x.abs() / unit).collect();
+    let side = part_of(&mut sides, 0.98).unwrap_or(body.hip_side);
+    let arm_clearance = ((side + 0.07 - half) / (body.upper_arm + body.forearm).max(0.1)).clamp(0., 0.38).asin().to_degrees();
     Ok(Measured {
+        arm_clearance,
         unit,
         floor,
         body,
         at,
         eye_mid,
-        mouth: Vec3::new(0.0, eye_mid.y - 0.06 * unit * (skull / unit / Body::REFERENCE.head_up).clamp(0.5, 1.6), muzzle),
+        mouth: Vec3::new(0.0, eye_mid.y - 0.06 * face, muzzle),
     })
 }
 

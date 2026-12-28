@@ -45,6 +45,7 @@ struct Link {
     solved: Quat,
     stretch: f32,
 }
+#[derive(Clone)]
 pub struct PhysBoneChain {
     pub settings: PhysBoneSettings,
     colliders: Arc<[ColliderSettings]>,

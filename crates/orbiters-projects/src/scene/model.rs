@@ -153,6 +153,8 @@ pub struct ImportSettings {
     /// The names of the model's own materials by the IDs an older import gave them (`fileIDToRecycleName`,
     /// `internalIDToNameTable`: 2100000, 2100002, …), which prefabs and scenes saved then still use.
     pub material_ids: HashMap<i64, String>,
+    /// An instance can refer directly to the importer-assigned local IDs.
+    node_ids: HashMap<String, NodeIds>,
 }
 
 impl Default for ImportSettings {
@@ -170,11 +172,30 @@ impl Default for ImportSettings {
             material_name: 1,
             material_search: 1,
             material_ids: HashMap::new(),
+            node_ids: HashMap::new(),
         }
     }
 }
 
 impl ImportSettings {
+    fn record_id(&mut self, class: i64, id: i64, name: &str) {
+        match class {
+            21 => {
+                self.material_ids.insert(id, name.to_owned());
+            }
+            1 | 4 | 23 | 33 | 137 => {
+                let ids = self.node_ids.entry(name.to_owned()).or_default();
+                match class {
+                    1 => ids.game_object = id,
+                    4 => ids.transform = id,
+                    33 => ids.filter = id,
+                    _ => ids.renderer = id,
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// From a model's `.meta` (missing: Unity's defaults).
     pub fn read(meta: &str) -> Self {
         let v = super::yaml::parse(meta);
@@ -197,15 +218,15 @@ impl ImportSettings {
         s.material_search = mats.get("materialSearch").as_i64().unwrap_or(1);
         for (id, name) in m.get("fileIDToRecycleName").entries() {
             if let (Ok(id), Some(name)) = (id.parse::<i64>(), name.as_str()) {
-                if (2_100_000..2_200_000).contains(&id) {
-                    s.material_ids.insert(id, name.to_string());
-                }
+                s.record_id(id / 100_000, id, name);
             }
         }
         for e in m.get("internalIDToNameTable").items() {
             let Some(name) = e.get("second").as_str() else { continue };
-            if let Some(id) = e.get("first").get("21").as_i64() {
-                s.material_ids.insert(id, name.to_string());
+            for (class, id) in e.get("first").entries() {
+                if let (Ok(class), Some(id)) = (class.parse::<i64>(), id.as_i64()) {
+                    s.record_id(class, id, name);
+                }
             }
         }
         for e in m.get("externalObjects").items() {
@@ -441,6 +462,35 @@ fn convert(scene: &ufbx::Scene, settings: &ImportSettings, unit: f32, limits: &L
         }
     }
 
+    // Only use an explicit importer name when it identifies a single
+    // object. Preserve the path-based ID for ambiguous siblings.
+    if !settings.node_ids.is_empty() {
+        let mut counts = HashMap::new();
+        for n in &nodes {
+            *counts.entry(n.name.clone()).or_insert(0usize) += 1;
+        }
+        for n in &mut nodes {
+            let name = if n.parent.is_none() {
+                "//RootNode"
+            } else {
+                n.name.as_str()
+            };
+            if counts.get(name).is_some_and(|&n| n > 1) {
+                continue;
+            }
+            if let Some(ids) = settings.node_ids.get(name) {
+                let set = |slot: &mut i64, id: i64| {
+                    if *slot != 0 && id != 0 {
+                        *slot = id;
+                    }
+                };
+                set(&mut n.ids.game_object, ids.game_object);
+                set(&mut n.ids.transform, ids.transform);
+                set(&mut n.ids.renderer, ids.renderer);
+                set(&mut n.ids.filter, ids.filter);
+            }
+        }
+    }
     let mut materials: Vec<ModelMaterial> = Vec::new();
     let mut material_index: HashMap<u32, usize> = HashMap::new();
     let mut meshes: Vec<ModelMesh> = Vec::new();
@@ -905,6 +955,19 @@ Connections:  {
         assert_eq!(file_id("Transform", "//RootNode/root/Transform", 0), -8679921383154817045);
         assert_eq!(xxh64(b"", 0), 0xef46db3751d8e999);
         assert_eq!(xxh64(b"Nobody inspects the spammish repetition", 0), 0xfbcea83c8a378bf1);
+    }
+
+    #[test]
+    fn character_prefab_uses_the_node_ids_assigned_by_the_importer() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = ImportSettings::read(
+            "ModelImporter:\n  fileIDToRecycleName:\n    100174: //RootNode\n    400174: //RootNode\n    400010: Bone\n    13700000: Body\n",
+        );
+        let m = load(&rig_file(dir.path()), &settings, &Limits::default()).unwrap();
+        assert_eq!(m.nodes[0].ids.game_object, 100174);
+        assert_eq!(m.nodes[0].ids.transform, 400174);
+        assert_eq!(m.nodes[2].ids.transform, 400010);
+        assert_eq!(m.nodes[3].ids.renderer, 13700000);
     }
 
     #[test]

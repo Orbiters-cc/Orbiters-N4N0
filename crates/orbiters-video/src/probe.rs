@@ -189,8 +189,15 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
 /// A visible video frame, downscaled to at most `max_width` wide.
 pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {
     let frame = crate::player::poster_frame(path)?;
-    let (w, h) = (frame.width, frame.height);
-    if max_width == 0 || w <= max_width { return Ok((w, h, frame.rgba)); }
+    Ok(reduced(frame.width, frame.height, frame.rgba, max_width))
+}
+
+pub fn frames_along(path: &Path, count: usize, max_width: u32, mut each: impl FnMut(usize, (u32, u32, Vec<u8>)) -> bool) -> anyhow::Result<()> {
+    crate::player::frames_along(path, count, |i, frame| each(i, reduced(frame.width, frame.height, frame.rgba, max_width)))
+}
+
+fn reduced(w: u32, h: u32, pixels: Vec<u8>, max_width: u32) -> (u32, u32, Vec<u8>) {
+    if max_width == 0 || w <= max_width { return (w, h, pixels); }
     let tw = max_width as usize;
     let th = ((h as f64 * tw as f64 / w as f64).round() as usize).max(1);
     let mut rgba = Vec::with_capacity(tw * th * 4);
@@ -198,10 +205,10 @@ pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u3
         let row = (2 * y + 1) * h as usize / (2 * th) * w as usize;
         for x in 0..tw {
             let i = (row + (2 * x + 1) * w as usize / (2 * tw)) * 4;
-            rgba.extend_from_slice(&frame.rgba[i..i+4]);
+            rgba.extend_from_slice(&pixels[i..i+4]);
         }
     }
-    Ok((tw as u32, th as u32, rgba))
+    (tw as u32, th as u32, rgba)
 }
 
 /// Decodes up to `max_frames` video frames as native-resolution RGBA for pixel verification in tests.

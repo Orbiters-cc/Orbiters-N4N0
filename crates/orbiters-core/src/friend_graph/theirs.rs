@@ -21,7 +21,7 @@ use super::{Kept, Origin, Record, NOBODY};
 use crate::vrchat_accounts::{self as va, is_user_id};
 use rusqlite::Connection;
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// More than any account's is not read: such a file is not what it says.
@@ -54,6 +54,12 @@ impl Places {
         let one = |origin, folder: &str, file: &str| Some((origin, root.join(folder).join(file))).filter(|(_, p)| p.is_file());
         let vrcx = [one(Origin::Vrcx, "VRCX", "VRCX.sqlite3"), one(Origin::Vrcx0, "VRCX-0", "VRCX-0.sqlite3"), one(Origin::Vrcx0Nanashi, "VRCX-0-Nanashi", "VRCX-0-Nanashi.sqlite3")]; // i18n: not shown (files' names)
         Places { vrcx: vrcx.into_iter().flatten().collect(), vrcnext: Some(root.join("VRCNext")).filter(|d| d.is_dir()) }
+    }
+
+    /// Of VRCNext's `mutual_cache.json`: how many entries are taken, and how many not and why. For the trial on copies.
+    pub fn of_vrcnexts_file(&self, account: &str, friends: &HashSet<String>) -> Option<(usize, BTreeMap<Why, usize>)> {
+        let (taken, left) = of_vrcnexts_file(self.vrcnext.as_ref()?, account, friends);
+        Some((taken.len(), left))
     }
 
     /// The account's friends as these files know them: for the trial on copies alone, the app has VRChat's own list.
@@ -100,7 +106,7 @@ impl Places {
                 if let Some(db) = va::vrcnext_db_for_account(dir, account).and_then(|p| open(&p)) {
                     all.extend(of_vrcnext(&db).unwrap_or_default());
                 }
-                all.extend(of_vrcnexts_file(dir, account, friends));
+                all.extend(of_vrcnexts_file(dir, account, friends).0);
             }
         }
         let mut last: HashMap<String, (i64, Kept)> = HashMap::new();
@@ -203,6 +209,8 @@ enum Whose {
     Unknown,
 }
 
+/// By the accounts in its settings, and by what a further one leaves when it is taken off that list: its database and its folder in `Accounts`.
+/// (The folders in `Caches/Profiles` are of anybody whose profile was opened, `FriendsController.cs`, and say nothing about accounts.)
 fn whose(dir: &Path, account: &str) -> Whose {
     #[derive(Deserialize)]
     struct Settings {
@@ -214,16 +222,15 @@ fn whose(dir: &Path, account: &str) -> Whose {
         #[serde(default, rename = "UserId")]
         user: Option<String>,
     }
-    // Those it is signed in with, those it has a folder of, and those it has a database of.
-    let mut known: BTreeSet<String> = text(&dir.join("settings.json")).and_then(|t| serde_json::from_str::<Settings>(&t).ok()).into_iter().flat_map(|s| s.accounts).filter_map(|a| a.user).collect();
     let names = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect::<Vec<_>>();
-    known.extend(names(&dir.join("Caches").join("Profiles")));
-    known.extend(names(dir).into_iter().filter_map(|n| n.strip_suffix("_VRCNData.db").map(str::to_string)));
-    known.retain(|id| is_user_id(id));
-    match (known.contains(account), known.len()) {
-        (true, 1) => Whose::Theirs,
-        (true, _) => Whose::Shared,
-        _ => Whose::Unknown,
+    // (One in the settings without an id is another's too: nobody knows whose.)
+    let mut known: Vec<String> = text(&dir.join("settings.json")).and_then(|t| serde_json::from_str::<Settings>(&t).ok()).into_iter().flat_map(|s| s.accounts).map(|a| a.user.unwrap_or_default()).collect();
+    known.extend(names(&dir.join("Accounts")).into_iter().filter(|id| is_user_id(id)));
+    known.extend(names(dir).into_iter().filter_map(|n| n.strip_suffix("_VRCNData.db").map(str::to_string)).filter(|id| is_user_id(id)));
+    match (known.iter().any(|id| id == account), known.iter().any(|id| id != account)) {
+        (true, false) => Whose::Theirs,
+        (true, true) => Whose::Shared,
+        (false, _) => Whose::Unknown,
     }
 }
 
@@ -241,21 +248,56 @@ fn text(path: &Path) -> Option<String> {
     String::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).map(<[u8]>::to_vec).unwrap_or(bytes)).ok()
 }
 
-fn of_vrcnexts_file(dir: &Path, account: &str, friends: &HashSet<String>) -> Vec<Record> {
-    #[derive(Deserialize)]
-    struct Entry {
-        #[serde(default, rename = "mutualIds")]
-        with: Vec<String>,
-        #[serde(default, rename = "optedOut")]
-        opted_out: bool,
+/// Why an entry of VRCNext's file is left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Why {
+    /// VRCNext does not know the account.
+    AccountNotKnown,
+    /// Of somebody who is no friend now.
+    NotAFriend,
+    /// Nobody in it: a failed read looks the same.
+    Empty,
+    /// None of its people is a friend now.
+    NobodyLeft,
+    /// VRCNext has several accounts, and it does not say enough to be this one's.
+    MayBeAnothers,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(default, rename = "mutualIds")]
+    with: Vec<String>,
+    #[serde(default, rename = "optedOut")]
+    opted_out: bool,
+}
+
+impl Entry {
+    fn left_out(&self, id: &str, whose: Whose, friends: &HashSet<String>) -> Option<Why> {
+        // (A refusal has no people that could say whose it is.)
+        let anothers = whose == Whose::Shared && (self.opted_out || !fits(&self.with, friends));
+        Some(match () {
+            _ if whose == Whose::Unknown => Why::AccountNotKnown,
+            _ if !friends.contains(id) => Why::NotAFriend,
+            _ if !self.opted_out && self.with.is_empty() => Why::Empty,
+            _ if !self.opted_out && !self.with.iter().any(|f| f != id && friends.contains(f)) => Why::NobodyLeft,
+            _ if anothers => Why::MayBeAnothers,
+            _ => return None,
+        })
     }
+}
+
+/// What of VRCNext's file is taken, and of how many entries not, by the reason.
+fn of_vrcnexts_file(dir: &Path, account: &str, friends: &HashSet<String>) -> (Vec<Record>, BTreeMap<Why, usize>) {
     let whose = whose(dir, account);
-    if whose == Whose::Unknown {
-        return Vec::new();
-    }
     let all: BTreeMap<String, Entry> = text(&cache(dir)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    // (A refusal has no people that could say whose it is.)
-    all.into_iter().filter(|(_, e)| whose == Whose::Theirs || (!e.opted_out && fits(&e.with, friends))).filter_map(|(id, e)| entry(id, 0, e.with, e.opted_out)).collect()
+    let (mut taken, mut left) = (Vec::new(), BTreeMap::new());
+    for (id, e) in all {
+        match e.left_out(&id, whose, friends) {
+            Some(why) => *left.entry(why).or_default() += 1,
+            None => taken.extend(entry(id, 0, e.with, e.opted_out)),
+        }
+    }
+    (taken, left)
 }
 
 /// Made-up files of the four programs for `account`, whose friends are `friends`: VRCX and VRCX-0 have all of them read at `at`, VRCNext
@@ -280,7 +322,8 @@ pub fn made_up(dir: &Path, account: &str, friends: &[String], with: impl Fn(usiz
     }
     db.execute_batch("COMMIT").unwrap();
     let vrcnext = dir.join("VRCNext");
-    std::fs::create_dir_all(vrcnext.join("Caches").join("Profiles").join(account)).unwrap();
+    std::fs::create_dir_all(vrcnext.join("Caches")).unwrap();
+    std::fs::write(vrcnext.join("settings.json"), serde_json::json!({ "Accounts": [{ "UserId": account, "IsPrimary": true }] }).to_string()).unwrap();
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend(serde_json::to_vec(&json).unwrap());
     std::fs::write(cache(&vrcnext), bytes).unwrap();
@@ -365,7 +408,6 @@ mod tests {
         let friends: Vec<String> = (0..4).map(id).collect();
         let root = made_up(dir.path(), ME, &friends, |_| vec![], AT).vrcnext.unwrap();
         next(&root, serde_json::json!({ id(0): { "mutualIds": [id(1), id(70)], "optedOut": false }, id(1): { "mutualIds": [], "optedOut": false }, id(2): { "mutualIds": [], "optedOut": true }, id(3): { "mutualIds": [id(0)], "optedOut": false } }));
-        std::fs::write(root.join("settings.json"), serde_json::json!({ "Accounts": [{ "UserId": ME, "IsPrimary": true }] }).to_string()).unwrap();
         let db = Connection::open(root.join("VRCNData.db")).unwrap();
         db.execute_batch("CREATE TABLE user_tracking (user_id TEXT PRIMARY KEY, mutuals TEXT NOT NULL DEFAULT '', mutuals_cached_at TEXT NOT NULL DEFAULT '')").unwrap();
         db.execute("INSERT INTO user_tracking VALUES (?1, ?2, '2026-06-01T10:20:30.1234567Z')", [id(3), serde_json::json!({ "mutuals": [{ "id": id(2), "displayName": "x" }], "optedOut": false }).to_string()]).unwrap();
@@ -392,13 +434,24 @@ mod tests {
             id(4): { "mutualIds": [], "optedOut": true },
         }));
         let places = Places { vrcx: vec![], vrcnext: Some(root.clone()) };
-        assert_eq!(places.read(ME, &set(0..20), NOW).len(), 5, "theirs alone");
-        std::fs::create_dir_all(root.join("Caches").join("Profiles").join(id(500))).unwrap();
-        let mut taken: Vec<String> = places.read(ME, &set(0..20), NOW).into_iter().map(|r| r.0).collect();
-        taken.sort();
-        assert_eq!(taken, [id(0), id(3)]);
-        std::fs::remove_dir_all(root.join("Caches").join("Profiles").join(ME)).unwrap();
-        assert!(places.read(ME, &set(0..20), NOW).is_empty());
+        let taken = || {
+            let mut ids: Vec<String> = places.read(ME, &set(0..20), NOW).into_iter().map(|r| r.0).collect();
+            ids.sort();
+            ids
+        };
+        // Folders of profiles that were opened are no accounts: short lists and those with people who are no friends any more are theirs.
+        for i in 500..507 {
+            std::fs::create_dir_all(root.join("Caches").join("Profiles").join(id(i))).unwrap();
+        }
+        assert_eq!(taken(), (0..5).map(id).collect::<Vec<_>>());
+        // A further account that was taken off the list leaves its database.
+        let other = root.join(format!("{}_VRCNData.db", id(500)));
+        std::fs::write(&other, b"").unwrap();
+        assert_eq!(taken(), [id(0), id(3)]);
+        assert_eq!(places.of_vrcnexts_file(ME, &set(0..20)), Some((2, BTreeMap::from([(Why::MayBeAnothers, 3)]))));
+        std::fs::remove_file(&other).unwrap();
+        std::fs::write(root.join("settings.json"), serde_json::json!({ "Accounts": [{ "UserId": id(500) }] }).to_string()).unwrap();
+        assert!(taken().is_empty());
     }
 
     /// A database its program holds, one that is no database, tables of another shape and half a file: nothing comes of them, nothing happens

@@ -4,10 +4,10 @@
 //!
 //! `<folder>` has `friend-graph-trial` in its name and the copies in it as they lie under Roaming, whichever there are:
 //! `VRCX/VRCX.sqlite3`, `VRCX-0/VRCX-0.sqlite3` (each with its `-wal`), `VRCNext/settings.json`, `VRCNext/VRCNData.db`,
-//! `VRCNext/<usr_…>_VRCNData.db`, `VRCNext/Caches/mutual_cache.json` and the (empty) folders of `VRCNext/Caches/Profiles`.
+//! `VRCNext/<usr_…>_VRCNData.db`, `VRCNext/Caches/mutual_cache.json` and the names of the folders in `VRCNext/Accounts`, if there are any.
 //! `<usr_…>` is the account. The friends are those the copies name. It prints how many and how old, never a name, an id or a path.
 
-use orbiters_core::friend_graph::{theirs::Places, Record, BUDGET};
+use orbiters_core::friend_graph::{theirs::{Places, Why}, Record, BUDGET};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -47,6 +47,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(dir) = &all.vrcnext {
         read("Vrcnext", &Places { vrcx: Vec::new(), vrcnext: Some(dir.clone()) });
+        if let Some((taken, left)) = all.of_vrcnexts_file(account, &friends) {
+            println!("  its mutual_cache.json: {} entries, {taken} taken", taken + left.values().sum::<usize>());
+            for (why, n) in left {
+                let why = match why {
+                    Why::AccountNotKnown => "VRCNext does not know this account",
+                    Why::NotAFriend => "of somebody who is no friend now",
+                    Why::Empty => "empty, as after a failed read",
+                    Why::NobodyLeft => "none of its people is a friend now",
+                    Why::MayBeAnothers => "several accounts, and it may be another's",
+                };
+                println!("    left out, {why}: {n}");
+            }
+        }
     }
     read("All together, the newest of each", &all);
     Ok(())

@@ -145,6 +145,8 @@ pub struct View {
     act: &'static Act,
     /// Another animation was asked for, and does not play yet.
     again: bool,
+    /// Where in it that one begins.
+    from: f32,
     coming: Option<Coming>,
     /// What the person chose for the animations, and how often that changed.
     extras: Extras,
@@ -167,6 +169,7 @@ impl Default for View {
             character: None,
             act: &ACTS[0],
             again: false,
+            from: 0.0,
             coming: None,
             extras: Extras::default(),
             choice: 0,
@@ -198,8 +201,13 @@ impl View {
 
     /// Plays an animation's intro from the start, then its idle ([`orbiters_character::ANIMATIONS`]).
     pub fn play(&mut self, id: &str) {
+        self.play_from(id, 0.0);
+    }
+
+    /// The same from a moment of it ([`Player::seek`]).
+    pub fn play_from(&mut self, id: &str, from: f32) {
         if let Some(act) = orbiters_character::acts::act(id) {
-            (self.act, self.again) = (act, true);
+            (self.act, self.again, self.from) = (act, true, from);
         }
     }
 
@@ -403,14 +411,18 @@ impl View {
         let dt = if since.is_finite() { since.clamp(0.0, 0.1) as f32 } else { 0.0 };
         if let Some(ready) = next {
             made.player.play_ready(self.act, ready);
+            if self.from > 0.0 {
+                made.player.seek(std::mem::take(&mut self.from));
+            }
             (self.again, self.held, made.posed) = (false, None, false);
         }
         if every.is_some() {
             touch(ui, made, &shot, origin, lane, page, &mut self.held, &mut self.pointer, if due { dt } else { 0.0 });
             made.posed = false;
         } else if !made.posed && (window.still || made.player.time < made.player.act().intro_len) {
-            // Standing as it does after its intro, not halfway through it.
-            made.player.seek(made.player.act().intro_len + made.player.act().crossfade);
+            // Standing as it does after its intro, not halfway through it; what the person drew for it, or gave it, is to be seen.
+            let act = made.player.act();
+            made.player.seek(if self.extras.mark(act) != 0 { act.still.at } else { act.intro_len + act.crossfade });
             made.posed = true;
             made.drawn = None;
         }

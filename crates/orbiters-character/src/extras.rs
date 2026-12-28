@@ -10,15 +10,49 @@ pub struct Extras {
     /// What it draws on the glass in `hello-in-there`. None: a face as it comes, then a heart.
     pub drawing: Option<Arc<Drawing>>,
     /// Who it has lost and finds in `best-friend`. None: a plush shark.
-    pub plush: Option<Arc<Plush>>,
+    pub plush: Option<Friend>,
 }
+
+/// A person's own model, which is only read when it is to be seen: a large one takes some tenths of a second and a few megabytes.
+#[derive(Clone)]
+pub struct Friend {
+    mark: u64,
+    read: Arc<dyn Fn() -> Option<Arc<Plush>> + Send + Sync>,
+}
+impl Friend {
+    /// `mark`: [`Plush::mark`] of what `read` finds. Where that finds nothing, it is the shark after all. On a worker.
+    pub fn new(mark: u64, read: impl Fn() -> Option<Arc<Plush>> + Send + Sync + 'static) -> Self {
+        Self { mark, read: Arc::new(read) }
+    }
+}
+impl From<Arc<Plush>> for Friend {
+    fn from(plush: Arc<Plush>) -> Self {
+        Self::new(plush.mark(), move || Some(plush.clone()))
+    }
+}
+impl std::fmt::Debug for Friend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "friend {:x}", self.mark)
+    }
+}
+
+/// Where in `act` ([`crate::player::Player::seek`]) what a person chose for it is about to be seen: one who chose just now does not
+/// wait for it to walk in first. 0 where there is nothing to choose.
+pub fn shows_at(act: &Act) -> f32 {
+    match act.id {
+        "hello-in-there" => crate::acts::hello_in_there::SHOWS,
+        "best-friend" => crate::acts::best_friend::SHOWS,
+        _ => 0.0,
+    }
+}
+
 impl Extras {
     /// Another number for another choice that `act` shows, the same on every start: what is kept of an animation is kept under it.
     /// 0 where it shows none.
     pub fn mark(&self, act: &Act) -> u64 {
         match act.id {
             "hello-in-there" => self.drawing.as_ref().map_or(0, |d| mark_of(d.strokes.iter().flat_map(|s| s.points.iter().flat_map(|p| [p.x, p.y]).chain([-1.0])))),
-            "best-friend" => self.plush.as_ref().map_or(0, |p| p.mark()),
+            "best-friend" => self.plush.as_ref().map_or(0, |p| p.mark),
             _ => 0,
         }
     }
@@ -149,7 +183,7 @@ impl Stroke {
 #[derive(Clone, Debug, Default)]
 pub struct Ready {
     extras: Extras,
-    shark: OnceLock<Arc<Plush>>,
+    plush: OnceLock<Arc<Plush>>,
     towel: OnceLock<Arc<Towel>>,
 }
 
@@ -177,7 +211,7 @@ impl Ready {
     /// What only the animation before `next` needed.
     pub(crate) fn let_go(&mut self, next: &Act) {
         if next.brings != Brings::Friend {
-            self.shark = OnceLock::new();
+            self.plush = OnceLock::new();
         }
         if next.brings != Brings::Towel {
             self.towel = OnceLock::new();
@@ -185,7 +219,7 @@ impl Ready {
     }
 
     pub(crate) fn plush(&self) -> &Arc<Plush> {
-        self.extras.plush.as_ref().unwrap_or_else(|| self.shark.get_or_init(|| Arc::new(Plush::shark())))
+        self.plush.get_or_init(|| self.extras.plush.as_ref().and_then(|f| (f.read)()).unwrap_or_else(|| Arc::new(Plush::shark())))
     }
     pub(crate) fn towel(&self) -> &Arc<Towel> {
         self.towel.get_or_init(|| Arc::new(Towel::new()))
@@ -195,6 +229,23 @@ impl Ready {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_friend_is_read_once_and_only_when_it_is_seen() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let read = Arc::new(AtomicU32::new(0));
+        let count = read.clone();
+        let extras = Extras { plush: Some(Friend::new(7, move || { count.fetch_add(1, Ordering::Relaxed); None })), drawing: None };
+        let act = |id| crate::acts::act(id).unwrap();
+        assert_eq!((extras.mark(act("best-friend")), extras.mark(act("hello-in-there"))), (7, 0));
+        drop(Ready::new(act("hello-in-there"), &extras));
+        assert_eq!(read.load(Ordering::Relaxed), 0);
+        // (It is not there: the shark is.)
+        let ready = Ready::new(act("best-friend"), &extras);
+        ready.plush();
+        assert_eq!(read.load(Ordering::Relaxed), 1);
+        assert_eq!((shows_at(act("first-sip")), shows_at(act("best-friend")) > 0.0), (0.0, true));
+    }
 
     #[test]
     fn a_drawing_is_drawn_from_its_first_point_to_its_last() {

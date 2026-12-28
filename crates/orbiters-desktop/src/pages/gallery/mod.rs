@@ -756,9 +756,10 @@ impl State {
     /// Opens the window of the `n`th card as if it was clicked (screenshots).
     pub fn open_card(&mut self, ctx: &egui::Context, n: usize) {
         let Some(e) = self.shown.get(n).cloned() else { return };
+        let origin = self.cards.get(&e.key).copied().unwrap_or(Rect::from_min_size(pos2(264.0, 260.0), vec2(317.0, 178.0)));
         if e.is_video() {
             self.dialog = None;
-            self.video_viewer = Some(if self.fixture {
+            let viewer = if self.fixture {
                 let name = self.devices.video_name(&e.key);
                 let mut viewer = super::video_viewer::VideoViewer::staged(ctx, e, false, orbiters_core::video::FramingGuide::None);
                 if let Some(name) = name {
@@ -767,11 +768,11 @@ impl State {
                 viewer
             } else {
                 self.open_video(ctx, e, false)
-            });
-            self.from_card = false;
+            };
+            self.video_viewer = Some(viewer.from(origin, picture_radius(self.layout)));
+            self.from_card = true;
             return;
         }
-        let origin = self.cards.get(&e.key).copied().unwrap_or(Rect::from_min_size(pos2(264.0, 260.0), vec2(317.0, 178.0)));
         self.dialog = Some(Dialog::new(ctx, e, false).from(origin, picture_radius(self.layout)));
         self.from_card = true;
     }
@@ -810,6 +811,12 @@ impl State {
             uploaded_edits: None,
         };
         self.video_viewer = Some(super::video_viewer::VideoViewer::staged(ctx, entry, edit_open, guide));
+        self.from_card = false;
+    }
+
+    /// Where the card with this key was drawn last (screenshots click it).
+    pub fn card_at(&self, key: &str) -> Option<Rect> {
+        self.cards.get(key).copied()
     }
 
     /// Opens the window of the card with this key, as if it was clicked (screenshots).
@@ -1361,8 +1368,13 @@ fn asked_picture(state: &mut State, ctx: &egui::Context, now: f64) {
             match ask {
                 PictureAsk::Open if entry.is_video() => {
                     state.dialog = None;
-                    state.video_viewer = Some(state.open_video(ctx, entry, false));
-                    state.from_card = false;
+                    let card = state.cards.get(&entry.key).copied();
+                    let viewer = state.open_video(ctx, entry, false);
+                    state.from_card = card.is_some();
+                    state.video_viewer = Some(match card {
+                        Some(r) => viewer.from(r, picture_radius(state.layout)),
+                        None => viewer,
+                    });
                 }
                 PictureAsk::Open => {
                     state.video_viewer = None;

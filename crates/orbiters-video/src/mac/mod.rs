@@ -224,6 +224,22 @@ pub fn extract_thumbnail(path: &Path, max_width: u32) -> Result<(u32, u32, Vec<u
     })
 }
 
+pub fn frames_along(path: &Path, count: usize, max_width: u32, mut each: impl FnMut(usize, (u32, u32, Vec<u8>)) -> bool) -> Result<()> {
+    let movie = autoreleasepool(|_| Movie::open(path))?;
+    for i in 0..count {
+        let at = movie.header.duration_s * (i as f64 + 0.5) / count as f64;
+        let picture = autoreleasepool(|_| {
+            let start = movie.frame_time(at, 0).unwrap_or(Time::at(0.0));
+            let sample = movie.video_reader(start)?.next()?.ok_or_else(invalid)?;
+            rgba(&sample, &movie.header, max_width)
+        })?;
+        if !each(i, picture) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn index_recording(source: &Path, dest: &Path) -> Result<()> {
     autoreleasepool(|_| {
         let movie = Movie::open(source)?;

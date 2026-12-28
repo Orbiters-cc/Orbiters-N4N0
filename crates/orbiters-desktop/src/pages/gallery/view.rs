@@ -167,9 +167,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     // The card the window came out of is left out while the window draws it (riding under it as it leaves and lands)
     // and covers it, until the window landed back on it.
     // (A multi-layer picture's window showing one of its layers still belongs to the picture's card.)
-    let open_key = state.dialog.as_ref().filter(|d| state.from_card && d.hides_source()).map(|d| d.layers.card_key(&d.entry).to_owned());
-    let window_key = state.dialog.as_ref().map(|d| d.layers.card_key(&d.entry).to_owned());
-    let mut window_card: Option<sharing::Source> = None;
+    let video = state.video_viewer.as_ref();
+    let open_key = (state.dialog.as_ref().filter(|d| state.from_card && d.hides_source()).map(|d| d.layers.card_key(&d.entry).to_owned()))
+        .or_else(|| video.filter(|v| state.from_card && v.hides_source()).map(|v| v.entry.key.clone()));
+    let window_key = state.dialog.as_ref().map(|d| d.layers.card_key(&d.entry).to_owned()).or_else(|| video.map(|v| v.entry.key.clone()));
+    let mut window_card: Option<(sharing::Source, Option<TextureHandle>)> = None;
     let loading = if state.filter == Filter::Communities {
         state.community.loading() && state.community.count() == 0
     } else if state.filter == Filter::Assets {
@@ -472,7 +474,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                         state.cards.insert(e.key.clone(), picture);
                         if window_key.as_ref() == Some(&e.key) {
                             let (e, tex, from_tex, about, elsewhere) = (e.clone(), tex.clone(), from_tex.clone(), about.clone(), elsewhere.clone());
-                            window_card = Some(sharing::Source {
+                            let poster = tex.clone();
+                            let source = sharing::Source {
                                 home: r,
                                 picture,
                                 live,
@@ -496,7 +499,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                                     };
                                     let _ = card(ui, cx, 0, &e, r, &look);
                                 }),
-                            });
+                            };
+                            window_card = Some((source, poster));
                         }
                     }
                 }
@@ -749,7 +753,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     if let Some((e, thumb)) = clicked {
         if e.is_video() {
             state.dialog = None;
-            state.video_viewer = Some(state.open_video(&ctx, e, false));
+            state.video_viewer = Some(state.open_video(&ctx, e, false).from(thumb, picture_radius(layout)));
+            state.from_card = true;
         } else {
             state.video_viewer = None;
             let mut e = e;
@@ -799,9 +804,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         }
         // Its card where the grid drew it this frame (it follows a scroll, another item's card); off screen, it closes
         // into the middle of the page.
-        if state.from_card {
-            match window_card.take().filter(|c| c.home.intersects(page)) {
-                Some(c) => {
+        let known = window_key.as_deref() == Some(d.layers.card_key(&d.entry));
+        if state.from_card && known {
+            match window_card.take().filter(|(c, _)| c.home.intersects(page)) {
+                Some((c, _)) => {
                     d.set_origin(c.picture);
                     d.source = Some(c);
                 }
@@ -811,7 +817,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         // Its picture drags out of the window as its card does ([`crate::pages::gallery_select::Selection::carry`]).
         d.drag_out = true;
         d.lifted = state.select.window_lifted(&d.entry.key);
-        let close = d.show(ui, cx);
+        // (Pressed this frame, the grid drew its card before it was known to be the window's: the window comes with the next one, over the
+        // card, from where the card is.)
+        let waits = state.from_card && !known && !d.opened();
+        let close = !waits && d.show(ui, cx);
+        if waits {
+            ctx.request_repaint();
+        }
         if std::mem::take(&mut d.dragged) {
             let payload = crate::pages::gallery_select::window_payload(&entries, &d.entry, d.layers.card_key(&d.entry));
             state.select.carry(&ctx, &payload);
@@ -841,8 +853,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         }
     }
     if let Some(next_video) = step_to_video {
-        state.dialog = None;
-        state.video_viewer = Some(state.open_video(&ctx, next_video, false));
+        let at = state.dialog.take().map_or(Rect::NOTHING, |d| d.window_rect());
+        state.video_viewer = Some(state.open_video(&ctx, next_video, false).in_place_of(at, picture_radius(layout)));
+        state.from_card = true;
     }
     if let Some(mut v) = state.video_viewer.take() {
         let own = |e: &&Entry| !crate::pages::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none() && e.remote.is_none());
@@ -852,11 +865,29 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         if !state.fixture {
             v.neighbours = (before.is_some(), after.is_some());
         }
+        let known = window_key.as_ref() == Some(&v.entry.key);
+        if state.from_card && known {
+            match window_card.take().filter(|(c, _)| c.home.intersects(page)) {
+                Some((c, poster)) => {
+                    v.set_origin(c.picture);
+                    v.source = Some(c);
+                    if v.poster.is_none() {
+                        v.poster = poster;
+                    }
+                }
+                None => v.lose_origin(),
+            }
+        }
+        // (As the window of a picture, above.)
+        let waits = state.from_card && !known && !v.opened();
         let viewer_scope = crate::controller::vrchat_data::Scope::of(cx.snap);
         let viewer_entry = v.entry.clone();
-        let out = v.show(ui, cx, &mut |uid, name| {
-            load_person_texture(&ctx, state, &viewer_scope, cx.snap, &viewer_entry, uid, name)
-        });
+        let out = if waits {
+            ctx.request_repaint();
+            Default::default()
+        } else {
+            v.show(ui, cx, &mut |uid, name| load_person_texture(&ctx, state, &viewer_scope, cx.snap, &viewer_entry, uid, name))
+        };
         state.video_viewer = Some(v);
         if let Some(copy_p) = out.copy_file {
             state.select.copy_paths(&ctx, &[copy_p]);
@@ -902,18 +933,26 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                 edits: None,
                 uploaded_edits: None,
             };
-            state.video_viewer = Some(state.open_video(&ctx, edited_entry, false));
+            let opened = state.open_video(&ctx, edited_entry, false);
+            state.video_viewer = Some(match state.video_viewer.take() {
+                Some(old) => opened.instead_of(old),
+                None => opened,
+            });
         } else if let Some(step) = out.step {
             let next = if step < 0 { before } else { after };
             if let Some(next) = next {
+                let old = state.video_viewer.take();
                 if next.is_video() {
-                    state.video_viewer = Some(state.open_video(&ctx, next, false));
+                    let opened = state.open_video(&ctx, next, false);
+                    state.video_viewer = Some(match old {
+                        Some(old) => opened.instead_of(old),
+                        None => opened,
+                    });
                 } else {
-                    state.video_viewer = None;
-                    let thumb = state.cards.get(&next.key).copied().unwrap_or(Rect::from_center_size(page.center(), vec2(80.0, 80.0)));
-                    state.dialog = Some(Dialog::new(&ctx, next, false).from(thumb, picture_radius(layout)));
-                    state.from_card = true;
+                    let at = old.map_or(Rect::NOTHING, |v| v.window());
+                    state.dialog = Some(Dialog::new(&ctx, next, false).in_place_of(at, picture_radius(layout)));
                 }
+                state.from_card = true;
             }
         } else if out.closed {
             state.video_viewer = None;

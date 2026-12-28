@@ -68,6 +68,24 @@ pub enum Reason {
     SavedBeside,
     UnsupportedVolume,
 }
+impl Reason {
+    /// A fault of this app's, which its log reports; every other reason is a state of the project, of a computer or of the link, and its
+    /// row in the window says it to the person who can change it.
+    fn ours(self) -> bool {
+        match self {
+            // What the app itself makes and keeps: the copy's packages put back, its place in the gallery, its own journal and book, and a
+            // recovery that had to leave files beside the project.
+            Self::Restore | Self::Registration | Self::Recovery | Self::SavedBeside => true,
+            // A file's read or write failed for a reason no other name here covers: nothing else would tell of it.
+            Self::Disk => true,
+            // The project as it is: its folders, names, links and package files (`Package`: one missing, unreadable or of another place),
+            // or not of a Unity project's shape (`Invalid`).
+            Self::Package | Self::Invalid | Self::Name | Self::Collision | Self::Link | Self::TooLarge | Self::PackageConflict | Self::Changed => false,
+            // The computer or the other one: no room, a disk of another kind, a file in use, away, another version of the app.
+            Self::NoSpace | Self::SpaceUnknown | Self::SizeUnknown | Self::UnsupportedVolume | Self::BackupFull | Self::Busy | Self::Update | Self::Missing | Self::UnityOpen | Self::Paused | Self::Offline => false,
+        }
+    }
+}
 type Result<T> = std::result::Result<T, Reason>;
 impl From<std::io::Error> for Reason {
     fn from(e: std::io::Error) -> Self {
@@ -260,3 +278,18 @@ pub use scan::{stamp as file_stamp, Stamp as FileStamp};
 pub use store::{age_retired, recover_at_start, retire};
 
 pub use templates::Exclusions;
+
+#[cfg(test)]
+mod reported {
+    use super::Reason;
+
+    /// "project copy paused (Package)" and "(Invalid)" were reports of projects as their people keep them; what this app failed to put
+    /// back, or to write, still is one.
+    #[test]
+    fn a_project_s_own_state_is_no_report() {
+        let room = Reason::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert!([Reason::Package, Reason::Invalid, Reason::Offline, room].iter().all(|r| !r.ours()));
+        let failed = Reason::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!([Reason::Restore, Reason::Registration, Reason::Recovery, failed].iter().all(|r| r.ours()));
+    }
+}

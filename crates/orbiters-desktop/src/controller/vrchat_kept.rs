@@ -388,8 +388,12 @@ impl Controller {
     }
 
     /// At launch, the session saved here being restored: the list last on show for the member the state is for and the
-    /// account it is restored as. Nothing reaches a person from it until VRChat answers.
-    pub(super) fn kept_at_launch(&self, stamp: &Stamp, user: &str) {
+    /// account it is restored as. Nothing reaches a person from it until VRChat answers. The friends loop's, once, before its
+    /// first look: the file is read in full the first time, 2 to 12 s on a slow disk, which held every loop started after the
+    /// sign-in's (59224, 59370, 59486, 59539).
+    pub(super) fn kept_at_launch(&self) {
+        let Some((stamp, user)) = self.vrchat_login.locked().kept_due.take() else { return };
+        let (stamp, user) = (&stamp, user.as_str());
         let list = Account::of(&stamp.owner.member, user).and_then(|account| {
             let rt = self.kept();
             Store::read(rt.root.as_ref()?, &account)?.launcher()
@@ -550,6 +554,9 @@ mod tests {
         let cached = serde_json::from_value(json!({"id": ME, "displayName": "Tester"})).unwrap();
         let owner = c.vrchat_now().map(|s| s.owner.member);
         c.vrchat_at_launch(Some((cached, None, owner)));
+        // The thread that starts the loops reads no list; what a window may show already is "connecting".
+        assert!(c.view().launcher.kept.is_none() && c.view().vrchat_login.restoring, "{:?}", c.view().vrchat_login);
+        c.kept_at_launch();
         c
     }
     fn account(id: &str) -> orbiters_core::account::Account {

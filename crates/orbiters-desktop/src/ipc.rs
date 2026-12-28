@@ -1115,6 +1115,10 @@ pub struct Client {
     /// A page asked for with the last Show.
     show_page: Mutex<Option<String>>,
     close: AtomicBool,
+    role: Role,
+    /// Its process would have been ended ([`leave_soon`]).
+    #[cfg(test)]
+    left: Arc<AtomicBool>,
     /// Why the link ended, first reason only (`vr-test.log` says it when the overlay ends with it: K-qr-page).
     ended: Mutex<Option<String>>,
     /// The window is behind VRChat ([`Client::set_background`]).
@@ -1133,17 +1137,28 @@ pub const BACKGROUND_PACE: Duration = Duration::from_millis(200);
 /// The window closes on its next frame, but the Mac draws no frame for a window on a sleeping display or behind others,
 /// nor Windows for a minimized one, and such a window would outlive the app (production 12-14, issues cycle 2: "quitting:
 /// window had not left; ended", the service ending it past its grace): past a moment for that frame, the process just ends,
-/// within the service's grace ([`LEAVE_AFTER`]).
-fn leave_soon() {
-    // Tests make links that close: their process stays.
-    #[cfg(not(test))]
-    leave_after(LEAVE_AFTER, || {
-        // (how a slow Quit is told apart: a window that got no frame, or one held while it lets go of the graphics card)
-        let at = if LEAVING.load(Ordering::Acquire) { "its own state is saved, the graphics card not let go of yet" } else { "its own work is not over" }; // i18n: not shown (the log)
-        log_info!("told to leave {after} s ago and still here: {at}", after = LEAVE_AFTER.as_secs(), at = orbiters_core::app_log::Word(at)); // i18n: not shown (the log)
-        orbiters_core::app_log::flush(Duration::from_millis(100));
-        std::process::exit(0)
+/// within the service's grace ([`leave_within`]).
+fn leave_soon(role: Role, #[cfg(test)] left: Arc<AtomicBool>) {
+    let within = leave_within(role);
+    leave_after(within, move || {
+        // Tests make links that close: their process stays.
+        #[cfg(test)]
+        left.store(true, Ordering::Release);
+        #[cfg(not(test))]
+        {
+            // (how a slow Quit is told apart: a window that got no frame, or one held while it lets go of the graphics card)
+            let at = if LEAVING.load(Ordering::Acquire) { "its own state is saved, the graphics card not let go of yet" } else { "its own work is not over" }; // i18n: not shown (the log)
+            log_info!("told to leave {after} ms ago and still here: {at}", after = within.as_millis() as u64, at = orbiters_core::app_log::Word(at)); // i18n: not shown (the log)
+            leave_now()
+        }
     });
+}
+
+/// Ends this process where it stands: what it still holds (windows, threads, the graphics card) Windows takes back by itself, at once.
+#[cfg(not(test))]
+pub(crate) fn leave_now() -> ! {
+    orbiters_core::app_log::flush(Duration::from_millis(100));
+    std::process::exit(0)
 }
 
 /// The window closed and saved what is its own (`App::on_exit`): only its graphics are left to end.
@@ -1151,6 +1166,15 @@ pub(crate) static LEAVING: AtomicBool = AtomicBool::new(false);
 
 /// How long a process told to close waits for its frame before it ends: under the service's grace at Quit.
 pub(crate) const LEAVE_AFTER: Duration = Duration::from_secs(3);
+
+/// [`LEAVE_AFTER`] of a process in `role`. The panels beside VRChat keep nothing of their own (the service ends what their link held,
+/// `service::orbit_gone`): they have a turn of their loop or two, and no more (59530, 59600: every Quit and update waited 3 s for them).
+fn leave_within(role: Role) -> Duration {
+    match role {
+        Role::Orbit => Duration::from_millis(500),
+        Role::Window | Role::Overlay => LEAVE_AFTER,
+    }
+}
 
 /// `end` after `after`, on a thread of its own.
 fn leave_after(after: Duration, end: impl FnOnce() + Send + 'static) {
@@ -1196,6 +1220,9 @@ impl Client {
             show: AtomicBool::new(false),
             show_page: Mutex::new(None),
             close: AtomicBool::new(false),
+            role,
+            #[cfg(test)]
+            left: Arc::default(),
             ended: Mutex::new(None),
             background: AtomicBool::new(false),
             shown: Default::default(),
@@ -1306,7 +1333,7 @@ impl Client {
                         }
                         c.because("the service asked it to close".into()); // i18n: not shown (a log's line)
                         c.close.store(true, Ordering::Relaxed);
-                        leave_soon();
+                        c.leave_soon();
                     }
                 }
                 if urgent {
@@ -1500,7 +1527,11 @@ impl Client {
         self.translated.locked().clear();
         if SAY_STATE.load(Ordering::Relaxed) { println!("link ended"); }
         self.repaint_urgent();
-        leave_soon();
+        self.leave_soon();
+    }
+
+    fn leave_soon(&self) {
+        leave_soon(self.role, #[cfg(test)] self.left.clone());
     }
 
     pub fn take_notices(&self) -> Vec<Notice> {
@@ -2301,6 +2332,25 @@ pub(crate) mod tests {
         wait_for_dispatch(&client, &mut writer);
         assert!(client.snapshot().vrchat.running);
         assert!(wakes.load(Ordering::SeqCst) >= 1, "visible change on visible window wakes");
+    }
+
+    /// 59530, 59600: every Quit and update waited 3 s for the panels beside VRChat. Told to close, their process ends in a moment even
+    /// when its loop never turns again; the window keeps its time (what it has to save is saved when it closes).
+    #[test]
+    fn the_panels_beside_vrchat_never_hold_a_quit() {
+        let told = |role| {
+            let (client, mut writer, _reader) = linked_as(&Arc::new(Snapshot::new(Settings::default())), role);
+            write_line(&mut writer, &ToClient::Close).unwrap();
+            wait_for_dispatch(&client, &mut writer);
+            client
+        };
+        let (window, panels) = (told(Role::Window), told(Role::Orbit));
+        let since = Instant::now();
+        while !panels.left.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(panels.left.load(Ordering::Acquire), "still there after {:?}", since.elapsed());
+        assert!(!window.left.load(Ordering::Acquire), "the window was not given its time");
     }
 }
 

@@ -373,6 +373,8 @@ pub(super) struct Runtime {
     /// the list on Home is: shown to that one only ([`super::vrchat_scope::enforce`]).
     pub(super) status_for: Option<Stamp>,
     pub(super) list_for: Option<Stamp>,
+    /// At launch: whose list last on show is still to be read ([`Controller::kept_at_launch`]).
+    pub(super) kept_due: Option<(Stamp, String)>,
     /// Whom the friends coming in are for ([`Snapshot::friends_coming`]).
     pub(super) coming_for: Option<Stamp>,
     /// Whose the place on its way to a VRChat is ([`super::vrchat_scope`]'s `publish_joining`).
@@ -452,7 +454,7 @@ impl Default for Runtime {
         let ask: Asker = Arc::new(|_: &Api, _: &str| Err(anyhow::anyhow!("tests never reach Orbiters")));
         #[cfg(not(test))]
         let ask: Asker = Arc::new(|api: &Api, token: &str| api.vrchat_login_feature(token));
-        Self { client: Arc::new(ClientLock::new(client)), through: None, gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, qr_active: false, qr_bell: Arc::new(Bell::default()), #[cfg(test)] qr_poll_cap: None, restored: false, saved: None, ask, restore_again: None, restoring_now: false, portrait: None, status_for: None, list_for: None, coming_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
+        Self { client: Arc::new(ClientLock::new(client)), through: None, gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, qr_active: false, qr_bell: Arc::new(Bell::default()), #[cfg(test)] qr_poll_cap: None, restored: false, saved: None, ask, restore_again: None, restoring_now: false, portrait: None, status_for: None, list_for: None, kept_due: None, coming_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
     }
 }
 impl Runtime {
@@ -693,8 +695,9 @@ impl Controller {
                     st.picture = picture;
                 }
             });
-            // And the friends list as it was last on show, before any window asks (REQUEST28).
-            self.kept_at_launch(&stamp, &id);
+            // And the friends list as it was last on show, before any window asks (REQUEST28): read by the friends loop before its first
+            // look, which Home's first picture waits for. Its file can take seconds to read: never on the thread that starts the rest.
+            self.vrchat_login.locked().kept_due = Some((stamp, id));
         }
     }
     /// One look: follows the Orbiters identity, asks Orbiters when due, hands the session to each new grant, reads the

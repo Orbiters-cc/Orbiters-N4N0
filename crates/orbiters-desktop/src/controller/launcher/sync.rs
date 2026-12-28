@@ -176,6 +176,7 @@ impl Controller {
             log_info!("friends list: a look after a sleep: the pipeline opened again and the list read in full"); // i18n: not shown (a log line)
         }
         self.service_accounts_tick();
+        self.kept_at_launch();
         self.launcher_look(woke);
         // The first look since the service started: Home's list is now what it is to show (the window's first frame waits for it).
         if !self.view().launcher_looked {

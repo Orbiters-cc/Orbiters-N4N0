@@ -6,6 +6,7 @@
 use super::desk::Place;
 use super::source::{self, Source};
 use crate::overlay::Presenter;
+use orbiters_core::app_log::Fault;
 use orbiters_openvr::{self as vr, stream::Stream};
 use std::time::{Duration, Instant};
 use windows::core::Interface;
@@ -46,12 +47,12 @@ struct Session {
 }
 
 impl Session {
-    fn open(device: &ID3D11Device, context: &ID3D11DeviceContext, shown: Source) -> Result<Self, String> {
+    fn open(device: &ID3D11Device, context: &ID3D11DeviceContext, shown: Source) -> Result<Self, Fault> {
         if !super::stand_in::allows(shown) {
-            return Err("the VR sandbox shows its own window only".into()); // i18n: not shown (a log's words)
+            return Err(Fault { what: "the VR sandbox shows its own window only", code: None }); // i18n: not shown (a log's words)
         }
         crate::hold_the_mta();
-        let said = |what: &'static str| move |e: windows::core::Error| format!("{what}: {}", e.message());
+        let said = |what: &'static str| move |e: windows::core::Error| Fault { what, code: Some(i64::from(e.code().0 as u32)) };
         let dxgi: IDXGIDevice = device.cast().map_err(said("DXGI"))?;
         // SAFETY: the DXGI device is alive for the call.
         let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }.and_then(|d| d.cast()).map_err(said("device"))?;
@@ -86,13 +87,13 @@ impl Session {
     }
 
     /// The newest picture since the last one asked for.
-    fn newest(&mut self) -> Result<Option<(Direct3D11CaptureFrame, ID3D11Texture2D, u32, u32)>, String> {
+    fn newest(&mut self) -> Result<Option<(Direct3D11CaptureFrame, ID3D11Texture2D, u32, u32)>, Fault> {
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             newest = Some(frame);
         }
         let Some(frame) = newest else { return Ok(None) };
-        let said = |e: windows::core::Error| format!("a picture: {}", e.message()); // i18n: not shown (a log's line)
+        let said = |e: windows::core::Error| Fault { what: "a picture", code: Some(i64::from(e.code().0 as u32)) }; // i18n: not shown (a log's line)
         let content = frame.ContentSize().map_err(said)?;
         if content != self.size && content.Width > 0 && content.Height > 0 {
             // Another resolution: the next picture has its size.
@@ -126,7 +127,7 @@ struct Opening {
 }
 
 /// What it came to, for the loop to take over.
-struct Opened(Result<Session, String>);
+struct Opened(Result<Session, Fault>);
 // SAFETY: Windows' capture objects are free threaded (`CreateFreeThreaded`), and the device is the overlay's shared one, its context protected for
 // several threads (`orbiters_openvr::mirror`). The starting thread gives them away whole and keeps nothing.
 unsafe impl Send for Opened {}
@@ -137,7 +138,7 @@ struct On(ID3D11Device, ID3D11DeviceContext);
 unsafe impl Send for On {}
 
 impl Opening {
-    fn start(device: ID3D11Device, context: ID3D11DeviceContext, shown: Source, now: Instant) -> Result<Self, String> {
+    fn start(device: ID3D11Device, context: ID3D11DeviceContext, shown: Source, now: Instant) -> Result<Self, Fault> {
         let (tell, came) = std::sync::mpsc::channel();
         let on = On(device, context);
         std::thread::Builder::new()
@@ -147,17 +148,17 @@ impl Opening {
                 // Nobody waits for it any more (closed, another source): it ends here with what it opened.
                 let _ = tell.send(Opened(Session::open(&on.0, &on.1, shown)));
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| Fault { what: "its thread", code: e.raw_os_error().map(i64::from) })?; // i18n: not shown (a log's words)
         Ok(Self { came, since: now })
     }
 
     /// What it came to, once it did.
-    fn done(&self) -> Option<Result<Session, String>> {
+    fn done(&self) -> Option<Result<Session, Fault>> {
         use std::sync::mpsc::TryRecvError;
         match self.came.try_recv() {
             Ok(opened) => Some(opened.0),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("its start ended".into())), // i18n: not shown (a log's words)
+            Err(TryRecvError::Disconnected) => Some(Err(Fault { what: "its start ended", code: None })), // i18n: not shown (a log's words)
         }
     }
 }
@@ -242,7 +243,7 @@ impl Feed {
         }
         if let Some(stream) = self.stream.as_mut() {
             if let Err(e) = stream.settle(overlay, handle, now) {
-                return self.fail(&e, now);
+                return self.fail(e, now);
             }
             stream.trim(overlay, self.came.is_none_or(|at| now.duration_since(at) >= STILL), now);
         }
@@ -272,7 +273,7 @@ impl Feed {
             let Some(opening) = &self.opening else {
                 match Opening::start(device, context, self.source, now) {
                     Ok(opening) => self.opening = Some(opening),
-                    Err(e) => self.fail(&e, now),
+                    Err(e) => self.fail(e, now),
                 }
                 return;
             };
@@ -289,7 +290,7 @@ impl Feed {
                         self.stream = Some(Stream::new(device, context));
                     }
                 }
-                Err(e) => return self.fail(&e, now),
+                Err(e) => return self.fail(e, now),
             }
         }
         let (Some(session), Some(stream)) = (self.session.as_mut(), self.stream.as_mut()) else { return };
@@ -308,11 +309,11 @@ impl Feed {
                 self.frame = frame;
                 self.came = Some(now);
             }
-            Err(e) => self.fail(&e, now),
+            Err(e) => self.fail(e, now),
         }
     }
 
-    fn fail(&mut self, why: &str, now: Instant) {
+    fn fail(&mut self, why: Fault, now: Instant) {
         if self.failed.is_none() {
             log_warn!("the computer's screen in VR: {e}", e = why); // i18n: not shown (a log's line)
         }

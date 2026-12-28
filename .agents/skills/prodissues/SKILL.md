@@ -14,7 +14,7 @@ Goal: issues never accumulate in production (`orbiters.cc/admin?tab=issues`). A 
 Optional arguments after `/prodissues` narrow the cycle (e.g. a tool name, `triage only`, `no fixes`); without arguments, run the full cycle to completion without pausing for intermediate confirmations.
 
 Helper scripts live beside this file (`export.sh`, `group.py`, `apply.sh`).
-Work folder for each cycle: `C:\Users\Enzo\.orbiters-build\prodissues\<yyyy-mm-dd-hhmm>\` (create it; check the previous cycle's `findings*.md` and `watch.md` first).
+Work folder for each cycle: `C:\Users\Enzo\.orbiters-build\prodissues\<yyyy-mm-dd-hhmm>\`, on the Mac `~/.orbiters-build/prodissues/<yyyy-mm-dd-hhmm>` (create it; check the previous cycle's `findings*.md` and `watch.md` first).
 
 ## 1. Export (read only)
 Run from Git Bash:

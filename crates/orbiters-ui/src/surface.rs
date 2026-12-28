@@ -711,7 +711,7 @@ fn hue(color: Color32) -> Option<(Color32, Color32)> {
 enum Ink {
     /// A step of the theme's inks, more or less opaque; how much of it shows (it may be fading in).
     Step,
-    /// A faint white.
+    /// A faint white, or a faint grey (a mark that says nothing special).
     White,
     /// A colour that means something, a dark wash, a bright white: left as it is.
     Other,
@@ -722,7 +722,7 @@ fn ink(color: Color32) -> Ink {
     let (most, least) = (r.max(g).max(b), r.min(g).min(b));
     if a < 2 {
         Ink::Other
-    } else if least >= 0xd0 && a <= 64 {
+    } else if (least >= 0xd0 || least >= 0xa0 && most - least <= 0x18) && a <= 64 {
         Ink::White
     // (A tint's inks have a little of its hue.)
     } else if (0x0f..=0x62).contains(&most) && most - least <= 0x34 {
@@ -993,6 +993,15 @@ fn each(s: &mut Shape, fill: Fill, behind: &Through, page: bool, on: &mut Ground
                 if let Some(line) = line {
                     *s = Shape::Vec(vec![std::mem::replace(s, Shape::Noop), line]);
                 }
+            }
+        }
+        // (A card drawn in colours of its own, a picture's place until it is there: it hides the page as a picture does.)
+        Shape::Mesh(m) if m.vertices.first().is_some_and(|v| v.color.a() >= 230) => {
+            let rect = m.calc_bounds();
+            // (Its first point is its middle, as [`paint::convex_mesh`] has it: a line around something has none.)
+            let filled = m.vertices.first().is_some_and(|v| rect.scale_from_center(0.4).contains(v.pos));
+            if filled && rect.size().min_elem() >= LEAST_PICTURE {
+                on.push(Base::of(rect, true));
             }
         }
         _ => {}

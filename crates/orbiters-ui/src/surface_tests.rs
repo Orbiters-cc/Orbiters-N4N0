@@ -539,3 +539,17 @@ fn a_line_over_a_picture_is_cut_where_it_ends() {
         }
     }
 }
+
+/// A grey mark on the bare page is a surface like a white one; on a card that is a drawing of its own, marks stay what they are.
+#[test]
+fn a_grey_mark_is_a_surface_and_one_on_a_drawn_card_stays() {
+    let page = |p: &Painter| {
+        p.rect_filled(Rect::from_min_size(pos2(600.0, 20.0), vec2(120.0, 28.0)), theme::radius(14.0), theme::alpha(Color32::from_rgb(0xb1, 0xb1, 0xb8), 0.14));
+        p.add(Shape::mesh(paint::convex_mesh(&looks::outline(CARD, [18.0; 4], Corners::Rounded), |at| theme::mix(theme::ink_800(), theme::ink_950(), (at.y - CARD.top()) / CARD.height()), 0.5)));
+        p.rect_filled(Rect::from_min_size(CARD.min + vec2(12.0, 12.0), vec2(50.0, 24.0)), theme::radius(12.0), theme::black(0.55));
+        p.rect_filled(Rect::from_min_size(CARD.min + vec2(80.0, 12.0), vec2(50.0, 24.0)), theme::radius(12.0), theme::white(0.1));
+    };
+    let (usual, plain) = (drawn(of(Fill::Transparent, Fill::Glass), &page), drawn(of(Fill::Plain, Fill::Glass), &page));
+    let changed: Vec<usize> = (0..usual.len()).filter(|i| usual[*i] != plain[*i]).collect();
+    assert_eq!((usual.len(), changed), (plain.len(), vec![0]));
+}

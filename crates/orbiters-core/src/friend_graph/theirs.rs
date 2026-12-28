@@ -209,24 +209,9 @@ enum Whose {
     Unknown,
 }
 
-/// By the accounts in its settings, and by what a further one leaves when it is taken off that list: its database and its folder in `Accounts`.
-/// (The folders in `Caches/Profiles` are of anybody whose profile was opened, `FriendsController.cs`, and say nothing about accounts.)
+/// By the accounts VRCNext was signed in with ([`va::vrcnext_accounts`]; one of them without an id is another's too).
 fn whose(dir: &Path, account: &str) -> Whose {
-    #[derive(Deserialize)]
-    struct Settings {
-        #[serde(default, rename = "Accounts")]
-        accounts: Vec<Signed>,
-    }
-    #[derive(Deserialize)]
-    struct Signed {
-        #[serde(default, rename = "UserId")]
-        user: Option<String>,
-    }
-    let names = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect::<Vec<_>>();
-    // (One in the settings without an id is another's too: nobody knows whose.)
-    let mut known: Vec<String> = text(&dir.join("settings.json")).and_then(|t| serde_json::from_str::<Settings>(&t).ok()).into_iter().flat_map(|s| s.accounts).map(|a| a.user.unwrap_or_default()).collect();
-    known.extend(names(&dir.join("Accounts")).into_iter().filter(|id| is_user_id(id)));
-    known.extend(names(dir).into_iter().filter_map(|n| n.strip_suffix("_VRCNData.db").map(str::to_string)).filter(|id| is_user_id(id)));
+    let known = va::vrcnext_accounts(dir);
     match (known.iter().any(|id| id == account), known.iter().any(|id| id != account)) {
         (true, false) => Whose::Theirs,
         (true, true) => Whose::Shared,

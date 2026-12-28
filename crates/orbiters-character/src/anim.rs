@@ -28,9 +28,10 @@ pub fn window(t: f32, a: f32, b: f32, ramp: f32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ease {
     Linear,
-    /// Slow, fast, slow: the everyday one.
+    /// Slow, fast, slow: the everyday one, as a hand goes from one place to another (of all the ways there the one with the
+    /// least jerk: its push begins and ends at nothing).
     InOut,
-    /// The same, stronger (quintic).
+    /// The same, stronger: longer at both ends.
     Strong,
     /// Starts slowly, arrives at full speed: falling, a blow landing.
     In,
@@ -53,8 +54,8 @@ impl Ease {
         let x = clamp01(x);
         match self {
             Ease::Linear => x,
-            Ease::InOut => x * x * (3.0 - 2.0 * x),
-            Ease::Strong => x * x * x * (x * (x * 6.0 - 15.0) + 10.0),
+            Ease::InOut => x * x * x * (x * (x * 6.0 - 15.0) + 10.0),
+            Ease::Strong => x.powi(4) * (35.0 - x * (84.0 - x * (70.0 - 20.0 * x))),
             Ease::In => x * x * (0.35 + 0.65 * x),
             Ease::Out => 1.0 - (1.0 - x).powi(3),
             Ease::Snap => 1.0 - (1.0 - x).powi(5),
@@ -594,11 +595,11 @@ pub fn leap(t: f32, up: f32, down: f32, height: f32, crouch: f32, give: f32) -> 
 /// Eyes that jump from one thing to the next as eyes do: `spots` within `period`, each held; the loop closes.
 /// Give (time it goes there, where).
 pub fn glances(t: f32, period: f32, spots: &[(f32, Vec3)]) -> Vec3 {
-    looks_round(t, period, spots, 0.16)
+    looks_round(t, period, spots, 0.09)
 }
-/// The same where the head goes with them: it takes longer to turn.
+/// The same, less quickly: for one who takes their time. (The head follows by itself, `crate::gaze`.)
 pub fn turns(t: f32, period: f32, spots: &[(f32, Vec3)]) -> Vec3 {
-    looks_round(t, period, spots, 0.36)
+    looks_round(t, period, spots, 0.16)
 }
 fn looks_round(t: f32, period: f32, spots: &[(f32, Vec3)], secs: f32) -> Vec3 {
     let t = t.rem_euclid(period);

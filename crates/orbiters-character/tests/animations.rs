@@ -45,6 +45,41 @@ fn every_animation_holds_on_every_build() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+/// Heads turn as people's do, eyes first, in every animation: what is quicker is a blow, a dog's shake or a broken picture. And no
+/// arm is wrung at the shoulder.
+#[test]
+fn heads_turn_like_a_persons_and_no_arm_is_wrung() {
+    for b in [Build::HUMAN, Build::DIGITIGRADE] {
+        let mut p = player(&character(b)).unwrap();
+        for a in ACTS {
+            let m = orbiters_character::check::motion(&mut p, a);
+            let (speed, push) = match a.id {
+                "eyes-on-phone" | "rainy-day" | "glitch-warp" => (1300.0, 37000.0),
+                _ => (570.0, 12000.0),
+            };
+            assert!(m.head.speed < speed && m.head.push < push, "{}: {:?}", a.id, m.head);
+            assert!(m.twist.0 < if a.id == "five-more-minutes" { 140.0 } else { 80.0 }, "{}: {:?}", a.id, m.twist);
+        }
+    }
+}
+
+/// How everything moves, printed: `ORBITERS_CHARACTER_FILES` measures characters of this computer.
+#[test]
+fn how_it_moves() {
+    let mut all: Vec<(String, Character)> = vec![("human".into(), character(Build::HUMAN)), ("digitigrade".into(), character(Build::DIGITIGRADE))];
+    for f in std::env::var("ORBITERS_CHARACTER_FILES").iter().flat_map(|f| f.split(';')) {
+        all.push((f[f.len().saturating_sub(15)..].into(), Character::read(&std::fs::read(f).unwrap()).unwrap()));
+    }
+    for (name, c) in &all {
+        let mut p = player(c).unwrap();
+        for a in ACTS {
+            let m = orbiters_character::check::motion(&mut p, a);
+            let of = |x: orbiters_character::check::Most| format!("{:5.0}/s {:6.0}/s2 at {:5.2}", x.speed, x.push, x.at);
+            println!("{name:>12} {:>18}: head {} | chest {} | arms {} | hands {:4.1}/s {:5.0}/s2 at {:5.2} | twist {:4.0} at {:.1} | high {:4.0} at {:.1} | beside {:.2} at {:.1} | inside {:.3} at {:.1}", a.id, of(m.head), of(m.chest), of(m.upper_arms), m.hands.speed, m.hands.push, m.hands.at, m.twist.0, m.twist.1, m.high.0, m.high.1, m.beside.0, m.beside.1, m.inside.0, m.inside.1);
+        }
+    }
+}
+
 #[test]
 fn measures_do_not_depend_on_scale_axes_or_names() {
     let body = |b| Rig::new(&character(b)).unwrap().0.body;

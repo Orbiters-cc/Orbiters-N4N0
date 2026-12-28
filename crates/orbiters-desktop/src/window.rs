@@ -287,6 +287,15 @@ mod gpu_arg_tests {
         assert!(at("egui_winit.init_accesskit(") < at("egui_wgpu::winit::Painter::new("), "updating eframe: apply vendor/eframe/ORBITERS.md again");
     }
 
+    /// Batch 1260: what our copies of eframe and wgpu-hal do for a see-through window. Without the first it shows a white surface of its own and never
+    /// the desktop; without the second Windows refuses the tree behind it.
+    #[test]
+    fn a_see_through_window_has_nothing_of_its_own_before_the_desktop() {
+        let read = |path: &str| std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor").join(path)).unwrap();
+        assert!(read("eframe/src/native/wgpu_integration.rs").contains("with_no_redirection_bitmap(true)"), "updating eframe: apply vendor/eframe/ORBITERS.md again");
+        assert!(read("wgpu-hal/src/dx12/dcomp.rs").contains("is_room_behind()"), "updating wgpu: apply vendor/wgpu-hal/ORBITERS.md again");
+    }
+
     #[test]
     fn the_ground_told_is_the_one_read() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();

@@ -72,9 +72,5 @@ fn vs_ground(@builtin(vertex_index) i: u32) -> G {
 }
 @fragment
 fn fs_ground(v: G) -> @location(0) vec4<f32> {
-    let r = length(v.world.xz - g.root.xz) / g.root.w;
-    let fade = 1.0 - smoothstep(0.45, 1.3, r);
-    let sh = mix(1.0, shadow_at(v.world, vec3<f32>(0.0, 1.0, 0.0)), g.key_dir.w * 0.62);
-    let co = mix(1.0, contact_at(v.world.xz), g.key.w);
-    return vec4<f32>(0.0, 0.0, 0.0, (1.0 - sh * co) * fade);
+    return vec4<f32>(0.0, 0.0, 0.0, ground_at((v.world.xz - g.root.xz) / g.root.w));
 }

@@ -43,6 +43,14 @@ struct Globals {
     face: vec4<f32>,
     // The skull, and the trunk from the chest down: middles, and how far each goes round it.
     bulk: array<vec4<f32>, 4>,
+    // Where the key light's picture has anything in it, in its clip space: middle, half size.
+    casters: vec4<f32>,
+    // The part of the picture the body and what it brings are drawn in, and the part its glow reaches: left, top, width, height, pixels.
+    part: vec4<f32>,
+    halo: vec4<f32>,
+    // From the picture's pixels (x, y, 1) to the ground, in hip heights from its middle: x, z, and what both are over. The last w: 1
+    // where the finished picture brings the ground.
+    ground: array<vec4<f32>, 3>,
 };
 struct Skin {
     // How wet it is.
@@ -75,6 +83,12 @@ fn fbm(p: vec3<f32>) -> f32 {
     return 0.55 * noise3(p) + 0.29 * noise3(p * 2.03 + 11.0) + 0.16 * noise3(p * 4.1 + 27.0);
 }
 
+// One row of the shadow's soft edge: five looks, each weighing exp(-0.3 * steps * steps).
+fn shadow_row(at: vec2<f32>, px: f32, z: f32) -> f32 {
+    return textureSampleCompareLevel(shadow_map, shadow_samp, at, z)
+        + 0.74081822 * (textureSampleCompareLevel(shadow_map, shadow_samp, at - vec2<f32>(px, 0.0), z) + textureSampleCompareLevel(shadow_map, shadow_samp, at + vec2<f32>(px, 0.0), z))
+        + 0.30119421 * (textureSampleCompareLevel(shadow_map, shadow_samp, at - vec2<f32>(2.0 * px, 0.0), z) + textureSampleCompareLevel(shadow_map, shadow_samp, at + vec2<f32>(2.0 * px, 0.0), z));
+}
 fn shadow_at(world: vec3<f32>, n: vec3<f32>) -> f32 {
     let p = g.light_vp * vec4<f32>(world + n * 0.012 * g.root.w, 1.0);
     let uv = p.xy * vec2<f32>(0.5, -0.5) + 0.5;
@@ -82,17 +96,13 @@ fn shadow_at(world: vec3<f32>, n: vec3<f32>) -> f32 {
         return 1.0;
     }
     let px = 1.9 / f32(textureDimensions(shadow_map).x);
-    var s = 0.0;
-    var w = 0.0;
-    for (var y = -2; y <= 2; y++) {
-        for (var x = -2; x <= 2; x++) {
-            let o = vec2<f32>(f32(x), f32(y));
-            let k = exp(-dot(o, o) * 0.3);
-            s += k * textureSampleCompareLevel(shadow_map, shadow_samp, uv + o * px, p.z - 0.0015);
-            w += k;
-        }
-    }
-    return s / w;
+    let z = p.z - 0.0015;
+    // (Written out: as a loop it stays one on the card, with an exp for each look.)
+    let s = shadow_row(uv, px, z)
+        + 0.74081822 * (shadow_row(uv - vec2<f32>(0.0, px), px, z) + shadow_row(uv + vec2<f32>(0.0, px), px, z))
+        + 0.30119421 * (shadow_row(uv - vec2<f32>(0.0, 2.0 * px), px, z) + shadow_row(uv + vec2<f32>(0.0, 2.0 * px), px, z));
+    // (All the weights together: 3.08402486 of a row, times as much of the rows.)
+    return s * 0.10513910;
 }
 // The feet and a body close to the ground keep light from it.
 fn contact_at(xz: vec2<f32>) -> f32 {
@@ -105,6 +115,24 @@ fn contact_at(xz: vec2<f32>) -> f32 {
         k *= 1.0 - b.w * exp(-r * r * 2.2);
     }
     return k;
+}
+
+// How much light is kept from the ground at `xz`, hip heights from its middle.
+fn ground_at(xz: vec2<f32>) -> f32 {
+    let r = length(xz);
+    if (r >= 1.3) {
+        return 0.0;
+    }
+    let world = g.root.xyz + vec3<f32>(xz.x, 0.0, xz.y) * g.root.w;
+    let fade = 1.0 - smoothstep(0.45, 1.3, r);
+    // Where nothing is between it and the light there is nothing to look for.
+    let p = g.light_vp * vec4<f32>(world, 1.0);
+    var sh = 1.0;
+    if (all(abs(p.xy - g.casters.xy) < g.casters.zw)) {
+        sh = mix(1.0, shadow_at(world, vec3<f32>(0.0, 1.0, 0.0)), g.key_dir.w * 0.62);
+    }
+    let co = mix(1.0, contact_at(world.xz), g.key.w);
+    return (1.0 - sh * co) * fade;
 }
 
 struct Surf {
@@ -166,7 +194,7 @@ fn edges(s: Surf, world: vec3<f32>, v: vec3<f32>, nv: f32, f0: vec3<f32>) -> vec
     c += g.rim_r.rgb * passing.y * (broad * (diff * right * 0.9 + glance * ggx(s.n, v, g.rim_r_dir.xyz, rough, f0)) + right * thin);
     // What is behind it shines round its edges.
     let q = g.vp * vec4<f32>(world, 1.0);
-    let at = saturate(q.xy / q.w * vec2<f32>(0.5, -0.5) + 0.5);
+    let at = saturate(((q.xy / q.w * vec2<f32>(0.5, -0.5) + 0.5) * g.part.zw + g.part.xy) * g.size.zw);
     let page = mix(mix(g.behind[0].rgb, g.behind[1].rgb, at.x), mix(g.behind[2].rgb, g.behind[3].rgb, at.x), at.y);
     c += page * (pow(1.0 - nv, 4.0) * edge * passing.z * (0.30 + 0.70 * s.albedo));
     if (g.lamp.w > 0.5) {

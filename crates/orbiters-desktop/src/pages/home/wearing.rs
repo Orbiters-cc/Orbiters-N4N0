@@ -49,6 +49,7 @@ pub const PIN: &str = mark("Pin");
 pub const UNPIN: &str = mark("Unpin");
 pub const GONE: &str = mark("VRChat says you can't wear this avatar anymore.");
 pub const PREPARING: &str = mark("Getting it ready for Home…");
+pub const LOOKING: &str = mark("Looking for your Unity projects…");
 pub const UNNAMED: &str = mark("Unnamed avatar");
 /// Beside the name of an avatar of the person's own that cannot stand on Home: a press lets them say where it is.
 pub const NOWHERE: &str = mark("No Unity project here has it. Choose one…");
@@ -464,8 +465,9 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
         let mine = cards.iter().position(|(a, _)| worn.as_deref() == Some(a.id.as_str())).filter(|i| cards[*i].0.own);
         match (said, mine) {
             _ if most - end < 90.0 => {}
-            (Said::Reading, _) => {
-                widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(tr(PREPARING), 12.5).color(theme::fg_3()), most - end);
+            (Said::Reading | Said::Looking, _) => {
+                let words = if said == Said::Reading { PREPARING } else { LOOKING };
+                widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(tr(words), 12.5).color(theme::fg_3()), most - end);
             }
             (Said::Elsewhere(line), _) => {
                 if let Some(words) = super::elsewhere_line::words(cx.snap, line) {

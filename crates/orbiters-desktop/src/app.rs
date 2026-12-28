@@ -828,6 +828,18 @@ impl App {
             // The avatar worn, on Home: under the side menu's words and the page's cards.
             let page = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
             self.home.stand(ui, &snap, &self.ctl, full, page, self.visit);
+            let worn = self.home.character_mut();
+            // (Pictures of the pages, and tests, look for nothing on this computer.)
+            let real = !cfg!(test) && !crate::home_character::view::is_at_once(&ctx);
+            let look = self.projects.look_for_worn(&ctx, worn.nowhere().filter(|_| real), ctx.input(|i| i.viewport().focused.unwrap_or(true)));
+            worn.looking = look == pages::projects::Look::Going;
+            if look == pages::projects::Look::News {
+                worn.look_now();
+                ctx.request_repaint();
+            }
+        }
+        if snap.vrchat.running {
+            self.projects.stop_looking_for_worn();
         }
         {
             self.sidebar(ui, &snap, Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height())));
@@ -2249,6 +2261,7 @@ pub fn window_icon() -> egui::IconData {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::screen_rate::begin(ctx);
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
         if let Some(why) = self.gpu_loss.as_ref().and_then(crate::gpu::Loss::lost) {

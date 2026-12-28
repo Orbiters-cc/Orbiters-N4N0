@@ -2,10 +2,12 @@
 //! graphics device behind what the page paints after it, lit by the window's background as it is drawn, and touched with the
 //! pointer. It never turns.
 //!
-//! It is drawn only by a page that asks ([`View::show`]), at most [`RATE`] times a second, and at half of that where the
-//! window is not in use or runs on a battery ([`Pace`]). A frame between two of those shows the picture there is.
+//! It is drawn only by a page that asks ([`View::show`]), on every one of the screen's pictures or every second or third of them,
+//! whichever is nearest above [`RATE`] a second, and at half of that where the window is not in use or runs on a battery
+//! ([`pace`], [`turn`]). A frame between two of those shows the picture there is.
 
 use crate::gpu::Handles;
+use crate::screen_rate::Beat;
 use eframe::egui_wgpu::wgpu;
 use egui::{pos2, vec2, Context, CursorIcon, Id, Rect, Sense, TextureId, Ui};
 use orbiters_character::acts::{Act, ACTS};
@@ -25,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Pictures a second at most.
+/// Pictures a second it has at least where the screen shows as many; where the screen's rate is not known, at most.
 const RATE: f64 = 60.0;
 /// Seconds its first picture waits for the light.
 const WAITS_FOR: f64 = 1.0;
@@ -77,14 +79,61 @@ pub fn is_at_once(ctx: &Context) -> bool {
     told(ctx).is_some_and(|w| orbiters_ui::glass::is_at_once(&w.gpu.textures))
 }
 
-/// Seconds between two pictures; none: what is there stays.
+/// Pictures a second wanted; none: what is there stays.
 fn pace(w: &Window, focused: bool, used: bool) -> Option<f64> {
     if w.still || w.paused {
         None
     } else if !focused || w.sparing || !used {
-        Some(2.0 / RATE)
+        Some(RATE / 2.0)
     } else {
-        Some(1.0 / RATE)
+        Some(RATE)
+    }
+}
+
+/// How many of the screen's pictures one of its own is there for: always the same number, so that it moves evenly, and never so
+/// many that it has fewer than wanted. (59.94 and 119.88 are 60 and 120.)
+fn each(rate: f64, beat: Beat) -> f64 {
+    (1.0 / (beat.period * rate) + 0.02).floor().max(1.0)
+}
+
+/// How long before one of the screen's pictures a frame begins that is too late for it and counts to the next, of the time between
+/// two: a frame that waited for the screen can begin a little before the moment the screen's clock says.
+const EARLY: f64 = 0.1;
+
+/// Whether another picture is due `now` when the last one was drawn at `last`: how far it moves on, and when the new one counts as
+/// drawn. A frame falls a little early or late of the screen's beat; what is shown does not, so it always moves on by whole beats.
+fn turn(last: f64, now: f64, rate: f64, beat: Option<Beat>) -> Option<(f64, f64)> {
+    let since = now - last;
+    let Some(b) = beat.filter(|_| (0.0..=0.1).contains(&since)) else {
+        // (A frame that comes a little early is that one.)
+        return (since >= 0.75 / rate || since < 0.0).then(|| (if since.is_finite() { since.clamp(0.0, 0.1) } else { 0.0 }, now));
+    };
+    let (beats, drawn) = match b.shown {
+        // Every frame between two of the screen's pictures is for the second of them: one that something else on the page asked for
+        // is not taken for the next.
+        Some(shown) => {
+            let between = |t: f64| (t - shown) / b.period + EARLY;
+            let at = between(now).floor();
+            (at - between(last).round(), shown + (at - EARLY) * b.period)
+        }
+        None => {
+            let beats = (since / b.period + 0.25).floor();
+            (beats, last + beats * b.period)
+        }
+    };
+    (beats >= each(rate, b)).then_some((beats * b.period, drawn))
+}
+
+/// When the frame of the next picture begins: right after one of the screen's own, with nearly all of the time to the next before it.
+fn wakes(last: f64, rate: f64, beat: Option<Beat>) -> f64 {
+    let Some(b) = beat else { return last + 1.0 / rate };
+    let at = last + each(rate, b) * b.period;
+    match b.shown {
+        Some(shown) => {
+            let first = shown + 0.05 * b.period;
+            first + ((at - first) / b.period).round() * b.period
+        }
+        None => at,
     }
 }
 
@@ -475,10 +524,9 @@ impl View {
         });
         let (now, focused) = ctx.input(|i| (i.time, i.viewport().focused.unwrap_or(true)));
         let every = pace(&window, focused, !anim::is_resting(&ctx) || self.held.is_some());
-        let since = now - made.when;
-        // (A frame that comes a little early is that one: the screen's own beat is not ours.)
-        let due = every.is_some_and(|e| since >= e * 0.75);
-        let dt = if since.is_finite() { since.clamp(0.0, 0.1) as f32 } else { 0.0 };
+        let beat = crate::screen_rate::beat(&ctx);
+        let step = every.and_then(|rate| turn(made.when, now, rate, beat));
+        let (due, dt) = (step.is_some(), step.map_or(0.0, |s| s.0 as f32));
         if let Some(ready) = next {
             made.player.play_ready(self.act, ready);
             if self.from > 0.0 {
@@ -516,9 +564,9 @@ impl View {
             (made.stage.hidden, made.stage.pointed, made.drawn) = (self.hidden.clone(), self.pointed, None);
         }
         if due || made.drawn != Some((shot, light)) {
-            if due {
+            if let Some((_, when)) = step {
                 made.player.advance(dt);
-                made.when = now;
+                made.when = when;
             }
             draw(made, &window.gpu, &light, &shot);
             made.drawn = Some((shot, light));
@@ -528,8 +576,10 @@ impl View {
             let uv = Rect::from_min_max(egui::Pos2::ZERO, pos2(at.width as f32 / texture.width() as f32, at.height as f32 / texture.height() as f32));
             ui.painter().with_clip_rect(page.intersect(ui.clip_rect())).image(*id, rect, uv, egui::Color32::WHITE);
         }
-        if let Some(e) = every {
-            ctx.request_repaint_after(Duration::from_secs_f64((made.when + e - now).max(0.0)));
+        if let Some(rate) = every {
+            // (From this moment: making the frame took a while already.)
+            let wait = wakes(made.when, rate, beat) - crate::screen_rate::clock(&ctx);
+            ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.0, 1.0)));
         }
     }
 }
@@ -861,12 +911,54 @@ mod tests {
         assert!(page.view.held.is_none());
     }
 
+    /// On every kind of screen each of its pictures is there for the same number of the screen's, it moves on by exactly that time,
+    /// and it has at least sixty a second: whether the window draws all the time, only when it asks for it, or also for something else
+    /// that moves, with timers that are late.
+    #[test]
+    fn it_moves_evenly_on_every_screen() {
+        // Something between -1 and 1.
+        let uneven = |i: usize| ((i as f64 * 12.9898).sin() * 43758.547).fract();
+        for (hz, says, beats) in [(60.0, 60.0, 1), (59.94, 59.94, 1), (90.0, 90.0, 1), (100.0, 100.0, 1), (120.0, 120.0, 2), (119.88, 120.0, 2), (144.0, 144.0, 2), (143.97, 144.0, 2), (165.0, 165.0, 2), (240.0, 240.0, 4)] {
+            let period = 1.0 / hz;
+            for (known, frames) in [(true, "asked"), (true, "always"), (true, "others"), (false, "asked"), (false, "always")] {
+                let beat = Beat { period: if known { period } else { 1.0 / says }, shown: known.then_some(1000.0 * period) };
+                let mut last = 1000.3 * period;
+                let mut now = last;
+                let mut shown: Vec<(i64, f64)> = vec![];
+                for i in 0..4000 {
+                    let asked = wakes(last, 60.0, Some(beat)).max(now) + 0.0008 * uneven(i).abs();
+                    now = match frames {
+                        // With each of the screen's pictures, by its own clock or just before.
+                        "always" => ((now / period + 0.5).floor() + 1.0) * period + 0.0002 * uneven(i),
+                        "others" => asked.min(now + 0.011 * uneven(i).abs()),
+                        _ => asked,
+                    };
+                    if let Some((step, when)) = turn(last, now, 60.0, Some(beat)) {
+                        last = when;
+                        // The screen shows it at its next picture; making it takes longer than the bit before one.
+                        shown.push(((now / period + EARLY).floor() as i64 + 1, step));
+                    }
+                }
+                let (mut even, mut all) = (0, 0);
+                for w in shown[20..].windows(2) {
+                    all += 1;
+                    even += usize::from(w[1].0 - w[0].0 == beats && (w[1].1 / beat.period - beats as f64).abs() < 1e-6);
+                }
+                // (Not knowing when the screen shows its pictures, a few are there for one more or less.)
+                let most = if known { 0 } else { all / 20 };
+                assert!(all - even <= most, "{hz} Hz, {known} {frames}: {} of {all} uneven", all - even);
+            }
+        }
+        // Half as many on a battery, and never fewer than half of what is wanted while it is used.
+        assert_eq!([60.0, 90.0, 120.0, 144.0, 165.0].map(|hz| each(30.0, Beat { period: 1.0 / hz, shown: None })), [2.0, 3.0, 4.0, 4.0, 5.0]);
+    }
+
     #[test]
     fn it_draws_no_more_than_it_has_to() {
         let Ok(gpu) = Offscreen::new() else { return };
         let w = Window { gpu: Handles::of_offscreen(&gpu), still: false, paused: false, sparing: false };
-        assert_eq!(pace(&w, true, true), Some(1.0 / 60.0));
-        assert_eq!([pace(&w, false, true), pace(&w, true, false), pace(&Window { sparing: true, ..w.clone() }, true, true)], [Some(1.0 / 30.0); 3]);
+        assert_eq!(pace(&w, true, true), Some(60.0));
+        assert_eq!([pace(&w, false, true), pace(&w, true, false), pace(&Window { sparing: true, ..w.clone() }, true, true)], [Some(30.0); 3]);
         assert_eq!([pace(&Window { still: true, ..w.clone() }, true, true), pace(&Window { paused: true, ..w }, true, true)], [None, None]);
     }
 }

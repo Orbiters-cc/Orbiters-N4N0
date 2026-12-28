@@ -1,4 +1,5 @@
 //! Unity projects, shared with Capture's avatar setup picker. All filesystem and network work lives in jobs.
+mod ahead;
 pub(crate) mod art;
 mod blend;
 mod builds;
@@ -32,6 +33,7 @@ mod unity_session;
 mod vrchat_picture;
 mod world_card;
 pub(crate) use elsewhere::{stand_in_rows as elsewhere_rows, DEVICES as ELSEWHERE_DEVICES, SCENES as ELSEWHERE_SCENES};
+pub use ahead::Look;
 pub use state::Poke;
 pub use state::State;
 pub use toolkit_update::{refusal as toolkit_refusal, ToolkitOffer};

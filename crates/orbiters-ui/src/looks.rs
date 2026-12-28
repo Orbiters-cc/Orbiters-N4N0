@@ -139,6 +139,16 @@ pub(crate) fn reach(corners: Corners, radius: f32, limit: f32) -> f32 {
     }
 }
 
+/// The radius of an outline `out` points around a shape of `radius` (as for a quarter circle), the same distance from it at its corners as
+/// along its sides: a ring around a tile.
+pub fn radius_around(radius: f32, out: f32) -> f32 {
+    match corners() {
+        Corners::Rounded | Corners::Squircle => radius + out,
+        Corners::Bevel => radius + out * (2.0 - std::f32::consts::SQRT_2),
+        Corners::Rabbet | Corners::Sharp => radius,
+    }
+}
+
 /// The corners of `rect` in the shape `corners`, radii as for quarter circles, clockwise from the top left. Star-shaped about
 /// its centre always, convex but for [`Corners::Rabbet`].
 pub(crate) fn outline(rect: Rect, radii: [f32; 4], corners: Corners) -> Vec<Pos2> {

@@ -208,6 +208,6 @@ mod tests {
         assert!(mark > 100, "the mark in its middle: {mark}");
         canvas.paint(0.0, |p| paint(p, false, false));
         let closed = canvas.pixels()[((5 * PX + PX / 2) * 4) as usize..((5 * PX + PX / 2) * 4 + 4) as usize].to_vec();
-        assert!(closed[1] < 160, "grey while closed: {closed:?}");
+        assert!(closed[1].abs_diff(closed[0]) < 30, "grey while closed: {closed:?}");
     }
 }

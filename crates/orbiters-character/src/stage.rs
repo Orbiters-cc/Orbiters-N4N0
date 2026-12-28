@@ -910,6 +910,15 @@ impl Stage {
 
     /// Draws the player's moment and says where on the page the picture goes; nothing where nothing shows.
     pub fn draw(&mut self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, p: &Player, light: &Light, shot: &Shot) -> Option<Area> {
+        self.draw_marked(d, queue, enc, p, light, shot, |_, _| {})
+    }
+
+    /// The same draw, letting an offscreen bench put a timestamp just before each pass and one after the last.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_marked(
+        &mut self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder,
+        p: &Player, light: &Light, shot: &Shot, mut mark: impl FnMut(&mut wgpu::CommandEncoder, &'static str),
+    ) -> Option<Area> {
         let f = &p.frame;
         let u = p.rig.unit;
         let sight = Sight::new(p, shot);
@@ -1123,6 +1132,7 @@ impl Stage {
             pass.draw_indexed(0..s.n, 0, k as u32..k as u32 + 1);
         };
         {
+            mark(enc, "shadow");
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("character shadow"), depth_stencil_attachment: Some(depth_of(&self.shadow, wgpu::StoreOp::Store)), ..Default::default() });
             pass.set_bind_group(0, &self.bind_shadow, &[]);
             if skin.opacity > 0.3 {
@@ -1139,6 +1149,7 @@ impl Stage {
             }
         }
         {
+            mark(enc, "body");
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("character"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1197,6 +1208,14 @@ impl Stage {
             effects(&mut pass, Pipe::Fx, behind..quads.len());
         }
         let mut post = |to: &wgpu::TextureView, kind: Pipe, bind: &wgpu::BindGroup| {
+            mark(enc, match kind {
+                Pipe::Hollow => "hollows",
+                Pipe::Bright => "bright",
+                Pipe::Down => "down",
+                Pipe::Up => "up",
+                Pipe::Page => "page",
+                _ => unreachable!(),
+            });
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("character picture"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1227,6 +1246,7 @@ impl Stage {
             }
             None => post(&t.shown, Pipe::Page, &t.plain),
         }
+        mark(enc, "end");
         Some(area)
     }
 

@@ -24,6 +24,7 @@
 //! ([`crate::perf::own`]) and the GPU allocations of the window's device are printed at every step. With `--budget-mb`,
 //! the run fails when the commit after the last rest on Home is over it: memory a page took that did not come back.
 
+mod character;
 mod glass;
 mod person;
 
@@ -818,6 +819,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut optimized = false;
     // A person's window with what they wear, at rest and moving ([`person`]).
     let mut person = false;
+    let mut avatar = character::Options::default();
     // The same window's glass beside the plain one ([`glass`]).
     let mut of_glass = None::<String>;
     // Home with the friends list, in each of these surfaces.
@@ -845,6 +847,10 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--groups" => groups = true,
             "--friends" => friends = Some(it.next().context("--friends <n>")?.parse()?),
             "--person" => person = true,
+            "--character" => avatar.file = Some(it.next().context("--character <file|made-up>")?.clone()),
+            "--act" => avatar.act = Some(it.next().context("--act <animation>")?.clone()),
+            "--captures" => avatar.captures = Some(it.next().context("--captures <folder>")?.into()),
+            "--moving-background" => avatar.moving = true,
             "--appearance" => appearance = it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <theme or palette>")?,
             "--surfaces" => of_surfaces = Some(it.next().context("--surfaces <frames>:<elements>/...")?.clone()),
             "--glass" => of_glass = Some(it.next().context("--glass <looks>")?.clone()),
@@ -927,6 +933,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         )
     });
     let drawing = Drawing { device, queue, renderer, target_view, desc, info, marks };
+    if let Some(file) = &avatar.file {
+        return character::run(&drawing, &avatar, file, warmup, frames);
+    }
     if let Some(looks) = of_surfaces {
         return glass::surfaces(&drawing, &glass::Options { looks, size, scale, rounds, frames });
     }

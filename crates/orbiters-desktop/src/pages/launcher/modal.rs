@@ -86,7 +86,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         ctx.data_mut(|d| d.insert_temp(Id::unique("launcher-profile-up"), false));
         // (What the window is drawn with is there before the first one opens.)
         if let Some(gpu) = cx.gpu {
-            glass::ahead(&gpu.textures);
+            glass::ahead(&ctx, &gpu.textures);
         }
         return;
     };

@@ -31,11 +31,11 @@ impl Scene {
 
     /// The scene over `area`, in corners of `radius`.
     pub fn paint(&self, painter: &Painter, area: Rect, radius: f32) {
-        paint::squircle_texture(painter, area, [radius; 4], self.sharp.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        paint::squircle_texture(painter, area, [theme::squircle(radius); 4], self.sharp.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
     }
 
     fn behind(&self, area: Rect) -> Behind {
-        Behind { texture: self.copies.id(), area, k: 1.0 }
+        Behind { texture: self.copies.id(), area, k: 1.0, veil: None }
     }
 
     /// A frame of `fill` over the scene in `area`; `usual` is its colour as ever.
@@ -53,7 +53,7 @@ impl Scene {
         painter.add(match fill {
             Fill::Transparent => flat(rect, radius, looks::corners(), usual, ppp),
             Fill::Plain => flat(rect, radius, looks::corners(), opaque(usual), ppp),
-            Fill::Translucent | Fill::Glass => body(rect, radius, looks::corners(), fill, &self.behind(area), size, ppp),
+            Fill::Translucent | Fill::Glass => body(rect, radius, looks::corners(), fill, &self.behind(area), size, true, ppp),
         });
     }
 }
@@ -97,9 +97,9 @@ fn copies(sharp: &[[f32; 3]]) -> Vec<[f32; 3]> {
             (0..3).for_each(|c| out[c] += sharp[at][c] / (LESS * LESS) as f32);
         }
     }
-    let m = glass::studied().material.unwrap_or(Material::PANEL);
+    let m = glass::material();
     let mut out = Vec::with_capacity(2 * w * h);
-    for sigma in BLURS {
+    for sigma in [BLURS[0] * m.blur / Material::PANEL.blur, BLURS[1]] {
         let across = blurred(&small, w, h, sigma, true);
         out.extend(blurred(&across, w, h, sigma, false).into_iter().map(|c| m.toned(c)));
     }

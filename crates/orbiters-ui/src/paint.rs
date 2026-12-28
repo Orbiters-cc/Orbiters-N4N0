@@ -376,6 +376,67 @@ pub fn texture_faded(painter: &Painter, points: &[Pos2], rect: Rect, texture: eg
     painter.add(Shape::mesh(mesh));
 }
 
+/// The way a [`texture_graded`]'s tint changes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Along {
+    Across,
+    Down,
+}
+
+/// [`texture_in`] with a tint that changes `along` one way: straight between the heights (or widths) `stops`. The outline may reach
+/// beyond `rect`: the tint is to be nothing there.
+#[allow(clippy::too_many_arguments)]
+pub fn texture_graded(painter: &Painter, points: &[Pos2], rect: Rect, texture: egui::TextureId, uv: Rect, along: Along, stops: &[f32], tint: impl Fn(Pos2) -> Color32) {
+    if points.len() < 3 {
+        return;
+    }
+    let mut mesh = texture_mesh(points, rect, texture, uv, Color32::WHITE, feather(painter) * 0.5);
+    for stop in stops {
+        split(&mut mesh, along, *stop);
+    }
+    for v in &mut mesh.vertices {
+        v.color = tint(v.pos).gamma_multiply(f32::from(v.color.a()) / 255.0);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Cuts the triangles that lie on both sides of the line at `at`: the picture stays the same.
+fn split(mesh: &mut Mesh, along: Along, at: f32) {
+    let side = |p: Pos2| if along == Along::Down { p.y - at } else { p.x - at };
+    let indices = std::mem::take(&mut mesh.indices);
+    for t in indices.chunks_exact(3) {
+        let d = [t[0], t[1], t[2]].map(|i| side(mesh.vertices[i as usize].pos));
+        if d.iter().all(|d| *d >= 0.0) || d.iter().all(|d| *d <= 0.0) {
+            mesh.indices.extend_from_slice(t);
+            continue;
+        }
+        let (mut over, mut under) = (Vec::with_capacity(4), Vec::with_capacity(4));
+        for k in 0..3 {
+            let (i, j) = (t[k], t[(k + 1) % 3]);
+            let (a, b) = (d[k], d[(k + 1) % 3]);
+            if a >= 0.0 {
+                over.push(i);
+            }
+            if a <= 0.0 {
+                under.push(i);
+            }
+            if a * b < 0.0 {
+                let (p, q, s) = (mesh.vertices[i as usize], mesh.vertices[j as usize], a / (a - b));
+                let v = egui::epaint::Vertex { pos: p.pos + (q.pos - p.pos) * s, uv: p.uv + (q.uv - p.uv) * s, color: crate::theme::mix(p.color, q.color, s) };
+                let n = mesh.vertices.len() as u32;
+                mesh.vertices.push(v);
+                over.push(n);
+                under.push(n);
+            }
+        }
+        for part in [over, under] {
+            for k in 1..part.len().saturating_sub(1) {
+                mesh.indices.extend_from_slice(&[part[0], part[k], part[k + 1]]);
+            }
+        }
+    }
+}
+
 /// [`texture_in`]'s mesh, `f` points of feather on each side of the edge.
 pub(crate) fn texture_mesh(points: &[Pos2], rect: Rect, texture: egui::TextureId, uv: Rect, tint: Color32, f: f32) -> Mesh {
     let n = points.len();

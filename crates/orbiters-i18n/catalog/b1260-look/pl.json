@@ -1,0 +1,15 @@
+{
+  "Glass": "Szkło",
+  "How Glass looks. What is Translucent has the same blur and colors. Text stays readable whatever you pick.": "Tak wygląda Szkło. To, co Półprzezroczyste, ma to samo rozmycie i te same kolory. Tekst pozostaje czytelny przy każdym ustawieniu.",
+  "How blurred what is behind it is.": "Jak mocno rozmyte jest to, co z tyłu.",
+  "Refraction": "Załamanie",
+  "How far its edge bends what is behind it.": "Jak mocno krawędź wygina to, co z tyłu.",
+  "Edge light": "Światło krawędzi",
+  "How bright the line around it is.": "Jak jasna jest linia dookoła.",
+  "Glass tint": "Odcień szkła",
+  "How much of the surfaces' own color is in it.": "Ile jest w nim własnego koloru powierzchni.",
+  "How strongly the colors behind it come through.": "Jak mocno przebijają kolory z tyłu.",
+  "Reset the glass": "Zresetuj szkło",
+  "Shown while something is made of Glass": "Widoczne, gdy coś jest ze Szkła",
+  "glass blur refraction edge light border tint saturation transparent strength": "szkło rozmycie załamanie krawędź światło obramowanie odcień nasycenie przezroczyste siła"
+}

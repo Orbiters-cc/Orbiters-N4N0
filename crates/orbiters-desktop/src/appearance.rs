@@ -254,6 +254,17 @@ pub fn follow_in_plain_window(settings: &Settings, woken: impl FnOnce() + Send +
 /// Takes up how the window is drawn, apart from its colours: the window alone, each frame ([`looks::set`]).
 pub fn follow_looks(settings: &Settings) {
     looks::set(looks(&settings.appearance));
+    orbiters_ui::glass::tune(glass(&settings.appearance));
+}
+
+/// What glass is like, as `a` says; as ever while nothing is made of it (its settings are not shown then).
+pub fn glass(a: &AppearanceSettings) -> orbiters_ui::glass::Tuning {
+    if !a.has_glass() {
+        return orbiters_ui::glass::Tuning::USUAL;
+    }
+    let g = a.glass.bounded();
+    let part = |percent: u8| f32::from(percent) / 100.0;
+    orbiters_ui::glass::Tuning { blur: part(g.blur), bend: part(g.refraction), light: part(g.edge_light), tint: part(g.tint), colour: part(g.saturation) }
 }
 
 /// Takes up the colours and the font `settings` ask for in this process, the words' steps for lying on `over` at its brightest (the

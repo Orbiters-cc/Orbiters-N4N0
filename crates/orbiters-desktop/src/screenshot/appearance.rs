@@ -101,6 +101,7 @@ pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
         r if r.starts_with("custom-") => "appearance.filter",
         r if r.starts_with("font-") || r == "fonts" => "appearance.font",
         "dark-accent" => "appearance.own-accent",
+        r if r.starts_with("glass") => "appearance.glass",
         r if r.starts_with("page") => "appearance",
         _ => return false,
     };
@@ -110,6 +111,22 @@ pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
         app.settings_mut().stage_fonts(&["Arial", "Bahnschrift", "Candara", "Comic Sans MS", "Georgia", "Trebuchet MS", "Verdana"]);
     }
     true
+}
+
+/// Batch 1260: what glass is like, as it is and tuned to where every slider goes.
+pub(super) fn append_glass(scenarios: &mut Vec<Scenario>) {
+    use orbiters_core::appearance::{Fill, GlassLook};
+    let snapshot = scenarios[0].snapshot.clone();
+    for (name, glass) in [
+        ("appearance-glass", GlassLook::USUAL),
+        ("appearance-glass-most", GlassLook { blur: GlassLook::MOST_BLUR, refraction: GlassLook::MOST, edge_light: GlassLook::MOST, tint: GlassLook::MOST, saturation: GlassLook::MOST }),
+        ("appearance-glass-least", GlassLook { blur: GlassLook::LEAST_BLUR, refraction: 0, edge_light: 0, tint: 0, saturation: 0 }),
+    ] {
+        let mut s = snapshot.clone();
+        let a = &mut s.settings.appearance;
+        (a.elements, a.frames, a.glass) = (Some(Fill::Glass), Some(Fill::Glass), glass);
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot: s, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {

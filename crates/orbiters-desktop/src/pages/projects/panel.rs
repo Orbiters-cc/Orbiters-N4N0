@@ -315,7 +315,7 @@ fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, sheet: b
     let h = hero_height(w);
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let p = ui.painter().clone();
-    super::ui::frame(&p, None, r);
+    let ground = p.add(egui::Shape::Noop);
     let cover = Rect::from_min_size(r.min, vec2(w, cover_h));
     art::cover(&p, state, project, cover, [theme::CARD_RADIUS, theme::CARD_RADIUS, 0.0, 0.0], 1.0);
     super::preview::cover(ui, cx, state, project, cover, [theme::CARD_RADIUS, theme::CARD_RADIUS, 0.0, 0.0], sheet);
@@ -325,6 +325,8 @@ fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, sheet: b
         &paint::rounded_rect_points_corners(shade, [0.0; 4]),
         &Gradient::vertical(shade, &[(0.0, Color32::TRANSPARENT), (1.0, theme::alpha(theme::ink_950(), 0.82))]),
     );
+    // (Its line goes around the picture too.)
+    super::ui::frame(&p, Some(ground), r);
     let (tint, kind_glyph) = art::kind_look(project);
     let kind = Txt::new(project.kind.label(), 10.5).weight(weight::SEMIBOLD).tracking(0.02);
     let kw = widgets::text_size(ui, &kind).x + 36.0;

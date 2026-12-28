@@ -207,6 +207,8 @@ impl<'a> Dialog<'a> {
                 pane.outline(p, shape, theme::squircle(radius));
             }
             let _words = theme::wear(&pane.tokens());
+            // (Its own material is laid where it lands: nothing of it while it flies.)
+            glass::keep(p, if landed { pane } else { glass::Pane::Plain { fill: egui::Color32::TRANSPARENT, lined: true } });
             let _ = ui.interact(shape, id.with("shape"), Sense::click());
 
             // The contents are laid out where the dialog lands and drawn through the flight's transform (pictures and

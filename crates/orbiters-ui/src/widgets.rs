@@ -774,9 +774,10 @@ fn squircle_stroke_mesh_fast(rect: Rect, radius: f32, stroke: Stroke, feather: f
     mesh
 }
 
-/// A raised panel (popovers, toasts, dialogs) with the website's soft shadow.
+/// A raised panel (popovers, toasts, dialogs) with the website's soft shadow. One that opens over the page is made of what elements are
+/// (Settings, Appearance, "Cards, buttons and fields").
 pub fn panel(painter: &Painter, rect: Rect, radius: f32) {
-    if !painter.clip_rect().intersects(rect.expand(44.0)) {
+    if !painter.clip_rect().intersects(rect.expand(44.0)) || crate::glass::popover(painter, rect, radius).is_some() {
         return;
     }
     if retro::on() {
@@ -784,7 +785,8 @@ pub fn panel(painter: &Painter, rect: Rect, radius: f32) {
         return;
     }
     paint::shadow(painter, rect, radius, vec2(0.0, 12.0), 30.0, -8.0, theme::black(0.35));
-    frame(painter, rect, radius, theme::surface_strong());
+    let plain = crate::looks::now().elements != crate::looks::Fill::Transparent && painter.layer_id() != egui::LayerId::background();
+    frame(painter, rect, radius, if plain { crate::surface::opaque(theme::surface_strong()) } else { theme::surface_strong() });
     if crate::looks::corners() != crate::looks::Corners::Squircle {
         paint::stroke_squircle(painter, rect, theme::squircle(radius), theme::hairline());
         return;

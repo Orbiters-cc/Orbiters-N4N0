@@ -257,9 +257,7 @@ fn tooltip(ui: &Ui, id: Id, pointer: egui::Pos2, plot: Rect, rows: &[(Option<(Co
     at.x = at.x.clamp(screen.left() + 8.0, (screen.right() - 8.0 - size.x).max(screen.left() + 8.0));
     at.y = at.y.clamp(screen.top() + 8.0, (screen.bottom() - 8.0 - size.y).max(screen.top() + 8.0));
     let r = Rect::from_min_size(at, size);
-    p.rect_filled(r.translate(vec2(0.0, 2.0)), theme::radius(10.0), theme::black(0.25));
-    p.rect_filled(r, theme::radius(10.0), theme::surface_strong());
-    p.rect_stroke(r, theme::radius(10.0), theme::hairline(), egui::StrokeKind::Inside);
+    widgets::panel(&p, r, 10.0);
     for (k, ((mark_of, _, _), (name, val))) in rows.iter().zip(names.into_iter().zip(values)).enumerate() {
         let y = r.top() + 8.0 + k as f32 * row_h + row_h / 2.0;
         let mut x = r.left() + 12.0;

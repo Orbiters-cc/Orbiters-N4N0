@@ -1,0 +1,1 @@
+# Batch 1263: Delete in a card's menu of Photos & captures. Its texts live in pages/gallery/actions.rs, which pages-gallery covers.

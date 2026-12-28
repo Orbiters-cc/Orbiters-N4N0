@@ -101,6 +101,10 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
     let item = e.remote.as_ref();
     let public = item.is_some_and(|i| i.public);
     let several = select.has(&e.key) && select.keys.len() > 1;
+    let delete = |acts: &mut Vec<(Menu, String, &'static str)>| {
+        // (Without how many: what is only on Orbiters stays, the question says the number.)
+        acts.push((Menu::Delete, if several { tr("Delete the selected") } else { tr("Delete") }.into(), icons::TRASH));
+    };
     let copy = |what: &str| if several { tr!("Copy the {count} selected", count = select.keys.len()) } else { tr(what).to_string() };
     let mine_shares = |acts: &mut Vec<(Menu, String, &'static str)>| {
         if e.edited_since_upload() && item.is_none_or(|i| i.hidden.is_none()) {
@@ -122,7 +126,7 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
             acts.push((Menu::Copy, copy(mark("Copy")), icons::COPY));
             acts.push((Menu::Background, tr("Set as background").into(), icons::IMAGE));
             acts.push((Menu::Folder, tr("Show in folder").into(), icons::FOLDER_OPEN));
-            acts.push((Menu::Delete, tr("Delete").into(), icons::TRASH));
+            delete(&mut acts);
         }
         Some(controller::Local::Picture(_)) => {
             acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
@@ -133,6 +137,9 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
             }
             acts.push((Menu::Background, tr("Set as background").into(), icons::IMAGE));
             acts.push((Menu::Folder, tr("Show in folder").into(), icons::FOLDER_OPEN));
+            if deletable(e, cx.snap) {
+                delete(&mut acts);
+            }
         }
         Some(controller::Local::Session(_)) => {
             let row = again::offer_of(e, cx.snap).and_then(|o| again_row(o, e.ready));
@@ -183,6 +190,9 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
                 acts.push((Menu::Background, tr("Set as background").into(), icons::IMAGE));
             }
             acts.push((Menu::Folder, tr("Open its folder").into(), icons::FOLDER_OPEN));
+            if deletable(e, cx.snap) {
+                delete(&mut acts);
+            }
         }
         None => {
             match item {
@@ -228,23 +238,105 @@ pub(super) struct Opened<'a> {
     pub(super) instance: &'a mut Option<(Entry, Rect)>,
 }
 
-pub(super) fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
-    let Some(pending) = state.delete_video_confirm.as_mut() else {
+/// Whether a card's Delete takes this one: a file or a folder of this computer's own (a copy of another computer's picture is that
+/// computer's), and no capture that is being reconstructed (its menu stops that).
+pub(super) fn deletable(e: &Entry, snap: &crate::state::Snapshot) -> bool {
+    match &e.local {
+        Some(controller::Local::Video { .. }) => true,
+        Some(controller::Local::Picture(_)) => !devices::owns(&e.key),
+        Some(controller::Local::Session(_)) => {
+            !devices::owns(&e.key) && !matches!(again::offer_of(e, snap), Some(Offer::Running { .. } | Offer::Paused { .. } | Offer::Away { .. }))
+        }
+        None => false,
+    }
+}
+
+/// What Delete asks about: the card's own, or with it in a selection all of that which can be deleted.
+pub(super) fn to_delete(entries: &[Entry], select: &crate::pages::gallery_select::Selection, e: &Entry, snap: &crate::state::Snapshot) -> Option<PendingDelete> {
+    let these: Vec<&Entry> = if select.has(&e.key) { entries.iter().filter(|o| select.has(&o.key)).collect() } else { vec![e] };
+    let these: Vec<&Entry> = these.into_iter().filter(|e| deletable(e, snap)).collect();
+    let first = these.first()?;
+    let file = |p: &std::path::Path| p.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+    let name = match first.local.as_ref()? {
+        controller::Local::Session(_) => first.world_name.clone(),
+        l => file(l.path()).unwrap_or_else(|| first.world_name.clone()),
+    };
+    Some(PendingDelete {
+        name,
+        shared: these.iter().any(|e| e.remote.is_some()),
+        items: these
+            .iter()
+            .filter_map(|e| {
+                let local = e.local.clone()?;
+                // A picture VRChat saved in layers is all of its files.
+                let layers = e.layers().iter().map(|l| l.path.clone()).filter(|p| p != local.path()).collect();
+                Some((local, layers))
+            })
+            .collect(),
+        cancel_rect: None,
+        confirm_rect: None,
+    })
+}
+
+/// Moves pictures (`picture` does one) and videos (`video`) to the bin, each on its own; answers what was not moved, and why.
+fn delete_files(
+    items: Vec<(controller::Local, Vec<std::path::PathBuf>)>,
+    video: &dyn Fn(&std::path::Path) -> anyhow::Result<()>,
+    picture: &dyn Fn(&std::path::Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut left = None;
+    for (local, layers) in items {
+        for path in std::iter::once(local.path()).chain(layers.iter().map(|p| p.as_path())) {
+            // (One already gone is what was asked for.)
+            let moved = match local {
+                controller::Local::Video { .. } => video(path),
+                _ if path.exists() => picture(path),
+                _ => Ok(()),
+            };
+            if let Err(e) = moved {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                left.get_or_insert_with(|| anyhow::anyhow!("{}", tr!("{name} was not deleted: {error}", name = name, error = e)));
+            }
+        }
+    }
+    left.map_or(Ok(()), Err)
+}
+
+pub(super) fn show_delete_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
+    let Some(pending) = state.delete_confirm.as_mut() else {
         return;
     };
     let viewport = ctx.content_rect();
     let mut cancelled = false;
     let mut confirmed = false;
 
-    orbiters_ui::front::area(ctx, Id::unique("gallery-video-delete-confirm"), Order::Foreground, true)
+    orbiters_ui::front::area(ctx, Id::unique("gallery-delete-confirm"), Order::Foreground, true)
         .fixed_pos(viewport.min)
         .show(ctx, |ui| {
             ui.set_min_size(viewport.size());
-            let scrim = ui.interact(viewport, Id::unique("gallery-video-delete-scrim"), Sense::click());
-            let behind = orbiters_ui::glass::page(ui.painter(), Id::unique("gallery-video-delete-glass"), viewport, Color32::from_black_alpha(180), 1.0);
+            let scrim = ui.interact(viewport, Id::unique("gallery-delete-scrim"), Sense::click());
+            let behind = orbiters_ui::glass::page(ui.painter(), Id::unique("gallery-delete-glass"), viewport, Color32::from_black_alpha(180), 1.0);
 
             let panel_w = 400.0_f32.min(viewport.width() - 32.0).max(260.0);
-            let panel_h = 166.0;
+            // Where `video_rec::recycle` puts it: a Mac's Trash, Windows' Recycle Bin.
+            let mac = cfg!(target_os = "macos");
+            let mut body = match (pending.items.len(), mac) {
+                (1, true) => tr!("Moves \"{name}\" to the Trash.", name = pending.name),
+                (1, false) => tr!("Moves \"{name}\" to the Recycle Bin.", name = pending.name),
+                (_, true) => tr("Moves them to the Trash.").into(),
+                (_, false) => tr("Moves them to the Recycle Bin.").into(),
+            };
+            if pending.shared {
+                body = format!("{body} {}", tr("What is on Orbiters stays there."));
+            }
+            let title = match pending.items.as_slice() {
+                [(controller::Local::Video { .. }, _)] => tr("Delete this video?").to_string(),
+                [(controller::Local::Picture(_), _)] => tr("Delete this picture?").to_string(),
+                [(controller::Local::Session(_), _)] => tr("Delete this 3D capture?").to_string(),
+                all => tr!("Delete the {count} selected?", count = all.len()),
+            };
+            let body = |w: f32| Txt::new(body.clone(), 13.0).color(theme::fg_2()).line_height(19.0).job(w);
+            let panel_h = 146.0 + ui.painter().layout_job(body(panel_w - 40.0)).size().y.max(20.0);
             let panel = Rect::from_center_size(viewport.center(), vec2(panel_w, panel_h));
 
             if (scrim.clicked() && ctx.pointer_interact_pos().is_some_and(|p| !panel.contains(p)))
@@ -254,7 +346,7 @@ pub(super) fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state:
             }
 
             let _words = theme::wear(&behind.window(ui.painter(), panel, 18.0).tokens());
-            let mut inner = ui.new_child(UiBuilder::new().max_rect(panel.shrink(20.0)).id_salt("gallery-video-delete-inner"));
+            let mut inner = ui.new_child(UiBuilder::new().max_rect(panel.shrink(20.0)).id_salt("gallery-delete-inner"));
             let ui = &mut inner;
             let w = ui.available_width();
             let (tr_rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
@@ -262,25 +354,18 @@ pub(super) fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state:
                 ui.painter(),
                 pos2(tr_rect.left(), tr_rect.center().y),
                 Align2::LEFT_CENTER,
-                &Txt::new(tr("Delete this video?"), 16.0).weight(weight::SEMIBOLD).color(theme::fg()),
+                &Txt::new(title, 16.0).weight(weight::SEMIBOLD).color(theme::fg()),
                 w,
             );
             ui.add_space(6.0);
-            // Where `video_rec::recycle` puts it: a Mac's Trash, Windows' Recycle Bin.
-            let body = if cfg!(target_os = "macos") {
-                tr!("Moves \"{name}\" to the Trash.", name = pending.title)
-            } else {
-                tr!("Moves \"{name}\" to the Recycle Bin.", name = pending.title)
-            };
-            let job = Txt::new(body, 13.0).color(theme::fg_2()).line_height(19.0).job(w);
-            let galley = ui.painter().layout_job(job);
+            let galley = ui.painter().layout_job(body(w));
             let (br, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(20.0)), Sense::hover());
             ui.painter().galley(br.min, galley, theme::fg_2());
 
             let btn_row = Rect::from_min_max(pos2(panel.left() + 20.0, panel.bottom() - 56.0), pos2(panel.right() - 20.0, panel.bottom() - 20.0));
-            let mut bu = ui.new_child(UiBuilder::new().max_rect(btn_row).id_salt("gallery-video-delete-buttons"));
+            let mut bu = ui.new_child(UiBuilder::new().max_rect(btn_row).id_salt("gallery-delete-buttons"));
             bu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let del_btn = Button::new(tr("Delete")).variant(Variant::Danger).size(Size::Sm).id_salt("gallery-video-delete-yes");
+                let del_btn = Button::new(tr("Delete")).variant(Variant::Danger).size(Size::Sm).id_salt("gallery-delete-yes");
                 let del_w = del_btn.desired_width(ui);
                 let (del_r, _) = ui.allocate_exact_size(vec2(del_w, 34.0), Sense::hover());
                 pending.confirm_rect = Some(del_r);
@@ -288,7 +373,7 @@ pub(super) fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state:
                     confirmed = true;
                 }
                 ui.add_space(8.0);
-                let cancel_btn = Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("gallery-video-delete-no");
+                let cancel_btn = Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("gallery-delete-no");
                 let cancel_w = cancel_btn.desired_width(ui);
                 let (cancel_r, _) = ui.allocate_exact_size(vec2(cancel_w, 34.0), Sense::hover());
                 pending.cancel_rect = Some(cancel_r);
@@ -299,36 +384,41 @@ pub(super) fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state:
         });
 
     if cancelled {
-        state.delete_video_confirm = None;
+        state.delete_confirm = None;
         return;
     }
-    if confirmed {
-        if let Some(pending) = state.delete_video_confirm.take() {
-            if state.video_viewer.as_ref().is_some_and(|v| v.path == pending.path) {
-                state.video_viewer = None;
-            }
-            let res = {
-                #[cfg(test)]
-                {
-                    if let Some(deleter) = state.video_deleter.as_ref() {
-                        deleter(&pending.path)
-                    } else {
-                        crate::controller::video_rec::delete_video(&pending.path)
-                    }
-                }
-                #[cfg(not(test))]
-                {
-                    crate::controller::video_rec::delete_video(&pending.path)
-                }
-            };
-            if res.is_ok() {
-                state.local_dirty = true;
-                state.shown_key = None;
-                state.listed = None;
-            }
-            cx.run(ctx, res);
-        }
+    let Some(pending) = state.delete_confirm.take_if(|_| confirmed) else {
+        return;
+    };
+    let shown = state.video_viewer.as_ref().map(|v| v.path.clone());
+    if pending.items.iter().any(|(l, _)| Some(l.path()) == shown.as_deref()) {
+        state.video_viewer = None;
     }
+    state.select.clear();
+    // A capture goes with whatever is going on with it (the service says how that went); files on a thread of their own.
+    let (sessions, files): (Vec<_>, Vec<_>) = pending.items.into_iter().partition(|(l, _)| matches!(l, controller::Local::Session(_)));
+    for (local, _) in &sessions {
+        cx.ctl.trash_session(local.path().to_path_buf());
+    }
+    if !files.is_empty() {
+        #[cfg(test)]
+        if let Some(bin) = state.deleter.clone() {
+            let done = delete_files(files, bin.as_ref(), bin.as_ref());
+            return deleted(ctx, cx, state, done);
+        }
+        state.delete_job = Job::spawn(ctx, move || delete_files(files, &crate::controller::video_rec::delete_video, &crate::controller::video_rec::recycle));
+    }
+}
+
+/// The files a Delete was about were moved, or some were not: the page lists what is there.
+pub(super) fn deleted(ctx: &egui::Context, cx: &mut Cx, state: &mut State, done: anyhow::Result<()>) {
+    state.local_dirty = true;
+    state.shown_key = None;
+    state.listed = None;
+    if done.is_ok() {
+        state.select.say(ctx, &tr!("Moved to the {bin}", bin = tr(crate::words::BIN)));
+    }
+    cx.run(ctx, done);
 }
 
 /// Does what a card's menu picked (`thumb`: its picture, where windows grow out of).
@@ -350,22 +440,7 @@ pub(super) fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entr
             state.video_viewer = Some(state.open_video(ctx, e, true).from(thumb, picture_radius(state.layout)));
             state.from_card = true;
         }
-        Menu::Delete => {
-            if let Some(controller::Local::Video { path, .. }) = &e.local {
-                let title = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&e.world_name)
-                    .to_string();
-                state.delete_video_confirm = Some(PendingVideoDelete {
-                    path: path.clone(),
-                    title,
-                    cancel_rect: None,
-                    confirm_rect: None,
-                });
-            }
-        }
+        Menu::Delete => state.delete_confirm = to_delete(entries, &state.select, &e, cx.snap),
         // A picture from Orbiters: the editor at once (what was already fetched for a drag or a copy is not fetched again).
         Menu::Edit if e.local.is_none() => {
             if let Some(source) = crate::pages::editor::source_of(&e, cx.snap.settings.development) {

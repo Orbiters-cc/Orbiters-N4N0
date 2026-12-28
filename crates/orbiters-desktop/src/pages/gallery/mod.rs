@@ -249,6 +249,8 @@ pub struct State {
     query_local: bool,
     /// A picture from Orbiters saved from a card's menu (Download).
     download_job: Job<anyhow::Result<std::path::PathBuf>>,
+    /// Pictures and videos on their way to the bin (Delete in a card's menu).
+    delete_job: Job<anyhow::Result<()>>,
     /// How the groups are laid out: chosen here at once, saved in the settings (`photos_layout`), followed when the
     /// settings change elsewhere.
     layout: GalleryLayout,
@@ -294,12 +296,12 @@ pub struct State {
     /// detail in Capture files (for the page around: [`State::take_review`]).
     review: Option<String>,
     review_elsewhere: Option<std::path::PathBuf>,
-    /// Two-step fresh-press confirmation when deleting a video from a card's context menu.
-    delete_video_confirm: Option<PendingVideoDelete>,
+    /// Two-step fresh-press confirmation when deleting from a card's context menu.
+    delete_confirm: Option<PendingDelete>,
     /// Newly recorded video to scroll to and highlight in the gallery (batch 1220 item 2).
     focus_video: Option<FocusVideo>,
     #[cfg(test)]
-    video_deleter: Option<std::sync::Arc<dyn Fn(&std::path::Path) -> anyhow::Result<()> + Send + Sync>>,
+    deleter: Option<std::sync::Arc<dyn Fn(&std::path::Path) -> anyhow::Result<()> + Send + Sync>>,
 }
 
 struct FocusVideo {
@@ -336,9 +338,14 @@ fn focus_highlight_strength(age: f64) -> f32 {
     (enter * fade * pulse).clamp(0.0, 1.0)
 }
 
-struct PendingVideoDelete {
-    path: std::path::PathBuf,
-    title: String,
+/// What a card's Delete asks about.
+struct PendingDelete {
+    /// Each with the other files it is made of (a multi-layer picture's layers).
+    items: Vec<(controller::Local, Vec<std::path::PathBuf>)>,
+    /// The first one's: said when it is the only one.
+    name: String,
+    /// One of them is on Orbiters too: that stays.
+    shared: bool,
     cancel_rect: Option<Rect>,
     confirm_rect: Option<Rect>,
 }
@@ -470,6 +477,7 @@ impl State {
             || self.community.busy()
             || self.assets.busy()
             || self.download_job.running()
+            || self.delete_job.running()
     }
 
     /// Screenshots: the member's assets from the fixture (`gallery-assets…`), My assets chosen unless the name ends in
@@ -509,6 +517,22 @@ impl State {
                 d.insert_temp(menu.with("popup-open"), true);
             });
         }
+    }
+
+    /// Screenshots: the first 3D capture's menu.
+    pub fn stage_capture_menu(&mut self, ctx: &egui::Context) {
+        if let Some(n) = self.shown.iter().position(|e| matches!(e.local, Some(controller::Local::Session(_)))) {
+            self.stage_menu(ctx, n);
+        }
+    }
+
+    /// Screenshots: what Delete asks about the first `n` pictures, or the first 3D capture (nothing is ever pressed there).
+    pub fn stage_delete(&mut self, n: usize, capture: bool) {
+        let these = self.shown.iter().filter(|e| matches!((&e.local, capture), (Some(controller::Local::Session(_)), true) | (Some(controller::Local::Picture(_)), false)));
+        let items: Vec<_> = these.take(n).filter_map(|e| Some((e.local.clone()?, Vec::new()))).collect();
+        let Some((first, _)) = items.first() else { return };
+        let name = if capture { "Paper Theater".into() } else { first.path().file_stem().unwrap_or_default().to_string_lossy().into_owned() };
+        self.delete_confirm = Some(PendingDelete { items, name, shared: capture, cancel_rect: None, confirm_rect: None });
     }
 
     /// Screenshots: the first `n` cards lifted, the drag waiting for `waiting` of them from Orbiters.
@@ -851,7 +875,7 @@ impl State {
         self.dialog = None;
         self.video_viewer = None;
         self.instance = None;
-        self.delete_video_confirm = None;
+        self.delete_confirm = None;
         if !matches!(self.filter, Filter::All | Filter::Mine) {
             self.filter = Filter::All;
         }

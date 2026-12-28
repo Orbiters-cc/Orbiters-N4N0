@@ -35,7 +35,7 @@ const CARD_MAX_W: f32 = 148.0;
 const CARD_GAP: f32 = 10.0;
 const BODY_H: f32 = 34.0;
 const HINT_H: f32 = 28.0;
-/// Its text's lines, three at most (a narrow window).
+/// Its text's lines, four at most (a narrow window).
 const HINT_LINE: f32 = 17.0;
 const RADIUS: f32 = 14.0;
 /// How long why an avatar was not put on stays.
@@ -435,7 +435,7 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
     let hint_line = refused.as_ref().map(|r| {
         let button = if r.why.signs_in() { sign_in_button().desired_width(ui) } else { 0.0 };
         let room = width - 22.0 - if button > 0.0 { button + 8.0 } else { 0.0 };
-        let galley = ui.painter().layout_job(widgets::pieces_job(&hint_words(r), 12.5, HINT_LINE, [theme::fg(), theme::fg_2()], room, 3));
+        let galley = ui.painter().layout_job(widgets::pieces_job(&hint_words(r), 12.5, HINT_LINE, [theme::fg(), theme::fg_2()], room, 4));
         (galley, button, room)
     });
     let hint_h = HINT_H + hint_line.as_ref().map_or(0.0, |(galley, ..)| (galley.size().y - HINT_LINE).max(0.0));

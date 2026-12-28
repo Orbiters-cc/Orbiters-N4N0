@@ -933,6 +933,9 @@ impl Controller {
     pub(in crate::controller) fn vrchat_through_follows_devices(&self) {
         use crate::devices::State;
         let view = self.view();
+        if !view.settings.devices.sync || matches!(view.devices.state, State::Absent | State::NoLog | State::Outside | State::Removed | State::Mismatch | State::Replaced | State::Cloned) {
+            self.friends_given_by(Vec::new());
+        }
         if self.vrchat_through_held().is_none() {
             // Nor does what an earlier run kept outlive them; while Orbiters or its answer is only awaited, it waits too.
             let over = matches!(view.devices.state, State::Absent | State::NoLog | State::Outside | State::Removed | State::Mismatch | State::Replaced | State::Cloned)

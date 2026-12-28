@@ -758,6 +758,11 @@ pub(crate) struct Runtime {
     running: usize,
     /// The friends' graph (batch 1260).
     friends: friends::Watch,
+    /// The person's other computers that may give friends' records, once they are known.
+    friends_from: Option<Vec<String>>,
+    /// Tests: where VRCX and the others keep theirs.
+    #[cfg(test)]
+    pub(crate) friends_places: orbiters_core::friend_graph::theirs::Places,
     /// The friends' bios (batch 1260).
     bios: bios::Watch,
     #[cfg(test)]

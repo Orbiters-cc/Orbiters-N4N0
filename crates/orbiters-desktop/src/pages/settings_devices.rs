@@ -24,7 +24,7 @@ pub const STOP_SHARING: &str = mark("Stop sharing sign-in");
 pub const STOP_THROUGH: &str = mark("Stop sharing VRChat");
 pub const SHARE_AGAIN: &str = mark("Share VRChat again");
 pub const TITLE: &str = mark("My devices");
-pub const WHAT_SERVER_READS: &str = mark("Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.");
+pub const WHAT_SERVER_READS: &str = mark("Devices signed in to your Orbiters account join automatically. They can share your history, media, VRChat sign-in and friends in common directly with each other.");
 /// The switch for hiding at VRChat what was dismissed on another device (round 6: off by default).
 pub const HIDE_AT_VRCHAT: &str = mark("Off: what you dismiss on another of your devices is hidden in Orbiters here, and nothing is sent to VRChat from this computer. On: this computer also hides it at VRChat, once, for the VRChat account it was shown under.");
 /// A second copy of this computer's devices key writes too (round 7, A33).

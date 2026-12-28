@@ -26,6 +26,10 @@ fn encode<T: Serialize>(v: &T) -> Result<Vec<u8>> {
 
 impl Exchange {
     pub fn handlers(&self, h: Handlers) -> Handlers {
+        self.picture_handler(self.catalogue_handler(h))
+    }
+    /// All that a version before the sharp pictures answered.
+    pub(crate) fn catalogue_handler(&self, h: Handlers) -> Handlers {
         let server = self.clone();
         let guard = self.clone();
         h.on_request(PROJECTS, move |from, body| {
@@ -195,12 +199,14 @@ impl Exchange {
     }
 
     pub(crate) fn call(&self, to: DeviceId, ask: Ask) -> Result<Vec<u8>> {
+        self.request(to, PROJECTS, &encode(&ask)?)
+    }
+    pub(crate) fn request(&self, to: DeviceId, kind: orbiters_link::wire::Kind, bytes: &[u8]) -> Result<Vec<u8>> {
         if !self.valid(Some(to)) {
             return Err(Reason::Offline);
         }
         let link = self.service().and_then(|s| s.bg.upgrade()).ok_or(Reason::Offline)?;
-        let bytes = encode(&ask)?;
-        let reply = link.try_block_on(|link| async { link.call(to, PROJECTS, &bytes).await }).map_err(|_| Reason::Offline)?.map_err(|_| Reason::Offline)?;
+        let reply = link.try_block_on(|link| async { link.call(to, kind, bytes).await }).map_err(|_| Reason::Offline)?.map_err(|_| Reason::Offline)?;
         if !self.valid(Some(to)) {
             return Err(Reason::Offline);
         }

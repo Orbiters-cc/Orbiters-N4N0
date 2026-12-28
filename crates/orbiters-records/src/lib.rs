@@ -3,6 +3,7 @@
 #[cfg(test)]
 use orbiters_test_disk as _;
 
+pub mod friends;
 pub mod library;
 mod store;
 #[cfg(test)]

@@ -226,6 +226,8 @@ struct Handle {
     reconstruction: orbiters_device_reconstruct::Exchange,
     /// The link's avatars, for Home: past the actor as well.
     avatars: orbiters_avatar_link::Exchange,
+    /// The link's friends in common, for the graph (`friends_graph.rs`).
+    friends: orbiters_records::friends::Exchange,
     /// "Share projects", as the actor was last told of it.
     shares: bool,
     generation: u64,
@@ -523,6 +525,7 @@ fn label(a: &Action) -> &'static str {
         Action::Retry => "retry", // i18n: not shown (the log)
         Action::Reconstruct(_) => "reconstruction", // i18n: not shown (the log)
         Action::Projects(_) => "projects", // i18n: not shown (the log)
+        Action::ProjectPictures(_) => "project pictures", // i18n: not shown (the log)
         Action::Avatar(_) => "avatar", // i18n: not shown (the log)
         Action::Pictures(_) => "pictures", // i18n: not shown (the log)
         Action::VrchatAnswer { .. } => "VRChat answer", // i18n: not shown (the log)
@@ -745,6 +748,13 @@ impl Actor {
                     }
                 }
             }
+            Msg::Act(Action::ProjectPictures(names)) => {
+                if self.current() {
+                    if let Some(direct) = &self.direct {
+                        direct.projects.want_pictures(names);
+                    }
+                }
+            }
             Msg::Act(Action::Pictures(action)) => {
                 if self.current() {
                     if let Some(direct) = &self.direct {
@@ -773,9 +783,11 @@ impl Actor {
     fn link_turn(&mut self, now: u64) {
         // Whether this turn's sync verified the roster: used now or never (an older verification authorizes nothing).
         let verified = std::mem::take(&mut self.verified);
-        let shares = { let d = &self.ctl.view().settings.devices; d.sync && d.share_projects };
+        let shares = { let d = &self.ctl.view().settings.devices; d.sync && d.share_projects && !matches!(self.engine.st.status, Standing::Removed | Standing::Replaced) };
+        // Nothing the other computers gave stays once nothing is shared, or once this one is no longer among them.
         if std::mem::replace(&mut self.shares, shares) && !shares {
             orbiters_projects::character::packed::Folders::default().keep_only_from(&[]);
+            orbiters_project_sync::pictures::keep_only_from(&crate::device_link::covers(self.engine.id()), &[]);
         }
         let on = self.ctl.view().settings.devices.sync && self.granted() && self.engine.ready() && self.current();
         #[cfg(test)]
@@ -825,6 +837,7 @@ impl Actor {
                     h.projects = direct.projects.clone();
                     h.reconstruction = direct.reconstruction.clone();
                     h.avatars = direct.avatars.clone();
+                    h.friends = direct.friends.clone();
                 }
                 let before = rt.actor.as_ref().is_some_and(|h| h.generation == self.generation).then(|| rt.share.replace(share)).flatten();
                 drop(rt);
@@ -861,14 +874,28 @@ impl Actor {
             } else {
                 direct.history.stop();
             }
+            if let Some(at) = verified {
+                // (Whom the person stopped sharing VRChat with has no part in this either.)
+                let stopped = self.share.as_ref().map(|s| s.refused()).unwrap_or_default();
+                let mut others: Vec<String> = self.engine.roster().into_iter().filter(|d| *d != self.engine.id()).map(|d| d.to_string()).filter(|d| !stopped.contains(d)).collect();
+                others.sort_unstable();
+                self.ctl.friends_given_by(others);
+                let share = self.share.as_ref().map(Arc::downgrade).unwrap_or_default();
+                direct.friends_turn(at, self.ctl.friends_host(current.clone(), Arc::new(move |computer| share.upgrade().is_some_and(|s| !s.refused().contains(computer)))));
+            }
             let ctl = self.ctl.clone();
             let active = current.clone();
             let project_ctl = self.ctl.clone();
             let game = self.ctl.clone();
+            let (pictures_ctl, pictures_link, pictures_on) = (self.ctl.clone(), direct.projects.clone(), current.clone());
             direct.projects_turn(&self.engine, view.settings.devices.sync && view.settings.devices.share_projects, verified, Arc::new(move || {
                 let view = project_ctl.view();
                 view.settings.devices.sync && view.settings.devices.share_projects && active()
-            }), Arc::new(move || game.copies_wait()));
+            }), Arc::new(move || game.copies_wait()), Arc::new(move || {
+                if pictures_on() {
+                    pictures_ctl.devices_project_picture_came(generation, &pictures_link)
+                }
+            }));
             let (avatar_ctl, avatars_on, game) = (self.ctl.clone(), current.clone(), self.ctl.clone());
             let (shown, link, active, worn) = (self.ctl.clone(), direct.avatars.clone(), current.clone(), self.ctl.clone());
             direct.avatars_turn(view.settings.devices.sync && view.settings.devices.share_projects, verified, Arc::new(move || {
@@ -1485,7 +1512,7 @@ impl Actor {
                 Action::Remove(d) => id(d).and_then(|d| e.remove(link, &d, now)),
                 Action::Leave => e.leave(link, now),
                 Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
-                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) | Action::Projects(_) | Action::Avatar(_) | Action::Reconstruct(_) => Ok(()),
+                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) | Action::Projects(_) | Action::ProjectPictures(_) | Action::Avatar(_) | Action::Reconstruct(_) => Ok(()),
                 Action::VrchatAnswer { question, code, account, consent } => {
                     if let (Some(share), Some(scope)) = (&self.share, &scope) {
                         share.answer(scope, question, code, account, *consent);
@@ -1736,6 +1763,7 @@ impl Actor {
             parked: e.parked().iter().map(|(p, why)| crate::devices::Parked { kind: p.kind.clone(), why: why.clone(), about: about(p) }).collect(),
             held_back: self.held_back,
             projects: self.direct.as_ref().and_then(|l| l.projects.snapshot()),
+            project_pictures: self.direct.as_ref().map_or(0, |l| l.projects.pictures()),
             reconstruction: self.direct.as_ref().and_then(|l| l.reconstruction.snapshot()),
             avatar: self.direct.as_ref().and_then(|l| l.avatars.snapshot()),
             pictures: self.direct.as_ref().and_then(|l| l.pictures_view()),
@@ -1858,7 +1886,7 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
                 for msg in std::iter::once(first).chain(rx.try_iter().take(255)) {
                     match &msg {
                         Msg::Link(crate::device_link::ToActor::Died) => immediate = true,
-                        Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
+                        Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_) | Action::ProjectPictures(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
                         Msg::Sync | Msg::Notes | Msg::Inventory(_) | Msg::Link(_) => pending = true,
                         Msg::Stop | Msg::Resync | Msg::Shares | Msg::Act(_) => immediate = true,
                     }
@@ -2200,6 +2228,11 @@ impl Controller {
         self.devices_identity().map(|(_, _, ctx, _, _)| (ctx.env, ctx.member))
     }
 
+    /// The friends in common of the person's other computers.
+    pub(super) fn devices_friends(&self) -> Option<orbiters_records::friends::Exchange> {
+        self.devices.locked().actor.as_ref().map(|h| h.friends.clone())
+    }
+
     /// The current actor's VRChat share (sync 1130 S), while its link runs.
     pub(super) fn devices_share(&self) -> Option<Arc<super::vrchat_devices::Share>> {
         self.devices.locked().share.clone()
@@ -2214,7 +2247,7 @@ impl Controller {
         let (generation, previous) = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx: tx.clone(), shares, generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), friends: Default::default(), tx: tx.clone(), shares, generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
             rt.known_watches = None;
             (rt.generation, rt.retiring.take())
         };
@@ -2647,6 +2680,18 @@ impl Controller {
         });
     }
 
+    /// A sharp picture of another computer's project came: the page looks at what is kept again. Straight into the view, as the others.
+    pub(crate) fn devices_project_picture_came(&self, generation: u64, link: &orbiters_project_sync::Exchange) {
+        self.update_if(|s| {
+            let now = link.pictures();
+            if s.devices.generation != generation || s.devices.project_pictures == now {
+                return false;
+            }
+            s.devices.project_pictures = now;
+            true
+        });
+    }
+
     /// What there is to say of the avatar Home asked the other computers for changed.
     pub(crate) fn devices_avatar_shown(&self, generation: u64, link: &orbiters_avatar_link::Exchange) {
         self.update_if(|s| {
@@ -2670,6 +2715,13 @@ impl Controller {
                 drop(rt);
                 if let (Action::Reconstruct(action), true) = (command.action, current) {
                     link.command(action);
+                }
+            }
+            Some(h) if h.generation == command.generation && matches!(command.action, Action::ProjectPictures(_)) => {
+                let (link, current) = (h.projects.clone(), !rt.stop && h.epoch == epoch && !h.fence.load(Ordering::SeqCst));
+                drop(rt);
+                if let (Action::ProjectPictures(names), true) = (command.action, current) {
+                    link.want_pictures(names);
                 }
             }
             Some(h) if h.generation == command.generation && matches!(command.action, Action::Avatar(_)) => {
@@ -2697,7 +2749,7 @@ impl Controller {
                 }
             }
             // The gallery's asks about the other devices' pictures are not presses: an older view's are dropped quietly.
-            Some(_) if matches!(command.action, Action::Pictures(_) | Action::Projects(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
+            Some(_) if matches!(command.action, Action::Pictures(_) | Action::Projects(_) | Action::ProjectPictures(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
             Some(_) => {
                 drop(rt);
                 self.notify(NoticeKind::Info, tr("Your devices' view changed meanwhile. Look again, then press once more."));
@@ -2730,7 +2782,7 @@ impl Controller {
         let generation = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx, shares: true, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), friends: Default::default(), tx, shares: true, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
             rt.offered = Some((account.clone(), true, super::unix_ms()));
             rt.known_watches = Some(watch_map(&self.view().friend_watch.watches));
             rt.generation

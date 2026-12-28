@@ -5,6 +5,7 @@
 //! `vrchat-feature`, `groups-explore`, `friends-graph`, `calls`, `social-messages`, `avatar-gun`, `shared-view`,
 //! `devices`, `launcher`, `updates`, `n4n0-watch`, `n4n0-resources`, `vrchat-kept`, `addon-host`,
 //! `vr-audio`, `fps-booster`, `diagnostics-names`) with two lightweight lanes:
+//! (`friends-graph` starts `friends-import` beside it when VRCX's or VRCNext's files changed, and the device link's `device-friends`.)
 //! - [`Lane::Local`]: 1 shared thread (`ctl-local`) for fast non-blocking local/state loops.
 //! - [`Lane::Io`]: 2 shared worker threads (`ctl-io-0`, `ctl-io-1`) for network/disk loops, leasing
 //!   each task exclusively. Two slow requests hold both: whom a person waits for has the next free one ([`ORDER`]), the others

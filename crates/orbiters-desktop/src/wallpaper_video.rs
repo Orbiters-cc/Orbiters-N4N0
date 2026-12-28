@@ -74,6 +74,12 @@ fn now_ms() -> u64 {
     FROM.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
+/// Whether a frame at `now` that lets it move, after one at `before` (0: none that did), may find the video's thread asleep. The clock starts with
+/// the first frame: by the time passed alone, one that slept already then was woken by none of the frames after it.
+fn wakes(before: u64, now: u64) -> bool {
+    before == 0 || now.saturating_sub(before) > HEARTBEAT.as_millis() as u64 / 2
+}
+
 impl LiveVideo {
     /// Starts it for the kept video `name` from `at` seconds in, blurred as `look` asks, no longer than `most`; `peak` that of the picture shown until then;
     /// `woken` for each picture.
@@ -113,9 +119,10 @@ impl LiveVideo {
 
     /// The window drew a frame in which it may move (or not): it plays, or pauses within [`HEARTBEAT`].
     pub fn beat(&self, moves: bool) {
-        let before = self.shared.moving_at.swap(if moves { now_ms() } else { 0 }, Ordering::Relaxed);
-        // Its thread sleeps for good once the decoder is closed.
-        if moves && now_ms().saturating_sub(before) > HEARTBEAT.as_millis() as u64 / 2 {
+        let now = now_ms();
+        let before = self.shared.moving_at.swap(if moves { now } else { 0 }, Ordering::Relaxed);
+        // Its thread sleeps for good before the first one, and once the decoder is closed.
+        if moves && wakes(before, now) {
             if let Some(t) = &self.thread {
                 t.thread().unpark();
             }
@@ -529,6 +536,12 @@ mod tests {
         let live = LiveVideo::start_with(&name, CustomLook::default(), None, Color32::BLACK, 0.0, || {}, opens, Duration::from_millis(40)).unwrap();
         moving_until(&live, "it plays", |l| l.take().is_some());
         assert_eq!(tried.load(Ordering::Relaxed), 3);
+    }
+
+    /// The first frame of a process wakes the video's thread like any after a rest: it slept a minute through, its background still.
+    #[test]
+    fn the_first_frame_wakes_the_video() {
+        assert!(wakes(0, 1) && wakes(5, 1000) && !wakes(1, 20));
     }
 
     /// One that never opens is tried ever more seldom, whatever wakes its thread, and at once enough when the window comes back.

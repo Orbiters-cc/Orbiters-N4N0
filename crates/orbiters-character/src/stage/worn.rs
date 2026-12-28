@@ -284,6 +284,10 @@ impl Worn {
         };
         for (m, b) in palette.iter().zip(&self.casts) {
             let Some([lo, hi]) = *b else { continue };
+            // The head's, where it is not drawn: all of them are one point.
+            if m.x_axis.length_squared() < 1e-12 {
+                continue;
+            }
             let m = look.view * *m;
             let at: [Vec3; 8] = std::array::from_fn(|k| m.transform_point3(Vec3::new([lo.x, hi.x][k & 1], [lo.y, hi.y][k >> 1 & 1], [lo.z, hi.z][k >> 2])));
             for (k, p) in at.iter().enumerate() {

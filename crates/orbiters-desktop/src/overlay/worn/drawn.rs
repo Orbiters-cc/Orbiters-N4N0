@@ -279,9 +279,9 @@ impl Cost {
     fn say(&self, fine: f32, held: u64) -> String {
         let ms = |s: f64| s * 1000.0 / f64::from(self.frames.max(1));
         format!(
-            "worn avatar: {} pictures, {} passed over, {:.2} ms pose, {:.2} ms recording, {:.2} ms until the card had it, {:.1} ms at worst, an eye at most {} x {}, fineness {fine:.2}, {} of SteamVR's frames dropped, shared pictures {:.1} MB",
+            "worn avatar: {} pictures, {} passed over, {:.2} ms pose, {:.2} ms recording, {:.2} ms until the card had it, {:.1} ms at worst, an eye at most {} x {}, fineness {fine:.2}, {} of SteamVR's frames dropped, shared pictures {:.1} MB", // i18n: not shown (the log)
             self.frames, self.skipped, ms(self.pose), ms(self.record), ms(self.card), self.worst * 1000.0, self.most[0], self.most[1], self.dropped, held as f64 / 1e6
-        ) // i18n: not shown (a log's line)
+        )
     }
 }
 
@@ -368,7 +368,9 @@ impl Running {
         let (rig, skel, chains, binds) = player.into_parts();
         let mut worn = Worn::new(&device, stage);
         worn.hide(hidden);
+        // (The mirror's too: it opens at once.)
         worn.ready(&device, false);
+        worn.ready(&device, true);
         let (render, overlay_side) = (RenderSide::new(&device)?, OverlaySide::new(luid)?);
         let made = |name: &str, order| s.overlays.with(|o| Board::new(o, &format!("{key}.worn-{name}"), "Orbiters", order)).context("SteamVR is gone")?; // i18n: not shown (the log)
         let boards = [made("body", BODY_ORDER)?, made("mirror", MIRROR_ORDER)?];
@@ -482,7 +484,6 @@ impl Running {
         self.wearer.step(&Input { seen: &self.seen, hands, dt });
         if mirror && self.glass.is_none() {
             self.glass = Some(view::before(head.flipped(), MIRROR.y, MIRROR_AHEAD));
-            self.worn.ready(&self.device, true);
         }
         self.glass_alpha = toward(self.glass_alpha, mirror && shows);
         if !mirror && self.glass_alpha == 0.0 && self.glass.take().is_some() {
@@ -508,14 +509,9 @@ impl Running {
         let eyes = headset.eyes.map(|e| (head.of(e.at).flipped(), e.sides));
         if let Some(p) = self.body(&mut enc, head.flipped(), eyes, fine, began)? {
             placed.push(p);
-        } else {
-            self.boards[0].shown_nothing(began, frame);
         }
         if self.turn % 2 == 0 && self.glass_alpha > 0.0 {
-            match self.mirror(&mut enc, [eyes[0].0.at, eyes[1].0.at], fine * MIRROR_FINE, began)? {
-                Some(p) => placed.push(p),
-                None => self.boards[1].shown_nothing(began, frame),
-            }
+            placed.extend(self.mirror(&mut enc, [eyes[0].0.at, eyes[1].0.at], fine * MIRROR_FINE, began)?);
         }
         if placed.is_empty() {
             // (What was written for it is let go of with nothing.)
@@ -583,7 +579,7 @@ impl Running {
             Fit::Projection => {
                 let looks = eyes.map(|(at, sides)| Look::eye(at, sides));
                 let parts = [self.worn.seen(&looks[0]), self.worn.seen(&looks[1])];
-                let Some((starts, need)) = view::alike(parts, [looks[0].sides, looks[1].sides], fine, STEP) else { return Ok(None) };
+                let Some((starts, need)) = view::alike(parts, [looks[0].sides, looks[1].sides], fine, STEP) else { return Ok(self.unseen(0, now)) };
                 let size = self.boards[0].sized(need, now);
                 let sides = starts.map(|[x, y]| view::reaching(x, y, size, fine));
                 ([looks[0].within(sides[0]), looks[1].within(sides[1])], Place::Eyes([(eyes[0].0, sides[0]), (eyes[1].0, sides[1])]), size)
@@ -593,7 +589,7 @@ impl Running {
                 let looks = eyes.map(|(at, sides)| Look::eye(Pose::new(at.at, head.turn), sides));
                 let parts = [self.worn.seen(&looks[0]), self.worn.seen(&looks[1])];
                 let at = [eyes[0].0.at, eyes[1].0.at];
-                let Some((start, need)) = pane.takes(at, parts, fine / SHEET_AHEAD, STEP) else { return Ok(None) };
+                let Some((start, need)) = pane.takes(at, parts, fine / SHEET_AHEAD, STEP) else { return Ok(self.unseen(0, now)) };
                 let size = self.boards[0].sized(need, now);
                 let (sides, middle, wide) = pane.sides(at, start, size, fine / SHEET_AHEAD);
                 ([looks[0].within(sides[0]), looks[1].within(sides[1])], Place::Sheet(middle, wide), size)
@@ -604,14 +600,23 @@ impl Running {
 
     fn mirror(&mut self, enc: &mut wgpu::CommandEncoder, eyes: [Vec3; 2], fine: f32, now: Instant) -> anyhow::Result<Option<Placed>> {
         let Some(glass) = self.glass else { return Ok(None) };
-        let [Some(l), Some(r)] = eyes.map(|e| Look::mirror(e, glass, MIRROR)) else { return Ok(None) };
+        let [Some(l), Some(r)] = eyes.map(|e| Look::mirror(e, glass, MIRROR)) else { return Ok(self.unseen(1, now)) };
         let parts = [self.worn.seen(&l), self.worn.seen(&r)];
         let pane = Pane { at: glass };
         let per_metre = fine / pane.far(eyes).max(0.3);
-        let Some((start, need)) = pane.takes(eyes, parts, per_metre, STEP) else { return Ok(None) };
+        let Some((start, need)) = pane.takes(eyes, parts, per_metre, STEP) else { return Ok(self.unseen(1, now)) };
         let size = self.boards[1].sized(need, now);
         let (sides, middle, wide) = pane.sides(eyes, start, size, per_metre);
         self.draw(enc, Which::Mirror, 2, &[l.within(sides[0]), r.within(sides[1])], size, Place::Sheet(middle, wide), now)
+    }
+
+    /// Nothing of it is in view: what its board showed is not seen again. (Not so where only every picture is SteamVR's still: the last one stays.)
+    fn unseen(&mut self, board: usize, now: Instant) -> Option<Placed> {
+        let b = &mut self.boards[board];
+        if let Some(k) = b.shown.take() {
+            b.slots[k].left = Some((self.frame, now));
+        }
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -621,15 +626,6 @@ impl Running {
         let (picture, [w, h]) = self.worn.draw(&self.device, &self.queue, enc, which, first, looks, size);
         enc.copy_texture_to_texture(picture.as_image_copy(), self.boards[board].slots[slot].picture.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
         Ok(Some(Placed { board, slot, how }))
-    }
-}
-
-impl Board {
-    /// Nothing of it is in view: what it showed is not seen again.
-    fn shown_nothing(&mut self, now: Instant, frame: Option<u32>) {
-        if let Some(k) = self.shown.take() {
-            self.slots[k].left = Some((frame, now));
-        }
     }
 }
 
@@ -683,7 +679,7 @@ mod tests {
         fn of(it: &Running) -> Option<Self> {
             let b = &it.boards[0];
             let pixels = it.overlay_side.read(&b.slots[b.shown?].face).unwrap();
-            Some(Self { pixels, size: b.size, told: *stand_in::controls().projections.locked().get(&of("worn-body")?)? })
+            Some(Self { pixels, size: b.size, told: *stand_in::controls().projections.locked().get(&of("one.worn-body")?)? })
         }
 
         fn alpha(&self, eye: usize, place: Vec3) -> Option<u8> {
@@ -715,6 +711,7 @@ mod tests {
         for _ in 0..60 {
             it.picture(&link, &devices, Default::default(), &headset, true, true).unwrap();
         }
+        // (Far more often than SteamVR lets go of them: the last one stays.)
         let shows = Shows::of(&it).unwrap();
         keep("vr-body-down.png", &shows.pixels, [2 * shows.size[0], shows.size[1]]);
         let (skel, rig) = (it.wearer.skeleton(), it.rig.clone());

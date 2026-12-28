@@ -522,6 +522,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1227-osc-off") {
         return orbit::b1227_osc_off_shots(&out);
     }
+    // Batch 1253: the headset's own keyboard with the page it types in, as the eyes see them.
+    if only.as_deref() == Some("orbit-keyboard") {
+        return orbit::keyboard::shots(&out);
+    }
     if only.as_deref() == Some("b1214-clean") {
         return orbit::b1214_clean_shots(&out);
     }

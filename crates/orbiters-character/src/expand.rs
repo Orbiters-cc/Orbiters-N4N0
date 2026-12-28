@@ -88,16 +88,20 @@ impl Expand<'_> {
             let ball = Vec3::new(sym(1), sym(2), sym(3));
             let ball = ball / ball.length().max(1.0);
             // Where and how it was born.
-            let (p0, q0) = self.anchor(e.at, age * (1.0 - e.follow));
+            let ago = age * (1.0 - e.follow);
+            let (p0, q0) = self.anchor(e.at, ago);
             let a = h(5) * std::f32::consts::TAU;
+            let ring = Vec3::new(a.sin(), 0.0, a.cos());
+            let on_it = if let Born::Body = e.born { self.p.skin_at(h(4), ago) } else { None };
             let o = match e.born {
-                Born::Point => Vec3::ZERO,
+                Born::Point | Born::Body => Vec3::ZERO,
                 Born::Sphere(r) => ball * r,
-                Born::Circle(r) => Vec3::new(a.sin(), 0.0, a.cos()) * r,
+                Born::Disc(r) => ring * r * h(6).sqrt(),
+                Born::Circle(r) => ring * r,
                 Born::Box(s) => Vec3::new(sym(1), sym(2), sym(3)) * s * 0.5,
             };
-            let mut at = p0 + q0 * (o * self.u);
-            let away = q0 * if o.length_squared() > 1e-9 { o.normalize() } else { ball.normalize_or(Vec3::Y) };
+            let (mut at, away) =
+                on_it.unwrap_or((p0 + q0 * (o * self.u), q0 * if o.length_squared() > 1e-9 { o.normalize() } else { ball.normalize_or(Vec3::Y) }));
             let burst = e.burst[0] + (e.burst[1] - e.burst[0]) * h(7);
             let wild = Vec3::new(sym(11), sym(12), sym(13)) * e.random;
             let v0 = away * burst + e.vel + wild;

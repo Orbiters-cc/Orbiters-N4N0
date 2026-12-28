@@ -1,4 +1,5 @@
 //! What an animation is given: the moment, and what it may know of the body and the page.
+use crate::extras::Ready;
 use crate::frame::{Foot, Frame, Root, Space};
 use crate::measure::Body;
 use crate::rig::{Part, Rig};
@@ -23,11 +24,28 @@ pub struct Ctx {
     pub pointer: Vec3,
     /// How much the pointer matters now: 0 no mouse or long still, 1 moving near. Changes smoothly.
     pub attention: f32,
+    /// What a person chose for the animation, and what takes too long to make in a frame.
+    pub ready: Ready,
 }
 
 impl Ctx {
     pub fn new(rig: Arc<Rig>, rest: Arc<Skeleton>) -> Self {
-        Self { body: rig.body, rig, rest, pointer: Vec3::new(0.0, 1.5, 3.0), attention: 0.0 }
+        Self { body: rig.body, rig, rest, pointer: Vec3::new(0.0, 1.5, 3.0), attention: 0.0, ready: Ready::default() }
+    }
+
+    pub(crate) fn rest(&self) -> &Skeleton {
+        &self.rest
+    }
+
+    /// On the tip of its nose, for `Anchor::On(Part::Head, ..)`.
+    pub fn nose(&self) -> Vec3 {
+        Vec3::new(0.0, self.body.nose_up, self.body.head_front)
+    }
+
+    /// How far its knees are bent as it was modelled, in degrees: a pose's `Leg::knee` comes on top.
+    pub fn knee_at_rest(&self) -> f32 {
+        let b = self.rig.bends(&self.rest);
+        b[2].max(b[3])
     }
 
     /// Feet as modelled under the character, toes slightly out.
@@ -57,6 +75,23 @@ impl Ctx {
     }
     pub fn tall(&self) -> f32 {
         (self.body.height / Body::REFERENCE.height).clamp(0.7, 1.4)
+    }
+
+    /// How long its arms are against that body's: what it holds and draws goes with this.
+    pub fn reach(&self) -> f32 {
+        (self.body.arm / Body::REFERENCE.arm).clamp(0.6, 1.5)
+    }
+
+    /// A place before or round the chest, measured from the upper chest's own origin on the body the animations were composed
+    /// on: as far from this chest as from that one.
+    pub fn at_chest(&self, p: Vec3) -> Vec3 {
+        let (b, r) = (&self.body, &Body::REFERENCE);
+        Vec3::new(p.x * (b.shoulder_half / r.shoulder_half).clamp(0.6, 1.6), self.fit(Space::Chest, p).y, p.z + b.chest_front - r.chest_front)
+    }
+
+    /// Where Home's content begins beside it: the edge of its lane, which is as wide for every avatar.
+    pub fn edge(&self) -> f32 {
+        -0.325 * self.body.height / Body::REFERENCE.height
     }
 
     /// The hips above what it sits on.

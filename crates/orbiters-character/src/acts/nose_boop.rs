@@ -15,7 +15,7 @@ const BOOP: f32 = 2.12;
 /// Two hops back: when each leaves, lands, and where it lands.
 const HOPS: [(f32, f32, f32); 2] = [(2.62, 2.98, 1.31), (3.16, 3.54, 0.0)];
 
-pub const ACT: Act = Act { id: "nose-boop", intro_len: 4.9, idle_len: IDLE, echo: 0.0, crossfade: 0.8, intro, idle };
+pub const ACT: Act = Act { id: "nose-boop", intro_len: 4.9, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: BOOP + 0.10, x: 0.0, low: 0.55, high: 1.85 }, intro, idle };
 
 fn mark(z: f32, turned: f32) -> Root {
     Root::at(vec3(-0.02 * turned, 0.0, z), -4.0 + (TURN + 4.0) * turned)

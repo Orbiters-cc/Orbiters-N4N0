@@ -129,7 +129,7 @@ pub struct Material {
     pub metallic: f32,
     /// Perceptual, Unity's slider.
     pub smoothness: f32,
-    /// Linear: R metallic, G smoothness.
+    /// Linear: R metallic, G smoothness, B reflection mask, A specular mask.
     pub surface_picture: Option<usize>,
     pub normal_picture: Option<usize>,
     pub normal_scale: f32,
@@ -154,7 +154,7 @@ impl Default for Material {
             cull: Cull::Back,
             shading: Shading::Lit,
             metallic: 0.0,
-            smoothness: 0.3,
+            smoothness: 0.0,
             surface_picture: None,
             normal_picture: None,
             normal_scale: 1.0,

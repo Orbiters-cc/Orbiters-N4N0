@@ -37,6 +37,7 @@ struct Globals {
     behind: array<vec4<f32>, 4>,
 };
 struct Skin {
+    // How wet it is.
     rim: vec4<f32>,
     fill: vec4<f32>,
     edge: vec4<f32>,

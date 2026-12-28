@@ -138,7 +138,66 @@ fn evaluate(d: &Value, reference: &Value, loader: &mut Loader) -> Result<(HashMa
     Ok((toggles, skipped))
 }
 
+// An upload action changes the saved rest state before FX evaluates.
+// Follow only action IDs owned by the active feature, not stale serialized
+// entries or actions belonging to a different menu state.
+fn upload_visibility(graph: &mut Graph, rig: &Rig) {
+    let mut changes = vec![];
+    for (&key, obj) in &graph.objects {
+        let Obj::Behaviour(b) = obj else { continue };
+        if !b.enabled || !rig.objects.contains_key(&b.game_object) {
+            continue;
+        }
+        let Some(v) = b.properties.as_deref() else { continue };
+        let Some(root) = v.at(&["content", "rid"]).as_i64() else { continue };
+        let refs = v.at(&["references", "RefIds"]).items();
+        let entry = |rid| refs.iter().find(|r| r.get("rid").as_i64() == Some(rid) && r.at(&["type", "asm"]).str_or("").contains("VRCFury"));
+        let Some(feature) = entry(root) else { continue };
+        let data = feature.get("data");
+        let (state, on) = match feature.at(&["type", "class"]).str_or("") {
+            "ApplyDuringUpload" => (data.get("action"), true),
+            "Toggle"
+                if !["slider", "securityEnabled", "separateLocal", "enableExclusiveTag", "exclusiveOffState"]
+                    .iter()
+                    .any(|k| data.get(k).as_bool() == Some(true)) =>
+            {
+                (data.get("state"), data.get("defaultOn").as_bool().unwrap_or(false))
+            }
+            _ => continue,
+        };
+        for action in state.get("actions").items() {
+            let Some(item) = action.get("rid").as_i64().and_then(entry) else { continue };
+            if item.at(&["type", "class"]).as_str() != Some("ObjectToggleAction") {
+                continue;
+            }
+            let a = item.get("data");
+            if ["desktopActive", "androidActive", "localOnly", "remoteOnly"].iter().any(|k| a.get(k).as_bool() == Some(true)) {
+                continue;
+            }
+            let target = id(a.get("obj"));
+            if !rig.objects.get(&target).is_some_and(|&o| o != 0) {
+                continue;
+            }
+            let Some(Obj::GameObject(node)) = graph.objects.get(&target) else { continue };
+            let active = match a.get("mode").as_i64() {
+                Some(0) => true,
+                Some(1) => false,
+                Some(2) => !node.active,
+                _ => continue,
+            };
+            changes.push((key, target, active == on));
+        }
+    }
+    changes.sort_by_key(|&(key, _, _)| key);
+    for (_, target, active) in changes {
+        if let Some(Obj::GameObject(node)) = graph.objects.get_mut(&target) {
+            node.active = active;
+        }
+    }
+}
+
 pub(super) fn apply(c: &mut Character, rig: &Rig, graph: &mut Graph, d: &Value, loader: &mut Loader) -> Result<()> {
+    upload_visibility(graph, rig);
     let Some(layer) = d
         .get("baseAnimationLayers")
         .items()

@@ -1,7 +1,7 @@
 //! The pattern others copy: walks in from the side, stops, settles, stands at ease.
 use super::kit::*;
 
-pub const ACT: Act = Act { id: "stroll-in", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.9, intro, idle };
+pub const ACT: Act = Act { id: "stroll-in", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 0.72, x: -0.45, low: -0.08, high: 2.15 }, intro, idle };
 
 const INTRO: f32 = 3.4;
 const IDLE: f32 = 12.0;

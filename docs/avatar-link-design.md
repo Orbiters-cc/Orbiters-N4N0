@@ -162,6 +162,14 @@ What comes on top:
 | 40 pictures instead of 8 | first +48 ms, sharp +0.6 s in all at 100 Mbit/s | C |
 | Kept here already | no link: about 0.05 s after the file is read | C |
 
+The link's part, measured (`orbiters-avatar-link`'s `how_long_it_takes`: two real links on loopback, 3,226 KB as random bytes, the
+answers held back to the line's rate; asked, brought, hashed and written, middle of five):
+
+| | 100 Mbit/s | 300 Mbit/s | As fast as it goes |
+|---|---|---|---|
+| It can be drawn | 150 ms | 66 ms | 14 ms |
+| All of it is here | 310 ms | 116 ms | 22 ms |
+
 So the link is not the slow part. What makes the feature quick is packing **before** anyone asks: when a computer notices
 the worn avatar change, and it has the project, and another computer of the person is present, it packs then. Both computers
 learn of the change from VRChat by themselves. Without that, the first showing of each avatar waits for Unity's files.

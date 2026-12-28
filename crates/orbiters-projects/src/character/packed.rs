@@ -1,6 +1,7 @@
 //! The worn avatar packed for the person's other computers (`orbiters_character::packed`), and where packed ones are kept: those of
 //! this computer's projects, and those that came from another. `docs/avatar-link-design.md`, "What is kept".
 use super::*;
+use crate::disk;
 use orbiters_character::packed::{self, is_avatar, List};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -86,7 +87,7 @@ impl Folders {
             match path.extension().and_then(|x| x.to_str()) {
                 Some("n4a") if old < AGE => all.push((at, m.len(), path)),
                 Some("n4a") => remove(&path),
-                Some("new") if old > HALF => drop(fs::remove_file(path)),
+                Some("new") if old > HALF => drop(disk::remove_file(path)),
                 _ => {}
             }
         }
@@ -109,8 +110,8 @@ struct Sender {
 }
 
 fn remove(path: &Path) {
-    let _ = fs::remove_file(path);
-    let _ = fs::remove_file(path.with_extension("json"));
+    let _ = disk::remove_file(path);
+    let _ = disk::remove_file(path.with_extension("json"));
 }
 
 /// The kept file of an avatar in one of the [`Folders`].
@@ -122,27 +123,27 @@ pub fn file(folder: &Path, avatar: &str) -> Option<PathBuf> {
 pub fn used(path: &Path) {
     let old = path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
     if old.is_some_and(|o| o > DAY) {
-        let _ = File::options().write(true).open(path).and_then(|f| f.set_modified(SystemTime::now()));
+        let _ = disk::open(File::options().write(true), path).and_then(|f| f.set_modified(SystemTime::now()));
     }
 }
 
 /// Whole or not at all, under its own name.
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        disk::create_dir_all(dir)?;
     }
     let mut new = path.as_os_str().to_os_string();
     new.push(".new");
     let done = (|| {
-        let mut f = File::create(&new)?;
+        let mut f = disk::create_file(&new)?;
         f.write_all(bytes)?;
         // (On the disk before it has its name: a computer that loses its power keeps no name of a file that is not there.)
         f.sync_all()?;
         drop(f);
-        fs::rename(&new, path)
+        disk::rename(&new, path)
     })();
     if done.is_err() {
-        let _ = fs::remove_file(new);
+        let _ = disk::remove_file(new);
     }
     done
 }

@@ -1617,7 +1617,7 @@ pub fn status_chip(ui: &mut Ui, rect: Rect, id: Id, glyph: &str, label: &str, va
     };
     let bg = anim::color(ui.ctx(), id.with("bg"), bg, Spring::SOFT);
     let fg = anim::color(ui.ctx(), id.with("fg"), fg, Spring::SOFT);
-    p.rect_filled(tile, theme::radius(12.0), bg);
+    p.rect_filled(tile, theme::radius(crate::looks::inner_radius(16.0, 14.0, 12.0)), bg);
     icon(p, tile.center(), glyph, 16.0, fg);
     let x = tile.right() + 12.0;
     let max_w = rect.right() - x - 12.0;
@@ -1757,7 +1757,8 @@ pub fn section_header(ui: &mut Ui, glyph: &str, title: &str, subtitle: Option<&s
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     let p = ui.painter();
     let tile = Rect::from_min_size(pos2(rect.left(), rect.center().y - 18.0), vec2(36.0, 36.0));
-    p.rect_filled(tile, theme::radius(11.0), theme::alpha(theme::accent(), 0.12));
+    // (In the corner of a card: 18 round, 24 inside.)
+    p.rect_filled(tile, theme::radius(crate::looks::inner_radius(18.0, 24.0, 11.0)), theme::alpha(theme::accent(), 0.12));
     icon(p, tile.center(), glyph, 17.0, theme::accent());
     let x = tile.right() + 12.0;
     match subtitle {

@@ -747,11 +747,12 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
     let pic = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(pic_w, pic_h));
     let place = invite.place.clone();
     let world_picture = place.as_ref().and_then(|pl| state.picture(&pl.world_picture));
+    let round = theme::squircle(orbiters_ui::looks::inner_radius(20.0, pad, 14.0));
     match &world_picture {
-        Some(t) => paint::squircle_texture(&p, pic, [14.0; 4], t.id(), cover_uv(t.size_vec2(), pic.size()), egui::Color32::WHITE),
+        Some(t) => paint::squircle_texture(&p, pic, [round; 4], t.id(), cover_uv(t.size_vec2(), pic.size()), egui::Color32::WHITE),
         None => {
             let c = widgets::name_color(place.as_ref().map_or("", |pl| pl.world_name.as_str()));
-            paint::fill_convex(&p, &paint::squircle_points(pic, theme::squircle(14.0)), |at| {
+            paint::fill_convex(&p, &paint::squircle_points(pic, round), |at| {
                 let t = ((at.x - pic.left()) / pic.width() + (at.y - pic.top()) / pic.height()) * 0.5;
                 theme::mix(theme::alpha(c, 0.35), theme::ink_800(), t)
             });

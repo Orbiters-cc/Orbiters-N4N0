@@ -133,7 +133,7 @@
   "{platform} · asks to join · waiting for it to answer the comparison…": "{platform} · просит добавить · ждём ответа на сравнение…",
   "{platform} · asks to join: compare codes first": "{platform} · просит добавить: сначала сравни коды",
   "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · код {code} · здесь добавлено: присоединится, когда подтвердит тот же код",
-  "Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.": "Устройства с твоим аккаунтом Orbiters добавляются автоматически. Они могут напрямую делиться историей, медиа и входом в VRChat.",
+  "Devices signed in to your Orbiters account join automatically. They can share your history, media, VRChat sign-in and friends in common directly with each other.": "Устройства с твоим аккаунтом Orbiters добавляются автоматически. Они могут напрямую делиться историей, медиа, входом в VRChat и общими друзьями.",
   "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "Ждём, пока другое устройство выйдет в сеть. Если за 24 часа ни одно не подключится, это начнёт новую группу.",
   "{name} joined your devices. You can remove it in Settings under My devices.": "{name} теперь среди твоих устройств. Удалить можно в настройках, «Мои устройства».",
   "Stop sharing sign-in": "Не делиться входом",

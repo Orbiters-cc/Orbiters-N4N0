@@ -12,7 +12,7 @@
   "VRChat's sign-in is not usable now: nothing more is read": "VRChat 登录目前不可用：不再继续读取",
   "Your own VRChat account does not share its friends in common, so VRChat shows you nobody's. You can change that in VRChat's settings.": "你自己的 VRChat 账号未公开共同好友，因此 VRChat 也不会显示别人的。可在 VRChat 设置中更改。",
   "VRChat goes through another of your devices, whose N4N0 cannot ask for this yet. Update N4N0 there.": "VRChat 经由你的另一台设备，而那里的 N4N0 还不能请求此信息。请在那台设备上更新 N4N0。",
-  "It reads only while this is open, and for you alone.": "仅在打开时读取，且只供你查看。",
+  "It reads only while this is open. Only you see it, on your own computers.": "仅在打开时读取。只有你能在自己的电脑上看到。",
   "{count} among those they know": "{count} 位在其认识的人之中",
   "{count} knows only someone beside the rest": "{count} 位只认识圈外的人",
   "{count} know only each other, beside the rest": "{count} 位只彼此认识，在圈外",
@@ -20,5 +20,8 @@
   "{count} have no friend in common with you": "{count} 位与你没有共同好友",
   "{count} does not share theirs": "{count} 位未公开",
   "{count} do not share theirs": "{count} 位未公开",
-  "{count} not read yet": "{count} 位尚未读取"
+  "{count} not read yet": "{count} 位尚未读取",
+  "All there, {count} from a while ago is read again": "已全部显示，正在重新读取 {count} 位的旧数据",
+  "All there, {count} from a while ago are read again": "已全部显示，正在重新读取 {count} 位的旧数据",
+  "From another of your computers": "来自你的另一台电脑"
 }

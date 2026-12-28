@@ -130,7 +130,7 @@
   "{platform} · asks to join · waiting for it to answer the comparison…": "{platform} · 请求加入 · 等待它回应比对…",
   "{platform} · asks to join: compare codes first": "{platform} · 请求加入：请先比对代码",
   "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · 代码 {code} · 已在这里添加：它确认相同代码后即加入",
-  "Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.": "登录了你的 Orbiters 账号的设备会自动加入。它们可以彼此直接共享你的历史、媒体和 VRChat 登录。",
+  "Devices signed in to your Orbiters account join automatically. They can share your history, media, VRChat sign-in and friends in common directly with each other.": "登录了你的 Orbiters 账号的设备会自动加入。它们可以彼此直接共享你的历史、媒体、VRChat 登录和共同好友。",
   "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "正在等待其他设备上线。如果 24 小时内没有设备连接，此设备会新建一个组。",
   "{name} joined your devices. You can remove it in Settings under My devices.": "{name} 已加入你的设备。你可以在设置的“我的设备”中移除它。",
   "Stop sharing sign-in": "停止共享登录",

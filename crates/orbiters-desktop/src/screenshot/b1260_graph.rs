@@ -4,6 +4,7 @@
 //!   `-narrow` in the drawer of a narrow window (with `--width 880`), as is `graph-friends-narrow`;
 //! - `graph-friends-flight`: the pictures halfway from their rows to their places; `-back`: on their way home;
 //! - `graph-friends`: 223 friends, all read; `-half`: a hundred read; `-refused`: most share nothing; `-start`: nobody read yet;
+//!   `-vrcx`: taken over from other programs, most of it old; `-given`: from another computer; both also over the desktop (`-seen-through`);
 //!   `-off`: the account itself takes no part; `-hover`, `-near` and `-circle`: one pointed at, come close, a circle's chip pressed;
 //! - `graph-groups`, `-size`, `-post`, `-time`: each placement in 3D, `-flat…` in 2D, `-glide` halfway from one to another, `-near` its
 //!   pictures from close by;
@@ -12,11 +13,11 @@
 use super::{App, Scenario};
 use crate::state::Snapshot;
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, Vec2};
-use orbiters_core::friend_graph::{self as fg, Access, Input};
+use orbiters_core::friend_graph::{self as fg, Access, Input, Origin};
 use orbiters_core::group_explore::{self as gx, placement::Placement, View};
 use orbiters_core::launcher::{GroupKind, LauncherState, Presence, Whereabouts};
 
-const FRIENDS: [&str; 13] = ["graph-button", "graph-button-narrow", "graph-friends-narrow", "graph-friends", "graph-friends-flight", "graph-friends-back", "graph-friends-half", "graph-friends-refused", "graph-friends-start", "graph-friends-off", "graph-friends-hover", "graph-friends-near", "graph-friends-circle"];
+const FRIENDS: [&str; 17] = ["graph-button", "graph-button-narrow", "graph-friends-narrow", "graph-friends", "graph-friends-flight", "graph-friends-back", "graph-friends-half", "graph-friends-refused", "graph-friends-start", "graph-friends-vrcx", "graph-friends-given", "graph-friends-seen-through", "graph-friends-given-seen-through", "graph-friends-off", "graph-friends-hover", "graph-friends-near", "graph-friends-circle"];
 const GROUPS: [&str; 10] = ["graph-groups", "graph-groups-size", "graph-groups-post", "graph-groups-time", "graph-groups-flat", "graph-groups-flat-size", "graph-groups-flat-post", "graph-groups-glide", "graph-groups-near", "graph-groups-flat-near"];
 const SAID: [(&str, &str); 8] = [("graph-button-fr", "fr"), ("graph-button-de", "de"), ("graph-button-ru", "ru"), ("graph-button-ja", "ja"), ("graph-friends-half-fr", "fr"), ("graph-friends-half-de", "de"), ("graph-friends-half-ja", "ja"), ("graph-groups-size-ru", "ru")];
 /// The graph opens at this frame: the list has settled.
@@ -28,6 +29,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let from = &scenarios[home];
         let mut snapshot = from.snapshot.clone();
         snapshot.settings.language = language.map(str::to_string);
+        if name.ends_with("-seen-through") {
+            snapshot.settings.appearance.background = orbiters_core::appearance::Background::SeeThrough;
+        }
         let frames = match name {
             "graph-friends-flight" => OPENS + 44,
             "graph-friends-back" => 260 + 22,
@@ -84,9 +88,19 @@ fn known(name: &str) -> Input {
         "graph-friends-half" => fg::made_up(223, 100, 6),
         "graph-friends-refused" => fg::made_up(223, 223, 1),
         "graph-friends-start" => fg::made_up(223, 0, 0),
+        "graph-friends-vrcx" => Input { from: vec![Origin::Vrcx, Origin::Vrcnext], old: 180, ..reads_again() },
+        "graph-friends-given" | "graph-friends-given-seen-through" => Input { given: true, ..fg::made_up(223, 214, 9) },
+        "graph-friends-seen-through" => fg::made_up(223, 2, 0),
         "graph-friends-off" => Input { access: Access::OwnOff, ..fg::made_up(223, 0, 0) },
         _ => fg::made_up(223, 223, 9),
     }
+}
+
+/// Everyone drawn, some from long ago.
+fn reads_again() -> Input {
+    let mut input = fg::made_up(223, 223, 9);
+    input.crawl.doing = gx::Doing::Friends;
+    input
 }
 
 fn plain(name: &str) -> &str {
@@ -102,6 +116,9 @@ pub(crate) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &S
         return groups(ctx, app, name, snapshot, f);
     }
     if f == 0 {
+        if name.ends_with("-seen-through") {
+            crate::see_through::made();
+        }
         let list = list(223);
         let icons: Vec<String> = list.friends.iter().map(|f| f.look.icon.clone()).filter(|icon| !icon.is_empty()).collect();
         super::launcher::stand_in(ctx, app, list);

@@ -6,6 +6,8 @@ use egui::{pos2, vec2, Event, PointerButton, RawInput, Rect};
 use orbiters_project_sync::{Counts, Exclusions};
 
 thread_local! {
+    /// The sharp pictures it asked for.
+    pub(super) static WANTED: std::cell::RefCell<Vec<Vec<[u8; 32]>>> = const { std::cell::RefCell::new(Vec::new()) };
     /// What the presses of this thread's test sent to the service.
     pub(super) static SENT: std::cell::RefCell<Vec<Command>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -405,6 +407,42 @@ fn the_row_in_view_stays_while_cards_arrive_above_it() {
     h.snap.devices.projects = all;
     h.frames(5);
     assert!((at(&h) - before).abs() < 1.0, "{} then {}", before, at(&h));
+}
+
+/// A card has the small picture at once and keeps it while there is no other; the sharp one is asked for only of a computer that is
+/// on, not over and over and not during a game, and takes the small one's place when it came.
+#[test]
+fn the_sharp_picture_takes_the_place_of_the_small_one() {
+    let mut h = Harness::new("projects-elsewhere-small");
+    let later = |h: &mut Harness, seconds: u32| {
+        h.frame += seconds * 60;
+        h.frames(5);
+    };
+    let wide = |h: &mut Harness, id: &str| {
+        let cover = h.state.elsewhere.remote(id).unwrap().cover;
+        h.state.elsewhere.picture(&h.ctx.clone(), cover).unwrap().size()[0]
+    };
+    let wanted = || WANTED.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    let name = |h: &Harness, id: &str| orbiters_project_sync::pictures::name(&h.snap.devices.projects.as_ref().unwrap().projects.iter().find(|p| p.key.id == id).unwrap().cover_jpeg);
+    assert_eq!(wide(&mut h, "festival"), 96);
+    assert_eq!(wanted(), [vec![name(&h, "festival")]], "the other's computer is off");
+    later(&mut h, 17);
+    assert!(wanted().is_empty());
+    later(&mut h, 5);
+    assert_eq!(wanted().len(), 1, "asked again after a while");
+    h.snap.vrchat.running = true;
+    later(&mut h, 25);
+    assert!(wanted().is_empty(), "a game runs");
+    h.snap.vrchat.running = false;
+    fixtures::sharp_came();
+    h.frames(5);
+    assert_eq!(wide(&mut h, "festival"), 96, "nothing said that one came");
+    h.snap.devices.project_pictures += 1;
+    h.frames(5);
+    assert_eq!((wide(&mut h, "festival"), wide(&mut h, "cabin")), (480, 480));
+    wanted();
+    later(&mut h, 25);
+    assert!(wanted().is_empty());
 }
 
 /// The switch of a project that is here stops and starts keeping it the same.

@@ -130,7 +130,7 @@
   "{platform} · asks to join · waiting for it to answer the comparison…": "{platform} · 참가 요청 · 비교에 답하길 기다리는 중…",
   "{platform} · asks to join: compare codes first": "{platform} · 참가 요청: 먼저 코드를 비교하세요",
   "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · 코드 {code} · 여기서 추가함: 같은 코드를 확인하면 참가해요",
-  "Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.": "Orbiters 계정에 로그인한 장치는 자동으로 참가해요. 기록, 미디어, VRChat 로그인을 서로 직접 공유할 수 있어요.",
+  "Devices signed in to your Orbiters account join automatically. They can share your history, media, VRChat sign-in and friends in common directly with each other.": "Orbiters 계정에 로그인한 장치는 자동으로 참가해요. 기록, 미디어, VRChat 로그인, 공통 친구를 서로 직접 공유할 수 있어요.",
   "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "다른 장치가 온라인이 되기를 기다리는 중이에요. 24시간 동안 아무 장치도 연결되지 않으면 이 장치가 새 그룹을 시작해요.",
   "{name} joined your devices. You can remove it in Settings under My devices.": "{name} 장치가 내 장치에 참가했어요. 설정의 내 장치에서 제거할 수 있어요.",
   "Stop sharing sign-in": "로그인 공유 중지",

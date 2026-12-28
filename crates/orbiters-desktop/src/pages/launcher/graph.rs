@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 /// The service hears this often that the graph is open, and says what it knows.
 const ASK: f64 = 5.0;
-/// Until the list is there to be placed.
+/// Until the list is there to be placed, and what others know already has come.
 const ASK_SOON: f64 = 1.0;
 /// A picture's flight, how much later the last one starts than the first, and the same on the way back (seconds).
 const FLIGHT: f64 = 0.95;
@@ -184,7 +184,7 @@ impl Up {
                 Err(_) => self.failed = true,
             }
         }
-        let wait = if self.input.as_ref().is_some_and(|i| !i.friends.is_empty()) { ASK } else { ASK_SOON };
+        let wait = if self.input.as_ref().is_some_and(|i| !i.friends.is_empty() && !matches!(i.crawl.doing, Doing::Off | Doing::Starting)) { ASK } else { ASK_SOON };
         if !self.staged && self.closing.is_none() {
             if !self.asking.running() && self.asked.is_none_or(|at| now - at >= wait) {
                 self.asked = Some(now);
@@ -700,6 +700,23 @@ fn chips(ui: &mut Ui, state: &State, up: &mut Up, row: Rect) {
     }
 }
 
+/// Who read what is drawn, beside N4N0 on this computer.
+fn came_from(input: &Input) -> Option<String> {
+    let names: Vec<&str> = input.from.iter().filter_map(|o| Some(match o {
+        fg::Origin::Vrcx => "VRCX", // i18n: not shown (apps' names)
+        fg::Origin::Vrcx0 => "VRCX-0", // i18n: not shown (apps' names)
+        fg::Origin::Vrcx0Nanashi => "VRCX-0-Nanashi", // i18n: not shown (apps' names)
+        fg::Origin::Vrcnext => "VRCNext", // i18n: not shown (apps' names)
+        fg::Origin::N4n0 | fg::Origin::Another => return None,
+    })).collect();
+    let apps = (!names.is_empty()).then(|| orbiters_i18n::tr!("From {sources}", sources = names.join(", ")));
+    let given = input.given.then(|| tr("From another of your computers").to_string());
+    match (apps, given) {
+        (Some(a), Some(g)) => Some(format!("{a} · {g}")),
+        (a, g) => a.or(g),
+    }
+}
+
 /// What is in the corner: how far the reading is, what it waits for, and how many stand where and why.
 fn key(ui: &mut Ui, cx: &mut Cx, up: &Up, body: Rect) {
     let ctx = ui.ctx().clone();
@@ -717,18 +734,22 @@ fn key(ui: &mut Ui, cx: &mut Cx, up: &Up, body: Rect) {
         Some(i) if i.progress.read < i.progress.friends || !matches!(i.crawl.doing, Doing::Done) => {
             let next_in = if up.staged { 4 } else { seconds_to(i.crawl.next_at) };
             let p = i.progress;
-            let mut words = orbiters_i18n::tr!("{read} of {total} friends read", read = thousands(p.read), total = thousands(p.friends));
+            let mut words = if p.read < p.friends || i.old == 0 {
+                orbiters_i18n::tr!("{read} of {total} friends read", read = thousands(p.read), total = thousands(p.friends))
+            } else {
+                orbiters_i18n::tr_n("All there, {count} from a while ago is read again", "All there, {count} from a while ago are read again", i.old as u64)
+            };
             let left = gx::time_left(p, next_in, &fg::BUDGET);
             if left > 0 && !signed_out(&i.crawl) {
                 words = format!("{words} · {}", orbiters_i18n::tr!("about {time} left", time = wait_words(left)));
             }
-            progress = Some((ui.painter().layout_job(Txt::new(words, 12.5).weight(weight::SEMIBOLD).color(theme::fg()).job(KEY_W.min(body.width() - 24.0) - 28.0)), p.read as f32 / p.friends.max(1) as f32));
+            progress = Some((ui.painter().layout_job(Txt::new(words, 12.5).weight(weight::SEMIBOLD).color(Color32::PLACEHOLDER).job(KEY_W.min(body.width() - 24.0) - 28.0)), p.read as f32 / p.friends.max(1) as f32));
             let live = !matches!(i.crawl.doing, Doing::Paused(_) | Doing::SignedOut);
             let doing = doing_words(&i.crawl, next_in);
             if !doing.is_empty() {
                 said.push((doing, Some(if live { widgets::Tone::Ok } else { widgets::Tone::Warn })));
             }
-            said.push((tr("It reads only while this is open, and for you alone.").into(), None));
+            said.push((tr("It reads only while this is open. Only you see it, on your own computers.").into(), None));
             sign_in = signed_out(&i.crawl);
             if next_in > 0 && !up.staged {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -736,6 +757,7 @@ fn key(ui: &mut Ui, cx: &mut Cx, up: &Up, body: Rect) {
         }
         _ => {}
     }
+    said.extend(input.and_then(came_from).map(|words| (words, None)));
     let mut counts: Vec<(Standing, String)> = Vec::new();
     if let Some(s) = &up.shown {
         let n = |k: Standing| s.map.count(k);
@@ -754,7 +776,8 @@ fn key(ui: &mut Ui, cx: &mut Cx, up: &Up, body: Rect) {
     let w = KEY_W.min(body.width() - 24.0);
     let room = w - 28.0;
     let wrapped: Vec<(std::sync::Arc<egui::Galley>, Option<widgets::Tone>)> = said.into_iter().map(|(words, tone)| {
-        let txt = Txt::new(words, 12.5).color(if tone.is_some() { theme::fg_2() } else { theme::fg_4() });
+        // (Coloured where they are drawn: what can be read on the pane is known only then.)
+        let txt = Txt::new(words, 12.5).color(Color32::PLACEHOLDER);
         (ui.painter().layout_job(txt.job(room - if tone.is_some() { 18.0 } else { 0.0 })), tone)
     }).collect();
     let h = 24.0 + progress.as_ref().map_or(0.0, |(words, _)| 17.0 + words.size().y) + wrapped.iter().map(|(g, _)| g.size().y + 7.0).sum::<f32>() + if sign_in { 40.0 } else { 0.0 } + if counts.is_empty() || (wrapped.is_empty() && progress.is_none()) { 0.0 } else { 8.0 } + 20.0 * counts.len() as f32 - 4.0;
@@ -783,7 +806,7 @@ fn key(ui: &mut Ui, cx: &mut Cx, up: &Up, body: Rect) {
             widgets::status_dot(&p, pos2(x + 5.0, y + 8.0), *tone, false);
             at += 18.0;
         }
-        p.galley(pos2(at, y), galley.clone(), theme::fg_2());
+        p.galley(pos2(at, y), galley.clone(), if tone.is_some() { theme::fg_2() } else { theme::fg_3() });
         y += galley.size().y + 7.0;
     }
     if sign_in {

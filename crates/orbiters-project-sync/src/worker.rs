@@ -29,6 +29,7 @@ pub(crate) struct Service {
     commands: Mutex<VecDeque<(Command, Option<Id>)>>,
     stop: AtomicBool,
     worker: Mutex<Option<std::thread::Thread>>,
+    pub pictures: pictures::Pictures,
 }
 impl Exchange {
     pub(crate) fn service(&self) -> Option<Arc<Service>> {
@@ -145,6 +146,7 @@ impl Exchange {
             commands: Mutex::default(),
             stop: AtomicBool::new(false),
             worker: Mutex::default(),
+            pictures: Default::default(),
         });
         *self.0.locked() = Some(data.clone());
         data
@@ -155,7 +157,21 @@ impl Exchange {
 }
 impl Service {
     pub(crate) fn active(&self) -> bool {
-        !self.stop.load(Ordering::Acquire) && Instant::now() < *self.until.locked() && (self.host.current)() && !(self.host.playing)()
+        self.shares() && !(self.host.playing)()
+    }
+    /// As [`Service::active`], beside a game too.
+    pub(crate) fn shares(&self) -> bool {
+        !self.stop.load(Ordering::Acquire) && Instant::now() < *self.until.locked() && (self.host.current)()
+    }
+    pub(crate) fn shares_with(&self, d: DeviceId) -> bool {
+        self.shares() && self.roster.locked().contains(&d) && self.direct(d)
+    }
+    pub(crate) fn roster(&self) -> Vec<DeviceId> {
+        self.roster.locked().clone()
+    }
+    /// The small pictures of the other computers' projects, as they are shown.
+    pub(crate) fn covers(&self) -> Vec<(Key, String)> {
+        self.view.locked().projects.iter().filter(|p| !p.cover_jpeg.is_empty()).map(|p| (p.key.clone(), p.cover_jpeg.clone())).collect()
     }
     pub(crate) fn head(&self, device: &str) -> Result<Id> {
         Ok(*blake3::hash(&postcard::to_stdvec(&self.published.locked().cards(device))?).as_bytes())
@@ -311,6 +327,7 @@ impl Service {
     }
     pub(crate) fn collect(&self, b: &mut Book) -> Result<()> {
         let list = (self.host.list)();
+        self.picture_sources(&list);
         let quiet = if self.worker.locked().is_some() { self.watches.locked().quiet(list.iter().map(|v| v.path.clone()).collect()) } else { HashSet::new() };
         let mut found = HashSet::new();
         let mut remaining_cover = 512 * 1024;

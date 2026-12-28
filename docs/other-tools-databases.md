@@ -360,3 +360,24 @@ one visit's and the reckoning of the friends' times included, and all of it ends
 Tests: `foreign/tests.rs`, from each tool's own CREATE statements, and `orbiters-records/src/tests.rs` for two computers (both orders, a third import, the removal).
 
 **Left out**: VRC Friend Connect.
+
+## Friends in common: what the friends' graph takes over
+
+`orbiters_core::friend_graph::theirs`, read only, at the graph's opening and whenever a file changed. It is no part of the import above and needs none.
+
+| | Where | Since | Time |
+|---|---|---|---|
+| VRCX (`d3a4de58`) | `{u}_mutual_graph_friends`, `_links` | 2025-11 | none of their own |
+| | `{u}_mutual_graph_meta` (`last_fetched_at`, `opted_out`) | 2026-03 | ISO in UTC |
+| VRCX-0 (`849bd34`) and its fork | the same three, `_meta` with `total_count` more | | ISO in UTC |
+| VRCNext (`f8cc726`) | `user_tracking.mutuals`, `mutuals_cached_at`, in the account's database | 2026-05 | ISO in UTC |
+| | `Caches/mutual_cache.json` (UTF-8 with a byte order mark), one for all accounts | 2026-03 | none |
+
+- **Who was read** is who has a row in `_friends`. A read that failed leaves an old row in `_meta` and none in `_friends`. After a whole fetch every row has the time of its end.
+- **`opted_out`** is 1 when VRChat answered 403 or 404. The links of before stay beside it: only the refusal is taken.
+- **No date is older than any date.** Such a record is drawn, loses to every dated one and is read again first. That is so for VRCX's links without `_meta` and for all of `mutual_cache.json`, which is written whole after every answer while no entry in it is ever read again: its file's date says nothing of an entry.
+- **An empty list** in VRCNext's file proves nothing, since a failed read writes one; nor does one of VRCX's without a date. Both are left out. An empty one with a date in VRCX is "nobody in common".
+- **Whose `mutual_cache.json` is** it does not say. The accounts are those in `settings.json`, and those that left a `usr_…_VRCNData.db` or a folder in `Accounts` (VRCNext keeps both when an account is removed). The folders in `Caches/Profiles` are of anybody whose profile was opened and say nothing about it. When VRCNext knows this account and no other, every list that is not empty is its own, short ones and those with former friends too. With others, an entry is taken when three of its people or more are friends of now and at most one in ten, or one alone, is not; its refusals are left out. When VRCNext does not know the account, nothing is taken.
+- **Friends of now only.** Whoever is no friend any more goes from the lists, and takes no list along.
+
+To try it on copies: `cargo run --release -p orbiters-core --example friend_graph_check -- <folder> <usr_…>` (what goes where is at its head); it prints how many and how old, nothing else.

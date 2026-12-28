@@ -653,18 +653,22 @@ fn vrcx_friends(db: &Connection, account: &str) -> BTreeSet<String> {
 }
 
 /// The account VRCNext uses now: its `settings.json`'s active account (`ActiveAccountId` → that account's `UserId`), else
-/// its one profile folder. Nothing else of that file is read.
+/// the only one it knows ([`vrcnext_accounts`]).
 pub(crate) fn vrcnext_account(dir: &Path) -> Option<String> {
-    let bytes = std::fs::read(dir.join("settings.json")).ok();
-    let settings: Option<serde_json::Value> = bytes.as_deref().map(|b| b.strip_prefix(&[0xEF_u8, 0xBB, 0xBF][..]).unwrap_or(b)).and_then(|b| serde_json::from_slice(b).ok());
-    let active = settings.as_ref().and_then(|s| {
+    let active = vrcnext_settings(dir).as_ref().and_then(|s| {
         let id = s.get("ActiveAccountId")?.as_str()?;
         s.get("Accounts")?.as_array()?.iter().find(|a| a.get("AccountId").and_then(serde_json::Value::as_str) == Some(id))?.get("UserId")?.as_str().map(str::to_string)
     });
     active.filter(|id| is_user_id(id)).or_else(|| match vrcnext_accounts(dir).as_slice() {
-        [one] => Some(one.clone()),
+        [one] if is_user_id(one) => Some(one.clone()),
         _ => None,
     })
+}
+
+/// VRCNext's `settings.json`. Only what names its accounts is ever looked at.
+fn vrcnext_settings(dir: &Path) -> Option<serde_json::Value> {
+    let bytes = std::fs::read(dir.join("settings.json")).ok()?;
+    serde_json::from_slice(bytes.strip_prefix(&[0xEF_u8, 0xBB, 0xBF][..]).unwrap_or(&bytes)).ok()
 }
 
 /// Resolves the VRCNext SQLite database belonging to `account` with ownership proof
@@ -677,11 +681,7 @@ pub fn vrcnext_db_for_account(dir: &Path, account: &str) -> Option<PathBuf> {
     let secondary = dir.join(format!("{account}_VRCNData.db"));
     let primary = dir.join("VRCNData.db");
 
-    let bytes = std::fs::read(dir.join("settings.json")).ok();
-    let settings: Option<serde_json::Value> = bytes
-        .as_deref()
-        .map(|b| b.strip_prefix(&[0xEF_u8, 0xBB, 0xBF][..]).unwrap_or(b))
-        .and_then(|b| serde_json::from_slice(b).ok());
+    let settings = vrcnext_settings(dir);
 
     if let Some(accounts) = settings.as_ref().and_then(|s| s.get("Accounts")).and_then(serde_json::Value::as_array) {
         if let Some(entry) = accounts
@@ -710,15 +710,24 @@ pub fn vrcnext_db_for_account(dir: &Path, account: &str) -> Option<PathBuf> {
     secondary.is_file().then_some(secondary)
 }
 
-/// VRCNext keeps one profile folder per account it signed in with.
-fn vrcnext_accounts(dir: &Path) -> Vec<String> {
-    std::fs::read_dir(dir.join("Caches").join("Profiles"))
-        .map(|entries| entries.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| is_user_id(n)).collect())
-        .unwrap_or_default()
+/// The accounts VRCNext was signed in with, each once: those in its settings, and those taken off that list since, which leave their folder in
+/// `Accounts` and their own database. One in the settings without an id is there as an empty text: an account, nobody knows whose.
+/// (The folders in `Caches/Profiles` are of anybody whose profile was opened, `FriendsController.cs`, and say nothing about accounts.)
+pub(crate) fn vrcnext_accounts(dir: &Path) -> Vec<String> {
+    let names = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect::<Vec<_>>();
+    let settings = vrcnext_settings(dir);
+    let listed = settings.as_ref().and_then(|s| s.get("Accounts")?.as_array()).into_iter().flatten();
+    let mut known: BTreeSet<String> = listed.map(|a| a.get("UserId").and_then(serde_json::Value::as_str).filter(|id| is_user_id(id)).unwrap_or_default().to_string()).collect();
+    known.extend(names(&dir.join("Accounts")).into_iter().filter(|id| is_user_id(id)));
+    known.extend(names(dir).into_iter().filter_map(|n| n.strip_suffix("_VRCNData.db").map(str::to_string)).filter(|id| is_user_id(id)));
+    known.into_iter().collect()
 }
 
-fn vrcnext_friends(dir: &Path) -> BTreeSet<String> {
-    let Some(db) = open(&dir.join("VRCNData.db")) else { return BTreeSet::new() };
+/// The friends of `account`, one of `known` ([`vrcnext_accounts`]): from its own database, and from the first one's only when that is
+/// its own or VRCNext knows no other account.
+fn vrcnext_friends(dir: &Path, account: &str, known: &[String]) -> BTreeSet<String> {
+    let path = vrcnext_db_for_account(dir, account).or_else(|| (known.len() == 1).then(|| dir.join("VRCNData.db")));
+    let Some(db) = path.and_then(|p| open(&p)) else { return BTreeSet::new() };
     let Ok(mut q) = db.prepare("SELECT user_id FROM user_tracking WHERE profile_is_friend = 1") else { return BTreeSet::new() }; // i18n: not shown (SQL)
     q.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().filter(|id| is_user_id(id)).collect()).unwrap_or_default()
 }
@@ -937,7 +946,7 @@ pub fn read(log_account: Option<&str>) -> LocalVrchat {
         }
         if let Some(dir) = &next_dir {
             if next_accounts.contains(id) {
-                friends.extend(vrcnext_friends(dir));
+                friends.extend(vrcnext_friends(dir, id, &next_accounts));
             }
         }
         friends.remove(id);
@@ -961,8 +970,10 @@ fn choose_variants(log_account: Option<&str>, vrcx: &[(Source, &str)], next: &[S
     if let Some((src, id)) = vrcx.first() {
         return Some(((*id).to_string(), *src));
     }
-    if log.is_none() && next.len() == 1 {
-        return Some((next[0].clone(), Source::Vrcnext));
+    if let (None, [one]) = (log, next) {
+        if is_user_id(one) {
+            return Some((one.clone(), Source::Vrcnext));
+        }
     }
     log.map(|id| (id.to_string(), Source::VrchatLog))
 }
@@ -1007,9 +1018,33 @@ mod tests {
         assert_eq!(choose(None, None, &next(&[other])), Some((other.into(), Source::Vrcnext)));
         assert_eq!(choose(Some(third), None, &next(&[me, other])), Some((third.into(), Source::VrchatLog)), "VRCNext cannot tell which");
         assert_eq!(choose(Some(me), None, &[]), Some((me.into(), Source::VrchatLog)));
-        // One profile VRCNext keeps is someone else's (favourites looked at): the log's own id stands.
+        // VRCNext's one account is another than the log's: the log's own id stands.
         assert_eq!(choose(Some(me), None, &next(&[other])), Some((me.into(), Source::VrchatLog)));
         assert_eq!(choose(Some("usr_bad"), None, &[]), None);
+    }
+
+    /// Only VRCNext here, one account in its settings, somebody else's profile opened in it: the account is the settings' one, also while
+    /// they name none as active; and a second account never gets the first one's friends.
+    #[test]
+    fn a_profile_opened_in_vrcnext_is_no_account() {
+        let (me, other, friend) =
+            ("usr_11111111-1111-1111-1111-111111111111", "usr_22222222-2222-2222-2222-222222222222", "usr_33333333-3333-3333-3333-333333333333");
+        let dir = std::env::temp_dir().join(format!("orbiters-vrcnext-accounts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Caches").join("Profiles").join(other)).unwrap();
+        let settings = |accounts: serde_json::Value| std::fs::write(dir.join("settings.json"), serde_json::json!({ "Accounts": accounts }).to_string()).unwrap();
+        let db = Connection::open(dir.join("VRCNData.db")).unwrap();
+        db.execute_batch(&format!("CREATE TABLE user_tracking (user_id TEXT, profile_is_friend INTEGER); INSERT INTO user_tracking VALUES ('{friend}', 1)")).unwrap();
+        drop(db);
+        assert_eq!(vrcnext_account(&dir), None, "the opened profile alone");
+        settings(serde_json::json!([{ "UserId": me }]));
+        let known = vrcnext_accounts(&dir);
+        assert_eq!((vrcnext_account(&dir), choose(None, None, &known)), (Some(me.into()), Some((me.into(), Source::Vrcnext))));
+        assert_eq!(vrcnext_friends(&dir, me, &known), BTreeSet::from([friend.to_string()]));
+        settings(serde_json::json!([{ "UserId": me, "IsPrimary": true }, { "UserId": other, "IsPrimary": false }]));
+        let known = vrcnext_accounts(&dir);
+        assert_eq!((vrcnext_friends(&dir, me, &known).len(), vrcnext_friends(&dir, other, &known).len()), (1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

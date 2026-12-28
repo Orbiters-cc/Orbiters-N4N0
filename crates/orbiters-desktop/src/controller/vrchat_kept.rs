@@ -7,7 +7,8 @@
 //! signed in. Signing out removes it all ([`Controller::kept_forget`]); a write begun before that writes nothing after.
 //! Nothing is written there of an account used through another of the member's computers (batch 1239): that store is not sealed,
 //! and that account is not signed in on this one. Its list is kept in one sealed file of its own ([`ThroughKept`]), which goes
-//! when VRChat is not used through that computer any more ([`Controller::kept_through_forget`]).
+//! when VRChat is not used through that computer any more ([`Controller::kept_through_forget`]). The friends' graph of that account is kept
+//! in another beside it (batch 1262: it is a day's reading, and only the person's own), which goes at the same moments.
 
 use orbiters_core::locks::*;
 use super::vrchat_data::Scope;
@@ -73,6 +74,18 @@ pub(super) struct ThroughKept {
 /// Beside the accounts' folders.
 const THROUGH: &str = "vrchat-through.bin";
 const THROUGH_ENTROPY: &[u8] = b"orbiters-vrchat-through-kept/1";
+/// The friends' graph of that account.
+const THROUGH_FRIENDS: &str = "vrchat-through-friends.bin";
+const THROUGH_FRIENDS_ENTROPY: &[u8] = b"orbiters-vrchat-through-friends/1";
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct ThroughFriends {
+    account: Option<Account>,
+    pub(super) records: Vec<orbiters_core::friend_graph::Record>,
+    /// Nothing is asked before.
+    pub(super) until: i64,
+}
+
 /// Kept without being used this long at most, as the folders are.
 const THROUGH_FOR: i64 = store::UNUSED_DAYS as i64 * 86_400;
 
@@ -97,6 +110,10 @@ struct Open {
 impl Runtime {
     fn through_file(&self) -> Option<PathBuf> {
         Some(self.root.as_ref()?.with_file_name(THROUGH))
+    }
+
+    fn friends_file(&self) -> Option<PathBuf> {
+        Some(self.root.as_ref()?.with_file_name(THROUGH_FRIENDS))
     }
 
     /// The account's store, for writing: its folder made if it has none.
@@ -306,16 +323,37 @@ impl Controller {
     /// account): nothing read that way stays on this one. Tried again at the next look when the file would not go.
     pub(super) fn kept_through_forget(&self) {
         let mut rt = self.kept();
-        let Some(file) = rt.through_file() else { return };
-        if rt.through.is_none() && !file.exists() {
+        let (Some(file), Some(friends)) = (rt.through_file(), rt.friends_file()) else { return };
+        if rt.through.is_none() && !file.exists() && !friends.exists() {
             return;
         }
         rt.through = None;
         rt.forgets += 1;
-        if let Err(e) = std::fs::remove_file(&file) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                orbiters_core::log_warn!("VRChat: what was read through another device could not be removed ({e})", e = e); // i18n: not shown (the log)
+        for file in [file, friends] {
+            if let Err(e) = std::fs::remove_file(&file) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    orbiters_core::log_warn!("VRChat: what was read through another device could not be removed ({e})", e = e); // i18n: not shown (the log)
+                }
             }
+        }
+    }
+
+    /// The friends' graph kept of `account`, used through another computer.
+    pub(super) fn kept_through_friends(&self, account: &Account) -> ThroughFriends {
+        let rt = self.kept();
+        let file = rt.friends_file().filter(|f| f.exists());
+        file.and_then(|f| orbiters_core::sealed::read_authenticated::<ThroughFriends>(&f, THROUGH_FRIENDS_ENTROPY).ok()).filter(|k| k.account.as_ref() == Some(account)).unwrap_or_default()
+    }
+
+    /// Keeps it, while that account still is used that way and nothing ended it since `turn`.
+    pub(super) fn kept_through_friends_save(&self, account: &Account, turn: u64, records: Vec<orbiters_core::friend_graph::Record>, until: i64) {
+        let rt = self.kept();
+        if rt.forgets != turn || self.vrchat_through_held().is_none_or(|(_, of, _)| of != account.user()) {
+            return;
+        }
+        let Some(file) = rt.friends_file() else { return };
+        if let Err(e) = orbiters_core::sealed::write(&file, &ThroughFriends { account: Some(account.clone()), records, until }, THROUGH_FRIENDS_ENTROPY) {
+            orbiters_core::log_warn!("VRChat: the friends' graph read through another device could not be kept ({e})", e = e); // i18n: not shown (the log)
         }
     }
 

@@ -359,7 +359,7 @@ fn writes(krate: &str, name: &str, text: &str) -> Vec<String> {
     }
     let library = read.paths.iter().any(|p| p.contains("vrc_get_vpm::environment") || p.contains("vrc_get_litedb"));
     for m in &read.methods {
-        if CHANGES.contains(&m.as_str()) && (library || krate == "orbiters-projects" && m != "normalize_path") || name == "theirs.rs" && DATABASE.contains(&m.as_str()) {
+        if CHANGES.contains(&m.as_str()) && (library || krate == "orbiters-projects" && m != "normalize_path") || krate == "orbiters-projects" && name == "theirs.rs" && DATABASE.contains(&m.as_str()) {
             out.push(format!(".{m}("));
         }
     }

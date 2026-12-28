@@ -58,6 +58,9 @@ pub struct Status {
     pub pictures: Option<PicturesView>,
     #[serde(default)]
     pub projects: Option<orbiters_project_sync::Snapshot>,
+    /// How many sharp pictures of the other computers' projects came (another number: look at those kept again).
+    #[serde(default)]
+    pub project_pictures: u64,
     #[serde(default)]
     pub reconstruction: Option<orbiters_device_reconstruct::Snapshot>,
     /// The avatar worn, as it comes from another computer for Home.
@@ -496,6 +499,8 @@ pub enum Action {
     /// The other devices' pictures (stream P): never changes the account, never refused for an older view.
     Pictures(PictureAction),
     Projects(orbiters_project_sync::Command),
+    /// The projects page's: the sharp pictures of what it shows now, by name (`orbiters_project_sync::pictures`). No press either.
+    ProjectPictures(Vec<[u8; 32]>),
     /// Home's, about the avatar worn: no press either.
     Avatar(orbiters_avatar_link::Command),
     Reconstruct(orbiters_device_reconstruct::Command),

@@ -1,6 +1,8 @@
 // The glow round what is brighter than white, and the finished picture for the page.
 @group(1) @binding(0) var src: texture_2d<f32>;
 @group(1) @binding(1) var extra: texture_2d<f32>;
+// How open each place is (hollow.wgsl).
+@group(1) @binding(2) var open: texture_2d<f32>;
 struct Q {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -60,6 +62,19 @@ fn fs_page(q: Q) -> @location(0) vec4<f32> {
     let s = textureSampleLevel(src, samp, q.uv, 0.0);
     var light = s.rgb;
     var a = saturate(s.a);
+    if (g.rich.x > 0.0 && a > 0.0) {
+        // Its dither goes in four looks, each in the middle of four places: every turn of it once, whichever is under this one.
+        let px = 1.0 / vec2<f32>(textureDimensions(open));
+        let mid = floor(q.uv / px - 0.5) + 1.0;
+        var o = 0.0;
+        for (var i = 0; i < 4; i++) {
+            o += textureSampleLevel(open, samp, (mid + vec2<f32>(f32(i & 1), f32(i >> 1u)) * 2.0 - 1.0) * px, 0.0).r * 0.25;
+        }
+        // Not what shines by itself; and light goes to and fro in a hollow of a light colour.
+        let peak = max(s.r, max(s.g, s.b));
+        o = mix(1.0, o, g.rich.x * (1.0 - smoothstep(0.95, 1.8, peak)));
+        light *= o / (1.0 - saturate(s.rgb / max(s.a, 0.05)) * (1.0 - o) * 0.4);
+    }
     if (g.behind[0].w > 0.0) {
         light += textureSampleLevel(extra, samp, q.uv, 0.0).rgb * g.behind[0].w;
     }

@@ -215,7 +215,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         }));
     }
 
-    f.look = Look { at: ctx.you(), eyes: 1.0, head: 0.55, body: 0.0 };
+    f.look = Look { at: ctx.you(), eyes: 1.0, head: 0.55, body: 0.0, ..Look::default() };
     let brake_grin = window(t, 1.45, 2.45, 0.22);
     let mut face = Face::default().smile(0.55 + 0.25 * Ease::Out.over(t, 2.5, 3.5)).grin(0.35 * brake_grin).blink(blink_at(t, 1.25).max(blink_at(t, 2.95)));
     face.wide = 0.28 * brake_grin;

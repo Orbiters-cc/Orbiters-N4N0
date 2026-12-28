@@ -24,13 +24,18 @@ pub struct Ctx {
     pub pointer: Vec3,
     /// How much the pointer matters now: 0 no mouse or long still, 1 moving near. Changes smoothly.
     pub attention: f32,
+    /// The mouse near its face ([`crate::notice`]): where that is, just before the face in stage space, how plainly it is looked at
+    /// and how far the eyes cross over it.
+    pub near: Vec3,
+    pub stare: f32,
+    pub cross: f32,
     /// What a person chose for the animation, and what takes too long to make in a frame.
     pub ready: Ready,
 }
 
 impl Ctx {
     pub fn new(rig: Arc<Rig>, rest: Arc<Skeleton>) -> Self {
-        Self { body: rig.body, rig, rest, pointer: Vec3::new(0.0, 1.5, 3.0), attention: 0.0, ready: Ready::default() }
+        Self { body: rig.body, rig, rest, pointer: Vec3::new(0.0, 1.5, 3.0), attention: 0.0, near: Vec3::new(0.0, 1.5, 1.0), stare: 0.0, cross: 0.0, ready: Ready::default() }
     }
 
     pub(crate) fn rest(&self) -> &Skeleton {

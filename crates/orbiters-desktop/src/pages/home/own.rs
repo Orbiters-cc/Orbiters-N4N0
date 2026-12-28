@@ -251,7 +251,11 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
         ui.set_min_size(pop.rect.size());
         ui.multiply_opacity(pop.opacity);
         ui.interact(pop.rect, id.with("ground"), Sense::click());
-        widgets::panel(ui.painter(), pop.rect, 22.0);
+        // The same surface as every other window's.
+        orbiters_ui::paint::shadow(ui.painter(), pop.rect, 22.0, vec2(0.0, 14.0), 34.0, -8.0, theme::black(0.45 * pop.opacity));
+        let pane = orbiters_ui::glass::pane_over(ui.painter(), id.with("glass"), pop.rect, 22.0, theme::surface_strong());
+        pane.outline(ui.painter(), pop.rect, theme::squircle(22.0));
+        let _words = theme::wear(&pane.tokens());
         let inner = pop.rect.shrink(PAD);
         let title = Txt::new(tr(if kind == Kind::Drawing { DRAWN } else { HELD }), 17.0).weight(weight::SEMIBOLD).tracking(-0.01);
         widgets::text_truncated(ui.painter(), pos2(inner.left() + 2.0, inner.top() + 12.0), Align2::LEFT_CENTER, &title, inner.width() - 44.0);

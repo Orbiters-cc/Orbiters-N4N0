@@ -366,7 +366,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
     let look_pool = Ease::InOut.over(t, 1.25, 2.85);
     let look_at = (pool + vec3(0.0, 0.18, 0.0)).lerp(ctx.you(), 1.0 - look_pool * 0.75);
-    f.look = Look { at: look_at, eyes: 1.0, head: 0.55, body: 0.0 };
+    f.look = Look { at: look_at, eyes: 1.0, head: 0.55, body: 0.0, ..Look::default() };
     let excited = window(t, 1.94, 2.90, 0.20);
     let mut face = Face::default().smile(0.45 + 0.35 * Ease::Out.over(t, 2.6, 3.6)).grin(0.45 * excited).blink(blink_at(t, 1.32).max(blink_at(t, 3.18)));
     face.wide = 0.35 * excited;

@@ -233,6 +233,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         eyes: 1.0,
         head: 0.65 - 0.3 * window(t, BUMP + 0.2, PAT + 0.4, 0.15),
         body: 0.0,
+        ..Look::default()
     };
     let fright = window(t, BUMP, BUMP + 0.6, 0.08) + window(t, DOWN, DOWN + 0.75, 0.08);
     let glad = Ease::InOut.over(t, DOWN + 0.72, DOWN + 1.0);

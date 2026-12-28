@@ -263,7 +263,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         0.4 * (1.0 - span(t, POP, POP + 0.12)) + 0.22 * smooth((t - 2.0) / 0.5),
         0.45 * window(t, POP, POP + 0.6, 0.1),
     );
-    f.look = Look { at: you(ctx), eyes: smooth((t - POP) / 0.1), head: 0.75 * window(t, POP + 0.1, 2.3, 0.3) + 0.6 * Ease::InOut.over(t, 5.6, 6.2), body: 0.0 };
+    f.look = Look { at: you(ctx), eyes: smooth((t - POP) / 0.1), head: 0.75 * window(t, POP + 0.1, 2.3, 0.3) + 0.6 * Ease::InOut.over(t, 5.6, 6.2), body: 0.0, ..Look::default() };
     // Slow sleeping breath, in time with the bubble; a deep one for the yawn.
     let sleep = 0.5 - 0.5 * ((t + 0.1) / 1.3 * std::f32::consts::TAU).cos();
     breathe(&mut f.pose, &mut f.face, if t < POP { sleep } else { yawn + 0.3 * window(t, POP, 2.3, 0.2) }, 1.5);

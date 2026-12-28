@@ -126,7 +126,7 @@ fn room(u: f32, v: f32) -> [f32; 3] {
     [c[0] + 215.0 * lamp, c[1] + 140.0 * lamp, c[2] + 60.0 * lamp]
 }
 
-fn look(name: &str, usual: AppearanceSettings) -> AppearanceSettings {
+pub(super) fn look(name: &str, usual: AppearanceSettings) -> AppearanceSettings {
     let own = |picture: Option<String>| AppearanceSettings { background: Background::Picture, picture: picture.unwrap_or_default(), ..usual.clone() };
     match name.replace("-gallery", "").replace("-own-draw", "").replace("-own-model", "").as_str() {
         "b1252-figure-light" => own(picture("day.png", day)),

@@ -271,6 +271,7 @@ fn push_hand_flame(f: &mut Frame, world_pos: Vec3, scale: f32, t: f32) {
     // It shines on the hand and the face over it.
     f.light.lamp = world_pos;
     f.light.lamp_color = vec3(0.10, 0.20, 0.09) * scale;
+    f.light.glare = vec3(0.30, 1.0, 0.76) * scale.min(1.0);
     let pulse = 1.0 + 0.10 * (t * 7.5).sin();
     let s = scale * pulse;
     // Outer emerald flame tongue rising vertically in world +Y.
@@ -349,7 +350,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
     let down = vec3(0.0, 0.35, 1.2);
     let you = ctx.you();
-    f.look = Look { at: down.lerp(you, Ease::Out.over(t, 1.45, 2.05)), eyes: 1.0, head: 0.75, body: 0.0 };
+    f.look = Look { at: down.lerp(you, Ease::Out.over(t, 1.45, 2.05)), eyes: 1.0, head: 0.75, body: 0.0, ..Look::default() };
 
     let grow = Ease::Out.over(t, 0.05, 0.65);
     let sigil_a =

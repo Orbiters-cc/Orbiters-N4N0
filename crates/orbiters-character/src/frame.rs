@@ -117,6 +117,8 @@ linear! {
         pub head: f32,
         /// The trunk's share; keep it small.
         pub body: f32,
+        /// How far the eyes are crossed.
+        pub cross: f32,
     }
 }
 impl Default for Look {
@@ -162,6 +164,8 @@ linear! {
         /// A light in the scene, such as a flame, and its color at one hip height from it.
         pub lamp: Vec3,
         pub lamp_color: Vec3,
+        /// What the lamp does to the lens when it is seen: the color of its flare, black for none.
+        pub glare: Vec3,
     }
 }
 impl Default for OwnLight {

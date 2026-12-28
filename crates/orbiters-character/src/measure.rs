@@ -302,6 +302,7 @@ const HEAD: u8 = 2;
 const TRUNK: u8 = 4;
 /// Anywhere under the head: hair, ears, hats.
 const ON_HEAD: u8 = 8;
+const THIGH: u8 = 16;
 
 /// The skeleton with its root at the origin, unturned, its own scale kept; and how high its soles are above that.
 pub(crate) fn upright(c: &Character) -> Skeleton {
@@ -328,6 +329,9 @@ fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
         if s.under(i, b.head) {
             *k |= ON_HEAD;
         }
+        if b.legs.iter().any(|leg| s.under(i, leg.thigh) && !s.under(i, leg.shin)) {
+            *k |= THIGH;
+        }
         if trunk.contains(&i) {
             *k |= TRUNK;
         }
@@ -344,7 +348,7 @@ fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
         // A hundred thousand corners say no more than ten thousand.
         let step = (at.len() / 20_000).max(1);
         for v in (0..at.len()).step_by(step) {
-            let (mut p, mut all, mut by) = (Vec3::ZERO, 0.0, [0.0f32; 4]);
+            let (mut p, mut all, mut by) = (Vec3::ZERO, 0.0, [0.0f32; 5]);
             for (j, w) in m.joints[v].iter().zip(m.weights[v]) {
                 if w <= 0.0 {
                     continue;
@@ -367,6 +371,7 @@ fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
 }
 
 pub(crate) struct Measured {
+    pub arm_clearance: f32,
     /// Metres from the soles to the hips, and where the soles are above the avatar's own origin.
     pub unit: f32,
     pub floor: f32,
@@ -491,7 +496,13 @@ pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32) -> Resu
         shoulders_ahead: (shoulder.z - chest.z) / unit,
         stand_half: at[b.legs[0].foot].x.abs() / unit,
     };
+    // Include the thighs: a trunk-only section misses the widest part
+    // of a muscular body. Ignore stray vertices and distant attachments.
+    let mut sides: Vec<_> = held(THIGH | TRUNK).filter(|p| (p.y - unit).abs() < 0.20 * unit && p.z.abs() < 0.35 * unit).map(|p| p.x.abs() / unit).collect();
+    let side = part_of(&mut sides, 0.98).unwrap_or(body.hip_side);
+    let arm_clearance = ((side + 0.07 - half) / (body.upper_arm + body.forearm).max(0.1)).clamp(0., 0.38).asin().to_degrees();
     Ok(Measured {
+        arm_clearance,
         unit,
         floor,
         body,

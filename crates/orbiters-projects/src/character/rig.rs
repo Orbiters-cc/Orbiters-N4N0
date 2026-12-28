@@ -157,9 +157,6 @@ fn bone(name: &str) -> Option<HumanBone> {
 }
 
 fn sided_bone(n: &str, raw: &str) -> Option<HumanBone> {
-    use HumanBone::*;
-    let mut side = None;
-    let mut k = n;
     for (word, left, prefix) in [
         ("left", true, true),
         ("right", false, true),
@@ -171,12 +168,16 @@ fn sided_bone(n: &str, raw: &str) -> Option<HumanBone> {
         ("r", false, true),
     ] {
         if let Some(rest) = if prefix { n.strip_prefix(word) } else { n.strip_suffix(word) } {
-            side = Some(left);
-            k = rest;
-            break;
+            if let Some(b) = limb(rest, raw, left) {
+                return Some(b);
+            }
         }
     }
-    let left = side?;
+    None
+}
+
+fn limb(k: &str, raw: &str, left: bool) -> Option<HumanBone> {
+    use HumanBone::*;
     let (l, r) = match k {
         "upperarm" | "arm" | "uparm" | "armupper" => (UpperArmL, UpperArmR),
         "lowerarm" | "elbow" | "forearm" | "lowarm" | "armlower" => (LowerArmL, LowerArmR),

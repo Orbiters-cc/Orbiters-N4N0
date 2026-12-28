@@ -90,6 +90,7 @@ pub struct Rig {
     chest: usize,
     eyes: [Option<usize>; 2],
     arms: [ArmRig; 2],
+    arm_clearance: f32,
     legs: [LegRig; 2],
     pub tails: Vec<Vec<usize>>,
     ears: [Option<usize>; 2],
@@ -195,6 +196,7 @@ impl Rig {
             neck: bones.neck,
             eyes: bones.eyes,
             arms,
+            arm_clearance: m.arm_clearance,
             legs,
             tails: bones.tails,
             ears: bones.ears,
@@ -314,7 +316,8 @@ impl Rig {
             // head. Spend the first part of the lift reaching horizontal.
             let span = self.rest_world[tail[n - 1]] - self.rest_world[tail[0]];
             let angle = (-span.y).atan2(-span.z).to_degrees();
-            let lift = if span.z < -0.5 * self.unit && angle.abs() < 40. && p.tail.lift > 0. { p.tail.lift * (0.5 + angle / 80.) } else { p.tail.lift };
+            let straight = (-span.z / self.unit - 0.25).clamp(0., 0.5) * (1. - angle.abs() / 40.).max(0.);
+            let lift = p.tail.lift - straight * p.tail.lift.max(0.);
             for (i, &b) in tail.iter().enumerate() {
                 let along = i as f32 / (n.max(2) - 1) as f32;
                 let at = along * 7.0;
@@ -354,7 +357,13 @@ impl Rig {
         let sg = if k == 0 { -1.0 } else { 1.0 };
         // The arm keeps the direction asked for; the shoulder only carries it. It comes along as an arm rises.
         let lift_of = |deg_up: f32| crate::anim::remap(deg_up, 0.0, 170.0, -7.0, 24.0);
-        let swing = Vec3::new(-deg(a.fwd), 0.0, sg * deg(a.side));
+        // With the arms hanging straight down a broad hip can swallow the
+        // wrist. Clear the measured sides in a relaxed stance. Fade the
+        // correction out as the arm swings forward, crosses the torso or
+        // reaches a hand target, so deliberate poses keep their angles.
+        let relaxed = (1. - a.fwd.abs() / 32. - a.elbow.abs() / 65. - (-a.side).max(0.) / 12.).clamp(0., 1.) * (1. - h.hold.clamp(0., 1.));
+        let side = a.side + (self.arm_clearance - a.side.max(0.)).max(0.) * relaxed;
+        let swing = Vec3::new(-deg(a.fwd), 0.0, sg * deg(side));
         let shoulder = |s: &mut Skeleton, up: f32, reach: f32| {
             if let Some(b) = r.b.shoulder {
                 self.turn(s, b, chest * Quat::from_rotation_z(sg * deg(up)) * Quat::from_rotation_y(-sg * deg(reach)));

@@ -392,6 +392,8 @@ pub struct HomeSettings {
     pub animation: String,
     /// Another animation each time the app opens.
     pub different_each_time: bool,
+    /// The avatar stands there while VRChat runs too, instead of its picture.
+    pub force_show: bool,
     /// The avatars pinned in Wearing, by VRChat account.
     pub pins: Vec<AccountPins>,
     /// The worlds pinned in Where, in the order pinned: this computer's, whatever account plays (a world is anyone's to go to).
@@ -400,7 +402,7 @@ pub struct HomeSettings {
 
 impl Default for HomeSettings {
     fn default() -> Self {
-        Self { character: true, animation: "headphones-on".into(), different_each_time: false, pins: Vec::new(), worlds: Vec::new() }
+        Self { character: true, animation: "headphones-on".into(), different_each_time: false, force_show: false, pins: Vec::new(), worlds: Vec::new() }
     }
 }
 

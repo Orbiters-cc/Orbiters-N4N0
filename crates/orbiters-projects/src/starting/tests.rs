@@ -239,7 +239,7 @@ fn cancel_reaches_every_wait_of_the_project() {
 fn a_request_has_one_deadline_and_one_cancel() {
     let o = Arc::new(Openings::default());
     let fake = Arc::new(Fake::with(10, &project(), Face::Splash));
-    let request = Request { cancel: Arc::default(), deadline: Instant::now() + Duration::from_millis(300) };
+    let request = Request { deadline: Instant::now() + Duration::from_millis(300), ..Request::new() };
     let waiting = {
         let (o, fake, request) = (o.clone(), fake.clone(), request.clone());
         std::thread::spawn(move || block(o.clear_of_opening(&*fake, &project(), &request)))

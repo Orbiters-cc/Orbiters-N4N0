@@ -1134,22 +1134,21 @@ pub struct Client {
 /// 30 a second, while recording or with N4N0's menu open): docs/igpu-experiment.md.
 pub const BACKGROUND_PACE: Duration = Duration::from_millis(200);
 
-/// The window closes on its next frame, but the Mac draws no frame for a window on a sleeping display or behind others,
-/// nor Windows for a minimized one, and such a window would outlive the app (production 12-14, issues cycle 2: "quitting:
-/// window had not left; ended", the service ending it past its grace): past a moment for that frame, the process just ends,
-/// within the service's grace ([`leave_within`]).
+/// The window closes on its next frame, and the overlay at its next turn; one whose thread is held gets neither, and would outlive the app
+/// (production 12-14, issues cycle 2: "quitting: window had not left; ended"). A process told to close ends a moment after what is its own
+/// is saved ([`Saved`]), and at its limit ([`leave_within`]) in any case.
 fn leave_soon(role: Role, #[cfg(test)] left: Arc<AtomicBool>) {
-    let within = leave_within(role);
-    leave_after(within, move || {
+    let told = Instant::now();
+    leave_when(role, told, || *SAVED.locked(), move || {
         // Tests make links that close: their process stays.
         #[cfg(test)]
         left.store(true, Ordering::Release);
         #[cfg(not(test))]
         {
-            // (how a slow Quit is told apart: a window that got no frame, or one held while it lets go of the graphics card)
-            let at = if LEAVING.load(Ordering::Acquire) { "its own state is saved, the graphics card not let go of yet" } else { "its own work is not over" }; // i18n: not shown (the log)
-            log_info!("told to leave {after} ms ago and still here: {at}", after = within.as_millis() as u64, at = orbiters_core::app_log::Word(at)); // i18n: not shown (the log)
-            leave_now()
+            let at = AT.load(Ordering::Acquire);
+            log_info!("told to leave {after} ms ago and still here: {at}", after = told.elapsed().as_millis() as u64, at = orbiters_core::app_log::Word(HELD[at as usize].1)); // i18n: not shown (the log)
+            orbiters_core::app_log::flush(Duration::from_millis(100));
+            std::process::exit(HELD_CODE + i32::from(at))
         }
     });
 }
@@ -1161,11 +1160,70 @@ pub(crate) fn leave_now() -> ! {
     std::process::exit(0)
 }
 
-/// The window closed and saved what is its own (`App::on_exit`): only its graphics are left to end.
-pub(crate) static LEAVING: AtomicBool = AtomicBool::new(false);
+/// How far a process that leaves is: what holds it when it has to be ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum At {
+    /// Its own thread has not come to the end asked of it: no frame, no turn.
+    Loop,
+    /// The window: its state is saved, its pages are let go of.
+    Pages,
+    /// The overlay: what it moved in SteamVR is put back.
+    PlaySpace,
+    Overlays,
+    Booster,
+    Threads,
+    /// All that is its own is done ([`Saved`]).
+    Graphics,
+}
 
-/// How long a process told to close waits for its frame before it ends: under the service's grace at Quit.
+/// [`At`], as the service's log says it of a program ([`held_at`]) and as the program's own does.
+const HELD: [(&str, &str); 7] = [
+    (" ended with its own thread held, after", "its own work is not over"), // i18n: not shown (the log)
+    (" ended while it let go of its pages, after", "its state is saved, its pages not let go of yet"), // i18n: not shown (the log)
+    (" ended while it put the play space back, after", "the play space is being put back"), // i18n: not shown (the log)
+    (" ended while it took its overlays down, after", "its overlays are being taken down"), // i18n: not shown (the log)
+    (" ended while the booster put its settings back, after", "the booster is putting SteamVR's settings back"), // i18n: not shown (the log)
+    (" ended while it waited for its threads, after", "its threads have not ended"), // i18n: not shown (the log)
+    (" ended while it let go of the graphics card, after", "all is saved, the graphics card or SteamVR not let go of yet"), // i18n: not shown (the log)
+];
+/// The exit code of a process that ended itself where it was held: this and its [`At`] ("LV", nobody else's).
+const HELD_CODE: i32 = 0x4C56_0000;
+
+/// What held a program of the app that ended with `code`, when it had to end itself.
+pub(crate) fn held_at(code: i32) -> Option<&'static str> {
+    HELD.get(usize::try_from(code.checked_sub(HELD_CODE)?).ok()?).map(|h| h.0)
+}
+
+static AT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(At::Loop as u8);
+/// When all that is this process's own was done.
+static SAVED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Leaving, this process is at `at`.
+pub(crate) fn leaving_at(at: At) {
+    AT.store(at as u8, Ordering::Release);
+}
+
+/// Dropped after everything a process has to save or put back: its last field, or the value made just before it. What is left (windows,
+/// textures, the device, SteamVR's client) Windows takes back by itself, where letting go of it one by one held a Quit for 3 s
+/// (59706, 59710, 59712).
+#[derive(Default)]
+pub(crate) struct Saved;
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        // (One of a test's: this process has more of them.)
+        if !cfg!(test) {
+            leaving_at(At::Graphics);
+            *SAVED.locked() = Some(Instant::now());
+        }
+    }
+}
+
+/// How long a process told to close has for all that is its own: under the service's grace at Quit.
 pub(crate) const LEAVE_AFTER: Duration = Duration::from_secs(3);
+/// And to end by itself once that is done.
+const ENDS_BY_ITSELF: Duration = Duration::from_millis(300);
 
 /// [`LEAVE_AFTER`] of a process in `role`. The panels beside VRChat keep nothing of their own (the service ends what their link held,
 /// `service::orbit_gone`): they have a turn of their loop or two, and no more (59530, 59600: every Quit and update waited 3 s for them).
@@ -1176,16 +1234,24 @@ fn leave_within(role: Role) -> Duration {
     }
 }
 
-/// `end` after `after`, on a thread of its own.
-fn leave_after(after: Duration, end: impl FnOnce() + Send + 'static) {
+/// `end`, on a thread of its own, once a process in `role` told to close at `told` is to be there no longer.
+fn leave_when(role: Role, told: Instant, saved: impl Fn() -> Option<Instant> + Send + 'static, end: impl FnOnce() + Send + 'static) {
     use orbiters_core::app_log::OrLog as _;
     std::thread::Builder::new()
         .name("leaving".into())
         .spawn(move || {
-            std::thread::sleep(after);
+            loop {
+                let limit = told + leave_within(role);
+                let by = saved().map_or(limit, |at| limit.min(at.max(told) + ENDS_BY_ITSELF));
+                let left = by.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
             end();
         })
-        .or_log("a thread could not be started");
+        .or_log("a thread could not be started"); // i18n: not shown (thread name)
 }
 
 impl Client {
@@ -2356,13 +2422,46 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod leaving_tests {
+    use super::Role;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
     /// Production 12-14 (issues cycle 2): "quitting: window had not left; ended", a window that drew no frame (minimized on
     /// Windows) never saw its Close. Every platform now ends a process told to close, within the service's grace at Quit.
     #[test]
     fn a_process_told_to_close_ends_within_the_service_s_grace() {
         assert!(super::LEAVE_AFTER < crate::service::LEAVE_WITHIN, "it ends before the service would end it");
+        // Its thread held since before it was told: its end comes all the same.
+        let told = Instant::now() - super::LEAVE_AFTER;
+        assert!(ends(Role::Window, told, || None).recv_timeout(Duration::from_secs(2)).is_ok(), "its end came");
+    }
+
+    fn ends(role: Role, told: Instant, saved: impl Fn() -> Option<Instant> + Send + 'static) -> std::sync::mpsc::Receiver<()> {
         let (tx, rx) = std::sync::mpsc::channel();
-        super::leave_after(std::time::Duration::from_millis(10), move || tx.send(()).unwrap());
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "its end came");
+        super::leave_when(role, told, saved, move || tx.send(()).unwrap());
+        rx
+    }
+
+    /// 59706, 59710, 59712: the overlay and the window held a Quit for 3 s with nothing left to save. Once all is saved their process ends
+    /// in a moment, and never before.
+    #[test]
+    fn a_process_with_nothing_left_to_save_does_not_hold_a_quit() {
+        let told = Instant::now();
+        let saved: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let looked = saved.clone();
+        let end = ends(Role::Overlay, told, move || *looked.lock().unwrap());
+        assert!(end.recv_timeout(Duration::from_millis(600)).is_err(), "ended with its own work not over");
+        *saved.lock().unwrap() = Some(Instant::now());
+        assert!(end.recv_timeout(Duration::from_millis(1500)).is_ok(), "still there with all of it saved");
+    }
+
+    /// What held it reaches the service's line about a slow Quit; the exit codes of others say nothing.
+    #[test]
+    fn what_held_a_program_is_said_by_its_exit_code() {
+        assert!(super::held_at(super::HELD_CODE + super::At::Graphics as i32).is_some_and(|w| w.contains("graphics card")));
+        assert!(super::held_at(super::HELD_CODE + super::At::Loop as i32).is_some_and(|w| w.contains("thread held")));
+        for other in [0, 1, -1, i32::MIN, 0xC000_0005_u32 as i32, crate::overlay::EXIT_STEAMVR_GONE, super::HELD_CODE + 7] {
+            assert_eq!(super::held_at(other), None, "{other:#x}");
+        }
     }
 }

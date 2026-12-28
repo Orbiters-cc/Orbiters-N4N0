@@ -24,6 +24,7 @@ const DRAWN_AT: f32 = 846.0;
 const UNDER_MENU: f32 = 16.0;
 /// From the ground to the window's foot: the buttons stand there, one under the other.
 const UNDER_FEET: f32 = 82.0;
+const SWITCH_ROW: f32 = 34.0;
 /// The avatar's name stands over its ears, which go this much of its height over the head, and never nearer to the page's top.
 const EARS: f32 = 0.11;
 const UNDER_TOP: f32 = 14.0;
@@ -39,6 +40,8 @@ pub const CHANGE: &str = mark("Change animation");
 pub const EACH_TIME: &str = mark("A different one each time N4N0 opens");
 pub const TITLE: &str = mark("How your avatar shows up");
 pub const RESTS: &str = mark("Resting while VRChat runs");
+pub const FORCE: &str = mark("Force show");
+pub const FORCE_SAYS: &str = mark("Shows your avatar here while VRChat runs too. It takes a little of your graphics card.");
 
 /// An animation's name.
 pub fn name(id: &str) -> &'static str {
@@ -91,6 +94,15 @@ pub struct Place {
     pub aside: f32,
     /// The friends column is its rail: beside the lane, the whole one would leave the content too little room.
     pub rail: bool,
+}
+
+impl Place {
+    /// A little higher, so that one more row stands under its feet.
+    pub fn over_switch(mut self) -> Self {
+        self.lane.floor -= SWITCH_ROW;
+        self.lane.height -= SWITCH_ROW;
+        self
+    }
 }
 
 /// The place on `page` (Home's, from the side menu to the window's right edge), beside the friends (`friends`: they show); `None`
@@ -304,8 +316,8 @@ pub fn portrait(ui: &mut Ui, lane: Lane, picture: &egui::TextureHandle, shown: f
 }
 
 /// Close under it (`under`: where that ends), or under the feet of the picture of the figure: why it does not move. With what can be
-/// pressed about it: whether it was.
-pub fn waits(ui: &mut Ui, lane: Lane, under: Option<f32>, words: &str, press: Option<widgets::Button>, shown: f32) -> bool {
+/// pressed about it: whether it was. And where all of it ends.
+pub fn waits(ui: &mut Ui, lane: Lane, under: Option<f32>, words: &str, press: Option<widgets::Button>, shown: f32) -> (bool, f32) {
     let left = lane.left.max(ui.clip_rect().left()) + 4.0;
     // (Its button stands further down.)
     let top = under.map_or(lane.floor + 2.0, |y| y + 8.0);
@@ -324,10 +336,34 @@ pub fn waits(ui: &mut Ui, lane: Lane, under: Option<f32>, words: &str, press: Op
         paint::shadow(p, Rect::from_center_size(at + vec2(0.0, galley.size().y * 0.5), vec2(galley.size().x, galley.size().y - 4.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
     }
     p.galley(at, galley, theme::fg_2());
-    press.is_some_and(|b| {
-        let wide = b.desired_width(&ui).min(rect.width());
-        b.show_at(&mut ui, Rect::from_min_size(pos2(mid - wide * 0.5, end + 8.0), vec2(wide, 28.0))).clicked()
-    })
+    let Some(b) = press else { return (false, end) };
+    let wide = b.desired_width(&ui).min(rect.width());
+    let at = Rect::from_min_size(pos2(mid - wide * 0.5, end + 8.0), vec2(wide, 28.0));
+    (b.show_at(&mut ui, at).clicked(), at.bottom())
+}
+
+/// While a game runs, under everything else of it (from `top`): the switch that has it stand there all the same.
+pub fn force(ui: &mut Ui, cx: &Cx, lane: Lane, top: f32, shown: f32) {
+    const GAP: f32 = 8.0;
+    let left = lane.left.max(ui.clip_rect().left()) + 4.0;
+    let words = Txt::new(tr(FORCE), 12.5).weight(weight::MEDIUM).color(theme::fg_2());
+    let said = widgets::text_size(ui, &words).x.min(lane.right - 4.0 - left - 48.0 - GAP);
+    let wide = said + GAP + 48.0;
+    let row = Rect::from_min_size(pos2(((lane.left + lane.right - wide) * 0.5).max(left), top), vec2(wide, 28.0));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(row).id_salt("home-figure-force"));
+    ui.multiply_opacity(shown);
+    let p = ui.painter();
+    if !orbiters_ui::retro::on() {
+        paint::shadow(p, Rect::from_center_size(pos2(row.left() + said * 0.5, row.center().y), vec2(said, 12.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
+    }
+    widgets::text_truncated(p, pos2(row.left(), row.center().y), Align2::LEFT_CENTER, &words, said);
+    widgets::note_control(ui.ctx(), tr(FORCE), row, true);
+    ui.interact(row, Id::unique("home-force-says"), Sense::hover()).on_hover_text(tr(FORCE_SAYS));
+    let mut on = cx.snap.settings.home.force_show;
+    let mut switch = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - 48.0, row.top()), vec2(48.0, 28.0))));
+    if widgets::toggle(&mut switch, "home-force-show", &mut on) {
+        cx.ctl.patch_settings(serde_json::json!({ "home": { "force_show": on } }));
+    }
 }
 
 const PAD: f32 = 20.0;

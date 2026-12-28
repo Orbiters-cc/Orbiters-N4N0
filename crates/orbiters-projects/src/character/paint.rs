@@ -829,6 +829,11 @@ impl Mask {
         self.map.iter().chain(self.more.iter().map(|m| &m.0)).chain(self.dissolve.iter().filter_map(|d| d.map.as_ref()))
     }
 
+    /// One of its pictures cannot be read: where it lets anything through is not known.
+    fn lost(&self, pics: &Pictures) -> bool {
+        self.maps().any(|m| pics.of(m).is_none())
+    }
+
     fn at(&self, pics: &Pictures, uv: Vec2) -> f32 {
         if self.dissolve.as_ref().is_some_and(|d| !d.there(pics, uv)) {
             return 0.;
@@ -991,6 +996,16 @@ impl Pictures {
 }
 
 impl Glow {
+    /// How strong it may be. What is laid by another UV than the mesh's first is spread evenly here, as strong as it is on the whole:
+    /// a few bright lines must not light the whole body.
+    fn most(&self, pics: &Pictures) -> f32 {
+        let spread = |m: &Map| !m.mesh && !m.disc;
+        let picture = self.map.as_ref().filter(|m| spread(m)).map_or(1., |m| Vec3::from_slice(&pics.at(m, Vec2::ZERO)).max_element());
+        let mask = if self.mask.maps().any(spread) { self.mask.at(pics, Vec2::splat(0.5)) } else { 1. };
+        let mean = picture * mask;
+        if mean < 0.9 { 0.25 / mean.max(1e-3) } else { f32::MAX }
+    }
+
     /// Its light there, and how far it covers what is under it.
     fn at(&self, pics: &Pictures, uv: Vec2, base: Vec3) -> (Vec3, f32) {
         let c = pics.layer(&self.map, &self.place, false, uv);
@@ -1210,17 +1225,19 @@ impl Job {
         let lost = |m: &Option<Map>| m.as_ref().is_some_and(|m| pics.of(m).is_none());
         for steps in [&mut job.paint.first, &mut job.paint.base] {
             steps.retain(|s| match s {
-                Step::Layer { map, .. } | Step::Detail { map, .. } => !lost(map),
+                Step::Layer { map, mask, .. } | Step::Detail { map, mask, .. } => !lost(map) && !mask.lost(pics),
                 Step::Dye { mask, .. } => pics.of(mask).is_some(),
                 _ => true,
             });
         }
-        job.paint.glow.retain(|g| !lost(&g.map));
+        job.paint.glow.retain(|g| !lost(&g.map) && !g.mask.lost(pics));
+        job.paint.glow.iter_mut().for_each(|g| g.strength = g.strength.min(g.most(pics)));
         if job.paint.holes.as_ref().is_some_and(|h| pics.of(&h.map).is_none()) {
             job.paint.holes = None;
         }
         let mut done = Done { base: None, color: None, glow: None, emission: [0.; 3] };
-        if job.paint.covers() {
+        // (Asked of what the material has, not of what is left: its own picture was given up for this one, [`Jobs::add`].)
+        if self.paint.covers() {
             let mut base = Paint { glow: vec![], ..job.paint.clone() };
             base.glow.extend(job.paint.glow.iter().filter(|g| g.over != Over::Nothing).cloned());
             let size = Self::size(pics, job.main.iter().chain(base.maps()), self.side);

@@ -109,6 +109,34 @@ fn a_glow_takes_the_base_colour_and_its_strength() {
     assert_eq!(c.materials[0].emission, [0.; 3]);
 }
 
+/// A mask that cannot be read lets nothing glow and nothing cover: never a body all white.
+#[test]
+fn a_glow_or_a_layer_whose_mask_cannot_be_read_is_left_out() {
+    let white = "_EmissionColor: {r: 1, g: 1, b: 1, a: 1}";
+    let glowing = "_EnableEmission: 1, _EmissionStrength: 5";
+    let gone = [("_MainTex", "5"), ("_EmissionMask", "f")];
+    for more in ["", ", _EmissionMaskInvert: 1", ", _EmissionBaseColorAsMap: 1"] {
+        let c = load_with(POIYOMI, &gone, &format!("{glowing}{more}"), white);
+        assert_eq!(c.materials[0].emission, [0.; 3], "{more}");
+        assert!(close(base(&c, 0.5), RED), "{more}");
+    }
+    for maps in [[("_MainTex", "5"), ("_Matcap", "8"), ("_MatcapMask", "f")], [("_MainTex", "5"), ("_Matcap", "f"), ("_MatcapMask", "7")]] {
+        let c = load_with(POIYOMI, &maps, "_MatcapEnable: 1, _MatcapReplace: 1, _MatcapIntensity: 1", "");
+        assert!(close(base(&c, 0.2), RED) && close(base(&c, 0.8), RED), "{:?}", base(&c, 0.2));
+    }
+}
+
+/// Where another UV lays a glow is not known here: it is faint all over, however strong its few places are.
+#[test]
+fn a_glow_by_another_uv_does_not_light_the_whole_body() {
+    let white = "_EmissionColor: {r: 1, g: 1, b: 1, a: 1}";
+    for (map, floats) in [("_EmissionMap", "_EmissionMapUV: 1"), ("_EmissionMask", "_EmissionMaskUV: 1")] {
+        let c = load_with(POIYOMI, &[("_MainTex", "5"), (map, "6")], &format!("_EnableEmission: 1, _EmissionStrength: 8, {floats}"), white);
+        assert!((0.05..0.3).contains(&glow(&c, 0.5)), "{map} {}", glow(&c, 0.5));
+        assert!(close(base(&c, 0.5), RED));
+    }
+}
+
 /// A matcap that is off is nothing, one that is on is its colour where its mask lets it, never a picture on the UV.
 #[test]
 fn a_matcap_is_laid_where_its_mask_is() {

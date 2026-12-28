@@ -18,10 +18,12 @@ fn vs_full(@builtin(vertex_index) i: u32) -> Q {
 @fragment
 fn fs_bright(q: Q) -> @location(0) vec4<f32> {
     let px = 1.0 / vec2<f32>(textureDimensions(src));
+    // The glow's part of the picture is larger than the body's.
+    let at = (q.uv * g.halo.zw + g.halo.xy - g.part.xy) * px;
     var c = vec3<f32>(0.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            let s = textureSampleLevel(src, samp, q.uv + vec2<f32>(f32(x), f32(y)) * px * 1.5, 0.0).rgb;
+            let s = textureSampleLevel(src, samp, at + vec2<f32>(f32(x), f32(y)) * px * 1.5, 0.0).rgb;
             let l = max(s.r, max(s.g, s.b));
             c += s * (smoothstep(0.95, 2.0, l) / (1.0 + l * 0.12));
         }
@@ -61,13 +63,25 @@ fn coded(c: vec3<f32>) -> vec3<f32> {
 // shadow does, and where the page is as told.
 @fragment
 fn fs_page(q: Q) -> @location(0) vec4<f32> {
-    let s = textureSampleLevel(src, samp, q.uv, 0.0);
+    let at = q.uv * g.size.xy;
+    let here = at - g.part.xy;
+    var s = vec4<f32>(0.0);
+    if (all(here > vec2<f32>(0.0)) && all(here < g.part.zw)) {
+        s = textureLoad(src, vec2<i32>(here), 0);
+    }
+    // The ground is under all there is, and not where all of the pixel is covered.
+    if (g.ground[2].w > 0.5 && s.a < 1.0) {
+        let p = g.ground[0].xyz * at.x + g.ground[1].xyz * at.y + g.ground[2].xyz;
+        if (p.z > 0.0) {
+            s.a += ground_at(p.xy / p.z) * (1.0 - s.a);
+        }
+    }
     var light = s.rgb;
     var a = saturate(s.a);
-    if (g.rich.x > 0.0 && a > 0.0) {
+    if (g.rich.x > 0.0 && a > 0.0 && any(s.rgb > vec3<f32>(0.0))) {
         // Its dither goes in the mean of four by four places round this one, all alike: every turn of it once, in nine looks.
         let px = 1.0 / vec2<f32>(textureDimensions(open));
-        let on = q.uv / px - 0.5;
+        let on = here * 0.5 - 0.5;
         let f = fract(on);
         let first = floor(on) - 1.0;
         var o = 0.0;
@@ -82,8 +96,9 @@ fn fs_page(q: Q) -> @location(0) vec4<f32> {
         o = mix(1.0, o, g.rich.x * (1.0 - smoothstep(0.95, 1.8, peak)));
         light *= o / (1.0 - saturate(s.rgb / max(s.a, 0.05)) * (1.0 - o) * 0.25);
     }
-    if (g.behind[0].w > 0.0) {
-        light += textureSampleLevel(extra, samp, q.uv, 0.0).rgb * g.behind[0].w;
+    let glow_at = (at - g.halo.xy) / g.halo.zw;
+    if (g.behind[0].w > 0.0 && all(glow_at > vec2<f32>(0.0)) && all(glow_at < vec2<f32>(1.0))) {
+        light += textureSampleLevel(extra, samp, glow_at, 0.0).rgb * g.behind[0].w;
     }
     // Most of the picture is empty. As little light as this over the page is less than half a step of the screen's darkest values,
     // and what the page's own light would turn into there ([`shoulder`]) only counts where it is very bright.
@@ -91,7 +106,6 @@ fn fs_page(q: Q) -> @location(0) vec4<f32> {
     if (a == 0.0 && g.flash.w == 0.0 && all(light < vec3<f32>(1.4e-4)) && all(bright < vec3<f32>(0.79))) {
         return vec4<f32>(0.0);
     }
-    let at = q.uv * g.size.xy;
     let off = (at - g.lens.xy) / g.lens.z * vec2<f32>(1.3, 0.9);
     light += g.flash.rgb * g.flash.w * 0.4 * exp(-dot(off, off) * 3.0);
     let e = max(g.edge, vec4<f32>(0.001));

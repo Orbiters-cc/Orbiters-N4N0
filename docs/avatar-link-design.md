@@ -1,6 +1,6 @@
 # The worn avatar from the other computer: design
 
-Status: a design, nothing built. Written against `b1260/train55`; line numbers of files marked (*) are those of
+Status: accepted on 2026-12-28; pieces 1 to 3 are being built. Written against `b1260/train55`; line numbers of files marked (*) are those of
 `b1260/avatar`, which is changing them.
 
 Home shows the avatar worn, in 3D, from its Unity project. When only another of the person's computers has that project,
@@ -70,6 +70,7 @@ Each column is written as differences, low bytes and high bytes apart, then defl
 - **Shapes:** the engine moves blinks, a few visemes and what the avatar wears by default: 23 of 100 here. The others keep
   name and place with no offsets, so every index stays right. One function, `face::needed(&Character)`, says which; the
   packer and `Model::new` both use it. When the engine uses more of them, the packer's number goes up and avatars are packed again.
+- **Small things beside far ones:** a mesh whose steps would show (more than a fiftieth of its usual edge) takes 24 bits a place.
 - **PhysBones:** already a few hundred bytes to a few KB, sent whole; settling is worked out where it is shown.
 - **Parts on and off:** meshes stay separate, in order, with names, so `Part::key` is the same on both computers. Parts
   switched off are sent too. The choice stays each computer's own in v1.
@@ -97,14 +98,16 @@ the way meant here.
 
 | Request | Answer |
 |---|---|
-| `Look { format, avatar, have }` (`have`: the kept version, if any) | `Same`, `Nothing`, `Making`, `Playing`, `Failed`, `Format { mine }`, or `List { version, chosen, saved, sections }` |
-| `Bytes { version, section, offset, len }` | the bytes, or `Gone` (packed again meanwhile: look again) |
+| `Look { avatar, have }` (`have`: the kept version, if any) | `Same`, `Nothing`, `Making`, `Playing`, `Failed`, or `List`; the first and the last with `chosen`, `saved` and `making` (a newer one is being packed) |
+| `Bytes { version, section, offset, len }` | the bytes (fewer than asked while a game runs there), `Later`, or `Gone` (packed again meanwhile: look again) |
+
+Every message begins with the format number, so that two different apps can always say so and nothing more.
 
 - **Version** = BLAKE3 of the list of sections' hashes. A recoloured picture gives a new version, but only its own section
   and the small pictures come again.
 - **Noticing a change** costs one `Look`: the source compares the dates and sizes of the avatar's files (`files_now`, no
   file read) and answers `Same` in under 100 bytes. Asked when Home begins to show the avatar, then every 30 s while it
-  does. When files changed, the answer is `Making` and the avatar is packed again; the one shown stays meanwhile.
+  does. When files changed, the packed one there is keeps being served with `making`, and the avatar is packed again.
 - **`Making`** is asked again after 0.5 s, then every 1 s, for at most 3 minutes.
 - **Pieces** of 768 KiB, two on their way at once, model first, then small, then sharp. Sharp pictures in order of the
   surface they cover. A section whose hash is wrong is asked once more, then the avatar is refused.
@@ -113,8 +116,14 @@ the way meant here.
 - **A project here always wins.** Nothing is asked of anyone when this computer has the avatar.
 
 **Who may ask:** the same checks as project sharing, before the work and again before the answer leaves: a device of the
-person's current roster, a valid lease, the same account, a direct path, `devices.sync` and `devices.share_projects` on, no
-game (`copies_wait`). No new port, no server storage, no new program.
+person's current roster, a valid lease, the same account, a direct path, `devices.sync` and `devices.share_projects` on. No new port, no server storage, no new program.
+
+**While a game runs** (`copies_wait`):
+
+| On the computer that | What happens |
+|---|---|
+| **has** the avatar | An avatar already packed is served, even when its project changed since. No project file is read or looked at, nothing is packed. Pieces of at most 256 KiB, one at a time, 4 MB/s, and `Later` while anything else of the link is under way. What was asked for and is not packed, or not as it was, is packed after the game. `Playing` only when nothing is packed. |
+| **asks** | It asks nothing, and stops what is on its way; parts that arrived whole are used after the game. |
 
 **Different app versions:**
 
@@ -182,21 +191,21 @@ Checked before anything is allocated. "Here" is the avatar above.
 
 | Limit | Value | Here | How it is tested |
 |---|---|---|---|
-| List of sections | 64 KB, 258 sections | 10 | a list claiming more is refused with no memory taken |
-| Model squeezed / unpacked | 48 MB / 128 MB | 1.4 / 2.6 MB | a deflate bomb stops at the limit |
+| List of sections | 64 KB, 514 sections | 10 | a list claiming more is refused with no memory taken |
+| Model squeezed / unpacked | 48 MB / 96 MB (at most 252 MB set aside at once, M) | 1.4 / 2.6 MB | lists that only say they are long: nothing is set aside; the largest one allowed, its memory watched |
 | All of one avatar | 128 MB | 3.2 MB | sum over the list, before the first piece |
 | Meshes, materials, bones | 1,024 / 1,024 / 4,096 | 2 / – / 150 | one table test: each count at its limit and one above |
-| Corners, triangles | 2 million, 4 million | 37 / 72 thousand | same table |
-| Shapes, offsets | 4,096 per mesh, 8 million | 100 / 48 thousand | same table |
+| Corners, triangles | 2 million, 4 million, all meshes together | 37 / 72 thousand | same table |
+| Shapes, offsets | 4,096 per mesh and 65,536; 4 million | 100 / 48 thousand | same table |
 | PhysBones, colliders | 1,024 each | 3 | same table |
 | Bones' depth | parent before child, 256 deep | | a loop and a long chain |
-| Pictures | 256, side 1 to 1024, size read before decoding | 8 | a JPEG whose header says 60,000 |
-| Numbers | finite, within 1 km | | NaN and infinity in each column |
+| Pictures | 512, side 1 to 1024, size read before decoding | 8 | a JPEG whose header says 60,000 |
+| Numbers | finite, within a million; every bone has a place | | NaN, infinity and sizes that grow without end, in the head; the columns cannot say either |
 | Every index | inside its list (`Character::check`) | | existing test, plus random bytes changed in a good file |
 | Name lengths | 256 bytes, UTF-8 | | same table |
 | Unpacking time | 5 s, can be stopped | 9 ms | stops when another avatar is worn |
 | Whole transfer | no piece for 20 s, or 3 minutes | 0.3 s | peer that stops answering |
-| Requests at the source | two pieces at once per device, `len` up to 768 KiB, inside the section | | offset past the end, overflow |
+| Requests at the source | four pieces at once in all, one while a game runs, `len` up to 768 KiB, inside the section | | offset past the end, overflow |
 | Free disk | 1 GB left after it | | `config.free_space` stand-in |
 
 What a person sees. One line, where Home already says "Getting it ready for Home…", in the 11 languages:
@@ -204,7 +213,7 @@ What a person sees. One line, where Home already says "Getting it ready for Home
 | When | Line |
 |---|---|
 | Coming (after 1 s without a picture) | "Coming from {computer}…" |
-| Other computer is in a game | "{computer} has it. It comes when the game there is over." |
+| Other computer is in a game and has nothing packed | "{computer} has it. It comes when the game there is over." |
 | Older app there | "Update N4N0 on {computer} to see it here." |
 | Newer app there | "Update N4N0 here to see it." |
 | Its project could not be read there | "{computer} couldn't read its Unity project." |
@@ -266,15 +275,15 @@ The log says, without names: source, time to list, bytes, first and sharp pictur
 ## 7. Left out of v1, and what is to be decided
 
 Left out: animations and expression menus; parts switched on or off travelling between computers; BC7; pictures above 1024;
-other people's avatars; avatars not worn; relayed (not direct) connections; the local cache in the new format; sending while a
-game runs; older formats side by side.
+other people's avatars; avatars not worn; relayed (not direct) connections; the local cache in the new format; older formats side
+by side.
 
-For the owner:
+Asked of the owner, and decided as proposed on 2026-12-28, but for the fourth:
 
 1. **Does "Share Unity projects" off also stop avatars?** Proposed: yes, one switch, and its text says so.
 2. **Does an avatar stay here when its project is deleted on the other computer?** Proposed: yes, until its space or age limit.
 3. **Packing ahead (piece 7):** when the worn avatar changes, the computer with the project reads it in the background, some
    seconds of one core, outside games. Proposed: yes; without it the first showing waits.
-4. **While a game runs on the other computer, nothing comes**, as asked. The common case may be exactly that: playing on one
+4. (Decided: see "While a game runs".) **While a game runs on the other computer, nothing comes**, as asked. The common case may be exactly that: playing on one
    computer, looking at Home on the other. Packing ahead cannot help if the avatar was changed in the game. Proposed: keep the
    rule in v1. Later, perhaps allow an already packed file (about 3 MB, no reading of the project).

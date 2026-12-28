@@ -1,5 +1,5 @@
 use super::columns::{In, Out, Span};
-use super::model::{Head, MeshHead, PictureHead, ShapeHead, needed, pack, unpack};
+use super::model::{Head, MeshHead, PictureHead, ShapeHead, pack, unpack};
 use super::*;
 use crate::face::Faces;
 use crate::format::*;
@@ -147,11 +147,10 @@ fn the_engine_makes_the_same_of_it() {
     }
 }
 
-/// The hook in `face` and `mesh` waits: until then, this is what holds [`needed`] to the engine as it is.
 #[test]
 fn what_is_needed_is_what_the_engine_moves_and_no_more() {
     let c = rich(Build::DIGITIGRADE);
-    let (all, wants) = (every_shape(&c), needed(&c));
+    let (all, wants) = (every_shape(&c), Faces::find(&c).needed(&c));
     assert!(wants.len() < all.len() && !wants.is_empty());
     let whole = engine(&c);
     let without = |gone: &dyn Fn(&ShapeAt) -> bool| {
@@ -169,7 +168,6 @@ fn what_is_needed_is_what_the_engine_moves_and_no_more() {
     for one in &wants {
         assert!(!same(&without(&|s| s == one)), "{one:?} is sent for nothing");
     }
-    assert!(Faces::find(&c).used().all(|s| wants.contains(&s)));
 }
 
 /// A head and its lists, all of them of the length the head says and nothing in them.

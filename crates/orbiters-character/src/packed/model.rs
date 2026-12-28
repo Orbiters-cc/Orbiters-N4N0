@@ -9,7 +9,6 @@ use crate::skeleton::Skeleton;
 use anyhow::{Result, ensure};
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 /// Longer than this to unpack: something is wrong with it.
@@ -82,12 +81,6 @@ impl MeshHead {
     }
 }
 
-/// The blend shapes the engine ever moves: a face's, and those the avatar wears all the time. Of the others only the name matters.
-pub fn needed(c: &Character) -> HashSet<ShapeAt> {
-    let worn = c.meshes.iter().enumerate().flat_map(|(m, mesh)| mesh.shapes.iter().enumerate().filter(|(_, s)| s.weight != 0.0).map(move |(i, _)| (m, i)));
-    Faces::find(c).used().chain(worn).collect()
-}
-
 /// A direction on a square: 24 bits, about a twentieth of a degree.
 fn square(n: Vec3) -> [u32; 2] {
     let n = if n.is_finite() { n } else { Vec3::ZERO };
@@ -129,7 +122,7 @@ fn place_bytes(m: &Mesh, place: &[Span; 3]) -> u8 {
 /// The section, and what it comes to unpacked. The pictures' places in it stay, their bytes do not.
 pub fn pack(c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<(Vec<u8>, u32)> {
     c.check()?;
-    let needed = needed(c);
+    let needed = Faces::find(c).needed(c);
     let s = &c.skeleton;
     let mut lists: Vec<Vec<Vec<(u32, Vec3, Vec3)>>> = vec![];
     let mut meshes = vec![];

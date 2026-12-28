@@ -83,6 +83,7 @@ impl Model {
     pub fn new(c: &Character, s: &Skeleton, faces: &Faces, floor: f32) -> Result<Self, Missing> {
         let mut out = Self::default();
         let mut used: HashMap<ShapeAt, Vec<(u32, Vec3, Vec3)>> = faces.used().map(|s| (s, vec![])).collect();
+        let needed = faces.needed(c);
         for (k, mesh) in c.meshes.iter().enumerate() {
             let first = out.vertices.len() as u32;
             let base = out.binds.len();
@@ -101,7 +102,7 @@ impl Model {
             out.binds.extend(mesh.skin_bones.iter().zip(&mesh.bind_poses).map(|(b, bind)| (*b, *bind * back)));
 
             let (mut at, mut normals) = (mesh.positions.clone(), mesh.normals.clone());
-            for shape in mesh.shapes.iter().filter(|x| x.weight != 0.0) {
+            for (_, shape) in mesh.shapes.iter().enumerate().filter(|(i, x)| x.weight != 0.0 && needed.contains(&(k, *i))) {
                 for (v, p, n) in &shape.offsets {
                     at[*v as usize] += *p * shape.weight;
                     normals[*v as usize] += *n * shape.weight;

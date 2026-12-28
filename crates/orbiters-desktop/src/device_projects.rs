@@ -1,13 +1,14 @@
 //! The device worker owns no global folders. Supply only this actor's locations
 //! and the gallery and package operations already used by the projects page.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use orbiters_project_sync::pictures::Source;
 use orbiters_project_sync::{Check, Host, Local};
 use orbiters_projects::{discovery, gallery, hidden, templates};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub fn host(data: PathBuf, key: [u8; 32], current: Check, playing: Check, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
+pub fn host(data: PathBuf, key: [u8; 32], pictures: PathBuf, current: Check, playing: Check, busy: Check, wake: Arc<dyn Fn() + Send + Sync>, picture_came: Arc<dyn Fn() + Send + Sync>) -> Host {
     let links = data.parent().and_then(Path::parent).map(Path::to_owned);
     Host {
         age_retired: Arc::new(move |elapsed| {
@@ -24,7 +25,10 @@ pub fn host(data: PathBuf, key: [u8; 32], current: Check, playing: Check, wake: 
         key,
         current,
         playing,
+        busy,
         wake,
+        pictures,
+        picture_came,
         list: Arc::new(list),
         room: Arc::new(orbiters_projects::size::room),
         register: Arc::new(|path| gallery::add(&orbiters_projects::vcc_dir(), path).is_ok()),
@@ -56,7 +60,7 @@ fn list() -> Vec<Local> {
         .into_iter()
         .filter(|p| allow(&data, p, Action::Duplicate).is_ok())
         .map(|path| {
-            let cover_jpeg = scan
+            let cover = scan
                 .projects
                 .iter()
                 .find(|p| p.path == path)
@@ -65,16 +69,22 @@ fn list() -> Vec<Local> {
                         thumbs
                             .iter()
                             .find(|f| f.file_name().and_then(|s| s.to_str()).and_then(|s| s.split_once('.')).is_some_and(|(id, _)| id == a.id))
-                            .and_then(|f| cover(f))
-                            .or_else(|| a.thumbnail.as_ref().filter(|f| f.starts_with(&path)).and_then(|f| cover(f)))
+                            .and_then(|f| cover(f, true))
+                            .or_else(|| a.thumbnail.as_ref().filter(|f| f.starts_with(&path)).and_then(|f| cover(f, false)))
                     })
-                })
-                .unwrap_or_default();
-            Local { hidden: hidden::contains(&hidden, &path), path, cover_jpeg }
+                });
+            let (cover_jpeg, picture) = cover.map(|(small, from)| (small, Some(from))).unwrap_or_default();
+            Local { hidden: hidden::contains(&hidden, &path), path, cover_jpeg, picture }
         })
         .collect()
 }
-fn cover(path: &Path) -> Option<String> {
+
+/// The small picture of the catalogue, and what the sharp one is made from.
+fn cover(path: &Path, kept: bool) -> Option<(String, Source)> {
+    let (small, stamp) = small(path)?;
+    Some((small, Source { path: path.to_path_buf(), stamp, kept }))
+}
+fn small(path: &Path) -> Option<(String, orbiters_project_sync::FileStamp)> {
     use orbiters_project_sync::{file_stamp, FileStamp};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -88,7 +98,7 @@ fn cover(path: &Path) -> Option<String> {
     CACHE.with_borrow_mut(|cache| {
         if let Some((old, value)) = cache.get(path) {
             if *old == stamp {
-                return value.clone();
+                return Some((value.clone()?, stamp));
             }
         }
         let value = decode_cover(path);
@@ -98,8 +108,8 @@ fn cover(path: &Path) -> Option<String> {
         if cache.len() >= 512 {
             cache.pop_first();
         }
-        cache.insert(path.into(), (stamp, value.clone()));
-        value
+        cache.insert(path.into(), (stamp.clone(), value.clone()));
+        Some((value?, stamp))
     })
 }
 fn decode_cover(path: &Path) -> Option<String> {

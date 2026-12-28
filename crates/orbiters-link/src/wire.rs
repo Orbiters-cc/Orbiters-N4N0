@@ -87,15 +87,21 @@ pub const HISTORY: Kind = Kind { id: 0x0300, name: "history.changes", max_reques
 /// Paged project catalogue, revision manifests and verified file ranges. No mailbox hints.
 pub const PROJECTS: Kind = Kind { id: 0x0400, name: "projects.read", max_request: 4096, max_reply: 1024 * 1024, owner: "projects", idempotent: true, direct_only: true };
 
+/// The sharp picture of one project in that catalogue, asked for while its card is on screen.
+pub const PROJECT_PICTURE: Kind = Kind { id: 0x0401, name: "projects.picture", max_request: 256, max_reply: 300 * 1024, owner: "projects", idempotent: true, direct_only: true };
+
 /// Reconstruction offers, status and bounded, job-scoped file ranges.
 pub const RECONSTRUCT: Kind = Kind { id: 0x0500, name: "capture.reconstruct", max_request: 4096, max_reply: 1024 * 1024, owner: "capture", idempotent: false, direct_only: true };
 
 /// The avatar worn, packed for Home: what a computer has of one, and bounded ranges of it (`orbiters-avatar-link`).
 pub const AVATAR: Kind = Kind { id: 0x0600, name: "avatar.read", max_request: 4096, max_reply: 1024 * 1024, owner: "avatar", idempotent: true, direct_only: true };
 
+/// Friends in common with the VRChat account in use, read by one of the member's computers for all of them (`orbiters-records`, `friends`).
+pub const FRIENDS: Kind = Kind { id: 0x0700, name: "friends.common", max_request: 64 * 1024, max_reply: 1024 * 1024, owner: "friends", idempotent: true, direct_only: true };
+
 /// Every kind there is. A kind received that is not here is answered [`Status::Unknown`] (a request) or dropped (an
 /// event): never an error, so that a newer device can talk to an older one.
-pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, SESSION_RESULT, VRCHAT_THROUGH, PICTURE_INDEX, PICTURE_PREPARE, HISTORY, PROJECTS, RECONSTRUCT, AVATAR];
+pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, SESSION_RESULT, VRCHAT_THROUGH, PICTURE_INDEX, PICTURE_PREPARE, HISTORY, PROJECTS, PROJECT_PICTURE, RECONSTRUCT, AVATAR, FRIENDS];
 
 pub fn kind(id: u16) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)

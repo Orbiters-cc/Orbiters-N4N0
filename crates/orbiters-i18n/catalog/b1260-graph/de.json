@@ -12,7 +12,7 @@
   "VRChat's sign-in is not usable now: nothing more is read": "Die VRChat-Anmeldung ist gerade nicht nutzbar: Es wird nichts weiter gelesen",
   "Your own VRChat account does not share its friends in common, so VRChat shows you nobody's. You can change that in VRChat's settings.": "Dein eigenes VRChat-Konto teilt seine gemeinsamen Freunde nicht, darum zeigt VRChat dir auch keine von anderen. Das kannst du in den VRChat-Einstellungen ändern.",
   "VRChat goes through another of your devices, whose N4N0 cannot ask for this yet. Update N4N0 there.": "VRChat läuft über ein anderes deiner Geräte, dessen N4N0 das noch nicht abfragen kann. Aktualisiere N4N0 dort.",
-  "It reads only while this is open, and for you alone.": "Gelesen wird nur, solange das hier offen ist, und nur für dich.",
+  "It reads only while this is open. Only you see it, on your own computers.": "Gelesen wird nur, solange das hier offen ist. Nur du siehst es, auf deinen eigenen Computern.",
   "{count} among those they know": "{count} bei denen, die sie kennen",
   "{count} knows only someone beside the rest": "{count} kennt nur jemanden abseits",
   "{count} know only each other, beside the rest": "{count} kennen nur einander, abseits",
@@ -20,5 +20,8 @@
   "{count} have no friend in common with you": "{count} haben keinen gemeinsamen Freund mit dir",
   "{count} does not share theirs": "{count} teilt sie nicht",
   "{count} do not share theirs": "{count} teilen sie nicht",
-  "{count} not read yet": "{count} noch nicht gelesen"
+  "{count} not read yet": "{count} noch nicht gelesen",
+  "All there, {count} from a while ago is read again": "Alles da, {count} älterer wird neu gelesen",
+  "All there, {count} from a while ago are read again": "Alles da, {count} ältere werden neu gelesen",
+  "From another of your computers": "Von einem anderen deiner Computer"
 }

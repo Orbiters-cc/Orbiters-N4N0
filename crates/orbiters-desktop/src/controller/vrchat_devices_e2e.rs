@@ -2931,3 +2931,118 @@ fn a_session_vrchat_ended_goes_through_the_other_computer_at_once() {
     b.ctl.test_settle();
     until(&mut a, &mut b, "through a, with nothing pressed", |_, b| through(b) == Some(true));
 }
+
+/// Batch 1262: the friends' graph one computer has read stands on the one that uses VRChat through it, with not one request to VRChat, and is
+/// there after a restart, sealed. Another account, a computer VRChat is not shared with and one removed get nothing, and what a computer gave
+/// goes with it.
+#[test]
+fn the_friends_graph_of_one_computer_stands_on_the_other_and_goes_with_it() {
+    use crate::controller::groups::{Reply, Request, LOCAL_LINK};
+    use orbiters_core::friend_graph::{Input, Kept};
+    use orbiters_link::{wire::FRIENDS, DeviceId as LinkId};
+    let srv = MemServer::default();
+    let (mut a, mut b, _, a_sent, b_sent) = borrowing(&srv, VRCHAT);
+    let dir = crate::pages::test_root().join("through-friends-graph");
+    let _ = std::fs::remove_dir_all(&dir);
+    a.ctl.kept_at_for_tests(dir.join("a").join("vrchat"));
+    b.ctl.kept_at_for_tests(dir.join("b").join("vrchat"));
+    let file = dir.join("b").join("vrchat-through-friends.bin");
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    let now = crate::controller::unix_ms() as i64 / 1000;
+    // As a real list: everyone knows forty others. One of them b read itself, later than a did.
+    let id = |i: usize| if i == 0 { NOVA.to_string() } else { format!("usr_{i:08x}-1262-4000-8000-{i:012x}") };
+    let kept = |i: usize, n: usize| Kept { with: (1..=n).map(|k| id((i + k) % 223)).collect(), ..Default::default() };
+    a.ctl.friends_put_for_tests((0..223).map(|i| (id(i), now - 5 * 86_400, kept(i, 40))).collect());
+    b.ctl.friends_put_for_tests(vec![(id(7), now - 86_400, kept(7, 1))]);
+    let open = |d: &Dev| -> Input {
+        let scope = crate::controller::vrchat_data::Scope::of(&d.ctl.view());
+        match d.ctl.groups(LOCAL_LINK, scope, Request::FriendGraph { open: true }) {
+            Reply::FriendGraph(i) => *i,
+            other => panic!("{other:?}"),
+        }
+    };
+    let asked = |sent: &Sents| sent.lock().unwrap().iter().filter(|s| s.url.contains("/mutuals")).count();
+    let have = |d: &Dev| d.ctl.friends_have_for_tests();
+    let began = Instant::now();
+    assert_eq!(open(&b).common.len(), 0);
+    until(&mut a, &mut b, "a's graph is on b", |_, b| {
+        b.ctl.friends_step_for_tests(now);
+        have(b).len() == 223
+    });
+    println!("a graph of 223 friends from another computer: {} ms", began.elapsed().as_millis());
+    let input = open(&b);
+    assert_eq!((input.common.len(), input.given, input.old), (1, true, 0));
+    let of = |d: &Dev, i: usize| have(d).into_iter().find(|r| r.0 == id(i)).map(|r| (r.1, r.2.with.len(), r.2.by.is_some()));
+    assert_eq!(of(&b, 3), Some((now - 5 * 86_400, 40, true)), "the time it was read, not when it came");
+    assert_eq!(of(&b, 7), Some((now - 86_400, 1, false)), "b's own is newer");
+    b.ctl.friends_step_for_tests(now);
+    assert_eq!((asked(&a_sent), asked(&b_sent)), (0, 0), "VRChat is asked nothing");
+
+    // Kept, sealed, over a restart.
+    let sealed = std::fs::read(&file).unwrap();
+    assert!(!sealed.windows(4).any(|w| w == b"usr_"));
+    b.ctl.friends_forget_for_tests();
+    assert_eq!((open(&b).common.len(), have(&b).len()), (1, 223));
+
+    // The same computer, asked for another account.
+    let a_id = LinkId::from_bytes(a.actor.engine.id().as_bytes()).unwrap();
+    let link = b.actor.direct.as_ref().unwrap().background().upgrade().unwrap();
+    let ask = |account: &str| {
+        let body = json!({ "account": account, "of": [id(3)] }).to_string();
+        match link.block_on(|l| async { l.call(a_id, FRIENDS, body.as_bytes()).await }) {
+            Ok(orbiters_link::Reply::Ok(told)) => String::from_utf8(told.to_vec()).unwrap().matches("\"with\"").count(),
+            _ => 0,
+        }
+    };
+    assert_eq!((ask(VRCHAT), ask("usr_00000000-0000-4000-8000-0000000000ee")), (1, 0));
+
+    // "Stop sharing" on a; and what a gave goes from b, not what b read itself. Removed: all of it, with the file.
+    a.press(Action::VrchatStop(b.actor.engine.id().to_string()));
+    assert_eq!(ask(VRCHAT), 0, "stopped for that computer");
+    b.ctl.friends_given_by(Vec::new());
+    assert_eq!(have(&b).len(), 1);
+    a.press(Action::Remove(b.actor.engine.id().to_string()));
+    until(&mut a, &mut b, "it is over on b", |_, b| {
+        b.ctl.vrchat_through_follows_devices();
+        through(b).is_none() && !file.exists()
+    });
+    b.ctl.friends_step_for_tests(now);
+    assert!(!file.exists() && have(&b).is_empty(), "nothing is left, nor written again");
+}
+
+/// Nothing is sent or asked for with "Use my devices together" off on either side, and a removed computer's records go.
+#[test]
+fn no_friends_graph_moves_with_the_devices_apart() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    for d in [&a, &b] {
+        let sent = d.ctl.test_vrchat_for_member(Some(VRCHAT), vrchat_with_a_friend(who.clone()));
+        d.ctl.launcher_tick();
+        assert!(!sent.lock().unwrap().is_empty());
+    }
+    let now = crate::controller::unix_ms() as i64 / 1000;
+    let record = |by: Option<String>| (NOVA.to_string(), now - 9, orbiters_core::friend_graph::Kept { by, ..Default::default() });
+    let near = |d: &Dev| d.actor.direct.as_ref().is_some_and(|l| l.friends.ask());
+    a.ctl.friends_put_for_tests(vec![record(None)]);
+    until(&mut a, &mut b, "each reaches the other", |a, b| near(a) && near(b));
+    let sync = |d: &Dev, on: bool| d.ctl.update(|s| s.settings.devices.sync = on);
+    until(&mut a, &mut b, "it comes while they are together", |_, b| near(b) && b.ctl.friends_have_for_tests().len() == 1);
+    // Off on b, at once and before its actor's next turn: what came is not shown any more, and a's exchange has nobody to ask.
+    let (theirs, ours) = (a.actor.direct.as_ref().unwrap().friends.clone(), b.actor.direct.as_ref().unwrap().friends.clone());
+    sync(&b, false);
+    assert!(!ours.ask());
+    b.pump();
+    b.ctl.vrchat_through_follows_devices();
+    assert!(b.ctl.friends_have_for_tests().is_empty());
+    sync(&a, false);
+    assert!(!theirs.ask());
+    // Together again, then a is removed: gone from b too.
+    sync(&a, true);
+    sync(&b, true);
+    until(&mut a, &mut b, "it comes again", |_, b| near(b) && b.ctl.friends_have_for_tests().len() == 1);
+    let gone = a.actor.engine.id().to_string();
+    b.press(Action::Remove(gone));
+    until(&mut a, &mut b, "and goes with the computer", |_, b| b.ctl.friends_have_for_tests().is_empty());
+}

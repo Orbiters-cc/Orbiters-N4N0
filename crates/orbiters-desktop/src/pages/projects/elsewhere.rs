@@ -8,6 +8,7 @@
 //! worker, only when something changed; a frame draws what it made and reads nothing from the disk.
 
 mod fixtures;
+mod sharp;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -79,6 +80,7 @@ pub(super) struct Lists {
 struct Made {
     lists: Lists,
     images: HashMap<u64, Arc<ColorImage>>,
+    names: HashMap<u64, orbiters_project_sync::pictures::Id>,
     /// Where a project got here goes.
     folder: PathBuf,
 }
@@ -90,6 +92,7 @@ pub(super) struct State {
     lists: Lists,
     images: HashMap<u64, Arc<ColorImage>>,
     textures: HashMap<u64, TextureHandle>,
+    sharp: sharp::Sharp,
     /// What the lists were made from (or are being).
     rows: Option<Arc<Snapshot>>,
     scan: Option<Arc<Scan>>,
@@ -153,14 +156,18 @@ impl State {
         self.names.iter().find(|(id, _)| id == device).map(|(_, n)| n.as_str()).filter(|n| !n.is_empty()).unwrap_or_else(|| orbiters_i18n::tr("another device"))
     }
     pub fn has_textures(&self) -> bool {
-        !self.textures.is_empty()
+        !self.textures.is_empty() || !self.sharp.is_empty()
     }
     pub fn let_go(&mut self) {
         self.textures = HashMap::new();
+        self.sharp.let_go();
     }
-    /// The picture of a card in view.
+    /// The picture of a card in view: the sharp one once it is here.
     fn picture(&mut self, ctx: &egui::Context, cover: Option<u64>) -> Option<TextureHandle> {
         let key = cover?;
+        if let Some(sharp) = self.sharp.picture(key) {
+            return Some(sharp);
+        }
         if let Some(t) = self.textures.get(&key) {
             return Some(t.clone());
         }
@@ -253,8 +260,10 @@ pub(super) fn poll(ctx: &egui::Context, cx: &Cx, page: &mut PageState) {
         let make = move || {
             let lists = merge(&rows, &scan.projects, &this, &order);
             let images = pictures(&lists, &rows, before);
+            let wanted: HashSet<u64> = lists.remote.iter().filter_map(|r| r.cover).collect();
+            let names = rows.projects.iter().map(|r| (hash(&r.cover_jpeg), &r.cover_jpeg)).filter(|(k, _)| wanted.contains(k)).map(|(k, c)| (k, orbiters_project_sync::pictures::name(c))).collect();
             let folder = if fixture { PathBuf::from(super::state::STAND_IN_PROJECTS) } else { orbiters_core::paths::documents_root().join("Unity") };
-            Made { lists, images, folder }
+            Made { lists, images, names, folder }
         };
         if fixture {
             take(e, make(), reading);
@@ -262,6 +271,7 @@ pub(super) fn poll(ctx: &egui::Context, cx: &Cx, page: &mut PageState) {
             e.job = Job::spawn(ctx, make);
         }
     }
+    e.sharp.poll(ctx, cx, fixture, now);
     // A new look at the page: the newest first again.
     if again {
         e.late.clear();
@@ -294,6 +304,7 @@ fn take(e: &mut State, made: Made, reading: bool) {
     e.later.retain(|key| made.lists.links.values().flatten().any(|l| tag(&l.row.key) == *key && matches!(l.row.state, RowState::Confirm { .. })));
     e.lists = made.lists;
     e.images = made.images;
+    e.sharp.names = made.names;
     e.folder = made.folder;
     let images = &e.images;
     e.textures.retain(|key, _| images.contains_key(key));

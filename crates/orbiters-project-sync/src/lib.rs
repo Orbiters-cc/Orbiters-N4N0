@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(test)]
+mod picture_tests;
+#[cfg(test)]
 mod review;
 mod scan;
 #[cfg(test)]
@@ -183,6 +185,8 @@ pub struct Local {
     pub path: PathBuf,
     pub hidden: bool,
     pub cover_jpeg: String,
+    /// What that small picture was made from.
+    pub picture: Option<pictures::Source>,
 }
 pub type Check = Arc<dyn Fn() -> bool + Send + Sync>;
 pub struct Host {
@@ -198,6 +202,11 @@ pub struct Host {
     pub current: Check,
     pub playing: Check,
     pub wake: Arc<dyn Fn() + Send + Sync>,
+    /// Where the other computers' sharp pictures are kept, and what is told when one came.
+    pub pictures: PathBuf,
+    pub picture_came: Arc<dyn Fn() + Send + Sync>,
+    /// The link sends something else than these.
+    pub busy: Check,
 }
 const MAX_FILES: usize = 500_000;
 const MAX_BYTES: u64 = 1 << 40;
@@ -224,6 +233,7 @@ fn digest_entries<'a>(entries: impl Iterator<Item = &'a Entry>) -> Id {
 
 mod journal;
 mod local;
+pub mod pictures;
 mod store;
 mod transfer;
 mod watch;

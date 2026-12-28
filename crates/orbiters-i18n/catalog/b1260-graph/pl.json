@@ -14,7 +14,7 @@
   "VRChat's sign-in is not usable now: nothing more is read": "Logowanie do VRChat jest teraz niedostępne: nic więcej nie jest czytane",
   "Your own VRChat account does not share its friends in common, so VRChat shows you nobody's. You can change that in VRChat's settings.": "Twoje własne konto VRChat nie udostępnia wspólnych znajomych, więc VRChat nie pokazuje ci niczyich. Zmienisz to w ustawieniach VRChat.",
   "VRChat goes through another of your devices, whose N4N0 cannot ask for this yet. Update N4N0 there.": "VRChat działa przez inne twoje urządzenie, a tamtejszy N4N0 jeszcze nie umie o to zapytać. Zaktualizuj tam N4N0.",
-  "It reads only while this is open, and for you alone.": "Czyta tylko, gdy to jest otwarte, i tylko dla ciebie.",
+  "It reads only while this is open. Only you see it, on your own computers.": "Czyta tylko, gdy to jest otwarte. Widzisz to tylko ty, na swoich komputerach.",
   "{count} among those they know": "Wśród tych, których znają: {count}",
   "few\u0004{count} among those they know": "Wśród tych, których znają: {count}",
   "{count} knows only someone beside the rest": "Zna tylko kogoś z boku: {count}",
@@ -27,5 +27,9 @@
   "{count} do not share theirs": "Nie udostępniają swoich: {count}",
   "few\u0004{count} do not share theirs": "Nie udostępniają swoich: {count}",
   "{count} not read yet": "Jeszcze nieodczytani: {count}",
-  "few\u0004{count} not read yet": "Jeszcze nieodczytani: {count}"
+  "few\u0004{count} not read yet": "Jeszcze nieodczytani: {count}",
+  "All there, {count} from a while ago is read again": "Wszystko jest, starsze czytane ponownie: {count}",
+  "All there, {count} from a while ago are read again": "Wszystko jest, starsze czytane ponownie: {count}",
+  "few\u0004All there, {count} from a while ago are read again": "Wszystko jest, starsze czytane ponownie: {count}",
+  "From another of your computers": "Z innego twojego komputera"
 }

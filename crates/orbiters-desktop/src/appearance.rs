@@ -179,7 +179,7 @@ pub fn backdrop(a: &AppearanceSettings) -> Backdrop {
 /// What is done to the background's picture: its style, and rain over a picture or a video of the person's own.
 pub fn finish(a: &AppearanceSettings) -> Finish {
     Finish {
-        style: match a.background_style {
+        style: match a.background_style() {
             BackgroundStyle::Normal => background::Style::Normal,
             BackgroundStyle::PixelArt => background::Style::Pixels,
             BackgroundStyle::Ascii => background::Style::Characters,

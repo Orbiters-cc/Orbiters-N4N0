@@ -186,7 +186,8 @@ pub struct AppearanceSettings {
     pub size: InterfaceSize,
     pub background: Background,
     pub background_colors: BackgroundColors,
-    pub background_style: BackgroundStyle,
+    /// `None` until chosen, as the theme's below: read it by [`Self::background_style`].
+    pub background_style: Option<BackgroundStyle>,
     pub background_grain: BackgroundGrain,
     /// An animated background moves (it stands still otherwise, as with reduced motion).
     pub animate: bool,
@@ -323,7 +324,7 @@ impl Default for AppearanceSettings {
             size: InterfaceSize::Default,
             background: DEFAULT_BACKGROUND,
             background_colors: DEFAULT_BACKGROUND_COLORS,
-            background_style: BackgroundStyle::Normal,
+            background_style: None,
             background_grain: BackgroundGrain::Medium,
             animate: true,
             animate_while_playing: false,
@@ -342,6 +343,10 @@ impl Default for AppearanceSettings {
 impl AppearanceSettings {
     pub fn theme(&self) -> WindowTheme {
         self.theme.unwrap_or_default()
+    }
+
+    pub fn background_style(&self) -> BackgroundStyle {
+        self.background_style.unwrap_or_default()
     }
 
     pub fn retro_color(&self) -> [u8; 3] {
@@ -370,7 +375,7 @@ impl AppearanceSettings {
         let drawn = |a: &Self| (a.theme(), a.corners(), a.elements(), a.frames());
         drawn(self) == drawn(&d)
             && self.tint == d.tint && self.accent == d.accent && self.font == d.font && self.size == d.size && self.background == d.background && self.background_colors == d.background_colors
-            && self.background_style == d.background_style
+            && self.background_style() == d.background_style()
     }
 
     /// Back to Orbiters' look; the switches about motion stay, and so do the picture kept and its filter, and the retro theme's
@@ -429,14 +434,14 @@ mod tests {
     #[test]
     fn a_background_s_style_is_kept_and_goes_with_a_reset() {
         let (old, _) = crate::json_lenient::<crate::settings::Settings>(r#"{ "appearance": { "background": "grainient" } }"#);
-        assert_eq!((old.appearance.background_style, old.appearance.custom.rain), (BackgroundStyle::Normal, false));
+        assert_eq!((old.appearance.background_style(), old.appearance.custom.rain), (BackgroundStyle::Normal, false));
         let (read, dropped) = crate::json_lenient::<crate::settings::Settings>(
             r#"{ "appearance": { "background": "koi-pond", "background_style": "pixel-art", "background_grain": "huge", "custom": { "rain": true } } }"#,
         );
         let mut a = read.appearance;
-        assert_eq!((a.background, a.background_style, a.background_grain), (Background::KoiPond, BackgroundStyle::PixelArt, BackgroundGrain::Medium));
+        assert_eq!((a.background, a.background_style(), a.background_grain), (Background::KoiPond, BackgroundStyle::PixelArt, BackgroundGrain::Medium));
         assert_eq!(dropped.len(), 1, "only the size it does not know: {dropped:?}");
-        let styled = AppearanceSettings { background_style: BackgroundStyle::Ascii, ..Default::default() };
+        let styled = AppearanceSettings { background_style: Some(BackgroundStyle::Ascii), ..Default::default() };
         assert!(!styled.is_orbiters());
         a.reset();
         assert!(a.is_orbiters() && a.custom.rain);

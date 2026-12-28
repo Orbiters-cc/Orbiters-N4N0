@@ -1050,7 +1050,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         (
             "appearance.background-grain",
             vec![
-                ("pixel art", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.background_style) = (Background::KoiPond, orbiters_core::appearance::BackgroundStyle::PixelArt), None),
+                ("pixel art", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.background_style) = (Background::KoiPond, Some(orbiters_core::appearance::BackgroundStyle::PixelArt)), None),
                 ("no style", |h| h.snap.settings.appearance.background = Background::KoiPond, Some("Shown with the Pixel art or ASCII style")),
             ],
         ),

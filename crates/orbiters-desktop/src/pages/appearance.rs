@@ -895,12 +895,16 @@ fn style_rows(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
         SegOption::new(BackgroundStyle::PixelArt, tr("Pixel art")),
         SegOption::new(BackgroundStyle::Ascii, tr("ASCII")),
     ];
+    let mut style = a.background_style();
     widgets::field(ui, tr(STYLE), Some(tr(STYLE_ABOUT)), widgets::segmented_width(ui, &options, true), |ui| {
-        changed |= widgets::segmented(ui, "appearance-background-style", &mut a.background_style, &options, true);
+        if widgets::segmented(ui, "appearance-background-style", &mut style, &options, true) {
+            a.background_style = Some(style);
+            changed = true;
+        }
     });
-    if a.background_style != BackgroundStyle::Normal {
+    if style != BackgroundStyle::Normal {
         widgets::separator(ui);
-        let about = if a.background_style == BackgroundStyle::Ascii { tr("How big each character is.") } else { tr("How big each pixel is.") };
+        let about = if style == BackgroundStyle::Ascii { tr("How big each character is.") } else { tr("How big each pixel is.") };
         let options = [
             SegOption::new(BackgroundGrain::Small, tr_ctx("background style", "Small")),
             SegOption::new(BackgroundGrain::Medium, tr_ctx("background style", "Medium")),
@@ -1166,7 +1170,7 @@ pub fn needs_any(s: &crate::state::Snapshot) -> Option<&'static str> {
 
 /// And of how big it is.
 pub fn needs_style(s: &crate::state::Snapshot) -> Option<&'static str> {
-    needs_any(s).or((s.settings.appearance.background_style == BackgroundStyle::Normal).then_some(mark("Shown with the Pixel art or ASCII style")))
+    needs_any(s).or((s.settings.appearance.background_style() == BackgroundStyle::Normal).then_some(mark("Shown with the Pixel art or ASCII style")))
 }
 
 /// What the settings' search says of motion: a background that moves, a scene or a video of one's own.

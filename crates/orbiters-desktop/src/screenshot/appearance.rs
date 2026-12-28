@@ -72,9 +72,9 @@ fn look_of(name: &str) -> Option<AppearanceSettings> {
     }
     // `-pixels-bg-<background>`, `-ascii-bg-<background>`: under a style (batch 1260).
     if rest.contains("pixels-bg-") {
-        a.background_style = orbiters_core::appearance::BackgroundStyle::PixelArt;
+        a.background_style = Some(orbiters_core::appearance::BackgroundStyle::PixelArt);
     } else if rest.contains("ascii-bg-") {
-        a.background_style = orbiters_core::appearance::BackgroundStyle::Ascii;
+        a.background_style = Some(orbiters_core::appearance::BackgroundStyle::Ascii);
     }
     if let Some((_, id)) = rest.split_once("bg-") {
         a.background = crate::appearance::background_named(id)?;

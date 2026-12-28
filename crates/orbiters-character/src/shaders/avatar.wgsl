@@ -39,7 +39,8 @@ struct In {
     @location(6) weights: vec4<f32>,
 };
 struct V {
-    @builtin(position) clip: vec4<f32>,
+    // (The same to the last bit whichever of these draws it: what was laid down first is met again.)
+    @invariant @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) tangent: vec4<f32>,
@@ -94,6 +95,15 @@ fn vs_shadow(i: In, @builtin(instance_index) inst: u32) -> V {
     var o = place(i, inst);
     o.clip = g.light_vp * vec4<f32>(o.world, 1.0);
     return o;
+}
+// What has no holes, its depth alone: before it is shaded, or for a body one can see through.
+@vertex
+fn vs_first(i: In, @builtin(instance_index) inst: u32) -> @invariant @builtin(position) vec4<f32> {
+    return place(i, inst).clip;
+}
+@fragment
+fn fs_first() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
 }
 // What throws a shadow and has no holes: its place alone.
 @vertex

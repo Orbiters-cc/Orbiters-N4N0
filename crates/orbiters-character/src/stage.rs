@@ -136,7 +136,8 @@ enum Pipe {
     DepthOnly = 3,
     Through = 6,
     SolidWhole = 9,
-    ShadowWhole = 12,
+    First = 12,
+    ShadowWhole = 15,
     Shadow,
     ThingShadow,
     Thing,
@@ -241,7 +242,7 @@ impl Pipes {
     pub fn ready(&self, d: &wgpu::Device, culls: [bool; 3]) {
         let mut all: Vec<(Pipe, usize)> = [Pipe::ShadowWhole, Pipe::Shadow, Pipe::ThingShadow, Pipe::Thing, Pipe::ThingGlass, Pipe::Ground, Pipe::Fx, Pipe::Back, Pipe::Bright, Pipe::Down, Pipe::Up, Pipe::Hollow, Pipe::Page].map(|p| (p, 0)).into();
         for c in (0..3).filter(|c| culls[*c]) {
-            all.extend([Pipe::SolidWhole, Pipe::Solid, Pipe::DepthOnly, Pipe::Through].map(|p| (p, c)));
+            all.extend([Pipe::First, Pipe::SolidWhole, Pipe::Solid, Pipe::DepthOnly, Pipe::Through].map(|p| (p, c)));
         }
         at_once(all.len(), |i| {
             self.get(d, all[i].0, all[i].1);
@@ -283,6 +284,7 @@ impl Pipes {
         let post = |fs, format| How { module: POST, vs: "vs_full", fs: Some(fs), second: Some(&self.post), depth: None, format, ..base };
         let h = match p {
             Pipe::Solid | Pipe::SolidWhole | Pipe::DepthOnly => How { module: AVATAR, second: body, cull: culls, ..base },
+            Pipe::First => How { module: AVATAR, vs: "vs_first", fs: Some("fs_first"), second: body, cull: culls, ..base },
             Pipe::Through => How { module: AVATAR, second: body, cull: culls, depth: Some((false, LessEqual)), blend: over, ..base },
             Pipe::ShadowWhole => How { module: AVATAR, vs: "vs_shadow_whole", fs: None, second: body, shadow: true, ..base },
             Pipe::Shadow => How { module: AVATAR, vs: "vs_shadow", fs: Some("fs_shadow"), second: body, shadow: true, ..base },
@@ -319,7 +321,7 @@ impl Pipes {
         let buffers = [Some(wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes })];
         let flat = h.module == POST || h.module == HOLLOW;
         let bare = flat || p == Pipe::Ground;
-        let write_mask = if matches!(p, Pipe::DepthOnly | Pipe::MeshDepth) { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL };
+        let write_mask = if matches!(p, Pipe::First | Pipe::DepthOnly | Pipe::MeshDepth) { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL };
         let target = [Some(wgpu::ColorTargetState { format: h.format, blend: h.blend, write_mask })];
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("character"),
@@ -539,6 +541,7 @@ struct Cut {
 fn pipe_for(kind: Option<Pipe>, c: &Cut, entire: bool) -> (Pipe, usize) {
     match kind {
         Some(Pipe::Shadow) => (if c.whole && entire { Pipe::ShadowWhole } else { Pipe::Shadow }, 0),
+        Some(Pipe::DepthOnly) if c.whole && entire => (Pipe::First, c.cull),
         Some(k) => (k, c.cull),
         None if c.through => (Pipe::Through, c.cull),
         None => (if c.whole && entire { Pipe::SolidWhole } else { Pipe::Solid }, c.cull),
@@ -570,6 +573,9 @@ pub struct Stage {
     avatar: wgpu::BindGroup,
     materials: Vec<wgpu::BindGroup>,
     pieces: Vec<Cut>,
+    /// The depth of all that hides something is drawn first, so that only what is seen is shaded: for cards that share the computer's
+    /// memory. The fast ones lose a little by it, and Apple's find out by themselves what is hidden.
+    depth_first: bool,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     things: wgpu::Buffer,
@@ -737,7 +743,8 @@ impl Stage {
         let (vertices, indices) = (filled(d, q, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), filled(d, q, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
         let cut = |p: &Piece| {
             let m = &c.materials[p.material];
-            Cut { piece: *p, cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole: m.alpha == Alpha::Opaque }
+            let whole = m.alpha == Alpha::Opaque;
+            Cut { piece: *p, cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole }
         };
         let pieces = model.pieces.iter().map(cut).collect();
         let shines = c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9));
@@ -774,6 +781,7 @@ impl Stage {
         let morph = filled(d, q, "character face", &vec![0; (a.morphs.slots + 1) * 32], U::STORAGE);
         let skins = buffer(d, "character skins", size_of::<SkinU>() * (2 + ECHOES), U::STORAGE);
         let things = buffer(d, "character things", size_of::<ThingU>() * THINGS, U::STORAGE);
+        let card = d.adapter_info();
         let first = [globals.as_entire_binding(), wgpu::BindingResource::Sampler(&pipes.clamp)];
         Self {
             bind: bound(d, "character frame", &pipes.globals, &[first[0].clone(), first[1].clone(), wgpu::BindingResource::TextureView(&shadow), wgpu::BindingResource::Sampler(&pipes.compare)]),
@@ -781,6 +789,7 @@ impl Stage {
             avatar: bound(d, "character", &pipes.avatar, &[palette.as_entire_binding(), morph.as_entire_binding(), skins.as_entire_binding()]),
             things_bind: bound(d, "character things", &pipes.things, &[things.as_entire_binding()]),
             pieces: a.pieces,
+            depth_first: card.device_type == wgpu::DeviceType::IntegratedGpu && card.backend != wgpu::Backend::Metal,
             vertices: a.vertices,
             indices: a.indices,
             globals,
@@ -1177,12 +1186,12 @@ impl Stage {
         let t = self.targets.as_ref()?;
         let depth_of = |view, store| wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store }), stencil_ops: None };
         let entire = skin.dissolve <= 0.0;
-        let body = |pass: &mut wgpu::RenderPass, kind: Option<Pipe>, which: &dyn Fn(bool) -> bool, i: u32| {
+        let body = |pass: &mut wgpu::RenderPass, kind: Option<Pipe>, which: &dyn Fn(&Cut) -> bool, i: u32| {
             pass.set_bind_group(1, &self.avatar, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             let shown = |mesh: usize| if i as usize == skins.len() - 1 { self.pointed == Some(mesh) } else { !self.hidden.get(mesh).is_some_and(|h| *h) };
-            for c in self.pieces.iter().filter(|c| which(c.through) && shown(c.piece.mesh)) {
+            for c in self.pieces.iter().filter(|c| which(c) && shown(c.piece.mesh)) {
                 let piece = &c.piece;
                 let (p, cull) = pipe_for(kind, c, entire);
                 pass.set_pipeline(pipe(p, cull));
@@ -1235,6 +1244,9 @@ impl Stage {
                     pass.draw_indexed(r.start as u32 * 6..r.end as u32 * 6, 0, 0..1);
                 }
             };
+            if self.depth_first && shows && skin.opacity >= 0.999 && entire {
+                body(&mut pass, Some(Pipe::First), &|c| c.whole, 0);
+            }
             effects(&mut pass, Pipe::Back, 0..behind);
             pass.set_pipeline(pipe(Pipe::Ground, 0));
             pass.draw(0..4, 0..1);
@@ -1255,7 +1267,7 @@ impl Stage {
             if shows && skin.opacity >= 0.999 {
                 body(&mut pass, None, &|_| true, 0);
             } else if shows {
-                body(&mut pass, Some(Pipe::DepthOnly), &|through| !through, 0);
+                body(&mut pass, Some(Pipe::DepthOnly), &|c| !c.through, 0);
                 body(&mut pass, Some(Pipe::Through), &|_| true, 0);
             }
             if shows && self.pointed.is_some() {

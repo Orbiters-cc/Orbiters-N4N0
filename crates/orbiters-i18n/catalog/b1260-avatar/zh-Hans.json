@@ -16,5 +16,9 @@
   "Has this avatar": "包含此虚拟形象",
   "Avatars uploaded from it: {count}": "从中上传的虚拟形象：{count}",
   "Let N4N0 choose": "让 N4N0 选择",
-  "Resting while VRChat runs": "VRChat 运行时休息中"
+  "Resting while VRChat runs": "VRChat 运行时休息中",
+  "What your avatar wears here": "你的虚拟形象在这里穿什么",
+  "Show or hide parts of your avatar": "显示或隐藏虚拟形象的部件",
+  "Show every part": "显示所有部件",
+  "A part without a name": "没有名称的部件"
 }

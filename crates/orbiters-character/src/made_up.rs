@@ -204,6 +204,18 @@ const EYES: usize = 5;
 const TRIM: usize = 6;
 const GLASS: usize = 7;
 
+/// The same one with each of its materials a mesh of its own: a body and what it wears.
+pub fn dressed(mut c: Character) -> Character {
+    let whole = std::mem::take(&mut c.meshes);
+    for mesh in whole {
+        for part in mesh.submeshes.clone() {
+            let name = c.materials[part.material].name.clone();
+            c.meshes.push(Mesh { name, submeshes: vec![part], ..mesh.clone() });
+        }
+    }
+    c
+}
+
 fn materials() -> Vec<Material> {
     let m = |name: &str, color: [f32; 3], shading, smoothness| Material {
         name: name.into(),

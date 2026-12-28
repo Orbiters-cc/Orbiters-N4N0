@@ -143,3 +143,28 @@ fn every_animation_is_drawn_on_the_made_up_figures() {
         }
     }
 }
+
+/// What is taken off is not drawn and comes back as it was; what is pointed at is lit; a flame shines into the lens.
+#[test]
+fn what_it_wears_comes_off_and_a_flame_flares() {
+    let Some(card) = card() else { return };
+    let c = orbiters_character::made_up::dressed(character(Build::HUMAN));
+    let (mut stage, mut player) = Stage::new(&card.d, &card.q, card.pipes.clone(), &c, &|| false).unwrap().unwrap();
+    let act = orbiters_character::acts::act("arcane-summon").unwrap();
+    card.pipes.ready_for(&card.d, act);
+    player.play_ready(act, Ready::new(act, &Extras::default()));
+    player.seek(act.intro_len + 2.0);
+    let differs = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 5)).count();
+    let whole = card.draw(&mut stage, &player).0;
+    let shirt = c.meshes.iter().position(|m| m.name == "Shirt").unwrap();
+    stage.pointed = Some(shirt);
+    assert!(differs(&whole, &card.draw(&mut stage, &player).0) > 1500);
+    (stage.pointed, stage.hidden) = (None, (0..=shirt).map(|m| m == shirt).collect());
+    assert!(differs(&whole, &card.draw(&mut stage, &player).0) > 3000);
+    // Its pictures in the gallery wear what it wears.
+    assert_eq!(stage.again(&card.d, &card.q).hidden, stage.hidden);
+    stage.hidden = vec![];
+    assert_eq!(differs(&whole, &card.draw(&mut stage, &player).0), 0);
+    stage.rich.flares = false;
+    assert!(differs(&whole, &card.draw(&mut stage, &player).0) > 1000);
+}

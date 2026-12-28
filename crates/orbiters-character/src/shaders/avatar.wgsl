@@ -161,6 +161,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let ms = textureSample(surface_map, picture_samp, v.uv);
     let glow = textureSample(emission_map, picture_samp, v.uv).rgb;
     let n0 = normalize(v.normal) * select(-1.0, 1.0, front);
+    let flat = normalize(cross(dpdx(v.world), dpdy(v.world)) + vec3<f32>(0.0, 0.0, 1e-12));
     let by_uv = bumped(n0, v.world, v.uv, packed, material.look.z);
     if (l <= 0.0 || holes(base.a, 0.004)) {
         discard;
@@ -187,6 +188,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let reflection = select(1.0, ms.b, with_ms);
     let specular = select(1.0, ms.a, with_ms);
     let nv = saturate(dot(surf.n, view));
+    card = smoothstep(0.22, 0.60, abs(dot(flat, view)) - nv);
     let mode = material.params.w;
     var c: vec3<f32>;
     if (mode < 0.5) {
@@ -206,7 +208,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         var matte = surf;
         matte.rough = 0.9;
         matte.metal = 0.0;
-        c += edges(matte, v.world, view, nv, vec3<f32>(0.03)) * 0.7;
+        c += edges(matte, v.world, view, nv, vec3<f32>(0.03)) * 0.85;
         c = c * (1.0 - surf.metal) + highlights(surf, view, nv, smoothness, reflection, specular);
     }
     c += material.emission.rgb * select(vec3<f32>(1.0), glow, material.emission.w > 0.5);

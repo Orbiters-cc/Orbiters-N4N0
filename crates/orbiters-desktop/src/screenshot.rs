@@ -4019,7 +4019,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(scale), focused: Some(true), ..Default::default() });
         // A scene that shows a tooltip (`-tooltip`): the pointer comes once and stays still, as a hand on a mouse does; sent
         // again each frame, egui takes it for a move and never opens the tooltip.
-        if let Some(p) = sc.pointer.filter(|_| f == 0 || !sc.name.ends_with("-tooltip")) {
+        let there = b1260_avatar::pointer(&ctx, &mut app, sc.name).or(sc.pointer);
+        if let Some(p) = there.filter(|_| f == 0 || !sc.name.ends_with("-tooltip")) {
             input.events.push(Event::PointerMoved(p));
         }
         // A scene named `-right-click`: a right press where its pointer is, half a second before the capture (batch 1201 C: a friend row's menu).

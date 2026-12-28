@@ -262,7 +262,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     let sky_look = vec3(0.0, b.height + 0.9, 2.5);
     let wonder = window(t, 1.38, 2.20, 0.28);
     let look_at = ctx.you().lerp(sky_look, wonder * 0.75).lerp(nose_look, nose_freeze);
-    f.look = Look { at: look_at, eyes: 1.0, head: 0.45 * (1.0 - 0.55 * nose_freeze), body: 0.0 };
+    f.look = Look { at: look_at, eyes: 1.0, head: 0.45 * (1.0 - 0.55 * nose_freeze), body: 0.0, ..Look::default() };
 
     let mut face = Face::default().smile(0.60 + 0.25 * Ease::Out.over(t, 3.15, 3.85)).blink(blink_at(t, 1.42).max(blink_at(t, 3.55)));
     face.wide = 0.55 * nose_freeze * (1.0 - blow_puff);

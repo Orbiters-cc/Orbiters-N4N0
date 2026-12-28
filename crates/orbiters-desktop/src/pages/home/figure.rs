@@ -6,6 +6,7 @@
 //! the content would have too little room, Home is as it is without one.
 
 use super::super::Cx;
+use super::clothes;
 use super::own::{self, Kind};
 use crate::home_character::view::{Ground, Lane};
 use crate::home_character::{Host, Said};
@@ -21,10 +22,10 @@ const LANE_W: f32 = 239.0;
 const DRAWN_AT: f32 = 846.0;
 /// How far under the side menu's right edge the lane begins (the menu's own margin there is free).
 const UNDER_MENU: f32 = 16.0;
-/// From the ground to the window's foot: the animation's name and its button stand there.
-const UNDER_FEET: f32 = 66.0;
+/// From the ground to the window's foot: the animation's name and the buttons stand there, one under the other.
+const UNDER_FEET: f32 = 100.0;
 /// The character's height, of the page's.
-const TALL: f32 = 0.765;
+const TALL: f32 = 0.74;
 /// The content's margin without a character.
 const MARGIN: f32 = 32.0;
 /// The narrowest Home's content gets beside it, and the lowest page it stands on.
@@ -142,6 +143,8 @@ pub struct Buttons {
     pub change: Rect,
     /// Beside it, where the animation that plays has something a person can make theirs.
     pub own: Option<(Kind, Rect)>,
+    /// Under them, where there is something to take off.
+    pub clothes: Option<Rect>,
 }
 
 /// What a button shows of itself, for the room it has.
@@ -200,7 +203,7 @@ const ICON_ALONE: f32 = 32.0;
 
 /// Under its feet: the animation's name, the button that offers the others, and where the animation shows something a person can
 /// make theirs (a drawing, a model), the button for that.
-pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, lane: Lane, shown: f32) -> Buttons {
+pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wears: &mut clothes::State, lane: Lane, shown: f32) -> Buttons {
     let ctx = ui.ctx().clone();
     let playing = host.playing(&cx.snap.settings.home);
     let (name, kind) = (name(playing), Kind::of(playing));
@@ -213,7 +216,7 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, lan
     let (words, more) = (txt(label), kind.map(|k| txt(k.words().0)));
     let said = widgets::text_size(ui, &words).x;
     let (wide, beside) = widths(said, more.as_ref().map(|t| widgets::text_size(ui, t).x), most);
-    let whole = Rect::from_center_size(pos2(mid, lane.floor + 39.0), vec2(wide + beside.map_or(0.0, |b| BETWEEN + b.0), 26.0));
+    let whole = Rect::from_center_size(pos2(mid, lane.floor + 44.0), vec2(wide + beside.map_or(0.0, |b| BETWEEN + b.0), 26.0));
     let whole = whole.translate(vec2((left - whole.left()).max(0.0), 0.0));
     let change = Rect::from_min_size(whole.min, vec2(wide, 26.0));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(whole).id_salt("home-figure"));
@@ -221,7 +224,7 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, lan
     let p = ui.painter().clone();
     // The name stands on whatever the feet and the background are: a soft shadow under it, no box.
     let title = Txt::new(name, 14.5).weight(weight::SEMIBOLD);
-    let at = pos2(mid, lane.floor + 12.0);
+    let at = pos2(mid, lane.floor + 17.0);
     if !orbiters_ui::retro::on() {
         let w = widgets::text_size(&ui, &title).x.min(most);
         paint::shadow(&p, Rect::from_center_size(at, vec2(w, 10.0)), 5.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.55));
@@ -231,7 +234,7 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, lan
     if chip(&ui, change, "home-change-animation", icons::FILM_STRIP, &words, first(said, wide), is_open(&ctx)).1 {
         open(&ctx, !is_open(&ctx));
     }
-    let own = kind.zip(more.as_ref()).zip(beside).map(|((kind, more), (wide, shows))| {
+    let add = kind.zip(more.as_ref()).zip(beside).map(|((kind, more), (wide, shows))| {
         let rect = Rect::from_min_size(pos2(change.right() + BETWEEN, whole.top()), vec2(wide, 26.0));
         let full = kind.words().1;
         widgets::note_control(&ctx, full, rect, true);
@@ -246,7 +249,25 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, lan
         }
         (kind, rect)
     });
-    Buttons { change, own }
+    let words = txt(tr(clothes::BUTTON));
+    let clothes = clothes::offers(host).then(|| {
+        let wide = (widgets::text_size(&ui, &words).x + 42.0).min(most);
+        let rect = Rect::from_min_size(pos2((mid - wide * 0.5).max(left), whole.bottom() + 5.0), vec2(wide, 26.0));
+        widgets::note_control(&ctx, tr(clothes::SAYS), rect, true);
+        let (resp, pressed) = chip(&ui, rect, "home-clothes-button", icons::T_SHIRT, &words, first(wide - 42.0, wide), wears.is_open());
+        if pressed && wears.is_open() {
+            wears.close(host);
+        } else if pressed {
+            open(&ctx, false);
+            own.close(host);
+            wears.open();
+        }
+        if !wears.is_open() {
+            resp.on_hover_text(tr(clothes::SAYS));
+        }
+        rect
+    });
+    Buttons { change, own: add, clothes }
 }
 
 /// The avatar's picture in its place, while it cannot stand there itself: a card where its chest would be.
@@ -584,7 +605,7 @@ mod tests {
         let at = place(page(1280.0, 820.0), true).unwrap();
         assert_eq!((at.lane.left, at.rail), (216.0, false));
         assert!((at.lane.right - at.lane.left - 231.7).abs() < 0.5, "{at:?}");
-        assert_eq!(at.lane.floor, 754.0);
+        assert_eq!(at.lane.floor, 724.0);
         assert!((page(1280.0, 820.0).left() + MARGIN + at.aside - at.lane.right).abs() < 0.01, "the content begins where the lane ends");
         assert!(matches!(side(1048.0), Side::Column(w) if (w - 314.4).abs() < 0.01));
         let least = place(page(1040.0, 700.0), true).unwrap();

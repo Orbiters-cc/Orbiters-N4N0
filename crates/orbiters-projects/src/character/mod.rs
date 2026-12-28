@@ -5,6 +5,7 @@ pub use crate::scene::Limits;
 mod cache;
 mod components;
 mod fx;
+mod expressions;
 mod large_mesh;
 mod mesh;
 mod pictures;

@@ -1,3 +1,4 @@
+use super::expressions::{Binding, binding};
 use super::*;
 use prefab::{MatSource, MeshSource, Renderer};
 use scene::model::ModelMesh;
@@ -34,7 +35,8 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         usize::try_from(u32::from_str_radix(h, 16).ok()?.swap_bytes() as i32).ok()
     });
     let visemes = d.get("VisemeBlendShapes").items();
-    c.visemes.resize(visemes.len(), None);
+    c.visemes.resize(visemes.len().max(15), None);
+    let mut inferred = [None; 15];
     for (o, k, r) in renderers {
         if lower.contains(&k) {
             continue;
@@ -46,7 +48,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         }
         let wanted = |i: usize, n: &str| {
             r.blend_weights.get(i).is_some_and(|&w| w != 0.)
-                || expression(n)
+                || binding(n) != Binding::Other
                 || (k == id(eye.get("eyelidsSkinnedMesh")) && lid_indices.contains(&Some(i)))
                 || (k == id(d.get("VisemeSkinnedMesh")) && visemes.iter().any(|v| v.as_str() == Some(n)))
         };
@@ -62,9 +64,9 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                         if path.metadata().ok()?.len() > loader.limits.max_yaml_bytes {
                             use std::io::Read;
                             let mut file = std::fs::File::open(&path).ok()?;
-                            let mut header=[0;5];
+                            let mut header = [0; 5];
                             file.read_exact(&mut header).ok()?;
-                            if &header==b"%YAML" {
+                            if &header == b"%YAML" {
                                 loader.files.push(path);
                                 return Some(large_mesh::read(file, reference.file_id, loader.limits, wanted).map(Arc::new));
                             }
@@ -117,10 +119,46 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         ensure!(m.indices.iter().all(|&x| (x as usize) < m.positions.len()), "A mesh has a missing vertex");
         let lid_mesh = k == id(eye.get("eyelidsSkinnedMesh"));
         let mouth = k == id(d.get("VisemeSkinnedMesh"));
+        let bindings: Vec<_> = model.blend_shapes.iter().map(|shape| binding(&shape.name)).collect();
+        let mut selected = HashMap::new();
+        // Prefer a tracking channel over a hand-made preset for the same
+        // motion. Never stack a combined channel on top of its right half.
+        for (i, &channel) in bindings.iter().enumerate() {
+            if let Binding::Face(key) = channel {
+                let score = expressions::priority(&model.blend_shapes[i].name, key);
+                let choice = selected.entry(key).or_insert((score, i));
+                if score > choice.0 {
+                    *choice = (score, i);
+                }
+            }
+        }
+        for (both, left, right) in [
+            ("EyesWide", "EyeWide_L", "EyeWide_R"),
+            ("Frown", "MouthFrown_L", "MouthFrown_R"),
+            ("CheekPuff", "CheekPuffLeft", "CheekPuffRight"),
+            ("NoseSnarl", "NoseSneerLeft", "NoseSneerRight"),
+            ("Eye_Squeeze_Both", "LidLow_L", "LidLow_R"),
+        ] {
+            if selected.contains_key(left) && selected.contains_key(right) {
+                selected.remove(both);
+            }
+        }
         for (i, shape) in model.blend_shapes.iter().enumerate() {
             let weight = r.blend_weights.get(i).copied().unwrap_or(shape.default_weight) / 100.;
             let at = Some((c.meshes.len(), m.shapes.len()));
-            let mut keep = weight != 0. || expression(&shape.name);
+            let mut keep = weight != 0.;
+            let mut name = shape.name.as_str();
+            match bindings[i] {
+                Binding::Face(key) if selected.get(key).is_some_and(|&(_, j)| i == j) => {
+                    name = key;
+                    keep = true;
+                }
+                Binding::Viseme(j) if (mouth || id(d.get("VisemeSkinnedMesh")) == 0) && inferred[j].is_none() => {
+                    inferred[j] = at;
+                    keep = true;
+                }
+                _ => {}
+            }
             if lid_mesh {
                 for (j, &idx) in lid_indices.iter().enumerate() {
                     if idx == Some(i) {
@@ -142,10 +180,13 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             }
             loader.limits.check("reading facial expressions")?;
             let offsets = offsets(shape, weight, &m);
-            m.shapes.push(Shape { name: shape.name.clone(), weight, offsets });
+            m.shapes.push(Shape { name: name.to_owned(), weight, offsets });
         }
         shape_normals(&mut m, loader.limits)?;
         c.meshes.push(m);
+    }
+    for (slot, fallback) in c.visemes.iter_mut().zip(inferred) {
+        *slot = slot.or(fallback);
     }
     pictures::read(c, loader, &slots)?;
     for m in &mut c.meshes {
@@ -160,11 +201,7 @@ fn skin(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, model: &ModelMesh,
     let s = &c.skeleton;
     let bind = |i: usize, pose: Mat4| {
         let dest = rig.target[i];
-        if dest == i {
-            pose
-        } else {
-            s.world[dest].inverse() * s.world[i] * pose
-        }
+        if dest == i { pose } else { s.world[dest].inverse() * s.world[i] * pose }
     };
     let Some(skin) = model.skin.as_ref().filter(|x| r.skinned && !x.bind_poses.is_empty()) else {
         m.skin_bones.push(rig.target[o]);
@@ -308,117 +345,6 @@ fn shape_normals(m: &mut Mesh, limits: &Limits) -> Result<()> {
         shape.offsets = changed;
     }
     Ok(())
-}
-
-// Keep this vocabulary in step with orbiters-character's face bindings.
-// The descriptor supplies its own visemes and eyelids independently.
-fn expression(name: &str) -> bool {
-    let key: String = name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
-    matches!(
-        key.as_str(),
-        "blep"
-            | "blink"
-            | "blinkl"
-            | "blinkleft"
-            | "blinkr"
-            | "blinkright"
-            | "breathing"
-            | "breathingbelly"
-            | "browdownl"
-            | "browdownleft"
-            | "browdownr"
-            | "browdownright"
-            | "browouterupleft"
-            | "browouterupright"
-            | "browupl"
-            | "browupleft"
-            | "browupr"
-            | "browupright"
-            | "cheekpuff"
-            | "cheekpuffleft"
-            | "cheekpuffright"
-            | "earbackl"
-            | "earbackr"
-            | "eardownl"
-            | "eardownr"
-            | "earupl"
-            | "earupr"
-            | "eyeangryboth"
-            | "eyeblinkleft"
-            | "eyeblinkright"
-            | "eyeclose"
-            | "eyeclosedleft"
-            | "eyeclosedright"
-            | "eyeclosel"
-            | "eyecloser"
-            | "eyesclosed"
-            | "eyesqueezeboth"
-            | "eyesquintleft"
-            | "eyesquintright"
-            | "eyeswide"
-            | "eyewide"
-            | "eyewidel"
-            | "eyewideleft"
-            | "eyewider"
-            | "eyewideright"
-            | "fclbrwsorrow"
-            | "fcleyeclose"
-            | "fcleyeclosel"
-            | "fcleyecloser"
-            | "fcleyesurprised"
-            | "fclmthfun"
-            | "frown"
-            | "grinl"
-            | "grinr"
-            | "jawopen"
-            | "lidlowl"
-            | "lidlowr"
-            | "lippucker"
-            | "liptrackjawopen"
-            | "liptrackpoutpucker"
-            | "liptracktongueextend"
-            | "mouthfrown"
-            | "mouthfrownl"
-            | "mouthfrownleft"
-            | "mouthfrownr"
-            | "mouthfrownright"
-            | "mouthopen"
-            | "mouthpucker"
-            | "mouthsmile"
-            | "mouthsmile1"
-            | "mouthsmilel"
-            | "mouthsmileleft"
-            | "mouthsmiler"
-            | "mouthsmileright"
-            | "nosesnarl"
-            | "nosesneer"
-            | "nosesneerleft"
-            | "nosesneerright"
-            | "pupilsbigl"
-            | "pupilsbigr"
-            | "pupilssmalll"
-            | "pupilssmallr"
-            | "sad"
-            | "smile"
-            | "smilel"
-            | "smiler"
-            | "tongueout"
-            | "vrcblink"
-            | "vrcblinkleft"
-            | "vrcblinkright"
-            | "winkl"
-            | "winkleft"
-            | "winkr"
-            | "winkright"
-            | "にっこり"
-            | "にやり"
-            | "びっくり"
-            | "ぺろっ"
-            | "まばたき"
-            | "ウィンク"
-            | "ウィンク右"
-            | "困る"
-    )
 }
 
 fn tangents(pos: &[Vec3], nrm: &[Vec3], uv: &[Vec2], idx: &[u32]) -> Vec<Vec4> {

@@ -2,7 +2,7 @@
 //! Settings, Appearance through it (`orbiters-desktop`'s `appearance::Wallpaper`), and the setup lays Orbiters - N4N0's own
 //! ([`crate::own_look`]) through it, so that both move, rest and stand still alike.
 
-use super::{paint, tidy, Backdrop, Laid, Scene, Time};
+use super::{paint, tidy, Backdrop, Laid, Scene, Time, Touching};
 use crate::{anim, theme};
 use egui::{Id, Painter, Rect};
 
@@ -82,6 +82,7 @@ pub struct Stage {
     /// When it was last painted, and how fast it moves (0 at rest, 1).
     last: Option<f64>,
     speed: f64,
+    touching: Touching,
 }
 
 struct Layer {
@@ -131,7 +132,7 @@ impl Stage {
         theme::set_over_background(wanted.scene != Scene::None);
 
         let fading = if motion.reduced { 0.0 } else { CROSSFADE };
-        if self.shown.as_ref().is_none_or(|s| s.backdrop.scene != wanted.scene) {
+        if self.shown.as_ref().is_none_or(|s| (s.backdrop.scene, s.backdrop.finish) != (wanted.scene, wanted.finish)) {
             self.count += 1;
             // The first is there at once, with the window; the others come over the one before.
             let since = if self.shown.is_none() { now - CROSSFADE } else { now };
@@ -167,7 +168,8 @@ impl Stage {
             .input(|i| i.pointer.hover_pos())
             .filter(|p| motion.focused && !motion.reduced && rect.contains(*p))
             .map_or([0.0; 2], |p| [(p.x - rect.left()) / rect.width().max(1.0) - 0.5, (p.y - rect.top()) / rect.height().max(1.0) - 0.5]);
-        let time = |l: &Layer| if motion.still() { Time::STILL } else { Time { moved: l.moved, still: false, lean } };
+        let hand = self.touching.follow(ctx, rect, now, moves);
+        let time = |l: &Layer| if motion.still() { Time::STILL } else { Time { moved: l.moved, still: false, lean, hand } };
         if let Some(l) = &self.leaving {
             paint(painter, l.id, rect, &l.backdrop, time(l), Laid { fade: 1.0 - anim::ease::out_cubic(fade), veil: l.veil, ..Laid::PAGE });
         }

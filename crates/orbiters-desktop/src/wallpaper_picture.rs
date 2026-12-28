@@ -370,32 +370,42 @@ pub struct Shown {
 
 /// The kept picture `name` as it is ([`load_as`] with no blur).
 pub fn load(name: &str) -> Option<Shown> {
-    load_as(name, &CustomLook::default())
+    load_as(name, &CustomLook::default(), None)
 }
 
 /// The kept picture `name` (of a video, the last one shown, or the one that stands for it), blurred as `look` asks, with the brightest its words
-/// lie on.
-pub fn load_as(name: &str, look: &CustomLook) -> Option<Shown> {
+/// lie on; no longer than `most` on its long side, when what is laid over it needs no more.
+pub fn load_as(name: &str, look: &CustomLook, most: Option<u32>) -> Option<Shown> {
     let path = path_of(name)?;
     let still = if is_video_name(name) {
         last(name).or_else(|| poster(name))?
     } else {
         VideoStill { picture: image::load_from_memory(&std::fs::read(path).ok()?).ok()?.to_rgba8(), at: 0.0 }
     };
-    shown(still, look)
+    shown(still, look, most)
 }
 
 /// The picture that stands for the kept `name` on its card in Settings: a video's [`poster`].
 pub fn load_card(name: &str) -> Option<Shown> {
     if is_video_name(name) {
-        shown(poster(name)?, &CustomLook::default())
+        shown(poster(name)?, &CustomLook::default(), None)
     } else {
         load(name)
     }
 }
 
-fn shown(VideoStill { picture, at }: VideoStill, look: &CustomLook) -> Option<Shown> {
+/// The size of a picture of `w` by `h` whose long side is `most` at the most.
+pub fn within(w: u32, h: u32, most: u32) -> (u32, u32) {
+    let k = (f64::from(most) / f64::from(w.max(h).max(1))).min(1.0);
+    (((f64::from(w) * k).round() as u32).max(1), ((f64::from(h) * k).round() as u32).max(1))
+}
+
+fn shown(VideoStill { picture, at }: VideoStill, look: &CustomLook, most: Option<u32>) -> Option<Shown> {
     let picture = treated(picture, look, SHORT);
+    let picture = match most.map(|m| within(picture.width(), picture.height(), m)) {
+        Some((w, h)) if (w, h) != picture.dimensions() => image::imageops::thumbnail(&picture, w, h),
+        _ => picture,
+    };
     let peak = peak_of(&picture);
     let size = [picture.width() as usize, picture.height() as usize];
     Some(Shown { image: ColorImage::from_rgba_unmultiplied(size, picture.as_raw()), peak, at })

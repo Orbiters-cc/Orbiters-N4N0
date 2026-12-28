@@ -59,6 +59,8 @@ struct Shared {
 pub struct LiveVideo {
     pub name: String,
     pub look: CustomLook,
+    /// The longest side of its pictures, when what is laid over them needs no more than that.
+    pub most: Option<u32>,
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -69,9 +71,9 @@ fn now_ms() -> u64 {
 }
 
 impl LiveVideo {
-    /// Starts it for the kept video `name` from `at` seconds in, blurred as `look` asks; `peak` that of the picture shown until then;
+    /// Starts it for the kept video `name` from `at` seconds in, blurred as `look` asks, no longer than `most`; `peak` that of the picture shown until then;
     /// `woken` for each picture.
-    pub fn start(name: &str, look: CustomLook, peak: Color32, at: f64, woken: impl Fn() + Send + Sync + 'static) -> Option<Self> {
+    pub fn start(name: &str, look: CustomLook, most: Option<u32>, peak: Color32, at: f64, woken: impl Fn() + Send + Sync + 'static) -> Option<Self> {
         let path = wallpaper_picture::path_of(name)?;
         let shared = Arc::new(Shared {
             moving_at: AtomicU64::new(0),
@@ -86,8 +88,8 @@ impl LiveVideo {
         });
         let (to, l) = (shared.clone(), look);
         let kept = name.to_string();
-        let thread = std::thread::Builder::new().name("background video".into()).spawn(move || run(path, l, kept, to, woken)).ok()?; // i18n: not shown (a thread's name)
-        Some(Self { name: name.to_string(), look, shared, thread: Some(thread) })
+        let thread = std::thread::Builder::new().name("background video".into()).spawn(move || run(path, l, most.unwrap_or(LONGEST), kept, to, woken)).ok()?; // i18n: not shown (a thread's name)
+        Some(Self { name: name.to_string(), look, most, shared, thread: Some(thread) })
     }
 
     /// The window drew a frame in which it may move (or not): it plays, or pauses within [`HEARTBEAT`].
@@ -175,14 +177,16 @@ impl Picture {
 
 type Seen<'a> = image::ImageBuffer<image::Rgba<u8>, &'a [u8]>;
 
-fn ready(frame: &Arc<DecodedFrame>, look: &CustomLook) -> Option<Ready> {
+fn ready(frame: &Arc<DecodedFrame>, look: &CustomLook, most: u32) -> Option<Ready> {
     let picture = if look.blurs() {
-        Picture::Made(wallpaper_picture::treated(image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())?, look, 720))
-    } else if frame.width.max(frame.height) > LONGEST {
-        let k = LONGEST as f64 / frame.width.max(frame.height) as f64;
-        let (w, h) = (((frame.width as f64 * k).round() as u32).max(1), ((frame.height as f64 * k).round() as u32).max(1));
+        let soft = wallpaper_picture::treated(image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())?, look, 720);
+        let (w, h) = wallpaper_picture::within(soft.width(), soft.height(), most);
+        Picture::Made(if (w, h) == soft.dimensions() { soft } else { image::imageops::thumbnail(&soft, w, h) })
+    } else if frame.width.max(frame.height) > most {
+        let (w, h) = wallpaper_picture::within(frame.width, frame.height, most);
         let seen = Seen::from_raw(frame.width, frame.height, &frame.rgba)?;
-        Picture::Made(image::imageops::resize(&seen, w, h, image::imageops::FilterType::Triangle))
+        // (Much smaller, thirty times a second: the mean of what each pixel covers, which costs a fraction of the filter.)
+        Picture::Made(if most < LONGEST { image::imageops::thumbnail(&seen, w, h) } else { image::imageops::resize(&seen, w, h, image::imageops::FilterType::Triangle) })
     } else {
         Seen::from_raw(frame.width, frame.height, &frame.rgba)?;
         Picture::Decoded(frame.clone())
@@ -200,7 +204,7 @@ fn between(a: &Seen<'_>, b: &Seen<'_>, k: f32) -> image::RgbaImage {
     image::RgbaImage::from_raw(a.width(), a.height(), bytes).unwrap_or_default()
 }
 
-fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken: impl Fn()) {
+fn run(path: PathBuf, look: CustomLook, most: u32, kept: String, shared: Arc<Shared>, woken: impl Fn()) {
     let mut player: Option<VideoPlayer> = None;
     let mut playing = false;
     let mut paused_at = Instant::now();
@@ -280,7 +284,7 @@ fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken
         if let Some(frame) = open.take_latest_frame(last_serial).filter(|f| f.seek >= sought) {
             last_serial = frame.serial;
             shared.at.store(frame.pts_s.to_bits(), Ordering::Relaxed);
-            if let Some(ready) = ready(&frame, &look) {
+            if let Some(ready) = ready(&frame, &look, most) {
                 // The brightest, once a second: it only ever goes up.
                 if last_peak.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                     last_peak = Some(Instant::now());
@@ -348,7 +352,7 @@ mod tests {
         let name = own("wallpaper-moves");
         let count = Arc::new(AtomicUsize::new(0));
         let c = count.clone();
-        let live = LiveVideo::start(&name, CustomLook::default(), Color32::BLACK, 0.0, move || {
+        let live = LiveVideo::start(&name, CustomLook::default(), None, Color32::BLACK, 0.0, move || {
             c.fetch_add(1, Ordering::Relaxed);
         })
         .unwrap();
@@ -393,7 +397,7 @@ mod tests {
     #[test]
     fn a_paused_video_keeps_its_last_picture_gives_its_decoder_back_and_goes_on_from_there() {
         let name = own("wallpaper-paused");
-        let live = LiveVideo::start(&name, CustomLook::default(), Color32::BLACK, 0.0, || {}).unwrap();
+        let live = LiveVideo::start(&name, CustomLook::default(), None, Color32::BLACK, 0.0, || {}).unwrap();
         // Shorter than the app's, so that nobody waits for it here.
         let closes_after = Duration::from_millis(500);
         live.close_after(closes_after);
@@ -425,7 +429,7 @@ mod tests {
         let name = own("wallpaper-slow");
         let count = Arc::new(AtomicUsize::new(0));
         let c = count.clone();
-        let live = LiveVideo::start(&name, CustomLook { speed: 0.25, ..Default::default() }, Color32::BLACK, 0.0, move || {
+        let live = LiveVideo::start(&name, CustomLook { speed: 0.25, ..Default::default() }, None, Color32::BLACK, 0.0, move || {
             c.fetch_add(1, Ordering::Relaxed);
         })
         .unwrap();

@@ -74,6 +74,10 @@ pub struct App {
     toasts: toast::Toasts,
     /// The avatar gun card's picture of the avatar (`crate::avatar_gun_ui`), made at its first card.
     gun_pictures: Option<crate::worlds::Pictures>,
+    /// "Sign in" to VRChat, grown out of the button pressed, on any page (batch 1260).
+    vrchat_sign_in: pages::vrchat_sign_in::Window,
+    /// The title bar's Explorer points, grown into their window.
+    explorer_window: pages::launcher::explorer_window::Window,
     friend_world: Option<Box<pages::world_detail::State>>,
     home: pages::home::State,
     capture: pages::capture::State,
@@ -236,6 +240,8 @@ impl App {
             background_drawable: false,
             toasts: toast::Toasts::default(),
             gun_pictures: None,
+            vrchat_sign_in: Default::default(),
+            explorer_window: Default::default(),
             friend_world: None,
             home: Default::default(),
             capture: Default::default(),
@@ -558,6 +564,16 @@ impl App {
         &mut self.projects
     }
 
+    /// Screenshots: the sign-in to VRChat grown out of a button.
+    pub fn vrchat_sign_in_mut(&mut self) -> &mut pages::vrchat_sign_in::Window {
+        &mut self.vrchat_sign_in
+    }
+
+    /// Screenshots: the window of the title bar's Explorer points.
+    pub fn explorer_window_mut(&mut self) -> &mut pages::launcher::explorer_window::Window {
+        &mut self.explorer_window
+    }
+
     pub(crate) fn stage_vrchat_login(&mut self) {
         self.settings.stage_vrchat(true);
     }
@@ -857,6 +873,18 @@ impl App {
             }
             // Title bar Free space shortcut's anchored popup, reusing Home's Quick clean content on any page.
             pages::vrchat_cache_card::title_bar_popup(&ctx, &self.ctl, &snap);
+            // The Explorer points' window, out of theirs; "Sign in" to VRChat, out of the button pressed.
+            let ctl = self.ctl.clone();
+            let asked = self.explorer_window.show(&ctx, &snap, || crate::worlds::Pictures::with_backend(&ctx, Some(ctl)), &mut self.gun_pictures);
+            match asked {
+                Some(pages::launcher::explorer_window::Act::Settings) => self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), now),
+                Some(pages::launcher::explorer_window::Act::Capture(item)) => {
+                    self.set_page(Page::Sessions, now);
+                    self.sessions.gallery_mut().open_item(&ctx, *item);
+                }
+                None => {}
+            }
+            self.vrchat_sign_in.show(&ctx, &self.ctl, &snap);
             // A message's report dialog (Social's bubbles, N4N0's chat): over everything while it is up.
             pages::message_actions::show(&ctx, &self.ctl, &snap);
         }
@@ -1022,7 +1050,7 @@ impl App {
         // in a narrow bar it gives way first (`points::top_fit`). Beside the whole world's name when its title still fits
         // there; else the name is cut and the rank takes what is left, down to its points alone.
         let mut words_until = strip.free_until();
-        let mut open_points = false;
+        let (mut open_points, mut points_at) = (false, None);
         if let (crate::chat_bar::layout::Bar::Full(bar_rect), Some(chip)) = (strip.bar, pages::launcher::points::chip(snap)) {
             let top = rect.top() + crate::chat_bar::layout::BAR_TOP;
             let drag_min = r.right() + TOP_DRAG_ROOM;
@@ -1033,7 +1061,7 @@ impl App {
             let placed = top_bar(ui, &chip, whole_name.max(drag_min), right, top, TopForm::Short).or_else(|| top_bar(ui, &chip, drag_min, right, top, TopForm::Points));
             if let Some((at, pressed)) = placed {
                 words_until = at.left() - 12.0;
-                open_points = pressed;
+                (open_points, points_at) = (pressed, Some(at));
             }
         }
         // The world's name stops before the rank, or N4N0's bar.
@@ -1049,8 +1077,11 @@ impl App {
             &Txt::new("", 12.0).color(theme::fg_3()),
             sub_room,
         );
-        if open_points {
-            self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), anim::time(&ctx));
+        if let Some(at) = points_at {
+            self.explorer_window.at(at);
+            if open_points {
+                self.explorer_window.pressed(at);
+            }
         }
 
         if let Some((stop, stop_at)) = stop_btn {
@@ -1787,7 +1818,13 @@ impl App {
         // Set as background (batch 1232): a 3D capture's step, then the copy kept and shown, wherever it was asked.
         pages::capture_background::show(&ctx, &mut cx);
         pages::set_background::poll(&ctx, &mut cx);
-        if let Some(go) = cx.go {
+        let mut go = cx.go;
+        // "Sign in" to VRChat, where the person is (batch 1260): the page and what they were doing stay. Somebody signed in already:
+        // their account, in Settings.
+        if matches!(go, Some(pages::Go::VrchatAccount)) && self.vrchat_sign_in.pressed(snap, pages::grown::pressed_at(&ctx)) == pages::vrchat_sign_in::Press::Here {
+            go = None;
+        }
+        if let Some(go) = go {
             match go {
                 pages::Go::FriendWorld { id, name } => {
                     self.friend_world = Some(Box::new(pages::world_detail::State::open(&ctx, snap, &self.ctl, &id, &name)));

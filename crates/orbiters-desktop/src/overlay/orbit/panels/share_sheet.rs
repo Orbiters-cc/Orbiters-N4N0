@@ -788,6 +788,7 @@ mod tests {
             title: title.map(|(k, p)| orbiters_core::explorer::Title { key: k.into(), points: p, name: String::new() }),
             next: next.map(|(k, p)| orbiters_core::explorer::Next { key: k.into(), points: p, name: String::new(), remaining: p - points }),
             titles: Vec::new(),
+            rank: None,
         }
     }
 

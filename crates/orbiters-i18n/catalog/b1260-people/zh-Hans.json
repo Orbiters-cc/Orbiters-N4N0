@@ -23,5 +23,19 @@
   "Friends in this world": "在这个世界的好友",
   "No other open instances right now.": "现在没有其他开放的房间。",
   "Wrote your note about {person}": "写下了你关于 {person} 的备注",
-  "Wrote one of your notes about people": "写下了你关于某人的一条备注"
+  "Wrote one of your notes about people": "写下了你关于某人的一条备注",
+  "Type to find it": "输入以查找",
+  "Show the {count} others": "显示其余 {count} 个",
+  "No channel matches “{typed}”": "没有与“{typed}”匹配的频道",
+  "Pinned": "已固定",
+  "Pinned in Where, on Home": "已固定到主页的“去哪”",
+  "No longer pinned": "已取消固定",
+  "{count} worlds are pinned: unpin one first.": "已固定 {count} 个世界：请先取消一个。",
+  "Pin in Where, on Home": "固定到主页的“去哪”",
+  "Unpin from Where, on Home": "从主页的“去哪”取消固定",
+  "Earned by sharing the first public 3D pictures of a world.": "分享某个世界的首批公开 3D 照片即可获得。",
+  "Latest uploads": "最近上传",
+  "#{place} of {count} explorers": "{count} 位探索者中第 {place} 名",
+  "Your captures on Orbiters could not be read.": "无法读取你在 Orbiters 上的捕捉。",
+  "The 3D captures you upload to Orbiters show up here, the latest first.": "你上传到 Orbiters 的 3D 捕捉会显示在这里，最新的在前。"
 }

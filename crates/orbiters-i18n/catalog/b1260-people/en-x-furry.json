@@ -17,5 +17,19 @@
   "Friends in this world": "Pals in this world",
   "No other open instances right now.": "No other open instances right now, fluffball.",
   "Wrote your note about {person}": "Jotted your paw-note about {person}",
-  "Wrote one of your notes about people": "Jotted one of your paw-notes about pals"
+  "Wrote one of your notes about people": "Jotted one of your paw-notes about pals",
+  "Type to find it": "Type to sniff it out",
+  "Show the {count} others": "Show the {count} others",
+  "No channel matches “{typed}”": "No channel smells like “{typed}”",
+  "Pinned": "Pinned",
+  "Pinned in Where, on Home": "Pinned in Where, in your den",
+  "No longer pinned": "No longer pinned",
+  "{count} worlds are pinned: unpin one first.": "{count} worlds are pinned: let one go first.",
+  "Pin in Where, on Home": "Pin in Where, in your den",
+  "Unpin from Where, on Home": "Unpin from Where, in your den",
+  "Earned by sharing the first public 3D pictures of a world.": "Earned by sharing the first public 3D pictures of a world, clever paws.",
+  "Latest uploads": "Latest uploads",
+  "#{place} of {count} explorers": "#{place} of {count} explorers in the pack",
+  "Your captures on Orbiters could not be read.": "Your captures on Orbiters could not be sniffed out.",
+  "The 3D captures you upload to Orbiters show up here, the latest first.": "The 3D captures you upload to Orbiters curl up here, the freshest first."
 }

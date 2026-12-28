@@ -174,6 +174,14 @@ pub fn any_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(Id::unique("orbiters-popup-open-pass"))).is_some_and(|p| p + 1 >= ctx.cumulative_pass_nr())
 }
 
+/// What opens in place rather than over the page (a field's matches in a form) is a list as far as Escape goes: said every frame it is
+/// open.
+pub fn note_open(ctx: &egui::Context) {
+    // The pass is read first: the context cannot be read while its memory is locked for writing.
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::unique("orbiters-popup-open-pass"), pass));
+}
+
 /// Where a popover (a panel under the button that opened it) is this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Popover {
@@ -360,9 +368,7 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
         return (None, travel.done);
     }
     if open {
-        // The pass is read first: the context cannot be read while its memory is locked for writing.
-        let pass = ctx.cumulative_pass_nr();
-        ctx.data_mut(|d| d.insert_temp(Id::unique("orbiters-popup-open-pass"), pass));
+        note_open(ctx);
     }
     let width = width();
     let screen = ctx.content_rect();

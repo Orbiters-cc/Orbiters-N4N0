@@ -38,7 +38,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     }
 }
 
-fn communities() -> Communities {
+pub(super) fn communities() -> Communities {
     let c = |id: &str, provider: &str, target: &str, name: &str, roles: Vec<GroupRole>| Community { id: id.into(), provider: provider.into(), target_id: target.into(), name: name.into(), icon_url: None, roles };
     let role = |id: &str, name: &str| GroupRole { id: id.into(), name: name.into() };
     Communities {
@@ -57,7 +57,7 @@ fn worlds() -> Vec<World> {
         .collect()
 }
 
-fn channels() -> Channels {
+pub(super) fn channels() -> Channels {
     Channels {
         items: vec![Channel { id: "100000000000000011".into(), name: "announcements".into() }, Channel { id: "100000000000000012".into(), name: "events".into() }, Channel { id: "100000000000000013".into(), name: "invites".into() }],
         roles: vec![DiscordRole { id: "100000000000000021".into(), name: "Event pings".into(), color: None }, DiscordRole { id: "100000000000000022".into(), name: "Members".into(), color: None }],
@@ -72,7 +72,7 @@ fn fill(c: &mut Creator) {
     c.form.set("worldId", json!("wrld_00000000-0000-4000-8000-0000000000w1"));
 }
 
-fn prepare(c: &mut Creator, name: &str) {
+pub(super) fn prepare(c: &mut Creator, name: &str) {
     c.stage(worlds(), Some(channels()));
     match name {
         "events-create-form-errors" => {

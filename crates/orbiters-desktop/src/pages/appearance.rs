@@ -104,11 +104,18 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
     card(ui, 1, looks::THEME, icons::SPARKLE, tr("How everything in the window is drawn"), &mut |ui| changed |= looks::theme_card(ui, &mut state.looks, a));
     // Retro has its colours, letters and ground of its own. The panels beside VRChat's menus keep these ([`looks::needs_look`]), and the
     // window has them back with Normal.
-    let normal = a.theme() == orbiters_core::appearance::WindowTheme::Normal;
-    if normal || orbiters_core::here::HERE.around() {
-        let about = |usual: &'static str| if normal { usual } else { tr(looks::MENUS_ABOUT) };
+    // Pixel art and ASCII are drawn in the person's own colours, ASCII in letters of its own.
+    use orbiters_core::appearance::WindowTheme;
+    let (retro, ascii, around) = (a.theme() == WindowTheme::Retro, a.theme() == WindowTheme::Ascii, orbiters_core::here::HERE.around());
+    if !retro || around {
+        let about = |usual: &'static str| if retro { tr(looks::MENUS_ABOUT) } else { usual };
         card(ui, 2, COLOURS, icons::PALETTE, about(tr("Text stays readable whatever you pick, and green, amber and red keep their meaning")), &mut |ui| changed |= colours(ui, state, a, orbit));
-        card(ui, 3, FONT, icons::TEXT_T, about(tr("Letters a font does not have, Japanese for one, come from the default")), &mut |ui| changed |= font(ui, state, a));
+        if ascii && !around {
+            card(ui, 3, FONT, icons::TEXT_T, tr(looks::ASCII_SIZE_ABOUT), &mut |ui| changed |= size(ui, a));
+        } else {
+            let usual = if ascii { tr(looks::ASCII_MENUS_ABOUT) } else { tr("Letters a font does not have, Japanese for one, come from the default") };
+            card(ui, 3, FONT, icons::TEXT_T, about(usual), &mut |ui| changed |= font(ui, state, a));
+        }
         card(ui, 4, BACKGROUND, icons::IMAGE, about(tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own")), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
     } else {
         card(ui, 3, FONT, icons::TEXT_T, tr(looks::SIZE_ABOUT), &mut |ui| changed |= size(ui, a));

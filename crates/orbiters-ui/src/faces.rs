@@ -47,11 +47,25 @@ fn retro() -> Option<Chosen> {
             let scale = fit(bytes, 0);
             // (Its capitals are lower than the default's: raised by half of what they lack, they stand in the middle of a button.)
             let raise = 0.5 * (CAPITALS - capitals(bytes)? * scale).max(0.0);
-            Some(Chosen { key: RETRO.into(), sans: Sans::Variable(with_lines(bytes, 0, scale, raise)?, 0), scale })
+            Some(Chosen { key: RETRO.into(), sans: Some(Sans::Variable(with_lines(bytes, 0, scale, raise)?, 0)), scale, heads: None })
         }
         // (A computer without one that has weights.)
         _ => Some(Chosen { key: RETRO.into(), ..BUNDLED.iter().find(|b| b.id == "jetbrains-mono")?.load()? }),
     }
+}
+
+/// Before the font chosen in the settings: the Pixel art theme's ([`crate::cells`]), whose headings, buttons and numbers are in a font made
+/// of pixels, and whose sentences stay in the person's.
+pub const PIXELS: &str = "pixels:";
+
+/// Pixelify Sans: variable, with Latin (Polish too) and Cyrillic letters.
+static PIXEL_FACE: &[u8] = include_bytes!("../assets/faces/PixelifySans/PixelifySans.ttf");
+
+fn with_pixels(font: Option<Chosen>, key: &str) -> Option<Chosen> {
+    let scale = fit(PIXEL_FACE, 0);
+    let heads = Some((with_lines(PIXEL_FACE, 0, scale, 0.0)?, scale));
+    let base = font.unwrap_or(Chosen { key: String::new(), sans: None, scale: 1.0, heads: None });
+    Some(Chosen { key: format!("{PIXELS}{key}"), heads, ..base })
 }
 
 /// How an installed font is written in the settings, before its family's name.
@@ -82,8 +96,11 @@ pub(crate) enum Sans {
 #[derive(Clone)]
 pub(crate) struct Chosen {
     pub(crate) key: String,
-    pub(crate) sans: Sans,
+    /// None: the default's.
+    pub(crate) sans: Option<Sans>,
     pub(crate) scale: f32,
+    /// A face of its own for what is set in 600 and above (headings, buttons, numbers), and its scale.
+    pub(crate) heads: Option<(Blob, f32)>,
 }
 
 static CHOSEN: Mutex<Option<Arc<Chosen>>> = Mutex::new(None);
@@ -126,10 +143,16 @@ pub fn choose(key: &str, changed: impl FnOnce() + Send + 'static) {
         }
         *asked = key.to_string();
     }
-    if let Some(family) = key.strip_prefix(INSTALLED) {
-        let (key, family) = (key.to_string(), family.to_string());
+    let (pixels, plain) = key.strip_prefix(PIXELS).map_or((false, key), |rest| (true, rest));
+    let dressed = move |font: Option<Chosen>, plain: &str| if pixels { with_pixels(font, plain) } else { font };
+    if let Some(family) = plain.strip_prefix(INSTALLED) {
+        if pixels {
+            // (The headings at once, and the rest once it is read.)
+            set(with_pixels(None, ""));
+        }
+        let (key, plain, family) = (key.to_string(), plain.to_string(), family.to_string());
         let read = move || {
-            let font = installed().iter().find(|f| f.family == family).and_then(|f| f.load(&key));
+            let font = dressed(installed().iter().find(|f| f.family == family).and_then(|f| f.load(&plain)), &plain);
             if *ASKED.lock().unwrap_or_else(|e| e.into_inner()) == key {
                 set(font);
                 changed();
@@ -140,7 +163,7 @@ pub fn choose(key: &str, changed: impl FnOnce() + Send + 'static) {
         set(retro());
         changed();
     } else {
-        set(BUNDLED.iter().find(|b| b.id == key).and_then(Bundled::load));
+        set(dressed(BUNDLED.iter().find(|b| b.id == plain).and_then(Bundled::load), plain));
         changed();
     }
 }
@@ -155,7 +178,9 @@ pub fn in_face<R>(id: &str, f: impl FnOnce() -> R) -> R {
     if id == RETRO {
         return in_chosen(retro(), f);
     }
-    in_chosen(BUNDLED.iter().find(|b| b.id == id).and_then(Bundled::load), f)
+    let (pixels, plain) = id.strip_prefix(PIXELS).map_or((false, id), |rest| (true, rest));
+    let font = BUNDLED.iter().find(|b| b.id == plain).and_then(Bundled::load);
+    in_chosen(if pixels { with_pixels(font, plain) } else { font }, f)
 }
 
 fn in_chosen<R>(font: Option<Chosen>, f: impl FnOnce() -> R) -> R {
@@ -172,7 +197,7 @@ fn in_chosen<R>(font: Option<Chosen>, f: impl FnOnce() -> R) -> R {
 impl Bundled {
     fn load(&self) -> Option<Chosen> {
         let scale = fit(self.bytes, 0);
-        Some(Chosen { key: self.id.into(), sans: Sans::Variable(with_lines(self.bytes, 0, scale, 0.0)?, 0), scale })
+        Some(Chosen { key: self.id.into(), sans: Some(Sans::Variable(with_lines(self.bytes, 0, scale, 0.0)?, 0)), scale, heads: None })
     }
 
     /// Its file, for a specimen of it.
@@ -204,7 +229,7 @@ impl Installed {
         } else {
             Sans::Static([lined(regular)?, lined(self.nearest(500)?)?, lined(self.nearest(600)?)?, lined(self.nearest(700)?)?])
         };
-        Some(Chosen { key: key.into(), sans, scale })
+        Some(Chosen { key: key.into(), sans: Some(sans), scale, heads: None })
     }
 }
 
@@ -369,6 +394,13 @@ pub fn own_specimen(text: &str, px: f32) -> Option<egui::ColorImage> {
     crate::fonts::default_sizes(|bytes, index| specimen(bytes, index, text, px))
 }
 
+/// The outline of `glyph` at `size`, its origin at `x`, `y`.
+pub(crate) fn outline(font: &FontRef<'_>, glyph: skrifa::GlyphId, size: Size, x: f32, y: f32) -> Option<tiny_skia::Path> {
+    let mut pen = Pen { path: tiny_skia::PathBuilder::new(), x, y };
+    font.outline_glyphs().get(glyph)?.draw(skrifa::outline::DrawSettings::unhinted(size, LocationRef::default()), &mut pen).ok()?;
+    pen.path.finish()
+}
+
 struct Pen {
     path: tiny_skia::PathBuilder,
     x: f32,
@@ -413,13 +445,22 @@ mod tests {
         assert_eq!(BUNDLED.iter().map(|b| b.id).collect::<std::collections::HashSet<_>>().len(), BUNDLED.len());
     }
 
+    /// The Pixel art theme's headings are in the interface's languages: a letter it lacked would stand among them in another face.
+    #[test]
+    fn the_pixel_font_has_every_language_s_letters() {
+        let font = FontRef::from_index(PIXEL_FACE, 0).unwrap();
+        for c in "ABCXYZabcxyz0123456789ÀÂÆÇÉÈÊËÎÏÔŒÙÛÜàâæçéèêëîïôœùûüÁÍÑÓÚáíñóú¿¡ÃÕãõÄÖäößĄĆĘŁŃŚŹŻąćęłńśźżАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя.,:;!?%&+-/()".chars() {
+            assert!(font.charmap().map(c).is_some_and(|g| g.to_u32() != 0), "no {c}");
+        }
+    }
+
     #[test]
     fn a_chosen_font_has_the_default_s_lines_and_is_no_wider() {
         for b in &BUNDLED {
             let chosen = b.load().expect(b.name);
             assert!(specimen(b.bytes, 0, "Your world, in your words.", 40.0).is_some_and(|i| i.size[0] > 200), "{}", b.name);
             assert!((0.8..=1.15).contains(&chosen.scale), "{} {}", b.name, chosen.scale);
-            let Sans::Variable(blob, 0) = &chosen.sans else { panic!("{} is variable", b.name) };
+            let Some(Sans::Variable(blob, 0)) = &chosen.sans else { panic!("{} is variable", b.name) };
             let font = FontRef::from_index(blob.as_ref().as_ref(), 0).expect(b.name);
             let m = font.metrics(Size::new(100.0 * chosen.scale), LocationRef::default());
             assert!((m.ascent - LINE.0 * 100.0).abs() < 0.2 && (m.descent + LINE.1 * 100.0).abs() < 0.2 && m.leading == 0.0, "{}: {m:?}", b.name);
@@ -477,7 +518,7 @@ mod tests {
         let found = installed_in(std::slice::from_ref(&dir));
         assert_eq!(found.len(), 2, "{:?}", found.iter().map(|f| &f.family).collect::<Vec<_>>());
         let font = found[1].load("installed:x").expect("it loads");
-        assert!(matches!(font.sans, Sans::Variable(..)) && font.key == "installed:x");
+        assert!(matches!(font.sans, Some(Sans::Variable(..))) && font.key == "installed:x");
         std::fs::remove_dir_all(&dir).ok();
         assert!(installed_in(&[dir]).is_empty(), "a folder that is not there");
     }

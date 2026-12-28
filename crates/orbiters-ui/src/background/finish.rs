@@ -56,7 +56,7 @@ pub(super) fn make(device: &wgpu::Device, made: &mut std::collections::HashMap<&
 }
 
 /// The characters' atlas and which of them follow an edge, drawn once per process.
-pub(super) fn letters() -> &'static made::Letters {
+pub(in crate::background) fn letters() -> &'static made::Letters {
     static LETTERS: OnceLock<made::Letters> = OnceLock::new();
     LETTERS.get_or_init(made::letters)
 }

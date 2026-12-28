@@ -130,6 +130,10 @@ pub enum WindowTheme {
     Normal,
     /// N4N0's one-colour terminal, as the panels around VRChat's menus have it ([`crate::settings::MenuLook::Retro`]).
     Retro,
+    /// Big square pixels, in the person's own colours (batch 1260).
+    PixelArt,
+    /// Characters, in the person's own colours.
+    Ascii,
 }
 
 /// The corners of what the window draws, by the website's ids (`CornerStylePicker.jsx`). The window's own have been the
@@ -345,8 +349,13 @@ impl AppearanceSettings {
         self.theme.unwrap_or_default()
     }
 
+    /// The one chosen; the theme's until then.
     pub fn background_style(&self) -> BackgroundStyle {
-        self.background_style.unwrap_or_default()
+        self.background_style.unwrap_or(match self.theme() {
+            WindowTheme::PixelArt => BackgroundStyle::PixelArt,
+            WindowTheme::Ascii => BackgroundStyle::Ascii,
+            WindowTheme::Normal | WindowTheme::Retro => BackgroundStyle::Normal,
+        })
     }
 
     pub fn retro_color(&self) -> [u8; 3] {
@@ -443,6 +452,9 @@ mod tests {
         assert_eq!(dropped.len(), 1, "only the size it does not know: {dropped:?}");
         let styled = AppearanceSettings { background_style: Some(BackgroundStyle::Ascii), ..Default::default() };
         assert!(!styled.is_orbiters());
+        // Until one is chosen it is the theme's; one that was chosen stays, whatever the theme.
+        let themed = |style| AppearanceSettings { theme: Some(WindowTheme::PixelArt), background_style: style, ..Default::default() }.background_style();
+        assert_eq!((themed(None), themed(Some(BackgroundStyle::Normal))), (BackgroundStyle::PixelArt, BackgroundStyle::Normal));
         a.reset();
         assert!(a.is_orbiters() && a.custom.rain);
     }

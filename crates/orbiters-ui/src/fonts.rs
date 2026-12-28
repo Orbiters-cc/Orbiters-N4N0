@@ -44,6 +44,17 @@ pub fn family(weight: f32) -> FontFamily {
     families()[i].clone()
 }
 
+/// [`family`] without the Pixel art theme's own letters, whose digits run together when small. The same as it in any other theme.
+pub(crate) fn family_without_heads(weight: f32) -> FontFamily {
+    static FAMILIES: OnceLock<[FontFamily; 2]> = OnceLock::new();
+    let [semibold, bold] = FAMILIES.get_or_init(|| [FontFamily::Name("p600".into()), FontFamily::Name("p700".into())]);
+    match family(weight) {
+        f if f == families()[2] => semibold.clone(),
+        f if f == families()[3] => bold.clone(),
+        f => f,
+    }
+}
+
 pub fn icons() -> FontFamily {
     static ICONS: OnceLock<FontFamily> = OnceLock::new();
     ICONS.get_or_init(|| FontFamily::Name("icons".into())).clone()
@@ -153,7 +164,7 @@ pub fn install(ctx: &egui::Context) {
     let found = found();
     // The font chosen in Settings stands first; what it lacks comes from the default, then as ever.
     let chosen = crate::faces::chosen();
-    let chosen_varies = matches!(chosen.as_deref().map(|c| &c.sans), Some(crate::faces::Sans::Variable(..)));
+    let chosen_varies = matches!(chosen.as_deref().and_then(|c| c.sans.as_ref()), Some(crate::faces::Sans::Variable(..)));
     VARIABLE.store(chosen_varies || matches!(found.sans, Some(Sans::Variable(_))), Ordering::Relaxed);
     for (i, w) in WEIGHTS.iter().enumerate() {
         let name = format!("ui-{w}");
@@ -168,9 +179,16 @@ pub fn install(ctx: &egui::Context) {
             None => None,
         };
         let mut list = Vec::new();
-        if let Some(c) = &chosen {
+        if let Some((heads, scale)) = chosen.as_ref().and_then(|c| c.heads.as_ref()).filter(|_| *w >= 600) {
+            let name = format!("heads-{w}");
+            let coords = VariationCoords::new([(b"wght", *w as f32)]);
+            defs.font_data.insert(name.clone(), FontData::from_blob(heads.clone(), 0).tweak(FontTweak { coords, scale: *scale, ..Default::default() }).into());
+            list.push(name);
+        }
+        let heads = list.len();
+        if let Some((c, sans)) = chosen.as_ref().and_then(|c| Some((c, c.sans.as_ref()?))) {
             let tweak = FontTweak { scale: c.scale, ..Default::default() };
-            let data = match &c.sans {
+            let data = match sans {
                 crate::faces::Sans::Variable(b, index) => {
                     FontData::from_blob(b.clone(), *index).tweak(FontTweak { coords: VariationCoords::new([(b"wght", *w as f32)]), ..tweak })
                 }
@@ -192,6 +210,9 @@ pub fn install(ctx: &egui::Context) {
         }
         list.push("phosphor".into());
         list.extend(fallback_text.iter().cloned());
+        if *w >= 600 {
+            defs.families.insert(family_without_heads(*w as f32), list[heads..].to_vec());
+        }
         defs.families.insert(families()[i].clone(), list);
     }
 

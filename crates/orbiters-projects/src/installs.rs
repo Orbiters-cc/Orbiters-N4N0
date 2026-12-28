@@ -245,7 +245,7 @@ fn undo(path: &Path, file: &Path, record: &Record) -> std::io::Result<Vec<String
 }
 
 /// The version the package in the folder `at` says it is.
-fn version_in(at: &Path) -> Option<String> {
+pub(crate) fn version_in(at: &Path) -> Option<String> {
     let bytes = std::fs::read(at.join("package.json")).ok()?;
     let package: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     package["version"].as_str().map(str::to_owned)

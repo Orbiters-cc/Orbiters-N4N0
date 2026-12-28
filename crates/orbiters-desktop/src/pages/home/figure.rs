@@ -6,6 +6,7 @@
 //! the content would have too little room, Home is as it is without one.
 
 use super::super::Cx;
+use super::own::{self, Kind};
 use crate::home_character::view::{Ground, Lane};
 use crate::home_character::Host;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
@@ -135,17 +136,64 @@ fn is_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(gallery_id())).unwrap_or(false)
 }
 
-/// Under its feet: the animation's name, and the button that offers the others. Returns the button's place.
-pub fn controls(ui: &mut Ui, cx: &Cx, host: &Host, lane: Lane, shown: f32) -> Rect {
+/// What stands under its feet to press.
+pub struct Buttons {
+    pub change: Rect,
+    /// Beside it, where the animation that plays has something a person can make theirs.
+    pub own: Option<(Kind, Rect)>,
+}
+
+/// One of them: its icon, and its words where there is room for them. Whether it was pressed.
+fn chip(ui: &Ui, rect: Rect, id: &str, glyph: &str, words: Option<&Txt>, on: bool) -> (egui::Response, bool) {
+    let ctx = ui.ctx();
+    let p = ui.painter();
+    let resp = ui.interact(rect, Id::unique(id), Sense::click());
+    let hover = anim::toggle(ctx, resp.id.with("hover"), resp.hovered() || on, Spring::SNAPPY).clamp(0.0, 1.0);
+    let r = Rect::from_center_size(rect.center(), rect.size() * orbiters_ui::morph::bounce(ctx, rect));
+    let ink = theme::mix(theme::fg_2(), theme::fg(), hover);
+    p.rect_filled(r, theme::radius(13.0), theme::mix(theme::alpha(theme::control(), 0.82), theme::ink_600(), hover));
+    match words {
+        Some(words) => {
+            widgets::icon(p, pos2(r.left() + 16.0, r.center().y), glyph, 13.5, ink);
+            widgets::text_truncated(p, pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &words.clone().color(ink), r.width() - 38.0);
+        }
+        None => {
+            widgets::icon(p, r.center(), glyph, 13.5, ink);
+        }
+    }
+    let pressed = widgets::activated(&resp);
+    (resp.on_hover_cursor(CursorIcon::PointingHand), pressed)
+}
+
+/// How wide "Change animation" is, and the button beside it (with its words where both fit in `most`, else its icon alone).
+fn widths(change: f32, own: Option<f32>, most: f32) -> (f32, Option<(f32, bool)>) {
+    let change = change + 42.0;
+    match own {
+        None => (change.min(most), None),
+        Some(own) if change + BETWEEN + own + 40.0 <= most => (change, Some((own + 40.0, true))),
+        Some(_) => (change.min(most - BETWEEN - ICON_ALONE), Some((ICON_ALONE, false))),
+    }
+}
+
+/// Between the two, and one with its icon alone.
+const BETWEEN: f32 = 6.0;
+const ICON_ALONE: f32 = 32.0;
+
+/// Under its feet: the animation's name, the button that offers the others, and where the animation shows something a person can
+/// make theirs (a drawing, a model), the button for that.
+pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, lane: Lane, shown: f32) -> Buttons {
     let ctx = ui.ctx().clone();
-    let name = name(host.playing(&cx.snap.settings.home));
+    let playing = host.playing(&cx.snap.settings.home);
+    let (name, kind) = (name(playing), Kind::of(playing));
     let label = tr(CHANGE);
     let mid = (lane.left + lane.right) * 0.5;
-    let most = lane.right - lane.left - 8.0;
-    let txt = Txt::new(label, 12.5).weight(weight::MEDIUM);
-    let wide = (widgets::text_size(ui, &txt).x + 42.0).min(most);
-    let chip = Rect::from_center_size(pos2(mid, lane.floor + 39.0), vec2(wide, 26.0));
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(chip).id_salt("home-figure"));
+    let most = lane.right - lane.left - 6.0;
+    let txt = |words: &str| Txt::new(words, 12.5).weight(weight::MEDIUM);
+    let (words, more) = (txt(label), kind.map(|k| txt(k.words().0)));
+    let (wide, beside) = widths(widgets::text_size(ui, &words).x, more.as_ref().map(|t| widgets::text_size(ui, t).x), most);
+    let whole = Rect::from_center_size(pos2(mid, lane.floor + 39.0), vec2(wide + beside.map_or(0.0, |b| BETWEEN + b.0), 26.0));
+    let change = Rect::from_min_size(whole.min, vec2(wide, 26.0));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(whole).id_salt("home-figure"));
     ui.multiply_opacity(shown);
     let p = ui.painter().clone();
     // The name stands on whatever the feet and the background are: a soft shadow under it, no box.
@@ -156,18 +204,26 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &Host, lane: Lane, shown: f32) -> Re
         paint::shadow(&p, Rect::from_center_size(at, vec2(w, 10.0)), 5.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.55));
     }
     widgets::text_truncated(&p, at, Align2::CENTER_CENTER, &title, most);
-    let resp = ui.interact(chip, Id::unique("home-change-animation"), Sense::click());
-    widgets::note_control(&ctx, label, chip, true);
-    let hover = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered() || is_open(&ctx), Spring::SNAPPY).clamp(0.0, 1.0);
-    let r = Rect::from_center_size(chip.center(), chip.size() * orbiters_ui::morph::bounce(&ctx, chip));
-    p.rect_filled(r, theme::radius(13.0), theme::mix(theme::alpha(theme::control(), 0.82), theme::ink_600(), hover));
-    widgets::icon(&p, pos2(r.left() + 16.0, r.center().y), icons::FILM_STRIP, 13.5, theme::mix(theme::fg_2(), theme::fg(), hover));
-    widgets::text_truncated(&p, pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &txt.color(theme::mix(theme::fg_2(), theme::fg(), hover)), r.width() - 40.0);
-    if widgets::activated(&resp) {
+    widgets::note_control(&ctx, label, change, true);
+    if chip(&ui, change, "home-change-animation", icons::FILM_STRIP, Some(&words), is_open(&ctx)).1 {
         open(&ctx, !is_open(&ctx));
     }
-    resp.on_hover_cursor(CursorIcon::PointingHand);
-    chip
+    let own = kind.zip(beside).map(|(kind, (wide, with_words))| {
+        let rect = Rect::from_min_size(pos2(change.right() + BETWEEN, whole.top()), vec2(wide, 26.0));
+        let full = kind.words().1;
+        widgets::note_control(&ctx, full, rect, true);
+        let (resp, pressed) = chip(&ui, rect, "home-own-choice", kind.glyph(), more.as_ref().filter(|_| with_words), own.is_open());
+        if pressed && own.is_open() {
+            own.close(host);
+        } else if pressed {
+            own.open(kind, host);
+        }
+        if !own.is_open() {
+            resp.on_hover_text(full);
+        }
+        (kind, rect)
+    });
+    Buttons { change, own }
 }
 
 const PAD: f32 = 20.0;
@@ -506,6 +562,15 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    /// The second button has its words where both fit, else its icon alone; both stay in the lane.
+    #[test]
+    fn two_buttons_fit_under_the_feet() {
+        assert_eq!(widths(104.0, None, 226.0), (146.0, None));
+        assert_eq!(widths(104.0, Some(31.0), 226.0), (146.0, Some((71.0, true))));
+        assert_eq!(widths(130.0, Some(50.0), 226.0), (172.0, Some((ICON_ALONE, false))));
+        assert_eq!(widths(300.0, Some(50.0), 180.0), (142.0, Some((ICON_ALONE, false))));
     }
 
     /// The gallery's cards fit the panel at every size it is shown at, all at once where there is room, and the arrow keys go

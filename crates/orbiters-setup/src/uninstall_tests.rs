@@ -150,6 +150,7 @@ impl Account {
         for f in [
             "Desktop/cache/thumbs/a.png",
             "Desktop/Backgrounds/mine.png",
+            "Desktop/Home/drawing.json",
             "Desktop/updates/OrbitersSetup-9.9.9.exe",
             "Models/asr/model.onnx",
             "vrchat-session.bin",
@@ -279,6 +280,7 @@ fn each_choice_removes_its_own_part_only() {
         assert_eq!(!account.there(shared.join("vrchat-session.bin")), choices.settings, "{name}: sign-in");
         assert_eq!(!account.there(shared.join("other-tools-backups/vrcx-first-2026-12-23.sqlite3")), choices.settings, "{name}: other tools' copies");
         assert_eq!(!account.there(shared.join("Desktop/Backgrounds/mine.png")), choices.settings, "{name}: background");
+        assert_eq!(!account.there(shared.join("Desktop/Home/drawing.json")), choices.settings, "{name}: drawn on Home");
         assert_eq!(!account.there(shared.join("Desktop/cache/thumbs/a.png")), choices.caches, "{name}: cache");
         assert_eq!(!account.there(shared.join("world-thumbnails")), choices.caches, "{name}: thumbnails");
         assert_eq!(!account.there(shared.join("Models/asr/model.onnx")), choices.models, "{name}: models");

@@ -256,6 +256,12 @@ pub fn backgrounds_dir() -> PathBuf {
     local_data_root().join("Desktop").join("Backgrounds")
 }
 
+/// What the person drew and brought for their avatar on Home (its drawing on the glass, the model it holds): theirs, on this
+/// computer alone.
+pub fn home_dir() -> PathBuf {
+    local_data_root().join("Desktop").join("Home")
+}
+
 /// Speech models N4N0 downloads when the person asks for them.
 pub fn models_dir() -> PathBuf {
     local_data_root().join("Models")

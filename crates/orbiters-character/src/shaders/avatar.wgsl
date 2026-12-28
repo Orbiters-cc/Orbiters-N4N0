@@ -114,6 +114,32 @@ fn fs_shadow(v: V) {
     }
 }
 
+// A broad window above, a darker strip along the horizon and the page
+// reflected below it. The bands blur with roughness. Metal returns the
+// colour of the surface in the reflection, with almost no diffuse light.
+fn highlights(s: Surf, v: vec3<f32>, nv: f32, gloss: f32, refl: f32, spec: f32) -> vec3<f32> {
+    let f0 = mix(vec3<f32>(0.04 * gloss), s.albedo, s.metal);
+    let r = reflect(-v, s.n);
+    let blur = s.rough * s.rough;
+    let sky = smoothstep(0.06 - blur, 0.24 + blur, r.y);
+    let floor_light = 1.0 - smoothstep(-0.45 - blur, -0.15 + blur, r.y);
+    let panel = smoothstep(0.45 - blur, 0.66 + blur, abs(r.x));
+    let env = g.above.rgb * (sky * 1.8) + g.below.rgb * floor_light + g.around.rgb * (0.18 + panel);
+    let fresnel = mix(f0, vec3<f32>(max(s.metal, gloss)), pow(1.0 - nv, 5.0));
+    let reflected = env * fresnel * refl * (1.0 - 0.65 * s.rough);
+    return reflected + g.key.rgb * ggx(s.n, v, g.key_dir.xyz, max(0.23, s.rough), f0) * spec * max(gloss, s.metal);
+}
+
+fn avatar_light(s: Surf, world: vec3<f32>, geo: vec3<f32>, v: vec3<f32>, nv: f32, gloss: f32, refl: f32, spec: f32) -> vec3<f32> {
+    let sh = mix(1.0, shadow_at(world, geo), g.key_dir.w);
+    let wrap = saturate((dot(s.n, g.key_dir.xyz) + 0.18) / 1.18);
+    let low = mix(0.62, 1.0, smoothstep(0.0, 0.45, world.y / g.root.w));
+    let diffuse = (ambient(s.n) + g.around.rgb * 0.2 * nv) * low + g.key.rgb * (wrap * sh / 3.14159);
+    let f0 = mix(vec3<f32>(0.04 * gloss), s.albedo, s.metal);
+    let rim = edges(s, world, v, nv, f0 * spec);
+    return diffuse * s.albedo * (1.0 - s.metal) + rim + highlights(s, v, nv, gloss, refl, spec) * sh;
+}
+
 @fragment
 fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let s = skins[v.inst];
@@ -142,15 +168,17 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         }
     }
     let with_ms = material.look.w > 0.5;
-    let smoothness = material.look.y * select(1.0, ms.g, with_ms);
     // Wet, it shines whatever it is made of.
-    surf.rough = mix(clamp(mix(0.88, 0.12, smoothness), 0.12, 1.0), 0.22, s.rim.w);
-    surf.metal = material.look.x * select(1.0, ms.r, with_ms) * 0.7;
+    let smoothness = max(material.look.y * select(1.0, ms.g, with_ms), s.rim.w * 0.87);
+    surf.rough = clamp(mix(0.88, 0.12, smoothness), 0.12, 1.0);
+    surf.metal = saturate(material.look.x * select(1.0, ms.r, with_ms));
+    let reflection = select(1.0, ms.b, with_ms);
+    let specular = select(1.0, ms.a, with_ms);
     let nv = saturate(dot(surf.n, view));
     let mode = material.params.w;
     var c: vec3<f32>;
     if (mode < 0.5) {
-        c = lit(surf, v.world, n0);
+        c = avatar_light(surf, v.world, n0, view, nv, smoothness, reflection, specular);
     } else if (mode > 2.5) {
         c = surf.albedo;
     } else {
@@ -167,12 +195,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         matte.rough = 0.9;
         matte.metal = 0.0;
         c += edges(matte, v.world, view, nv, vec3<f32>(0.03)) * 0.7;
-        if (s.rim.w > 0.001) {
-            c += g.key.rgb * ggx(surf.n, view, g.key_dir.xyz, surf.rough, vec3<f32>(0.04)) * s.rim.w;
-        }
-        if (mode < 1.5 && smoothness > 0.001) {
-            c += g.key.rgb * ggx(surf.n, view, g.key_dir.xyz, surf.rough, mix(vec3<f32>(0.04), surf.albedo, surf.metal)) * 0.6;
-        }
+        c = c * (1.0 - surf.metal) + highlights(surf, view, nv, smoothness, reflection, specular);
     }
     c += material.emission.rgb * select(vec3<f32>(1.0), glow, material.emission.w > 0.5);
     c = mix(c, s.fill.rgb, s.fill.w);

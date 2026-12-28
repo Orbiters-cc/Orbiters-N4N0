@@ -844,6 +844,10 @@ fn apply(obj: &mut Obj, path: &str, value: &Value, reference: Option<Ref>) {
                 r.materials[i] = reference.map_or(MatSource::None, mat_source);
             } else if path == "m_Mesh" {
                 r.mesh = mesh_source(reference);
+            } else if path == "m_BlendShapeWeights.Array.size" {
+                if let Some(n) = value.as_i64().filter(|n| (0..=8192).contains(n)) {
+                    r.blend_weights.resize(n as usize, 0.0);
+                }
             } else if let Some(i) = array_index(path, "m_BlendShapeWeights").filter(|i| *i < 8192) {
                 if r.blend_weights.len() <= i {
                     r.blend_weights.resize(i + 1, 0.0);

@@ -5,9 +5,12 @@ pub use crate::scene::Limits;
 mod cache;
 mod components;
 mod fx;
+mod expressions;
+mod large_mesh;
 mod mesh;
 mod pictures;
 mod rig;
+pub(crate) mod surface;
 use crate::scene::{
     self, build,
     prefab::{self, Graph, Loader, Obj},
@@ -102,7 +105,7 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
         })
         .collect();
     components.sort_by_key(|x| x.0);
-    rig::humanoid(&mut c, &mut rig, &components, &mut loader)?;
+    rig::humanoid(&mut c, &mut rig, &components, &graph, &descriptor, &mut loader)?;
     rig::attach(&mut c, &mut rig, &mut components)?;
     components::read(&mut c, &rig, &components, &descriptor);
     mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader)?;

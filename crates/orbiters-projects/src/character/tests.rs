@@ -33,10 +33,15 @@ fn fixture() -> (tempfile::TempDir, Source) {
         let parent = [0, 200, 201, 202, 202, 202, 201, 201, 200, 208, 209, 200, 200, 200][i];
         let active = usize::from(i != 11);
         let tag = if i == 12 { "EditorOnly" } else { "Untagged" };
-        text+=&format!("--- !u!1 &{go}\nGameObject:\n  m_Name: {name}\n  m_IsActive: {active}\n  m_TagString: {tag}\n--- !u!4 &{t}\nTransform:\n  m_GameObject: {{fileID: {go}}}\n  m_Father: {{fileID: {parent}}}\n");
+        text += &format!(
+            "--- !u!1 &{go}\nGameObject:\n  m_Name: {name}\n  m_IsActive: {active}\n  m_TagString: {tag}\n--- !u!4 &{t}\nTransform:\n  m_GameObject: {{fileID: {go}}}\n  m_Father: {{fileID: {parent}}}\n"
+        );
         if i >= 10 {
             let enabled = usize::from(i != 13);
-            text+=&format!("--- !u!137 &{}\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: {go}}}\n  m_Enabled: {enabled}\n  m_Mesh: {{fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}}\n  m_Materials:\n  - {{fileID: 10303, guid: 0000000000000000f000000000000000, type: 0}}\n",300+i);
+            text += &format!(
+                "--- !u!137 &{}\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: {go}}}\n  m_Enabled: {enabled}\n  m_Mesh: {{fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}}\n  m_Materials:\n  - {{fileID: 10303, guid: 0000000000000000f000000000000000, type: 0}}\n",
+                300 + i
+            );
         }
     }
     text += r#"--- !u!114 &501
@@ -279,4 +284,225 @@ PrefabInstance:
     let c = load(&s, &Limits { max_prefab_instances: 0, ..Limits::default() }).unwrap();
     assert_eq!(c.meshes.len(), 1);
     assert!(!c.left_out.iter().any(|s| s.contains("55555555")));
+}
+
+fn material_fixture(shader: &str, properties: &str) -> (tempfile::TempDir, Source) {
+    let (d, s) = fixture();
+    let dir = s.project.join("Assets");
+    let file = dir.join("Model.prefab");
+    fs::write(&file, fs::read_to_string(&file).unwrap().replace("0000000000000000f000000000000000", "22222222222222222222222222222222")).unwrap();
+    for (name, guid) in [("Surface.asset", "2"), ("Style.shader", "3"), ("Masks.png", "4")] {
+        fs::write(dir.join(format!("{name}.meta")), format!("guid: {}\n", guid.repeat(32))).unwrap();
+    }
+    fs::write(dir.join("Style.shader"), format!("Shader \"{shader}\" {{ }}")).unwrap();
+    fs::write(dir.join("Surface.asset"),format!("--- !u!21 &10303\nMaterial:\n  m_Name: Surface\n  m_Shader: {{fileID: 4800000, guid: 33333333333333333333333333333333}}\n  m_SavedProperties:\n{properties}\n")).unwrap();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 72, 255, 190])).save(dir.join("Masks.png")).unwrap();
+    (d, s)
+}
+
+#[test]
+fn packed_surface_uses_selected_channels_and_masks() {
+    let (_dir, s) = material_fixture(
+        "Hidden/Locked/.poiyomi/Poiyomi Toon/123",
+        r#"    m_TexEnvs:
+    - _MochieMetallicMaps:
+        m_Texture: {fileID: 2800000, guid: 44444444444444444444444444444444}
+    m_Floats:
+    - _MochieBRDF: 1
+    - _MochieMetallicMultiplier: 1
+    - _MochieRoughnessMultiplier: 1
+    - _MochieMetallicMapsMetallicChannel: 3
+    - _MochieMetallicMapsSpecularMaskChannel: 0
+    - _MochieRoughnessMapInvert: 1"#,
+    );
+    let c = load(&s, &Limits::default()).unwrap();
+    let pic = &c.pictures[c.materials[0].surface_picture.expect("packed map")];
+    assert!(pic.linear);
+    assert_eq!(image::load_from_memory(&pic.data).unwrap().to_rgba8().get_pixel(0, 0).0, [190, 183, 255, 0]);
+}
+#[test]
+fn no_surface_properties_means_matte() {
+    let (_dir, s) = material_fixture("Custom/Plain", "    m_Floats: []");
+    let c = load(&s, &Limits::default()).unwrap();
+    assert_eq!(c.materials[0].smoothness, 0.);
+}
+#[test]
+fn namespaces_sided_names_and_fingers() {
+    let (_dir, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("LeftUpperArm", "J_Bip_L_UpperArm")
+        .replace("RightUpperArm", "DEF-upper_arm.R")
+        .replace("LeftUpperLeg", "mixamorig:LeftUpLeg")
+        .replace("RightUpperLeg", "Bip001 R Thigh")
+        .replace("Hidden", "LeftHandPinky2");
+    fs::write(&file, text).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    assert!(c.bone(HumanBone::FingerL(4, 1)).is_some());
+}
+
+#[test]
+fn a_large_text_mesh_reads_only_the_requested_deltas() {
+    let (_dir, s) = fixture();
+    let dir = s.project.join("Assets");
+    let file = dir.join("Model.prefab");
+    fs::write(
+        &file,
+        fs::read_to_string(&file).unwrap().replace("10202, guid: 0000000000000000e000000000000000", "4300000, guid: 55555555555555555555555555555555"),
+    )
+    .unwrap();
+    fs::write(dir.join("Tri.asset.meta"), "guid: 55555555555555555555555555555555\n").unwrap();
+    let deltas = "    - vertex: {x: 2, y: 1, z: -1}\n      normal: {x: 0, y: 0, z: 0}\n      tangent: {x: 0, y: 0, z: 0}\n      index: 1\n".repeat(300);
+    let text = r#"%YAML 1.1
+--- !u!43 &4300000
+Mesh:
+  m_Name: Tri
+  m_SubMeshes:
+  - firstByte: 0
+    indexCount: 3
+  m_Shapes:
+    vertices:
+DELTAS    shapes:
+    - firstVertex: 0
+      vertexCount: 299
+    - firstVertex: 299
+      vertexCount: 1
+    channels:
+    - name: Unused
+      frameIndex: 0
+      frameCount: 1
+    - name: Blink
+      frameIndex: 1
+      frameCount: 1
+  m_IndexBuffer: 000001000200
+  m_VertexData:
+    m_VertexCount: 3
+    m_Channels:
+    - stream: 0
+      offset: 0
+      format: 0
+      dimension: 3
+    m_DataSize: 36
+    _typelessdata: 000000000000000000000000000080400000000000000000000000000000803f00000000
+"#
+    .replace("DELTAS", &deltas);
+    fs::write(dir.join("Tri.asset"), text).unwrap();
+    let c = load(&s, &Limits { max_yaml_bytes: 8192, ..Default::default() }).unwrap();
+    assert_eq!(c.meshes[0].shapes.len(), 1);
+    assert!(c.meshes[0].shapes[0].offsets.iter().any(|&(i, d, _)| i == 1 && d == Vec3::new(2., 1., -1.)));
+}
+
+#[test]
+fn unlinked_garment_follows_matching_leg_and_hip_chain() {
+    let (_dir, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let text = fs::read_to_string(&file).unwrap().replace("  mergeTarget:\n    referencePath: Hips", "  unused: 1").replace(
+        "m_Name: Head\n  m_IsActive: 1\n  m_TagString: Untagged\n--- !u!4 &210",
+        "m_Name: LeftUpperLeg\n  m_IsActive: 1\n  m_TagString: Untagged\n--- !u!4 &210",
+    );
+    let text =
+        text.replace("m_GameObject: {fileID: 110}\n  m_Enabled", "m_GameObject: {fileID: 110}\n  m_Bones:\n  - {fileID: 209}\n  - {fileID: 210}\n  m_Enabled");
+    let text = text
+        + "--- !u!137 &399\nSkinnedMeshRenderer:\n  m_GameObject: {fileID: 100}\n  m_Enabled: 1\n  m_Bones:\n  - {fileID: 201}\n  - {fileID: 206}\n  - {fileID: 207}\n";
+    fs::write(&file, text).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    assert_eq!(c.meshes[0].skin_bones, [c.bone(HumanBone::UpperLegL).unwrap()]);
+}
+
+#[test]
+fn switched_off_reflections_ignore_saved_gloss_and_masks() {
+    for (shader, toggle) in [("Hidden/Locked/.poiyomi/Poiyomi Toon/123", "_MochieBRDF"), ("lilToon", "_UseReflection")] {
+        let (_dir, s) = material_fixture(
+            shader,
+            &format!(
+                r#"    m_TexEnvs:
+    - _MetallicGlossMap:
+        m_Texture: {{fileID: 2800000, guid: 44444444444444444444444444444444}}
+    m_Floats:
+    - {toggle}: 0
+    - _MochieMetallicMultiplier: 1
+    - _MochieRoughnessMultiplier: 1
+    - _Metallic: 1
+    - _Smoothness: 1"#
+            ),
+        );
+        let c = load(&s, &Limits::default()).unwrap();
+        let m = &c.materials[0];
+        assert_eq!((m.metallic, m.smoothness, m.surface_picture), (0., 0., None));
+    }
+}
+
+#[test]
+fn standard_uses_red_and_scaled_alpha_from_the_same_texture() {
+    let (_dir, s) = material_fixture(
+        "Standard",
+        r#"    m_TexEnvs:
+    - _MetallicGlossMap:
+        m_Texture: {fileID: 2800000, guid: 44444444444444444444444444444444}
+    m_Floats:
+    - _GlossMapScale: 0.5
+    - _Metallic: 1"#,
+    );
+    let c = load(&s, &Limits::default()).unwrap();
+    let pic = &c.pictures[c.materials[0].surface_picture.unwrap()];
+    assert_eq!(image::load_from_memory(&pic.data).unwrap().to_rgba8().get_pixel(0, 0).0, [0, 95, 255, 255]);
+}
+
+#[test]
+fn a_skin_bone_beats_an_earlier_helper_with_the_same_name() {
+    let (_dir, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let mut text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("m_GameObject: {fileID: 110}\n  m_Enabled", "m_GameObject: {fileID: 110}\n  m_Bones:\n  - {fileID: 203}\n  m_Enabled");
+    text += "--- !u!1 &99\nGameObject:\n  m_Name: Head\n  m_IsActive: 1\n--- !u!4 &199\nTransform:\n  m_GameObject: {fileID: 99}\n  m_Father: {fileID: 200}\n";
+    fs::write(&file, text).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    let head = c.bone(HumanBone::Head).unwrap();
+    assert_eq!(c.skeleton.local_pos[head].y, 1.75);
+}
+
+#[test]
+fn upload_visibility_follows_referenced_actions_only() {
+    let (_dir, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text += r#"--- !u!114 &601
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  m_Enabled: 1
+  content: {rid: 2}
+  references:
+    RefIds:
+    - rid: 2
+      type: {class: ApplyDuringUpload, asm: VRCFury}
+      data:
+        action:
+          actions:
+          - rid: 3
+          - rid: 4
+    - rid: 3
+      type: {class: ObjectToggleAction, asm: VRCFury}
+      data:
+        version: 1
+        obj: {fileID: 110}
+        mode: 1
+    - rid: 4
+      type: {class: ObjectToggleAction, asm: VRCFury}
+      data:
+        version: 1
+        obj: {fileID: 111}
+        mode: 0
+    - rid: 5
+      type: {class: ObjectToggleAction, asm: VRCFury}
+      data:
+        version: 1
+        obj: {fileID: 110}
+        mode: 0
+"#;
+    fs::write(&file, text).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    assert_eq!(c.meshes.len(), 1);
+    assert_eq!(c.meshes[0].name, "Hidden");
 }

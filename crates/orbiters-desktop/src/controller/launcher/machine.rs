@@ -946,6 +946,10 @@ impl Machine for RealMachine {
         match self.route(true) {
             #[cfg(target_os = "linux")]
             _ => super::super::linux_vrchat::start(args),
+            // Easy Anti-Cheat's error of the start before is still on the screen: to Steam VRChat runs, and it would start none.
+            // VRChat's own launcher does.
+            #[cfg(windows)]
+            Route::Steam if super::anticheat::look_left() && orbiters_core::vrchat_start::vrchat_launcher().is_some() => orbiters_core::vrchat_start::start_beside(args).map_err(|e| e.to_string()),
             #[cfg(not(target_os = "linux"))]
             Route::Steam => orbiters_core::vrchat_start::start(args).map_err(|e| e.to_string()),
             #[cfg(not(target_os = "linux"))]
@@ -975,6 +979,16 @@ impl Machine for RealMachine {
 
     fn vrchats_seen(&self) -> Option<Arc<super::super::vrchats::Seen>> {
         Some(self.roster.locked().seen())
+    }
+
+    #[cfg(windows)]
+    fn anticheat(&self) -> Option<orbiters_core::anticheat::Look> {
+        orbiters_core::paths::roots().is_none().then(super::anticheat::look)
+    }
+
+    #[cfg(windows)]
+    fn repair_anticheat(&self) -> Result<(), String> {
+        super::anticheat::repair()
     }
 
     fn log_problem(&self) -> Option<LogTrouble> {

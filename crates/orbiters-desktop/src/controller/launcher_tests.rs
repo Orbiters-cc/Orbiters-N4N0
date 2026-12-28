@@ -32,6 +32,8 @@ struct Pretend {
     /// look).
     log_problem: Mutex<Option<LogTrouble>>,
     now: Mutex<Option<Vec<crate::state::VrchatRunShown>>>,
+    /// What Easy Anti-Cheat shows (none: a computer without it).
+    eac: Mutex<Option<orbiters_core::anticheat::Look>>,
 }
 impl Pretend {
     fn note_claim(&self, args: &[String]) {
@@ -52,6 +54,10 @@ impl Machine for Pretend {
     }
     fn log_problem(&self) -> Option<LogTrouble> {
         self.log_problem.lock().unwrap().clone()
+    }
+    fn anticheat(&self) -> Option<orbiters_core::anticheat::Look> {
+        let vrchats = self.running.lock().unwrap().iter().map(|r| r.0).collect();
+        self.eac.lock().unwrap().clone().map(|look| orbiters_core::anticheat::Look { vrchats, ..look })
     }
     fn roster_now(&self) -> Option<Vec<crate::state::VrchatRunShown>> {
         self.now.lock().unwrap().clone()
@@ -4682,4 +4688,81 @@ fn stopping_the_set_up_of_a_mac_leaves_home_as_before() {
     c.launcher_machine(again.clone());
     assert_eq!(c.launcher_do(Action::InstallEngine { profile: 0 }), None);
     assert!(again.installed(), "the next press sets it up");
+}
+
+/// Until `is`, for what a thread of the launcher does; false when it never was.
+#[cfg(not(target_os = "macos"))]
+fn soon(is: impl Fn() -> bool) -> bool {
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(20) {
+        if is() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// Batch 1260, "detect when the game start have been blocked / failed because of EAC instead of thinking the game is still
+/// starting": the start is over at once, waits for the driver the last VRChat left, and is made once more by itself; failing
+/// again, it is said and left to the person. The place it was for goes with it.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_start_easy_anti_cheat_stopped_is_over_and_made_once_more_when_it_can_be() {
+    use orbiters_core::anticheat::{Driver, Kind, Logged, Look};
+    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
+    let error = |driver| Look { launcher: true, title_code: Some(30005), logged: Some(Logged { opened: orbiters_core::visited::now() as i64 + 5, finished: Some((206, "EAC unload timeout".into())) }), driver, ..Default::default() };
+    *machine.eac.lock().unwrap() = Some(error(Driver::Loaded));
+    let c = controller(machine.clone());
+    assert!(!matches!(c.launcher_run(Errand::plain(LaunchMode::Desktop, None).to(Some(open_place()), None)), Notice::Error(_)));
+    let held = || c.view().launcher.start_held.clone();
+    assert!(soon(|| held().is_some()), "the failure is seen");
+    let seen = held().unwrap();
+    assert_eq!(seen.why.as_ref().map(|w| (w.kind, w.code)), Some((Kind::Unloading, Some(30005))));
+    assert!(seen.starts_at.is_some(), "it starts again by itself");
+    assert!(!matches!(c.view().launcher.game, Game::Starting(_)), "not starting any more: {:?}", c.view().launcher.game);
+    assert!(!c.launcher_claimed(0));
+    assert_eq!(machine.started.lock().unwrap().len(), 1, "nothing while the driver is there");
+    // The driver goes; it fails again: said, and not tried a third time.
+    *machine.eac.lock().unwrap() = Some(error(Driver::Gone));
+    assert!(soon(|| machine.started.lock().unwrap().len() == 2), "made once more");
+    assert!(machine.started.lock().unwrap()[1].iter().any(|a| a.contains(W)), "into the same place");
+    assert!(soon(|| held().is_some_and(|h| h.why.is_some() && h.starts_at.is_none())), "{:?}", held());
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(machine.started.lock().unwrap().len(), 2);
+    // Try again, on a press; then VRChat is there and nothing is held.
+    *machine.eac.lock().unwrap() = Some(Look::default());
+    c.launcher_do(Action::StartAgain);
+    assert_eq!(machine.started.lock().unwrap().len(), 3);
+    assert_eq!(held(), None);
+}
+
+/// Before a start: the driver a VRChat just left is waited for, and Cancel ends the wait. Another game's driver is not waited for.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_start_waits_for_the_driver_of_the_vrchat_just_quit() {
+    use orbiters_core::anticheat::{Driver, Look};
+    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
+    *machine.eac.lock().unwrap() = Some(Look { driver: Driver::Loaded, ..Default::default() });
+    let c = controller(machine.clone());
+    let play = || c.launcher_run(Errand::plain(LaunchMode::Vr, None));
+    c.launcher.lock().unwrap().eac.ended_now();
+    assert!(matches!(play(), Notice::Error(_)));
+    let held = c.view().launcher.start_held.clone().unwrap();
+    assert!(held.why.is_none() && held.starts_at.is_some());
+    c.launcher_do(Action::GiveUpStart);
+    *machine.eac.lock().unwrap() = Some(Look::default());
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(machine.started.lock().unwrap().is_empty() && c.view().launcher.start_held.is_none(), "given up: nothing starts");
+    *machine.eac.lock().unwrap() = Some(Look { driver: Driver::Loaded, ..Default::default() });
+    play();
+    assert!(machine.started.lock().unwrap().is_empty());
+    *machine.eac.lock().unwrap() = Some(Look::default());
+    assert!(soon(|| machine.started.lock().unwrap().len() == 1), "started once it is gone");
+    // No VRChat was here: the driver is another game's.
+    let other = Arc::new(Pretend { installed: true, ..Default::default() });
+    *other.eac.lock().unwrap() = Some(Look { driver: Driver::Loaded, ..Default::default() });
+    let c = controller(other.clone());
+    c.launcher_run(Errand::plain(LaunchMode::Desktop, None));
+    assert_eq!(other.started.lock().unwrap().len(), 1);
 }

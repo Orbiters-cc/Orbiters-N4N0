@@ -4678,5 +4678,9 @@ fn the_synced_bits_say_what_the_avatar_has() {
             rt.params.insert(params::LIGHT.to_string());
         }
         assert_eq!(rt.synced_bits(), Some((bits, None)), "without the drone {without_drone}, light {light}");
+        // Five designs of its hand player: three bits to number them.
+        rt.screen.player.avatar(true, Some(8));
+        rt.screen.player.designs_of(|name| ["N4N0/Player/NextDesign", "N4N0/Player/DesignBit0", "N4N0/Player/DesignBit1", "N4N0/Player/DesignBit2"].contains(&name));
+        assert_eq!(rt.synced_bits(), Some((bits + 3, None)), "with its designs");
     }
 }

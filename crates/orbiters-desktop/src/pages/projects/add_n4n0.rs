@@ -279,7 +279,10 @@ impl State {
         if matches!(self.modal, Some(Modal::Setup)) || self.flow.as_ref().is_none_or(|f| f.update.is_some()) {
             return;
         }
+        let several = self.flow.as_ref().and_then(|f| f.result.as_ref()).and_then(|r| super::several::told(r, "N4N0")?.headline);
         let said = match stage_of(self.flow.as_ref(), Instant::now()) {
+            Stage::Done if several.is_some() => (Kind::Success, several.as_deref().unwrap_or_default()),
+            Stage::Failed if several.is_some() => (Kind::Warning, several.as_deref().unwrap_or_default()),
             Stage::Done | Stage::Reached => (Kind::Success, tr("N4N0 is on your avatar in Unity")),
             Stage::OtherServer => (Kind::Info, tr("Unity is on another Orbiters server: press Continue on the avatar")),
             Stage::Failed => (Kind::Error, tr("N4N0 is not on the avatar yet: press Continue on the avatar")),

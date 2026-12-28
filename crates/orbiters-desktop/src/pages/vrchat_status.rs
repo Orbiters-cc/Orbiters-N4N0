@@ -3,7 +3,7 @@
 //! own look: the overall state and when it was read, the day's graphs (online users, API latency, requests, error rate), each
 //! service in its group with its state, the incidents not resolved with their latest update and when, the maintenance scheduled or
 //! under way with its window, and the way to the page itself. One panel, no scroll area inside it; it folds back from its own
-//! caret or the side's row.
+//! caret, the side's row or a press anywhere else.
 //!
 //! The update texts are VRChat's own words, shown as they are.
 //!
@@ -40,7 +40,13 @@ fn height(snap: &Snapshot) -> f32 {
     56.0 + graphs + 14.0 + services + 14.0 + events + 56.0
 }
 
-/// The unfolded details beside the side's row `row`; true when the person folded them from the panel's own caret.
+/// Whether the pointer went down this frame outside the details at `rect` and the row `row`, whose own press folds them.
+fn pressed_elsewhere(ctx: &egui::Context, rect: Rect, row: Rect) -> bool {
+    ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !rect.contains(at) && !row.contains(at)))
+}
+
+/// The unfolded details beside the side's row `row`; true when the person folded them: the panel's own caret, or a press
+/// anywhere outside of it (which does what it was made on all the same).
 pub fn details(ui: &mut egui::Ui, snap: &Snapshot, ctl: &Ctl, row: Rect) -> bool {
     let ctx = ui.ctx().clone();
     if just_shown(&ctx, Id::unique("vrchat-status-shown")) {
@@ -173,5 +179,31 @@ pub fn details(ui: &mut egui::Ui, snap: &Snapshot, ctl: &Ctl, row: Rect) -> bool
             let _ = crate::controller::open_url(PAGE);
         }
     });
-    fold
+    fold || pressed_elsewhere(&ctx, rect, row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Batch 1260: a press anywhere but on the details or on their row folds them; the row's own press is the row's to answer.
+    #[test]
+    fn a_press_outside_folds_the_details_and_one_inside_does_not() {
+        let (rect, row) = (Rect::from_min_size(pos2(230.0, 80.0), vec2(420.0, 400.0)), Rect::from_min_size(pos2(12.0, 440.0), vec2(200.0, 40.0)));
+        let ctx = egui::Context::default();
+        let mut at = |place: egui::Pos2, button: egui::PointerButton| {
+            let mut told = false;
+            for pressed in [true, false] {
+                let events = vec![egui::Event::PointerMoved(place), egui::Event::PointerButton { pos: place, button, pressed, modifiers: Default::default() }];
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 700.0))), events, ..Default::default() }, |ui| told |= pressed_elsewhere(ui.ctx(), rect, row));
+                out.textures_delta.clear();
+            }
+            told
+        };
+        use egui::PointerButton::{Primary, Secondary};
+        assert!(at(pos2(900.0, 300.0), Primary) && at(pos2(60.0, 60.0), Primary) && at(pos2(900.0, 300.0), Secondary));
+        assert!(!at(rect.center(), Primary) && !at(row.center(), Primary));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| assert!(!pressed_elsewhere(ui.ctx(), rect, row), "the pointer resting outside is no press"));
+        out.textures_delta.clear();
+    }
 }

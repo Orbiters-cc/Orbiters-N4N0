@@ -63,7 +63,7 @@ pub(super) fn start_asks(start: &Start) -> Option<Field> {
 /// The same of a step: what is told, and which sound, is well as it is.
 pub(super) fn step_asks(step: &Step) -> Option<Field> {
     match step {
-        Step::Tell { .. } | Step::Sound { .. } | Step::Invite | Step::Picture | Step::StatusAsked | Step::Close | Step::Stop | Step::Home { .. } | Step::Group { .. } => None,
+        Step::Tell { .. } | Step::Sound { .. } | Step::SoundFile { .. } | Step::Invite | Step::Picture | Step::StatusAsked | Step::Close | Step::Stop | Step::Home { .. } | Step::Group { .. } => None,
         Step::Loop { how: How::Times { .. }, .. } => Some(Field::Times),
         Step::Loop { .. } | Step::If { .. } => Some(Field::More),
         _ => Some(Field::Value),

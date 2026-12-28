@@ -93,6 +93,7 @@ pub(super) struct MachineParts {
     pub(super) profiles: Vec<GameProfile>,
     pub(super) unresolved: u32,
     pub(super) start_trouble: Option<StartTrouble>,
+    pub(super) start_held: Option<orbiters_core::launcher::StartHeld>,
     pub(super) picture_lost: Option<String>,
     pub(super) desktop_game: Option<u32>,
     pub(super) camera: bool,
@@ -112,6 +113,7 @@ impl MachineParts {
             profiles: l.profiles.clone(),
             unresolved: l.unresolved,
             start_trouble: l.start_trouble.clone(),
+            start_held: l.start_held.clone(),
             picture_lost: l.picture_lost.clone(),
             desktop_game: l.desktop_game,
             camera: l.camera,
@@ -130,6 +132,7 @@ impl MachineParts {
         l.profiles = self.profiles;
         l.unresolved = self.unresolved;
         l.start_trouble = self.start_trouble;
+        l.start_held = self.start_held;
         l.picture_lost = self.picture_lost;
         l.desktop_game = self.desktop_game;
         l.camera = self.camera;

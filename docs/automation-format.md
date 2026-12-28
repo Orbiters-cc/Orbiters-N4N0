@@ -36,6 +36,14 @@ In a `.automation` file the blocks stand once in `groups`, and each place in a f
 
 A friend, an avatar, a saved state, a Discord channel and the like stand in a file only as blanks it declares (`flows/document.rs`, `parts` and `Of`). An id there that is no blank of the file's, or one of another kind, is not believed, and neither is the name beside it: reading makes it an open blank of our own, called what it is, and the flow cannot be turned on until the person chose. The cards of the store go by the same rule. A new block that holds something of the person's names it in `parts`, and its sample is then tested for this too.
 
+## A sound of one's own
+
+`sound_file` (kind 10) holds `sound`: the name the sound is kept by on that computer (32 digits and `.wav`, made of the sound itself) and the name of the file it came from. The file is decoded once, when it is chosen; its first minute is kept as a WAV beside the app's data (`own_sounds.rs` of the desktop app), so the flow goes on when the file is moved. It plays by the rules of N4N0's own sounds: their volume, quiet when they are.
+
+The sound itself is never in a `.automation` file nor on the store: it is a blank (`Of::Sound`, `sound`) that whoever adds the automation fills with a file of theirs. A flow whose sound is not on the computer it runs on says so and stops there.
+
+A `wait` takes any number of seconds from 1 to 3600, and an avatar any whole `avtr_` ID: what the page offers is not all that may be written.
+
 ## What a flow feels
 
 Kind 9 (`flows/feels.rs`, measured by `senses.rs`): starts `frames`, `ping`, `freeze`, `silent`, `dropped`, `pose`, `said`; checks `frames`, `ping`, `silent`, `pose`.

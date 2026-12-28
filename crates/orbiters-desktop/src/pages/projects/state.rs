@@ -82,7 +82,7 @@ pub(super) struct Flow {
 impl Flow {
     /// An Update & upload, or N4N0 being added, that stopped before Unity was asked anything: ended, failed, saying `why` (ST12).
     pub(super) fn stopped(project: Project, avatar: Avatar, update: Option<super::gallery_card::ItemUpdate>, why: String) -> Self {
-        let result = setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Failed, message: why, finished_utc: String::new(), installed: Vec::new(), reason: None, unity_server: None };
+        let result = setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Failed, message: why, finished_utc: String::new(), installed: Vec::new(), reason: None, unity_server: None, avatars: Vec::new() };
         Self { project, avatar, request: None, unity_open: false, result: Some(result), packages_only: false, warning: None, acknowledged: false, update, sent: None, progress: None, since: Instant::now(), unity: Default::default() }
     }
 
@@ -2170,7 +2170,7 @@ impl State {
                 status,
                 message: message.into(),
                 finished_utc: "2026-10-29T10:00:00Z".into(),
-                installed: vec![], reason: None, unity_server: None,
+                installed: vec![], reason: None, unity_server: None, avatars: vec![],
             }),
             packages_only,
             warning: None,
@@ -2331,7 +2331,7 @@ impl State {
                         status,
                         message: message.into(),
                         finished_utc: "2026-12-11T10:00:00Z".into(),
-                        installed: vec![], reason: None, unity_server: None,
+                        installed: vec![], reason: None, unity_server: None, avatars: vec![],
                     }),
                     packages_only: false,
                     acknowledged: false,
@@ -2625,6 +2625,16 @@ impl State {
             "projects-setup-closed" => {
                 self.modal = Some(Modal::Setup);
                 self.flow = Some(flow(false, None, false));
+            }
+            "projects-setup-several" | "projects-setup-several-some" => {
+                self.modal = Some(Modal::Setup);
+                let all = name == "projects-setup-several";
+                let mut f = flow(true, Some((if all { setup::Status::Done } else { setup::Status::Failed }, "Unity's own words")), false); // i18n: not shown (sample data of the screenshot scenes)
+                let copy = |scene: &str, done: bool, message: &str| setup::AvatarResult { name: "MoonlitCanine".into(), scene: format!("Assets/{scene}.unity"), done, message: message.into() }; // i18n: not shown (sample data of the screenshot scenes)
+                if let Some(r) = f.result.as_mut() {
+                    r.avatars = vec![copy("Main", true, ""), copy("Club", true, ""), copy("Winter", all, if all { "" } else { "The scene could not be saved: the file is read-only." })]; // i18n: not shown (sample data of the screenshot scenes)
+                }
+                self.flow = Some(f);
             }
             "projects-setup-done" => {
                 self.modal = Some(Modal::Setup);

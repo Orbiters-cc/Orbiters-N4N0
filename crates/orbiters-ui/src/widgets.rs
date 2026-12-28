@@ -1378,7 +1378,7 @@ mod segmented_tests {
     }
 }
 
-/// Switch: the knob springs across, the track turns Orbiters green. Acts on press.
+/// Switch: the knob springs across, the track turns to the accent and the knob to what can be told from it. Acts on press.
 pub fn toggle(ui: &mut Ui, id_salt: impl egui::AsIdSalt, on: &mut bool) -> bool {
     mark_control(&salt_key(&id_salt), "toggle", Rect::NOTHING);
     let id = ui.scope_id().with(id_salt);
@@ -1413,7 +1413,8 @@ pub fn toggle(ui: &mut Ui, id_salt: impl egui::AsIdSalt, on: &mut bool) -> bool 
     let knob_r = 10.0 * (1.0 - 0.08 * press);
     let x = track.left() + 4.0 + knob_r + k * (track.width() - 8.0 - knob_r * 2.0);
     let c = pos2(x, track.center().y);
-    p.circle_filled(c, knob_r, Color32::WHITE);
+    let accent = theme::accent();
+    p.circle_filled(c, knob_r, theme::mix(Color32::WHITE, crate::look::knob_on(accent, theme::on_accent()), fill));
     resp.on_hover_cursor(CursorIcon::PointingHand);
     changed
 }

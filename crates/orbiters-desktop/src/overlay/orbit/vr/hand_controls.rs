@@ -38,6 +38,8 @@ pub enum Control {
     YouTube,
     /// The avatar's screen is looked for again and the video put on it.
     Reposition,
+    /// The next of the designs the avatar carries of the player.
+    Design,
     /// The quality picker's sizes up, or put away.
     Quality,
     /// The size at this place in [`Shows::choices`] (for this person alone).
@@ -58,6 +60,8 @@ pub struct Shows {
     pub muted: bool,
     pub can_smaller: bool,
     pub can_larger: bool,
+    /// The avatar carries several designs of the player: a button for the next.
+    pub designs: bool,
     /// Someone else's video followed: only the sound and stopping work.
     pub viewer: bool,
     /// On the world's video, the avatar's screen says the world shares no picture with it (batch 1216).
@@ -104,6 +108,7 @@ pub enum ControlAt {
     Close,
     YouTube,
     Reposition,
+    Design,
     Quality,
     Choice(u8),
 }
@@ -111,9 +116,21 @@ pub enum ControlAt {
 const TIMELINE: Rect = Rect { min: egui::Pos2 { x: 28.0, y: 18.0 }, max: egui::Pos2 { x: 996.0, y: 52.0 } };
 const ROW_Y: f32 = 112.0;
 const ROUND: f32 = 64.0;
+
+/// Whether the row holds one button more, and all of it stands closer.
+fn close_together(shows: &Shows) -> bool {
+    shows.designs && !shows.viewer
+}
+
 /// Where the sound's button is; the time runs up to it.
-const MUTE_X: f32 = 412.0;
-const SLIDER: Rect = Rect { min: egui::Pos2 { x: 456.0, y: 96.0 }, max: egui::Pos2 { x: 556.0, y: 128.0 } };
+fn mute_x(shows: &Shows) -> f32 {
+    if close_together(shows) { 384.0 } else { 412.0 }
+}
+
+fn slider(shows: &Shows) -> Rect {
+    let left = mute_x(shows) + 44.0;
+    Rect::from_min_max(pos2(left, 96.0), pos2(left + if close_together(shows) { 92.0 } else { 100.0 }, 128.0))
+}
 
 /// The quality picker's button, at the end of the timeline's row (the timeline stops short of it).
 const QUALITY: Rect = Rect { min: egui::Pos2 { x: 850.0, y: 15.0 }, max: egui::Pos2 { x: 996.0, y: 55.0 } };
@@ -130,23 +147,20 @@ fn choice_rects(n: usize) -> Vec<Rect> {
     (0..n).map(|i| Rect::from_center_size(pos2(left + w / 2.0 + i as f32 * (w + gap), ROW_Y), vec2(w, 56.0))).collect()
 }
 
-fn round_at(x: f32) -> Rect {
-    Rect::from_center_size(pos2(x, ROW_Y), vec2(ROUND, ROUND))
+fn round_at(x: f32, shows: &Shows) -> Rect {
+    let size = if close_together(shows) { 58.0 } else { ROUND };
+    Rect::from_center_size(pos2(x, ROW_Y), vec2(size, size))
 }
 
 /// The round buttons and where their centres are.
-fn rounds() -> [(ControlAt, f32); 9] {
-    [
-        (ControlAt::PlayPause, 64.0),
-        (ControlAt::Stop, 140.0),
-        (ControlAt::Mute, MUTE_X),
-        (ControlAt::Reposition, 602.0),
-        (ControlAt::YouTube, 676.0),
-        (ControlAt::Mode, 750.0),
-        (ControlAt::Smaller, 824.0),
-        (ControlAt::Larger, 898.0),
-        (ControlAt::Close, 972.0),
-    ]
+fn rounds(shows: &Shows) -> Vec<(ControlAt, f32)> {
+    let right = [ControlAt::Reposition, ControlAt::YouTube, ControlAt::Design, ControlAt::Mode, ControlAt::Smaller, ControlAt::Larger, ControlAt::Close];
+    let (step, designs) = if close_together(shows) { (67.0, true) } else { (74.0, false) };
+    let right: Vec<ControlAt> = right.into_iter().filter(|c| designs || *c != ControlAt::Design).collect();
+    let last = right.len() - 1;
+    let mut all = vec![(ControlAt::PlayPause, 64.0), (ControlAt::Stop, 140.0), (ControlAt::Mute, mute_x(shows))];
+    all.extend(right.into_iter().enumerate().map(|(i, c)| (c, 972.0 - (last - i) as f32 * step)));
+    all
 }
 
 /// What is at `uv` (0 to 1 over the bar, as it shows `shows`), and the share along it for the timeline and the slider.
@@ -162,10 +176,12 @@ pub fn at(uv: [f32; 2], shows: &Shows) -> Option<(ControlAt, f32)> {
     if shows.quality_open {
         return choice_rects(shows.choices.len()).iter().position(|r| r.expand(4.0).contains(p)).map(|i| (ControlAt::Choice(i as u8), 0.0));
     }
-    if SLIDER.expand2(vec2(8.0, 16.0)).contains(p) {
-        return Some((ControlAt::Volume, ((p.x - SLIDER.left()) / SLIDER.width()).clamp(0.0, 1.0)));
+    let sound = slider(shows);
+    if sound.expand2(vec2(8.0, 16.0)).contains(p) {
+        return Some((ControlAt::Volume, ((p.x - sound.left()) / sound.width()).clamp(0.0, 1.0)));
     }
-    rounds().into_iter().find(|(_, x)| round_at(*x).expand(6.0).contains(p)).map(|(c, _)| (c, 0.0))
+    let near = if close_together(shows) { 4.5 } else { 5.0 };
+    rounds(shows).into_iter().find(|(_, x)| round_at(*x, shows).expand2(vec2(near, 6.0)).contains(p)).map(|(c, _)| (c, 0.0))
 }
 
 /// The press `at` gives, as the bar shows `shows` (a disabled one gives nothing).
@@ -200,14 +216,15 @@ pub fn control(at: (ControlAt, f32), shows: &Shows) -> Option<Control> {
         ControlAt::Close => Control::Close,
         ControlAt::YouTube => Control::YouTube,
         ControlAt::Reposition if shows.mine => Control::Reposition,
-        ControlAt::Reposition | ControlAt::Quality | ControlAt::Choice(_) => return None,
+        ControlAt::Design if shows.designs => Control::Design,
+        ControlAt::Reposition | ControlAt::Design | ControlAt::Quality | ControlAt::Choice(_) => return None,
     })
 }
 
 /// The slider a trigger was closed on, while it stays closed: the bar gives it wherever the laser goes, on it or past its ends.
 pub fn dragged(from: ControlAt, uv_x: f32, shows: &Shows) -> Option<Control> {
     let along = match from {
-        ControlAt::Volume => SLIDER,
+        ControlAt::Volume => slider(shows),
         ControlAt::Timeline => timeline(shows),
         _ => return None,
     };
@@ -266,18 +283,19 @@ pub fn paint(p: &Painter, shows: &Shows) {
     };
     // Up to the sound's button (long words shrink to fit).
     let left = if shows.viewer { 40.0 } else { 186.0 };
-    let (time, font) = super::super::panels::fitted(p, &time, 22.0, weight::SEMIBOLD, MUTE_X - ROUND / 2.0 - 12.0 - left, 15.0);
+    let (time, font) = super::super::panels::fitted(p, &time, 22.0, weight::SEMIBOLD, mute_x(shows) - ROUND / 2.0 - 12.0 - left, 15.0);
     let ink = if shows.no_world_picture && !shows.mine { theme::WARN } else { look::label() };
     p.text(pos2(left, ROW_Y), Align2::LEFT_CENTER, time, font, ink);
     // The sound's slider.
     let on = shows.mine && !shows.muted;
-    p.rect_filled(Rect::from_center_size(SLIDER.center(), vec2(SLIDER.width(), 6.0)), 3.0, Color32::from_white_alpha(40));
+    let sound = slider(shows);
+    p.rect_filled(Rect::from_center_size(sound.center(), vec2(sound.width(), 6.0)), 3.0, Color32::from_white_alpha(40));
     if on {
-        let x = SLIDER.left() + SLIDER.width() * shows.volume.clamp(0.0, 1.0);
-        p.rect_filled(Rect::from_min_max(pos2(SLIDER.left(), SLIDER.center().y - 3.0), pos2(x, SLIDER.center().y + 3.0)), 3.0, look::label());
-        p.circle_filled(pos2(x, SLIDER.center().y), if pointed == Some(ControlAt::Volume) { 11.0 } else { 8.0 }, Color32::WHITE);
+        let x = sound.left() + sound.width() * shows.volume.clamp(0.0, 1.0);
+        p.rect_filled(Rect::from_min_max(pos2(sound.left(), sound.center().y - 3.0), pos2(x, sound.center().y + 3.0)), 3.0, look::label());
+        p.circle_filled(pos2(x, sound.center().y), if pointed == Some(ControlAt::Volume) { 11.0 } else { 8.0 }, Color32::WHITE);
     }
-    for (c, x) in rounds() {
+    for (c, x) in rounds(shows) {
         if shows.viewer && !matches!(c, ControlAt::Mute | ControlAt::Close) {
             continue;
         }
@@ -295,10 +313,11 @@ pub fn paint(p: &Painter, shows: &Shows) {
             ControlAt::Close => (icons::X, tr("Close"), true),
             ControlAt::YouTube => (icons::YOUTUBE_LOGO, tr("Find a video on YouTube"), true),
             ControlAt::Reposition => (icons::CROSSHAIR_SIMPLE, tr("Reposition"), shows.mine),
+            ControlAt::Design => (icons::PALETTE, tr("Change design"), true),
             ControlAt::Timeline | ControlAt::Volume | ControlAt::Quality | ControlAt::Choice(_) => continue,
         };
         let hovered = pointed == Some(c);
-        round(p, round_at(x), glyph, can, hovered, hovered && shows.pressed, name, c == ControlAt::PlayPause);
+        round(p, round_at(x, shows), glyph, can, hovered, hovered && shows.pressed, name, c == ControlAt::PlayPause);
     }
 }
 
@@ -664,6 +683,26 @@ mod tests {
         assert_eq!(control(at(uv(898.0, 112.0), &mine).unwrap(), &mine), Some(Control::Larger));
         assert_eq!(control(at(uv(972.0, 112.0), &mine).unwrap(), &mine), Some(Control::Close));
         assert_eq!(at(uv(330.0, 150.0), &mine), None, "the time is no control");
+    }
+
+    /// Change design is on the bar of an avatar with several, whatever it shows, and nowhere else; all the others keep their places apart.
+    #[test]
+    fn change_design_is_there_when_the_avatar_has_others() {
+        let one = Shows { mine: true, duration_s: 100.0, can_smaller: true, can_larger: true, ..Default::default() };
+        assert!(rounds(&one).iter().all(|(c, _)| *c != ControlAt::Design));
+        let viewer = Shows { designs: true, viewer: true, ..one.clone() };
+        assert!(rounds(&viewer).iter().all(|(c, _)| *c != ControlAt::Design), "someone else's player");
+        for mine in [true, false] {
+            let shows = Shows { designs: true, mine, ..one.clone() };
+            for (c, x) in rounds(&shows) {
+                assert_eq!(at(uv(x, ROW_Y), &shows).map(|a| a.0), Some(c), "{c:?}");
+            }
+            let x = rounds(&shows).into_iter().find(|(c, _)| *c == ControlAt::Design).unwrap().1;
+            assert_eq!(control(at(uv(x, ROW_Y), &shows).unwrap(), &shows), Some(Control::Design));
+            let places: Vec<Rect> = rounds(&shows).into_iter().map(|(_, x)| round_at(x, &shows)).chain([slider(&shows)]).collect();
+            assert!(places.iter().enumerate().all(|(i, a)| places[..i].iter().all(|b| !a.intersects(*b))));
+            assert_eq!(dragged(ControlAt::Volume, slider(&shows).right() / PX[0] as f32, &shows), mine.then_some(Control::Volume(1.0)));
+        }
     }
 
     /// A slider held follows the laser past its ends and off the bar; what is no slider is not dragged, nor what is not this person's.

@@ -1462,9 +1462,9 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
         let p = ui.painter().clone();
         for (filled, text) in parts {
             if filled {
-                p.circle_filled(pos2(x + 4.0, cy), 4.0, theme::accent());
+                p.circle_filled(pos2(x + 4.0, cy), 4.0, theme::OK);
             } else {
-                p.circle_stroke(pos2(x + 4.0, cy), 3.3, egui::Stroke::new(1.6, theme::accent()));
+                p.circle_stroke(pos2(x + 4.0, cy), 3.3, egui::Stroke::new(1.6, theme::OK));
             }
             x = widgets::text(&p, pos2(x + 13.0, cy), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2())).right() + 14.0;
         }

@@ -544,6 +544,10 @@ impl Controller {
                 _ => Game::NotRunning,
             },
         };
+        // The last VRChat went: Easy Anti-Cheat is unloading its driver from now (`anticheat`).
+        if running.is_empty() && matches!(view.launcher.game, Game::Running(_)) {
+            self.launcher.locked().eac.ended = Some(Instant::now());
+        }
         // The start asked for on a Mac came up: quit soon after (to play on another profile), it is not one still under way.
         // (Held by a press being decided right now, it is looked at again at the next look.)
         if matches!(game, Game::Running(_)) && machine.direct() {
@@ -610,6 +614,9 @@ impl Controller {
             m.engine_trouble = engine_trouble;
             m.unresolved = unresolved;
             m.start_trouble = trouble;
+            if matches!(game, Game::Running(_)) {
+                m.start_held = None;
+            }
             m.profiles = profiles;
             ended = crate::vr_start::session_ended(&m.game, &game);
             m.game = game;

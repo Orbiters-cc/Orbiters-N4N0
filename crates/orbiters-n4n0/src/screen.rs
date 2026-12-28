@@ -695,7 +695,7 @@ impl ScreenRuntime {
     pub(crate) fn next_due(&self, now: Instant) -> Option<Instant> {
         let mut due: Option<Instant> = None;
         let mut at = |t: Instant| due = Some(due.map_or(t, |d: Instant| d.min(t)));
-        if let Some(t) = self.player.light_expiry() {
+        for t in [self.player.light_expiry(), self.player.design_due(now)].into_iter().flatten() {
             at(t);
         }
         if let Some(t) = self.photo_at {
@@ -2356,6 +2356,7 @@ pub(crate) fn tick(
     // The hand player's Open, wherever the menu shows.
     out.extend(s.player.parameters());
     out.extend(s.player.light_parameters(now));
+    out.extend(s.player.design_parameters(now));
     // The card, wherever the menu shows; then the full pictures (the card's too).
     s.card_step(now, &mut out);
     s.picture_owner_step(now, &mut out);

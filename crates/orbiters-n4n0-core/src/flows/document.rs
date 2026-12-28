@@ -45,10 +45,12 @@ pub enum Of {
     Port,
     /// A program, here or on another device, that is sent to.
     Program,
+    /// A sound of their own, kept on their computer and never in the file.
+    Sound,
 }
 
 impl Of {
-    pub const ALL: [Of; 11] = [Of::Friend, Of::Favourites, Of::Avatar, Of::State, Of::Community, Of::Board, Of::Commission, Of::Discord, Of::Midi, Of::Port, Of::Program];
+    pub const ALL: [Of; 12] = [Of::Friend, Of::Favourites, Of::Avatar, Of::State, Of::Community, Of::Board, Of::Commission, Of::Discord, Of::Midi, Of::Port, Of::Program, Of::Sound];
 
     /// As a document writes it. Never changed.
     pub fn key(self) -> &'static str {
@@ -64,6 +66,7 @@ impl Of {
             Of::Midi => "midi", // i18n: not shown (a key)
             Of::Port => "port", // i18n: not shown (a key)
             Of::Program => "program", // i18n: not shown (a key)
+            Of::Sound => "sound", // i18n: not shown (a key)
         }
     }
 
@@ -81,6 +84,7 @@ impl Of {
             Of::Midi => tr_ctx("blank", "the MIDI device you choose"),
             Of::Port => tr_ctx("blank", "the port you choose"),
             Of::Program => tr_ctx("blank", "the program you choose"),
+            Of::Sound => tr_ctx("blank", "the sound you choose"),
         }
     }
 }
@@ -159,6 +163,7 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
             Step::Tell { text } | Step::StatusText { text } | Step::Bio { text } | Step::Answer { text } | Step::Switch { name: text, .. } => f(Part::Words(text)),
             Step::State { state } => own(Of::State, state, f),
             Step::Avatar { avatar } => own(Of::Avatar, avatar, f),
+            Step::SoundFile { sound } => own(Of::Sound, sound, f),
             Step::Parameter { name, .. } => f(Part::Parameter(name)),
             Step::Event { event } => {
                 f(Part::Words(&mut event.title));

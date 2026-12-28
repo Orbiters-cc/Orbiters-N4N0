@@ -100,6 +100,7 @@ impl State {
                             installed: vec![],
                             reason: Some(orbiters_projects::setup::OTHER_SERVER.into()),
                             unity_server: Some(Server::Development.api().into()),
+                            avatars: vec![],
                         });
                         self.sessions.insert(first.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
                     }

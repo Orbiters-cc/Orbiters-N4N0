@@ -77,7 +77,7 @@ pub struct Looks {
 }
 
 impl Looks {
-    /// Unless the person chose otherwise.
+    /// What is drawn apart from the window (its own are the settings', each frame), and until it draws.
     pub const ORBITERS: Looks = Looks { theme: Theme::Normal, corners: Corners::Squircle, elements: Fill::Transparent, frames: Fill::Glass };
 
     /// What is drawn of what was chosen: the retro theme has corners and surfaces of its own.

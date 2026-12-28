@@ -952,13 +952,15 @@ impl N4n0Runtime {
     pub(crate) fn synced_bits(&self) -> Option<(u16, Option<u16>)> {
         let sync = self.sender.as_ref()?.sync();
         let light = self.params.contains(params::LIGHT);
+        // The designs its hand player carries come on top, in every version that has them.
+        let designs = self.screen.player.design_bits() as u16;
         // No screen, so no version of one either.
         if self.without_drone {
-            return Some((contract::synced_bits_without_drone(sync, light) as u16, None));
+            return Some((contract::synced_bits_without_drone(sync, light) as u16 + designs, None));
         }
         let version = self.screen_version_seen.or(self.screen_version)?;
-        let now = contract::synced_bits(Some(version), sync, light) as u16;
-        let updated = contract::synced_bits(Some(contract::SCREEN_PLAYER), sync, light) as u16;
+        let now = contract::synced_bits(Some(version), sync, light) as u16 + designs;
+        let updated = contract::synced_bits(Some(contract::SCREEN_PLAYER), sync, light) as u16 + designs;
         Some((now, (updated < now).then_some(updated)))
     }
 
@@ -991,6 +993,7 @@ impl N4n0Runtime {
             calls: Default::default(),
             screen: self.screen.available,
             player: self.player_present,
+            player_designs: self.avatar_read && self.screen.player.has_designs(),
             player_open: self.screen.player.wanted.open,
             player_manual_open: self.screen.player.manual_open,
             player_light: self.avatar_read && self.player_present && self.screen.player.has_light,
@@ -2732,6 +2735,7 @@ impl N4n0 {
                 // The hand player hears Open again and gets its memory whole (VRChat forgot what was set before).
                 let present = rt.player_present;
                 rt.screen.player.avatar(present, sync);
+                rt.screen.player.designs_of(|name| effective_names.contains(name));
                 rt.screen.player.has_light = crate::player::RGB.iter().all(|&name| effective_names.contains(name));
                 // What plays goes on on an avatar with the player (the same one loaded anew); on another, it stops.
                 if rt.player_present {

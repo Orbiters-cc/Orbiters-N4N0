@@ -251,6 +251,7 @@ fn named(words: &str) -> Option<Option<Control>> {
         "close" => Control::Close,
         "youtube" => Control::YouTube,
         "reposition" => Control::Reposition,
+        "design" => Control::Design,
         _ => return None,
     }))
 }
@@ -853,6 +854,7 @@ impl HandScreen {
             muted: self.session.as_ref().is_some_and(Session::muted),
             can_smaller: self.can_step(requested, -1),
             can_larger: self.can_step(requested, 1),
+            designs: cx.snap.n4n0.player_designs,
             no_world_picture: self.no_world_picture(),
             ..Default::default()
         };
@@ -1013,6 +1015,7 @@ impl HandScreen {
                     self.shown = None;
                 }
             }
+            Control::Design => say(PlayerOrder::NextDesign),
             Control::Quality => self.quality_open = !self.quality_open,
             Control::Choose(i) => {
                 self.quality_open = false;

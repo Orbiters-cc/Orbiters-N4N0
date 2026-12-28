@@ -8,12 +8,14 @@
 //! log.
 
 pub mod copies;
+mod early;
 pub mod elsewhere;
 pub mod kept;
 pub mod own;
 pub mod standing;
 pub mod stills;
 pub mod view;
+mod wait;
 
 use crate::state::Snapshot;
 use orbiters_character::format::Character;
@@ -30,6 +32,7 @@ use elsewhere::{Asks, Came, Look, Parts};
 use kept::Kept;
 use std::collections::BTreeSet;
 use standing::Standing;
+use orbiters_character::clock::takes;
 use view::{Ground, Lane, View};
 
 /// How often the project's file is looked at while the character shows.
@@ -118,6 +121,8 @@ struct Answer {
     own: Option<(PathBuf, own::Found)>,
     /// What the link is to know of what it brought.
     says: Option<orbiters_avatar_link::Command>,
+    /// What is written of it once it is handed over.
+    keep: Option<character::Keep>,
 }
 
 /// One of the avatar's meshes, as a person can switch it off.
@@ -171,7 +176,7 @@ struct Reader {
     off: Arc<Kept<BTreeSet<String>>>,
     find: Arc<dyn Fn(&str) -> Option<Source> + Send + Sync>,
     files: Arc<dyn Fn(&Source) -> Option<u64> + Send + Sync>,
-    load: Arc<dyn Fn(&Source, Arc<AtomicBool>) -> Result<Arc<Character>, String> + Send + Sync>,
+    load: Arc<dyn Fn(&Source, Arc<AtomicBool>) -> Result<character::Loaded, String> + Send + Sync>,
 }
 
 impl Default for Reader {
@@ -186,7 +191,7 @@ impl Default for Reader {
             files: Arc::new(character::files_now),
             load: Arc::new(|source, cancel| {
                 let limits = character::Limits { cancel: Some(cancel), ..character::Limits::new(READS_FOR) };
-                character::load(source, &limits).map_err(|e| format!("{e:#}"))
+                character::load_first(source, &limits).map_err(|e| format!("{e:#}"))
             }),
         }
     }
@@ -202,15 +207,17 @@ impl Reader {
             if b.projects == projects && b.file == file && b.files == b.source.as_ref().and_then(|s| (self.files)(s)) {
                 known_nowhere = b.source.is_none();
                 if !known_nowhere {
-                    return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same, own: None, says: None };
+                    return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same, own: None, says: None, keep: None };
                 }
             }
         }
+        let t = takes("looked for");
         let source = if known_nowhere { None } else { self.copies.of(avatar).or_else(|| (self.find)(avatar)) };
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
         let files = source.as_ref().and_then(|s| (self.files)(s));
+        drop(t);
         let mut from = From { source: source.clone(), file, files, projects, came: None };
-        let mut says = None;
+        let (mut says, mut keep) = (None, None);
         let found = match source {
             None => {
                 let shown = before.and_then(|b| b.came);
@@ -236,19 +243,20 @@ impl Reader {
             // The list of projects was written again, this one is as it was.
             Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file && b.files == files) => Found::Same,
             Some(s) => match (self.load)(&s, cancel) {
-                Ok(mut c) => {
+                Ok(loaded) => {
+                    let mut c = loaded.character;
+                    // (What it was read from may be other files than before.)
+                    (from.files, keep) = (loaded.files, loaded.keep);
                     let parts = c.n4n0_parts();
                     if !parts.is_empty() {
                         Arc::make_mut(&mut c).leave_out(&parts);
                     }
-                    // (What it was read from may be other files than before.)
-                    from.files = (self.files)(&s);
                     Found::Ready(c, self.off.of(avatar).unwrap_or_default())
                 }
                 Err(e) => Found::Failed(e),
             },
         };
-        Answer { avatar: avatar.into(), from, found, own: None, says }
+        Answer { avatar: avatar.into(), from, found, own: None, says, keep }
     }
 }
 
@@ -275,6 +283,8 @@ pub struct Host {
     playing: Option<String>,
     /// Drawn with shapes in the character's place (the screenshot review).
     stand_in: Option<fn(&egui::Painter, Lane)>,
+    wait: wait::Wait,
+    early: early::Early,
     /// Given its character by hand (the same, or a developer's file): nobody's avatar is followed.
     given: Option<Arc<Character>>,
     looked_for_file: bool,
@@ -352,11 +362,13 @@ impl Host {
             }
         }
         self.take(ctx, snap, choose);
+        self.wait.look(self.view.came(), self.view.is_drawn());
         let want = wanted(snap).map(str::to_string);
         if want != self.avatar {
             self.working = None;
             self.avatar = want.clone();
             (self.from, self.unreadable, self.since, self.worn) = (None, false, None, None);
+            self.wait.ends();
             self.leaves = false;
             if want.is_none() {
                 self.let_go(ctx);
@@ -374,7 +386,12 @@ impl Host {
             self.let_go(ctx);
         }
         if self.working.is_some() {
+            self.early.stop();
             return;
+        }
+        if self.view.is_drawn() {
+            let reader = self.reader.get_or_insert_with(Reader::default).clone();
+            self.early.turn(&avatar, view::is_sparing(ctx), Instant::now(), || early::work(reader, snap.vrchat_login.user.as_ref().map(|u| u.id.clone()), avatar.clone()));
         }
         // Seen again after it let everything go: read once more, from what the reader kept of it.
         if self.has.is_some() && self.view.is_empty() {
@@ -388,10 +405,13 @@ impl Host {
         }
         self.looked = Some(Instant::now());
         self.since.get_or_insert_with(Instant::now);
+        if !look {
+            self.wait.begins(self.view.came());
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let (reader, before) = (self.reader.get_or_insert_with(Reader::default).clone(), self.from.clone());
         let gone = cancel.clone();
-        let (tx, ctx, stop, of) = (self.link.get_or_insert_with(channel).0.clone(), ctx.clone(), cancel.clone(), avatar.clone());
+        let (tx, wake, stop, of) = (self.link.get_or_insert_with(channel).0.clone(), ctx.clone(), cancel.clone(), avatar.clone());
         let (known, chosen) = (self.own.known, self.chosen.take());
         self.heard = heard.clone();
         let spawned = std::thread::Builder::new().name("home-character".into()).spawn(move || {
@@ -399,7 +419,8 @@ impl Host {
                 reader.copies.choose(&avatar, copy);
             }
             let own = (!known).then(|| (reader.own.clone(), own::read(&reader.own)));
-            let answer = Answer { own, ..reader.read(&of, before.as_ref(), heard.as_ref(), stop) };
+            let mut answer = Answer { own, ..reader.read(&of, before.as_ref(), heard.as_ref(), stop) };
+            let keep = answer.keep.take();
             // (Told to stop: another avatar is worn, or a game runs. This is no answer.)
             if gone.load(Ordering::Relaxed) {
                 return;
@@ -408,9 +429,16 @@ impl Host {
             let news = !matches!(answer.found, Found::Same) || answer.says.is_some();
             let _ = tx.send(answer);
             if news {
-                ctx.request_repaint();
+                wake.request_repaint();
+            }
+            // (Written when it is on its way to the page: somebody waits for that.)
+            if let Some(Err(e)) = keep.map(character::Keep::write) {
+                log_info!("home character: the avatar could not be kept: {why}", why = e.root_cause().to_string()); // i18n: not shown (the log)
             }
         });
+        if spawned.is_ok() && !look {
+            self.view.warm(ctx);
+        }
         if spawned.is_ok() {
             self.working = Some((avatar, Stop(cancel)));
         }
@@ -499,6 +527,7 @@ impl Host {
         }
         // (Nothing is asked of another computer while a game runs here.)
         self.asks.none();
+        self.early.stop();
         self.worn = None;
         let avatar = match &self.given {
             Some(c) => Some(c.avatar_id.clone()),
@@ -756,6 +785,7 @@ impl Host {
     pub fn unseen(&mut self) -> bool {
         let had = (!self.asleep && self.has.is_some()) || self.standing.is_some();
         self.standing = None;
+        self.early.stop();
         if had {
             self.asleep = true;
             self.view.sleep();
@@ -885,10 +915,10 @@ mod tests {
                 Arc::new(move |_| Some(files.load(Ordering::Relaxed)))
             },
             load: {
-                let (broken, loads) = (broken.clone(), loads.clone());
+                let (broken, loads, files) = (broken.clone(), loads.clone(), files.clone());
                 Arc::new(move |s, _| {
                     loads.lock().unwrap().push(s.avatar_id.clone());
-                    if broken.load(Ordering::Relaxed) { Err("half written".into()) } else { Ok(Arc::new(Character::default())) }
+                    if broken.load(Ordering::Relaxed) { Err("half written".into()) } else { Ok(character::Loaded { character: Arc::default(), files: Some(files.load(Ordering::Relaxed)), keep: None }) }
                 })
             },
         };
@@ -973,7 +1003,7 @@ mod tests {
                 let loads = loads.clone();
                 Arc::new(move |_, _| {
                     loads.fetch_add(1, Ordering::Relaxed);
-                    Ok(Arc::new(Character::default()))
+                    Ok(character::Loaded { character: Arc::default(), files: Some(1), keep: None })
                 })
             },
         };
@@ -1020,7 +1050,7 @@ mod tests {
                 files: Arc::new(|_| Some(1)),
                 load: {
                     let dressed = dressed.clone();
-                    Arc::new(move |_, _| Ok(dressed.clone()))
+                    Arc::new(move |_, _| Ok(character::Loaded { character: dressed.clone(), files: Some(1), keep: None }))
                 },
             };
             let mut host = Host { reader: Some(reader), ..Host::default() };

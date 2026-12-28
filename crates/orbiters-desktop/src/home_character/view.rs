@@ -79,6 +79,11 @@ pub fn is_at_once(ctx: &Context) -> bool {
     told(ctx).is_some_and(|w| orbiters_ui::glass::is_at_once(&w.gpu.textures))
 }
 
+/// The computer runs on its battery.
+pub fn is_sparing(ctx: &Context) -> bool {
+    told(ctx).is_some_and(|w| w.sparing)
+}
+
 /// Pictures a second wanted; none: what is there stays.
 fn pace(w: &Window, focused: bool, used: bool) -> Option<f64> {
     if w.still || w.paused {
@@ -219,6 +224,8 @@ pub struct View {
     extras: Extras,
     choice: u32,
     made: Option<Made>,
+    /// How many were made so far.
+    came: u32,
     making: Option<Making>,
     pipes: Option<Arc<Pipes>>,
     gpu: Option<Handles>,
@@ -246,6 +253,7 @@ impl Default for View {
             extras: Extras::default(),
             choice: 0,
             made: None,
+            came: 0,
             making: None,
             pipes: None,
             gpu: None,
@@ -408,6 +416,11 @@ impl View {
         Some(self.made.as_ref()?.drawn?.0.tall)
     }
 
+    /// Counted up with each avatar that came to stand there.
+    pub fn came(&self) -> u32 {
+        self.came
+    }
+
     /// Its picture is on the page.
     pub fn is_drawn(&self) -> bool {
         self.made.as_ref().is_some_and(|m| m.shown.is_some() && m.drawn.is_some())
@@ -424,6 +437,19 @@ impl View {
         if self.made.is_none() && self.making.is_none() {
             self.make(ctx);
         }
+    }
+
+    /// One is on its way: what draws any of them is made meanwhile.
+    pub fn warm(&mut self, ctx: &Context) {
+        let Some(w) = told(ctx).filter(|w| self.pipes.is_none() && !orbiters_ui::glass::is_at_once(&w.gpu.textures)) else { return };
+        let pipes = Arc::new(Pipes::new(&w.gpu.device));
+        self.pipes = Some(pipes.clone());
+        let (device, act) = (w.gpu.device.clone(), self.act);
+        orbiters_core::threads::start("home-character-pipes", move || {
+            let _t = orbiters_character::clock::takes("pipelines ahead");
+            pipes.ready(&device, [true; 3]);
+            pipes.ready_for(&device, act);
+        });
     }
 
     /// Has the worker make what the graphics card needs.
@@ -491,6 +517,7 @@ impl View {
         }
         self.made = Some(Made { stage, player, shown, at: None, drawn: None, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
         (self.stood, self.again, self.held, self.character) = (true, other, None, None);
+        self.came = self.came.wrapping_add(1);
     }
 
     /// Draws the character into `page`, behind what is painted after it. Takes the pointer only over ears, a tail and other

@@ -1,6 +1,6 @@
-//! The Unity projects are looked for while Home is in front, when none of those known has the avatar worn: before, only opening Unity
-//! projects looked, and whoever never did saw nothing of their avatar (2026-12-28). A quiet worker, one look at a time; the page's own
-//! look takes over from it, and a game that starts ends it.
+//! The Unity projects are looked for while Home is the page on show, its window in front or behind others, when none of those known has
+//! the avatar worn: before, only opening Unity projects looked, and whoever never did saw nothing of their avatar (2026-12-28). A quiet
+//! worker, one look at a time; the page's own look takes over from it, and a game that starts ends it.
 use super::state::State;
 use orbiters_projects::discovery::{self, Scan};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,8 +8,8 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Another look at the soonest, for the same avatar, once the person comes back to the window (from Unity, where they uploaded it);
-/// each one that finds nothing doubles it: most of those nobody finds are somebody else's avatars.
+/// Another look at the soonest, for the same avatar (it may be uploaded from Unity meanwhile); each one that finds nothing doubles it:
+/// most of those nobody finds are somebody else's avatars. Whoever comes back to the window (from Unity) does not wait that long.
 const AGAIN: Duration = Duration::from_secs(60);
 const AT_MOST: Duration = Duration::from_secs(3600);
 
@@ -29,17 +29,18 @@ pub(super) struct Ahead {
     going: Option<(Receiver<()>, Arc<AtomicBool>)>,
     ended: Option<Instant>,
     vain: u32,
-    /// The person was elsewhere since the last look.
+    /// The person was elsewhere since the last look, and is back.
     away: bool,
+    back: bool,
 }
 
 impl Ahead {
-    fn due(&self, avatar: &str, now: Instant) -> bool {
-        if self.avatar != avatar {
-            return true;
-        }
-        let wait = AGAIN.saturating_mul(1 << self.vain.saturating_sub(1).min(6)).min(AT_MOST);
-        self.away && self.ended.is_none_or(|at| now.saturating_duration_since(at) >= wait)
+    /// How long until the next look, none left when it is due.
+    fn wait(&self, avatar: &str, now: Instant) -> Duration {
+        let Some(ended) = self.ended.filter(|_| self.avatar == avatar) else { return Duration::ZERO };
+        let doubled = AGAIN.saturating_mul(1 << self.vain.saturating_sub(1).min(6)).min(AT_MOST);
+        let wait = if self.back { AGAIN } else { doubled };
+        wait.saturating_sub(now.saturating_duration_since(ended))
     }
 
     pub(super) fn stop(&mut self) {
@@ -56,7 +57,7 @@ impl Ahead {
             Ok(()) => Look::News,
             Err(TryRecvError::Empty) => Look::Going,
             Err(TryRecvError::Disconnected) => {
-                (self.going, self.ended, self.away) = (None, Some(now), false);
+                (self.going, self.ended, self.away, self.back) = (None, Some(now), false, false);
                 self.vain += 1;
                 Look::News
             }
@@ -65,10 +66,17 @@ impl Ahead {
 
     /// `look`: looks for the projects, telling of each step, until it is told to stop.
     fn turn(&mut self, ctx: &egui::Context, avatar: Option<&str>, focused: bool, look: impl FnOnce(&AtomicBool, &mut dyn FnMut(&Scan)) + Send + 'static) -> Look {
-        self.away |= !focused;
+        self.back |= self.away && focused;
+        self.away = !focused;
         let now = Instant::now();
         let said = self.take(now);
-        let Some(avatar) = avatar.filter(|a| said == Look::None && focused && self.due(a, now)) else { return said };
+        let Some(avatar) = avatar.filter(|_| said == Look::None) else { return said };
+        let wait = self.wait(avatar, now);
+        if !wait.is_zero() {
+            // (A window behind others draws nothing by itself.)
+            ctx.request_repaint_after(wait);
+            return Look::None;
+        }
         if self.avatar != avatar {
             (self.avatar, self.vain) = (avatar.into(), 0);
         }
@@ -98,7 +106,7 @@ impl Ahead {
 }
 
 impl State {
-    /// Home is in front, once a frame; `avatar`: the one worn, when no project known here has it.
+    /// Home is on show, once a frame; `focused`: its window is in front; `avatar`: the one worn, when no project known here has it.
     pub fn look_for_worn(&mut self, ctx: &egui::Context, avatar: Option<&str>, focused: bool) -> Look {
         // (The page's own look is under way, or nothing here is real.)
         if self.fixture || self.scan_rx.is_some() {
@@ -133,20 +141,25 @@ mod tests {
     }
 
     #[test]
-    fn an_avatar_nobody_has_is_looked_for_once_until_the_person_comes_back() {
+    fn an_avatar_nobody_has_is_looked_for_in_front_or_behind_and_less_and_less_often() {
         let (mut a, ctx) = (Ahead::default(), egui::Context::default());
         assert_eq!(a.turn(&ctx, None, true, |_, _| panic!("nothing is missing")), Look::None);
-        assert_eq!(a.turn(&ctx, Some("one"), true, |_, _| {}), Look::Going);
+        // Its window is behind Unity's: looked for all the same.
+        assert_eq!(a.turn(&ctx, Some("one"), false, |_, _| {}), Look::Going);
         assert_eq!(until(&mut a, &ctx), Look::News);
         assert_eq!(a.turn(&ctx, Some("one"), true, |_, _| panic!("looked for a moment ago")), Look::None);
-        // Away and back: not before a while, longer each time it was in vain.
-        a.turn(&ctx, Some("one"), false, |_, _| panic!("the person is elsewhere"));
+        // Not before a while, longer each time it was in vain.
         let ended = a.ended.unwrap();
-        assert!(!a.due("one", ended + AGAIN / 2) && a.due("one", ended + AGAIN));
+        a.back = false;
+        assert!(!a.wait("one", ended + AGAIN / 2).is_zero() && a.wait("one", ended + AGAIN).is_zero());
         a.vain = 3;
-        assert!(!a.due("one", ended + AGAIN * 3) && a.due("one", ended + AGAIN * 4));
+        assert!(!a.wait("one", ended + AGAIN * 3).is_zero() && a.wait("one", ended + AGAIN * 4).is_zero());
         a.vain = 60;
-        assert!(a.due("one", ended + AT_MOST));
+        assert!(a.wait("one", ended + AT_MOST).is_zero());
+        // Back at the window, from Unity: sooner.
+        a.turn(&ctx, Some("one"), false, |_, _| panic!("too soon"));
+        a.turn(&ctx, Some("one"), true, |_, _| panic!("too soon"));
+        assert!(a.wait("one", ended + AGAIN).is_zero());
         assert_eq!(a.turn(&ctx, Some("two"), true, |_, _| {}), Look::Going, "another avatar is looked for at once");
     }
 

@@ -123,6 +123,10 @@ opt-level = 2
 [profile.dev.package.orbiters-world-map]
 opt-level = 3
 
+# The avatar on Home is posed every frame, and the gallery's pictures of it are drawn, in a debug build too.
+[profile.dev.package.orbiters-character]
+opt-level = 2
+
 # vendor/egui-wgpu/ORBITERS.md: the window keeps only the GPU adapter it draws on.
 [patch.crates-io]
 egui-wgpu = { path = "vendor/egui-wgpu" }

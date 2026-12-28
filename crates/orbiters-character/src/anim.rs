@@ -594,6 +594,13 @@ pub fn leap(t: f32, up: f32, down: f32, height: f32, crouch: f32, give: f32) -> 
 /// Eyes that jump from one thing to the next as eyes do: `spots` within `period`, each held; the loop closes.
 /// Give (time it goes there, where).
 pub fn glances(t: f32, period: f32, spots: &[(f32, Vec3)]) -> Vec3 {
+    looks_round(t, period, spots, 0.16)
+}
+/// The same where the head goes with them: it takes longer to turn.
+pub fn turns(t: f32, period: f32, spots: &[(f32, Vec3)]) -> Vec3 {
+    looks_round(t, period, spots, 0.36)
+}
+fn looks_round(t: f32, period: f32, spots: &[(f32, Vec3)], secs: f32) -> Vec3 {
     let t = t.rem_euclid(period);
     let n = spots.len();
     if n == 0 {
@@ -602,7 +609,7 @@ pub fn glances(t: f32, period: f32, spots: &[(f32, Vec3)]) -> Vec3 {
     let i = spots.iter().rposition(|s| s.0 <= t).unwrap_or(n - 1);
     let from = spots[(i + n - 1) % n].1;
     let since = (t - spots[i].0).rem_euclid(period);
-    from.lerp(spots[i].1, Ease::InOut.at(since / 0.16))
+    from.lerp(spots[i].1, Ease::InOut.at(since / secs))
 }
 
 /// The pointer for an idle: looks at it when there is one, else at `otherwise`.

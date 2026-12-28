@@ -2,9 +2,10 @@
 //! remembers the last moments for trails and echoes.
 use crate::acts::Act;
 use crate::ctx::{Ctx, Phase};
+use crate::extras::Ready;
 use crate::format::Character;
 use crate::frame::Frame;
-
+use crate::mesh::Vertex;
 use crate::physbone::PhysBoneChain;
 use crate::physdata::ColliderSettings;
 use crate::rig::{PARTS, Part, Rig, Shaped};
@@ -40,6 +41,8 @@ pub struct Player {
     pub shaped: Vec<Shaped>,
     history: VecDeque<Moment>,
     started: bool,
+    /// Some corners of its surface, for what falls off it.
+    skin: Vec<Vertex>,
 }
 
 impl Player {
@@ -62,15 +65,67 @@ impl Player {
             .collect();
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false }
+        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![] }
+    }
+
+    /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
+    pub fn again(&self) -> Self {
+        let skel = self.ctx.rest().clone();
+        let mut chains = self.chains.clone();
+        chains.iter_mut().for_each(|c| c.reset(&skel));
+        let mut ctx = Ctx::new(self.rig.clone(), Arc::new(skel.clone()));
+        ctx.ready = self.ctx.ready.clone();
+        Self {
+            rig: self.rig.clone(),
+            chains,
+            binds: self.binds.clone(),
+            act: self.act,
+            time: 0.0,
+            frame: Frame::new(&ctx),
+            ctx,
+            skel,
+            shaped: vec![],
+            history: VecDeque::new(),
+            started: false,
+            skin: self.skin.clone(),
+        }
+    }
+
+    /// Keeps some of the avatar's corners ([`crate::mesh::Model::vertices`]): effects can then begin anywhere on it.
+    pub fn take_skin(&mut self, all: &[Vertex]) {
+        const KEPT: usize = 512;
+        self.skin = (0..KEPT.min(all.len())).map(|i| all[i * all.len() / KEPT.min(all.len())]).collect();
+    }
+
+    /// One of those (`which` 0 to 1) some seconds ago, and the way out of it there. Only of an animation that has echoes.
+    pub(crate) fn skin_at(&self, which: f32, ago: f32) -> Option<(Vec3, Vec3)> {
+        let v = self.skin.get((which * self.skin.len() as f32) as usize)?;
+        let palette = self.palette_at(ago)?;
+        let (mut at, mut out) = (Vec3::ZERO, Vec3::ZERO);
+        for (j, w) in v.joints.iter().zip(v.weights).filter(|(_, w)| *w > 0) {
+            let (m, w) = (palette.get(usize::from(*j))?, f32::from(w) / 65535.0);
+            at += m.transform_point3(v.pos.into()) * w;
+            out += m.transform_vector3(Vec3::new(v.normal[0].into(), v.normal[1].into(), v.normal[2].into())) * w;
+        }
+        Some((at, out.normalize_or(Vec3::Y)))
     }
 
     pub fn act(&self) -> &'static Act {
         self.act
     }
 
+    /// From the beginning, with what was made ready for it ([`Ready::new`], on a worker). What was not is made at its first
+    /// frame, which then takes as long as that.
+    pub fn play_ready(&mut self, act: &'static Act, ready: Ready) {
+        self.ctx.ready = ready;
+        self.play(act);
+    }
+
     /// From the beginning.
     pub fn play(&mut self, act: &'static Act) {
+        if self.act.id != act.id {
+            self.ctx.ready.let_go(act);
+        }
         self.act = act;
         self.time = 0.0;
         self.started = false;

@@ -5468,11 +5468,15 @@ name = "orbiters-character"
 version = "0.3.12"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "bytemuck",
  "glam",
  "image",
+ "pollster 1.0.1",
  "postcard",
  "serde",
+ "serde_json",
+ "ufbx",
  "wgpu",
 ]
 

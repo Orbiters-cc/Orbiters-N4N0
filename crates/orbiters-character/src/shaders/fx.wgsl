@@ -9,6 +9,15 @@ fn rot(p: vec2<f32>, a: f32) -> vec2<f32> { let c = cos(a); let s = sin(a); retu
 fn ln(d: f32, w: f32) -> f32 { let f = fwidth(d); return 1.0 - smoothstep(w - f, w + f, abs(d)); }
 fn aa(d: f32) -> f32 { let f = fwidth(d) + 1e-5; return 1.0 - smoothstep(-f, f, d); }
 const TAU = 6.2831853;
+fn star(q: vec2<f32>, r: f32, rf: f32) -> f32 {
+  let k1 = vec2<f32>(0.809016994, -0.587785252); let k2 = vec2<f32>(-k1.x, k1.y);
+  var p = vec2<f32>(abs(q.x), q.y);
+  p -= 2.0 * max(dot(k1, p), 0.0) * k1; p -= 2.0 * max(dot(k2, p), 0.0) * k2;
+  p = vec2<f32>(abs(p.x), p.y - r);
+  let ba = rf * vec2<f32>(-k1.y, k1.x) - vec2<f32>(0.0, 1.0);
+  let h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+  return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+}
 fn dot_mask(kind: i32, p: vec2<f32>, seed: f32, life: f32) -> f32 {
   let r = length(p);
   switch kind {
@@ -18,7 +27,12 @@ fn dot_mask(kind: i32, p: vec2<f32>, seed: f32, life: f32) -> f32 {
     case 3: { return aa(max(abs(p.x), abs(p.y)) - 0.8); }
     case 4: { let rim = ln(r - 0.86, 0.05); return rim + 0.12 * aa(r - 0.86) + 0.8 * aa(length(p - vec2<f32>(-0.36, 0.42)) - 0.12); }
     case 5: { let y = p.y * 0.5 + 0.5; let n = noise3(vec3<f32>(p.x * 2.5, y * 2.5 - life * 3.0, seed * 9.0)) - 0.5; let w = 0.62 * sqrt(saturate(y * 1.6)) * (1.0 - y) * 1.5; return smoothstep(w, w * 0.3, abs(p.x + n * 0.5 * y)) * smoothstep(0.0, 0.12, y); }
-    default: { let head = length(rot(p - vec2<f32>(-0.3, -0.55), 0.4) * vec2<f32>(1.0, 1.45)) - 0.32; let stem = max(abs(p.x - 0.0) - 0.06, abs(p.y - 0.12) - 0.68); let flag = max(abs(p.y - 0.68 + (p.x) * 0.5) - 0.12, abs(p.x - 0.22) - 0.26); return max(aa(head), max(aa(stem), aa(flag))); }
+    case 6: { let head = length(rot(p - vec2<f32>(-0.3, -0.55), 0.4) * vec2<f32>(1.0, 1.45)) - 0.32; let stem = max(abs(p.x - 0.0) - 0.06, abs(p.y - 0.12) - 0.68); let flag = max(abs(p.y - 0.68 + (p.x) * 0.5) - 0.12, abs(p.x - 0.22) - 0.26); return max(aa(head), max(aa(stem), aa(flag))); }
+    case 7: { let s6 = abs(fract(atan2(p.y, p.x) / TAU * 6.0) - 0.5) * TAU / 6.0; let d = r * sin(s6); let b = min(abs(r * cos(s6) - 0.5 - d), 1.0); return saturate((1.0 - smoothstep(0.03, 0.09, r * sin(TAU / 12.0 - s6))) + (1.0 - smoothstep(0.03, 0.1, b)) * step(d, 0.25)) * aa(r - 0.95); }
+    case 8: { return ln(r - 0.8, 0.09); }
+    case 9: { return saturate(1.0 - abs(p.y)) * saturate(1.0 - abs(p.x)) * saturate(1.0 - abs(p.y)); }
+    case 10: { let q = vec2<f32>(abs(p.x), p.y + 0.15); let d = length(q - vec2<f32>(0.38, 0.28)) - 0.42; let e = max(q.x + -q.y * 0.86 - 0.63, q.y - 0.3); return max(aa(d), aa(e) * aa(-q.y - 0.9)); }
+    default: { return aa(star(p, 0.92, 0.45)); }
   }
 }
 fn ring_grow(a: f32, grow: f32) -> f32 { return step(fract(a / TAU + 0.25), grow); }
@@ -41,11 +55,12 @@ fn mark_mask(kind: i32, p: vec2<f32>, grow: f32, line: f32, seed: f32) -> f32 {
       return saturate(o + i + k * step(fract(a / TAU + 0.25), grow) + tri * smoothstep(0.35, 0.75, grow) + dots * smoothstep(0.5, 0.9, grow)) + glow * grow;
     }
     case 2: { var m = 0.0; for (var j = 0; j < 3; j++) { let rr = grow * 1.0 - f32(j) * 0.2; m += ln(r - rr, w * (2.6 - f32(j) * 0.6)) * step(0.02, rr) * (1.0 - f32(j) * 0.28); } return m * (1.0 - grow * 0.6) * step(r, 1.0); }
-    default: {
+    case 3: {
       let seg = step(0.12, fract(a / TAU * 24.0)); let big = step(0.3, fract(a / TAU * 3.0 + 0.1));
       return saturate(ln(r - 0.95 * grow, w * 0.8) + ln(r - 0.84 * grow, w * 3.2) * seg * 0.8 + ln(r - 0.72 * grow, w * 1.6) * big + ln(r - 0.4 * grow, w * 0.7) * 0.7
         + ln(p.x, w * 0.5) * step(0.4 * grow, r) * step(r, 0.52 * grow) + ln(p.y, w * 0.5) * step(0.4 * grow, r) * step(r, 0.52 * grow));
     }
+    default: { let k = saturate(1.0 - r / max(grow, 1e-3)); return k * k; }
   }
 }
 fn back_mask(kind: i32, p: vec2<f32>, t: f32) -> f32 {

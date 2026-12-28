@@ -4,7 +4,7 @@ use super::kit::*;
 const IDLE: f32 = 18.0;
 const POP: f32 = 1.25;
 
-pub const ACT: Act = Act { id: "five-more-minutes", intro_len: 6.0, idle_len: IDLE, echo: 0.0, crossfade: 0.9, intro, idle };
+pub const ACT: Act = Act { id: "five-more-minutes", intro_len: 6.0, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 13.9, x: 0.0, low: 0.85, high: 2.1 }, intro, idle };
 
 fn mark() -> Root {
     Root::at(vec3(0.025, 0.0, 0.0), 20.0)

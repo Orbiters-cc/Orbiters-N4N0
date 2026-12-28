@@ -109,6 +109,25 @@ fn a_decal_lies_where_it_is_put() {
     assert!(close(base(&c, 0.2), GOLD) && close(base(&c, 0.8), RED), "{:?} {:?}", base(&c, 0.2), base(&c, 0.8));
 }
 
+/// lilToon's second picture that has not dissolved in yet is not on the body.
+#[test]
+fn a_dissolved_picture_is_only_where_it_shows() {
+    let maps = [("_MainTex", "5"), ("_Main2ndTex", "8")];
+    let dissolve = |border: f32| {
+        let c = load_with(
+            "lilToon",
+            &maps,
+            "_UseMain2ndTex: 1, _lilToonVersion: 45",
+            &format!("_Main2ndDissolveParams: {{r: 2, g: 1, b: {border}, a: 0.01}}; _Main2ndDissolvePos: {{r: 0, g: 0, b: 0, a: 0}}"),
+        );
+        (base(&c, 0.2), base(&c, 0.8))
+    };
+    let (left, right) = dissolve(1.);
+    assert!(close(left, RED) && close(right, RED), "{left:?} {right:?}");
+    let (left, right) = dissolve(0.5);
+    assert!(close(left, RED) && close(right, GOLD), "{left:?} {right:?}");
+}
+
 /// The colours people choose in the material, not those of the bare picture.
 #[test]
 fn a_shifted_hue_is_seen() {
@@ -225,4 +244,21 @@ fn a_bone_proxy_at_its_root_is_put_there() {
     let (rest, moved, wanted) = eye(&c);
     assert!(rest.distance(c.skeleton.world_pos(c.bone(HumanBone::Head).unwrap())) < 1e-4, "{rest}");
     assert!(moved.distance(wanted) < 1e-4);
+}
+
+#[test]
+fn the_log_has_kinds_and_no_names() {
+    let left = [
+        "Shader !A/Known shader is not known, shown by its colour",
+        "11 constraints are shown as they rest",
+        "My secret body has weights on missing bones",
+        "Private/My secret prefab.prefab: a mesh that is not in the project (0123)",
+        "Private/My secret model.fbx: broken",
+        "Picture 0123: missing picture",
+        "Picture 0124: missing picture",
+    ];
+    let kinds = kinds(&left.map(String::from));
+    assert_eq!(kinds[..2], left[..2]);
+    assert!(kinds.iter().any(|k| k == "2 pictures that could not be read") && kinds.len() == 6, "{kinds:?}");
+    assert!(!kinds.iter().any(|k| k.contains("secret") || k.contains("0123")), "{kinds:?}");
 }

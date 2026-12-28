@@ -27,6 +27,46 @@ struct Mask {
     invert: bool,
     /// One more mask, its channel, and how the two meet (Poiyomi's numbers).
     more: Option<(Map, usize, i64)>,
+    dissolve: Option<Dissolve>,
+}
+
+/// lilToon's dissolve: a layer is only there where its measure is past the border.
+#[derive(Clone, Debug, PartialEq)]
+struct Dissolve {
+    /// Of a mask, else of the UV or the place on the avatar.
+    map: Option<Map>,
+    mode: i64,
+    line: bool,
+    border: f32,
+    at: [f32; 4],
+}
+
+impl Dissolve {
+    fn read(p: &Props, k: &str) -> Option<Self> {
+        let v = p.color(&format!("{k}DissolveParams"))?;
+        let mode = v[0].round() as i64;
+        (1..=3).contains(&mode).then(|| Self {
+            map: map(p, &format!("{k}DissolveMask"), ""),
+            mode,
+            line: v[1].round() == 1.,
+            border: v[2],
+            at: p.color(&format!("{k}DissolvePos")).unwrap_or_default(),
+        })
+    }
+
+    fn there(&self, pics: &Pictures, uv: Vec2) -> bool {
+        // Where on the avatar a pixel lies is not in the picture: its middle stands for all of it.
+        const MIDDLE: Vec3 = Vec3::new(0., 0.8, 0.);
+        let (from, turn) = (Vec3::new(self.at[0], self.at[1], self.at[2]), self.at[3]);
+        let measure = match (self.mode, self.line) {
+            (1, _) => self.map.as_ref().map_or(1., |m| pics.at(m, uv)[0]),
+            (2, true) => (uv.x - 0.5) * turn.cos() - (uv.y - 0.5) * turn.sin() + 0.5,
+            (2, false) => uv.distance(from.truncate()),
+            (_, true) => MIDDLE.dot(from.normalize_or_zero()),
+            _ => MIDDLE.distance(from),
+        };
+        measure > self.border
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,7 +150,7 @@ impl Holes {
 
 impl Default for Mask {
     fn default() -> Self {
-        Self { map: None, channel: 0, invert: false, more: None }
+        Self { map: None, channel: 0, invert: false, more: None, dissolve: None }
     }
 }
 
@@ -206,6 +246,7 @@ impl Paint {
                 channel: p.f(&format!("_Decal{i}MaskChannel"), i as f32).round() as usize,
                 invert: false,
                 more: global(p, &format!("_Decal{i}GlobalMask"), &format!("_Decal{i}GlobalMaskBlendType")),
+                dissolve: None,
             };
             let tint = color(&format!("_DecalColor{n}"), &format!("_DecalColor{n}ThemeIndex"));
             let blend = match p.f(&format!("_DecalBlendType{n}"), 0.).round() as i64 {
@@ -247,6 +288,7 @@ impl Paint {
                 channel: p.f(&key("MaskChannel"), 0.).round() as usize,
                 invert: on(&key("MaskInvert")),
                 more: global(p, &key("MaskGlobalMask"), &key("MaskGlobalMaskBlendType")),
+                dissolve: None,
             };
             let picture = matcap(p, &format!("_Matcap{n}"));
             let mut lay = |k: &str, default: f32, blend: Blend| {
@@ -309,6 +351,7 @@ impl Paint {
                     channel: p.f(&format!("_EmissionMask{n}Channel"), 0.).round() as usize,
                     invert: on(&format!("_EmissionMaskInvert{n}")) || on(&format!("_EmissionMask{n}Invert")),
                     more: global(p, &format!("_EmissionMask{i}GlobalMask"), &format!("_EmissionMask{i}GlobalMaskBlendType")),
+                    dissolve: None,
                 },
                 of_base: p.f(&key("EmissionBaseColorAsMap"), 0.),
                 replace: on(&format!("_EmissionReplace{i}")),
@@ -359,7 +402,7 @@ impl Paint {
                 clip: on(&format!("{name}IsDecal")),
                 color: p.linear(tint, [1.; 4]),
                 amount: 1.,
-                mask: whole(&format!("{k}BlendMask")),
+                mask: Mask { dissolve: Dissolve::read(p, k), ..whole(&format!("{k}BlendMask")) },
                 blend: blend(&format!("{name}BlendMode"), 0.),
                 of_base: 0.,
             });
@@ -424,7 +467,7 @@ impl Paint {
                 clip: false,
                 color: p.linear("_MatCapColor", [1.; 4]),
                 amount: 1.,
-                mask: Mask { map: map(p, "_Set_MatcapMask", ""), channel: 1, invert: p.f("_Inverse_MatcapMask", 0.) > 0.5, more: None },
+                mask: Mask { map: map(p, "_Set_MatcapMask", ""), channel: 1, invert: p.f("_Inverse_MatcapMask", 0.) > 0.5, ..Mask::default() },
                 blend: if p.f("_Is_BlendAddToMatCap", 1.) > 0.5 { Blend::Add } else { Blend::Multiply },
                 of_base: 0.,
             });
@@ -473,10 +516,13 @@ impl Paint {
 
 impl Mask {
     fn maps(&self) -> impl Iterator<Item = &Map> {
-        self.map.iter().chain(self.more.iter().map(|m| &m.0))
+        self.map.iter().chain(self.more.iter().map(|m| &m.0)).chain(self.dissolve.iter().filter_map(|d| d.map.as_ref()))
     }
 
     fn at(&self, pics: &Pictures, uv: Vec2) -> f32 {
+        if self.dissolve.as_ref().is_some_and(|d| !d.there(pics, uv)) {
+            return 0.;
+        }
         let of = |m: &Map, channel: usize| pics.at(m, uv)[channel.min(3)];
         let v = self.map.as_ref().map_or(1., |m| of(m, self.channel));
         let v = if self.invert { 1. - v } else { v };
@@ -512,8 +558,13 @@ fn to_linear(v: u8) -> f32 {
     TABLE.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.)))[v as usize]
 }
 pub(super) fn to_srgb(v: f32) -> u8 {
-    let v = v.clamp(0., 1.);
-    ((if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 }) * 255.).round() as u8
+    // Fine enough that no 8 bit value is missed at the dark end, where the curve is steepest.
+    static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let curve = |v: f32| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
+        (0..=16384).map(|i| (curve(i as f32 / 16384.) * 255.).round() as u8).collect()
+    });
+    table[(v.clamp(0., 1.) * 16384.).round() as usize]
 }
 
 impl Decoded {
@@ -554,6 +605,11 @@ impl Decoded {
         let p = Vec2::new(uv.x * w as f32, (1. - uv.y) * h as f32) - 0.5;
         if !p.is_finite() {
             return self.mean[0];
+        }
+        // Painted as large as it is, as most are: a pixel is a pixel.
+        let near = p.round();
+        if (p - near).abs().max_element() < 0.01 {
+            return self.texel((near.x as i32).rem_euclid(w) as u32, (near.y as i32).rem_euclid(h) as u32);
         }
         let (f, i) = (p - p.floor(), p.floor());
         let at = |x: i32, y: i32| self.texel((i.x as i32 + x).rem_euclid(w) as u32, (i.y as i32 + y).rem_euclid(h) as u32);
@@ -747,30 +803,7 @@ impl Job {
         Ok(rows.into_iter().collect::<Result<Vec<_>>>()?.concat())
     }
 
-    fn run(&self, loader: &Loader) -> Result<Done> {
-        let limits = loader.limits;
-        let mut guids: Vec<(&String, bool)> = self.main.iter().map(|m| (&m.guid, true)).collect();
-        for m in self.paint.maps() {
-            if !guids.iter().any(|g| g.0 == &m.guid) {
-                guids.push((&m.guid, false));
-            }
-        }
-        let paths: Vec<_> = guids.iter().map(|(g, main)| (*g, *main, loader.assets.path(g))).collect();
-        let read = build::in_parallel(&paths, limits, |(_, main, path)| -> Result<Decoded> {
-            limits.check("reading avatar pictures")?;
-            Decoded::read(path.as_ref().context("missing picture")?, limits, if *main { self.side } else { self.side.min(1024) })
-        });
-        let (mut pics, mut missing) = (Pictures::default(), vec![]);
-        let mut files = vec![];
-        for ((guid, _, path), d) in paths.into_iter().zip(read) {
-            files.extend(path);
-            match d {
-                Ok(d) => {
-                    pics.0.insert(guid.clone(), d);
-                }
-                Err(e) => missing.push((guid.clone(), e.to_string())),
-            }
-        }
+    fn run(&self, pics: &Pictures, limits: &Limits) -> Result<Done> {
         limits.check("painting avatar materials")?;
         // A picture that cannot be read lays nothing on: never a white body.
         let mut job = self.clone();
@@ -780,21 +813,21 @@ impl Job {
         if job.paint.holes.as_ref().is_some_and(|h| !pics.0.contains_key(&h.map.guid)) {
             job.paint.holes = None;
         }
-        let mut done = Done { base: None, color: None, glow: None, emission: [0.; 3], missing, files };
+        let mut done = Done { base: None, color: None, glow: None, emission: [0.; 3] };
         if job.paint.covers() {
             let mut base = Paint { glow: vec![], ..job.paint.clone() };
             base.glow.extend(job.paint.glow.iter().filter(|g| g.replace).cloned());
-            let size = Self::size(&pics, job.main.iter().chain(base.maps()), self.side);
+            let size = Self::size(pics, job.main.iter().chain(base.maps()), self.side);
             if let Some(size) = size {
                 let pixels = job.render(size, limits, |uv| {
-                    let (_, c, a) = job.lit(&pics, uv);
+                    let (_, c, a) = job.lit(pics, uv);
                     [to_srgb(c.x), to_srgb(c.y), to_srgb(c.z), (a.clamp(0., 1.) * 255.).round() as u8]
                 })?;
                 let img = image::RgbaImage::from_raw(size.0, size.1, pixels.concat()).context("a painted picture")?;
                 done.color = Some([1., 1., 1., self.color[3]]);
                 done.base = Some(encoded(&img, self.side)?);
             } else {
-                let (_, c, a) = job.lit(&pics, Vec2::splat(0.5));
+                let (_, c, a) = job.lit(pics, Vec2::splat(0.5));
                 let c = [c.x, c.y, c.z].map(|v| f32::from(to_srgb(v)) / 255.);
                 done.color = Some([c[0], c[1], c[2], self.color[3] * a]);
             }
@@ -803,8 +836,8 @@ impl Job {
             let of_base = job.paint.glow.iter().any(|g| g.of_base > 0.);
             let glowing = Paint { glow: job.paint.glow.clone(), ..Paint::default() };
             let maps = glowing.maps().into_iter().chain(job.main.iter().filter(|_| of_base));
-            let size = Self::size(&pics, maps, 1024).unwrap_or((1, 1));
-            let light = job.render(size, limits, |uv| job.lit(&pics, uv).0)?;
+            let size = Self::size(pics, maps, 1024).unwrap_or((1, 1));
+            let light = job.render(size, limits, |uv| job.lit(pics, uv).0)?;
             let peak = light.iter().fold(0f32, |a, v| a.max(v.max_element()));
             let low = light.iter().fold(Vec3::splat(f32::MAX), |a, v| a.min(*v));
             let high = light.iter().fold(Vec3::ZERO, |a, v| a.max(*v));
@@ -832,8 +865,6 @@ struct Done {
     color: Option<[f32; 4]>,
     glow: Option<Picture>,
     emission: [f32; 3],
-    missing: Vec<(String, String)>,
-    files: Vec<PathBuf>,
 }
 
 /// The materials still to be painted, by their place among the character's.
@@ -863,10 +894,34 @@ impl Jobs {
     }
 
     pub(super) fn run(self, loader: &mut Loader, c: &mut Character) -> Result<()> {
+        let limits = loader.limits;
+        // Each picture read once, as large as the most demanding material asks: a mask or a layer is seldom seen closer.
+        let mut wanted: Vec<(String, u32)> = vec![];
+        for (job, _) in &self.0 {
+            for (m, side) in job.main.iter().map(|m| (m, job.side)).chain(job.paint.maps().into_iter().map(|m| (m, job.side.min(1024)))) {
+                match wanted.iter_mut().find(|w| w.0 == m.guid) {
+                    Some(w) => w.1 = w.1.max(side),
+                    None => wanted.push((m.guid.clone(), side)),
+                }
+            }
+        }
+        let paths: Vec<_> = wanted.iter().map(|(g, side)| (loader.assets.path(g), *side)).collect();
+        let read = build::in_parallel(&paths, limits, |(path, side)| -> Result<Decoded> {
+            limits.check("reading avatar pictures")?;
+            Decoded::read(path.as_ref().context("missing picture")?, limits, *side)
+        });
+        loader.files.extend(paths.into_iter().filter_map(|p| p.0));
+        let mut pics = Pictures::default();
+        for ((guid, _), d) in wanted.into_iter().zip(read) {
+            match d {
+                Ok(d) => {
+                    pics.0.insert(guid, d);
+                }
+                Err(e) => loader.missing.push(format!("Picture {guid}: {e}")),
+            }
+        }
         for (job, materials) in self.0 {
-            let done = job.run(loader)?;
-            loader.files.extend(done.files);
-            loader.missing.extend(done.missing.into_iter().map(|(g, e)| format!("Picture {g}: {e}")));
+            let done = job.run(&pics, limits)?;
             let mut keep = |p: Option<Picture>| {
                 p.map(|p| {
                     c.pictures.push(p);

@@ -24,6 +24,9 @@ fn main() -> anyhow::Result<()> {
         }
     }
     all.sort_by(|a, b| a.avatar_id.cmp(&b.avatar_id));
+    // Which number is which avatar: beside the pictures, for whoever looks at them.
+    let list: Vec<String> = all.iter().enumerate().map(|(i, s)| format!("{i:03} {} {} {}", s.avatar_id, s.scene_or_prefab.display(), s.object)).collect();
+    std::fs::write(PathBuf::from(out).join("which.txt"), list.join("\n"))?;
     let g = proof::gpu();
     let pipes = Arc::new(Pipes::new(&g.d));
     for (i, s) in all.iter().enumerate().filter(|(i, _)| i % of == part) {

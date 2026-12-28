@@ -77,6 +77,7 @@ impl Panels {
         if self.worlds_here && self.stage.worlds.is_none() {
             self.stage.worlds = Some(Worlds::alone_with_textures(self.stage.canvas.ctx().clone(), self.stage.canvas.textures.clone()));
             self.stage.worlds.as_mut().unwrap().snapshot_mode(self.stage.async_pages);
+            self.stage.worlds.as_mut().unwrap().set_keys_apart(self.facts.keys_apart);
         }
         self.stage.epoch = self.stage.epoch.wrapping_add(1);
         self.stage.painter.cancel_page(self.stage.epoch);

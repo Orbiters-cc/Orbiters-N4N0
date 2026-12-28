@@ -5468,11 +5468,15 @@ name = "orbiters-character"
 version = "0.3.12"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "bytemuck",
  "glam",
  "image",
+ "pollster 1.0.1",
  "postcard",
  "serde",
+ "serde_json",
+ "ufbx",
  "wgpu",
 ]
 
@@ -5820,6 +5824,7 @@ dependencies = [
  "orbiters-test-disk",
  "orbiters-update",
  "plist",
+ "pollster 1.0.1",
  "reqwest",
  "resvg",
  "ring",
@@ -5836,6 +5841,7 @@ dependencies = [
  "vrc-get-litedb",
  "vrc-get-vpm",
  "walkdir",
+ "wgpu",
  "windows 0.62.2",
  "winreg 0.55.0",
 ]

@@ -42,6 +42,14 @@ pub(super) enum Scene {
     Worlds(super::super::worlds::PaintSnapshot),
 }
 impl Scene {
+    /// Of N4N0's menu: whether its page is drawn without its keys.
+    pub(super) fn hides_keys(&self) -> Option<bool> {
+        match self {
+            Scene::Menu { hide_keyboard, .. } => Some(*hide_keyboard),
+            _ => None,
+        }
+    }
+
     pub fn menu_key(menu: &orbiters_n4n0_core::menu::Menu) -> String { format!("menu {:?} {:?} {:?} {} {} {} {} {} {} {}", menu.page, menu.typing, menu.layout, menu.state_page, menu.result_page, menu.subject, menu.comment_page, menu.instance_page, menu.capture_page, menu.friend_page) }
     pub fn key(&self, sheet: Sheet) -> String {
         match self { Self::Native => format!("{sheet:?}"), Self::Menu { menu, .. } => Self::menu_key(menu), Self::Worlds(scene) => scene.key() }

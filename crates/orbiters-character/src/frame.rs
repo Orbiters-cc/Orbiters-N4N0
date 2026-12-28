@@ -5,6 +5,8 @@ use crate::fx::Fx;
 use crate::linear;
 use crate::linear::Linear;
 use crate::pose::{Face, Pose};
+use crate::props::Prop;
+use crate::thing::MeshProp;
 use glam::{Quat, Vec3, Vec4};
 
 linear! {
@@ -188,6 +190,8 @@ linear! {
         pub glitch: f32,
         /// The body dragged out against its movement: the direction and length of the drag, stage space.
         pub smear: Vec3,
+        /// Shine: 0 as the material has it, 1 wet.
+        pub gloss: f32,
     }
 }
 impl Default for Skin {
@@ -250,7 +254,8 @@ pub struct Frame {
     pub ghosts: Vec<Ghost>,
     pub backs: Vec<Back>,
     pub fx: Vec<Fx>,
-    pub props: Vec<crate::props::Prop>,
+    pub props: Vec<Prop>,
+    pub meshes: Vec<MeshProp>,
     /// A flash over the avatar's area: color, and how much (kept soft at the edges).
     pub flash: Vec4,
 }
@@ -273,6 +278,7 @@ impl Frame {
             backs: vec![],
             fx: vec![],
             props: vec![],
+            meshes: vec![],
             flash: Vec4::ZERO,
         }
     }
@@ -308,6 +314,19 @@ impl Frame {
                 self.props.push(p);
             }
         }
+        let mut met = vec![false; self.meshes.len()];
+        for p in o.meshes {
+            if let Some(k) = self.meshes.iter().position(|q| q.same(&p)) {
+                self.meshes[k] = self.meshes[k].toward(&p, t);
+                met[k] = true;
+            } else {
+                self.meshes.push(MeshProp { opacity: p.opacity * t, ..p });
+            }
+        }
+        // (The ones just added have no `met`.)
+        for (q, _) in self.meshes.iter_mut().zip(met).filter(|(_, m)| !m) {
+            q.opacity *= 1.0 - t;
+        }
         Frame {
             root: self.root.mix(o.root, t),
             pose: self.pose.mix(o.pose, t),
@@ -324,6 +343,7 @@ impl Frame {
             backs: self.backs,
             fx: self.fx,
             props: self.props,
+            meshes: self.meshes,
         }
     }
 }

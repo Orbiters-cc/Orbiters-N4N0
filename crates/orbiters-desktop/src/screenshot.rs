@@ -522,6 +522,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1227-osc-off") {
         return orbit::b1227_osc_off_shots(&out);
     }
+    // Batch 1253: the headset's own keyboard with the page it types in, as the eyes see them.
+    if only.as_deref() == Some("orbit-keyboard") {
+        return orbit::keyboard::shots(&out);
+    }
     if only.as_deref() == Some("b1214-clean") {
         return orbit::b1214_clean_shots(&out);
     }
@@ -4472,7 +4476,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 orbiters_ui::autoscroll::paint(ui.ctx());
             },
             // (The avatar on Home is lit by the frames before: the last ones are painted too.)
-            capture || (b1252_figure::is_lit(sc.name) && f + 8 >= sc.frames),
+            capture || f + b1252_figure::painted(sc.name) >= sc.frames,
         )?;
         missing.extend(orbiters_ui::front::missing(&ctx).into_iter().map(|layer| format!("{} (frame {f}): {}", sc.name, layer.short_debug_format()))); // i18n: not shown
         if f + 1 == sc.frames {

@@ -8,7 +8,7 @@ const TOUCH: f32 = 1.78;
 const ANKLES: f32 = 2.12;
 const ARMS: f32 = 2.62;
 
-pub const ACT: Act = Act { id: "too-cool", intro_len: 4.9, idle_len: IDLE, echo: 0.0, crossfade: 0.8, intro, idle };
+pub const ACT: Act = Act { id: "too-cool", intro_len: 4.9, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: 5.9, x: 0.0, low: 0.75, high: 2.1 }, intro, idle };
 
 fn mark() -> Root {
     Root::at(vec3(0.03, 0.0, 0.0), 14.0)

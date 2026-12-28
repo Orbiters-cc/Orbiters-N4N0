@@ -5,15 +5,17 @@
 //! records the passes. The picture is in the screen's own values with its transparency multiplied in, as egui takes it.
 use crate::expand::{Corner, Expand, Quad};
 use crate::format::{Alpha, Character, Cull, Material, Shading};
-use crate::frame::{Camera, Skin};
+use crate::frame::{Camera, Skin, Space};
 use crate::fx::Fx;
+use crate::acts::Still;
 use crate::light::Light;
-use crate::measure::Missing;
+use crate::measure::{Body, Missing};
 use crate::mesh::{Model, Morphs, Piece};
 use crate::pictures;
 use crate::player::Player;
 use crate::props::{Prop, Solid};
 use crate::rig::{Part, Rig};
+use crate::thing_stage::{MeshCorner, Meshes};
 use glam::camera::lh::proj::directx::{orthographic, perspective};
 use glam::camera::lh::view::look_to_mat4;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
@@ -86,11 +88,12 @@ pub struct Pipes {
     globals_shadow: wgpu::BindGroupLayout,
     avatar: wgpu::BindGroupLayout,
     material: wgpu::BindGroupLayout,
-    things: wgpu::BindGroupLayout,
+    pub(crate) things: wgpu::BindGroupLayout,
+    pub(crate) picture: wgpu::BindGroupLayout,
     post: wgpu::BindGroupLayout,
-    modules: [wgpu::ShaderModule; 4],
+    modules: [wgpu::ShaderModule; 5],
     clamp: wgpu::Sampler,
-    repeat: wgpu::Sampler,
+    pub(crate) repeat: wgpu::Sampler,
     compare: wgpu::Sampler,
     made: [OnceLock<wgpu::RenderPipeline>; Pipe::COUNT],
 }
@@ -105,6 +108,10 @@ enum Pipe {
     ThingShadow,
     Thing,
     ThingGlass,
+    MeshShadow,
+    Mesh,
+    MeshDepth,
+    MeshGlass,
     Ground,
     Fx,
     Back,
@@ -120,15 +127,17 @@ const AVATAR: usize = 0;
 const THING: usize = 1;
 const FX: usize = 2;
 const POST: usize = 3;
+const MESH: usize = 4;
 
 /// The shaders' texts, whole: for the tests that compile them as a release build does.
-pub fn shaders() -> [(&'static str, String); 4] {
+pub fn shaders() -> [(&'static str, String); 5] {
     let common = concat!(include_str!("shaders/shade.wgsl"), include_str!("shaders/common.wgsl"));
     [
         ("character", format!("{common}{}", include_str!("shaders/avatar.wgsl"))),
         ("character things", format!("{common}{}", include_str!("shaders/things.wgsl"))),
         ("character effects", format!("{common}{}", include_str!("shaders/fx.wgsl"))),
         ("character picture", format!("{common}{}", include_str!("shaders/post.wgsl"))),
+        ("character meshes", format!("{common}{}", include_str!("shaders/mesh.wgsl"))),
     ]
 }
 
@@ -173,6 +182,7 @@ impl Pipes {
                 &[entry(0, S::VERTEX_FRAGMENT, uniform), entry(1, S::FRAGMENT, float), entry(2, S::FRAGMENT, filtering), entry(3, S::FRAGMENT, float), entry(4, S::FRAGMENT, float), entry(5, S::FRAGMENT, float)],
             ),
             things: layout("character things", &[entry(0, S::VERTEX_FRAGMENT, storage)]),
+            picture: layout("character thing", &[entry(0, S::FRAGMENT, float), entry(1, S::FRAGMENT, filtering)]),
             post: layout("character picture", &[entry(0, S::FRAGMENT, float), entry(1, S::FRAGMENT, float)]),
             modules: shaders().map(|(label, text)| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(text.into()) })),
             clamp: sampler(wgpu::AddressMode::ClampToEdge, None, 1),
@@ -197,11 +207,22 @@ impl Pipes {
         });
     }
 
+    /// Makes those only this animation needs, which [`Self::ready`] leaves out. On a worker, before it plays.
+    pub fn ready_for(&self, d: &wgpu::Device, act: &crate::acts::Act) {
+        if act.brings != crate::acts::Brings::Nothing {
+            let all = [Pipe::MeshShadow, Pipe::Mesh, Pipe::MeshDepth, Pipe::MeshGlass];
+            at_once(all.len(), |i| {
+                self.get(d, all[i], 0);
+            });
+        }
+    }
+
     fn make(&self, d: &wgpu::Device, p: Pipe, cull: usize) -> wgpu::RenderPipeline {
         use wgpu::CompareFunction::{Always, LessEqual};
         const CORNERS: [wgpu::VertexAttribute; 7] =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Snorm16x4, 3 => Snorm16x4, 4 => Float32x2, 5 => Uint16x4, 6 => Unorm16x4];
         const SOLID: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+        const MESHED: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4];
         const EFFECT: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32];
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let culls = [Some(wgpu::Face::Back), Some(wgpu::Face::Front), None][cull];
@@ -226,6 +247,10 @@ impl Pipes {
             Pipe::ThingShadow => How { vs: "vs_shadow", fs: None, second: thing, shadow: true, ..base },
             Pipe::Thing => How { second: thing, ..base },
             Pipe::ThingGlass => How { second: thing, cull: Some(wgpu::Face::Back), depth: Some((false, LessEqual)), blend: over, ..base },
+            // (People's own models have their triangles any way round.)
+            Pipe::MeshShadow => How { module: MESH, vs: "vs_mesh_shadow", fs: Some("fs_mesh_shadow"), second: thing, shadow: true, ..base },
+            Pipe::Mesh | Pipe::MeshDepth => How { module: MESH, vs: "vs_mesh", fs: Some("fs_mesh"), second: thing, ..base },
+            Pipe::MeshGlass => How { module: MESH, vs: "vs_mesh", fs: Some("fs_mesh"), second: thing, depth: Some((false, LessEqual)), blend: over, ..base },
             Pipe::Ground => How { vs: "vs_ground", fs: Some("fs_ground"), depth: Some((false, LessEqual)), blend: over, ..base },
             Pipe::Fx => How { module: FX, vs: "vs_fx", fs: Some("fs_fx"), depth: Some((false, LessEqual)), blend: over, ..base },
             Pipe::Back => How { module: FX, vs: "vs_fx", fs: Some("fs_fx"), depth: Some((false, Always)), blend: over, ..base },
@@ -238,16 +263,19 @@ impl Pipes {
         layouts.extend(h.second.map(Some));
         if h.module == AVATAR {
             layouts.push(Some(&self.material));
+        } else if h.module == MESH {
+            layouts.push(Some(&self.picture));
         }
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &layouts, immediate_size: 0 });
         let (stride, attributes): (usize, &[wgpu::VertexAttribute]) = match h.module {
             AVATAR => (size_of::<crate::mesh::Vertex>(), &CORNERS),
             FX => (size_of::<Corner>(), &EFFECT),
+            MESH => (size_of::<MeshCorner>(), &MESHED),
             _ => (24, &SOLID),
         };
         let buffers = [Some(wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes })];
         let bare = h.module == POST || p == Pipe::Ground;
-        let write_mask = if p == Pipe::DepthOnly { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL };
+        let write_mask = if matches!(p, Pipe::DepthOnly | Pipe::MeshDepth) { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL };
         let target = [Some(wgpu::ColorTargetState { format: h.format, blend: h.blend, write_mask })];
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("character"),
@@ -305,6 +333,20 @@ pub struct Shot {
     pub floor: f32,
     /// How tall it stands, from the ground to the top of its head.
     pub tall: f32,
+}
+
+impl Shot {
+    /// What a still shows, on this one's body.
+    fn of(s: &Still, p: &Player, size: [u32; 2]) -> Self {
+        let on = |y: f32| p.rig.fit(Space::Stage, Vec3::new(0.0, y, 0.0)).y;
+        let body = &p.rig.body;
+        // With the ears, where the head is whole.
+        let high = if s.high >= Body::REFERENCE.height { on(s.high).max(body.top.min(on(s.high) + 0.35) + 0.04) } else { on(s.high) };
+        let low = on(s.low);
+        let page = size.map(|s| s as f32);
+        let unit = page[1] / (high - low).max(0.1);
+        Self { page, x: page[0] * 0.5 + s.x * unit, floor: page[1] + low * unit, tall: body.height * unit }
+    }
 }
 
 /// The part of the page the picture covers, in pixels.
@@ -393,6 +435,18 @@ struct Shape {
     n: u32,
 }
 
+/// What an avatar is made of on the card: the same for all that draw it.
+struct Avatar {
+    materials: Vec<wgpu::BindGroup>,
+    pieces: Vec<(Piece, usize, bool)>,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    reach: Vec<Option<[Vec3; 2]>>,
+    bones: usize,
+    morphs: Morphs,
+    shines: bool,
+}
+
 /// One avatar on the card.
 pub struct Stage {
     pipes: Arc<Pipes>,
@@ -411,6 +465,7 @@ pub struct Stage {
     things: wgpu::Buffer,
     things_bind: wgpu::BindGroup,
     solids: Vec<((Solid, u32), Shape)>,
+    meshes: Option<Meshes>,
     fx: Option<(wgpu::Buffer, wgpu::Buffer, usize)>,
     shadow: wgpu::TextureView,
     targets: Option<Targets>,
@@ -426,8 +481,13 @@ pub struct Stage {
     moved: Vec<[[f32; 4]; 2]>,
 }
 
-fn buffer(d: &wgpu::Device, label: &str, size: usize, usage: wgpu::BufferUsages) -> wgpu::Buffer {
-    d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (size.max(16) as u64).next_multiple_of(16), usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+pub(crate) fn buffer(d: &wgpu::Device, label: &str, size: usize, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (size.max(16) as u64).next_multiple_of(16),
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 fn filled(d: &wgpu::Device, q: &wgpu::Queue, label: &str, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
     let b = buffer(d, label, data.len(), usage);
@@ -435,7 +495,7 @@ fn filled(d: &wgpu::Device, q: &wgpu::Queue, label: &str, data: &[u8], usage: wg
     q.write_buffer(&b, 0, &data[..whole]);
     b
 }
-fn bound(d: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, resources: &[wgpu::BindingResource]) -> wgpu::BindGroup {
+pub(crate) fn bound(d: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, resources: &[wgpu::BindingResource]) -> wgpu::BindGroup {
     let entries: Vec<_> = resources.iter().enumerate().map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() }).collect();
     d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries: &entries })
 }
@@ -521,13 +581,13 @@ impl Stage {
                 let p = &c.pictures[wanted[i]];
                 let format = if p.linear { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
                 let made = decoded(&p.data).map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
-                *pictures[wanted[i]].lock().unwrap_or_else(|e| e.into_inner()) = made;
+                *pictures[wanted[i]].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made;
             });
         });
         if stop() {
             return Ok(None);
         }
-        let pictures: Vec<Option<wgpu::TextureView>> = pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
+        let pictures: Vec<Option<wgpu::TextureView>> = pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect();
         let white = pictures::upload(d, q, "character white", vec![255; 4], (1, 1), wgpu::TextureFormat::Rgba8Unorm);
         let materials = c
             .materials
@@ -551,43 +611,68 @@ impl Stage {
                 }
             }
         }
+        let (vertices, indices) = (filled(d, q, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), filled(d, q, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
+        let pieces = model.pieces.iter().map(|p| (*p, cull_at(c.materials[p.material].cull), c.materials[p.material].alpha == Alpha::Blend)).collect();
+        let shines = c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9));
+        let stage = Self::with(d, q, pipes, Avatar { materials, pieces, vertices, indices, reach, bones, morphs: model.morphs, shines });
+        let mut player = Player::new(c, Arc::new(rig), skeleton, model.binds, &crate::acts::ACTS[0]);
+        player.take_skin(&model.vertices);
+        Ok(Some((stage, player)))
+    }
+
+    /// Another one of the same avatar, for pictures of it beside this one: what it is made of is shared, what a moment needs is its
+    /// own.
+    pub fn again(&self, d: &wgpu::Device, q: &wgpu::Queue) -> Self {
+        let avatar = Avatar {
+            materials: self.materials.clone(),
+            pieces: self.pieces.clone(),
+            vertices: self.vertices.clone(),
+            indices: self.indices.clone(),
+            reach: self.reach.clone(),
+            bones: self.bones,
+            morphs: self.morphs.clone(),
+            shines: self.shines,
+        };
+        Self::with(d, q, self.pipes.clone(), avatar)
+    }
+
+    fn with(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, a: Avatar) -> Self {
+        use wgpu::BufferUsages as U;
         let globals = buffer(d, "character frame", size_of::<Globals>(), U::UNIFORM);
         let shadow = target(d, "character shadow", [SHADOW, SHADOW], 1, DEPTH).create_view(&Default::default());
-        let palette = buffer(d, "character bones", bones * size_of::<Mat4>() * (1 + ECHOES), U::STORAGE);
-        let morph = filled(d, q, "character face", &vec![0; (model.morphs.slots + 1) * 32], U::STORAGE);
+        let palette = buffer(d, "character bones", a.bones * size_of::<Mat4>() * (1 + ECHOES), U::STORAGE);
+        let morph = filled(d, q, "character face", &vec![0; (a.morphs.slots + 1) * 32], U::STORAGE);
         let skins = buffer(d, "character skins", size_of::<SkinU>() * (1 + ECHOES), U::STORAGE);
         let things = buffer(d, "character things", size_of::<ThingU>() * THINGS, U::STORAGE);
         let first = [globals.as_entire_binding(), wgpu::BindingResource::Sampler(&pipes.clamp)];
-        let shines = c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9));
-        let stage = Self {
+        Self {
             bind: bound(d, "character frame", &pipes.globals, &[first[0].clone(), first[1].clone(), wgpu::BindingResource::TextureView(&shadow), wgpu::BindingResource::Sampler(&pipes.compare)]),
             bind_shadow: bound(d, "character shadow frame", &pipes.globals_shadow, &first),
             avatar: bound(d, "character", &pipes.avatar, &[palette.as_entire_binding(), morph.as_entire_binding(), skins.as_entire_binding()]),
             things_bind: bound(d, "character things", &pipes.things, &[things.as_entire_binding()]),
-            pieces: model.pieces.iter().map(|p| (*p, cull_at(c.materials[p.material].cull), c.materials[p.material].alpha == Alpha::Blend)).collect(),
-            vertices: filled(d, q, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX),
-            indices: filled(d, q, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX),
+            pieces: a.pieces,
+            vertices: a.vertices,
+            indices: a.indices,
             globals,
             palette,
             morph,
             skins,
-            materials,
+            materials: a.materials,
             things,
             solids: vec![],
+            meshes: None,
             fx: None,
             shadow,
             targets: None,
-            reach,
-            bones,
-            morphs: model.morphs,
-            shines,
+            reach: a.reach,
+            bones: a.bones,
+            morphs: a.morphs,
+            shines: a.shines,
             roomy: None,
             matrices: vec![],
             moved: vec![],
             pipes,
-        };
-        let player = Player::new(c, Arc::new(rig), skeleton, model.binds, &crate::acts::ACTS[0]);
-        Ok(Some((stage, player)))
+        }
     }
 
     /// The finished picture, and its size.
@@ -598,8 +683,43 @@ impl Stage {
         self.targets.as_ref().map(|t| &t.out)
     }
 
+    /// The player's moment as the pixels of a whole page (rows from the top, colours times alpha, clear where nothing is). It waits
+    /// for the graphics card: not on the interface's thread.
+    pub fn taken(&mut self, d: &wgpu::Device, q: &wgpu::Queue, p: &Player, light: &Light, shot: &Shot) -> Option<Vec<u8>> {
+        let [w, h] = shot.page.map(|s| s.ceil().clamp(1.0, 4096.0) as u32);
+        let mut page = vec![0; (w * h * 4) as usize];
+        let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("character still") });
+        let Some(a) = self.draw(d, q, &mut enc, p, light, shot) else { return Some(page) };
+        let t = self.picture_texture()?;
+        let (wide, high) = (a.width.min(t.width()), a.height.min(t.height()));
+        let row = (wide * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let usage = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
+        let b = d.create_buffer(&wgpu::BufferDescriptor { label: Some("character still"), size: u64::from(row) * u64::from(high), usage, mapped_at_creation: false });
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+        enc.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &b, layout }, wgpu::Extent3d { width: wide, height: high, depth_or_array_layers: 1 });
+        let sent = q.submit([enc.finish()]);
+        b.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        d.poll(wgpu::PollType::Wait { submission_index: Some(sent), timeout: Some(std::time::Duration::from_secs(5)) }).ok()?;
+        let data = b.slice(..).get_mapped_range().ok()?;
+        let (x, y) = (a.x.max(0) as u32, a.y.max(0) as u32);
+        let n = wide.min(w.saturating_sub(x)) as usize * 4;
+        for r in 0..high.min(h.saturating_sub(y)) {
+            let to = ((y + r) * w + x) as usize * 4;
+            page[to..to + n].copy_from_slice(&data[(r * row) as usize..][..n]);
+        }
+        Some(page)
+    }
+
+    /// The picture that tells most of an animation ([`crate::acts::Still`]), `size` pixels large, of a player that is for this alone.
+    pub fn still(&mut self, d: &wgpu::Device, q: &wgpu::Queue, p: &mut Player, light: &Light, size: [u32; 2]) -> Option<Vec<u8>> {
+        let s = p.act().still;
+        p.seek(s.at);
+        let shot = Shot::of(&s, p, size);
+        self.taken(d, q, p, light, &shot)
+    }
+
     /// The part of the page this moment needs, in its pixels.
-    fn needed(&self, p: &Player, s: &Sight, page: [f32; 2], quads: &[Quad], things: &[ThingU], ground: bool) -> Option<[Vec2; 2]> {
+    fn needed(&self, p: &Player, s: &Sight, page: [f32; 2], quads: &[Quad], things: &[ThingU], corners_of_meshes: &[Vec3], ground: bool) -> Option<[Vec2; 2]> {
         let (mut min, mut max) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
         let mut add = |x: Vec3| {
             if let Some(a) = s.at(x) {
@@ -617,6 +737,7 @@ impl Stage {
         for t in things {
             corners([Vec3::splat(-0.5), Vec3::splat(0.5)]).for_each(|c| add(t.m.transform_point3(c)));
         }
+        corners_of_meshes.iter().for_each(|c| add(*c));
         quads.iter().flat_map(|q| &q.1).for_each(|c| add(c.pos.into()));
         if ground {
             let (root, u) = (p.skel.world_pos(0), p.rig.unit);
@@ -725,6 +846,16 @@ impl Stage {
             .collect();
         let shapes: Vec<usize> = things.iter().map(|q| self.solid(d, queue, q)).collect();
 
+        // Things that are meshes; what the card keeps of them goes a while after the last.
+        let mut at_meshes = vec![];
+        if !f.meshes.is_empty() || self.meshes.is_some() {
+            let m = self.meshes.get_or_insert_with(|| Meshes::new(d, queue, &self.pipes));
+            at_meshes = m.gather(d, queue, &self.pipes, p, f);
+            if f.meshes.is_empty() && m.is_idle() {
+                self.meshes = None;
+            }
+        }
+
         // Effects: those behind, those on the ground, then the rest from the back.
         let mut e = Expand { p, u, eye: sight.eye, right: sight.right, up: sight.up, quads: vec![] };
         f.backs.iter().for_each(|b| e.back(b));
@@ -742,9 +873,14 @@ impl Stage {
         let skin = &f.skin;
         let solid = skin.opacity.clamp(0.0, 1.0) * (1.0 - skin.dissolve.clamp(0.0, 1.0));
         let shows = skin.opacity > 0.002 && skin.dissolve < 0.999;
-        let need = self.needed(p, &sight, shot.page, &quads, &of_things, solid > 0.02)?;
+        let need = self.needed(p, &sight, shot.page, &quads, &of_things, &at_meshes, solid > 0.02)?;
         let area = self.place(d, need, shot.page, p.time);
-        let glows = self.shines || !quads.is_empty() || f.flash.w > 0.0 || skin.rim.max_element() > 0.4 || of_things.iter().any(|t| t.glow.truncate().max_element() > 0.8);
+        let glows = self.shines
+            || !quads.is_empty()
+            || f.flash.w > 0.0
+            || skin.rim.max_element() > 0.4
+            || of_things.iter().any(|t| t.glow.truncate().max_element() > 0.8)
+            || self.meshes.as_ref().is_some_and(|m| m.glows);
         if glows {
             self.glowing(d);
         }
@@ -824,7 +960,7 @@ impl Stage {
             queue.write_buffer(&self.morph, 32, bytemuck::cast_slice(&self.moved));
         }
         let skin_of = |s: &Skin, i: usize| SkinU {
-            rim: s.rim.extend(0.0),
+            rim: s.rim.extend(s.gloss.clamp(0.0, 1.0)),
             fill: s.fill,
             edge: s.edge.extend(s.edge_width),
             how: Vec4::new(s.dissolve.clamp(0.0, 1.0), s.dissolve_way.clamp(-1.0, 1.0), s.opacity.clamp(0.0, 1.0), s.glitch.clamp(0.0, 1.0)),
@@ -883,6 +1019,9 @@ impl Stage {
                 pass.set_pipeline(pipe(Pipe::ThingShadow, 0));
                 thing(&mut pass, k);
             }
+            if let Some(m) = &self.meshes {
+                m.draw(&mut pass, pipe(Pipe::MeshShadow, 0), |o| o >= 0.7);
+            }
         }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -913,6 +1052,9 @@ impl Stage {
                 pass.set_pipeline(pipe(Pipe::Thing, 0));
                 thing(&mut pass, k);
             }
+            if let Some(m) = &self.meshes {
+                m.draw(&mut pass, pipe(Pipe::Mesh, 0), |o| o >= 0.999);
+            }
             // Echoes first, the oldest at the bottom; they hide nothing.
             let mut order: Vec<usize> = (0..echoes.len()).collect();
             order.sort_by(|a, b| echoes[*b].ago.total_cmp(&echoes[*a].ago));
@@ -929,6 +1071,10 @@ impl Stage {
             for (k, _) in things.iter().enumerate().filter(|(_, q)| q.opacity < 0.999) {
                 pass.set_pipeline(pipe(Pipe::ThingGlass, 0));
                 thing(&mut pass, k);
+            }
+            if let Some(m) = &self.meshes {
+                m.draw(&mut pass, pipe(Pipe::MeshDepth, 0), |o| o < 0.999);
+                m.draw(&mut pass, pipe(Pipe::MeshGlass, 0), |o| o < 0.999);
             }
             effects(&mut pass, Pipe::Fx, behind..quads.len());
         }
@@ -988,13 +1134,24 @@ fn solid_mesh(k: Solid) -> Solids {
         let b = v.len() as u32;
         v.extend((0..4).map(|k| [p[k].x, p[k].y, p[k].z, n[k].x, n[k].y, n[k].z]));
         // Clockwise seen from where the normal points.
-        let turn = (p[1] - p[0]).cross(p[2] - p[0]).dot(n[0] + n[1] + n[2]) >= 0.0;
+        let turn = (p[2] - p[0]).cross(p[3] - p[1]).dot(n[0] + n[1] + n[2]) >= 0.0;
         i.extend(if turn { [b, b + 1, b + 2, b, b + 2, b + 3] } else { [b, b + 2, b + 1, b, b + 3, b + 2] });
     };
     if k == Solid::Box {
         for (n, a, b) in [(Vec3::X, Vec3::Y, Vec3::Z), (Vec3::Y, Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X, Vec3::Y)] {
             for s in [-0.5f32, 0.5] {
                 quad([n * s - a * 0.5 - b * 0.5, n * s + a * 0.5 - b * 0.5, n * s + a * 0.5 + b * 0.5, n * s - a * 0.5 + b * 0.5], [n * s * 2.0; 4]);
+            }
+        }
+    } else if k == Solid::Sphere {
+        let at = |a: usize, b: usize| {
+            let (t, h) = (a as f32 / 48.0 * std::f32::consts::TAU, b as f32 / 24.0 * std::f32::consts::PI);
+            Vec3::new(t.sin() * h.sin(), -h.cos(), t.cos() * h.sin())
+        };
+        for b in 0..24 {
+            for a in 0..48 {
+                let c = [at(a, b), at(a + 1, b), at(a + 1, b + 1), at(a, b + 1)];
+                quad(c.map(|x| x * 0.5), c);
             }
         }
     } else {

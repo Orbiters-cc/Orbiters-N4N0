@@ -15,7 +15,7 @@ const EYE_FOV_DEG: f32 = 100.0;
 const DESK: [u32; 2] = [1920, 1080];
 
 #[derive(Clone, Copy)]
-enum Ground {
+pub(super) enum Ground {
     Bright,
     Dark,
 }
@@ -30,7 +30,7 @@ impl Ground {
 }
 
 /// A made-up world: a sky, a floor, a few blocks and lights.
-fn ground(kind: Ground, w: u32, h: u32) -> Vec<u8> {
+pub(super) fn ground(kind: Ground, w: u32, h: u32) -> Vec<u8> {
     let mut canvas = Canvas::new(w, h);
     let (wf, hf) = (w as f32, h as f32);
     canvas.paint(0.0, |p| {

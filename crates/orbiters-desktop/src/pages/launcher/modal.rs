@@ -4,7 +4,8 @@
 //! In a narrow window the card is the first of one column, which scrolls as a whole under its head.
 
 use super::person_card::{self, Who};
-use super::row::{boop_button, burst, emoji_icon, reach_pill};
+use super::row::{boop_button, burst, emoji_icon};
+use super::ways::Ways;
 use super::states::{self, Reach};
 use super::{access_icon, access_name, cover_uv, region_tag, Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, LayerId, Order, Pos2, Rect, Sense, Ui, UiBuilder};
@@ -135,9 +136,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
             close = true;
         }
         // (Escape is first of what was opened from it: a menu, the boop emojis, an alert, an automatic answer.)
-        let above = asking || orbiters_ui::popup::any_open(&ctx) || crate::pages::boop_picker::is_open(&ctx) || crate::pages::friend_alerts::is_open(&ctx) || crate::pages::auto_accept::is_open(&ctx);
+        let above = asking || orbiters_ui::popup::any_open(&ctx) || crate::pages::boop_picker::is_open(&ctx) || crate::pages::friend_alerts::is_open(&ctx) || crate::pages::auto_accept::is_open(&ctx) || crate::pages::friend_note::is_open(&ctx);
         if !state.mine.writing_bio() && !above && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-            close = true;
+            // (Out of the instance looked at first, back to their profile.)
+            close = !super::visit::close(state);
         }
     }
     let _ = panel_resp;
@@ -179,7 +181,7 @@ pub(super) fn reads_people(state: &State) -> bool {
 }
 
 /// Closes the window for another page (their conversation, their world's, Home, a group's).
-fn leave(cx: &mut Cx, state: &mut State, clock: f64) {
+pub(super) fn leave(cx: &mut Cx, state: &mut State, clock: f64) {
     if let Some(m) = state.modal.as_mut() {
         m.closing = Some(clock);
     }
@@ -259,7 +261,8 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
         }),
     }
     let mut top = head.bottom() + if who.stranger() { 0.0 } else { 10.0 };
-    if two && who == Who::Friend {
+    let visiting = state.modal.as_ref().and_then(|m| m.visit.as_ref()).map(|v| v.visit.start);
+    if two && who == Who::Friend && visiting.is_none() {
         let place = Rect::from_min_size(pos2(head.left(), top), vec2(head.width(), PLACE_H));
         entrance.at(ui, place, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
         top = place.bottom() + 8.0;
@@ -270,8 +273,11 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
     child.set_clip_rect(body.intersect(ui.clip_rect()));
     // Its bar stops above the panel's rounded corner (b1216/shell [8]).
     let bar = Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - RADIUS));
-    let scrolled = egui::ScrollArea::vertical().id_salt(("launcher-profile-scroll", &friend.id)).auto_shrink([false, false]).scroll_bar_rect(bar).show(&mut child, |ui| {
+    let scrolled = egui::ScrollArea::vertical().id_salt(("launcher-profile-scroll", &friend.id, visiting)).auto_shrink([false, false]).scroll_bar_rect(bar).show(&mut child, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: SIDE as i8, right: SIDE as i8, top: 6, bottom: 28 }).show(ui, |ui| {
+            if visiting.is_some() {
+                return super::visit::show(ui, cx, state, friend, clock);
+            }
             ui.spacing_mut().item_spacing = vec2(0.0, 16.0);
             if !two {
                 let h = person_card::height(ui, state, profile, who, ui.available_width());
@@ -307,7 +313,7 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
     }
     // (Of someone who is no friend, the instances shared come first, under the head's words: they are on this computer.)
     if who.stranger() {
-        together(ui, cx, state, friend, who, entrance);
+        together(ui, state, friend, who, entrance);
     }
     if profile.loading {
         entrance.section(ui, 58.0, &mut shimmer);
@@ -333,7 +339,7 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
         entrance.section(ui, rows as f32 * 50.0 - 6.0, &mut |ui, r| fact_grid(ui, r, &facts));
     }
     if who == Who::Friend {
-        together(ui, cx, state, friend, who, entrance);
+        together(ui, state, friend, who, entrance);
     }
     // Presence activity heatmap + common presence (batch 1211): friends only (never non-friends or self).
     if shows_heatmap(state, friend) {
@@ -346,12 +352,12 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
 }
 
 /// The instances shared with them (b1217 [D1]), friend or not.
-fn together(ui: &mut Ui, cx: &mut Cx, state: &mut State, friend: &Friend, who: Who, entrance: &mut Entrance) {
+fn together(ui: &mut Ui, state: &mut State, friend: &Friend, who: Who, entrance: &mut Entrance) {
     let (ctx, opened) = (ui.ctx().clone(), entrance.opened);
     let shown = state.shared_visits(&ctx);
     let titled = !who.stranger();
     let h = super::together::height(&ctx, &shown, &friend.id, opened, titled);
-    entrance.section(ui, h, &mut |ui, r| super::together::show(ui, cx, state, r, &shown, &friend.id, opened, titled));
+    entrance.section(ui, h, &mut |ui, r| super::together::show(ui, state, r, &shown, &friend.id, opened, titled));
 }
 
 fn heatmap(ui: &mut Ui, cx: &mut Cx, state: &mut State, friend: &Friend, entrance: &mut Entrance) {
@@ -448,52 +454,16 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
         }
     };
     match &world_pic {
-        Some(t) => paint::squircle_texture(&p, pic, [10.0; 4], t.id(), cover_uv(t.size_vec2(), pic.size()), Color32::WHITE),
+        Some(t) => paint::squircle_texture(&p, pic, [theme::squircle(8.0); 4], t.id(), cover_uv(t.size_vec2(), pic.size()), Color32::WHITE),
         None => {
-            widgets::frame(&p, pic, 10.0, theme::white(0.05));
+            widgets::frame(&p, pic, 8.0, theme::white(0.05));
             widgets::icon(&p, pic.center(), glyph, 22.0, theme::fg_4());
         }
     }
     let x = pic.right() + 14.0;
     let now = state.now();
-    let reach = states::request(&state.data, friend, state.requested.get(&friend.id).copied(), clock, now);
-    // An instance that takes the account without asking: Select (into Where) in Request invite's place (REQUEST23).
-    let select = matches!(reach, Reach::Ready | Reach::SignIn).then(|| super::previous::friend_selectable(state, friend)).flatten();
-    let label = if select.is_some() { tr_ctx("choose an instance", "Select") } else { tr("Request invite") };
-    let wide = |l: &str| super::row::pill_width(ui, l);
-    let pill_w = match reach {
-        // As wide as what it says: Select leaves the world's name its room beside Join.
-        Reach::Ready | Reach::Waiting | Reach::SignIn => wide(label),
-        Reach::Sent => wide(tr("Request invite")),
-        Reach::Cooling(_) => 80.0,
-        _ => 0.0,
-    };
-    // Join where the instance takes the account without asking (the rule Where and Select use, REQUEST23: public,
-    // friends+, friends-only of a friend, a group's public one; a group's plus one no longer, its membership not known
-    // here): the Play path with that instance (the running VRChat's own way when one runs). Private ones: ask.
-    let me = state.places.desk.asker().account.as_deref().unwrap_or_default();
-    // Where one VRChat runs at a time (a Mac), one that is not up yet starts on the profile chosen: not into another
-    // account's place (the rule Where has).
-    let idle = state.data.game == orbiters_core::launcher::Game::NotRunning;
-    let starts = !orbiters_core::vrchat_launch::SEVERAL_HERE && idle;
-    let join = match &friend.whereabouts {
-        Whereabouts::World(place)
-            // (Nor from a list last on show before its account is back.)
-            if state.data.possible.play
-                && !state.held()
-                && !(starts && state.places.previous.signed_in_elsewhere)
-                // (nor into a private one where whose the VRChat started is could not be told)
-                && !(idle && state.places.previous.log.is_some() && !orbiters_core::vrchat_launch::is_public_instance(&place.instance_id))
-                && !matches!(state.data.game, orbiters_core::launcher::Game::NotInstalled | orbiters_core::launcher::Game::NoEngine)
-                && super::destinations::joinable_without_asking(&place.instance_id, me, &|id| state.has_friend(id)) =>
-        {
-            Some(place.clone())
-        }
-        _ => None,
-    };
-    let join_label = tr("Join");
-    let join_w = if join.is_some() { wide(join_label) } else { 0.0 };
-    let room = r.right() - x - 14.0 - if pill_w > 0.0 { pill_w + 10.0 } else { 0.0 } - if join_w > 0.0 { join_w + 8.0 } else { 0.0 };
+    let ways = Ways::of(ui, state, friend, clock);
+    let room = r.right() - x - 14.0 - ways.width();
     widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::new(tr("Where they are"), 12.5).weight(weight::MEDIUM).color(theme::fg_3()));
     let title = Txt::new(title, 16.0).weight(weight::SEMIBOLD);
     let title = if crate::shared_marks::friend_world(friend).is_some() { title.color(theme::accent()) } else { title };
@@ -516,38 +486,9 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
         sub_room = sub_room.min(right - w - 26.0 - x);
     }
     widgets::text_truncated(&p, pos2(x, r.bottom() - 22.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), sub_room);
-    if pill_w > 0.0 {
-        let pr = Rect::from_min_size(pos2(r.right() - 14.0 - pill_w, r.center().y - 18.0), vec2(pill_w, 36.0));
-        if let Some(place) = &select {
-            if reach_pill(ui, pr, ("launcher-modal-select", friend.id.as_str()), Reach::Ready, icons::CROSSHAIR, label, None, clock) {
-                super::previous::select_friend(state, cx, &friend.id, &friend.name, place);
-                // Back to Home, where Where shows it chosen.
-                leave(cx, state, clock);
-            }
-        } else if super::row::reach_pill_why(ui, pr, ("launcher-modal-request", friend.id.as_str()), reach, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock, Some(super::row::copy_reason(friend))) {
-            state.act(cx, clock, Action::RequestInvite { to: friend.id.clone() });
-        }
-    }
-    if let Some(place) = join {
-        let right = r.right() - 14.0 - if pill_w > 0.0 { pill_w + 8.0 } else { 0.0 };
-        let jr = Rect::from_min_size(pos2(right - join_w, r.center().y - 18.0), vec2(join_w, 36.0));
-        if reach_pill(ui, jr, ("launcher-modal-join", friend.id.as_str()), Reach::Ready, icons::PLAY, join_label, None, clock) {
-            let action = if !idle {
-                // Into the game that runs or starts: none is started for it if it is gone by then.
-                Action::JoinRunning { mode: cx.snap.settings.launch.last_mode, destination: place }
-            } else if !starts {
-                Action::Play { mode: cx.snap.settings.launch.last_mode, destination: Some(place) }
-            } else {
-                let profile = states::next_here(&states::profiles(&state.data, state.added_profile), state.chosen_profile);
-                let mode = if cx.snap.launcher.vr.plays(&cx.snap.settings.launch) { cx.snap.settings.launch.last_mode } else { orbiters_core::launcher::LaunchMode::Desktop };
-                Action::PlayAt { mode, profile, destination: place }
-            };
-            // (A list that went stale in this very frame sends nothing of it, whatever its action is.)
-            // Nor does one last on show before its account is back: where its people are is not known now.
-            if !state.stale() && !state.held() {
-                state.act(cx, clock, action);
-            }
-        }
+    if ways.show(ui, cx, state, friend, ["launcher-modal-select", "launcher-modal-request", "launcher-modal-join"], r.right() - 14.0, r.center().y, clock) {
+        // Back to Home, where Where shows it chosen.
+        leave(cx, state, clock);
     }
 }
 
@@ -766,12 +707,12 @@ pub(super) fn language_name(code: &str) -> String {
 
 /// How many of `count` facts go side by side in `width`: as many as there is room for, one less when that would leave a
 /// single one on a row of its own.
-fn fact_columns(width: f32, count: usize) -> usize {
+pub(super) fn fact_columns(width: f32, count: usize) -> usize {
     let most = (((width + 12.0) / 232.0).floor() as usize).clamp(2, 4).min(count.max(2));
     if most > 2 && count % most == 1 { most - 1 } else { most }
 }
 
-fn fact_grid(ui: &mut Ui, r: Rect, facts: &[(&'static str, &'static str, String)]) {
+pub(super) fn fact_grid(ui: &mut Ui, r: Rect, facts: &[(&'static str, &'static str, String)]) {
     let p = ui.painter().clone();
     let gap = 12.0;
     let columns = fact_columns(r.width(), facts.len());

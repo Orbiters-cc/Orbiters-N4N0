@@ -69,6 +69,9 @@ pub mod kind {
     /// or that they do not share them; and until when nothing is asked (`list`). Private to the account: it is sent to nobody.
     pub const FRIEND_MUTUALS: &str = "friend-mutuals";
     pub const MUTUALS_WAIT: &str = "friend-mutuals-wait";
+    /// The friends' bios (`friend_bios`), by the friend's id, and until when none is asked (`list`).
+    pub const FRIEND_BIO: &str = "friend-bio";
+    pub const BIOS_WAIT: &str = "friend-bio-wait";
 }
 /// The id of a record there is one of.
 pub const ONLY: &str = "list";

@@ -26,6 +26,7 @@ const NAME_H: f32 = 44.0;
 const CHIP_H: f32 = 22.0;
 const BADGE: f32 = 30.0;
 const FOOT_ROW: f32 = 26.0;
+const ADD_NOTE_H: f32 = 32.0;
 /// How strongly an effect shows under what is written (whole over the picture).
 const EFFECT_UNDER_WORDS: f32 = 0.4;
 /// The strip in the picture's place for someone without one: their colour, room for the icon.
@@ -152,11 +153,13 @@ struct Plan {
     /// How many badges show, in how many a row, and the height they take.
     badges: (usize, usize, f32),
     note: Option<std::sync::Arc<egui::Galley>>,
+    /// No note yet, and one can be written: the row that offers it.
+    add_note: bool,
     joined: Option<String>,
     height: f32,
 }
 
-fn plan(ui: &Ui, profile: &Profile, who: Who, width: f32, picture: f32, level: Level) -> Plan {
+fn plan(ui: &Ui, profile: &Profile, who: Who, width: f32, picture: f32, level: Level, writes: bool) -> Plan {
     let inner = width - 2.0 * PAD;
     let friend = &profile.friend;
     let band = if picture > NO_PICTURE_H { (picture * level.picture).max(NO_PICTURE_H) } else { picture };
@@ -189,13 +192,18 @@ fn plan(ui: &Ui, profile: &Profile, who: Who, width: f32, picture: f32, level: L
     if let Some(g) = &note {
         h += 12.0 + 24.0 + g.size().y + 8.0;
     }
+    // (Where the window is low, it is in the "…" menu.)
+    let add_note = writes && note.is_none() && level.id && known(friend) && matches!(who, Who::Friend | Who::Known);
+    if add_note {
+        h += 10.0 + ADD_NOTE_H;
+    }
     let joined = joined(profile);
     let foot = usize::from(joined.is_some()) + if known(friend) { 1 + usize::from(level.id) } else { 0 };
     if foot > 0 {
         h += 10.0 + foot as f32 * FOOT_ROW;
     }
     h += 12.0;
-    Plan { level, band, status, tags: (tags, at, tags_h), languages, badges: ((rows * per_row).min(profile.badges.len()), per_row, badges_h), note, joined, height: h }
+    Plan { level, band, status, tags: (tags, at, tags_h), languages, badges: ((rows * per_row).min(profile.badges.len()), per_row, badges_h), note, add_note, joined, height: h }
 }
 
 fn known(friend: &Friend) -> bool {
@@ -231,14 +239,14 @@ fn picture(state: &mut State, profile: &Profile, who: Who, width: f32) -> (Optio
 /// The card's whole height in `width` (a window of one column, which scrolls as a whole).
 pub(super) fn height(ui: &Ui, state: &mut State, profile: &Profile, who: Who, width: f32) -> f32 {
     let (_, h) = picture(state, profile, who, width);
-    plan(ui, profile, who, width, h, LEVELS[0]).height
+    plan(ui, profile, who, width, h, LEVELS[0], state.writes_notes()).height
 }
 
 /// The most the card can say in `room`.
-fn fitting(ui: &Ui, profile: &Profile, who: Who, width: f32, picture: f32, room: f32) -> Plan {
+fn fitting(ui: &Ui, profile: &Profile, who: Who, width: f32, picture: f32, room: f32, writes: bool) -> Plan {
     let mut last = None;
     for level in LEVELS {
-        let p = plan(ui, profile, who, width, picture, level);
+        let p = plan(ui, profile, who, width, picture, level, writes);
         let fits = p.height <= room + 0.5;
         last = Some(p);
         if fits {
@@ -254,7 +262,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     let friend = &profile.friend;
     let p = ui.painter().clone();
     let (texture, natural) = picture(state, profile, who, r.width());
-    let plan = fitting(ui, profile, who, r.width(), natural, r.height());
+    let writes = state.writes_notes() && known(friend);
+    let plan = fitting(ui, profile, who, r.width(), natural, r.height(), writes);
     // The picture's height eases when its real proportions come.
     let band_h = anim::spring_from(&ctx, Id::unique(("person-card-picture", opened.to_bits())), [plan.band], [plan.band], Spring::SNAPPY)[0];
     widgets::frame(&p, r, RADIUS, theme::surface_soft());
@@ -385,12 +394,26 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     if let Some(g) = &plan.note {
         y += 12.0;
         let nr = Rect::from_min_size(pos2(x, y), vec2(inner, 24.0 + g.size().y + 8.0));
-        widgets::frame(&p, nr, 10.0, theme::alpha(orbiters_ui::retro::kind(theme::WARN), 0.08));
+        // Pressed, it is written again.
+        let id = Id::unique(("person-card-note", &friend.id));
+        let resp = ui.interact(nr, id, if writes { Sense::click() } else { Sense::hover() });
+        let hover = anim::toggle(&ctx, id.with("hover"), writes && resp.hovered(), Spring::SNAPPY);
+        widgets::frame(&p, nr, 10.0, theme::alpha(orbiters_ui::retro::kind(theme::WARN), 0.08 + 0.06 * hover));
+        if writes {
+            widgets::icon(&p, pos2(nr.right() - 16.0, nr.top() + 14.0), icons::PENCIL_SIMPLE, 13.0, theme::mix(theme::fg_4(), theme::fg(), hover));
+        }
         widgets::icon(&p, pos2(nr.left() + 17.0, nr.top() + 14.0), icons::NOTE, 13.0, orbiters_ui::retro::kind(theme::WARN));
-        widgets::text_truncated(&p, pos2(nr.left() + 28.0, nr.top() + 14.0), Align2::LEFT_CENTER, &Txt::caps(tr("Your note")), inner - 40.0);
+        widgets::text_truncated(&p, pos2(nr.left() + 28.0, nr.top() + 14.0), Align2::LEFT_CENTER, &Txt::caps(tr("Your note")), inner - 60.0);
         p.galley(pos2(nr.left() + 12.0, nr.top() + 24.0), g.clone(), theme::fg());
-        if g.elided {
-            ui.interact(nr, Id::unique(("person-card-note", &friend.id)), Sense::hover()).on_hover_text(friend.note.trim());
+        let resp = if g.elided { resp.on_hover_text(friend.note.trim()) } else { resp };
+        if writes && widgets::activated(&resp.on_hover_cursor(CursorIcon::PointingHand)) {
+            crate::pages::friend_note::open(&ctx, &friend.id, &friend.name, &friend.note, nr.left_bottom());
+        }
+    } else if plan.add_note {
+        y += 10.0;
+        let nr = Rect::from_min_size(pos2(x - 8.0, y), vec2(inner + 16.0, ADD_NOTE_H));
+        if foot_row(ui, nr.shrink2(vec2(8.0, 0.0)), icons::NOTE, tr("Add a note"), false, icons::PLUS) {
+            crate::pages::friend_note::open(&ctx, &friend.id, &friend.name, "", nr.left_bottom());
         }
     }
 
@@ -567,9 +590,9 @@ mod tests {
         let mut seen = false;
         for _ in 0..2 {
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                let whole = fitting(ui, &profile, Who::Friend, 300.0, 225.0, 2000.0);
+                let whole = fitting(ui, &profile, Who::Friend, 300.0, 225.0, 2000.0, true);
                 assert_eq!(whole.level, LEVELS[0]);
-                let low = fitting(ui, &profile, Who::Friend, 290.0, 217.0, 596.0);
+                let low = fitting(ui, &profile, Who::Friend, 290.0, 217.0, 596.0, true);
                 assert!(low.height <= 596.5, "{}", low.height);
                 assert!(low.band < 217.0 && low.badges.0 > 0, "its picture smaller, badges still there");
                 assert!(whole.height > low.height);

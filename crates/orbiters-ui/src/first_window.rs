@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumThreadWindows, EnumWindows, GetClientRect, GetMessageW, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
@@ -90,6 +90,12 @@ pub fn is_shown(pid: Option<u32>, title: Option<&str>) -> bool {
     looked.found
 }
 
+/// Pixels per point of the screen `hwnd` is on.
+pub fn scale_of(hwnd: isize) -> f32 {
+    // SAFETY: a query.
+    unsafe { GetDpiForWindow(HWND(hwnd as *mut _)) }.max(96) as f32 / 96.0
+}
+
 /// Windows 11's round corners, for a window without a frame.
 fn round(hwnd: HWND) {
     let pref = DWMWCP_ROUND;
@@ -118,21 +124,23 @@ fn fill(dc: HDC, r: &RECT, color: egui::Color32) {
 }
 
 /// Shows `hwnd`, a window of this thread not shown yet, with its ground in `ground`; it takes the foreground when `active`. What
-/// draws in it later goes over it.
-pub fn show_ground(hwnd: isize, ground: egui::Color32, active: bool, maximized: bool) {
+/// draws in it later goes over it. None: something else of Windows is its ground already.
+pub fn show_ground(hwnd: isize, ground: Option<egui::Color32>, active: bool, maximized: bool) {
     let hwnd = HWND(hwnd as *mut _);
     round(hwnd);
     cloak(hwnd, true);
     // SAFETY: our own window, from its own thread; the device context is given back here.
     unsafe {
         let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else if active { SW_SHOW } else { SW_SHOWNOACTIVATE });
-        let dc = GetDC(Some(hwnd));
-        let mut r = RECT::default();
-        if GetClientRect(hwnd, &mut r).is_ok() {
-            fill(dc, &r, ground);
+        if let Some(ground) = ground {
+            let dc = GetDC(Some(hwnd));
+            let mut r = RECT::default();
+            if GetClientRect(hwnd, &mut r).is_ok() {
+                fill(dc, &r, ground);
+            }
+            let _ = GdiFlush();
+            ReleaseDC(Some(hwnd), dc);
         }
-        let _ = GdiFlush();
-        ReleaseDC(Some(hwnd), dc);
     }
     cloak(hwnd, false);
 }

@@ -1183,6 +1183,20 @@ fn create_window(
     )
     .with_visible(false); // Start hidden until we render the first frame to fix white flash on startup (https://github.com/emilk/egui/pull/3631)
 
+    // Orbiters - N4N0 (batch 1260, see ORBITERS.md): a see-through window without the surface GDI would draw it on, which is white and lies between
+    // the window's pictures and what is behind it. It can only be said when the window is made.
+    #[cfg(windows)]
+    let window = if viewport_builder.transparent == Some(true) {
+        use winit::platform::windows::WindowAttributesExtWindows as _;
+        let attributes = egui_winit::create_winit_window_attributes(egui_ctx, viewport_builder.clone());
+        let attributes = egui_winit::apply_monitor_to_window_attributes(attributes, &viewport_builder, event_loop);
+        let window = event_loop.create_window(attributes.with_no_redirection_bitmap(true))?;
+        egui_winit::apply_viewport_builder_to_window(egui_ctx, &window, &viewport_builder);
+        window
+    } else {
+        egui_winit::create_window(egui_ctx, event_loop, &viewport_builder)?
+    };
+    #[cfg(not(windows))]
     let window = egui_winit::create_window(egui_ctx, event_loop, &viewport_builder)?;
     epi_integration::apply_window_settings(&window, window_settings);
     Ok((window, viewport_builder))

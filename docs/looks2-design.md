@@ -2,7 +2,10 @@
 
 Status on 2026-12-28: the styles, the six backgrounds, rain over one's own picture and their settings are built and tested.
 The two themes are built and tested (a frame costs 0.03 ms more of the processor in Pixel art, 0.02 in ASCII, none more in all; `--gpu-bench frametime
---appearance pixel-art`). Letters below 17 points keep the chosen font: the pixel font's C and O are one blot there. The see-through window is designed here only.
+--appearance pixel-art`). Letters below 17 points keep the chosen font: the pixel font's C and O are one blot there. The see-through window
+is built for both. On Windows 11 it was seen in the real window over a white, a black and a busy picture. On a Mac it was tested
+without a look at it on a real desktop yet: the blur the window server draws, and the window that opens again by itself, still have
+to be seen there (`--only appearance-home-bg-see-through` draws its pages, their ground see-through in the picture).
 
 ## What the pages named show, and what ours does differently
 
@@ -60,45 +63,91 @@ Not measured yet: an integrated GPU of a PC.
 The most a scene may cost is the present dearest one: Wool Stitches, 5.2 ms a picture on a UHD 770 at 12 a second. Rain on
 Glass, Koi Pond and Dotted Nebula are the ones to watch; their pixel budgets in `density` are what to lower.
 
-## The two themes (not written)
+## The two themes
 
-Both are `looks::Theme` values beside Retro, and reuse its way: tokens set once, a pass over the frame's shapes, `keep` for
-what must stay itself. Unlike Retro they keep the person's accent, surfaces and background, whose style follows the theme
-unless one was chosen.
+Both are `looks::Theme::Cells(Art)`, beside Retro, and reuse its way: pages draw as ever, `cells::finish` goes over the boxes of a
+frame when its pass ends, `retro::keep` says what must stay itself. Unlike Retro they keep the person's accent, surfaces and
+background, whose style follows the theme unless one was chosen.
 
 | | Pixel art | ASCII |
 | --- | --- | --- |
-| Corners | Stepped, in 3-point pixels | None: `+` at the corners of frames |
-| Borders | 3 points, a light side and a dark side | `-` and `\|` for frames and cards, whole-pixel lines for small elements |
-| Font | A bundled pixel font for headings, badges and numbers; the chosen font for running text | The app's fixed-width font everywhere (`retro::fit` keeps words whole) |
-| Dithered fills | Progress, sliders, chart areas, the primary button's shade, a frame's shadow | The same places in ` .:-=+*#%@` |
-| Icons | Drawn on a 12 by 12 grid by the pass | A character where one says it, the icon otherwise |
-| Movement | In steps of a pixel, 12 a second | Characters appear in order, once |
+| Corners | Stepped, in 3-point pixels; faces and dots too | None |
+| Borders | A light side and a dark side, a pixel wide | `+`, `-` and `\|` round boxes of 24 points and more |
+| Font | Pixelify Sans (OFL; Latin, Polish, Cyrillic) from weight 600 up: headings, buttons, numbers. Sentences stay in the chosen font | The app's fixed-width font everywhere (`retro::fit` keeps words whole) |
+| Dithered fills | The end of a progress bar or a slider, a button's foot, a window's shadow, gradients that are opaque | The same bars and gradients in the background style's characters |
+| Icons | On a grid of about 12, each pixel whole screen pixels | A character where one says it, the icon otherwise |
 
-- **Contrast**: a dither is never put under words. Text lies on a flat tone, checked by `look::contrast` as now.
-- **VRChat's menus**: they get the theme as a value of `MenuLook` after the window has it, with cells of at least 4 texture
-  pixels and no movement in the dither: finer patterns shimmer in a headset.
-- **Font**: a pixel font with Latin, Cyrillic and Polish letters under the OFL is to be chosen; Japanese, Korean and Chinese
-  keep the system's.
+- **Contrast**: a dither is never put under words. Text lies on a flat colour, checked as in the usual looks.
+- **Not done**: stepped movement (a switch's block goes in pixels, springs stay), and VRChat's menus. They would get the themes as
+  values of `MenuLook`, with cells of at least 4 texture pixels: finer patterns shimmer in a headset.
 
-## The see-through window (not written)
+## The see-through window
 
-One setting: the background **See-through**, with *Blur* from 0 to 100 % and *Darkness*. Words need a ground they can rely
-on, so the veil assumes white behind the window; at AA that is a strong darkening, stronger still with no blur.
+The background **See-through**, with *Blur behind the window* (0 to 100 %) and *Darkness over the desktop*. Words need a ground they
+can rely on, so the ground laid over the cleared window is as opaque as AA needs over a **white** desktop (about 70 %), and
+Darkness goes from there to the plain window. The setting's own line says so. Tests hold every palette over white, black and red.
 
-| System | What can be done by public means | The amount |
+`see_through::system::apply(on, blur, frame) -> Can { see_through, steps }` is the one function per system. It answers what the
+system can really do; the settings offer that and no more (`steps` empty: any amount).
+
+| System | How | The amount |
 | --- | --- | --- |
-| macOS | `NSVisualEffectView` behind the content (macOS 26 also has `NSGlassEffectView`) | No radius in either. Publicly the amount is only how much of the blurred view shows over the sharp desktop |
-| macOS, private | `CGSSetWindowBackgroundBlurRadius`, which winit's own `set_blur` already calls with a fixed radius | A true radius. Private: Apple may change it |
-| Windows | The system's backdrop materials; made by the PC's builder on this setting | Fixed by the system; the same mix as on macOS |
-| Linux, KDE on Wayland | `org_kde_kwin_blur`, through winit | On or off; the amount is KDE's own setting |
-| Linux, elsewhere | Transparency alone | None: the row says that this desktop has no blur, and Darkness stays |
+| macOS | The window server's own blur by its radius, the call winit's `set_blur` makes. Private, so it is looked up at run time | Any, to a radius of 64 |
+| macOS, should that call be gone | `NSVisualEffectView` behind the content | Any: how much of the material covers the sharp desktop |
+| Windows | A composition tree under the window's own picture: one backdrop brush through our own Gaussian (`see_through/behind.rs`). Documented calls only | Any, to 48 points |
+| Windows, should that be refused | Transparency alone | None, and the row says so |
+| Linux, KDE | Its blur, through winit | Off or on; how strong is KDE's own setting |
+| Linux, elsewhere | Transparency alone | None, and the row says so |
 
-- The window must be made transparent when it is created (`with_transparent`), so turning this on asks for a restart of the
-  window. An opaque window stays the default: a transparent one is composed by the system at each frame.
-- The system does the blur: it costs the app no pass, and nothing when the window is hidden.
-- **Needed from the glass code**: its copy of the page has no picture of the desktop. Glass and translucent frames must use
-  the assumed ground there, or be drawn Plain while the window is see-through.
+- **Turning it on**: a window is see-through from its making or never. An opaque one says in one line that it opens again, waits
+  1.6 s and until nothing in it would be cut short (`App::may_rest`), keeps its page and place, and ends; the service starts the next
+  one once it is gone. So the old one is not seen again, but there is no window for about a second. Turning it off paints it over whole.
+- **Cost**: the system does the blur; the app draws one rectangle in the background's place. An opaque window stays the default.
+- Retro and Optimized rendering have grounds of their own: the window is opaque in both.
+
+### Windows' part
+
+Measured on Windows 11 build 22631, as how wide a hard edge behind the window becomes:
+
+| Way | Width of the edge |
+| --- | --- |
+| Backdrop brush and our Gaussian of 0 / 1 / 4 / 12 / 30 / 80 pixels | 0 / 2 / 10 / 30 / 76 / 194 pixels |
+| The accent policy (undocumented), the host backdrop brush | One amount, 76 pixels or more |
+| Mica, acrylic and tabbed backdrops of DWM | Flat grey while the window is not the active one |
+
+Only the first gives a slider that means something, and it needs no undocumented call.
+
+- **Nothing may lie between.** GDI's surface of a window is white and opaque under ours, so a see-through window is made without
+  one (`WS_EX_NOREDIRECTIONBITMAP`, in the vendored eframe). That is only possible at its making.
+- **Two trees on one window**: wgpu's is made the upper one (`leave_room_behind`, in the vendored wgpu-hal), the blur lies under it.
+- **The start**: the tree starts with the ground's tint, before the first frame, and drops it at that frame. No white or black flash.
+- **The blur is animated by the compositor**, on a thread that otherwise waits for a message. The app draws nothing for it.
+- We never capture what is behind: the compositor blurs it and we cannot read it.
+
+What it costs, in percent of the GPU, see-through off and on (short runs, 1272 x 814, dwm.exe with the other windows of the desktop):
+
+| | Off | On |
+| --- | --- | --- |
+| RTX 4080: ours, at rest | 0 | 0 |
+| RTX 4080: dwm, nothing moving behind | 1.0 | 1.7 |
+| RTX 4080: dwm, a picture moving behind | 2.5 | 3.2 |
+| UHD 770: dwm, nothing moving behind | 3.3 | 2.0 |
+| UHD 770: dwm, a picture moving behind | 3.3 | 4.6 |
+
+The two still numbers of the UHD 770 say how much such a run wavers. The app's own memory went from 201 to 166 MB.
+
+Not proven: a lost graphics device with it on (it takes the same way as turning it on, a window made anew), Windows 10, and a window
+going between screens of different scales. At a blur of 0 the words of other windows compete with the page's, though ours keep
+their contrast.
+
+### Glass and Translucent over it
+
+`orbiters_ui::see_through::now() -> Option<Ground>`, set by the window each frame before anything is drawn. `None`: an opaque window,
+as ever. The page's copy has nothing of the desktop in it: where the window was cleared, its alpha is the tint's. So a surface on the
+page is its own colour over the ground (`glass::veil`), and a panel over the page takes the page away under it and lays itself there:
+the blurred copy with its alpha, and the ground's colour as far as words need (`Through` in `glass.rs`).
+`ground.brightest()` is the lightest its words may lie on (what a white desktop leaves), `ground.over(c)` the
+same for any colour, and `theme::generation` changes when the ground does.
 
 ## Order of delivery
 

@@ -20,11 +20,11 @@
   "Load instances": "インスタンスを読み込む",
   "Labels and comments": "ラベルとコメント",
   "Why this label applies…": "このラベルを付ける理由…",
-  "No labels yet.": "ラベルはまだありません。",
+  "No labels yet. The ones people give this world show up here.": "ラベルはまだありません。このワールドに付けられたラベルはここに表示されます。",
   "Sign in to Orbiters to like, label or comment.": "いいね、ラベル付け、コメントにはOrbitersへのサインインが必要です。",
   "Write a comment…": "コメントを書く…",
   "Comment": "コメント",
   "New instance": "新しいインスタンス",
-  "No comments yet.": "コメントはまだありません。",
+  "No comments yet. What people write about this world shows up here.": "コメントはまだありません。このワールドについて書かれたことはここに表示されます。",
   "3D capture": "3Dキャプチャ"
 }

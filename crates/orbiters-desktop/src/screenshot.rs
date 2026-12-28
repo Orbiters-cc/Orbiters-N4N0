@@ -72,6 +72,7 @@ mod usage_live;
 mod b1252_figure;
 mod b1252_home;
 mod b1260_quick;
+mod b1260_people;
 mod b1260_avatar;
 mod public_avatars;
 mod social;
@@ -3787,6 +3788,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1260_graph::append(&mut scenarios);
     // Batch 1260: small things that were in the way.
     b1260_quick::append(&mut scenarios);
+    // Batch 1260: the people of the friends list.
+    b1260_people::append(&mut scenarios);
     b1260_avatar::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
@@ -4103,6 +4106,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if let Some(part) = capture_part(sc.name) {
                 app.open_capture(part, t);
             }
+            if sc.name == "appearance-home-bg-see-through" {
+                crate::see_through::made();
+            }
             if sc.page == Page::Settings {
                 staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || b1235_quality::stage(&mut app, sc.name, t) || b1235_tools::stage(&mut app, sc.name, t) || b1236_other_tools::stage(&mut app, sc.name, t) || b1235_effects::stage(&mut app, sc.name, t) || b1237_calls::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
             }
@@ -4164,6 +4170,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1237_automation::stage(&ctx, &mut app, sc, f);
         b1239_play::stage(&ctx, &mut app, sc, f);
         b1260_quick::stage(&ctx, &mut app, sc, f);
+        b1260_people::stage(&ctx, &mut app, sc.name, f);
         b1246_automations::stage(&ctx, &mut app, sc, f);
         b1239_toasts::stage(&ctx, &mut app, sc.name, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);

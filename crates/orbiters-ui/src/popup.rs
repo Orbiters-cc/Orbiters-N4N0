@@ -6,7 +6,7 @@
 
 use crate::anim::{self, Spring};
 use crate::theme::{self, weight, Txt};
-use crate::widgets::{self, icon, note_control, text, text_truncated};
+use crate::widgets::{self, icon, note_control, text, text_in_line};
 use crate::{icons, morph};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Order, Rect, Sense, Ui};
 
@@ -94,7 +94,74 @@ pub fn is_open(ctx: &egui::Context, id: Id) -> bool {
 }
 
 fn set_open(ctx: &egui::Context, id: Id, open: bool) {
-    ctx.data_mut(|d| d.insert_temp(open_id(id), open));
+    // Enter or Space on what has the focus, no press of the pointer: the keyboard opens it, and works in it.
+    let trigger = if open && !is_open(ctx, id) && ctx.input(|i| !i.pointer.any_pressed() && (i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))) {
+        ctx.memory(|m| m.focused())
+    } else {
+        by_keys(ctx, id).filter(|_| open).map(|k| k.trigger)
+    };
+    ctx.data_mut(|d| {
+        d.insert_temp(open_id(id), open);
+        match trigger {
+            Some(trigger) => {
+                d.insert_temp(id.with("popup-keys"), ByKeys { trigger, placed: false });
+            }
+            None => d.remove::<ByKeys>(id.with("popup-keys")),
+        }
+    });
+}
+
+/// A list the keyboard opened.
+#[derive(Clone, Copy)]
+struct ByKeys {
+    /// What had the focus as it opened: it gets it back.
+    trigger: Id,
+    /// One of its rows has had the focus.
+    placed: bool,
+}
+
+/// The focus on its way back to the control of a list that closed.
+#[derive(Clone, Copy)]
+struct Back {
+    trigger: Id,
+    /// The pass it closed in.
+    closed: u64,
+}
+
+/// Gives the focus back to what opened the list `id`: once the list, in front of everything until it closed, no longer keeps what
+/// is under it from having it, and unless something else took it meanwhile.
+fn give_back(ctx: &egui::Context, id: Id) {
+    let key = id.with("popup-back");
+    let Some(back) = ctx.data(|d| d.get_temp::<Back>(key)) else { return };
+    // (Nor while the key that picked is held: its repeats would open the list again.)
+    let held = ctx.input(|i| i.key_down(egui::Key::Enter) || i.key_down(egui::Key::Space));
+    if held || ctx.cumulative_pass_nr() < back.closed + 2 {
+        ctx.request_repaint();
+        return;
+    }
+    ctx.data_mut(|d| d.remove::<Back>(key));
+    ctx.memory_mut(|m| {
+        if m.focused().is_none() {
+            m.request_focus(back.trigger);
+        }
+    });
+}
+
+/// Whether what presses `resp` is only a key held since before (the one that opened its list). The key stays there to be read: a
+/// page asks whether a pick was the keyboard's.
+fn only_held(resp: &egui::Response) -> bool {
+    let enter_or_space = |e: &egui::Event| match e {
+        egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat, .. } => Some(*repeat),
+        _ => None,
+    };
+    resp.clicked() && !resp.clicked_by(egui::PointerButton::Primary) && resp.ctx.input(|i| {
+        let mut presses = i.events.iter().filter_map(enter_or_space).peekable();
+        presses.peek().is_some() && presses.all(|repeat| repeat)
+    })
+}
+
+fn by_keys(ctx: &egui::Context, id: Id) -> Option<ByKeys> {
+    ctx.data(|d| d.get_temp(id.with("popup-keys")))
 }
 
 /// Opens the list of the control `id` as a press on it would (a picture of the interface with that list open).
@@ -167,7 +234,7 @@ pub fn dropdown(
         p.multiply_opacity(0.45);
     }
     p.rect_filled(r, theme::radius(r.height() * 0.5), theme::mix(theme::control(), theme::ink_600(), hover));
-    text_truncated(&p, pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(value, 12.5).weight(weight::MEDIUM), r.width() - 14.0 - 30.0);
+    text_in_line(&p, pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(value, 12.5).weight(weight::MEDIUM), r.width() - 14.0 - 30.0);
     // The caret turns over while the list is open.
     let c = pos2(r.right() - 16.0, r.center().y);
     let k = flip.clamp(-0.2, 1.2);
@@ -286,6 +353,9 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
         morph::land(ctx, anchor, travel.landing);
     }
     let k = travel.t;
+    if !open {
+        give_back(ctx, id);
+    }
     if !open && k < 0.02 {
         return (None, travel.done);
     }
@@ -326,6 +396,27 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
         Rect::from_min_size(pos2(base.center().x - size.x * 0.5, base.bottom() - size.y + 6.0 * (1.0 - kk)), size)
     };
     let mut picked = None;
+    let keys = by_keys(ctx, id).filter(|_| open);
+    let row_id = |i: usize| id.with(("row", i));
+    // Where the keyboard goes in this frame: into a list it opened, to the chosen row or else the first; then up and down, no
+    // further than the ends.
+    let can = |i: &usize| !items[*i].disabled;
+    let on = if open { ctx.memory(|m| m.focused()).and_then(|f| (0..items.len()).find(|i| row_id(*i) == f)) } else { None };
+    let goes = match (keys, on) {
+        (Some(ByKeys { placed: false, .. }), None) => selected.filter(|i| *i < items.len() && can(i)).or_else(|| (0..items.len()).find(can)),
+        (_, Some(at)) => {
+            let (up, down) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+            match (up, down) {
+                (true, false) => (0..at).rev().find(can),
+                (false, true) => (at + 1..items.len()).find(can),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let (Some(keys), Some(_)) = (keys, on) {
+        ctx.data_mut(|d| d.insert_temp(id.with("popup-keys"), ByKeys { placed: true, ..keys }));
+    }
     let area = crate::front::area(ctx, id.with("list"), Order::Tooltip, open).fixed_pos(rect.min).show(ctx, |ui| {
         ui.set_min_size(rect.size());
         ui.multiply_opacity(k.clamp(0.0, 1.0));
@@ -339,8 +430,16 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
                 let (r, _) = ui.allocate_exact_size(vec2(inner.width(), ROW_H), Sense::hover());
                 let live = open && !item.disabled;
                 widgets::note_control(ctx, item.label, r, live);
-                let resp = ui.interact(r, id.with(("row", i)), if live { Sense::click() } else { Sense::hover() });
-                if live && widgets::activated(&resp) {
+                let resp = ui.interact(r, row_id(i), if live { Sense::click() } else { Sense::hover() });
+                if goes == Some(i) {
+                    resp.request_focus();
+                    resp.scroll_to_me(None);
+                }
+                if on == Some(i) {
+                    // The arrows are the list's here: egui's go to whatever is nearest, out of it too.
+                    ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+                }
+                if live && widgets::activated(&resp) && !only_held(&resp) {
                     widgets::note_press(item.label);
                     picked = Some(i);
                 }
@@ -387,12 +486,12 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
                 let right = r.right() - 10.0 - if selected.is_some() { 22.0 } else { 0.0 };
                 let detail_w = item.detail_width(ui);
                 let weight = if chosen { weight::SEMIBOLD } else { weight::REGULAR };
-                text_truncated(p, pos2(x, r.center().y), Align2::LEFT_CENTER, &Txt::new(item.label, 13.0).weight(weight).color(fg), right - x - detail_w);
+                text_in_line(p, pos2(x, r.center().y), Align2::LEFT_CENTER, &Txt::new(item.label, 13.0).weight(weight).color(fg), right - x - detail_w);
                 if let (Some(color), Some(_)) = (item.dot, item.picture) {
                     p.circle_filled(pos2(right - detail_w + 10.0 + DOT_RADIUS, r.center().y), DOT_RADIUS, color);
                 }
                 if let Some(d) = item.detail {
-                    text(p, pos2(right, r.center().y), Align2::RIGHT_CENTER, &Txt::new(d, 11.5).color(theme::fg_3()));
+                    text_in_line(p, pos2(right, r.center().y), Align2::RIGHT_CENTER, &Txt::new(d, 11.5).color(theme::fg_3()), f32::INFINITY);
                 }
                 if chosen {
                     icon(p, pos2(r.right() - 18.0, r.center().y), icons::CHECK, 14.0, theme::accent());
@@ -409,6 +508,12 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
             ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p)));
         if picked.is_some() || pressed_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             set_open(ctx, id, false);
+            // (A press elsewhere takes the focus where it lands.)
+            if let Some(keys) = keys.filter(|_| !pressed_outside) {
+                let pass = ctx.cumulative_pass_nr();
+                ctx.data_mut(|d| d.insert_temp(id.with("popup-back"), Back { trigger: keys.trigger, closed: pass }));
+                ctx.request_repaint();
+            }
         }
     }
     (picked, false)
@@ -498,6 +603,62 @@ mod tests {
         }
         assert!(texts >= 8, "the rows' texts are drawn ({texts})");
         assert!(cut.is_empty(), "cut: {cut:?}");
+    }
+
+    /// Opened by the keyboard, a list left the focus on its control: the arrows then went about the page behind it.
+    #[test]
+    fn a_list_the_keyboard_opens_is_worked_by_it_and_gives_the_focus_back() {
+        use egui::{Event, Key};
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let items = [Item::new("Low"), Item::new("Medium"), Item::new("High").disabled(), Item::new("Ultra")];
+        let mut t = 0.0;
+        let trigger = std::cell::Cell::new(Id::NULL);
+        let mut frame = |events: Vec<Event>| {
+            t += 1.0 / 60.0;
+            let input = egui::RawInput { time: Some(t), events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))), ..Default::default() };
+            let mut picked = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                trigger.set(ui.scope_id().with(("dropdown", "quality")));
+                picked = dropdown(ui, "quality", Rect::from_min_size(pos2(20.0, 60.0), vec2(200.0, 34.0)), "Medium", &items, Some(1), true);
+                // What egui's own arrows would find.
+                for y in [10.0, 330.0] {
+                    ui.interact(Rect::from_min_size(pos2(20.0, y), vec2(200.0, 30.0)), Id::unique(("around", y as i32)), Sense::click());
+                }
+            });
+            out.textures_delta.clear();
+            picked
+        };
+        let key = |key, pressed, repeat| Event::Key { key, physical_key: None, pressed, repeat, modifiers: Default::default() };
+        let mut tap = |k: Option<Key>| {
+            let picked = frame(k.map(|k| key(k, true, false)).into_iter().collect());
+            // Held for a moment, as a hand does.
+            let held = (0..4).fold(picked, |p, _| p.or(frame(k.filter(|k| *k == Key::Enter).map(|k| key(k, true, true)).into_iter().collect())));
+            let after = frame(k.map(|k| key(k, false, false)).into_iter().collect());
+            (0..20).fold(held.or(after), |p, _| p.or(frame(vec![])))
+        };
+        tap(None);
+        let trigger = trigger.get();
+        let row = |i: usize| Some(trigger.with(("row", i)));
+        let focused = || ctx.memory(|m| m.focused());
+        ctx.memory_mut(|m| m.request_focus(trigger));
+        tap(None);
+        assert_eq!(tap(Some(Key::Enter)), None, "the press that opens it picks nothing");
+        assert_eq!(focused(), row(1), "the chosen row");
+        tap(Some(Key::ArrowDown));
+        assert_eq!(focused(), row(3), "past the one that takes no press");
+        tap(Some(Key::ArrowDown));
+        assert_eq!(focused(), row(3), "no further than the end");
+        for _ in 0..4 {
+            tap(Some(Key::ArrowUp));
+        }
+        assert_eq!(focused(), row(0), "nor than the beginning");
+        assert_eq!(tap(Some(Key::Enter)), Some(0));
+        assert_eq!((is_open(&ctx, trigger), focused()), (false, Some(trigger)), "picked: back to its control");
+        tap(Some(Key::Space));
+        assert_eq!(focused(), row(1));
+        tap(Some(Key::Escape));
+        assert_eq!((is_open(&ctx, trigger), focused()), (false, Some(trigger)), "put away: back to its control");
     }
 
     /// DPG-5: a card's menu is made when a right press opens it and while it shows, never for a card at rest, before or

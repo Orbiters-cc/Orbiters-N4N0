@@ -737,6 +737,15 @@ impl Client {
         Ok(list.iter().map(|f| s(f, "id")).take(MUTUALS_PAGE).collect())
     }
 
+    /// What someone wrote of themselves (`/users/{id}`).
+    pub fn bio_of(&mut self, user: &str) -> GroupResult<String> {
+        if !crate::vrchat_accounts::is_user_id(user) {
+            return Err(Failure::NotFound);
+        }
+        let v = self.group_read(&format!("/users/{}", encode(user)))?;
+        v.get("bio").and_then(Value::as_str).map(str::to_string).ok_or(Failure::BadAnswer)
+    }
+
     /// Whether the account itself takes part in sharing friends in common: with that off in VRChat's settings, VRChat shows it nobody's.
     pub fn shares_connections(&mut self) -> GroupResult<bool> {
         Ok(self.group_read("/auth/user")?.get("hasSharedConnectionsOptOut").and_then(Value::as_bool) != Some(true))

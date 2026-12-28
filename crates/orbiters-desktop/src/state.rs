@@ -1137,6 +1137,9 @@ pub struct Snapshot {
     /// page that is missing. None once the list is whole.
     #[serde(default)]
     pub friends_coming: Slice<Option<orbiters_core::launcher_reading::Coming>>,
+    /// The friends' bios by their id, those who wrote one, for the list's search (controller/friend_bios.rs).
+    #[serde(default)]
+    pub friend_bios: Slice<orbiters_core::friend_bios::Bios>,
     /// The service looked at the launcher's sources once since it started (the game, the list kept or read): until then
     /// `launcher` is not what Home is to show, and the window's first frame waits for it a moment (`App::ready_first_page`).
     #[serde(default)]
@@ -1473,7 +1476,7 @@ pub struct WindowRest {
 
 orbiters_core::parts!(Snapshot {
     plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, feedback, projects_changed, listings_changed, window_rest, avatar_gun, avatar_build, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
-    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, friends_coming, shared_view, social],
+    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, friends_coming, friend_bios, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
 });
@@ -1601,6 +1604,7 @@ impl Snapshot {
             perf: Default::default(),
             launcher: Default::default(),
             friends_coming: Default::default(),
+            friend_bios: Default::default(),
             launcher_looked: false,
             window_rest: Default::default(),
             shared_view: Default::default(),

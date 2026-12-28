@@ -379,6 +379,8 @@ struct Window {
     repaint: bool,
     /// Frames painted on the offscreen GPU (the page's blur made for real), when given.
     gpu: Option<orbiters_ui::offscreen::Offscreen>,
+    /// Another program's window has the keyboard.
+    away: bool,
 }
 
 impl Window {
@@ -399,7 +401,7 @@ impl Window {
         if let Some(gpu) = &gpu {
             app.set_gpu(crate::gpu::Handles::of_offscreen(gpu));
         }
-        let mut w = Self { ctx, app, backend, time: 0.0, size: vec2(width, 820.0), repaint: false, gpu };
+        let mut w = Self { ctx, app, backend, time: 0.0, size: vec2(width, 820.0), repaint: false, gpu, away: false };
         w.settle();
         w
     }
@@ -411,7 +413,8 @@ impl Window {
     fn frame_after(&mut self, seconds: f64, events: Vec<Event>) {
         self.time += seconds;
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), ..Default::default() };
-        input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), focused: Some(true), ..Default::default() });
+        input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), focused: Some(!self.away), ..Default::default() });
+        input.focused = !self.away;
         input.events = events;
         let app = &mut self.app;
         if let Some(gpu) = self.gpu.as_mut() {
@@ -484,16 +487,14 @@ impl Window {
 }
 
 #[test]
-fn the_shortcut_takes_the_keyboard_to_the_bar_and_typing_grows_the_chat() {
+fn the_shortcut_opens_the_chat_with_the_keyboard_in_it() {
     let mut w = Window::new(ready(), 1280.0);
     assert!(!w.focused() && !w.chat().shows());
     w.key(Key::J, Modifiers::COMMAND);
     w.frame(Vec::new());
-    assert!(w.focused(), "Ctrl+J: the bar has the keyboard");
-    assert!(!w.chat().is_open(), "nothing typed, no conversation: still the bar");
+    assert!(w.focused() && w.chat().is_open(), "Ctrl+J: the chat, nothing said in it yet");
     w.type_text("hello");
     assert_eq!(w.chat().draft(), "hello");
-    assert!(w.chat().is_open(), "typing grows the chat");
     w.settle();
     assert!(w.focused(), "the field kept the keyboard on its way down");
     w.key(Key::Enter, Modifiers::NONE);
@@ -1786,4 +1787,100 @@ fn every_automation_row_starts_with_its_persons_picture() {
     crate::pages::friend_alerts::open_list(&ctx, Rect::from_center_size(pos2(1197.0, 88.0), vec2(32.0, 32.0)));
     w.settle();
     assert_eq!(drawn(&mut w), ids(&[&people[0], &people[1], &gone]), "the Notifications list");
+}
+
+/// The empty chat's examples were a line to read: one pressed is written in the field for its sender to look at, and nothing goes.
+/// What the person wrote is never written over.
+#[test]
+fn an_example_is_written_in_the_field_and_not_sent() {
+    let mut w = Window::new(ready(), 1280.0);
+    w.key(Key::J, Modifiers::COMMAND);
+    w.settle();
+    for example in ["Save this video for me", "Put my hoodie on"] {
+        let (at, on) = orbiters_ui::widgets::control(&w.ctx, example).expect("drawn");
+        assert!(on);
+        w.press(at.center());
+        w.settle();
+        assert_eq!((w.chat().draft(), w.focused()), (example, true));
+    }
+    w.type_text(", please");
+    w.settle();
+    assert_eq!(w.chat().draft(), "Put my hoodie on, please", "it goes on where it ends");
+    let (at, on) = orbiters_ui::widgets::control(&w.ctx, "Save this video for me").expect("drawn");
+    assert!(!on, "the person's own words stay");
+    w.press(at.center());
+    w.settle();
+    assert_eq!(w.chat().draft(), "Put my hoodie on, please");
+    assert!(w.backend.sent().is_empty(), "{:?}", w.backend.sent());
+}
+
+/// Escape on the open list of states put away the whole editor behind it, and what was typed there.
+#[test]
+fn escape_closes_the_list_of_states_and_not_the_editor_under_it() {
+    use crate::pages::friend_alerts;
+    let (mut w, _) = window_with_friends(1280.0);
+    w.app.set_page(Page::Home, w.time);
+    w.settle();
+    let friend = w.app.home_mut().launcher_mut().data_for_tests().friends[0].clone();
+    friend_alerts::open_editor(&w.ctx, &friend, pos2(700.0, 300.0));
+    w.settle();
+    let (state, _) = orbiters_ui::widgets::control(&w.ctx, "Comes online").expect("the list's control");
+    w.press(state.center());
+    w.settle();
+    assert!(orbiters_ui::popup::any_open(&w.ctx));
+    w.key(Key::Escape, Modifiers::NONE);
+    w.settle();
+    assert!(!orbiters_ui::popup::any_open(&w.ctx) && friend_alerts::is_open(&w.ctx), "only the list");
+    w.key(Key::Escape, Modifiers::NONE);
+    w.settle();
+    assert!(!friend_alerts::is_open(&w.ctx), "then the editor");
+}
+
+/// With nothing said yet the bar only took the keyboard: what can be asked showed after a letter was typed and taken away.
+#[test]
+fn the_empty_chat_opens_from_the_bar_but_not_as_tab_passes_through() {
+    let mut w = Window::new(ready(), 1280.0);
+    assert!(!w.chat().shows() && !w.focused(), "not by itself");
+    // A press, held as a hand does while the field leaves for the chat's foot.
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let at = w.bar().center();
+    w.frame(vec![Event::PointerMoved(at), button(at, true)]);
+    for _ in 0..6 {
+        w.frame(Vec::new());
+    }
+    w.frame(vec![button(at, false)]);
+    w.settle();
+    assert!(w.chat().is_open() && w.focused(), "a press on the bar");
+    w.key(Key::Escape, Modifiers::NONE);
+    w.settle();
+    assert!(!w.chat().shows() && !w.focused(), "Escape puts it away, for good");
+
+    let tab_to_the_bar = |w: &mut Window| {
+        for _ in 0..80 {
+            w.key(Key::Tab, Modifiers::NONE);
+            w.frame(Vec::new());
+            if w.focused() {
+                return;
+            }
+        }
+        panic!("Tab never comes to the bar");
+    };
+    tab_to_the_bar(&mut w);
+    for _ in 0..12 {
+        w.frame(Vec::new());
+    }
+    w.key(Key::Tab, Modifiers::NONE);
+    w.settle();
+    assert!(!w.chat().shows() && !w.focused(), "Tab passed through");
+    // Left while the keyboard is there, the window opens nothing as it is come back to.
+    tab_to_the_bar(&mut w);
+    w.away = true;
+    w.settle();
+    w.away = false;
+    w.settle();
+    assert!(!w.chat().shows(), "over the page, from another window");
+    w.key(Key::Tab, Modifiers::NONE);
+    tab_to_the_bar(&mut w);
+    w.settle();
+    assert!(w.chat().is_open() && w.focused(), "Tab stopped there");
 }

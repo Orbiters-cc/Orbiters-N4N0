@@ -174,7 +174,8 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
         // Focused, then a conversation to go back to (an answer came while it was closed).
         let mut s = Shot::new(gpu, base.clone(), Page::Home, wide, scale);
         s.wait(1.2)?;
-        s.frame(vec![key(Key::J, Modifiers::COMMAND)], false)?;
+        // (As Tab comes to it: the chat opens once it has stayed.)
+        s.ctx.memory_mut(|m| m.request_focus(crate::chat_bar::field_id()));
         s.wait(0.3)?;
         s.shoot(out, "bar-focused")?;
         let mut talked = base.clone();
@@ -278,6 +279,9 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
         open(gpu, failed, name, 0.6, &|_| {})?;
     }
 
+    // Nothing said yet: what can be asked.
+    open(gpu, base.clone(), "chat-empty", 0.6, &|_| {})?;
+
     if english {
         let mut failed = base.clone();
         failed.n4n0.lines = vec![
@@ -294,8 +298,6 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
         let mut off = base.clone();
         off.settings.n4n0.assistant = false;
         open(gpu, off, "chat-assistant-off", 0.6, &|_| {})?;
-
-        open(gpu, base.clone(), "chat-empty", 0.6, &|_| {})?;
 
         let mut thinking = base.clone();
         thinking.n4n0.lines = vec![line(N4n0Who::You, "What's the weather like in Lantern Garden?", 0)].into();

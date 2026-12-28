@@ -22,6 +22,10 @@ for the window's start (batch 1230) and one for Linux (batch 1237), in `src/dx12
   have made it. Only for an instance without the debug layer (enabled after a device is made, it removes it).
   `instance.rs`'s filter and this share `orbiters::describe`.
 
+- `dx12::leave_room_behind()` (batch 1260, one line in `src/dx12/dcomp.rs`): the window's pictures go to the upper of the two trees
+  DirectComposition has for a window (`CreateTargetForHwnd`'s `topmost`), so that the process can have one of its own under them: what is
+  behind a see-through window (`crates/orbiters-desktop/src/see_through/behind.rs`).
+
 - `src/vulkan` (Linux on a Raspberry Pi 4): `Workarounds::ONE_COMMAND_BUFFER_PER_SUBMISSION`, set for Broadcom's GPUs alone. Mesa's driver
   (V3DV 24.2.8, seen 2026-12-25) drew before what an earlier command buffer of the same submission had copied was there: triangles
   from old vertices, letters missing, kept on screen by whatever was drawn once. `Queue::submit` gives each command buffer a submission of

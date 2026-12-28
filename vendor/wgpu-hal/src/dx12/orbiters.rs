@@ -27,6 +27,18 @@ pub struct AdapterDesc {
     pub name: String,
 }
 
+static ROOM_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The window's pictures go to the upper one of the two trees DirectComposition has for a window, so that the process can have one of its own
+/// under them (what is behind a see-through window, blurred). Asked before the first surface is configured.
+pub fn leave_room_behind() {
+    ROOM_BEHIND.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn is_room_behind() -> bool {
+    ROOM_BEHIND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 type Filter = Box<dyn Fn(&AdapterDesc) -> bool + Send + Sync>;
 
 /// What DXGI says of `raw`.

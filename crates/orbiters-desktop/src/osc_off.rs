@@ -4,7 +4,7 @@
 use orbiters_i18n::tr;
 
 /// Where OSC is off, for the camera tools' warning (`CameraNow::osc_off`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OscOff {
     /// In VRChat (nothing heard from it and its OSCQuery tree listing no value while it runs here).
     Vrchat,

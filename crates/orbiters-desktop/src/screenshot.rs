@@ -74,6 +74,7 @@ mod b1252_home;
 mod b1260_quick;
 mod b1260_people;
 mod b1260_avatar;
+mod b1260_wear;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -3791,6 +3792,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1260: the people of the friends list.
     b1260_people::append(&mut scenarios);
     b1260_avatar::append(&mut scenarios);
+    // Batch 1260: an avatar put on with no VRChat sign-in.
+    b1260_wear::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4127,6 +4130,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             } else if sc.name.starts_with("b1252-") {
                 b1252_home::stage(&ctx, &mut app, sc.name);
             }
+            b1260_wear::stage(&ctx, &mut app, sc.name);
             if sc.name.starts_with("b1219-") {
                 b1219_social_player::stage(&ctx, &mut app, sc.name);
             }

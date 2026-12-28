@@ -54,12 +54,17 @@ pub(super) fn wait(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     }
 }
 
-fn id(n: usize) -> String {
+pub(super) fn id(n: usize) -> String {
     format!("avtr_00000000-0000-4000-8000-{n:012}")
 }
 
 fn avatars(count: usize) -> Vec<WornAvatar> {
     (0..count).map(|n| WornAvatar { id: id(n), name: NAMES[n % NAMES.len()].into(), picture: if n % 6 == 4 { String::new() } else { "made up".into() }, at: 1000 - n as i64, known: true, own: n % 2 == 0, gone: false }).collect()
+}
+
+/// Wearing as for somebody signed out of VRChat, the last press refused for `why` (batch 1260).
+pub(super) fn wearing(ctx: &egui::Context, app: &mut App, why: Option<Why>) {
+    app.home_mut().wearing_mut().stage(ctx, avatars(14), &super::orbit::avatar_portrait, why.map(|why| (NAMES[1].to_string(), why)));
 }
 
 /// A figure of plain shapes where the character stands: as tall, its feet on the ground, wider than the lane as a tail is.

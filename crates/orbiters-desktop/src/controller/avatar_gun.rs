@@ -317,7 +317,7 @@ pub(super) struct Runtime {
     avatar_at: Option<Instant>,
     late_change: Option<(String, Instant)>,
     /// How long VRChat's word on a change is waited for; none: [`gun::CHANGE_WAIT_S`] (a test gives its own).
-    change_wait: Option<Duration>,
+    pub(super) change_wait: Option<Duration>,
     looked: Option<Instant>,
     gun: bool,
     receiver: bool,
@@ -1049,6 +1049,14 @@ impl Controller {
             log_info!("avatar change through API: late match after {} ms", started.elapsed().as_millis());
             return true;
         }
+        self.avatar_wear_by_osc(id, api.then_some(started))
+    }
+
+    /// Puts `id` on by OSC's `/avatar/change` alone, held as done once VRChat names it: nothing is asked of VRChat's API. `asked_api`:
+    /// when that was asked first.
+    pub(super) fn avatar_wear_by_osc(&self, id: &str, asked_api: Option<Instant>) -> bool {
+        self.avatar_gun.locked().late_change = None;
+        let (api, started) = (asked_api.is_some(), asked_api.unwrap_or_else(Instant::now));
         let since = orbiters_core::clock::now_ns();
         match self.with_osc(|o| o.send(AVATAR_CHANGE, vec![rosc::OscType::String(id.to_string())])) {
             Some(Ok(())) => {}

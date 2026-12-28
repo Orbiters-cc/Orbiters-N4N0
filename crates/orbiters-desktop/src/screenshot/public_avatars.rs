@@ -25,6 +25,15 @@ fn picked() -> (String, Checked) {
     (a.id.clone(), Checked::Public(Box::new(sample_details(&a))))
 }
 
+pub(super) fn picked_id() -> String {
+    picked().0
+}
+
+/// The page with that avatar picked, for somebody signed out of VRChat (batch 1260).
+pub(super) fn stage_picked(ctx: &egui::Context, app: &mut App) {
+    app.home_mut().open_public_avatars().stage(ctx, staged("picked", false), &super::orbit::avatar_portrait);
+}
+
 /// The maker of the featured ones at 0 and 4 (Maker Of Foxes).
 fn maker() -> Author {
     let a = sample(&FEATURED, 0).remove(0);
@@ -140,7 +149,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             "public-avatars-worn" => s.public_avatars.equip = equip(EquipState::Worn),
             "public-avatars-other-account" => s.public_avatars.equip = equip(EquipState::Failed(Why::OtherAccount)),
             "public-avatars-not-running" => s.vrchat.running = false,
-            "public-avatars-signed-out" | "public-avatars-signed-out-picked" => s.vrchat_login.user = None,
+            // (With VRChat closed the sign-in is asked for; in the game OSC does: the `b1260-wear` scenes.)
+            "public-avatars-signed-out" | "public-avatars-signed-out-picked" => (s.vrchat_login.user, s.vrchat.running) = (None, false),
             "public-avatars-not-running-several" => {
                 s.vrchat.running = false;
                 s.settings.launch.profiles.insert(0, "usr_00000000-0000-4000-8000-000000000009".into());
@@ -203,7 +213,15 @@ pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
     let mut closed = snap.clone();
     closed.vrchat.running = false;
     let mut signed_out = snap.clone();
-    signed_out.vrchat_login.user = None;
+    (signed_out.vrchat_login.user, signed_out.vrchat.running) = (None, false);
+    // Signed out in the game (batch 1260): over OSC alone, and why VRChat did not switch.
+    let by_osc = |why: Option<Why>| {
+        let mut s = snap.clone();
+        s.vrchat_login.user = None;
+        s.osc.vrchat_silent = matches!(why, Some(Why::OscOff(_)));
+        s.public_avatars.equip = why.map(|why| Equip { id: id.clone(), name: "Paper Robot".into(), state: EquipState::Failed(why), serial: 1, previous: None, undo_of: None, account: None }); // i18n: not shown (a made-up avatar)
+        facts_of("picked", false, false, &s)
+    };
     let mut not_public = facts_of("picked", true, false, &snap);
     if let Some(sel) = not_public.selected.as_mut() {
         sel.1 = Checked::NotPublic;
@@ -225,6 +243,10 @@ pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
         ("not-running", facts_of("picked", true, false, &closed), 0.0, Some(Action::PublicAvatarEquip)),
         ("chosen", facts_of("picked", true, false, &chosen), 0.0, Some(Action::PublicAvatarUndo)),
         ("signed-out-picked", facts_of("picked", false, false, &signed_out), 0.0, Some(Action::PublicAvatarEquip)),
+        ("osc", by_osc(None), 0.0, Some(Action::PublicAvatarEquip)),
+        ("osc-off", by_osc(Some(Why::OscOff(crate::osc_off::OscOff::Vrchat))), 0.0, None),
+        ("osc-not-followed", by_osc(Some(Why::NotFollowedByOsc { heard: true, sign_in: true })), 0.0, None),
+        ("osc-not-known", by_osc(Some(Why::NotFollowedByOsc { heard: false, sign_in: true })), 0.0, None),
     ];
     // Batch 1218 O3: the favourites from the sheet too. The star beside Wear it, the lists to choose (each with its name and
     // how full it is; a full one and one needing VRC+ said, not pressable), Remove when it is in one, while they are read,

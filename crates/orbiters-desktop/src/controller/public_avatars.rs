@@ -5,6 +5,9 @@
 //! public is hidden from every search from then on), then the avatar is put on the way the app always does
 //! ([`Controller::avatar_gun_wear`]: VRChat's API with the person's sign-in, held as done once VRChat names it, OSC's
 //! `/avatar/change` if VRChat did not follow). Nothing is sent from the account but that one selection.
+//!
+//! With nobody signed in to VRChat here and VRChat playing, OSC's `/avatar/change` is the only way ([`Route::Osc`]): nothing is
+//! asked of VRChat's API, so nothing is known of the avatar beforehand, and VRChat not following says nothing of it either.
 
 use super::{Controller, Shared};
 use orbiters_core::avatar_search::Searcher;
@@ -22,24 +25,33 @@ pub use crate::parts::public_avatars::{Status, Equip, EquipState, Favorites, Fav
 
 /// How Equip goes now, else why it cannot: VRChat's sign-in here; VRChat not running (the account's avatar is chosen for
 /// its next start, batch 1216 [14]), or running with that very account (its own log says who plays); no 3D picture being
-/// taken.
+/// taken. With no sign-in here, VRChat playing: over OSC alone, unless that is off.
 pub fn route(snap: &crate::state::Snapshot) -> Result<Route, Why> {
-    if !snap.vrchat_login.allowed {
-        return Err(Why::Gated);
-    }
-    let Some(user) = snap.vrchat_login.user.as_ref() else { return Err(Why::SignIn) };
+    let w = &snap.vrchat.world;
+    let playing = w.local_player.as_ref().and_then(|me| w.players.iter().find(|(_, n)| *n == me).map(|(id, _)| id));
+    let capturing = snap.is_capturing() || snap.capture.state == crate::state::CaptureState::Stopping;
+    let Some(user) = snap.vrchat_login.user.as_ref().filter(|_| snap.vrchat_login.allowed) else {
+        return if !snap.vrchat.running {
+            Err(if snap.vrchat_login.allowed { Why::SignIn } else { Why::Gated })
+        } else if playing.is_none() {
+            Err(Why::NotLoaded)
+        } else if capturing {
+            Err(Why::Capturing)
+        } else {
+            crate::osc_off::osc_off_of(snap).map_or(Ok(Route::Osc), |off| Err(Why::OscOff(off)))
+        };
+    };
     if snap.vrchat_login.acting_user().is_none() {
         return Err(if snap.vrchat_login.through.as_ref().is_some_and(|t| t.acts == super::vrchat_login::Acts::Unknown) { Why::Checking } else { Why::Elsewhere });
     }
     if !snap.vrchat.running {
         return Ok(Route::Closed);
     }
-    let w = &snap.vrchat.world;
-    let Some(playing) = w.local_player.as_ref().and_then(|me| w.players.iter().find(|(_, n)| *n == me).map(|(id, _)| id)) else { return Err(Why::NotLoaded) };
+    let Some(playing) = playing else { return Err(Why::NotLoaded) };
     if *playing != user.id {
         return Err(Why::OtherAccount);
     }
-    if snap.is_capturing() || snap.capture.state == crate::state::CaptureState::Stopping {
+    if capturing {
         return Err(Why::Capturing);
     }
     Ok(Route::InGame)
@@ -203,7 +215,7 @@ impl Controller {
             };
             // In the game, the avatar worn now is what OSC last said; with the game closed, VRChat is asked below.
             let previous = match (go, undo_of.is_some()) {
-                (Some(Route::InGame), false) => s.n4n0.avatar_id.clone().filter(|w| *w != id).map(|w| Worn { name: String::new(), id: w }),
+                (Some(Route::InGame | Route::Osc), false) => s.n4n0.avatar_id.clone().filter(|w| *w != id).map(|w| Worn { name: String::new(), id: w }),
                 _ => None,
             };
             s.public_avatars.equip = Some(Equip { id: id.clone(), name: name.clone(), state, serial, previous, undo_of: undo_of.clone(), account: account_named(s) });
@@ -211,7 +223,7 @@ impl Controller {
         });
         let Some(route) = go else { return };
         let ctl = self.clone();
-        let account = self.view().vrchat_login.user.as_ref().map(|u| u.id.clone());
+        let account = self.view().vrchat_login.user.as_ref().filter(|_| route != Route::Osc).map(|u| u.id.clone());
         let by = account.clone();
         std::thread::Builder::new()
             .name("public-avatar-equip".into())
@@ -220,6 +232,7 @@ impl Controller {
                 let state = orbiters_core::vrchat_api::through::carry::pressed(|| match route {
                     Route::InGame => ctl.public_avatar_wear(&id, serial, account, undo_of.is_some()),
                     Route::Closed => ctl.public_avatar_choose(&id, serial, account, undo_of.is_some()),
+                    Route::Osc => ctl.public_avatar_wear_by_osc(&id, serial),
                 });
                 if let EquipState::Failed(why) = &state {
                     // What VRChat does not allow or did not do is said to the person with what to do; only a failure of no known
@@ -355,6 +368,33 @@ impl Controller {
         } else {
             EquipState::Failed(Why::DidNotFollow)
         }
+    }
+
+    /// On the equip's thread, VRChat playing and nobody signed in to VRChat here: `id` asked for over OSC alone, while this press is
+    /// the last one. Nothing goes to VRChat's API, before or after.
+    fn public_avatar_wear_by_osc(self: &Shared, id: &str, serial: u64) -> EquipState {
+        let snap = self.view();
+        if snap.public_avatars.equip.as_ref().is_none_or(|e| e.serial != serial) || !matches!(route(&snap), Ok(Route::Osc | Route::InGame)) {
+            return EquipState::Failed(ready(&snap).err().unwrap_or(Why::DidNotFollow));
+        }
+        let asked = orbiters_core::clock::now_ns();
+        if self.avatar_wear_by_osc(id, None) {
+            return EquipState::Worn;
+        }
+        let snap = self.view();
+        EquipState::Failed(match ready(&snap) {
+            // What changed meanwhile says why (VRChat closed, its OSC found off).
+            Err(why) => why,
+            Ok(()) => Why::NotFollowedByOsc { heard: self.vrchat_osc_on(asked), sign_in: snap.vrchat_login.allowed && snap.vrchat_login.user.is_none() },
+        })
+    }
+
+    /// Whether VRChat's OSC is on for certain: it sent something since `since`, or its OSCQuery tree (on this computer) lists values,
+    /// which it does not with OSC off ([`super::TreeLook`]). An empty tree may also be an avatar on its way: not certain.
+    fn vrchat_osc_on(&self, since: u64) -> bool {
+        let (heard, query) = self.with_osc(|o| (o.last_received_ns(), o.vrchat_query())).unwrap_or_default();
+        heard.is_some_and(|at| at >= since)
+            || query.is_some_and(|at| super::TreeLook::of(&orbiters_core::osc::vrchat_values(at, std::time::Duration::from_millis(400))) == super::TreeLook::Values)
     }
 }
 
@@ -595,6 +635,171 @@ mod tests {
         for why in [Why::Gated, Why::SignIn, Why::NotRunning, Why::NotLoaded, Why::OtherAccount, Why::Capturing, Why::NotPublic, Why::DidNotFollow, Why::NotAllowed, Why::NoPcBuild, Why::RateLimited { seconds: 4 }, Why::Failed("x".into())] {
             assert!(!why.says().is_empty());
         }
+    }
+
+    /// Nobody signed in to VRChat here, or not offered to this Orbiters account: in the game, over OSC alone; with the game closed the
+    /// sign-in is asked for as before. OSC off is told as that.
+    #[test]
+    fn with_no_sign_in_the_game_is_asked_over_osc_alone() {
+        use crate::osc_off::OscOff;
+        for allowed in [true, false] {
+            let out = |edit: &dyn Fn(&mut crate::state::Snapshot)| {
+                let mut s = playing();
+                (s.vrchat_login.allowed, s.vrchat_login.user) = (allowed, None);
+                edit(&mut s);
+                route(&s)
+            };
+            assert_eq!(out(&|_| {}), Ok(Route::Osc));
+            assert_eq!(out(&|s| s.vrchat.running = false), Err(if allowed { Why::SignIn } else { Why::Gated }));
+            assert_eq!(out(&|s| s.vrchat.world.local_player = None), Err(Why::NotLoaded));
+            assert_eq!(out(&|s| s.capture.state = crate::state::CaptureState::Recording), Err(Why::Capturing));
+            assert_eq!(out(&|s| s.settings.osc.enabled = false), Err(Why::OscOff(OscOff::Orbiters)));
+            assert_eq!(out(&|s| s.osc.vrchat_silent = true), Err(Why::OscOff(OscOff::Vrchat)));
+            assert_eq!(out(&|s| (s.osc.vrchat_silent, s.osc.vrchat_port_taken) = (true, Some(9000))), Err(Why::OscOff(OscOff::VrchatPortTaken(9000))));
+        }
+        // Signed in, none of it: VRChat's API is the way whatever OSC does, and another account's game stays refused.
+        let mut s = playing();
+        s.osc.vrchat_silent = true;
+        assert_eq!(route(&s), Ok(Route::InGame));
+        s.vrchat_login.user.as_mut().unwrap().id = "usr_other".into();
+        assert_eq!(route(&s), Err(Why::OtherAccount));
+        // Each reason in its own words: the favourites only where VRChat's OSC is known to be on, both where it is not known.
+        let (on, maybe, off) = (Why::NotFollowedByOsc { heard: true, sign_in: true }, Why::NotFollowedByOsc { heard: false, sign_in: true }, Why::OscOff(OscOff::Vrchat));
+        assert!(on.says().contains("favorites") && !on.says().contains("OSC"));
+        assert!(maybe.says().contains("favorites") && maybe.says().contains("Options › OSC › Enabled"));
+        assert!(!off.says().contains("favorites") && off.says().contains("Action Menu › Options › OSC › Enabled"));
+        assert!(on.signs_in() && maybe.signs_in() && !off.signs_in());
+        assert!(!Why::NotFollowedByOsc { heard: true, sign_in: false }.signs_in(), "not offered to this account: no button to it");
+    }
+
+    /// VRChat playing with nobody signed in here, on this computer alone: `follows` names the avatar it is asked for over OSC, as the
+    /// game does. What reaches it, and what is asked of VRChat's API (a session is there, so a request would show).
+    struct Game {
+        ctl: Shared,
+        api: Arc<Mutex<Vec<Sent>>>,
+        asked: Arc<Mutex<Vec<String>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        ears: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Game {
+        fn new(allowed: bool, follows: bool) -> Game {
+            let fake = Fake::new(&[]);
+            let (ctl, api) = signed_in(&fake);
+            let vrchat = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            vrchat.set_read_timeout(Some(std::time::Duration::from_millis(20))).unwrap();
+            ctl.update(|s| {
+                s.settings.osc.vrchat_port = vrchat.local_addr().unwrap().port();
+                (s.vrchat_login.allowed, s.vrchat_login.user) = (allowed, None);
+                let p = playing();
+                (s.vrchat.running, s.vrchat.world) = (true, p.vrchat.world.clone());
+                s.n4n0.avatar_id = Some(WORE.into());
+            });
+            ctl.start_osc_with(false);
+            assert!(ctl.view().osc.listening);
+            ctl.avatar_gun.lock().unwrap().change_wait = Some(std::time::Duration::from_millis(if follows { 5000 } else { 200 }));
+            let (asked, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+            let ears = {
+                let (ctl, asked, stop) = (ctl.clone(), asked.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 1024];
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let Ok(n) = orbiters_core::osc::hear(&vrchat, &mut buf) else { continue };
+                        let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) else { continue };
+                        let (true, Some(rosc::OscType::String(id))) = (m.addr == orbiters_core::osc::AVATAR_CHANGE, m.args.first()) else { continue };
+                        asked.lock().unwrap().push(id.clone());
+                        if follows {
+                            ctl.osc_values.lock().unwrap().latest.record(m.addr.clone(), vec![orbiters_core::osc::OscValue::Text(id.clone())], orbiters_core::clock::now_ns());
+                            ctl.update(|s| s.n4n0.avatar_id = Some(id.clone()));
+                        }
+                    }
+                })
+            };
+            api.lock().unwrap().clear();
+            Game { ctl, api, asked, stop, ears: Some(ears) }
+        }
+        fn press(&self, id: &str) -> Equip {
+            self.ctl.public_avatars_command(Command::Equip { id: id.into(), name: "Paper Robot".into() });
+            settled(&self.ctl)
+        }
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+        fn nothing_of_the_api(&self) {
+            let sent: Vec<String> = self.api.lock().unwrap().iter().map(|s| format!("{} {}", s.method, s.url)).collect();
+            assert!(sent.is_empty(), "{sent:?}");
+        }
+    }
+    impl Drop for Game {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = self.ears.take().unwrap().join();
+            self.ctl.shutdown();
+        }
+    }
+
+    /// Signed out, in the game: the press goes over OSC, is done once VRChat names the avatar, and Undo puts back the one OSC last
+    /// named. VRChat's API is asked nothing, though a session is there: neither the avatar's record nor its builds (one with no PC
+    /// build, one no longer public go like any other).
+    #[test]
+    fn signed_out_a_press_goes_over_osc_and_asks_nothing_of_the_api() {
+        for allowed in [true, false] {
+            let g = Game::new(allowed, true);
+            let e = g.press(PICKED);
+            assert_eq!((e.state, e.previous), (EquipState::Worn, Some(Worn { id: WORE.into(), name: String::new() })), "allowed: {allowed}");
+            g.ctl.public_avatars_command(Command::Undo);
+            let e = settled(&g.ctl);
+            assert_eq!((e.id.as_str(), e.state, e.undo_of.as_deref()), (WORE, EquipState::Worn, Some(PICKED)));
+            assert_eq!(g.press(QUEST_ONLY).state, EquipState::Worn);
+            assert_eq!(g.press(PRIVATE).state, EquipState::Worn);
+            assert_eq!(g.asked(), [PICKED, WORE, QUEST_ONLY, PRIVATE]);
+            g.nothing_of_the_api();
+        }
+    }
+
+    /// VRChat did not follow: nothing is said of the avatar itself, and the favourites are the reason only when its OSC was heard.
+    #[test]
+    fn signed_out_what_vrchat_did_not_follow_is_told_by_what_is_known() {
+        for allowed in [true, false] {
+            let g = Game::new(allowed, false);
+            assert_eq!(g.press(PICKED).state, EquipState::Failed(Why::NotFollowedByOsc { heard: false, sign_in: allowed }), "nothing heard");
+            // Its OSC speaks while the change is waited for.
+            let port = g.ctl.view().osc.port.unwrap();
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let speaks = {
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    let from = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                    let packet = rosc::encoder::encode(&rosc::OscPacket::Message(rosc::OscMessage { addr: "/avatar/parameters/AFK".into(), args: vec![rosc::OscType::Bool(false)] })).unwrap();
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = from.send_to(&packet, ("127.0.0.1", port));
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                })
+            };
+            let state = g.press(PICKED).state;
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            speaks.join().unwrap();
+            assert_eq!(state, EquipState::Failed(Why::NotFollowedByOsc { heard: true, sign_in: allowed }));
+            assert_eq!(g.asked(), [PICKED, PICKED]);
+            assert!(!searcher().lock().unwrap().hidden(PICKED), "not hidden from any search");
+            // Its OSC known to be off: said at once, and nothing is sent.
+            g.ctl.update(|s| s.osc.vrchat_silent = true);
+            assert_eq!(g.press(PICKED).state, EquipState::Failed(Why::OscOff(crate::osc_off::OscOff::Vrchat)));
+            assert_eq!(g.asked().len(), 2);
+            g.nothing_of_the_api();
+        }
+    }
+
+    /// Signed in with the account that plays: VRChat's API is asked about the avatar and to put it on, before OSC, as ever.
+    #[test]
+    fn signed_in_the_game_is_still_asked_through_the_api_first() {
+        let g = Game::new(true, true);
+        g.ctl.update(|s| s.vrchat_login.user = playing().vrchat_login.user);
+        g.ctl.avatar_gun.lock().unwrap().change_wait = Some(std::time::Duration::from_millis(300));
+        assert_eq!(g.press(PRIVATE).state, EquipState::Failed(Why::NotPublic));
+        assert!(g.asked().is_empty());
+        g.press(PICKED);
+        assert_eq!(writes(&g.api), [format!("PUT /avatars/{PICKED}/select")]);
     }
 
     /// A press that cannot go says why at once and sends nothing; a press while one is under way is ignored.

@@ -20,6 +20,8 @@ const SIDEBAR_W: f32 = 232.0;
 /// At least this many, and every one within [`OPENING_FOR`] of the first (what shows a frame or two later, a card over
 /// the page, is there as it is too).
 const OPENING_FRAMES: u8 = 2;
+/// Between Settings' name and where in it, in what a window leaves for the next one.
+const IN_SETTINGS: char = '>';
 /// How long after the window's first frame what first shows is drawn at rest (seconds): less than a person takes to act.
 const OPENING_FOR: f64 = 0.15;
 /// How long the window's first frame waits at most for what its page shows (`App::ready_first_page`): the window is not
@@ -196,7 +198,7 @@ impl App {
         // Closed to the tray to save memory: back on the page it was on.
         if let Some(name) = crate::window_rest::resume::take() {
             let (page, full) = crate::window_rest::resume::page_of(&name);
-            app.go_named(page, 0.0);
+            app.come_back(page);
             app.full_screen_due = full;
         }
         // A developer's timing of the thumbnail studio (pages/projects/photoshoot/dev_click.rs): its page first.
@@ -1164,7 +1166,7 @@ impl App {
     /// it once this one is gone, and this process ends at once, before another frame meets the dead device.
     fn start_again_after_gpu_loss(&self, why: &'static str) -> ! {
         log_warn!("the window's GPU device is gone ({why}): the window starts again on its page", why = orbiters_core::app_log::Word(why));
-        crate::window_rest::resume::save(&format!("{:?}", self.page));
+        crate::window_rest::resume::save(&self.page_to_come_back_on(&self.ctl.view().settings));
         self.ctl.reopen_window();
         orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
         std::process::exit(0)
@@ -1192,11 +1194,33 @@ impl App {
         if now {
             log_info!("the window is made anew to be see-through");
             self.follow_place(ctx, true);
-            crate::window_rest::resume::save_as_it_is(&format!("{:?}", self.page), ctx.input(|i| i.viewport().fullscreen == Some(true)));
+            crate::window_rest::resume::save_as_it_is(&self.page_to_come_back_on(&snap.settings), ctx.input(|i| i.viewport().fullscreen == Some(true)));
             self.ctl.remake_window();
             // (At once, as after the loss of the GPU: a window that closes first would show its old self on the way out.)
             orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
             std::process::exit(0)
+        }
+    }
+
+    /// Where the window opens again when it is made anew: this page, and in Settings its sub-tab; the see-through background's own settings where that
+    /// is what it was made anew for.
+    fn page_to_come_back_on(&self, settings: &orbiters_core::settings::Settings) -> String {
+        let page = format!("{:?}", self.page);
+        if self.page != Page::Settings {
+            return page;
+        }
+        let group = self.settings.group();
+        let through = !crate::see_through::is_made() && crate::see_through::wanted(settings);
+        let at = if through && group == pages::settings_registry::Group::Appearance { "appearance.see-blur" } else { group.id() }; // i18n: not shown (a setting's id)
+        format!("{page}{IN_SETTINGS}{at}")
+    }
+
+    /// Back there.
+    fn come_back(&mut self, saved: &str) {
+        let (page, at) = saved.split_once(IN_SETTINGS).map_or((saved, None), |(page, at)| (page, Some(at)));
+        self.go_named(page, 0.0);
+        if let Some(at) = at {
+            self.settings.open(at, 0.0);
         }
     }
 
@@ -2562,7 +2586,7 @@ impl App {
                 #[cfg(windows)]
                 self.rest_card.hide();
                 self.ctl.window_rest(None);
-                crate::window_rest::resume::save(&format!("{:?}", self.page));
+                crate::window_rest::resume::save(&self.page_to_come_back_on(&self.ctl.view().settings));
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 return;
             }
@@ -2730,6 +2754,29 @@ impl App {
 mod tests {
     use super::*;
     use pages::capture::Part;
+
+    /// A window made anew comes back in the sub-tab of Settings it was in; the one that becomes see-through on that background's own settings.
+    #[test]
+    fn a_window_made_anew_comes_back_where_it_was_in_settings() {
+        use orbiters_core::appearance::Background;
+        let anew = |target: &str, background: Background| {
+            let mut settings = orbiters_core::settings::Settings::default();
+            settings.appearance.background = background;
+            let mut app = App::offline(Arc::new(crate::screenshot::Still));
+            app.open_settings(target, 0.0);
+            let kept = app.page_to_come_back_on(&settings);
+            let mut next = App::offline(Arc::new(crate::screenshot::Still));
+            next.come_back(&kept);
+            assert_eq!((next.page, next.settings.group()), (Page::Settings, app.settings.group()), "{kept}");
+            kept
+        };
+        assert_eq!(anew("vr", Background::SeeThrough), "Settings>vr");
+        assert_eq!(anew("appearance", Background::PatternWaves), "Settings>appearance");
+        assert_eq!(anew("appearance", Background::SeeThrough), "Settings>appearance.see-blur");
+        let mut app = App::offline(Arc::new(crate::screenshot::Still));
+        app.come_back("History");
+        assert_eq!((app.page, app.page_to_come_back_on(&Default::default()).as_str()), (Page::History, "History"), "and other pages by name, as an older window left it");
+    }
 
     /// Batch 1230 (owner, 2026-12-20: "We can remove the splash screen"): the window's first frame is its page, at rest:
     /// Home's controls are there and the page stands where it ends, at full opacity, nothing over it. A page entered after

@@ -142,6 +142,8 @@ fn look(name: &str, usual: AppearanceSettings) -> AppearanceSettings {
 /// pictures, which stand in that light, come after it and fade in.
 pub(super) fn painted(name: &str) -> u32 {
     match name {
+        // (Until it stands there, and its picture after it.)
+        "b1260-resting" => 120,
         n if n.contains("-gallery") => 60,
         n if n.starts_with("b1252-figure") || n.starts_with("b1252-real") => 8,
         _ => 0,

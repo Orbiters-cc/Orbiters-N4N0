@@ -123,8 +123,8 @@ fn body(ctx: &Ctx, t: f32) -> Pose {
     long.upper_chest = j(-10.0, 0.0, -4.0);
     long.neck = j(-6.0, 0.0, 0.0);
     long.head = j(-14.0, 0.0, 6.0);
-    long.arm_l = Arm { shrug: 14.0, fwd: 142.0, side: 34.0, elbow: 78.0, twist: -10.0, forearm: 10.0, wrist: -18.0, fingers: Fingers::OPEN, ..Arm::default() };
-    long.arm_r = Arm { shrug: 14.0, fwd: 150.0, side: 24.0, elbow: 40.0, twist: -10.0, forearm: 10.0, wrist: -26.0, fingers: Fingers::OPEN, ..Arm::default() };
+    long.arm_l = Arm { shrug: 14.0, fwd: 142.0, side: 34.0, elbow: 78.0, twist: 42.0, forearm: 10.0, wrist: -18.0, fingers: Fingers::OPEN, ..Arm::default() };
+    long.arm_r = Arm { shrug: 14.0, fwd: 150.0, side: 24.0, elbow: 40.0, twist: 50.0, forearm: 10.0, wrist: -26.0, fingers: Fingers::OPEN, ..Arm::default() };
     long.tail = Tail { lift: 34.0, curl: 40.0, sway: -30.0, ..Tail::default() };
     // Arms fold on their way up.
     let mut fold = hung.mix(long, 0.35);
@@ -212,10 +212,10 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
             &[
                 (2.3, shin, Ease::Hold),
                 (2.66, floor, Ease::InOut),
-                (2.98, floor, Ease::InOut),
-                (3.36, knee, Ease::InOut),
-                (3.5, knee, Ease::InOut),
-                (3.8, Hand { hold: 0.0, ..knee }, Ease::InOut),
+                (2.92, floor, Ease::InOut),
+                (3.44, knee, Ease::InOut),
+                (3.54, knee, Ease::InOut),
+                (3.9, Hand { hold: 0.0, ..knee }, Ease::InOut),
             ],
         )
     };

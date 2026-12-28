@@ -147,10 +147,10 @@ impl Surroundings {
         };
         let (l, r) = (left.mean(), right.mean());
         Light {
-            above: toned(above.mean(), level * 0.85 * share(above.mean()), 0.42),
-            around: toned(near, level * 0.62, 0.42),
+            above: toned(above.mean(), level * 0.8 * share(above.mean()), 0.42),
+            around: toned(near, level * 0.57, 0.42),
             below: toned(below.mean(), level * 0.62 * share(below.mean()), 0.55),
-            key: key * (0.98 + 0.42 * level) * std::f32::consts::PI,
+            key: key * (0.82 + 0.4 * level) * std::f32::consts::PI,
             // Picture's left is the character's right.
             key_yaw: 28.0 + (-sided.x * 52.0 - 28.0) * sure,
             key_pitch: 42.0 + (-sided.y * 25.0) * sure,

@@ -72,6 +72,7 @@ mod usage_live;
 mod b1252_figure;
 mod b1252_home;
 mod b1260_quick;
+mod b1260_avatar;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -3786,6 +3787,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1260_graph::append(&mut scenarios);
     // Batch 1260: small things that were in the way.
     b1260_quick::append(&mut scenarios);
+    b1260_avatar::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4142,6 +4144,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
         b1252_home::wait(&ctx, &mut app, sc.name, f);
+        b1260_avatar::stage(&ctx, &mut app, sc.name, f);
         b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);

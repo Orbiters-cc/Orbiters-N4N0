@@ -140,6 +140,18 @@ fn avatar_light(s: Surf, world: vec3<f32>, geo: vec3<f32>, v: vec3<f32>, nv: f32
     return diffuse * s.albedo * (1.0 - s.metal) + rim + highlights(s, v, nv, gloss, refl, spec) * sh;
 }
 
+// Light on a surface as film takes it: up to a middle grey as it is, above that less and less, so that white fur in full light
+// still has its shape. What glows by itself is not in it.
+fn exposed(c: vec3<f32>) -> vec3<f32> {
+    let peak = max(c.r, max(c.g, c.b));
+    let start = 0.48;
+    if (peak <= start) {
+        return c;
+    }
+    let d = 1.0 - start;
+    return c * ((1.0 - d * d / (peak + d - start)) / peak);
+}
+
 @fragment
 fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let s = skins[v.inst];
@@ -178,7 +190,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let mode = material.params.w;
     var c: vec3<f32>;
     if (mode < 0.5) {
-        c = avatar_light(surf, v.world, n0, view, nv, smoothness, reflection, specular);
+        c = exposed(avatar_light(surf, v.world, n0, view, nv, smoothness, reflection, specular));
     } else if (mode > 2.5) {
         c = surf.albedo;
     } else {
@@ -186,7 +198,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         let mean = (g.above.rgb + g.around.rgb * 2.0 + g.below.rgb) * 0.25;
         let whole = mean + g.key.rgb / 3.14159;
         // (Its colours were chosen for a light of one.)
-        var light = whole * min(1.0, 1.08 / max(whole.r, max(whole.g, whole.b)));
+        var light = whole * min(1.0, 0.92 / max(whole.r, max(whole.g, whole.b)));
         if (mode < 1.5) {
             light *= mix(material.shade.rgb, vec3<f32>(1.0), toon_band(dot(surf.n, g.key_dir.xyz), material.shade.w, material.toon.x));
         }

@@ -407,15 +407,12 @@ impl Model {
         parts.reverse();
         parts.join("/")
     }
-    fn direct(&self, scene: &str) -> Vec<Avatar> {
+    fn direct(&self, scene: &str, which: Which) -> Vec<Avatar> {
         self.docs
             .iter()
             .filter(|d| d.kind == 114)
             .filter_map(|d| {
-                let id = value(d, "blueprintId")?;
-                if !valid_id(&id) {
-                    return None;
-                }
+                let id = which.taken(value(d, "blueprintId")?)?;
                 let go = fileid(&value(d, "m_GameObject")?);
                 Some(Avatar {
                     id,
@@ -440,7 +437,7 @@ pub fn extract(text: &str, scene: &str) -> Vec<Avatar> {
     if !text.starts_with("%YAML") {
         return vec![];
     }
-    Model::new(text).direct(scene)
+    Model::new(text).direct(scene, Which::Uploaded)
 }
 
 pub fn in_project(project: &Path, cache: &mut SceneCache) -> Vec<Avatar> {
@@ -456,6 +453,38 @@ pub(crate) fn in_project_checked(project: &Path, cache: &mut SceneCache) -> (Vec
 /// a prefab of any size is read ([`read_file`]): a project's uploaded avatars and worlds show whatever its scenes weigh.
 /// Stopped by `cancel` (incomplete then): two scans must not read the same disk for as long as a project takes (PRJ-14).
 pub(crate) fn in_project_until(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool) -> (Vec<Avatar>, bool) {
+    look_through(project, cache, cancel, Which::Uploaded)
+}
+
+/// The avatars of a project's scenes and prefabs, those never uploaded from it with them (their `id` is empty): to choose one by
+/// hand. Reads all of them; on a worker. Stopped by `cancel` it answers none.
+pub fn every_copy(project: &Path, cancel: &AtomicBool) -> Vec<Avatar> {
+    let mut found = look_through(project, &mut SceneCache::new(), cancel, Which::Every).0;
+    found.retain(|a| !a.is_world());
+    found.sort_by(|a, b| (&a.scene, &a.path).cmp(&(&b.scene, &b.path)));
+    found.dedup();
+    found
+}
+
+/// Which of the avatars in a file are looked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Which {
+    Uploaded,
+    /// Those too that have no upload in this file, and those of prefabs that stand in no scene.
+    Every,
+}
+
+impl Which {
+    fn taken(self, id: String) -> Option<String> {
+        match self {
+            _ if valid_id(&id) => Some(id),
+            Which::Uploaded => None,
+            Which::Every => Some(String::new()),
+        }
+    }
+}
+
+fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, which: Which) -> (Vec<Avatar>, bool) {
     // What could not be read: of the walk, of the prefabs' and pictures' `.meta` files (any scene may need them), and of a scene.
     let (mut complete, mut metas) = (true, true);
     let assets = project.join("Assets");
@@ -532,7 +561,7 @@ pub(crate) fn in_project_until(project: &Path, cache: &mut SceneCache, cancel: &
         let scene = p.strip_prefix(project).unwrap_or(&p).to_string_lossy().replace('\\', "/");
         // This scene's answer is whole: another one that is not costs it nothing (PRJ-13).
         let mut whole = true;
-        let mut avatars = model.direct(&scene);
+        let mut avatars = model.direct(&scene, which);
         let mut dependencies = vec![];
         let thumbnail = model.world_thumbnail().and_then(|g| {
             let guids = picture_guids.get_or_insert_with(|| {
@@ -603,10 +632,7 @@ pub(crate) fn in_project_until(project: &Path, cache: &mut SceneCache, cancel: &
                 }
             }
             for component in prefab.docs.iter().filter(|d| d.kind == 114) {
-                let id = ids.get(&component.id).cloned().or_else(|| value(component, "blueprintId")).unwrap_or_default();
-                if !valid_id(&id) {
-                    continue;
-                }
+                let Some(id) = ids.get(&component.id).cloned().or_else(|| value(component, "blueprintId")).and_then(|id| which.taken(id)) else { continue };
                 let go = fileid(&value(component, "m_GameObject").unwrap_or_default());
                 let name =
                     names.get(&go).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| source.file_stem().unwrap_or_default().to_string_lossy().into_owned());
@@ -627,6 +653,16 @@ pub(crate) fn in_project_until(project: &Path, cache: &mut SceneCache, cancel: &
         }
         complete &= whole;
         out.extend(avatars);
+    }
+    if which == Which::Every {
+        for p in prefab_metas.iter().map(|m| m.with_extension("")) {
+            if cancel.load(Ordering::Relaxed) {
+                return (vec![], false);
+            }
+            if let Ok(ReadFile::Yaml(model, true)) = read_file_looking(&p, true) {
+                out.extend(model.direct(&p.strip_prefix(project).unwrap_or(&p).to_string_lossy().replace('\\', "/"), which));
+            }
+        }
     }
     (out, complete && metas)
 }
@@ -692,6 +728,25 @@ mod read_completeness_tests {
     }
 
     const AVATAR: &str = "avtr_11111111-2222-3333-4444-555555555555";
+
+    /// To choose from by hand: one whose upload is another account's or none, and a prefab in no scene, are listed too; the
+    /// scan's own list has uploads alone.
+    #[test]
+    fn every_copy_of_an_avatar_is_listed_uploaded_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("Assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("Up.unity"), scene_with("Up", AVATAR)).unwrap();
+        std::fs::write(assets.join("Never.unity"), scene_with("Never", "")).unwrap();
+        std::fs::write(assets.join("World.unity"), scene_with("World", &AVATAR.replace("avtr", "wrld"))).unwrap();
+        std::fs::write(assets.join("Alone.prefab"), scene_with("Alone", "")).unwrap();
+        std::fs::write(assets.join("Alone.prefab.meta"), "guid: 0123456789abcdef0123456789abcdef\n").unwrap();
+        let all = every_copy(dir.path(), &AtomicBool::new(false));
+        let said: Vec<_> = all.iter().map(|a| (a.name.as_str(), a.scene.as_str(), a.id.as_str())).collect();
+        assert_eq!(said, [("Alone", "Assets/Alone.prefab", ""), ("Never", "Assets/Never.unity", ""), ("Up", "Assets/Up.unity", AVATAR)]);
+        assert!(every_copy(dir.path(), &AtomicBool::new(true)).is_empty());
+        assert_eq!(in_project(dir.path(), &mut SceneCache::new()).iter().filter(|a| !a.is_world()).count(), 1);
+    }
     const WORLD: &str = "wrld_99999999-2222-3333-4444-555555555555";
 
     /// A project that shows an uploaded avatar and an uploaded world goes on showing them when their scenes grow past
@@ -841,9 +896,9 @@ mod read_completeness_tests {
             all_lines += text.lines().count();
             let (kept, all) = (Model::of(kept.docs), Model::of(all));
             assert_eq!((&kept.names, &kept.transforms), (&all.names, &all.transforms));
-            assert_eq!(kept.direct("scene"), all.direct("scene"));
+            assert_eq!(kept.direct("scene", Which::Uploaded), all.direct("scene", Which::Uploaded));
             assert_eq!(kept.world_thumbnail(), all.world_thumbnail());
-            avatars += kept.direct("scene").len();
+            avatars += kept.direct("scene", Which::Uploaded).len();
         }
         // The made-up scenes do reach what is read: documents, uploaded avatars, and lines that are not kept.
         assert!(documents > 5_000 && avatars > 100 && kept_lines * 2 < all_lines, "{documents} documents, {avatars} avatars, {kept_lines} of {all_lines} lines kept");
@@ -1049,7 +1104,7 @@ mod read_completeness_tests {
             let (_, complete) = in_project_checked(dir.path(), &mut SceneCache::default());
             assert!(!complete, "{what}: the scan must be incomplete");
             // Read whole, it had the avatar: read short it must not answer anything else.
-            assert_eq!(Model::new(text).direct("scene").len(), 1, "{what}");
+            assert_eq!(Model::new(text).direct("scene", Which::Uploaded).len(), 1, "{what}");
         }
         // Whole: a line of just the length looked at, at a line's end and at the file's; and long lines nobody reads.
         let whole: [(&str, String); 4] = [
@@ -1063,7 +1118,7 @@ mod read_completeness_tests {
             let ReadFile::Yaml(read, _) = read_file(&scene).unwrap() else { panic!("{what}: not read") };
             let of_text = Model::new(text);
             assert!(read.docs == of_text.docs && read.names == of_text.names && read.transforms == of_text.transforms, "{what}");
-            assert_eq!(read.direct("scene"), of_text.direct("scene"), "{what}");
+            assert_eq!(read.direct("scene", Which::Uploaded), of_text.direct("scene", Which::Uploaded), "{what}");
             let (found, complete) = in_project_checked(dir.path(), &mut SceneCache::default());
             assert!(complete && found.len() == 1, "{what}");
         }
@@ -1215,7 +1270,7 @@ mod read_completeness_tests {
         if model.transforms != of_all.transforms {
             differs.push("the objects' parents".into());
         }
-        let (found, found_whole) = (model.direct("scene"), of_all.direct("scene"));
+        let (found, found_whole) = (model.direct("scene", Which::Uploaded), of_all.direct("scene", Which::Uploaded));
         if found != found_whole {
             differs.push(format!("uploaded avatars and worlds: {found:?} a line at a time, {found_whole:?} whole"));
         }

@@ -1,0 +1,20 @@
+{
+  "No Unity project here has it. Choose one…": "No Unity den here has it. Pick one…",
+  "Its Unity project couldn't be read. Choose another…": "Couldn't sniff out its Unity den. Pick another…",
+  "Choose its Unity project…": "Pick its Unity den…",
+  "Which one is this avatar?": "Which one is this avatar, hm?",
+  "Choose the avatar in {project}.": "Pick the avatar in {project}.",
+  "Choose the Unity project it is in.": "Pick the Unity den it lives in.",
+  "Choose the Unity project {avatar} is in.": "Pick the Unity den {avatar} lives in.",
+  "Looking through its scenes and prefabs…": "Sniffing through its scenes and prefabs…",
+  "There is no avatar in this project.": "No avatar in this den.",
+  "Looking for your Unity projects…": "Sniffing out your Unity dens…",
+  "No Unity project was found on this computer. Open Unity projects once, so that N4N0 looks for them.": "No Unity den was found on this computer. Open Unity dens once, so N4N0 goes sniffing for them.",
+  "Search avatars": "Sniff for avatars",
+  "Search projects": "Sniff for dens",
+  "The same upload": "The very same upload",
+  "Has this avatar": "Has this avatar",
+  "Avatars uploaded from it: {count}": "Avatars uploaded from it: {count}",
+  "Let N4N0 choose": "Let N4N0 pick",
+  "Resting while VRChat runs": "Napping while VRChat runs"
+}

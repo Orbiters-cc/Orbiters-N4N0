@@ -62,7 +62,8 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   (`orbiters_core::mac_vr` says what comes next), starts VRChat by itself once nothing does, says when the app has to be opened in the headset, and stays until the engine's
   `vr` events count frames. A VRChat on the desktop is closed first, and the wait after an early end is waited for. A start that came to nothing (`MacVr::stopped`, whatever
   asked for it) leads back to the step that lacks; with nothing lacking, the next start is the person's press, never a loop.
-  Nothing outside the headset tells a cable that only charges from Developer Mode being off: the person says "It is plugged in".
+  The engine sees no headset with a cable that only charges and with Developer Mode off alike: at those two steps N4N0 looks itself whether a Meta device is on the Mac's USB
+  (`mac_usb.rs`: IOKit's list, the maker's number alone). None: the cable; one: Developer Mode. Where nothing is seen, "It is plugged in" still goes on.
   **A start asked for in VR never becomes a desktop one** (batch 1263): `launcher_play_by_hand` refuses it with words, and a set-up on the way keeps the mode. An engine whose
   `status` gives no answer is not one without VR: `MacMachine::status` keeps the last answer (asked again after 15 s), so Home's two buttons do not turn into one under a
   press. A start nobody chose a mode for asks `LaunchSettings::mode_again`, not `last_mode` (whose default is VR).

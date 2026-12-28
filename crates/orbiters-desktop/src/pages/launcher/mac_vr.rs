@@ -41,8 +41,13 @@ struct Setup {
     looks: u64,
     since: Instant,
     asked: Instant,
-    /// "It is plugged in": the next thing to look at is Developer Mode, which nothing outside the headset can tell.
+    /// "It is plugged in", said by the person: on to Developer Mode although this Mac sees nothing on the cable.
     plugged: bool,
+    /// A headset is on this Mac's USB, whether or not it answers; `None` before it was looked, or when macOS does not say.
+    usb: Option<bool>,
+    /// The look under way.
+    looking: Option<std::sync::mpsc::Receiver<Option<bool>>>,
+    usb_at: Option<Instant>,
     /// The start asked for from here.
     going: Option<Going>,
     /// A start from here came to nothing (why, unless the person gave it up): the next one is their press.
@@ -82,7 +87,7 @@ impl Guide {
         self.serial += 1;
         let now = Instant::now();
         let asked = now.checked_sub(AGAIN).unwrap_or(now);
-        self.setup.insert(Setup { go, from, serial: self.serial, looks, since: now, asked, plugged: false, going: None, failed: None, wait: None, drew: None, said: None, still: false })
+        self.setup.insert(Setup { go, from, serial: self.serial, looks, since: now, asked, plugged: false, usb: None, looking: None, usb_at: None, going: None, failed: None, wait: None, drew: None, said: None, still: false })
     }
 
     /// A picture's guide, at what the picture's snapshot says.
@@ -91,7 +96,8 @@ impl Guide {
         setup.still = true;
         match scene {
             "step-looking" => setup.looks = u64::MAX,
-            "step-developer" => setup.plugged = true,
+            "step-developer" => setup.usb = Some(true),
+            "step-developer-unseen" => setup.plugged = true,
             "step-wait" => setup.wait = Some(setup.since + Duration::from_secs(42)),
             "step-failed" => setup.failed = Some(Some(crate::controller::engine_words("vr_no_connection"))),
             "step-connecting" | "step-open" | "step-connected" | "step-lost" => setup.going = Some(Going { since: setup.since, refused: 0, up: true }),
@@ -232,7 +238,7 @@ fn stand(setup: &mut Setup, data: &LauncherState, making: bool) -> At {
         _ => {
             // Something does lack: once it is there, the start goes on by itself.
             setup.failed = None;
-            At::Step(step(vr.status.as_ref(), setup.plugged))
+            At::Step(step(vr.status.as_ref(), setup.plugged, setup.usb))
         }
     }
 }
@@ -277,6 +283,7 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             state.act(cx, clock, Action::LookVr);
         }
     }
+    look_at_usb(&mut setup, at);
     let mut asked = None;
     let closed = show(ui, &mut setup, &data, at, &mut asked);
     match asked {
@@ -285,6 +292,11 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         Some(Press::Terms) => {
             let terms = vr.status.as_ref().map_or(TOOLS_TERMS, |s| s.tools.terms()).to_owned();
             if let Err(e) = crate::controller::open_url(&terms) {
+                cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, format!("{e:#}"));
+            }
+        }
+        Some(Press::Developer) => {
+            if let Err(e) = crate::controller::open_url(DEVELOPER_SITE) {
                 cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, format!("{e:#}"));
             }
         }
@@ -312,6 +324,34 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 }
 
+/// Whether a headset is on the cable at all, looked at again and again on a thread of its own, at the two steps that go by it alone.
+fn look_at_usb(setup: &mut Setup, at: At) {
+    if let Some(said) = setup.looking.as_ref().map(|looking| looking.try_recv()) {
+        match said {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            Ok(seen) => {
+                if seen != setup.usb {
+                    log_info!("Play in VR: headset on USB: {seen}", seen = Word(match seen { Some(true) => "yes", Some(false) => "no", None => "not known" })); // i18n: not shown (the log)
+                }
+                setup.usb = seen;
+            }
+        }
+        setup.looking = None;
+    }
+    // (With the engine's own looks. A test's or a picture's is what it says it is.)
+    if cfg!(test) || setup.still || !cfg!(target_os = "macos") || !matches!(at, At::Step(1 | 2)) || setup.usb_at.is_some_and(|last| last.elapsed() < AGAIN) {
+        return;
+    }
+    setup.usb_at = Some(Instant::now());
+    let (says, said) = std::sync::mpsc::channel();
+    if orbiters_core::threads::start("headset-on-usb", move || {
+        let _ = says.send(crate::mac_usb::headset());
+    }) {
+        setup.looking = Some(said);
+    }
+}
+
 fn start(state: &mut State, cx: &Cx, clock: f64, go: Go) {
     match go {
         Go::Home(profile) => destinations::play(state, cx, clock, LaunchMode::Vr, Some(profile)),
@@ -319,10 +359,14 @@ fn start(state: &mut State, cx: &Cx, clock: f64, go: Go) {
     }
 }
 
+/// Where a developer organization is made (its own page is behind Meta's sign-in).
+const DEVELOPER_SITE: &str = "https://developers.meta.com/horizon/"; // i18n: not shown (an address)
+
 enum Press {
     Job(VrJob),
     Stop,
     Terms,
+    Developer,
     Play,
     StopStart,
     CloseGame,
@@ -339,12 +383,12 @@ const STEPS: [&str; 6] = [
 ];
 
 /// The step what lacks belongs to.
-fn step(status: Option<&VrStatus>, plugged: bool) -> usize {
+fn step(status: Option<&VrStatus>, plugged: bool, usb: Option<bool>) -> usize {
     match status.map(VrStatus::lacks) {
         None | Some(Some(Need::Parts)) => 0,
         Some(Some(Need::Headset)) => {
             let silent = status.is_some_and(|s| s.headset.state == Headset::None);
-            if plugged && silent { 2 } else { 1 }
+            if silent && (plugged || usb == Some(true)) { 2 } else { 1 }
         }
         Some(Some(Need::Allow)) => 3,
         Some(Some(Need::App)) => 4,
@@ -369,7 +413,7 @@ fn show(ui: &Ui, setup: &mut Setup, data: &LauncherState, at: At, asked: &mut Op
         dialog::close(&ctx, id);
     }
     let mut close = false;
-    let response = Dialog::new(id, setup.from, title).glyph(icons::VIRTUAL_REALITY).width(520.0).footer(true).show(&ctx, |ui, part| match part {
+    let response = Dialog::new(id, setup.from, title).glyph(icons::VIRTUAL_REALITY).width(620.0).footer(true).show(&ctx, |ui, part| match part {
         Part::Body => {
             match at {
                 At::Close => para(ui, tr("VRChat runs without the headset now, and only one VRChat can run at a time. Close it, and it starts in your headset by itself."), 13.0, theme::fg_2()),
@@ -418,7 +462,7 @@ fn going(ui: &mut Ui, data: &LauncherState) {
     match data.vr.run.and_then(|run| run_words(Some(run), true)).filter(|_| starting) {
         Some((_, true)) => {
             para(ui, tr("The app did not open by itself. Put the headset on and open it there:"), 13.0, theme::fg_2());
-            lines(ui, &[tr("Open the headset's app library."), tr("Choose Unknown Sources in the list at the top right."), tr("Open OXRSys, and leave it open.")]);
+            lines(ui, 1, &[tr("Open the headset's app library."), tr("Choose Unknown Sources in the list at the top right."), tr("Open OXRSys, and leave it open.")]);
             waiting(ui, tr("Waiting for the app in the headset…"));
         }
         Some((words, _)) => waiting(ui, &words),
@@ -449,13 +493,13 @@ fn again(ui: &mut Ui, setup: &Setup, vr: &MacVr) {
     }
 }
 
-/// What to do one after the other, each on its own line with its number.
-fn lines(ui: &mut Ui, all: &[&str]) {
+/// What to do one after the other, each on its own line with its number, from `first` on.
+fn lines(ui: &mut Ui, first: usize, all: &[&str]) {
     ui.add_space(6.0);
     for (i, words) in all.iter().enumerate() {
         ui.horizontal_top(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 19.0), Sense::hover());
-            widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(format!("{}.", i + 1), 13.0).weight(weight::SEMIBOLD).color(theme::fg_3()));
+            widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(format!("{}.", i + first), 13.0).weight(weight::SEMIBOLD).color(theme::fg_3()));
             ui.vertical(|ui| para(ui, words, 13.0, theme::fg_2()));
         });
     }
@@ -536,7 +580,7 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
             failed(ui, vr, VrJob::Install);
         }
         1 => {
-            para(ui, tr("Use a USB cable that carries data (some only charge), and keep the headset awake."), 13.0, theme::fg_2());
+            para(ui, tr("Plug it into this Mac itself with a USB cable that carries data (some only charge), and keep the headset awake."), 13.0, theme::fg_2());
             match status.map(|s| s.headset.state).unwrap_or_default() {
                 Headset::Several => told(ui, tr("Several devices are plugged in: leave only the headset.")),
                 Headset::Unsupported => told(ui, tr("What is plugged in is no Quest headset N4N0 knows. Unplug it and plug in your Quest.")),
@@ -550,19 +594,28 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
             }
         }
         2 => {
-            para(ui, tr("The headset only answers this Mac with Developer Mode on. Take the phone your headset is paired with:"), 13.0, theme::fg_2());
-            lines(ui, &[
-                tr("Open the Meta Horizon app and tap the headset icon."),
-                tr("Choose your headset, then Headset settings, then Developer Mode."),
-                tr("Turn Developer Mode on. If the app asks for a developer account, make a free one at developers.meta.com first."),
-                tr("Restart the headset and plug it in again."),
+            para(ui, tr("The headset only answers this Mac with Developer Mode on. Meta asks for this once:"), 13.0, theme::fg_2());
+            lines(ui, 1, &[tr("On Meta's developer site, create an organization and verify your account with a phone number or a payment method (not PayPal). You must be 18 or older.")]);
+            if Button::new(tr("Open Meta's developer site")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Ghost).size(widgets::Size::Sm).id_salt("mac-vr-developer").show(ui).clicked() {
+                *asked = Some(Press::Developer);
+            }
+            lines(ui, 2, &[
+                tr("In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top."),
+                tr("Open Headset Settings, then Developer Mode, and turn it on."),
             ]);
             ui.add_space(6.0);
-            para(ui, tr("Developer Mode is on already? A cable that only charges shows nothing here: try another one."), 13.0, theme::fg_3());
+            let still = if setup.usb == Some(true) {
+                tr("It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.")
+            } else {
+                tr("It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.")
+            };
+            para(ui, still, 13.0, theme::fg_3());
             waiting(ui, tr("Waiting for the headset…"));
         }
         3 => {
-            para(ui, tr("Put the headset on: it asks whether to allow USB debugging from this Mac. Choose \"Always allow\"."), 13.0, theme::fg_2());
+            para(ui, tr("Put the headset on: it asks whether to allow USB debugging. Choose \"Always allow from this computer\"."), 13.0, theme::fg_2());
+            ui.add_space(6.0);
+            para(ui, tr("No question there? With the headset on, unplug the cable and plug it in again. Still none: in the headset, open Quick Control, the gear, Developer, and turn on MTP Notification."), 13.0, theme::fg_3());
             waiting(ui, tr("Waiting for your answer in the headset…"));
         }
         _ => {
@@ -641,8 +694,8 @@ fn footer(ui: &mut Ui, setup: &mut Setup, vr: &MacVr, at: At, asked: &mut Option
             }
         }
         // Nothing tells a cable that only charges from a headset without Developer Mode.
-        At::Step(1) if status.is_some_and(|s| s.headset.state == Headset::None) && press(ui, tr("It is plugged in"), icons::ARROW_RIGHT, Variant::Secondary, "mac-vr-plugged", true) => setup.plugged = true,
-        At::Step(2) if press(ui, tr("Back"), icons::ARROW_LEFT, Variant::Secondary, "mac-vr-back", true) => setup.plugged = false,
+        At::Step(1) if status.is_some_and(|s| s.headset.state == Headset::None) && press(ui, tr("It is plugged in"), icons::ARROW_RIGHT, Variant::Ghost, "mac-vr-plugged", true) => setup.plugged = true,
+        At::Step(2) if setup.usb != Some(true) && press(ui, tr("Back"), icons::ARROW_LEFT, Variant::Secondary, "mac-vr-back", true) => setup.plugged = false,
         At::Step(4) => {
             let label = if vr.failed.as_ref().is_some_and(|(job, _)| *job == VrJob::InstallApp) { tr("Try again") } else { tr("Install on the headset") };
             if press(ui, label, icons::DOWNLOAD_SIMPLE, Variant::Primary, "mac-vr-app", free) {
@@ -772,4 +825,25 @@ pub fn settings(ui: &mut Ui, cx: &Cx, launch: &mut orbiters_core::vrchat_launch:
         row(ui, VrJob::RemoveApp, tr("Streaming app on the headset"), tr("Removes OXRSys from the headset that is plugged in."), "launch-mac-vr-remove-app");
     }
     changed
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A headset the engine cannot see yet: by this Mac's USB it is the cable or Developer Mode, the person's word goes on where nothing is seen, and what the
+    /// engine does see counts before either.
+    #[test]
+    fn a_silent_headset_is_the_cable_or_developer_mode_by_what_is_on_usb() {
+        let mut status = VrStatus::default();
+        (status.pack.installed, status.tools.installed) = (true, true);
+        let at = |status: &VrStatus, plugged, usb| step(Some(status), plugged, usb);
+        assert_eq!([None, Some(false), Some(true)].map(|usb| at(&status, false, usb)), [1, 1, 2]);
+        assert_eq!([None, Some(false)].map(|usb| at(&status, true, usb)), [2, 2]);
+        status.headset.state = Headset::Offline;
+        assert_eq!(at(&status, true, Some(true)), 1);
+        status.headset.state = Headset::Unauthorized;
+        assert_eq!(at(&status, false, Some(false)), 3);
+    }
 }

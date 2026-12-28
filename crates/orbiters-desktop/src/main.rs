@@ -81,6 +81,7 @@ mod mac;
 mod mac_cover;
 #[cfg(target_os = "macos")]
 mod mac_display;
+mod mac_usb;
 #[cfg(target_os = "macos")]
 mod mac_update;
 mod mailbox;

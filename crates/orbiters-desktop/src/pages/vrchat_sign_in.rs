@@ -572,10 +572,14 @@ fn qr_code(ui: &mut Ui, lay: Lay, qr: &crate::controller::vrchat_login::QrLogin,
         }
         QrState::Waiting { url } => {
             let w = ui.available_width();
-            let (rect, _) = ui.allocate_exact_size(vec2(w, if lay.narrow { 236.0 } else { 204.0 }), Sense::hover());
+            let side = 172.0;
+            let room = (w - 16.0 - side - 20.0 - 16.0).max(120.0);
+            // (On two lines where it is narrow and the language needs them.)
+            let heading = ui.painter().layout_job(Txt::new(orbiters_ui::retro::caps(tr("Scan to sign in")), 17.0).weight(weight::SEMIBOLD).line_height(22.0).job(room));
+            let more = heading.size().y - 22.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(w, more.max(0.0) + if lay.narrow { 236.0 } else { 204.0 }), Sense::hover());
             let p = ui.painter().clone();
             widgets::frame(&p, rect, 16.0, theme::surface_soft());
-            let side = 172.0;
             let card = Rect::from_min_size(pos2(rect.left() + 16.0, rect.center().y - side * 0.5), vec2(side, side));
             // (Black on white whatever the theme: a camera reads it.)
             orbiters_ui::retro::keep(&p, card);
@@ -607,11 +611,10 @@ fn qr_code(ui: &mut Ui, lay: Lay, qr: &crate::controller::vrchat_login::QrLogin,
                 }
             }
             let x = card.right() + 20.0;
-            let room = (rect.right() - 16.0 - x).max(120.0);
-            widgets::text_truncated(&p, pos2(x, rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Scan to sign in")), 17.0).weight(weight::SEMIBOLD), room);
+            p.galley(pos2(x, rect.top() + 23.0), heading, theme::fg());
             let job = Txt::new(tr("Scan with a phone signed in to VRChat, then approve the sign-in."), 13.0).color(theme::fg_2()).line_height(19.0).job(room);
             let g = p.layout_job(job);
-            p.galley(pos2(x, rect.top() + 54.0), g, theme::fg_2());
+            p.galley(pos2(x, rect.top() + 54.0 + more.max(0.0)), g, theme::fg_2());
 
             let status_y = rect.bottom() - if lay.narrow { 84.0 } else { 68.0 };
             let waiting_text = match qr.expires_at {

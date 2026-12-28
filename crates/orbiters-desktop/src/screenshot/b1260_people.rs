@@ -86,7 +86,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let mut sc = scene(name, home.clone());
         let what = name.strip_prefix("people-").unwrap_or_default();
         if what.starts_with("channel") {
-            (sc.page, sc.snapshot, sc.frames) = (Page::Events, events.clone(), 170);
+            (sc.page, sc.snapshot, sc.frames) = (Page::Events, events.clone(), 220);
         }
         if what.starts_with("explorer") {
             sc.snapshot = super::with_explorer_points(&home, 62.5);
@@ -183,7 +183,8 @@ fn stage_channel(ctx: &egui::Context, app: &mut App, what: &str, f: u32) {
             c.form.set_announcement("channelId", serde_json::json!("100000000000000011"));
             c.stage(Vec::new(), Some(orbiters_core::event_form::Channels { items, ..super::b1214_events::channels() }));
         }
-        80 => {
+        // (Once the form has landed.)
+        130 => {
             let Some(c) = state.creator.as_mut() else { return };
             let (text, at) = match what {
                 "channel-typed" => ("even", 1),

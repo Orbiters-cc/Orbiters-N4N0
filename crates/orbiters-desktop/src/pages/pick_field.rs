@@ -216,6 +216,12 @@ pub fn show(ui: &mut Ui, id: Id, width: f32, names: &[&str], selected: Option<us
             let words = fill(none, &[("typed", &t.text.trim())]);
             widgets::text_truncated(&lp, pos2(row(0).left() + 12.0, row(0).center().y), Align2::LEFT_CENTER, &Txt::new(words, 12.5).color(theme::fg_3()), row(0).width() - 24.0);
         }
+        // What is brought into view: the field with everything under it, or the lit row where that is taller than the form shows.
+        let whole = rect.union(list).expand(PAD);
+        let aim = if whole.height() < ui.clip_rect().height() - 2.0 * PAD { whole } else { row(t.at) };
+        if t.follow {
+            ui.scroll_to_rect(aim, None);
+        }
         let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
         for (n, &i) in found.iter().take(rows).enumerate() {
             let r = row(n);
@@ -237,9 +243,6 @@ pub fn show(ui: &mut Ui, id: Id, width: f32, names: &[&str], selected: Option<us
             if chosen {
                 widgets::icon(&lp, pos2(r.right() - 16.0, r.center().y), icons::CHECK, 13.0, theme::accent());
             }
-            if t.follow && n == t.at {
-                ui.scroll_to_rect(r.expand(PAD), None);
-            }
             widgets::note_control(&ctx, names[i], r, true);
             if widgets::pressed(&resp) {
                 picked = Some(i);
@@ -255,8 +258,9 @@ pub fn show(ui: &mut Ui, id: Id, width: f32, names: &[&str], selected: Option<us
                 t.all = true;
             }
         }
-        // Followed until it has its whole height and the lit row is in view; a wheel turned by then leads instead.
-        let seen = found.is_empty() || ui.clip_rect().y_range().contains(row(t.at).top()) && ui.clip_rect().y_range().contains(row(t.at).bottom());
+        // Followed until it has its whole height and what is followed is in view; a wheel turned by then leads instead.
+        let view = ui.clip_rect().y_range();
+        let seen = view.contains(aim.top()) && view.contains(aim.bottom());
         t.follow &= (open < 0.99 || !seen) && ui.input(|i| i.smooth_scroll_delta.y == 0.0);
     }
     if picked.is_some() {
@@ -452,6 +456,13 @@ mod tests {
         }
         let lit = widgets::control(&ctx, "#old-events").expect("drawn").0;
         assert!(lit.top() > 0.0 && lit.bottom() < 400.0, "{lit:?}");
+        // Near the foot of what is shown, all of them come into view, the field still over them.
+        stand_in(&ctx, Id::unique("room"), "", 0);
+        for _ in 0..40 {
+            frame(Vec::new());
+        }
+        let (field, last) = (widgets::control(&ctx, "Choose a channel").expect("the field").0, widgets::control(&ctx, ROOMS[ROOMS.len() - 1]).expect("the last").0);
+        assert!(field.top() > 0.0 && last.bottom() < 400.0, "{field:?} {last:?}");
     }
 
     #[test]

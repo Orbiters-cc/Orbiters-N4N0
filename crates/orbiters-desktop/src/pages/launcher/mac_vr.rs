@@ -296,8 +296,8 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             }
         }
         Some(Press::Plugged(yes)) => setup.plugged = yes,
-        Some(Press::Developer) => {
-            if let Err(e) = crate::controller::open_url(DEVELOPER_SITE) {
+        Some(Press::Meta(page)) => {
+            if let Err(e) = crate::controller::open_url(page) {
                 cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, format!("{e:#}"));
             }
         }
@@ -361,13 +361,16 @@ fn start(state: &mut State, cx: &Cx, clock: f64, go: Go) {
 }
 
 /// Where a developer organization is made (its own page is behind Meta's sign-in).
-const DEVELOPER_SITE: &str = "https://developers.meta.com/horizon/"; // i18n: not shown (an address)
+/// The two pages Meta wants done before its phone app shows Developer Mode at all (owner, 2026-12-28: an account alone was not enough).
+const ORGANIZATION_PAGE: &str = "https://developers.meta.com/vr/manage/organizations/create/"; // i18n: not shown (an address)
+const VERIFY_PAGE: &str = "https://developers.meta.com/vr/manage/verify/"; // i18n: not shown (an address)
 
 enum Press {
     Job(VrJob),
     Stop,
     Terms,
-    Developer,
+    /// One of Meta's pages, by its address.
+    Meta(&'static str),
     /// "It is plugged in", or back from it.
     Plugged(bool),
     Play,
@@ -599,15 +602,24 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
         }
         2 => {
             para(ui, tr("The headset only answers this Mac with Developer Mode on. Meta asks for this once:"), 13.0, theme::fg_2());
-            lines(ui, 1, &[tr("On Meta's developer site, create an organization and verify your account with a phone number or a payment method (not PayPal). You must be 18 or older.")]);
-            if Button::new(tr("Open Meta's developer site")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Ghost).size(widgets::Size::Sm).id_salt("mac-vr-developer").show(ui).clicked() {
-                *asked = Some(Press::Developer);
-            }
-            lines(ui, 2, &[
+            lines(ui, 1, &[
+                tr("On Meta's developer site, create an organization. Any name will do. Use the account of your headset."),
+                tr("Verify that account with a phone number or a payment method (not PayPal). You must be 18 or older."),
+            ]);
+            ui.horizontal_wrapped(|ui| {
+                for (label, page) in [(tr("Create an organization"), ORGANIZATION_PAGE), (tr("Verify your account"), VERIFY_PAGE)] {
+                    if Button::new(label).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Ghost).size(widgets::Size::Sm).id_salt(page).show(ui).clicked() {
+                        *asked = Some(Press::Meta(page));
+                    }
+                }
+            });
+            lines(ui, 3, &[
                 tr("In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top."),
                 tr("Open Headset Settings, then Developer Mode, and turn it on."),
             ]);
             ui.add_space(6.0);
+            para(ui, tr("No Developer Mode in the app? Meta hides it until the organization exists and the account is verified. Then sign out of the app and in again, with the headset's main account."), 13.0, theme::fg_3());
+            ui.add_space(4.0);
             let still = if setup.usb == Some(true) {
                 tr("It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.")
             } else {

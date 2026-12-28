@@ -156,6 +156,8 @@ pub enum Said {
     Resting,
     /// No project of this computer has it.
     Nowhere,
+    /// No project known has it, and those of this computer are being looked for.
+    Looking,
     /// Its project has it, and it could not be read or cannot stand.
     Unreadable,
     /// Only another computer of the person's has it.
@@ -276,6 +278,8 @@ pub struct Host {
     /// A worker is on its way for this avatar; it is told to stop here.
     working: Option<(String, Stop)>,
     looked: Option<Instant>,
+    /// This computer's projects are being looked for.
+    pub looking: bool,
     asleep: bool,
     /// Since when the window has had no room for it.
     crowded: Option<Instant>,
@@ -578,12 +582,23 @@ impl Host {
         } else if self.unreadable || self.view.failed().is_some() {
             Said::Unreadable
         } else if self.from.is_some() && self.has.is_none() {
-            self.asks.line().map_or(Said::Nowhere, |line| line.map_or(Said::Nothing, Said::Elsewhere))
+            self.asks.line().map_or(if self.looking { Said::Looking } else { Said::Nowhere }, |line| line.map_or(Said::Nothing, Said::Elsewhere))
         } else if self.since.is_some_and(|s| s.elapsed() > WAITS_FOR) {
             Said::Reading
         } else {
             Said::Nothing
         }
+    }
+
+    /// The avatar worn, while no project known here has it.
+    pub fn nowhere(&self) -> Option<&str> {
+        let free = !self.rests && self.stand_in.is_none() && self.given.is_none() && self.says.is_none();
+        self.avatar.as_deref().filter(|_| free && self.from.as_ref().is_some_and(|f| f.source.is_none()))
+    }
+
+    /// The projects were looked for again: the avatar is, at the next frame.
+    pub fn look_now(&mut self) {
+        self.looked = None;
     }
 
     /// What the computers' link is to be told, once a frame.

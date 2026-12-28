@@ -38,6 +38,8 @@ pub enum PlayerOrder {
     Mode { mine: bool },
     /// The screen's width: an index of the contract's `WIDTHS`.
     Size { size: u8 },
+    /// The next of the designs the avatar carries of it (nothing on an avatar with one, or none).
+    NextDesign,
     /// Linear-light average encoded as RGB, 0..127. Never sent to the broadcast service.
     Light { rgb: [u8; 3] },
     /// Closes the hand player: the screen goes, the broadcast ends.
@@ -305,6 +307,11 @@ impl crate::runtime::N4n0 {
                 if rt.screen.player.light(rgb, std::time::Instant::now()) {
                     rt.wake();
                 }
+            }
+            PlayerOrder::NextDesign => {
+                let mut rt = self.n4n0.locked();
+                rt.screen.player.next_design();
+                rt.wake();
             }
             PlayerOrder::Close => self.player_close(),
             PlayerOrder::Watch { id } => self.player_watch(id),

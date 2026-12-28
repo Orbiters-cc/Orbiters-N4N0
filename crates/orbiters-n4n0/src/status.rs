@@ -318,6 +318,9 @@ pub struct N4n0Status {
     /// The avatar's N4N0 has the hand player (batch 1214): videos play on its screen, for everyone near.
     #[serde(default)]
     pub player: bool,
+    /// Its hand player carries several designs: Change design shows the next (`N4N0/Player/NextDesign`).
+    #[serde(default)]
+    pub player_designs: bool,
     /// Whether the avatar's hand player is currently open (`N4N0/Player/Open`).
     #[serde(default)]
     pub player_open: bool,

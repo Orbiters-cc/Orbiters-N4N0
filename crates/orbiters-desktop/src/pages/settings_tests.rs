@@ -200,6 +200,7 @@ impl Harness {
         snap.bridge.part = installed();
         snap.n4n0.player = true;
         snap.n4n0.player_light = true;
+        snap.n4n0.player_designs = true;
         // Calls open to this account (they start as "coming soon", their switch greyed).
         snap.n4n0.calls.link = crate::state::CallLink::Off;
         // The add-on listening: its address, token, controls and recent actions show.
@@ -1099,6 +1100,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("n4n0.direct-calls", under_calls()),
         ("n4n0.call-ring", under_calls()),
         ("n4n0.call-ring-volume", under_calls()),
+        ("n4n0.player-design", vec![("several designs", |_| {}, None), ("one design", |h| h.snap.n4n0.player_designs = false, Some("This avatar has no other design of the player. Choose more in My Avatar and upload it again."))]),
         (
             "n4n0.player-light-strength",
             vec![

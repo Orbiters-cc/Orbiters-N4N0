@@ -429,32 +429,137 @@ impl orbiters_avatar_link::Shelf for Shelf {
     }
 }
 
+/// An avatar as a project of the computer has it, packed; and its list and sections.
+fn packed_avatar(name: &str) -> (Shelf, orbiters_character::packed::List, Vec<Vec<u8>>) {
+    let mut c = orbiters_character::made_up::character(orbiters_character::made_up::Build::HUMAN);
+    c.avatar_id = AVATAR.into();
+    let (list, parts) = orbiters_character::packed::pack(&c, &|| false).unwrap();
+    let packed = orbiters_core::paths::local_data_root().join(format!("link-e2e-{name}.n4a"));
+    std::fs::write(&packed, list.file(&parts).unwrap()).unwrap();
+    let found = orbiters_avatar_link::Found { chosen: false, saved: 1, packed: Some(packed), current: true };
+    (Shelf { found: Mutex::new(Some(found)), ..Default::default() }, list, parts)
+}
+
+const AVATAR: &str = "avtr_00000000-0000-4000-8000-00000000000a";
+
+fn shelf_of(d: &Dev, shelf: &Arc<Shelf>) {
+    crate::device_link::TEST_SHELVES.locked().insert(d.actor.engine.id().to_string(), shelf.clone());
+}
+fn want(d: &Dev, avatar: Option<&str>) {
+    let action = Action::Avatar(orbiters_avatar_link::Command::Want(avatar.map(Into::into)));
+    d.ctl.devices_command(crate::devices::Command { generation: d.ctl.view().devices.generation, action });
+}
+fn again(d: &Dev) {
+    d.ctl.devices_command(crate::devices::Command { generation: d.ctl.view().devices.generation, action: Action::Avatar(orbiters_avatar_link::Command::Again) });
+}
+fn shares(d: &Dev) -> bool {
+    d.actor.direct.as_ref().is_some_and(|l| l.avatars.running())
+}
+
+/// A computer of somebody else's, who knows this one's key and where it is and asks with this very code, gets nothing: its avatars are not
+/// even looked for.
+#[test]
+fn a_computer_of_another_account_gets_no_avatar() {
+    use orbiters_link::memory::{MemoryBoard, MemoryPeers};
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let theirs = Arc::new(packed_avatar("stranger").0);
+    shelf_of(&a, &theirs);
+    link_on(&a);
+    link_on(&b);
+    until(&mut a, &mut b, "it shares with its own", |a, _| shares(a));
+    let (board, dir) = (MemoryBoard::new(), std::env::temp_dir().join(format!("orbiters-stranger-{}", uuid::Uuid::new_v4())));
+    let mut cfg = orbiters_link::Config::new([77; 32], dir.join("blobs"));
+    (cfg.bind, cfg.lan_discovery, cfg.port_mapping) = (orbiters_link::Bind::Loopback, false, false);
+    let id = orbiters_link::device_id_of(&[77; 32]);
+    let ask = orbiters_avatar_link::Exchange::default();
+    let bg = orbiters_link::Background::start(cfg, MemoryPeers::new([link_id(&a)]), board.device(id), orbiters_link::memory::MemorySource::new(), Arc::new(orbiters_link::memory::FixedCost::default()), ask.handlers(orbiters_link::Handlers::new()));
+    let bg = Arc::new(bg.unwrap());
+    let at = a.actor.direct.as_ref().unwrap().running().block_on(|l| async move { l.addr() });
+    bg.block_on(|l| async move { l.add_address(at) });
+    let yes: crate::device_pictures::Current = Arc::new(|| true);
+    ask.turn(&bg, vec![link_id(&a)], Some(Instant::now() + Duration::from_secs(600)), || orbiters_avatar_link::Host {
+        coming: dir.join("coming"),
+        current: yes,
+        playing: Arc::new(|| false),
+        busy: Arc::new(|| false),
+        shelf: Arc::new(Shelf::default()),
+        wake: Arc::new(|| ()),
+        free: Arc::new(|_| Some(1 << 40)),
+    });
+    ask.want(Some(AVATAR));
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        bg.dial_back(link_id(&a), wire::ALPN_RPC);
+        ask.again();
+        a.pump();
+        b.pump();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(theirs.asked.load(Ordering::SeqCst), 0, "not even looked for");
+    assert_eq!(ask.snapshot().map(|s| s.stage), Some(orbiters_avatar_link::Stage::Nowhere));
+    ask.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "Sync" switched off on either of the two: no avatar is sent, and none is asked for.
+#[test]
+fn no_avatar_moves_with_sync_switched_off() {
+    use orbiters_avatar_link::Stage;
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let (mine, theirs) = (Arc::new(Shelf::default()), Arc::new(packed_avatar("sync-off").0));
+    shelf_of(&a, &mine);
+    shelf_of(&b, &theirs);
+    let sync = |d: &Dev, on: bool| d.ctl.update(|s| s.settings.devices.sync = on);
+    let stage = |d: &Dev| d.ctl.view().devices.avatar.as_ref().map(|s| s.stage);
+    link_on(&a);
+    link_on(&b);
+    let lan = |d: &Dev| d.status().devices.iter().any(|d| d.link == Some(LinkLine::Lan));
+    until(&mut a, &mut b, "both share and reach each other", |a, b| shares(a) && shares(b) && lan(a) && lan(b));
+    let quiet = |a: &mut Dev, b: &mut Dev, why: &str| {
+        want(a, None);
+        want(a, Some(AVATAR));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1500) {
+            // (It asks again and again: silence is not a pause of its own.)
+            again(a);
+            a.pump();
+            b.pump();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(theirs.asked.load(Ordering::SeqCst), 0, "{why}");
+        assert!(!matches!(stage(a), Some(Stage::Coming | Stage::Small | Stage::All)), "{why}");
+    };
+    sync(&b, false);
+    b.pump();
+    quiet(&mut a, &mut b, "off on the computer that has it");
+    sync(&a, false);
+    a.pump();
+    sync(&b, true);
+    quiet(&mut a, &mut b, "off on the one that would show it");
+    sync(&a, true);
+    until(&mut a, &mut b, "both share again", |a, b| shares(a) && shares(b));
+    want(&a, Some(AVATAR));
+    until(&mut a, &mut b, "it comes with both on", |a, _| stage(a) == Some(Stage::All));
+}
+
 /// The avatar a project of the other computer has comes over the real link into this one's view, past the actor; and nothing does once
 /// the person shares no projects on either side, or to a computer that left.
 #[test]
 fn the_avatar_worn_comes_from_the_computer_with_its_project_while_projects_are_shared() {
-    use orbiters_avatar_link::{Command as Avatar, Stage};
+    use orbiters_avatar_link::Stage;
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
-    let id = "avtr_00000000-0000-4000-8000-00000000000a";
-    let mut c = orbiters_character::made_up::character(orbiters_character::made_up::Build::HUMAN);
-    c.avatar_id = id.into();
-    let (list, parts) = orbiters_character::packed::pack(&c, &|| false).unwrap();
-    let packed = orbiters_core::paths::local_data_root().join("link-e2e-avatar.n4a");
-    std::fs::write(&packed, list.file(&parts).unwrap()).unwrap();
-    let (mine, theirs) = (Arc::new(Shelf::default()), Arc::new(Shelf::default()));
-    *theirs.found.locked() = Some(orbiters_avatar_link::Found { chosen: false, saved: 1, packed: Some(packed), current: true });
-    for (d, shelf) in [(&a, &mine), (&b, &theirs)] {
-        crate::device_link::TEST_SHELVES.locked().insert(d.actor.engine.id().to_string(), shelf.clone());
-    }
-    let want = |d: &Dev, avatar: Option<&str>| {
-        d.ctl.devices_command(crate::devices::Command { generation: d.ctl.view().devices.generation, action: Action::Avatar(Avatar::Want(avatar.map(Into::into))) })
-    };
+    let (theirs, list, parts) = packed_avatar("avatar");
+    let (mine, theirs) = (Arc::new(Shelf::default()), Arc::new(theirs));
+    shelf_of(&a, &mine);
+    shelf_of(&b, &theirs);
     let stage = |d: &Dev| d.ctl.view().devices.avatar.as_ref().map(|s| s.stage);
     link_on(&a);
     link_on(&b);
-    until(&mut a, &mut b, "both share", |a, b| [a, b].iter().all(|d| d.actor.direct.as_ref().is_some_and(|l| l.avatars.running())));
-    want(&a, Some(id));
+    until(&mut a, &mut b, "both share", |a, b| shares(a) && shares(b));
+    want(&a, Some(AVATAR));
     until(&mut a, &mut b, "all of it is here", |a, _| stage(a) == Some(Stage::All));
     let v = a.status().avatar.unwrap();
     let part = |hash| std::fs::read(orbiters_avatar_link::part_file(v.folder.as_ref().unwrap(), hash)).unwrap();
@@ -466,7 +571,7 @@ fn the_avatar_worn_comes_from_the_computer_with_its_project_while_projects_are_s
     share(&b, false);
     until(&mut a, &mut b, "it stops there", |_, b| !b.actor.direct.as_ref().unwrap().avatars.running());
     let asked = theirs.asked.load(Ordering::SeqCst);
-    want(&a, Some(id));
+    want(&a, Some(AVATAR));
     until(&mut a, &mut b, "nowhere", |a, _| stage(a) == Some(Stage::Nowhere));
     assert_eq!(theirs.asked.load(Ordering::SeqCst), asked);
     // Nor here: nothing of it is said, and nothing kept.
@@ -476,15 +581,17 @@ fn the_avatar_worn_comes_from_the_computer_with_its_project_while_projects_are_s
     assert_eq!(theirs.asked.load(Ordering::SeqCst), asked);
     share(&a, true);
     until(&mut a, &mut b, "it shares again", |a, _| a.actor.direct.as_ref().unwrap().avatars.running());
-    want(&a, Some(id));
+    want(&a, Some(AVATAR));
     until(&mut a, &mut b, "it comes again", |a, _| stage(a) == Some(Stage::All));
     // Removed: gone at once, with the link.
     let asked = theirs.asked.load(Ordering::SeqCst);
     let gone = a.actor.engine.id().to_string();
     b.press(Action::Remove(gone));
     want(&a, None);
-    want(&a, Some(id));
-    a.ctl.devices_command(crate::devices::Command { generation: a.ctl.view().devices.generation, action: Action::Avatar(Avatar::Again) });
-    std::thread::sleep(Duration::from_millis(1500));
+    want(&a, Some(AVATAR));
+    for _ in 0..15 {
+        again(&a);
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert_eq!(theirs.asked.load(Ordering::SeqCst), asked, "a removed computer is told nothing");
 }

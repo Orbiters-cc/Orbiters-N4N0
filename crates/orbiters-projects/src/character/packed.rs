@@ -4,6 +4,7 @@ use super::*;
 use orbiters_character::packed::{self, is_avatar, List};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
+use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -125,7 +126,14 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let mut new = path.as_os_str().to_os_string();
     new.push(".new");
-    let done = fs::write(&new, bytes).and_then(|_| fs::rename(&new, path));
+    let done = (|| {
+        let mut f = File::create(&new)?;
+        f.write_all(bytes)?;
+        // (On the disk before it has its name: a computer that loses its power keeps no name of a file that is not there.)
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&new, path)
+    })();
     if done.is_err() {
         let _ = fs::remove_file(new);
     }

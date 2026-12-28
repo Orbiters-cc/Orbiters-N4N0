@@ -313,6 +313,10 @@ impl Rig {
         }
         out
     }
+    /// How far the eyes turn: up, down, left, right, degrees.
+    pub(crate) fn eyes_reach(&self) -> [f32; 4] {
+        self.eye_reach
+    }
     /// Every bone's neutral turn, and its place at rest above the soles.
     pub(crate) fn neutral(&self) -> (&[Quat], &[Vec3]) {
         (&self.n, &self.rest_world)
@@ -695,7 +699,6 @@ impl Rig {
 
     fn eyes(&self, s: &mut Skeleton, f: &Frame, head: Quat) -> Vec<Shaped> {
         let mut out = vec![];
-        let e = &self.look;
         let l = &f.look;
         if l.eyes <= 0.0 {
             return out;
@@ -707,14 +710,22 @@ impl Rig {
         let [up, down, left, right] = self.eye_reach;
         let ahead = soft_limit(yaw, if yaw > 0.0 { right } else { left } * 0.85) * l.eyes;
         let pitch = soft_limit(pitch, if pitch > 0.0 { up } else { down } * 0.8) * l.eyes;
+        // Crossed, each goes to the other's side, as far as it is still seen to be an eye.
+        let inward = [(right * 1.3).clamp(14.0, 34.0), -(left * 1.3).clamp(14.0, 34.0)];
+        self.eyes_to(s, inward.map(|i| ahead + (i - ahead) * l.cross.clamp(0.0, 1.0)), pitch, &mut out);
+        out
+    }
+
+    /// The eyes turned in their sockets, degrees: left and right one to its own right, both up. The lids follow.
+    pub(crate) fn eyes_to(&self, s: &mut Skeleton, yaw: [f32; 2], pitch: f32, out: &mut Vec<Shaped>) {
+        let e = &self.look;
+        let [up, down, left, right] = self.eye_reach;
         for (k, b) in self.eyes.iter().enumerate() {
             let Some(b) = *b else { continue };
+            let yaw = yaw[k];
             let of = |p: &(Quat, Quat)| if k == 0 { p.0 } else { p.1 };
             let st = of(&e.straight);
             let part = |to: Quat, share: f32| Quat::IDENTITY.slerp(st.inverse() * to, share.clamp(0.0, 1.35));
-            // Crossed, each goes to the other's side, as far as it is still seen to be an eye.
-            let inward = if k == 0 { (right * 1.3).clamp(14.0, 34.0) } else { -(left * 1.3).clamp(14.0, 34.0) };
-            let yaw = ahead + (inward - ahead) * l.cross.clamp(0.0, 1.0);
             let h = if yaw > 0.0 { part(of(&e.right), yaw / right.max(1.0)) } else { part(of(&e.left), -yaw / left.max(1.0)) };
             let v = if pitch > 0.0 { part(of(&e.up), pitch / up.max(1.0)) } else { part(of(&e.down), -pitch / down.max(1.0)) };
             s.local_rot[b] = (st * h * v).normalize();
@@ -727,7 +738,6 @@ impl Rig {
         if let Some(i) = self.faces.lids[2].filter(|_| pitch < -0.5) {
             out.push((i, (-pitch / down.max(1.0)).min(1.0)));
         }
-        out
     }
 
     /// Place and turn (character's axes) of a part, in metres, world.

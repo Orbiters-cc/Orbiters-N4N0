@@ -40,7 +40,9 @@ struct One {
     lost: f32,
     alive: Alive,
     costs: [f32; N],
-    begun: bool,
+    /// How long it has been judged, seconds, and how often its space had hopped then.
+    judged: f32,
+    hops: u32,
     role: Option<usize>,
 }
 
@@ -127,7 +129,8 @@ impl Worn {
                     lost: 1e3,
                     alive: Alive::default(),
                     costs: [0.0; N],
-                    begun: false,
+                    judged: 0.0,
+                    hops: 0,
                     role: None,
                 });
                 self.all.len() - 1
@@ -192,10 +195,10 @@ impl Worn {
             }
         }
         // Whoever is not upright is told apart badly: what was known stays.
-        let k = (1.0 - (-dt / 0.8).exp()) * smooth((s.up - 0.55) / 0.35);
+        let clear = smooth((s.up - 0.55) / 0.35);
         let mut at = vec![];
         for i in 0..self.all.len() {
-            let ready = self.lines.iter().any(|l| l.system == self.all[i].system && l.ready());
+            let Some((ready, hops)) = self.lines.iter().find(|l| l.system == self.all[i].system).map(|l| (l.ready(), l.hops)) else { continue };
             let space = self.space(self.all[i].system);
             let o = &mut self.all[i];
             if !o.seen || !ready || o.said == Some(Role::Other) {
@@ -219,8 +222,18 @@ impl Worn {
                     *c += 6.0;
                 }
             });
-            let begin = !o.begun;
-            o.begun = true;
+            if o.hops != hops {
+                // Left and right may have been told the wrong way round.
+                (o.hops, o.judged, o.role) = (hops, 0.0, None);
+            }
+            // What lies still is let go at once.
+            if o.role.is_some_and(|r| o.alive.lies(r == FEET || r == FEET + 1) > 0.5) {
+                (o.judged, o.role) = (0.0, None);
+            }
+            // Somebody with a leg in the air is not somebody else: the longer it has been so, the longer it takes to change.
+            let begin = o.judged == 0.0;
+            o.judged += dt * clear.max(0.05);
+            let k = (dt * clear / o.judged.clamp(0.8, 8.0)).min(1.0);
             for (was, c) in o.costs.iter_mut().zip(c) {
                 *was = if begin { c } else { *was + (c - *was) * k };
             }
@@ -231,11 +244,11 @@ impl Worn {
         }
         let costs: Vec<[f32; N]> = at.iter().map(|i| self.all[*i].costs).collect();
         let (new, all) = who::assign(&costs);
+        // (Every way is charged alike for being odd.)
         // As they are now: another way has to be plainly better.
         let was: f32 = at.iter().zip(&costs).map(|(i, c)| self.all[*i].role.map_or(who::NOBODY, |r| c[r])).sum();
         let first = at.iter().all(|i| self.all[*i].role.is_none());
-        let gone = at.iter().zip(&costs).any(|(i, c)| self.all[*i].role.is_some_and(|r| c[r] > who::NOBODY * 1.4));
-        if first || gone || all < was - 2.5 {
+        if first || all < was - 2.5 {
             for (i, r) in at.into_iter().zip(new) {
                 // One that is lost keeps its part until another has it.
                 if let Some(r) = r {
@@ -342,10 +355,13 @@ impl Worn {
         if let Some(m) = &self.moment {
             for o in &self.all {
                 let (Some(role), Some((_, then))) = (o.role, m.own.iter().find(|x| x.0 == o.id)) else { continue };
-                let space = self.space(o.system).pose();
+                let Some(line) = self.lines.iter().find(|l| l.system == o.system) else { continue };
+                let space = line.now.pose();
                 let there = space.of(then.own);
                 let sits = there.inverse().of(self.stood(m, then, n.body, role, there));
-                at[role] = Some((space.of(o.own).of(sits), o.seen));
+                if line.good() {
+                    at[role] = Some((space.of(o.own).of(sits), o.seen));
+                }
             }
         }
         let hips = at[WAIST].filter(|a| a.1).map(|a| a.0);

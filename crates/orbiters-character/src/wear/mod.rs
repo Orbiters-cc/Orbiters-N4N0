@@ -5,6 +5,7 @@
 //! ([`Wearer::skeleton`], [`Wearer::palette`], [`Wearer::eyes`], [`Wearer::calibration`]) is the same space with Z turned
 //! round, as Unity has it (left-handed, +Z ahead): [`Pose::flipped`] takes one to the other, either way.
 pub(crate) mod body;
+mod face;
 mod hands;
 mod solve;
 mod space;
@@ -200,6 +201,7 @@ pub struct Wearer {
     armed: bool,
     /// Finish at the next step.
     asked: bool,
+    living: face::Living,
     calibration: Calibration,
     shaped: Vec<Shaped>,
 }
@@ -274,6 +276,7 @@ impl Wearer {
             worn: Worn::default(),
             armed: false,
             asked: false,
+            living: face::Living::default(),
             calibration: Calibration::default(),
             shaped: vec![],
         }
@@ -372,6 +375,12 @@ impl Wearer {
         for k in 0..2 {
             self.rig.close_hand(&mut self.skel, k, &self.fingers[k], j.turn[body::arm(k) + 3]);
         }
+        let (face, eyes) = self.living.step(dt);
+        let [up, down, left, right] = self.rig.eyes_reach();
+        let (x, y) = (eyes.x.clamp(-left * 0.7, right * 0.7), eyes.y.clamp(-down * 0.7, up * 0.7));
+        self.shaped.clear();
+        self.rig.eyes_to(&mut self.skel, [x; 2], y, &mut self.shaped);
+        self.rig.faces.weights(&face, &mut self.shaped);
         if !self.begun {
             self.chains.iter_mut().for_each(|c| c.reset(&self.skel));
         }

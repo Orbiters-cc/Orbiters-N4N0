@@ -174,7 +174,8 @@ impl Stand {
         };
         let leads = (over(k.head.at) - planted.0) / ((1.0 - WEIGHT) * trunk);
         let leads = leads.clamp_length_max(most);
-        let trust = if self.begun { 0.62 * (1.0 - moving) * (1.0 - self.down) } else { 0.0 };
+        // (Someone who bends goes ahead too, but down as well.)
+        let trust = if self.begun { 0.72 * (1.0 - moving * (1.0 - smooth(far / 0.07))) * (1.0 - self.down) } else { 0.0 };
         let trust = trust + (0.8 - trust).max(0.0) * planted.1 * (1.0 - self.down);
         let lean = (face * usual).lerp(leads, trust);
         let along = (face * (1.0 - back) - face * back + over(u) * 0.8 * self.down).normalize_or(face);
@@ -238,7 +239,6 @@ impl Stand {
         let b = k.body;
         let dt = k.dt.clamp(0.0, 0.1);
         let ground = (b.stood(leg(0) + 2).x.abs()).max(0.09 * b.unit);
-        let _ = hips;
         // Low down the feet are wider apart, their toes further out.
         let wide = ground * (1.0 + 0.9 * smooth(far / 0.45));
         let out = 0.10 + 0.32 * smooth(far / 0.5);
@@ -298,6 +298,9 @@ impl Stand {
             let turned = wrap(yaw - s.yaw).abs() / 0.60;
             // Standing long enough a foot also puts small things right.
             let patience = 1.0 - 0.45 * smooth((s.stood - 0.7) / 0.8) * (1.0 - smooth(fast / 0.12));
+            // One the leg hardly reaches any more is left behind.
+            let hip = over(hips) + right(self.yaw) * side(i) * b.off[leg(i)].x.abs();
+            let miss = miss.max(1.4 * smooth((s.at.distance(hip) / b.unit - 0.36) / 0.15) * if fast > 0.1 { 1.0 } else { 0.0 });
             let mut need = (miss * miss + turned * turned).sqrt() / patience;
             // The one that is behind goes first, and never the one that has just come down.
             need *= 1.0 + 0.4 * (-(s.at - middle).dot(self.speed) / (near * fast.max(0.3))).clamp(-1.0, 1.0) * smooth(fast / 0.4);
@@ -357,10 +360,10 @@ impl Stand {
         let mut p = put(roll);
         if self.down < 0.5 && joint(&p) > legs * 0.992 {
             // On its toes it still reaches.
+            let flat = roll.max(0.0);
             for n in 1..=8 {
-                let r = roll.max(0.0) + n as f32 * 0.11;
-                p = put(r);
-                roll = r;
+                roll = (flat + n as f32 * 0.11).min(0.95);
+                p = put(roll);
                 if joint(&p) <= legs * 0.992 {
                     break;
                 }

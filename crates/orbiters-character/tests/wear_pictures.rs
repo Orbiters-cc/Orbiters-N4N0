@@ -2,13 +2,13 @@
 //! at: a row for each pose, the person from the front and from their left, then the avatar solved from what the devices say.
 mod people;
 use orbiters_character::frame::{Frame, Root};
-use orbiters_character::glam::Vec3;
+use orbiters_character::glam::{Quat, Vec3};
 use orbiters_character::light::Light;
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::player::Player;
 use orbiters_character::skeleton::Skeleton;
 use orbiters_character::stage::{Pipes, Shot, Stage};
-use orbiters_character::wear::How;
+use orbiters_character::wear::{How, Role};
 use people::*;
 use std::sync::Arc;
 
@@ -105,23 +105,45 @@ fn steps_from_head_and_hands() {
 /// From standing into each pose in a second, held for another.
 #[test]
 fn poses_from_head_and_hands() {
+    poses_drawn("three", Build::HUMAN, 0);
+}
+#[test]
+fn poses_with_waist_and_feet() {
+    poses_drawn("six", Build::HUMAN, 3);
+}
+/// Avatars that are not built as the person is.
+#[test]
+fn poses_of_a_small_avatar() {
+    poses_drawn("small-three", Build::SMALL, 0);
+    poses_drawn("small-six", Build::SMALL, 3);
+}
+#[test]
+fn poses_of_a_digitigrade_avatar() {
+    poses_drawn("paws-three", Build::DIGITIGRADE, 0);
+    poses_drawn("paws-six", Build::DIGITIGRADE, 3);
+}
+
+fn poses_drawn(kind: &str, build: Build, trackers: usize) {
     let Some(to) = folder() else { return };
-    let Some(mut eye) = Eye::new(Build::HUMAN) else { return };
-    let hips = eye.player.rig.hips;
+    let (Some(mut real_eye), Some(mut eye)) = (Eye::new(Build::HUMAN), Eye::new(build)) else { return };
+    let (real_hips, hips) = (real_eye.player.rig.hips, eye.player.rig.hips);
     let mut rows = vec![];
     for (name, pose) in poses() {
         let mut p = Person::new(Build::HUMAN, 1.75);
-        let mut w = wearer(Build::HUMAN, How { height: Some(1.75), ..How::default() });
-        for i in 0..360 {
-            let k = ((i as f32 / 90.0) - 1.0).clamp(0.0, 1.0);
+        for (i, r) in [Role::Waist, Role::FootL, Role::FootR].into_iter().take(trackers).enumerate() {
+            p.wear(10 + i as u32, r, Quat::from_scaled_axis(Vec3::new(1.0, 2.0, i as f32)), 1, (0.0, Vec3::ZERO));
+        }
+        let mut w = wearer(build, How { height: Some(1.75), ..How::default() });
+        for i in 0..450 {
+            let k = ((i as f32 / 90.0) - 2.0).clamp(0.0, 1.0);
             let f = pose(&p, k * k * (3.0 - 2.0 * k));
             p.step(&mut w, &f, 1.0 / 90.0);
         }
-        println!("{name}: eyes {:?} of {:?}", w.eyes(), p.eyes());
-        let (real, worn) = (on_stage(&p.skel, hips, p.size), on_stage(w.skeleton(), hips, p.size));
-        rows.push(vec![eye.see(real.clone(), 0.0), eye.see(real, 90.0), eye.see(worn.clone(), 0.0), eye.see(worn, 90.0)]);
+        let size = w.skeleton().local_scale[0].x / w.skeleton().rest_scale[0].x;
+        let (real, worn) = (on_stage(&p.skel, real_hips, p.size), on_stage(w.skeleton(), hips, size));
+        rows.push(vec![real_eye.see(real.clone(), 0.0), real_eye.see(real, 90.0), eye.see(worn.clone(), 0.0), eye.see(worn, 90.0)]);
         if rows.len() == 3 {
-            sheet(&rows, &to.join(format!("three-{}.png", name.replace(' ', "-"))));
+            sheet(&rows, &to.join(format!("{kind}-{}.png", name.replace(' ', "-"))));
             rows.clear();
         }
     }

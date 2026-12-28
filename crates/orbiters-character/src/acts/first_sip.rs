@@ -234,6 +234,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         eyes: 0.8,
         head: 0.5 * Ease::InOut.over(t, INTRO - 0.8, INTRO),
         body: 0.0,
+        ..Look::default()
     };
     breathe(&mut f.pose, &mut f.face, window(t, BLOW - 0.45, BLOW + 0.3, 0.3) + window(t, SIP + 0.6, SIP + 1.5, 0.4), 1.6);
     f.props = faded(worn(m.put(mug()), Part::UpperChest), smooth(t / 0.4));

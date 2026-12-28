@@ -247,6 +247,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         eyes: 1.0,
         head: 0.45 * (1.0 - window(t, PEER, 3.4, 0.2)) * (1.0 - window(t, HAA - 0.3, drawn + 0.35, 0.25)),
         body: 0.0,
+        ..Look::default()
     };
     let p = peer(t);
     let glad = Ease::InOut.over(t, drawn + 0.15, drawn + 0.45);

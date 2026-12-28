@@ -32,6 +32,8 @@ pub struct Piece {
     pub first: u32,
     pub count: u32,
     pub material: usize,
+    /// Of which of the avatar's meshes.
+    pub mesh: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -146,6 +148,7 @@ impl Model {
                 first: start + x.first,
                 count: x.count - x.count % 3,
                 material: x.material,
+                mesh: k,
             }));
         }
         if out.pieces.is_empty() {

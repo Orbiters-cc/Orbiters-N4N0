@@ -146,6 +146,8 @@ impl Player {
 
     fn pose(&mut self, time: f32, dt: f32) {
         self.frame = self.act.frame_at(&self.ctx, time);
+        // (What an intro tells comes first.)
+        stares(&mut self.frame, &self.ctx, crate::anim::smooth((time - self.act.intro_len) / 0.5));
         let gaze = &mut self.gaze;
         self.shaped = self.rig.apply_with(&mut self.skel, &self.frame, |want| gaze.step(want, dt));
         let shut = gaze.blink();
@@ -261,6 +263,23 @@ impl Player {
         let kept = || self.history.iter().filter(|m| !m.palette.is_empty());
         kept().rev().find(|m| m.time <= want).or(kept().next()).map(|m| m.palette.as_slice())
     }
+}
+
+/// The mouse near its face, in whatever animation: eyes and head go there, its lids come up for it, and it tilts its head a little.
+fn stares(f: &mut Frame, ctx: &Ctx, k: f32) {
+    let k = k * ctx.stare;
+    if k <= 0.001 {
+        return;
+    }
+    let l = &mut f.look;
+    l.at = l.at.lerp(ctx.near, k);
+    l.eyes += (1.0 - l.eyes) * k;
+    l.head += (0.9 - l.head).max(0.0) * k;
+    l.body += (0.12 - l.body).max(0.0) * k;
+    l.cross = ctx.cross * k;
+    let face = &mut f.face;
+    let open = 1.0 - 0.92 * k;
+    (face.blink_l, face.blink_r) = (face.blink_l * open, face.blink_r * open);
 }
 
 impl Act {

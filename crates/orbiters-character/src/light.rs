@@ -35,8 +35,8 @@ impl Default for Light {
             key: Vec3::new(1.0, 0.96, 0.91) * 2.8,
             key_yaw: 32.0,
             key_pitch: 42.0,
-            rim_l: Vec3::new(0.66, 0.80, 1.0) * 1.8,
-            rim_r: Vec3::new(0.70, 1.0, 0.85) * 1.3,
+            rim_l: Vec3::new(0.60, 0.78, 1.0) * 2.4,
+            rim_r: Vec3::new(0.62, 1.0, 0.82) * 1.8,
             shadow: 0.8,
             contact: 0.9,
             behind: [Vec3::splat(0.012); 4],
@@ -70,11 +70,14 @@ fn luma(c: Vec3) -> f32 {
 }
 /// `c` as bright as `to`, its hue kept but no more than `most` of its colorfulness.
 fn toned(c: Vec3, to: f32, most: f32) -> Vec3 {
+    tinted(c, to, most, 0.25)
+}
+fn tinted(c: Vec3, to: f32, most: f32, least: f32) -> Vec3 {
     let l = luma(c);
     let hue = if l > 1e-4 { c / l } else { Vec3::ONE };
     // Deep colors would leave nothing of the avatar's own.
     let hue = Vec3::ONE.lerp(hue, most);
-    let hue = hue.max(Vec3::splat(0.25));
+    let hue = hue.max(Vec3::splat(least));
     hue / luma(hue) * to
 }
 
@@ -143,7 +146,8 @@ impl Surroundings {
         let key = toned(near.lerp(bright_mean, 0.65), 1.0, 0.36).lerp(Vec3::ONE, 0.45);
         let rim = |c: Vec3, o: Vec3| {
             let more = (luma(c) / (luma(o) + luma(c)).max(1e-5) * 2.0).clamp(0.4, 1.7);
-            toned(c, (1.2 + 2.2 * luma(c).sqrt()) * more, 0.7)
+            // (Edges may take a deep color: the avatar's own is beside it.)
+            tinted(c, (1.6 + 2.9 * luma(c).sqrt()) * more, 0.92, 0.12)
         };
         let (l, r) = (left.mean(), right.mean());
         Light {

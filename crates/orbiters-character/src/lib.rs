@@ -29,6 +29,7 @@ mod parts;
 pub mod physbone;
 pub mod physdata;
 pub mod pictures;
+pub mod notice;
 pub mod player;
 pub mod pose;
 pub mod props;

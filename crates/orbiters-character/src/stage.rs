@@ -34,6 +34,25 @@ const THINGS: usize = 64;
 pub const LARGEST_PICTURE: u32 = 1024;
 /// How strongly what is brighter than white glows.
 const GLOW: f32 = 0.13;
+/// How open each place is: one number.
+const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// How dark what is closed in gets, and how far round it that is looked for, in hip heights.
+const CLOSED: f32 = 0.95;
+const ROUND: f32 = 0.22;
+
+/// What makes the picture richer and is not needed for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rich {
+    /// What is closed in is darker: under a chin, between arm and side.
+    pub hollows: bool,
+    /// Very bright things flare in the lens.
+    pub flares: bool,
+}
+impl Default for Rich {
+    fn default() -> Self {
+        Self { hollows: true, flares: true }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -62,6 +81,8 @@ struct Globals {
     lens: Vec4,
     root: Vec4,
     behind: [Vec4; 4],
+    back: Mat4,
+    rich: Vec4,
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -91,7 +112,9 @@ pub struct Pipes {
     pub(crate) things: wgpu::BindGroupLayout,
     pub(crate) picture: wgpu::BindGroupLayout,
     post: wgpu::BindGroupLayout,
-    modules: [wgpu::ShaderModule; 5],
+    page: wgpu::BindGroupLayout,
+    depths: wgpu::BindGroupLayout,
+    modules: [wgpu::ShaderModule; 6],
     clamp: wgpu::Sampler,
     pub(crate) repeat: wgpu::Sampler,
     compare: wgpu::Sampler,
@@ -118,6 +141,7 @@ enum Pipe {
     Bright,
     Down,
     Up,
+    Hollow,
     Page,
 }
 impl Pipe {
@@ -128,9 +152,10 @@ const THING: usize = 1;
 const FX: usize = 2;
 const POST: usize = 3;
 const MESH: usize = 4;
+const HOLLOW: usize = 5;
 
 /// The shaders' texts, whole: for the tests that compile them as a release build does.
-pub fn shaders() -> [(&'static str, String); 5] {
+pub fn shaders() -> [(&'static str, String); 6] {
     let common = concat!(include_str!("shaders/shade.wgsl"), include_str!("shaders/common.wgsl"));
     [
         ("character", format!("{common}{}", include_str!("shaders/avatar.wgsl"))),
@@ -138,6 +163,7 @@ pub fn shaders() -> [(&'static str, String); 5] {
         ("character effects", format!("{common}{}", include_str!("shaders/fx.wgsl"))),
         ("character picture", format!("{common}{}", include_str!("shaders/post.wgsl"))),
         ("character meshes", format!("{common}{}", include_str!("shaders/mesh.wgsl"))),
+        ("character hollows", format!("{common}{}", include_str!("shaders/hollow.wgsl"))),
     ]
 }
 
@@ -184,6 +210,11 @@ impl Pipes {
             things: layout("character things", &[entry(0, S::VERTEX_FRAGMENT, storage)]),
             picture: layout("character thing", &[entry(0, S::FRAGMENT, float), entry(1, S::FRAGMENT, filtering)]),
             post: layout("character picture", &[entry(0, S::FRAGMENT, float), entry(1, S::FRAGMENT, float)]),
+            page: layout("character page", &[entry(0, S::FRAGMENT, float), entry(1, S::FRAGMENT, float), entry(2, S::FRAGMENT, float)]),
+            depths: layout(
+                "character depths",
+                &[entry(0, S::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: true })],
+            ),
             modules: shaders().map(|(label, text)| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(text.into()) })),
             clamp: sampler(wgpu::AddressMode::ClampToEdge, None, 1),
             repeat: sampler(wgpu::AddressMode::Repeat, None, 8),
@@ -198,7 +229,7 @@ impl Pipes {
 
     /// Makes every pipeline an avatar with these ways of culling needs, several at a time.
     pub fn ready(&self, d: &wgpu::Device, culls: [bool; 3]) {
-        let mut all: Vec<(Pipe, usize)> = [Pipe::Shadow, Pipe::ThingShadow, Pipe::Thing, Pipe::ThingGlass, Pipe::Ground, Pipe::Fx, Pipe::Back, Pipe::Bright, Pipe::Down, Pipe::Up, Pipe::Page].map(|p| (p, 0)).into();
+        let mut all: Vec<(Pipe, usize)> = [Pipe::Shadow, Pipe::ThingShadow, Pipe::Thing, Pipe::ThingGlass, Pipe::Ground, Pipe::Fx, Pipe::Back, Pipe::Bright, Pipe::Down, Pipe::Up, Pipe::Hollow, Pipe::Page].map(|p| (p, 0)).into();
         for c in (0..3).filter(|c| culls[*c]) {
             all.extend([Pipe::Solid, Pipe::DepthOnly, Pipe::Through].map(|p| (p, c)));
         }
@@ -257,7 +288,8 @@ impl Pipes {
             Pipe::Bright => post("fs_bright", HDR),
             Pipe::Down => post("fs_down", HDR),
             Pipe::Up => post("fs_up", HDR),
-            Pipe::Page => post("fs_page", PAGE),
+            Pipe::Hollow => How { module: HOLLOW, vs: "vs_hollow", fs: Some("fs_hollow"), second: Some(&self.depths), depth: None, format: OPEN, ..base },
+            Pipe::Page => How { second: Some(&self.page), ..post("fs_page", PAGE) },
         };
         let mut layouts = vec![Some(if h.shadow { &self.globals_shadow } else { &self.globals })];
         layouts.extend(h.second.map(Some));
@@ -274,7 +306,8 @@ impl Pipes {
             _ => (24, &SOLID),
         };
         let buffers = [Some(wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes })];
-        let bare = h.module == POST || p == Pipe::Ground;
+        let flat = h.module == POST || h.module == HOLLOW;
+        let bare = flat || p == Pipe::Ground;
         let write_mask = if matches!(p, Pipe::DepthOnly | Pipe::MeshDepth) { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL };
         let target = [Some(wgpu::ColorTargetState { format: h.format, blend: h.blend, write_mask })];
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -295,7 +328,7 @@ impl Pipes {
                 stencil: Default::default(),
                 bias: if h.shadow { wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 } } else { Default::default() },
             }),
-            multisample: wgpu::MultisampleState { count: if h.shadow || h.module == POST { 1 } else { SAMPLES }, ..Default::default() },
+            multisample: wgpu::MultisampleState { count: if h.shadow || flat { 1 } else { SAMPLES }, ..Default::default() },
             fragment: h.fs.map(|fs| wgpu::FragmentState {
                 module: &self.modules[h.module],
                 entry_point: Some(fs),
@@ -321,6 +354,43 @@ fn at_once(n: usize, job: impl Fn(usize) + Sync) {
             });
         }
     });
+}
+
+/// A light before the character is seen in the lens itself: a thin line of light across it, a veil round it, and faint rounds on
+/// the way from it through the lens' middle.
+fn flares(own: &crate::frame::OwnLight, s: &Sight, shot: &Shot, u: f32, time: f32) -> Vec<Fx> {
+    use crate::fx::{Anchor, Dot, Sprite};
+    let bright = own.glare.max_element();
+    let at = own.lamp * u;
+    // (One behind it is hidden by it.)
+    if bright <= 0.0 || own.lamp.z < 0.0 {
+        return vec![];
+    }
+    let Some(seen) = s.at(at) else { return vec![] };
+    let mid = Vec2::new(shot.x, shot.floor - shot.tall * 0.5);
+    let hue = own.glare / own.glare.max_element().max(1e-4);
+    // Before everything else, `along` the way to the middle.
+    let on_lens = |along: f32| {
+        let (eye, dir) = s.ray(seen.lerp(mid, along));
+        let far = (at - eye).dot(s.fwd) - 0.6 * u;
+        Anchor::At((eye + dir * (far / dir.dot(s.fwd).max(0.1))) / u)
+    };
+    // (A flame is never quite still, nor is what it does to the lens.)
+    let alive = 1.0 + 0.10 * (time * 9.0).sin() + 0.06 * (time * 23.0).sin();
+    let light = bright * alive;
+    let (white, warm) = (Vec3::ONE, Vec3::new(1.0, 0.72, 0.38));
+    let one = |along: f32, size: f32, stretch: Vec3, color: Vec3, alpha: f32, dot: Dot| Fx::Sprite(Sprite { at: on_lens(along), size, stretch, color: color.extend(alpha * light), dot, ..Sprite::default() });
+    // Soft and short: a glow that leans sideways, never a line across the character.
+    let wide = 0.42 + 0.06 * alive;
+    vec![
+        one(0.0, 0.8, Vec3::ZERO, hue, 0.085, Dot::Soft),
+        one(0.0, 0.085, s.right * wide, hue, 0.26, Dot::Soft),
+        one(0.0, 0.020, s.right * wide * 0.8, hue.lerp(white, 0.5), 0.34, Dot::Soft),
+        one(0.45, 0.050, Vec3::ZERO, hue.lerp(warm, 0.2), 0.24, Dot::Soft),
+        one(0.80, 0.075, Vec3::ZERO, hue, 0.08, Dot::Ring),
+        one(1.30, 0.034, Vec3::ZERO, hue.lerp(warm, 0.6), 0.26, Dot::Soft),
+        one(1.75, 0.120, Vec3::ZERO, hue.lerp(warm, 0.3), 0.06, Dot::Ring),
+    ]
 }
 
 /// Where the character stands on the page, in the page's pixels from its top left.
@@ -419,6 +489,9 @@ struct Targets {
     out: wgpu::Texture,
     shown: wgpu::TextureView,
     plain: wgpu::BindGroup,
+    /// How open each place is, half as large, and the depths that is seen from.
+    open: wgpu::TextureView,
+    depths: wgpu::BindGroup,
     glow: Option<Glow>,
 }
 struct Glow {
@@ -474,6 +547,11 @@ pub struct Stage {
     bones: usize,
     morphs: Morphs,
     shines: bool,
+    pub rich: Rich,
+    /// The avatar's meshes that are not shown (none said: shown), and one that is pointed at: it is seen through everything of its
+    /// own place, shown or not.
+    pub hidden: Vec<bool>,
+    pub pointed: Option<usize>,
     /// When the picture was last seen much larger than needed.
     roomy: Option<f32>,
     // Kept for their room.
@@ -500,7 +578,7 @@ pub(crate) fn bound(d: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayou
     d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries: &entries })
 }
 fn target(d: &wgpu::Device, label: &str, [w, h]: [u32; 2], samples: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
-    let read = if samples > 1 { wgpu::TextureUsages::empty() } else { wgpu::TextureUsages::TEXTURE_BINDING };
+    let read = if samples > 1 && format != DEPTH { wgpu::TextureUsages::empty() } else { wgpu::TextureUsages::TEXTURE_BINDING };
     let copied = if format == PAGE { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
     d.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
@@ -633,7 +711,9 @@ impl Stage {
             morphs: self.morphs.clone(),
             shines: self.shines,
         };
-        Self::with(d, q, self.pipes.clone(), avatar)
+        let mut again = Self::with(d, q, self.pipes.clone(), avatar);
+        (again.rich, again.hidden) = (self.rich, self.hidden.clone());
+        again
     }
 
     fn with(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, a: Avatar) -> Self {
@@ -642,7 +722,7 @@ impl Stage {
         let shadow = target(d, "character shadow", [SHADOW, SHADOW], 1, DEPTH).create_view(&Default::default());
         let palette = buffer(d, "character bones", a.bones * size_of::<Mat4>() * (1 + ECHOES), U::STORAGE);
         let morph = filled(d, q, "character face", &vec![0; (a.morphs.slots + 1) * 32], U::STORAGE);
-        let skins = buffer(d, "character skins", size_of::<SkinU>() * (1 + ECHOES), U::STORAGE);
+        let skins = buffer(d, "character skins", size_of::<SkinU>() * (2 + ECHOES), U::STORAGE);
         let things = buffer(d, "character things", size_of::<ThingU>() * THINGS, U::STORAGE);
         let first = [globals.as_entire_binding(), wgpu::BindingResource::Sampler(&pipes.clamp)];
         Self {
@@ -668,6 +748,9 @@ impl Stage {
             bones: a.bones,
             morphs: a.morphs,
             shines: a.shines,
+            rich: Rich::default(),
+            hidden: vec![],
+            pointed: None,
             roomy: None,
             matrices: vec![],
             moved: vec![],
@@ -784,11 +867,15 @@ impl Stage {
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
         let hdr = view(&target(d, "character light", size, 1, HDR));
         let out = target(d, "character picture", size, 1, PAGE);
+        let depth = view(&target(d, "character depth", size, SAMPLES, DEPTH));
+        let open = view(&target(d, "character hollows", size.map(|s| s.div_ceil(2)), 1, OPEN));
         self.targets = Some(Targets {
             size,
             msaa: view(&target(d, "character samples", size, SAMPLES, HDR)),
-            depth: view(&target(d, "character depth", size, SAMPLES, DEPTH)),
-            plain: bound(d, "character picture", &self.pipes.post, &[wgpu::BindingResource::TextureView(&hdr), wgpu::BindingResource::TextureView(&hdr)]),
+            depths: bound(d, "character depths", &self.pipes.depths, &[wgpu::BindingResource::TextureView(&depth)]),
+            depth,
+            plain: bound(d, "character picture", &self.pipes.page, &[&hdr, &hdr, &open].map(wgpu::BindingResource::TextureView)),
+            open,
             shown: view(&out),
             hdr,
             out,
@@ -808,7 +895,7 @@ impl Stage {
         let down = (0..mips.len()).map(|k| bind(from(k), from(k))).collect();
         // Each is its own level and the next smaller one, spread.
         let up = (0..ups.len()).map(|k| bind(&mips[k], if k + 1 == ups.len() { &mips[k + 1] } else { &ups[k + 1] })).collect();
-        let page = bind(&t.hdr, &ups[0]);
+        let page = bound(d, "character glow", &pipes.page, &[&t.hdr, &ups[0], &t.open].map(wgpu::BindingResource::TextureView));
         t.glow = Some(Glow { mips, ups, down, up, page });
     }
 
@@ -867,6 +954,8 @@ impl Stage {
         }
         let marks = e.quads.len();
         e.all(&f.fx);
+        let flare = if self.rich.flares { flares(&f.light, &sight, shot, u, p.time) } else { vec![] };
+        e.all(&flare);
         let mut quads = e.quads;
         quads[marks..].sort_by(|a, b| b.0.total_cmp(&a.0));
 
@@ -952,6 +1041,8 @@ impl Stage {
             lens: Vec4::new(sight.lens[0] - area.x as f32, sight.lens[1] - area.y as f32, sight.lens[2] * 0.5, 0.0),
             root: Vec3::new(root.x, 0.0, root.z).extend(u),
             behind: back,
+            back: vp.inverse(),
+            rich: Vec4::new(if self.rich.hollows { CLOSED * solid } else { 0.0 }, ROUND, 0.0, 0.0),
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&self.matrices));
@@ -966,7 +1057,10 @@ impl Stage {
             how: Vec4::new(s.dissolve.clamp(0.0, 1.0), s.dissolve_way.clamp(-1.0, 1.0), s.opacity.clamp(0.0, 1.0), s.glitch.clamp(0.0, 1.0)),
             smear: s.smear.extend((i * self.bones) as f32),
         };
-        let skins: Vec<SkinU> = std::iter::once(skin).chain(echoes.iter().map(|g| &g.skin)).enumerate().map(|(i, s)| skin_of(s, i)).collect();
+        let mut skins: Vec<SkinU> = std::iter::once(skin).chain(echoes.iter().map(|g| &g.skin)).enumerate().map(|(i, s)| skin_of(s, i)).collect();
+        // What is pointed at: a light of its own over it.
+        let light = Vec3::new(0.55, 0.95, 0.75);
+        skins.push(skin_of(&Skin { rim: light * 0.9, fill: light.extend(0.55), opacity: 0.42 * solid, ..Skin::default() }, 0));
         queue.write_buffer(&self.skins, 0, bytemuck::cast_slice(&skins));
         if !of_things.is_empty() {
             queue.write_buffer(&self.things, 0, bytemuck::cast_slice(&of_things));
@@ -991,7 +1085,8 @@ impl Stage {
             pass.set_bind_group(1, &self.avatar, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-            for (piece, cull, through) in self.pieces.iter().filter(|p| which(p.2)) {
+            let shown = |mesh: usize| if i as usize == skins.len() - 1 { self.pointed == Some(mesh) } else { !self.hidden.get(mesh).is_some_and(|h| *h) };
+            for (piece, cull, through) in self.pieces.iter().filter(|p| which(p.2) && shown(p.0.mesh)) {
                 pass.set_pipeline(match kind {
                     Some(Pipe::Shadow) => pipe(Pipe::Shadow, 0),
                     Some(k) => pipe(k, *cull),
@@ -1032,7 +1127,7 @@ impl Stage {
                     resolve_target: Some(&t.hdr),
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Discard },
                 })],
-                depth_stencil_attachment: Some(depth_of(&t.depth, wgpu::StoreOp::Discard)),
+                depth_stencil_attachment: Some(depth_of(&t.depth, if self.rich.hollows { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard })),
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.bind, &[]);
@@ -1067,6 +1162,9 @@ impl Stage {
                 body(&mut pass, Some(Pipe::DepthOnly), &|through| !through, 0);
                 body(&mut pass, Some(Pipe::Through), &|_| true, 0);
             }
+            if shows && self.pointed.is_some() {
+                body(&mut pass, Some(Pipe::Through), &|_| true, skins.len() as u32 - 1);
+            }
             pass.set_bind_group(1, &self.things_bind, &[]);
             for (k, _) in things.iter().enumerate().filter(|(_, q)| q.opacity < 0.999) {
                 pass.set_pipeline(pipe(Pipe::ThingGlass, 0));
@@ -1094,6 +1192,9 @@ impl Stage {
             pass.set_bind_group(1, bind, &[]);
             pass.draw(0..3, 0..1);
         };
+        if self.rich.hollows {
+            post(&t.open, Pipe::Hollow, &t.depths);
+        }
         match t.glow.as_ref().filter(|_| glows) {
             Some(g) => {
                 for k in 0..g.mips.len() {

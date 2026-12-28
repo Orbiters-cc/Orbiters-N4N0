@@ -344,6 +344,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         eyes: 1.0,
         head: 0.35 * (1.0 - window(t, 1.1, 2.6, 0.2)) * (1.0 - window(t, BOP, 4.5, 0.1)) * (1.0 - hug(t)),
         body: 0.0,
+        ..Look::default()
     };
     let glad = Ease::InOut.over(t, 4.0, 4.25);
     let sorry = 1.0 - smooth((t - BOP) / 0.08);

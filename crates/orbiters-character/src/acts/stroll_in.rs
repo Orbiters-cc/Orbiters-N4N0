@@ -54,7 +54,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     // It looks where it goes, then at you before the body has turned.
     let ahead = f.root.point(vec3(0.0, ctx.body.eyes, 3.0));
     let you = vec3(0.1, ctx.body.eyes, 7.0);
-    f.look = Look { at: ahead.lerp(you, Ease::InOut.over(t, 0.35, 0.85)), eyes: 1.0, head: 0.85, body: 0.0 };
+    f.look = Look { at: ahead.lerp(you, Ease::InOut.over(t, 0.35, 0.85)), eyes: 1.0, head: 0.85, body: 0.0, ..Look::default() };
     f.pose.tail.lift += 6.0;
     // It comes out of the dark behind the page, which hides nothing by itself.
     f.skin.opacity = smooth(t / 0.4);

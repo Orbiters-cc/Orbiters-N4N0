@@ -649,13 +649,16 @@ impl Rig {
         let yaw = v.x.atan2(v.z.max(0.02 * self.unit)).to_degrees();
         let pitch = v.y.atan2(v.x.hypot(v.z)).to_degrees();
         let [up, down, left, right] = self.eye_reach;
-        let yaw = soft_limit(yaw, if yaw > 0.0 { right } else { left } * 0.85) * l.eyes;
+        let ahead = soft_limit(yaw, if yaw > 0.0 { right } else { left } * 0.85) * l.eyes;
         let pitch = soft_limit(pitch, if pitch > 0.0 { up } else { down } * 0.8) * l.eyes;
         for (k, b) in self.eyes.iter().enumerate() {
             let Some(b) = *b else { continue };
             let of = |p: &(Quat, Quat)| if k == 0 { p.0 } else { p.1 };
             let st = of(&e.straight);
-            let part = |to: Quat, share: f32| Quat::IDENTITY.slerp(st.inverse() * to, share.clamp(0.0, 1.0));
+            let part = |to: Quat, share: f32| Quat::IDENTITY.slerp(st.inverse() * to, share.clamp(0.0, 1.35));
+            // Crossed, each goes to the other's side, as far as it is still seen to be an eye.
+            let inward = if k == 0 { (right * 1.3).clamp(14.0, 34.0) } else { -(left * 1.3).clamp(14.0, 34.0) };
+            let yaw = ahead + (inward - ahead) * l.cross.clamp(0.0, 1.0);
             let h = if yaw > 0.0 { part(of(&e.right), yaw / right.max(1.0)) } else { part(of(&e.left), -yaw / left.max(1.0)) };
             let v = if pitch > 0.0 { part(of(&e.up), pitch / up.max(1.0)) } else { part(of(&e.down), -pitch / down.max(1.0)) };
             s.local_rot[b] = (st * h * v).normalize();

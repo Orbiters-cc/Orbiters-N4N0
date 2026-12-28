@@ -1,0 +1,159 @@
+//! "Customize" (batch 1260): the avatar's meshes, each to switch off and on again, so that one takes off a jacket or an accessory.
+//! A small panel beside the character, under whose feet its button is; what the pointer is over in the list is lit on the avatar.
+//! What is switched off is kept for each avatar on this computer (`crate::home_character`), and changes nothing of the avatar itself.
+
+use super::super::Cx;
+use crate::home_character::view::Lane;
+use crate::home_character::{Host, Part};
+use egui::{pos2, vec2, Align2, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
+use orbiters_i18n::{mark, tr};
+use orbiters_ui::anim::{self, Spring};
+use orbiters_ui::theme::{self, weight, Txt};
+use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
+use orbiters_ui::icons;
+
+const PAD: f32 = 20.0;
+const HEAD: f32 = 44.0;
+const WIDE: f32 = 316.0;
+const ROW_H: f32 = 40.0;
+const ROW_GAP: f32 = 4.0;
+const FOOT: f32 = 46.0;
+
+pub const TITLE: &str = mark("What your avatar wears here");
+pub const BUTTON: &str = mark("Customize");
+pub const SAYS: &str = mark("Show or hide parts of your avatar");
+const ALL: &str = mark("Show every part");
+const UNNAMED: &str = mark("A part without a name");
+
+/// The panel, in one window.
+#[derive(Default)]
+pub struct State {
+    open: bool,
+    closing: bool,
+}
+
+impl State {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+    pub fn open(&mut self) {
+        (self.open, self.closing) = (true, false);
+    }
+    pub fn close(&mut self, host: &mut Host) {
+        if std::mem::take(&mut self.open) {
+            self.closing = true;
+            host.point_at(None);
+        }
+    }
+}
+
+/// There is something to take off this avatar.
+pub fn offers(host: &Host) -> bool {
+    host.parts().len() > 1
+}
+
+/// The open panel, over the content beside the character. `anchor`: its button.
+pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, lane: Lane, anchor: Rect) {
+    if state.open && !offers(host) {
+        state.close(host);
+    }
+    if !state.open && !state.closing {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let on = state.open;
+    let area = Rect::from_min_max(pos2(lane.right, page.top() + cx.top), page.max);
+    let parts: Vec<(Part, bool)> = host.parts().iter().map(|p| (p.clone(), host.is_on(p))).collect();
+    let foot = if parts.iter().any(|p| !p.1) { FOOT } else { 0.0 };
+    let all = parts.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP;
+    let list = all.min(area.height() - 24.0 - 2.0 * PAD - HEAD - foot);
+    let size = vec2((WIDE + 2.0 * PAD).min(area.width() - 16.0), 2.0 * PAD + HEAD + list + foot);
+    let base = Rect::from_min_size(pos2(area.left() + 6.0, (area.bottom() - 12.0 - size.y).max(area.top() + 8.0).round()), size);
+    let id = Id::unique("home-clothes");
+    let pop = orbiters_ui::popup::popover(&ctx, id, anchor, base, on);
+    if !on && (pop.gone || pop.opacity < 0.02) {
+        state.closing = false;
+        return;
+    }
+    let (mut close, mut switch, mut everything, mut over) = (false, None, false, None);
+    let shown = orbiters_ui::front::area(&ctx, id.with("panel"), Order::Foreground, on).fixed_pos(pop.rect.min).show(&ctx, |ui| {
+        ui.set_min_size(pop.rect.size());
+        ui.multiply_opacity(pop.opacity);
+        ui.interact(pop.rect, id.with("ground"), Sense::click());
+        // The same surface as every other window's.
+        orbiters_ui::paint::shadow(ui.painter(), pop.rect, 22.0, vec2(0.0, 14.0), 34.0, -8.0, theme::black(0.45 * pop.opacity));
+        let pane = orbiters_ui::glass::pane_over(ui.painter(), id.with("glass"), pop.rect, 22.0, theme::surface_strong());
+        pane.outline(ui.painter(), pop.rect, theme::squircle(22.0));
+        let _words = theme::wear(&pane.tokens());
+        let inner = pop.rect.shrink(PAD);
+        let title = Txt::new(tr(TITLE), 17.0).weight(weight::SEMIBOLD).tracking(-0.01);
+        widgets::text_truncated(ui.painter(), pos2(inner.left() + 2.0, inner.top() + 12.0), Align2::LEFT_CENTER, &title, inner.width() - 44.0);
+        let corner = Rect::from_center_size(pos2(inner.right() - 13.0, inner.top() + 12.0), vec2(30.0, 30.0));
+        close = widgets::activated(&IconButton::new(icons::X, mark("Close")).size(30.0, 13.0).id_salt("home-clothes-close").show_at(ui, corner));
+        let rows = Rect::from_min_max(pos2(inner.left(), inner.top() + HEAD), pos2(inner.right(), inner.bottom() - foot));
+        let mut rows_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows).id_salt("home-clothes-rows"));
+        egui::ScrollArea::vertical().id_salt("home-clothes-rows").auto_shrink([false, false]).max_height(rows.height()).show(&mut rows_ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for (i, (part, is_on)) in parts.iter().enumerate() {
+                let (hovered, pressed) = row(ui, id.with(i), i, part, *is_on);
+                if hovered {
+                    over = Some(i);
+                }
+                if pressed {
+                    switch = Some(i);
+                }
+                ui.add_space(ROW_GAP);
+            }
+        });
+        if foot > 0.0 {
+            let line = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 32.0), inner.max);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(line).id_salt("home-clothes-foot"));
+            everything = widgets::activated(&Button::new(tr(ALL)).icon(icons::EYE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-clothes-all").show(&mut ui));
+        }
+    });
+    if on {
+        host.point_at(over.map(|i: usize| &parts[i].0));
+        if let Some(i) = switch {
+            host.switch(Some(&parts[i].0), !parts[i].1);
+            ctx.request_repaint();
+        }
+        if everything {
+            host.switch(None, true);
+            ctx.request_repaint();
+        }
+        close |= ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        close |= ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p) && !anchor.contains(p) && p.x > lane.right));
+    }
+    if close {
+        state.close(host);
+        ctx.request_repaint();
+    }
+}
+
+/// One part: its name and its switch, which the whole row presses. Whether the pointer or the focus is on it, and whether it was
+/// pressed.
+fn row(ui: &mut Ui, id: Id, at: usize, part: &Part, on: bool) -> (bool, bool) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return (false, false);
+    }
+    let ctx = ui.ctx().clone();
+    let name = match part.name.trim() {
+        "" => tr(UNNAMED),
+        name => name,
+    };
+    widgets::note_control(&ctx, name, rect, true);
+    let lit = resp.hovered() || resp.has_focus() || resp.contains_pointer();
+    let hover = anim::toggle(&ctx, id.with("hover"), lit, Spring::SNAPPY).clamp(0.0, 1.0);
+    let there = anim::toggle(&ctx, id.with("on"), on, Spring::SNAPPY).clamp(0.0, 1.0);
+    widgets::frame(ui.painter(), rect, 12.0, theme::mix(theme::surface_soft(), theme::surface_strong(), 0.30 + 0.5 * hover));
+    let switch = Rect::from_center_size(pos2(rect.right() - 12.0 - 24.0, rect.center().y), vec2(48.0, 28.0));
+    let mut is_on = on;
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(switch).id_salt(("home-clothes-switch", at)));
+    let by_switch = widgets::toggle(&mut inside, ("home-clothes", at), &mut is_on);
+    let words = Txt::new(name, 13.5).weight(weight::MEDIUM).color(theme::mix(theme::fg_3(), theme::fg(), there));
+    widgets::text_truncated(ui.painter(), pos2(rect.left() + 16.0, rect.center().y), Align2::LEFT_CENTER, &words, switch.left() - 12.0 - rect.left() - 16.0);
+    let pressed = widgets::activated(&resp) || by_switch;
+    resp.on_hover_cursor(CursorIcon::PointingHand);
+    (lit, pressed)
+}

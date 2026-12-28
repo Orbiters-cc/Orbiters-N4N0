@@ -608,16 +608,16 @@ mod tests {
         s
     }
 
-    /// Equip asks for VRChat's sign-in here and VRChat playing with that very account, not while a 3D picture is taken; each
-    /// refusal says what to do.
+    /// Signed in, Equip asks for VRChat playing with that very account, not while a 3D picture is taken; with the game closed it asks
+    /// for the sign-in. Each refusal says what to do. (Signed out in the game: the test after.)
     #[test]
     fn equip_is_ready_only_with_the_account_that_plays() {
         assert_eq!(ready(&playing()), Ok(()));
         let mut s = playing();
-        s.vrchat_login.allowed = false;
+        (s.vrchat_login.allowed, s.vrchat.running) = (false, false);
         assert_eq!(ready(&s), Err(Why::Gated));
         let mut s = playing();
-        s.vrchat_login.user = None;
+        (s.vrchat_login.user, s.vrchat.running) = (None, false);
         assert_eq!(ready(&s), Err(Why::SignIn));
         let mut s = playing();
         s.vrchat.running = false;

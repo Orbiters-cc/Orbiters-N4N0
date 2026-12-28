@@ -118,12 +118,19 @@ pub struct Now {
 pub struct Tracker {
     kept: Option<Placement>,
     written: Option<Placement>,
+    /// Where it stood before the move that goes on, and when it was last seen to move ([`Tracker::follow_animated`]).
+    stood: Option<Placement>,
+    moved_at: f64,
 }
+
+/// A window that has not moved for this long, in seconds, stands: macOS takes a fifth of a second to maximise one, a step each frame.
+#[cfg(any(target_os = "macos", test))]
+const STANDS_AFTER: f64 = 0.4;
 
 impl Tracker {
     /// Starts from what was put back (or nothing, on a first start).
     pub fn from(placed: Option<Placement>) -> Self {
-        Self { kept: placed, written: placed }
+        Self { kept: placed, written: placed, stood: placed, moved_at: f64::NEG_INFINITY }
     }
 
     /// The window as it is now: kept unless minimised (what it was before stays); a maximised window keeps the rectangle it
@@ -137,6 +144,26 @@ impl Tracker {
         self.kept = Some(Placement { rect, scale, maximized: now.maximized });
     }
 
+    /// [`Tracker::follow`] where the system grows a window to its maximised size step by step: the steps are no place the person left it
+    /// at, so once maximised it keeps where it stood before the first of them. `at`: now, in seconds.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn follow_animated(&mut self, now: Now, at: f64) {
+        let before = self.kept;
+        if now.maximized {
+            if let Some(b) = before.filter(|b| !b.maximized) {
+                self.kept = if at - self.moved_at > STANDS_AFTER { Some(b) } else { self.stood.or(Some(b)) };
+            }
+            return self.follow(now);
+        }
+        self.follow(now);
+        if self.kept != before {
+            if at - self.moved_at > STANDS_AFTER {
+                self.stood = before;
+            }
+            self.moved_at = at;
+        }
+    }
+
     /// What should be written now (it changed since the last write).
     pub fn unwritten(&self) -> Option<Placement> {
         self.kept.filter(|k| Some(*k) != self.written)
@@ -145,6 +172,43 @@ impl Tracker {
     pub fn wrote(&mut self, placement: Placement) {
         self.written = Some(placement);
     }
+}
+
+/// What a Mac says of the window itself: egui knows whether it is maximised only from when it was made (winit's own question changes the
+/// window's style for a moment, which its events do not bear; a titled window that can be resized answers without that).
+#[cfg(target_os = "macos")]
+pub mod mac {
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSView, NSWindow};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static WINDOW: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
+    }
+
+    /// Said once, on the thread that draws.
+    pub fn is(window: &impl HasWindowHandle) {
+        let Ok(RawWindowHandle::AppKit(handle)) = window.window_handle().map(|handle| handle.as_raw()) else { return };
+        // SAFETY: eframe's view, alive while it makes the app, on the main thread.
+        let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+        WINDOW.set(view.window());
+    }
+
+    pub fn maximized() -> bool {
+        WINDOW.with_borrow(|window| window.as_ref().is_some_and(|window| window.isZoomed()))
+    }
+}
+
+/// Whether the window is maximised.
+pub fn maximized(ctx: &egui::Context) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = ctx;
+        mac::maximized()
+    }
+    #[cfg(not(target_os = "macos"))]
+    ctx.input(|i| i.viewport().maximized == Some(true))
 }
 
 /// The file it is kept in.
@@ -335,5 +399,33 @@ mod tests {
         // Restored and moved: kept.
         t.follow(Now { rect: Px::new(300, 200, 1700, 1100), scale: 1.0, maximized: false, minimized: false });
         assert_eq!(t.unwritten(), Some(placed(300, 200, 1400, 900, 1.0, false)));
+    }
+
+    /// A Mac maximises a window in steps, each of which is seen: it comes back maximised, and from that to where it stood before them.
+    #[test]
+    fn the_steps_to_maximised_are_not_where_it_was_left() {
+        let at = |l, t, r, b, maximized| Now { rect: Px::new(l, t, r, b), scale: 2.0, maximized, minimized: false };
+        let left = placed(95, 49, 1280, 820, 2.0, false);
+        // (Put back on start, or moved there by hand a while ago.)
+        for mut t in [Tracker::from(Some(left)), {
+            let mut t = Tracker::from(None);
+            t.follow_animated(at(300, 60, 1500, 880, false), 1.0);
+            t.follow_animated(at(95, 49, 1375, 869, false), 1.1);
+            t
+        }] {
+            t.follow_animated(at(95, 49, 1375, 869, false), 5.0);
+            t.follow_animated(at(60, 43, 1410, 870, false), 9.0);
+            t.follow_animated(at(10, 35, 1460, 871, false), 9.1);
+            for seen in [9.2, 9.3, 30.0] {
+                t.follow_animated(at(0, 33, 1470, 871, true), seen);
+                assert_eq!(t.unwritten(), Some(Placement { maximized: true, ..left }));
+            }
+            // Given back its size, in steps too, then moved by hand.
+            t.follow_animated(at(50, 40, 1420, 870, false), 31.0);
+            t.follow_animated(at(95, 49, 1375, 869, false), 31.2);
+            assert_eq!(t.kept, Some(left));
+            t.follow_animated(at(120, 49, 1400, 869, false), 40.0);
+            assert_eq!(t.kept, Some(placed(120, 49, 1280, 820, 2.0, false)));
+        }
     }
 }

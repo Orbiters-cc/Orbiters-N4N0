@@ -186,6 +186,8 @@ impl App {
         #[cfg(not(windows))]
         {
             app.place = crate::window_place::Tracker::from(crate::window_place::load());
+            #[cfg(target_os = "macos")]
+            crate::window_place::mac::is(cc);
         }
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
@@ -965,7 +967,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
             if bar.double_clicked() {
-                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                let maximized = crate::window_place::maximized(&ctx);
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
             }
         }
@@ -1092,7 +1094,7 @@ impl App {
                 match i {
                     0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
                     1 => {
-                        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        let maximized = crate::window_place::maximized(&ctx);
                         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
                     }
                     // The window process ends; the tray service keeps running (and frees the window's memory).
@@ -1988,7 +1990,7 @@ fn dev_chip(ui: &mut Ui, left_center: egui::Pos2, id: Id) -> Rect {
 /// Invisible borders that resize the frameless window.
 fn resize_handles(ui: &mut Ui, full: Rect) {
     let ctx = ui.ctx().clone();
-    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+    if crate::window_place::maximized(&ctx) {
         return;
     }
     let e = 5.0;
@@ -2427,15 +2429,19 @@ impl App {
         #[cfg(not(windows))]
         {
             // Points on a Mac: what its windows are placed in.
-            let (outer, maximized, minimized, scale) = ctx.input(|i| {
+            let (outer, minimized, scale) = ctx.input(|i| {
                 let vp = i.viewport();
                 // Wayland tells no window where it is: its size alone is kept, and the desktop places it.
                 let rect = if cfg!(target_os = "linux") { vp.outer_rect.or_else(|| Some(Rect::from_min_size(pos2(0.0, 0.0), i.viewport_rect().size()))) } else { vp.outer_rect };
-                (rect, vp.maximized == Some(true), vp.minimized == Some(true), i.pixels_per_point())
+                (rect, vp.minimized == Some(true), i.pixels_per_point())
             });
             if let Some(r) = outer {
                 let rect = crate::window_place::Px::new(r.left() as i32, r.top() as i32, r.right() as i32, r.bottom() as i32);
-                self.place.follow(crate::window_place::Now { rect, scale, maximized, minimized });
+                let now = crate::window_place::Now { rect, scale, maximized: crate::window_place::maximized(ctx), minimized };
+                #[cfg(target_os = "macos")]
+                self.place.follow_animated(now, ctx.input(|i| i.time));
+                #[cfg(not(target_os = "macos"))]
+                self.place.follow(now);
             }
         }
         self.write_place(closing);

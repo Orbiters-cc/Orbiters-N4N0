@@ -444,7 +444,7 @@ pub enum SignedAs {
 orbiters_core::parts!(N4n0Status {
     plain: [
         avatar_id, prop_sync, without_drone, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
-        bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, player_open, player_manual_open, player_light, hand, around, screen_open, desktop_mode, menu_request, menu_source, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
+        bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, player_designs, player_open, player_manual_open, player_light, hand, around, screen_open, desktop_mode, menu_request, menu_source, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
         can_drop, card, tracking, tracking_note, suggestion, versions, keys, world_video, photo_note, invite, qr, feedback, input_params, mirror,
         account_epoch, signed_as, conversation,
     ],

@@ -5778,7 +5778,7 @@ pub(super) fn b1235_player_shots(out: &Path) -> anyhow::Result<()> {
         let tag = lang.tag();
         let [bw, bh] = hc::PX;
         let bar = Shows { position_s: 74.0, duration_s: 212.0, playing: true, mine: true, volume: 0.6, can_smaller: true, can_larger: true, quality: "720p".into(), ..Default::default() };
-        for (name, shows) in [("bar", bar.clone()), ("bar-reposition", Shows { pointed: Some(ControlAt::Reposition), ..bar.clone() }), ("bar-sound", Shows { pointed: Some(ControlAt::Volume), pressed: true, ..bar.clone() })] {
+        for (name, shows) in [("bar", bar.clone()), ("bar-reposition", Shows { pointed: Some(ControlAt::Reposition), ..bar.clone() }), ("bar-designs", Shows { designs: true, pointed: Some(ControlAt::Design), ..bar.clone() }), ("bar-sound", Shows { pointed: Some(ControlAt::Volume), pressed: true, ..bar.clone() })] {
             let mut canvas = Canvas::new(bw, bh);
             for _ in 0..2 {
                 canvas.paint(0.0, |p| hc::paint(p, &shows));

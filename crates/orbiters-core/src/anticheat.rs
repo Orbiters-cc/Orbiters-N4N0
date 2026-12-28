@@ -149,18 +149,17 @@ impl Following {
 pub fn kind_of(words: &str) -> Kind {
     let w = words.to_lowercase();
     let has = |any: &[&str]| any.iter().any(|s| w.contains(s));
-    // i18n: not shown (Easy Anti-Cheat's own words, matched)
-    if has(&["1072", "reboot"]) && !has(&["already running"]) {
+    if has(&["1072", "reboot"]) && !has(&["already running"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
         Kind::Restart
-    } else if has(&["unload timeout", "createfile failed with 32"]) {
+    } else if has(&["unload timeout", "createfile failed with 32"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
         Kind::Unloading
-    } else if has(&["already running", "instances reached"]) {
+    } else if has(&["already running", "instances reached"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
         Kind::AnotherGame
-    } else if has(&["cancelled", "canceled"]) {
+    } else if has(&["cancelled", "canceled"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
         Kind::Cancelled
-    } else if has(&["distribution network", "dns", "curl", "connection failed", "network error", "http response"]) {
+    } else if has(&["distribution network", "dns", "curl", "connection failed", "network error", "http response"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
         Kind::Connection
-    } else if has(&["service", "anti-cheat module", "module initialization", "catalogue", "certificate", "driver handle", "not installed", "createfile", "configuration"]) {
+    } else if has(&["service", "anti-cheat module", "module initialization", "catalogue", "certificate", "driver handle", "not installed", "createfile", "configuration"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
         Kind::Repair
     } else {
         Kind::Refused
@@ -171,9 +170,9 @@ pub fn kind_of(words: &str) -> Kind {
 pub fn read_log(text: &str) -> Option<Logged> {
     let mut found: Option<Logged> = None;
     for line in text.lines() {
-        if let Some((_, at)) = line.split_once("Log file open, ") {
+        if let Some((_, at)) = line.split_once("Log file open, ") { // i18n: not shown (Easy Anti-Cheat's own words, matched)
             found = opened_at(at).map(|opened| Logged { opened, finished: None });
-        } else if let (Some(l), Some((_, rest))) = (found.as_mut(), line.split_once("Launcher finished with: ")) {
+        } else if let (Some(l), Some((_, rest))) = (found.as_mut(), line.split_once("Launcher finished with: ")) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
             // `206, 'EAC unload timeout'.`
             if let Some((code, words)) = rest.split_once(',') {
                 if let Ok(code) = code.trim().parse() {
@@ -250,7 +249,7 @@ mod here {
     pub fn driver() -> Driver {
         // Marked for deletion: `DeleteFlag` in its key.
         let (mut flag, mut size) = (0u32, 4u32);
-        let key = HSTRING::from(format!(r"SYSTEM\CurrentControlSet\Services\{DRIVER}"));
+        let key = HSTRING::from(format!(r"SYSTEM\CurrentControlSet\Services\{DRIVER}")); // i18n: not shown (a system name)
         // SAFETY: one DWORD and its size are passed; the names live for the call.
         let marked = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &key, &HSTRING::from("DeleteFlag"), RRF_RT_REG_DWORD, None, Some(std::ptr::addr_of_mut!(flag).cast()), Some(&mut size)) }.is_ok() && flag != 0; // i18n: not shown (a registry value name)
         let name: Vec<u16> = DRIVER.encode_utf16().chain([0]).collect();
@@ -279,7 +278,7 @@ mod here {
 
     /// The newest log of VRChat's launcher, in the person's own profile.
     pub fn log() -> Option<Logged> {
-        let folder = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("EasyAntiCheat").join(PRODUCT);
+        let folder = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("EasyAntiCheat").join(PRODUCT); // i18n: not shown (a system name)
         // One folder for each release VRChat made of its protection.
         let newest = std::fs::read_dir(folder)
             .ok()?

@@ -6,6 +6,7 @@
 use super::*;
 use orbiters_core::anticheat::{self, Failure, Following, Kind, Look, Said};
 use orbiters_core::launcher::StartHeld;
+use orbiters_core::vrchat_api::through::carry;
 
 #[cfg(not(test))]
 const EACH: Duration = Duration::from_secs(1);

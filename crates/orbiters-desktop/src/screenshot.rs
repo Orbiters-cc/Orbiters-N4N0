@@ -71,6 +71,7 @@ mod avatar_gun;
 mod usage_live;
 mod b1252_figure;
 mod b1252_home;
+mod b1260_quick;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -3773,6 +3774,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1252_figure::append(&mut scenarios);
     // Batch 1253: Play in VR on a Mac.
     mac_b1253_vr::append(&mut scenarios);
+    // Batch 1260: small things that were in the way.
+    b1260_quick::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4145,6 +4148,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1234_rows::stage(&ctx, &mut app, sc, f, t);
         b1237_automation::stage(&ctx, &mut app, sc, f);
         b1239_play::stage(&ctx, &mut app, sc, f);
+        b1260_quick::stage(&ctx, &mut app, sc, f);
         b1246_automations::stage(&ctx, &mut app, sc, f);
         b1239_toasts::stage(&ctx, &mut app, sc.name, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);

@@ -2814,3 +2814,76 @@ fn once_sent_it_says_so_and_the_next_starts_anew() {
     assert_eq!(h.state.feedback_mut().text(), "");
     assert!(h.texts().contains("Everybody can read it in the Idea Box, with your name."));
 }
+
+/// Under the avatar's feet, for the two animations that have it: a pad to draw on, whose drawing the avatar takes once the hand
+/// rests, with undo, clear and its own drawing again; and a model from a file, or the shark. All of it with the keyboard too.
+#[test]
+fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
+    use crate::home_character::own::tests as files;
+    widgets::watch_controls();
+    let mut h = Harness::new();
+    let there = |h: &Harness, label: &str| widgets::control(&h.ctx, label);
+    let key = |key, modifiers, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    let strokes = |h: &Harness| h.state.character.own().strokes().clone();
+    h.state.standing = Some((figure::place(Rect::from_min_size(Pos2::ZERO, vec2(1048.0, 780.0)), false).unwrap(), 1.0));
+    h.state.character.stand_in(|_, _| {}, "first-sip");
+    h.settle();
+    assert!(there(&h, figure::CHANGE).is_some() && there(&h, own::DRAW).is_none() && there(&h, own::MODEL).is_none());
+    h.state.character.stand_in(|_, _| {}, "hello-in-there");
+    h.settle();
+    press_on(&mut h, own::DRAW);
+    let pad = there(&h, "What it draws on the glass").expect("the pad").0;
+    assert!(pad.width() > 200.0 && (pad.width() - pad.height()).abs() < 1.0 && pad.bottom() < 780.0, "{pad:?}");
+    assert!(!there(&h, own::BUILT_IN).unwrap().1);
+    // A stroke with the mouse: the avatar has it once the hand rests, not before.
+    h.press(pad.center() - vec2(60.0, 0.0));
+    for i in 1..=12 {
+        h.frame(vec![Event::PointerMoved(pad.center() + vec2(-60.0 + 10.0 * i as f32, 4.0 * i as f32))]);
+    }
+    h.release(pad.center() + vec2(60.0, 48.0));
+    assert!(strokes(&h).is_empty());
+    h.settle();
+    let drawn = strokes(&h);
+    assert!(drawn.len() == 1 && drawn[0].len() > 9 && drawn[0][0][0] < 0.35 && drawn[0].last().unwrap()[0] > 0.65, "{drawn:?}");
+    // One with the arrow keys: Space sets the pen down and lifts it.
+    h.ctx.memory_mut(|m| m.request_focus(own::pad_id()));
+    h.frame(vec![]);
+    h.frame(vec![key(Key::Space, Modifiers::NONE, true), Event::Text(" ".into())]);
+    h.frame(vec![key(Key::Space, Modifiers::NONE, false), key(Key::ArrowRight, Modifiers::NONE, true)]);
+    (0..30).for_each(|_| h.frame(vec![]));
+    h.frame(vec![key(Key::ArrowRight, Modifiers::NONE, false), key(Key::Space, Modifiers::NONE, true)]);
+    h.settle();
+    let two = strokes(&h);
+    assert!(two.len() == 2 && two[1].len() > 9 && two[1][0] == [0.5, 0.5] && two[1].last().unwrap()[0] > 0.6, "{two:?}");
+    // Undone; cleared, the avatar keeps what it has; its own again.
+    h.frame(vec![key(Key::Z, Modifiers::COMMAND, true)]);
+    h.settle();
+    assert_eq!(strokes(&h), drawn);
+    press_on(&mut h, "Clear");
+    assert_eq!(strokes(&h), drawn);
+    press_on(&mut h, own::BUILT_IN);
+    assert!(strokes(&h).is_empty() && h.state.own.is_open());
+    h.frame(vec![key(Key::Escape, Modifiers::NONE, true)]);
+    h.settle();
+    assert!(!h.state.own.is_open() && there(&h, own::BUILT_IN).is_none() && h.page() == Page::Home);
+    // Another animation: the other panel, which goes with it.
+    h.state.character.stand_in(|_, _| {}, "best-friend");
+    h.settle();
+    press_on(&mut h, own::MODEL);
+    assert!(there(&h, own::YOURS).is_some_and(|c| c.1) && there(&h, own::SHARK).is_none());
+    let dir = files::folder("page");
+    let ctx = h.ctx.clone();
+    for (path, holds) in [(dir.join("none.glb"), None), (files::model(&dir), Some("Teddy.obj"))] {
+        h.state.character.bring(&ctx, path);
+        frames_until(&mut h, "the file is read", |h| h.state.character.own().coming().is_none());
+        h.settle();
+        assert_eq!((h.state.character.own().friend(), h.state.character.own().why_not().is_some()), (holds, holds.is_none()));
+        assert_eq!(h.texts().contains("could not be opened"), holds.is_none());
+    }
+    press_on(&mut h, own::SHARK);
+    assert_eq!(h.state.character.own().friend(), None);
+    h.state.character.stand_in(|_, _| {}, "first-sip");
+    h.settle();
+    assert!(!h.state.own.is_open() && there(&h, own::YOURS).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

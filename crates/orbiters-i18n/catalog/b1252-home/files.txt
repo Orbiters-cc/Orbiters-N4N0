@@ -2,6 +2,7 @@
 # switch for it (pages/appearance.rs is another area's; its new texts are here).
 crates/orbiters-desktop/src/pages/home/wearing.rs
 crates/orbiters-desktop/src/pages/home/figure.rs
+crates/orbiters-desktop/src/pages/home/own.rs
 crates/orbiters-desktop/src/controller/wearing.rs
 crates/orbiters-desktop/src/home_character/mod.rs
 crates/orbiters-desktop/src/home_character/view.rs

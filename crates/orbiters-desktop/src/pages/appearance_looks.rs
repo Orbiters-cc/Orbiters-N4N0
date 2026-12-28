@@ -3,7 +3,7 @@
 
 use super::appearance::{choice, grid, heading, hue_bar, ink_on, named, strip, strip_color};
 use egui::{pos2, vec2, Align2, Color32, Painter, Rect, Sense, Stroke, StrokeKind, Ui};
-use orbiters_core::appearance::{AppearanceSettings, Corners, Fill, WindowTheme, RETRO_COLOR};
+use orbiters_core::appearance::{AppearanceSettings, Corners, Fill, GlassLook, WindowTheme, RETRO_COLOR};
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::look::{self, Oklch};
 use orbiters_ui::looks;
@@ -16,6 +16,7 @@ pub const THEME: &str = mark("Theme");
 pub const CORNERS: &str = mark("Corners");
 pub const FRAMES: &str = mark("Windows and side panels");
 pub const ELEMENTS: &str = mark("Cards, buttons and fields");
+pub const GLASS: &str = mark("Glass");
 pub const RETRO: &str = mark("Retro's color");
 pub const ANY_COLOR: &str = mark("Any color");
 pub const SIZE_ABOUT: &str = mark("Retro has its own letters. How large everything is stays your choice.");
@@ -26,6 +27,7 @@ pub const THEME_ABOUT: &str = mark("Normal, with corners and surfaces to choose,
 pub const CORNERS_ABOUT: &str = mark("Of everything with corners: windows, cards, buttons, pictures.");
 pub const FRAMES_ABOUT: &str = mark("What opens over a page, your friends list, Automation's elements and a Unity project's panel.");
 pub const ELEMENTS_ABOUT: &str = mark("What lies on the pages and in the windows.");
+pub const GLASS_ABOUT: &str = mark("How Glass looks. What is Translucent has the same blur and colors. Text stays readable whatever you pick.");
 pub const RETRO_ABOUT: &str = mark("Everything is drawn in it. One too dark to read is drawn a little lighter.");
 pub const PICTURES_ABOUT: &str = mark("Drawn in that one color too, or as they are.");
 
@@ -43,7 +45,7 @@ const TILE: f32 = ART + 30.0;
 /// The scene the surfaces are shown over, in the colours it was made in.
 #[derive(Default)]
 pub struct State {
-    scene: Option<(u32, Scene)>,
+    scene: Option<((u32, GlassLook), Scene)>,
     /// The hue held on Retro's strip (greys have none).
     hue: Option<f32>,
     /// Its colour as typed, until it is one or left.
@@ -109,7 +111,9 @@ pub fn theme_card(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) ->
     ui.add_space(12.0);
     widgets::separator(ui);
 
-    let drawn_in = theme::generation();
+    // (What was moved in this frame is taken up in the tiles at once, and in the window from the next one.)
+    orbiters_ui::glass::tune(crate::appearance::glass(a));
+    let drawn_in = (theme::generation(), a.glass);
     if state.scene.as_ref().is_none_or(|(of, _)| *of != drawn_in) {
         state.scene = Some((drawn_in, Scene::new(ui.ctx(), theme::accent())));
     }
@@ -144,6 +148,11 @@ pub fn theme_card(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) ->
         a.elements = Some(elements);
         changed = true;
     }
+    if a.has_glass() {
+        ui.add_space(12.0);
+        widgets::separator(ui);
+        changed |= glass_rows(ui, &mut a.glass);
+    }
     // Where it is not what it gives, why.
     let through = |f: Fill| matches!(f, Fill::Translucent | Fill::Glass);
     if (through(a.frames()) || through(a.elements())) && !surface::shines_through(ui.ctx()) {
@@ -152,6 +161,49 @@ pub fn theme_card(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) ->
         ui.label(Txt::new(tr(why), 12.5).color(theme::fg_3()).job(ui.available_width()));
     }
     changed
+}
+
+/// The glass's own controls: the tiles above show it as it is moved, and so does the window.
+const SLIDERS: [(&str, &str, &str); 5] = [
+    ("appearance-glass-blur", BLUR, mark("How blurred what is behind it is.")),
+    ("appearance-glass-refraction", REFRACTION, mark("How far its edge bends what is behind it.")),
+    ("appearance-glass-light", EDGE_LIGHT, mark("How bright the line around it is.")),
+    ("appearance-glass-tint", TINT, mark("How much of the surfaces' own color is in it.")),
+    ("appearance-glass-saturation", SATURATION, mark("How strongly the colors behind it come through.")),
+];
+const BLUR: &str = mark("Blur strength");
+const REFRACTION: &str = mark("Refraction");
+const EDGE_LIGHT: &str = mark("Edge light");
+const TINT: &str = mark("Glass tint");
+const SATURATION: &str = mark("Saturation");
+/// What the settings' search knows of them.
+pub const GLASS_ROWS: &[&str] = &[BLUR, REFRACTION, EDGE_LIGHT, TINT, SATURATION];
+pub const GLASS_RESET: &str = mark("Reset the glass");
+
+fn glass_rows(ui: &mut Ui, glass: &mut GlassLook) -> bool {
+    let mut now = glass.bounded();
+    let was = now;
+    let usual = now == GlassLook::USUAL;
+    let label = tr(GLASS_RESET);
+    let mut reset = false;
+    widgets::field(ui, tr(GLASS), Some(tr(GLASS_ABOUT)), 200.0, |ui| {
+        reset = widgets::Button::new(label).icon(icons::ARROW_COUNTER_CLOCKWISE).size(widgets::Size::Sm).enabled(!usual).show(ui).clicked();
+    });
+    let values = [&mut now.blur, &mut now.refraction, &mut now.edge_light, &mut now.tint, &mut now.saturation];
+    for (i, ((key, name, about), value)) in SLIDERS.into_iter().zip(values).enumerate() {
+        let range = if i == 0 { f32::from(GlassLook::LEAST_BLUR)..=f32::from(GlassLook::MOST_BLUR) } else { 0.0..=f32::from(GlassLook::MOST) };
+        widgets::field(ui, tr(name), Some(tr(about)), 284.0, |ui| {
+            let mut percent = f32::from(*value);
+            if widgets::slider(ui, key, &mut percent, range, 5.0, |v| format!("{v:.0} %")) {
+                *value = percent.round() as u8;
+            }
+        });
+    }
+    if reset {
+        now = GlassLook::USUAL;
+    }
+    *glass = now;
+    now != was
 }
 
 fn art(tile: Rect) -> Rect {
@@ -336,6 +388,11 @@ fn retro_rows(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) -> boo
 /// What the settings' search says of the usual theme's choices while Retro is on.
 pub fn needs_normal(s: &crate::state::Snapshot) -> Option<&'static str> {
     (s.settings.appearance.theme() != WindowTheme::Normal).then_some(mark("Shown with the Normal theme"))
+}
+
+/// And of the glass's own controls while nothing is of glass.
+pub fn needs_glass(s: &crate::state::Snapshot) -> Option<&'static str> {
+    (!s.settings.appearance.has_glass()).then_some(mark("Shown while something is made of Glass"))
 }
 
 /// Of the colours, the font and the background while Retro is on: the window has its own then, but the panels beside VRChat's menus are

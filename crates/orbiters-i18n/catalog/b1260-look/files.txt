@@ -1,0 +1,2 @@
+# Batch 1260: what glass is like, in Settings, Appearance (pages/appearance_looks.rs, covered by b1247-looks) and its words for the
+# search (pages/settings_registry.rs, covered by r21-settings).

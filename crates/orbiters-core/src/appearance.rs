@@ -179,6 +179,46 @@ pub struct AppearanceSettings {
     pub elements: Option<Fill>,
     /// Of the windows over a page, the friends at the right, the automation elements at the left, a project's side.
     pub frames: Option<Fill>,
+    /// What glass is like, where one of the two is of it (batch 1260).
+    pub glass: GlassLook,
+}
+
+/// What glass is like, each in percent of what it is by itself ([`GlassLook::USUAL`]). Words are readable on it whatever is chosen
+/// (`orbiters_ui::glass` holds its brightness).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlassLook {
+    /// How blurred what is behind is.
+    pub blur: u8,
+    /// How far its edge bends what is behind.
+    pub refraction: u8,
+    /// The light on its edge.
+    pub edge_light: u8,
+    /// How much of the surfaces' own colour is in it.
+    pub tint: u8,
+    /// How strongly the colours behind come through.
+    pub saturation: u8,
+}
+
+impl GlassLook {
+    /// As the app is drawn.
+    pub const USUAL: GlassLook = GlassLook { blur: 100, refraction: 100, edge_light: 100, tint: 100, saturation: 100 };
+    /// The least blur: what is behind is never as sharp as the words over it.
+    pub const LEAST_BLUR: u8 = 20;
+    pub const MOST: u8 = 200;
+    pub const MOST_BLUR: u8 = 150;
+
+    /// Its values in their ranges (a hand-edited file's included).
+    pub fn bounded(self) -> Self {
+        let most = |v: u8| v.min(Self::MOST);
+        Self { blur: self.blur.clamp(Self::LEAST_BLUR, Self::MOST_BLUR), refraction: most(self.refraction), edge_light: most(self.edge_light), tint: most(self.tint), saturation: most(self.saturation) }
+    }
+}
+
+impl Default for GlassLook {
+    fn default() -> Self {
+        Self::USUAL
+    }
 }
 
 /// A blur over the person's own picture or video.
@@ -302,6 +342,7 @@ impl Default for AppearanceSettings {
             corners: None,
             elements: None,
             frames: None,
+            glass: GlassLook::USUAL,
         }
     }
 }
@@ -331,10 +372,15 @@ impl AppearanceSettings {
         self.frames.unwrap_or(Fill::FRAMES)
     }
 
+    /// Something is drawn of glass.
+    pub fn has_glass(&self) -> bool {
+        self.theme() == WindowTheme::Normal && (self.elements() == Fill::Glass || self.frames() == Fill::Glass)
+    }
+
     /// Orbiters' own look, whatever the switches about motion say.
     pub fn is_orbiters(&self) -> bool {
         let d = Self::default();
-        let drawn = |a: &Self| (a.theme(), a.corners(), a.elements(), a.frames());
+        let drawn = |a: &Self| (a.theme(), a.corners(), a.elements(), a.frames(), a.glass);
         drawn(self) == drawn(&d)
             && self.tint == d.tint && self.accent == d.accent && self.font == d.font && self.size == d.size && self.background == d.background && self.background_colors == d.background_colors
     }
@@ -465,6 +511,13 @@ mod tests {
         // Glass chosen by hand is Orbiters' look all the same.
         assert!(AppearanceSettings { frames: Some(Fill::Glass), ..Default::default() }.is_orbiters());
         assert!(!AppearanceSettings { frames: Some(Fill::Plain), ..Default::default() }.is_orbiters());
+        // What glass is like: as ever for who has none of it in their file, held in its range, and gone with a reset.
+        assert_eq!(a.glass, GlassLook::USUAL);
+        let (mut mine, _) = read(r#"{ "appearance": { "frames": "glass", "glass": { "blur": 3, "refraction": 250 } } }"#);
+        assert_eq!(mine.appearance.glass.bounded(), GlassLook { blur: GlassLook::LEAST_BLUR, refraction: GlassLook::MOST, ..GlassLook::USUAL });
+        assert!(mine.appearance.has_glass() && !mine.appearance.is_orbiters());
+        mine.appearance.reset();
+        assert!(mine.appearance.is_orbiters());
     }
 
     #[test]

@@ -149,13 +149,13 @@ pub(super) fn choice(ui: &mut Ui, key: &'static str, n: usize, rect: Rect, radiu
     let over = anim::toggle(&ctx, id.with("over"), resp.hovered(), Spring::SNAPPY);
     let p = ui.painter();
     if over > 0.01 && on < 0.99 {
-        p.rect_stroke(rect.expand(2.0), theme::radius(radius + 2.0), Stroke::new(1.5, theme::white(0.22 * over * (1.0 - on))), StrokeKind::Middle);
+        p.rect_stroke(rect.expand(2.0), theme::radius(orbiters_ui::looks::radius_around(radius, 2.0)), Stroke::new(1.5, theme::white(0.22 * over * (1.0 - on))), StrokeKind::Middle);
     }
     if on > 0.01 {
-        p.rect_stroke(rect.expand(3.0), theme::radius(radius + 3.0), Stroke::new(2.0, theme::alpha(theme::accent(), on)), StrokeKind::Middle);
+        p.rect_stroke(rect.expand(3.0), theme::radius(orbiters_ui::looks::radius_around(radius, 3.0)), Stroke::new(2.0, theme::alpha(theme::accent(), on)), StrokeKind::Middle);
     }
     if resp.has_focus() {
-        p.rect_stroke(rect.expand(6.0), theme::radius(radius + 6.0), Stroke::new(2.0, theme::fg()), StrokeKind::Middle);
+        p.rect_stroke(rect.expand(6.0), theme::radius(orbiters_ui::looks::radius_around(radius, 6.0)), Stroke::new(2.0, theme::fg()), StrokeKind::Middle);
     }
     let pressed = widgets::activated(&resp);
     (resp, pressed && !chosen)
@@ -720,7 +720,7 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
             match &thumb {
                 Some(t) => {
                     orbiters_ui::retro::keep(p, art.expand(1.0));
-                    paint::squircle_texture(p, art, [14.0; 4], t.id(), super::launcher::cover_uv(t.size_vec2(), art.size()), Color32::WHITE);
+                    paint::squircle_texture(p, art, [theme::squircle(14.0); 4], t.id(), super::launcher::cover_uv(t.size_vec2(), art.size()), Color32::WHITE);
                 }
                 None if keeping => orbiters_ui::feedback::spinner(p, art.center(), 10.0, 2.2, theme::fg_3()),
                 None => {

@@ -1,0 +1,15 @@
+{
+  "Glass": "Glas",
+  "How Glass looks. What is Translucent has the same blur and colors. Text stays readable whatever you pick.": "So sieht Glas aus. Was durchscheinend ist, hat dieselbe Unschärfe und dieselben Farben. Text bleibt lesbar, egal was du einstellst.",
+  "How blurred what is behind it is.": "Wie unscharf das ist, was dahinter liegt.",
+  "Refraction": "Lichtbrechung",
+  "How far its edge bends what is behind it.": "Wie stark der Rand das bricht, was dahinter liegt.",
+  "Edge light": "Kantenlicht",
+  "How bright the line around it is.": "Wie hell die Linie ringsum ist.",
+  "Glass tint": "Glastönung",
+  "How much of the surfaces' own color is in it.": "Wie viel von der eigenen Farbe der Flächen darin ist.",
+  "How strongly the colors behind it come through.": "Wie kräftig die Farben dahinter durchscheinen.",
+  "Reset the glass": "Glas zurücksetzen",
+  "Shown while something is made of Glass": "Wird angezeigt, solange etwas aus Glas ist",
+  "glass blur refraction edge light border tint saturation transparent strength": "glas unschärfe lichtbrechung kantenlicht rand tönung sättigung transparent stärke"
+}

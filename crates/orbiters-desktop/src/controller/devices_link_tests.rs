@@ -596,3 +596,57 @@ fn the_avatar_worn_comes_from_the_computer_with_its_project_while_projects_are_s
     }
     assert_eq!(theirs.asked.load(Ordering::SeqCst), asked, "a removed computer is told nothing");
 }
+
+/// The real Home of one computer and the real link of both: the avatar only the other one has a project of stands there, is kept, and is
+/// there with the other one gone. With sharing off it never comes.
+#[test]
+fn home_shows_the_avatar_of_the_other_computer() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let (theirs, ..) = packed_avatar("home");
+    shelf_of(&a, &Arc::new(Shelf::default()));
+    shelf_of(&b, &Arc::new(theirs));
+    let dir = orbiters_core::paths::local_data_root().join(format!("link-e2e-home-{}", uuid::Uuid::new_v4()));
+    let ctx = egui::Context::default();
+    // As the window's frame does it.
+    let frame = |a: &Dev, home: &mut crate::home_character::Host| {
+        let mut snap = (*a.ctl.view()).clone();
+        snap.public_avatars.wears = Some(crate::parts::public_avatars::Wears { user: None, avatar: AVATAR.into() });
+        home.follow(&ctx, &snap, |_| {});
+        for command in home.asks() {
+            a.ctl.devices_command(crate::devices::Command { generation: snap.devices.generation, action: Action::Avatar(command) });
+        }
+        crate::home_character::elsewhere::computer(&snap).map(str::to_string)
+    };
+    let home = std::cell::RefCell::new(crate::home_character::Host::alone(&dir));
+    b.ctl.update(|s| s.settings.devices.share_projects = false);
+    link_on(&a);
+    link_on(&b);
+    until(&mut a, &mut b, "this one asks", |a, _| {
+        frame(a, &mut home.borrow_mut());
+        a.ctl.view().devices.avatar.as_ref().is_some_and(|v| v.stage == orbiters_avatar_link::Stage::Nowhere)
+    });
+    assert_eq!(home.borrow().came(), None, "not shared there");
+
+    b.ctl.update(|s| s.settings.devices.share_projects = true);
+    let named = std::cell::Cell::new(false);
+    until(&mut a, &mut b, "it stands there, sharp", |a, _| {
+        named.set(named.get() | frame(a, &mut home.borrow_mut()).is_some());
+        home.borrow().came() == Some(true)
+    });
+    assert!(named.get(), "the computer it comes from has its name");
+    until(&mut a, &mut b, "the link knows that it is kept", |a, _| {
+        frame(a, &mut home.borrow_mut());
+        a.ctl.view().devices.avatar.as_ref().is_some_and(|v| v.stage == orbiters_avatar_link::Stage::Kept)
+    });
+    // The other one is gone, and this app was started again.
+    drop(b);
+    let mut home = crate::home_character::Host::alone(&dir);
+    let start = Instant::now();
+    while home.came() != Some(true) {
+        assert!(start.elapsed() < Duration::from_secs(10), "it is not there without the other");
+        frame(&a, &mut home);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -22,7 +22,7 @@
   "Show every part": "Show every fluffy bit",
   "A part without a name": "A bit with no name",
   "Coming from {computer}…": "Padding over from {computer}…",
-  "It couldn't be brought from {computer}. Try again": "Couldn't fetch it from {computer}. Try again",
+  "It couldn't be brought from {computer}.": "Couldn't fetch it from {computer}.",
   "Update N4N0 here to see it.": "Update N4N0 here to see your fluff.",
   "Update N4N0 on {computer} to see it here.": "Update N4N0 on {computer} to see your fluff here.",
   "{computer} couldn't read its Unity project.": "{computer} couldn't sniff out its Unity den.",

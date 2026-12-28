@@ -12,13 +12,15 @@ use orbiters_character::made_up::{character, dressed, Build};
 use std::sync::Arc;
 
 /// The avatar of the other computer's project, and what is said of it.
-const ELSEWHERE: [(&str, Line); 6] = [
+const ELSEWHERE: [(&str, Line); 8] = [
     ("b1260-elsewhere-coming", Line::Coming),
     ("b1260-elsewhere-playing", Line::Playing),
     ("b1260-elsewhere-update-there", Line::UpdateThere),
     ("b1260-elsewhere-update-here", Line::UpdateHere),
     ("b1260-elsewhere-unreadable", Line::Unreadable),
     ("b1260-elsewhere-not", Line::Not),
+    ("b1260-elsewhere-long-coming", Line::Coming),
+    ("b1260-elsewhere-long-not", Line::Not),
 ];
 
 const SCENES: [&str; 11] = ["b1260-resting", "b1260-resting-first", "b1260-reading", "b1260-nowhere", "b1260-which-project", "b1260-which-avatar", "b1260-customize", "b1260-customize-light", "b1260-customize-retro", "b1260-stares", "b1260-cross-eyed"];
@@ -92,7 +94,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     for name in SCENES.into_iter().chain(ELSEWHERE.map(|e| e.0)) {
         let mut snapshot = home.clone();
         if name.starts_with("b1260-elsewhere") {
-            comes_from(&mut snapshot, "Desk upstairs");
+            comes_from(&mut snapshot, if name.contains("-long-") { "The very old computer under the stairs that nobody dares to turn off" } else { "Desk upstairs" });
         }
         // (It looks at the mouse only where it moves.)
         snapshot.settings.reduce_motion &= !with_mouse(name);

@@ -22,7 +22,7 @@
   "Show every part": "Mostrar todas las partes",
   "A part without a name": "Una parte sin nombre",
   "Coming from {computer}…": "Llega desde {computer}…",
-  "It couldn't be brought from {computer}. Try again": "No se pudo traer desde {computer}. Reintentar",
+  "It couldn't be brought from {computer}.": "No se pudo traer desde {computer}.",
   "Update N4N0 here to see it.": "Actualiza N4N0 aquí para verlo.",
   "Update N4N0 on {computer} to see it here.": "Actualiza N4N0 en {computer} para verlo aquí.",
   "{computer} couldn't read its Unity project.": "{computer} no pudo leer su proyecto de Unity.",

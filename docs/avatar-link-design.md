@@ -257,13 +257,14 @@ What a person sees. One line, where Home already says "Getting it ready for Home
 | Older app there | "Update N4N0 on {computer} to see it here." |
 | Newer app there | "Update N4N0 here to see it." |
 | Its project could not be read there | "{computer} couldn't read its Unity project." |
-| Broken, too large, stopped too often | "It couldn't be brought from {computer}. Try again" (a button) |
+| Broken, too large, stopped too often | "It couldn't be brought from {computer}." and the button "Try again" |
 | Nobody has it, or that computer is away and nothing is kept | as today: "No Unity project here has it. Choose one…" |
 | Sharp pictures missing | nothing; the softer avatar stays and the rest is asked for again |
 
 As built (`home_character/elsewhere.rs`): Home says every 20 s which avatar it wants, while it shows and no project here has it. Nothing
-is said for the first three seconds unless the link has an answer. While it comes, its picture stands in its place, as while one of this
-computer's is read; the other lines are beside its name only. An avatar that stands there sharp is not replaced by a soft newer one: it
+is said for the first three seconds unless the link has an answer. While it comes, and when it could not be brought, its picture stands in
+its place with the line close under it, so that Home's columns stay where they are through a retry; the other lines, and every line where
+the window is too narrow for the picture, are beside its name. A computer's name is cut after 26 letters. An avatar that stands there sharp is not replaced by a soft newer one: it
 waits for all of that. A kept file that turns out to be no avatar is deleted, and comes again.
 
 **Packing ahead**, as built (`Service::ahead`): every ten seconds the service looks whether another avatar is worn, and every five minutes
@@ -314,7 +315,12 @@ through the VRChat stand-in (`ORBITERS_SANDBOX_VRCHAT`). Then:
 4. Stop A in the middle: nothing kept, the line is right, and it finishes when A is back.
 5. A slowed line (a limit in the test peer) for 100 and 300 Mbit/s, against the table above.
 
-To settle first: whether two sandboxed apps on one Mac can pair without the keychain. The test peer uses `--store file`; the app
+**Settled on 2026-12-28: not on a Mac.** The app keeps the key of "My devices" in the login keychain; a build that is not signed by the team
+has no "My devices" at all, and a signed one would open the person's own keychain. That guard stays. In its place
+`home_shows_the_avatar_of_the_other_computer` runs the real Home of one computer over the real link of two devices' services, in one
+process: nothing while the other shares nothing, then sharp and kept, and there with the other one gone. It says nothing of times or of memory.
+
+What was to be settled: whether two sandboxed apps on one Mac can pair without the keychain. The test peer uses `--store file`; the app
 may need the same switch for sandboxes only. If not, app against test peer, both ways round, is the fallback. Loopback says
 nothing about the real network: the last check is the two real computers, on a nightly, read from the log.
 

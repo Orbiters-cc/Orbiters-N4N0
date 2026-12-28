@@ -788,6 +788,28 @@ impl Host {
 }
 
 #[cfg(test)]
+impl Host {
+    /// With no project of this computer, and what it keeps in `dir`.
+    pub(crate) fn alone(dir: &Path) -> Self {
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            own: dir.into(),
+            folders: Folders::at(dir.join("link")),
+            copies: Arc::new(Copies::new(dir.into())),
+            off: Arc::new(Kept::new(dir.into(), "avatar-parts.json")),
+            find: Arc::new(|_| None),
+            files: Arc::new(|_| None),
+            load: Arc::new(|_, _| Err("no project".into())),
+        };
+        Self { reader: Some(reader), ..Self::default() }
+    }
+    /// The one from another computer stands there: whether every picture of it is sharp.
+    pub(crate) fn came(&self) -> Option<bool> {
+        self.has.as_ref().and(self.from.as_ref()?.came).map(|c| c.1)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::parts::public_avatars::Wears;

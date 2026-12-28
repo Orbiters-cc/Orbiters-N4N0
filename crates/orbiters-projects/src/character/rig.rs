@@ -423,7 +423,47 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
             merge(c, rig, i, Some(hips), true, "", "", (false, false));
         }
     }
+    // What is left with the name of a body part and lies on it goes with it: a sleeve no link names, or the leg one sees when
+    // the leg that walks is another. The figure's own bones stay as they are.
+    for i in 1..c.skeleton.len() {
+        if rig.target[i] != i || c.humanoid.iter().any(|h| h.1 == i) {
+            continue;
+        }
+        let Some(j) = bone(&c.skeleton.names[i]).and_then(|b| c.bone(b)).filter(|&j| together(c, i, j)) else { continue };
+        if !rig.chain(&c.skeleton, i).contains(&j) && !rig.chain(&c.skeleton, j).contains(&i) {
+            rig.target[i] = j;
+        }
+    }
     Ok(())
+}
+
+impl Rig {
+    /// A bone and all it hangs from, once clothing is linked.
+    pub(super) fn chain(&self, s: &Skeleton, i: usize) -> Vec<usize> {
+        let above = |i: usize| if self.target[i] != i { Some(self.target[i]) } else { self.hung.get(&i).copied().or(s.parent(i)) };
+        std::iter::successors(Some(i), |&i| above(i)).take(512).collect()
+    }
+}
+
+/// Whether two bones lie at the same place at rest, to about a centimetre on a grown figure.
+fn together(c: &Character, a: usize, b: usize) -> bool {
+    let at = |i: usize| c.skeleton.world_pos(i);
+    let (Some(hips), Some(head)) = (c.bone(HumanBone::Hips), c.bone(HumanBone::Head)) else { return false };
+    at(a).distance(at(b)) <= at(hips).distance(at(head)) * 0.02
+}
+
+/// The figure's bone a piece of clothing `src` was made for, where the two hang from different parents: of that name, or that
+/// body part, at the same place. Never one of two.
+fn resting(c: &Character, name: &str, i: usize, src: usize) -> Option<usize> {
+    let s = &c.skeleton;
+    let on = |&x: &usize| !s.under(x, src) && together(c, i, x);
+    if let Some(j) = bone(name).and_then(|b| c.bone(b)).filter(on) {
+        return Some(j);
+    }
+    let figure = |x: usize| c.humanoid.iter().any(|h| s.under(x, h.1));
+    let mut found = (1..s.len()).filter(|x| s.names[*x] == name && on(x) && figure(*x));
+    let j = found.next()?;
+    found.next().is_none().then_some(j)
 }
 
 fn merge(c: &mut Character, rig: &mut Rig, src: usize, dst: Option<usize>, recursive: bool, prefix: &str, suffix: &str, align: (bool, bool)) {
@@ -455,6 +495,7 @@ fn merge(c: &mut Character, rig: &mut Rig, src: usize, dst: Option<usize>, recur
             let x = candidates.next()?;
             candidates.next().is_none().then_some(x)
         });
+        let target = target.or_else(|| resting(c, name, i, src));
         if let Some(j) = target {
             mapped.insert(i, j);
             rig.target[i] = j;

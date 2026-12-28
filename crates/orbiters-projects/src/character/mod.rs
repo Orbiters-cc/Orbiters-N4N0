@@ -2,6 +2,7 @@
 pub(crate) mod fields;
 use crate::discovery::Project;
 pub use crate::scene::Limits;
+mod bc7;
 mod cache;
 mod components;
 mod frames;

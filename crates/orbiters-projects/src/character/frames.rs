@@ -11,6 +11,7 @@ enum Pixels {
     Rgba,
     Bc1,
     Bc3,
+    Bc7,
 }
 
 impl Pixels {
@@ -20,7 +21,7 @@ impl Pixels {
             Self::Rgb => w * h * 3,
             Self::Rgba => w * h * 4,
             Self::Bc1 => blocks * 8,
-            Self::Bc3 => blocks * 16,
+            Self::Bc3 | Self::Bc7 => blocks * 16,
         }
     }
 }
@@ -42,6 +43,7 @@ pub(super) fn read(path: &std::path::Path, frame: u32) -> Result<(RgbaImage, boo
         (Some(4), _) | (None, Some(4 | 8)) => Pixels::Rgba,
         (Some(10), _) | (None, Some(96 | 97)) => Pixels::Bc1,
         (Some(12), _) | (None, Some(100 | 101)) => Pixels::Bc3,
+        (Some(25), _) | (None, Some(108 | 109)) => Pixels::Bc7,
         (a, b) => bail!("a Unity picture of format {}", a.or(b).unwrap_or(0)),
     };
     let one = n("image data").unwrap_or(0) / depth;
@@ -52,9 +54,25 @@ pub(super) fn read(path: &std::path::Path, frame: u32) -> Result<(RgbaImage, boo
     file.read_exact(&mut hex)?;
     let digit = |c: u8| (c as char).to_digit(16).context("a damaged Unity picture").map(|d| d as u8);
     let bytes = hex.chunks_exact(2).map(|c| Ok(digit(c[0])? << 4 | digit(c[1])?)).collect::<Result<Vec<u8>>>()?;
+    let (bytes, pixels) = if pixels == Pixels::Bc7 { (whole(&bytes, w, h), Pixels::Rgba) } else { (bytes, pixels) };
     // Unity's first row is the lowest.
     let img = RgbaImage::from_fn(w as u32, h as u32, |x, y| image::Rgba(pixel(&bytes, pixels, w, x as usize, h - 1 - y as usize)));
     Ok((img, n("m_ColorSpace") != Some(0)))
+}
+
+/// Every pixel of a picture in BC7, its blocks read once.
+fn whole(b: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0; w * h * 4];
+    for (k, b) in b.chunks_exact(16).enumerate() {
+        let (x, y) = (k % w.div_ceil(4) * 4, k / w.div_ceil(4) * 4);
+        for (i, p) in bc7::block(b.try_into().unwrap()).iter().enumerate() {
+            let (x, y) = (x + i % 4, y + i / 4);
+            if x < w && y < h {
+                out[(y * w + x) * 4..][..4].copy_from_slice(p);
+            }
+        }
+    }
+    out
 }
 
 fn pixel(b: &[u8], how: Pixels, w: usize, x: usize, y: usize) -> [u8; 4] {
@@ -65,7 +83,7 @@ fn pixel(b: &[u8], how: Pixels, w: usize, x: usize, y: usize) -> [u8; 4] {
             let i = (y * w + x) * 3;
             [b[i], b[i + 1], b[i + 2], 255]
         }
-        Pixels::Rgba => {
+        Pixels::Rgba | Pixels::Bc7 => {
             let i = (y * w + x) * 4;
             [b[i], b[i + 1], b[i + 2], b[i + 3]]
         }

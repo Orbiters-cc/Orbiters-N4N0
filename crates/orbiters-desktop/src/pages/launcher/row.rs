@@ -1354,7 +1354,7 @@ mod tests {
         let tester = || serde_json::from_value::<orbiters_core::vrchat_api::User>(serde_json::json!({"id": "usr_test", "displayName": "Tester"})).unwrap();
         let connecting = crate::controller::vrchat_login::Status { restoring: true, known: Some(tester()), ..Default::default() };
         let drawn = painted(connecting);
-        assert!(drawn.contains("Search friends"), "the column is painted: {drawn}");
+        assert!(drawn.contains("Search names"), "the column is painted: {drawn}");
         assert!(!drawn.contains("Sign in to VRChat"), "{drawn}");
         assert!(drawn.contains("Connecting to VRChat as Tester"), "{drawn}");
         let waiting = crate::controller::vrchat_login::Status { waiting: true, restoring: true, known: Some(tester()), ..Default::default() };

@@ -152,8 +152,11 @@ mod tests {
         r.took(C, Answer::Bio("  ".into()), now + 10);
         assert_eq!(r.turn(&order(), now + 100), Turn::Done);
         assert_eq!(r.bios(order()), Bios::from([(A.to_string(), "I draw foxes".to_string())]), "nobody without one");
-        // A month later the oldest again.
-        assert_eq!(r.turn(&order(), 1_000 + BUDGET.fresh_for), Turn::Ask(A.into()));
+        // A month later: the one that was refused is tried again first, then the oldest.
+        let month = 1_000 + BUDGET.fresh_for;
+        assert_eq!(r.turn(&order(), month), Turn::Ask(B.into()));
+        r.took(B, Answer::Refused, month);
+        assert_eq!(r.turn(&order(), month + BUDGET.every), Turn::Ask(A.into()));
         assert_eq!(r.bios(order()).len(), 1, "what is known stays until then");
     }
 

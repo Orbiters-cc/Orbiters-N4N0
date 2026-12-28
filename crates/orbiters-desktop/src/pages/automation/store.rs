@@ -253,7 +253,7 @@ impl Tab {
             } else if self.failed.is_none() {
                 let says = match (self.mine, self.query.trim().is_empty() && self.kind == 0) {
                     (true, true) => tr("You have published none yet. Open a flow’s menu and choose “Publish in the store…”."),
-                    (false, true) => tr("Nothing is in the store yet."),
+                    (false, true) => tr("Nothing is in the store yet. Open a flow’s menu and choose “Publish in the store…” to be the first."),
                     _ => tr("No automation found"),
                 };
                 ui.add_space(40.0);

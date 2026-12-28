@@ -4,7 +4,7 @@
 
 use orbiters_core::app_log::OrLog as _;
 use super::{section, Cx, Job};
-use egui::{vec2, Align2, Sense, Ui};
+use egui::{pos2, vec2, Align2, Sense, Ui};
 use orbiters_core::settings::Settings;
 use orbiters_i18n::{tr, tr_n};
 use orbiters_ui::icons;
@@ -71,12 +71,13 @@ pub fn card(ui: &mut Ui, cx: &Cx, id: usize, state: &mut State, draft: &mut Sett
         widgets::separator(ui);
         ui.add_space(6.0);
         let words = if all == 0 {
-            tr("No reports yet.").to_string()
+            tr("No reports yet. Each press of one of those buttons keeps one here.").to_string()
         } else {
             format!("{} {}", tr_n("{count} report on this computer,", "{count} reports on this computer,", all as u64), tr_n("{count} not sent yet.", "{count} not sent yet.", unsent as u64))
         };
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-        widgets::text_truncated(ui.painter(), row.left_center(), Align2::LEFT_CENTER, &Txt::new(&words, 12.5).color(theme::fg_2()), row.width());
+        let g = ui.painter().layout_job(Txt::new(&words, 12.5).color(theme::fg_2()).line_height(18.0).job(ui.available_width()));
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y.max(20.0)), Sense::hover());
+        ui.painter().galley(pos2(row.left(), row.center().y - g.size().y * 0.5), g, theme::fg_2());
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;

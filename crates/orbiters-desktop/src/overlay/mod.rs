@@ -751,6 +751,24 @@ pub(crate) struct TessellatedFrame {
     pub picture_look: Option<orbiters_ui::software::PictureLook>,
 }
 
+#[cfg(test)]
+mod one_at_a_time_tests;
+/// One interface's frame. Canvases of several threads share a context (the page's painter and the panels' own loop), and egui runs one frame of it at
+/// a time: a second beside it ended in a panic (production 59707, 59722), or mixed their shapes. And one whose drawing panicked is closed, where
+/// it left the context in its middle and every frame after panicked too. Never from inside a frame of the same context.
+fn alone(ctx: &egui::Context, input: RawInput, draw: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+    use orbiters_core::locks::*;
+    let turn: Arc<std::sync::Mutex<()>> = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<std::sync::Mutex<()>>>(egui::Id::unique("canvas-turn")).clone());
+    let _turn = turn.locked();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.run_ui(input, draw))) {
+        Ok(full) => full,
+        Err(why) => {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.end_pass().drop_without_applying_deltas()));
+            std::panic::resume_unwind(why)
+        }
+    }
+}
+
 impl Canvas {
     fn next_id() -> u64 { static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1); NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     #[cfg(windows)]
@@ -1102,7 +1120,7 @@ impl Canvas {
         self.follow_ui();
         self.ran = true;
         let phase = Instant::now();
-        let mut full = self.ctx.run_ui(input, |ui| {
+        let mut full = alone(&self.ctx, input, |ui| {
             draw(ui.painter());
             if let Some(pass) = restyle {
                 pass(ui.ctx(), ui.layer_id(), size);
@@ -1180,7 +1198,7 @@ impl Canvas {
         self.follow_ui();
         self.ran = true;
         let phase = Instant::now();
-        let mut full = self.ctx.run_ui(input, |ui| {
+        let mut full = alone(&self.ctx, input, |ui| {
             draw(ui.painter());
             if let Some(pass) = restyle {
                 pass(ui.ctx(), ui.layer_id(), size);
@@ -1216,7 +1234,7 @@ impl Canvas {
         self.follow_ui();
         self.ran = true;
         let phase = Instant::now();
-        let mut full = self.ctx.run_ui(input, |ui| {
+        let mut full = alone(&self.ctx, input, |ui| {
             draw(ui);
             if let Some(pass) = restyle {
                 pass(ui.ctx(), ui.layer_id(), size);

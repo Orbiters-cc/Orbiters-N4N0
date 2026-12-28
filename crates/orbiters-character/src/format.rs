@@ -175,6 +175,7 @@ pub struct Picture {
     /// Data stored as they are (normals, metallic and smoothness), not sRGB colours.
     pub linear: bool,
     /// A PNG or JPEG file, or a JPEG with its fourth numbers beside it (`packed::pictures`).
+    #[serde(with = "crate::bytes")]
     pub data: Vec<u8>,
 }
 

@@ -3,6 +3,7 @@
 //!
 //! Everything of the avatar's is made by [`Stage::new`], on whatever thread; [`Stage::draw`] writes this moment's bones and
 //! records the passes. The picture is in the screen's own values with its transparency multiplied in, as egui takes it.
+use crate::clock::takes;
 use crate::expand::{Corner, Expand, Quad};
 use crate::format::{Alpha, Character, Cull, Material, Shading};
 use crate::frame::{Camera, Skin, Space};
@@ -748,33 +749,46 @@ impl Stage {
     /// The avatar's buffers and pictures, and what plays it. Takes a while: on a worker. `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
         use wgpu::BufferUsages as U;
-        let (rig, skeleton) = Rig::new(c)?;
-        let model = Model::new(c, &skeleton, &rig.faces, rig.floor)?;
-        if stop() {
-            return Ok(None);
-        }
+        // What its materials ask for: their pictures and the pipelines are made while its corners are.
+        let used = || c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
         let mut culls = [false; 3];
-        model.pieces.iter().for_each(|p| culls[cull_at(c.materials[p.material].cull)] = true);
-        // Pictures some material shows, and the pipelines, meanwhile.
+        used().for_each(|m| culls[cull_at(m.cull)] = true);
         let pictures: Vec<Mutex<Option<wgpu::TextureView>>> = c.pictures.iter().map(|_| Mutex::default()).collect();
-        let mut wanted: Vec<usize> = model.pieces.iter().map(|p| &c.materials[p.material]).flat_map(|m| [m.picture, m.normal_picture, m.surface_picture, m.emission_picture]).flatten().collect();
+        let mut wanted: Vec<usize> = used().flat_map(|m| [m.picture, m.normal_picture, m.surface_picture, m.emission_picture]).flatten().filter(|i| *i < c.pictures.len()).collect();
         wanted.sort_unstable();
         wanted.dedup();
-        std::thread::scope(|s| {
-            s.spawn(|| pipes.ready(d, culls));
-            at_once(wanted.len(), |i| {
+        // The largest first, so that none is waited for at the end.
+        wanted.sort_by_key(|i| std::cmp::Reverse(c.pictures[*i].data.len()));
+        let t = takes("stage: corners, pictures and pipelines");
+        let made = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _t = takes("  pipelines");
+                pipes.ready(d, culls)
+            });
+            s.spawn(|| at_once(wanted.len(), |i| {
                 if stop() {
                     return;
                 }
                 let p = &c.pictures[wanted[i]];
                 let format = if p.linear { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
-                let made = decoded(&p.data).map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
+                let t = takes("  a picture decoded");
+                let pixels = decoded(&p.data);
+                drop(t);
+                let _t = takes("  a picture made smaller and sent");
+                let made = pixels.map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
                 *pictures[wanted[i]].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made;
-            });
+            }));
+            let _t = takes("  rig and corners");
+            let (rig, skeleton) = Rig::new(c)?;
+            let model = Model::new(c, &skeleton, &rig.faces, rig.floor)?;
+            Ok::<_, Missing>((rig, skeleton, model))
         });
+        let (rig, skeleton, model) = made?;
         if stop() {
             return Ok(None);
         }
+        drop(t);
+        let t = takes("stage: buffers");
         let pictures: Vec<Option<wgpu::TextureView>> = pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect();
         let white = pictures::upload(d, q, "character white", vec![255; 4], (1, 1), wgpu::TextureFormat::Rgba8Unorm);
         let materials = c
@@ -812,6 +826,8 @@ impl Stage {
         let pieces = model.pieces.iter().map(cut).collect();
         let shines = c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9));
         let stage = Self::with(d, q, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
+        drop(t);
+        let _t = takes("stage: player");
         let mut player = Player::new(c, Arc::new(rig), skeleton, model.binds, &crate::acts::ACTS[0]);
         player.take_skin(&model.vertices);
         Ok(Some((stage, player)))

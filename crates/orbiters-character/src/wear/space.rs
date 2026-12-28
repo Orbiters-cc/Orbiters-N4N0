@@ -163,6 +163,7 @@ struct Sway {
     cross: f32,
     head: f32,
     waist: f32,
+    long: f32,
 }
 impl Sway {
     const LAG: f32 = 0.35;
@@ -174,7 +175,7 @@ impl Sway {
         }
         let (ago, h, w, q) = self.past[0];
         let k = (-dt / 9.0).exp();
-        for v in [&mut self.dot, &mut self.cross, &mut self.head, &mut self.waist] {
+        for v in [&mut self.dot, &mut self.cross, &mut self.head, &mut self.waist, &mut self.long] {
             *v *= k;
         }
         let (dh, dw) = (head - h, t.at - w);
@@ -186,15 +187,16 @@ impl Sway {
         self.dot += a.dot(b) * dt;
         // (A turn about the vertical takes +Z to +X.)
         self.cross += (a.y * b.x - a.x * b.y) * dt;
+        self.long += dt;
         self.head += b.length_squared() * dt;
         self.waist += a.length_squared() * dt;
     }
     /// The turn, and how sure that is.
     fn says(&self) -> (f32, f32) {
-        // Half a millimetre of noise a reading.
-        let noise = 1.2e-6;
+        // What a tracker's own noise of half a millimetre comes to.
+        let noise = 7e-7 * self.long.max(1e-3);
         let alike = self.dot.hypot(self.cross) / (self.head * self.waist).sqrt().max(1e-12);
-        let enough = smooth(self.head.min(self.waist * 2.0) / (noise * 40.0) - 0.4);
+        let enough = smooth(self.head.min(self.waist * 2.0) / (noise * 5.0) - 0.6) * smooth(self.long / 1.2 - 0.25);
         (self.cross.atan2(self.dot), smooth((alike - 0.72) / 0.2) * enough)
     }
 }
@@ -221,6 +223,10 @@ pub struct Line {
     /// The lowest its trackers get, in its own space: the feet as they stand.
     low: Vec<(u32, f32)>,
     before: Vec<(u32, Vec3)>,
+    /// Its trackers are let go for a moment: it is about to be somewhere else, and nobody is to be swung round.
+    blind: f32,
+    /// How often that has been.
+    pub hops: u32,
 }
 
 /// One tracker of the system, in its own space.
@@ -251,6 +257,8 @@ impl Line {
             look: 0.0,
             low: vec![],
             before: vec![],
+            blind: 0.0,
+            hops: 0,
         }
     }
 
@@ -260,9 +268,13 @@ impl Line {
         (self.goal, self.home) = (Space::SAME, true);
     }
 
-    /// Its trackers may be used.
+    /// Who is who may be told from where they are.
     pub fn ready(&self) -> bool {
         self.settled
+    }
+    /// The body may follow its trackers: which way round they are is known.
+    pub fn good(&self) -> bool {
+        self.settled && self.blind <= 0.0 && (self.same || self.told > Told::Standing)
     }
     /// Where the body's middle is on the waist's tracker, once they have turned round.
     pub fn middle(&self) -> Option<Vec3> {
@@ -327,7 +339,7 @@ impl Line {
         // What the movement says of the turn, whichever way they stand.
         let moves = match &fit {
             Some(f) => Some((f.yaw, Told::Moving, 1.0 - f.within)),
-            None if swayed > 0.5 => Some((sway, Told::Swaying, 0.6 * swayed)),
+            None if swayed > 0.4 => Some((self.squared(all, s, sway), Told::Swaying, 0.6 * swayed)),
             None => None,
         };
         let (_, plain) = Self::costs(all, s, Space::SAME);
@@ -393,11 +405,15 @@ impl Line {
                 let on = Quat::from_rotation_y(yaw) * w.pose.at;
                 Vec3::new(on.x + f.shift.x, on.y + space.shift.y, on.z + f.shift.y)
             }
+            // Turned about what is under them: that stays where it is.
             _ => {
-                let here = self.goal.at(w.pose.at);
-                Vec3::new(here.x, w.pose.at.y + space.shift.y, here.z)
+                let mid = self.under(all).unwrap_or(w.pose.at);
+                let stays = Space::over(yaw, mid, self.goal.at(mid)).at(w.pose.at);
+                Vec3::new(stays.x, w.pose.at.y + space.shift.y, stays.z)
             }
         };
+        // How high the ground is, only somebody who stands tells.
+        let room = if s.up > 0.94 { room } else { Vec3::new(room.x, w.pose.at.y + self.goal.shift.y, room.z) };
         let to = Space::over(yaw, w.pose.at, room);
         // Not for every breath.
         let here = to.at(w.pose.at).distance(self.goal.at(w.pose.at));
@@ -417,6 +433,10 @@ impl Line {
         if all.len() > 1 {
             floors.push(0.79 * s.eyes - highest);
         }
+        // Once it is lined up the feet say where the ground is: one of them in the air is no reason to look for another.
+        if self.told > Told::Standing && feet.len() == 2 && all.len() > 2 {
+            floors.truncate(1);
+        }
         let mut best: Option<(Space, f32)> = None;
         for (n, floor) in floors.into_iter().enumerate() {
             // What is under the head: the trunk's own tracker, or the middle of the feet.
@@ -425,6 +445,7 @@ impl Line {
                 d(a).total_cmp(&d(b))
             });
             let own = trunk.map_or_else(|| mean(&feet), |t| t.pose.at);
+            let own = self.under(all).filter(|_| n == 0).map_or(own, |m| Vec3::new(m.x, own.y, m.z));
             // The line between two feet, or whatever else is a pair at one height.
             let mut line = None;
             for (i, a) in all.iter().enumerate() {
@@ -466,14 +487,53 @@ impl Line {
         best
     }
 
-    /// Goes to its goal so that nobody sees it go: about the waist, slowly.
+    /// Between two feet that stand: a tracker on a belly is farther from the middle of a body than those are.
+    fn under(&self, all: &[Own]) -> Option<Vec3> {
+        let low = |o: &Own| self.low.iter().find(|l| l.0 == o.id).map_or(o.pose.at.y, |l| l.1);
+        let lowest = all.iter().map(low).fold(f32::INFINITY, f32::min);
+        let mut feet = all.iter().filter(|o| low(o) < lowest + 0.09 && o.pose.at.y < lowest + 0.05);
+        let (a, b) = (feet.next()?, feet.next()?);
+        let v = a.pose.at - b.pose.at;
+        (feet.next().is_none() && all.len() > 2 && Vec2::new(v.x, v.z).length() < 0.6).then_some((a.pose.at + b.pose.at) * 0.5)
+    }
+
+    /// A turn told by a sway is a rough one; the line between the feet says the same to a few degrees, but for which end is which.
+    fn squared(&self, all: &[Own], s: &Someone, sway: f32) -> f32 {
+        let low = |o: &Own| self.low.iter().find(|l| l.0 == o.id).map_or(o.pose.at.y, |l| l.1);
+        let lowest = all.iter().map(low).fold(f32::INFINITY, f32::min);
+        let feet: Vec<Vec3> = all.iter().filter(|o| low(o) < lowest + 0.09 && o.pose.at.y < lowest + 0.12).map(|o| o.pose.at).collect();
+        let [a, b] = feet[..] else { return sway };
+        let v = b - a;
+        if !(0.10..0.7).contains(&Vec2::new(v.x, v.z).length()) {
+            return sway;
+        }
+        let yaw = s.yaw + std::f32::consts::FRAC_PI_2 - v.x.atan2(v.z);
+        let off = [0.0, std::f32::consts::PI].map(|o| wrap(yaw + o - sway));
+        let near = if off[0].abs() < off[1].abs() { off[0] } else { off[1] };
+        // Feet do not always stand square to where the head looks.
+        if near.abs() < 0.8 { wrap(sway + near * 0.7) } else { sway }
+    }
+
+    /// Goes to its goal so that nobody sees it go: about the waist, slowly; or, from the other side of the room, unseen.
     fn ease(&mut self, all: &[Own], waist: Option<usize>, dt: f32) {
+        if self.blind > 0.0 {
+            self.blind -= dt;
+            if self.blind <= 0.0 {
+                self.now = self.goal;
+                self.hops += 1;
+            }
+            return;
+        }
         if self.now == self.goal {
             return;
         }
         let own = waist.and_then(|w| all.get(w)).or(all.first()).map_or(Vec3::ZERO, |o| o.pose.at);
         let (from, to) = (self.now.at(own), self.goal.at(own));
         let turn = wrap(self.goal.yaw - self.now.yaw);
+        if turn.abs() > 0.5 || to.distance(from) > 0.35 {
+            self.blind = 0.45;
+            return;
+        }
         let k = 1.0 - (-dt / 0.5).exp();
         let yaw = (turn * k).clamp(-0.9 * dt, 0.9 * dt);
         let shift = ((to - from) * k).clamp_length_max(0.5 * dt);

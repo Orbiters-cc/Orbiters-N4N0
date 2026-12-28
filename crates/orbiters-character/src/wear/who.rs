@@ -90,8 +90,23 @@ pub fn assign(c: &[[f32; N]]) -> (Vec<Option<usize>>, f32) {
         }
         best = next;
     }
-    let mut set = (0..SETS).min_by(|a, b| best[*a].total_cmp(&best[*b])).unwrap_or(0);
-    let all = best[set];
+    // Nobody wears one tracker on a foot, or some on the knees and none on the waist, where it could be told otherwise.
+    let odd = |set: usize| {
+        let on = |r: usize| set & (1 << r) != 0;
+        let mut odd = 0.0;
+        if on(2) != on(3) {
+            odd += 3.0;
+        }
+        if !on(0) {
+            odd += (1..N).filter(|r| on(*r) && !(2..4).contains(r)).count() as f32 * 1.5;
+        }
+        if on(4) != on(5) {
+            odd += 0.5;
+        }
+        odd
+    };
+    let mut set = (0..SETS).min_by(|a, b| (best[*a] + odd(*a)).total_cmp(&(best[*b] + odd(*b)))).unwrap_or(0);
+    let all = best[set] + odd(set);
     let mut out = vec![None; c.len()];
     for t in (0..c.len()).rev() {
         let r = chose[t][set];

@@ -509,7 +509,12 @@ impl Controller {
         orbiters_core::here::engine_gives_camera(camera);
         // (Not asked anew beside a game that runs.)
         let mac = machine.as_mac().filter(|_| here);
-        let vr_offered = mac.is_some_and(|mac| if running.is_empty() { mac.vr_offered() } else { view.launcher.vr.offered });
+        let vr_offered = mac.is_some_and(|mac| if running.is_empty() {
+            // Not said yet: the switch is only there on a Mac whose engine did say it.
+            mac.vr_offered().unwrap_or(view.launcher.vr.offered || view.settings.launch.mac_vr)
+        } else {
+            view.launcher.vr.offered || view.settings.launch.mac_vr
+        });
         let repairing = self.launcher.locked().repairing;
         let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
         // A start that failed after it was asked for (the game's own start, far from the press): said, and over.
@@ -532,7 +537,7 @@ impl Controller {
                 ctl.launcher_notice_over(asked.as_ref(), &notice);
             }).or_log("a thread could not be started");
         }
-        let vr_refused = mac.map_or(0, |mac| mac.vr_refused.load(Ordering::Relaxed));
+        let vr_stops = mac.map(MacMachine::vr_stops).unwrap_or_default();
         let vr_run = mac.and_then(|mac| mac.play().newest()).filter(|launch| launch.vr && !launch.over && failed.is_none());
         let vr_waits = mac.is_some_and(|mac| mac.play().vr_waits());
         let game = match running.first() {
@@ -584,7 +589,7 @@ impl Controller {
             if machine.by_hand() && matches!(game, Game::NotRunning) && fresh(&since) {
                 let errand = match queued {
                     Some((errand, at)) if fresh(&at) => errand,
-                    old => Errand::plain(LaunchMode::Desktop, old.and_then(|(errand, _)| errand.profile)),
+                    old => Errand::plain(old.as_ref().map_or(LaunchMode::Desktop, |(errand, _)| errand.mode), old.and_then(|(errand, _)| errand.profile)),
                 };
                 let ctl = self.clone();
                 std::thread::Builder::new().name("launcher-queued".into()).spawn(move || {
@@ -612,7 +617,7 @@ impl Controller {
             m.camera = camera;
             m.home_features = home_features;
             m.vr.offered = vr_offered;
-            m.vr.refused = vr_refused;
+            (m.vr.refused, m.vr.stopped) = vr_stops;
             m.vr.run = vr_run.and_then(|launch| launch.vr_run);
             m.vr.waits = vr_waits;
             m.engine_trouble = engine_trouble;

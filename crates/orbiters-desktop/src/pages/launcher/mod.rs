@@ -224,6 +224,8 @@ pub struct State {
     warmed: u64,
     /// Where VRChat starts into, above the Play buttons (REQUEST20 2).
     pub places: destinations::Places,
+    /// The guide to VRChat in a headset on a Mac.
+    pub vr: mac_vr::Guide,
     /// VRChat's launch options' dialog while it is out (batch 1129 E1), and the last one's number.
     options: Option<options::Open>,
     options_serial: u64,
@@ -293,6 +295,7 @@ impl Default for State {
             warmed_for: None,
             warmed: 0,
             places: destinations::Places::default(),
+            vr: Default::default(),
             options: None,
             options_serial: 0,
             picking: false,
@@ -797,7 +800,7 @@ impl State {
     /// A friend's profile (or another of its windows) is open, or the account's own is being changed
     /// (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.modal.is_some() || self.graph_up() || self.mine.editing.is_some() || self.places.previous.is_up() || self.options.is_some()
+        self.modal.is_some() || self.graph_up() || self.mine.editing.is_some() || self.places.previous.is_up() || self.vr.is_up() || self.options.is_some()
     }
 
     /// A boop or request the service could not send: its "Sent" (shown at the press) is taken back; the toast says why.
@@ -1406,7 +1409,7 @@ fn held(data: &LauncherState, login: &crate::controller::vrchat_login::Status) -
 /// A press that needs nothing of the account's list: Play with no destination, Play on a profile, a Mac's Obelisk, and
 /// Where's places of this computer's own history (a list's invite or room is never one: [`destinations::Suggestion::local`]).
 fn local_play(action: &Action) -> bool {
-    matches!(action, Action::Play { destination: None, .. } | Action::PlayOn { .. } | Action::PlayAt { .. } | Action::OpenEngine | Action::LookVr | Action::VrJob(_) | Action::StopVrStart | Action::InstallEngine { .. })
+    matches!(action, Action::Play { destination: None, .. } | Action::PlayOn { .. } | Action::PlayAt { .. } | Action::OpenEngine | Action::LookVr | Action::VrJob(_) | Action::StopVrStart | Action::CloseForVr | Action::InstallEngine { .. })
 }
 
 /// The column (or the rail) beside Home's content, at `rect`.

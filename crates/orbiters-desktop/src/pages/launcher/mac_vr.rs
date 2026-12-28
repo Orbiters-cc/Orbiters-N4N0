@@ -1,32 +1,35 @@
-//! Play in VR on a Mac (`orbiters_core::mac_vr`): a press first asks what there is (`vr status`); with everything there it plays, else one dialog leads
-//! through what lacks, a step at a time, each read again from the engine while it is open. Under the Play buttons, where the headset is while VRChat runs in it.
+//! Play in VR on a Mac (`orbiters_core::mac_vr`): a press opens the guide at once. It asks what there is (`vr status`), leads through what lacks a step at a
+//! time, starts VRChat by itself when nothing does, and stays until VRChat draws in the headset. Under the Play buttons, where the headset is meanwhile.
 
 use super::super::auto_accept::para;
 use super::super::block;
 use super::{destinations, Cx, State};
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
-use orbiters_core::launcher::{Action, Game, LaunchMode};
-use orbiters_core::locks::*;
-use orbiters_core::mac_vr::{Headset, MacVr, Need, Stage, VrJob, VrRun, VrStatus, TOOLS_TERMS};
+use orbiters_core::app_log::Word;
+use orbiters_core::launcher::{Action, EngineSetup, Game, LaunchMode, LauncherState};
+use orbiters_core::log_info;
+use orbiters_core::mac_vr::{Headset, MacVr, Need, Stage, VrJob, VrRun, VrStatus, VrStop, TOOLS_TERMS};
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::anim;
 use orbiters_ui::dialog::{self, Dialog, Part};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Variant};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How often the open dialog asks again, and how long a press waits for its answer.
+/// How often the open guide asks again, and how long its first line waits for an answer before the steps show without one.
 const AGAIN: Duration = Duration::from_secs(2);
 const ANSWER_WITHIN: Duration = Duration::from_secs(12);
+/// How long a start asked for may take to be seen under way, and how long the guide stays once VRChat draws in the headset.
+const START_WITHIN: Duration = Duration::from_secs(40);
+const SEEN_FOR: Duration = Duration::from_secs(6);
 
 /// What a press of Play in VR goes on with once everything is there.
 #[derive(Clone, Debug)]
 pub(super) enum Go {
     /// Home's Play on this profile, into the place Where has chosen.
     Home(u32),
-    /// An invite's own button.
+    /// An invite's or a friend's own button.
     Do(Action),
 }
 
@@ -37,86 +40,252 @@ struct Setup {
     /// The answer waited for is one after this many.
     looks: u64,
     since: Instant,
-    /// The dialog is out; before that the press waits for its answer.
-    open: bool,
     asked: Instant,
-    /// "It is plugged in": the next thing to look at is Developer Mode, which nothing outside the headset can tell.
+    /// "It is plugged in", said by the person: on to Developer Mode although this Mac sees nothing on the cable.
     plugged: bool,
+    /// A headset is on this Mac's USB, whether or not it answers; `None` before it was looked, or when macOS does not say.
+    usb: Option<bool>,
+    /// The look under way.
+    looking: Option<std::sync::mpsc::Receiver<Option<bool>>>,
+    usb_at: Option<Instant>,
+    /// The start asked for from here.
+    going: Option<Going>,
+    /// A start from here came to nothing (why, unless the person gave it up): the next one is their press.
+    failed: Option<Option<String>>,
+    /// VRChat ended a moment ago: the next start is taken from then on, and made by itself.
+    wait: Option<Instant>,
+    /// VRChat was first seen drawing in the headset.
+    drew: Option<Instant>,
+    said: Option<At>,
     /// A picture's: nothing is asked.
     still: bool,
 }
 
-static SETUP: Mutex<Option<Setup>> = Mutex::new(None);
-/// Refused starts seen ([`MacVr::refused`]); none before the first look.
-static REFUSED: Mutex<Option<u64>> = Mutex::new(None);
-
-/// Play in VR, pressed on the button at `from`.
-pub(super) fn press(state: &mut State, cx: &Cx, clock: f64, go: Go, from: Rect) {
-    let mut setup = SETUP.locked();
-    let serial = setup.as_ref().map_or(1, |s| s.serial + 1);
-    let now = Instant::now();
-    *setup = Some(Setup { go, from, serial, looks: state.data.vr.looks, since: now, open: false, asked: now, plugged: false, still: false });
-    drop(setup);
-    state.act(cx, clock, Action::LookVr);
+struct Going {
+    since: Instant,
+    /// Starts that had come to nothing by then ([`MacVr::refused`]).
+    refused: u64,
+    /// It was seen under way.
+    up: bool,
 }
 
-/// A press waits for what the engine says: its button turns meanwhile.
-pub(super) fn asking() -> bool {
-    SETUP.locked().as_ref().is_some_and(|s| !s.open)
+/// The guide through what VR needs, as Home keeps it.
+#[derive(Default)]
+pub struct Guide {
+    setup: Option<Setup>,
+    serial: u64,
+    /// Starts that came to nothing, as last seen; none before the first look.
+    refused: Option<u64>,
 }
 
-/// A picture's dialog.
-pub fn stage(plugged: bool) {
-    let now = Instant::now();
-    *SETUP.locked() = Some(Setup { go: Go::Home(0), from: Rect::from_min_size(pos2(300.0, 160.0), vec2(300.0, 84.0)), serial: 1, looks: 0, since: now, open: true, asked: now, plugged, still: true });
+impl Guide {
+    pub(super) fn is_up(&self) -> bool {
+        self.setup.is_some()
+    }
+
+    fn open(&mut self, go: Go, from: Rect, looks: u64) -> &mut Setup {
+        self.serial += 1;
+        let now = Instant::now();
+        let asked = now.checked_sub(AGAIN).unwrap_or(now);
+        self.setup.insert(Setup { go, from, serial: self.serial, looks, since: now, asked, plugged: false, usb: None, looking: None, usb_at: None, going: None, failed: None, wait: None, drew: None, said: None, still: false })
+    }
+
+    /// A picture's guide, at what the picture's snapshot says.
+    pub fn stage(&mut self, scene: &str) {
+        let setup = self.open(Go::Home(0), Rect::from_min_size(pos2(300.0, 160.0), vec2(300.0, 84.0)), 0);
+        setup.still = true;
+        match scene {
+            "step-looking" => setup.looks = u64::MAX,
+            "step-developer" => setup.usb = Some(true),
+            "step-developer-unseen" => setup.plugged = true,
+            "step-wait" => setup.wait = Some(setup.since + Duration::from_secs(42)),
+            "step-failed" => setup.failed = Some(Some(crate::controller::engine_words("vr_no_connection"))),
+            "step-connecting" | "step-open" | "step-connected" | "step-lost" => setup.going = Some(Going { since: setup.since, refused: 0, up: true }),
+            "step-drawing" => (setup.going, setup.drew) = (Some(Going { since: setup.since, refused: 0, up: true }), Some(setup.since)),
+            _ => {}
+        }
+    }
 }
 
-pub fn unstage() {
-    *SETUP.locked() = None;
+/// Play in VR, pressed on the button at `from`: the guide is there at once, and goes straight on when nothing lacks.
+pub(super) fn press(state: &mut State, go: Go, from: Rect) {
+    let what = match go { Go::Home(_) => "Play", Go::Do(_) => "a place's own button" }; // i18n: not shown (the log)
+    log_info!("Play in VR: pressed on {what}, VRChat {game}", what = Word(what), game = Word(game_word(&state.data.game))); // i18n: not shown (the log)
+    let looks = state.data.vr.looks;
+    state.vr.open(go, from, looks);
 }
 
-/// The press decided, a refused start taken in, and the dialog: once a frame, by Home's Play part.
+fn game_word(game: &Game) -> &'static str {
+    // i18n: not shown (the log)
+    match game {
+        Game::NotRunning => "does not run", // i18n: not shown (the log)
+        Game::Starting(_) => "starts", // i18n: not shown (the log)
+        Game::Running(LaunchMode::Vr) => "runs in VR", // i18n: not shown (the log)
+        Game::Running(LaunchMode::Desktop) => "runs on the desktop", // i18n: not shown (the log)
+        Game::NotInstalled | Game::NoEngine => "is not set up", // i18n: not shown (the log)
+    }
+}
+
+/// Where the guide is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum At {
+    /// The first answer is on its way.
+    Look,
+    /// A VRChat runs on the desktop.
+    Close,
+    /// Something lacks: this one of [`STEPS`].
+    Step(usize),
+    /// VRChat ended a moment ago: this many seconds until it starts.
+    Wait(u64),
+    /// What runs VRChat is set up first, on Home itself.
+    Aside,
+    /// Nothing lacks, and a start from here came to nothing: the person's press.
+    Again,
+    /// It starts, or runs without a picture in the headset yet.
+    Going,
+    Drawing,
+}
+
+impl At {
+    fn word(self) -> &'static str {
+        // i18n: not shown (the log)
+        match self {
+            At::Look => "looking for the headset", // i18n: not shown (the log)
+            At::Close => "VRChat runs on the desktop: it closes first", // i18n: not shown (the log)
+            At::Step(0) => "the parts", // i18n: not shown (the log)
+            At::Step(1) => "the headset on the cable", // i18n: not shown (the log)
+            At::Step(2) => "Developer Mode", // i18n: not shown (the log)
+            At::Step(3) => "USB debugging allowed", // i18n: not shown (the log)
+            At::Step(_) => "the streaming app", // i18n: not shown (the log)
+            At::Wait(_) => "VRChat ended a moment ago: it starts after its wait", // i18n: not shown (the log)
+            At::Aside => "VRChat is set up first", // i18n: not shown (the log)
+            At::Again => "a start came to nothing, the next is their press", // i18n: not shown (the log)
+            At::Going => "the start", // i18n: not shown (the log)
+            At::Drawing => "VRChat draws in the headset", // i18n: not shown (the log)
+        }
+    }
+
+    /// The step the list stands at; none before anything is known.
+    fn step(self) -> Option<usize> {
+        match self {
+            At::Look | At::Close | At::Aside => None,
+            At::Step(step) => Some(step),
+            At::Again | At::Going | At::Wait(_) => Some(STEPS.len() - 1),
+            At::Drawing => Some(STEPS.len()),
+        }
+    }
+}
+
+/// Takes in what the engine and the game say since the last frame, and says where that leaves the guide. `making`: a new instance is made for the start.
+fn stand(setup: &mut Setup, data: &LauncherState, making: bool) -> At {
+    let vr = &data.vr;
+    let flat = data.game == Game::Running(LaunchMode::Desktop);
+    let in_vr = matches!(data.game, Game::Starting(LaunchMode::Vr) | Game::Running(LaunchMode::Vr));
+    let setting_up = matches!(&data.engine_setup, Some(step) if !matches!(step, EngineSetup::Failed(_)));
+    if setup.going.is_some() && setting_up && matches!(data.game, Game::NotInstalled | Game::NoEngine) {
+        return At::Aside;
+    }
+    if setup.still {
+        // (A picture stands as it was staged.)
+    } else if let Some(going) = setup.going.as_mut() {
+        going.up |= in_vr;
+        let busy = making || matches!(data.game, Game::Starting(_)) || setting_up || data.engine_trouble.as_ref().is_some_and(|t| t.repairing);
+        // (What is said and what runs may come a moment apart: a start that failed is over, whatever still shows as starting.)
+        let over = if vr.refused > going.refused {
+            Some(vr.stopped.as_ref().map(|stop| stop.why.clone()))
+        } else if in_vr || busy {
+            None
+        } else if going.up || flat {
+            Some(None)
+        } else {
+            (going.since.elapsed() >= START_WITHIN).then(|| Some(tr("VRChat did not start.").to_string()))
+        };
+        if let Some(why) = over {
+            // Back to what lacks, as the engine sees it now.
+            let wait = vr.stopped.as_ref().filter(|_| vr.refused > going.refused).and_then(|stop| stop.wait);
+            setup.wait = wait.map(|seconds| Instant::now() + Duration::from_secs(seconds));
+            (setup.going, setup.failed, setup.drew) = (None, wait.is_none().then_some(why), None);
+            (setup.looks, setup.since, setup.asked) = (vr.looks, Instant::now(), Instant::now().checked_sub(AGAIN).unwrap_or(setup.asked));
+        }
+    }
+    if setup.going.is_some() {
+        if data.game == Game::Running(LaunchMode::Vr) && vr.run.is_some_and(|run| matches!(run.state, Stage::Connected | Stage::Back) && run.fps.is_some_and(|fps| fps > 0.0)) {
+            setup.drew.get_or_insert_with(Instant::now);
+        }
+        return if setup.drew.is_some() { At::Drawing } else { At::Going };
+    }
+    if flat {
+        // (What the headset is like is asked once that one is closed.)
+        (setup.looks, setup.since) = (vr.looks, Instant::now());
+        return At::Close;
+    }
+    if let Some(until) = setup.wait {
+        let left = until.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            (setup.looks, setup.since) = (vr.looks, Instant::now());
+            return At::Wait(left.as_secs() + 1);
+        }
+        setup.wait = None;
+    }
+    if vr.looks <= setup.looks && setup.since.elapsed() < ANSWER_WITHIN {
+        return At::Look;
+    }
+    match vr.status.as_ref().map(VrStatus::lacks) {
+        Some(None) if vr.job.is_none() && vr.look_failed.is_none() && vr.looks > setup.looks && setup.failed.is_none() => At::Going,
+        // (What was put there is seen a moment before its job is over.)
+        Some(None) if vr.job.is_some() && setup.failed.is_none() => At::Step(if vr.job == Some(VrJob::InstallApp) { 4 } else { 0 }),
+        Some(None) => At::Again,
+        _ => {
+            // Something does lack: once it is there, the start goes on by itself.
+            setup.failed = None;
+            At::Step(step(vr.status.as_ref(), setup.plugged, setup.usb))
+        }
+    }
+}
+
+/// The guide, once a frame: what changed taken in, the start asked for when nothing lacks (any more), and its dialog. A start in the headset that came to nothing
+/// for a reason of VR's opens it, wherever it was asked for.
 pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    let vr = state.data.vr.clone();
+    let data = state.data.clone();
+    let vr = &data.vr;
     let clock = anim::time(ui.ctx());
-    let mut guard = SETUP.locked();
-    {
-        // A start the program refused because something lacks (from here or elsewhere): what it is shows.
-        let mut seen = REFUSED.locked();
-        let new = seen.replace(vr.refused).is_some_and(|before| vr.refused > before);
-        if new && guard.as_ref().is_none_or(|s| !s.open) {
-            let now = Instant::now();
-            let serial = guard.as_ref().map_or(1, |s| s.serial + 1);
-            let go = Go::Home(super::states::next_here(&super::states::profiles(&state.data, state.added_profile), state.chosen_profile));
-            *guard = Some(Setup { go, from: Rect::from_min_size(ui.cursor().min, vec2(200.0, 84.0)), serial, looks: vr.looks, since: now, open: true, asked: now - AGAIN, plugged: false, still: false });
-        }
+    let new = state.vr.refused.replace(vr.refused).is_some_and(|before| vr.refused > before);
+    if new && !state.vr.is_up() && vr.plays(&cx.snap.settings.launch) && vr.stopped.as_ref().is_some_and(VrStop::of_vr) {
+        let go = Go::Home(super::states::next_here(&super::states::profiles(&data, state.added_profile), state.chosen_profile));
+        let from = Rect::from_min_size(ui.cursor().min, vec2(200.0, 84.0));
+        state.vr.open(go, from, vr.looks).failed = Some(vr.stopped.as_ref().map(|stop| stop.why.clone()));
     }
-    let Some(setup) = guard.as_mut() else { return };
-    if !setup.open {
-        ui.ctx().request_repaint_after(Duration::from_millis(200));
-        let answered = vr.looks > setup.looks;
-        if !answered && setup.since.elapsed() < ANSWER_WITHIN {
-            return;
-        }
-        let ready = answered && vr.look_failed.is_none() && vr.status.as_ref().is_some_and(|s| s.lacks().is_none());
-        if ready {
-            let go = setup.go.clone();
-            *guard = None;
-            drop(guard);
-            return start(state, cx, clock, go);
-        }
-        setup.open = true;
-        setup.asked = Instant::now();
+    let Some(mut setup) = state.vr.setup.take() else { return };
+    let making = state.places.making().is_some();
+    let at = stand(&mut setup, &data, making);
+    if at == At::Aside {
+        return;
     }
-    if !setup.still && vr.job.is_none() && setup.asked.elapsed() >= AGAIN {
-        setup.asked = Instant::now();
-        state.act(cx, clock, Action::LookVr);
+    let same = |said: At| said == at || matches!((said, at), (At::Wait(_), At::Wait(_)));
+    if !setup.said.is_some_and(same) && !setup.still {
+        setup.said = Some(at);
+        log_info!("Play in VR: {at}", at = Word(at.word())); // i18n: not shown (the log)
+    }
+    if at == At::Going && setup.going.is_none() && !setup.still {
+        match state.places.held().filter(|_| matches!(setup.go, Go::Home(_))) {
+            // The place chosen in Where closed meanwhile.
+            Some(why) => setup.failed = Some(Some(why.to_owned())),
+            None => {
+                setup.going = Some(Going { since: Instant::now(), refused: vr.refused, up: false });
+                start(state, cx, clock, setup.go.clone());
+            }
+        }
     }
     if !setup.still {
-        ui.ctx().request_repaint_after(AGAIN);
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        if matches!(at, At::Look | At::Step(_) | At::Again) && vr.job.is_none() && setup.asked.elapsed() >= AGAIN {
+            setup.asked = Instant::now();
+            state.act(cx, clock, Action::LookVr);
+        }
     }
+    look_at_usb(&mut setup, at);
     let mut asked = None;
-    let closed = show(ui, setup, &vr, &mut asked);
+    let closed = show(ui, &mut setup, &data, at, &mut asked);
     match asked {
         Some(Press::Job(job)) => state.act(cx, clock, Action::VrJob(job)),
         Some(Press::Stop) => cx.ctl.stop_download(crate::controller::downloads::MAC_VR),
@@ -126,16 +295,60 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, format!("{e:#}"));
             }
         }
-        Some(Press::Play) => {
-            let go = setup.go.clone();
-            *guard = None;
-            drop(guard);
-            return start(state, cx, clock, go);
+        Some(Press::Developer) => {
+            if let Err(e) = crate::controller::open_url(DEVELOPER_SITE) {
+                cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, format!("{e:#}"));
+            }
         }
+        Some(Press::Play) => {
+            // The start itself is the next frame's, if nothing came to lack meanwhile.
+            setup.failed = None;
+            (setup.looks, setup.since, setup.asked) = (vr.looks, Instant::now(), Instant::now().checked_sub(AGAIN).unwrap_or(setup.asked));
+        }
+        Some(Press::Desktop) => {
+            // Their own choice, instead of the headset.
+            if let Go::Home(profile) = setup.go {
+                log_info!("Play in VR: they chose the desktop instead"); // i18n: not shown (the log)
+                destinations::play(state, cx, clock, LaunchMode::Desktop, Some(profile));
+                return;
+            }
+        }
+        Some(Press::StopStart) => state.act(cx, clock, Action::StopVrStart),
+        Some(Press::CloseGame) => state.act(cx, clock, Action::CloseForVr),
         None => {}
     }
-    if closed {
-        *guard = None;
+    if !closed {
+        state.vr.setup = Some(setup);
+    } else if at != At::Drawing && !setup.still {
+        log_info!("Play in VR: the guide was closed at {at}", at = Word(at.word())); // i18n: not shown (the log)
+    }
+}
+
+/// Whether a headset is on the cable at all, looked at again and again on a thread of its own, at the two steps that go by it alone.
+fn look_at_usb(setup: &mut Setup, at: At) {
+    if let Some(said) = setup.looking.as_ref().map(|looking| looking.try_recv()) {
+        match said {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            Ok(seen) => {
+                if seen != setup.usb {
+                    log_info!("Play in VR: headset on USB: {seen}", seen = Word(match seen { Some(true) => "yes", Some(false) => "no", None => "not known" })); // i18n: not shown (the log)
+                }
+                setup.usb = seen;
+            }
+        }
+        setup.looking = None;
+    }
+    // (With the engine's own looks. A test's or a picture's is what it says it is.)
+    if cfg!(test) || setup.still || !cfg!(target_os = "macos") || !matches!(at, At::Step(1 | 2)) || setup.usb_at.is_some_and(|last| last.elapsed() < AGAIN) {
+        return;
+    }
+    setup.usb_at = Some(Instant::now());
+    let (says, said) = std::sync::mpsc::channel();
+    if orbiters_core::threads::start("headset-on-usb", move || {
+        let _ = says.send(crate::mac_usb::headset());
+    }) {
+        setup.looking = Some(said);
     }
 }
 
@@ -146,70 +359,93 @@ fn start(state: &mut State, cx: &Cx, clock: f64, go: Go) {
     }
 }
 
+/// Where a developer organization is made (its own page is behind Meta's sign-in).
+const DEVELOPER_SITE: &str = "https://developers.meta.com/horizon/"; // i18n: not shown (an address)
+
 enum Press {
     Job(VrJob),
     Stop,
     Terms,
+    Developer,
     Play,
+    StopStart,
+    CloseGame,
+    Desktop,
 }
 
-const STEPS: [&str; 5] = [
+const STEPS: [&str; 6] = [
     mark("Download the parts for the headset"),
     mark("Plug the headset in"),
     mark("Turn on Developer Mode"),
     mark("Allow USB debugging in the headset"),
     mark("Install the streaming app on the headset"),
+    mark("Start VRChat in the headset"),
 ];
 
-/// The step the person is at; past the last one when nothing lacks.
-fn step(status: Option<&VrStatus>, plugged: bool) -> usize {
+/// The step what lacks belongs to.
+fn step(status: Option<&VrStatus>, plugged: bool, usb: Option<bool>) -> usize {
     match status.map(VrStatus::lacks) {
         None | Some(Some(Need::Parts)) => 0,
         Some(Some(Need::Headset)) => {
             let silent = status.is_some_and(|s| s.headset.state == Headset::None);
-            if plugged && silent { 2 } else { 1 }
+            if silent && (plugged || usb == Some(true)) { 2 } else { 1 }
         }
         Some(Some(Need::Allow)) => 3,
         Some(Some(Need::App)) => 4,
-        Some(None) => STEPS.len(),
+        Some(None) => STEPS.len() - 1,
     }
 }
 
 /// The dialog; whether it was closed.
-fn show(ui: &Ui, setup: &mut Setup, vr: &MacVr, asked: &mut Option<Press>) -> bool {
+fn show(ui: &Ui, setup: &mut Setup, data: &LauncherState, at: At, asked: &mut Option<Press>) -> bool {
+    let vr = &data.vr;
     let ctx = ui.ctx().clone();
     let id = Id::unique(("mac-vr-setup", setup.serial));
-    let at = step(vr.status.as_ref(), setup.plugged);
-    let ready = at == STEPS.len();
-    let title = if ready { tr("Your headset is ready") } else { tr("Get your headset ready") };
+    let title = match at {
+        At::Look => tr("Play in VR"),
+        At::Close => tr("VRChat is open on this Mac"),
+        At::Step(_) => tr("Get your headset ready"),
+        At::Again => tr("VRChat is not in your headset yet"),
+        At::Going | At::Wait(_) | At::Aside => tr("VRChat starts in your headset"),
+        At::Drawing => tr("VRChat is in your headset"),
+    };
+    if setup.drew.is_some_and(|drew| drew.elapsed() >= SEEN_FOR) && !setup.still {
+        dialog::close(&ctx, id);
+    }
     let mut close = false;
-    let response = Dialog::new(id, setup.from, title).glyph(icons::VIRTUAL_REALITY).width(520.0).footer(true).show(&ctx, |ui, part| match part {
+    let response = Dialog::new(id, setup.from, title).glyph(icons::VIRTUAL_REALITY).width(620.0).footer(true).show(&ctx, |ui, part| match part {
         Part::Body => {
-            for (i, name) in STEPS.iter().enumerate() {
-                let old = i == 0 && i == at && vr.status.as_ref().is_some_and(VrStatus::outdated);
-                heading(ui, i, at, if old { tr("Update the parts for the headset") } else { tr(name) });
-                if i == at {
+            match at {
+                At::Close => para(ui, tr("VRChat runs without the headset now, and only one VRChat can run at a time. Close it, and it starts in your headset by itself."), 13.0, theme::fg_2()),
+                At::Look => waiting(ui, tr("Looking for your headset…")),
+                _ => {}
+            }
+            for (i, name) in STEPS.iter().enumerate().filter(|_| at != At::Close) {
+                let now = at.step() == Some(i);
+                let old = i == 0 && now && vr.status.as_ref().is_some_and(VrStatus::outdated);
+                heading(ui, i, at.step(), if old { tr("Update the parts for the headset") } else { tr(name) });
+                if now {
                     ui.horizontal_top(|ui| {
                         ui.add_space(34.0);
-                        ui.vertical(|ui| body(ui, setup, vr, at, asked));
+                        ui.vertical(|ui| match at {
+                            At::Step(step) => body(ui, setup, vr, step, asked),
+                            At::Again => again(ui, setup, vr),
+                            At::Wait(seconds) => waiting(ui, &tr!("VRChat closed a moment ago and needs a short pause. It starts by itself in {seconds} s.", seconds = seconds)),
+                            _ => going(ui, data),
+                        });
                     });
                     ui.add_space(8.0);
                 }
             }
-            if ready {
+            if at == At::Drawing {
                 ui.add_space(4.0);
-                para(ui, tr("Keep the cable plugged in and the headset awake while you play."), 13.0, theme::fg_2());
-                if vr.status.as_ref().and_then(|s| s.app.as_ref()).is_some_and(|app| app.known == Some(false)) {
-                    ui.add_space(6.0);
-                    para(ui, tr("The headset has another version of the streaming app. If VR does not start, install the one N4N0 uses."), 13.0, theme::fg_3());
-                }
-                failed(ui, vr, VrJob::InstallApp);
+                para(ui, tr("Put the headset on: VRChat is there. Keep the cable plugged in while you play."), 13.0, theme::fg_2());
             }
             ui.add_space(6.0);
         }
         Part::Footer => {
             footer(ui, setup, vr, at, asked);
-            if Button::new(tr("Close")).variant(Variant::Ghost).id_salt("mac-vr-close").show(ui).clicked() {
+            if Button::new(if at == At::Close { tr("Cancel") } else { tr("Close") }).variant(Variant::Ghost).id_salt("mac-vr-close").show(ui).clicked() {
                 close = true;
             }
         }
@@ -220,19 +456,68 @@ fn show(ui: &Ui, setup: &mut Setup, vr: &MacVr, asked: &mut Option<Press>) -> bo
     response.closed
 }
 
+/// The start under way: what the headset does, and what the person does there.
+fn going(ui: &mut Ui, data: &LauncherState) {
+    let starting = data.game != Game::Running(LaunchMode::Vr);
+    match data.vr.run.and_then(|run| run_words(Some(run), true)).filter(|_| starting) {
+        Some((_, true)) => {
+            para(ui, tr("The app did not open by itself. Put the headset on and open it there:"), 13.0, theme::fg_2());
+            lines(ui, 1, &[tr("Open the headset's app library."), tr("Choose Unknown Sources in the list at the top right."), tr("Open OXRSys, and leave it open.")]);
+            waiting(ui, tr("Waiting for the app in the headset…"));
+        }
+        Some((words, _)) => waiting(ui, &words),
+        None if starting => waiting(ui, tr("Starting VRChat…")),
+        None => match run_words(data.vr.run, false) {
+            Some((words, true)) => told(ui, &words),
+            _ => waiting(ui, tr("The headset is connected: VRChat is opening.")),
+        },
+    }
+}
+
+/// Nothing lacks, and a start came to nothing: why, and what is left to try.
+fn again(ui: &mut Ui, setup: &Setup, vr: &MacVr) {
+    match setup.failed.as_ref().and_then(|why| why.as_deref()) {
+        Some(why) => para(ui, why, 13.0, theme::WARN),
+        None => para(ui, tr("Everything is ready. Keep the cable plugged in and the headset awake."), 13.0, theme::fg_2()),
+    }
+    if vr.status.as_ref().and_then(|s| s.app.as_ref()).is_some_and(|app| app.known == Some(false)) {
+        ui.add_space(6.0);
+        para(ui, tr("The headset has another version of the streaming app. If VR does not start, install the one N4N0 uses."), 13.0, theme::fg_3());
+    }
+    if vr.job == Some(VrJob::InstallApp) {
+        waiting(ui, tr("Installing it on the headset…"));
+    }
+    failed(ui, vr, VrJob::InstallApp);
+    if let Some(why) = vr.look_failed.as_ref().filter(|_| !setup.still) {
+        told(ui, why);
+    }
+}
+
+/// What to do one after the other, each on its own line with its number, from `first` on.
+fn lines(ui: &mut Ui, first: usize, all: &[&str]) {
+    ui.add_space(6.0);
+    for (i, words) in all.iter().enumerate() {
+        ui.horizontal_top(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(18.0, 19.0), Sense::hover());
+            widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(format!("{}.", i + first), 13.0).weight(weight::SEMIBOLD).color(theme::fg_3()));
+            ui.vertical(|ui| para(ui, words, 13.0, theme::fg_2()));
+        });
+    }
+}
+
 /// A step's line: done, now, or to come.
-fn heading(ui: &mut Ui, i: usize, at: usize, name: &str) {
-    let done = i < at;
-    let color = if i == at { theme::fg() } else { theme::fg_3() };
+fn heading(ui: &mut Ui, i: usize, at: Option<usize>, name: &str) {
+    let (done, now) = (at.is_some_and(|at| i < at), at == Some(i));
+    let color = if now { theme::fg() } else { theme::fg_3() };
     let room = ui.available_width() - 34.0;
-    let galley = ui.painter().layout_job(Txt::new(name, 14.0).weight(if i == at { weight::SEMIBOLD } else { weight::MEDIUM }).color(color).line_height(20.0).job(room));
+    let galley = ui.painter().layout_job(Txt::new(name, 14.0).weight(if now { weight::SEMIBOLD } else { weight::MEDIUM }).color(color).line_height(20.0).job(room));
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y.max(20.0) + 8.0), Sense::hover());
     let p = ui.painter();
     let c = pos2(r.left() + 11.0, r.top() + 14.0);
     if done {
         widgets::icon(p, c, icons::CHECK_CIRCLE, 18.0, theme::accent());
     } else {
-        let n = Txt::new((i + 1).to_string(), 13.0).weight(weight::SEMIBOLD).color(if i == at { theme::accent() } else { theme::fg_3() });
+        let n = Txt::new((i + 1).to_string(), 13.0).weight(weight::SEMIBOLD).color(if now { theme::accent() } else { theme::fg_3() });
         widgets::text(p, c, Align2::CENTER_CENTER, &n);
     }
     p.galley(pos2(r.left() + 34.0, r.top() + 4.0), galley, color);
@@ -260,7 +545,7 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
     if at == 0 && status.is_none() {
         match &vr.look_failed {
             Some(why) => para(ui, why, 13.0, theme::WARN),
-            None => waiting(ui, tr("Looking at what is there…")),
+            None => waiting(ui, tr("Looking for your headset…")),
         }
         return;
     }
@@ -295,7 +580,7 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
             failed(ui, vr, VrJob::Install);
         }
         1 => {
-            para(ui, tr("Use a USB cable that carries data (some only charge), and keep the headset awake."), 13.0, theme::fg_2());
+            para(ui, tr("Plug it into this Mac itself with a USB cable that carries data (some only charge), and keep the headset awake."), 13.0, theme::fg_2());
             match status.map(|s| s.headset.state).unwrap_or_default() {
                 Headset::Several => told(ui, tr("Several devices are plugged in: leave only the headset.")),
                 Headset::Unsupported => told(ui, tr("What is plugged in is no Quest headset N4N0 knows. Unplug it and plug in your Quest.")),
@@ -309,13 +594,28 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
             }
         }
         2 => {
-            para(ui, tr("In the Meta Horizon app on your phone, open your headset's settings and turn on Developer Mode. It needs a free Meta developer account, which the app or Meta's site helps you make."), 13.0, theme::fg_2());
-            ui.add_space(4.0);
-            para(ui, tr("Then restart the headset and plug it in again."), 13.0, theme::fg_2());
+            para(ui, tr("The headset only answers this Mac with Developer Mode on. Meta asks for this once:"), 13.0, theme::fg_2());
+            lines(ui, 1, &[tr("On Meta's developer site, create an organization and verify your account with a phone number or a payment method (not PayPal). You must be 18 or older.")]);
+            if Button::new(tr("Open Meta's developer site")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Ghost).size(widgets::Size::Sm).id_salt("mac-vr-developer").show(ui).clicked() {
+                *asked = Some(Press::Developer);
+            }
+            lines(ui, 2, &[
+                tr("In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top."),
+                tr("Open Headset Settings, then Developer Mode, and turn it on."),
+            ]);
+            ui.add_space(6.0);
+            let still = if setup.usb == Some(true) {
+                tr("It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.")
+            } else {
+                tr("It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.")
+            };
+            para(ui, still, 13.0, theme::fg_3());
             waiting(ui, tr("Waiting for the headset…"));
         }
         3 => {
-            para(ui, tr("Put the headset on: it asks whether to allow USB debugging from this Mac. Choose \"Always allow\"."), 13.0, theme::fg_2());
+            para(ui, tr("Put the headset on: it asks whether to allow USB debugging. Choose \"Always allow from this computer\"."), 13.0, theme::fg_2());
+            ui.add_space(6.0);
+            para(ui, tr("No question there? With the headset on, unplug the cable and plug it in again. Still none: in the headset, open Quick Control, the gear, Developer, and turn on MTP Notification."), 13.0, theme::fg_3());
             waiting(ui, tr("Waiting for your answer in the headset…"));
         }
         _ => {
@@ -355,7 +655,7 @@ fn bar(ui: &mut Ui, done: f32) {
 }
 
 /// The step's one button.
-fn footer(ui: &mut Ui, setup: &mut Setup, vr: &MacVr, at: usize, asked: &mut Option<Press>) {
+fn footer(ui: &mut Ui, setup: &mut Setup, vr: &MacVr, at: At, asked: &mut Option<Press>) {
     let status = vr.status.as_ref();
     if vr.job == Some(VrJob::Install) {
         if Button::new(tr("Stop")).icon(icons::X).variant(Variant::Secondary).id_salt("mac-vr-stop").show(ui).clicked() {
@@ -371,7 +671,17 @@ fn footer(ui: &mut Ui, setup: &mut Setup, vr: &MacVr, at: usize, asked: &mut Opt
     };
     let free = vr.job.is_none();
     match at {
-        0 if status.is_some() => {
+        At::Close => {
+            if press(ui, tr("Close VRChat"), icons::X, Variant::Primary, "mac-vr-close-game", true) {
+                *asked = Some(Press::CloseGame);
+            }
+        }
+        At::Going if vr.waits => {
+            if press(ui, tr("Stop"), icons::X, Variant::Secondary, "mac-vr-stop-start", true) {
+                *asked = Some(Press::StopStart);
+            }
+        }
+        At::Step(0) if status.is_some() => {
             let label = if vr.failed.as_ref().is_some_and(|(job, _)| *job == VrJob::Install) {
                 tr("Try again")
             } else if status.is_some_and(VrStatus::outdated) {
@@ -384,19 +694,24 @@ fn footer(ui: &mut Ui, setup: &mut Setup, vr: &MacVr, at: usize, asked: &mut Opt
             }
         }
         // Nothing tells a cable that only charges from a headset without Developer Mode.
-        1 if status.is_some_and(|s| s.headset.state == Headset::None) && press(ui, tr("It is plugged in"), icons::ARROW_RIGHT, Variant::Secondary, "mac-vr-plugged", true) => setup.plugged = true,
-        2 if press(ui, tr("Back"), icons::ARROW_LEFT, Variant::Secondary, "mac-vr-back", true) => setup.plugged = false,
-        4 => {
+        At::Step(1) if status.is_some_and(|s| s.headset.state == Headset::None) && press(ui, tr("It is plugged in"), icons::ARROW_RIGHT, Variant::Ghost, "mac-vr-plugged", true) => setup.plugged = true,
+        At::Step(2) if setup.usb != Some(true) && press(ui, tr("Back"), icons::ARROW_LEFT, Variant::Secondary, "mac-vr-back", true) => setup.plugged = false,
+        At::Step(4) => {
             let label = if vr.failed.as_ref().is_some_and(|(job, _)| *job == VrJob::InstallApp) { tr("Try again") } else { tr("Install on the headset") };
             if press(ui, label, icons::DOWNLOAD_SIMPLE, Variant::Primary, "mac-vr-app", free) {
                 *asked = Some(Press::Job(VrJob::InstallApp));
             }
         }
-        5 => {
-            if press(ui, tr("Play in VR"), icons::VIRTUAL_REALITY, Variant::Primary, "mac-vr-play", free) {
+        At::Again => {
+            let label = if setup.failed.as_ref().is_some_and(|why| why.is_some()) { tr("Try again") } else { tr("Play in VR") };
+            if press(ui, label, icons::VIRTUAL_REALITY, Variant::Primary, "mac-vr-play", free) {
                 *asked = Some(Press::Play);
             }
-            if status.and_then(|s| s.app.as_ref()).is_some_and(|app| app.known == Some(false)) && press(ui, tr("Install N4N0's version"), icons::DOWNLOAD_SIMPLE, Variant::Secondary, "mac-vr-app-again", free) {
+            let other = status.and_then(|s| s.app.as_ref()).is_some_and(|app| app.known == Some(false));
+            if matches!(setup.go, Go::Home(_)) && setup.failed.as_ref().is_some_and(|why| why.is_some()) && !other && press(ui, tr("Play in Desktop"), icons::DESKTOP, Variant::Secondary, "mac-vr-desktop", free) {
+                *asked = Some(Press::Desktop);
+            }
+            if other && press(ui, tr("Install N4N0's version"), icons::DOWNLOAD_SIMPLE, Variant::Secondary, "mac-vr-app-again", free) {
                 *asked = Some(Press::Job(VrJob::InstallApp));
             }
         }
@@ -510,4 +825,25 @@ pub fn settings(ui: &mut Ui, cx: &Cx, launch: &mut orbiters_core::vrchat_launch:
         row(ui, VrJob::RemoveApp, tr("Streaming app on the headset"), tr("Removes OXRSys from the headset that is plugged in."), "launch-mac-vr-remove-app");
     }
     changed
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A headset the engine cannot see yet: by this Mac's USB it is the cable or Developer Mode, the person's word goes on where nothing is seen, and what the
+    /// engine does see counts before either.
+    #[test]
+    fn a_silent_headset_is_the_cable_or_developer_mode_by_what_is_on_usb() {
+        let mut status = VrStatus::default();
+        (status.pack.installed, status.tools.installed) = (true, true);
+        let at = |status: &VrStatus, plugged, usb| step(Some(status), plugged, usb);
+        assert_eq!([None, Some(false), Some(true)].map(|usb| at(&status, false, usb)), [1, 1, 2]);
+        assert_eq!([None, Some(false)].map(|usb| at(&status, true, usb)), [2, 2]);
+        status.headset.state = Headset::Offline;
+        assert_eq!(at(&status, true, Some(true)), 1);
+        status.headset.state = Headset::Unauthorized;
+        assert_eq!(at(&status, false, Some(false)), 3);
+    }
 }

@@ -940,7 +940,7 @@ impl Controller {
                         }
                         // (To the game that runs nothing is started: nothing is held meanwhile.)
                         let held = start.then_some(started);
-                        let claim = if start && !recently { Some(self.launcher_claim_unattended(0, self.view().settings.launch.last_mode)) } else { None };
+                        let claim = if start && !recently { Some(self.launcher_claim_unattended(0, self.view().settings.launch.mode_again())) } else { None };
                         let went = match claim {
                             Some(Err(_)) => Err(super::travel::GoFailure::Invite(super::travel::Detour::Asked)),
                             None if start => Err(super::travel::GoFailure::Invite(super::travel::Detour::Asked)),
@@ -949,7 +949,7 @@ impl Controller {
                                 let may = |pid: Option<u32>| self.launcher_may_hand(machine.as_ref(), pid, &instance, bound, Some(user));
                                 // A start is Home's Play in the mode last played, with the default profile's Options.
                                 let launch = self.view().settings.launch.clone();
-                                let options = orbiters_core::vrchat_launch::arguments(launch.last_mode, &launch, None);
+                                let options = orbiters_core::vrchat_launch::arguments(launch.mode_again(), &launch, None);
                                 let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
                                 // Into a running VRChat, an instance that is not public goes with its short name (VRCX's way).
                                 let short = || source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.instance_short_name(&world, &instance)).ok().flatten();

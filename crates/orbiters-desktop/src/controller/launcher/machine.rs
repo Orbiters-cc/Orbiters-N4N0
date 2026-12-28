@@ -1,4 +1,5 @@
 use super::*;
+use orbiters_core::{log_info, log_warn};
 
 /// How VRChat is started on this computer: through Steam only when Steam's library really holds it; else through the
 /// launcher VRChat registers for its links (the Meta store's VRChat, or one installed outside Steam).
@@ -83,7 +84,7 @@ pub struct MacMachine {
     pub(super) restarting: std::sync::Mutex<Option<String>>,
     pub(super) repairing: AtomicBool,
     /// Starts in the headset the program refused because something lacks.
-    pub(super) vr_refused: std::sync::atomic::AtomicU64,
+    pub(super) vr_stops: Mutex<(u64, Option<orbiters_core::mac_vr::VrStop>)>,
 }
 
 #[derive(Clone)]
@@ -156,7 +157,7 @@ impl MacMachine {
             host_options: std::sync::Mutex::new(None),
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
-            vr_refused: std::sync::atomic::AtomicU64::new(0),
+            vr_stops: Mutex::default(),
         }
     }
 }
@@ -183,7 +184,7 @@ impl MacMachine {
             host_options: std::sync::Mutex::new(None),
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
-            vr_refused: std::sync::atomic::AtomicU64::new(0),
+            vr_stops: Mutex::default(),
         }
     }
 }
@@ -390,11 +391,22 @@ impl MacMachine {
 
     pub(super) fn status(&self, program: &std::path::Path, fresh: bool) -> Result<EngineStatus, String> {
         let mut said = self.host_options.locked();
-        if let Some(status) = said.as_ref().filter(|status| !fresh && status.program == program && status.at.elapsed() < Duration::from_secs(60)) {
+        if let Some(status) = said.as_ref().filter(|status| !fresh && status.program == program && status.at.elapsed() < STATUS_FOR) {
             return Ok(status.clone());
         }
-        *said = None;
-        let (options, vr, repair) = super::super::obelisk_cli::host_options(program)?;
+        let (options, vr, repair) = match super::super::obelisk_cli::host_options(program) {
+            Ok(answer) => answer,
+            // No answer is no news: what the same program said before stands, and it is asked again in a while.
+            Err(why) => {
+                *said = said.take().filter(|status| status.program == program);
+                let Some(status) = said.as_mut() else { return Err(why) };
+                if status.at.elapsed() >= STATUS_FOR {
+                    log_warn!("obelisk-cli: status gave no answer, what it said before stands"); // i18n: not shown (the log)
+                }
+                status.at = Instant::now().checked_sub(STATUS_FOR - STATUS_AGAIN).unwrap_or_else(Instant::now);
+                return if fresh { Err(why) } else { Ok(status.clone()) };
+            }
+        };
         let status = EngineStatus { program: program.to_path_buf(), at: Instant::now(), options, vr, repair };
         *said = Some(status.clone());
         Ok(status)
@@ -404,7 +416,8 @@ impl MacMachine {
         if self.repairing.load(Ordering::Acquire) {
             return Err(tr("It is being repaired already.").into());
         }
-        let status = self.status(program, true).unwrap_or_else(|_| EngineStatus {
+        // (Without an answer now, by the last one.)
+        let status = self.status(program, true).or_else(|why| self.host_options.locked().clone().filter(|status| status.program == program).ok_or(why)).unwrap_or_else(|_| EngineStatus {
             program: program.to_path_buf(), at: Instant::now(), options: Vec::new(), vr: false, repair: Default::default(),
         });
         let Some(problem) = status.repair.problem() else { return Ok(status) };
@@ -455,6 +468,21 @@ impl MacMachine {
     }
 }
 
+/// How long what the engine's `status` said counts, and when it is asked again after it gave no answer.
+const STATUS_FOR: Duration = Duration::from_secs(60);
+const STATUS_AGAIN: Duration = Duration::from_secs(15);
+
+/// A code of the engine for the log: those it is known to say, never a text of its own.
+fn code_word(code: &str) -> &'static str {
+    // i18n: not shown (a program's codes)
+    const KNOWN: [&str; 21] = [
+        "vr_not_installed", "vr_update_needed", "no_headset", "headset_offline", "unauthorized", "several_headsets", "unsupported_headset", "headset_app_missing", "vr_busy",
+        "vr_unavailable", "vr_no_connection", "vr_failed", "game_running", "already_running", "another_game_running", "busy", "engine_files", "not_signed_in", "sign_in_expired",
+        "other_account", "network",
+    ];
+    if code.is_empty() { "before the engine was asked" } else { KNOWN.into_iter().find(|known| *known == code).unwrap_or("another reason") } // i18n: not shown (the log)
+}
+
 impl MacMachine {
     /// The newest launch of the one start, which is Home's and an agent's alike, runs and is an agent's: none of Home's.
     pub(super) fn newest_is_an_agents(&self) -> bool {
@@ -483,11 +511,22 @@ impl MacMachine {
         self.play.newest().is_some_and(|l| l.vr)
     }
 
-    /// Whether the engine starts VRChat in a headset, or would once repaired (which a start does first).
-    pub(super) fn vr_offered(&self) -> bool {
-        self.installed() && self.program().is_some_and(|program| self.status(&program, false).is_ok_and(|status| {
-            status.vr || status.repair.play_options_after_repair.is_some_and(|options| options.iter().any(|option| option == orbiters_core::mac_vr::VR))
-        }))
+    /// Whether the engine starts VRChat in a headset, or would once repaired (which a start does first); `None` while it never answered.
+    pub(super) fn vr_offered(&self) -> Option<bool> {
+        let status = self.status(&self.program()?, false).ok()?;
+        Some(status.vr || status.repair.play_options_after_repair.is_some_and(|options| options.iter().any(|option| option == orbiters_core::mac_vr::VR)))
+    }
+
+    /// A start in the headset came to nothing.
+    pub(super) fn vr_stopped(&self, code: &str, why: &str, wait: Option<u64>) {
+        log_info!("VRChat's start: in VR it came to nothing ({code})", code = orbiters_core::app_log::Word(code_word(code))); // i18n: not shown (the log)
+        let mut stops = self.vr_stops.locked();
+        *stops = (stops.0 + 1, Some(orbiters_core::mac_vr::VrStop { code: code.into(), why: why.into(), wait }));
+    }
+
+    /// How many did, and why the last.
+    pub(super) fn vr_stops(&self) -> (u64, Option<orbiters_core::mac_vr::VrStop>) {
+        self.vr_stops.locked().clone()
     }
 
     /// The size the game draws the whole screen at, for the render scale of the next start.
@@ -628,7 +667,19 @@ impl Machine for MacMachine {
 
     fn start_for(&self, args: &[String], errand: &Errand, ready: Option<EngineStatus>) -> Result<(), String> {
         let launch = HomeLaunch { id: 0, args: args.to_vec(), account: errand.owner().map(str::to_owned), bound: errand.bound, destination: errand.destination.clone(), vr: errand.mode == LaunchMode::Vr };
-        self.start_home(launch, None, ready).map_err(|refused| refused.words())
+        let vr = launch.vr;
+        self.start_home(launch, None, ready).map_err(|refused| {
+            use super::super::obelisk_cli::Refused;
+            let words = refused.words();
+            if vr {
+                let wait = match refused {
+                    Refused::Wait(wait) | Refused::Settling(wait) => Some(wait.as_secs() + 1),
+                    _ => None,
+                };
+                self.vr_stopped("", &words, wait);
+            }
+            words
+        })
     }
 
     fn engine_problem(&self) -> Option<orbiters_core::obelisk::EngineProblem> {
@@ -656,8 +707,8 @@ impl Machine for MacMachine {
         if matches!(failure.code.as_str(), "not_signed_in" | "sign_in_expired" | "not_installed") {
             self.signed_out.store(true, Ordering::Relaxed);
         }
-        if matches!(failure.code.as_str(), "vr_not_installed" | "no_headset" | "unauthorized" | "several_headsets" | "headset_app_missing" | "vr_update_needed" | "headset_offline" | "unsupported_headset") {
-            self.vr_refused.fetch_add(1, Ordering::Relaxed);
+        if vr {
+            self.vr_stopped(&failure.code, &failure.words, None);
         }
         Some(failure.words)
     }

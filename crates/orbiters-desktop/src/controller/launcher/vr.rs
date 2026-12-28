@@ -14,7 +14,14 @@ impl Controller {
     /// Asks what VR there has and lacks, unless that is being asked or something of it is being changed.
     pub(super) fn launcher_look_vr(self: &Shared) {
         let machine = self.launcher_machine_now();
-        let Some(program) = machine.as_mac().and_then(MacMachine::program) else { return };
+        let Some(program) = machine.as_mac().and_then(MacMachine::program) else {
+            // Asked, and there is nobody to ask: said, or the page would wait.
+            self.publish_machine(|m| {
+                m.vr.looks += 1;
+                m.vr.look_failed = Some(tr("What runs VRChat on this Mac is not whole.").into());
+            });
+            return;
+        };
         if self.view().launcher.vr.job.is_some() || std::mem::replace(&mut self.launcher.locked().looking_vr, true) {
             return;
         }
@@ -72,6 +79,18 @@ impl Controller {
         if spawned.is_err() {
             self.publish_machine(|m| m.vr.job = None);
         }
+    }
+
+    /// Closes the VRChat Home started: the guide's own button, beside a start in the headset that waits for it.
+    pub(super) fn launcher_close_for_vr(self: &Shared) -> Option<Notice> {
+        #[cfg(target_os = "macos")]
+        {
+            let closed = self.close_home_vrchat();
+            self.launcher_game(self.launcher_machine_now().as_ref());
+            closed.err().map(Notice::Error)
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
     }
 
     /// Gives up a start in the headset whose game is not there yet.

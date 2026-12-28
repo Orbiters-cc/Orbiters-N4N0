@@ -148,6 +148,108 @@ impl Material {
     }
 }
 
+/// What the person made of the glass (Settings, Appearance), each beside what it is by itself (1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tuning {
+    /// How blurred what is behind is.
+    pub blur: f32,
+    /// How far the edge bends it.
+    pub bend: f32,
+    /// The light on the edge.
+    pub light: f32,
+    /// How much of the surface's own colour is in it.
+    pub tint: f32,
+    /// How strongly the colours behind come through.
+    pub colour: f32,
+}
+
+impl Tuning {
+    pub const USUAL: Tuning = Tuning { blur: 1.0, bend: 1.0, light: 1.0, tint: 1.0, colour: 1.0 };
+
+    /// `m` so. What words are read on stays as bright as it may be, whatever is chosen.
+    fn on(&self, m: Material) -> Material {
+        let bent = self.bend.max(0.0);
+        Material {
+            refraction: m.refraction * bent,
+            outer: m.outer * bent,
+            dispersion: m.dispersion * bent.min(1.5),
+            blur: m.blur * self.blur.max(0.1),
+            rim: (m.rim * self.light.max(0.0)).min(1.0),
+            glow: m.glow * self.light.max(0.0),
+            // (Twice as much of it is most of it.)
+            tint: if self.tint <= 1.0 { m.tint * self.tint.max(0.0) } else { m.tint + (0.7 - m.tint) * (self.tint - 1.0).min(1.0) },
+            saturation: m.saturation * self.colour.max(0.0),
+            ..m
+        }
+    }
+}
+
+static TUNING: RwLock<Tuning> = RwLock::new(Tuning::USUAL);
+
+/// Glass is like this from now on (the window's, each frame).
+pub fn tune(t: Tuning) {
+    if tuning() != t {
+        *TUNING.write().unwrap_or_else(|e| e.into_inner()) = t;
+    }
+}
+
+pub fn tuning() -> Tuning {
+    #[cfg(test)]
+    if let Some(t) = OF_A_TEST.get().0 {
+        return t;
+    }
+    *TUNING.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What glass is made of now.
+pub(crate) fn material() -> Material {
+    studied().material.unwrap_or_else(|| tuning().on(Material::PANEL))
+}
+
+/// What a surface of `fill` over a page is made of now.
+fn material_of(fill: Fill) -> Material {
+    if fill == Fill::Glass {
+        return material();
+    }
+    let (m, t) = (material(), Material::TRANSLUCENT);
+    Material { refraction: t.refraction, outer: t.outer, dispersion: t.dispersion, clear: t.clear, rim: t.rim, glow: t.glow, page_blur: t.page_blur, page_dim: t.page_dim, ..m }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test asks for on its thread alone: a tuning, and how opaque panels over the desktop are.
+    pub(crate) static OF_A_TEST: std::cell::Cell<(Option<Tuning>, Option<f32>)> = const { std::cell::Cell::new((None, None)) };
+}
+
+static SEE_THROUGH: RwLock<Option<f32>> = RwLock::new(None);
+
+/// The desktop is seen through this window's background (`Some`: how opaque its panels are, 0 to 1), or it is not. What is behind the
+/// window cannot be read: a surface over it is the theme's darkest at that opacity instead, with its edge, its line and its
+/// shadow; what the window itself has under a surface is blurred as ever. Words stay readable over a white desktop: a panel is never
+/// less opaque than that takes.
+pub fn see_through(opacity: Option<f32>) {
+    let mut now = SEE_THROUGH.write().unwrap_or_else(|e| e.into_inner());
+    if *now != opacity {
+        *now = opacity;
+        drop(now);
+        theme::changed();
+    }
+}
+
+/// What a surface is where nothing is behind the window ([`see_through`]).
+pub(crate) fn veil() -> Option<Color32> {
+    #[cfg(test)]
+    let of_a_test = OF_A_TEST.get().1;
+    #[cfg(not(test))]
+    let of_a_test: Option<f32> = None;
+    let opacity = of_a_test.or(*SEE_THROUGH.read().unwrap_or_else(|e| e.into_inner()))?;
+    let c = theme::ink_950();
+    // Over white it is no brighter than what words are read on.
+    let own = f32::from(c.r().max(c.g()).max(c.b()));
+    let least = (255.0 - f32::from(material().brightest)) / (255.0 - own);
+    Some(theme::alpha(c, opacity.clamp(least.min(1.0), 1.0)))
+}
+
 /// How white a cell with words in it may be on glass, for its fainter words to pass there.
 pub const CELL: f32 = 0.035;
 
@@ -231,7 +333,8 @@ pub enum Pane {
     /// Of the page behind it, copied for it alone.
     Glass(Arc<Lit>),
     /// Of the window's background ([`surface::pane`]).
-    Behind { behind: Behind, glass: bool, material: Material },
+    /// `owed`: its edge's line is not drawn yet ([`surface::pane_at`]; its corners' radius).
+    Behind { behind: Behind, glass: bool, material: Material, owed: Option<f32> },
 }
 
 impl Default for Pane {
@@ -272,6 +375,8 @@ pub struct Page {
     /// Of glass, or translucent: where the page around the window goes, once it is known.
     of: Option<(Material, Rect)>,
     fill: Fill,
+    /// How much of it is glass by now, over the plain surface.
+    comes: f32,
 }
 
 /// The page in `area` behind a window that opens over it, `shown` how far that is (0 to 1): darkened by `usual`, or, where
@@ -286,11 +391,15 @@ pub fn page(painter: &Painter, id: Id, area: Rect, usual: Color32, shown: f32) -
     let area = Rect::from_min_max(snap(area.min), snap(area.max));
     let shown = shown.clamp(0.0, 1.0);
     let textures = if matches!(fill, Fill::Glass | Fill::Translucent) && area.is_positive() { surface::textures(ctx) } else { None };
-    let Some(textures) = textures.filter(|t| is_glass(ctx, id, t, area, &study)) else {
+    let Some((textures, comes)) = textures.and_then(|t| is_glass(ctx, id, &t, area, &study).map(|k| (t, k))) else {
         painter.rect_filled(area, 0.0, usual);
-        return Page { id, of: None, fill };
+        return Page { id, of: None, fill, comes: 0.0 };
     };
-    Page { id, of: Some(Page::behind(painter, id, textures, area, shown, true)), fill }
+    let of = Page::behind(painter, id, textures, area, fill, shown * comes, true);
+    if comes < 1.0 {
+        painter.rect_filled(area, 0.0, usual.gamma_multiply(1.0 - comes));
+    }
+    Page { id, of: Some(of), fill, comes }
 }
 
 /// A frame of a page over what else lies on it (the blocks beside a flow, over the flow): [`surface::pane`] where the page itself is
@@ -300,17 +409,60 @@ pub fn pane_over(painter: &Painter, id: Id, rect: Rect, radius: f32, usual: Colo
     let fill = looks::now().frames;
     let area = ctx.content_rect();
     let textures = if matches!(fill, Fill::Glass | Fill::Translucent) { surface::textures(ctx) } else { None };
-    let of = textures.filter(|t| is_glass(ctx, id, t, area, &studied())).map(|t| Page::behind(painter, id, t, area, 0.0, false));
-    Page { id, of, fill }.panel(painter, rect, radius, usual, 1.0)
+    let of = textures.and_then(|t| is_glass(ctx, id, &t, area, &studied()).map(|k| (t, k)));
+    let comes = of.as_ref().map_or(0.0, |of| of.1);
+    let of = of.map(|(t, _)| Page::behind(painter, id, t, area, fill, 0.0, false));
+    Page { id, of, fill, comes }.panel(painter, rect, radius, usual, 1.0)
 }
 
+/// How far around a menu what is behind it is copied: as far as its blur reaches; in steps, so that one that grows keeps its copy.
+const AROUND: f32 = 48.0;
+const STEP: f32 = 64.0;
+
+/// The surface of what opens beside its control (a menu, a list, a popover) in a layer over the page: of what elements are made of,
+/// over what lies under it. None where it is the plain one ([`widgets::panel`]).
+pub(crate) fn popover(painter: &Painter, rect: Rect, radius: f32) -> Option<Pane> {
+    let (ctx, layer, fill) = (painter.ctx(), painter.layer_id(), looks::now().elements);
+    if layer == LayerId::background() || !matches!(fill, Fill::Glass | Fill::Translucent) || !rect.is_positive() {
+        return None;
+    }
+    let textures = surface::textures(ctx)?;
+    let pass = ctx.cumulative_pass_nr();
+    let nth = with(ctx, |all| {
+        if all.popovers.0 != pass {
+            all.popovers = (pass, Vec::new());
+        }
+        let n = all.popovers.1.iter().filter(|l| **l == layer).count();
+        all.popovers.1.push(layer);
+        n
+    });
+    let around = rect.expand(AROUND);
+    let area = Rect::from_min_max(pos2((around.left() / STEP).floor() * STEP, (around.top() / STEP).floor() * STEP), pos2((around.right() / STEP).ceil() * STEP, (around.bottom() / STEP).ceil() * STEP)).intersect(ctx.content_rect());
+    let id = layer.id.with(("orbiters-popover", nth));
+    if !area.is_positive() {
+        return None;
+    }
+    let comes = is_glass(ctx, id, &textures, area, &studied())?;
+    let of = Page::behind(painter, id, textures, area, fill, 0.0, false);
+    let of = (Material { brightest: of.0.brightest.min(MENU), ..of.0 }, of.1);
+    paint::shadow(painter, rect, radius, vec2(0.0, 12.0), 30.0, -8.0, theme::black(0.35));
+    let pane = Page { id, of: Some(of), fill, comes }.panel(painter, rect, radius, theme::surface_strong(), 1.0);
+    pane.outline(painter, rect, theme::squircle(radius));
+    Some(pane)
+}
+
+/// The brightest of a menu: words are read on it in their usual colours, so that all that opens one needs to know nothing of it.
+pub(crate) const MENU: u8 = 0x24;
+
 impl Page {
-    fn behind(painter: &Painter, id: Id, textures: Textures, area: Rect, shown: f32, dims: bool) -> (Material, Rect) {
-        let material = if looks::now().frames == Fill::Translucent { Material::TRANSLUCENT } else { studied().material.unwrap_or(Material::PANEL) };
+    fn behind(painter: &Painter, id: Id, textures: Textures, area: Rect, fill: Fill, shown: f32, dims: bool) -> (Material, Rect) {
+        let material = material_of(fill);
         let placeholder = painter.add(Shape::Noop);
         let layer = painter.layer_id();
         let (blur, dim) = if dims { (material.page_blur, material.page_dim) } else { (0.0, 0.0) };
-        let page = Look { strength: shown, blur, dim, focus: Rect::NOTHING, radius: 0.0, reach: 1.0, far: 1.0, base: theme::ink_950() };
+        // (Where the desktop shows through the window, the copy says so.)
+        let base = if veil().is_some() { Color32::TRANSPARENT } else { theme::ink_950() };
+        let page = Look { strength: shown, blur, dim, focus: Rect::NOTHING, radius: 0.0, reach: 1.0, far: 1.0, base };
         with(painter.ctx(), |all| {
             all.stand_ins.push(StandIn { layer, at: placeholder.0, shape: Shape::rect_filled(area, 0.0, theme::black(dim * shown)) });
             all.wanted.push(Wanted { id, layer, placeholder, clip: painter.clip_rect(), textures, area, page, hole: Rect::NOTHING });
@@ -338,6 +490,10 @@ impl Page {
             surface::note_frame(painter, rect);
             return Pane::Plain { fill, lined: retro };
         };
+        if self.comes < 1.0 {
+            widgets::frame(painter, rect, radius, surface::opaque(usual).gamma_multiply(alpha));
+        }
+        let alpha = alpha * self.comes;
         let ppp = ctx.pixels_per_point();
         let study = studied();
         let body = Body::of(rect, area, radius, ppp, &material);
@@ -386,6 +542,18 @@ pub fn panel(painter: &Painter, id: Id, area: Rect, rect: Rect, radius: f32, ope
     let pane = page.panel(painter, rect, radius, theme::surface_strong(), if glass { shown / 0.12 } else { 1.0 });
     pane.outline(painter, rect, theme::squircle(radius));
     pane
+}
+
+/// Keeps `pane` for what is drawn in its layer in this pass, which may lay some of it over what scrolls ([`of_layer`]).
+pub(crate) fn keep(painter: &Painter, pane: Pane) {
+    let key = Id::unique(("orbiters-glass-of", painter.layer_id().id));
+    painter.ctx().data_mut(|d| d.insert_temp(key, pane));
+}
+
+/// The window that `painter`'s layer is of ([`crate::dialog`]).
+pub fn of_layer(painter: &Painter) -> Pane {
+    let key = Id::unique(("orbiters-glass-of", painter.layer_id().id));
+    painter.ctx().data(|d| d.get_temp::<Pane>(key)).unwrap_or_default()
 }
 
 impl Pane {
@@ -462,6 +630,10 @@ impl Pane {
 
     /// The line along the outline of a frame that has none yet, over what lies in it (`radius` as [`paint::stroke_squircle`]'s).
     pub fn outline(&self, painter: &Painter, rect: Rect, radius: f32) {
+        if let Pane::Behind { behind, glass: true, owed: Some(corner), .. } = self {
+            painter.add(surface::edge(rect, *corner, behind, painter.ctx().pixels_per_point()));
+            return;
+        }
         let rim = match self {
             Pane::Plain { lined, .. } => *lined,
             Pane::Glass(lit) => lit.rim,
@@ -598,10 +770,24 @@ struct Wanted {
     hole: Rect,
 }
 
+/// What a panel that is open is made of.
+#[derive(Clone, Copy, PartialEq)]
+enum Is {
+    Plain,
+    /// Plain until the glass is there.
+    Waits,
+    /// Of glass since that time, over the plain surface it was.
+    Comes(f64),
+    Glass,
+}
+
+/// How long that takes, in seconds.
+const COMES: f64 = 0.25;
+
 /// A panel that is open: whether it is glass, and what gives its textures back.
 struct Open {
     id: Id,
-    glass: bool,
+    is: Is,
     textures: Textures,
     pass: u64,
 }
@@ -612,6 +798,8 @@ struct All {
     open: Vec<Open>,
     /// What is seen of the panels of this pass through others over them.
     stand_ins: Vec<StandIn>,
+    /// The layers a [`popover`] was drawn in, in which pass.
+    popovers: (u64, Vec<LayerId>),
 }
 
 fn with<R>(ctx: &Context, f: impl FnOnce(&mut All) -> R) -> R {
@@ -620,26 +808,52 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut All) -> R) -> R {
     f(&mut all)
 }
 
-/// Whether the panel `id` is glass: decided in its first pass, and kept while it is open.
-fn is_glass(ctx: &Context, id: Id, textures: &Textures, area: Rect, study: &Study) -> bool {
-    let pass = ctx.cumulative_pass_nr();
+/// How much glass the panel `id` is, None while it is the plain one: decided in its first pass, and kept while it is open. One that
+/// opened before the glass was there (the first window after a start) comes to it from the plain surface once it is.
+fn is_glass(ctx: &Context, id: Id, textures: &Textures, area: Rect, study: &Study) -> Option<f32> {
+    let (pass, now) = (ctx.cumulative_pass_nr(), ctx.input(|i| i.time));
     let known = with(ctx, |all| {
         all.open.iter_mut().find(|o| o.id == id).map(|o| {
             o.pass = pass;
-            o.glass
+            o.is
         })
     });
-    if let Some(glass) = known {
-        return glass;
+    let is = match known {
+        Some(is @ (Is::Plain | Is::Glass)) => is,
+        Some(Is::Comes(since)) if now - since >= COMES => Is::Glass,
+        Some(is @ Is::Comes(_)) => is,
+        None | Some(Is::Waits) => {
+            if study.solid || crate::is_optimized() || !hooked(ctx) {
+                Is::Plain
+            } else if !ready(ctx, textures) {
+                Is::Waits
+            } else if !study.always && slow(textures, backdrop::copied(area, ctx.pixels_per_point(), backdrop::DENSITY).0) {
+                Is::Plain
+            } else if known.is_some() {
+                Is::Comes(now)
+            } else {
+                Is::Glass
+            }
+        }
+    };
+    with(ctx, |all| match all.open.iter_mut().find(|o| o.id == id) {
+        Some(o) => o.is = is,
+        None => all.open.push(Open { id, is, textures: textures.clone(), pass }),
+    });
+    match is {
+        Is::Plain | Is::Waits => None,
+        Is::Glass => Some(1.0),
+        Is::Comes(since) => {
+            ctx.request_repaint();
+            // (Its first frame is not nothing: its copy is made in it.)
+            Some(crate::anim::ease::in_out(((now - since) / COMES) as f32).clamp(0.02, 1.0))
+        }
     }
-    let glass = !study.solid && !crate::is_optimized() && can(ctx, textures) && (study.always || !slow(textures, backdrop::copied(area, ctx.pixels_per_point(), backdrop::DENSITY).0));
-    with(ctx, |all| all.open.push(Open { id, glass, textures: textures.clone(), pass }));
-    glass
 }
 
 /// Whether there is glass to be had now; it is asked for otherwise.
 pub(crate) fn can(ctx: &Context, textures: &Textures) -> bool {
-    hooked(ctx) && ready(textures)
+    hooked(ctx) && ready(ctx, textures)
 }
 
 /// Whether a copy of `w` by `h` pixels and its blurs would take this GPU too long, by what the last ones took.
@@ -682,11 +896,19 @@ fn below(ctx: &Context, layer: LayerId, at: ShapeIdx) -> Vec<(LayerId, std::ops:
 fn finish(ctx: &Context) {
     let pass = ctx.cumulative_pass_nr();
     surface::finish(ctx);
+    // (So that the first window that opens finds the glass there.)
+    let shines = |f: Fill| matches!(f, Fill::Glass | Fill::Translucent);
+    let looks = looks::now();
+    if (shines(looks.elements) || shines(looks.frames)) && !crate::is_optimized() {
+        if let Some(textures) = surface::textures(ctx) {
+            ahead(ctx, &textures);
+        }
+    }
     let (wanted, stand_ins, closed) = with(ctx, |all| {
         let closed: Vec<Open> = all.open.extract_if(.., |o| o.pass != pass).collect();
         (std::mem::take(&mut all.wanted), std::mem::take(&mut all.stand_ins), closed)
     });
-    for o in closed.into_iter().filter(|o| o.glass) {
+    for o in closed.into_iter().filter(|o| matches!(o.is, Is::Comes(_) | Is::Glass)) {
         backdrop::release(&o.textures, o.id);
     }
     let ppp = ctx.pixels_per_point();
@@ -702,7 +924,8 @@ fn finish(ctx: &Context) {
     }
 }
 
-/// The pipelines, made on a thread of their own the first time they are asked for: a window that opens meanwhile is plain.
+/// The pipelines, made on a thread of their own the first time they are asked for: a window that opens meanwhile is plain until
+/// they are there ([`Is::Waits`]).
 struct GlassResources {
     format: wgpu::TextureFormat,
     samples: u32,
@@ -717,10 +940,14 @@ struct GlassResources {
 struct Pipelines {
     around: wgpu::RenderPipeline,
     tone: wgpu::RenderPipeline,
+    head: wgpu::RenderPipeline,
     edge: wgpu::RenderPipeline,
     inside: wgpu::RenderPipeline,
     part: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    /// What passes under a head: its two blurs.
+    passing: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
 }
 
 /// Room for the glass of a renderer (once per renderer): nothing is compiled until a page that opens one asks ([`ahead`]).
@@ -729,13 +956,17 @@ pub fn install_wgpu(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_sam
 }
 
 /// Has the pipelines made, for a page from which a panel of glass can open: they are there when it does. Costs nothing once
-/// they are.
-pub fn ahead(textures: &Textures) {
+/// they are. (A window whose surfaces let something through asks in its first frame, [`finish`].)
+pub fn ahead(ctx: &Context, textures: &Textures) {
     if textures.read().callback_resources.get::<GlassResources>().is_none_or(|g| g.asked || g.at_once) {
         return;
     }
     if let Some(make) = maker(textures) {
-        let _ = std::thread::Builder::new().name("orbiters-glass".into()).spawn(make);
+        let ctx = ctx.clone();
+        let _ = std::thread::Builder::new().name("orbiters-glass".into()).spawn(move || {
+            make();
+            ctx.request_repaint();
+        });
     }
 }
 
@@ -743,6 +974,13 @@ pub fn ahead(textures: &Textures) {
 pub fn at_once(resources: &mut egui_wgpu::CallbackResources) {
     if let Some(g) = resources.get_mut::<GlassResources>() {
         g.at_once = true;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn not_at_once(resources: &mut egui_wgpu::CallbackResources) {
+    if let Some(g) = resources.get_mut::<GlassResources>() {
+        g.at_once = false;
     }
 }
 
@@ -787,7 +1025,8 @@ pub(crate) fn ahead_of_copies(ctx: &Context, textures: &Textures, asked: &mut bo
     false
 }
 
-fn ready(textures: &Textures) -> bool {
+/// Whether the glass is there; it is asked for otherwise, and `ctx` draws a frame when it is.
+fn ready(ctx: &Context, textures: &Textures) -> bool {
     let (there, at_once) = textures.read().callback_resources.get::<GlassResources>().map_or((false, false), |g| (g.made.get().is_some(), g.at_once));
     if there {
         return true;
@@ -798,7 +1037,7 @@ fn ready(textures: &Textures) -> bool {
         }
         return true;
     }
-    ahead(textures);
+    ahead(ctx, textures);
     false
 }
 
@@ -827,7 +1066,22 @@ impl Pipelines {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters glass"), source: wgpu::ShaderSource::Wgsl(source().into()) }); // i18n: not shown (names a graphics debugger shows)
         let laid = |groups: &[Option<&wgpu::BindGroupLayout>]| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("orbiters glass"), bind_group_layouts: groups, immediate_size: 0 }); // i18n: not shown (names a graphics debugger shows)
-        let (page, whole) = (laid(&[Some(behind)]), laid(&[Some(behind), Some(&layout)]));
+        let picture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let passing = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("orbiters glass"), // i18n: not shown (names a graphics debugger shows)
+            entries: &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                picture(1),
+                picture(2),
+            ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("orbiters glass"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }); // i18n: not shown (names a graphics debugger shows)
+        let (page, whole, heads) = (laid(&[Some(behind)]), laid(&[Some(behind), Some(&layout)]), laid(&[Some(behind), Some(&layout), Some(&passing)]));
         let made = |whole: &wgpu::PipelineLayout, vertex: &str, fragment: &str, format: wgpu::TextureFormat, samples: u32, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("orbiters glass"), // i18n: not shown (names a graphics debugger shows)
@@ -849,46 +1103,79 @@ impl Pipelines {
         let pipeline = |whole: &wgpu::PipelineLayout, vertex: &str, fragment: &str| made(whole, vertex, fragment, format, samples, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
         Self {
             tone: made(&whole, "vs_main", "fs_tone", crate::blur::OFFSCREEN, 1, None),
+            head: made(&heads, "vs_main", "fs_head", crate::blur::OFFSCREEN, 1, None),
             around: pipeline(&page, "vs_around", "fs_composite"),
             edge: pipeline(&whole, "vs_edge", "fs_edge"),
             inside: pipeline(&whole, "vs_inside", "fs_inside"),
             part: pipeline(&whole, "vs_part", "fs_part"),
             layout,
+            passing,
+            sampler,
         }
     }
 }
 
-/// The picture surfaces on the page are drawn with ([`surface`]), in the renderer's resources.
+/// Which of the pictures surfaces on the page are drawn with ([`surface`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Of {
+    /// The window's background.
+    Ground,
+    /// That with what passes under the page's fixed heads.
+    Heads,
+}
+
+/// Those pictures, in the renderer's resources.
+#[derive(Default)]
 struct Toned {
+    all: [Picture; 2],
+    /// Counts every picture made.
+    version: u64,
+    uniforms: Option<Drawn>,
+    /// Each head's part of the second, and what it was made of; its place here is that of its uniforms.
+    heads: Vec<(Id, HeadOf)>,
+}
+
+#[derive(Default)]
+struct Picture {
     texture: Option<TextureId>,
     view: Option<wgpu::TextureView>,
     size: [u32; 2],
+    /// [`Toned::version`] when it was made.
     version: u64,
     /// The copy it was made of, and what like.
     of: Option<(u64, [f32; 2], Material)>,
-    uniforms: Option<Drawn>,
 }
 
-/// Which picture that is now, and how many times it was made.
+/// The heads whose uniforms there is room for (a page has two or three).
+const HEADS: usize = 8;
+
+type HeadOf = (u64, u64, [f32; 4], [f32; 2], Material);
+
+/// Which pictures those are now, and when each was made.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TonedNow {
-    texture: Option<TextureId>,
+    all: [(Option<TextureId>, u64); 2],
     pub version: u64,
 }
 
 impl TonedNow {
-    /// The texture `id` is that picture, and has not changed since it was drawn as version `seen`.
+    /// The texture `id` is one of them.
+    pub(crate) fn holds(&self, id: &TextureId) -> bool {
+        self.all.iter().any(|(t, _)| *t == Some(*id))
+    }
+
+    /// The texture `id` is one of them, and has not changed since something was drawn with it at version `seen`.
     pub(crate) fn same(&self, id: &TextureId, seen: u64) -> bool {
-        self.texture == Some(*id) && self.version == seen
+        self.all.iter().any(|(t, made)| *t == Some(*id) && *made <= seen)
     }
 }
 
 pub(crate) fn toned_now(resources: &egui_wgpu::CallbackResources) -> TonedNow {
-    resources.get::<Toned>().map_or_else(TonedNow::default, |t| TonedNow { texture: t.texture, version: t.version })
+    resources.get::<Toned>().map_or_else(TonedNow::default, |t| TonedNow { all: std::array::from_fn(|i| (t.all[i].texture, t.all[i].version)), version: t.version })
 }
 
 /// A picture of `size`, two of them one over the other, for egui to draw with; in the place of `old`.
-pub(crate) fn toned(textures: &Textures, size: [u32; 2], old: Option<TextureId>) -> Option<TextureId> {
+pub(crate) fn toned(textures: &Textures, size: [u32; 2], old: Option<TextureId>, of: Of) -> Option<TextureId> {
     let mut renderer = textures.write();
     let device = renderer.callback_resources.get::<GlassResources>()?.device.clone();
     let limit = device.limits().max_texture_dimension_2d;
@@ -909,17 +1196,27 @@ pub(crate) fn toned(textures: &Textures, size: [u32; 2], old: Option<TextureId>)
         renderer.free_texture(&old);
     }
     let id = renderer.register_native_texture(&device, &view, wgpu::FilterMode::Linear);
-    let version = toned_now(&renderer.callback_resources).version + 1;
-    let uniforms = renderer.callback_resources.get_mut::<Toned>().and_then(|t| t.uniforms.take());
-    renderer.callback_resources.insert(Toned { texture: Some(id), view: Some(view), size, version, of: None, uniforms });
+    let t = renderer.callback_resources.entry::<Toned>().or_insert_with(Toned::default);
+    t.version += 1;
+    t.all[of as usize] = Picture { texture: Some(id), view: Some(view), size, version: t.version, of: None };
+    if of == Of::Heads {
+        t.heads.clear();
+    }
     Some(id)
 }
 
 pub(crate) fn toned_away(textures: &Textures, id: TextureId) {
     let mut renderer = textures.write();
     renderer.free_texture(&id);
-    if let Some(t) = renderer.callback_resources.get_mut::<Toned>().filter(|t| t.texture == Some(id)) {
-        (t.texture, t.view, t.of, t.uniforms) = (None, None, None, None);
+    let Some(t) = renderer.callback_resources.get_mut::<Toned>() else { return };
+    for p in t.all.iter_mut().filter(|p| p.texture == Some(id)) {
+        *p = Picture::default();
+    }
+    if t.all.iter().all(|p| p.texture.is_none()) {
+        t.uniforms = None;
+    }
+    if t.all[Of::Heads as usize].texture.is_none() {
+        t.heads.clear();
     }
 }
 
@@ -936,17 +1233,18 @@ pub(crate) fn tone(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgp
     let Some(pipelines) = glass.get() else { return false };
     let Some(reads) = resources.get::<BackdropResources>().and_then(|r| r.backdrops.get(&id)).and_then(Backdrop::reads).cloned() else { return false };
     let Some(toned) = resources.get_mut::<Toned>() else { return false };
-    let Some(view) = toned.view.clone() else { return false };
+    let picture = &mut toned.all[Of::Ground as usize];
+    let Some(view) = picture.view.clone() else { return false };
     let of = Some((made, blurs, *material));
-    if toned.of == of {
+    if picture.of == of {
         return false;
     }
-    let first = toned.of.is_none();
-    toned.of = of;
+    let (first, size) = (picture.of.is_none(), picture.size);
     toned.version += 1;
-    let drawn = toned.uniforms.get_or_insert_with(|| Drawn::new(device, &pipelines.layout, 2));
-    let half = toned.size[1] / 2;
-    let area = Rect::from_min_size(Pos2::ZERO, vec2(toned.size[0] as f32, half as f32));
+    (picture.of, picture.version) = (of, toned.version);
+    let drawn = toned.uniforms.get_or_insert_with(|| Drawn::new(device, &pipelines.layout, 2 + 2 * HEADS as u64));
+    let half = size[1] / 2;
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(size[0] as f32, half as f32));
     let body = Body { rect: area, radius: 0.0, corners: Corners::Sharp, ppp: 1.0, lens: 1.0 };
     for (i, blur) in blurs.into_iter().enumerate() {
         let mut u = Uniforms::of(&body, material, area, Rect::NOTHING, 1.0);
@@ -957,11 +1255,72 @@ pub(crate) fn tone(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgp
     pass.set_pipeline(&pipelines.tone);
     pass.set_bind_group(0, &reads, &[]);
     for i in 0..2u32 {
-        pass.set_viewport(0.0, (i * half) as f32, toned.size[0] as f32, half as f32, 0.0, 1.0);
+        pass.set_viewport(0.0, (i * half) as f32, size[0] as f32, half as f32, 0.0, 1.0);
         pass.set_bind_group(1, &drawn.bind, &[STRIDE as u32 * i]);
         pass.draw(0..3, 0..1);
     }
     first
+}
+
+/// Draws the part of the second picture that lies under the head `id` where it is of something else by now: the background, and over it
+/// what passes under the head (`passing`: its widest blur and its smallest, the `blurs`th of the band's). `above`: how much of
+/// the head lies over its bar, in points, where there is only the widest.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tone_head(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, resources: &mut egui_wgpu::CallbackResources, on: &surface::OnHead, id: Id, blurs: u64, passing: [&wgpu::TextureView; 2], above: f32) {
+    let Some(glass) = resources.get::<GlassResources>().map(|g| g.made.clone()) else { return };
+    let Some(pipelines) = glass.get() else { return };
+    let Some((reads, made)) = resources.get::<BackdropResources>().and_then(|r| r.backdrops.get(&surface::ground_id())).and_then(|b| Some((b.reads()?.clone(), b.made))) else { return };
+    let Some(toned) = resources.get_mut::<Toned>() else { return };
+    let picture = &mut toned.all[Of::Heads as usize];
+    let Some(view) = picture.view.clone() else { return };
+    let (size, half) = (picture.size, picture.size[1] / 2);
+    let k = vec2(size[0] as f32, half as f32) / on.area.size();
+    let part = [(on.band.left() - on.area.left()) * k.x, (on.band.top() - on.area.top()) * k.y, (on.band.right() - on.area.left()) * k.x, (on.band.bottom() - on.area.top()) * k.y];
+    let of: HeadOf = (made, blurs, part, on.blurs, on.material);
+    let slot = match toned.heads.iter().position(|(h, _)| *h == id) {
+        Some(at) if toned.heads[at].1 == of => return,
+        Some(at) => at,
+        None => {
+            if toned.heads.len() == HEADS {
+                toned.heads.clear();
+            }
+            toned.heads.push((id, of));
+            toned.heads.len() - 1
+        }
+    };
+    toned.heads[slot].1 = of;
+    toned.version += 1;
+    picture.version = toned.version;
+    let drawn = toned.uniforms.get_or_insert_with(|| Drawn::new(device, &pipelines.layout, 2 + 2 * HEADS as u64));
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(size[0] as f32, half as f32));
+    let body = Body { rect: area, radius: 0.0, corners: Corners::Sharp, ppp: 1.0, lens: 1.0 };
+    let at = 2 + 2 * slot as u64;
+    for (i, blur) in on.blurs.into_iter().enumerate() {
+        let mut u = Uniforms::of(&body, &on.material, area, Rect::NOTHING, 1.0);
+        u.outer[2] = blur;
+        u.part = part;
+        (u.ramp[0], u.ramp[1], u.ramp[2]) = (i as f32, on.band.height(), above);
+        queue.write_buffer(&drawn.uniforms, STRIDE * (at + i as u64), bytemuck::bytes_of(&u));
+    }
+    let entry = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("orbiters glass"), // i18n: not shown (names a graphics debugger shows)
+        layout: &pipelines.passing,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&pipelines.sampler) }, entry(1, passing[0]), entry(2, passing[1])],
+    });
+    // (A texel more on each side: what bends reads a little past an element's edge.)
+    let (left, top) = ((part[0].floor().max(1.0) as u32 - 1).min(size[0] - 1), (part[1].floor().max(1.0) as u32 - 1).min(half - 1));
+    let (right, bottom) = ((part[2].ceil().max(0.0) as u32 + 1).clamp(left + 1, size[0]), (part[3].ceil().max(0.0) as u32 + 1).clamp(top + 1, half));
+    let mut pass = backdrop::begin_over(encoder, &view);
+    pass.set_pipeline(&pipelines.head);
+    pass.set_bind_group(0, &reads, &[]);
+    pass.set_bind_group(2, &group, &[]);
+    for i in 0..2u32 {
+        pass.set_viewport(0.0, (i * half) as f32, size[0] as f32, half as f32, 0.0, 1.0);
+        pass.set_scissor_rect(left, i * half + top, right - left, bottom - top);
+        pass.set_bind_group(1, &drawn.bind, &[(STRIDE * (at + u64::from(i))) as u32]);
+        pass.draw(0..3, 0..1);
+    }
 }
 
 /// The uniforms of one part (see the shader's `G`).
@@ -979,6 +1338,7 @@ struct Uniforms {
     inside: [f32; 4],
     part: [f32; 4],
     ramp: [f32; 4],
+    veil: [f32; 4],
 }
 
 impl Uniforms {
@@ -1002,6 +1362,10 @@ impl Uniforms {
             light: [light.x, light.y, m.ceiling(), GLOW_REACH * k],
             inside: if inside.is_positive() { [inside.min.x, inside.min.y, inside.max.x, inside.max.y] } else { [0.0; 4] },
             part: [0.0; 4],
+            veil: veil().map_or([0.0, 0.0, 0.0, 1.0], |c| {
+                let [r, g, b, a] = c.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+                [r, g, b, a]
+            }),
         }
     }
 }

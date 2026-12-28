@@ -103,6 +103,21 @@ fn a_friend_is_chosen_then_it_goes() {
     assert!(w.said().is_empty(), "nothing is told to the service before Orbiters has it");
 }
 
+/// A friend ticked went to the front at once, and the next press landed on somebody else.
+#[test]
+fn a_friend_stays_in_place_as_they_are_ticked() {
+    let mut w = page(|me| Flow { id: 7, account: me.into(), ..about_kira(Status::AskMe) }, Tab::Flows);
+    shares(&mut w, None, To::Friends);
+    w.settle();
+    let friends = crate::pages::sharing::found_friends(&w.snap.launcher.friends.iter().map(|f| Friend { id: f.id.clone(), name: f.name.clone(), image: None }).collect::<Vec<_>>(), &Query::new(""));
+    let last = friends[2].name.clone();
+    let was = w.at(&last);
+    w.click(was.center());
+    w.settle();
+    assert_eq!(w.state.share.as_ref().unwrap().chosen.len(), 1);
+    assert!((w.at(&last).min - was.min).length() < 1.0, "{was} to {}", w.at(&last));
+}
+
 /// Changed after it was shared: said, and one press sends it to whoever has it.
 #[test]
 fn a_changed_one_can_be_sent_again() {

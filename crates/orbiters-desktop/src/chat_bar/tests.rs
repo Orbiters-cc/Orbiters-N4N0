@@ -1787,3 +1787,54 @@ fn every_automation_row_starts_with_its_persons_picture() {
     w.settle();
     assert_eq!(drawn(&mut w), ids(&[&people[0], &people[1], &gone]), "the Notifications list");
 }
+
+/// The empty chat's examples were a line to read: one pressed is written in the field for its sender to look at, and nothing goes.
+/// What the person wrote is never written over.
+#[test]
+fn an_example_is_written_in_the_field_and_not_sent() {
+    let mut w = Window::new(ready(), 1280.0);
+    w.key(Key::J, Modifiers::COMMAND);
+    // A letter opens the chat, which stays once it is taken away.
+    w.type_text("a");
+    w.settle();
+    w.key(Key::Backspace, Modifiers::NONE);
+    w.settle();
+    for example in ["Save this video for me", "Put my hoodie on"] {
+        let (at, on) = orbiters_ui::widgets::control(&w.ctx, example).expect("drawn");
+        assert!(on);
+        w.press(at.center());
+        w.settle();
+        assert_eq!((w.chat().draft(), w.focused()), (example, true));
+    }
+    w.type_text(", please");
+    w.settle();
+    assert_eq!(w.chat().draft(), "Put my hoodie on, please", "it goes on where it ends");
+    let (at, on) = orbiters_ui::widgets::control(&w.ctx, "Save this video for me").expect("drawn");
+    assert!(!on, "the person's own words stay");
+    w.press(at.center());
+    w.settle();
+    assert_eq!(w.chat().draft(), "Put my hoodie on, please");
+    assert!(w.backend.sent().is_empty(), "{:?}", w.backend.sent());
+}
+
+/// Escape on the open list of states put away the whole editor behind it, and what was typed there.
+#[test]
+fn escape_closes_the_list_of_states_and_not_the_editor_under_it() {
+    use crate::pages::friend_alerts;
+    let (mut w, _) = window_with_friends(1280.0);
+    w.app.set_page(Page::Home, w.time);
+    w.settle();
+    let friend = w.app.home_mut().launcher_mut().data_for_tests().friends[0].clone();
+    friend_alerts::open_editor(&w.ctx, &friend, pos2(700.0, 300.0));
+    w.settle();
+    let (state, _) = orbiters_ui::widgets::control(&w.ctx, "Comes online").expect("the list's control");
+    w.press(state.center());
+    w.settle();
+    assert!(orbiters_ui::popup::any_open(&w.ctx));
+    w.key(Key::Escape, Modifiers::NONE);
+    w.settle();
+    assert!(!orbiters_ui::popup::any_open(&w.ctx) && friend_alerts::is_open(&w.ctx), "only the list");
+    w.key(Key::Escape, Modifiers::NONE);
+    w.settle();
+    assert!(!friend_alerts::is_open(&w.ctx), "then the editor");
+}

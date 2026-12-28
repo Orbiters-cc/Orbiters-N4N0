@@ -2142,7 +2142,7 @@ impl Dialog {
             }
         } else if self.friends_list.is_empty() {
             let text = if cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some() {
-                tr("No VRChat friends to show yet.")
+                tr("No VRChat friends to show yet. People you befriend in VRChat show up here.")
             } else if orbiters_core::here::HERE.vrchat_runs {
                 tr("No VRChat friends known yet: sign in to VRChat in Settings, or let VRCX, VRCX-0 or VRCNext load your friend list.")
             } else {

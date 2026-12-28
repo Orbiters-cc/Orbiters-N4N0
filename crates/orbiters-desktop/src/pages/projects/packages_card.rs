@@ -109,13 +109,10 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
                 widgets::separator(ui);
             }
             if installed.is_empty() {
-                widgets::text(
-                    ui.painter(),
-                    ui.cursor().min + vec2(0.0, 10.0),
-                    Align2::LEFT_CENTER,
-                    &Txt::new(tr("No VPM package in this project yet."), 12.5).color(theme::fg_3()),
-                );
-                ui.add_space(22.0);
+                let says = tr("No VPM package in this project yet. Pick one under “Add packages”.");
+                let g = ui.painter().layout_job(Txt::new(says, 12.5).color(theme::fg_3()).line_height(18.0).job(ui.available_width()));
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 4.0), Sense::hover());
+                ui.painter().galley(r.min, g, theme::fg_3());
             }
             if waits {
                 super::waiting::waits_line(ui, state, tr("Update all starts once this ends: {what}."));

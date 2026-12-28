@@ -278,6 +278,11 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
         open(gpu, failed, name, 0.6, &|_| {})?;
     }
 
+    // Nothing said yet, the field empty: a letter opens the chat, which stays once it is taken away.
+    open(gpu, base.clone(), "chat-empty", 0.6, &|s| {
+        let _ = s.type_in("a").and_then(|()| s.frame(vec![key(Key::Backspace, Modifiers::NONE)], false));
+    })?;
+
     if english {
         let mut failed = base.clone();
         failed.n4n0.lines = vec![
@@ -294,8 +299,6 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
         let mut off = base.clone();
         off.settings.n4n0.assistant = false;
         open(gpu, off, "chat-assistant-off", 0.6, &|_| {})?;
-
-        open(gpu, base.clone(), "chat-empty", 0.6, &|_| {})?;
 
         let mut thinking = base.clone();
         thinking.n4n0.lines = vec![line(N4n0Who::You, "What's the weather like in Lantern Garden?", 0)].into();

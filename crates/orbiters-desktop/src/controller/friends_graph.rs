@@ -227,6 +227,9 @@ mod tests {
         let (c, count) = with(|_| vec![Scripted::Answer(200, json!({ "id": "usr_me" })), Scripted::Answer(200, json!([{ "id": V, "displayName": "Sam" }])), Scripted::Answer(429, json!({}))]);
         assert_eq!((c.friends_graph_step(1_000), count()), (None, 0), "closed: nothing");
         assert_eq!(asked(&c).progress.friends, 2);
+        assert!(matches!(c.groups(LINK, scope(&c), Request::FriendGraph { open: false }), Reply::FriendGraph(_)));
+        assert_eq!((c.friends_graph_step(1_000), count()), (None, 0), "closed again: nothing");
+        asked(&c);
         // The account's own setting, then a friend, then VRChat says to wait.
         let mut now = 1_000;
         for n in 1..=3 {

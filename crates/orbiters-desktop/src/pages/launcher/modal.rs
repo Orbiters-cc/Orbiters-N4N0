@@ -454,9 +454,9 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
         }
     };
     match &world_pic {
-        Some(t) => paint::squircle_texture(&p, pic, [10.0; 4], t.id(), cover_uv(t.size_vec2(), pic.size()), Color32::WHITE),
+        Some(t) => paint::squircle_texture(&p, pic, [theme::squircle(8.0); 4], t.id(), cover_uv(t.size_vec2(), pic.size()), Color32::WHITE),
         None => {
-            widgets::frame(&p, pic, 10.0, theme::white(0.05));
+            widgets::frame(&p, pic, 8.0, theme::white(0.05));
             widgets::icon(&p, pic.center(), glyph, 22.0, theme::fg_4());
         }
     }

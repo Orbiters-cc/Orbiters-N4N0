@@ -132,9 +132,9 @@ fn row(ui: &mut Ui, state: &mut State, r: Rect, v: &SharedVisit, i: usize, now: 
     widgets::frame(&p, r, 14.0, theme::white(0.035 + 0.035 * hover));
     let pic = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - THUMB.y * 0.5), THUMB);
     match picture(state, v) {
-        Some(t) => paint::squircle_texture(&p, pic, [10.0; 4], t.id(), cover_uv(t.size_vec2(), pic.size()), Color32::WHITE),
+        Some(t) => paint::squircle_texture(&p, pic, [theme::squircle(7.0); 4], t.id(), cover_uv(t.size_vec2(), pic.size()), Color32::WHITE),
         None => {
-            widgets::frame(&p, pic, 10.0, theme::white(0.05));
+            widgets::frame(&p, pic, 7.0, theme::white(0.05));
             widgets::icon(&p, pic.center(), icons::GLOBE, 18.0, theme::fg_4());
         }
     }

@@ -116,7 +116,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &Friend,
     let wide = head.width() >= 420.0;
     let picture = Rect::from_min_size(head.min, if wide { PICTURE } else { PICTURE * 0.68 });
     match together::picture(state, &visit) {
-        Some(t) => paint::squircle_texture(&p, picture, [14.0; 4], t.id(), cover_uv(t.size_vec2(), picture.size()), Color32::WHITE),
+        Some(t) => paint::squircle_texture(&p, picture, [theme::squircle(14.0); 4], t.id(), cover_uv(t.size_vec2(), picture.size()), Color32::WHITE),
         None => {
             widgets::frame(&p, picture, 14.0, theme::white(0.05));
             widgets::icon(&p, picture.center(), icons::GLOBE, 28.0, theme::fg_4());

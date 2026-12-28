@@ -96,6 +96,10 @@ fn each(rate: f64, beat: Beat) -> f64 {
     (1.0 / (beat.period * rate) + 0.02).floor().max(1.0)
 }
 
+/// How long before one of the screen's pictures a frame begins that is too late for it and counts to the next, of the time between
+/// two: a frame that waited for the screen can begin a little before the moment the screen's clock says.
+const EARLY: f64 = 0.1;
+
 /// Whether another picture is due `now` when the last one was drawn at `last`: how far it moves on, and when the new one counts as
 /// drawn. A frame falls a little early or late of the screen's beat; what is shown does not, so it always moves on by whole beats.
 fn turn(last: f64, now: f64, rate: f64, beat: Option<Beat>) -> Option<(f64, f64)> {
@@ -104,20 +108,29 @@ fn turn(last: f64, now: f64, rate: f64, beat: Option<Beat>) -> Option<(f64, f64)
         // (A frame that comes a little early is that one.)
         return (since >= 0.75 / rate || since < 0.0).then(|| (if since.is_finite() { since.clamp(0.0, 0.1) } else { 0.0 }, now));
     };
-    let beats = (since / b.period).round();
-    let drawn = last + beats * b.period;
-    // Its frames follow the screen's own beat where that is known: nothing adds up over a while.
-    let drawn = if b.shown.is_some() { drawn + (now - drawn) * 0.1 } else { drawn };
+    let (beats, drawn) = match b.shown {
+        // Every frame between two of the screen's pictures is for the second of them: one that something else on the page asked for
+        // is not taken for the next.
+        Some(shown) => {
+            let between = |t: f64| (t - shown) / b.period + EARLY;
+            let at = between(now).floor();
+            (at - between(last).round(), shown + (at - EARLY) * b.period)
+        }
+        None => {
+            let beats = (since / b.period + 0.25).floor();
+            (beats, last + beats * b.period)
+        }
+    };
     (beats >= each(rate, b)).then_some((beats * b.period, drawn))
 }
 
-/// When the frame of the next picture begins: soon after one of the screen's own, with most of the time to the next one before it.
+/// When the frame of the next picture begins: right after one of the screen's own, with nearly all of the time to the next before it.
 fn wakes(last: f64, rate: f64, beat: Option<Beat>) -> f64 {
     let Some(b) = beat else { return last + 1.0 / rate };
     let at = last + each(rate, b) * b.period;
     match b.shown {
         Some(shown) => {
-            let first = shown + 0.2 * b.period;
+            let first = shown + 0.05 * b.period;
             first + ((at - first) / b.period).round() * b.period
         }
         None => at,
@@ -905,30 +918,31 @@ mod tests {
     }
 
     /// On every kind of screen each of its pictures is there for the same number of the screen's, it moves on by exactly that time,
-    /// and it has at least sixty a second: whether the window draws all the time or only when it asks for it, with timers that are
-    /// late and a frame that is not always equally long.
+    /// and it has at least sixty a second: whether the window draws all the time, only when it asks for it, or also for something else
+    /// that moves, with timers that are late.
     #[test]
     fn it_moves_evenly_on_every_screen() {
         // Something between -1 and 1.
         let uneven = |i: usize| ((i as f64 * 12.9898).sin() * 43758.547).fract();
         for (hz, says, beats) in [(60.0, 60.0, 1), (59.94, 59.94, 1), (90.0, 90.0, 1), (100.0, 100.0, 1), (120.0, 120.0, 2), (119.88, 120.0, 2), (144.0, 144.0, 2), (143.97, 144.0, 2), (165.0, 165.0, 2), (240.0, 240.0, 4)] {
             let period = 1.0 / hz;
-            for (known, always) in [(true, false), (true, true), (false, false), (false, true)] {
+            for (known, frames) in [(true, "asked"), (true, "always"), (true, "others"), (false, "asked"), (false, "always")] {
                 let beat = Beat { period: if known { period } else { 1.0 / says }, shown: known.then_some(1000.0 * period) };
                 let mut last = 1000.3 * period;
                 let mut now = last;
                 let mut shown: Vec<(i64, f64)> = vec![];
                 for i in 0..4000 {
-                    now = if always {
-                        // Right after each of the screen's pictures.
-                        ((now / period + 0.5).floor() + 1.0) * period + 0.0002 * uneven(i).abs()
-                    } else {
-                        wakes(last, 60.0, Some(beat)).max(now) + 0.0008 * uneven(i).abs()
+                    let asked = wakes(last, 60.0, Some(beat)).max(now) + 0.0008 * uneven(i).abs();
+                    now = match frames {
+                        // With each of the screen's pictures, by its own clock or just before.
+                        "always" => ((now / period + 0.5).floor() + 1.0) * period + 0.0002 * uneven(i),
+                        "others" => asked.min(now + 0.011 * uneven(i).abs()),
+                        _ => asked,
                     };
                     if let Some((step, when)) = turn(last, now, 60.0, Some(beat)) {
                         last = when;
-                        // The screen shows it at its next picture.
-                        shown.push(((now / period).floor() as i64 + 1, step));
+                        // The screen shows it at its next picture; making it takes longer than the bit before one.
+                        shown.push(((now / period + EARLY).floor() as i64 + 1, step));
                     }
                 }
                 let (mut even, mut all) = (0, 0);
@@ -938,7 +952,7 @@ mod tests {
                 }
                 // (Not knowing when the screen shows its pictures, a few are there for one more or less.)
                 let most = if known { 0 } else { all / 20 };
-                assert!(all - even <= most, "{hz} Hz, {known} {always}: {} of {all} uneven", all - even);
+                assert!(all - even <= most, "{hz} Hz, {known} {frames}: {} of {all} uneven", all - even);
             }
         }
         // Half as many on a battery, and never fewer than half of what is wanted while it is used.

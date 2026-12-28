@@ -1586,7 +1586,7 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings)
     });
     cmd.arg("--ground").arg(crate::window::ground_word(crate::appearance::plain_ground(&settings.appearance)));
     if crate::see_through::wanted(settings) {
-        cmd.arg(crate::see_through::ARGUMENT);
+        cmd.arg(crate::see_through::ARGUMENT).arg(crate::see_through::word(settings));
     }
     // A sandboxed service's window works over its folder, and does not take the foreground from the person.
     if let Some(root) = crate::children::sandboxed_service() {

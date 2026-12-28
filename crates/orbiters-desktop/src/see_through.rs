@@ -59,18 +59,45 @@ pub fn ground(a: &AppearanceSettings) -> orbiters_ui::see_through::Ground {
     orbiters_ui::see_through::Ground::of(&orbiters_ui::look::Tokens::of(&crate::appearance::look(a)), f32::from(a.see_through.darkness.min(100)) / 100.0)
 }
 
-/// Keeps the system's side in step with the settings; asked each frame, it speaks to the system only of what changed.
+/// What the service tells a window of it beside [`ARGUMENT`], for the moment before the window knows the settings: how strong the blur is, and
+/// how much of its ground covers the desktop (of 255).
+pub fn word(settings: &Settings) -> String {
+    format!("{},{}", settings.appearance.see_through.blur.min(100), (ground(&settings.appearance).opacity * 255.0).round() as u8)
+}
+
+/// That, as the window reads it.
+pub fn from_args(args: &[String]) -> Option<(u8, u8)> {
+    let at = args.iter().position(|a| a == ARGUMENT)?;
+    let (blur, opacity) = args.get(at + 1)?.split_once(',')?;
+    Some((blur.parse().ok()?, opacity.parse().ok()?))
+}
+
+/// The window, not shown yet and with no GPU, will show on the desktop with its ground `color` over it, as told ([`from_args`]).
+#[cfg(windows)]
+pub fn begin(hwnd: isize, color: egui::Color32, (blur, opacity): (u8, u8), scale: f32) {
+    system::begin(hwnd, blur, scale, [color.r(), color.g(), color.b(), opacity]);
+}
+
+/// The window's first frame is on the screen.
+#[cfg(windows)]
+pub fn first_drawn() {
+    system::drawn();
+}
+
+/// Keeps the system's side in step with the settings; asked each frame, it speaks to the system only of what changed (the density of the
+/// screen the window is on is some of it).
 #[derive(Default)]
 pub struct Follow {
-    last: Option<(bool, u8)>,
+    last: Option<(bool, u8, u32)>,
 }
 
 impl Follow {
     pub fn follow(&mut self, settings: &Settings, frame: &eframe::Frame) {
         let on = is_made() && wanted(settings);
         let blur = can().nearest(settings.appearance.see_through.blur);
-        if self.last != Some((on, blur)) {
-            self.last = Some((on, blur));
+        let density = frame.winit_window().map_or(0, |w| (w.scale_factor() * 100.0) as u32);
+        if self.last != Some((on, blur, density)) {
+            self.last = Some((on, blur, density));
             *FOUND.locked() = Some(system::apply(on, blur, frame));
         }
     }
@@ -189,14 +216,59 @@ mod system {
 }
 
 #[cfg(windows)]
+mod behind;
+
+#[cfg(windows)]
 mod system {
+    use super::behind::Behind;
     use super::Can;
+    use orbiters_core::locks::Locked as _;
+    use std::sync::Mutex;
 
-    /// The PC's builder fills these two in: the answer is what the settings offer, so See-through is not among the backgrounds until then.
-    pub const EXPECTED: Can = Can { see_through: false, steps: &[] };
+    pub const EXPECTED: Can = Can { see_through: true, steps: &[] };
+    /// Without the blur the desktop is seen as it is.
+    const SHARP: Can = Can { see_through: true, steps: &[0] };
 
-    pub fn apply(_on: bool, _blur: u8, _frame: &eframe::Frame) -> Can {
-        EXPECTED
+    /// The strongest blur, a gaussian's sigma in points: beyond it nothing more is lost of what is behind.
+    const MOST: f32 = 48.0;
+
+    /// What is behind this process' window, once it was asked for; `None` in it where Windows gives none.
+    static BEHIND: Mutex<Option<Option<Behind>>> = Mutex::new(None);
+
+    fn sigma(blur: u8, scale: f32) -> f32 {
+        f32::from(blur.min(100)) / 100.0 * MOST * scale
+    }
+
+    fn start(hwnd: isize, on: bool, blur: f32, tint: Option<[u8; 4]>) -> Option<Behind> {
+        Behind::start(hwnd, on, blur, tint).inspect_err(|e| log_warn!("Windows does not blur what is behind the window: {e}", e = e)).ok()
+    }
+
+    /// Before the window first shows: what is behind it, under its ground's colour `tint` until it draws ([`super::first_drawn`]).
+    pub fn begin(hwnd: isize, blur: u8, scale: f32, tint: [u8; 4]) {
+        *BEHIND.locked() = Some(start(hwnd, true, sigma(blur, scale), Some(tint)));
+    }
+
+    pub fn drawn() {
+        if let Some(Some(behind)) = &*BEHIND.locked() {
+            behind.drawn();
+        }
+    }
+
+    pub fn apply(on: bool, blur: u8, frame: &eframe::Frame) -> Can {
+        use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+        let mut behind = BEHIND.locked();
+        if behind.is_none() && !on {
+            return EXPECTED;
+        }
+        let Ok(RawWindowHandle::Win32(handle)) = frame.window_handle().map(|handle| handle.as_raw()) else { return EXPECTED };
+        let blur = sigma(blur, frame.winit_window().map_or(1.0, |w| w.scale_factor() as f32));
+        match behind.get_or_insert_with(|| start(handle.hwnd.get(), on, blur, None)) {
+            Some(behind) => {
+                behind.look(on, blur);
+                EXPECTED
+            }
+            None => SHARP,
+        }
     }
 }
 
@@ -223,6 +295,16 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_service_tells_the_window_is_what_it_reads() {
+        let mut settings = Settings::default();
+        settings.appearance.see_through.blur = 35;
+        let args = |w: &str| ["--window", ARGUMENT, w, "--no-focus"].map(String::from).to_vec();
+        let (blur, opacity) = from_args(&args(&word(&settings))).expect("read");
+        assert_eq!((blur, opacity), (35, (ground(&settings.appearance).opacity * 255.0).round() as u8));
+        assert_eq!((from_args(&args("--sandbox")), from_args(&["--window".into()])), (None, None), "an older service says less");
+    }
     use orbiters_ui::look::{self, Tokens};
 
     /// Words are read whatever lies behind the window: every palette, over a white desktop and over a black one.

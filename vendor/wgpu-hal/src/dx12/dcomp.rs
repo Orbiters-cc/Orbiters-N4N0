@@ -96,7 +96,8 @@ impl InnerState {
         profiling::scope!("DCompState::init");
         let dcomp_device = lib.create_device()?;
 
-        let target = unsafe { dcomp_device.CreateTargetForHwnd(*hwnd, false) }.map_err(|err| {
+        // Orbiters - N4N0 (batch 1260): the upper tree where the process has something under its pictures.
+        let target = unsafe { dcomp_device.CreateTargetForHwnd(*hwnd, super::orbiters::is_room_behind()) }.map_err(|err| {
             log::error!("IDCompositionDevice::CreateTargetForHwnd failed: {err}");
             crate::SurfaceError::Other("IDCompositionDevice::CreateTargetForHwnd")
         })?;

@@ -16,7 +16,6 @@ pub struct Offscreen {
     queue: wgpu::Queue,
     renderer: crate::blur::Textures,
     format: wgpu::TextureFormat,
-    /// What a frame starts from.
 }
 
 impl Offscreen {

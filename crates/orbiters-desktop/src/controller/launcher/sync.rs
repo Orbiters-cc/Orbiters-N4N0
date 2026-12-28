@@ -272,11 +272,13 @@ impl Controller {
                 // A cool-down taken by one account's press says nothing of another's.
                 rt.cooldowns = Cooldowns::default();
                 rt.old_worlds.clear();
+                rt.notes = Default::default();
                 // Its own from before: names and pictures stay while its list is read again.
                 if let Some(seed) = seed {
                     rt.worlds.extend(seed.worlds.into_iter().map(|(id, w)| (id, Some(w))));
                     rt.old_worlds.extend(seed.old_worlds);
                     rt.pictures.extend(seed.decorations.into_iter().map(|(id, p)| (id, Some(p))));
+                    rt.notes = notes::Notes::from_kept(seed.list.as_ref());
                     kept_list = seed.list;
                     let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
                     if let Some(list) = kept_list.as_mut() {
@@ -398,6 +400,7 @@ impl Controller {
         if let (Some(client), Some(by)) = (&client, &by) {
             self.launcher_resolve_pictures(client, by);
             self.launcher_resolve_worlds(client, by);
+            self.launcher_notes(client, by);
         }
     }
 
@@ -766,6 +769,7 @@ impl Controller {
                     }
                     // The worlds named already keep their names: a full read does not blank them for a moment.
                     fill_worlds(&mut state, &rt.worlds);
+                    rt.notes.fill(&mut state.friends, through);
                     // (Refused during this read: the next look asks again, as ever.)
                     rt.pipeline.is_none() && !rt.reading.as_ref().is_some_and(|r| r.refused)
                 };

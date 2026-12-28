@@ -12,7 +12,7 @@ use super::wall::Served;
 use crate::groups::{self as g, ArtSlot, PostDraft, RoleChange, RoleDraft, Visibility};
 use crate::vrchat_accounts::is_user_id;
 use crate::vrchat_api::favorites::{is_favorite_id, is_tag};
-use crate::vrchat_api::social::{boop_body, invite_body, own_status_body, MessageKind, SLOTS};
+use crate::vrchat_api::social::{boop_body, invite_body, note_body, own_status_body, MessageKind, SLOTS};
 use crate::vrchat_api::{encode, groups, instance_body, path_segment, CreateAccess, InstanceRegion};
 use crate::vrchat_launch::is_destination;
 use crate::vrchat_log::is_world_id;
@@ -49,6 +49,8 @@ pub enum Deed {
     /// `emoji` as [`boop_body`] takes it.
     Boop { user: String, emoji: Option<String> },
     HideNotification { id: String },
+    /// The account's own note about someone.
+    Note { user: String, text: String },
     // Groups: what this app offers there, as the account's role allows.
     JoinGroup { group: String },
     LeaveGroup { group: String },
@@ -151,6 +153,7 @@ impl Deed {
             }
             Deed::AnswerInvite { notification, .. } if is_notification(notification) && slot.is_some_and(|s| s < SLOTS) => with("invites", "POST", format!("/invite/{}/response", encode(notification)), Some(json!({ "responseSlot": slot }).to_string())),
             Deed::Boop { user, emoji } if is_user_id(user) => with("invites", "POST", format!("/users/{}/boop", encode(user)), Some(boop_body(emoji.as_deref()).ok()?)),
+            Deed::Note { user, text } if is_user_id(user) && fits(text, crate::launcher::NOTE_MAX) => with("users", "POST", "/userNotes".into(), Some(note_body(user, text))),
             Deed::HideNotification { id } if is_notification(id) => with("notifications", "PUT", format!("/auth/user/notifications/{}/hide", encode(id)), None),
             Deed::JoinGroup { group } => in_group(group, "POST", "/join".into(), empty()),
             Deed::LeaveGroup { group } => in_group(group, "POST", "/leave".into(), empty()),
@@ -239,6 +242,7 @@ impl Deed {
                 let emoji = text("inventoryItemId").or_else(|| text("emojiId").map(|e| version.map_or(e.clone(), |v| format!("{e}@{v}")))); // i18n: not shown (an emoji's id)
                 Deed::Boop { user: s(user), emoji }
             }
+            ("POST", ["userNotes"]) => Deed::Note { user: text("targetUserId")?, text: text("note")? },
             ("PUT", ["auth", "user", "notifications", id, "hide"]) => Deed::HideNotification { id: s(id) },
             ("POST", ["groups", group, "join"]) => Deed::JoinGroup { group: s(group) },
             ("POST", ["groups", group, "leave"]) => Deed::LeaveGroup { group: s(group) },
@@ -313,6 +317,8 @@ mod tests {
                 Deed::AnswerInvite { notification: s(bad), request: false, words: s("later") },
                 Deed::Boop { user: s(bad), emoji: None },
                 Deed::HideNotification { id: s(bad) },
+                Deed::Note { user: s(bad), text: s("hi") },
+                Deed::Note { user: s(YOU), text: "x".repeat(crate::launcher::NOTE_MAX + 1) },
                 Deed::JoinGroup { group: s(bad) },
                 Deed::MemberRole { group: s("grp_a"), user: s(bad), role: s("grol_a"), add: true },
                 Deed::DeleteRole { group: s("grp_a"), role: s(bad) },

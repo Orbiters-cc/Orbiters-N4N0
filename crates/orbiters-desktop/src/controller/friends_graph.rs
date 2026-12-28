@@ -32,6 +32,13 @@ pub(super) struct Watch {
     together: Option<HashMap<String, i64>>,
 }
 
+impl Watch {
+    /// Whether the window has the graph up: it asks VRChat about one friend after the other then.
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some_and(|at| at.elapsed() < OPEN_FOR)
+    }
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }

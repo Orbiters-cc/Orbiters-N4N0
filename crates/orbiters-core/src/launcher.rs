@@ -471,6 +471,8 @@ pub const SETTABLE_STATUSES: [Status; 4] = [Status::JoinMe, Status::Active, Stat
 /// VRChat's limits on the account's own words (its website and VRCX hold the same): status text, bio.
 pub const STATUS_TEXT_MAX: usize = 32;
 pub const BIO_MAX: usize = 512;
+/// And on the note it keeps for the account about someone (VRChat's own field stops there).
+pub const NOTE_MAX: usize = 256;
 
 /// The account's banner, as VRChat's profile has it (`bannerType`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -621,6 +623,8 @@ pub enum Action {
     /// read, made a PNG of at most VRChat's size without its metadata (the file itself untouched), and sent to VRChat with
     /// the request on this press only (Social, batch 1201 D round 3). `message` as for [`Action::Invite`].
     InviteWithPicture { to: String, invite: bool, message: Option<String>, picture: std::path::PathBuf },
+    /// The account's own note about `to`, kept by VRChat for it alone; empty takes it away.
+    SetNote { to: String, note: String },
     /// Try again to go to the place that was not delivered ([`Joining`]).
     JoinAgain,
     /// Give that place up.
@@ -684,7 +688,7 @@ pub enum Notice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SentKind { Boop, RequestInvite, Launch, Join, Invite }
+pub enum SentKind { Boop, RequestInvite, Launch, Join, Invite, Note }
 
 /// Whom what VRChat said of an account was verified for: the Orbiters identity's epoch, the member (a digest of the
 /// environment and their id: never anything else) and the VRChat account.

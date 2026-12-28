@@ -19,6 +19,9 @@ struct World {
     refuses: HashMap<u32, &'static str>,
     busy: u32,
     left: Vec<u32>,
+    /// The account's notes, and how the next one written is answered (200 when nothing is said).
+    notes: Vec<(String, String)>,
+    note_answer: Option<u16>,
     /// Another owner than its list says, by the group's own answer.
     handed_over: HashMap<u32, &'static str>,
 }
@@ -52,6 +55,20 @@ fn route(world: Arc<Mutex<World>>) -> Arc<dyn Fn(&Sent) -> Routed + Send + Sync>
         }
         if let Some(id) = path.strip_prefix("/inventory/template/") {
             return ok(json!({"id": id, "metadata": {"assets": [{"type": "base", "url": format!("https://api.vrchat.cloud/{id}/still")}, {"type": "mainAnimation", "url": format!("https://api.vrchat.cloud/{id}/moving"), "totalDurationMs": 900}]}}));
+        }
+        if path.starts_with("/userNotes") {
+            if sent.method == "POST" {
+                if let Some(status) = w.note_answer.take() {
+                    return Routed::Answer(status, json!({"error": {"message": "Not now", "status_code": status}}));
+                }
+                let body: serde_json::Value = serde_json::from_str(sent.body.as_deref().unwrap_or_default()).unwrap();
+                let (user, note) = (body["targetUserId"].as_str().unwrap().to_string(), body["note"].as_str().unwrap().to_string());
+                w.notes.retain(|n| n.0 != user);
+                w.notes.push((user, note));
+                return ok(json!({}));
+            }
+            let first = path.ends_with("offset=0");
+            return ok(json!(w.notes.iter().filter(|_| first).map(|(id, note)| json!({"targetUserId": id, "note": note})).collect::<Vec<_>>()));
         }
         if path.starts_with("/profile/") {
             return ok(json!({"id": A, "bio": "hello", "iconFrame": "invt_frame", "profileEffect": "invt_effect"}));
@@ -131,6 +148,40 @@ fn someone_who_is_no_friend_opens_with_their_groups_and_what_they_wear() {
     // Closed (or another's open): what is asked for it changes nothing.
     c.launcher_do(by_me(Action::ProfileMore { id: ME.into() }));
     assert_eq!(c.view().launcher.profile.as_ref().unwrap().friend.id, A);
+}
+
+/// The owner's: notes were on nobody in the list, so no search found them. VRChat's friends pages carry none: they are read apart,
+/// all of them in one request here, stay on every list read after, and one written shows at once and is taken back when refused.
+#[test]
+fn notes_are_read_for_the_list_and_written_from_it() {
+    let (c, world, sent) = own_window(World { notes: vec![(A.into(), "met at the harbour".into())], ..Default::default() });
+    let list = || LauncherState { source: Source::SignedIn { user_id: ME.into(), name: String::new() }, friends: [A, B].map(|id| orbiters_core::launcher::Friend { id: id.into(), ..Default::default() }).to_vec(), ..Default::default() };
+    c.launcher_commit_read(&by(&c), list());
+    let note = |id: &str| c.view().launcher.friend(id).unwrap().note.clone();
+    let asked = || sent.lock().unwrap().iter().filter(|s| s.url.contains("/userNotes")).count();
+    assert_eq!((note(A), asked()), (String::new(), 0));
+    let session = c.vrchat_session().unwrap();
+    assert!(c.launcher_read_notes(&session.client, &session.by));
+    assert_eq!((note(A).as_str(), note(B).as_str(), asked()), ("met at the harbour", "", 1));
+    assert!(!c.launcher_read_notes(&session.client, &session.by), "not again so soon");
+    // The next read of the list, which says nothing of notes, keeps them.
+    c.launcher_commit_read(&by(&c), list());
+    assert_eq!((note(A).as_str(), asked()), ("met at the harbour", 1));
+
+    let write = |id: &str, text: &str| c.launcher_do(by_me(Action::SetNote { to: id.into(), note: text.into() }));
+    assert!(matches!(write(B, "  knows shaders "), Some(Notice::Sent { .. })));
+    assert_eq!((note(B).as_str(), world.lock().unwrap().notes.last().unwrap().1.as_str()), ("knows shaders", "knows shaders"));
+    // Refused: the one before is back, and why is said.
+    world.lock().unwrap().note_answer = Some(403);
+    assert!(matches!(write(B, "another"), Some(Notice::Failed { .. })));
+    assert_eq!((note(B).as_str(), world.lock().unwrap().notes.last().unwrap().1.as_str()), ("knows shaders", "knows shaders"));
+    // Emptied, it is gone; too long, or from another account's page, nothing is sent.
+    write(B, "");
+    assert_eq!(note(B), "");
+    let before = posts(&sent);
+    assert!(matches!(write(B, &"x".repeat(257)), Some(Notice::Failed { .. })));
+    c.launcher_do(Action::SetNote { to: B.into(), note: "from nobody's page".into() });
+    assert_eq!((posts(&sent), note(B).as_str()), (before, ""));
 }
 
 #[test]

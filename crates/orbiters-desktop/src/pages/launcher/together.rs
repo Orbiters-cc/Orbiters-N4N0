@@ -1,7 +1,7 @@
 //! Instances shared with someone, in their profile (b1217 [D1]): how often and when last, then the stays themselves, the
-//! newest first, each opening its History entry. Part of the profile's one scroll, never a scroll of its own.
+//! newest first, each opening that instance in the profile ([`super::visit`]). Part of the profile's one scroll, never a scroll of its own.
 
-use super::{access_icon, access_name, cover_uv, region_tag, Cx, State};
+use super::{access_icon, access_name, cover_uv, region_tag, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, Ui};
 use orbiters_core::social::shared::SharedVisit;
 use orbiters_i18n::{tr, tr_n};
@@ -56,7 +56,7 @@ pub(super) fn height(ctx: &egui::Context, shown: &Shown, person: &str, opened: f
 }
 
 /// The section in `r`.
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, shown: &Shown, person: &str, opened: f64, titled: bool) {
+pub(super) fn show(ui: &mut Ui, state: &mut State, r: Rect, shown: &Shown, person: &str, opened: f64, titled: bool) {
     let p = ui.painter().clone();
     let mut y = r.top();
     if titled {
@@ -105,7 +105,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, shown: 
     for (i, v) in visits.iter().take(n).enumerate() {
         let rr = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), ROW_H));
         if row(ui, state, rr, v, i, now) {
-            state.open_shared(cx, v);
+            state.open_visit(v.clone(), anim::time(ui.ctx()));
             return;
         }
         y += ROW_H + GAP;
@@ -162,11 +162,11 @@ fn row(ui: &mut Ui, state: &mut State, r: Rect, v: &SharedVisit, i: usize, now: 
     }
     widgets::text_truncated(&p, pos2(x + 17.0, line), Align2::LEFT_CENTER, &Txt::new(kind, 12.0).color(theme::fg_3()), room - 17.0);
     widgets::icon(&p, pos2(r.right() - 18.0, r.center().y), icons::CARET_RIGHT, 14.0, theme::mix(theme::fg_4(), theme::fg_2(), hover));
-    widgets::activated(&resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Open in History")))
+    widgets::activated(&resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("See this instance")))
 }
 
 /// The world's picture: the one the stay carries, else one kept on this computer, else the world's page's.
-fn picture(state: &mut State, v: &SharedVisit) -> Option<egui::TextureHandle> {
+pub(super) fn picture(state: &mut State, v: &SharedVisit) -> Option<egui::TextureHandle> {
     if !v.place.world_picture.is_empty() {
         if let Some(t) = state.picture(&v.place.world_picture) {
             return Some(t);

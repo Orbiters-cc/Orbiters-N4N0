@@ -27,6 +27,9 @@ pub(crate) mod tool_uninstall;
 pub(crate) mod vr_start;
 pub mod states;
 mod together;
+mod visit;
+mod ways;
+pub(in crate::pages) mod world;
 
 use orbiters_core::app_log::OrLog as _;
 pub use hero::hero;
@@ -107,6 +110,8 @@ struct Modal {
     account: Option<String>,
     shared: Option<super::Job<Result<Arc<Vec<SharedVisit>>, ()>>>,
     sample_shared: Option<together::Shown>,
+    /// The instance shared with them that is looked at, in place of what is read about them (batch 1260).
+    visit: Option<visit::View>,
     id: String,
     from: Rect,
     opened: f64,
@@ -123,6 +128,9 @@ struct Modal {
 
 #[cfg(test)]
 thread_local!(static ROSTER_IDS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// The list holds its order for this long after the pointer last moved over it (seconds): a pointer left there is no press to come.
+const STILL: f64 = 8.0;
 
 /// How long "Dismiss all"'s Undo shows (seconds of the page's clock; the service takes it back for a little longer).
 pub(in crate::pages) const UNDO_SHOWN: f64 = 6.0;
@@ -146,6 +154,13 @@ pub struct State {
     tops: Vec<f32>,
     /// The data the rows were made for (held, so that its address is never handed to a newer state), the search, the folds.
     made_for: Option<(Arc<LauncherState>, String, u64, u64)>,
+    /// The friends' bios, for the search, and those the rows were made with.
+    bios: Arc<orbiters_core::friend_bios::Bios>,
+    bios_for: Arc<orbiters_core::friend_bios::Bios>,
+    /// Batch 1260: since when the pointer has not moved over the list (none: it is elsewhere). While someone is about to press a
+    /// row ([`STILL`]), who stands where stays; `waiting`: the list has moved on meanwhile and is shown so after.
+    pointing: Option<f64>,
+    waiting: bool,
     folds: u64,
     /// The row at the list's top and how far into it, kept across refreshes.
     anchor: Option<(String, f32)>,
@@ -238,6 +253,10 @@ impl Default for State {
             keys: Vec::new(),
             tops: vec![0.0],
             made_for: None,
+            bios: Default::default(),
+            bios_for: Default::default(),
+            pointing: None,
+            waiting: false,
             folds: 0,
             anchor: None,
             pointed: None,
@@ -340,6 +359,7 @@ impl State {
 
     /// The list as the service has it, with the friends who are in so far over it while it is still being read.
     pub(in crate::pages) fn take_list(&mut self, snap: &crate::state::Snapshot) {
+        self.bios = snap.friend_bios.arc();
         let list = snap.launcher.arc();
         let coming = snap.friends_coming.arc();
         let same = self.merged.as_ref().is_some_and(|(l, c, _)| Arc::ptr_eq(l, &list) && Arc::ptr_eq(c, &coming));
@@ -537,6 +557,11 @@ impl State {
         self.loader.as_ref().is_some_and(|l| l.loading())
     }
 
+    /// Pictures of the page: what the search finds in bios.
+    pub fn stand_in_bios(&mut self, bios: orbiters_core::friend_bios::Bios) {
+        self.bios = Arc::new(bios);
+    }
+
     /// Pictures of the page: a fixed clock, the search typed.
     pub fn stand_in(&mut self, now: i64, query: &str) {
         self.now_fixed = Some(now);
@@ -616,6 +641,7 @@ impl State {
             pane: orbiters_ui::glass::Pane::default(),
             shared: None,
             sample_shared: None,
+            visit: None,
         });
     }
 
@@ -683,6 +709,20 @@ impl State {
     pub fn stand_in_shared_read(&mut self, failed: bool) {
         if let Some(m) = self.modal.as_mut() {
             m.sample_shared = Some(if failed { together::Shown::Failed } else { together::Shown::Loading });
+        }
+    }
+
+    /// Shows this instance shared with them, inside their profile.
+    fn open_visit(&mut self, visit: SharedVisit, clock: f64) {
+        if let Some(m) = self.modal.as_mut() {
+            m.visit = Some(visit::View::new(visit, clock));
+        }
+    }
+
+    /// Screenshots: an instance shared with them, and who was there.
+    pub fn stand_in_visit(&mut self, visit: SharedVisit, people: Vec<orbiters_core::social::shared::Present>, clock: f64) {
+        if let Some(m) = self.modal.as_mut() {
+            m.visit = Some(visit::View::new(visit, clock).with(people));
         }
     }
 
@@ -772,6 +812,11 @@ impl State {
                 _ => {}
             }
         }
+    }
+
+    /// Whether a note about someone can be written now: VRChat keeps it for the account whose list this is, signed in here.
+    pub(in crate::pages) fn writes_notes(&self) -> bool {
+        !super::in_dashboard() && states::live(&self.data) == states::Live::SignedIn && !self.data.elsewhere && !self.held && !self.stale()
     }
 
     /// The boop's state for `friend` (the boop choice, batch 1215): as the profile's own boop button says it.
@@ -1033,8 +1078,19 @@ impl State {
         save_folded(&self.folded);
     }
 
-    /// The rows again when the data, the search or a fold changed; the row at the top stays where it was.
-    fn refresh_rows(&mut self, play_received: &[crate::parts::social::PlayIntent]) -> Option<f32> {
+    /// Whether the pointer is over the list and about to be used, told where it is (`over`), whether it moved, and when.
+    fn point(&mut self, over: bool, moved: bool, clock: f64) -> bool {
+        self.pointing = match self.pointing.filter(|_| over) {
+            Some(since) if !moved => Some(since),
+            _ => over.then_some(clock),
+        };
+        // (While friends come in, the row under the pointer is kept under it instead: nobody is where they will be yet.)
+        self.pointing.is_some_and(|since| clock - since < STILL) && !self.coming
+    }
+
+    /// The rows again when the data, the search or a fold changed; the row at the top stays where it was. `hold`: someone is about
+    /// to press a row, so new data moves nobody now ([`State::point`]).
+    fn refresh_rows(&mut self, play_received: &[crate::parts::social::PlayIntent], hold: bool) -> Option<f32> {
         if !self.folded_read {
             self.folded_read = true;
             self.folded = load_folded();
@@ -1055,26 +1111,42 @@ impl State {
             }
             put_away ^= h.finish().rotate_left(17);
         }
-        if self.made_for.as_ref().is_some_and(|(data, query, folds, away)| Arc::ptr_eq(data, &self.data) && *query == self.query && *folds == self.folds && *away == put_away) {
+        // (Of the bios, a list with no search says nothing.)
+        let same_bios = self.query.trim().is_empty() || Arc::ptr_eq(&self.bios, &self.bios_for);
+        // Whether only what VRChat says changed: nothing the person did.
+        let same_asked = self.made_for.as_ref().is_some_and(|(_, query, folds, away)| *query == self.query && *folds == self.folds && *away == put_away);
+        let released = self.waiting && !hold;
+        if same_asked && same_bios && !released && self.made_for.as_ref().is_some_and(|(data, ..)| Arc::ptr_eq(data, &self.data)) {
             return None;
         }
         let same_search = self.made_for.as_ref().is_some_and(|m| m.1 == self.query);
-        self.made_for = Some((self.data.clone(), self.query.clone(), self.folds, put_away));
+        let before = self.made_for.replace((self.data.clone(), self.query.clone(), self.folds, put_away));
+        self.bios_for = self.bios.clone();
         let now = self.now();
         let mut rows = list::play_intent_rows(&self.data, play_received, &self.query, now);
-        rows.extend(list::with_received(&self.data, &self.query, &self.folded, &self.dismissed));
-        self.rows = rows;
+        rows.extend(list::with_received(&self.data, &self.query, &self.folded, &self.dismissed, &self.bios));
+        let mut rows = list::together(rows, &self.data);
         // "Dismiss all" just pressed: its Undo at the list's top (batch 1203).
         if let Some(count) = self.undo_shown {
-            self.rows.insert(0, list::Row::Undone { count });
+            rows.insert(0, list::Row::Undone { count });
         }
-        self.keys = self.rows.iter().map(|r| r.key(&self.data)).collect();
+        let keys: Vec<String> = rows.iter().map(|r| r.key(&self.data)).collect();
+        self.waiting = false;
+        if hold && same_asked && keys != self.keys {
+            if let Some(carried) = before.and_then(|b| list::carried(&self.rows, &b.0, &self.data)) {
+                self.rows = carried;
+                self.waiting = true;
+                return None;
+            }
+        }
+        (self.rows, self.keys) = (rows, keys);
         self.tops = list::tops(&self.rows);
         // A new search starts at the top; new data keeps the row in view.
         if !same_search {
             return Some(0.0);
         }
-        self.anchor.as_ref().and_then(|a| list::anchored(&self.keys, &self.tops, a, self.pointed.is_some()))
+        // (Someone who went to another section is followed there only while their place is not known yet.)
+        self.anchor.as_ref().and_then(|a| list::anchored(&self.keys, &self.tops, a, self.pointed.is_some() && self.coming))
     }
 }
 
@@ -1368,6 +1440,14 @@ pub fn side_panel(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, side:
 }
 
 /// Whether someone's window is up (Escape is its own).
+/// The profile window alone, over a page without the friends list (a world's page).
+pub(in crate::pages) fn person_over(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
+    if !state.stale() {
+        let clock = anim::time(ui.ctx());
+        modal::show(ui, cx, state, page, clock);
+    }
+}
+
 pub(in crate::pages) fn window_up(ctx: &egui::Context) -> bool {
     modal::covers(ctx)
 }
@@ -1431,7 +1511,7 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
     {
         let field = Rect::from_min_size(pos2(inner.left() + 2.0, y), vec2(inner.width() - 4.0, 40.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(field));
-        let hint = tr("Search friends, worlds, notes");
+        let hint = tr("Search names, worlds, notes, bios");
         widgets::search_field_clearable(&mut child, "launcher-search", &mut state.query, hint, field.width());
         y += 40.0 + 10.0;
     }
@@ -1498,6 +1578,44 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While someone is about to press a row, what VRChat says moves nobody; it does once the pointer is gone, or has not moved for
+    /// a while. What the person asks for (a search) is done at once.
+    #[test]
+    fn the_order_waits_while_the_pointer_is_over_the_list() {
+        let names = |s: &State| s.rows.iter().filter_map(|r| if let list::Row::Person { friend, .. } = r { Some(s.data.friends[*friend].name.clone()) } else { None }).collect::<Vec<_>>();
+        let mut state = State { folded_read: true, ..Default::default() };
+        let first = orbiters_core::launcher::sample();
+        state.set_data(Arc::new(first.clone()));
+        let hold = state.point(true, true, 10.0);
+        state.refresh_rows(&[], hold);
+        let shown = names(&state);
+        // Someone goes offline.
+        let mut next = first.clone();
+        next.friends[0].presence = Presence::Offline;
+        next.friends[0].whereabouts = Whereabouts::Offline;
+        for g in &mut next.groups {
+            g.members.retain(|m| *m != first.friends[0].id);
+            if g.kind == orbiters_core::launcher::GroupKind::Offline {
+                g.members.push(first.friends[0].id.clone());
+            }
+        }
+        state.set_data(Arc::new(next));
+        let hold = state.point(true, false, 12.0);
+        assert!(hold);
+        state.refresh_rows(&[], hold);
+        assert_eq!((names(&state), state.waiting), (shown.clone(), true), "nobody moves under the pointer");
+        assert_eq!(state.data.friends[0].presence, Presence::Offline, "the row itself says it");
+        // A search typed meanwhile: its own rows at once.
+        state.query = "nova".into();
+        state.refresh_rows(&[], true);
+        assert_eq!(names(&state), ["Nova Sample"]);
+        state.query.clear();
+        state.refresh_rows(&[], true);
+        assert_ne!(names(&state), shown);
+        // Left alone for a while, or the pointer gone: no holding.
+        assert!(!state.point(true, false, 12.0 + STILL) && !state.point(false, true, 13.0));
+    }
 
     #[test]
     fn friend_only_destinations_reuse_the_published_roster() {
@@ -1683,6 +1801,7 @@ mod tests {
             pane: orbiters_ui::glass::Pane::default(),
             shared: None,
             sample_shared: None,
+            visit: None,
         });
         state.drawer = Some(0.0);
         // Signed out: the service has not looked again yet, A's list is still the data.

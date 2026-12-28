@@ -1681,12 +1681,12 @@ impl App {
         // An editor being installed ends by opening its project, whatever page shows.
         self.projects.poll_opening(&ctx, &mut cx);
         if let Some(world) = &mut self.friend_world {
-            if world.show(&mut child, &mut cx) {
-                return;
+            if !world.show(&mut child, &mut cx, self.home.launcher_mut()) {
+                self.friend_world = None;
             }
-            self.friend_world = None;
         }
         match self.page {
+            _ if self.friend_world.is_some() => {}
             Page::Home => pages::home::show(&mut child, &mut cx, &mut self.home),
             Page::Projects => pages::projects::show(&mut child, &mut cx, &mut self.projects),
             Page::Social => {
@@ -1708,6 +1708,8 @@ impl App {
         // Auto-Accept requests and a friend's boops, opened from a friend's menu wherever its row is (batch 1215).
         pages::auto_accept::show(&mut child, &mut cx);
         pages::boop_picker::show(&mut child, &mut cx, self.home.launcher_mut());
+        // A note about someone being written, from their row, their profile or their menu (batch 1260).
+        pages::friend_note::show(&mut child, &mut cx, self.home.launcher_mut());
         // Set as background (batch 1232): a 3D capture's step, then the copy kept and shown, wherever it was asked.
         pages::capture_background::show(&ctx, &mut cx);
         pages::set_background::poll(&ctx, &mut cx);

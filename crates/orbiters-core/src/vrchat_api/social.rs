@@ -118,6 +118,25 @@ impl Client {
         self.request("invites", "POST", format!("{BASE}/requestInvite/{}", encode(user)), None, Some("{}".into())).map(drop)
     }
 
+    /// Every note the account wrote about someone (`getUserNotes`, `GET /userNotes`, pages of 100): whom, and what. The friends
+    /// pages have none of them ([`Client::friends_page`]).
+    pub fn user_notes(&mut self) -> Result<Vec<(String, String)>> {
+        self.authenticated()?;
+        let notes = listed(self, "users", NOTES_MOST, |offset| format!("/userNotes?n={PAGE}&offset={offset}"))?;
+        let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        Ok(notes.iter().map(|n| (text(n, "targetUserId"), text(n, "note"))).filter(|(id, _)| crate::vrchat_accounts::is_user_id(id)).collect())
+    }
+
+    /// Writes the account's own note about `user` (`updateUserNote`, `POST /userNotes`, body `UpdateUserNoteRequest`); an empty
+    /// one takes it away.
+    pub fn write_note(&mut self, user: &str, note: &str) -> Result<()> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(user) || note.chars().count() > crate::launcher::NOTE_MAX {
+            return Err(Error::NotFound);
+        }
+        self.request("users", "POST", format!("{BASE}/userNotes"), None, Some(note_body(user, note))).map(drop)
+    }
+
     /// Boops `user` (`boop`, `POST /users/{userId}/boop`, body `BoopRequest`): with one of VRChat's default emojis
     /// (`emojiId`), or a plain boop (an empty body).
     pub fn boop(&mut self, user: &str, emoji: Option<&str>) -> Result<()> {
@@ -557,6 +576,14 @@ fn photo_form(data: String, png: Vec<u8>) -> Form {
     Form { fields: vec![("data", data)], file_field: "image", file_name: "image.png", mime: "image/png", bytes: png }
 }
 
+/// The notes read at most (VRChat keeps one for anyone ever written about, friends or not).
+const NOTES_MOST: usize = 5_000;
+
+/// A note's body (`UpdateUserNoteRequest`).
+pub fn note_body(user: &str, note: &str) -> String {
+    serde_json::json!({ "targetUserId": user, "note": note }).to_string()
+}
+
 /// The boop's body (`BoopRequest`): VRChat's default emoji ids (`default_…`, `DefaultEmojiID`) as `emojiId`; an emoji the
 /// account uploaded (`file_…@version`, batch 1215) as `emojiId` and `emojiVersion`; one of its inventory (`inv_…`) as
 /// `inventoryItemId` alone. No emoji, `{}`; anything else is refused before it leaves.
@@ -654,6 +681,25 @@ mod tests {
                 "GET /auth",
             ]
         );
+    }
+
+    /// The notes come in pages of their own, and one is written with the spec's body.
+    #[test]
+    fn notes_are_read_page_by_page_and_written_one_by_one() {
+        let page: Vec<Value> = (0..PAGE).map(|n| serde_json::json!({ "id": format!("unt_{n}"), "targetUserId": A, "note": format!("note {n}") })).collect();
+        let (mut c, seen) = client(&[
+            (200, &Value::from(page).to_string()),
+            (200, r#"[{"id":"unt_x","targetUserId":"usr_00000000-0000-4000-8000-000000000001","note":""},{"targetUserId":"../x","note":"no id"}]"#),
+            (200, "{}"),
+        ]);
+        let notes = c.user_notes().unwrap();
+        assert_eq!((notes.len(), notes[3].clone(), notes[PAGE].1.as_str()), (PAGE + 1, (A.to_string(), "note 3".to_string()), ""));
+        c.write_note(A, "met at a \"meetup\"").unwrap();
+        assert!(c.write_note("../logout", "x").is_err() && c.write_note(A, &"x".repeat(crate::launcher::NOTE_MAX + 1)).is_err());
+        let seen = seen.lock().unwrap();
+        let paths: Vec<String> = seen.iter().map(|(m, u, _)| format!("{m} {}", u.trim_start_matches(BASE))).collect();
+        assert_eq!(paths, ["GET /userNotes?n=100&offset=0", "GET /userNotes?n=100&offset=100", "POST /userNotes"], "nothing left for what is no one's id or too long");
+        assert!(format!("{:?}", seen[2].2).contains("targetUserId"));
     }
 
     #[test]

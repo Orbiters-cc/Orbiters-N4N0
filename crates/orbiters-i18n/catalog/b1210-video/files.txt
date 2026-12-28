@@ -2,6 +2,7 @@
 crates/orbiters-desktop/src/controller/video_rec.rs
 crates/orbiters-desktop/src/overlay/orbit/panels/framing_picker.rs
 crates/orbiters-desktop/src/pages/video_viewer.rs
+crates/orbiters-desktop/src/pages/video_viewer/timeline.rs
 crates/orbiters-video/src/lib.rs
 crates/orbiters-video/src/capture.rs
 crates/orbiters-video/src/edit.rs

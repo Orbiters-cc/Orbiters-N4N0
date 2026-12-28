@@ -124,6 +124,7 @@ pub struct Dialog {
     lost: bool,
     /// Landed back on its card on the last frame drawn: the page shows its card again.
     finished: bool,
+    window_at: Rect,
     pub extra: Vec<Entry>,
     pub picker: bool,
     pub warning: Option<String>,
@@ -242,6 +243,7 @@ impl Dialog {
             source: None,
             lost: false,
             finished: false,
+            window_at: Rect::NOTHING,
             extra: Vec::new(),
             picker,
             warning: None,
@@ -314,6 +316,23 @@ impl Dialog {
     pub fn from(mut self, origin: Rect, radius: f32) -> Self {
         self.origin = Some((origin, radius));
         self
+    }
+
+    /// Takes the place of the window of another kind at `window` (the page's video before or after this).
+    pub fn in_place_of(mut self, window: Rect, radius: f32) -> Self {
+        let serial = OPENED.fetch_add(1, Ordering::Relaxed);
+        self.morph = Some(Morph::replacing(Id::unique(("capture-window", serial)), window, radius));
+        self
+    }
+
+    /// It was drawn, or takes the place of a window that was.
+    pub fn opened(&self) -> bool {
+        self.morph.is_some() || self.editor.is_some()
+    }
+
+    /// Where its window was drawn last.
+    pub fn window_rect(&self) -> Rect {
+        self.window_at
     }
 
     /// The card it closes into, once it shows another item (or the grid moved).
@@ -1070,7 +1089,7 @@ impl Dialog {
             return true;
         }
         if self.lost {
-            morph.set_origin(Rect::from_center_size(target.center(), target.size() * 0.92));
+            morph.lose_origin();
         }
         morph.riding(self.source.is_some());
         let f = morph.frame(&ctx, target);
@@ -1078,6 +1097,7 @@ impl Dialog {
         let picture = morph.part(&ctx, "picture", picture_target, &f);
         // Landed and settled: this frame still draws its card where it rests, the page draws it from the next one.
         self.finished = f.closed;
+        self.window_at = f.rect;
         // Another item coming in from the side it is on, the one before leaving the other way.
         let nav = if self.nav.0 == 0 { 1.0 } else { anim::spring_from(&ctx, wid.with(("nav", self.nav.0)), [0.0], [1.0], Spring::SOFT)[0] };
         let slide = 28.0 * self.nav.1;

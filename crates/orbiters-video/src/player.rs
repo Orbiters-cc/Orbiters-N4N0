@@ -2028,6 +2028,19 @@ mod mf {
         Ok(first)
     }
 
+    /// The first frame read after a seek to the middle of each of `count` equal parts (`crate::frames_along`).
+    pub(crate) fn frames_along(path: &Path, count: usize, mut each: impl FnMut(usize, RawVideoFrame) -> bool) -> anyhow::Result<()> {
+        let mut reader = MfReader::configured(path, false, false)?;
+        for i in 0..count {
+            reader.seek(reader.duration_s * (i as f64 + 0.5) / count as f64)?;
+            let Some(frame) = reader.read_video()? else { break };
+            if !each(i, frame) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) use read_display_aperture as read_aperture;
     pub(crate) use read_rotation_deg as read_rotation;
 
@@ -2121,7 +2134,7 @@ mod mf {
 }
 
 #[cfg(windows)]
-pub(crate) use mf::{poster_frame, read_aperture, read_rotation};
+pub(crate) use mf::{frames_along, poster_frame, read_aperture, read_rotation};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod imp {

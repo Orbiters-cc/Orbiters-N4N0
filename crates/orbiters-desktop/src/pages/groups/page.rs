@@ -2015,7 +2015,7 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
     if o.posts.loading && !o.posts.again {
         note(ui, tr("Loading posts…"), theme::fg_3());
     } else if items_empty && o.posts.failed.is_none() && o.posts.started {
-        note(ui, tr("No posts yet."), theme::fg_3());
+        note(ui, tr("No posts yet. What the group announces shows up here."), theme::fg_3());
     } else if o.posts.more && widgets::Button::new(tr("Load more posts")).id_salt("posts-more").show(ui).clicked() {
         acts.push(Act::MorePosts);
     }

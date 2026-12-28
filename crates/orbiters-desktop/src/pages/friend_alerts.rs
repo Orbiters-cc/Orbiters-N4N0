@@ -194,7 +194,7 @@ fn editor(ui: &mut Ui, cx: &Cx) {
         }
     });
     let dropdown_open = popup::any_open(&ctx);
-    if save.is_some() || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (!dropdown_open && pressed_outside(&ctx, rect, e.opened)) {
+    if save.is_some() || close || (!dropdown_open && (ctx.input(|i| i.key_pressed(egui::Key::Escape)) || pressed_outside(&ctx, rect, e.opened))) {
         if let Some(command) = save {
             cx.ctl.friend_watch(command);
         }

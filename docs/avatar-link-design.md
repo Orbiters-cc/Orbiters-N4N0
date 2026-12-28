@@ -10,7 +10,7 @@ the avatar as soon as it can be drawn, makes it sharp just after, keeps it, and 
 **In short.** One new request kind on the device link. The computer with the project packs the avatar once into one file: the
 model (about 1.4 MB), the same pictures at 256 (about 0.14 MB) and at up to 1024 (about 1.7 MB). The other one reads pieces of
 that file, shows the avatar after the first two parts and again when the third is there. With the file ready, that is computed
-at 0.22 s and 0.48 s on 100 Mbit/s. The time nobody has measured is the first reading of the Unity project.
+at 0.23 s and 0.45 s on 100 Mbit/s. The time nobody has measured is the first reading of the Unity project.
 
 Every figure is marked: **M** measured, **C** computed from measured ones, **A** assumed.
 
@@ -38,6 +38,9 @@ Real avatars will differ; triangle order and pictures were made irregular on pur
 Picture times use 8 threads. What rounding costs, against the source: places at most 0.018 mm, normals 0.058 degrees, texture
 places 0.006 of a texel at 1024, weights 0.0002. In a 900 by 1200 picture 1,248 of 4,320,000 values differ by more than 8 of
 255: looked at, they are single pixels on outlines, where a triangle's edge falls on the other side of a pixel. Not visible.
+
+**As built** (`orbiters_character::packed`, the same avatar, load 13, middle of nine): 3,136 KB in all, of it the model 1,359, the small
+pictures 135 and the sharp ones 1,641; packed in 125 ms, the model alone 51 ms; opened with small pictures in 9 ms, with sharp ones in 18 ms.
 
 ## 1. The format
 
@@ -87,7 +90,10 @@ ways were compared:
 
 BC7 would save graphics memory, not time. It can come later without touching the link. Nothing above 1024 is sent, because
 the engine draws nothing above it. A picture with transparency goes as a colour JPEG and an alpha plane: 450 KB instead of
-1,609 KB as a PNG (M). Colour under fully clear pixels is filled from its neighbours first, or JPEG rings at the edge.
+1,609 KB as a PNG (M). Colour under fully clear pixels is filled from its neighbours first, or JPEG mixes it into the edge. That is done only where
+every material sees through the picture; a surface picture's fourth number is kept exactly and its colours are left alone. A fourth
+number no material reads, and a picture no material shows, are not sent. A JPEG already small enough is sent as it is. Until `decoded`
+has its hook, `packed::open` puts the two parts together as a PNG (in the 18 ms above).
 
 ## 2. The messages
 
@@ -142,22 +148,21 @@ The avatar above, link already open, the packed file ready at the source. Usable
 | Step | 100 Mbit/s | 300 Mbit/s | |
 |---|---|---|---|
 | Not found here, window tells the service | 20 ms | 20 ms | A |
-| `Look` and its answer | 2 ms | 2 ms | A (0.15 ms on loopback, LINK.md) |
-| Model and small pictures, 1,491 KB | 133 ms | 44 ms | C |
-| Hashes, written, window told | 35 ms | 35 ms | A |
-| Unpack, check, decode | 12 ms | 12 ms | C from M |
-| `Stage::new`, next frame | 21 ms | 21 ms | C from M |
-| **First picture** | **0.22 s** | **0.13 s** | C |
-| Sharp pictures, 1,659 KB | 148 ms | 49 ms | C |
-| Hashes, written, told, decode, upload, frame | 107 ms | 107 ms | C and A |
-| **Sharp picture** | **0.48 s** | **0.29 s** | C |
+| Asked, brought, hashed, written | 150 ms | 66 ms | M, below |
+| Window told | 30 ms | 30 ms | A |
+| Unpacked, checked, small pictures put in | 9 ms | 9 ms | M |
+| Pictures decoded, `Stage::new`, next frame | 22 ms | 22 ms | C from M |
+| **First picture** | **0.23 s** | **0.15 s** | C |
+| All of it here, from the same start | 310 ms | 116 ms | M, below |
+| Told, opened again (18 ms, M), decoded, uploaded, next frame | 120 ms | 120 ms | C and A |
+| **Sharp picture** | **0.45 s** | **0.26 s** | C |
 
 What comes on top:
 
 | Case | More | |
 |---|---|---|
 | The very first 3D picture since the app started | 0.15 to 1.0 s, as today for a local avatar | M |
-| The source has read the project before but not packed it | about 0.3 s: start a process 0.1 (A), read 8 ms, pack 72 ms, pictures up to 122 ms (M) | A and M |
+| The source has read the project before but not packed it | about 0.25 s: start a process 0.1 (A), read 8 ms, pack all of it 125 ms (M) | A and M |
 | **The source has never read the project** | **seconds, perhaps 2 to 20** | **A: the largest unknown** |
 | 40 pictures instead of 8 | first +48 ms, sharp +0.6 s in all at 100 Mbit/s | C |
 | Kept here already | no link: about 0.05 s after the file is read | C |

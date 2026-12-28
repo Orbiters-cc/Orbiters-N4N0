@@ -533,3 +533,161 @@ fn a_changed_field_is_another_format() {
     let of = blake3::hash(&postcard::to_stdvec(&h).unwrap()).to_hex();
     assert_eq!((FORMAT, &of[..16]), (1, "bb081e205f166561"));
 }
+
+fn png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let i = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba(f(x, y)));
+    let mut out = vec![];
+    i.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out
+}
+fn jpeg(w: u32, h: u32) -> Vec<u8> {
+    let mut out = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 60)
+        .encode_image(&image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8, y as u8, 90])))
+        .unwrap();
+    out
+}
+/// One with a picture of every kind, one nobody shows and one that is none.
+fn painted() -> Character {
+    let mut c = character(Build::HUMAN);
+    c.avatar_id = "avtr_made-up".into();
+    let of = |data: Vec<u8>, linear| Picture { width: 0, height: 0, linear, data };
+    // (Its edges run through the middle of a JPEG's squares.)
+    let leaf = |x: u32, y: u32| if (x / 37 + y / 37).is_multiple_of(2) { [40, 170, 60, 255] } else { [255, 0, 255, 0] };
+    c.pictures = vec![
+        of(png(700, 500, leaf), false),
+        of(png(512, 512, |x, y| [x as u8, y as u8, 7, (x ^ y) as u8]), true),
+        of(jpeg(300, 200), false),
+        of(png(1500, 1100, |x, _| [128, (x / 6) as u8, 255, 0]), true),
+        of(jpeg(64, 64), false),
+        of(b"no picture".to_vec(), false),
+    ];
+    c.materials.iter_mut().for_each(|m| m.picture = None);
+    (c.materials[0].picture, c.materials[0].alpha) = (Some(0), Alpha::Cutout);
+    c.materials[1].surface_picture = Some(1);
+    c.materials[2].picture = Some(2);
+    c.materials[2].normal_picture = Some(3);
+    c.materials[3].picture = Some(5);
+    c
+}
+fn seen(p: &Picture) -> image::RgbaImage {
+    let i = image::load_from_memory(&p.data).unwrap().into_rgba8();
+    assert_eq!(i.dimensions(), (p.width, p.height));
+    i
+}
+
+#[test]
+fn pictures_come_small_and_then_as_the_engine_would_have_them() {
+    let c = painted();
+    let (list, parts) = super::pack(&c, GO).unwrap();
+    // What nobody shows is not sent, nor what is no picture; the one on most of it goes first.
+    let mut sharp: Vec<u16> = list.sections.iter().filter_map(|s| if let Part::Sharp(p) = s.part { Some(p) } else { None }).collect();
+    let covers = covers(&c);
+    assert!(sharp.is_sorted_by(|a, b| covers[usize::from(*a)] >= covers[usize::from(*b)]), "{sharp:?} {covers:?}");
+    sharp.sort_unstable();
+    assert_eq!(sharp, [0, 1, 2, 3]);
+    let first = open(&list, &|i| (i < 2).then(|| parts[i].clone()), GO).unwrap();
+    let all = open(&list, &|i| Some(parts[i].clone()), GO).unwrap();
+    assert_eq!(first.pictures.iter().map(|p| (p.width, p.height)).collect::<Vec<_>>(), [(175, 125), (256, 256), (150, 100), (187, 137), (0, 0), (0, 0)]);
+    assert_eq!(all.pictures.iter().map(|p| (p.width, p.height)).collect::<Vec<_>>(), [(700, 500), (512, 512), (300, 200), (750, 550), (0, 0), (0, 0)]);
+    assert!(all.pictures.iter().zip(&c.pictures).all(|(a, b)| a.linear == b.linear) && all.pictures[2].data == c.pictures[2].data);
+    // See-through places are exactly where they were, and the pink nobody sees is not mixed into the green beside it.
+    let (was, is) = (image::load_from_memory(&c.pictures[0].data).unwrap().into_rgba8(), seen(&all.pictures[0]));
+    for (a, b) in was.pixels().zip(is.pixels()) {
+        assert_eq!(a[3], b[3]);
+        assert!(a[3] == 0 || (0..3).all(|k| a[k].abs_diff(b[k]) < 8), "{a:?} {b:?}");
+    }
+    // Where the fourth number is a number of its own, nothing of the colours is changed for it.
+    let (was, is) = (image::load_from_memory(&c.pictures[1].data).unwrap().into_rgba8(), seen(&all.pictures[1]));
+    let off: u64 =
+        was.pixels().zip(is.pixels()).map(|(a, b)| (0..3).map(|k| u64::from(a[k].abs_diff(b[k]))).sum::<u64>() + 1000 * u64::from(a[3] != b[3])).sum();
+    assert!(off < 3 * 512 * 512 * 4, "{off}");
+    // Directions keep their colours though the picture says nothing is seen of them.
+    assert!(seen(&all.pictures[3]).pixels().all(|p| p[2] > 240 && p[3] == 255));
+}
+
+#[test]
+fn pictures_that_are_not_what_they_should_be_are_refused() {
+    let c = painted();
+    let (list, parts) = super::pack(&c, GO).unwrap();
+    let at = |p: u16| list.sections.iter().position(|s| s.part == Part::Sharp(p)).unwrap();
+    let with = |i: usize, bytes: Vec<u8>| {
+        let (mut list, mut parts) = (list.clone(), parts.clone());
+        list.sections[i] = Section::of(list.sections[i].part, &bytes);
+        parts[i] = bytes;
+        open(&list, &|i| Some(parts[i].clone()), GO)
+    };
+    assert!(with(at(2), jpeg(400, 300)).is_ok());
+    let apart = |a: &[u8], b: &[u8]| [&b"N4AP"[..], &(a.len() as u32).to_le_bytes(), a, b].concat();
+    let grey = |w, h| {
+        let mut out = vec![];
+        image::GrayImage::new(w, h).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+        out
+    };
+    assert!(with(at(2), apart(&jpeg(30, 20), &grey(30, 20))).is_ok());
+    // One that says 60,000 each way: known by its first lines.
+    let mut vast = jpeg(64, 64);
+    let sof = vast.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+    vast[sof + 5..sof + 9].copy_from_slice(&[0xea, 0x60, 0xea, 0x60]);
+    let mut vast_grey = grey(30, 20);
+    vast_grey[16..24].copy_from_slice(&[0, 0, 0xea, 0x60, 0, 0, 0xea, 0x60]);
+    for (what, bytes) in [
+        ("too large", jpeg(1025, 4)),
+        ("far too large", vast.clone()),
+        ("a PNG", png(30, 20, |_, _| [1; 4])),
+        ("nothing", vec![]),
+        ("no picture", b"<svg/>".to_vec()),
+        ("two sizes", apart(&jpeg(30, 20), &grey(20, 30))),
+        ("two JPEGs", apart(&jpeg(30, 20), &jpeg(30, 20))),
+        ("a part that is vast", apart(&jpeg(30, 20), &vast_grey)),
+        ("a part cut short", b"N4AP\xff\xff\xff\xff123".to_vec()),
+    ] {
+        // (On this thread, where what is set aside is counted.)
+        let (got, used) = most(|| super::pictures::whole(&bytes, false, super::pictures::SHARP));
+        assert!(got.is_err() && with(at(2), bytes).is_err(), "{what}");
+        assert!(used < 1 << 20, "{what}: {used}");
+    }
+    // Small ones may not be as large as sharp ones, nor more or fewer than it has.
+    let one = |b: &[u8]| [&(b.len() as u32).to_le_bytes()[..], b].concat();
+    let none = [0u8; 4];
+    assert!(with(1, [&none[..]; 6].concat()).is_ok());
+    assert!(with(1, [&none[..]; 7].concat()).is_err() && with(1, [&none[..]; 5].concat()).is_err());
+    let six = |b: Vec<u8>| [&none[..], &none, &b, &none, &none, &none].concat();
+    let small = |b: Vec<u8>| {
+        let (mut list, bytes) = (list.clone(), six(one(&b)));
+        list.sections[1] = Section::of(Part::Small, &bytes);
+        open(
+            &list,
+            &|i| match i {
+                0 => Some(parts[0].clone()),
+                1 => Some(bytes.clone()),
+                _ => None,
+            },
+            GO,
+        )
+    };
+    assert!(small(jpeg(256, 256)).is_ok() && small(jpeg(257, 10)).is_err());
+    // A section that is not the list's, an avatar that is not, and a picture it does not have.
+    assert!(open(&list, &|i| Some(if i == 2 { jpeg(9, 9) } else { parts[i].clone() }), GO).is_err());
+    let mut other = list.clone();
+    other.avatar = "avtr_another".into();
+    assert!(open(&other, &|i| Some(parts[i].clone()), GO).is_err());
+    let mut more = list.clone();
+    more.sections[2].part = Part::Sharp(6);
+    assert!(open(&more, &|i| Some(parts[i].clone()), GO).is_err());
+}
+
+#[test]
+fn n4n0s_own_parts_stay_behind() {
+    let mut c = character(Build::HUMAN);
+    c.avatar_id = "avtr_made-up".into();
+    let mut card = c.meshes[0].clone();
+    card.name = "N4N0 card".into();
+    card.submeshes.iter_mut().for_each(|s| s.material = c.materials.len());
+    c.materials.push(Material { name: "N4N0 card".into(), ..Default::default() });
+    c.meshes.push(card);
+    let (list, parts) = super::pack(&c, GO).unwrap();
+    let back = open(&list, &|i| Some(parts[i].clone()), GO).unwrap();
+    // Its place stays: what is switched off is known by place and name.
+    assert!(back.meshes.len() == 2 && back.meshes[1].name == "N4N0 card" && back.meshes[1].positions.is_empty() && !back.meshes[0].positions.is_empty());
+}

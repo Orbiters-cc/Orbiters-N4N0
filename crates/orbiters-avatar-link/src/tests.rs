@@ -561,6 +561,31 @@ fn answers_that_are_not_what_was_asked_for_are_refused() {
     }
 }
 
+/// The whole way, with an avatar in it: packed on one computer, opened on the other as soon as it can be drawn and again when it is sharp.
+#[test]
+fn an_avatar_goes_from_one_computer_to_the_other() {
+    use orbiters_character::made_up::{character, Build};
+    use orbiters_character::packed;
+    let (a, b) = pair();
+    let mut c = character(Build::DIGITIGRADE);
+    c.avatar_id = AVATAR_ID.into();
+    let (list, parts) = packed::pack(&c, &|| false).unwrap();
+    a.has(&list, &parts);
+    a.line().line.rate.store(2_000_000, Ordering::SeqCst);
+    b.ex.want(Some(AVATAR_ID));
+    let open = || {
+        let s = b.ex.snapshot().unwrap();
+        let folder = s.folder.unwrap();
+        let list = List::read(&fs::read(list_file(&folder, &s.version.unwrap())).unwrap()).unwrap();
+        packed::open(&list, &|i| fs::read(part_file(&folder, &list.sections[i].hash)).ok(), &|| false).unwrap()
+    };
+    until("something to draw", || matches!(b.stage(), Some(Stage::Small | Stage::All)));
+    assert_eq!(open().meshes[0].indices, c.meshes[0].indices);
+    until("all", || b.stage() == Some(Stage::All));
+    let whole = open();
+    assert_eq!((whole.pictures[0].width, whole.skeleton.names.len()), (c.pictures[0].width, c.skeleton.names.len()));
+}
+
 #[test]
 fn words_come_back_as_they_were_said() {
     let of = Of { chosen: true, saved: 7, making: true };

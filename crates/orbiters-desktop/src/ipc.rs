@@ -1954,6 +1954,7 @@ pub(crate) mod tests {
         o.player_open = true;
         o.player_manual_open = 2;
         o.player_light = true;
+        o.player_designs = true;
         o.hand = Some(orbiters_n4n0::hand::HandStatus { video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into(), mine: true, size: 2, viewers: 3, shared: true, tag: Some(42), ..Default::default() });
         o.around = Some(orbiters_n4n0::hand::Around {
             nearby: vec![orbiters_n4n0::hand::Nearby { id: "p_1".into(), tag: 7, by: Some("Someone".into()), video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into(), mine: true }],

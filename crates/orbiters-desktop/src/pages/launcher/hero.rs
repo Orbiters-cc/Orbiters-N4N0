@@ -270,13 +270,15 @@ fn held_layout(ui: &Ui, held: &orbiters_core::launcher::StartHeld) -> HeldLayout
 /// A start of VRChat that waits for Easy Anti-Cheat, counting down, or that it stopped: why, and what helps.
 fn start_held(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, held: &orbiters_core::launcher::StartHeld) {
     let l = held_layout(ui, held);
+    if held.starts_at.is_some() {
+        // Its line says the seconds left: the next one.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
     let p = ui.painter().clone();
     widgets::frame(&p, rect, 16.0, theme::surface_soft());
     let icon = pos2(rect.left() + 26.0, rect.center().y);
     if held.starts_at.is_some() {
         orbiters_ui::feedback::spinner(&p, icon, 8.0, 2.0, theme::accent());
-        // The seconds left, and nothing else, change.
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     } else {
         widgets::icon(&p, icon, icons::WARNING_CIRCLE, 17.0, theme::WARN);
     }

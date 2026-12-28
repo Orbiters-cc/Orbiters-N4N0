@@ -216,6 +216,8 @@ pub struct AccountLink {
     pub avatars: orbiters_avatar_link::Exchange,
     /// The computers whose avatars are kept.
     avatars_of: Option<Vec<orbiters_link::DeviceId>>,
+    /// The computers whose projects' pictures are kept.
+    covers_of: Option<Vec<orbiters_link::DeviceId>>,
     /// The other devices' picture and video indexes.
     pictures: Option<crate::device_pictures::Pictures>,
     wake: Wake,
@@ -358,7 +360,7 @@ impl AccountLink {
         let mut link = AccountLink {
             #[cfg(target_os = "macos")]
             local_denied,
-            running, history, projects, reconstruction, avatars, avatars_of: None, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
+            running, history, projects, reconstruction, avatars, avatars_of: None, covers_of: None, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
         link.turn(engine, 0);
         Some(link)
     }
@@ -387,16 +389,23 @@ impl AccountLink {
         });
     }
 
-    pub fn projects_turn(&self, engine: &Engine, on: bool, verified: Option<Instant>, current: crate::device_pictures::Current, playing: crate::device_pictures::Current) {
+    pub fn projects_turn(&mut self, engine: &Engine, on: bool, verified: Option<Instant>, current: crate::device_pictures::Current, playing: crate::device_pictures::Current, came: Arc<dyn Fn() + Send + Sync>) {
+        let peers = self.roster.approved();
+        if on && verified.is_some() && self.covers_of.as_ref() != Some(&peers) {
+            use orbiters_project_sync::pictures;
+            pictures::keep_only_from(&pictures::folder(), &peers.iter().map(|d| orbiters_avatar_link::peer(*d)).collect::<Vec<_>>());
+            self.covers_of = Some(peers.clone());
+        }
         if !on {
             self.projects.stop();
             return;
         }
         let wake = self.wake.clone();
-        self.projects.turn(&self.running, self.roster.approved(), verified.map(|at| at + SERVE_GRACE), || {
+        let link = Arc::downgrade(&self.running);
+        self.projects.turn(&self.running, peers, verified.map(|at| at + SERVE_GRACE), || {
             crate::device_projects::host(
                 self.data.join("link").join(self.id.to_string()).join("projects"),
-                orbiters_pictures::at_rest_key(&engine.key().to_bytes()), current, playing, Arc::new(move || wake(ToActor::Show)),
+                orbiters_pictures::at_rest_key(&engine.key().to_bytes()), current, playing, Arc::new(move || link.upgrade().is_some_and(|l| l.sends_besides(orbiters_link::wire::PROJECT_PICTURE))), Arc::new(move || wake(ToActor::Show)), came,
             )
         });
     }

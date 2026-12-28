@@ -50,6 +50,7 @@ pub(crate) const SCENES: &[&str] = &[
     "projects-elsewhere-package-there",
     "projects-elsewhere-ended",
     "projects-elsewhere-busy",
+    "projects-elsewhere-small",
 ];
 
 /// The computers of the scenes: how the rows name them, and their names.
@@ -63,19 +64,65 @@ fn at(name: &str) -> PathBuf {
     PathBuf::from(format!("{STAND_IN_PROJECTS}/{name}"))
 }
 
+/// A made-up avatar's picture, as large as a project's own card has it.
+fn picture(hue: [f32; 3]) -> image::RgbImage {
+    let on = |d: f32| (0.5 - d * 180.0).clamp(0.0, 1.0);
+    image::RgbImage::from_fn(480, 360, |x, y| {
+        let (fx, fy) = ((x as f32 - 240.0) / 360.0, y as f32 / 360.0);
+        let mut c = hue.map(|c| c * (0.2 + 0.35 * fy));
+        let mut lay = |k: f32, over: [f32; 3]| (0..3).for_each(|i| c[i] += (over[i] - c[i]) * k);
+        // Slats of a wall behind it, and what it stands on.
+        lay(on(((fx * 14.0).fract().abs() - 0.5).abs() / 14.0 - 0.0015) * 0.35, [235.0, 235.0, 245.0]);
+        lay(on(0.88 - fy), hue.map(|c| c * 0.16));
+        let round = |cx: f32, cy: f32, rx: f32, ry: f32| ((((fx - cx) / rx).powi(2) + ((fy - cy) / ry).powi(2)).sqrt() - 1.0) * rx.min(ry);
+        // Ears, body, head, hair, eyes, the stripes of its jacket.
+        for side in [-1.0f32, 1.0] {
+            lay(on(round(side * 0.13, 0.19, 0.045, 0.13)), hue.map(|c| c * 0.75));
+            lay(on(round(side * 0.13, 0.2, 0.02, 0.09)), [250.0, 205.0, 205.0]);
+        }
+        let body = on(round(0.0, 0.86, 0.2, 0.3));
+        lay(body, [44.0, 46.0, 62.0]);
+        lay(body * on(((fy * 22.0).fract() - 0.5).abs() / 22.0 - 0.004), hue);
+        lay(on(round(0.0, 0.42, 0.17, 0.17)), [246.0, 222.0, 206.0]);
+        lay(on(round(0.0, 0.42, 0.17, 0.17)) * on(fy - 0.36 - 0.03 * (fx * 60.0).sin().abs()), hue);
+        for side in [-1.0f32, 1.0] {
+            lay(on(round(side * 0.065, 0.455, 0.024, 0.034)), [30.0, 32.0, 48.0]);
+            lay(on(round(side * 0.065 + 0.008, 0.442, 0.007, 0.009)), [255.0; 3]);
+        }
+        lay(on(round(0.0, 0.53, 0.02, 0.005)), [170.0, 80.0, 90.0]);
+        image::Rgb(c.map(|v| v as u8))
+    })
+}
+
+const HUES: [[f32; 3]; 2] = [[240.0, 150.0, 90.0], [110.0, 150.0, 230.0]];
+
 /// A small picture as another computer sends one.
 fn cover(hue: [f32; 3]) -> String {
     use base64::Engine as _;
-    let picture = image::RgbImage::from_fn(96, 54, |x, y| {
-        let (fx, fy) = (x as f32 / 96.0, y as f32 / 54.0);
-        let glow = (1.0 - ((fx - 0.6).powi(2) + (fy - 0.4).powi(2)).sqrt() * 1.3).clamp(0.0, 1.0);
-        let hill = fy > 0.72 + 0.08 * (fx * 7.0).sin();
-        let k = if hill { 0.25 } else { 0.35 + 0.65 * glow };
-        image::Rgb(hue.map(|c| (c * k) as u8))
-    });
+    let small = image::DynamicImage::ImageRgb8(picture(hue)).thumbnail(96, 96).to_rgb8();
     let mut bytes = Vec::new();
-    let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 80).encode_image(&picture);
+    let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 75).encode_image(&small);
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+thread_local! {
+    /// The scene whose sharp pictures have not come.
+    static SMALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn sharp_came() {
+    SMALL.set(false);
+}
+
+/// The sharp one of these, as it would have come.
+pub(super) fn sharp(name: &[u8; 32]) -> Option<egui::ColorImage> {
+    if SMALL.get() {
+        return None;
+    }
+    let hue = HUES.into_iter().find(|hue| orbiters_project_sync::pictures::name(&cover(*hue)) == *name)?;
+    let picture = picture(hue);
+    Some(egui::ColorImage::from_rgb([480, 360], picture.as_raw()))
 }
 
 pub(super) fn row(id: &str, device: &str, name: &str) -> Row {
@@ -124,14 +171,14 @@ pub(crate) fn rows(name: &str) -> Snapshot {
     let scene = name.strip_prefix("projects-elsewhere").unwrap_or_default().trim_start_matches('-');
     let mut main = Row { destination: Some(at(MAIN)), following: true, state: State::Following, ..row("main", "desk", MAIN) };
     let mut festival = Row {
-        cover_jpeg: cover([240.0, 150.0, 90.0]),
+        cover_jpeg: cover(HUES[0]),
         bytes: Some(12_400_000_000),
         required_bytes: Some(13_600_000_000),
         excluded: Exclusions { git: true, user_settings: true, logs: true, node_modules: false },
         ..row("festival", "desk", "Festival outfits") // i18n: not shown (sample data of the screenshot scenes)
     };
     let cabin = Row {
-        cover_jpeg: cover([110.0, 150.0, 230.0]),
+        cover_jpeg: cover(HUES[1]),
         kind: Kind::Worlds,
         online: false,
         modified: discovery::now() - 70 * 3600,
@@ -211,6 +258,7 @@ pub(in crate::pages::projects) fn stage(page: &mut PageState, name: &str) {
         return;
     }
     let scene = name.trim_start_matches("projects-elsewhere").trim_start_matches('-');
+    SMALL.set(scene == "small");
     if matches!(scene, "changed" | "changed-other" | "changed-three" | "package" | "ended") {
         if let Some(p) = page.scan.projects.get_mut(1) {
             (p.path, p.name) = (at(BESIDE), BESIDE.into());
@@ -223,7 +271,7 @@ pub(in crate::pages::projects) fn stage(page: &mut PageState, name: &str) {
         "hidden" => page.show_hidden = true,
         // As they stand when they came while what is under the cards was being read.
         "late" => page.elsewhere.late = ["festival", "cabin"].map(String::from).into(),
-        "open" | "offline" | "no-room" | "no-size" | "copying" | "waiting" | "game" | "stopped" | "gone" | "failed" | "busy" => page.elsewhere.selected = Some("festival".into()),
+        "open" | "small" | "offline" | "no-room" | "no-size" | "copying" | "waiting" | "game" | "stopped" | "gone" | "failed" | "busy" => page.elsewhere.selected = Some("festival".into()),
         "later" => {
             page.elsewhere.later.insert(("desk".into(), "main".into()));
             page.selected = first;

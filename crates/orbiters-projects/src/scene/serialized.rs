@@ -334,6 +334,14 @@ impl SerializedFile {
         bail!("{}", tr("cut short"))
     }
 
+    /// Where in a mesh the corners of its shapes are, which can be nearly all of it, from its first bytes (more than those before
+    /// them): their place among its bytes, after how many there are.
+    pub(crate) fn shape_corners(&self, info: &ObjectInfo, head: &[u8]) -> Option<std::ops::Range<usize>> {
+        let mut d = Reader { b: head, at: 0, big: self.big, values: 0, shape_range: Some(0..0), externals: &self.externals };
+        let _ = read(&self.types.get(info.ty)?.nodes, 0, &mut d, 0);
+        d.shape_range.filter(|r| !r.is_empty())
+    }
+
     /// An object's fields from its bytes. Pointers read as a text file writes them: `{fileID: <its ID in the other
     /// file>, guid: <that file's GUID>}`, or only the ID for an object of this file.
     pub fn value(&self, info: &ObjectInfo, data: &[u8]) -> anyhow::Result<Value> {
@@ -507,9 +515,9 @@ fn read(nodes: &[Node], i: usize, r: &mut Reader, depth: usize) -> anyhow::Resul
         // Bytes, and long runs of plain records, as they are.
         let v = match plain {
             Some(40) if nodes[element].ty == "BlendShapeVertex" && r.shape_range.is_some() => {
-                let start = r.at;
-                r.take(40usize.checked_mul(n as usize).with_context(|| tr("cut short"))?)?;
-                r.shape_range = Some(start..r.at);
+                let end = 40usize.checked_mul(n as usize).and_then(|n| r.at.checked_add(n)).with_context(|| tr("cut short"))?;
+                r.shape_range = Some(r.at..end);
+                r.take(end - r.at)?;
                 Value::Bytes(Vec::new())
             }
             Some(size) if size == 1 || n > 4096 => Value::Bytes(r.take(size.checked_mul(n as usize).with_context(|| tr("cut short"))?)?.to_vec()),

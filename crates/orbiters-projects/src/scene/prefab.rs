@@ -298,6 +298,8 @@ pub struct Loader<'a> {
     pub model_triangles: usize,
     /// Unity's database of its imports, opened when first needed (none in a project never opened).
     artifact_db: Option<Option<ArtifactDb>>,
+    /// The same, being opened on a thread of its own since before it is wanted: all of a table of it is read.
+    pub(crate) artifact_db_coming: Option<std::thread::JoinHandle<Option<ArtifactDb>>>,
     seen: Option<Option<super::artifact::Seen>>,
     /// Models' artifacts by GUID, once looked for.
     artifacts: HashMap<String, Option<Arc<Artifact>>>,
@@ -340,6 +342,7 @@ impl<'a> Loader<'a> {
             objects_made: 0,
             model_triangles: 0,
             artifact_db: None,
+            artifact_db_coming: None,
             seen: None,
             artifacts: HashMap::new(),
             artifact_models: 0,
@@ -361,7 +364,9 @@ impl<'a> Loader<'a> {
 
     /// The file Unity's import of `guid` was last written to.
     pub(crate) fn imported(&mut self, guid: &str) -> Option<PathBuf> {
-        self.artifact_db.get_or_insert_with(|| ArtifactDb::open(&self.assets.project)).as_ref()?.file_of(guid)
+        let coming = &mut self.artifact_db_coming;
+        let open = || coming.take().and_then(|c| c.join().ok()).unwrap_or_else(|| ArtifactDb::open(&self.assets.project));
+        self.artifact_db.get_or_insert_with(open).as_ref()?.file_of(guid)
     }
 
     /// What Unity's import made of the model `guid`, when the project has it and it is not older than the model (a

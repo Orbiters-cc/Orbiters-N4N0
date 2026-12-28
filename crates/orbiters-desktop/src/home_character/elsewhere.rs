@@ -318,7 +318,7 @@ mod tests {
                 files: Arc::new(|_| Some(1)),
                 load: Arc::new(move |_, _, _| {
                     loads.fetch_add(1, Ordering::Relaxed);
-                    Ok(character::Loaded { character: Arc::default(), files: Some(1), keep: None })
+                    Ok(orbiters_projects::character::Loaded { character: Arc::default(), files: Some(1), keep: None })
                 }),
             };
             Host { reader: Some(reader), ..Host::default() }

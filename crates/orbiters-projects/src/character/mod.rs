@@ -122,6 +122,14 @@ fn read(source: &Source, limits: &Limits, first: Option<&mut dyn FnMut(Arc<Chara
     // It was kept, and something of it changed: what did not is used again.
     let mut parts = cache::Parts::before(source, limits);
     let started = std::time::SystemTime::now();
+    let imports = {
+        let (project, limits) = (source.project.clone(), limits.clone());
+        std::thread::Builder::new().name("home-character-imports".into()).spawn(move || {
+            limits.lower_priority();
+            let _t = takes("  Unity's imports found");
+            scene::artifact::ArtifactDb::open(&project)
+        })
+    };
     let mut t = takes("read: index");
     let dir = scene::cache_dir(&source.project);
     let mut assets = scene::assets::index(&source.project, Some(&dir.join("guids.txt")), limits)?;
@@ -129,6 +137,7 @@ fn read(source: &Source, limits: &Limits, first: Option<&mut dyn FnMut(Arc<Chara
     t = after(t, "read: scene and prefabs");
     let mut loader = Loader::new(&assets, limits);
     loader.character = true;
+    loader.artifact_db_coming = imports.ok();
     loader.character_source = Some(source);
     loader.scene = Some(source.scene_or_prefab.clone());
     let mut graph = loader.file(&source.scene_or_prefab)?;

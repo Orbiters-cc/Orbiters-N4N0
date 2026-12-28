@@ -1507,6 +1507,7 @@ pub(crate) mod tests {
             ("notice-switch-tests", "a test's"),
             ("u6-stand-ins", "the screenshot harness's, under the folders it gives itself"),
             ("video-rec-tests", "the recording tests' Videos folders, under the tests' data root"),
+            ("video-mic-tests", "the same, of the microphone's"),
         ];
         fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {

@@ -241,7 +241,7 @@ async fn two_outbound_only_devices_are_told_it_is_not_possible() {
 fn only_reads_are_asked_again() {
     for k in orbiters_link::KINDS {
         // `vrchat.session.result` is told, not read: only its first copy counts there, and it changes what is said alone.
-        let read = matches!(k.name, "vrchat.session.result" | "ping" | "hello" | "dial" | "pictures.index" | "pictures.prepare" | "history.changes" | "projects.read");
+        let read = matches!(k.name, "vrchat.session.result" | "ping" | "hello" | "dial" | "pictures.index" | "pictures.prepare" | "history.changes" | "projects.read" | "avatar.read");
         assert_eq!(k.idempotent, read, "{}", k.name);
     }
 }
@@ -373,4 +373,21 @@ async fn an_action_whose_connection_ends_before_its_answer_is_not_said_to_be_uns
     assert_eq!(a.link.call(b.id(), wire::PING, &[]).await.unwrap(), Reply::Ok(Bytes::new()));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(handled.load(Ordering::SeqCst), 1);
+}
+
+/// What gives way to everything else of the link has to see it: a file being sent, and large answers one after another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_else_is_sent_is_seen() {
+    let board = MemoryBoard::new();
+    let answers = |n: usize| move |_, _| async move { Ok(bytes::Bytes::from(vec![7u8; n])) };
+    let handlers = Handlers::new().on_request(wire::PICTURE_INDEX, answers(100 << 10)).on_request(wire::AVATAR, answers(100 << 10));
+    let a = device(1, &board, &[2], Handlers::new(), Setup::default()).await;
+    let b = device(2, &board, &[1], handlers, Setup::default()).await;
+    a.link.add_address(b.link.addr());
+    a.link.call(b.id(), wire::AVATAR, &[1]).await.unwrap();
+    assert!(!b.link.sends_besides(wire::AVATAR) && b.link.sends_besides(wire::PICTURE_INDEX));
+    a.link.call(b.id(), wire::PICTURE_INDEX, &[1]).await.unwrap();
+    assert!(b.link.sends_besides(wire::AVATAR));
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert!(!b.link.sends_besides(wire::AVATAR), "it is over");
 }

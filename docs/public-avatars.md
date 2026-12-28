@@ -55,6 +55,17 @@ VRChat's own hosts. One searcher for the app, in the service: the window and the
 
 The page shows Equipping…, then Wearing, or the reason it failed with what to do.
 
+Nobody signed in to VRChat here, or the sign-in not offered to this Orbiters account (batch 1260; Home's Wearing goes the
+same way):
+
+- VRChat closed: the sign-in is asked for, as before.
+- VRChat playing: OSC's `/avatar/change` alone (`Route::Osc`), held as done once VRChat names the avatar. Nothing is asked
+  of VRChat's API, so an avatar no longer public or with no PC build is not known beforehand, and VRChat not following
+  marks no avatar as gone. Undo puts back the avatar OSC last named.
+- OSC off (the camera tools' own finding, `osc_off_of`): said at once with how to turn it on, nothing sent.
+- VRChat did not follow: the favourites are given as the reason only when its OSC is known to be on (it sent something since the
+  press, or its OSCQuery tree lists values); else both reasons are said.
+
 ## Filters
 
 A platform (PC, Android, iOS) and a rank (Good or better, Medium or better) keep what every list shows. A platform

@@ -185,8 +185,9 @@ struct Setup {
     /// Bumped on every page, so its entrance plays.
     visit: u64,
     started: Option<f64>,
-    glitch: Option<(f64, f32)>,
-    logo_hovered: bool,
+    /// The mark, and the animation the person chose for it in the app ([`crate::logo_wanted`]).
+    logo: n4n0_logo::Player,
+    duo: n4n0_logo::Duo,
     dir: PathBuf,
     /// The install already there (it is updated where it is).
     existing: Option<InstallRecord>,
@@ -254,7 +255,9 @@ impl Setup {
         }
         crate::trace::stage("pipelines");
         round_corners(cc);
-        let setup = Self::build(args, payload, code);
+        let mut setup = Self::build(args, payload, code);
+        setup.duo = crate::logo_wanted();
+        setup.logo.open();
         crate::trace::stage("made");
         setup
     }
@@ -280,8 +283,8 @@ impl Setup {
             page_since: 0.0,
             visit: 0,
             started: None,
-            glitch: None,
-            logo_hovered: false,
+            logo: Default::default(),
+            duo: Default::default(),
             desktop_shortcut: existing.as_ref().is_none_or(|r| r.desktop_shortcut),
             start_with_windows: existing.as_ref().is_some_and(|r| r.start_with_windows),
             start_with_steamvr: existing.as_ref().is_some_and(|r| r.start_with_steamvr),
@@ -527,19 +530,11 @@ impl Setup {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         let center = pos2(rect.center().x, rect.top() + rect.height() * 0.40);
-        // Rasterised at its resting size and scaled as it grows (the app's splash): one set of textures, not one per frame's size.
         let rest = Rect::from_center_size(center, n4n0_logo::size_for_width(128.0));
-        let hovered = ui.rect_contains_pointer(rest.expand(12.0));
-        if hovered && !self.logo_hovered {
-            self.glitch = Some((now, 0.8));
-        }
-        self.logo_hovered = hovered;
-        let glitch = *self.glitch.get_or_insert((started + 0.3, 1.2));
-        let k = ((now - started) / 0.35).clamp(0.0, 1.0) as f32;
-        let grow = anim::spring_from(&ctx, Id::unique("setup-mark-scale"), [0.82], [1.0], Spring { stiffness: 180.0, damping: 18.0, mass: 1.0 })[0];
-        let mut lp = ui.painter().clone();
-        lp.multiply_opacity(k);
-        n4n0_logo::paint_zoomed(&lp, rest, grow, Some(glitch));
+        // Under the pointer, on it or on the name under it. Its opening waits until this window is the one on screen.
+        let over = Rect::from_min_max(rest.min, pos2(rest.right(), rest.bottom() + 40.0)).expand(12.0);
+        let over = ctx.input(|i| i.pointer.hover_pos()).filter(|p| over.contains(*p) && ui.rect_contains_pointer(over));
+        self.logo.show(ui.painter(), rest, self.duo, n4n0_logo::Now { over, still: background::system_reduces_motion(), waits: self.notice.is_some() });
         if now - started < 2.0 {
             ctx.request_repaint();
         }
@@ -1660,7 +1655,14 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
     ];
     let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false, at_quit: false, channel: None };
     own_look::take();
-    for (name, prepare) in shots {
+    // Each of the mark's animations, as it opens and under the pointer.
+    let (w, h) = (BRAND_W, SIZE[1] - TITLE_H);
+    let marks = n4n0_logo::Duo::ALL.into_iter().flat_map(|duo| {
+        let of = |what: &str, frames, at| (format!("mark-{}-{what}", duo.id()), Box::new(move |s: &mut Setup| s.duo = duo) as Prepare, frames, at);
+        [of("opening", 36, None), of("hover", 160, Some(pos2(w * 0.5 + 24.0, TITLE_H + h * 0.4 - 20.0)))]
+    });
+    let shots = shots.into_iter().map(|(name, prepare)| (name.to_string(), prepare, 160, None)).chain(marks);
+    for (name, prepare, frames, pointer) in shots {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let mut setup = Setup::build(args.clone(), payload, Arc::new(AtomicI32::new(1)));
@@ -1668,11 +1670,12 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
         // Nothing of this computer: its running games would stop the background.
         setup.playing_at = f64::INFINITY;
         prepare(&mut setup);
-        let frames = 160;
+        setup.logo.open();
         let mut image = None;
         for f in 0..frames {
             let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size_for(setup.args.mode).into())), time: Some(f as f64 / 60.0), ..Default::default() };
             input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), focused: Some(true), ..Default::default() });
+            input.events.extend(pointer.map(egui::Event::PointerMoved));
             image = gpu.frame(&ctx, input, |ui| setup.draw(ui), f + 1 == frames)?;
         }
         let path = dir.join(format!("{name}.png"));
@@ -1765,6 +1768,29 @@ mod tests {
         }
         assert_eq!(setup.power_preference, eframe::wgpu::PowerPreference::LowPower);
         assert_eq!(gpu_setup(Some(Backends::VULKAN)).instance_descriptor.backends, Backends::VULKAN);
+    }
+
+    /// Batch 1261: the mark's opening plays once, from when this window is on screen, and not again on another page.
+    #[test]
+    fn the_marks_opening_plays_once() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let args = Args { mode: Mode::Install, silent: false, dir: Some(std::env::temp_dir().join("orbiters-no-install-here")), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false, at_quit: false, channel: None };
+        let mut setup = Setup::build(args, None, Arc::new(AtomicI32::new(1)));
+        setup.playing_at = f64::INFINITY;
+        setup.logo.open();
+        let mut time = 0.0;
+        let mut frame = |setup: &mut Setup| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SIZE.into())), time: Some(time), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| setup.draw(ui));
+            output.textures_delta.clear();
+            setup.logo.is_playing()
+        };
+        let frames = (0..240).take_while(|_| frame(&mut setup)).count() as f32 / 60.0;
+        assert!((frames - n4n0_logo::Duo::Typed.len()).abs() < 0.06, "{frames}");
+        setup.go(Page::Licence, 9.0);
+        assert!(!(0..30).any(|_| frame(&mut setup)));
     }
 
     #[test]

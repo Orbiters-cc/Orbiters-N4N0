@@ -1,9 +1,15 @@
 //! The N4N0 mark: N, 4, N and 0 in a square of four glyphs cut from blocks (straight lines only), rasterised with
 //! tiny-skia at the exact pixel size so it stays crisp; and the app's icon (`assets/app-icon.svg`, the glyph in a lime-to-mint
 //! gradient on a clear ground, since batch 1213), which `examples/n4n0_icon.rs` writes out as the app's PNGs, ICO and ICNS.
+//! How it appears and answers the pointer is one of four [`Duo`]s, which a [`Player`] plays.
 
-use crate::anim::{self, ease};
-use crate::theme;
+mod duos;
+mod player;
+mod sheet;
+
+pub use duos::Duo;
+pub use player::{still, Now, Player};
+
 use egui::{pos2, vec2, Color32, ColorImage, Context, Id, Painter, Rect, TextureHandle, TextureOptions, Vec2};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
@@ -136,36 +142,9 @@ fn draw(painter: &Painter, raster: Rect, shown: Rect, color: Color32, tint: Colo
     painter.image(texture.id(), shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
 }
 
-/// Paints the mark into `rect` in the interface's white with the signal glitch started at `glitch` ([`anim::time`], a
-/// strength: 1.2 for the splash, 0.8 on hover): cyan and violet echoes sliding apart and back, as the Orbiters mark's.
-pub fn paint_glitched(painter: &Painter, rect: Rect, glitch: Option<(f64, f32)>) {
-    paint_zoomed(painter, rect, 1.0, glitch);
-}
-
-/// [`paint_glitched`] rasterised for `rect` and shown `zoom` times as large around its centre: a mark whose size changes
-/// every frame (the splash's) keeps one set of textures instead of making one per size.
-pub fn paint_zoomed(painter: &Painter, rect: Rect, zoom: f32, glitch: Option<(f64, f32)>) {
-    let zoom = if zoom.is_finite() { zoom.max(0.0) } else { 1.0 };
-    let shown = Rect::from_center_size(rect.center(), rect.size() * zoom);
-    if let Some((start, strength)) = glitch {
-        let ctx = painter.ctx().clone();
-        let duration = 0.6 + strength as f64 * 0.3;
-        let t = anim::since(&ctx, start, duration);
-        if t < duration {
-            let k = (t / duration) as f32;
-            let times = [0.0, 0.3, 0.65, 1.0];
-            let dx = ease::keyframes_at(k, &times, &[0.0, -14.0 * strength, 8.0 * strength, 0.0], ease::out_cubic) * shown.width() / 34.0;
-            let alpha = Color32::WHITE.gamma_multiply(ease::keyframes_at(k, &times, &[0.0, 0.9, 0.55, 0.0], ease::out_cubic));
-            draw(painter, rect, shown.translate(vec2(dx, 0.0)), theme::CYAN, alpha);
-            draw(painter, rect, shown.translate(vec2(-dx, 0.0)), theme::VIOLET, alpha);
-        }
-    }
-    draw(painter, rect, shown, theme::mark(), Color32::WHITE);
-}
-
 /// The app's icon as drawn (batch 1213, the owner's artwork): the N4N0 glyph in a lime-to-mint gradient with two soft dark
 /// shadows, on a clear ground, in a 690 × 630 canvas. `examples/n4n0_icon.rs` writes the app's PNGs, ICO and ICNS from it.
-pub const APP_ICON_SVG: &str = include_str!("../assets/app-icon.svg");
+pub const APP_ICON_SVG: &str = include_str!("../../assets/app-icon.svg");
 /// The glyph's bounds in that canvas: left, top, right, bottom.
 const ICON_GLYPH: [f32; 4] = [105.6, 101.6, 583.6, 519.6];
 /// Below this many pixels the icon is drawn for legibility rather than as the artwork (see [`icon`]).

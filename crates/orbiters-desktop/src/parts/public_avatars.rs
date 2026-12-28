@@ -1,5 +1,6 @@
 //! `controller::public_avatars`'s part of the state (moved here unchanged: the state is below the service, `layers`).
 
+use crate::osc_off::{osc_off_short, OscOff};
 use orbiters_i18n::{mark, tr};
 use serde::{Deserialize, Serialize};
 
@@ -187,6 +188,8 @@ pub enum Route {
     InGame,
     /// VRChat is not running: the account's avatar is chosen through VRChat's API, worn at the next start.
     Closed,
+    /// VRChat plays and nobody is signed in to VRChat here: switched in the game over OSC alone, nothing asked of VRChat's API.
+    Osc,
 }
 
 /// Why an avatar could not be put on, each with what to do about it.
@@ -212,6 +215,11 @@ pub enum Why {
     NotPublic,
     /// VRChat did not switch to it.
     DidNotFollow,
+    /// Asked over OSC alone ([`Route::Osc`]), VRChat did not switch to it. `heard`: its OSC is known to be on, else it may be off
+    /// too; `sign_in`: signing in to VRChat is offered to this Orbiters account.
+    NotFollowedByOsc { heard: bool, sign_in: bool },
+    /// Nobody is signed in to VRChat here, and OSC, the one way left, is off there.
+    OscOff(OscOff),
     /// VRChat asks to slow down.
     RateLimited { seconds: u64 },
     /// VRChat refuses it to this account (no build for this computer's platform, or not allowed to it).
@@ -236,6 +244,9 @@ impl Why {
             Why::Capturing => "a 3D picture under way", // i18n: not shown (the log)
             Why::NotPublic => "not public", // i18n: not shown (the log)
             Why::DidNotFollow => "VRChat did not switch", // i18n: not shown (the log)
+            Why::NotFollowedByOsc { heard: true, .. } => "not signed in, VRChat did not follow OSC", // i18n: not shown (the log)
+            Why::NotFollowedByOsc { heard: false, .. } => "not signed in, nothing heard from VRChat's OSC", // i18n: not shown (the log)
+            Why::OscOff(_) => "not signed in, OSC off", // i18n: not shown (the log)
             Why::RateLimited { .. } => "rate limited", // i18n: not shown (the log)
             Why::NotAllowed => "not allowed", // i18n: not shown (the log)
             Why::NoPcBuild => "no PC build", // i18n: not shown (the log)
@@ -260,6 +271,10 @@ pub const NOT_PUBLIC: &str = mark("VRChat says this avatar isn't public anymore,
 
 pub const DID_NOT_FOLLOW: &str = mark("VRChat didn't switch to it. Try again, or pick it in VRChat's own menu.");
 
+pub const NOT_FOLLOWED_BY_OSC: &str = mark("VRChat didn't switch to it. Without a sign-in, VRChat only follows avatars in your favorites.");
+
+pub const NOT_FOLLOWED_OSC_MAYBE_OFF: &str = mark("VRChat didn't switch to it. Its OSC may be off (Action Menu › Options › OSC › Enabled). Without a sign-in, VRChat only follows avatars in your favorites.");
+
 pub const NOT_ALLOWED: &str = mark("VRChat doesn't let your account wear this avatar.");
 
 pub const NO_PC_BUILD: &str = mark("This avatar has no PC version, so VRChat on this computer can't wear it.");
@@ -277,6 +292,13 @@ impl Why {
             Why::Capturing => tr(CAPTURING).into(),
             Why::NotPublic => tr(NOT_PUBLIC).into(),
             Why::DidNotFollow => tr(DID_NOT_FOLLOW).into(),
+            Why::NotFollowedByOsc { heard: true, .. } => tr(NOT_FOLLOWED_BY_OSC).into(),
+            Why::NotFollowedByOsc { heard: false, .. } => tr(NOT_FOLLOWED_OSC_MAYBE_OFF).into(),
+            // (The camera tools' own line.)
+            Why::OscOff(off) => {
+                let (head, line) = osc_off_short(*off);
+                format!("{head}\n{line}")
+            }
             Why::NotAllowed => tr(NOT_ALLOWED).into(),
             Why::NoPcBuild => tr(NO_PC_BUILD).into(),
             Why::RateLimited { seconds } => orbiters_i18n::fill(tr(mark("VRChat asks to slow down. Try again in {seconds} s.")), &[("seconds", seconds)]),
@@ -286,6 +308,6 @@ impl Why {
 
     /// Settings' VRChat account is where it is put right.
     pub fn signs_in(&self) -> bool {
-        matches!(self, Why::SignIn | Why::OtherAccount)
+        matches!(self, Why::SignIn | Why::OtherAccount | Why::NotFollowedByOsc { sign_in: true, .. })
     }
 }

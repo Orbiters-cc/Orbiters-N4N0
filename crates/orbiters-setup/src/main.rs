@@ -124,6 +124,20 @@ pub fn language_wanted() -> Language {
     saved.or_else(|| Language::of_computer(&orbiters_ui::fonts::user_locale())).unwrap_or(Language::En)
 }
 
+/// The N4N0 mark's animation the app saved here (Settings, Appearance), else the usual one.
+#[cfg(windows)]
+pub fn logo_wanted() -> orbiters_ui::n4n0_logo::Duo {
+    let saved = orbiters_update::app_settings_file().and_then(|path| std::fs::read_to_string(path).ok());
+    saved.map_or_else(Default::default, |text| logo_in(&text))
+}
+
+/// The one in the app's settings `text`.
+#[cfg(windows)]
+fn logo_in(text: &str) -> orbiters_ui::n4n0_logo::Duo {
+    let settings = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    orbiters_ui::n4n0_logo::Duo::from_id(settings["appearance"]["logo"].as_str().unwrap_or_default())
+}
+
 /// Takes the language of [`language_wanted`], and the kanji forms of Japanese for it.
 #[cfg(windows)]
 pub fn speak() {
@@ -567,6 +581,17 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mark's animation as the app saved it; the usual one for settings without it, with one this version does not know, or unreadable.
+    #[cfg(windows)]
+    #[test]
+    fn the_mark_is_as_the_app_has_it() {
+        use orbiters_ui::n4n0_logo::Duo;
+        assert_eq!(logo_in(r#"{ "appearance": { "logo": "city_block" } }"#), Duo::CityBlock);
+        for text in ["", "{", "[]", r#"{ "language": "fr" }"#, r#"{ "appearance": { "logo": "origami" } }"#, r#"{ "appearance": { "logo": 3 } }"#] {
+            assert_eq!(logo_in(text), Duo::Typed, "{text}");
+        }
+    }
 
     // Also check the Windows removal inventory on non-Windows builders.
     #[test]

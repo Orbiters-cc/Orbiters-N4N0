@@ -9,7 +9,7 @@ use super::super::Cx;
 use super::clothes;
 use super::own::{self, Kind};
 use crate::home_character::view::{Ground, Lane};
-use crate::home_character::{Host, Said};
+use crate::home_character::Host;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
 use orbiters_character::ANIMATIONS;
 use orbiters_i18n::{mark, tr};
@@ -270,8 +270,8 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     Buttons { change, own: add, clothes }
 }
 
-/// The avatar's picture in its place, while it cannot stand there itself: a card where its chest would be.
-pub fn portrait(ui: &mut Ui, lane: Lane, picture: &egui::TextureHandle, shown: f32) {
+/// The avatar's picture in its place, while it cannot stand there itself: a card where its chest would be. Answers where it ends.
+pub fn portrait(ui: &mut Ui, lane: Lane, picture: &egui::TextureHandle, shown: f32) -> f32 {
     let mid = (lane.left + lane.right) * 0.5;
     let wide = (lane.right - lane.left - 44.0).clamp(96.0, 220.0);
     let rect = Rect::from_center_size(pos2(mid + UNDER_MENU * 0.5, lane.floor - lane.height * 0.5), vec2(wide, (wide * 0.75).round()));
@@ -280,13 +280,16 @@ pub fn portrait(ui: &mut Ui, lane: Lane, picture: &egui::TextureHandle, shown: f
     let (p, round) = (ui.painter(), theme::squircle(18.0));
     widgets::panel(p, rect.expand(6.0), 24.0);
     paint::squircle_texture(p, rect, [round; 4], picture.id(), super::super::launcher::cover_uv(picture.size_vec2(), rect.size()), Color32::WHITE);
+    rect.bottom() + 6.0
 }
 
-/// Under it, or under the picture of the figure: why it does not move.
-pub fn waits(ui: &mut Ui, lane: Lane, said: Said, shown: f32) {
-    let words = tr(if said == Said::Reading { super::wearing::PREPARING } else { RESTS });
+/// Close under it (`under`: where that ends), or under the feet of the picture of the figure: why it does not move. With what can be
+/// pressed about it: whether it was.
+pub fn waits(ui: &mut Ui, lane: Lane, under: Option<f32>, words: &str, press: Option<widgets::Button>, shown: f32) -> bool {
     let left = lane.left.max(ui.clip_rect().left()) + 4.0;
-    let rect = Rect::from_min_max(pos2(left, lane.floor + 2.0), pos2(lane.right - 4.0, lane.floor + 50.0));
+    // (Its button stands further down.)
+    let top = under.map_or(lane.floor + 2.0, |y| y + 8.0);
+    let rect = Rect::from_min_max(pos2(left, top), pos2(lane.right - 4.0, top + if press.is_some() { 88.0 } else { 48.0 }));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("home-figure-waits"));
     ui.multiply_opacity(shown);
     let p = ui.painter();
@@ -294,11 +297,17 @@ pub fn waits(ui: &mut Ui, lane: Lane, said: Said, shown: f32) {
     job.wrap = egui::text::TextWrapping { max_width: rect.width(), max_rows: 2, ..Default::default() };
     job.halign = egui::Align::Center;
     let galley = p.layout_job(job);
-    let at = pos2((lane.left + lane.right) * 0.5, lane.floor + 24.0 - galley.size().y * 0.5);
+    let mid = (rect.left() + rect.right()) * 0.5;
+    let at = pos2(mid, under.map_or(lane.floor + 24.0 - galley.size().y * 0.5, |_| top));
+    let end = at.y + galley.size().y;
     if !orbiters_ui::retro::on() {
         paint::shadow(p, Rect::from_center_size(at + vec2(0.0, galley.size().y * 0.5), vec2(galley.size().x, galley.size().y - 4.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
     }
     p.galley(at, galley, theme::fg_2());
+    press.is_some_and(|b| {
+        let wide = b.desired_width(&ui).min(rect.width());
+        b.show_at(&mut ui, Rect::from_min_size(pos2(mid - wide * 0.5, end + 8.0), vec2(wide, 28.0))).clicked()
+    })
 }
 
 const PAD: f32 = 20.0;

@@ -58,6 +58,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "desktop_notify",
         // Production issues 1223: a full disk said once, asked by the watchers and the update; the pages name a disk with it.
         "disk_full",
+        // Batch 1260: the worn avatar packed for the person's other computers, asked by the device link.
+        "avatar_pack",
         // Batch 1260: a sound of the person's own for an automation, chosen on the page and played by the controller.
         "own_sounds"]),
     // What the window and the overlay share.

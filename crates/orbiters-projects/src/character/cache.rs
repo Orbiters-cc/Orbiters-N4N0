@@ -1,6 +1,7 @@
 //! A single atomic file per avatar. The dependencies precede the character so
 //! a changed project costs only a header read. A cache miss is always recoverable.
 use super::*;
+use crate::disk;
 use orbiters_character::format::{MOST_BYTES, VERSION};
 use std::{
     fs::{self, File},
@@ -55,6 +56,11 @@ pub(super) fn files_now(s: &Source) -> Option<u64> {
     Some(crate::scene::model::xxh64(&serde_json::to_vec(&now).ok()?, 0))
 }
 
+/// The kept character is of the files as they are.
+pub(super) fn is_current(s: &Source) -> bool {
+    open(s).is_some_and(|(_, h, _)| h.files.iter().all(|(p, t)| stamp(p) == *t))
+}
+
 pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
     let (mut f, h, size) = open(s)?;
     if h.files.len() > limits.max_files {
@@ -78,7 +84,7 @@ pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
     {
         return None;
     }
-    let _ = File::options().write(true).open(path(s)).and_then(|f| f.set_modified(SystemTime::now()));
+    let _ = disk::open(File::options().write(true), path(s)).and_then(|f| f.set_modified(SystemTime::now()));
     Some(c)
 }
 
@@ -113,9 +119,9 @@ pub(super) fn save(s: &Source, c: &Character, mut files: Vec<PathBuf>, started: 
     limits.check("saving avatar")?;
     let file = path(s);
     let dir = file.parent().unwrap();
-    fs::create_dir_all(dir)?;
+    disk::create_dir_all(dir)?;
     let tmp = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let mut f = File::create_new(&tmp)?;
+    let mut f = disk::open(File::options().write(true).create_new(true), &tmp)?;
     let result = (|| -> anyhow::Result<()> {
         f.write_all(&(header.len() as u32).to_le_bytes())?;
         f.write_all(&header)?;
@@ -124,11 +130,11 @@ pub(super) fn save(s: &Source, c: &Character, mut files: Vec<PathBuf>, started: 
             f.write_all(block)?;
         }
         drop(f);
-        fs::rename(&tmp, &file)?;
+        disk::rename(&tmp, &file)?;
         Ok(())
     })();
     if result.is_err() {
-        let _ = fs::remove_file(tmp);
+        let _ = disk::remove_file(tmp);
     }
     result?;
     trim(dir, BUDGET)
@@ -150,7 +156,7 @@ fn trim(dir: &Path, budget: u64) -> anyhow::Result<()> {
         if total <= budget {
             break;
         }
-        if fs::remove_file(path).is_ok() {
+        if disk::remove_file(path).is_ok() {
             total -= size;
         }
     }

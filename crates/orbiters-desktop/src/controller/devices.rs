@@ -211,6 +211,8 @@ pub(super) enum Msg {
     Notes,
     /// What this computer holds when the actor starts (B2): offered as start-up values only.
     Inventory(Inventory),
+    /// Whether projects and the avatar worn go between the computers was switched: a turn at once.
+    Shares,
     Act(Action),
     /// From the direct link (`device_link.rs`), when it runs.
     Link(crate::device_link::ToActor),
@@ -222,6 +224,10 @@ struct Handle {
     projects: orbiters_project_sync::Exchange,
     /// The link's 3D views, for the presses about them: they pass the actor by ([`Controller::devices_command`]).
     reconstruction: orbiters_device_reconstruct::Exchange,
+    /// The link's avatars, for Home: past the actor as well.
+    avatars: orbiters_avatar_link::Exchange,
+    /// "Share projects", as the actor was last told of it.
+    shares: bool,
     generation: u64,
     account: String,
     /// The identity epoch it was selected for (B1: taken with the credential, never read again later).
@@ -517,6 +523,7 @@ fn label(a: &Action) -> &'static str {
         Action::Retry => "retry", // i18n: not shown (the log)
         Action::Reconstruct(_) => "reconstruction", // i18n: not shown (the log)
         Action::Projects(_) => "projects", // i18n: not shown (the log)
+        Action::Avatar(_) => "avatar", // i18n: not shown (the log)
         Action::Pictures(_) => "pictures", // i18n: not shown (the log)
         Action::VrchatAnswer { .. } => "VRChat answer", // i18n: not shown (the log)
         Action::VrchatStop(_) => "VRChat stop", // i18n: not shown (the log)
@@ -599,6 +606,8 @@ pub(super) struct Actor {
     held_back: usize,
     /// When this turn's sync that verified the member's devices began (the pictures' lease runs from it, B10).
     verified: Option<std::time::Instant>,
+    /// Projects, and the avatars in them, are shared: what came of others goes when that ends.
+    shares: bool,
     /// Whether Orbiters still offers devices here is NOT KNOWN (a gate refusal not confirmed, a capability check that failed):
     /// nothing new is applied and nothing is done outside this app until it answers yes; asked again each turn (B5).
     doubt: bool,
@@ -632,7 +641,7 @@ impl Actor {
         let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
         engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone(), seen.clone()));
         let deeds = super::vrchat_devices::deeds::Deeds::of(super::vrchat_devices::deeds::file_of(&account));
-        Self { ctl, account, generation, engine, link, make_link, intents, seen, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, link_deaths: Vec::new(), link_deaths_all: 0, share: None, deeds, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
+        Self { ctl, account, generation, engine, link, make_link, intents, seen, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, link_deaths: Vec::new(), link_deaths_all: 0, share: None, deeds, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, shares: true, doubt: false, #[cfg(test)] skew: 0 }
     }
 
     /// Not retired and the identity it was selected for still signed in: two atomic reads, so it can be asked inside the
@@ -701,7 +710,7 @@ impl Actor {
     pub(super) fn handle(&mut self, msg: Msg) -> bool {
         match msg {
             Msg::Stop => return false,
-            Msg::Sync => {}
+            Msg::Sync | Msg::Shares => {}
             // The stream opened again: everything is read again, and whether Orbiters still offers devices is asked (B5).
             Msg::Resync => {
                 self.engine.resync();
@@ -719,6 +728,13 @@ impl Actor {
                 if self.current() {
                     if let Some(direct) = &self.direct {
                         direct.reconstruction.command(action);
+                    }
+                }
+            }
+            Msg::Act(Action::Avatar(action)) => {
+                if self.current() {
+                    if let Some(direct) = &self.direct {
+                        direct.avatars.command(action);
                     }
                 }
             }
@@ -757,6 +773,10 @@ impl Actor {
     fn link_turn(&mut self, now: u64) {
         // Whether this turn's sync verified the roster: used now or never (an older verification authorizes nothing).
         let verified = std::mem::take(&mut self.verified);
+        let shares = { let d = &self.ctl.view().settings.devices; d.sync && d.share_projects };
+        if std::mem::replace(&mut self.shares, shares) && !shares {
+            orbiters_projects::character::packed::Folders::default().keep_only_from(&[]);
+        }
         let on = self.ctl.view().settings.devices.sync && self.granted() && self.engine.ready() && self.current();
         #[cfg(test)]
         let on = on && {
@@ -804,6 +824,7 @@ impl Actor {
                 if let Some(h) = rt.actor.as_mut().filter(|h| h.generation == self.generation) {
                     h.projects = direct.projects.clone();
                     h.reconstruction = direct.reconstruction.clone();
+                    h.avatars = direct.avatars.clone();
                 }
                 let before = rt.actor.as_ref().is_some_and(|h| h.generation == self.generation).then(|| rt.share.replace(share)).flatten();
                 drop(rt);
@@ -848,6 +869,17 @@ impl Actor {
                 let view = project_ctl.view();
                 view.settings.devices.sync && view.settings.devices.share_projects && active()
             }), Arc::new(move || game.copies_wait()));
+            let (avatar_ctl, avatars_on, game) = (self.ctl.clone(), current.clone(), self.ctl.clone());
+            let (shown, link, active, worn) = (self.ctl.clone(), direct.avatars.clone(), current.clone(), self.ctl.clone());
+            direct.avatars_turn(view.settings.devices.sync && view.settings.devices.share_projects, verified, Arc::new(move || {
+                let view = avatar_ctl.view();
+                view.settings.devices.sync && view.settings.devices.share_projects && avatars_on()
+            }), Arc::new(move || game.copies_wait()), Arc::new(move || crate::parts::public_avatars::worn_now(&worn.view()).map(str::to_string)), Arc::new(move || {
+                // Straight into the view, as a 3D view's: the actor may be waiting for Orbiters.
+                if active() {
+                    shown.devices_avatar_shown(generation, &link)
+                }
+            }));
             direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current.clone(), Arc::new(move || ctl.copies_wait()));
             direct.reconstruction_turn(&self.engine, verified, current, self.ctl.clone(), self.generation);
             // Serving the pictures needs the roster verified by this turn's sync (B10).
@@ -1453,7 +1485,7 @@ impl Actor {
                 Action::Remove(d) => id(d).and_then(|d| e.remove(link, &d, now)),
                 Action::Leave => e.leave(link, now),
                 Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
-                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) | Action::Projects(_) | Action::Reconstruct(_) => Ok(()),
+                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) | Action::Projects(_) | Action::Avatar(_) | Action::Reconstruct(_) => Ok(()),
                 Action::VrchatAnswer { question, code, account, consent } => {
                     if let (Some(share), Some(scope)) = (&self.share, &scope) {
                         share.answer(scope, question, code, account, *consent);
@@ -1705,6 +1737,7 @@ impl Actor {
             held_back: self.held_back,
             projects: self.direct.as_ref().and_then(|l| l.projects.snapshot()),
             reconstruction: self.direct.as_ref().and_then(|l| l.reconstruction.snapshot()),
+            avatar: self.direct.as_ref().and_then(|l| l.avatars.snapshot()),
             pictures: self.direct.as_ref().and_then(|l| l.pictures_view()),
             vrchat_deeds: self.deeds.locked().list().to_vec(),
             vrchat_asks: vrchat_asks
@@ -1825,9 +1858,9 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
                 for msg in std::iter::once(first).chain(rx.try_iter().take(255)) {
                     match &msg {
                         Msg::Link(crate::device_link::ToActor::Died) => immediate = true,
-                        Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_) | Action::Reconstruct(_)) => {}
+                        Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
                         Msg::Sync | Msg::Notes | Msg::Inventory(_) | Msg::Link(_) => pending = true,
-                        Msg::Stop | Msg::Resync | Msg::Act(_) => immediate = true,
+                        Msg::Stop | Msg::Resync | Msg::Shares | Msg::Act(_) => immediate = true,
                     }
                     if !actor.handle(msg) {
                         return;
@@ -1857,7 +1890,7 @@ impl Controller {
         self.schedule(
             super::scheduler::Lane::Io,
             "devices", // i18n: not shown (a loop's name)
-            |s| (s.settings.devices.sync, s.account.member.clone()),
+            |s| (s.settings.devices.sync, s.settings.devices.share_projects, s.account.member.clone()),
             |ctl| {
                 if ctl.devices.locked().stop || ctl.quitting.load(Ordering::Relaxed) {
                     ctl.devices_stop_actor();
@@ -2012,7 +2045,11 @@ impl Controller {
             return if offered.is_none() { Some(RETRY_MOST) } else { hourly };
         }
         let cred = cred_of(&token);
-        if self.devices.locked().actor.as_ref().is_some_and(|h| h.account == account && h.epoch == epoch && h.cred == cred) {
+        if let Some(h) = self.devices.locked().actor.as_mut().filter(|h| h.account == account && h.epoch == epoch && h.cred == cred) {
+            let shares = snap.settings.devices.share_projects;
+            if std::mem::replace(&mut h.shares, shares) != shares {
+                let _ = h.tx.send(Msg::Shares);
+            }
             return hourly;
         }
         // A file that could not be read is read again only after its back-off (or at once on "Try again"): no loop (VERIFY5).
@@ -2173,10 +2210,11 @@ impl Controller {
     fn devices_spawn(self: &Shared, account: String, ctx: Ctx, epoch: u64, cred: String, make: MakeLink, events: Option<(String, String)>) {
         let (tx, rx) = mpsc::channel();
         let fence = Arc::new(AtomicBool::new(false));
+        let shares = self.view().settings.devices.share_projects;
         let (generation, previous) = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), tx: tx.clone(), generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx: tx.clone(), shares, generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
             rt.known_watches = None;
             (rt.generation, rt.retiring.take())
         };
@@ -2609,6 +2647,18 @@ impl Controller {
         });
     }
 
+    /// What there is to say of the avatar Home asked the other computers for changed.
+    pub(crate) fn devices_avatar_shown(&self, generation: u64, link: &orbiters_avatar_link::Exchange) {
+        self.update_if(|s| {
+            let now = link.snapshot();
+            if s.devices.generation != generation || s.devices.avatar == now {
+                return false;
+            }
+            s.devices.avatar = now;
+            true
+        });
+    }
+
     /// A press in Settings, My devices: to the current actor, if it is the one whose view the press was made on. One about a 3D view goes
     /// to the running link itself: the actor's requests to Orbiters may take 90 seconds, and a press waits five for the other computer.
     pub fn devices_command(self: &Shared, command: Command) {
@@ -2619,6 +2669,13 @@ impl Controller {
                 let (link, current) = (h.reconstruction.clone(), !rt.stop && h.epoch == epoch && !h.fence.load(Ordering::SeqCst));
                 drop(rt);
                 if let (Action::Reconstruct(action), true) = (command.action, current) {
+                    link.command(action);
+                }
+            }
+            Some(h) if h.generation == command.generation && matches!(command.action, Action::Avatar(_)) => {
+                let (link, current) = (h.avatars.clone(), !rt.stop && h.epoch == epoch && !h.fence.load(Ordering::SeqCst));
+                drop(rt);
+                if let (Action::Avatar(action), true) = (command.action, current) {
                     link.command(action);
                 }
             }
@@ -2640,7 +2697,7 @@ impl Controller {
                 }
             }
             // The gallery's asks about the other devices' pictures are not presses: an older view's are dropped quietly.
-            Some(_) if matches!(command.action, Action::Pictures(_) | Action::Projects(_) | Action::Reconstruct(_)) => {}
+            Some(_) if matches!(command.action, Action::Pictures(_) | Action::Projects(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
             Some(_) => {
                 drop(rt);
                 self.notify(NoticeKind::Info, tr("Your devices' view changed meanwhile. Look again, then press once more."));
@@ -2673,7 +2730,7 @@ impl Controller {
         let generation = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), tx, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx, shares: true, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
             rt.offered = Some((account.clone(), true, super::unix_ms()));
             rt.known_watches = Some(watch_map(&self.view().friend_watch.watches));
             rt.generation

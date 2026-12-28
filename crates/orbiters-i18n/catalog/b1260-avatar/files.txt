@@ -1,3 +1,4 @@
 # Batch 1260, the avatar on Home: which of this computer's copies of it stands there, and its picture while VRChat runs.
 crates/orbiters-desktop/src/pages/home/copies.rs
 crates/orbiters-desktop/src/pages/home/clothes.rs
+crates/orbiters-desktop/src/pages/home/elsewhere_line.rs

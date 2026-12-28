@@ -117,8 +117,8 @@ pub const MORE: &str = mark("Show more");
 pub const RETRY: &str = mark("Try again");
 pub const ANY_PLATFORM: &str = mark("All platforms");
 pub const ANY_RANK: &str = mark("Any rank");
-pub const SIGN_IN_LISTS: &str = mark("Sign in to VRChat in Orbiters - N4N0 to see VRChat's featured avatars and your favorites, and to equip.");
-pub const GATED_LISTS: &str = mark("VRChat sign-in isn't available for your Orbiters account right now: featured avatars, favorites and Equip need it.");
+pub const SIGN_IN_LISTS: &str = mark("Sign in to VRChat in Orbiters - N4N0 to see VRChat's featured avatars and your favorites.");
+pub const GATED_LISTS: &str = mark("VRChat sign-in isn't available for your Orbiters account right now: featured avatars and favorites need it.");
 pub const NOTHING_FOUND: &str = mark("No public avatar found by that name.");
 pub const TYPE_MORE: &str = mark("Type at least two letters.");
 pub const NO_DATABASE: &str = mark("Searching every public avatar needs an avatar database, and none is connected in this version yet. Names from VRChat's featured avatars, the avatars you wore and your favorites are searched meanwhile.");
@@ -978,13 +978,13 @@ pub fn equip_view(snap: &Snapshot, id: &str, checked: &Checked, worn: Option<&st
     let fresh = |line_over: Option<(String, bool)>| -> EquipView {
         match &route {
             Err(Why::SignIn) => EquipView { press: EquipPress::SignIn, ..view(tr(WEAR_SIGN_IN), icons::SIGN_IN, true, line_over) },
-            Err(why) => EquipView { sign_in: why.signs_in(), ..view(tr(WEAR_IT), icons::PERSON_ARMS_SPREAD, false, line_over.or_else(|| Some((why.says(), false)))) },
+            Err(why) => EquipView { sign_in: why.signs_in(), ..view(tr(WEAR_IT), icons::PERSON_ARMS_SPREAD, false, line_over.or_else(|| Some((why.says(), matches!(why, Why::OscOff(_)))))) },
             Ok(r) => {
                 let line = line_over.or_else(|| match (r, &account) {
                     _ if checking => Some((tr(CHECKING).into(), false)),
                     (Route::Closed, Some(account)) => Some((orbiters_i18n::fill(tr(NEXT_START_ACCOUNT), &[("account", account)]), false)),
                     (Route::Closed, None) => Some((tr(NEXT_START).into(), false)),
-                    (Route::InGame, _) => None,
+                    (Route::InGame | Route::Osc, _) => None,
                 });
                 view(tr(WEAR_IT), icons::PERSON_ARMS_SPREAD, !checking, line)
             }
@@ -1307,6 +1307,21 @@ mod tests {
         snap.vrchat_login.allowed = true;
         let signed_out = equip_view(&snap, id, &Checked::Unknown, None);
         assert!(signed_out.enabled && signed_out.press == EquipPress::SignIn && signed_out.label == tr(WEAR_SIGN_IN) && !signed_out.sign_in, "{signed_out:?}");
+        // In the game, OSC does without: worn from the same button, and what it did not follow offers the sign-in beside why.
+        let mut game = snap.clone();
+        game.vrchat.running = true;
+        game.vrchat.world.local_player = Some("Tester".into());
+        game.vrchat.world.players.insert("usr_test".into(), "Tester".into());
+        let by_osc = equip_view(&game, id, &Checked::Unknown, None);
+        assert!(by_osc.enabled && by_osc.press == EquipPress::Equip && by_osc.label == tr(WEAR_IT) && by_osc.line.is_none(), "{by_osc:?}");
+        let why = Why::NotFollowedByOsc { heard: true, sign_in: true };
+        game.public_avatars.equip = Some(Equip { id: id.into(), name: "A".into(), state: EquipState::Failed(why.clone()), serial: 1, previous: None, undo_of: None, account: None });
+        let not_followed = equip_view(&game, id, &Checked::Unknown, None);
+        assert!(not_followed.enabled && not_followed.sign_in && not_followed.line == Some((why.says(), true)), "{not_followed:?}");
+        game.osc.vrchat_silent = true;
+        game.public_avatars.equip = None;
+        let osc_off = equip_view(&game, id, &Checked::Unknown, None);
+        assert!(!osc_off.enabled && !osc_off.sign_in && osc_off.line.as_ref().is_some_and(|(w, warn)| *warn && w.contains("OSC")), "{osc_off:?}");
         snap.vrchat_login.user = Some(serde_json::from_value(serde_json::json!({"id": "usr_test", "displayName": "Tester"})).unwrap());
         let closed = equip_view(&snap, id, &Checked::Unknown, None);
         assert!(closed.enabled && closed.press == EquipPress::Equip && closed.label == tr(WEAR_IT), "VRChat closed: it can be worn: {closed:?}");

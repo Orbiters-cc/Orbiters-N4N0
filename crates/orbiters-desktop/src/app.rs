@@ -93,8 +93,11 @@ pub struct App {
     social: pages::social::State,
     /// N4N0's bar in the title strip and the chat it grows into (REQUEST21 3).
     chat: crate::chat_bar::ChatBar,
-    logo_glitch: Option<(f64, f32)>,
-    logo_hovered: bool,
+    /// The mark in the sidebar, and the grid of its animations a press on it opens (batch 1261).
+    logo: n4n0_logo::Player,
+    logo_menu: pages::logo_menu::LogoMenu,
+    /// Its opening waits: the window's first frames, drawn at rest and perhaps not on screen yet.
+    logo_waits: bool,
     /// What lies behind the pages.
     wallpaper: crate::appearance::Wallpaper,
     /// The page (and Home's feature) last told to the usage statistics.
@@ -198,6 +201,7 @@ impl App {
         crate::cleared_memory::after_a_new_device();
         crate::perf::held::watch("window");
         app.opening_frames = OPENING_FRAMES;
+        app.logo.open();
         app.first_page_waits = true;
         // The background's pipelines, made on their thread from now: the first frame waits for them (`ready_first_page`).
         app.background_ahead(&cc.egui_ctx, &app.ctl.view());
@@ -253,8 +257,9 @@ impl App {
             settings: Default::default(),
             social: Default::default(),
             chat: Default::default(),
-            logo_glitch: None,
-            logo_hovered: false,
+            logo: Default::default(),
+            logo_menu: Default::default(),
+            logo_waits: false,
             wallpaper: Default::default(),
             usage_here: None,
             usage_told: false,
@@ -289,6 +294,7 @@ impl App {
     #[cfg(test)]
     pub fn open_at_rest(&mut self) {
         self.opening_frames = OPENING_FRAMES;
+        self.logo.open();
     }
 
     /// When the page shown was entered, for its entrances: long before, on the visit the window opened on.
@@ -569,6 +575,11 @@ impl App {
         &mut self.vrchat_sign_in
     }
 
+    /// Screenshots: the mark's opening plays, as in a window just opened.
+    pub fn open_logo(&mut self) {
+        self.logo.open();
+    }
+
     /// Screenshots: the window of the title bar's Explorer points.
     pub fn explorer_window_mut(&mut self) -> &mut pages::launcher::explorer_window::Window {
         &mut self.explorer_window
@@ -749,6 +760,10 @@ impl App {
             )
         });
         let visible_now = crate::win_cover::is_shown(&ctx) && vp_visible && !minimized;
+        self.logo_waits = opening || !visible_now;
+        if opening && self.logo.is_playing() {
+            ctx.request_repaint();
+        }
         anim::set_live(&ctx, focused && visible_now && !snap.settings.reduce_motion);
 
         let full = ui.max_rect();
@@ -873,6 +888,11 @@ impl App {
             }
             // Title bar Free space shortcut's anchored popup, reusing Home's Quick clean content on any page.
             pages::vrchat_cache_card::title_bar_popup(&ctx, &self.ctl, &snap);
+            // The mark's animations, out of the mark or of their row in Settings.
+            let still = snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
+            if self.logo_menu.show(&ctx, &*self.ctl, &snap.settings.appearance, still) {
+                self.logo.open();
+            }
             // The Explorer points' window, out of theirs; "Sign in" to VRChat, out of the button pressed.
             let ctl = self.ctl.clone();
             let asked = self.explorer_window.show(&ctx, &snap, || crate::worlds::Pictures::with_backend(&ctx, Some(ctl)), &mut self.gun_pictures);
@@ -1306,23 +1326,27 @@ impl App {
         let id = Id::unique("orbiters-sidebar");
         let inner = rect.shrink2(vec2(16.0, 0.0));
 
-        // The N4N0 mark and the app's name; hovering replays the signal glitch.
+        // The N4N0 mark and the app's name: under the pointer the mark answers it, and pressed they open the grid of its animations.
         let logo_rect = Rect::from_min_size(pos2(inner.left() + 8.0, inner.top() + 8.0), n4n0_logo::size_for_width(36.0));
-        let row = Rect::from_min_size(logo_rect.min, vec2(150.0, logo_rect.height()));
-        let hovered = ui.interact(row, id.with("logo"), Sense::hover()).hovered();
-        if hovered && !self.logo_hovered {
-            self.logo_glitch = Some((now, 0.8));
+        let (name, maker) = (Txt::new("N4N0", 17.0).weight(weight::SEMIBOLD).tracking(0.02), Txt::new("Orbiters", 11.5).color(theme::fg_3()));
+        let words = widgets::text_size(ui, &name).x.max(widgets::text_size(ui, &maker).x);
+        let row = Rect::from_min_max(logo_rect.min, pos2(logo_rect.right() + 12.0 + words, logo_rect.bottom())).expand2(vec2(6.0, 4.0));
+        let resp = ui.interact(row, id.with("logo"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(pages::logo_menu::TITLE)));
+        widgets::note_control(&ctx, tr(pages::logo_menu::TITLE), row, true);
+        if widgets::activated(&resp) {
+            self.logo_menu.pressed(&resp);
         }
-        self.logo_hovered = hovered;
-        n4n0_logo::paint_glitched(ui.painter(), logo_rect, self.logo_glitch);
+        let still = snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
+        let duo = self.logo_menu.duo(&snap.settings.appearance);
+        self.logo.show(ui.painter(), logo_rect, duo, n4n0_logo::Now { over: resp.hover_pos(), still, waits: self.logo_waits });
+        if resp.has_focus() {
+            ui.painter().rect_stroke(row, theme::radius(12.0), egui::Stroke::new(2.0, theme::fg()), egui::StrokeKind::Middle);
+        }
+        resp.on_hover_text(tr(pages::logo_menu::TITLE));
         let p = ui.painter();
-        let n4n0_r = widgets::text(
-            p,
-            pos2(logo_rect.right() + 12.0, logo_rect.center().y - 8.0),
-            Align2::LEFT_CENTER,
-            &Txt::new("N4N0", 17.0).weight(weight::SEMIBOLD).tracking(0.02),
-        );
-        let orb_r = widgets::text(p, pos2(logo_rect.right() + 12.0, logo_rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new("Orbiters", 11.5).color(theme::fg_3()));
+        let n4n0_r = widgets::text(p, pos2(logo_rect.right() + 12.0, logo_rect.center().y - 8.0), Align2::LEFT_CENTER, &name);
+        let orb_r = widgets::text(p, pos2(logo_rect.right() + 12.0, logo_rect.center().y + 10.0), Align2::LEFT_CENTER, &maker);
         let title_w = n4n0_r.width();
         let mut name_wide = title_w.max(orb_r.width());
         // The development environment (batch 1215): a chip beside the name, as the Unity tools have one beside the account.
@@ -2850,6 +2874,31 @@ mod tests {
         app.set_page(Page::Settings, 0.5);
         let entering = frame(0.5, &mut app);
         assert!(entering.opacity < 0.5, "a page entered later still comes in: {entering:?}");
+    }
+
+    /// Batch 1261: the mark's opening plays once for a window, from when its first frames are over: the window waits for none of it. It does
+    /// not play again on another page, nor as the window comes back from the taskbar; at rest it asks for no frame.
+    #[test]
+    fn the_marks_opening_plays_once_for_each_window() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut app = App::offline(Arc::new(crate::screenshot::Still));
+        app.open_at_rest();
+        let mut time = 0.0;
+        let mut frame = |app: &mut App, minimized: bool| {
+            time += 1.0 / 60.0;
+            let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(time), ..Default::default() };
+            input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { minimized: Some(minimized), ..Default::default() });
+            let mut output = ctx.run_ui(input, |ui| app.draw(ui));
+            output.textures_delta.clear();
+            app.logo.is_playing()
+        };
+        let frames = (0..240).take_while(|_| frame(&mut app, false)).count() as f64 / 60.0;
+        let len = f64::from(n4n0_logo::Duo::Typed.len());
+        assert!((frames - len - OPENING_FOR).abs() < 0.08, "{frames} s of an opening of {len}");
+        app.set_page(Page::Settings, 5.0);
+        assert!(!(0..20).any(|_| frame(&mut app, false)), "another page");
+        assert!(!(0..5).any(|_| frame(&mut app, true)) && !(0..20).any(|_| frame(&mut app, false)), "back from the taskbar");
     }
 
     /// Batch 1230: the first frame waits for its page, and for a background compiled for the first time only a moment

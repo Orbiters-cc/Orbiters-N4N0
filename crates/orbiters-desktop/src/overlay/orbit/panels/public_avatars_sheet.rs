@@ -337,10 +337,18 @@ fn pane_maker() -> Rect {
     let pic = pane_picture();
     Rect::from_min_max(pos2(pic.right() + 12.0, pic.top() + 56.0), pos2(PANE.right(), pic.top() + 92.0))
 }
+/// The room of the line under Equip: two rows, up to four for a longer one (a letter of Chinese, Japanese or Korean as wide as two).
+fn pane_line_rows(words: &str) -> usize {
+    let wide = |c: char| if ('\u{1100}'..'\u{ffff}').contains(&c) && !('\u{2000}'..'\u{2e80}').contains(&c) { 2 } else { 1 };
+    words.lines().map(|l| l.chars().map(wide).sum::<usize>().div_ceil(46).max(1)).sum::<usize>().clamp(2, 4)
+}
+fn pane_line_h(f: &AvatarsFacts) -> f32 {
+    f.equip.as_ref().and_then(|v| v.line.as_ref()).map_or(0.0, |(words, _)| 10.0 + 18.0 * pane_line_rows(words) as f32)
+}
 fn pane_buttons(f: &AvatarsFacts) -> (Rect, Rect) {
     let star = if f.favorite.is_some() { STAR_W + 8.0 } else { 0.0 };
     let equip = r(PANE.left(), pane_picture().bottom() + 12.0, PANE.width() - star, 52.0);
-    let lines = f.equip.as_ref().and_then(|v| v.line.as_ref()).map_or(0.0, |_| 46.0);
+    let lines = pane_line_h(f);
     (equip, r(PANE.left(), equip.bottom() + 8.0 + lines, PANE.width(), 44.0))
 }
 /// The favourites' star beside Equip (signed in, an avatar that can be worn): pressed, the lists to put it in or take it out.
@@ -412,7 +420,7 @@ fn pane_details_top(f: &AvatarsFacts) -> f32 {
     if view.is_some_and(|v| v.sign_in || v.undo.is_some()) {
         sign_in.bottom() + 12.0
     } else if view.is_some_and(|v| v.line.is_some()) {
-        equip.bottom() + 8.0 + 46.0
+        equip.bottom() + 8.0 + pane_line_h(f)
     } else {
         equip.bottom() + 14.0
     }
@@ -578,8 +586,9 @@ fn draw_pane(p: &Painter, f: &AvatarsFacts) {
     if let Some((words, warn)) = f.equip.as_ref().and_then(|v| v.line.clone()) {
         let top = if f.equip.as_ref().is_some_and(|v| v.hidden) { equip.top() } else { equip.bottom() + 6.0 };
         let colour = if warn { theme::WARN } else { look::muted() };
+        let rows = pane_line_rows(&words);
         let mut job = egui::text::LayoutJob::simple(words, look::font(13.5, weight::MEDIUM), colour, PANE.width());
-        job.wrap.max_rows = 2;
+        job.wrap.max_rows = rows;
         p.galley(pos2(PANE.left(), top), p.layout_job(job), colour);
     }
     // The details, as many lines as the pane has room for.

@@ -9,6 +9,7 @@
 
 use super::super::Cx;
 use super::copies::Picker;
+use crate::home_character::elsewhere::Line;
 use crate::home_character::{Host, Said};
 use crate::controller::public_avatars::{Command, Equip, EquipState, Why};
 use crate::controller::vrchat_data::{Request, Response, Scope};
@@ -35,6 +36,8 @@ const CARD_MAX_W: f32 = 148.0;
 const CARD_GAP: f32 = 10.0;
 const BODY_H: f32 = 34.0;
 const HINT_H: f32 = 28.0;
+/// Its text's lines, four at most (a narrow window).
+const HINT_LINE: f32 = 17.0;
 const RADIUS: f32 = 14.0;
 /// How long why an avatar was not put on stays.
 const REFUSED_FOR: f64 = 12.0;
@@ -64,6 +67,7 @@ struct Wanted {
 /// Why an avatar was not put on.
 #[derive(Clone, Debug, PartialEq)]
 struct Refused {
+    id: String,
     name: String,
     why: Why,
     at: f64,
@@ -134,6 +138,19 @@ fn says(why: &Why) -> String {
     }
 }
 
+/// The line under the cards, each piece with whether it stands out: which avatar was not put on and why; OSC off, which is no
+/// avatar's doing, as the camera tools say it.
+fn hint_words(r: &Refused) -> Vec<(String, bool)> {
+    if let Why::OscOff(off) = &r.why {
+        let (head, line) = crate::osc_off::osc_off_short(*off);
+        return vec![(head, true), (format!("   {line}"), false)];
+    }
+    vec![match r.name.trim() {
+        "" => (says(&r.why), false),
+        name => (format!("{name}: {}", says(&r.why)), false),
+    }]
+}
+
 impl Wanted {
     /// What the service's last press says of this one: `None` while it is on its way, else whether it was put on.
     fn outcome(&self, equip: Option<&Equip>) -> Option<Result<(), Why>> {
@@ -197,6 +214,10 @@ impl State {
     /// Follows the press on its way; `send` puts it to the service.
     fn follow_press(&mut self, snap: &Snapshot, now: f64, send: impl FnOnce(Command)) {
         let equip = snap.public_avatars.equip.as_ref();
+        // Followed after all, later than it was waited for (an avatar long to download).
+        if self.refused.as_ref().is_some_and(|r| worn_now(snap) == Some(r.id.as_str())) {
+            self.refused = None;
+        }
         let Some(w) = self.wanted.as_mut() else { return };
         if w.sent.is_none() {
             // The service does one at a time.
@@ -208,7 +229,7 @@ impl State {
         }
         match w.outcome(equip) {
             Some(Err(why)) => {
-                self.refused = Some(Refused { name: w.name.clone(), why, at: now });
+                self.refused = Some(Refused { id: w.id.clone(), name: w.name.clone(), why, at: now });
                 if let Some(a) = self.list.iter_mut().flatten().find(|a| a.id == w.id) {
                     a.gone |= matches!(self.refused.as_ref().map(|r| &r.why), Some(Why::NotPublic | Why::NotAllowed | Why::NoPcBuild));
                 }
@@ -300,7 +321,7 @@ impl State {
         for (i, a) in list.iter().enumerate().filter(|(_, a)| !a.picture.is_empty()) {
             self.staged.insert(a.id.clone(), ctx.load_texture("wearing-stand-in", pictures(i), egui::TextureOptions::LINEAR));
         }
-        self.refused = refused.map(|(name, why)| Refused { name, why, at: f64::MAX });
+        self.refused = refused.map(|(name, why)| Refused { id: String::new(), name, why, at: f64::MAX });
         self.list = Some(list);
         self.stands_in = true;
     }
@@ -410,9 +431,20 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
     state.page = state.page_of(&cards, worn.as_deref(), fit);
     let refused = state.refused.clone();
     let hint = anim::toggle(&ctx, Id::unique("wearing-hint"), refused.is_some(), Spring::SNAPPY).clamp(0.0, 1.0);
+    // Its words, beside Sign in where that helps: on further lines when one is too short for them.
+    let sign_in_button = || widgets::Button::new(tr("Sign in to VRChat")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("wearing-sign-in");
+    let hint_line = refused.as_ref().map(|r| {
+        let button = if r.why.signs_in() { sign_in_button().desired_width(ui) } else { 0.0 };
+        let room = width - 22.0 - if button > 0.0 { button + 8.0 } else { 0.0 };
+        let galley = ui.painter().layout_job(widgets::pieces_job(&hint_words(r), 12.5, HINT_LINE, [theme::fg(), theme::fg_2()], room, 4));
+        (galley, button, room)
+    });
+    let hint_h = HINT_H + hint_line.as_ref().map_or(0.0, |(galley, ..)| (galley.size().y - HINT_LINE).max(0.0));
+    let hint_room = anim::value(&ctx, Id::unique("wearing-hint-room"), if refused.is_some() { hint_h } else { 0.0 }, Spring::SNAPPY).max(0.0);
     let mut asked = None;
     let mut sign_in = false;
-    super::super::block(ui, cx, index, HEAD_H + HEAD_GAP + card_h + HINT_H * hint, |ui, rect| {
+    let mut again = false;
+    super::super::block(ui, cx, index, HEAD_H + HEAD_GAP + card_h + hint_room, |ui, rect| {
         let p = ui.painter().clone();
         // The heading: Wearing, and which.
         let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
@@ -428,6 +460,29 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
             _ if most - end < 90.0 => {}
             (Said::Reading, _) => {
                 widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(tr(PREPARING), 12.5).color(theme::fg_3()), most - end);
+            }
+            (Said::Elsewhere(line), _) => {
+                if let Some(words) = super::elsewhere_line::words(cx.snap, line) {
+                    let press = (line == Line::Not).then(|| super::elsewhere_line::again("wearing-elsewhere-again"));
+                    let said_w = widgets::text_size(ui, &Txt::new(&words, 12.5)).x;
+                    let full = press.as_ref().map_or(0.0, |b| b.desired_width(ui));
+                    // A narrow window: the button is its sign alone rather than what is said cut short.
+                    let sign = full > 0.0 && said_w > most - end - full - 10.0;
+                    let wide = if sign { 28.0 } else { full };
+                    let room = most - end - if wide > 0.0 { wide + 10.0 } else { 0.0 };
+                    let r = widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(&words, 12.5).color(theme::fg_3()), room);
+                    if let Some(b) = press {
+                        let at = Rect::from_min_size(pos2(r.right() + 10.0, head.center().y - 14.0), vec2(wide, 28.0));
+                        again = if sign {
+                            widgets::activated(&widgets::IconButton::new(icons::ARROW_CLOCKWISE, super::elsewhere_line::AGAIN).size(28.0, 14.0).id_salt("wearing-elsewhere-again").show_at(ui, at))
+                        } else {
+                            b.show_at(ui, at).clicked()
+                        };
+                    }
+                    if said_w > room {
+                        ui.interact(r, Id::unique("wearing-elsewhere"), Sense::hover()).on_hover_text(words);
+                    }
+                }
             }
             (Said::Nowhere | Said::Unreadable, Some(i)) => {
                 let words = tr(if said == Said::Nowhere { NOWHERE } else { UNREADABLE });
@@ -487,26 +542,22 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
             }
         }
         // Why the last one was not put on.
-        if let Some(r) = refused.as_ref().filter(|_| hint > 0.05) {
-            let y = rect.bottom() - HINT_H * 0.5 + 2.0;
-            let mut room = rect.width() - 22.0;
+        if let Some((galley, button, room)) = hint_line.filter(|_| hint > 0.05) {
+            let y = rect.bottom() - hint_h * 0.5 + 2.0;
             ui.multiply_opacity(hint);
             let p = ui.painter().clone();
-            if r.why.signs_in() {
-                let b = widgets::Button::new(tr("Sign in to VRChat")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("wearing-sign-in");
-                let bw = b.desired_width(ui);
-                sign_in = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, y - 14.0), vec2(bw, 28.0))).clicked();
-                room -= bw + 8.0;
+            if button > 0.0 {
+                sign_in = sign_in_button().show_at(ui, Rect::from_min_size(pos2(rect.right() - button, y - 14.0), vec2(button, 28.0))).clicked();
             }
             widgets::icon(&p, pos2(rect.left() + 8.0, y), icons::WARNING_CIRCLE, 14.0, theme::WARN);
-            let words = match r.name.trim() {
-                "" => says(&r.why),
-                name => format!("{name}: {}", says(&r.why)),
-            };
-            widgets::text_truncated(&p, pos2(rect.left() + 22.0, y), Align2::LEFT_CENTER, &Txt::new(words.as_str(), 12.5).color(theme::fg_2()), room);
-            ui.interact(Rect::from_min_size(pos2(rect.left(), y - HINT_H * 0.5), vec2(room + 22.0, HINT_H)), Id::unique("wearing-refused"), Sense::hover()).on_hover_text(words);
+            let words = galley.text().to_string();
+            p.galley(pos2(rect.left() + 22.0, y - galley.size().y * 0.5), galley, theme::fg_2());
+            ui.interact(Rect::from_min_size(pos2(rect.left(), y - hint_h * 0.5), vec2(room + 22.0, hint_h)), Id::unique("wearing-refused"), Sense::hover()).on_hover_text(words);
         }
     });
+    if again {
+        super::elsewhere_line::ask_again(cx);
+    }
     if sign_in {
         cx.go = Some(super::super::Go::VrchatAccount);
     }
@@ -754,6 +805,20 @@ mod tests {
         snap.public_avatars.equip = equip(3, 6, EquipState::Failed(Why::DidNotFollow));
         s.follow_press(&snap, 1.2, |c| sent.push(c));
         assert!(!s.list.as_ref().unwrap()[2].gone && s.refused.is_some());
+        // Nor over OSC alone, with no sign-in: nothing is known of the avatar.
+        for (n, why) in [Why::NotFollowedByOsc { heard: true, sign_in: true }, Why::OscOff(crate::osc_off::OscOff::Vrchat)].into_iter().enumerate() {
+            let mut s = State { list: Some((1..=3).map(avatar).collect()), ..State::default() };
+            s.press(&avatar(3), 1.0);
+            s.follow_press(&snap, 1.1, |_| {});
+            let mut snap = snap.clone();
+            snap.public_avatars.equip = equip(3, 7 + n as u64, EquipState::Failed(why.clone()));
+            s.follow_press(&snap, 1.2, |_| {});
+            assert!(!s.list.as_ref().unwrap()[2].gone && s.refused.as_ref().is_some_and(|r| r.why == why));
+            // It came after all: nothing says it did not.
+            (snap.vrchat.running, snap.n4n0.avatar_id) = (true, Some(id(3)));
+            s.follow_press(&snap, 1.3, |_| {});
+            assert!(s.refused.is_none());
+        }
         // Taken: the mark stays on it while the state follows.
         s.press(&avatar(3), 2.0);
         s.follow_press(&snap, 2.1, |c| sent.push(c));
@@ -768,7 +833,7 @@ mod tests {
 
     #[test]
     fn every_refusal_is_said_without_the_equip_button() {
-        for why in [Why::Gated, Why::SignIn, Why::Elsewhere, Why::Checking, Why::NotRunning, Why::NotLoaded, Why::OtherAccount, Why::Capturing, Why::NotPublic, Why::DidNotFollow, Why::NotAllowed, Why::NoPcBuild, Why::RateLimited { seconds: 4 }, Why::Failed("x".into())] {
+        for why in [Why::Gated, Why::SignIn, Why::Elsewhere, Why::Checking, Why::NotRunning, Why::NotLoaded, Why::OtherAccount, Why::Capturing, Why::NotPublic, Why::DidNotFollow, Why::NotAllowed, Why::NoPcBuild, Why::RateLimited { seconds: 4 }, Why::NotFollowedByOsc { heard: true, sign_in: true }, Why::NotFollowedByOsc { heard: false, sign_in: false }, Why::OscOff(crate::osc_off::OscOff::Vrchat), Why::Failed("x".into())] {
             let words = says(&why);
             assert!(!words.is_empty() && !words.to_lowercase().contains("equip"), "{words}");
         }

@@ -1047,6 +1047,32 @@ fn an_unreadable_file_is_read_again_after_a_pause_never_in_a_loop() {
     ctl.devices_retire();
 }
 
+/// "Share projects" switched: the actor takes its turn at once. It waited for its next one, up to a minute, while Home said that no
+/// computer has the avatar worn.
+#[test]
+fn sharing_switched_is_acted_on_at_once() {
+    let srv = MemServer::default();
+    srv.set_now(super::super::unix_ms());
+    let ctl = controller();
+    let t = test_server(&srv, 0);
+    ctl.devices.locked().test_server = Some(t.clone());
+    ctl.start_devices();
+    eventually("the actor's first turn", || ctl.view().devices.state == State::NoLog);
+    std::thread::sleep(Duration::from_millis(700));
+    let asked = || t.calls.locked().len();
+    let shares = ctl.view().settings.devices.share_projects;
+    for on in [!shares, shares] {
+        let before = asked();
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(asked(), before, "at rest until then");
+        ctl.update(|s| s.settings.devices.share_projects = on);
+        eventually("a turn at once", || asked() > before);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    ctl.stop_devices();
+    ctl.devices_retire();
+}
+
 /// VERIFY5, the hide switch on: a hide sent at VRChat, its effect not acknowledged (the alerts' file refused in the same
 /// batch), used to be made again from the retained effect and sent twice. The mark of the attempt now stays for the invite's
 /// life. Switching off, or another VRChat account, drops what waits at once.

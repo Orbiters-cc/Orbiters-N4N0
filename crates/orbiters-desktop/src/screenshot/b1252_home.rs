@@ -63,7 +63,7 @@ fn avatars(count: usize) -> Vec<WornAvatar> {
 }
 
 /// A figure of plain shapes where the character stands: as tall, its feet on the ground, wider than the lane as a tail is.
-fn figure(p: &egui::Painter, lane: Lane) {
+pub(super) fn figure(p: &egui::Painter, lane: Lane) {
     let (mid, tall) = ((lane.left + lane.right) * 0.5, lane.height);
     let at = |x: f32, y: f32| pos2(mid + x * tall, lane.floor - y * tall);
     let (dark, light) = (Color32::from_rgb(66, 74, 92), Color32::from_rgb(142, 156, 184));

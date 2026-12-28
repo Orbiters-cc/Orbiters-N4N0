@@ -11,6 +11,8 @@ use egui::{pos2, vec2, Color32, ColorImage, TextureOptions, Vec2};
 use orbiters_ui::offscreen::save_png;
 use std::path::{Path, PathBuf};
 
+pub(super) mod keyboard;
+
 /// Four recent captures, with stand-in pictures (dusk colours) that `paint` makes textures of.
 pub(super) fn recent() -> panels::Gallery {
     [("Sky Dream", "3D picture, ready"), ("Rainy Skyline", "Reconstructing 42%"), ("Pacific Dreams (Night)", "Recording, waiting"), ("After The Rain", "3D picture, ready")]
@@ -3487,9 +3489,9 @@ fn youtube_search_picture(facts: &Facts, history_pointed: bool, px: [u32; 2]) ->
     for _ in 0..2 {
         canvas.paint(0.4, |p| {
             let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
-            panels::menu_page_for(p, &view, facts.desktop, true);
+            panels::menu_page_for(p, &view, facts.no_page_keys(), true);
             let hover = history_pointed.then_some(panels::history_sheet::ON_MENU);
-            panels::history_sheet::draw_on_menu(p, &menu, facts.desktop, &facts.history.rows, facts.history.copied, facts.video_cacher, hover, None);
+            panels::history_sheet::draw_on_menu(p, &menu, facts.no_page_keys(), &facts.history.rows, facts.history.copied, facts.video_cacher, hover, None);
         });
     }
     let from = canvas.pixels().to_vec();

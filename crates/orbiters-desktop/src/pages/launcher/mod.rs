@@ -13,6 +13,7 @@ pub mod destinations;
 pub(crate) mod hero;
 pub mod list;
 pub mod mine;
+pub mod mac_vr;
 mod modal;
 pub(crate) mod options;
 mod person_card;
@@ -1304,7 +1305,7 @@ fn held(data: &LauncherState, login: &crate::controller::vrchat_login::Status) -
 /// A press that needs nothing of the account's list: Play with no destination, Play on a profile, a Mac's Obelisk, and
 /// Where's places of this computer's own history (a list's invite or room is never one: [`destinations::Suggestion::local`]).
 fn local_play(action: &Action) -> bool {
-    matches!(action, Action::Play { destination: None, .. } | Action::PlayOn { .. } | Action::PlayAt { .. } | Action::OpenEngine | Action::InstallEngine { .. })
+    matches!(action, Action::Play { destination: None, .. } | Action::PlayOn { .. } | Action::PlayAt { .. } | Action::OpenEngine | Action::LookVr | Action::VrJob(_) | Action::StopVrStart | Action::InstallEngine { .. })
 }
 
 /// The column (or the rail) beside Home's content, at `rect`.

@@ -746,6 +746,12 @@ pub enum Event {
     /// `engine repair`: the release downloads, or is being put in place; then it is there, whole.
     Repairing { fraction: Option<f32> },
     Repaired,
+    /// `vr status`.
+    VrStatus(crate::mac_vr::VrStatus),
+    /// A part of VR downloads, or is put in place.
+    VrProgress { fraction: Option<f32> },
+    /// Where a start in the headset is.
+    Vr(crate::mac_vr::VrRun),
     /// Anything else the program tells.
     Other,
 }
@@ -799,6 +805,13 @@ pub fn event(line: &str) -> Option<Event> {
         }
         "challenge" => Event::Challenge { qr_url: Some(text("qr_url")).filter(|url| url.starts_with("https://"))? },
         "signed_in" => Event::SignedIn { account: text("account_name") },
+        "vr_status" => Event::VrStatus(serde_json::from_value(value.clone()).ok()?),
+        "vr" => Event::Vr(serde_json::from_value(value.clone()).ok()?),
+        "progress" if value["phase"] == "vr" => {
+            let of = |key: &str| value[key].as_f64();
+            let fraction = of("fraction").or_else(|| Some(of("done")? / of("total").filter(|total| *total > 0.0)?));
+            Event::VrProgress { fraction: fraction.map(|f| (f as f32).clamp(0.0, 1.0)) }
+        }
         "progress" => Event::Progress {
             phase: match value.get("phase").and_then(serde_json::Value::as_str) {
                 Some("steam_components" | "voile") => Phase::Engine,
@@ -835,6 +848,17 @@ pub fn event(line: &str) -> Option<Event> {
 pub fn game_arguments(desktop: Vec<String>) -> Vec<String> {
     let whole_screen = ["-screen-fullscreen", "1", "-window-mode", "borderless"].map(String::from);
     whole_screen.into_iter().chain(desktop.into_iter().filter(|a| a.starts_with("vrchat://") || crate::vrchat_launch::is_profile_arg(a))).collect()
+}
+
+/// The same for a desktop start after one in the headset ([`crate::mac_vr`]): its tiny window is what VRChat saved, and Unity opens the whole screen at the saved size. So
+/// the size of the screen is said with it (`screen`, what the game draws there); nothing while the saved one is a window someone plays in.
+pub fn game_arguments_after(desktop: Vec<String>, saved: Option<crate::vrchat_launch::SavedWindow>, screen: Option<(u32, u32)>) -> Vec<String> {
+    let mut args = game_arguments(desktop);
+    if saved.is_some_and(|window| !window.normal()) {
+        let (width, height) = screen.unwrap_or((1280, 720));
+        args.splice(..0, ["-screen-width".to_string(), width.to_string(), "-screen-height".to_string(), height.to_string()]);
+    }
+    args
 }
 
 /// The render scale of Home's Play on a Mac when the person chose none: 45 % per side, a fifth of the pixels the Mac

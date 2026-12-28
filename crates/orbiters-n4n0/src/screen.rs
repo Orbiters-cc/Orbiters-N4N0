@@ -760,6 +760,14 @@ impl ScreenRuntime {
         if self.everyone.is_some() && ((self.menu.open && self.available) || self.close_everyone || card_wants || pictures_want) && self.next_synced > now {
             at(self.next_synced);
         }
+        // The hand player's blocks too: with no menu open the thread rests for longer than a step, and a video held in the hand
+        // took minutes to be told to the avatar.
+        if self.player.has_a_step(now) && self.next_synced > now {
+            at(self.next_synced);
+        } else if self.player.is_out() {
+            // Its blocks go again every ten seconds for whoever came later: looked at now and then while it is out.
+            at(now + Duration::from_secs(2));
+        }
         due
     }
 
@@ -2451,14 +2459,17 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
     let step = rt.sender.as_ref().map_or(Duration::from_millis(300), TextSender::step);
     let sync = rt.sender.as_ref().map_or(8, TextSender::sync);
     let s = &mut rt.screen;
-    if s.everyone.is_none() {
+    // An avatar without N4N0's floating screen (what Toolkit builds unless asked otherwise) still has the hand player, whose memory
+    // goes through this channel too: the screen's own kinds of block then want nothing, and the player never waits for their turn.
+    let has_screen = s.everyone.is_some();
+    if !has_screen && !s.player.present {
         return Vec::new();
     }
-    let screen_wants = s.close_everyone || (s.menu.open && s.available);
-    let card_wants = s.card.as_ref().is_some_and(|c| c.sender.wants(now));
-    let pictures_want = s.picture_everyone.as_ref().is_some_and(Synced::wants);
+    let screen_wants = has_screen && (s.close_everyone || (s.menu.open && s.available));
+    let card_wants = has_screen && s.card.as_ref().is_some_and(|c| c.sender.wants(now));
+    let pictures_want = has_screen && s.picture_everyone.as_ref().is_some_and(Synced::wants);
     s.place.set_sync(sync);
-    let place_wants = s.place_channel && s.place.wants();
+    let place_wants = has_screen && s.place_channel && s.place.wants();
     let player_wants = s.player.wants(now);
     if !(screen_wants || card_wants || pictures_want || place_wants || player_wants) || now < s.next_synced || panel_mid_block {
         return Vec::new();
@@ -2475,7 +2486,9 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
         // The panel moves the pointer onto its own blocks.
         s.place.moved_elsewhere();
         s.player.moved_elsewhere();
-        s.everyone.as_mut().unwrap().moved_elsewhere();
+        if let Some(everyone) = s.everyone.as_mut() {
+            everyone.moved_elsewhere();
+        }
         if let Some(card) = s.card.as_mut() {
             card.sender.moved_elsewhere();
         }
@@ -2519,7 +2532,9 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
             // The pointer on the player's block: everyone else's next block rests first; the screen and the card go next.
             s.player_turn = false;
             s.place.moved_elsewhere();
-            s.everyone.as_mut().unwrap().moved_elsewhere();
+            if let Some(everyone) = s.everyone.as_mut() {
+                everyone.moved_elsewhere();
+            }
             if let Some(card) = s.card.as_mut() {
                 card.sender.moved_elsewhere();
             }
@@ -2536,6 +2551,10 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
             sender.hold_until(now + wait);
         }
         return out;
+    }
+    // From here on only the screen's own blocks.
+    if !has_screen {
+        return Vec::new();
     }
     // Full pictures (contracts Docs/n4n0-picture.md): a chunk between its steps finishes first; else, once the screen's page
     // went whole (its blocks only go again) or the screen wants nothing, three turns of every four, when the card waits for
@@ -3192,6 +3211,57 @@ mod tests {
         assert!(out.iter().any(|(n, _)| n.ends_with("Screen/PlaceZ")));
         assert!(out.iter().any(|(n, v)| n.ends_with("Screen/Settle") && *v == OscType::Bool(true)));
         assert!(!s.place.wants());
+    }
+
+    /// The hand player's memory reaches an avatar that has no floating N4N0 (what Toolkit builds unless asked otherwise): its
+    /// mode, tag and QR all arrive, also while the panel has something to say or a card was out on the avatar before.
+    #[test]
+    fn the_hand_player_is_told_everything_on_an_avatar_without_the_floating_screen() {
+        use orbiters_contracts::n4n0::{params, player};
+        let pointer = crate::runtime::parameter(params::TEXT_POINTER);
+        for (sync, panel) in [(4, false), (8, false), (16, false), (8, true)] {
+            let mut rt = N4n0Runtime::default();
+            rt.sender = Some(TextSender::new(sync, Duration::from_millis(300)));
+            rt.screen.avatar(false, false, Some(sync), 72);
+            rt.screen.menu.open();
+            rt.screen.close_everyone = true;
+            rt.screen.player.avatar(true, Some(sync));
+            rt.screen.player.wanted = crate::player::Wanted { open: true, mine: true, tag: Some(42), ..Default::default() };
+            if panel {
+                rt.sender.as_mut().unwrap().show("a line for the panel, longer than one block");
+            }
+            let start = Instant::now();
+            let mut seen = Vec::new();
+            // A minute: the mode and the tag are in the first block, the QR takes the other eleven.
+            for step in 0..2400u64 {
+                let now = start + Duration::from_millis(step * 25);
+                let mut out = super::synced(&mut rt, now);
+                if panel {
+                    out.extend(rt.sender.as_mut().unwrap().tick(now));
+                }
+                seen.extend(out.iter().filter_map(|(n, v)| match v {
+                    OscType::Int(p) if *n == pointer => Some(*p),
+                    _ => None,
+                }));
+            }
+            let (clear, first, blocks) = player::pointers(sync);
+            let missing: Vec<i32> = std::iter::once(clear).chain(first..first + blocks as i32).filter(|p| !seen.contains(p)).collect();
+            assert!(missing.is_empty(), "{sync} values, panel {panel}: never pointed at {missing:?} of {seen:?}");
+        }
+        // Between two blocks the thread is back for the next one, and not before there is one to send.
+        let now = Instant::now();
+        let mut rt = N4n0Runtime::default();
+        rt.sender = Some(TextSender::new(8, Duration::from_millis(300)));
+        rt.screen.avatar(false, false, Some(8), 72);
+        rt.screen.player.avatar(true, Some(8));
+        rt.screen.next_synced = now + Duration::from_millis(100);
+        assert!(!rt.screen.next_due(now).is_some_and(|t| t <= now + Duration::from_secs(2)), "closed: nothing to send");
+        rt.screen.player.wanted = crate::player::Wanted { open: true, mine: true, tag: Some(42), ..Default::default() };
+        assert_eq!(rt.screen.next_due(now), Some(now + Duration::from_millis(100)));
+        // Neither a screen nor a player: the channel stays the panel's.
+        let mut rt = N4n0Runtime::default();
+        rt.screen.avatar(false, false, Some(8), 72);
+        assert!(super::synced(&mut rt, Instant::now()).is_empty());
     }
 
     #[test]

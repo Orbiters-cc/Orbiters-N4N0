@@ -1405,10 +1405,26 @@ pub fn slider(
     step: f32,
     format: impl Fn(f32) -> String,
 ) -> bool {
+    slider_for(ui, id_salt, value, range, step, 80.0, format)
+}
+
+/// Bar and gap of a slider, before its value.
+pub const SLIDER_BAR: f32 = 192.0 + 12.0;
+
+/// A [`slider`] whose value takes up to `value_width` beside the bar ([`SLIDER_BAR`] and that is its width).
+pub fn slider_for(
+    ui: &mut Ui,
+    id_salt: impl egui::AsIdSalt,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    value_width: f32,
+    format: impl Fn(f32) -> String,
+) -> bool {
     mark_control(&salt_key(&id_salt), "slider", Rect::NOTHING);
     let id = ui.scope_id().with(id_salt);
     let (min, max) = (*range.start(), *range.end());
-    let (rect, _) = ui.allocate_exact_size(vec2(192.0 + 12.0 + 80.0, 28.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(SLIDER_BAR + value_width, 28.0), Sense::hover());
     set_last_mark(rect);
     let track_rect = Rect::from_min_size(rect.min, vec2(192.0, 28.0));
     let resp = ui.interact(track_rect, id, Sense::click_and_drag());

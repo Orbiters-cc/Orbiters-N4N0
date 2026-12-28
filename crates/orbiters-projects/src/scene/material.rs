@@ -21,6 +21,7 @@ pub struct Look {
     /// Its normal map, read for what is not an avatar (Toolkit's rules for a material's pictures stay its own).
     pub normal_texture: Option<String>,
     pub shader: String,
+    pub(crate) surface: Option<crate::character::surface::Surface>,
 }
 
 /// A `.mat` file's saved properties.
@@ -179,6 +180,7 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
             m.offset = offset;
         }
     }
+    look.surface = Some(crate::character::surface::Surface::read(shader,p));
     look.material = m;
     look
 }

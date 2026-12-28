@@ -37,18 +37,23 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
                 }
                 None => format!("{v:.0} %"), // i18n: not shown (a number)
             };
+            // Its widest value: the size of the whole screen.
+            let value_width = widgets::text_size(ui, &Txt::new(size(100.0), 12.5)).x.ceil().max(80.0);
             widgets::field(
                 ui,
                 tr("Picture detail"),
                 Some(tr("How many pixels VRChat draws on this Mac, per side; macOS scales the picture to the screen. Less is faster and softer. 100 % is the screen's own pixels. Applies at the next start.")),
-                284.0,
+                widgets::SLIDER_BAR + value_width,
                 |ui| {
-                    if widgets::slider(ui, "launch-mac-render", &mut level, 25.0..=100.0, 1.0, size) {
+                    if widgets::slider_for(ui, "launch-mac-render", &mut level, 25.0..=100.0, 1.0, value_width, size) {
                         launch.mac_render_percent = level.round() as u32;
                         apply = true;
                     }
                 },
             );
+            if cx.snap.launcher.vr.offered {
+                apply |= super::launcher::mac_vr::settings(ui, cx, launch);
+            }
             return;
         }
         widgets::field(

@@ -3,6 +3,7 @@ use crate::preview;
 use scene::texture;
 
 pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatSource]) -> Result<()> {
+    let mut surfaces = vec![];
     let mut overlays = std::collections::HashSet::new();
     let mut shaders = HashMap::new();
     let mut jobs: Vec<(String, bool, u32)> = vec![];
@@ -31,7 +32,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             Some(jobs.len() - 1)
         };
         let m = look.material;
-        c.materials.push(Material {
+        let mut mat = Material {
             name: m.name,
             color: m.color,
             tiling: m.tiling,
@@ -56,15 +57,19 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
                 preview::Shading::Toon => Shading::Toon,
                 preview::Shading::Unlit => Shading::Unlit,
             },
-            metallic: m.metallic,
-            smoothness: m.smoothness,
+            metallic: 0.,
+            smoothness: 0.,
             cutoff: m.cutoff,
             normal_scale: m.normal_scale,
             emission: m.emission,
             shade: m.shade,
             shade_border: m.shade_border,
             shade_blur: m.shade_blur,
-        });
+        };
+        if let Some(surface) = look.surface {
+            surface.assign(&mut mat, &mut surfaces);
+        }
+        c.materials.push(mat);
     }
     if !overlays.is_empty() {
         for m in &mut c.meshes {
@@ -121,5 +126,5 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             *slot = slot.and_then(|i| remap[i]);
         }
     }
-    Ok(())
+    surface::Surface::pictures(loader, &surfaces, c)
 }

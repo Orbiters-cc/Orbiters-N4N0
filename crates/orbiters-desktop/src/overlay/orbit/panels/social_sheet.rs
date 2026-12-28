@@ -3011,6 +3011,13 @@ pub fn typed(draft: &str, c: char) -> String {
     }
 }
 
+/// Whether a sentence starts at the caret: the headset's keyboard that stands apart writes a capital there by itself.
+pub fn starts_a_sentence(text: &str, cursor: FieldCursor) -> bool {
+    let before: String = text.chars().take(cursor.index(text)).collect();
+    let said = before.trim_end();
+    said.is_empty() || said.len() < before.len() && said.ends_with(['.', '!', '?', '。', '！', '？'])
+}
+
 /// What the caption says of the page's parts.
 pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
     let f = &facts.social;
@@ -3750,6 +3757,21 @@ mod tests {
         assert_eq!(typed("See you ", 't'), "t");
         assert_eq!(typed("Done. ", 'n'), "N");
         assert_eq!(typed("Done.", 'n'), "n", "no space yet: a decimal or an address");
+    }
+
+    #[test]
+    fn a_sentence_starts_where_the_caret_is() {
+        let end = FieldCursor::default();
+        assert!(starts_a_sentence("", end) && starts_a_sentence("Done. ", end) && starts_a_sentence("Really?  ", end));
+        assert!(!starts_a_sentence("See you ", end) && !starts_a_sentence("Se", end));
+        assert!(!starts_a_sentence("Done.", end), "no space yet: a decimal or an address");
+        // Where the caret is, not where the text ends.
+        let mut moved = FieldCursor::default();
+        let mut text = "Hi".to_string();
+        for _ in 0..2 {
+            let _ = moved.apply(&mut text, 64, false, &orbiters_n4n0_core::menu::KeyInput::Left, || None, |_| {});
+        }
+        assert!(starts_a_sentence(&text, moved));
     }
 
     /// Enzo, 2026-12-04: "The call button should be grayed out when the user doesn't have Orbiters N4N0 and logged in on it".

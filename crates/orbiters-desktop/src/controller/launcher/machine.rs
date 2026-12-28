@@ -82,6 +82,8 @@ pub struct MacMachine {
     /// The session being quit and started again: one at a time.
     pub(super) restarting: std::sync::Mutex<Option<String>>,
     pub(super) repairing: AtomicBool,
+    /// Starts in the headset the program refused because something lacks.
+    pub(super) vr_refused: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Clone)]
@@ -89,6 +91,8 @@ pub struct EngineStatus {
     pub(super) program: std::path::PathBuf,
     pub(super) at: Instant,
     pub(super) options: Vec<&'static str>,
+    /// It starts VRChat in a headset.
+    pub(super) vr: bool,
     pub(super) repair: orbiters_core::obelisk::EngineRepair,
 }
 
@@ -105,6 +109,8 @@ pub struct HomeLaunch {
     /// The place it was asked for, whether it rode with it (its link is among `args`) or comes after it: a start of it again is
     /// made from this, as the profiles are by then.
     pub(super) destination: Option<Place>,
+    /// In the headset.
+    pub(super) vr: bool,
 }
 
 impl HomeLaunch {
@@ -150,6 +156,7 @@ impl MacMachine {
             host_options: std::sync::Mutex::new(None),
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
+            vr_refused: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -176,6 +183,7 @@ impl MacMachine {
             host_options: std::sync::Mutex::new(None),
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
+            vr_refused: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -222,7 +230,7 @@ impl MacMachine {
 
     /// Home's start with `args`, kept as one of its own.
     pub(super) fn start_home(&self, launch: HomeLaunch, steam: Option<u64>, ready: Option<EngineStatus>) -> Result<(), super::super::obelisk_cli::Refused> {
-        let id = self.start_launch(&launch.args, steam, ready)?;
+        let id = self.start_launch(&launch.args, launch.vr, steam, ready)?;
         let mut mine = self.home_launch.locked();
         mine.push(HomeLaunch { id, ..launch });
         let drop_old = mine.len().saturating_sub(HOME_LAUNCHES);
@@ -355,8 +363,8 @@ impl MacMachine {
     /// Home's start of VRChat with `args` through the shared start, at the render scale chosen in Settings (`render`,
     /// 25 to 100 % of the display's drawing resolution, the panel's pixels at most): its launch id, or why not. The
     /// add-on's starts (`start_launch_reserved`) keep the engine's own size, which its coordinates are measured in.
-    /// For the Steam account `steam` or not at all, when one is named.
-    pub(super) fn start_launch(&self, args: &[String], steam: Option<u64>, ready: Option<EngineStatus>) -> Result<u64, super::super::obelisk_cli::Refused> {
+    /// For the Steam account `steam` or not at all, when one is named. In the headset (`vr`) the picture detail is no part of it: the eyes' size is the headset's.
+    pub(super) fn start_launch(&self, args: &[String], vr: bool, steam: Option<u64>, ready: Option<EngineStatus>) -> Result<u64, super::super::obelisk_cli::Refused> {
         let program = self.program_to_start()?;
         let render = self.render.load(Ordering::Relaxed);
         #[cfg(target_os = "macos")]
@@ -368,8 +376,16 @@ impl MacMachine {
             Some(status) => status,
             None => self.prepare_engine(&program, &|_| {}, &AtomicBool::new(false)).map_err(super::super::obelisk_cli::Refused::Failed)?,
         };
-        let options = if self.mouse_and_camera.load(Ordering::Relaxed) { status.options.as_slice() } else { &[] };
-        self.play.start_rendered(&program, &self.library, args, percent, steam, options)
+        let mut options = if self.mouse_and_camera.load(Ordering::Relaxed) { status.options } else { Vec::new() };
+        if vr {
+            if !status.vr {
+                return Err(super::super::obelisk_cli::Refused::Failed(tr("What runs VRChat on this Mac cannot start it in a headset yet.").into()));
+            }
+            options.push(orbiters_core::mac_vr::VR);
+        }
+        // (Said, not left out: without it the engine takes the percent kept for the installation.)
+        let percent = if vr { Some(100) } else { percent };
+        self.play.start_rendered(&program, &self.library, args, percent, steam, &options)
     }
 
     pub(super) fn status(&self, program: &std::path::Path, fresh: bool) -> Result<EngineStatus, String> {
@@ -378,8 +394,8 @@ impl MacMachine {
             return Ok(status.clone());
         }
         *said = None;
-        let (options, repair) = super::super::obelisk_cli::host_options(program)?;
-        let status = EngineStatus { program: program.to_path_buf(), at: Instant::now(), options, repair };
+        let (options, vr, repair) = super::super::obelisk_cli::host_options(program)?;
+        let status = EngineStatus { program: program.to_path_buf(), at: Instant::now(), options, vr, repair };
         *said = Some(status.clone());
         Ok(status)
     }
@@ -389,7 +405,7 @@ impl MacMachine {
             return Err(tr("It is being repaired already.").into());
         }
         let status = self.status(program, true).unwrap_or_else(|_| EngineStatus {
-            program: program.to_path_buf(), at: Instant::now(), options: Vec::new(), repair: Default::default(),
+            program: program.to_path_buf(), at: Instant::now(), options: Vec::new(), vr: false, repair: Default::default(),
         });
         let Some(problem) = status.repair.problem() else { return Ok(status) };
         self.repair(program, Some(problem), repair, stop)
@@ -451,6 +467,38 @@ impl MacMachine {
     }
 }
 
+impl MacMachine {
+    /// Whether the game under launcher `pid` is one Home started in the headset.
+    pub(super) fn in_headset(&self, pid: u32) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.play.home_game(&self.library).is_some_and(|game| game.pid == pid && game.vr) {
+            return true;
+        }
+        // (Until its record names the game: by the program that follows it.)
+        self.play.newest().is_some_and(|l| l.vr && !l.over && (l.launcher == Some(pid) || (l.launcher.is_none() && self.play.program() == Some(pid))))
+    }
+
+    /// Whether the newest start was one in the headset.
+    pub(super) fn newest_in_headset(&self) -> bool {
+        self.play.newest().is_some_and(|l| l.vr)
+    }
+
+    /// Whether the engine starts VRChat in a headset, or would once repaired (which a start does first).
+    pub(super) fn vr_offered(&self) -> bool {
+        self.installed() && self.program().is_some_and(|program| self.status(&program, false).is_ok_and(|status| {
+            status.vr || status.repair.play_options_after_repair.is_some_and(|options| options.iter().any(|option| option == orbiters_core::mac_vr::VR))
+        }))
+    }
+
+    /// The size the game draws the whole screen at, for the render scale of the next start.
+    pub(super) fn whole_screen(&self) -> Option<(u32, u32)> {
+        #[cfg(target_os = "macos")]
+        return crate::mac_display::sizes().map(|(backing, panel)| orbiters_core::obelisk::render_size(self.render.load(Ordering::Relaxed), backing, panel));
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+}
+
 impl Machine for MacMachine {
     fn running(&self) -> Vec<(u32, bool)> {
         // What the engine's own records name, while that very process lives (its birth as recorded: a process that took
@@ -468,8 +516,7 @@ impl Machine for MacMachine {
         }
         found.sort_unstable();
         found.dedup();
-        // No headset on a Mac: the desktop game, always.
-        found.into_iter().map(|pid| (pid, true)).collect()
+        found.into_iter().map(|pid| (pid, !self.in_headset(pid))).collect()
     }
 
     fn running_profiles(&self) -> Vec<(u32, bool, Option<u32>)> {
@@ -493,7 +540,7 @@ impl Machine for MacMachine {
             account: player.account,
             signed_out: player.signed_out,
             logged: player.logged,
-            desktop: Some(true),
+            desktop: Some(!self.in_headset(player.launcher)),
             driver: if agents { VrchatDriverShown::Agent { session: "main".into() } } else { VrchatDriverShown::Person }, // i18n: not shown (the session's name, as an agent has it)
             ..VrchatRunShown::default()
         }])
@@ -566,12 +613,21 @@ impl Machine for MacMachine {
         self.mouse_and_camera.store(on, Ordering::Relaxed);
     }
 
+    fn saved_window(&self) -> Option<SavedWindow> {
+        let registry = orbiters_core::proton::Registry::read(&std::fs::read(orbiters_core::obelisk::vrchat_registry(&self.library)).ok()?, r"Software\VRChat\VRChat");
+        Some(SavedWindow {
+            width: registry.u32("Screenmanager Resolution Width_h182942802")?, // i18n: not shown (a registry value name)
+            height: registry.u32("Screenmanager Resolution Height_h2627697771")?, // i18n: not shown (a registry value name)
+            mode: registry.u32("Screenmanager Fullscreen mode_h3630240806").unwrap_or(1), // i18n: not shown (a registry value name)
+        })
+    }
+
     fn start(&self, args: &[String]) -> Result<(), String> {
         self.start_home(HomeLaunch { args: args.to_vec(), ..HomeLaunch::default() }, None, None).map_err(|refused| refused.words())
     }
 
     fn start_for(&self, args: &[String], errand: &Errand, ready: Option<EngineStatus>) -> Result<(), String> {
-        let launch = HomeLaunch { id: 0, args: args.to_vec(), account: errand.owner().map(str::to_owned), bound: errand.bound, destination: errand.destination.clone() };
+        let launch = HomeLaunch { id: 0, args: args.to_vec(), account: errand.owner().map(str::to_owned), bound: errand.bound, destination: errand.destination.clone(), vr: errand.mode == LaunchMode::Vr };
         self.start_home(launch, None, ready).map_err(|refused| refused.words())
     }
 
@@ -590,10 +646,18 @@ impl Machine for MacMachine {
 
     fn start_failure(&self) -> Option<String> {
         let launches = self.home_launch.locked().clone();
-        let (id, failure) = launches.into_iter().find_map(|home| self.play.take_failure(home.id).map(|f| (home.id, f)))?;
+        let (home, failure) = launches.into_iter().find_map(|home| self.play.take_failure(home.id).map(|f| (home, f)))?;
+        let (id, vr) = (home.id, home.vr);
         self.home_launch.locked().retain(|home| home.id != id);
+        // Given up by the person: over, with nothing to say.
+        if vr && failure.code == "cancelled" {
+            return Some(String::new());
+        }
         if matches!(failure.code.as_str(), "not_signed_in" | "sign_in_expired" | "not_installed") {
             self.signed_out.store(true, Ordering::Relaxed);
+        }
+        if matches!(failure.code.as_str(), "vr_not_installed" | "no_headset" | "unauthorized" | "several_headsets" | "headset_app_missing" | "vr_update_needed" | "headset_offline" | "unsupported_headset") {
+            self.vr_refused.fetch_add(1, Ordering::Relaxed);
         }
         Some(failure.words)
     }

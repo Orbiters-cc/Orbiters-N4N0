@@ -373,7 +373,7 @@ fn got_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, g: &Got, clo
 /// seconds left while it cools down; nothing for what is not possible now. Returns whether it was pressed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reach_pill(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Reach, glyph: &str, label: &str, sent_at: Option<f64>, clock: f64) -> bool {
-    reach_pill_why(ui, rect, salt, reach, glyph, label, sent_at, clock, None)
+    reach_pill_why(ui, rect, salt, reach, glyph, label, sent_at, clock, (None, false))
 }
 
 /// Why a friend cannot be joined or asked from VRCX's / VRCNext's copy (stream V round 2): their instance takes only
@@ -393,9 +393,10 @@ pub(super) fn copy_reason(friend: &Friend) -> &'static str {
     }
 }
 
-/// [`reach_pill`], with what a greyed pill says on hover when it needs the sign-in.
+/// [`reach_pill`], with what a greyed pill says on hover when it needs the sign-in, and whether it is the quiet one: beside the one
+/// that is meant first.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn reach_pill_why(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Reach, glyph: &str, label: &str, sent_at: Option<f64>, clock: f64, why: Option<&str>) -> bool {
+pub(super) fn reach_pill_why(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Reach, glyph: &str, label: &str, sent_at: Option<f64>, clock: f64, (why, quiet): (Option<&str>, bool)) -> bool {
     let id = Id::unique(salt);
     match reach {
         Reach::NotNow => false,
@@ -422,8 +423,9 @@ pub(super) fn reach_pill_why(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach:
             let down = anim::toggle(ui.ctx(), id.with("down"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
             let r = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.05 * down));
             let p = ui.painter();
-            p.rect_filled(r, theme::radius(r.height() * 0.5), theme::mix(theme::accent(), theme::accent_hover(), hover));
-            pill_content(p, r, glyph, label, theme::on_accent());
+            let (fill, ink) = if quiet { (theme::white(0.08 + 0.06 * hover), theme::fg()) } else { (theme::mix(theme::accent(), theme::accent_hover(), hover), theme::on_accent()) };
+            p.rect_filled(r, theme::radius(r.height() * 0.5), fill);
+            pill_content(p, r, glyph, label, ink);
             resp.on_hover_cursor(CursorIcon::PointingHand);
             pressed
         }
@@ -1042,7 +1044,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
             // Short on the row, so the name keeps its room; the whole words in its tooltip and the profile.
             let label = tr_ctx("request invite, short", "Request");
             let hint = orbiters_i18n::tr!("Request an invite from {name}", name = friend.name);
-            let pressed = reach_pill_why(&mut q, r, ("launcher-request", salt.as_str()), request, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock, Some(copy_reason(friend)));
+            let pressed = reach_pill_why(&mut q, r, ("launcher-request", salt.as_str()), request, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock, (Some(copy_reason(friend)), false));
             if request == Reach::Ready {
                 q.interact(r, Id::unique(("launcher-request-hint", salt.as_str())), Sense::hover()).on_hover_text(hint);
             }

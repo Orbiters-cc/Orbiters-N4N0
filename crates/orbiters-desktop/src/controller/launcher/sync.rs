@@ -769,7 +769,6 @@ impl Controller {
                     }
                     // The worlds named already keep their names: a full read does not blank them for a moment.
                     fill_worlds(&mut state, &rt.worlds);
-                    rt.notes.fill(&mut state.friends, through);
                     // (Refused during this read: the next look asks again, as ever.)
                     rt.pipeline.is_none() && !rt.reading.as_ref().is_some_and(|r| r.refused)
                 };
@@ -832,6 +831,9 @@ impl Controller {
         self.test_point("commit");
         // Its friends were coming in over nobody's list (or another tool's copy): what was opened from them is this account's.
         let coming = self.view().friends_coming.as_ref().is_some_and(|c| c.user_id == by.user);
+        // The notes, which no page of friends carries. (Held until the list is on show: one written now is not lost under it.)
+        let rt = self.launcher.locked();
+        rt.notes.fill(&mut state.friends, way.is_some_and(|(_, through)| through));
         self.publish_launcher_of(by, way, |shown| {
             // The own profile, card lists and all, stays for the same account (it is read on its own, `launcher_mine`): a
             // scheduled read never erases them.

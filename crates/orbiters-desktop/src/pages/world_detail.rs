@@ -892,7 +892,7 @@ impl State {
                     }
                 });
             } else {
-                let g = ui.painter().layout_job(Txt::new(tr("No labels yet."), 12.5).color(theme::fg_3()).job(ui.available_width()));
+                let g = ui.painter().layout_job(Txt::new(tr("No labels yet. The ones people give this world show up here."), 12.5).color(theme::fg_3()).job(ui.available_width()));
                 let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                 ui.painter().galley(r.min, g, theme::fg_3());
             }
@@ -937,7 +937,7 @@ impl State {
             }
 
             if wf.comments.is_empty() {
-                let g = ui.painter().layout_job(Txt::new(tr("No comments yet."), 12.5).color(theme::fg_3()).job(ui.available_width()));
+                let g = ui.painter().layout_job(Txt::new(tr("No comments yet. What people write about this world shows up here."), 12.5).color(theme::fg_3()).job(ui.available_width()));
                 let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                 ui.painter().galley(r.min, g, theme::fg_3());
             } else {

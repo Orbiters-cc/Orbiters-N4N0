@@ -215,7 +215,8 @@ mod tests {
         assert_eq!((c.friend_bios_step(1_000), count()), (Some(BUDGET.every), 1));
         assert_eq!((c.friend_bios_step(1_001), count()), (Some(BUDGET.every - 1), 1), "not in a burst");
         assert_eq!((c.friend_bios_step(1_000 + BUDGET.every), count()), (Some(BUDGET.every), 2));
-        assert_eq!(c.friend_bios_step(1_070), Some(BUDGET.after_refusal - 70 + BUDGET.every), "VRChat said to wait");
+        assert_eq!(c.friend_bios_step(1_070), Some(COPIES_EVERY), "VRChat said to wait: only the copies are looked at");
+        assert_eq!((c.friend_bios_step(1_006 + BUDGET.after_refusal - 1), count()), (Some(1), 2));
         assert_eq!((c.view().friend_bios.get(U).map(String::as_str), count()), (Some("I draw foxes"), 2));
         // Their profile opened: known at once, with no request of its own.
         c.friend_bio_read(&user, V, "Bakes bread");

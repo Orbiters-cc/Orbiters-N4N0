@@ -134,6 +134,45 @@ impl ResolveError {
     }
 }
 
+/// Words of yt-dlp's own messages: of a line no kind is known for, only these are said ([`Reason`]). None is a name or a title's alone.
+#[rustfmt::skip]
+const MESSAGE_WORDS: [&str; 62] = [
+    "errno", "traceback", "unexpected", "failed", "unable", "cannot", "invalid", "missing", "unsupported", "refused", "denied", "expired",
+    "login", "password", "cookies", "token", "account", "sign", "captcha", "blocked", "forbidden", "unavailable", "removed", "terminated",
+    "copyright", "drm", "protected", "payment", "purchase", "rental", "live", "stream", "ended", "offline", "processing", "playlist", "empty",
+    "webpage", "player", "response", "signature", "nsig", "challenge", "solver", "javascript", "runtime", "deno", "plugin", "extractor",
+    "ffmpeg", "proxy", "ssl", "certificate", "handshake", "permission", "directory", "disk", "space", "memory", "cache", "assertion", "keyerror",
+];
+
+/// Why no stream was found, for the log: its kind and, for one with no kind of its own, which of yt-dlp's words its line has and its error
+/// number. Never the line, which may have the title, the address or the id.
+struct Reason<'a>(&'a ResolveError);
+
+impl std::fmt::Display for Reason<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.kind())?;
+        let ResolveError::Other(line) = self.0 else { return Ok(()) };
+        let line = line.to_ascii_lowercase();
+        if self.0.kind() == "other" {
+            let said: Vec<&str> = line.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+            MESSAGE_WORDS.iter().filter(|w| said.contains(w)).try_for_each(|w| write!(f, " {w}"))?;
+        }
+        for before in ["http error ", "errno ", "exit code "] {
+            let number = line.split_once(before).map(|(_, after)| after.chars().take_while(char::is_ascii_digit).take(5).collect::<String>());
+            if let Some(number) = number.filter(|n| !n.is_empty()) {
+                write!(f, ", {before}{number}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl orbiters_core::app_log::Plain for Reason<'_> {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
 /// Whether `id` is a YouTube video id (11 characters of `[A-Za-z0-9_-]`).
 pub fn is_video_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -435,7 +474,7 @@ fn cached(cache: &Cache, video_id: &str, fresh: bool, run: impl FnOnce() -> Resu
     let result = run();
     match &result {
         Err(e) => {
-            let reason = orbiters_core::app_log::Word(e.kind());
+            let reason = Reason(e);
             if e.expected_video_state() || matches!(e, ResolveError::Tools(why) if why == super::tools::STOPPED) {
                 log_info!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)
             } else {
@@ -871,5 +910,9 @@ mod tests {
             assert!(!line.contains('…') && line.contains(want), "redacted line: {line}");
             assert!(!line.contains("aqz-KE-bpKQ") && !line.contains("https://"), "leaked secret: {line}");
         }
+        // 59614: "other" says which of yt-dlp's words the line had, and its number; nothing else of the line.
+        let other = ResolveError::Other("ERROR: [youtube] aqz-KE-bpKQ: My Holiday Film: Signature solver failed: [Errno 28] https://youtube.com/watch?v=aqz-KE-bpKQ".into());
+        let line = SITE.words(&[("reason", Reason(&other).plain())]);
+        assert!(line.ends_with("no stream (other errno failed signature solver, errno 28)"), "{line}");
     }
 }

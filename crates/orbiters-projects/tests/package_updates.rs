@@ -69,6 +69,10 @@ struct Server {
     base: String,
     /// A file answered as not found from then on.
     missing: Arc<std::sync::Mutex<Option<String>>>,
+    /// A file asked for and never answered.
+    silent: Arc<std::sync::Mutex<Option<String>>>,
+    /// The files asked for.
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -101,7 +105,10 @@ fn serve(listings: Vec<(&'static str, &'static str, Vec<(&'static str, &'static 
     let stopped = stop.clone();
     let missing: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
     let gone = missing.clone();
+    let (silent, asked): (Arc<std::sync::Mutex<Option<String>>>, Arc<std::sync::Mutex<Vec<String>>>) = Default::default();
+    let (unanswered, noted) = (silent.clone(), asked.clone());
     let worker = std::thread::spawn(move || {
+        let mut kept_waiting = vec![];
         while !stopped.load(Ordering::Relaxed) {
             let (mut stream, _) = match listener.accept() {
                 Ok(v) => v,
@@ -124,6 +131,11 @@ fn serve(listings: Vec<(&'static str, &'static str, Vec<(&'static str, &'static 
             }
             let request = String::from_utf8_lossy(&data);
             let path = request.split_whitespace().nth(1).unwrap_or_default().to_string();
+            noted.lock().unwrap().push(path.clone());
+            if unanswered.lock().unwrap().as_ref() == Some(&path) {
+                kept_waiting.push(stream);
+                continue;
+            }
             let (status, body) = match files.get(&path).filter(|_| gone.lock().unwrap().as_ref() != Some(&path)) {
                 Some(b) => ("200 OK", b.clone()),
                 None => ("404 Not Found", vec![]),
@@ -135,7 +147,7 @@ fn serve(listings: Vec<(&'static str, &'static str, Vec<(&'static str, &'static 
             let _ = stream.shutdown(std::net::Shutdown::Write);
         }
     });
-    Server { base, missing, stop, worker: Some(worker) }
+    Server { base, missing, silent, asked, stop, worker: Some(worker) }
 }
 
 fn vcc(root: &Path) {
@@ -669,7 +681,7 @@ fn kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_
         *server.missing.lock().unwrap() = Some("/zip/test.gone/1.0.1.zip".into());
         let manifest = std::fs::read(broken.join("Packages/vpm-manifest.json")).unwrap();
 
-        let done = orbiters_projects::keep::round(root.path(), &kept, &journal, &in_unity).await;
+        let done = orbiters_projects::keep::round(root.path(), &kept, &journal, &in_unity, &Default::default()).await;
         assert_eq!(done.iter().map(|d| (d.name.as_str(), d.failed.is_some())).collect::<Vec<_>>(), [("Broken", true), ("Alpha", false)], "{done:?}");
         // Why is said from the server's own answer.
         assert_eq!(done[0].reason, Some(orbiters_projects::keep_why::Why::Refused { site: Some("127.0.0.1".into()), status: 404 }), "{done:?}");
@@ -693,7 +705,7 @@ fn kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_
         assert_eq!(installed(&open, "test.toolkit").as_deref(), Some("0.4.10"));
 
         // The next round: nothing left in Alpha, the failure not tried again, and the project closed meanwhile is updated.
-        let done = orbiters_projects::keep::round(root.path(), &kept, &journal, &|_: &Path| false).await;
+        let done = orbiters_projects::keep::round(root.path(), &kept, &journal, &|_: &Path| false, &Default::default()).await;
         assert_eq!(done.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Open"], "{done:?}");
         assert_eq!(installed(&open, "test.toolkit").as_deref(), Some("0.4.11"));
         let noted = orbiters_projects::keep::journal_from(&journal);
@@ -702,7 +714,7 @@ fn kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_
 
         // Unity opened on it right as its change begins: refused with nothing changed.
         let unity = |_: &Path| true;
-        let e = vpm::change_while_closed(root.path(), &broken, vpm::Change::Plan { install: vec![("test.toolkit".into(), "0.4.11".into())], remove: vec![], prerelease: false }, &unity).await.unwrap_err();
+        let e = vpm::change_while_closed(root.path(), &broken, vpm::Change::Plan { install: vec![("test.toolkit".into(), "0.4.11".into())], remove: vec![], prerelease: false }, &unity, &Default::default()).await.unwrap_err();
         assert!(e.is::<vpm::OpenInUnity>(), "{e:#}");
         assert_eq!(installed(&broken, "test.toolkit").as_deref(), Some("0.4.10"));
 
@@ -712,16 +724,65 @@ fn kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_
         let kept = &kept[..1];
         let no_answer = Some(orbiters_projects::keep_why::Why::NoAnswer { site: Some("127.0.0.1".into()) });
         let closed = |_: &Path| false;
-        let done = orbiters_projects::keep::round(root.path(), kept, &journal, &closed).await;
+        let done = orbiters_projects::keep::round(root.path(), kept, &journal, &closed, &Default::default()).await;
         assert_eq!((done[0].reason.clone(), done[0].again), (no_answer.clone(), false), "{done:?}");
         assert!(done[0].why().unwrap().contains("Nothing was changed") && done[0].why().unwrap().contains("within the hour"), "{done:?}");
         assert_eq!(installed(&broken, "test.toolkit").as_deref(), Some("0.4.10"));
-        assert!(orbiters_projects::keep::round(root.path(), kept, &journal, &closed).await.is_empty());
+        assert!(orbiters_projects::keep::round(root.path(), kept, &journal, &closed, &Default::default()).await.is_empty());
         let mut earlier = orbiters_projects::keep::journal_from(&journal);
         earlier.projects.values_mut().for_each(|d| d.at -= 20 * 60);
         std::fs::write(&journal, serde_json::to_vec(&earlier).unwrap()).unwrap();
-        let done = orbiters_projects::keep::round(root.path(), kept, &journal, &closed).await;
+        let done = orbiters_projects::keep::round(root.path(), kept, &journal, &closed, &Default::default()).await;
         assert_eq!((done[0].reason.clone(), done[0].again), (no_answer, true), "{done:?}");
+    });
+}
+
+/// 59693: the app quits while a kept project's updates are downloaded from a site that keeps it waiting. Told to stop, the round leaves
+/// at once, the project is as it was to the byte with nothing left beside it, and the next round makes the update.
+#[test]
+fn a_round_told_to_stop_leaves_at_once_with_the_project_whole() {
+    let none = json!({});
+    let server = serve(vec![("index.json", "test.repo", vec![("test.toolkit", "0.4.10", none.clone()), ("test.toolkit", "0.4.11", none.clone())])]);
+    let (root, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, journal) = (dir.path().join("Alpha"), dir.path().join("done.json"));
+    project(&a);
+    vcc(root.path());
+    let kept = [(a.clone(), "Alpha".to_string())];
+    let closed = |_: &Path| false;
+    orbiters_projects::runtime().unwrap().block_on(async {
+        vpm::add_repo(root.path(), &format!("{}/index.json", server.base), Default::default()).await.unwrap();
+        install(root.path(), &a, &[("test.toolkit", "0.4.10")]).await.unwrap();
+        std::fs::write(a.join("Packages/test.toolkit/mine.txt"), "mine").unwrap();
+        let manifest = std::fs::read(a.join("Packages/vpm-manifest.json")).unwrap();
+        *server.silent.lock().unwrap() = Some("/zip/test.toolkit/0.4.11.zip".into());
+
+        let stop = orbiters_projects::keep::Stop::default();
+        let told = {
+            let (stop, asked) = (stop.clone(), server.asked.clone());
+            std::thread::spawn(move || {
+                let began = std::time::Instant::now();
+                while !asked.lock().unwrap().iter().any(|p| p.ends_with("0.4.11.zip")) {
+                    assert!(began.elapsed() < std::time::Duration::from_secs(20), "it downloads");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let told = std::time::Instant::now();
+                stop.safe();
+                told.elapsed()
+            })
+        };
+        let done = orbiters_projects::keep::round(root.path(), &kept, &journal, &closed, &stop).await;
+        let took = told.join().unwrap();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        assert!(done.is_empty() && !journal.exists(), "no failed update: {done:?}");
+        assert_eq!(std::fs::read(a.join("Packages/vpm-manifest.json")).unwrap(), manifest);
+        assert_eq!(std::fs::read_to_string(a.join("Packages/test.toolkit/mine.txt")).unwrap(), "mine");
+        let beside: Vec<_> = std::fs::read_dir(&a).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(".orbiters")).collect();
+        assert!(beside.is_empty(), "{beside:?}");
+
+        *server.silent.lock().unwrap() = None;
+        let done = orbiters_projects::keep::round(root.path(), &kept, &journal, &closed, &Default::default()).await;
+        assert!(done.len() == 1 && done[0].failed.is_none(), "{done:?}");
+        assert_eq!(installed(&a, "test.toolkit").as_deref(), Some("0.4.11"));
     });
 }
 

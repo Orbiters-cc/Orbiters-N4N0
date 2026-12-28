@@ -70,7 +70,7 @@ impl Feed {
     }
 }
 
-fn unix(iso: Option<&str>) -> Option<i64> {
+pub(crate) fn unix(iso: Option<&str>) -> Option<i64> {
     OffsetDateTime::parse(iso?, &Rfc3339).ok().map(OffsetDateTime::unix_timestamp)
 }
 

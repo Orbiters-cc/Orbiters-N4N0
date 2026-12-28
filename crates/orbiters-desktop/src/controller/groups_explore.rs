@@ -56,7 +56,7 @@ fn said(user: &str) -> CrawlNow {
 }
 
 /// Why a read that is not this friend's own fault stopped the crawl.
-fn pause_of(f: Failure) -> Pause {
+pub(super) fn pause_of(f: Failure) -> Pause {
     match f {
         Failure::Api(GroupFailure::RateLimited(_)) => Pause::RateLimited,
         Failure::Api(GroupFailure::Unavailable) => Pause::Unavailable,
@@ -90,7 +90,7 @@ struct Crawl {
 }
 
 /// What the account's history says (time with each person, time in each group), read only.
-fn history(user: &str) -> (HashMap<String, i64>, HashMap<String, i64>) {
+pub(super) fn history(user: &str) -> (HashMap<String, i64>, HashMap<String, i64>) {
     match orbiters_core::history_store::open_reader(&orbiters_core::history_store::file(user)) {
         Some(conn) => {
             let (together, visits) = gx::read_history(&conn);
@@ -311,8 +311,12 @@ impl Controller {
     pub(super) fn explore_group(&self, scope: &Scope, group: &str) -> Result<Found, Failure> {
         let found = self.groups_read(scope, "explored group", |c| c.explore_group(group))?; // i18n: not shown (the log)
         if let Some(account) = scope.account().filter(|_| scope.keeps()) {
-            let change = Change::put(kind::SEEN_GROUP, group, now(), "a group", &found.seen()); // i18n: not shown (a record's words)
-            self.kept_with(&account, |s| s.write(&change.into_iter().collect::<Vec<_>>()));
+            self.kept_with(&account, |s| {
+                // (Its page does not say when it posted last; the lists do.)
+                let last_post = s.get::<Seen>(kind::SEEN_GROUP, group).and_then(|r| r.value.last_post);
+                let change = Change::put(kind::SEEN_GROUP, group, now(), "a group", &Seen { last_post, ..found.seen() }); // i18n: not shown (a record's words)
+                s.write(&change.into_iter().collect::<Vec<_>>())
+            });
         }
         Ok(found)
     }

@@ -195,6 +195,7 @@ pub const T_SHIRT: &str = "\u{E670}";
 pub const UPLOAD_SIMPLE: &str = "\u{E4C0}";
 pub const USER: &str = "\u{E4C2}";
 pub const USERS: &str = "\u{E4D6}";
+pub const GRAPH: &str = "\u{EB58}";
 pub const USERS_THREE: &str = "\u{E68E}";
 pub const USER_CIRCLE: &str = "\u{E4C4}";
 pub const USER_MINUS: &str = "\u{E4CE}";

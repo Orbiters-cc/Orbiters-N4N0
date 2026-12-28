@@ -91,6 +91,9 @@ pub struct GroupCard {
     /// Its name and pictures were read (a hidden membership's are read when its card comes into view, Major 7).
     #[serde(default)]
     pub named: bool,
+    /// When it posted last (Unix seconds; 0: never), where a list of memberships says.
+    #[serde(default)]
+    pub last_post: Option<i64>,
 }
 
 impl GroupCard {

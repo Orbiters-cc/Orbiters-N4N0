@@ -45,6 +45,7 @@ pub const ALLOWED: &[Rule] = &[
     read("/favorites", "favorites"),
     read("/users/:id", "users"),
     read("/users/:id/mutuals", "users"),
+    read("/users/:id/mutuals/friends", "users"),
     read("/profile/:id", "users"),
     // Worlds, instances and avatars.
     read("/worlds", "worlds"),
@@ -137,7 +138,7 @@ const OF_THE_ACCOUNT: &[&str] = &[
     "id", "displayName", "pronouns", "bio", "bioLinks", "tags", "languages", "badges", "note", "date_joined", "hasVrcPlus",
     "status", "statusDescription", "statusHistory", "state", "location", "platform", "last_platform", "last_activity", "last_login",
     "iconUrl", "userIcon", "profilePicOverride", "profilePicOverrideThumbnail", "currentAvatar", "currentAvatarImageUrl", "currentAvatarThumbnailImageUrl", "imageUrl",
-    "bannerUrl", "bannerType", "bannerColor", "bannerCustomUrl", "iconFrame", "nameplateEffect",
+    "hasSharedConnectionsOptOut", "bannerUrl", "bannerType", "bannerColor", "bannerCustomUrl", "iconFrame", "nameplateEffect",
     "friends", "onlineFriends", "activeFriends", "offlineFriends",
 ];
 

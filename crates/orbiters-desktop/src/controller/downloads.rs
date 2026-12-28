@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 pub const UPDATE: &str = "app-update"; // i18n: not shown
 /// What runs VRChat on a Mac, and VRChat by it.
 pub const ENGINE: &str = "vrchat-engine"; // i18n: not shown
+/// VR's parts on a Mac.
+pub const MAC_VR: &str = "mac-vr"; // i18n: not shown
 /// VRCVideoCacher from its publisher.
 pub const VIDEO_CACHER: &str = "video-cacher"; // i18n: not shown
 

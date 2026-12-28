@@ -14,7 +14,8 @@ pub struct Here {
     pub vrchat_runs: bool,
     /// Home starts VRChat (Play, and everything that starts it to go somewhere).
     pub starts_vrchat: bool,
-    /// VRChat can be played in VR on this computer: the Play buttons are two.
+    /// VRChat can be played in VR on this computer, through SteamVR: the Play buttons are two. By the build alone: a
+    /// Mac's engine may play it too ([`crate::mac_vr::MacVr::plays`]).
     pub play_vr: bool,
     /// VRChats run side by side, each on its own profile.
     pub several_games: bool,

@@ -28,6 +28,7 @@ pub(super) struct Game {
     pub pid: u32,
     pub birth: (u64, u32),
     pub profile: u32,
+    pub vr: bool,
 }
 
 /// What the controller keeps of it for others.

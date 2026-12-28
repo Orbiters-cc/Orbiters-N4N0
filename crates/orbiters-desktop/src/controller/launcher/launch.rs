@@ -1220,8 +1220,11 @@ impl Controller {
     /// A Mac: VRChat started on `profile` by the engine itself; or, where it cannot be, Obelisk opened for the person to
     /// press Play in (no profile then), the destination waiting for the game.
     /// `started` is the start's lock, held by [`Self::launcher_play`].
-    pub(super) fn launcher_play_by_hand(self: &Shared, machine: &dyn Machine, errand: Errand, started: &mut Option<Instant>, ready: Option<EngineStatus>) -> Notice {
+    pub(super) fn launcher_play_by_hand(self: &Shared, machine: &dyn Machine, mut errand: Errand, started: &mut Option<Instant>, ready: Option<EngineStatus>) -> Notice {
         let direct = machine.direct();
+        // In the headset only where the engine does that and the person turned it on; asked for without (a kept setting, another computer's), it is a desktop start.
+        errand.mode = if direct && self.launcher_mac_vr() { errand.mode } else { LaunchMode::Desktop };
+        let mode = errand.mode;
         let profile = errand.profile.unwrap_or(0);
         let destination = errand.destination.clone();
         let account = errand.account.clone();
@@ -1235,7 +1238,12 @@ impl Controller {
         let args = if direct {
             let settings = self.view().settings.launch.clone();
             let there = destination.as_ref().filter(|_| way == Way::Direct).map(|p| (p.world_id.as_str(), p.instance_id.as_str()));
-            orbiters_core::obelisk::game_arguments(orbiters_core::vrchat_launch::arguments_on(LaunchMode::Desktop, &settings, Vec::new(), profile, there))
+            let asked = orbiters_core::vrchat_launch::arguments_on(mode, &settings, Vec::new(), profile, there);
+            machine.set_render_percent(settings.mac_render_percent);
+            match mode {
+                LaunchMode::Vr => orbiters_core::mac_vr::game_arguments(asked),
+                LaunchMode::Desktop => orbiters_core::obelisk::game_arguments_after(asked, machine.saved_window(), machine.as_mac().and_then(MacMachine::whole_screen)),
+            }
         } else {
             Vec::new()
         };
@@ -1299,7 +1307,11 @@ impl Controller {
                 *started = Some(Instant::now());
                 // The programs the person starts with VRChat, as on a PC. (Obelisk's own window opened for a start by hand starts none.)
                 if direct {
+                    // (In the headset too: a Mac's list has one switch for both.)
                     crate::vr_start::after_start(self, true);
+                    if self.view().settings.launch.last_mode != mode {
+                        self.update_settings(|s| s.launch.last_mode = mode);
+                    }
                 }
                 // A game the person starts by hand takes its destination as an invite once it is up.
                 if way == Way::AfterProof {
@@ -1307,7 +1319,7 @@ impl Controller {
                 } else {
                     self.launcher.locked().pending = (!direct && destination.is_some()).then(|| Pending { errand: errand.clone(), since: Instant::now(), proof: false, before: Vec::new(), launch: None, seen: None });
                 }
-                self.publish_machine(|m| if direct { starting_on(m, profile, LaunchMode::Desktop) } else { m.game = Game::Starting(LaunchMode::Desktop) });
+                self.publish_machine(|m| if direct { starting_on(m, profile, mode) } else { m.game = Game::Starting(LaunchMode::Desktop) });
                 Notice::Sent { to: destination.map(|p| p.world_id).unwrap_or_default(), action: SentKind::Launch }
             }
             Err(words) => Notice::Error(tr!("VRChat could not be started: {reason}", reason = words)),

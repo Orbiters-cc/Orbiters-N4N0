@@ -484,6 +484,7 @@ fn a_computer_of_another_account_gets_no_avatar() {
         playing: Arc::new(|| false),
         busy: Arc::new(|| false),
         shelf: Arc::new(Shelf::default()),
+        worn: Arc::new(|| None),
         wake: Arc::new(|| ()),
         free: Arc::new(|_| Some(1 << 40)),
     });

@@ -866,11 +866,11 @@ impl Actor {
                 view.settings.devices.sync && view.settings.devices.share_projects && active()
             }), Arc::new(move || game.copies_wait()));
             let (avatar_ctl, avatars_on, game) = (self.ctl.clone(), current.clone(), self.ctl.clone());
-            let (shown, link, active) = (self.ctl.clone(), direct.avatars.clone(), current.clone());
+            let (shown, link, active, worn) = (self.ctl.clone(), direct.avatars.clone(), current.clone(), self.ctl.clone());
             direct.avatars_turn(view.settings.devices.sync && view.settings.devices.share_projects, verified, Arc::new(move || {
                 let view = avatar_ctl.view();
                 view.settings.devices.sync && view.settings.devices.share_projects && avatars_on()
-            }), Arc::new(move || game.copies_wait()), Arc::new(move || {
+            }), Arc::new(move || game.copies_wait()), Arc::new(move || crate::parts::public_avatars::worn_now(&worn.view()).map(str::to_string)), Arc::new(move || {
                 // Straight into the view, as a 3D view's: the actor may be waiting for Orbiters.
                 if active() {
                     shown.devices_avatar_shown(generation, &link)

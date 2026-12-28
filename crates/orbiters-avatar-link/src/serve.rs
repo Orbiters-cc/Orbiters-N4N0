@@ -134,6 +134,22 @@ impl Service {
         std::thread::sleep(wait);
     }
 
+    /// The avatar worn is packed before the other computer asks: once it is worn, and when its project was saved since. `last`: what was
+    /// looked at, and when. Not in a game, and not while no other computer is there.
+    pub(crate) fn ahead(&self, last: &mut Option<(String, Instant)>, every: Duration) {
+        if !self.active() || (self.host.playing)() || !self.peers.locked().clone().into_iter().any(|d| self.direct(d)) {
+            return;
+        }
+        let Some(worn) = (self.host.worn)().filter(|a| is_avatar(a)) else { return };
+        if last.as_ref().is_some_and(|(a, at)| *a == worn && at.elapsed() < every) {
+            return;
+        }
+        if self.host.shelf.find(&worn, false).is_some_and(|f| !f.current) {
+            self.host.shelf.make(&worn);
+        }
+        *last = Some((worn, Instant::now()));
+    }
+
     /// The game is over: what was asked for meanwhile is packed, if it is not or no longer as it was.
     pub(crate) fn after_the_game(&self) {
         if self.after.locked().is_empty() || !self.active() || (self.host.playing)() {

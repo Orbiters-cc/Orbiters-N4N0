@@ -18,6 +18,9 @@ const LOOKS: Duration = Duration::from_secs(30);
 /// While it is packed there, or no other computer can be reached.
 const SOON: Duration = Duration::from_millis(500);
 const NOBODY: Duration = Duration::from_secs(5);
+/// How often the avatar worn is looked at while Home here wants none, and whether its project was saved since.
+const WORN: Duration = Duration::from_secs(10);
+const SAVED: Duration = Duration::from_secs(300);
 /// The most the whole of it may take, packing there and coming here each.
 const PATIENCE: Duration = Duration::from_secs(180);
 /// Nothing at all came for this long.
@@ -70,6 +73,7 @@ impl Service {
         let mut wanted: Option<String> = None;
         let mut next = Instant::now();
         let mut since = Instant::now();
+        let mut ahead = None;
         while !self.stop.load(Ordering::Acquire) {
             let Some(shared) = self.shared.upgrade() else { return };
             let want = shared.wanted();
@@ -93,8 +97,9 @@ impl Service {
             if self.now.swap(false, Ordering::AcqRel) {
                 (next, since) = (Instant::now(), Instant::now());
             }
+            self.ahead(&mut ahead, SAVED);
             let Some(avatar) = &wanted else {
-                thread::park_timeout(Duration::from_secs(60));
+                thread::park_timeout(WORN);
                 continue;
             };
             let wait = next.saturating_duration_since(Instant::now());

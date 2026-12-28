@@ -53,6 +53,7 @@ struct Side {
     busy: Arc<AtomicBool>,
     current: Arc<AtomicBool>,
     room: Arc<AtomicU64>,
+    worn: Arc<Mutex<Option<String>>>,
     dir: tempfile::TempDir,
 }
 
@@ -99,7 +100,7 @@ fn side(board: &Arc<MemoryBoard>, me: u8, other: u8, handlers: impl FnOnce(&Exch
     )
     .unwrap();
     let on = |v: bool| Arc::new(AtomicBool::new(v));
-    Side { ex, bg: Arc::new(bg), shelf: Arc::default(), playing: on(false), busy: on(false), current: on(true), room: Arc::new(AtomicU64::new(1 << 40)), dir }
+    Side { ex, bg: Arc::new(bg), shelf: Arc::default(), playing: on(false), busy: on(false), current: on(true), room: Arc::new(AtomicU64::new(1 << 40)), worn: Arc::default(), dir }
 }
 
 impl Side {
@@ -108,13 +109,14 @@ impl Side {
             let b = b.clone();
             Arc::new(move || b.load(Ordering::SeqCst))
         };
-        let room = self.room.clone();
+        let (room, worn) = (self.room.clone(), self.worn.clone());
         self.ex.turn(&self.bg, peers, Some(Instant::now() + Duration::from_secs(3600)), || Host {
             coming: self.dir.path().join("coming"),
             current: says(&self.current),
             playing: says(&self.playing),
             busy: says(&self.busy),
             shelf: self.shelf.clone(),
+            worn: Arc::new(move || worn.locked().clone()),
             wake: Arc::new(|| ()),
             free: Arc::new(move |_| Some(room.load(Ordering::SeqCst))),
         });
@@ -177,6 +179,46 @@ fn joined(a: &Side, b: &Side) {
     b.turn(vec![a.bg.id()]);
     a.connect(b.bg.id());
     b.connect(a.bg.id());
+}
+
+/// The avatar worn is packed before anybody asks: not in a game, not with no other computer there, once as it is, again when it was saved
+/// since. One no project here has is not.
+#[test]
+fn the_avatar_worn_is_packed_ahead() {
+    let board = MemoryBoard::new();
+    let a = side(&board, 11, 12, |ex| ex.handlers(Handlers::new()));
+    let b = side(&board, 12, 11, |ex| ex.handlers(Handlers::new()));
+    *a.shelf.found.locked() = Some(Found { saved: 5, ..Default::default() });
+    a.playing.store(true, Ordering::SeqCst);
+    let made = || a.shelf.made.load(Ordering::SeqCst);
+    let (long, mut last) = (Duration::from_secs(3600), None);
+    joined(&a, &b);
+    let s = a.line();
+    // (Worn only now: the link's own thread has looked already.)
+    *a.worn.locked() = Some(AVATAR_ID.into());
+    s.ahead(&mut last, long);
+    assert_eq!((made(), a.shelf.loud.load(Ordering::SeqCst)), (0, 0), "a game");
+    let alone = std::mem::take(&mut *s.peers.locked());
+    a.playing.store(false, Ordering::SeqCst);
+    s.ahead(&mut last, long);
+    assert_eq!(made(), 0, "nobody there");
+    *s.peers.locked() = alone;
+    // (That thread may look as well.)
+    let mine = |last: &mut Option<(String, Instant)>, every| {
+        let before = a.shelf.loud.load(Ordering::SeqCst);
+        s.ahead(last, every);
+        a.shelf.loud.load(Ordering::SeqCst) > before
+    };
+    assert!(mine(&mut last, long) && made() >= 1);
+    assert!(!mine(&mut last, long), "once");
+    a.shelf.found.locked().as_mut().unwrap().current = true;
+    let before = made();
+    assert!(mine(&mut last, Duration::ZERO) && made() == before, "as it is packed");
+    a.shelf.found.locked().as_mut().unwrap().current = false;
+    assert!(mine(&mut last, Duration::ZERO) && made() > before, "saved since");
+    let before = made();
+    *a.worn.locked() = Some("avtr_of-somebody".into());
+    assert!(mine(&mut last, long) && made() == before);
 }
 
 /// Bytes that look like nothing in particular.

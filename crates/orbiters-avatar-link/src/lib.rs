@@ -63,6 +63,8 @@ pub struct Host {
     /// Something else of the link is on its way to another computer.
     pub busy: Says,
     pub shelf: Arc<dyn Shelf>,
+    /// The avatar worn now: packed before anybody asks.
+    pub worn: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     /// The snapshot changed.
     pub wake: Arc<dyn Fn() + Send + Sync>,
     pub free: FreeSpace,

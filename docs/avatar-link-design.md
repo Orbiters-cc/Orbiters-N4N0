@@ -53,6 +53,11 @@ pictures 135 and the sharp ones 1,641; packed in 125 ms, the model alone 51 ms; 
 
 Packing took 0.08 s more in each. The reading process needed up to 572 MB of memory.
 
+The same program on Windows 11, Defender's real-time protection on: with the database 0.93, 0.89 and 0.89 s, without it 1.28 and
+1.26 s, read before 0.02 s; packing 0.16 to 0.18 s, 3,068 KB. **These are not cold numbers:** the files had been written minutes before and
+were most likely still in memory. Against the Mac's warm ones that is about twice as long with the database and one and a half times
+without; other programs were being built on that computer, and the cause was not looked at. It speaks for packing ahead there.
+
 - *The project* is made up: 15,915 assets with their `.meta` files in 12 roots, a scene of 4,000 other objects (1.6 MB), a prefab, a
   binary FBX of 26 MB (126,000 triangles in 9 meshes, 238 shapes of which 35 are used, 154 bones), 21 pictures of 2048 and 4096
   (209 MB), 9 materials, an FX controller of 2.3 MB with 60 clips, 20 PhysBones, a 40 MB `SourceAssetDB`. The avatar came
@@ -60,7 +65,7 @@ Packing took 0.08 s more in each. The reading process needed up to 572 MB of mem
 - *Cold:* every file's pages were dropped, and none of about 280,000 was left in memory (`mincore`); then 477,783 other files were
   looked at, more than the system remembers (251,499), so the project's names were forgotten too. The bytes the process
   itself read from the disk agree. Not proven cold: the file system's own tables, and the drive's cache.
-- *Not measured:* Windows and its virus scanner, a hard disk, models read from Unity's `Library/Artifacts`. A hard disk would take about
+- *Not measured:* a true cold read on Windows, a hard disk, models read from Unity's `Library/Artifacts`. A hard disk would take about
   3 s with the database, and a minute or more without it (C, from 272 MB at 120 MB/s and one seek a `.meta` file).
 
 ## 1. The format
@@ -205,11 +210,11 @@ Unity's files on an SSD, and up to minutes on a hard disk that holds a project U
 
 | Where | What | How much | When it goes |
 |---|---|---|---|
-| Source | `<cache>/characters/packed/<avatar>.n4a` | with the other: 256 MB | least recently used first |
-| Receiver | `<cache>/characters/elsewhere/<avatar>.n4a` | the same 256 MB | least recently used, 60 days unseen, computer removed from "My devices", sharing or sync switched off here |
-| Receiver, on its way | `<cache>/characters/coming/<version>/` | one avatar, at most 128 MB | when done, refused, another avatar is worn, or the service starts |
+| Source | `<cache>/avatar-link/packed/<avatar>.n4a` | with the other: 256 MB | least recently used first |
+| Receiver | `<cache>/avatar-link/elsewhere/<avatar>.n4a` | the same 256 MB | least recently used, 60 days unseen, computer removed from "My devices", sharing or sync switched off here |
+| Receiver, on its way | `<cache>/avatar-link/coming/<hash of the avatar's id>/` | one avatar, at most 128 MB | when done, refused, another avatar is worn, or the service starts |
 
-- About 3 MB for the avatar above, so some 80 avatars (C). File names are hashes made here, never a name from the link.
+- About 3 MB for the avatar above, so some 80 avatars (C). File names are made here, of the avatar's id once it is one or of hashes, never a name from the link.
 - A kept avatar is shown when the other computer is off, and stays when its project is gone there (question 2).
 - Both folders go in the cleaner (`controller/cleanable.rs`), in the row of small 3D pictures.
 - The local `.orb` cache stays as it is in v1. It can take this format later; changing both at once risks what works.
@@ -255,6 +260,14 @@ What a person sees. One line, where Home already says "Getting it ready for Home
 | Broken, too large, stopped too often | "It couldn't be brought from {computer}. Try again" (a button) |
 | Nobody has it, or that computer is away and nothing is kept | as today: "No Unity project here has it. Choose one…" |
 | Sharp pictures missing | nothing; the softer avatar stays and the rest is asked for again |
+
+As built (`home_character/elsewhere.rs`): Home says every 20 s which avatar it wants, while it shows and no project here has it. Nothing
+is said for the first three seconds unless the link has an answer. While it comes, its picture stands in its place, as while one of this
+computer's is read; the other lines are beside its name only. An avatar that stands there sharp is not replaced by a soft newer one: it
+waits for all of that. A kept file that turns out to be no avatar is deleted, and comes again.
+
+**Packing ahead**, as built (`Service::ahead`): every ten seconds the service looks whether another avatar is worn, and every five minutes
+whether its project was saved since; only outside games, with sharing on, and with another computer directly reached.
 
 A failure while an avatar is shown never takes it away. While a game runs here, Home rests as a picture as today and nothing is asked.
 

@@ -403,7 +403,8 @@ impl AccountLink {
 
     /// The avatar worn, both ways: another computer's Home asks for one of this computer's projects, this one's for one of theirs. `shown`: what
     /// there is to say of the one asked for changed.
-    pub fn avatars_turn(&mut self, on: bool, verified: Option<Instant>, current: crate::device_pictures::Current, playing: crate::device_pictures::Current, shown: Arc<dyn Fn() + Send + Sync>) {
+    /// `worn`: the avatar worn now.
+    pub fn avatars_turn(&mut self, on: bool, verified: Option<Instant>, current: crate::device_pictures::Current, playing: crate::device_pictures::Current, worn: Arc<dyn Fn() -> Option<String> + Send + Sync>, shown: Arc<dyn Fn() + Send + Sync>) {
         let peers = self.roster.approved();
         if on && verified.is_some() && self.avatars_of.as_ref() != Some(&peers) {
             // What a computer gave that is no longer the person's goes.
@@ -434,6 +435,7 @@ impl AccountLink {
                 playing,
                 busy: Arc::new(move || link.upgrade().is_some_and(|l| l.sends_besides(orbiters_link::wire::AVATAR))),
                 shelf,
+                worn,
                 wake: shown,
                 free: Arc::new(orbiters_core::disk::free_space),
             }

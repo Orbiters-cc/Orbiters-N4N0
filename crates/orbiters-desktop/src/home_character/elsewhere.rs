@@ -168,7 +168,7 @@ fn part_of(f: &Mutex<File>, list: &List, i: usize) -> Option<Vec<u8>> {
 
 fn open(list: &List, avatar: &str, section: &(dyn Fn(usize) -> Option<Vec<u8>> + Sync), cancel: &AtomicBool) -> Result<Character, No> {
     if list.avatar != avatar {
-        return Err(No::Bad(anyhow::anyhow!("another avatar's")));
+        return Err(No::Bad(anyhow::anyhow!("another avatar's"))); // i18n: not shown (the log)
     }
     let began = Instant::now();
     let stop = || cancel.load(Ordering::Relaxed) || began.elapsed() > OPENS_FOR;

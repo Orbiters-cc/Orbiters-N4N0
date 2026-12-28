@@ -994,8 +994,9 @@ mod tests {
         let parts = host.parts().to_vec();
         let last = parts.last().unwrap().clone();
         assert!(parts.len() > 2 && parts.iter().all(|p| host.is_on(p)) && host.hidden().is_empty());
-        host.switch(Some(&last), false);
+        // (In this order only the last of the three kept is what is waited for below.)
         host.switch(Some(&parts[0]), false);
+        host.switch(Some(&last), false);
         host.switch(Some(&parts[0]), true);
         assert_eq!(host.hidden().iter().filter(|h| **h).count(), 1);
         assert!(host.hidden()[last.mesh] && parts.iter().filter(|p| p.name == last.name).count() == 2);

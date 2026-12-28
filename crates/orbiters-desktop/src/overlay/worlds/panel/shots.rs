@@ -629,6 +629,6 @@ pub fn render_b1210_world_search(out: &std::path::Path) -> anyhow::Result<()> {
     paint("04b-world-search-vr.png", &panel, true)?;
     // On a sheet that stands in the room the keys are a keyboard of their own (batch 1253): the page has its whole height.
     paint("04c-world-search-vr-sheet.png", &Panel { on_sheet: true, keys_apart: true, ..panel.clone() }, true)?;
-    paint("04d-world-comment-vr-sheet.png", &Panel { on_sheet: true, keys_apart: true, page: Page::Compose(Compose::Comment), selected: Some(entries[0].id), draft: "Lovely".into(), ..panel.clone() }, true)?;
+    paint("04d-world-comment-vr-sheet.png", &Panel { on_sheet: true, keys_apart: true, page: Page::Compose(Compose::Comment), selected: Some(entries[0].id), draft: "Lovely".into(), ..panel.clone() }, true)?; // i18n: not shown (a stand-in for what a person writes)
     Ok(())
 }

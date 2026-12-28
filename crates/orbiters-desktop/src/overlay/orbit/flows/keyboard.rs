@@ -193,7 +193,8 @@ impl Typist {
             });
             Hand { ray, part: None, busy: self.page_s[h] }
         });
-        let on = self.typed.aim(true, hands, |_| true);
+        // As `vr`: no hand is a keyboard's that is not there.
+        let on = if p.panels.keyboard_for().is_some() { self.typed.aim(true, hands, |_| true) } else { [false; 2] };
         for h in 0..2 {
             assert!(self.at[h].is_none() || p.panels.keyboard_for().is_none() || on[h] || self.page_s[h], "hand {h} is on {:?}", self.at[h]);
         }
@@ -387,6 +388,8 @@ fn on_a_hand_the_keys_are_the_page_s_and_in_the_room_they_stand_apart() {
             into.let_go_of_the_page(&mut p);
         }
         assert_eq!(into.text(&p).to_lowercase(), "kit", "{into:?}");
+        // (one person at a time: this one goes before the next comes)
+        drop(p);
         let mut p = into.open("kit");
         assert_eq!(into.page_key(&mut p, 'e'), None, "{into:?}: no keys on a page in the room");
     }

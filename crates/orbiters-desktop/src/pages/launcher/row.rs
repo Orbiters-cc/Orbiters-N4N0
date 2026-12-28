@@ -660,10 +660,7 @@ fn together(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str
     }
     let here = crate::controller::social::own_instance(cx.snap).is_some_and(|own| own == format!("{}:{}", place.world_id, place.instance_id));
     let tail = if here { orbiters_i18n::tr!("{n} with you", n = count) } else { orbiters_i18n::tr_n("{count} friend", "{count} friends", count as u64) };
-    let tail = Txt::new(tail, 11.5).weight(weight::SEMIBOLD).color(if here { theme::accent() } else { theme::fg_2() });
-    let tail_w = widgets::text_size(ui, &tail).x;
-    widgets::text(&p, pos2(right, y), Align2::RIGHT_CENTER, &tail);
-    right -= tail_w + 10.0;
+    let mut tail = Txt::new(tail, 11.5).weight(weight::SEMIBOLD).color(if here { theme::accent() } else { theme::fg_2() });
 
     let mut x = r.left() + 6.0;
     widgets::icon_fill(&p, pos2(x + 6.0, y), icons::USERS_THREE, 13.5, theme::accent());
@@ -673,6 +670,15 @@ fn together(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str
     let region_w = region.as_ref().map_or(0.0, |t| p.layout_job(t.job(f32::INFINITY)).size().x + 8.0);
     let ends = 20.0 + if region_w > 0.0 { region_w + 6.0 } else { 0.0 };
     let name = if place.world_name.is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
+    // Where the world's name would be cut, the number alone says how many they are.
+    let name_w = widgets::text_size(ui, &Txt::new(name.clone(), 12.5).weight(weight::SEMIBOLD)).x;
+    let mut tail_w = widgets::text_size(ui, &tail).x;
+    if !here && x + name_w + ends > right - tail_w - 10.0 {
+        tail = Txt::new(count.to_string(), 11.5).weight(weight::SEMIBOLD).color(theme::fg_2());
+        tail_w = widgets::text_size(ui, &tail).x;
+    }
+    widgets::text(&p, pos2(right, y), Align2::RIGHT_CENTER, &tail);
+    right -= tail_w + 10.0;
     let link = !place.world_id.is_empty();
     let resp = ui.interact(Rect::from_min_max(pos2(x - 22.0, r.top()), pos2(right, r.bottom())), id, if link { Sense::click() } else { Sense::hover() });
     let ink = if resp.hovered() && link { theme::accent() } else { theme::fg() };

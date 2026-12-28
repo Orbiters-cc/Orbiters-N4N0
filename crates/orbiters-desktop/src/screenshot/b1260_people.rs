@@ -60,7 +60,7 @@ fn bios() -> Bios {
 }
 
 fn scene(name: &'static str, snapshot: crate::state::Snapshot) -> Scenario {
-    let pointer = (name == "people-note-mark").then_some(pos2(1100.0, 480.0));
+    let pointer = (name == "people-note-mark").then_some(pos2(1100.0, 708.0));
     Scenario { name, page: Page::Home, snapshot, frames: 130, open_detail: false, toasts: vec![], pointer, scroll: 0.0, world: None, home: None, library: None }
 }
 
@@ -105,8 +105,8 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
         state.stand_in_shared(super::launcher::shared_visits());
     };
     match what {
-        "note" => crate::pages::friend_note::open(ctx, &usr(100), "Velvet Comet", "Met at the harbour meetup, plays the violin. Ask about the lighthouse world!", pos2(960.0, 420.0)),
-        "note-refused" => crate::pages::friend_note::stand_in_refused(ctx, &usr(100), "Velvet Comet", "Met at the harbour meetup", pos2(960.0, 420.0)),
+        "note" => crate::pages::friend_note::open(ctx, &usr(100), "Velvet Static", "Met at the harbour meetup, plays the violin. Ask about the lighthouse world!", pos2(960.0, 420.0)),
+        "note-refused" => crate::pages::friend_note::stand_in_refused(ctx, &usr(100), "Velvet Static", "Met at the harbour meetup", pos2(960.0, 420.0)),
         "profile" => profile(state, 100),
         "profile-add" | "world-person" => profile(state, 101),
         "visit" | "visit-alone" => {

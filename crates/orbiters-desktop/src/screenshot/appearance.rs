@@ -150,6 +150,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-bg-wool-stitches",
         // Batch 1260: scenes that answer the pointer, and the styles over a scene and over one's own picture.
         "appearance-bg-koi-pond",
+        // The settings of the desktop behind the window, before it opens again as such.
+        "appearance-bg-see-through",
         "appearance-custom-rain",
         "appearance-custom-default",
         "appearance-custom-filter-none",
@@ -182,6 +184,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-home-bg-koi-pond",
         "appearance-home-bg-rain-on-glass",
         "appearance-home-bg-dotted-nebula",
+        // Its picture is see-through too: what a system has behind it is not there.
+        "appearance-home-bg-see-through",
         "appearance-home-pixels-bg-koi-pond",
         "appearance-home-ascii-bg-ringed-giant",
         "appearance-home-pixels-bg-picture",

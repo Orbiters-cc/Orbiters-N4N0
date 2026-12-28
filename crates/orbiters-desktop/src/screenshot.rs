@@ -4092,6 +4092,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if let Some(part) = capture_part(sc.name) {
                 app.open_capture(part, t);
             }
+            if sc.name == "appearance-home-bg-see-through" {
+                crate::see_through::made();
+            }
             if sc.page == Page::Settings {
                 staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || b1235_quality::stage(&mut app, sc.name, t) || b1235_tools::stage(&mut app, sc.name, t) || b1236_other_tools::stage(&mut app, sc.name, t) || b1235_effects::stage(&mut app, sc.name, t) || b1237_calls::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
             }

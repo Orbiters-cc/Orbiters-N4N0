@@ -941,7 +941,7 @@ fn see_through_rows(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
             return;
         }
         let mut blur = f32::from(can.nearest(a.see_through.blur));
-        if widgets::slider(ui, "appearance-see-blur", &mut blur, (0.0, 100.0), 1.0, percent) {
+        if widgets::slider(ui, "appearance-see-blur", &mut blur, 0.0..=100.0, 1.0, percent) {
             a.see_through.blur = can.nearest(blur.round() as u8);
             changed = true;
         }
@@ -949,7 +949,7 @@ fn see_through_rows(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
     widgets::separator(ui);
     widgets::field(ui, tr(SEE_DARK), Some(tr(SEE_DARK_ABOUT)), 284.0, |ui| {
         let mut darkness = f32::from(a.see_through.darkness.min(100));
-        if widgets::slider(ui, "appearance-see-darkness", &mut darkness, (0.0, 100.0), 1.0, percent) {
+        if widgets::slider(ui, "appearance-see-darkness", &mut darkness, 0.0..=100.0, 1.0, percent) {
             a.see_through.darkness = darkness.round() as u8;
             changed = true;
         }

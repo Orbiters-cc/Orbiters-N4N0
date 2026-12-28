@@ -249,8 +249,8 @@ mod tests {
     fn a_window_opens_again_once_and_waits_for_its_work() {
         let any = Can { see_through: true, steps: &[] };
         let mut r = Reopening::default();
-        assert_eq!(r.step(10.0, true, any, false, false), (false, Some(SAID_FOR)));
-        assert_eq!(r.step(10.0 + SAID_FOR, true, any, false, true), (false, Some(1.0)), "busy");
+        assert_eq!(r.step(0.0, true, any, false, false), (false, Some(SAID_FOR)));
+        assert_eq!(r.step(SAID_FOR, true, any, false, true), (false, Some(1.0)), "busy");
         assert_eq!(r.step(20.0, true, any, false, false), (true, None));
         assert_eq!(r.step(20.0, true, any, true, false), (false, None), "made so already");
         assert_eq!(r.step(20.0, true, Can { see_through: false, ..any }, false, false), (false, None), "a system that cannot");

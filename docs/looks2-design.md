@@ -2,8 +2,10 @@
 
 Status on 2026-12-28: the styles, the six backgrounds, rain over one's own picture and their settings are built and tested.
 The two themes are built and tested (a frame costs 0.03 ms more of the processor in Pixel art, 0.02 in ASCII, none more in all; `--gpu-bench frametime
---appearance pixel-art`). Letters below 17 points keep the chosen font: the pixel font's C and O are one blot there. The see-through window is
-written, and not compiled yet.
+--appearance pixel-art`). Letters below 17 points keep the chosen font: the pixel font's C and O are one blot there. The see-through window
+is built and tested on a Mac without a look at it on a real desktop yet: the blur the window server draws, and the window that
+opens again by itself, still have to be seen (`--only appearance-home-bg-see-through` draws its pages, their ground see-through in
+the picture). Its Windows part is a stub, so See-through is not offered there.
 
 ## What the pages named show, and what ours does differently
 

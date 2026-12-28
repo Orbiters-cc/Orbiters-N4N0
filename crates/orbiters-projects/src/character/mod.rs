@@ -146,7 +146,7 @@ pub fn kinds(left_out: &[String]) -> Vec<String> {
         ("Picture ", "pictures that could not be read"),
         ("", "files that could not be read"),
     ];
-    const PLAIN: [&str; 10] = [
+    const PLAIN: [&str; 11] = [
         "Shader ",
         "Complex FX layers",
         "FX controller",
@@ -157,10 +157,11 @@ pub fn kinds(left_out: &[String]) -> Vec<String> {
         "My Avatar uses",
         "Could not cache",
         "constraints are shown as they rest",
+        "that hang from nothing go with the body",
     ];
     let (mut said, mut counts) = (vec![], [0; COUNTED.len()]);
     for line in left_out {
-        if PLAIN.iter().any(|p| line.starts_with(p)) || line.ends_with(PLAIN[9]) {
+        if PLAIN.iter().any(|p| line.starts_with(p)) || PLAIN[9..].iter().any(|p| line.ends_with(p)) {
             said.push(if line.starts_with(PLAIN[8]) { "Could not cache this avatar".into() } else { line.clone() });
         } else if let Some(k) = COUNTED.iter().position(|c| if c.0.starts_with(|l: char| l.is_uppercase()) { line.starts_with(c.0) } else { line.contains(c.0) }) {
             counts[k] += 1;

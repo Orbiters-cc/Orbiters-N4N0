@@ -208,6 +208,7 @@ fn skin(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, model: &ModelMesh,
         m.bind_poses.push(bind(o, Mat4::IDENTITY));
         m.joints.resize(m.positions.len(), [0; 4]);
         m.weights.resize(m.positions.len(), [1., 0., 0., 0.]);
+        hold(c, rig.target[o], &HashSet::new(), model, m);
         return Ok(());
     };
     let mut named = HashMap::new();
@@ -259,7 +260,60 @@ fn skin(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, model: &ModelMesh,
     if lost {
         c.left_out.push(format!("{} has weights on missing bones", m.name));
     }
+    hold(c, rig.target[o], &missing, model, m);
     Ok(())
+}
+
+/// What lies in the head, or on a bone that is not there, and hangs from nothing of the body goes with the head, or with the
+/// nearest part of the body: an eye held by something this cannot read must not stay in the air when the head moves.
+fn hold(c: &mut Character, object: usize, missing: &HashSet<usize>, model: &ModelMesh, m: &mut Mesh) {
+    let s = &c.skeleton;
+    let human: HashSet<usize> = c.humanoid.iter().map(|h| h.1).collect();
+    let Some(head) = c.bone(HumanBone::Head) else { return };
+    let held = |mut b: usize| loop {
+        if human.contains(&b) {
+            break true;
+        }
+        match s.parent(b) {
+            Some(p) => b = p,
+            None => break false,
+        }
+    };
+    let eyes = s.world[0].transform_point3(c.view_position);
+    let tall = (eyes.y - s.world_pos(0).y).abs();
+    let mut parts = 0;
+    for j in 0..m.skin_bones.len() {
+        let b = m.skin_bones[j];
+        if tall < 1e-3 || held(b) {
+            continue;
+        }
+        let rest = s.world[b] * m.bind_poses[j];
+        let to = if missing.contains(&j) {
+            let pose = model.skin.as_ref().map_or(Mat4::IDENTITY, |k| Mat4::from_cols_array(&k.bind_poses[j]));
+            let at = (s.world[object] * pose.inverse()).w_axis.truncate();
+            let near = human.iter().map(|&h| (h, s.world_pos(h).distance(at))).min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+            near.filter(|n| n.1 < tall * 0.15).map(|n| n.0)
+        } else {
+            let (mut middle, mut all) = (Vec3::ZERO, 0.);
+            for ((p, joints), weights) in m.positions.iter().zip(&m.joints).zip(&m.weights) {
+                for (&k, &w) in joints.iter().zip(weights) {
+                    if k as usize == j && w > 0. {
+                        middle += *p * w;
+                        all += w;
+                    }
+                }
+            }
+            (all > 0. && rest.transform_point3(middle / all).distance(eyes) < tall * 0.12).then_some(head)
+        };
+        if let Some(to) = to {
+            m.skin_bones[j] = to;
+            m.bind_poses[j] = s.world[to].inverse() * rest;
+            parts += 1;
+        }
+    }
+    if parts > 0 {
+        c.left_out.push(format!("{parts} parts that hang from nothing go with the body"));
+    }
 }
 
 fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -> Vec<(u32, Vec3, Vec3)> {

@@ -255,6 +255,15 @@ fn an_eye_follows_the_head_its_constraint_names() {
     assert!(rest.distance(Vec3::new(0.03, 0.4, 0.1)) < 1e-4 && moved == rest);
 }
 
+/// An eye nothing readable holds, there where the avatar looks from, goes with the head; what lies elsewhere stays.
+#[test]
+fn an_eye_held_by_nothing_goes_with_the_head() {
+    let (rest, moved, wanted) = eye(&with_eye(1., ""));
+    assert!(rest.distance(Vec3::new(0.03, 1., 0.1)) < 1e-4 && moved.distance(wanted) < 1e-4, "{rest} {moved} for {wanted}");
+    let (rest, moved, _) = eye(&with_eye(0.4, ""));
+    assert_eq!(rest, moved);
+}
+
 /// A constraint on the figure's own bones changes nothing, and one that would close a ring is left.
 #[test]
 fn a_constraint_never_takes_the_figure_apart() {

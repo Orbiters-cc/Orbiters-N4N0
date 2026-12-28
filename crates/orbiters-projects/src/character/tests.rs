@@ -338,6 +338,57 @@ fn namespaces_sided_names_and_fingers() {
 }
 
 #[test]
+fn a_large_text_mesh_reads_only_the_requested_deltas() {
+    let (_dir, s) = fixture();
+    let dir = s.project.join("Assets");
+    let file = dir.join("Model.prefab");
+    fs::write(
+        &file,
+        fs::read_to_string(&file).unwrap().replace("10202, guid: 0000000000000000e000000000000000", "4300000, guid: 55555555555555555555555555555555"),
+    )
+    .unwrap();
+    fs::write(dir.join("Tri.asset.meta"), "guid: 55555555555555555555555555555555\n").unwrap();
+    let deltas = "    - vertex: {x: 2, y: 1, z: -1}\n      normal: {x: 0, y: 0, z: 0}\n      tangent: {x: 0, y: 0, z: 0}\n      index: 1\n".repeat(300);
+    let text = r#"%YAML 1.1
+--- !u!43 &4300000
+Mesh:
+  m_Name: Tri
+  m_SubMeshes:
+  - firstByte: 0
+    indexCount: 3
+  m_Shapes:
+    vertices:
+DELTAS    shapes:
+    - firstVertex: 0
+      vertexCount: 299
+    - firstVertex: 299
+      vertexCount: 1
+    channels:
+    - name: Unused
+      frameIndex: 0
+      frameCount: 1
+    - name: Blink
+      frameIndex: 1
+      frameCount: 1
+  m_IndexBuffer: 000001000200
+  m_VertexData:
+    m_VertexCount: 3
+    m_Channels:
+    - stream: 0
+      offset: 0
+      format: 0
+      dimension: 3
+    m_DataSize: 36
+    _typelessdata: 000000000000000000000000000080400000000000000000000000000000803f00000000
+"#
+    .replace("DELTAS", &deltas);
+    fs::write(dir.join("Tri.asset"), text).unwrap();
+    let c = load(&s, &Limits { max_yaml_bytes: 8192, ..Default::default() }).unwrap();
+    assert_eq!(c.meshes[0].shapes.len(), 1);
+    assert!(c.meshes[0].shapes[0].offsets.iter().any(|&(i, d, _)| i == 1 && d == Vec3::new(2., 1., -1.)));
+}
+
+#[test]
 fn unlinked_garment_follows_matching_leg_and_hip_chain() {
     let (_dir, s) = fixture();
     let file = s.project.join("Assets/Model.prefab");

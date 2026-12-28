@@ -59,6 +59,16 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                     .and_then(|g| loader.assets.path(g))
                     .filter(|path| path.extension().is_some_and(|ext| ext == "asset"))
                     .and_then(|path| {
+                        if path.metadata().ok()?.len() > loader.limits.max_yaml_bytes {
+                            use std::io::Read;
+                            let mut file = std::fs::File::open(&path).ok()?;
+                            let mut header=[0;5];
+                            file.read_exact(&mut header).ok()?;
+                            if &header==b"%YAML" {
+                                loader.files.push(path);
+                                return Some(large_mesh::read(file, reference.file_id, loader.limits, wanted).map(Arc::new));
+                            }
+                        }
                         // Native binary meshes have no YAML expansion. The serialized
                         // fields and file coexist briefly, within the model memory cap.
                         let cap = loader.limits.max_model_memory as u64 / 3;

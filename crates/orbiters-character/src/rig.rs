@@ -309,6 +309,14 @@ impl Rig {
         for tail in &self.tails {
             let mut dt = base * joint(p.pelvis);
             let n = tail.len();
+            // A long straight bind tail already points straight back. A lift
+            // authored on a hanging tail would otherwise curl through the
+            // head. Spend the first part of the lift reaching horizontal.
+            let span = self.rest_world[tail[n-1]] - self.rest_world[tail[0]];
+            let angle = (-span.y).atan2(-span.z).to_degrees();
+            let lift = if span.z < -0.5*self.unit && angle.abs()<40. && p.tail.lift>0. {
+                p.tail.lift * (0.5 + angle / 80.)
+            } else {p.tail.lift};
             for (i, &b) in tail.iter().enumerate() {
                 let along = i as f32 / (n.max(2) - 1) as f32;
                 let at = along * 7.0;
@@ -320,7 +328,7 @@ impl Rig {
                 up += p.tail.curl / n as f32;
                 right += p.tail.sway / n as f32;
                 if i == 0 {
-                    up += p.tail.lift;
+                    up += lift;
                     right += p.tail.side;
                 }
                 dt *= Quat::from_rotation_y(-deg(right)) * Quat::from_rotation_x(deg(up));

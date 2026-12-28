@@ -1224,7 +1224,7 @@ fn picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         (Picker::Banner, BannerTab::Avatar) => {
             let prev = Rect::from_min_size(body.min, vec2(body.height() * 17.0 / 6.0, body.height()).min(vec2(body.width() * 0.55, body.height())));
             match state.picture(&mine.avatar_picture) {
-                Some(t) => paint::squircle_texture(&p, prev, [10.0; 4], t.id(), cover_uv(t.size_vec2(), prev.size()), Color32::WHITE),
+                Some(t) => paint::squircle_texture(&p, prev, [theme::squircle(10.0); 4], t.id(), cover_uv(t.size_vec2(), prev.size()), Color32::WHITE),
                 None => widgets::frame(&p, prev, 10.0, theme::control()),
             }
             let b = widgets::Button::new(tr("Use it")).icon(icons::CHECK).variant(widgets::Variant::Primary).size(widgets::Size::Sm).id_salt("mine-banner-avatar").enabled(mine.banner != BannerChoice::Avatar);
@@ -1282,7 +1282,7 @@ fn picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     }
                 } else {
                     match texture {
-                        Some(t) => paint::squircle_texture(&p, rr, [8.0; 4], t.id(), cover_uv(t.size_vec2(), rr.size()), Color32::WHITE),
+                        Some(t) => paint::squircle_texture(&p, rr, [theme::squircle(8.0); 4], t.id(), cover_uv(t.size_vec2(), rr.size()), Color32::WHITE),
                         None => widgets::frame(&p, rr, 8.0, theme::control()),
                     }
                     if *current {

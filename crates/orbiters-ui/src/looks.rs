@@ -237,6 +237,15 @@ pub(crate) fn shadow_radius(radius: f32) -> f32 {
     }
 }
 
+/// The corner of a shape `gap` inside a frame of corner `outer` (both as a design names them, before [`crate::theme::squircle`]):
+/// round the same centre, so that the gap is as wide at the corner as on the sides, and never less than half the frame's. A shape
+/// far from the frame has a corner of its `own`, reached little by little from 1.25 to 2 times `outer`.
+pub fn inner_radius(outer: f32, gap: f32, own: f32) -> f32 {
+    let beside = (outer - gap).max(outer * 0.5);
+    let far = ((gap - 1.25 * outer) / (0.75 * outer).max(f32::EPSILON)).clamp(0.0, 1.0);
+    egui::lerp(beside..=own, far)
+}
+
 /// egui's rounded rectangles take the corners of now when a pass ends (once per context, before what copies its shapes).
 pub fn install(ctx: &Context) {
     ctx.on_end_pass("orbiters-looks", Arc::new(|ui: &mut egui::Ui| finish(&ui.ctx().clone())));
@@ -392,6 +401,18 @@ mod tests {
     use egui::{pos2, CornerRadius};
 
     const RECT: Rect = Rect { min: pos2(10.0, 20.0), max: pos2(210.0, 120.0) };
+
+    /// A shape in a frame's corner: beside it, at half of it, and from there to its own without a jump.
+    #[test]
+    fn an_inner_corner_follows_its_frames() {
+        for (gap, wanted) in [(0.0, 16.0), (6.0, 10.0), (8.0, 8.0), (14.0, 8.0), (20.0, 8.0), (32.0, 12.0), (90.0, 12.0)] {
+            assert!((inner_radius(16.0, gap, 12.0) - wanted).abs() < 0.01, "{gap} inside: {}", inner_radius(16.0, gap, 12.0));
+        }
+        for i in 0..400 {
+            let (a, b) = (inner_radius(16.0, i as f32 * 0.1, 12.0), inner_radius(16.0, (i + 1) as f32 * 0.1, 12.0));
+            assert!((a - b).abs() < 0.11, "no jump at {}: {a} to {b}", i as f32 * 0.1);
+        }
+    }
 
     fn looks(corners: Corners) -> Looks {
         Looks { corners, ..Looks::ORBITERS }

@@ -587,7 +587,7 @@ fn invites(ui: &mut Ui, look: &Look, pictures: &mut Option<Pictures>) {
             }
             if let Some(t) = texture {
                 let thumb = Rect::from_min_size(pos2(r.right() - 12.0 - 64.0, r.top() + 8.0 + 4.0), vec2(64.0, 64.0));
-                orbiters_ui::paint::squircle_texture(p, thumb, [4.0; 4], t.id(), super::launcher::cover_uv(t.size_vec2(), thumb.size()), Color32::WHITE);
+                orbiters_ui::paint::squircle_texture(p, thumb, [theme::squircle(4.0); 4], t.id(), super::launcher::cover_uv(t.size_vec2(), thumb.size()), Color32::WHITE);
             }
             col.add_space(4.0);
             let label = sans(col, "Invite me", 13.0, 500.0, Color32::WHITE, 18.0, f32::INFINITY, 1); // i18n: not shown (the bot's English button, mirrored)

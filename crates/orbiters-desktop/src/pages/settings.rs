@@ -599,7 +599,7 @@ fn side_list(ui: &mut Ui, rect: Rect, groups: &[Group], shown: Group, searching:
             widgets::text(ui.painter(), badge.center(), Align2::CENTER_CENTER, &t);
             room -= badge.width() + 8.0;
         }
-        widgets::text_truncated(ui.painter(), pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 13.0 + 0.5 * f32::from(!orbiters_ui::retro::on())).weight(weight::MEDIUM).color(fg), room);
+        widgets::text_in_line(ui.painter(), pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 13.0 + 0.5 * f32::from(!orbiters_ui::retro::on())).weight(weight::MEDIUM).color(fg), room);
     }
     picked
 }
@@ -648,7 +648,7 @@ fn tab_row(ui: &mut Ui, rect: Rect, groups: &[Group], shown: Group, searching: b
         }
         if *group == shown && w > icon_w + 12.0 {
             let fg = if on { egui::Color32::WHITE } else { theme::fg_2() };
-            widgets::text_truncated(p, pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 13.5).weight(weight::MEDIUM).color(fg), w - 50.0);
+            widgets::text_in_line(p, pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 13.5).weight(weight::MEDIUM).color(fg), w - 50.0);
         }
         let count = counts.get(i).copied().unwrap_or(0);
         if searching && count > 0 {

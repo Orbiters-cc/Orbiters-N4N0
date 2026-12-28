@@ -11,6 +11,7 @@
 //! starting a GPU when the window first shows. The desktop and the ground's colour are there from that moment ([`Behind::start`]'s
 //! `tint`); once the window has drawn, its own ground takes the colour's place ([`Behind::drawn`]).
 
+use orbiters_core::locks::Locked as _;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -180,11 +181,11 @@ impl IGraphicsEffectSource_Impl for Gaussian_Impl {}
 
 impl IGraphicsEffect_Impl for Gaussian_Impl {
     fn Name(&self) -> Result<HSTRING> {
-        Ok(self.name.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        Ok(self.name.locked().clone())
     }
 
     fn SetName(&self, name: &HSTRING) -> Result<()> {
-        *self.name.lock().unwrap_or_else(|e| e.into_inner()) = name.clone();
+        *self.name.locked() = name.clone();
         Ok(())
     }
 }

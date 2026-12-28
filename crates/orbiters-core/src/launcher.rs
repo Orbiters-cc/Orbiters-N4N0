@@ -639,6 +639,12 @@ pub enum Action {
     RestartLostGame { session: String },
     /// On a Mac: install what VRChat's engine is made of again ([`LauncherState::engine_trouble`]).
     RepairEngine,
+    /// On a Mac: ask the engine what VR there has and lacks (`vr status`); the answer arrives in [`LauncherState::vr`].
+    LookVr,
+    /// On a Mac: put VR's parts on this Mac or on the headset, or take them off.
+    VrJob(crate::mac_vr::VrJob),
+    /// On a Mac: give up a start in the headset whose game is not up yet.
+    StopVrStart,
     /// Open the profile modal; the details arrive in [`LauncherState::profile`].
     OpenProfile { id: String },
     /// The same for someone who is no friend of the account (met in an instance, a group's member), by the name they were
@@ -782,6 +788,9 @@ pub struct LauncherState {
     pub camera: bool,
     #[serde(default)]
     pub home_features: Option<crate::obelisk::HostFeatures>,
+    /// On a Mac: VRChat in a headset.
+    #[serde(default)]
+    pub vr: crate::mac_vr::MacVr,
 }
 
 /// Why a signed-in account's list is not following VRChat ([`LauncherState::behind`]), and since when.
@@ -1161,6 +1170,7 @@ pub fn sample() -> LauncherState {
         desktop_game: None,
         camera: false,
         home_features: None,
+        vr: Default::default(),
         log_trouble: None,
         mine: Some(MyProfile {
             loaded: true,

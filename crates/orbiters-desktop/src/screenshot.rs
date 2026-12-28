@@ -114,6 +114,7 @@ mod b1237_calls;
 pub(crate) mod b1239_person;
 mod mac_b1221_ui2;
 mod mac_b1222;
+mod mac_b1253_vr;
 mod b1227_guide;
 mod b1218_link;
 mod capture_3d_window;
@@ -3770,6 +3771,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1239_download::append(&mut scenarios);
     b1252_home::append(&mut scenarios);
     b1252_figure::append(&mut scenarios);
+    // Batch 1253: Play in VR on a Mac.
+    mac_b1253_vr::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3820,6 +3823,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 && !(o == "b1235-quality" && sc.name.starts_with("b1235-quality-"))
                 && !(o == "groups" && sc.name.starts_with("groups-"))
                 && !(o == "history" && sc.name.starts_with("history-"))
+                && !(o == "mac-b1253" && sc.name.starts_with("mac-b1253-"))
                 && !(o == "launcher" && sc.name.starts_with("launcher-") && !sc.name.starts_with("launcher-small"))
                 && !(o == "sharing" && (sc.name.starts_with("gallery-") || sc.name.starts_with("world-share")))
                 && !(o == "events" && (sc.name.starts_with("events") || sc.name.starts_with("gallery-community")))
@@ -3843,7 +3847,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         if layers.is_some() {
             // The narrow windows' scenes, in one.
             match sc.name {
-                name if name.starts_with("launcher-small") => size.x = 880.0,
+                name if name.starts_with("launcher-small") || name.starts_with("mac-b1253-vr-small") => size.x = 880.0,
                 "projects-preview-sheet" => size.x = 1040.0,
                 _ => {}
             }
@@ -4303,6 +4307,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             b1220_desktop_polish::stage_gallery(gallery, sc.name, f, t);
             b1222_desktop_ux_trim::stage_gallery(&ctx, gallery, sc.name, f);
         }
+        mac_b1253_vr::stage(&mut app, sc.name, f, t);
         if let Some(p) = mac_video::stage(&ctx, &mut app, sc.name, f, &mut input.events) {
             input.events.push(Event::PointerMoved(p));
             input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });

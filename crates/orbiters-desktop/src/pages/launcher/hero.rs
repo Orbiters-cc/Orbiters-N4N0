@@ -37,6 +37,9 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     if !state.shown() {
         return;
     }
+    if !VR_HERE {
+        super::mac_vr::turn(ui, cx, state);
+    }
     let (play, mut index) = hero_profiles(ui, cx, state, index);
     // A private place on its way to the VRChat started without it, or why it was not delivered: nothing of another account's.
     if let Some(on_its_way) = state.data.joining.clone().filter(|_| !state.stale()) {
@@ -58,6 +61,10 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     // game, on its own profile, whichever one is chosen).
     if let Some(session) = state.data.picture_lost.clone().filter(|_| running) {
         return super::super::block(ui, cx, index, LINE_H, |ui, rect| picture_lost(ui, cx, state, rect, &session));
+    }
+    // A VRChat in the headset: where that is.
+    if super::mac_vr::line(ui, cx, state, index) {
+        return;
     }
     // A Mac whose engine's files no game starts on: said under the Play button, with what ends it.
     if let Some(trouble) = state.data.engine_trouble.clone().filter(|_| !running) {
@@ -276,6 +283,7 @@ fn start_trouble(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, trouble: &
 fn making(state: &State, play: PlayState) -> PlayState {
     match (play, state.places.making()) {
         (PlayState::Ready, Some(mode)) => PlayState::Starting(mode),
+        (PlayState::Ready, None) if super::mac_vr::asking() => PlayState::Starting(LaunchMode::Vr),
         (play, _) => play,
     }
 }
@@ -414,17 +422,22 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
             Some(account) => orbiters_i18n::tr!("As {account}", account = account),
             None => orbiters_i18n::tr!("On profile {n}", n = next),
         });
-        // A Mac: one button, the desktop game.
-        let buttons = if VR_HERE { vec![(vr, LaunchMode::Vr), (desk, LaunchMode::Desktop)] } else { vec![(row, LaunchMode::Desktop)] };
+        // A Mac: one button, the desktop game, unless its engine plays in a headset too.
+        let two = cx.snap.launcher.vr.plays(&cx.snap.settings.launch);
+        let buttons = if two { vec![(vr, LaunchMode::Vr), (desk, LaunchMode::Desktop)] } else { vec![(row, LaunchMode::Desktop)] };
         // While VRChat runs on the chosen profile, a place chosen in Where goes into that game (owner's decision, 2026-12-03).
         let in_game = super::destinations::in_game_label(state);
         for (r, mode) in buttons {
             let whose = if mode == LaunchMode::Vr { super::vr_start::play_line(whose.as_deref(), headset.as_deref()) } else { whose.clone() };
-            if play_button(ui, r, mode, play, true, whose.as_deref(), state.places.held(), in_game, repair.as_deref()) {
+            if play_button(ui, r, mode, two, play, true, whose.as_deref(), state.places.held(), in_game, repair.as_deref()) {
                 // The choice stays on the profile just started, so the buttons say it starts, then runs.
                 state.chosen_profile = Some(next);
                 // Into the place chosen above (Where), or VRChat's own start.
-                super::destinations::play(state, cx, clock, mode, Some(next));
+                if mode == LaunchMode::Vr && !VR_HERE && in_game.is_none() {
+                    super::mac_vr::press(state, cx, clock, super::mac_vr::Go::Home(next), r);
+                } else {
+                    super::destinations::play(state, cx, clock, mode, Some(next));
+                }
             }
         }
         if tools_h > 0.0 {
@@ -488,11 +501,13 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
 /// turning ring and "Starting…"; the other one waits. Returns whether it was pressed.
 /// `held`: why it starts nothing now (the place chosen is closed, or nobody can be asked about it): greyed, with that.
 #[allow(clippy::too_many_arguments)]
-fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>, repair: Option<&str>) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, two: bool, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>, repair: Option<&str>) -> bool {
     let ctx = ui.ctx().clone();
     let (label, sub, glyph) = match mode {
+        LaunchMode::Vr if !VR_HERE => (tr("Play in VR"), tr("With your Quest, over a USB cable"), icons::VIRTUAL_REALITY),
         LaunchMode::Vr => (tr("Play in VR"), tr("With your headset, through SteamVR"), icons::VIRTUAL_REALITY),
-        LaunchMode::Desktop if !VR_HERE => (tr("Play VRChat"), tr("On this Mac, with Obelisk's engine"), icons::DESKTOP),
+        LaunchMode::Desktop if !two => (tr("Play VRChat"), tr("On this Mac, with Obelisk's engine"), icons::DESKTOP),
         LaunchMode::Desktop => (tr("Play in Desktop"), tr("Keyboard and mouse, no headset"), icons::DESKTOP),
     };
     let starting = play == PlayState::Starting(mode);
@@ -519,7 +534,7 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: 
         p.multiply_opacity(if grey { 0.75 } else { 0.4 });
     }
     // The one button of a Mac is the green one.
-    let primary = mode == LaunchMode::Vr || !VR_HERE;
+    let primary = mode == LaunchMode::Vr || !two;
     let (fill, fg, fg2) = if running {
         (theme::alpha(theme::accent(), 0.14), theme::fg(), theme::fg_2())
     } else if grey {
@@ -570,15 +585,25 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: 
         // What it uses, when it fits whole; the name alone otherwise.
         let sub = Txt::new(sub, 12.5).color(fg2);
         let fits = widgets::text_size(ui, &sub).x <= room;
-        let dy = if fits { -10.0 } else { 0.0 };
-        widgets::text_truncated(&p, pos2(x, r.center().y + dy), Align2::LEFT_CENTER, &Txt::new(title, 17.0).weight(weight::SEMIBOLD).tracking(-0.01).color(fg), room);
+        // A name too long for the button is smaller, then on lines of its own: always whole.
+        let name = |size: f32| Txt::new(title, size).weight(weight::SEMIBOLD).tracking(-0.01).color(fg);
+        let size = [17.0, 15.5].into_iter().find(|size| widgets::text_size(ui, &name(*size)).x <= room);
+        let galley = p.layout_job(name(size.unwrap_or(14.5)).line_height(if size.is_some() { 24.0 } else { 18.0 }).job(if size.is_some() { f32::INFINITY } else { room }));
+        let fits = fits && galley.rows.len() < 3;
+        let h = galley.size().y + if fits { 20.0 } else { 0.0 };
+        let top = r.center().y - h * 0.5;
+        let under = top + galley.size().y + 11.0;
+        p.galley(pos2(x, top), galley, fg);
         if fits {
-            widgets::text(&p, pos2(x, r.center().y + 13.0), Align2::LEFT_CENTER, &sub);
+            widgets::text(&p, pos2(x, under), Align2::LEFT_CENTER, &sub);
         }
     } else {
         // In the invite's card: a pill, the icon and the name centred.
-        let txt = Txt::new(label, 14.0).weight(weight::SEMIBOLD).color(fg);
-        let w = widgets::text_size(ui, &txt).x + 26.0;
+        let name = |size: f32| Txt::new(label, size).weight(weight::SEMIBOLD).color(fg);
+        let room = r.width() - 26.0 - 16.0;
+        let size = [14.0, 13.0, 12.0].into_iter().find(|size| widgets::text_size(ui, &name(*size)).x <= room).unwrap_or(12.0);
+        let txt = name(size);
+        let w = widgets::text_size(ui, &txt).x.min(room) + 26.0;
         let x0 = r.center().x - w * 0.5;
         if starting {
             let t = anim::working(&ctx) as f32;
@@ -586,7 +611,7 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: 
         } else {
             widgets::icon(&p, pos2(x0 + 9.0, r.center().y), glyph, 17.0, fg);
         }
-        widgets::text(&p, pos2(x0 + 26.0, r.center().y), Align2::LEFT_CENTER, &txt);
+        widgets::text_truncated(&p, pos2(x0 + 26.0, r.center().y), Align2::LEFT_CENTER, &txt, room);
     }
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -675,17 +700,27 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
             let gap = 10.0;
             let bw = ((right - x - gap) * 0.5).min(220.0);
             if !VR_HERE {
-                if play_button(ui, Rect::from_min_size(pos2(x, by), vec2(bw, bh)), LaunchMode::Desktop, play, false, None, None, None, None) {
+                let two = cx.snap.launcher.vr.plays(&cx.snap.settings.launch);
+                for (i, mode) in [LaunchMode::Vr, LaunchMode::Desktop].into_iter().filter(|mode| two || *mode == LaunchMode::Desktop).enumerate() {
+                    let at = Rect::from_min_size(pos2(x + (bw + gap) * i as f32, by), vec2(bw, bh));
+                    if !play_button(ui, at, mode, two, play, false, None, None, None, None) {
+                        continue;
+                    }
                     let profile = states::next_here(&states::profiles(&state.data, state.added_profile), state.chosen_profile);
-                    state.act(cx, clock, Action::AcceptInviteOn { invite: invite.id.clone(), mode: LaunchMode::Desktop, profile });
+                    let accept = Action::AcceptInviteOn { invite: invite.id.clone(), mode, profile };
+                    if mode == LaunchMode::Vr {
+                        super::mac_vr::press(state, cx, clock, super::mac_vr::Go::Do(accept), at);
+                    } else {
+                        state.act(cx, clock, accept);
+                    }
                 }
             } else {
             let vr = Rect::from_min_size(pos2(x, by), vec2(bw, bh));
             let desk = Rect::from_min_size(pos2(vr.right() + gap, by), vec2(bw, bh));
-            if play_button(ui, vr, LaunchMode::Vr, play, false, None, None, None, None) {
+            if play_button(ui, vr, LaunchMode::Vr, true, play, false, None, None, None, None) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Vr });
             }
-            if play_button(ui, desk, LaunchMode::Desktop, play, false, None, None, None, None) {
+            if play_button(ui, desk, LaunchMode::Desktop, true, play, false, None, None, None, None) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Desktop });
             }
             }

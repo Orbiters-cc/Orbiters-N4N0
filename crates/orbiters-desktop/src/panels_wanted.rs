@@ -9,11 +9,12 @@ use crate::state::Snapshot;
 /// runs, or by what is said: that process counts its window's pictures, and shows that the microphone is open (batch 1239).
 ///
 /// On a Mac, where the app sees no process of VRChat's: the person's own VRChat runs under the engine, and a menu around VRChat's is wanted, or its camera's tiles where
-/// its engine gives VRChat's stream camera, or translation.
+/// its engine gives VRChat's stream camera, or translation. Not over the tiny window of a VRChat played in the headset (`orbiters_core::mac_vr`).
 pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
     let here = orbiters_core::here::HERE;
     if cfg!(target_os = "macos") {
-        return here.desktop_panels && snap.launcher.desktop_game.is_some() && (!snap.steamvr.running || snap.n4n0.desktop_mode)
+        let headset = snap.launcher.game == orbiters_core::launcher::Game::Running(orbiters_core::launcher::LaunchMode::Vr);
+        return here.desktop_panels && snap.launcher.desktop_game.is_some() && !headset && (!snap.steamvr.running || snap.n4n0.desktop_mode)
             && (snap.settings.orbit.any() || snap.camera_column() || desk_translate_reads(&snap.settings.translate) || snap.video_rec.desktop_badge);
     }
     here.desktop_panels

@@ -1,5 +1,6 @@
-//! What several of the eight share, and everything they are written with.
-pub use super::Act;
+//! What several of them share, and everything they are written with.
+pub use super::things::*;
+pub use super::{Act, Brings, Still};
 pub use crate::anim::*;
 pub use crate::ctx::Ctx;
 pub use crate::frame::*;
@@ -15,6 +16,9 @@ pub fn you(ctx: &Ctx) -> Vec3 {
 pub fn page(ctx: &Ctx) -> Vec3 {
     ctx.page()
 }
+
+/// Where it comes in from, beside its lane, behind the side menu.
+pub const OUTSIDE: f32 = 1.33;
 
 /// Small living drift of head and arms, on top of any held pose.
 pub fn drift(p: &mut Pose, t: f32, period: f32, seed: u32, k: f32) {
@@ -33,8 +37,12 @@ pub fn drift(p: &mut Pose, t: f32, period: f32, seed: u32, k: f32) {
 /// `elbow_out` for a trunk that stands about straight in `space`; `Root` counts as standing at neutral height. `pos` is on
 /// the body the animations were composed on ([`Ctx::fit`]).
 pub fn hand(ctx: &Ctx, k: usize, space: Space, pos: Vec3, fingers: Vec3, palm: Vec3, elbow: Vec3) -> Hand {
+    hand_at(ctx, k, space, ctx.fit(space, pos), fingers, palm, elbow)
+}
+
+/// The same, at a place on this body.
+pub fn hand_at(ctx: &Ctx, k: usize, space: Space, pos: Vec3, fingers: Vec3, palm: Vec3, elbow: Vec3) -> Hand {
     let s = if k == 0 { -1.0 } else { 1.0 };
-    let pos = ctx.fit(space, pos);
     let up = match space {
         Space::Stage | Space::Root => 0.0,
         Space::Hips => 1.0,

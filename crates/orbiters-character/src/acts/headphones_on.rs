@@ -15,7 +15,7 @@ const GO_ON: f32 = 8.0;
 /// How far one beat of the glide carries it.
 const SLIDE: f32 = 0.27;
 
-pub const ACT: Act = Act { id: "headphones-on", intro_len: 10.0 * BEAT, idle_len: IDLE, echo: 0.0, crossfade: 0.6, intro, idle };
+pub const ACT: Act = Act { id: "headphones-on", intro_len: 10.0 * BEAT, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Nothing, still: Still { at: 15.45, x: 0.0, low: 0.95, high: 2.15 }, intro, idle };
 
 fn mark() -> Root {
     Root::at(Vec3::ZERO, -10.0)

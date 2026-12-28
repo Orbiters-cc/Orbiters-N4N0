@@ -17,7 +17,7 @@ const GAIT: Gait = Gait { step: 0.44, width: 0.6, arms: 19.0, ..Gait::HAPPY };
 const STEPS: u32 = 4;
 const START: f32 = -0.62;
 
-pub const ACT: Act = Act { id: "window-seat", intro_len: 5.7, idle_len: IDLE, echo: 0.0, crossfade: 0.9, intro, idle };
+pub const ACT: Act = Act { id: "window-seat", intro_len: 5.7, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 6.7, x: 0.05, low: 0.15, high: 2.0 }, intro, idle };
 
 fn stand_at() -> Root {
     Root::at(vec3(0.05, 0.0, FRONT), -8.0)

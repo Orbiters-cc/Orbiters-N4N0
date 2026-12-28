@@ -9,6 +9,7 @@ pub enum Solid {
     Cylinder,
     /// A ring lying flat; its thickness is `bend` times its radius.
     Torus,
+    Sphere,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +73,10 @@ impl Prop {
     }
     pub fn worn(mut self, on: crate::rig::Part) -> Self {
         self.on = Some(on);
+        self
+    }
+    pub fn clear(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
         self
     }
     pub fn glowing(mut self, g: Vec3) -> Self {

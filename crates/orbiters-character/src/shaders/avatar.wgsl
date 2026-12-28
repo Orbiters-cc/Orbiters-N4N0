@@ -143,7 +143,8 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     }
     let with_ms = material.look.w > 0.5;
     let smoothness = material.look.y * select(1.0, ms.g, with_ms);
-    surf.rough = clamp(mix(0.88, 0.12, smoothness), 0.12, 1.0);
+    // Wet, it shines whatever it is made of.
+    surf.rough = mix(clamp(mix(0.88, 0.12, smoothness), 0.12, 1.0), 0.22, s.rim.w);
     surf.metal = material.look.x * select(1.0, ms.r, with_ms) * 0.7;
     let nv = saturate(dot(surf.n, view));
     let mode = material.params.w;
@@ -166,6 +167,9 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         matte.rough = 0.9;
         matte.metal = 0.0;
         c += edges(matte, v.world, view, nv, vec3<f32>(0.03)) * 0.7;
+        if (s.rim.w > 0.001) {
+            c += g.key.rgb * ggx(surf.n, view, g.key_dir.xyz, surf.rough, vec3<f32>(0.04)) * s.rim.w;
+        }
         if (mode < 1.5 && smoothness > 0.001) {
             c += g.key.rgb * ggx(surf.n, view, g.key_dir.xyz, surf.rough, mix(vec3<f32>(0.04), surf.albedo, surf.metal)) * 0.6;
         }

@@ -11,5 +11,13 @@ serde = { workspace = true }
 glam = { version = "0.33", features = ["serde", "bytemuck"] }
 bytemuck = { workspace = true }
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
+base64 = "0.22"
+serde_json = { workspace = true }
+ufbx = "0.11.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+[dev-dependencies]
+pollster = { workspace = true }
+# The graphics cards the pictures are drawn on in tests/pictures.rs.
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }

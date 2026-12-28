@@ -275,3 +275,5 @@ crates/orbiters-character/src/format.rs
 # The worn avatar's body, animations and drawing (batch 1252): names of bones, shaders and made-up avatars, and errors for the log;
 # the window words what a person reads (home_character/view.rs).
 crates/orbiters-character
+# The avatar's drawing bench (batch 1263): a developer's command, numbers in the console.
+crates/orbiters-desktop/src/bench/character.rs

@@ -2,11 +2,51 @@
 //! Asked while the window draws, at most once a second, so that a move to another screen or a changed rate is followed. A Mac's
 //! variable-rate screen says its highest. Where the system does not say (Linux), it is not known, and nothing is drawn from a guess.
 
+use std::time::Instant;
+
 /// How often it is asked at most, seconds of egui's time.
 const EVERY: f64 = 1.0;
 
 fn key() -> egui::Id {
     egui::Id::unique("orbiters-screen-rate")
+}
+
+fn began_key() -> egui::Id {
+    egui::Id::unique("orbiters-screen-began")
+}
+
+fn beat_key() -> egui::Id {
+    egui::Id::unique("orbiters-screen-beat")
+}
+
+/// The screen's own beat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Beat {
+    /// Seconds from one of its pictures to the next.
+    pub period: f64,
+    /// When one of them was shown, seconds of egui's time; none where the system does not say.
+    pub shown: Option<f64>,
+}
+
+/// A frame of the window begins: called before anything else of it, so that egui's time of the frame and the clock are one.
+pub fn begin(ctx: &egui::Context) {
+    let at = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(began_key(), (Instant::now(), at)));
+}
+
+/// Now, seconds of egui's time (which stands still while a frame is made).
+pub fn clock(ctx: &egui::Context) -> f64 {
+    let time = ctx.input(|i| i.time);
+    let began = ctx.data(|d| d.get_temp::<(Instant, f64)>(began_key()));
+    began.filter(|b| b.1 == time).map_or(time, |(began, at)| at + began.elapsed().as_secs_f64())
+}
+
+/// The beat of the window's screen, where its rate is known.
+pub fn beat(ctx: &egui::Context) -> Option<Beat> {
+    let period = 1.0 / f64::from(now(ctx)?);
+    // (What the desktop is put together at is one screen's. That one's rate is told to a thousandth, the other to a whole number.)
+    let own = ctx.data(|d| d.get_temp::<Option<Beat>>(beat_key())).flatten().filter(|b| (b.period / period - 1.0).abs() < 0.02);
+    Some(own.unwrap_or(Beat { period, shown: None }))
 }
 
 /// The rate as last asked, Hz.
@@ -19,6 +59,8 @@ pub fn follow(ctx: &egui::Context, frame: &eframe::Frame) {
     let at = ctx.input(|i| i.time);
     if ctx.data(|d| d.get_temp::<(f64, Option<f32>)>(key())).is_none_or(|(last, _)| at - last >= EVERY || at < last) {
         set(ctx, at, of(frame));
+        let composed = composed(clock(ctx));
+        ctx.data_mut(|d| d.insert_temp(beat_key(), composed));
     }
 }
 
@@ -55,6 +97,30 @@ fn of(frame: &eframe::Frame) -> Option<f32> {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn of(_frame: &eframe::Frame) -> Option<f32> {
     None
+}
+
+#[cfg(not(windows))]
+fn composed(_now: f64) -> Option<Beat> {
+    None
+}
+
+/// When Windows last put the desktop together for the screen, and how often it does. `now` is egui's time.
+#[cfg(windows)]
+fn composed(now: f64) -> Option<Beat> {
+    use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    let mut info = DWM_TIMING_INFO { cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let (mut ticks, mut second) = (0i64, 0i64);
+    // SAFETY: plain queries into values of ours, the size of the one that has one told.
+    unsafe {
+        DwmGetCompositionTimingInfo(windows::Win32::Foundation::HWND::default(), &mut info).ok()?;
+        QueryPerformanceCounter(&mut ticks).ok()?;
+        QueryPerformanceFrequency(&mut second).ok()?;
+    }
+    let (rate, vblank) = (info.rateRefresh, info.qpcVBlank);
+    let period = f64::from(rate.uiDenominator) / f64::from(rate.uiNumerator);
+    let ago = (ticks as i128 - i128::from(vblank)) as f64 / second as f64;
+    (sane((1.0 / period) as f32) && ago.abs() < 1.0).then_some(Beat { period, shown: Some(now - ago) })
 }
 
 /// The rate of the monitor showing `hwnd` (or of the primary one).

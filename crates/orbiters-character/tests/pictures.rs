@@ -168,3 +168,18 @@ fn what_it_wears_comes_off_and_a_flame_flares() {
     stage.rich.flares = false;
     assert!(differs(&whole, &card.draw(&mut stage, &player).0) > 1000);
 }
+
+/// Drawn by the pipelines for a body with nothing missing it is the picture those for one that dissolves make of it: with so little gone
+/// that it shows nowhere, the others draw it.
+#[test]
+fn whole_and_dissolving_bodies_are_drawn_alike() {
+    let Some(card) = card() else { return };
+    let (mut stage, mut player) = Stage::new(&card.d, &card.q, card.pipes.clone(), &character(Build::DIGITIGRADE), &|| false).unwrap().unwrap();
+    player.seek(ACTS[0].intro_len + 1.0);
+    let shot = Shot { page: [W as f32, H as f32], x: W as f32 * 0.5, floor: H as f32 - 60.0, tall: 400.0 };
+    let mut taken = |player: &Player| stage.taken(&card.d, &card.q, player, &Light::default(), &shot).unwrap();
+    let whole = taken(&player);
+    (player.frame.skin.dissolve, player.frame.skin.edge_width) = (1e-6, 0.0);
+    let most = whole.iter().zip(taken(&player)).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+    assert!(most <= 1, "{most} of 255");
+}

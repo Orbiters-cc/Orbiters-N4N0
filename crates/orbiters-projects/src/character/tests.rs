@@ -286,7 +286,7 @@ PrefabInstance:
     assert!(!c.left_out.iter().any(|s| s.contains("55555555")));
 }
 
-fn material_fixture(shader: &str, properties: &str) -> (tempfile::TempDir, Source) {
+pub(super) fn material_fixture(shader: &str, properties: &str) -> (tempfile::TempDir, Source) {
     let (d, s) = fixture();
     let dir = s.project.join("Assets");
     let file = dir.join("Model.prefab");

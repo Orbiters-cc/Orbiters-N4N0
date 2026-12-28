@@ -60,6 +60,9 @@ pub struct Status {
     pub projects: Option<orbiters_project_sync::Snapshot>,
     #[serde(default)]
     pub reconstruction: Option<orbiters_device_reconstruct::Snapshot>,
+    /// The avatar worn, as it comes from another computer for Home.
+    #[serde(default)]
+    pub avatar: Option<orbiters_avatar_link::Snapshot>,
     /// Devices asking to use this one's VRChat sign-in, waiting for the person (sync 1130 S).
     #[serde(default)]
     pub vrchat_asks: Vec<VrchatAsk>,
@@ -493,6 +496,8 @@ pub enum Action {
     /// The other devices' pictures (stream P): never changes the account, never refused for an older view.
     Pictures(PictureAction),
     Projects(orbiters_project_sync::Command),
+    /// Home's, about the avatar worn: no press either.
+    Avatar(orbiters_avatar_link::Command),
     Reconstruct(orbiters_device_reconstruct::Command),
     /// The person's answer to the question shown (sync 1130 S): its id (one device's one request, for one VRChat account), and
     /// the answer. A press made on an older question answers nothing.

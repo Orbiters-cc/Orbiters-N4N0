@@ -44,6 +44,23 @@ pub struct Explorer {
     /// The next title, none past the last one.
     pub next: Option<Next>,
     pub titles: Vec<Title>,
+    /// The member's place among everyone with points, when Orbiters says it (it does not yet): never worked out here.
+    #[serde(deserialize_with = "said")]
+    pub rank: Option<Rank>,
+}
+
+/// A place among the members with points: `place` of `of`, 1 for the most points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rank {
+    pub place: u64,
+    pub of: u64,
+}
+
+/// A rank as it was said, none when it is not one: the points are read whatever stands there.
+fn said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Rank>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(from)?;
+    Ok(value.and_then(|v| serde_json::from_value::<Rank>(v).ok()).filter(|r| r.place > 0 && r.of >= r.place))
 }
 
 impl Explorer {
@@ -186,7 +203,7 @@ impl Outcome {
     /// Where the member stands after it.
     pub fn standing(&self) -> Explorer {
         let points = self.half_points.map_or(self.points, |h| h as f64 / 2.0);
-        Explorer { points, half_points: self.half_points, title: self.title.clone(), next: self.next.clone(), titles: self.titles.clone() }
+        Explorer { points, half_points: self.half_points, title: self.title.clone(), next: self.next.clone(), titles: self.titles.clone(), rank: None }
     }
 
     /// Two answers of one share in their order (the upload's, then the share's): what both earned, the second's standing,
@@ -299,6 +316,18 @@ mod tests {
 
     fn at(points: f64, title: Option<f64>) -> Explorer {
         Explorer { points, title: title.map(|p| Title { key: format!("t{p}"), points: p, name: String::new() }), ..Default::default() }
+    }
+
+    /// The place among the others is taken as Orbiters says it, and only then; what is not one never loses the points.
+    #[test]
+    fn the_rank_is_only_what_orbiters_said() {
+        let read = |rank: serde_json::Value| serde_json::from_value::<Explorer>(serde_json::json!({ "points": 12.5, "rank": rank })).unwrap();
+        assert_eq!(read(serde_json::json!({ "place": 12, "of": 340 })).rank, Some(Rank { place: 12, of: 340 }));
+        for odd in [serde_json::json!(null), serde_json::json!(7), serde_json::json!({ "place": 0, "of": 340 }), serde_json::json!({ "place": 9, "of": 3 }), serde_json::json!({ "place": "first" })] {
+            let e = read(odd.clone());
+            assert_eq!((e.rank, e.points), (None, 12.5), "{odd}");
+        }
+        assert_eq!(serde_json::from_str::<Explorer>(r#"{"points":3}"#).unwrap().rank, None, "the server of today");
     }
 
     #[test]

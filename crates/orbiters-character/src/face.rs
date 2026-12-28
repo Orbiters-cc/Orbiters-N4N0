@@ -3,7 +3,7 @@
 use crate::format::{Character, ShapeAt};
 use crate::measure::norm;
 use crate::pose::Face;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default)]
 pub struct Faces {
@@ -132,6 +132,13 @@ impl Faces {
     /// Every shape a face may move; no other needs keeping.
     pub fn used(&self) -> impl Iterator<Item = ShapeAt> + '_ {
         self.shapes.iter().map(|s| s.1).chain(self.lids.into_iter().skip(1).flatten())
+    }
+
+    /// The blend shapes the engine ever moves: a face's, and those the avatar wears all the time. Of the others only the name matters:
+    /// `mesh` leaves them out, and so does what is sent to another computer (`packed`).
+    pub fn needed(&self, c: &Character) -> HashSet<ShapeAt> {
+        let worn = c.meshes.iter().enumerate().flat_map(|(m, mesh)| (0..mesh.shapes.len()).filter(|i| mesh.shapes[*i].weight != 0.0).map(move |i| (m, i)));
+        self.used().chain(worn).collect()
     }
 }
 

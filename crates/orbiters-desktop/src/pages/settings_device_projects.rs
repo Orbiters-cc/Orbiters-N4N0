@@ -9,7 +9,7 @@ use orbiters_ui::widgets;
 
 pub const SWITCH: &str = mark("Unity projects");
 pub const WHAT_IT_DOES: &str = mark(
-    "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Turned off, nothing goes across and the copies stay.",
+    "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Home shows the avatar you wear from the computer that has its project. Turned off, nothing goes across and the copies stay.",
 );
 
 /// The row, under the member's devices.

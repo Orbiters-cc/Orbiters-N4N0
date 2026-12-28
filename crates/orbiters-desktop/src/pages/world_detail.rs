@@ -537,7 +537,7 @@ impl State {
         let w = ui.available_width();
         // Title + Copy name button.
         ui.horizontal(|ui| {
-            let mut job = Txt::new(title, 22.0).weight(weight::SEMIBOLD).line_height(28.0).color(theme::fg()).job((w - 40.0).max(120.0));
+            let mut job = Txt::new(title, 22.0).weight(weight::SEMIBOLD).line_height(28.0).color(theme::fg()).job((w - 80.0).max(120.0));
             job.wrap.max_rows = 2;
             let galley = ui.painter().layout_job(job);
             let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
@@ -549,6 +549,14 @@ impl State {
             if IconButton::new(icon, tip).show(ui).clicked() {
                 ui.ctx().copy_text(title.to_string());
                 self.copied_name_at = Some(now_s);
+            }
+            // Pinned in Where, on Home, from here too: a world never visited is in none of Where's cards (batch 1260).
+            if orbiters_core::vrchat_log::is_world_id(&self.world_id) {
+                let pinned = cx.snap.settings.home.world_pinned(&self.world_id);
+                let (icon, tip) = if pinned { (icons::PUSH_PIN_SLASH, tr("Unpin from Where, on Home")) } else { (icons::PUSH_PIN, tr("Pin in Where, on Home")) };
+                if IconButton::new(icon, tip).id_salt("world-pin").show(ui).clicked() {
+                    launcher::destinations::pin_world(ui.ctx(), cx, &self.world_id, title, !pinned, true);
+                }
             }
         });
         if let Some(by) = author.filter(|s| !s.trim().is_empty()) {

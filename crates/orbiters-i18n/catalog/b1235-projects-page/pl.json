@@ -134,7 +134,7 @@
   "What you saved during a change is in a folder beside this one, with “saved” in its name.": "To, co zapisano podczas zmiany, jest w folderze obok tego, z „saved” w nazwie.",
   "Which one is current?": "Który jest aktualny?",
   "Your last choice was not carried out: something changed on {device} first. If there is still a question here, answer it again.": "Twój ostatni wybór nie został wykonany: wcześniej coś zmieniło się na {device}. Jeśli nadal jest tu pytanie, odpowiedz jeszcze raz.",
-  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Turned off, nothing goes across and the copies stay.": "Twoje projekty widać na twoich innych komputerach, także ukryte, i można je przenosić z jednego na drugi, bezpośrednio między nimi. Po wyłączeniu nic nie przechodzi, a kopie zostają.",
+  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Home shows the avatar you wear from the computer that has its project. Turned off, nothing goes across and the copies stay.": "Twoje projekty widać na twoich innych komputerach, także ukryte, i można je przenosić z jednego na drugi, bezpośrednio między nimi. Strona główna pokazuje noszony awatar z komputera, na którym jest jego projekt. Po wyłączeniu nic nie przechodzi, a kopie zostają.",
   "few\u0004Also on {count} computers": "Także na {count} komputerach",
   "few\u0004On {count} other computers": "Na {count} innych komputerach",
   "few\u0004Same as on {count} computers": "Taki sam na {count} komputerach",

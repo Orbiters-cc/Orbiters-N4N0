@@ -3,9 +3,9 @@
 Status on 2026-12-28: the styles, the six backgrounds, rain over one's own picture and their settings are built and tested.
 The two themes are built and tested (a frame costs 0.03 ms more of the processor in Pixel art, 0.02 in ASCII, none more in all; `--gpu-bench frametime
 --appearance pixel-art`). Letters below 17 points keep the chosen font: the pixel font's C and O are one blot there. The see-through window
-is built for both. On Windows 11 it was seen in the real window over a white, a black and a busy picture. On a Mac it was tested
-without a look at it on a real desktop yet: the blur the window server draws, and the window that opens again by itself, still have
-to be seen there (`--only appearance-home-bg-see-through` draws its pages, their ground see-through in the picture).
+is built for both. On Windows 11 it was seen in the real window over a white, a black and a busy picture. On a Mac it was seen in the real
+window over stripes and words: the blur follows its slider, and the window comes back in Settings on the blur, maximised, full screen
+or where it stood. In full screen macOS has nothing behind a window, so the ground there is black.
 
 ## What the pages named show, and what ours does differently
 

@@ -2,7 +2,8 @@
 //! b1216/shell [4] a small element in the window's top bar, on every page ([`top_bar`]), no longer on Home's banner. It reads the same standing as
 //! Settings' account card ([`crate::controller::explorer::Status::points`], read from Orbiters by the tray service) and says
 //! it the same way: the title in the accent, the points, what the next title takes, and the thin line of the way to it.
-//! Pressed, it goes to Settings, where the points live with the switch for the notice in worlds without a 3D picture.
+//! Pressed, it grows into a small window with the way through every title and the latest captures ([`super::explorer_window`]), whose
+//! button goes to Settings, where the points live with the switch for the notice in worlds without a 3D picture.
 //!
 //! Signed out of Orbiters there are no points to show (as in Settings): no chip. Signed in before Orbiters said them
 //! (or while it cannot be reached): the chip names Explorer points and waits, without a number.
@@ -17,8 +18,8 @@ use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets;
 
-/// What the chip says how points are earned, under where the member stands.
-pub const HOW_EARNED: &str = mark("Earned by sharing the first public 3D pictures of a world. Press to see them in Settings.");
+/// How points are earned: under where the member stands in the hover, and at the foot of the window the chip grows into.
+pub const HOW_EARNED: &str = mark("Earned by sharing the first public 3D pictures of a world.");
 
 /// What the chip shows.
 #[derive(Clone, Debug, PartialEq)]

@@ -10,7 +10,7 @@ pub struct Copies(Kept<Source>);
 
 impl Copies {
     pub fn new(folder: PathBuf) -> Self {
-        Self(Kept::new(folder, "avatar-copies.json"))
+        Self(Kept::new(folder, crate::avatar_pack::CHOSEN))
     }
 
     /// The copy chosen for this avatar, while its file is there. (Reads the file the first time.)

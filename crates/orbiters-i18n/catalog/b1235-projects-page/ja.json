@@ -134,7 +134,7 @@
   "What you saved during a change is in a folder beside this one, with “saved” in its name.": "変更中に保存した内容は、隣にある、名前に「saved」が付いたフォルダーにあります。",
   "Which one is current?": "どちらが最新ですか？",
   "Your last choice was not carried out: something changed on {device} first. If there is still a question here, answer it again.": "前回の選択は実行されませんでした。その前に {device} で何かが変わりました。ここにまだ質問があれば、もう一度答えてください。",
-  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Turned off, nothing goes across and the copies stay.": "非表示のものも含めて、自分のプロジェクトがほかのコンピューターに表示され、コンピューター同士で直接やり取りできます。オフにすると何も送られず、コピーは残ります。",
+  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Home shows the avatar you wear from the computer that has its project. Turned off, nothing goes across and the copies stay.": "非表示のものも含めて、自分のプロジェクトがほかのコンピューターに表示され、コンピューター同士で直接やり取りできます。ホームには、今使っているアバターが、そのプロジェクトのあるコンピューターから表示されます。オフにすると何も送られず、コピーは残ります。",
   "logs": "ログ",
   "window layout": "ウィンドウの配置",
   "{count} on another computer": "ほかのコンピューターに {count} 件",

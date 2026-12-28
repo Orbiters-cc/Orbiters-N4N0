@@ -394,11 +394,13 @@ pub struct HomeSettings {
     pub different_each_time: bool,
     /// The avatars pinned in Wearing, by VRChat account.
     pub pins: Vec<AccountPins>,
+    /// The worlds pinned in Where, in the order pinned: this computer's, whatever account plays (a world is anyone's to go to).
+    pub worlds: Vec<PinnedWorld>,
 }
 
 impl Default for HomeSettings {
     fn default() -> Self {
-        Self { character: true, animation: "headphones-on".into(), different_each_time: false, pins: Vec::new() }
+        Self { character: true, animation: "headphones-on".into(), different_each_time: false, pins: Vec::new(), worlds: Vec::new() }
     }
 }
 
@@ -420,13 +422,37 @@ pub struct PinnedAvatar {
     pub picture: String,
 }
 
-/// The most avatars one account pins.
+/// A world pinned in Where, with the name its card shows before anything is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinnedWorld {
+    /// `wrld_…`.
+    pub id: String,
+    pub name: String,
+}
+
+/// The most avatars one account pins, and the most worlds.
 pub const PINS_MOST: usize = 24;
 
 impl HomeSettings {
     /// What `account` pinned, in the order pinned.
     pub fn pinned(&self, account: &str) -> &[PinnedAvatar] {
         self.pins.iter().find(|p| p.account == account).map_or(&[], |p| &p.avatars)
+    }
+
+    pub fn world_pinned(&self, id: &str) -> bool {
+        self.worlds.iter().any(|w| w.id == id)
+    }
+
+    /// The pinned worlds once `world` is pinned (after the others) or no longer is.
+    pub fn with_world(&self, world: PinnedWorld, on: bool) -> Vec<PinnedWorld> {
+        let mut all = self.worlds.clone();
+        match on {
+            true if !self.world_pinned(&world.id) && all.len() < PINS_MOST => all.push(world),
+            true => {}
+            false => all.retain(|w| w.id != world.id),
+        }
+        all
     }
 
     /// The pins once `avatar` is pinned (after the others) or no longer is, for `account` alone.
@@ -2635,6 +2661,20 @@ mod tests {
         back.launch.choose(2, LaunchOptions::default());
         let (now, _) = now.patched(&now.diff(&back));
         assert!(!now.launch.chosen(2).changed() && now.launch.chosen(0).fps == Some(120));
+    }
+
+    /// Worlds pinned in Where are kept in the order pinned, once each and only so many, and go through a patch.
+    #[test]
+    fn worlds_pinned_in_where_are_kept_in_order() {
+        let pin = |n: usize| PinnedWorld { id: format!("wrld_{n}"), name: format!("World {n}") };
+        let now = Settings::default();
+        let first = now.patched(&serde_json::json!({ "home": { "worlds": now.home.with_world(pin(1), true) } })).0;
+        let both = first.patched(&serde_json::json!({ "home": { "worlds": first.home.with_world(pin(2), true) } })).0;
+        assert_eq!(both.home.worlds, [pin(1), pin(2)]);
+        assert_eq!(both.home.with_world(pin(1), true), [pin(1), pin(2)], "once");
+        assert_eq!(both.home.with_world(pin(1), false), [pin(2)]);
+        let full = HomeSettings { worlds: (0..PINS_MOST).map(pin).collect(), ..Default::default() };
+        assert_eq!(full.with_world(pin(99), true).len(), PINS_MOST);
     }
 
     #[test]

@@ -3635,7 +3635,7 @@ fn an_ordinary_player_s_presses(mac: bool) {
     let listed = crate::pages::launcher::previous::visits(&kept);
     assert_eq!(listed.iter().map(|v| v.instance.as_str()).collect::<Vec<_>>(), [OLD_ROOM]);
     let view = HistoryView::of(&kept, 1_794_990_100);
-    let cards = destinations::suggestions(&Inputs { now: 1_794_990_100, invites: &[], dismissed: &|_| false, events: &[], history: Some(&view), last_open: Some(true), me: Some("usr_test"), selection: None, offer: None, several: false });
+    let cards = destinations::suggestions(&Inputs { now: 1_794_990_100, invites: &[], dismissed: &|_| false, events: &[], history: Some(&view), pins: &[], last_open: Some(true), me: Some("usr_test"), selection: None, offer: None, several: false });
     let card = cards.iter().find(|card| card.world_id == W).expect("its card");
     let Go::Instance(there) = &card.go else { panic!("{:?}", card.go) };
     assert_eq!(there.instance_id, OLD_ROOM);

@@ -2,11 +2,13 @@
 //! projects (`orbiters_projects::character`) on a worker, given to the window's picture of it ([`view`]), and let go of again.
 //! Where it stands, its name and the gallery of animations are Home's (`pages/home/figure.rs`).
 //!
-//! Nothing is read, made or drawn while Home is not in front, while its switch is off, or when no project of this computer has
-//! the avatar. A project saved again is followed while Home shows; one that cannot be read leaves Home as it is, with why in the
+//! One that only another computer of the person's has the project of comes from there ([`elsewhere`]).
+//!
+//! Nothing is read, made or drawn while Home is not in front, while its switch is off, or when no computer has the avatar. A project saved again is followed while Home shows; one that cannot be read leaves Home as it is, with why in the
 //! log.
 
 pub mod copies;
+pub mod elsewhere;
 pub mod kept;
 pub mod own;
 pub mod standing;
@@ -17,13 +19,14 @@ use crate::state::Snapshot;
 use orbiters_character::format::Character;
 use orbiters_character::ANIMATIONS;
 use orbiters_core::settings::HomeSettings;
-use orbiters_projects::character::{self, Source};
+use orbiters_projects::character::{self, packed::Folders, Source};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use copies::Copies;
+use elsewhere::{Asks, Came, Look, Parts};
 use kept::Kept;
 use std::collections::BTreeSet;
 use standing::Standing;
@@ -94,6 +97,8 @@ struct From {
     files: Option<u64>,
     /// The projects known on this computer.
     projects: Stamp,
+    /// The one of another computer's that is shown.
+    came: Option<Came>,
 }
 
 /// Tells the worker it was made for to stop, once it is let go of.
@@ -111,6 +116,8 @@ struct Answer {
     found: Found,
     /// What the person made theirs in the animations, the first time, and the folder it is kept in.
     own: Option<(PathBuf, own::Found)>,
+    /// What the link is to know of what it brought.
+    says: Option<orbiters_avatar_link::Command>,
 }
 
 /// One of the avatar's meshes, as a person can switch it off.
@@ -146,6 +153,8 @@ pub enum Said {
     Nowhere,
     /// Its project has it, and it could not be read or cannot stand.
     Unreadable,
+    /// Only another computer of the person's has it.
+    Elsewhere(elsewhere::Line),
 }
 
 /// Finds an avatar in this computer's projects, and reads it: the projects' own (`orbiters_projects::character`), or a test's.
@@ -154,6 +163,8 @@ struct Reader {
     projects: PathBuf,
     /// Where what the person made theirs is kept.
     own: PathBuf,
+    /// Where those of other computers are kept.
+    folders: Folders,
     /// The copies chosen by hand.
     copies: Arc<Copies>,
     /// The meshes switched off, by [`Part::key`].
@@ -168,6 +179,7 @@ impl Default for Reader {
         Self {
             projects: orbiters_projects::data_dir().join("unity-projects.json"),
             own: orbiters_core::paths::home_dir(),
+            folders: Folders::default(),
             copies: Arc::new(Copies::new(orbiters_core::paths::home_dir())),
             off: Arc::new(Kept::new(orbiters_core::paths::home_dir(), "avatar-parts.json")),
             find: Arc::new(|avatar| character::find(avatar, &orbiters_projects::discovery::cached().projects)),
@@ -181,21 +193,46 @@ impl Default for Reader {
 }
 
 impl Reader {
-    /// `before`: what the last answer came from, when it is only looked at again.
-    fn read(&self, avatar: &str, before: Option<&From>, cancel: Arc<AtomicBool>) -> Answer {
+    /// `before`: what the last answer came from, when it is only looked at again. `heard`: [`elsewhere::heard`].
+    fn read(&self, avatar: &str, before: Option<&From>, heard: Option<&Option<Parts>>, cancel: Arc<AtomicBool>) -> Answer {
         let projects = stamp(&self.projects);
+        let mut known_nowhere = false;
         if let Some(b) = before {
             let file = b.source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
             if b.projects == projects && b.file == file && b.files == b.source.as_ref().and_then(|s| (self.files)(s)) {
-                return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same, own: None };
+                known_nowhere = b.source.is_none();
+                if !known_nowhere {
+                    return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same, own: None, says: None };
+                }
             }
         }
-        let source = self.copies.of(avatar).or_else(|| (self.find)(avatar));
+        let source = if known_nowhere { None } else { self.copies.of(avatar).or_else(|| (self.find)(avatar)) };
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
         let files = source.as_ref().and_then(|s| (self.files)(s));
-        let mut from = From { source: source.clone(), file, files, projects };
+        let mut from = From { source: source.clone(), file, files, projects, came: None };
+        let mut says = None;
         let found = match source {
-            None => Found::Nowhere,
+            None => {
+                let shown = before.and_then(|b| b.came);
+                let look = heard.map(|parts| elsewhere::look(&self.folders, avatar, parts.as_ref(), shown, &cancel));
+                let (look, told) = look.unwrap_or((Look::Nothing, None));
+                says = told;
+                match look {
+                    Look::Nothing => if known_nowhere && shown.is_none() { Found::Same } else { Found::Nowhere },
+                    Look::Same => {
+                        (from.came, from.files) = (shown, before.and_then(|b| b.files));
+                        Found::Same
+                    }
+                    Look::Ready(mut c, came) => {
+                        let parts = c.n4n0_parts();
+                        c.leave_out(&parts);
+                        // (Its pictures in the gallery are of these files, soft or sharp.)
+                        from.files = Some(u64::from_le_bytes(came.0[..8].try_into().unwrap_or_default()) ^ u64::from(came.1));
+                        from.came = Some(came);
+                        Found::Ready(Arc::from(c), self.off.of(avatar).unwrap_or_default())
+                    }
+                }
+            }
             // The list of projects was written again, this one is as it was.
             Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file && b.files == files) => Found::Same,
             Some(s) => match (self.load)(&s, cancel) {
@@ -211,7 +248,7 @@ impl Reader {
                 Err(e) => Found::Failed(e),
             },
         };
-        Answer { avatar: avatar.into(), from, found, own: None }
+        Answer { avatar: avatar.into(), from, found, own: None, says }
     }
 }
 
@@ -253,6 +290,11 @@ pub struct Host {
     unreadable: bool,
     /// Since when it is being read.
     since: Option<Instant>,
+    /// Since when this avatar is to stand there.
+    worn: Option<Instant>,
+    /// What was there of it from another computer when it was looked at last.
+    heard: Option<Option<Parts>>,
+    asks: Asks,
     /// The meshes of the one that stands there, and those switched off.
     parts: Vec<Part>,
     off: BTreeSet<String>,
@@ -312,12 +354,19 @@ impl Host {
         if want != self.avatar {
             self.working = None;
             self.avatar = want.clone();
-            (self.from, self.unreadable, self.since) = (None, false, None);
+            (self.from, self.unreadable, self.since, self.worn) = (None, false, None, None);
             if want.is_none() {
                 self.let_go(ctx);
             }
         }
-        let Some(avatar) = want else { return };
+        let Some(avatar) = want else { return self.asks.none() };
+        let worn = *self.worn.get_or_insert_with(Instant::now);
+        match &self.from {
+            Some(f) if f.source.is_none() => self.asks.turn(ctx, snap, &avatar, worn),
+            Some(_) => self.asks.none(),
+            // (Being read: what was asked for stands.)
+            None => {}
+        }
         if self.working.is_some() {
             return;
         }
@@ -326,23 +375,31 @@ impl Host {
             self.from = None;
         }
         let look = self.from.is_some();
-        if look && self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
+        let heard = elsewhere::heard(snap, &avatar);
+        let news = heard != self.heard && self.from.as_ref().is_some_and(|f| f.source.is_none());
+        if look && !news && self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
             return;
         }
         self.looked = Some(Instant::now());
         self.since.get_or_insert_with(Instant::now);
         let cancel = Arc::new(AtomicBool::new(false));
         let (reader, before) = (self.reader.get_or_insert_with(Reader::default).clone(), self.from.clone());
+        let gone = cancel.clone();
         let (tx, ctx, stop, of) = (self.link.get_or_insert_with(channel).0.clone(), ctx.clone(), cancel.clone(), avatar.clone());
         let (known, chosen) = (self.own.known, self.chosen.take());
+        self.heard = heard.clone();
         let spawned = std::thread::Builder::new().name("home-character".into()).spawn(move || {
             if let Some((avatar, copy)) = chosen {
                 reader.copies.choose(&avatar, copy);
             }
             let own = (!known).then(|| (reader.own.clone(), own::read(&reader.own)));
-            let answer = Answer { own, ..reader.read(&of, before.as_ref(), stop) };
+            let answer = Answer { own, ..reader.read(&of, before.as_ref(), heard.as_ref(), stop) };
+            // (Told to stop: another avatar is worn, or a game runs. This is no answer.)
+            if gone.load(Ordering::Relaxed) {
+                return;
+            }
             // (Nothing new to show: no frame for it.)
-            let news = !matches!(answer.found, Found::Same);
+            let news = !matches!(answer.found, Found::Same) || answer.says.is_some();
             let _ = tx.send(answer);
             if news {
                 ctx.request_repaint();
@@ -360,6 +417,9 @@ impl Host {
         for answer in answers {
             if self.working.as_ref().is_some_and(|w| w.0 == answer.avatar) {
                 self.working = None;
+            }
+            if let Some(says) = answer.says {
+                self.asks.say(says);
             }
             if let Some((folder, found)) = answer.own.filter(|_| !self.own.known) {
                 self.own.found(folder, found);
@@ -429,6 +489,9 @@ impl Host {
             let _ = self.standing.take_if(|_| worn || drawn || nowhere || self.view.failed().is_some());
             return false;
         }
+        // (Nothing is asked of another computer while a game runs here.)
+        self.asks.none();
+        self.worn = None;
         let avatar = match &self.given {
             Some(c) => Some(c.avatar_id.clone()),
             None if self.by_file => self.standing.as_ref().map(|s| s.avatar.clone()),
@@ -473,13 +536,18 @@ impl Host {
             Said::Nothing
         } else if self.unreadable || self.view.failed().is_some() {
             Said::Unreadable
-        } else if self.from.is_some() && self.has.is_none() && self.working.is_none() {
-            Said::Nowhere
+        } else if self.from.is_some() && self.has.is_none() {
+            self.asks.line().map_or(Said::Nowhere, |line| line.map_or(Said::Nothing, Said::Elsewhere))
         } else if self.since.is_some_and(|s| s.elapsed() > WAITS_FOR) {
             Said::Reading
         } else {
             Said::Nothing
         }
+    }
+
+    /// What the computers' link is to be told, once a frame.
+    pub fn asks(&mut self) -> Vec<orbiters_avatar_link::Command> {
+        self.asks.take()
     }
 
     /// Stands this copy on Home for `avatar` from now on; none: the one found by its upload.
@@ -720,6 +788,28 @@ impl Host {
 }
 
 #[cfg(test)]
+impl Host {
+    /// With no project of this computer, and what it keeps in `dir`.
+    pub(crate) fn alone(dir: &Path) -> Self {
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            own: dir.into(),
+            folders: Folders::at(dir.join("link")),
+            copies: Arc::new(Copies::new(dir.into())),
+            off: Arc::new(Kept::new(dir.into(), "avatar-parts.json")),
+            find: Arc::new(|_| None),
+            files: Arc::new(|_| None),
+            load: Arc::new(|_, _| Err("no project".into())),
+        };
+        Self { reader: Some(reader), ..Self::default() }
+    }
+    /// The one from another computer stands there: whether every picture of it is sharp.
+    pub(crate) fn came(&self) -> Option<bool> {
+        self.has.as_ref().and(self.from.as_ref()?.came).map(|c| c.1)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::parts::public_avatars::Wears;
@@ -770,6 +860,7 @@ mod tests {
         let reader = Reader {
             projects: dir.join("projects.json"),
             own: dir.join("home"),
+            folders: Folders::at(dir.join("link")),
             copies: Arc::new(Copies::new(dir.join("home"))),
             off: Arc::new(Kept::new(dir.join("home"), "avatar-parts.json")),
             find: {
@@ -790,14 +881,19 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut host = Host { reader: Some(reader), ..Host::default() };
+        // (Each answer comes from a thread that reads files: the clock is only against one that never does.)
         let until = |host: &mut Host, snap: &Snapshot, what: &dyn Fn(&Host) -> bool| {
-            (0..400).any(|_| {
+            let began = Instant::now();
+            loop {
                 host.follow(&ctx, snap, |_| {});
-                what(host) || {
-                    std::thread::sleep(Duration::from_millis(5));
-                    false
+                if what(host) {
+                    return true;
                 }
-            })
+                if began.elapsed() > Duration::from_secs(60) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         };
         assert!(until(&mut host, &wearing(9), &|h| h.from.is_some()));
         assert!(!host.ready() && !host.preparing() && loads.lock().unwrap().is_empty());
@@ -855,6 +951,7 @@ mod tests {
         let reader = Reader {
             projects: dir.join("projects.json"),
             own: dir.clone(),
+            folders: Folders::at(dir.join("link")),
             copies: Arc::new(Copies::new(dir.clone())),
             off: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
@@ -903,6 +1000,7 @@ mod tests {
             let reader = Reader {
                 projects: dir.join("projects.json"),
                 own: dir.clone(),
+                folders: Folders::at(dir.join("link")),
                 copies: Arc::new(Copies::new(dir.clone())),
                 off: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
                 find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
@@ -923,8 +1021,9 @@ mod tests {
         let parts = host.parts().to_vec();
         let last = parts.last().unwrap().clone();
         assert!(parts.len() > 2 && parts.iter().all(|p| host.is_on(p)) && host.hidden().is_empty());
-        host.switch(Some(&last), false);
+        // (In this order only the last of the three kept is what is waited for below.)
         host.switch(Some(&parts[0]), false);
+        host.switch(Some(&last), false);
         host.switch(Some(&parts[0]), true);
         assert_eq!(host.hidden().iter().filter(|h| **h).count(), 1);
         assert!(host.hidden()[last.mesh] && parts.iter().filter(|p| p.name == last.name).count() == 2);

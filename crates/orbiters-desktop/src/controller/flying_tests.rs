@@ -9,6 +9,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const START: [f32; 6] = [1.0, 1.6, 2.0, 0.0, 90.0, 0.0];
+/// Nothing here takes this long but what never comes.
+const HANGS: Duration = Duration::from_secs(60);
 
 /// VRChat with its camera open, `flying` as its tree says it (`None`: the tree has no such value).
 fn vrchat(flying: Option<bool>) -> (Shared, UdpSocket) {
@@ -19,6 +21,8 @@ fn vrchat(flying: Option<bool>) -> (Shared, UdpSocket) {
     settings.sessions_dir = std::env::temp_dir().join(format!("orbiters-flying-{}", uuid::Uuid::new_v4()));
     let ctl = Controller::new(settings);
     *ctl.test_commands.lock().unwrap() = Some(Vec::new());
+    // The tree below always answers. In the app's half second a busy computer may not: Flying is then not known, which is off.
+    *ctl.test_camera_answers.lock().unwrap() = Some(HANGS);
     ctl.start_osc_with(false);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let tree = listener.local_addr().unwrap();
@@ -55,14 +59,32 @@ fn received(socket: &UdpSocket, wait: Duration) -> Vec<(String, Vec<rosc::OscTyp
     received_at(socket, wait).into_iter().map(|(_, message)| message).collect()
 }
 
-/// The poses and Flying values VRChat received up to now, for what was sent on this thread: a word of the test's own goes
-/// last, and once it is in, so is everything before it.
+const LAST_WORD: &str = "/test/heard";
+
+/// The poses and Flying values VRChat received up to now, for what was sent on this thread or by the OSC actions asked for on it: a word
+/// of the test's own goes last, and once it is in, so is everything before it.
 fn received_so_far(ctl: &Shared, socket: &UdpSocket) -> Vec<(String, Vec<rosc::OscType>)> {
-    const LAST_WORD: &str = "/test/heard";
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(ctl.osc_action(move |_| {
+        let _ = tx.send(());
+    }));
+    rx.recv_timeout(HANGS).expect("the OSC actions ran");
     ctl.with_osc(|o| o.send(LAST_WORD, vec![rosc::OscType::Bool(true)])).expect("OSC runs").unwrap();
+    up_to_the_last_word(socket)
+}
+
+/// [`received_so_far`] once the app closed its OSC, all it had to say sent: the last word comes from a socket of the test's own.
+fn received_at_the_end(ctl: &Shared, socket: &UdpSocket) -> Vec<(String, Vec<rosc::OscType>)> {
+    assert!(ctl.with_osc(|_| ()).is_none(), "the app closed");
+    let word = rosc::OscPacket::Message(rosc::OscMessage { addr: LAST_WORD.into(), args: vec![rosc::OscType::Bool(true)] });
+    UdpSocket::bind("127.0.0.1:0").unwrap().send_to(&rosc::encoder::encode(&word).unwrap(), socket.local_addr().unwrap()).unwrap();
+    up_to_the_last_word(socket)
+}
+
+fn up_to_the_last_word(socket: &UdpSocket) -> Vec<(String, Vec<rosc::OscType>)> {
     let (mut out, since, mut buf) = (Vec::new(), Instant::now(), [0u8; 4096]);
     while !out.iter().any(|(address, _)| address == LAST_WORD) {
-        assert!(since.elapsed() < Duration::from_secs(30), "the test's own word never came");
+        assert!(since.elapsed() < HANGS, "the test's own word never came");
         if let Ok(n) = orbiters_core::osc::hear(socket, &mut buf) {
             if let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..n]) {
                 take(packet, &mut out);
@@ -151,7 +173,7 @@ fn a_flight_that_breaks_puts_flying_back() {
         std::panic::resume_unwind(Box::new("broken"));
     })
     .join();
-    assert_eq!(received(&socket, SHORT), off());
+    assert_eq!(received_so_far(&ctl, &socket), off());
     ctl.shutdown();
 }
 
@@ -161,12 +183,12 @@ fn the_app_closed_during_a_flight_puts_flying_back() {
         let (ctl, socket) = vrchat(Some(before));
         let flown = ctl.flight_begins(3);
         ctl.update(|s| s.capture.state = CaptureState::Recording);
-        received(&socket, SHORT);
+        received_so_far(&ctl, &socket);
         // A flight that does not come back is not waited for longer than this.
         let asked = Instant::now();
         ctl.shutdown();
         assert!(asked.elapsed() < Duration::from_secs(5));
-        assert_eq!(received(&socket, SHORT), expected);
+        assert_eq!(received_at_the_end(&ctl, &socket), expected);
         drop(flown);
     }
 }
@@ -177,20 +199,20 @@ fn a_camera_closed_under_a_flight_gets_flying_back_when_it_opens() {
     let flown = ctl.flight_begins(3);
     camera(&ctl, 0);
     drop(flown);
-    received(&socket, SHORT);
+    received_so_far(&ctl, &socket);
     camera(&ctl, 1);
-    assert_eq!(received(&socket, SHORT), off());
+    assert_eq!(received_so_far(&ctl, &socket), off());
     // Once: opened again later, it is the person's.
     camera(&ctl, 0);
     camera(&ctl, 1);
-    assert!(received(&socket, SHORT).is_empty());
+    assert!(received_so_far(&ctl, &socket).is_empty());
     // On before: nothing is owed.
     let (ctl, socket) = vrchat(Some(true));
     let flown = ctl.flight_begins(3);
     camera(&ctl, 0);
     drop(flown);
     camera(&ctl, 1);
-    assert!(received(&socket, SHORT).is_empty());
+    assert!(received_so_far(&ctl, &socket).is_empty());
     ctl.shutdown();
 }
 

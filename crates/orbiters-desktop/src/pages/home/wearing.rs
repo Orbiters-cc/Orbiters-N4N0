@@ -9,6 +9,7 @@
 
 use super::super::Cx;
 use super::copies::Picker;
+use crate::home_character::elsewhere::Line;
 use crate::home_character::{Host, Said};
 use crate::controller::public_avatars::{Command, Equip, EquipState, Why};
 use crate::controller::vrchat_data::{Request, Response, Scope};
@@ -442,6 +443,7 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
     let hint_room = anim::value(&ctx, Id::unique("wearing-hint-room"), if refused.is_some() { hint_h } else { 0.0 }, Spring::SNAPPY).max(0.0);
     let mut asked = None;
     let mut sign_in = false;
+    let mut again = false;
     super::super::block(ui, cx, index, HEAD_H + HEAD_GAP + card_h + hint_room, |ui, rect| {
         let p = ui.painter().clone();
         // The heading: Wearing, and which.
@@ -458,6 +460,20 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
             _ if most - end < 90.0 => {}
             (Said::Reading, _) => {
                 widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(tr(PREPARING), 12.5).color(theme::fg_3()), most - end);
+            }
+            (Said::Elsewhere(line), _) => {
+                if let Some(words) = super::elsewhere_line::words(cx.snap, line) {
+                    let press = (line == Line::Not).then(|| super::elsewhere_line::again("wearing-elsewhere-again"));
+                    let wide = press.as_ref().map_or(0.0, |b| b.desired_width(ui));
+                    let room = most - end - if wide > 0.0 { wide + 10.0 } else { 0.0 };
+                    let r = widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(&words, 12.5).color(theme::fg_3()), room);
+                    if let Some(b) = press {
+                        again = b.show_at(ui, Rect::from_min_size(pos2(r.right() + 10.0, head.center().y - 14.0), vec2(wide, 28.0))).clicked();
+                    }
+                    if widgets::text_size(ui, &Txt::new(&words, 12.5)).x > room {
+                        ui.interact(r, Id::unique("wearing-elsewhere"), Sense::hover()).on_hover_text(words);
+                    }
+                }
             }
             (Said::Nowhere | Said::Unreadable, Some(i)) => {
                 let words = tr(if said == Said::Nowhere { NOWHERE } else { UNREADABLE });
@@ -530,6 +546,9 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
             ui.interact(Rect::from_min_size(pos2(rect.left(), y - hint_h * 0.5), vec2(room + 22.0, hint_h)), Id::unique("wearing-refused"), Sense::hover()).on_hover_text(words);
         }
     });
+    if again {
+        super::elsewhere_line::ask_again(cx);
+    }
     if sign_in {
         cx.go = Some(super::super::Go::VrchatAccount);
     }

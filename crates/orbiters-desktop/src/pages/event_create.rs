@@ -495,6 +495,11 @@ impl Creator {
         }
     }
 
+    /// Screenshots: `text` typed in the announcement's channel.
+    pub fn stage_channel_typed(&mut self, ctx: &egui::Context, text: &str, at: usize) {
+        super::pick_field::stand_in(ctx, channel_field(self.id, "announcement"), text, at);
+    }
+
     /// Screenshots: nothing leaves; `worlds` as if found.
     pub fn stage(&mut self, worlds: Vec<ef::World>, channels: Option<Channels>) {
         self.staged = true;
@@ -1697,16 +1702,13 @@ impl Creator {
             items.push((value.to_string(), value.to_string()));
         }
         let selected = items.iter().position(|(id, _)| id == value);
-        let shown = selected.map(|i| items[i].1.clone()).unwrap_or_else(|| tr("Choose a channel").into());
-        let rows: Vec<popup::Item> = items.iter().map(|(_, n)| popup::Item::new(n)).collect();
+        let names: Vec<&str> = items.iter().map(|(_, n)| n.as_str()).collect();
         let w = ui.available_width();
-        let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
-        let mut picked = None;
+        let at = ui.cursor().min;
         let enabled = !self.form.str("discordCommunityId").is_empty() && !self.busy();
-        if let Some(n) = popup::dropdown(ui, (salt, "channel"), Rect::from_min_size(r.min, vec2(w - 46.0, 36.0)), &shown, &rows, selected, enabled) {
-            picked = Some(items[n].0.clone());
-        }
-        let refresh = Rect::from_min_size(pos2(r.right() - 36.0, r.top()), vec2(36.0, 36.0));
+        // Found by typing (batch 1260).
+        let picked = super::pick_field::show(ui, channel_field(self.id, salt), w - 46.0, &names, selected, tr("Choose a channel"), tr("No channel matches “{typed}”"), enabled).map(|n| items[n].0.clone());
+        let refresh = Rect::from_min_size(pos2(at.x + w - 36.0, at.y), vec2(36.0, 36.0));
         if self.channels_job.running() {
             feedback::spinner(ui.painter(), refresh.center(), 7.5, 2.0, theme::fg_2());
         } else if widgets::IconButton::new(icons::ARROW_CLOCKWISE, mark("Refresh channels")).size(36.0, 16.0).backdrop(theme::control()).id_salt((salt, "refresh")).show_at(ui, refresh).clicked() {
@@ -2063,6 +2065,11 @@ fn eyebrow(text: &str) -> Txt {
     let japanese = text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{4e00}'..='\u{9fff}').contains(&c));
     let t = Txt::new(if japanese { text.to_string() } else { text.to_uppercase() }, 10.0).weight(700.0).color(theme::fg_3());
     if japanese { t } else { t.tracking(0.15) }
+}
+
+/// The field of a Discord channel in the form `form`.
+fn channel_field(form: Id, salt: &str) -> Id {
+    form.with((salt, "channel"))
 }
 
 fn mini_label(ui: &mut Ui, text: &str) {

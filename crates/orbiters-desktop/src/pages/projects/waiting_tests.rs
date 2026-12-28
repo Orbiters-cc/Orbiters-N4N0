@@ -268,9 +268,12 @@ impl Reopen {
         self.h.frames(3);
         self.h.press("setup-other-server");
     }
-    /// The work under way ended: the flow it made, when it made one.
+    /// The work under way ended: the flow it made, when it made one. It writes files through to the disk and looks at every program that
+    /// runs, which on a busy computer takes what it takes: the clock is only against one that never ends.
     fn done(&mut self) -> Option<super::state::Flow> {
-        for _ in 0..1000 {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(120) {
+            assert!(!self.h.state.action.died(), "it broke");
             if let Some(done) = self.h.state.action.take() {
                 return match done.unwrap() {
                     Outcome::Setup(flow) => Some(flow),

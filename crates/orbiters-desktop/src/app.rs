@@ -3279,12 +3279,13 @@ mod link_tests {
         let ctx = egui::Context::default();
         let mut taken = Vec::new();
         let mut again = Vec::new();
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.ctx().open_url(egui::OpenUrl::new_tab("https://example.com/me"));
             ui.ctx().copy_text("a name".into());
             taken.extend(super::links_asked(ui.ctx()));
             again.extend(super::links_asked(ui.ctx()));
         });
+        out.textures_delta.clear();
         assert_eq!(taken, ["https://example.com/me"]);
         assert!(again.is_empty());
         assert!(matches!(out.platform_output.commands.as_slice(), [egui::OutputCommand::CopyText(t)] if t == "a name"));

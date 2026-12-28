@@ -305,6 +305,7 @@ const TRUNK: u8 = 4;
 /// Anywhere under the head: hair, ears, hats.
 const ON_HEAD: u8 = 8;
 const THIGH: u8 = 16;
+const SHIN: u8 = 32;
 
 /// The skeleton with its root at the origin, unturned, its own scale kept; and how high its soles are above that.
 pub(crate) fn upright(c: &Character) -> Skeleton {
@@ -334,6 +335,9 @@ fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
         if b.legs.iter().any(|leg| s.under(i, leg.thigh) && !s.under(i, leg.shin)) {
             *k |= THIGH;
         }
+        if b.legs.iter().any(|leg| s.under(i, leg.shin) && !s.under(i, leg.foot)) {
+            *k |= SHIN;
+        }
         if trunk.contains(&i) {
             *k |= TRUNK;
         }
@@ -350,7 +354,7 @@ fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
         // A hundred thousand corners say no more than ten thousand.
         let step = (at.len() / 20_000).max(1);
         for v in (0..at.len()).step_by(step) {
-            let (mut p, mut all, mut by) = (Vec3::ZERO, 0.0, [0.0f32; 5]);
+            let (mut p, mut all, mut by) = (Vec3::ZERO, 0.0, [0.0f32; 6]);
             for (j, w) in m.joints[v].iter().zip(m.weights[v]) {
                 if w <= 0.0 {
                     continue;
@@ -382,6 +386,59 @@ pub(crate) struct Measured {
     pub at: Vec<Vec3>,
     pub eye_mid: Vec3,
     pub mouth: Vec3,
+}
+
+/// Brings the legs of an avatar made with them apart together, as it stands: many are made so, as they are with their arms out, and
+/// nobody stands like that. The feet come under the hips, or as far beside them as thick legs and broad feet ask for, never farther
+/// than in the mesh; the soles stay flat. All else is measured on it standing.
+pub(crate) fn close_legs(c: &Character, s: &mut Skeleton, b: &Bones) {
+    let mean = |of: fn(&LegBones) -> usize| {
+        let [l, r] = [0, 1].map(|k| s.world_pos(of(&b.legs[k])));
+        ((l.x.abs() + r.x.abs()) * 0.5, (l.y + r.y) * 0.5)
+    };
+    let (hip, knee, ankle) = (mean(|l| l.thigh), mean(|l| l.shin), mean(|l| l.foot));
+    let long = hip.1 - ankle.1;
+    // (Nor one whose legs are not under it: that is told of when it is measured.)
+    if !(long > 1e-4 && knee.1 < hip.1 && knee.1 > ankle.1 && ankle.0 - hip.0 > 0.02 * long) {
+        return;
+    }
+    // How far beside the middle the bones are at a height.
+    let beside = |y: f32| {
+        let (a, b) = if y > knee.1 { (hip, knee) } else { (knee, ankle) };
+        a.0 + (b.0 - a.0) * ((a.1 - y) / (a.1 - b.1)).clamp(0.0, 1.0)
+    };
+    // How far each part of a leg reaches from its bone toward the other leg. Above these it is where the legs meet.
+    const FROM: f32 = 0.35;
+    const PARTS: usize = 8;
+    let mut inward: [Vec<f32>; PARTS] = Default::default();
+    let mut paws = vec![];
+    for p in corners(c, s, b) {
+        let t = (hip.1 - p.at.y) / long;
+        if p.held & FOOT != 0 {
+            paws.push((p.at.x.abs() - ankle.0).abs());
+        } else if p.held & (THIGH | SHIN) != 0 && (FROM..1.0).contains(&t) {
+            inward[((t - FROM) / (1.0 - FROM) * PARTS as f32) as usize].push(beside(p.at.y) - p.at.x.abs());
+        }
+    }
+    let mut feet = hip.0.max(part_of(&mut paws, 0.98).unwrap_or(0.0) * 0.9);
+    for (i, part) in inward.iter_mut().enumerate() {
+        let t = FROM + (1.0 - FROM) * (i as f32 + 0.5) / PARTS as f32;
+        if let Some(thick) = part_of(part, 0.95) {
+            feet = feet.max((thick - hip.0 * (1.0 - t)) / t);
+        }
+    }
+    for l in &b.legs {
+        let (from, to, sole) = (s.world_pos(l.thigh), s.world_pos(l.foot), s.world_rot[l.foot]);
+        let v = to - from;
+        let wanted = (feet.min(to.x.abs()).copysign(to.x) - from.x) / v.truncate().length().max(1e-4);
+        let turn = wanted.clamp(-1.0, 1.0).asin() - v.x.atan2(-v.y);
+        let thigh = Quat::from_rotation_z(turn) * s.world_rot[l.thigh];
+        s.set_world_rot(l.thigh, thigh);
+        s.set_world_rot(l.foot, sole);
+        for i in [l.thigh, l.foot] {
+            s.rest_rot[i] = s.local_rot[i];
+        }
+    }
 }
 
 /// `palm` is how far the middle of the palm is from the wrist, metres.

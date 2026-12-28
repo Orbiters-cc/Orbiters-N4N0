@@ -3,7 +3,7 @@ use crate::face::Faces;
 use crate::format::{Character, EyeLook, ShapeAt};
 use crate::frame::{Foot, Frame, Hand, Root, Space};
 use crate::gaze::{Turn, Want, soft_limit};
-use crate::measure::{ArmBones, Body, Bones, LegBones, Missing, measure, toes_bend, upright};
+use crate::measure::{ArmBones, Body, Bones, LegBones, Missing, close_legs, measure, toes_bend, upright};
 use crate::pose::{Arm, Fingers, J, Leg};
 use crate::skeleton::Skeleton;
 use glam::{Mat3, Quat, Vec3};
@@ -157,8 +157,9 @@ impl ArmRig {
 impl Rig {
     /// The avatar's own skeleton, upright at the origin, and how it is moved.
     pub fn new(c: &Character) -> Result<(Self, Skeleton), Missing> {
-        let s = upright(c);
+        let mut s = upright(c);
         let bones = Bones::find(c, &s)?;
+        close_legs(c, &mut s, &bones);
         let w: Vec<Vec3> = (0..s.len()).map(|i| s.world_pos(i)).collect();
         let mut n: Vec<Quat> = s.world_rot.clone();
         let tall = (w[bones.hips].y - w[bones.legs[0].foot].y).abs().max(1e-4);

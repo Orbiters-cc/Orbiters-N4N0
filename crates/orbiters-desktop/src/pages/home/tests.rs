@@ -191,8 +191,13 @@ impl Harness {
 
     /// What the next frame writes, a line each.
     fn texts(&mut self) -> String {
+        self.texts_in(780.0)
+    }
+
+    /// The same in a window `height` high.
+    fn texts_in(&mut self, height: f32) -> String {
         self.time += 1.0 / 60.0;
-        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1048.0, 780.0))), time: Some(self.time), ..Default::default() };
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1048.0, height))), time: Some(self.time), ..Default::default() };
         let (ctl, snap, toasts, state) = (&self.ctl, &self.snap, &mut self.toasts, &mut self.state);
         let mut output = self.ctx.run_ui(input, |ui| {
             let mut cx = Cx { ctl, snap, toasts: &mut *toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
@@ -1088,6 +1093,22 @@ fn where_signed_in(rows: Vec<crate::pages::launcher::previous::Visit>) -> Harnes
     h.snap.vrchat_login.user = Some(vrchat_user(&me, &name));
     h.settle();
     h
+}
+
+/// Batch 1260: what stopped a start is said under Play, which may be past the end of the window (nothing there is drawn): the page goes to it.
+#[cfg(windows)]
+#[test]
+fn a_start_easy_anti_cheat_stopped_comes_into_view() {
+    use orbiters_core::anticheat::{Failure, Kind};
+    let mut h = where_signed_in(Vec::new());
+    let mut data = orbiters_core::launcher::sample();
+    data.start_held = Some(orbiters_core::launcher::StartHeld { why: Some(Failure { kind: Kind::Repair, code: Some(30007), words: String::new() }), starts_at: None });
+    h.state.launcher_mut().set_data(Arc::new(data));
+    let says = "Easy Anti-Cheat needs a repair";
+    let low = 420.0;
+    assert!(!h.texts_in(low).contains(says), "past the end of this window, or this shows nothing");
+    let seen = (0..120).filter(|_| h.texts_in(low).contains(says)).count();
+    assert!(seen > 30 && h.texts_in(low).contains(says), "in view, and it stays: {seen}");
 }
 
 /// Batch 1129 D: Drop beside a copied link: offered where a card drops; while VRChat has not said (or not looked at) the avatar

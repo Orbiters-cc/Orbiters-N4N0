@@ -47,28 +47,29 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         index += 1;
     }
     // A start Easy Anti-Cheat holds or stopped: what happened, and what comes next (batch 1260).
-    // It may be under the end of the window: brought into view once, when it comes and when what it says turns.
+    // It may be under the end of the window: brought into view when it comes and when what it says turns.
     let seen = Id::unique("launcher-held-seen");
     if let Some(held) = state.data.start_held.clone() {
         let h = held_layout(ui, &held).height;
-        let come = {
-            let says = (held.why.as_ref().map(|w| w.kind), held.starts_at.is_some());
-            let now = anim::time(ui.ctx());
-            let was = ui.data(|d| d.get_temp::<HeldSeen>(seen)).filter(|w| w.says == says).unwrap_or(HeldSeen { says, since: now, shown: false });
+        let says = (held.why.as_ref().map(|w| w.kind), held.starts_at.is_some());
+        let now = anim::time(ui.ctx());
+        let mut was = ui.data(|d| d.get_temp::<HeldSeen>(seen)).filter(|w| w.says == says).unwrap_or(HeldSeen { says, since: now, left: false });
+        // Whoever scrolls goes where they want.
+        was.left |= ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
+        ui.data_mut(|d| d.insert_temp(seen, was));
+        let since = now - was.since;
+        if since < HELD_AFTER {
             // Home stays at its top for its first moments: asked for then, it would be lost.
-            let come = !was.shown && now - was.since >= HELD_AFTER;
-            ui.data_mut(|d| d.insert_temp(seen, HeldSeen { shown: was.shown || come, ..was }));
-            if !was.shown && !come {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HELD_AFTER - (now - was.since)));
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HELD_AFTER - since));
+        } else if since < HELD_FOR && !was.left {
+            // Kept there while what is above it still comes in. (Out of the block: one that is out of sight is not drawn, and would never ask.)
+            let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), h)).expand2(vec2(0.0, 16.0));
+            let still = cx.snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
+            if rect.bottom() > ui.clip_rect().bottom() || rect.top() < ui.clip_rect().top() {
+                ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::duration(if still { 0.0 } else { 0.35 }));
             }
-            come
-        };
-        super::super::block(ui, cx, index, h, |ui, rect| {
-            start_held(ui, cx, state, rect, &held);
-            if come {
-                ui.scroll_to_rect_animation(rect.expand2(egui::vec2(0.0, 16.0)), None, egui::style::ScrollAnimation::duration(if cx.snap.settings.reduce_motion || crate::appearance::system_reduces_motion() { 0.0 } else { 0.35 }));
-            }
-        });
+        }
+        super::super::block(ui, cx, index, h, |ui, rect| start_held(ui, cx, state, rect, &held));
         index += 1;
     } else {
         ui.data_mut(|d| d.remove::<HeldSeen>(seen));
@@ -237,9 +238,10 @@ const HELD_PAD: f32 = 14.0;
 struct HeldSeen {
     says: (Option<orbiters_core::anticheat::Kind>, bool),
     since: f64,
-    shown: bool,
+    left: bool,
 }
 const HELD_AFTER: f64 = 0.4;
+const HELD_FOR: f64 = 3.0;
 
 fn held_layout(ui: &Ui, held: &orbiters_core::launcher::StartHeld) -> HeldLayout {
     use orbiters_core::anticheat::Kind;

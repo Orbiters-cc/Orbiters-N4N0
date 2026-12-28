@@ -13,6 +13,7 @@ use orbiters_character::extras::{Extras, Ready};
 use orbiters_character::format::Character;
 use orbiters_character::glam::{Vec2, Vec3};
 use orbiters_character::light::{Light, Surroundings};
+use orbiters_character::notice::{Face, Notice};
 use orbiters_character::measure::Missing;
 use orbiters_character::player::Player;
 use orbiters_character::rig::Part;
@@ -96,6 +97,8 @@ struct Made {
     /// Where on the page (pixels) that lies.
     at: Option<Area>,
     drawn: Option<(Shot, Light)>,
+    /// Where the page it is drawn on begins in the window.
+    origin: egui::Pos2,
     when: f64,
     /// It stood still for a while: posed once.
     posed: bool,
@@ -176,6 +179,11 @@ pub struct View {
     waits: Option<f64>,
     held: Option<Hold>,
     pointer: Option<(egui::Pos2, f32)>,
+    /// The mouse near its face.
+    notice: Notice,
+    /// The avatar's meshes that are switched off, and the one pointed at.
+    hidden: Vec<bool>,
+    pointed: Option<usize>,
 }
 
 impl Default for View {
@@ -197,6 +205,9 @@ impl Default for View {
             waits: None,
             held: None,
             pointer: None,
+            notice: Notice::default(),
+            hidden: vec![],
+            pointed: None,
         }
     }
 }
@@ -224,6 +235,25 @@ impl View {
         if let Some(act) = orbiters_character::acts::act(id) {
             (self.act, self.again, self.from) = (act, true, from);
         }
+    }
+
+    /// Meshes of the avatar that are not shown.
+    pub fn set_hidden(&mut self, hidden: Vec<bool>) {
+        self.hidden = hidden;
+    }
+
+    /// Where its face is seen in the window, the middle between its eyes, and half its width (the screenshot review's mouse goes there).
+    pub fn face(&self, ctx: &Context) -> Option<(egui::Pos2, f32)> {
+        let m = self.made.as_ref()?;
+        let (shot, origin) = (m.drawn?.0, m.origin);
+        let (at, half, _) = face_of(&m.player, &Sight::new(&m.player, &shot))?;
+        let ppp = ctx.pixels_per_point();
+        Some((origin + vec2(at.x, at.y) / ppp, half / ppp))
+    }
+
+    /// This mesh of it is lit.
+    pub fn point_at(&mut self, mesh: Option<usize>) {
+        self.pointed = mesh;
     }
 
     /// What it draws on the glass and who it holds, from the next time an animation is played ([`View::play`]) or an avatar comes.
@@ -410,7 +440,7 @@ impl View {
         if let Some(t) = time.filter(|_| !other) {
             player.seek(t);
         }
-        self.made = Some(Made { stage, player, shown, at: None, drawn: None, when: f64::NEG_INFINITY, posed: false });
+        self.made = Some(Made { stage, player, shown, at: None, drawn: None, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
         (self.stood, self.again, self.held, self.character) = (true, other, None, None);
     }
 
@@ -457,7 +487,7 @@ impl View {
             (self.again, self.held, made.posed) = (false, None, false);
         }
         if every.is_some() {
-            touch(ui, made, &shot, origin, lane, page, &mut self.held, &mut self.pointer, if due { dt } else { 0.0 });
+            touch(ui, made, &shot, origin, lane, page, &mut self.held, &mut self.pointer, &mut self.notice, if due { dt } else { 0.0 });
             made.posed = false;
         } else if !made.posed && (window.still || made.player.time < made.player.act().intro_len) {
             // Standing as it does after its intro, not halfway through it; what the person drew for it, or gave it, is to be seen.
@@ -482,6 +512,9 @@ impl View {
             (None, None) => {}
         }
         let light = self.light.unwrap_or_default();
+        if made.stage.hidden != self.hidden || made.stage.pointed != self.pointed {
+            (made.stage.hidden, made.stage.pointed, made.drawn) = (self.hidden.clone(), self.pointed, None);
+        }
         if due || made.drawn != Some((shot, light)) {
             if due {
                 made.player.advance(dt);
@@ -567,9 +600,24 @@ fn reach(player: &Player, eye: Vec3, dir: Vec3) -> Option<Hold> {
     Some(hold)
 }
 
+/// The middle between its eyes, and how far apart they are, in metres.
+fn between(p: &Player) -> (Vec3, f32) {
+    let [l, r] = [Part::EyeL, Part::EyeR].map(|e| p.rig.part(&p.skel, e).0);
+    ((l + r) * 0.5, l.distance(r))
+}
+
+/// Its face on the page, in pixels: the middle between its eyes, half its width, and how far apart they are.
+fn face_of(p: &Player, sight: &Sight) -> Option<(Vec2, f32, f32)> {
+    let (mid, apart) = between(p);
+    let wide = p.rig.body.head_side * p.rig.unit;
+    let (at, side) = (sight.at(mid)?, sight.at(mid + sight.right * wide)?);
+    let half = at.distance(side);
+    Some((at, half, apart / wide.max(1e-4) * half))
+}
+
 /// The pointer: the eyes may follow it, and it takes hold of what one may grab.
 #[allow(clippy::too_many_arguments)]
-fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: Lane, page: Rect, held: &mut Option<Hold>, pointer: &mut Option<(egui::Pos2, f32)>, dt: f32) {
+fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: Lane, page: Rect, held: &mut Option<Hold>, pointer: &mut Option<(egui::Pos2, f32)>, notice: &mut Notice, dt: f32) {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let at = ctx.input(|i| i.pointer.latest_pos()).filter(|p| held.is_some() || page.contains(*p));
@@ -580,7 +628,15 @@ fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: La
     };
     *pointer = at.map(|p| (p, still));
     let u = made.player.rig.unit;
-    let ray = at.map(|p| Sight::new(&made.player, shot).ray(Vec2::new(p.x - origin.x, p.y - origin.y) * ppp));
+    let sight = Sight::new(&made.player, shot);
+    let on_page = |p: egui::Pos2| Vec2::new(p.x - origin.x, p.y - origin.y) * ppp;
+    let ray = at.map(|p| sight.ray(on_page(p)));
+    made.origin = origin;
+    let between = between(&made.player).0;
+    if let Some((mid, half, eyes)) = face_of(&made.player, &sight) {
+        let face = Face { at: mid, eyes, half };
+        notice.step(face, at.filter(|_| held.is_none()).map(on_page), still <= dt, dt);
+    }
     // Its lane alone: what lies beside it on the page is the page's.
     let over = match (at, ray, &held) {
         (_, _, Some(_)) => *held,
@@ -605,6 +661,7 @@ fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: La
         };
         c.grab(to);
     }
+    (made.player.ctx.stare, made.player.ctx.cross) = (notice.stare(), notice.cross());
     let near = f32::from(at.is_some() && still < LOOKED_AT);
     let a = &mut made.player.ctx.attention;
     *a += (near - *a) * (1.0 - (-dt * 5.0).exp());
@@ -612,6 +669,10 @@ fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: La
         let to = (eye + dir * ((3.0 * u - eye.z) / dir.z).max(0.2)) / u;
         let p = &mut made.player.ctx.pointer;
         *p = p.lerp(to, 1.0 - (-dt * 14.0).exp());
+        // The same place a hand's breadth before the face: from there it is far to a side.
+        let to = (eye + dir * ((between.z + 0.55 * u - eye.z) / dir.z).max(0.2)) / u;
+        let near = &mut made.player.ctx.near;
+        *near = near.lerp(to, 1.0 - (-dt * 16.0).exp());
     }
 }
 
@@ -721,6 +782,43 @@ mod tests {
         assert!(!page.view.ready() && page.view.failed().is_some() && page.view.made.is_none());
         page.view.set_character(&page.ctx.clone(), None);
         assert!(!page.view.ready() && page.view.failed().is_none());
+    }
+
+    /// The mouse beside its face is looked at plainly after a while, not at once; between its eyes they cross; gone, neither stays.
+    #[test]
+    fn the_mouse_near_its_face_is_looked_at() {
+        let Ok(gpu) = Offscreen::new() else { return };
+        let mut page = Page::on(gpu);
+        page.frame(vec![]);
+        page.view.set_character(&page.ctx.clone(), Some(Arc::new(character(Build::HUMAN))));
+        page.view.play("too-cool");
+        (0..500).for_each(|_| drop(page.frame(vec![])));
+        let eyes = |p: &Page| {
+            let m = p.view.made.as_ref().unwrap();
+            let sight = Sight::new(&m.player, &m.drawn.unwrap().0);
+            let [l, r] = [Part::EyeL, Part::EyeR].map(|e| sight.at(m.player.rig.part(&m.player.skel, e).0).unwrap());
+            (pos2((l.x + r.x) * 0.5, (l.y + r.y) * 0.5), l.distance(r))
+        };
+        let looks = |p: &Page| {
+            let c = &p.view.made.as_ref().unwrap().player.ctx;
+            (c.stare, c.cross)
+        };
+        let (at, apart) = eyes(&page);
+        assert!((LANE.left..LANE.right).contains(&at.x) && apart > 4.0, "{at} {apart}");
+        page.frame(vec![Event::PointerMoved(at + vec2(apart * 1.6, -apart * 0.3))]);
+        (0..60).for_each(|_| drop(page.frame(vec![])));
+        assert!(looks(&page).0 < 0.05, "{:?}", looks(&page));
+        (0..100).for_each(|_| drop(page.frame(vec![])));
+        assert!(looks(&page).0 > 0.8 && looks(&page).1 < 0.05, "{:?}", looks(&page));
+        // (Its head follows the mouse there.)
+        for _ in 0..90 {
+            let at = eyes(&page).0;
+            page.frame(vec![Event::PointerMoved(at)]);
+        }
+        assert!(looks(&page).1 > 0.8, "{:?}", looks(&page));
+        page.frame(vec![Event::PointerGone]);
+        (0..150).for_each(|_| drop(page.frame(vec![])));
+        assert!(looks(&page).0 < 0.05 && looks(&page).1 < 0.05, "{:?}", looks(&page));
     }
 
     /// A press on the tail takes it along and lets it go; a press elsewhere takes nothing, and nothing turns it.

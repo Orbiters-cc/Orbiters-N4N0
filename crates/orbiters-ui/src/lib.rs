@@ -27,6 +27,7 @@ pub mod layout;
 pub mod logo;
 pub mod look;
 pub mod looks;
+pub mod see_through;
 pub mod surface;
 pub mod markdown;
 mod meter;

@@ -237,6 +237,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
             ],
         ),
         body: 0.0,
+        ..Look::default()
     };
     let ouch = window(t, BONK, BONK + 0.5, 0.05);
     let shy = window(t, 3.4, 4.6, 0.25);

@@ -4022,7 +4022,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(scale), focused: Some(true), ..Default::default() });
         // A scene that shows a tooltip (`-tooltip`): the pointer comes once and stays still, as a hand on a mouse does; sent
         // again each frame, egui takes it for a move and never opens the tooltip.
-        if let Some(p) = sc.pointer.filter(|_| f == 0 || !sc.name.ends_with("-tooltip")) {
+        let there = b1260_avatar::pointer(&ctx, &mut app, sc.name).or(sc.pointer);
+        if let Some(p) = there.filter(|_| f == 0 || !sc.name.ends_with("-tooltip")) {
             input.events.push(Event::PointerMoved(p));
         }
         // A scene named `-right-click`: a right press where its pointer is, half a second before the capture (batch 1201 C: a friend row's menu).
@@ -4105,6 +4106,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // The Capture tab's scenes: Photos & captures, its capture element open where the tab showed it (REQUEST21 5).
             if let Some(part) = capture_part(sc.name) {
                 app.open_capture(part, t);
+            }
+            if sc.name == "appearance-home-bg-see-through" {
+                crate::see_through::made();
             }
             if sc.page == Page::Settings {
                 staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || b1235_quality::stage(&mut app, sc.name, t) || b1235_tools::stage(&mut app, sc.name, t) || b1236_other_tools::stage(&mut app, sc.name, t) || b1235_effects::stage(&mut app, sc.name, t) || b1237_calls::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);

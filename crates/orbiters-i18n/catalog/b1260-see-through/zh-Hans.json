@@ -1,0 +1,15 @@
+{
+  "See-through": "透明",
+  "Your desktop, behind the window": "窗口后面的桌面",
+  "Windows cannot be see-through on this computer yet: the window is drawn plain.": "此电脑上的窗口尚不能透明：窗口以纯色绘制。",
+  "The window opens again by itself on this page to become see-through, once it has no work to finish.": "等没有未完成的工作后，窗口会在此页面自动重新打开并变为透明。",
+  "This desktop cannot blur what is behind a window.": "此桌面无法模糊窗口后面的内容。",
+  "This system has {count} amounts of it: the nearest one is taken.": "此系统有 {count} 档：使用最接近的一档。",
+  "Blur behind the window": "窗口后面的模糊",
+  "How strongly what is behind it is blurred. Your system does it, at no cost to the app.": "后面的内容模糊到什么程度。由系统完成，不增加应用的负担。",
+  "Darkness over the desktop": "桌面上的暗度",
+  "At 0 the window is as clear as its text stays readable, even over a white desktop.": "为 0 时，窗口在文字即使位于白色桌面上仍可读的前提下最透明。",
+  "Shown with the See-through background": "背景为透明时显示",
+  "see-through transparent translucent desktop window blur acrylic mica vibrancy wallpaper": "透明 半透明 桌面 窗口 模糊 亚克力 云母 壁纸",
+  "see-through transparent opacity desktop window dark readable contrast": "透明 不透明度 桌面 窗口 暗 可读 对比度"
+}

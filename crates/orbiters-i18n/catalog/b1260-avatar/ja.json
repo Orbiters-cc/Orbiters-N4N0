@@ -16,5 +16,9 @@
   "Has this avatar": "このアバターあり",
   "Avatars uploaded from it: {count}": "ここからアップロードされたアバター：{count}",
   "Let N4N0 choose": "N4N0に任せる",
-  "Resting while VRChat runs": "VRChatの起動中は休憩中"
+  "Resting while VRChat runs": "VRChatの起動中は休憩中",
+  "What your avatar wears here": "ここでアバターが身につけるもの",
+  "Show or hide parts of your avatar": "アバターのパーツを表示・非表示にします",
+  "Show every part": "すべてのパーツを表示",
+  "A part without a name": "名前のないパーツ"
 }

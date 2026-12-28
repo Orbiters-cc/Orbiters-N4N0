@@ -174,7 +174,8 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
         // Focused, then a conversation to go back to (an answer came while it was closed).
         let mut s = Shot::new(gpu, base.clone(), Page::Home, wide, scale);
         s.wait(1.2)?;
-        s.frame(vec![key(Key::J, Modifiers::COMMAND)], false)?;
+        // (As Tab comes to it: the chat opens once it has stayed.)
+        s.ctx.memory_mut(|m| m.request_focus(crate::chat_bar::field_id()));
         s.wait(0.3)?;
         s.shoot(out, "bar-focused")?;
         let mut talked = base.clone();
@@ -278,10 +279,8 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
         open(gpu, failed, name, 0.6, &|_| {})?;
     }
 
-    // Nothing said yet, the field empty: a letter opens the chat, which stays once it is taken away.
-    open(gpu, base.clone(), "chat-empty", 0.6, &|s| {
-        let _ = s.type_in("a").and_then(|()| s.frame(vec![key(Key::Backspace, Modifiers::NONE)], false));
-    })?;
+    // Nothing said yet: what can be asked.
+    open(gpu, base.clone(), "chat-empty", 0.6, &|_| {})?;
 
     if english {
         let mut failed = base.clone();

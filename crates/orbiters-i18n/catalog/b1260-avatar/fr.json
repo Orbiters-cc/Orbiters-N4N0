@@ -16,5 +16,9 @@
   "Has this avatar": "Contient cet avatar",
   "Avatars uploaded from it: {count}": "Avatars envoyés depuis ce projet : {count}",
   "Let N4N0 choose": "Laisser N4N0 choisir",
-  "Resting while VRChat runs": "En pause pendant que VRChat tourne"
+  "Resting while VRChat runs": "En pause pendant que VRChat tourne",
+  "What your avatar wears here": "Ce que porte ton avatar ici",
+  "Show or hide parts of your avatar": "Affiche ou masque des parties de ton avatar",
+  "Show every part": "Afficher toutes les parties",
+  "A part without a name": "Une partie sans nom"
 }

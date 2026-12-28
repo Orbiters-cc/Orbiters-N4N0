@@ -181,7 +181,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     f.face = f.face.grin(0.75 * glad).brows(0.4 * glad).blink(window(t, BOOP - 0.05, BOOP + 0.17, 0.05)).blink(blink_at(t, 1.62)).blink(blink_at(t, 3.6));
     f.face = f.face.ears(0.25 * window(t, BOOP - 0.03, BOOP + 0.3, 0.06), 0.0, 0.35 * window(t, 1.1, 2.1, 0.15) + 0.3 * glad);
     breathe(&mut f.pose, &mut f.face, window(t, 3.4, 4.9, 0.4), 1.2);
-    f.look = Look { at: vec3(0.05, ctx.body.eyes - 0.12, 7.0), eyes: 1.0, head: 0.7, body: 0.0 };
+    f.look = Look { at: vec3(0.05, ctx.body.eyes - 0.12, 7.0), eyes: 1.0, head: 0.7, body: 0.0, ..Look::default() };
     // The nose on the glass: rings from where it touched.
     let since = t - BOOP;
     if since > 0.0 && since < 0.8 {

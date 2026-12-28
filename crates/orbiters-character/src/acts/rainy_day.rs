@@ -546,6 +546,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
             ],
         ),
         body: 0.0,
+        ..Look::default()
     };
     let sorry = window(t, 0.0, SHAKE, 0.2);
     let s = shake(t);

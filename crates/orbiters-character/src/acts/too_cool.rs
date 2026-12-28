@@ -123,6 +123,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         eyes: 1.0,
         head: 0.75 - 0.5 * Ease::InOut.over(t, 3.45, 3.62) + 0.15 * Ease::InOut.over(t, 3.9, 4.4),
         body: 0.0,
+        ..Look::default()
     };
     let lids = 0.34;
     f.face = Face { blink_l: lids, blink_r: lids, ..Face::default() }.blink(blink_at(t, 0.8).max(blink_at(t, 3.55))).blink(0.9 * window(t, 2.95, 3.4, 0.14));

@@ -326,7 +326,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
     f.hands[1] = thumb_over_shoulder(ctx, Ease::InOut.over(t, 1.9, 2.65));
     f.hand_space[1] = Space::Chest;
-    f.look = Look { at: ctx.you(), eyes: 1.0, head: 0.65, body: 0.0 };
+    f.look = Look { at: ctx.you(), eyes: 1.0, head: 0.65, body: 0.0, ..Look::default() };
     f
 }
 

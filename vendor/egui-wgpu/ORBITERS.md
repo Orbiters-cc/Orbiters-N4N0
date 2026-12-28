@@ -48,6 +48,13 @@ An eighth change, in `src/renderer.rs` (`pipeline`, `Renderer::new`, `Renderer::
   goes through a second pipeline, made when that is first asked for and dropped when it no longer is. `egui.wgsl` and what is drawn
   without it are as upstream has them.
 
+A ninth change, in `src/winit.rs` (`configure_surface`, `recreate_surface`, `Painter::paint_and_update_textures`), also marked "Orbiters -
+N4N0" (batch 1263):
+
+- A surface the system refuses to configure (production 59375, 59441: no memory for its pictures) is made anew after 50 ms, then up to
+  a second apart. Upstream goes on asking the refused one for a picture: an error each frame, with the window standing still until it is
+  resized. Tried with a wgpu-hal that refuses on purpose, at the start and at a resize: it comes back; upstream does not at a resize.
+
 To update egui: take the new version's crate from the registry, apply the same changes, and keep this file.
 
 A sixth change, in `src/renderer.rs` (`Texture::native`, `native_options`), also marked "Orbiters - N4N0" (batch 1234):

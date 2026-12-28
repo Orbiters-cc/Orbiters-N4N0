@@ -187,6 +187,12 @@ impl State {
         at.map_or(self.page, |i| i / fit).min(cards.len().div_ceil(fit).max(1) - 1)
     }
 
+    /// What the avatar worn is called; nothing while nobody said it.
+    pub fn name_worn(&self, cx: &crate::state::Snapshot) -> &str {
+        let of = |id: &str| self.list.as_ref()?.iter().find(|a| a.id == id).map(|a| a.name.trim());
+        worn_now(cx).and_then(of).unwrap_or_default()
+    }
+
     /// The picture of the avatar worn, for its place on Home while the avatar itself cannot stand there.
     pub fn picture_worn(&mut self, cx: &crate::state::Snapshot, ctl: &crate::backend::Ctl, ctx: &egui::Context) -> Option<TextureHandle> {
         let worn = worn_now(cx)?;

@@ -80,7 +80,18 @@ pub(super) struct Anchor {
     by_window: bool,
     /// The last sighting moved the place because the screen itself moves (a platform, a walk the game does not say): followed, not eased to.
     follows: bool,
+    /// Put up, let go or resized, and not seen in its place since: placed exactly, however little it is off.
+    placing: bool,
+    /// When the game's world last moved under it.
+    carried_at: Option<Instant>,
 }
+
+/// Seen nearer to its place than this (meters, degrees: what a turn makes of it at the edge of a usual card), the video is left there
+/// (the owner, batch 1263: "don't reposition the overlay when the recalculated position is less than 5cm away").
+const STAYS: [f32; 2] = [0.05, 8.0];
+/// For this long after it was taken, let go or resized, or the person walked or turned, it is still placed exactly: nobody sees a small
+/// correction in a movement, and none is left to add up.
+const SETTLES: Duration = Duration::from_secs(1);
 
 fn moved(r: Rest, delta: &Matrix34) -> Rest {
     match r {
@@ -227,6 +238,7 @@ impl Anchor {
     }
 
     pub fn recenter(&mut self, now: Instant) {
+        self.placing = true;
         self.trial = None;
         self.history.clear();
         self.held_poses.clear();
@@ -269,6 +281,7 @@ impl Anchor {
                 self.stalled = true;
             }
             if last != tracking {
+                self.carried_at = Some(now);
                 if self.carrier.is_none() && !self.trusted_room {
                     self.unverified.get_or_insert(now);
                 }
@@ -328,6 +341,7 @@ impl Anchor {
     pub fn environment(&mut self, now: Instant, height: Option<f32>, motion: u64, stick: bool) {
         let resized = height.zip(self.height).is_some_and(|(h, old)| (h - old).abs() > 0.005);
         if resized || self.height.is_none() {
+            self.placing |= resized;
             self.height = height;
         }
         if resized || (self.carrier.is_none() && (motion > self.motion || stick)) {
@@ -368,6 +382,7 @@ impl Anchor {
     /// it from now on, as a place set by them would be.
     pub fn seed(&mut self, now: Instant, rest: Rest) {
         self.rest = Some(rest);
+        self.placing = true;
         self.pending = None;
         self.small = None;
         self.lost = false;
@@ -382,6 +397,7 @@ impl Anchor {
     /// Its place is forgotten and looked for as at the start: what is seen next is where it is.
     pub fn search(&mut self, now: Instant) {
         self.rest = None;
+        self.placing = true;
         self.trial = None;
         self.pending = None;
         self.small = None;
@@ -441,6 +457,7 @@ impl Anchor {
                 self.unverified = None;
                 self.reacquire_after = None;
             }
+            self.placing |= carrier.is_none() || self.size != Some(size);
             self.settle_release = (self.carrier.is_some() || self.friend) && carrier.is_none() && !friend;
             self.moving_until = self.settle_release.then_some(now + BURST);
             self.rest = self.rest.and_then(|r| r.pose(hands)).or(shown).map(|p| Rest::at(&p, carrying));
@@ -476,6 +493,14 @@ impl Anchor {
     #[cfg(test)]
     fn correct(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool, confirmed: bool) {
         self.correct_from(now, at, seen, steady, confirmed, false);
+    }
+
+    /// Whether the video stays where it is with its screen seen `m` meters and `deg` degrees from it: near enough, and no longer being
+    /// put there. (A lost one is not shown: it comes back where it is seen. Another's hand moves it as it likes.)
+    pub(super) fn stays(&self, now: Instant, m: f32, deg: f32) -> bool {
+        let rests = |since: Option<Instant>| since.is_none_or(|t| now.saturating_duration_since(t) >= SETTLES);
+        m < STAYS[0] && deg < STAYS[1] && !self.friend && !self.lost && !self.placing && self.reacquire_after.is_none()
+            && rests(self.changed) && rests(self.last_stick) && rests(self.carried_at) && self.moving_until.is_none_or(|until| now >= until)
     }
 
     /// The place is following a screen that moves by itself.
@@ -637,6 +662,14 @@ impl Anchor {
         };
         if !old.same_kind(&seen) { return; }
         let (m, deg) = apart(old.local(), seen.local());
+        if deg < 0.8 && m < if self.settle_release { 0.002 } else { 0.004 } {
+            self.placing = false;
+        }
+        if !following_picture && self.stays(now, m, deg) {
+            (self.pending, self.small, self.settling_until) = (None, None, None);
+            self.settle_release = false;
+            return;
+        }
         // Below the normal 10 mm trigger, require three precise checks
         // with displacement at least twice their agreement radius. A
         // 5 mm slip can quantize to 4.8 mm at 1.2 mm per eye pixel.
@@ -1545,12 +1578,46 @@ mod tests {
             }
             assert_eq!(a.rest.unwrap().local().m[0][3], 0.1);
         }
-        let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+        let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), placing: true, ..Default::default() };
         for i in 1..=3 {
             let now = t + Duration::from_millis(i * 650);
             a.observe(now, now, Rest::Room(pose(0.009, 0.)), true);
         }
         assert_eq!(a.rest.unwrap().local().m[0][3], 0.009);
+    }
+
+    /// At rest and seen in its place once, a screen seen less than 5 cm from there moves nothing, on the hand or in the room; from 5 cm, or
+    /// turned, it is put right. While the person walks it is placed exactly.
+    #[test]
+    fn at_rest_less_than_five_centimetres_moves_nothing() {
+        let start = Instant::now();
+        let hands = [None, Some(Matrix34::IDENTITY)];
+        for held in [false, true] {
+            let at = |x: f32, yaw: f32| if held { Rest::Hand(1, pose(x, yaw)) } else { Rest::Room(pose(x, yaw)) };
+            for (off, yaw, moves) in [(0.012, 0., false), (0.03, 0., false), (0.048, 5., false), (0.055, 0., true), (0.0, 12., true)] {
+                let mut a = Anchor::default();
+                a.update(start, held.then_some(1), false, 0, hands, Some(pose(0., 0.)));
+                let mut look = |a: &mut Anchor, ms: u64, seen: Rest| {
+                    let now = start + Duration::from_millis(ms);
+                    a.update(now, held.then_some(1), false, 0, hands, None);
+                    if let Some(p) = hands[1].filter(|_| held) { a.draw_hand(now, p); }
+                    let at = now - Duration::from_millis(5);
+                    a.correct_from(now, at, seen, true, false, false);
+                    a.insist(now, at, seen, Default::default());
+                };
+                (1..=20).for_each(|i| look(&mut a, i * 100, at(0., 0.)));
+                let before = a.rest.unwrap();
+                (21..=60).for_each(|i| look(&mut a, i * 100, at(off, yaw)));
+                let (m, deg) = apart(before.local(), a.rest.unwrap().local());
+                assert_eq!(m > 0.0001 || deg > 0.01, moves, "held {held}, {off} m, {yaw} degrees: moved {m} m, {deg} degrees");
+                if moves { assert!((m - off).abs() < 0.002 && (deg - yaw).abs() < 0.5); }
+                if !held && !moves && off > 0.02 {
+                    a.environment(start + Duration::from_millis(6100), None, 0, true);
+                    (62..=66).for_each(|i| look(&mut a, i * 100, at(off, yaw)));
+                    assert!(apart(a.rest.unwrap().local(), at(off, yaw).local()).0 < 0.002, "walking");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1703,7 +1770,7 @@ mod live_motion {
                 let d = strip * 0.6 / width;
                 if !(0.004..0.010).contains(&d) { continue; }
                 cases += 1;
-                let mut a = Anchor { rest: Some(Rest::Room(Matrix34::IDENTITY)), ..Default::default() };
+                let mut a = Anchor { rest: Some(Rest::Room(Matrix34::IDENTITY)), placing: true, ..Default::default() };
                 let mut measured = Matrix34::IDENTITY;
                 measured.m[0][3] = d;
                 for i in 0..=6 {

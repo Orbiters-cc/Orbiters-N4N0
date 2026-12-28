@@ -107,6 +107,11 @@ pub fn look(painter: &Painter, textures: &Textures) -> Option<Arc<Picture>> {
     picture
 }
 
+/// What [`look`] gave last, where something looks at it in every pass; it asks for nothing.
+pub fn seen(ctx: &Context) -> Option<Arc<Picture>> {
+    with(ctx, |s| s.picture.clone())
+}
+
 /// Gives back what looking at the background takes: nobody asks any more.
 pub fn shed(ctx: &Context, textures: &Textures) {
     with(ctx, |s| (s.shared, s.picture) = Default::default());

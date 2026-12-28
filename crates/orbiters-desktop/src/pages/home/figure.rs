@@ -1,5 +1,5 @@
 //! The worn avatar on Home (batch 1252), its place on the page: the free column between the side menu and Home's content
-//! ([`place`]), the name of its animation and "Change animation" under its feet ([`controls`]), and the gallery of the eight
+//! ([`place`]), the name of its animation and "Change animation" under its feet ([`controls`]), and the gallery of the
 //! animations at its right, over the content ([`gallery`]). The character itself is `crate::home_character`'s.
 //!
 //! The content moves aside only once the character is there, with a short move, and back when it goes: until then, and wherever
@@ -34,17 +34,25 @@ pub const CHANGE: &str = mark("Change animation");
 pub const EACH_TIME: &str = mark("A different one each time N4N0 opens");
 pub const TITLE: &str = mark("How your avatar shows up");
 
-/// An animation in the person's words: its name, and what happens in it.
-pub fn words(id: &str) -> (&'static str, &'static str) {
+/// An animation's name.
+pub fn name(id: &str) -> &'static str {
     match id {
-        "five-more-minutes" => (tr("Five more minutes"), tr("Asleep on its feet, until something wakes it.")),
-        "nose-boop" => (tr("Nose boop"), tr("Comes up close and boops the screen.")),
-        "too-cool" => (tr("Too cool"), tr("Sunglasses on, not impressed.")),
-        "window-seat" => (tr("Window seat"), tr("Takes a seat and watches the world go by.")),
-        "stroll-in" => (tr("Stroll in"), tr("Walks in, hands free, and waits for you.")),
-        "arcane-summon" => (tr("Arcane summon"), tr("Rises out of a circle of light.")),
-        "glitch-warp" => (tr("Glitch warp"), tr("Flickers in from somewhere else.")),
-        _ => (tr("Headphones on"), tr("Puts its headphones on and lets the music in.")),
+        "five-more-minutes" => tr("Five more minutes"),
+        "nose-boop" => tr("Nose boop"),
+        "too-cool" => tr("Too cool"),
+        "window-seat" => tr("Window seat"),
+        "stroll-in" => tr("Stroll in"),
+        "arcane-summon" => tr("Arcane summon"),
+        "glitch-warp" => tr("Glitch warp"),
+        "best-friend" => tr("Best friend"),
+        "hello-in-there" => tr("Hello in there"),
+        "rainy-day" => tr("Rainy day"),
+        "first-sip" => tr("First sip"),
+        "eyes-on-phone" => tr("Eyes on the phone"),
+        "snow-nose" => tr("Snow on the nose"),
+        "pond-angler" => tr("Gone fishing"),
+        "cloud-nap" => tr("Cloud nap"),
+        _ => tr("Headphones on"),
     }
 }
 
@@ -57,6 +65,14 @@ fn glyph(id: &str) -> &'static str {
         "stroll-in" => icons::FOOTPRINTS,
         "arcane-summon" => icons::MAGIC_WAND,
         "glitch-warp" => icons::LIGHTNING,
+        "best-friend" => icons::HEART,
+        "hello-in-there" => icons::HAND_WAVING,
+        "rainy-day" => icons::DROP,
+        "first-sip" => icons::COFFEE,
+        "eyes-on-phone" => icons::DEVICE_MOBILE,
+        "snow-nose" => icons::SNOWFLAKE,
+        "pond-angler" => icons::FISH,
+        "cloud-nap" => icons::CLOUD,
         _ => icons::HEADPHONES,
     }
 }
@@ -122,7 +138,7 @@ fn is_open(ctx: &egui::Context) -> bool {
 /// Under its feet: the animation's name, and the button that offers the others. Returns the button's place.
 pub fn controls(ui: &mut Ui, cx: &Cx, host: &Host, lane: Lane, shown: f32) -> Rect {
     let ctx = ui.ctx().clone();
-    let (name, _) = words(host.playing(&cx.snap.settings.home));
+    let name = name(host.playing(&cx.snap.settings.home));
     let label = tr(CHANGE);
     let mid = (lane.left + lane.right) * 0.5;
     let most = lane.right - lane.left - 8.0;
@@ -156,54 +172,102 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &Host, lane: Lane, shown: f32) -> Re
 
 const PAD: f32 = 20.0;
 const CARD_GAP: f32 = 12.0;
-/// Narrower, a card has its picture at its left and its words beside it, two in a row.
-const CARD_MIN_W: f32 = 164.0;
+/// A card is never narrower, nor needs to be wider: its picture is a figure's.
+const CARD_MIN_W: f32 = 112.0;
+const CARD_MAX_W: f32 = 200.0;
 const HEAD: f32 = 40.0;
 const FOOT: f32 = 48.0;
-const LINE_H: f32 = 15.5;
+/// A line of a name, and what is round the names under the pictures.
+const LINE_H: f32 = 17.0;
+const NAME: f32 = 14.0;
+/// Of a card's pictures, `home_character::stills::SIZE`.
+const TALLER: f32 = 1.25;
 
-/// The gallery's cards in a panel: how many side by side, one's size, and its picture's.
+/// The gallery's cards in a panel: how many side by side, one's size, and how much of all of them shows at once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cards {
     cols: usize,
     card: egui::Vec2,
-    pic: egui::Vec2,
+    all: f32,
+    shows: f32,
 }
 
 impl Cards {
-    fn rows(&self) -> f32 {
-        ANIMATIONS.len().div_ceil(self.cols) as f32
+    fn new(cols: usize, wide: f32, lines: usize, room: f32) -> Self {
+        let card = vec2(wide.floor(), (wide * TALLER).floor() + NAME + lines.clamp(1, 2) as f32 * LINE_H);
+        let rows = ANIMATIONS.len().div_ceil(cols) as f32;
+        let all = rows * card.y + CARD_GAP * (rows - 1.0);
+        Self { cols, card, all, shows: all.min(room) }
     }
     /// The whole panel's height with them.
     fn height(&self) -> f32 {
-        2.0 * PAD + HEAD + FOOT + self.rows() * self.card.y + CARD_GAP * (self.rows() - 1.0)
+        2.0 * PAD + HEAD + FOOT + self.shows
     }
-    fn beside(&self) -> bool {
-        self.pic.y == self.card.y
+    fn width(&self) -> f32 {
+        2.0 * PAD + self.cols as f32 * (self.card.x + CARD_GAP) - CARD_GAP
     }
 }
 
-/// The cards in a panel `width` wide on a page `height` tall; `lines`: how many lines the longest of their words takes at a width.
+/// The cards in a panel at most `width` wide on a page `height` tall; `lines`: how many lines the longest of their names takes in a
+/// width. The largest with which all of them show at once; where there is too little room for that, as many side by side as there
+/// can be, and they scroll.
 fn cards(width: f32, height: f32, lines: impl Fn(f32) -> usize) -> Cards {
-    let inner = width - 2.0 * PAD;
-    let room = |rows: f32| (height - 2.0 * PAD - HEAD - FOOT - CARD_GAP * (rows - 1.0)) / rows;
-    let w = (inner - 3.0 * CARD_GAP) / 4.0;
-    if w >= CARD_MIN_W {
-        let body = 30.0 + lines(w - 24.0).clamp(1, 3) as f32 * LINE_H + 14.0;
-        let pic = vec2(w, (room(2.0) - body).clamp(48.0, (w * 0.72).min(124.0)));
-        return Cards { cols: 4, card: vec2(w, pic.y + body), pic };
-    }
-    let w = (inner - CARD_GAP) / 2.0;
-    let h = room(4.0).clamp(60.0, 88.0);
-    Cards { cols: 2, card: vec2(w, h), pic: vec2(72.0, h) }
+    let room = height - 2.0 * PAD - HEAD - FOOT;
+    let wide = |cols: usize| ((width - 2.0 * PAD + CARD_GAP) / cols as f32 - CARD_GAP).min(CARD_MAX_W);
+    let lines = |wide: f32| lines(wide - 14.0).clamp(1, 2);
+    let most = (2..=8).take_while(|c| wide(*c) >= CARD_MIN_W).last().unwrap_or(2);
+    // (Five side by side would leave one alone in the last row. Of two as wide the one with fewer beside each other.)
+    let all_at_once = [8, 6, 4].into_iter().filter(|c| *c <= most).filter_map(|cols| {
+        let rows = ANIMATIONS.len().div_ceil(cols) as f32;
+        let tall = ((room - CARD_GAP * (rows - 1.0)) / rows).floor();
+        let fits = |lines: usize| wide(cols).min((tall - NAME - lines as f32 * LINE_H) / TALLER);
+        // A narrower one may fold a name that a wider one does not.
+        let one = fits(1);
+        let (w, n) = if lines(one) == 1 { (one, 1) } else { (fits(2), 2) };
+        (w >= CARD_MIN_W).then(|| Cards::new(cols, w, n, room))
+    });
+    all_at_once.max_by(|a, b| a.card.x.total_cmp(&b.card.x)).unwrap_or_else(|| Cards::new(most, wide(most), lines(wide(most)), room))
 }
 
-/// A line of an animation's card, folded in `width`.
-fn folded(p: &egui::Painter, line: &str, width: f32, rows: usize) -> (std::sync::Arc<egui::Galley>, Color32) {
-    let txt = Txt::new(line, 12.0).color(theme::fg_3());
+/// A name under its picture, in the middle of `width`, folded into two lines where it has to be.
+fn folded(p: &egui::Painter, name: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    let txt = Txt::new(name, 13.0).weight(weight::SEMIBOLD).tracking(-0.01);
     let mut job = egui::text::LayoutJob::single_section(txt.text.clone(), txt.format());
-    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: rows, ..Default::default() };
-    (p.layout_job(job), txt.color)
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, ..Default::default() };
+    job.halign = egui::Align::Center;
+    p.layout_job(job)
+}
+
+/// The background as it was seen, and its part behind the character as a texture.
+type Behind = (std::sync::Arc<orbiters_ui::surroundings::Picture>, egui::TextureHandle);
+
+/// The window's background where the character stands, a few pixels large, as the ground its pictures stand on.
+fn behind(ctx: &egui::Context, lane: Lane) -> Option<egui::TextureHandle> {
+    let seen = orbiters_ui::surroundings::seen(ctx).filter(|p| p.width > 1 && p.height > 1 && p.pixels.len() == p.width * p.height)?;
+    let id = gallery_id().with("behind");
+    let kept: Option<Behind> = ctx.data(|d| d.get_temp(id));
+    if let Some((_, texture)) = kept.as_ref().filter(|k| std::sync::Arc::ptr_eq(&k.0, &seen)) {
+        return Some(texture.clone());
+    }
+    let [x0, y0, x1, y1] = seen.area;
+    let across = |x: f32| (((x - x0) / (x1 - x0).max(1.0) * seen.width as f32) as usize).min(seen.width - 1);
+    let down = |y: f32| (((y - y0) / (y1 - y0).max(1.0) * seen.height as f32) as usize).min(seen.height - 1);
+    let (left, right, top, bottom) = (across(lane.left), across(lane.right), down(lane.floor - lane.height), down(lane.floor));
+    let size = [right.max(left) - left + 1, bottom.max(top) - top + 1];
+    let pixels = (top..top + size[1]).flat_map(|y| (left..left + size[0]).map(move |x| (x, y))).map(|(x, y)| {
+        let [r, g, b, _] = seen.pixels[y * seen.width + x];
+        Color32::from_rgb(r, g, b)
+    });
+    let image = egui::ColorImage::new(size, pixels.collect());
+    let texture = match kept {
+        Some((_, mut t)) => {
+            t.set(image, egui::TextureOptions::LINEAR);
+            t
+        }
+        None => ctx.load_texture("home-stills-ground", image, egui::TextureOptions::LINEAR),
+    };
+    ctx.data_mut(|d| d.insert_temp::<Behind>(id, (seen, texture.clone())));
+    Some(texture)
 }
 
 /// The card the arrow keys go to from `at`, `cols` side by side.
@@ -218,18 +282,17 @@ fn step(at: usize, cols: usize, key: Key) -> usize {
     }
 }
 
-/// The eight animations at the character's right, over the content, while they are open: a press plays one on the character at
+/// The animations at the character's right, over the content, while they are open: a press plays one on the character at
 /// once, and it stays chosen; the arrow keys go through them; a press outside or Escape closes them.
 pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor: Rect) {
     let ctx = ui.ctx().clone();
     let on = is_open(&ctx);
     let id = gallery_id();
     let area = Rect::from_min_max(pos2(lane.right, page.top() + cx.top), page.max);
-    let width = (area.width() - 16.0).min(820.0);
-    // (Its words are laid out for its height only while it shows.)
+    // (Its names are laid out for its height only while it shows.)
     let up = on || ctx.data(|d| d.get_temp::<bool>(id.with("up"))).unwrap_or(false);
-    let grid = cards(width, area.height() - 24.0, |w| if !up { 1 } else { ANIMATIONS.iter().map(|a| folded(ui.painter(), words(a.id).1, w, 3).0.rows.len()).max().unwrap_or(1) });
-    let (cols, height) = (grid.cols, grid.height());
+    let grid = cards(area.width() - 16.0, area.height() - 24.0, |w| if !up { 1 } else { ANIMATIONS.iter().map(|a| folded(ui.painter(), name(a.id), w).rows.len()).max().unwrap_or(1) });
+    let (cols, width, height) = (grid.cols, grid.width(), grid.height());
     let base = Rect::from_min_size(pos2(area.left(), (area.center().y - height * 0.5).max(area.top() + 8.0).round()), vec2(width, height));
     let pop = orbiters_ui::popup::popover(&ctx, id, anchor, base, on);
     let gone = !on && (pop.gone || pop.opacity < 0.02);
@@ -237,8 +300,15 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
         ctx.data_mut(|d| d.insert_temp(id.with("up"), !gone));
     }
     if gone {
+        ctx.data_mut(|d| {
+            d.remove_temp::<usize>(id.with("seen"));
+            d.remove::<Behind>(id.with("behind"));
+        });
+        host.drop_pictures();
         return;
     }
+    host.picture_all(&ctx, &look(cx));
+    let ground = behind(&ctx, lane);
     let settings = &cx.snap.settings.home;
     let playing = host.playing(settings).to_string();
     let at = ANIMATIONS.iter().position(|a| a.id == playing).unwrap_or(0);
@@ -269,11 +339,25 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
             close = true;
         }
         let top = inner.top() + HEAD;
-        for (i, a) in ANIMATIONS.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(inner.left() + (i % cols) as f32 * (grid.card.x + CARD_GAP), top + (i / cols) as f32 * (grid.card.y + CARD_GAP)), grid.card);
-            if card(ui, r, &grid, i, i == at) {
-                chosen = Some(i);
+        // A little room round them: the chosen one's ring lies outside its card.
+        let list = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), grid.shows)).expand(4.0);
+        // What plays is seen when the gallery opens and when the arrow keys go to another.
+        let seen: Option<usize> = ctx.data(|d| d.get_temp(id.with("seen")));
+        let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list).id_salt("animations"));
+        egui::ScrollArea::vertical().id_salt("animations").auto_shrink([false, false]).max_height(list.height()).show(&mut rows, |ui| {
+            let (whole, _) = ui.allocate_exact_size(vec2(list.width(), grid.all + 8.0), Sense::hover());
+            for (i, a) in ANIMATIONS.iter().enumerate() {
+                let r = Rect::from_min_size(whole.min + vec2(4.0 + (i % cols) as f32 * (grid.card.x + CARD_GAP), 4.0 + (i / cols) as f32 * (grid.card.y + CARD_GAP)), grid.card);
+                if i == at && seen != Some(at) {
+                    ui.scroll_to_rect(r.expand(4.0), None);
+                }
+                if card(ui, r, a.id, i == at, host.picture(a.id), ground.as_ref().map(egui::TextureHandle::id)) {
+                    chosen = Some(i);
+                }
             }
+        });
+        if seen != Some(at) {
+            ctx.data_mut(|d| d.insert_temp(id.with("seen"), at));
         }
         // "A different one each time": the switch, and its words, which press it too.
         let line = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 30.0), inner.max);
@@ -310,56 +394,57 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
     }
 }
 
-/// One animation's card: what it is drawn as, its name and its line. Whether it was pressed.
-fn card(ui: &mut Ui, rect: Rect, grid: &Cards, index: usize, playing: bool) -> bool {
+/// What of the window's look its light depends on.
+fn look(cx: &Cx) -> String {
+    let own = serde_json::to_string(&cx.snap.settings.appearance).unwrap_or_default();
+    format!("{own} {}", orbiters_ui::retro::on())
+}
+
+/// One animation's card: the avatar in it (until there is a picture, what stands for it) before the window's background, and its
+/// name. Whether it was pressed.
+fn card(ui: &mut Ui, rect: Rect, id: &str, playing: bool, picture: Option<egui::TextureId>, ground: Option<egui::TextureId>) -> bool {
     const RADIUS: f32 = 16.0;
     let ctx = ui.ctx().clone();
-    let (id, beside) = (ANIMATIONS[index].id, grid.beside());
-    let (name, line) = words(id);
+    let name = name(id);
     let resp = ui.interact(rect, Id::unique(("home-animation", id)), Sense::click());
+    if !ui.is_rect_visible(rect.expand(4.0)) {
+        return widgets::activated(&resp);
+    }
     widgets::note_control(&ctx, name, rect, true);
     let hover = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered(), Spring::SNAPPY).clamp(0.0, 1.0);
     let ring = anim::toggle(&ctx, resp.id.with("playing"), playing, Spring::SNAPPY);
+    let there = anim::toggle(&ctx, resp.id.with("there"), picture.is_some(), Spring::SNAPPY).clamp(0.0, 1.0);
     let p = ui.painter().clone();
     widgets::frame(&p, rect, RADIUS, theme::mix(theme::surface_soft(), theme::surface_strong(), 0.35 + 0.4 * hover));
-    let pic = Rect::from_min_size(rect.min, grid.pic);
+    let pic = Rect::from_min_size(rect.min, vec2(rect.width(), (rect.width() * TALLER).floor()));
     // (Clockwise from the top left.)
     let round = theme::squircle(RADIUS);
-    let radii = if beside { [round, 0.0, 0.0, round] } else { [round, round, 0.0, 0.0] };
-    // Neighbours differ in colour, and none has the chosen one's.
-    let own = [theme::VIOLET, theme::BLUE, theme::CYAN, theme::PURPLE, theme::WARN, theme::INDIGO, theme::REC, theme::CYAN][index % 8];
-    let c: Color32 = theme::mix(own, theme::accent(), ring.clamp(0.0, 1.0));
-    paint::fill_convex(&p, &paint::squircle_points_corners(pic, radii), |at| {
-        let t = ((at.x - pic.left()) / pic.width() + (at.y - pic.top()) / pic.height()) * 0.5;
-        theme::mix(theme::alpha(c, 0.30 + 0.12 * hover), theme::ink_800(), t.clamp(0.0, 1.0))
-    });
-    widgets::icon(&p, pic.center(), glyph(id), (pic.size().min_elem() * 0.46).clamp(22.0, 44.0) * (1.0 + 0.06 * hover), theme::mix(theme::fg_2(), theme::fg(), hover.max(ring.clamp(0.0, 1.0))));
+    let shape = paint::squircle_points_corners(pic, [round, round, 0.0, 0.0]);
+    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    match ground {
+        Some(t) => paint::texture_in(&p, &shape, pic, t, whole, theme::mix(Color32::from_gray(225), Color32::WHITE, hover)),
+        None => paint::fill_convex(&p, &shape, |_| theme::ink_800()),
+    }
+    if let Some(t) = picture {
+        paint::texture_in(&p, &shape, pic, t, whole, theme::alpha(Color32::WHITE, there));
+    }
+    if there < 1.0 {
+        widgets::icon(&p, pic.center(), glyph(id), 34.0, theme::alpha(theme::fg_2(), 1.0 - there));
+    }
     if ring > 0.01 {
         let at = pos2(rect.right() - 16.0, rect.top() + 16.0);
         p.circle_filled(at, 10.0 * ring, theme::accent());
         widgets::icon(&p, at, icons::CHECK, 12.0 * ring, theme::on_accent());
     }
-    // Under the picture, or beside it, in the middle of the card's height.
-    let title = Txt::new(name, 13.5).weight(weight::SEMIBOLD).tracking(-0.01);
-    if beside {
-        let (x, room) = (pic.right() + 12.0, rect.right() - pic.right() - 22.0);
-        let (galley, color) = folded(&p, line, room, if rect.height() < 78.0 { 2 } else { 3 });
-        let top = rect.center().y - (20.0 + galley.size().y) * 0.5;
-        widgets::text_truncated(&p, pos2(x, top + 8.0), Align2::LEFT_CENTER, &title, room - 18.0 * ring.clamp(0.0, 1.0));
-        p.galley(pos2(x, top + 20.0), galley, color);
-    } else {
-        let (x, room) = (rect.left() + 12.0, rect.width() - 24.0);
-        widgets::text_truncated(&p, pos2(x, pic.bottom() + 18.0), Align2::LEFT_CENTER, &title, room);
-        let (galley, color) = folded(&p, line, room, 3);
-        p.galley(pos2(x, pic.bottom() + 31.0), galley, color);
-    }
+    let galley = folded(&p, name, rect.width() - 14.0);
+    p.galley(pos2(rect.center().x, (pic.bottom() + rect.bottom() - galley.size().y) * 0.5), galley, theme::mix(theme::fg_2(), theme::fg(), hover.max(ring.clamp(0.0, 1.0))));
     if ring > 0.01 {
         paint::stroke_squircle(&p, rect.expand(3.0), theme::squircle(RADIUS + 3.0), egui::Stroke::new(2.0, theme::alpha(theme::accent(), ring)));
     } else if hover > 0.01 {
         paint::stroke_squircle(&p, rect, theme::squircle(RADIUS), egui::Stroke::new(1.0, theme::white(0.08 * hover)));
     }
     let pressed = widgets::activated(&resp);
-    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(line);
+    resp.on_hover_cursor(CursorIcon::PointingHand);
     pressed
 }
 
@@ -405,18 +490,21 @@ mod tests {
         assert!(place(page(1040.0, 700.0), false).is_some_and(|at| !at.rail));
     }
 
-    /// The gallery's cards fit the panel at every size it is shown at, and the arrow keys go through all of them.
+    /// The gallery's cards fit the panel at every size it is shown at, all at once where there is room, and the arrow keys go
+    /// through all of them.
     #[test]
     fn the_gallery_fits_and_the_arrows_go_through_it() {
-        for (w, h, cols) in [(450.0, 480.0, 2), (510.0, 660.0, 2), (610.0, 660.0, 2), (820.0, 520.0, 4), (820.0, 1000.0, 4)] {
-            for lines in 1..=4 {
+        for (w, h, cols, whole) in [(430.0, 480.0, 3, false), (604.0, 660.0, 4, false), (816.0, 780.0, 6, true), (1300.0, 1000.0, 6, true), (1300.0, 1300.0, 4, true)] {
+            for lines in 1..=2 {
                 let grid = cards(w, h, |_| lines);
-                assert_eq!((grid.cols, grid.beside()), (cols, cols == 2), "{w}x{h}");
-                assert!(grid.card.x >= CARD_MIN_W && grid.height() <= h, "{w}x{h}: {grid:?}");
+                assert_eq!((grid.cols, grid.shows == grid.all), (cols, whole), "{w}x{h}: {grid:?}");
+                assert!(grid.card.x >= CARD_MIN_W && grid.height() <= h && grid.width() <= w, "{w}x{h}: {grid:?}");
+                // More than a row shows, and that there is more below.
+                assert!(grid.shows > 1.2 * grid.card.y, "{w}x{h}: {grid:?}");
             }
         }
-        assert_eq!((step(0, 4, Key::ArrowRight), step(0, 4, Key::ArrowLeft), step(1, 4, Key::ArrowDown), step(5, 4, Key::ArrowUp), step(6, 4, Key::ArrowDown)), (1, 7, 5, 1, 6));
-        let all: std::collections::HashSet<_> = ANIMATIONS.iter().map(|a| words(a.id).0).collect();
+        assert_eq!((step(0, 4, Key::ArrowRight), step(0, 4, Key::ArrowLeft), step(1, 4, Key::ArrowDown), step(5, 4, Key::ArrowUp), step(6, 4, Key::ArrowDown)), (1, ANIMATIONS.len() - 1, 5, 1, 10));
+        let all: std::collections::HashSet<_> = ANIMATIONS.iter().map(|a| name(a.id)).collect();
         assert_eq!(all.len(), ANIMATIONS.len());
     }
 }

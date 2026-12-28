@@ -9,7 +9,7 @@ use orbiters_character::made_up::{character, Build};
 use orbiters_core::appearance::{AppearanceSettings, Background, WindowTheme};
 use std::sync::Arc;
 
-const SCENES: [&str; 8] = [
+const SCENES: [&str; 12] = [
     "b1252-figure-glass",
     "b1252-figure-light",
     "b1252-figure-warm",
@@ -18,6 +18,11 @@ const SCENES: [&str; 8] = [
     "b1252-figure-retro",
     "b1252-figure-human",
     "b1252-figure-small",
+    // The gallery of animations beside it, with a picture of it in each.
+    "b1252-figure-gallery",
+    "b1252-figure-gallery-light",
+    "b1252-figure-gallery-warm",
+    "b1252-figure-gallery-retro",
 ];
 
 /// A made-up picture of one's own, kept as the app keeps a chosen one: its name.
@@ -49,7 +54,7 @@ fn room(u: f32, v: f32) -> [f32; 3] {
 
 fn look(name: &str, usual: AppearanceSettings) -> AppearanceSettings {
     let own = |picture: Option<String>| AppearanceSettings { background: Background::Picture, picture: picture.unwrap_or_default(), ..usual.clone() };
-    match name {
+    match name.replace("-gallery", "").as_str() {
         "b1252-figure-light" => own(picture("day.png", day)),
         "b1252-figure-warm" => own(picture("room.png", room)),
         "b1252-figure-accent" => AppearanceSettings { background: Background::None, accent: [255, 40, 160], ..usual },
@@ -82,6 +87,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let mut snapshot = home.clone();
         snapshot.settings.appearance = look(name, snapshot.settings.appearance.clone());
         // (Until it stands there, and a moment more.)
-        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 480, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: if name.contains("gallery") { 640 } else { 480 }, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
 }

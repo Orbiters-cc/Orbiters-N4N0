@@ -23,5 +23,19 @@
   "Friends in this world": "このワールドにいるフレンド",
   "No other open instances right now.": "ほかに開いているインスタンスはありません。",
   "Wrote your note about {person}": "{person} についてのメモを書きました",
-  "Wrote one of your notes about people": "人についてのメモを書きました"
+  "Wrote one of your notes about people": "人についてのメモを書きました",
+  "Type to find it": "入力して探す",
+  "Show the {count} others": "残り {count} 件を表示",
+  "No channel matches “{typed}”": "「{typed}」に合うチャンネルはありません",
+  "Pinned": "ピン留め",
+  "Pinned in Where, on Home": "ホームの「行き先」にピン留めしました",
+  "No longer pinned": "ピン留めを外しました",
+  "{count} worlds are pinned: unpin one first.": "{count} 個のワールドがピン留めされています。先にどれかを外してください。",
+  "Pin in Where, on Home": "ホームの「行き先」にピン留め",
+  "Unpin from Where, on Home": "ホームの「行き先」のピン留めを外す",
+  "Earned by sharing the first public 3D pictures of a world.": "ワールドの最初の公開3D画像を共有すると獲得できます。",
+  "Latest uploads": "最近のアップロード",
+  "#{place} of {count} explorers": "エクスプローラー {count} 人中 {place} 位",
+  "Your captures on Orbiters could not be read.": "Orbiters にあるキャプチャを読み込めませんでした。",
+  "The 3D captures you upload to Orbiters show up here, the latest first.": "Orbiters にアップロードした3Dキャプチャが、新しい順にここに並びます。"
 }

@@ -1426,7 +1426,6 @@ fn received(socket: &std::net::UdpSocket, wait: Duration) -> Vec<(String, rosc::
 }
 
 /// What VRChat's port hears until it holds what `done` looks for; the clock is only against a hang.
-#[cfg(windows)]
 fn received_until(socket: &std::net::UdpSocket, what: &str, done: impl Fn(&[(String, rosc::OscType)]) -> bool) -> Vec<(String, rosc::OscType)> {
     let (mut out, began) = (Vec::new(), Instant::now());
     while !done(&out) {
@@ -1503,8 +1502,10 @@ fn driving_vrchat() -> (Shared, std::net::UdpSocket) {
     ctl.switch_kit_on(&[]);
     ctl.osc_values.lock().unwrap().forwarding = true;
     ctl.update(|s| s.capture.state = CaptureState::Starting);
-    // Mode 2, record and depth on, then Spout Stream on.
-    assert_eq!(received(&vrchat, Duration::from_millis(700)).len(), 4);
+    // Mode 2, record and depth on, then Spout Stream on: that one from a thread of its own, a moment later. Waited for by what comes, not
+    // for a time: come later, it would be taken for what the end puts back.
+    let on = received_until(&vrchat, "Spout Stream on", |sent| sent.contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))));
+    assert_eq!(on.len(), 4, "{on:?}");
     (ctl, vrchat)
 }
 
@@ -1522,7 +1523,9 @@ fn put_back() -> Vec<(String, rosc::OscType)> {
 fn quitting_puts_vrchats_camera_and_kit_back() {
     let (ctl, vrchat) = driving_vrchat();
     ctl.shutdown();
-    assert_eq!(received(&vrchat, Duration::from_millis(300)), put_back());
+    let mut back = received_until(&vrchat, "the camera and the kit put back", |sent| sent.len() >= put_back().len());
+    back.extend(received(&vrchat, Duration::from_millis(300)));
+    assert_eq!(back, put_back(), "that, and nothing after it");
     assert!(ctl.with_osc(|_| ()).is_none());
 }
 
@@ -1530,7 +1533,9 @@ fn quitting_puts_vrchats_camera_and_kit_back() {
 fn a_failed_start_puts_vrchats_camera_and_kit_back() {
     let (ctl, vrchat) = driving_vrchat();
     ctl.on_worker_event(WorkerEvent::StartFailed { message: "The Spout receiver could not start.".into() });
-    assert_eq!(received(&vrchat, Duration::from_millis(300)), put_back());
+    let mut back = received_until(&vrchat, "the camera and the kit put back", |sent| sent.len() >= put_back().len());
+    back.extend(received(&vrchat, Duration::from_millis(300)));
+    assert_eq!(back, put_back(), "that, and nothing after it");
     assert!(!ctl.osc_values.lock().unwrap().forwarding);
     assert_eq!(ctl.view().capture.state, CaptureState::Idle);
     ctl.shutdown();

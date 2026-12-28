@@ -1,6 +1,9 @@
-# Batch 1260: notes about friends, friends in one instance together, an instance looked at in a profile, a world's friends.
+# Batch 1260: notes about friends, friends in one instance together, an instance looked at in a profile, a world's friends; a choice found by typing, the Explorer points' window, worlds pinned in Where, VRChat's sign-in in place.
 crates/orbiters-desktop/src/controller/launcher/notes.rs
 crates/orbiters-desktop/src/pages/friend_note.rs
 crates/orbiters-desktop/src/pages/launcher/visit.rs
 crates/orbiters-desktop/src/pages/launcher/ways.rs
 crates/orbiters-desktop/src/pages/launcher/world.rs
+crates/orbiters-desktop/src/pages/launcher/explorer_window.rs
+crates/orbiters-desktop/src/pages/pick_field.rs
+crates/orbiters-desktop/src/pages/vrchat_sign_in.rs

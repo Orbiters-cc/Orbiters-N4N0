@@ -24,5 +24,20 @@
   "No other open instances right now.": "Других открытых инстансов сейчас нет.",
   "few\u0004{count} characters left": "Осталось {count} символа",
   "Wrote your note about {person}": "Записана твоя заметка: {person}",
-  "Wrote one of your notes about people": "Записана одна из твоих заметок о людях"
+  "Wrote one of your notes about people": "Записана одна из твоих заметок о людях",
+  "Type to find it": "Печатай, чтобы найти",
+  "Show the {count} others": "Показать остальные {count}",
+  "No channel matches “{typed}”": "Нет канала по запросу «{typed}»",
+  "Pinned": "Закреплено",
+  "Pinned in Where, on Home": "Закреплено в «Куда» на главной",
+  "No longer pinned": "Больше не закреплено",
+  "{count} worlds are pinned: unpin one first.": "Закреплено миров: {count}. Сначала открепи один.",
+  "Pin in Where, on Home": "Закрепить в «Куда» на главной",
+  "Unpin from Where, on Home": "Открепить из «Куда» на главной",
+  "Earned by sharing the first public 3D pictures of a world.": "Их дают за первые публичные 3D-снимки мира.",
+  "Latest uploads": "Последние загрузки",
+  "#{place} of {count} explorers": "{place}-е место из {count} исследователей",
+  "Your captures on Orbiters could not be read.": "Не удалось прочитать твои снимки на Orbiters.",
+  "The 3D captures you upload to Orbiters show up here, the latest first.": "Здесь появятся 3D-снимки, которые ты загружаешь на Orbiters, сначала новые.",
+  "few\u0004Show the {count} others": "Показать остальные {count}"
 }

@@ -1521,6 +1521,10 @@ mod tests {
         AppearanceSettings { background: Background::PatternWaves, ..Default::default() }
     }
 
+    /// Only what never comes takes longer: a helper has [`crate::ground_helper::FIRST_ANSWER`] for its first picture, and a busy computer may take
+    /// a good part of it (at 8 s, one still of a stand-in was given up that the app itself would have waited for).
+    const HANGS: Duration = Duration::from_secs(2 * crate::ground_helper::FIRST_ANSWER.as_secs());
+
     /// Asks `g` for the picture of a sheet `px` big, as each paint does, until `done` says it is the one waited for.
     fn until(g: &'static Ground, px: [u32; 2], what: &str, done: impl Fn(&Made) -> bool) -> Arc<Made> {
         let began = Instant::now();
@@ -1528,7 +1532,7 @@ mod tests {
             if let Some(made) = g.wanted(px).filter(|m| m.of.1 == px && done(m)) {
                 return made;
             }
-            assert!(began.elapsed() < Duration::from_secs(8), "{what}: never came (playing {:?})", g.state.locked().playing);
+            assert!(began.elapsed() < HANGS, "{what}: never came (playing {:?})", g.state.locked().playing);
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -1536,7 +1540,7 @@ mod tests {
     fn eventually(what: &str, done: impl Fn() -> bool) {
         let began = Instant::now();
         while !done() {
-            assert!(began.elapsed() < Duration::from_secs(8), "{what}: never");
+            assert!(began.elapsed() < HANGS, "{what}: never");
             std::thread::sleep(Duration::from_millis(10));
         }
     }

@@ -20,6 +20,7 @@ pub(crate) mod options;
 mod person_card;
 mod person_groups;
 pub mod points;
+pub mod explorer_window;
 pub mod previous;
 mod row;
 pub mod selection;

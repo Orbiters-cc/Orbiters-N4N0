@@ -2926,7 +2926,7 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     let lang = orbiters_i18n::language().tag();
     let title = |key: &str, points: f64| Title { key: key.into(), points, name: key.into() };
     let next = |key: &str, points: f64, now: f64| Next { key: key.into(), points, name: key.into(), remaining: points - now };
-    let at = |points: f64, t: Option<Title>, n: Option<Next>| Explorer { points, half_points: Some((points * 2.0) as i64), title: t, next: n, titles: Vec::new() };
+    let at = |points: f64, t: Option<Title>, n: Option<Next>| Explorer { points, half_points: Some((points * 2.0) as i64), title: t, next: n, titles: Vec::new(), rank: None };
     let offer = |would: Option<f64>, public: Step, people: Step| Offer { id: 7, key: "C:/Sessions/2026-11-19_21-04-10".into(), world_id: "wrld_sample".into(), would_earn: would, until_ms: u64::MAX, public, people, stage: Default::default(), fresh: false, off_until_ms: 0 };
     let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser, make: None, costs: false };
     // Its 3D under the share buttons (batch 1235).

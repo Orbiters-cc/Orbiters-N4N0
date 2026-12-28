@@ -317,7 +317,7 @@ mod tests {
                 let ground = ground(&a);
                 let tokens = Tokens::of(&crate::appearance::look(&a)).over(ground.brightest());
                 for desktop in [egui::Color32::WHITE, egui::Color32::BLACK, egui::Color32::from_rgb(255, 60, 60)] {
-                    for word in [tokens.fg, tokens.fg_2, tokens.fg_3, tokens.accent] {
+                    for word in [tokens.fg, tokens.fg_2, tokens.fg_3, tokens.accent, ground.words(tokens.fg_4), ground.words(orbiters_ui::theme::WARN)] {
                         let c = look::contrast(word, ground.over(desktop));
                         assert!(c >= look::AA - 0.02, "{tint:?}, {darkness} % darker, over {desktop:?}: {c}");
                     }

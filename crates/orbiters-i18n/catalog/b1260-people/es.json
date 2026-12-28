@@ -23,5 +23,19 @@
   "Friends in this world": "Amistades en este mundo",
   "No other open instances right now.": "No hay otras instancias abiertas ahora.",
   "Wrote your note about {person}": "Escribió tu nota sobre {person}",
-  "Wrote one of your notes about people": "Escribió una de tus notas sobre personas"
+  "Wrote one of your notes about people": "Escribió una de tus notas sobre personas",
+  "Type to find it": "Escribe para encontrarlo",
+  "Show the {count} others": "Mostrar los otros {count}",
+  "No channel matches “{typed}”": "Ningún canal coincide con «{typed}»",
+  "Pinned": "Fijado",
+  "Pinned in Where, on Home": "Fijado en Dónde, en Inicio",
+  "No longer pinned": "Ya no está fijado",
+  "{count} worlds are pinned: unpin one first.": "Hay {count} mundos fijados: quita uno primero.",
+  "Pin in Where, on Home": "Fijar en Dónde, en Inicio",
+  "Unpin from Where, on Home": "Quitar de Dónde, en Inicio",
+  "Earned by sharing the first public 3D pictures of a world.": "Se ganan al compartir las primeras imágenes 3D públicas de un mundo.",
+  "Latest uploads": "Últimas subidas",
+  "#{place} of {count} explorers": "{place} de {count} exploradores",
+  "Your captures on Orbiters could not be read.": "No se pudieron leer tus capturas en Orbiters.",
+  "The 3D captures you upload to Orbiters show up here, the latest first.": "Aquí aparecen las capturas 3D que subes a Orbiters, las últimas primero."
 }

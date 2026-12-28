@@ -24,5 +24,20 @@
   "No other open instances right now.": "Teraz nie ma innych otwartych instancji.",
   "few\u0004{count} characters left": "Zostały {count} znaki",
   "Wrote your note about {person}": "Zapisano twoją notatkę o: {person}",
-  "Wrote one of your notes about people": "Zapisano jedną z twoich notatek o osobach"
+  "Wrote one of your notes about people": "Zapisano jedną z twoich notatek o osobach",
+  "Type to find it": "Pisz, aby znaleźć",
+  "Show the {count} others": "Pokaż pozostałe {count}",
+  "No channel matches “{typed}”": "Żaden kanał nie pasuje do „{typed}”",
+  "Pinned": "Przypięte",
+  "Pinned in Where, on Home": "Przypięto w „Gdzie”, na stronie głównej",
+  "No longer pinned": "Już nie przypięte",
+  "{count} worlds are pinned: unpin one first.": "Przypięte światy: {count}. Najpierw odepnij jeden.",
+  "Pin in Where, on Home": "Przypnij w „Gdzie”, na stronie głównej",
+  "Unpin from Where, on Home": "Odepnij z „Gdzie”, na stronie głównej",
+  "Earned by sharing the first public 3D pictures of a world.": "Zdobywasz je, udostępniając pierwsze publiczne zdjęcia 3D świata.",
+  "Latest uploads": "Ostatnio przesłane",
+  "#{place} of {count} explorers": "{place}. miejsce na {count} eksploratorów",
+  "Your captures on Orbiters could not be read.": "Nie udało się odczytać twoich ujęć na Orbiters.",
+  "The 3D captures you upload to Orbiters show up here, the latest first.": "Tu pojawią się ujęcia 3D, które przesyłasz na Orbiters, od najnowszych.",
+  "few\u0004Show the {count} others": "Pokaż pozostałe {count}"
 }

@@ -74,6 +74,10 @@ pub struct App {
     toasts: toast::Toasts,
     /// The avatar gun card's picture of the avatar (`crate::avatar_gun_ui`), made at its first card.
     gun_pictures: Option<crate::worlds::Pictures>,
+    /// "Sign in" to VRChat, grown out of the button pressed, on any page (batch 1260).
+    vrchat_sign_in: pages::vrchat_sign_in::Window,
+    /// The title bar's Explorer points, grown into their window.
+    explorer_window: pages::launcher::explorer_window::Window,
     friend_world: Option<Box<pages::world_detail::State>>,
     home: pages::home::State,
     capture: pages::capture::State,
@@ -186,6 +190,8 @@ impl App {
         #[cfg(not(windows))]
         {
             app.place = crate::window_place::Tracker::from(crate::window_place::load());
+            #[cfg(target_os = "macos")]
+            crate::window_place::mac::is(cc);
         }
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
@@ -234,6 +240,8 @@ impl App {
             background_drawable: false,
             toasts: toast::Toasts::default(),
             gun_pictures: None,
+            vrchat_sign_in: Default::default(),
+            explorer_window: Default::default(),
             friend_world: None,
             home: Default::default(),
             capture: Default::default(),
@@ -556,6 +564,16 @@ impl App {
         &mut self.projects
     }
 
+    /// Screenshots: the sign-in to VRChat grown out of a button.
+    pub fn vrchat_sign_in_mut(&mut self) -> &mut pages::vrchat_sign_in::Window {
+        &mut self.vrchat_sign_in
+    }
+
+    /// Screenshots: the window of the title bar's Explorer points.
+    pub fn explorer_window_mut(&mut self) -> &mut pages::launcher::explorer_window::Window {
+        &mut self.explorer_window
+    }
+
     pub(crate) fn stage_vrchat_login(&mut self) {
         self.settings.stage_vrchat(true);
     }
@@ -855,6 +873,18 @@ impl App {
             }
             // Title bar Free space shortcut's anchored popup, reusing Home's Quick clean content on any page.
             pages::vrchat_cache_card::title_bar_popup(&ctx, &self.ctl, &snap);
+            // The Explorer points' window, out of theirs; "Sign in" to VRChat, out of the button pressed.
+            let ctl = self.ctl.clone();
+            let asked = self.explorer_window.show(&ctx, &snap, || crate::worlds::Pictures::with_backend(&ctx, Some(ctl)), &mut self.gun_pictures);
+            match asked {
+                Some(pages::launcher::explorer_window::Act::Settings) => self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), now),
+                Some(pages::launcher::explorer_window::Act::Capture(item)) => {
+                    self.set_page(Page::Sessions, now);
+                    self.sessions.gallery_mut().open_item(&ctx, *item);
+                }
+                None => {}
+            }
+            self.vrchat_sign_in.show(&ctx, &self.ctl, &snap);
             // A message's report dialog (Social's bubbles, N4N0's chat): over everything while it is up.
             pages::message_actions::show(&ctx, &self.ctl, &snap);
         }
@@ -965,7 +995,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
             if bar.double_clicked() {
-                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                let maximized = crate::window_place::maximized(&ctx);
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
             }
         }
@@ -1020,7 +1050,7 @@ impl App {
         // in a narrow bar it gives way first (`points::top_fit`). Beside the whole world's name when its title still fits
         // there; else the name is cut and the rank takes what is left, down to its points alone.
         let mut words_until = strip.free_until();
-        let mut open_points = false;
+        let (mut open_points, mut points_at) = (false, None);
         if let (crate::chat_bar::layout::Bar::Full(bar_rect), Some(chip)) = (strip.bar, pages::launcher::points::chip(snap)) {
             let top = rect.top() + crate::chat_bar::layout::BAR_TOP;
             let drag_min = r.right() + TOP_DRAG_ROOM;
@@ -1031,7 +1061,7 @@ impl App {
             let placed = top_bar(ui, &chip, whole_name.max(drag_min), right, top, TopForm::Short).or_else(|| top_bar(ui, &chip, drag_min, right, top, TopForm::Points));
             if let Some((at, pressed)) = placed {
                 words_until = at.left() - 12.0;
-                open_points = pressed;
+                (open_points, points_at) = (pressed, Some(at));
             }
         }
         // The world's name stops before the rank, or N4N0's bar.
@@ -1047,8 +1077,11 @@ impl App {
             &Txt::new("", 12.0).color(theme::fg_3()),
             sub_room,
         );
-        if open_points {
-            self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), anim::time(&ctx));
+        if let Some(at) = points_at {
+            self.explorer_window.at(at);
+            if open_points {
+                self.explorer_window.pressed(at);
+            }
         }
 
         if let Some((stop, stop_at)) = stop_btn {
@@ -1092,7 +1125,7 @@ impl App {
                 match i {
                     0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
                     1 => {
-                        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        let maximized = crate::window_place::maximized(&ctx);
                         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
                     }
                     // The window process ends; the tray service keeps running (and frees the window's memory).
@@ -1407,7 +1440,7 @@ impl App {
             self.cached_version = Some((snap.settings.development, lang, snap.version.clone(), formatted));
         }
         let version = self.cached_version.as_ref().map(|(_, _, _, f)| f.as_str()).unwrap_or("");
-        let version_txt = Txt::new(version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
+        let version_txt = Txt::new(version, 11.0).color(orbiters_ui::see_through::words(if snap.settings.development { theme::WARN } else { theme::fg_4() }));
         let shown = widgets::text_truncated(ui.painter(), pos2(inner.left() + 8.0, version_y), Align2::LEFT_CENTER, &version_txt, discord.left() - 10.0 - inner.left() - 8.0);
         let ver_resp = ui.interact(shown, id.with("version"), Sense::hover());
         if ver_resp.hovered() {
@@ -1785,7 +1818,13 @@ impl App {
         // Set as background (batch 1232): a 3D capture's step, then the copy kept and shown, wherever it was asked.
         pages::capture_background::show(&ctx, &mut cx);
         pages::set_background::poll(&ctx, &mut cx);
-        if let Some(go) = cx.go {
+        let mut go = cx.go;
+        // "Sign in" to VRChat, where the person is (batch 1260): the page and what they were doing stay. Somebody signed in already:
+        // their account, in Settings.
+        if matches!(go, Some(pages::Go::VrchatAccount)) && self.vrchat_sign_in.pressed(snap, pages::grown::pressed_at(&ctx)) == pages::vrchat_sign_in::Press::Here {
+            go = None;
+        }
+        if let Some(go) = go {
             match go {
                 pages::Go::FriendWorld { id, name } => {
                     self.friend_world = Some(Box::new(pages::world_detail::State::open(&ctx, snap, &self.ctl, &id, &name)));
@@ -1988,7 +2027,7 @@ fn dev_chip(ui: &mut Ui, left_center: egui::Pos2, id: Id) -> Rect {
 /// Invisible borders that resize the frameless window.
 fn resize_handles(ui: &mut Ui, full: Rect) {
     let ctx = ui.ctx().clone();
-    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+    if crate::window_place::maximized(&ctx) {
         return;
     }
     let e = 5.0;
@@ -2427,15 +2466,19 @@ impl App {
         #[cfg(not(windows))]
         {
             // Points on a Mac: what its windows are placed in.
-            let (outer, maximized, minimized, scale) = ctx.input(|i| {
+            let (outer, minimized, scale) = ctx.input(|i| {
                 let vp = i.viewport();
                 // Wayland tells no window where it is: its size alone is kept, and the desktop places it.
                 let rect = if cfg!(target_os = "linux") { vp.outer_rect.or_else(|| Some(Rect::from_min_size(pos2(0.0, 0.0), i.viewport_rect().size()))) } else { vp.outer_rect };
-                (rect, vp.maximized == Some(true), vp.minimized == Some(true), i.pixels_per_point())
+                (rect, vp.minimized == Some(true), i.pixels_per_point())
             });
             if let Some(r) = outer {
                 let rect = crate::window_place::Px::new(r.left() as i32, r.top() as i32, r.right() as i32, r.bottom() as i32);
-                self.place.follow(crate::window_place::Now { rect, scale, maximized, minimized });
+                let now = crate::window_place::Now { rect, scale, maximized: crate::window_place::maximized(ctx), minimized };
+                #[cfg(target_os = "macos")]
+                self.place.follow_animated(now, ctx.input(|i| i.time));
+                #[cfg(not(target_os = "macos"))]
+                self.place.follow(now);
             }
         }
         self.write_place(closing);

@@ -191,9 +191,13 @@ fn the_account_asked_for_and_a_giver_whose_session_ended_give_nothing() {
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     *who.lock().unwrap() = None;
     answer(&mut a, Consent::Always);
+    // a looks when b asks again, on threads and a link that take the time the computer leaves them: waited for, not given seconds.
+    until(&mut a, &mut b, "a looks before giving, and its own session ends with it", |a, b| {
+        assert!(user_of(b).is_none(), "a session VRChat ended is given");
+        hand_outs(&a_sent) >= 1 && a.ctl.vrchat_session().is_none()
+    });
     never(&mut a, &mut b, Duration::from_secs(4), "a session VRChat ended is given", |_, b| user_of(b).is_some());
-    assert!(hand_outs(&a_sent) >= 1, "a looked before giving");
-    assert!(a.ctl.vrchat_session().is_none(), "and its own session ended with it");
+    assert!(a.ctl.vrchat_session().is_none());
     // That end went to the diagnostics (with what the controller holding the process-wide sink knows of its devices).
     let ends = crate::controller::vrchat_devices::ENDS.lock().unwrap();
     assert!(ends.iter().any(|l| l["call"] == "GET /auth/user" && l["status"] == 401 && l["class"] == "unauthorized_confirmed"), "{ends:?}");

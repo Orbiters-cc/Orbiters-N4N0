@@ -69,10 +69,8 @@ const BEAT: Duration = Duration::from_millis(250);
 /// From the first beat to the mask or the recording: past one flip (a beat) and a few animator frames at any frame rate.
 const SETTLE: Duration = Duration::from_millis(350);
 /// How long VRChat gets to echo a flip. Only a value that changes comes back, so the first flip may say nothing: this is past
-/// the second and the third.
+/// the second and the third. The second is a [`BEAT`] in, and VRChat's time counts from when it was really sent.
 const PROOF_WAIT: Duration = Duration::from_millis(650);
-/// How long the beat's flip is waited for at most.
-const FLIP_WAIT: Duration = Duration::from_secs(2);
 /// How long VRChat gets to show it took the mask.
 const CONFIRM: Duration = Duration::from_millis(1200);
 /// A person turning the mask off again is answered this often at most.
@@ -189,8 +187,6 @@ pub struct HideRuntime {
     mask_turn: u64,
     /// A beat is running.
     hiding: bool,
-    /// What this beat sent so far: the animator hears a flip with the second.
-    beats: u32,
     /// The app turned Local User on, and turns it off again at the end.
     turned_on: bool,
     /// The app turned Remote User off, and turns it on again at the end.
@@ -326,24 +322,22 @@ impl super::Controller {
     /// an avatar its tree says has the parameter (hidden, it seems), `None` when the avatar has nothing that hides it (the
     /// beat ended).
     fn hide_and_wait(self: &Shared, listed: bool) -> Option<bool> {
-        let began = Instant::now();
         let began_ns = clock::now_ns();
         self.begin_beat();
+        // Counted from the word that asks, which was sent by now: on a busy computer it can go later than any time given to the whole,
+        // and an avatar is never said not to answer what it was not asked.
+        let asked = Instant::now();
         let address = parameter(HIDE_SELF_PARAMETER);
         let echoed = |c: &Shared| c.osc_values.locked().latest.get(&address).is_some_and(|(_, at)| *at >= began_ns);
-        let mut proved = false;
-        // (By the count, not the clock alone: on a busy computer the beat's second word can come later than any time given here,
-        // and what follows, the mask, must not go before it.)
-        let flipped = |c: &Shared| c.hide.locked().beats >= 2;
-        while began.elapsed() < PROOF_WAIT || (began.elapsed() < FLIP_WAIT && self.hiding_self() && !flipped(self)) {
-            proved = echoed(self);
-            if proved && began.elapsed() >= SETTLE && flipped(self) {
+        loop {
+            let late = asked.elapsed() >= PROOF_WAIT.saturating_sub(BEAT);
+            if echoed(self) && asked.elapsed() >= SETTLE.saturating_sub(BEAT) {
+                return Some(true);
+            }
+            if late {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
-        }
-        if proved {
-            return Some(true);
         }
         if listed {
             return Some(false);
@@ -529,7 +523,8 @@ impl super::Controller {
         let _ = std::fs::remove_file(&journal);
     }
 
-    /// Starts holding the avatar hidden, unless it already is.
+    /// Starts holding the avatar hidden, unless it already is. Its first two words, off then on (the animator comes in on a change),
+    /// have gone when this returns, a [`BEAT`] later: sent from here, as a busy computer can start the beat's own thread seconds late.
     fn begin_beat(self: &Shared) {
         let generation = {
             let mut hide = self.hide.locked();
@@ -537,10 +532,16 @@ impl super::Controller {
                 return;
             }
             hide.hiding = true;
-            hide.beats = 0;
             hide.generation += 1;
             hide.generation
         };
+        if !self.beat_says(generation, false) {
+            return;
+        }
+        std::thread::sleep(BEAT);
+        if !self.beat_says(generation, true) {
+            return;
+        }
         let ctl = self.clone();
         if let Err(e) = std::thread::Builder::new().name("n4n0-hide-beat".into()).spawn(move || ctl.hide_beat(generation)) {
             log_warn!("hiding the avatar: {e}", e = e);
@@ -548,21 +549,32 @@ impl super::Controller {
         }
     }
 
-    /// Flips the parameter while this recording holds the avatar hidden, off first: the animator comes in on a change.
+    /// Goes on flipping the parameter after [`Self::begin_beat`]'s two words, while this recording holds the avatar hidden.
     fn hide_beat(self: &Shared, generation: u64) {
-        let address = parameter(HIDE_SELF_PARAMETER);
         let mut value = false;
-        while self.hide.locked().generation == generation {
-            let _ = self.with_osc(|o| o.send(&address, vec![rosc::OscType::Bool(value)]));
-            {
-                let mut hide = self.hide.locked();
-                if hide.generation == generation {
-                    hide.beats = hide.beats.saturating_add(1);
-                }
+        loop {
+            std::thread::sleep(BEAT);
+            if !self.beat_says(generation, value) {
+                return;
             }
             value = !value;
-            std::thread::sleep(BEAT);
         }
+    }
+
+    /// One word of the beat `generation`, unless it was ended. Whether it was still on.
+    fn beat_says(&self, generation: u64, value: bool) -> bool {
+        self.send_while(|hide| hide.generation == generation, &parameter(HIDE_SELF_PARAMETER), value)
+    }
+
+    /// Sends `value` to `address` while `still` holds, asked and sent under the lock the recording's end takes first: what the end sends
+    /// (the mask as it was, the avatar shown) is always the last word, never one of these that was on its way. Whether it held.
+    fn send_while(&self, still: impl FnOnce(&HideRuntime) -> bool, address: &str, value: bool) -> bool {
+        let hide = self.hide.locked();
+        let still = still(&hide);
+        if still {
+            let _ = self.with_osc(|o| o.send(address, vec![rosc::OscType::Bool(value)]));
+        }
+        still
     }
 
     /// Local User on, `after` a while, unless the recording ended by then; then checks that VRChat took it.
@@ -577,14 +589,9 @@ impl super::Controller {
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("n4n0-local-user".into()).spawn(move || {
             std::thread::sleep(after);
-            let still = |c: &Shared| {
-                let hide = c.hide.locked();
-                hide.turned_on && hide.mask_turn == turn
-            };
-            if !still(&ctl) {
+            if !ctl.send_while(|hide| hide.turned_on && hide.mask_turn == turn, LOCAL_PLAYER, true) {
                 return;
             }
-            let _ = ctl.with_osc(|o| o.send(LOCAL_PLAYER, vec![rosc::OscType::Bool(true)]));
             let confirm = ctl.hide.locked().confirm.unwrap_or(CONFIRM);
             std::thread::sleep(confirm);
             // The answer first, then whether it is still this turn's (the recording may have ended during the read).
@@ -673,7 +680,7 @@ impl super::Controller {
             return;
         }
         if turned_on {
-            let _ = self.with_osc(|o| o.send(LOCAL_PLAYER, vec![rosc::OscType::Bool(true)]));
+            self.send_while(|hide| hide.turned_on, LOCAL_PLAYER, true);
             return;
         }
         let vrchat = self.vrchat_values();

@@ -826,6 +826,14 @@ impl State {
         }
     }
 
+    /// Opens the window of the member's `item` on Orbiters, from wherever it was shown: this computer's own copy of it when it has one.
+    pub fn open_item(&mut self, ctx: &egui::Context, item: orbiters_core::shares::Item) {
+        let here = self.shown.iter().chain(&self.locals).find(|e| e.remote.as_ref().is_some_and(|r| r.key() == item.key())).cloned();
+        self.video_viewer = None;
+        self.dialog = Some(Dialog::new(ctx, here.unwrap_or_else(|| controller::remote_entry(item)), false));
+        self.from_card = false;
+    }
+
     /// A capture the capture element asked to open that is not among the cards: the page around opens its detail.
     pub fn take_review(&mut self) -> Option<std::path::PathBuf> {
         self.review_elsewhere.take()

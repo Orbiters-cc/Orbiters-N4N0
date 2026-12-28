@@ -572,15 +572,9 @@ impl View {
             made.drawn = Some((shot, light));
         }
         if let (Some((id, texture)), Some(at)) = (&made.shown, made.at) {
-            // Only where there is something of it: glass beside it does not take it for what lies behind, and is not made anew with it.
-            let painter = ui.painter().with_clip_rect(page.intersect(ui.clip_rect()));
-            let size = vec2(texture.width() as f32, texture.height() as f32);
-            for part in made.stage.filled() {
-                let rect = Rect::from_min_size(origin + vec2(part.x as f32, part.y as f32) / ppp, vec2(part.width as f32, part.height as f32) / ppp);
-                let from = vec2((part.x - at.x) as f32, (part.y - at.y) as f32);
-                let uv = Rect::from_min_size((from / size).to_pos2(), vec2(part.width as f32, part.height as f32) / size);
-                painter.image(*id, rect, uv, egui::Color32::WHITE);
-            }
+            let rect = Rect::from_min_size(origin + vec2(at.x as f32, at.y as f32) / ppp, vec2(at.width as f32, at.height as f32) / ppp);
+            let uv = Rect::from_min_max(egui::Pos2::ZERO, pos2(at.width as f32 / texture.width() as f32, at.height as f32 / texture.height() as f32));
+            ui.painter().with_clip_rect(page.intersect(ui.clip_rect())).image(*id, rect, uv, egui::Color32::WHITE);
         }
         if let Some(rate) = every {
             // (From this moment: making the frame took a while already.)

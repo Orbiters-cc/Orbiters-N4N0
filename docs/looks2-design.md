@@ -3,9 +3,9 @@
 Status on 2026-12-28: the styles, the six backgrounds, rain over one's own picture and their settings are built and tested.
 The two themes are built and tested (a frame costs 0.03 ms more of the processor in Pixel art, 0.02 in ASCII, none more in all; `--gpu-bench frametime
 --appearance pixel-art`). Letters below 17 points keep the chosen font: the pixel font's C and O are one blot there. The see-through window
-is built and tested on a Mac without a look at it on a real desktop yet: the blur the window server draws, and the window that
-opens again by itself, still have to be seen (`--only appearance-home-bg-see-through` draws its pages, their ground see-through in
-the picture). Its Windows part is a stub, so See-through is not offered there.
+is built for both. On Windows 11 it was seen in the real window over a white, a black and a busy picture. On a Mac it was tested
+without a look at it on a real desktop yet: the blur the window server draws, and the window that opens again by itself, still have
+to be seen there (`--only appearance-home-bg-see-through` draws its pages, their ground see-through in the picture).
 
 ## What the pages named show, and what ours does differently
 
@@ -94,7 +94,8 @@ system can really do; the settings offer that and no more (`steps` empty: any am
 | --- | --- | --- |
 | macOS | The window server's own blur by its radius, the call winit's `set_blur` makes. Private, so it is looked up at run time | Any, to a radius of 64 |
 | macOS, should that call be gone | `NSVisualEffectView` behind the content | Any: how much of the material covers the sharp desktop |
-| Windows | A stub the PC's builder fills in: `EXPECTED` and `apply` in `mod system` | Until then the background is not offered |
+| Windows | A composition tree under the window's own picture: one backdrop brush through our own Gaussian (`see_through/behind.rs`). Documented calls only | Any, to 48 points |
+| Windows, should that be refused | Transparency alone | None, and the row says so |
 | Linux, KDE | Its blur, through winit | Off or on; how strong is KDE's own setting |
 | Linux, elsewhere | Transparency alone | None, and the row says so |
 
@@ -104,18 +105,49 @@ system can really do; the settings offer that and no more (`steps` empty: any am
 - **Cost**: the system does the blur; the app draws one rectangle in the background's place. An opaque window stays the default.
 - Retro and Optimized rendering have grounds of their own: the window is opaque in both.
 
-### What the glass builder needs
+### Windows' part
+
+Measured on Windows 11 build 22631, as how wide a hard edge behind the window becomes:
+
+| Way | Width of the edge |
+| --- | --- |
+| Backdrop brush and our Gaussian of 0 / 1 / 4 / 12 / 30 / 80 pixels | 0 / 2 / 10 / 30 / 76 / 194 pixels |
+| The accent policy (undocumented), the host backdrop brush | One amount, 76 pixels or more |
+| Mica, acrylic and tabbed backdrops of DWM | Flat grey while the window is not the active one |
+
+Only the first gives a slider that means something, and it needs no undocumented call.
+
+- **Nothing may lie between.** GDI's surface of a window is white and opaque under ours, so a see-through window is made without
+  one (`WS_EX_NOREDIRECTIONBITMAP`, in the vendored eframe). That is only possible at its making.
+- **Two trees on one window**: wgpu's is made the upper one (`leave_room_behind`, in the vendored wgpu-hal), the blur lies under it.
+- **The start**: the tree starts with the ground's tint, before the first frame, and drops it at that frame. No white or black flash.
+- **The blur is animated by the compositor**, on a thread that otherwise waits for a message. The app draws nothing for it.
+- We never capture what is behind: the compositor blurs it and we cannot read it.
+
+What it costs, in percent of the GPU, see-through off and on (short runs, 1272 x 814, dwm.exe with the other windows of the desktop):
+
+| | Off | On |
+| --- | --- | --- |
+| RTX 4080: ours, at rest | 0 | 0 |
+| RTX 4080: dwm, nothing moving behind | 1.0 | 1.7 |
+| RTX 4080: dwm, a picture moving behind | 2.5 | 3.2 |
+| UHD 770: dwm, nothing moving behind | 3.3 | 2.0 |
+| UHD 770: dwm, a picture moving behind | 3.3 | 4.6 |
+
+The two still numbers of the UHD 770 say how much such a run wavers. The app's own memory went from 201 to 166 MB.
+
+Not proven: a lost graphics device with it on (it takes the same way as turning it on, a window made anew), Windows 10, and a window
+going between screens of different scales. At a blur of 0 the words of other windows compete with the page's, though ours keep
+their contrast.
+
+### Glass and Translucent over it
 
 `orbiters_ui::see_through::now() -> Option<Ground>`, set by the window each frame before anything is drawn. `None`: an opaque window,
-as ever. `Some(ground)`:
-
-- `ground.color` is the theme's own dark, opaque; `ground.opacity` how much of it covers the desktop.
-- The page's copy has nothing of the desktop in it: where the window was cleared, its alpha is the tint's. A glass or translucent part
-  should lay `ground.color` at no less than `ground.opacity` in place of what it blurs or bends of the page's ground, keep its edge
-  light, border and shadow, and blur the app's own content over that as today.
-- `ground.brightest()` is the lightest its words may lie on (what a white desktop leaves), `ground.over(c)` the same for any colour.
-- `theme::generation` changes when the ground does.
-- Untouched so far: `surface.rs` and `glass.rs` still take `theme::ink_950()` as the page's ground there.
+as ever. The page's copy has nothing of the desktop in it: where the window was cleared, its alpha is the tint's. So a surface on the
+page is its own colour over the ground (`glass::veil`), and a panel over the page takes the page away under it and lays itself there:
+the blurred copy with its alpha, and the ground's colour as far as words need (`Through` in `glass.rs`).
+`ground.brightest()` is the lightest its words may lie on (what a white desktop leaves), `ground.over(c)` the
+same for any colour, and `theme::generation` changes when the ground does.
 
 ## Order of delivery
 

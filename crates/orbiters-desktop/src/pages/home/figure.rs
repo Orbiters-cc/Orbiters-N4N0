@@ -143,8 +143,16 @@ pub struct Buttons {
     pub own: Option<(Kind, Rect)>,
 }
 
-/// One of them: its icon, and its words where there is room for them. Whether it was pressed.
-fn chip(ui: &Ui, rect: Rect, id: &str, glyph: &str, words: Option<&Txt>, on: bool) -> (egui::Response, bool) {
+/// What a button shows of itself, for the room it has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shows {
+    Both,
+    Words,
+    Icon,
+}
+
+/// One of them. Whether it was pressed.
+fn chip(ui: &Ui, rect: Rect, id: &str, glyph: &str, words: &Txt, shows: Shows, on: bool) -> (egui::Response, bool) {
     let ctx = ui.ctx();
     let p = ui.painter();
     let resp = ui.interact(rect, Id::unique(id), Sense::click());
@@ -152,12 +160,15 @@ fn chip(ui: &Ui, rect: Rect, id: &str, glyph: &str, words: Option<&Txt>, on: boo
     let r = Rect::from_center_size(rect.center(), rect.size() * orbiters_ui::morph::bounce(ctx, rect));
     let ink = theme::mix(theme::fg_2(), theme::fg(), hover);
     p.rect_filled(r, theme::radius(13.0), theme::mix(theme::alpha(theme::control(), 0.82), theme::ink_600(), hover));
-    match words {
-        Some(words) => {
+    match shows {
+        Shows::Both => {
             widgets::icon(p, pos2(r.left() + 16.0, r.center().y), glyph, 13.5, ink);
             widgets::text_truncated(p, pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &words.clone().color(ink), r.width() - 38.0);
         }
-        None => {
+        Shows::Words => {
+            widgets::text_truncated(p, r.center(), Align2::CENTER_CENTER, &words.clone().color(ink), r.width() - 8.0);
+        }
+        Shows::Icon => {
             widgets::icon(p, r.center(), glyph, 13.5, ink);
         }
     }
@@ -165,13 +176,20 @@ fn chip(ui: &Ui, rect: Rect, id: &str, glyph: &str, words: Option<&Txt>, on: boo
     (resp.on_hover_cursor(CursorIcon::PointingHand), pressed)
 }
 
-/// How wide "Change animation" is, and the button beside it (with its words where both fit in `most`, else its icon alone).
-fn widths(change: f32, own: Option<f32>, most: f32) -> (f32, Option<(f32, bool)>) {
+/// "Change animation" gives up its icon before a letter of its words.
+fn first(said: f32, wide: f32) -> Shows {
+    if said + 42.0 > wide + 0.5 { Shows::Words } else { Shows::Both }
+}
+
+/// How wide "Change animation" is, and the button beside it: with its icon and its word where both buttons fit in `most`, else its
+/// word, else its icon. `change` and `own`: what their words take.
+fn widths(change: f32, own: Option<f32>, most: f32) -> (f32, Option<(f32, Shows)>) {
     let change = change + 42.0;
-    match own {
-        None => (change.min(most), None),
-        Some(own) if change + BETWEEN + own + 40.0 <= most => (change, Some((own + 40.0, true))),
-        Some(_) => (change.min(most - BETWEEN - ICON_ALONE), Some((ICON_ALONE, false))),
+    let Some(own) = own else { return (change.min(most), None) };
+    match most - BETWEEN - change {
+        left if own + 40.0 <= left => (change, Some((own + 40.0, Shows::Both))),
+        left if own + 20.0 <= left => (change, Some((own + 20.0, Shows::Words))),
+        left => (change + (left - ICON_ALONE).min(0.0), Some((ICON_ALONE, Shows::Icon))),
     }
 }
 
@@ -187,11 +205,15 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, lan
     let (name, kind) = (name(playing), Kind::of(playing));
     let label = tr(CHANGE);
     let mid = (lane.left + lane.right) * 0.5;
-    let most = lane.right - lane.left - 6.0;
+    // (The lane begins under the side menu; what stands here does not.)
+    let left = lane.left.max(ui.clip_rect().left()) + 4.0;
+    let most = lane.right - 4.0 - left;
     let txt = |words: &str| Txt::new(words, 12.5).weight(weight::MEDIUM);
     let (words, more) = (txt(label), kind.map(|k| txt(k.words().0)));
-    let (wide, beside) = widths(widgets::text_size(ui, &words).x, more.as_ref().map(|t| widgets::text_size(ui, t).x), most);
+    let said = widgets::text_size(ui, &words).x;
+    let (wide, beside) = widths(said, more.as_ref().map(|t| widgets::text_size(ui, t).x), most);
     let whole = Rect::from_center_size(pos2(mid, lane.floor + 39.0), vec2(wide + beside.map_or(0.0, |b| BETWEEN + b.0), 26.0));
+    let whole = whole.translate(vec2((left - whole.left()).max(0.0), 0.0));
     let change = Rect::from_min_size(whole.min, vec2(wide, 26.0));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(whole).id_salt("home-figure"));
     ui.multiply_opacity(shown);
@@ -205,14 +227,14 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, lan
     }
     widgets::text_truncated(&p, at, Align2::CENTER_CENTER, &title, most);
     widgets::note_control(&ctx, label, change, true);
-    if chip(&ui, change, "home-change-animation", icons::FILM_STRIP, Some(&words), is_open(&ctx)).1 {
+    if chip(&ui, change, "home-change-animation", icons::FILM_STRIP, &words, first(said, wide), is_open(&ctx)).1 {
         open(&ctx, !is_open(&ctx));
     }
-    let own = kind.zip(beside).map(|(kind, (wide, with_words))| {
+    let own = kind.zip(more.as_ref()).zip(beside).map(|((kind, more), (wide, shows))| {
         let rect = Rect::from_min_size(pos2(change.right() + BETWEEN, whole.top()), vec2(wide, 26.0));
         let full = kind.words().1;
         widgets::note_control(&ctx, full, rect, true);
-        let (resp, pressed) = chip(&ui, rect, "home-own-choice", kind.glyph(), more.as_ref().filter(|_| with_words), own.is_open());
+        let (resp, pressed) = chip(&ui, rect, "home-own-choice", kind.glyph(), more, shows, own.is_open());
         if pressed && own.is_open() {
             own.close(host);
         } else if pressed {
@@ -564,13 +586,15 @@ mod tests {
         output.textures_delta.clear();
     }
 
-    /// The second button has its words where both fit, else its icon alone; both stay in the lane.
+    /// The second button shows what there is room for; both stay in the lane.
     #[test]
     fn two_buttons_fit_under_the_feet() {
         assert_eq!(widths(104.0, None, 226.0), (146.0, None));
-        assert_eq!(widths(104.0, Some(31.0), 226.0), (146.0, Some((71.0, true))));
-        assert_eq!(widths(130.0, Some(50.0), 226.0), (172.0, Some((ICON_ALONE, false))));
-        assert_eq!(widths(300.0, Some(50.0), 180.0), (142.0, Some((ICON_ALONE, false))));
+        assert_eq!(widths(104.0, Some(31.0), 226.0), (146.0, Some((71.0, Shows::Both))));
+        assert_eq!(widths(104.0, Some(31.0), 207.0), (146.0, Some((51.0, Shows::Words))));
+        assert_eq!(widths(130.0, Some(50.0), 226.0), (172.0, Some((ICON_ALONE, Shows::Icon))));
+        assert_eq!(widths(300.0, Some(50.0), 180.0), (142.0, Some((ICON_ALONE, Shows::Icon))));
+        assert_eq!((first(104.0, 146.0), first(104.0, 136.0)), (Shows::Both, Shows::Words));
     }
 
     /// The gallery's cards fit the panel at every size it is shown at, all at once where there is room, and the arrow keys go

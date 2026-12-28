@@ -33,8 +33,7 @@ const STEPS: usize = 64;
 /// Points of one stroke; [`Drawing`] thins them out.
 const LONGEST: usize = 4000;
 /// A breath on the glass, and where a finger went through it.
-const FOG: Color32 = Color32::from_rgb(188, 201, 205);
-const THIN: Color32 = Color32::from_rgb(150, 166, 172);
+const FOG: Color32 = Color32::from_rgb(174, 188, 193);
 const INK: Color32 = Color32::from_rgb(27, 35, 38);
 /// Shares of the pad a second, under the arrow keys.
 const KEYS_GO: f32 = 0.4;
@@ -334,17 +333,18 @@ fn pad(ui: &mut Ui, pad: &mut Pad, rect: Rect, now: f64, on: bool) {
     }
     let p = ui.painter().clone();
     let shape = paint::squircle_points(rect, theme::squircle(14.0));
-    // Thickest in the middle, as a breath is.
-    paint::fill_convex(&p, &shape, |at| theme::mix(FOG, THIN, ((at - rect.center()).length() / (0.6 * rect.width())).min(1.0)));
+    paint::fill_convex(&p, &shape, |_| FOG);
     let wide = WIDE * rect.width();
     let on_it = p.with_clip_rect(rect.intersect(p.clip_rect()));
     let place = |s: &[f32; 2]| rect.min + vec2(s[0] * rect.width(), s[1] * rect.height());
+    // (Drawn as a shape of its own: Retro's circles are squares, and a finger is round there too.)
+    let dot: Vec<egui::Vec2> = (0..16).map(|i| egui::Vec2::angled(std::f32::consts::TAU * i as f32 / 16.0) * wide * 0.5).collect();
     for s in &pad.strokes {
         for w in s.windows(2) {
             on_it.line_segment([place(&w[0]), place(&w[1])], egui::Stroke::new(wide, INK));
         }
         for at in s {
-            on_it.circle_filled(place(at), wide * 0.5, INK);
+            on_it.add(egui::Shape::convex_polygon(dot.iter().map(|d| place(at) + *d).collect(), INK, egui::Stroke::NONE));
         }
     }
     if pad.strokes.is_empty() && pad.pen.is_none() {

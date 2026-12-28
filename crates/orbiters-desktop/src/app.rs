@@ -811,7 +811,10 @@ impl App {
         if let Some(gpu) = self.gpu.as_ref() {
             let (sparing, saving) = crate::power::now();
             let still = snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
-            let paused = saving || !visible_now || (snap.vrchat.running && snap.steamvr.running);
+            // (Wanted beside the game all the same: it moves with half the pictures.)
+            let forced = snap.settings.home.force_show;
+            let paused = saving || !visible_now || (snap.vrchat.running && snap.steamvr.running && !forced);
+            let sparing = sparing || (snap.vrchat.running && forced);
             crate::home_character::view::tell(&ctx, crate::home_character::view::Window { gpu: gpu.clone(), still, paused, sparing });
         }
 
@@ -838,7 +841,7 @@ impl App {
                 ctx.request_repaint();
             }
         }
-        if snap.vrchat.running {
+        if snap.vrchat.running && !snap.settings.home.force_show {
             self.projects.stop_looking_for_worn();
         }
         {

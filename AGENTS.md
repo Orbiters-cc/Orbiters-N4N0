@@ -68,6 +68,25 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
   checks reachable (production for nightly, port 4100 for `--dev`). The dev backend is yours to restart
   (`docker compose` in his server checkout; read `docs/dev-backend.md`).
 - Never ask him to confirm rights or publishing of his own assets: asking for a build is the approval.
+- **After a release, tidy the remote**: `sh scripts/git/clean-remote.sh --delete` (below).
+
+### Branches and pull requests on GitHub
+
+The repository is public and is what people see of the project: "make it look cleaner … so it stays clean over time" (owner,
+2026-12-29; it had 624 branches, 538 of them long merged, and six open pull requests whose work had shipped).
+
+- A branch is pushed when somebody else needs it: another computer, a hand-over, a pull request, the release script. What only
+  you work on stays local.
+- Whoever merges a branch into `main` deletes it on the remote, and closes the pull request it had with a line saying which
+  release has it. `sh scripts/git/clean-remote.sh` lists the branches that hold nothing `main` does not have; with `--delete`
+  it deletes them (one pushed to meanwhile, or with an open pull request, stays).
+- An experiment that is not going in is deleted when its result is written down (a report, the ledger), not kept "in case".
+  The script lists branches with work of their own that nobody touched for two weeks: merge or delete yours. Somebody else's
+  is asked about first.
+- A release is its tag: no `release/*` branch stays after it.
+- **Never push private code here.** The VRChat bridge add-on (`bridge/`) lives in `Orbiters-N4N0-Bridge`; two of its branches
+  stood on this public repository for days in December. `sh scripts/git/install.sh` puts in the hook that refuses such a push:
+  run it once in every clone, and never go around it with `--no-verify`.
 
 ## 4. Shared machine
 

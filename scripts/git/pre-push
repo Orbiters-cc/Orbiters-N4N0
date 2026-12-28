@@ -1,0 +1,17 @@
+#!/bin/sh
+# Private code never goes to the public repository: the VRChat bridge add-on (`bridge/`) has a repository of its own.
+# Installed by `sh scripts/git/install.sh`. $2 is the address pushed to; each line read: <local ref> <sha> <remote ref> <sha>.
+case "${2%/}" in
+    *[/:]Orbiters-N4N0 | *[/:]Orbiters-N4N0.git) ;;
+    *) exit 0 ;;
+esac
+while read -r _ sha to _; do
+    case "$sha" in *[!0]*) ;; *) continue ;; esac # (a branch deleted)
+    found=$(git log -1 --format=%h "$sha" --not --remotes=origin -- bridge) || exit 1
+    if [ -n "$found" ]; then
+        echo "Not pushed: $to has private code in bridge/ (commit $found), and this repository is public." >&2
+        echo "It belongs in https://github.com/Orbiters-cc/Orbiters-N4N0-Bridge." >&2
+        exit 1
+    fi
+done
+exit 0

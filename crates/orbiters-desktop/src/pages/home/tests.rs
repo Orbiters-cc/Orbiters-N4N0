@@ -2525,6 +2525,8 @@ fn every_kind_of_card_has_its_picture_once_chosen() {
     assert!(h.recorder.asked.lock().unwrap().is_empty(), "browsing sends nothing: {:?}", h.recorder.asked.lock().unwrap());
     click(&mut h, "Quiet World 0");
     frames_until(&mut h, "its picture", |h| h.state.launcher_mut().places.picture_of(&rows[0].key()) == Some("ready"));
+    // (Its open check goes on a worker of its own: a busy computer has the picture first.)
+    frames_until(&mut h, "its open check", |h| instance_checks(h) == 1);
     let_pass(&mut h, 200);
     assert_eq!((instance_checks(&h), pictures_asked(&h)), (1, vec![format!("Image {{ url: {url:?} }}")]));
     assert_eq!(h.recorder.asked.lock().unwrap().len(), 2, "{:?}", h.recorder.asked.lock().unwrap());

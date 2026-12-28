@@ -88,10 +88,10 @@ impl Tree {
         let interop: ICompositorDesktopInterop = compositor.cast()?;
         // SAFETY: the process' own window. Under the window's pictures, which go to its other tree (`wgpu::hal::dx12::leave_room_behind`).
         let target = unsafe { interop.CreateDesktopWindowTarget(HWND(hwnd as *mut _), false)? };
-        let effect: IGraphicsEffect = Gaussian { source: CompositionEffectSourceParameter::Create(h!("Desktop"))?.cast()?, name: Mutex::new(h!("Blur").clone()) }.into();
+        let effect: IGraphicsEffect = Gaussian { source: CompositionEffectSourceParameter::Create(h!("Desktop"))?.cast()?, name: Mutex::new(h!("Blur").clone()) }.into(); // i18n: not shown (a name inside Windows' effect)
         let names = IIterable::<HSTRING>::from(vec![AMOUNT.clone()]);
         let blur = compositor.CreateEffectFactoryWithProperties(&effect, &names)?.CreateBrush()?;
-        blur.SetSourceParameter(h!("Desktop"), &compositor.CreateBackdropBrush()?)?;
+        blur.SetSourceParameter(h!("Desktop"), &compositor.CreateBackdropBrush()?)?; // i18n: not shown (a name inside Windows' effect)
         let desktop = compositor.CreateSpriteVisual()?;
         whole(&desktop)?;
         desktop.SetBrush(&blur)?;

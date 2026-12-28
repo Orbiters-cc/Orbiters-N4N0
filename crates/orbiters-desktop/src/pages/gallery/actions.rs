@@ -217,6 +217,9 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
             if crate::pages::community::owns(&e.key) || assets::owns(&e.key) || capture && public {
                 acts.push((Menu::OnOrbiters, tr("Open on Orbiters").into(), icons::ARROW_SQUARE_OUT));
             }
+            if uploaded(e) {
+                delete(&mut acts);
+            }
         }
     }
     if e.instance.is_some() && !crate::pages::community::owns(&e.key) && !assets::owns(&e.key) {
@@ -251,11 +254,20 @@ pub(super) fn deletable(e: &Entry, snap: &crate::state::Snapshot) -> bool {
     }
 }
 
+/// Whether it is an upload of the member's own, which Delete can take from Orbiters.
+pub(super) fn uploaded(e: &Entry) -> bool {
+    e.remote.as_ref().is_some_and(|i| i.mine) && !crate::pages::community::owns(&e.key) && !assets::owns(&e.key) && !devices::owns(&e.key)
+}
+
 /// What Delete asks about: the card's own, or with it in a selection all of that which can be deleted.
 pub(super) fn to_delete(entries: &[Entry], select: &crate::pages::gallery_select::Selection, e: &Entry, snap: &crate::state::Snapshot) -> Option<PendingDelete> {
     let these: Vec<&Entry> = if select.has(&e.key) { entries.iter().filter(|o| select.has(&o.key)).collect() } else { vec![e] };
+    let online: Vec<Entry> = these.iter().filter(|e| uploaded(e)).map(|e| (*e).clone()).collect();
     let these: Vec<&Entry> = these.into_iter().filter(|e| deletable(e, snap)).collect();
-    let first = these.first()?;
+    let Some(first) = these.first() else {
+        let name = online.first()?.world_name.clone();
+        return Some(PendingDelete { items: Vec::new(), name, online, also: true, cancel_rect: None, confirm_rect: None });
+    };
     let file = |p: &std::path::Path| p.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).map(str::to_owned);
     let name = match first.local.as_ref()? {
         controller::Local::Session(_) => first.world_name.clone(),
@@ -263,7 +275,8 @@ pub(super) fn to_delete(entries: &[Entry], select: &crate::pages::gallery_select
     };
     Some(PendingDelete {
         name,
-        shared: these.iter().any(|e| e.remote.is_some()),
+        online,
+        also: false,
         items: these
             .iter()
             .filter_map(|e| {
@@ -320,23 +333,33 @@ pub(super) fn show_delete_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut 
             let panel_w = 400.0_f32.min(viewport.width() - 32.0).max(260.0);
             // Where `video_rec::recycle` puts it: a Mac's Trash, Windows' Recycle Bin.
             let mac = cfg!(target_os = "macos");
+            let only_online = pending.items.is_empty();
             let mut body = match (pending.items.len(), mac) {
+                (0, _) => String::new(),
                 (1, true) => tr!("Moves \"{name}\" to the Trash.", name = pending.name),
                 (1, false) => tr!("Moves \"{name}\" to the Recycle Bin.", name = pending.name),
                 (_, true) => tr("Moves them to the Trash.").into(),
                 (_, false) => tr("Moves them to the Recycle Bin.").into(),
             };
-            if pending.shared {
+            if only_online {
+                body = tr("It is only on Orbiters, and will be gone for good, for you and everyone who sees it.").into();
+            } else if pending.also {
+                body = format!("{body} {}", tr("What is on Orbiters is gone for good, for you and everyone who sees it."));
+            } else if !pending.online.is_empty() {
                 body = format!("{body} {}", tr("What is on Orbiters stays there."));
             }
             let title = match pending.items.as_slice() {
                 [(controller::Local::Video { .. }, _)] => tr("Delete this video?").to_string(),
                 [(controller::Local::Picture(_), _)] => tr("Delete this picture?").to_string(),
                 [(controller::Local::Session(_), _)] => tr("Delete this 3D capture?").to_string(),
+                [] if pending.online.len() == 1 && pending.online[0].remote.as_ref().is_some_and(|i| i.kind == orbiters_core::shares::Kind::Picture) => tr("Delete this picture from Orbiters?").to_string(),
+                [] if pending.online.len() == 1 => tr("Delete this 3D capture from Orbiters?").to_string(),
+                [] => tr!("Delete the {count} selected from Orbiters?", count = pending.online.len()),
                 all => tr!("Delete the {count} selected?", count = all.len()),
             };
             let body = |w: f32| Txt::new(body.clone(), 13.0).color(theme::fg_2()).line_height(19.0).job(w);
-            let panel_h = 146.0 + ui.painter().layout_job(body(panel_w - 40.0)).size().y.max(20.0);
+            let switch = !only_online && !pending.online.is_empty();
+            let panel_h = 146.0 + if switch { 44.0 } else { 0.0 } + ui.painter().layout_job(body(panel_w - 40.0)).size().y.max(20.0);
             let panel = Rect::from_center_size(viewport.center(), vec2(panel_w, panel_h));
 
             if (scrim.clicked() && ctx.pointer_interact_pos().is_some_and(|p| !panel.contains(p)))
@@ -361,6 +384,13 @@ pub(super) fn show_delete_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut 
             let galley = ui.painter().layout_job(body(w));
             let (br, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(20.0)), Sense::hover());
             ui.painter().galley(br.min, galley, theme::fg_2());
+            if switch {
+                let row = Rect::from_min_size(pos2(br.left(), br.bottom() + 14.0), vec2(w, 28.0));
+                let words = Txt::new(tr("Delete from Orbiters too"), 13.0).color(theme::fg());
+                widgets::text_truncated(ui.painter(), pos2(row.left(), row.center().y), Align2::LEFT_CENTER, &words, w - 60.0);
+                let mut on = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(row.right() - 48.0, row.top()), row.max)).id_salt("gallery-delete-online"));
+                widgets::toggle(&mut on, "gallery-delete-also", &mut pending.also);
+            }
 
             let btn_row = Rect::from_min_max(pos2(panel.left() + 20.0, panel.bottom() - 56.0), pos2(panel.right() - 20.0, panel.bottom() - 20.0));
             let mut bu = ui.new_child(UiBuilder::new().max_rect(btn_row).id_salt("gallery-delete-buttons"));
@@ -395,6 +425,13 @@ pub(super) fn show_delete_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut 
         state.video_viewer = None;
     }
     state.select.clear();
+    if pending.also && !pending.online.is_empty() {
+        let mut online = pending.online.into_iter();
+        let (entry, id) = (online.next().expect("one at least"), uuid::Uuid::new_v4().to_string());
+        let server = if cx.snap.settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
+        cx.ctl.capture_share(controller::Request { id: id.clone(), server, entry, extra: online.collect(), operation: controller::Operation::Delete });
+        state.deleting = Some(id);
+    }
     // A capture goes with whatever is going on with it (the service says how that went); files on a thread of their own.
     let (sessions, files): (Vec<_>, Vec<_>) = pending.items.into_iter().partition(|(l, _)| matches!(l, controller::Local::Session(_)));
     for (local, _) in &sessions {
@@ -407,6 +444,16 @@ pub(super) fn show_delete_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut 
             return deleted(ctx, cx, state, done);
         }
         state.delete_job = Job::spawn(ctx, move || delete_files(files, &crate::controller::video_rec::delete_video, &crate::controller::video_rec::recycle));
+    }
+}
+
+/// What was deleted from Orbiters leaves the page once it is gone there (the service says how it went).
+pub(super) fn online_deleted(cx: &Cx, state: &mut State) {
+    let Some(done) = state.deleting.as_ref().and_then(|id| cx.snap.capture_shares.iter().find(|j| j.id == *id)).and_then(|j| j.outcome.clone()) else { return };
+    state.deleting = None;
+    if let controller::Outcome::Deleted { items, .. } = done {
+        state.feed.items.retain(|i| !items.contains(&(i.kind, i.id)));
+        (state.local_dirty, state.shown_key, state.listed) = (true, None, None);
     }
 }
 

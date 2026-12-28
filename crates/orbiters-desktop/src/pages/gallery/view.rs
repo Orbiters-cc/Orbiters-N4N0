@@ -55,6 +55,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     if let Some(r) = state.delete_job.take() {
         super::actions::deleted(&ctx, cx, state, r);
     }
+    super::actions::online_deleted(cx, state);
     if let Some(r) = state.download_job.take() {
         let saving = state.select.saved();
         match r {

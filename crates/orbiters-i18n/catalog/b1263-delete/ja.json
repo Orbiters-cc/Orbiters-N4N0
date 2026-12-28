@@ -7,5 +7,13 @@
   "Moves them to the Trash.": "ゴミ箱に移動します。",
   "What is on Orbiters stays there.": "Orbitersにあるものはそのまま残ります。",
   "{name} was not deleted: {error}": "{name}は削除されませんでした: {error}",
-  "Moved to the {bin}": "{bin}に移動しました"
+  "Moved to the {bin}": "{bin}に移動しました",
+  "Delete this picture from Orbiters?": "この写真をOrbitersから削除しますか？",
+  "Delete this 3D capture from Orbiters?": "この3DキャプチャをOrbitersから削除しますか？",
+  "Delete the {count} selected from Orbiters?": "選択した{count}件をOrbitersから削除しますか？",
+  "It is only on Orbiters, and will be gone for good, for you and everyone who sees it.": "Orbitersにしかないため、自分にも見られる人にも、完全に見られなくなります。",
+  "What is on Orbiters is gone for good, for you and everyone who sees it.": "Orbitersにあるものは、自分にも見られる人にも、完全に見られなくなります。",
+  "Delete from Orbiters too": "Orbitersからも削除",
+  "Deleted from Orbiters.": "Orbitersから削除しました。",
+  "Not everything was deleted from Orbiters: {error}": "Orbitersから削除できなかったものがあります：{error}"
 }

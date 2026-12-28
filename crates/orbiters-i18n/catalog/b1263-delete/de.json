@@ -7,5 +7,13 @@
   "Moves them to the Trash.": "Verschiebt sie in den Papierkorb.",
   "What is on Orbiters stays there.": "Was auf Orbiters ist, bleibt dort.",
   "{name} was not deleted: {error}": "{name} wurde nicht gelöscht: {error}",
-  "Moved to the {bin}": "In {bin} verschoben"
+  "Moved to the {bin}": "In {bin} verschoben",
+  "Delete this picture from Orbiters?": "Dieses Bild von Orbiters löschen?",
+  "Delete this 3D capture from Orbiters?": "Diese 3D-Aufnahme von Orbiters löschen?",
+  "Delete the {count} selected from Orbiters?": "Die {count} ausgewählten von Orbiters löschen?",
+  "It is only on Orbiters, and will be gone for good, for you and everyone who sees it.": "Nur noch auf Orbiters vorhanden: Danach ist es endgültig weg, für dich und alle, die es sehen.",
+  "What is on Orbiters is gone for good, for you and everyone who sees it.": "Was auf Orbiters ist, ist endgültig weg, für dich und alle, die es sehen.",
+  "Delete from Orbiters too": "Auch von Orbiters löschen",
+  "Deleted from Orbiters.": "Von Orbiters gelöscht.",
+  "Not everything was deleted from Orbiters: {error}": "Nicht alles wurde von Orbiters gelöscht: {error}"
 }

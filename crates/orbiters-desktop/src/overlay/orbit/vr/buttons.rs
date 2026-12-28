@@ -977,24 +977,46 @@ pub(super) fn wheel_fraction(bytes: &[u8]) -> Option<f32> {
     (0.0..=2.0).contains(&fraction).then_some(fraction as f32)
 }
 
-#[cfg(windows)]
 pub(super) fn action_menu_sizes() -> [Option<f32>; 2] {
+    ["VRC_ACTION_MENU_L_MENU_SIZE_PERCENTAGE_h3874913549", "VRC_ACTION_MENU_R_MENU_SIZE_PERCENTAGE_h2895102035"].map(|name| wheel_fraction(&vrchat_eight(name)?)) // i18n: not shown (registry value names)
+}
+
+/// VRChat's own "On Hud" for its wheel (Action Menu, Options, Config), a switch per hand: the wheel is held before the eyes and no
+/// longer on the hand. With it, what its "HUD Position" says, right and up, as VRChat keeps it (`None`: never moved).
+pub(super) fn action_menu_huds() -> [Option<[f32; 2]>; 2] {
+    // i18n: not shown (registry value names)
+    [
+        ["VRC_ACTION_MENU_L_SHOW_ON_HUD_h4080424120", "VRC_ACTION_MENU_L_HUD_ANGLE_X_h672500291", "VRC_ACTION_MENU_L_HUD_ANGLE_Y_h672500290"],
+        ["VRC_ACTION_MENU_R_SHOW_ON_HUD_h578424486", "VRC_ACTION_MENU_R_HUD_ANGLE_X_h214254173", "VRC_ACTION_MENU_R_HUD_ANGLE_Y_h214254172"],
+    ]
+    .map(|[on, x, y]| on_hud(vrchat_dword(on), [x, y].map(vrchat_eight)))
+}
+
+pub(super) fn on_hud(on: Option<u32>, at: [Option<[u8; 8]>; 2]) -> Option<[f32; 2]> {
+    on.filter(|&on| on != 0)?;
+    Some(at.map(|bytes| bytes.map(f64::from_le_bytes).filter(|v| v.is_finite() && v.abs() <= 180.0).unwrap_or(0.0) as f32))
+}
+
+/// One of VRChat's settings of eight bytes (see [`wheel_fraction`]).
+#[cfg(windows)]
+fn vrchat_eight(name: &str) -> Option<[u8; 8]> {
     use windows::core::HSTRING;
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_ANY};
-    if cfg!(test) { return [None; 2]; }
-    ["VRC_ACTION_MENU_L_MENU_SIZE_PERCENTAGE_h3874913549", "VRC_ACTION_MENU_R_MENU_SIZE_PERCENTAGE_h2895102035"].map(|name| {
-        let mut bytes = [0u8; 8];
-        let mut size = bytes.len() as u32;
-        // SAFETY: size describes the writable array, both strings live through the call.
-        let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from("Software\\VRChat\\VRChat"), &HSTRING::from(name),
-            RRF_RT_ANY, None, Some(bytes.as_mut_ptr().cast()), Some(&mut size)) };
-        if !status.is_ok() || size != 8 { return None; }
-        wheel_fraction(&bytes)
-    })
+    if cfg!(test) {
+        // Tests never read the person's registry.
+        return None;
+    }
+    let mut bytes = [0u8; 8];
+    let mut size = bytes.len() as u32;
+    // SAFETY: size describes the writable array, both strings live through the call.
+    let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from("Software\\VRChat\\VRChat"), &HSTRING::from(name), RRF_RT_ANY, None, Some(bytes.as_mut_ptr().cast()), Some(&mut size)) };
+    (status.is_ok() && size == 8).then_some(bytes)
 }
 
 #[cfg(not(windows))]
-pub(super) fn action_menu_sizes() -> [Option<f32>; 2] { [None; 2] }
+fn vrchat_eight(_name: &str) -> Option<[u8; 8]> {
+    None
+}
 
 /// The fitted radius was measured at the middle of the slider. Keep the inner
 /// rim clear even when the user asks for smaller Orbiters controls.

@@ -165,6 +165,8 @@ pub struct OrbitVr {
     tune_seen: Option<std::time::SystemTime>,
     tune_read: Instant,
     wheel_fractions: [Option<f32>; 2],
+    /// Which of VRChat's wheels are held before the eyes, and where ([`action_menu_huds`]).
+    wheel_huds: [Option<[f32; 2]>; 2],
     /// VRChat opens its wheel on a held menu button, as its setting for the controllers in hand says (read with the tune, once a second).
     hold_opens_wheel: bool,
     /// The rule of the menu button last written to the log.
@@ -502,6 +504,7 @@ impl OrbitVr {
             tune_seen: None,
             tune_read: now,
             wheel_fractions: action_menu_sizes(),
+            wheel_huds: action_menu_huds(),
             hold_opens_wheel: true,
             rule_noted: None,
             double_tap: false,
@@ -851,6 +854,11 @@ impl OrbitVr {
                 return;
             }
         };
+        // (Laid by hand on what a hand holds only: before the eyes it is where VRChat's own "HUD Position" says.)
+        if matches!(open, Open::Wheel(hand) if self.wheel_huds[hand].is_some()) {
+            self.aligning = None;
+            return;
+        }
         let (Some(holder), Some(free)) = (devices[hand], devices[1 - hand]) else { return };
         let (holder, free) = (poses[holder as usize].device_to_absolute, poses[free as usize].device_to_absolute);
         let wheel = matches!(open, Open::Wheel(_));
@@ -890,6 +898,24 @@ impl OrbitVr {
             }
             None => {}
         }
+    }
+
+    /// What VRChat's wheel of this hand rides: the hand, or the head where it is held before the eyes.
+    fn wheel_carrier(&self, hand: usize, devices: &[Option<u32>; 2]) -> Option<u32> {
+        if self.wheel_huds[hand].is_some() { Some(0) } else { devices[hand] }
+    }
+
+    /// Its plane from what it rides, and one of its units in metres.
+    fn wheel_there(&self, hand: usize, size: f32) -> (Matrix34, f32) {
+        match self.wheel_huds[hand] {
+            Some(at) => (wheel_on_head(hand, at, &self.tune), self.tune.hud_radius * size / 100.0),
+            None => (self.tune.wheel(hand), self.tune.wheel_radius * size / 100.0),
+        }
+    }
+
+    fn wheel_plane(&self, on: &Matrix34, hand: usize, size: f32) -> Plane {
+        let (frame, unit) = self.wheel_there(hand, size);
+        Plane { frame: space::compose(on, &frame), unit }
     }
 
     /// A turn of the overlay's loop.
@@ -1108,6 +1134,7 @@ impl OrbitVr {
         if now.duration_since(self.tune_read) >= Duration::from_secs(5) {
             self.tune_read = now;
             self.wheel_fractions = action_menu_sizes();
+            self.wheel_huds = action_menu_huds();
             let seen = std::fs::metadata(Tune::file()).and_then(|m| m.modified()).ok();
             if seen != self.tune_seen {
                 self.tune_seen = seen;
@@ -1555,7 +1582,7 @@ impl OrbitVr {
         let held = on_a_hand(menu, standalone);
         let plane = match (menu, open) {
             _ if standalone => self.standalone.frame().map(|frame| Plane { frame, unit: super::standalone::UNIT_M * settings.vr_size }),
-            (Some(Around::Wheel), Open::Wheel(hand)) => devices[hand].map(|d| wheel_plane(&poses[d as usize].device_to_absolute, hand, &self.tune, menu_size)),
+            (Some(Around::Wheel), Open::Wheel(hand)) => self.wheel_carrier(hand, &devices).map(|d| self.wheel_plane(&poses[d as usize].device_to_absolute, hand, menu_size)),
             // Where the camera is: camera-core's Follow settles a jump itself, every step checked clear of the camera's picture (Enzo, F19).
             (Some(Around::Camera), _) => camera_plane,
             (Some(Around::QuickMenu), Open::QuickMenu(hand)) if held => devices[hand].map(|d| quick_menu_plane(&poses[d as usize].device_to_absolute, hand, &self.tune, settings.vr_size)),
@@ -1797,10 +1824,12 @@ impl OrbitVr {
         // Nothing of the standalone menu rides a hand: it lies where it was placed.
         let hand_now = match open {
             _ if standalone => None,
-            Open::Wheel(hand) | Open::QuickMenu(hand) => devices[hand].map(|d| (hand, d)),
+            // (Before the eyes it rides the head, all else the same.)
+            Open::Wheel(hand) => self.wheel_carrier(hand, &devices).map(|d| (hand, d)),
+            Open::QuickMenu(hand) => devices[hand].map(|d| (hand, d)),
             Open::Closed => None,
         };
-        let on_this_hand = hand_now.map(|(hand, _)| if menu == Some(Around::Wheel) { (self.tune.wheel(hand), self.tune.wheel_radius * menu_size / 100.0) } else { (self.tune.quick_menu(hand), self.tune.qm_unit * settings.vr_size) });
+        let on_this_hand = hand_now.map(|(hand, _)| if menu == Some(Around::Wheel) { self.wheel_there(hand, menu_size) } else { (self.tune.quick_menu(hand), self.tune.qm_unit * settings.vr_size) });
         let springy = settings.vr_motion == VrMotion::Springy && !cx.snap.settings.reduce_motion;
         // D1 (batch 1227): the camera's tools are rigid on VRChat's panel while it is held or being measured, whatever Motion says: a
         // spring lags each tile by its own lever as the wrist turns, which the eye cannot tell from a calibration error. They spring again
@@ -2569,7 +2598,8 @@ impl OrbitVr {
         let grip = &poses[device as usize].device_to_absolute;
         let plane = if wheel.is_some() {
             self.wheel_check.ask(now);
-            wheel_plane(grip, hand, &self.tune, wheel_scale(self.wheel_fractions[hand], 1.0))
+            let on = if self.wheel_huds[hand].is_some() { &poses[0].device_to_absolute } else { grip };
+            self.wheel_plane(on, hand, wheel_scale(self.wheel_fractions[hand], 1.0))
         } else {
             quick_menu_plane(grip, hand, &self.tune, cx.snap.settings.orbit.vr_size)
         };

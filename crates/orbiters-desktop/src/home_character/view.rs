@@ -204,10 +204,13 @@ impl View {
     }
 
     /// What it draws on the glass and who it holds, from the next time an animation is played ([`View::play`]) or an avatar comes.
-    #[allow(dead_code)] // (The screens where one draws and chooses a model come next.)
     pub fn set_extras(&mut self, extras: Extras) {
         self.extras = extras;
         self.choice = self.choice.wrapping_add(1);
+    }
+
+    pub fn extras(&self) -> &Extras {
+        &self.extras
     }
 
     /// Counted up with each [`View::set_extras`].

@@ -308,6 +308,17 @@ impl Host {
         self.view.play(id);
     }
 
+    /// What the person drew for it and who it holds. The animation that shows what changed begins again with it, at once.
+    #[allow(dead_code)] // (The screens where one draws and chooses a model come next.)
+    pub fn set_extras(&mut self, extras: orbiters_character::extras::Extras) {
+        let playing = self.playing.clone().and_then(|id| orbiters_character::acts::act(&id));
+        let again = playing.filter(|a| extras.mark(a) != self.view.extras().mark(a));
+        self.view.set_extras(extras);
+        if let Some(a) = again {
+            self.view.play(a.id);
+        }
+    }
+
     /// The gallery is open, once a frame: its pictures are read or drawn, in this look of the window.
     pub fn picture_all(&mut self, ctx: &egui::Context, look: &str) {
         let Some(avatar) = self.has.as_deref() else { return };

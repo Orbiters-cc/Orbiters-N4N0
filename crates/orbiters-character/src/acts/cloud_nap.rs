@@ -227,7 +227,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
-    // Action 1 (2.0..6.4 s): Actually dozes off! Head slowly sinks onto chest with eyes closed & drooped ears,
+    // Action 1 (2.0..6.4 s): Actually dozes off! Head slowly sinks to one shoulder with eyes closed & drooped ears,
     // then the cloud gives a gentle hiccup-dip at 4.55 s -> wakes up with a sudden wide-eyed start and pats the cloud sheepishly!
     let doze = window(t, 2.00, 4.70, 0.55);
     let nod_heavy = window(t, 2.55, 4.65, 0.45);
@@ -264,8 +264,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         let mut p = perch_pose(ctx, dang, 1.0 - 0.26 * fl);
         p.hips.y -= 0.025 * dz;
         p = p.torso(j(13.0 * dz - 12.0 * fl + 6.0 * pt + 5.0 * bl, 6.0 * wr - 10.0 * bl, 5.0 * nh - 5.0 * fl + 3.0 * wave(u, IDLE, 1, 0.25)));
-        // Head sinks heavily chin-to-chest during the nap, then snaps upright on wake!
-        p = p.gaze(j(32.0 * nh - 12.0 * fl + 10.0 * pt + 6.0 * wh, 10.0 * wr - 16.0 * bl, 9.0 * nh + 4.0 * pt - 5.0 * wh));
+        // The head sinks to the shoulder during the nap, its sleeping face still to be seen, then snaps upright on wake!
+        p = p.gaze(j(15.0 * nh - 12.0 * fl + 10.0 * pt + 6.0 * wh, 10.0 * wr - 16.0 * bl, 27.0 * nh + 4.0 * pt - 5.0 * wh));
         let flail_arm = Arm {
             shrug: 14.0,
             reach: 0.0,

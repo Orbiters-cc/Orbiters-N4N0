@@ -2194,7 +2194,7 @@ esac
         host_options: Mutex::default(),
         restarting: Mutex::default(),
         repairing: std::sync::atomic::AtomicBool::new(false),
-        vr_refused: Default::default(),
+        vr_stops: Default::default(),
     }
 }
 
@@ -2218,7 +2218,7 @@ fn with_a_headset(name: &str, on: bool) -> (std::path::PathBuf, Arc<MacMachine>,
 }
 
 /// Play in VR on a Mac, from the press to the quit: what the engine is asked, what Home shows of the headset, a start given up while the headset is waited for, one
-/// refused because something lacks; and with the switch off, a desktop start, in the whole screen although VRChat saved the tiny window.
+/// refused because something lacks; and a desktop start after it, in the whole screen although VRChat saved the tiny window.
 #[test]
 #[cfg(target_os = "macos")]
 fn play_in_vr_goes_through_the_engine_s_headset_and_a_desktop_start_after_it_is_whole() {
@@ -2270,19 +2270,44 @@ fn play_in_vr_goes_through_the_engine_s_headset_and_a_desktop_start_after_it_is_
     };
     gone(1);
 
-    // Turned off again: the same press is a desktop start, said the size of the screen since the saved one is the tiny window's.
+    // Play in Desktop after it: said the size of the screen since the saved one is the tiny window's.
     let registry = orbiters_core::obelisk::vrchat_registry(&root.join("library"));
     std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
     let saved = "[Software\\\\VRChat\\\\VRChat] 1\n\"Screenmanager Resolution Width_h182942802\"=dword:00000064\n\"Screenmanager Resolution Height_h2627697771\"=dword:00000064\n";
     std::fs::write(registry, saved).unwrap();
-    c.update_settings(|s| s.launch.mac_vr = false);
-    assert!(matches!(play(), Notice::Sent { .. }));
+    assert!(matches!(c.launcher_play(Errand::plain(LaunchMode::Desktop, Some(2))), Notice::Sent { .. }));
     eventually(|| machine.play.newest().is_some_and(|l| l.running));
     look();
     assert_eq!(c.view().launcher.game, Game::Running(LaunchMode::Desktop));
     let line = asked();
     assert!(!line.contains("--vr") && line.contains("-- -screen-width ") && !line.contains("-screen-width 100 ") && line.contains("-screen-fullscreen 1"), "{line}");
     gone(2);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A press of Play in VR never ends in a desktop start: not while the engine's `status` gives no answer (one that said it plays in a headset still does), nor with VR
+/// turned off since; that is said, and nothing starts.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_start_asked_for_in_vr_is_never_one_on_the_desktop() {
+    let (root, machine, c) = with_a_headset("vr-or-nothing", true);
+    let play = || c.launcher_play(Errand::plain(LaunchMode::Vr, Some(0)));
+    let starts = || std::fs::read_to_string(root.join("asked")).unwrap().lines().filter(|l| l.starts_with("steam play")).map(str::to_owned).collect::<Vec<_>>();
+    // Asked anew after its minute, `status` says nothing that can be read.
+    std::fs::write(root.join("options"), "no JSON").unwrap();
+    machine.host_options.lock().unwrap().as_mut().unwrap().at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    c.launcher_game(machine.as_ref());
+    assert!(c.view().launcher.vr.offered, "no answer is not a no: Home keeps its two buttons");
+    assert!(matches!(play(), Notice::Sent { .. }));
+    eventually(|| machine.play.newest().is_some_and(|l| l.running));
+    assert!(starts().len() == 1 && starts()[0].contains(" --vr "), "{:?}", starts());
+    std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
+    eventually(|| machine.play.attached().is_none());
+    c.launcher_game(machine.as_ref());
+    // Turned off since the button was drawn.
+    c.update_settings(|s| s.launch.mac_vr = false);
+    assert!(matches!(play(), Notice::Error(_)));
+    assert_eq!(starts().len(), 1, "nothing starts");
     let _ = std::fs::remove_dir_all(&root);
 }
 

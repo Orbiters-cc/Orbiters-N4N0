@@ -797,9 +797,11 @@ pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_name
                 // A model's own material as its import made it, its properties read as a `.mat` file's.
                 if let Some(a) = loader.artifact(guid, &path, prefab::only_unity_reads(&ext)) {
                     if let Ok(v) = a.object(r.file_id, 21) {
-                        let (name, shader, props) = material::props_of(&v);
+                        let (name, shader, mut props) = material::props_of(&v);
+                        let of = shader.as_ref().and_then(|s| s.guid.clone());
                         let shader_name = shader_name_of(loader, shader, shader_names);
-                        return Ok(material::look(&name, &shader_name, &props));
+                        props.says = of.and_then(|g| loader.says.get(&g).cloned());
+                        return Ok(look_of(loader, &name, &shader_name, &props));
                     }
                 }
                 if prefab::only_unity_reads(&ext) {
@@ -821,10 +823,20 @@ pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_name
 fn mat_file(loader: &mut Loader, path: &Path, shader_names: &mut HashMap<String, String>) -> anyhow::Result<Look> {
     let text = std::fs::read_to_string(path).with_context(|| tr!("reading {name}", name = prefab::rel(loader.assets, path)))?;
     loader.files.push(path.to_path_buf());
-    let (name, shader, props) =
+    let (name, shader, mut props) =
         material::props(&text).with_context(|| tr!("{name} is not a material Unity saved as text", name = prefab::rel(loader.assets, path)))?;
+    let of = shader.as_ref().and_then(|s| s.guid.clone());
     let shader_name = shader_name_of(loader, shader, shader_names);
-    Ok(material::look(&name, &shader_name, &props))
+    props.says = of.and_then(|g| loader.says.get(&g).cloned());
+    Ok(look_of(loader, &name, &shader_name, &props))
+}
+
+fn look_of(loader: &Loader, name: &str, shader: &str, props: &material::Props) -> Look {
+    let mut look = material::look(name, shader, props);
+    if loader.character && look.eye.is_none() && !material::is_known(shader, props) {
+        material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&vec![]));
+    }
+    look
 }
 
 /// A material's shader's name, lower-case: the built-in ones by their ID, a `.shader` file by its first line, a Shader
@@ -845,9 +857,27 @@ fn shader_name_of(loader: &mut Loader, shader: Option<super::yaml::Ref>, shader_
                             if ext == "shader" {
                                 let mut head = vec![0u8; 8192];
                                 use std::io::Read as _;
-                                let n = std::fs::File::open(p).ok()?.read(&mut head).ok()?;
+                                let mut file = std::fs::File::open(p).ok()?;
+                                let n = file.read(&mut head).ok()?;
                                 let text = String::from_utf8_lossy(&head[..n]);
                                 let name = material::shader_name(&text);
+                                if loader.character && name.as_ref().is_some_and(|n| n.contains("poiyomi")) {
+                                    // Its version and what it declares, which its properties alone do not tell.
+                                    let mut whole = head[..n].to_vec();
+                                    let _ = (&mut file).take(3 << 20).read_to_end(&mut whole);
+                                    if let Some(says) = material::Says::read(&String::from_utf8_lossy(&whole)) {
+                                        loader.says.insert(g.clone(), std::sync::Arc::new(says));
+                                    }
+                                }
+                                if let Some(name) = name.as_ref().filter(|n| loader.character && !n.contains("poiyomi") && !n.contains("liltoon")) {
+                                    let mut whole = String::from_utf8_lossy(&head[..n]).into_owned();
+                                    if n == head.len() {
+                                        let mut more = vec![];
+                                        let _ = file.take(1 << 20).read_to_end(&mut more);
+                                        whole.push_str(&String::from_utf8_lossy(&more));
+                                    }
+                                    loader.declared.insert(name.clone(), material::declared(&whole));
+                                }
                                 if loader.character && text.contains("_ScreenParams") && text.contains("ZTest Always") && text.contains("ZWrite Off") {
                                     if let Some(name) = &name { loader.screen_shaders.insert(name.clone()); }
                                 }

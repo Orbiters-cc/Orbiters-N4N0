@@ -737,6 +737,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // Under the avatar's feet, over whatever of the page passes there; its gallery over all of it.
     if let Some((at, moved)) = standing {
         let under = card.as_ref().map(|(picture, _)| figure::portrait(ui, at.lane, picture, moved));
+        figure::called(ui, at.lane, full.top() + cx.top, card.is_some(), wearing.name_worn(cx.snap), moved);
         if card.is_some() || character.stands_still() {
             let coming = match card.as_ref().map(|c| c.1) {
                 Some(Said::Elsewhere(line)) => elsewhere_line::words(cx.snap, line),

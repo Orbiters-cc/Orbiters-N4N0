@@ -1,0 +1,19 @@
+{
+  "Delete the selected": "Удалить выбранные",
+  "Delete the {count} selected?": "Удалить выбранные: {count}?",
+  "Delete this picture?": "Удалить это фото?",
+  "Delete this 3D capture?": "Удалить этот 3D-захват?",
+  "Moves them to the Recycle Bin.": "Перемещает их в Корзину.",
+  "Moves them to the Trash.": "Перемещает их в Корзину.",
+  "What is on Orbiters stays there.": "То, что есть на Orbiters, останется там.",
+  "{name} was not deleted: {error}": "{name}: не удалено: {error}",
+  "Moved to the {bin}": "Перемещено в {bin}",
+  "Delete this picture from Orbiters?": "Удалить этот снимок с Orbiters?",
+  "Delete this 3D capture from Orbiters?": "Удалить этот 3D-снимок с Orbiters?",
+  "Delete the {count} selected from Orbiters?": "Удалить выбранные ({count}) с Orbiters?",
+  "It is only on Orbiters, and will be gone for good, for you and everyone who sees it.": "Он есть только на Orbiters и исчезнет навсегда, для тебя и всех, кто его видит.",
+  "What is on Orbiters is gone for good, for you and everyone who sees it.": "То, что на Orbiters, исчезнет навсегда, для тебя и всех, кто это видит.",
+  "Delete from Orbiters too": "Удалить и с Orbiters",
+  "Deleted from Orbiters.": "Удалено с Orbiters.",
+  "Not everything was deleted from Orbiters: {error}": "Не всё удалено с Orbiters: {error}"
+}

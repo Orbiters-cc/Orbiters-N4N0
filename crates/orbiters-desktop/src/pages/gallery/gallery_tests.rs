@@ -779,7 +779,7 @@ fn card_menu_delete_requires_fresh_press_confirmation_and_supports_cancel() {
     entry.local = Some(controller::Local::Video { path, duration_s: 12.0, notes: String::new(), favorite: false });
 
     let mut state = State::default();
-    state.video_deleter = Some(std::sync::Arc::new(move |_| {
+    state.deleter = Some(std::sync::Arc::new(move |_| {
         calls_c.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }));
@@ -791,7 +791,7 @@ fn card_menu_delete_requires_fresh_press_confirmation_and_supports_cancel() {
         let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))), time: Some(time), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-            show_delete_video_confirm(ui.ctx(), &mut cx, state);
+            show_delete_confirm(ui.ctx(), &mut cx, state);
         });
         out.textures_delta.clear();
     };
@@ -807,35 +807,74 @@ fn card_menu_delete_requires_fresh_press_confirmation_and_supports_cancel() {
 
     // 1. Triggering Delete from the card menu opens confirmation and does NOT call recycler.
     choose_delete(&mut state);
-    assert!(state.delete_video_confirm.is_some(), "Delete from card menu must open confirmation");
+    assert!(state.delete_confirm.is_some(), "Delete from card menu must open confirmation");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "must not call recycler before confirmation");
 
     // Render confirmation to lay out Cancel and Delete buttons.
     run_frame(&mut state, vec![]);
-    let confirm_pos = state.delete_video_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
-    let cancel_pos = state.delete_video_confirm.as_ref().unwrap().cancel_rect.unwrap().center();
+    let confirm_pos = state.delete_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
+    let cancel_pos = state.delete_confirm.as_ref().unwrap().cancel_rect.unwrap().center();
 
     // 2. Releasing an already-held pointer over Confirm (simulating the menu click release) must NOT confirm.
     run_frame(&mut state, button(confirm_pos, false));
     assert_eq!(calls.load(Ordering::SeqCst), 0, "stale release must not confirm deletion");
-    assert!(state.delete_video_confirm.is_some());
+    assert!(state.delete_confirm.is_some());
 
     // 3. Pressing Cancel dismisses confirmation with 0 recycler calls.
     run_frame(&mut state, button(cancel_pos, true));
     run_frame(&mut state, button(cancel_pos, false));
-    assert!(state.delete_video_confirm.is_none(), "Cancel must close confirmation");
+    assert!(state.delete_confirm.is_none(), "Cancel must close confirmation");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "Cancel must never invoke recycler");
 
     // 4. Open Delete confirmation again, then confirm on a fresh separate press + release -> 1 recycler call.
     choose_delete(&mut state);
     run_frame(&mut state, vec![]);
-    let confirm_pos = state.delete_video_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
+    let confirm_pos = state.delete_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
     run_frame(&mut state, button(confirm_pos, true));
     assert_eq!(calls.load(Ordering::SeqCst), 0, "press down alone must not delete yet");
     run_frame(&mut state, button(confirm_pos, false));
     assert_eq!(calls.load(Ordering::SeqCst), 1, "fresh press + release on Confirm must call recycler once");
-    assert!(state.delete_video_confirm.is_none());
+    assert!(state.delete_confirm.is_none());
     assert!(state.local_dirty);
+}
+
+/// Delete takes the card's own, or the selection it is in: a picture with its layers, a capture as a folder. What is only on Orbiters or
+/// is another computer's is left out.
+#[test]
+fn delete_takes_what_is_this_computers_and_all_of_it() {
+    let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+    let snap = (*ctl.view()).clone();
+    let made = |key: &str, local: Option<controller::Local>| {
+        let mut e = controller::remote_entry(orbiters_core::shares::Item::default());
+        (e.key, e.local, e.remote) = (key.into(), local, None);
+        e
+    };
+    let picture = |p: &str| Some(controller::Local::Picture(p.into()));
+    let mut layered = made("layered", picture("C:/a/VRChat_one.png"));
+    let layer = |p: &str| controller::Layer { path: p.into(), name: "Player".into(), width: 1920, height: 1080, shared: None };
+    layered.layers = vec![layer("C:/a/VRChat_one.png"), layer("C:/a/VRChat_one_Player.png")];
+    let mut shared = made("capture", Some(controller::Local::Session("C:/s/one".into())));
+    let mine = |id| Some(Box::new(orbiters_core::shares::Item { mine: true, id, ..Default::default() }));
+    shared.remote = mine(1);
+    shared.world_name = "Paper Theater".into();
+    let mut away = made("only-orbiters", None);
+    away.remote = mine(2);
+    let mut friends = made("a-friend-s", None);
+    friends.remote = Some(Box::default());
+    let theirs = made("device:abc:1", picture("C:/cache/x.png"));
+    let entries = [layered, shared, away, theirs, friends];
+    let mut select = crate::pages::gallery_select::Selection::default();
+    let one = to_delete(&entries, &select, &entries[0], &snap).unwrap();
+    assert_eq!((one.name.as_str(), one.online.len(), one.items.len()), ("VRChat_one", 0, 1));
+    assert_eq!(one.items[0].1, vec![std::path::PathBuf::from("C:/a/VRChat_one_Player.png")]);
+    let one = to_delete(&entries, &select, &entries[1], &snap).unwrap();
+    assert_eq!((one.name.as_str(), one.online.len(), one.also), ("Paper Theater", 1, false));
+    let one = to_delete(&entries, &select, &entries[2], &snap).unwrap();
+    assert_eq!((one.items.len(), one.online.len(), one.also), (0, 1, true), "only on Orbiters: that is what is deleted");
+    assert!([3, 4].iter().all(|i| to_delete(&entries, &select, &entries[*i], &snap).is_none()));
+    entries.iter().for_each(|e| select.toggle(&e.key));
+    let all = to_delete(&entries, &select, &entries[0], &snap).unwrap();
+    assert_eq!((all.items.len(), all.online.len(), all.also), (2, 2, false));
 }
 
 #[test]

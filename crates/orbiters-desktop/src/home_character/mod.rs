@@ -455,8 +455,8 @@ impl Host {
                     self.dress(&character, off);
                     self.unreadable = false;
                     if !character.left_out.is_empty() {
-                        let some: Vec<&str> = character.left_out.iter().take(12).map(String::as_str).collect();
-                        log_info!("home character: {count} things of the avatar are not shown: {some}", count = character.left_out.len(), some = some.join("; ")); // i18n: not shown (the log)
+                        let kinds = character::kinds(&character.left_out).join("; ");
+                        log_info!("home character: {count} things of the avatar are not shown: {kinds}", count = character.left_out.len(), kinds = kinds); // i18n: not shown (the log)
                     }
                     self.view.set_character(ctx, Some(character));
                     // An avatar put on comes in; the same one saved again goes on as it was.

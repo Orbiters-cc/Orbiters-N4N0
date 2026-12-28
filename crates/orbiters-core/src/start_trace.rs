@@ -82,9 +82,10 @@ pub fn stage(stage: &'static str) {
         // What it was doing meanwhile: waiting (a disk, a driver, SteamVR) or working, and whether the computer has only just
         // started. A slow step's report said its name alone (production 12-24..12-25: three reports, no cause to be found).
         let ms = of_it.map(|d| d.as_millis() as u64);
-        let up = crate::diagnostics::uptime().map(|d| d.as_secs() / 60);
+        let on = crate::diagnostics::uptime();
+        let up = on.map(|d| d.as_secs() / 60);
         log_info!("start: the process worked {ms:?} ms of those {seconds} s; the computer is on for {up:?} min", ms = ms, seconds = seconds, up = up); // i18n: not shown (the log)
-        if ours(stage, seconds) {
+        if ours(stage, seconds, on) {
             log_warn!("start: {stage} came {seconds} s after {after}", stage = Word(stage), seconds = seconds, after = Word(after)); // i18n: not shown (the log)
         } else {
             log_info!("start: {stage} came {seconds} s after {after}", stage = Word(stage), seconds = seconds, after = Word(after)); // i18n: not shown (the log)
@@ -105,9 +106,17 @@ const STEAMVR_SLOW_S: u64 = 30;
 const DRIVER_LOADED: [&str; 2] = ["instance", "adapters"];
 const DRIVER_SLOW_S: u64 = 15;
 
+/// A computer switched on this short a while ago starts everything at once, and its disk is waited for by all of it: any step may
+/// take this long then (59481, 59548, 59562, 59563).
+const JUST_ON: Duration = Duration::from_secs(5 * 60);
+const JUST_ON_SLOW_S: u64 = 15;
+
 /// Whether a slow step is worth a report: any step of the app's own, SteamVR's from [`STEAMVR_SLOW_S`] on and the graphics
-/// driver's from [`DRIVER_SLOW_S`] on.
-fn ours(stage: &str, seconds: u64) -> bool {
+/// driver's from [`DRIVER_SLOW_S`] on; of a computer `on` for less than [`JUST_ON`], none before [`JUST_ON_SLOW_S`].
+fn ours(stage: &str, seconds: u64, on: Option<Duration>) -> bool {
+    if on.is_some_and(|on| on < JUST_ON) && seconds < JUST_ON_SLOW_S {
+        return false;
+    }
     match stage {
         s if STEAMVR_ANSWERS.contains(&s) => seconds >= STEAMVR_SLOW_S,
         s if DRIVER_LOADED.contains(&s) => seconds >= DRIVER_SLOW_S,
@@ -213,9 +222,19 @@ mod tests {
 
     #[test]
     fn steamvrs_own_start_is_not_reported() {
-        assert!(!super::ours("steamvr", 6) && !super::ours("dashboard", 2));
-        assert!(super::ours("steamvr", 30) && super::ours("drawn", 2) && super::ours("menus", 2) && super::ours("linked", 2));
-        assert!(!super::ours("adapters", 5) && !super::ours("instance", 3) && super::ours("adapters", 15), "the graphics driver's own loading");
+        let ours = |stage, seconds| super::ours(stage, seconds, Some(Duration::from_secs(3600)));
+        assert!(!ours("steamvr", 6) && !ours("dashboard", 2));
+        assert!(ours("steamvr", 30) && ours("drawn", 2) && ours("menus", 2) && ours("linked", 2));
+        assert!(!ours("adapters", 5) && !ours("instance", 3) && ours("adapters", 15), "the graphics driver's own loading");
+    }
+
+    /// 59481, 59548, 59562, 59563: a computer that has just been switched on is slow for everybody, for a while and up to a point.
+    #[test]
+    fn a_step_right_after_the_computer_was_switched_on_has_longer() {
+        let after = |minutes: u64, stage, seconds| super::ours(stage, seconds, Some(Duration::from_secs(minutes * 60)));
+        assert!(!after(1, "linked", 14) && after(1, "linked", 15) && after(5, "linked", 2));
+        assert!(!after(1, "steamvr", 20), "SteamVR keeps its own, longer time");
+        assert!(super::ours("linked", 2, None), "not known: as ever");
     }
 
     /// Work is told from a wait: what a slow step's line says.

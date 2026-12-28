@@ -22,6 +22,10 @@ pub struct Look {
     pub normal_texture: Option<String>,
     pub shader: String,
     pub(crate) surface: Option<crate::character::surface::Surface>,
+    pub(crate) paint: Option<crate::character::paint::Paint>,
+    pub(crate) eye: Option<crate::character::eyes::Eye>,
+    /// What of its shader is not drawn as it is, for the log: the shader's name, and none of the project's own.
+    pub(crate) note: Option<String>,
 }
 
 /// A `.mat` file's saved properties.
@@ -32,9 +36,65 @@ pub struct Props {
     keywords: Vec<String>,
     queue: i64,
     tags: HashMap<String, String>,
+    /// What the file of the shader it uses now says of itself, where that was read.
+    pub(crate) says: Option<std::sync::Arc<Says>>,
+}
+
+/// A shader's own word: its version, and what it declares, each number with its default. A material keeps the values and
+/// switches of every shader it once had, and has none of what its shader learnt since it was last saved.
+#[derive(Debug, Default)]
+pub(crate) struct Says {
+    /// `[9, 1]` of 9.1.30.
+    pub version: Option<[u32; 2]>,
+    numbers: HashMap<String, f32>,
+    others: std::collections::HashSet<String>,
+}
+
+impl Says {
+    /// `None` for a file that declares nothing.
+    pub(crate) fn read(text: &str) -> Option<Self> {
+        let mut s = Self::default();
+        declarations(text, |name, about, kind, rest| {
+            if name.contains("shader_master_label") {
+                s.version = version(about);
+            }
+            if kind.starts_with("float") || kind.starts_with("range") || kind.starts_with("int") {
+                let value = rest.rfind('=').and_then(|i| rest[i + 1..].split_whitespace().next()?.parse().ok());
+                s.numbers.insert(name.to_string(), value.unwrap_or(0.));
+            } else {
+                s.others.insert(name.to_string());
+            }
+        });
+        (!s.numbers.is_empty()).then_some(s)
+    }
+
+    fn declares(&self, k: &str) -> bool {
+        self.numbers.contains_key(k) || self.others.contains(k)
+    }
+}
+
+/// The first `9.1` of a label such as `<color=#E75898ff>Poiyomi 9.1.30</color>` (a colour is no version).
+fn version(label: &str) -> Option<[u32; 2]> {
+    let plain: String = label.split('<').map(|part| part.split_once('>').map_or(part, |p| p.1)).collect::<Vec<_>>().join(" ");
+    plain.split(|c: char| !(c.is_ascii_digit() || c == '.')).find_map(|word| {
+        let mut n = word.split('.');
+        Some([n.next()?.parse().ok()?, n.next()?.parse().ok()?])
+    })
 }
 
 impl Props {
+    /// Switched on, and by a switch the shader in use still has.
+    pub(crate) fn switched(&self, k: &str) -> bool {
+        self.on(k) && self.says.as_ref().map_or(true, |s| s.declares(k))
+    }
+    /// The number the shader in use computes with: the saved one, else its own default; `otherwise` where it knows no such
+    /// number, or where its file was not read and nothing is saved.
+    pub(crate) fn number(&self, k: &str, otherwise: f32) -> f32 {
+        match &self.says {
+            Some(s) => s.numbers.get(k).map_or(otherwise, |d| self.f(k, *d)),
+            None => self.f(k, otherwise),
+        }
+    }
     pub fn has(&self, k: &str) -> bool {
         self.floats.contains_key(k) || self.colors.contains_key(k) || self.textures.contains_key(k)
     }
@@ -47,15 +107,27 @@ impl Props {
     pub fn color(&self, k: &str) -> Option<[f32; 4]> {
         self.colors.get(k).copied()
     }
-    /// A colour as the shader computes with it (linear, HDR kept).
+    /// A colour as the shader computes with it (linear). One its shader declares `[HDR]`, as every shader here does a glow's, is
+    /// saved so already: Unity 2022.3 gives a saved 0.5 to the shader as 0.5, and one without that word as 0.214.
     pub fn linear(&self, k: &str, otherwise: [f32; 4]) -> [f32; 4] {
         let c = self.color(k).unwrap_or(otherwise);
+        const HDR: [&str; 6] = ["_EmissionColor", "_Emission2ndColor", "_Emissive_Color", "_GlobalThemeColor", "_PPTint", "_PPRGB"];
+        if HDR.iter().any(|h| k.starts_with(h)) {
+            return c;
+        }
         [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]]
     }
     pub fn texture(&self, k: &str) -> Option<&String> {
         self.textures.get(k).and_then(|t| t.0.as_ref())
     }
-    fn keyword(&self, k: &str) -> bool {
+    /// A picture and how it is placed (scale, offset).
+    pub(crate) fn placed(&self, k: &str) -> Option<(String, [f32; 2], [f32; 2])> {
+        self.textures.get(k).and_then(|t| Some((t.0.clone()?, t.1, t.2)))
+    }
+    pub(crate) fn placing(&self, k: &str) -> ([f32; 2], [f32; 2]) {
+        self.textures.get(k).map_or(([1.0; 2], [0.0; 2]), |t| (t.1, t.2))
+    }
+    pub(crate) fn keyword(&self, k: &str) -> bool {
         self.keywords.iter().any(|w| w == k)
     }
 }
@@ -65,6 +137,14 @@ pub fn srgb_to_linear(c: f32) -> f32 {
         c / 12.92
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1. / 2.4) - 0.055
     }
 }
 
@@ -124,7 +204,7 @@ pub fn props_of(m: &Value) -> (String, Option<yaml::Ref>, Props) {
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
         .chain(tag_map.items().iter().filter_map(|t| Some((t.get("first").as_str()?.to_string(), t.get("second").as_str()?.to_string()))))
         .collect();
-    let props = Props { floats, colors, textures, keywords, queue: m.get("m_CustomRenderQueue").as_i64().unwrap_or(-1), tags };
+    let props = Props { floats, colors, textures, keywords, queue: m.get("m_CustomRenderQueue").as_i64().unwrap_or(-1), tags, says: None };
     (m.get("m_Name").str_or("").to_string(), m.get("m_Shader").as_ref(), props)
 }
 
@@ -154,6 +234,10 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
     if lil {
         lil_toon(&mut m, &mut look, p);
     } else if poi {
+        if let Some(c) = crate::character::paint::theme_color(p, "_ColorThemeIndex") {
+            // Kept as every other colour is: as the Inspector shows it.
+            (0..3).for_each(|i| m.color[i] = linear_to_srgb(c[i]));
+        }
         poiyomi(&mut m, &mut look, p);
     } else if p.has("_ShadeToony") && p.has("_ShadeColor") {
         mtoon(&mut m, &mut look, p);
@@ -181,8 +265,120 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
         }
     }
     look.surface = Some(crate::character::surface::Surface::read(shader,p));
+    look.paint = crate::character::paint::Paint::read(shader, p);
+    look.eye = crate::character::eyes::Eye::read(shader, p);
     look.material = m;
     look
+}
+
+/// The pictures and colours a shader's file declares, in its order: (name, is a picture, its attributes and label in lower
+/// case, a colour's own default). A material keeps those of every shader it once had.
+pub(crate) type Declared = Vec<(String, bool, String, Option<[f32; 4]>)>;
+
+pub(crate) fn declared(text: &str) -> Declared {
+    let mut out = vec![];
+    declarations(text, |name, about, kind, rest| match kind {
+        "2d" => out.push((name.to_string(), true, about.to_ascii_lowercase(), None)),
+        "color" => {
+            let numbers: Vec<f32> = rest.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e'))).filter_map(|n| n.parse().ok()).collect();
+            out.push((name.to_string(), false, about.to_ascii_lowercase(), numbers.get(..4).map(|n| [n[0], n[1], n[2], n[3]])));
+        }
+        _ => {}
+    });
+    out
+}
+
+/// Every property a shader's file declares: its name, its attributes and label, its kind in lower case, and what follows.
+fn declarations(text: &str, mut each: impl FnMut(&str, &str, &str, &str)) {
+    let Some(at) = text.find("Properties") else { return };
+    let text = &text[at..];
+    let text = &text[..text.find("SubShader").unwrap_or(text.len())];
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("//") {
+            continue;
+        }
+        // `[Attribute(_Other)] _Name ("Label", Kind) = default`: the name is the word before the bracket that opens a label.
+        let Some(open) = line.match_indices('(').map(|m| m.0).find(|&i| line[i + 1..].trim_start().starts_with('"') && line[..i].matches('[').count() == line[..i].matches(']').count()) else { continue };
+        let before = line[..open].trim_end();
+        let name = &before[before.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1)..];
+        let rest = &line[open + 1..];
+        let Some(quote) = rest.rfind("\",").or_else(|| rest.rfind("\" ,")) else { continue };
+        let after = rest[quote + 1..].trim_start_matches([' ', ',']);
+        let Some(close) = after.find(')') else { continue };
+        let kind = after[..close].trim().to_ascii_lowercase();
+        each(name, &format!("{} {}", &before[..before.len() - name.len()], &rest[..quote]), &kind, &after[close + 1..]);
+    }
+}
+
+/// A shader's name as the log may say it: a locked one ends in its material's own name.
+pub(crate) fn public_name(shader: &str) -> &str {
+    match shader.strip_prefix("hidden/locked/") {
+        Some(rest) => rest.rfind('/').map_or("a locked shader", |i| &rest[..i]), // i18n: not shown (the log)
+        None if shader.is_empty() => "a shader that is not in the project", // i18n: not shown (the log)
+        None => shader,
+    }
+}
+
+/// For a shader none of the rules above know: the picture and the colour most likely to be what it draws, by what its file
+/// declares, rather than what another shader left in the material, or nothing at all.
+pub(crate) fn unknown_shader(look: &mut Look, p: &Props, declared: &Declared) {
+    const OTHER: [&str; 34] = [
+        "normal", "bump", "mask", "ramp", "matcap", "noise", "cube", "emissi", "metal", "smooth", "gloss", "occlusion", "height", "parallax", "lut", "dither", "flow", "distort", "detail",
+        "shadow", "shade", "outline", "audio", "spec", "rim", "rough", "fog", "light", "glow", "gradient", "sparkle", "glitter", "vignette", "sclera",
+    ];
+    const FIRST: [&str; 9] = ["iris", "maintex", "maincolor", "main", "base", "albedo", "diffuse", "tint", "color"];
+    let shader = look.shader.clone();
+    let words = |d: &(String, bool, String, Option<[f32; 4]>)| d.0.to_ascii_lowercase();
+    let rank = |d: &(String, bool, String, Option<[f32; 4]>)| {
+        let marked = if d.1 { d.2.contains("[maintexture]") } else { d.2.contains("[maincolor]") };
+        if marked { 0 } else { FIRST.iter().position(|w| words(d).contains(w)).map_or(FIRST.len() + 1, |i| i + 1) }
+    };
+    let plain = |d: &&(String, bool, String, Option<[f32; 4]>)| !OTHER.iter().any(|w| words(d).contains(w));
+    let says = |k: &str| declared.iter().any(|d| d.0 == k);
+    let known = !declared.is_empty();
+    // A picture only another shader used is none of this one's.
+    let main = ["_MainTex", "_BaseMap", "_BaseColorMap", "_MainTexture"].into_iter().find(|k| p.texture(k).is_some());
+    if look.main_texture.is_some() && (!known || main.is_some_and(says)) {
+        return;
+    }
+    look.main_texture = None;
+    (look.material.tiling, look.material.offset) = ([1.0; 2], [0.0; 2]);
+    let mut pictures: Vec<_> = declared.iter().filter(|d| d.1 && p.texture(&d.0).is_some()).filter(plain).collect();
+    pictures.sort_by_key(|d| rank(d));
+    if let Some((guid, scale, offset)) = pictures.first().and_then(|d| p.placed(&d.0)) {
+        (look.main_texture, look.material.tiling, look.material.offset) = (Some(guid), scale, offset);
+    }
+    // Its colour: what it declares, or with its file gone what the material keeps.
+    let own = |k: &str| p.color(k);
+    let mut colors: Vec<(usize, String, [f32; 4])> = if known {
+        declared.iter().filter(|d| !d.1).filter(plain).filter_map(|d| Some((rank(d), d.0.clone(), own(&d.0).or(d.3)?))).collect()
+    } else {
+        p.colors.iter().map(|(k, c)| (k.clone(), false, String::new(), Some(*c))).filter(|d| plain(&d)).map(|d| (rank(&d), d.0.clone(), d.3.unwrap())).collect()
+    };
+    colors.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let white = |c: &[f32; 4]| c[..3].iter().all(|v| *v > 0.97);
+    let color = if look.main_texture.is_some() { colors.first() } else { colors.iter().find(|c| !white(&c.2)).or(colors.first()) };
+    let alpha = if !known || says("_Color") { look.material.color[3] } else { 1.0 };
+    look.material.color = color.map_or([1.0, 1.0, 1.0, alpha], |(_, _, c)| {
+        // Brighter than white: the same colour as bright as a surface can be.
+        let k = c[0].max(c[1]).max(c[2]).max(1.0);
+        [c[0] / k, c[1] / k, c[2] / k, if look.main_texture.is_some() || c[3] > 0.02 { c[3].min(1.0) } else { alpha }]
+    });
+    let by = match (&look.main_texture, color) {
+        (Some(_), _) => "its likeliest picture", // i18n: not shown (the log)
+        (None, Some(c)) if !white(&c.2) => "its likeliest colour", // i18n: not shown (the log)
+        _ => "plain white, nothing of it is known", // i18n: not shown (the log)
+    };
+    look.note = Some(format!("Shader {} is not known, shown by {by}", public_name(&shader))); // i18n: not shown (the log)
+}
+
+/// One of the shaders [`look`] has rules for (lower case).
+pub(crate) fn is_known(shader: &str, p: &Props) -> bool {
+    ["liltoon", "poiyomi", "standard", "unlit/", "legacy shaders/", "vrchat/", "universal render pipeline/", "particles/", "water", "autodesk"].iter().any(|k| shader.contains(k)) // i18n: not shown (names of shaders)
+        || (p.has("_ShadeToony") && p.has("_ShadeColor"))
+        || p.has("_1st_ShadeColor")
+        || (shader.is_empty() && (p.has("_lilToonVersion") || p.has("_LightingMode")))
 }
 
 /// A water shader (Mochie's, and those like it) draws no picture: its colour comes from what it reflects and what
@@ -366,8 +562,8 @@ fn emission(m: &mut Material, look: &mut Look, p: &Props, on: bool, strength: f3
 
 /// A shader's name from its file (`Shader "lilToon"`), lowercase.
 pub fn shader_name(text: &str) -> Option<String> {
-    let at = text.find("Shader \"")?;
-    let rest = &text[at + 8..];
+    // (Some are written with nothing between the word and the name.)
+    let rest = text.match_indices("Shader").find_map(|(i, _)| text[i + 6..].trim_start().strip_prefix('"'))?; // i18n: not shown (a word of a shader file)
     Some(rest[..rest.find('"')?].to_ascii_lowercase())
 }
 
@@ -448,6 +644,7 @@ mod tests {
     #[test]
     fn shader_names_come_from_the_shader_file() {
         assert_eq!(shader_name("// comment\nShader \"lilToon/Cutout\" {\n").as_deref(), Some("liltoon/cutout"));
+        assert_eq!(shader_name("Shader\"!Eyes/One\"\n{").as_deref(), Some("!eyes/one"), "nothing between the two");
         assert_eq!(shader_name("nothing"), None);
     }
 }

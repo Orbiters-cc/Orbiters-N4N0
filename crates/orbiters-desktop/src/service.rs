@@ -445,6 +445,8 @@ impl Service {
                 self.overlay_after_quit.locked().started(Some(session));
                 *overlay = Some((child, Instant::now(), Some(session), failures, errors));
             }
+            // (a start refused because the app quits is no failure)
+            Err(e) if crate::children::quitting() => log_info!("the SteamVR overlay not started, the app quits: {e}", e = e), // i18n: not shown (the log)
             Err(e) => log_warn!("could not start the SteamVR overlay: {e}", e = e),
         }
     }
@@ -485,6 +487,8 @@ impl Service {
                 crate::perf::keeper().locked().role(child.id(), "orbit-desktop");
                 *orbit = Some((child, Instant::now()));
             }
+            // (a start refused because the app quits is no failure)
+            Err(e) if crate::children::quitting() => log_info!("the panels around VRChat's menus not started, the app quits: {e}", e = e), // i18n: not shown (the log)
             Err(e) => log_warn!("could not start the panels around VRChat's menus: {e}", e = e),
         }
     }

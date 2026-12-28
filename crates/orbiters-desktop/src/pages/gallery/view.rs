@@ -52,6 +52,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     if let Some(e) = state.select.save_again() {
         super::actions::save(state, &ctx, &e);
     }
+    if let Some(r) = state.delete_job.take() {
+        super::actions::deleted(&ctx, cx, state, r);
+    }
+    super::actions::online_deleted(cx, state);
     if let Some(r) = state.download_job.take() {
         let saving = state.select.saved();
         match r {
@@ -189,7 +193,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     let mut menu_picked: Option<(String, Rect, Menu)> = None;
     let modal = state.dialog.is_some()
         || state.video_viewer.is_some()
-        || state.delete_video_confirm.is_some()
+        || state.delete_confirm.is_some()
         || state.instance.is_some()
         || state.community.is_open();
     state.select.begin(development);
@@ -958,8 +962,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
             state.video_viewer = None;
         }
     }
-    if state.delete_video_confirm.is_some() {
-        show_delete_video_confirm(&ctx, cx, state);
+    if state.delete_confirm.is_some() {
+        show_delete_confirm(&ctx, cx, state);
     }
     // The photo editor on a picture from Orbiters, over the whole window under its title bar.
     if let Some(e) = state.editor.as_mut() {
@@ -1060,7 +1064,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     instance_popover(&ctx, cx, state);
     let modal = state.dialog.is_some()
         || state.video_viewer.is_some()
-        || state.delete_video_confirm.is_some()
+        || state.delete_confirm.is_some()
         || state.instance.is_some()
         || state.community.is_open()
         || state.export.is_some()

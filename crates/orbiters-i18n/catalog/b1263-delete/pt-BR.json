@@ -1,0 +1,19 @@
+{
+  "Delete the selected": "Excluir os selecionados",
+  "Delete the {count} selected?": "Excluir os {count} selecionados?",
+  "Delete this picture?": "Excluir esta foto?",
+  "Delete this 3D capture?": "Excluir esta captura 3D?",
+  "Moves them to the Recycle Bin.": "Move para a Lixeira.",
+  "Moves them to the Trash.": "Move para o Lixo.",
+  "What is on Orbiters stays there.": "O que está no Orbiters continua lá.",
+  "{name} was not deleted: {error}": "{name} não foi excluído: {error}",
+  "Moved to the {bin}": "Movido para {bin}",
+  "Delete this picture from Orbiters?": "Excluir esta foto do Orbiters?",
+  "Delete this 3D capture from Orbiters?": "Excluir esta captura 3D do Orbiters?",
+  "Delete the {count} selected from Orbiters?": "Excluir os {count} selecionados do Orbiters?",
+  "It is only on Orbiters, and will be gone for good, for you and everyone who sees it.": "Só está no Orbiters e vai sumir de vez, para você e para todos que veem.",
+  "What is on Orbiters is gone for good, for you and everyone who sees it.": "O que está no Orbiters some de vez, para você e para todos que veem.",
+  "Delete from Orbiters too": "Excluir também do Orbiters",
+  "Deleted from Orbiters.": "Excluído do Orbiters.",
+  "Not everything was deleted from Orbiters: {error}": "Nem tudo foi excluído do Orbiters: {error}"
+}

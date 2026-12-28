@@ -308,6 +308,10 @@ pub struct Loader<'a> {
     pub(crate) character_source: Option<&'a crate::character::Source>,
     pub(crate) instance_roots: HashSet<i64>,
     pub(crate) screen_shaders: HashSet<String>,
+    /// What the shaders declare whose drawing no rule knows, by name (an avatar's only).
+    pub(crate) declared: HashMap<String, super::material::Declared>,
+    /// What a Poiyomi shader's file says of itself, by the shader's GUID.
+    pub(crate) says: HashMap<String, std::sync::Arc<super::material::Says>>,
 }
 
 const MAX_DEPTH: usize = 24;
@@ -335,6 +339,8 @@ impl<'a> Loader<'a> {
             character_source: None,
             instance_roots: HashSet::new(),
             screen_shaders: HashSet::new(),
+            declared: HashMap::new(),
+            says: HashMap::new(),
         }
     }
 
@@ -423,7 +429,16 @@ impl<'a> Loader<'a> {
                 }
                 continue;
             }
+            use crate::character::follow::{PARENT, POSITION, ROTATION};
             match doc.class {
+                class @ (PARENT | POSITION | ROTATION) if self.character => {
+                    let mut v = doc.parse();
+                    if let Value::Map(fields) = &mut v {
+                        fields.push(("constraint".into(), Value::Str(class.to_string())));
+                    }
+                    let (game_object, enabled) = (go_of(&v), v.get("m_Enabled").as_bool().unwrap_or(true));
+                    graph.objects.insert(doc.id, Obj::Behaviour(Behaviour { game_object, enabled, script: None, avatar_fields: false, properties: Some(Box::new(v)) }));
+                }
                 114 | 95 if doc.class==114 || self.character => {
                     // Only its first lines: behaviours can be megabytes of a tool's data.
                     let head: String = doc.body.lines().take(16).collect::<Vec<_>>().join("\n");

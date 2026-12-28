@@ -184,6 +184,26 @@ pub struct VrRun {
     pub rate: Option<f32>,
 }
 
+/// Why a start in the headset came to nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VrStop {
+    /// The program's code; empty when N4N0 itself said no before asking it.
+    pub code: String,
+    /// In the page's language.
+    pub why: String,
+    /// VRChat ended a moment ago: a start is taken again in this many seconds, and nothing else is in its way.
+    pub wait: Option<u64>,
+}
+
+impl VrStop {
+    /// Whether it is about the headset: the guide through what VR needs opens for it, wherever the start came from.
+    pub fn of_vr(&self) -> bool {
+        // i18n: not shown (a program's codes)
+        self.code.starts_with("vr_") || matches!(self.code.as_str(), "no_headset" | "unauthorized" | "several_headsets" | "headset_app_missing" | "headset_offline" | "unsupported_headset")
+    }
+}
+
 /// What Home knows of VR on this Mac ([`crate::launcher::LauncherState::vr`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -199,8 +219,10 @@ pub struct MacVr {
     pub percent: Option<u8>,
     /// How the last job failed, in the page's language, until the next one.
     pub failed: Option<(VrJob, String)>,
-    /// Starts refused because something lacks: each opens the setup.
+    /// Starts in the headset that came to nothing, unless the person gave them up.
     pub refused: u64,
+    /// Why the last of them did.
+    pub stopped: Option<VrStop>,
     pub run: Option<VrRun>,
     /// The start under way can still be given up: its game is not there yet.
     pub waits: bool,

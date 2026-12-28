@@ -651,9 +651,7 @@ fn a_recording_without_a_keyframe_is_over_and_not_saved_at_once() {
 fn review_photo_qr_stream_is_shared_and_restored() {
     let (ctl,socket)=review_controller();
     ctl.camera_qr(true);
-    let sent=received(&socket,Duration::from_millis(700));
-    assert!(sent.contains(&(CAMERA_MODE.into(),rosc::OscType::Int(2))));
-    assert!(sent.contains(&(CAMERA_STREAMING.into(),rosc::OscType::Bool(true))));
+    received_until(&socket,"the live reading's camera",|sent| sent.contains(&(CAMERA_MODE.into(),rosc::OscType::Int(2))) && sent.contains(&(CAMERA_STREAMING.into(),rosc::OscType::Bool(true))));
     assert!(ctl.avatar_before.lock().unwrap().is_none());
     ctl.open_stream_camera(&[(CAMERA_MODE.into(),OscValue::Int(2)),(CAMERA_STREAMING.into(),OscValue::Bool(true))]);
     ctl.camera_qr(false);
@@ -909,8 +907,8 @@ fn a_code_is_read_live_only_while_reading_pictures_is_held_back() {
     // Longer than the live reading is alone for with pictures on, then than a picture asked for takes to be.
     std::thread::sleep(live_first + Duration::from_millis(500));
     ctl.camera_picture_take();
-    let sent = received(&socket, Duration::from_millis(1000));
-    assert!(sent.contains(&(CAMERA_MODE.into(), rosc::OscType::Int(2))), "the live reading: {sent:?}");
+    let mut sent = received_until(&socket, "the live reading", |sent| sent.contains(&(CAMERA_MODE.into(), rosc::OscType::Int(2))));
+    sent.extend(received(&socket, Duration::from_millis(1000)));
     assert!(!sent.iter().any(|(path, _)| path == "/usercamera/Capture"), "no picture is taken: {sent:?}");
     let tools = ctl.view().camera_tools.clone();
     assert_eq!((tools.qr, tools.qr_pictures, tools.picture), (Qr::Looking, false, None));

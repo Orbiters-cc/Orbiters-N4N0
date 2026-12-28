@@ -1,0 +1,19 @@
+{
+  "Delete the selected": "删除所选项",
+  "Delete the {count} selected?": "要删除所选的 {count} 项吗?",
+  "Delete this picture?": "要删除这张照片吗?",
+  "Delete this 3D capture?": "要删除这个 3D 捕捉吗?",
+  "Moves them to the Recycle Bin.": "将它们移到回收站。",
+  "Moves them to the Trash.": "将它们移到废纸篓。",
+  "What is on Orbiters stays there.": "Orbiters 上的内容会保留。",
+  "{name} was not deleted: {error}": "{name} 未删除:{error}",
+  "Moved to the {bin}": "已移到{bin}",
+  "Delete this picture from Orbiters?": "从 Orbiters 删除这张照片？",
+  "Delete this 3D capture from Orbiters?": "从 Orbiters 删除这个 3D 捕捉？",
+  "Delete the {count} selected from Orbiters?": "从 Orbiters 删除所选的 {count} 项？",
+  "It is only on Orbiters, and will be gone for good, for you and everyone who sees it.": "它只存在于 Orbiters 上，删除后你和所有能看到它的人都无法再看到。",
+  "What is on Orbiters is gone for good, for you and everyone who sees it.": "Orbiters 上的内容将永久删除，你和所有能看到它的人都无法再看到。",
+  "Delete from Orbiters too": "同时从 Orbiters 删除",
+  "Deleted from Orbiters.": "已从 Orbiters 删除。",
+  "Not everything was deleted from Orbiters: {error}": "有些内容未能从 Orbiters 删除：{error}"
+}

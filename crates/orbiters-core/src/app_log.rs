@@ -224,8 +224,14 @@ impl fmt::Display for Word {
 
 impl Plain for Word {
     fn plain(&self) -> String {
-        self.0.into()
+        source_words(self.0)
     }
+}
+
+/// Words of the source, which [`redacted`] would take for an id and hide: `not_found` begins as the id of a VRChat notification does
+/// (59572: "sign-in start failed (…)", its reason gone). Said with spaces, they stay; ids and VRChat's own text are never `'static`.
+fn source_words(words: &'static str) -> String {
+    if words.split(' ').any(|w| IDS.iter().any(|id| w.starts_with(id))) { words.replace('_', " ") } else { words.into() }
 }
 
 /// What took how long: the source's own words and numbers only, so all of it may be in the file.
@@ -422,7 +428,7 @@ impl std::error::Error for Fault {}
 
 impl Plain for Fault {
     fn plain(&self) -> String {
-        self.to_string()
+        self.code.map_or_else(|| source_words(self.what), |code| format!("{} {code}", source_words(self.what)))
     }
 }
 

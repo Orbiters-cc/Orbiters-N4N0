@@ -29,6 +29,18 @@ fn at(text: &str) -> time::OffsetDateTime {
     time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).unwrap()
 }
 
+/// 59572: a reason of the source's own that begins as an id does (`not_…`: a VRChat notification) was hidden as one. An id itself stays hidden.
+#[test]
+fn a_reason_of_ours_that_looks_like_an_id_is_said() {
+    let failed = Fault { what: "file_in_use", code: Some(32) };
+    assert!(kept!("sign-in start failed ({kind})", kind = Word("not_found")).ends_with("(not found)"));
+    assert!(kept!("not read: {e}", e = failed).ends_with("not read: file in use 32"));
+    assert!(kept!("start: {stage}", stage = Word("first_frame")).ends_with("first_frame"), "any other word as it is");
+    let id = String::from("not_0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+    let line = Site::new("orbiters_desktop::x", 1, "asked {id}").words(&[("id", id)]);
+    assert!(line.ends_with("asked not_…") || line.ends_with("asked …"), "{line}");
+}
+
 /// XCT-27: what is never in the log, through the lines the app writes. Every value here is what one of its lines holds.
 #[test]
 fn a_line_holds_no_name_no_token_no_id_no_path_and_no_text() {

@@ -45,6 +45,43 @@ fn every_animation_holds_on_every_build() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+/// An avatar made with its legs apart stands as one made with them together, and its animations hold. What that spread is does not
+/// push its arms away either.
+#[test]
+fn an_avatar_made_with_its_legs_apart_stands_with_its_feet_under_it() {
+    use orbiters_character::format::HumanBone as H;
+    for b in [Build::HUMAN, Build::DIGITIGRADE, Build { girth: 1.4, ..Build::HUMAN }] {
+        let together = player(&character(b)).unwrap();
+        let mut c = character(b);
+        let ankle = |c: &Character, h: H| c.skeleton.world_pos(c.bone(h).unwrap()).x.abs();
+        let before = ankle(&c, H::FootL);
+        for (leg, foot, way) in [(H::UpperLegL, H::FootL, -1.0f32), (H::UpperLegR, H::FootR, 1.0)] {
+            // The whole leg out, the sole still flat.
+            for (bone, turn) in [(leg, way * 0.45), (foot, -way * 0.45)] {
+                let i = c.bone(bone).unwrap();
+                let world = glam::Quat::from_rotation_z(turn) * c.skeleton.world_rot[i];
+                c.skeleton.set_world_rot(i, world);
+                c.skeleton.rest_rot[i] = c.skeleton.local_rot[i];
+            }
+        }
+        assert!(ankle(&c, H::FootL) > before + 0.2, "the legs are apart in the mesh");
+        let mut p = player(&c).unwrap();
+        let (is, was) = (p.rig.body.stand_half, together.rig.body.stand_half);
+        assert!((is - was).abs() < 0.035, "stands {is} wide, not {was}");
+        let hand = |p: &mut Player| {
+            p.play(orbiters_character::acts::act("stroll-in").unwrap());
+            p.seek(10.0);
+            [H::HandL, H::HandR].map(|h| p.skel.world_pos(c.bone(h).unwrap()).x.abs() / p.rig.unit)
+        };
+        let mut other = together;
+        for (a, b) in hand(&mut p).into_iter().zip(hand(&mut other)) {
+            assert!((a - b).abs() < 0.04, "a hand {a} from the middle, not {b}");
+        }
+        let found: Vec<String> = ACTS.iter().flat_map(|a| look(&mut p, a).into_iter().map(move |f| format!("{}: {} {:.3} at {:.2} s", a.id, f.what, f.worst, f.at))).collect();
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+}
+
 /// Heads turn as people's do, eyes first, in every animation: what is quicker is a blow, a dog's shake or a broken picture. And no
 /// arm is wrung at the shoulder.
 #[test]

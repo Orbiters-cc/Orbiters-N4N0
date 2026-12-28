@@ -676,6 +676,16 @@ impl Api {
         let required = ["/item/grants", "/item/public"];
         Ok(json_done(r, &required, |a: &Answer| unshared_as_asked(&a.item, kind, id, unshare), || Ok(Answer { item: self.capture_item_with(token, kind, id, &required)? }))?.item)
     }
+    /// Deletes one of the member's own uploads from Orbiters, for good. Done only when Orbiters says so.
+    pub fn delete_capture(&self, token: &str, kind: Kind, id: u64) -> anyhow::Result<()> {
+        let what = match kind {
+            Kind::Capture => "previews",
+            Kind::Picture => "pictures",
+        };
+        let answer: serde_json::Value = json(self.agent().delete(&self.url(&format!("maps/{what}/{id}"))).header("Authorization", &format!("Bearer {token}")).call()?)?;
+        anyhow::ensure!(answer.get("removed").and_then(|r| r.as_bool()) == Some(true), "{}", tr("Orbiters could not complete the request"));
+        Ok(())
+    }
     /// Downloads a shared item's file to `out` ([`crate::transfer::fetch`]): `kept` is what an earlier try left there, and
     /// what this one leaves when its line is lost.
     pub fn capture_file(
@@ -799,6 +809,10 @@ mod tests {
         assert!(api.unshare_capture("t", Kind::Capture, 3, &unshare).is_err(), "still shared");
         let api = answering(vec![(200, "{}".into()), (200, item(vec![]))]);
         assert!(api.unshare_capture("t", Kind::Capture, 3, &unshare).is_ok());
+        // Deleted: only when it says so.
+        assert!(answering(vec![(200, r#"{"removed":true}"#.into())]).delete_capture("t", Kind::Capture, 3).is_ok());
+        assert!(answering(vec![(200, "{}".into())]).delete_capture("t", Kind::Picture, 3).is_err());
+        assert!(answering(vec![(403, r#"{"error":"forbidden"}"#.into())]).delete_capture("t", Kind::Capture, 3).is_err());
         // A request answered: approved, not still pending.
         let request = |status: &str| serde_json::json!({"requests": [{"id": 5, "type": "capture", "itemId": 3, "status": status}]}).to_string();
         let api = answering(vec![(200, "{}".into()), (200, request("pending"))]);

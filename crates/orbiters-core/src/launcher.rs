@@ -655,6 +655,8 @@ pub enum Action {
     VrJob(crate::mac_vr::VrJob),
     /// On a Mac: give up a start in the headset whose game is not up yet.
     StopVrStart,
+    /// Closes the VRChat Home started, to play in the headset instead.
+    CloseForVr,
     /// Open the profile modal; the details arrive in [`LauncherState::profile`].
     OpenProfile { id: String },
     /// The same for someone who is no friend of the account (met in an instance, a group's member), by the name they were

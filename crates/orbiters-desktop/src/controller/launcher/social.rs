@@ -260,6 +260,7 @@ impl Controller {
                 self.launcher_vr_job(job);
                 None
             }
+            Action::CloseForVr => self.launcher_close_for_vr(),
             Action::StopVrStart => {
                 self.launcher_stop_vr_start();
                 None

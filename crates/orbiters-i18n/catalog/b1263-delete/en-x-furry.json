@@ -1,0 +1,19 @@
+{
+  "Delete the selected": "Delete the selected",
+  "Delete the {count} selected?": "Delete the {count} selected?",
+  "Delete this picture?": "Delete this picture?",
+  "Delete this 3D capture?": "Delete this 3D capture?",
+  "Moves them to the Recycle Bin.": "Moves them to the Recycle Bin.",
+  "Moves them to the Trash.": "Moves them to the Trash.",
+  "What is on Orbiters stays there.": "What is on Orbiters stays there.",
+  "{name} was not deleted: {error}": "{name} was not deleted: {error}",
+  "Moved to the {bin}": "Moved to the {bin}",
+  "Delete this picture from Orbiters?": "Delete this pic from Orbiters?",
+  "Delete this 3D capture from Orbiters?": "Delete this 3D snap from Orbiters?",
+  "Delete the {count} selected from Orbiters?": "Delete the {count} picked from Orbiters?",
+  "It is only on Orbiters, and will be gone for good, for you and everyone who sees it.": "It's only on Orbiters, and it'll be gone for good, for you and every critter who sees it.",
+  "What is on Orbiters is gone for good, for you and everyone who sees it.": "What's on Orbiters is gone for good, for you and every critter who sees it.",
+  "Delete from Orbiters too": "Zap it from Orbiters too",
+  "Deleted from Orbiters.": "Gone from Orbiters.",
+  "Not everything was deleted from Orbiters: {error}": "Not everything got deleted from Orbiters: {error}"
+}

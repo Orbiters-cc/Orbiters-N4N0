@@ -172,7 +172,8 @@ fn ms(at: Instant) -> u64 {
 /// Whether a look has a picture behind its pages at all.
 fn pictured(a: &AppearanceSettings) -> bool {
     match a.background {
-        Background::None => false,
+        // (A panel in the game has no desktop behind it.)
+        Background::None | Background::SeeThrough => false,
         Background::Picture => a.shown_picture().is_some(),
         _ => true,
     }

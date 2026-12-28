@@ -473,12 +473,15 @@ fn blurred(uv: vec2<f32>, sigma: f32) -> vec4<f32> {
 
 // The copy over the page (premultiplied): as blurred as the pixel wants (strongest next to the panel), darker, and
 // fading out where the blur wanted is about none.
+fn strength_at(uv: vec2<f32>) -> f32 {
+    let d = rounded_rect(uv * c.size.xy, c.focus.xy, c.focus.zw, c.shape.x);
+    let near = 1.0 - smoothstep(0.0, c.shape.y, max(d, 0.0));
+    return c.size.w * mix(c.shape.z, 1.0, near);
+}
+
 @fragment
 fn fs_composite(in: V) -> @location(0) vec4<f32> {
-    let px = in.uv * c.size.xy;
-    let d = rounded_rect(px, c.focus.xy, c.focus.zw, c.shape.x);
-    let near = 1.0 - smoothstep(0.0, c.shape.y, max(d, 0.0));
-    let s = c.size.w * mix(c.shape.z, 1.0, near);
+    let s = strength_at(in.uv);
     let sigma = s * c.size.z;
     let col = blurred(in.uv, sigma);
     let a = clamp(sigma / c.extra.z, 0.0, 1.0);
@@ -491,6 +494,28 @@ fn fs_composite(in: V) -> @location(0) vec4<f32> {
     }
     let keep = (1.0 - a * col.a) * (1.0 - dim);
     return vec4<f32>(rgb * a * (1.0 - dim), 1.0 - keep);
+}
+
+// The same in the place of the page, where the desktop is behind it and the copy as clear as the page: how much of the page goes,
+// and what is there instead.
+@fragment
+fn fs_composite_away(in: V) -> @location(0) vec4<f32> {
+    let s = strength_at(in.uv);
+    let a = clamp(s * c.size.z / c.extra.z, 0.0, 1.0);
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0 - (1.0 - a) * (1.0 - c.shape.w * s));
+}
+@fragment
+fn fs_composite_add(in: V) -> @location(0) vec4<f32> {
+    let s = strength_at(in.uv);
+    let sigma = s * c.size.z;
+    let col = blurred(in.uv, sigma);
+    let a = clamp(sigma / c.extra.z, 0.0, 1.0);
+    let dim = c.shape.w * s;
+    var rgb = col.rgb;
+    if (c.extra.x > 0.5 && col.a > 0.0) {
+        rgb = srgb_to_linear(col.rgb / col.a) * col.a;
+    }
+    return vec4<f32>(rgb * a * (1.0 - dim), col.a * a * (1.0 - dim) + dim);
 }
 "#;
 
@@ -535,6 +560,8 @@ enum Steps {
 pub struct BackdropResources {
     steps: Steps,
     composite: wgpu::RenderPipeline,
+    /// That in the place of the page ([`crate::glass`]' `Through`), in a window the desktop may be seen through.
+    through: Option<[wgpu::RenderPipeline; 2]>,
     pass_layout: wgpu::BindGroupLayout,
     pub(crate) composite_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -692,6 +719,10 @@ pub(crate) fn install_as(device: &wgpu::Device, format: wgpu::TextureFormat, msa
     };
     let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
     let composite = pipeline(&composite_layout, "fs_composite", format, over, msaa_samples.max(1));
+    let through = crate::see_through::can_be().then(|| {
+        let [away, add] = crate::glass::in_its_place();
+        [pipeline(&composite_layout, "fs_composite_away", format, Some(away), msaa_samples.max(1)), pipeline(&composite_layout, "fs_composite_add", format, Some(add), msaa_samples.max(1))]
+    });
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("orbiters backdrop"), // i18n: not shown (names a graphics debugger shows)
         mag_filter: wgpu::FilterMode::Linear,
@@ -701,6 +732,7 @@ pub(crate) fn install_as(device: &wgpu::Device, format: wgpu::TextureFormat, msa
     resources.insert(BackdropResources {
         steps,
         composite,
+        through,
         pass_layout,
         composite_layout,
         sampler,
@@ -1021,10 +1053,15 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
         let Some(res) = resources.get::<BackdropResources>() else { return };
         let Some(reads) = res.backdrops.get(&self.id).and_then(Backdrop::reads) else { return };
-        let around = if self.around { crate::glass::around(resources) } else { None };
-        pass.set_pipeline(around.unwrap_or(&res.composite));
+        let through = crate::see_through::now().is_some();
+        let around = if self.around { crate::glass::around(resources, through) } else { None };
+        let vertices = if around.is_some() { 0..10 } else { 0..3 };
+        let whole = || res.through.as_ref().filter(|_| through).map_or(vec![&res.composite], |two| two.iter().collect());
         pass.set_bind_group(0, reads, &[]);
-        pass.draw(if around.is_some() { 0..10 } else { 0..3 }, 0..1);
+        for pipeline in around.unwrap_or_else(whole) {
+            pass.set_pipeline(pipeline);
+            pass.draw(vertices.clone(), 0..1);
+        }
     }
 }
 

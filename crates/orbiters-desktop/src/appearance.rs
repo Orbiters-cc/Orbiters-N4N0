@@ -134,7 +134,7 @@ pub fn scene(b: Background) -> Scene {
         Background::RainOnGlass => Scene::RainOnGlass,
         Background::DottedNebula => Scene::DottedNebula,
         // Drawn by the window itself ([`Wallpaper`]), not as a scene.
-        Background::Picture => Scene::None,
+        Background::Picture | Background::SeeThrough => Scene::None,
     }
 }
 
@@ -281,6 +281,7 @@ pub fn follow_in_window(settings: &Settings, wallpaper: &mut Wallpaper, woken: i
     }
     let (b, _, ground) = wallpaper.wanted(&settings.appearance);
     let over = if b.scene != Scene::None { Some(ground) } else { wallpaper.picture_under(&settings.appearance).map(|(_, ground)| ground) };
+    let over = over.or_else(|| orbiters_ui::see_through::now().map(|g| g.brightest()));
     // Elements that let the page shine through hold it at a brightness of their own.
     let brighter = |a: Color32, b: Color32| if look::luminance(a) >= look::luminance(b) { a } else { b };
     let over = [over, orbiters_ui::surface::brightest(&looks::now())].into_iter().flatten().reduce(brighter);
@@ -866,8 +867,10 @@ pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
 
 /// A background by its scene's id (`pattern-waves`), or `picture`.
 pub(crate) fn background_named(id: &str) -> Option<Background> {
-    if id == "picture" {
-        return Some(Background::Picture);
+    match id {
+        "picture" => return Some(Background::Picture),
+        "see-through" => return Some(Background::SeeThrough),
+        _ => {}
     }
     BACKGROUNDS.into_iter().find(|b| scene(*b).id() == id)
 }

@@ -72,7 +72,7 @@ fn behind() -> orbiters_ui::backdrop::Look {
         radius: layout::PANEL_RADIUS,
         reach: 420.0,
         far: 0.4,
-        base: theme::ink_950(),
+        base: orbiters_ui::see_through::base(),
     }
 }
 

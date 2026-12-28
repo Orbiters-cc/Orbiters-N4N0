@@ -1,0 +1,15 @@
+{
+  "See-through": "Прозрачный",
+  "Your desktop, behind the window": "Ваш рабочий стол за окном",
+  "Windows cannot be see-through on this computer yet: the window is drawn plain.": "На этом компьютере окна пока не могут быть прозрачными: окно рисуется сплошным.",
+  "The window opens again by itself on this page to become see-through, once it has no work to finish.": "Окно само откроется снова на этой странице и станет прозрачным, как только у него не останется незаконченной работы.",
+  "This desktop cannot blur what is behind a window.": "Этот рабочий стол не умеет размывать то, что за окном.",
+  "This system has {count} amounts of it: the nearest one is taken.": "Уровней в этой системе: {count}. Берётся ближайший.",
+  "Blur behind the window": "Размытие за окном",
+  "How strongly what is behind it is blurred. Your system does it, at no cost to the app.": "Насколько размыто то, что за ним. Это делает ваша система, приложению это ничего не стоит.",
+  "Darkness over the desktop": "Затемнение рабочего стола",
+  "At 0 the window is as clear as its text stays readable, even over a white desktop.": "При 0 окно настолько прозрачно, насколько текст остаётся читаемым даже над белым рабочим столом.",
+  "Shown with the See-through background": "Показывается с фоном «Прозрачный»",
+  "see-through transparent translucent desktop window blur acrylic mica vibrancy wallpaper": "прозрачный полупрозрачный рабочий стол окно размытие акрил mica обои",
+  "see-through transparent opacity desktop window dark readable contrast": "прозрачный непрозрачность рабочий стол окно тёмный читаемый контраст"
+}

@@ -929,10 +929,19 @@ impl<'a> Button<'a> {
     }
 
     pub fn desired_width(&self, ui: &Ui) -> f32 {
-        let (_, pad, size, gap, icon_size) = self.metrics();
+        let (h, _, size, gap, icon_size) = self.metrics();
         let text_w = if self.label.is_empty() { 0.0 } else { text_size(ui, &Txt::new(self.words(), size).weight(weight::MEDIUM)).x };
         let icon_w = if self.icon.is_some() { icon_size + if self.label.is_empty() { 0.0 } else { gap } } else { 0.0 };
-        self.width.unwrap_or(text_w + icon_w + pad * 2.0)
+        let (left, right) = self.sides(h);
+        self.width.unwrap_or(left + icon_w + text_w + right)
+    }
+
+    /// The space at its left and right ends, `height` high: words keep the size's padding; an icon has as much beside it as over and
+    /// under it, so that it sits in the middle of the round end.
+    fn sides(&self, height: f32) -> (f32, f32) {
+        let (_, pad, _, _, icon_size) = self.metrics();
+        let round = if self.icon.is_some() { ((height - icon_size) * 0.5).clamp(0.0, pad) } else { pad };
+        (round, if self.label.is_empty() { round } else { pad })
     }
 
     pub fn show(self, ui: &mut Ui) -> Response {
@@ -1033,26 +1042,42 @@ impl<'a> Button<'a> {
         };
         let text_w = label_galley.as_ref().map_or(0.0, |g| g.size().x);
         let icon_w = if self.icon.is_some() { icon_size + if self.label.is_empty() { 0.0 } else { gap } } else { 0.0 };
-        let mut x = bg.center().x - (text_w + icon_w) * 0.5;
+        // As wide as it asks for: the icon in its round end. Wider (a width given to it), what it holds goes to its middle.
+        let (left, right) = self.sides(rect.height());
+        let spare = (rect.width() - (left + icon_w + text_w + right)).max(0.0);
+        let aside = (right - left) * 0.5 * (1.0 - spare / (2.0 * right).max(1.0)).max(0.0);
+        let mut x = bg.center().x - (text_w + icon_w) * 0.5 - aside;
         if let Some(glyph) = self.icon {
             icon(&painter, pos2(x + icon_size * 0.5, bg.center().y), glyph, icon_size, fg);
             x += icon_w;
         }
         if let Some(galley) = label_galley {
-            let rect = Align2::LEFT_CENTER.anchor_size(pos2(x, bg.center().y - capitals_low(&painter, &self.words(), size)), galley.size());
+            let low = capitals_low(&painter, &Txt::new(self.words(), size).weight(weight::MEDIUM));
+            let rect = Align2::LEFT_CENTER.anchor_size(pos2(x, bg.center().y - low), galley.size());
             painter.galley(rect.min, galley, fg);
         }
     }
 }
 
+/// [`text_truncated`] for one line beside an icon or alone in a pill, `pos` at the middle of its height: the middle of its capitals
+/// stands there, as the icon's does, not the middle of its line ([`capitals_low`]).
+pub fn text_in_line(painter: &Painter, pos: Pos2, anchor: Align2, txt: &Txt, max_width: f32) -> Rect {
+    let low = capitals_low(painter, txt);
+    if max_width.is_finite() {
+        text_truncated(painter, pos - vec2(0.0, low), anchor, txt, max_width)
+    } else {
+        text(painter, pos - vec2(0.0, low), anchor, txt)
+    }
+}
+
 /// How far under the middle of its line the middle of a button label's capitals stands: a font's line has more room over its letters than
 /// under them, and a label set by its line hung under the icon beside it and the button's middle. Scripts without capitals stay on their line.
-fn capitals_low(painter: &Painter, label: &str, size: f32) -> f32 {
-    let latin = label.chars().find(|c| c.is_alphanumeric()).is_some_and(|c| c < '\u{590}');
+fn capitals_low(painter: &Painter, txt: &Txt) -> f32 {
+    let latin = txt.text.chars().find(|c| c.is_alphanumeric()).is_some_and(|c| c < '\u{590}');
     if !latin {
         return 0.0;
     }
-    let galley = layout_placeholder(painter, &Txt::new("H", size).weight(weight::MEDIUM), f32::INFINITY, false);
+    let galley = layout_placeholder(painter, &Txt { text: "H".into(), ..txt.clone() }, f32::INFINITY, false);
     let Some((row, glyph)) = galley.rows.first().and_then(|r| r.glyphs.first().map(|g| (r, g))) else { return 0.0 };
     row.pos.y + glyph.pos.y + glyph.uv_rect.offset.y + glyph.uv_rect.size.y * 0.5 - galley.size().y * 0.5
 }
@@ -1336,13 +1361,13 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
         let room = rects[i].width() - 12.0;
         let x0 = if lw + bw <= room {
             let x0 = rects[i].center().x - (lw + bw) * 0.5;
-            let rect = Align2::LEFT_CENTER.anchor_size(pos2(x0, rects[i].center().y), label_galley.size());
+            let rect = Align2::LEFT_CENTER.anchor_size(pos2(x0, rects[i].center().y - capitals_low(&p, &label)), label_galley.size());
             p.galley(rect.min, label_galley, color);
             x0
         } else {
             // Squeezed into a column narrower than the labels: cut, from the left padding.
             let x0 = rects[i].left() + 6.0;
-            text_truncated(&p, pos2(x0, rects[i].center().y), Align2::LEFT_CENTER, &label, (room - bw).max(0.0));
+            text_in_line(&p, pos2(x0, rects[i].center().y), Align2::LEFT_CENTER, &label, (room - bw).max(0.0));
             x0
         };
         let lw = lw.min((room - bw).max(0.0));
@@ -1350,7 +1375,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
             let bs = bgal.size();
             let br = Rect::from_min_size(pos2(x0 + lw + 6.0, rects[i].center().y - 8.0), vec2(bs.x + 12.0, 16.0));
             p.rect_filled(br, theme::radius(8.0), theme::white(0.1));
-            let tr = Align2::CENTER_CENTER.anchor_size(br.center(), bs);
+            let tr = Align2::CENTER_CENTER.anchor_size(br.center() - vec2(0.0, capitals_low(&p, &badge_txt(options[i].badge.unwrap_or_default()))), bs);
             p.galley(tr.min, bgal, bcol);
         }
     }
@@ -1679,21 +1704,24 @@ pub fn stat_tile(ui: &mut Ui, rect: Rect, id: Id, stat: &Stat<'_>) {
     text_truncated(p, pos2(r.left() + 16.0, r.bottom() - 20.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.0).color(theme::fg_3()), r.width() - 32.0);
 }
 
+/// What a small tag's icon adds to its width: it stands in the middle of the round end, 4 points before the words.
+const PILL_ICON: f32 = 12.0;
+
 /// Small rounded tag with an optional icon (counts on session cards).
 pub fn pill(ui: &mut Ui, glyph: Option<&str>, label: &str) -> Response {
     let t = Txt::new(label, 11.5).color(theme::fg_2());
     let g = layout_placeholder(ui.painter(), &t, f32::INFINITY, false);
     let ts = g.size();
-    let w = ts.x + 16.0 + if glyph.is_some() { 16.0 } else { 0.0 };
+    let w = ts.x + 16.0 + if glyph.is_some() { PILL_ICON } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, theme::radius(10.0), theme::white(0.06));
     let mut x = rect.left() + 8.0;
     if let Some(gl) = glyph {
-        icon(p, pos2(x + 6.0, rect.center().y), gl, 12.0, theme::fg_4());
-        x += 16.0;
+        icon(p, pos2(rect.left() + 10.0, rect.center().y), gl, 12.0, theme::fg_4());
+        x += PILL_ICON;
     }
-    let tr = Align2::LEFT_CENTER.anchor_size(pos2(x, rect.center().y), ts);
+    let tr = Align2::LEFT_CENTER.anchor_size(pos2(x, rect.center().y - capitals_low(p, &t)), ts);
     p.galley(tr.min, g, t.color);
     resp
 }
@@ -1706,9 +1734,9 @@ pub fn pill_at(painter: &Painter, ui: &Ui, left_center: Pos2, glyph: Option<&str
 /// [`pill_at`] no wider than `room`: a longer text ends in an ellipsis.
 pub fn pill_within(painter: &Painter, _ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str, room: f32) -> f32 {
     let t = Txt::new(label, 11.5).color(theme::fg_2());
-    let g = layout_placeholder(painter, &t, room - if glyph.is_some() { 32.0 } else { 16.0 }, room.is_finite());
+    let g = layout_placeholder(painter, &t, room - 16.0 - if glyph.is_some() { PILL_ICON } else { 0.0 }, room.is_finite());
     let ts = g.size();
-    let w = ts.x + 16.0 + if glyph.is_some() { 16.0 } else { 0.0 };
+    let w = ts.x + 16.0 + if glyph.is_some() { PILL_ICON } else { 0.0 };
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 10.0), vec2(w, 20.0));
     if !painter.clip_rect().intersects(rect.expand(2.0)) {
         return w;
@@ -1716,10 +1744,10 @@ pub fn pill_within(painter: &Painter, _ui: &Ui, left_center: Pos2, glyph: Option
     painter.rect_filled(rect, theme::radius(10.0), theme::white(0.06));
     let mut x = rect.left() + 8.0;
     if let Some(gl) = glyph {
-        icon(painter, pos2(x + 6.0, rect.center().y), gl, 12.0, theme::fg_4());
-        x += 16.0;
+        icon(painter, pos2(rect.left() + 10.0, rect.center().y), gl, 12.0, theme::fg_4());
+        x += PILL_ICON;
     }
-    let tr = Align2::LEFT_CENTER.anchor_size(pos2(x, rect.center().y), ts);
+    let tr = Align2::LEFT_CENTER.anchor_size(pos2(x, rect.center().y - capitals_low(painter, &t)), ts);
     painter.galley(tr.min, g, t.color);
     w
 }
@@ -1872,9 +1900,10 @@ pub fn count_badge_colored(painter: &Painter, center: Pos2, count: usize, fill: 
     let t = Txt::new(if count > 99 { "99+".to_string() } else { count.to_string() }, 10.5).weight(weight::BOLD).color(ink);
     let g = layout_placeholder(painter, &t, f32::INFINITY, false);
     let ts = g.size();
-    let r = Rect::from_center_size(center, vec2((ts.x + 10.0).max(18.0), 18.0));
+    // One figure in a circle; more of them clear the round ends as they clear the top.
+    let r = Rect::from_center_size(center, vec2(if count < 10 { 18.0 } else { ts.x + 14.0 }, 18.0));
     painter.rect_filled(r, theme::radius(9.0), fill);
-    let tr = Align2::CENTER_CENTER.anchor_size(r.center(), ts);
+    let tr = Align2::CENTER_CENTER.anchor_size(r.center() - vec2(0.0, capitals_low(painter, &t)), ts);
     painter.galley(tr.min, g, ink);
     r
 }
@@ -1964,7 +1993,7 @@ impl<'a> Chip<'a> {
         if self.person.is_some() {
             36.0
         } else if self.glyph.is_some() {
-            32.0
+            29.0
         } else {
             14.0
         }
@@ -2020,10 +2049,10 @@ impl<'a> Chip<'a> {
                 icon(&p, c, g, 10.0, self.tone.unwrap_or(fg));
             }
         } else if let Some(g) = self.glyph {
-            icon(&p, pos2(r.left() + 19.0, r.center().y), g, 14.0, self.tone.unwrap_or(fg));
+            icon(&p, pos2(r.left() + r.height() * 0.5, r.center().y), g, 14.0, self.tone.unwrap_or(fg));
         }
         let label_max = r.width() - self.lead() - self.trail() + 2.0;
-        text_truncated(&p, pos2(r.left() + self.lead(), r.center().y), Align2::LEFT_CENTER, &self.label_txt().color(fg), label_max.max(8.0));
+        text_in_line(&p, pos2(r.left() + self.lead(), r.center().y), Align2::LEFT_CENTER, &self.label_txt().color(fg), label_max.max(8.0));
         let end = pos2(r.right() - 16.0, r.center().y);
         if self.removable {
             p.circle_filled(end, 10.0, theme::white(0.1 * x_hover));
@@ -2081,6 +2110,48 @@ mod tests {
         }
         assert_eq!(seen[1], 1.0, "at rest: there {seen:?}");
         assert!(seen[3] < 0.5, "later: fading in {seen:?}");
+    }
+
+    /// Where the shapes of a button lie: its ground, its icon and its words.
+    fn button_parts(button: impl Fn() -> Button<'static>, wider: f32) -> (Rect, Rect, Rect) {
+        use egui::epaint::Shape;
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let (mut ground, mut parts) = (Rect::NOTHING, Vec::new());
+        for f in 0..3 {
+            let input = egui::RawInput { time: Some(f as f64 / 60.0), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 200.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let size = vec2(button().desired_width(ui) + wider, button().metrics().0);
+                ground = Rect::from_min_size(pos2(20.0, 20.0), size);
+                button().show_at(ui, ground);
+            });
+            out.textures_delta.clear();
+            parts.clear();
+            for s in &out.shapes {
+                if let Shape::Text(t) = &s.shape {
+                    parts.push(t.galley.rect.translate(t.pos.to_vec2()));
+                }
+            }
+        }
+        assert_eq!(parts.len(), 2, "an icon and words: {parts:?}");
+        (ground, parts[0], parts[1])
+    }
+
+    /// The icon of a button stood 5 to 8.5 points further from its round end than from its top.
+    #[test]
+    fn a_buttons_icon_sits_in_the_middle_of_its_round_end() {
+        for size in [Size::Sm, Size::Md, Size::Lg] {
+            let button = || Button::new("Share it").icon(icons::PLUS).size(size);
+            let (ground, icon, words) = button_parts(button, 0.0);
+            let (side, over) = (icon.center().x - ground.left(), icon.center().y - ground.top());
+            assert!((side - over).abs() < 1.0, "beside {side}, over {over}");
+            let (after, pad) = (ground.right() - words.right(), button().metrics().1);
+            assert!((after - pad).abs() < 1.0, "the words keep their space: {after}, {pad}");
+            // Given more width than it asks for, what it holds is in its middle.
+            let (ground, icon, words) = button_parts(button, 120.0);
+            let (before, after) = (icon.left() - ground.left(), ground.right() - words.right());
+            assert!((before - after).abs() < 1.5, "in the middle: {before}, {after}");
+        }
     }
 
     /// Batch 1230: drawn at rest (the window's first frames), a block entered this very moment is there already, where a

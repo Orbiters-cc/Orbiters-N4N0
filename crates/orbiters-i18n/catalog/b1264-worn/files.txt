@@ -1,0 +1,3 @@
+# Batch 1264: the avatar worn in SteamVR before VRChat runs. Its switch lives in pages/settings.rs and pages/settings_registry.rs, which the settings' own folder covers.
+crates/orbiters-desktop/src/overlay/worn/mod.rs
+crates/orbiters-desktop/src/overlay/worn/drawn.rs

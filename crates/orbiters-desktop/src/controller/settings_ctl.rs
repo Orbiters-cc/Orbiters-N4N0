@@ -379,6 +379,11 @@ impl Controller {
         log_warn!("settings: revision {revision} could not be written before quitting", revision = revision);
     }
 
+    /// The avatar is worn in the headset now, or no more.
+    pub fn set_avatar_in_vr(self: &Shared, worn: bool) {
+        self.update_if(|s| std::mem::replace(&mut s.steamvr.avatar_worn, worn) != worn);
+    }
+
     /// How Fast walk carries the person now, for the windows.
     pub fn set_walk_path(self: &Shared, path: crate::state::WalkPath) {
         self.update(|s| s.steamvr.walk_path = Some(path));

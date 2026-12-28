@@ -252,6 +252,37 @@ impl Reader {
     }
 }
 
+/// Reads the avatar worn for the headset (`overlay::worn`): what would stand on Home, whatever Home's own switch says, and which of its
+/// meshes are off. For a worker of the caller's; a word of why when there is nothing to wear.
+pub fn for_vr(snap: &Snapshot, avatar: &str) -> impl FnOnce(Arc<AtomicBool>) -> Result<(Arc<Character>, Vec<bool>), String> + Send + 'static {
+    let (heard, avatar) = (elsewhere::heard(snap, avatar), avatar.to_string());
+    move |cancel| {
+        if let Some(c) = from_file() {
+            return Ok((c, vec![]));
+        }
+        match Reader::default().read(&avatar, None, heard.as_ref(), cancel).found {
+            Found::Ready(c, off) => {
+                let hidden = hidden_of(&parts_of(&c), &off);
+                Ok((c, hidden))
+            }
+            Found::Failed(why) => Err(why),
+            Found::Nowhere | Found::Same => Err("no project of this computer has it".into()), // i18n: not shown (the log)
+        }
+    }
+}
+
+/// By mesh: whether it is among those switched off.
+fn hidden_of(parts: &[Part], off: &BTreeSet<String>) -> Vec<bool> {
+    let mut hidden = vec![];
+    for p in parts.iter().filter(|p| off.contains(&p.key)) {
+        if hidden.len() <= p.mesh {
+            hidden.resize(p.mesh + 1, false);
+        }
+        hidden[p.mesh] = true;
+    }
+    hidden
+}
+
 /// The character of one window's Home.
 #[derive(Default)]
 pub struct Host {
@@ -481,9 +512,9 @@ impl Host {
         }
     }
 
-    /// A game runs: the character becomes its own picture, and everything else of it goes; nothing is read until the game ends.
+    /// A game runs, or the headset wears it: the character becomes its own picture, and everything else of it goes; nothing is read until the game ends.
     fn rest(&mut self, ctx: &egui::Context, snap: &Snapshot) -> bool {
-        let rests = self.game.unwrap_or(snap.vrchat.running) || is_told_a_game_runs(ctx);
+        let rests = self.game.unwrap_or(snap.vrchat.running || snap.steamvr.avatar_worn) || is_told_a_game_runs(ctx);
         if let Some(s) = &mut self.standing {
             s.take(ctx);
         }
@@ -594,14 +625,7 @@ impl Host {
     }
 
     fn hidden(&self) -> Vec<bool> {
-        let mut hidden = vec![];
-        for p in self.parts.iter().filter(|p| self.off.contains(&p.key)) {
-            if hidden.len() <= p.mesh {
-                hidden.resize(p.mesh + 1, false);
-            }
-            hidden[p.mesh] = true;
-        }
-        hidden
+        hidden_of(&self.parts, &self.off)
     }
 
     /// The avatar's meshes one can switch off.
@@ -995,6 +1019,17 @@ mod tests {
         game.public_avatars.wears = wearing(3).public_avatars.wears;
         host.follow(&ctx, &game, |_| {});
         assert!(host.view.is_empty() && loads.load(Ordering::Relaxed) == 1);
+        // The headset wears it before any game runs: the same.
+        let mut worn = wearing(3);
+        worn.steamvr.avatar_worn = true;
+        for _ in 0..4 {
+            host.follow(&ctx, &worn, |_| {});
+        }
+        assert!(host.view.is_empty() && host.said() == Said::Resting && loads.load(Ordering::Relaxed) == 1);
+        assert!(own::tests::until(|| {
+            host.follow(&ctx, &wearing(3), |_| {});
+            loads.load(Ordering::Relaxed) == 2
+        }));
     }
 
     /// What was taken off an avatar stays off it, and on every other; two parts of one name are two.

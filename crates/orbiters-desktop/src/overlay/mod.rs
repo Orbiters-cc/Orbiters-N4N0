@@ -57,6 +57,7 @@ pub mod walk;
 pub mod world_motion;
 pub mod codes;
 pub mod worlds;
+pub mod worn;
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -1615,6 +1616,8 @@ struct Teardown<'a> {
     translate: translate::TranslateHost,
     /// QR codes marked in the view (overlay/codes.rs): nothing runs while it is off.
     codes: codes::CodesHost,
+    /// The avatar worn before VRChat runs (overlay/worn): nothing of it while it is not.
+    worn: worn::WornHost,
     /// SteamVR's server ended without a quit: nothing is restored through it, as nothing can be read from it.
     steamvr_gone: bool,
 }
@@ -1639,6 +1642,7 @@ impl Drop for Teardown<'_> {
         self.space_chip.destroy(self.overlay);
         self.translate.destroy(self.overlay);
         self.codes.destroy(self.overlay);
+        self.worn.destroy();
         if let Some(f) = &mut self.floating {
             f.destroy(self.overlay);
         }
@@ -1762,7 +1766,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn::WornHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -2420,6 +2424,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         t.codes.update(codes::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, on: codes_on, covered, frames: frames.fresh(), world: &world_motion, live: !snap.settings.reduce_motion });
         stall.note(began_codes.elapsed(), || t.codes.doing());
         meter.add(crate::perf::Part::Translate, began);
+        orbit::block::step("the avatar worn"); // i18n: not shown (a log's word)
+        t.worn.update(&worn::Cx { overlay: &overlay, steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz }, Instant::now());
         part = Instant::now();
         actions.finish_frame(&steamvr, vrchat_scene && !dashboard, t.orbit.as_ref().is_some_and(|o| o.ours_up()));
         meter.add(crate::perf::Part::SteamVr, part);
@@ -2537,6 +2543,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 || t.menu.worlds.small_showing()
                 || t.floating.as_ref().is_some_and(|f| !f.quiet())
                 || t.translate.running() && vrchat_scene
+                || t.worn.active() && worn == Some(true)
                 || snap.capture.state != crate::state::CaptureState::Idle
                 || t.orbit.as_ref().is_some_and(|o| o.space_card_up())
                 || actions.timing_taps(Instant::now());

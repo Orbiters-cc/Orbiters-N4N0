@@ -343,6 +343,7 @@ impl Controller {
         if !connected {
             self.want_camera_marks(false);
             self.set_headset(None);
+            self.set_avatar_in_vr(false);
         }
     }
 

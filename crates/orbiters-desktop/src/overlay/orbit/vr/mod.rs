@@ -66,6 +66,8 @@ mod menu_log;
 
 mod buttons;
 pub use buttons::{idle_step, ButtonRead, IdleStep, MenuButtons, Open};
+#[cfg(windows)]
+pub(in crate::overlay) use buttons::vrchat_dword as vrchat_setting;
 use buttons::*;
 mod layout;
 pub use layout::{

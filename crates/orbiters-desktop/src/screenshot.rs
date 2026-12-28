@@ -76,6 +76,7 @@ mod b1260_people;
 mod b1260_avatar;
 mod b1260_wear;
 mod b1261_logo;
+mod b1264_worn;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -3797,6 +3798,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1260_wear::append(&mut scenarios);
     // Batch 1261: the N4N0 mark's animations.
     b1261_logo::append(&mut scenarios);
+    b1264_worn::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4105,6 +4107,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1215: the VR motion recorder's switch.
             if sc.name.starts_with("settings-flight-recorder") {
                 app.open_settings("vr.flight-recorder", t);
+            }
+            // Batch 1264: the avatar worn in the headset, its switch.
+            if sc.name.starts_with("settings-avatar-in-vr") {
+                app.open_settings("vr.avatar", t);
             }
             if sc.name == "settings-vr-rings" {
                 app.open_settings("vr.wheel-left", t);

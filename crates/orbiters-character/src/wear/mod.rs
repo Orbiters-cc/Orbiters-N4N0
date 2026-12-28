@@ -170,6 +170,7 @@ pub struct Wearer {
     how: How,
     head: usize,
     eyes: Vec3,
+    tall: f32,
     calibration: Calibration,
     shaped: Vec<Shaped>,
 }
@@ -178,12 +179,38 @@ impl Wearer {
     /// `skel` and `chains` are the [`crate::player::Player`]'s, `binds` its bones for the skin ([`crate::mesh::Model::binds`]).
     pub fn new(rig: Arc<Rig>, skel: Skeleton, chains: Vec<PhysBoneChain>, binds: Vec<(usize, Mat4)>, how: How) -> Self {
         let head = rig.head_bone();
-        Self { rig, skel, chains, binds, how, head, eyes: Vec3::ZERO, calibration: Calibration::default(), shaped: vec![] }
+        Self { rig, skel, chains, binds, how, head, eyes: Vec3::ZERO, tall: 0.0, calibration: Calibration::default(), shaped: vec![] }
     }
 
     /// Goes on to this moment. Once a frame.
     pub fn step(&mut self, i: &Input) {
-        let _ = (i, &self.how, &self.rig);
+        // (Stands in for the real one, which is made on its own branch: the body straight under the head, its arms as they were.)
+        let _ = &self.how;
+        if let Some(h) = i.seen.iter().find(|s| s.what == What::Head).and_then(|s| s.pose).map(Pose::flipped) {
+            let s = &mut self.skel;
+            s.reset_pose();
+            s.update_world();
+            let eyes = [crate::rig::Part::EyeL, crate::rig::Part::EyeR].map(|p| self.rig.part(s, p).0);
+            let eyes = (eyes[0] + eyes[1]) * 0.5;
+            let in_head = s.world[self.head].inverse().transform_point3(eyes);
+            let turned = s.world_rot[self.head];
+            if self.tall == 0.0 {
+                self.tall = (h.at.y / eyes.y).clamp(0.3, 3.0);
+            }
+            let ahead = h.turn * Vec3::Z;
+            let body = Quat::from_rotation_y(ahead.x.atan2(ahead.z));
+            let roots: Vec<usize> = (0..s.len()).filter(|b| s.parent(*b).is_none()).collect();
+            for b in &roots {
+                (s.local_pos[*b], s.local_rot[*b], s.local_scale[*b]) = (body * (s.local_pos[*b] * self.tall), body * s.local_rot[*b], s.local_scale[*b] * self.tall);
+            }
+            s.update_world();
+            s.set_world_rot(self.head, h.turn * turned);
+            s.update_world();
+            let off = h.at - s.world[self.head].transform_point3(in_head);
+            roots.iter().for_each(|b| s.local_pos[*b] += off);
+            s.update_world();
+            self.eyes = h.at;
+        }
         for c in &mut self.chains {
             c.step(&mut self.skel, i.dt);
         }

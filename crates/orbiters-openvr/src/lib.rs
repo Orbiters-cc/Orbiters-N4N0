@@ -617,6 +617,18 @@ impl HeadPoseSource {
         unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, seconds, out.as_mut_ptr(), MAX_DEVICES as u32) };
         true
     }
+
+    /// [`Client::time_since_vsync`].
+    pub fn time_since_vsync(&self) -> Option<f32> {
+        let connected = self.connected.lock().ok()?;
+        if !*connected || self.system.is_null() {
+            return None;
+        }
+        type F = unsafe extern "system" fn(*mut f32, *mut u64) -> bool;
+        let (mut seconds, mut frame) = (0f32, 0u64);
+        // SAFETY: entry 6 is GetTimeSinceLastVsync; both out parameters are valid. The guard keeps the table alive.
+        unsafe { entry::<F>(self.system, 6)(&mut seconds, &mut frame) }.then_some(seconds)
+    }
 }
 
 /// A connection to SteamVR. Dropping it disconnects (`IVRClientCore::Cleanup`) and unloads the client.
@@ -851,6 +863,15 @@ impl Client {
         unsafe { entry::<F>(self.system, 12)(universe as i32, seconds, out.as_mut_ptr(), MAX_DEVICES as u32) }
     }
 
+    /// How large SteamVR would have a scene draw each eye, pixels: with the person's own resolution setting in it.
+    pub fn eye_size(&self) -> [u32; 2] {
+        type F = unsafe extern "system" fn(*mut u32, *mut u32);
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: entry 0 is GetRecommendedRenderTargetSize; both out parameters are valid.
+        unsafe { entry::<F>(self.system, 0)(&mut w, &mut h) };
+        [w, h]
+    }
+
     /// Where `eye` sits in the headset's space (half the lens distance to its side, any canting).
     pub fn eye_to_head(&self, eye: compositor::Eye) -> Matrix34 {
         type F = unsafe extern "system" fn(i32) -> Matrix34;
@@ -1023,7 +1044,13 @@ impl Client {
     // ------------------------------------------------------------------------------------------------ IVROverlay
 
     pub fn overlay(&self) -> Option<Overlay<'_>> {
-        self.overlay.map(|table| Overlay { table, _client: self, injected: Default::default() })
+        self.overlay.map(|table| Overlay { table, client: Some(self), frames: None, injected: Default::default() })
+    }
+
+    /// The overlays for another thread of this process, which shows its own pictures. None without them.
+    pub fn overlay_source(&self) -> Option<OverlaySource> {
+        let frames = self.compositor().ok().map(|c| c.mirror_source());
+        self.overlay.map(|table| OverlaySource { table, frames, connected: self.connected.clone() })
     }
 }
 
@@ -1041,10 +1068,36 @@ pub type OverlayHandle = u64;
 /// `IVROverlay_028`, for clients connected as [`AppType::Overlay`]. Methods return the `EVROverlayError` (0 = none).
 pub struct Overlay<'a> {
     table: *const usize,
-    _client: &'a Client,
+    client: Option<&'a Client>,
+    /// Where the compositor's frames are counted, without a client at hand.
+    frames: Option<compositor::MirrorSource>,
     /// Events this process made for its own overlays (its own lasers' mouse), handed out by [`Overlay::poll_event`]
     /// before SteamVR's.
     injected: std::cell::RefCell<std::collections::VecDeque<(OverlayHandle, Event)>>,
+}
+
+/// [`Overlay`] for a thread of its own ([`Client::overlay_source`]). Client teardown waits for what it is doing and closes it.
+pub struct OverlaySource {
+    table: *const usize,
+    frames: Option<compositor::MirrorSource>,
+    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+}
+
+// SAFETY: SteamVR's overlay table may be called on any thread; `connected` fences Cleanup.
+unsafe impl Send for OverlaySource {}
+
+impl OverlaySource {
+    /// `f` with the overlays; none once SteamVR is gone. Not for a call that waits.
+    pub fn with<R>(&self, f: impl FnOnce(&Overlay) -> R) -> Option<R> {
+        let connected = self.connected.lock().ok()?;
+        connected.then(|| f(&Overlay { table: self.table, client: None, frames: self.frames, injected: Default::default() }))
+    }
+
+    /// The compositor's latest frame.
+    pub fn frame_timing(&self) -> Option<compositor::FrameTiming> {
+        let connected = self.connected.lock().ok()?;
+        connected.then(|| self.frames.and_then(|f| f.frame_timing())).flatten()
+    }
 }
 
 /// `VROverlayFlags` used here (bit masks).
@@ -1115,7 +1168,10 @@ impl Overlay<'_> {
 
     /// The number of the last frame SteamVR's compositor made (none where it does not say).
     pub fn frame(&self) -> Option<u32> {
-        self._client.compositor().ok()?.mirror_source().frame_index()
+        match self.client {
+            Some(c) => c.compositor().ok()?.mirror_source().frame_index(),
+            None => self.frames?.frame_index(),
+        }
     }
 
     pub fn set_width_in_meters(&self, handle: OverlayHandle, width: f32) -> Result<(), i32> {

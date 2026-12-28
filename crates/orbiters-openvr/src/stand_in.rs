@@ -44,6 +44,8 @@ pub struct Controls {
     pub keys: Mutex<HashMap<u64, String>>,
     /// Where each overlay was last placed: in the room, or on that device.
     places: Mutex<HashMap<u64, (Option<u32>, Matrix34)>>,
+    /// The overlays placed as what an eye sees: from where, and its sides, for the left and the right one.
+    pub projections: Mutex<HashMap<u64, [Option<(Matrix34, [f32; 4])>; 2]>>,
     names: Mutex<Vec<String>>,
     /// Reads of each action by handle (digital and analog), for the bench's breakdown.
     reads: Mutex<HashMap<u64, u64>>,
@@ -167,6 +169,7 @@ pub fn controls() -> &'static Controls {
             shown: Mutex::new(Default::default()),
             keys: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
+        projections: Mutex::default(),
             names: Mutex::new(Vec::new()),
             reads: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(0x1000),
@@ -216,6 +219,8 @@ fn tables() -> &'static Tables {
     TABLES.get_or_init(|| {
         let blank = || Box::new([zero as *const () as usize; ENTRIES]);
         let mut system = blank();
+        system[0] = eye_size as *const () as usize;
+        system[2] = eye_sides as *const () as usize;
         system[5] = eye_to_head as *const () as usize;
         system[6] = since_vsync as *const () as usize;
         system[12] = poses as *const () as usize;
@@ -234,6 +239,7 @@ fn tables() -> &'static Tables {
         overlay[47] = wait_frame_sync as *const () as usize;
         overlay[33] = placed as *const () as usize;
         overlay[35] = placed_on as *const () as usize;
+        overlay[41] = projected as *const () as usize;
         overlay[43] = show as *const () as usize;
         overlay[44] = hide as *const () as usize;
         overlay[45] = is_visible as *const () as usize;
@@ -271,6 +277,21 @@ fn tables() -> &'static Tables {
 // for leave to the caller to clean up.
 unsafe extern "system" fn zero() -> usize {
     0
+}
+
+unsafe extern "system" fn eye_size(w: *mut u32, h: *mut u32) {
+    // SAFETY: valid out-parameters, from `Client::eye_size`.
+    unsafe { (*w, *h) = (2000, 2040) };
+}
+
+/// A headset's eyes: each sees farther outwards than towards the nose, and farther down than up.
+unsafe extern "system" fn eye_sides(eye: i32, l: *mut f32, r: *mut f32, a: *mut f32, b: *mut f32) {
+    let (out, inner) = (1.2, 0.9);
+    // SAFETY: valid out-parameters, from `Client::projection_raw`.
+    unsafe {
+        (*l, *r) = if eye == 0 { (-out, inner) } else { (-inner, out) };
+        (*a, *b) = (-1.2, 0.95);
+    }
 }
 
 unsafe extern "system" fn eye_to_head(eye: i32) -> Matrix34 {
@@ -397,6 +418,15 @@ unsafe extern "system" fn placed(handle: u64, _: i32, at: *const Matrix34) -> i3
 unsafe extern "system" fn placed_on(handle: u64, device: u32, at: *const Matrix34) -> i32 {
     // SAFETY: a valid matrix, from `Overlay::set_transform_device_relative`.
     put(handle, Some(device), unsafe { *at })
+}
+
+unsafe extern "system" fn projected(handle: u64, _: i32, from: *const Matrix34, sides: *const [f32; 4], eye: i32) -> i32 {
+    let c = controls();
+    // SAFETY: valid pointers, from `Overlay::set_transform_projection`.
+    let said = unsafe { (*from, *sides) };
+    c.projections.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(handle).or_default()[usize::from(eye != 0)] = Some(said);
+    c.note(Answer::Placed, handle);
+    0
 }
 
 fn put(handle: u64, on: Option<u32>, at: Matrix34) -> i32 {

@@ -1005,7 +1005,7 @@ pub(super) fn wheel_scale(fraction: Option<f32>, size: f32) -> f32 {
 }
 
 #[cfg(windows)]
-pub(super) fn vrchat_dword(name: &str) -> Option<u32> {
+pub(in crate::overlay) fn vrchat_dword(name: &str) -> Option<u32> {
     use windows::core::HSTRING;
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     if cfg!(test) {

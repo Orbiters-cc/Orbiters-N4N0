@@ -357,6 +357,7 @@ pub(crate) fn parse_membership(v: &Value) -> Option<(GroupCard, String)> {
         icon_url: https(v, "iconUrl"),
         banner_url: https(v, "bannerUrl"),
         member_count: count(v, "memberCount"),
+        last_post: v.get("lastPostCreatedAt").and_then(|at| if at.is_null() { Some(0) } else { crate::group_events::unix(at.as_str()) }),
         named: true,
         id,
         ..Default::default()
@@ -380,6 +381,9 @@ fn parse_person_group(v: &Value) -> Option<crate::launcher::PersonGroup> {
         shared: v.get("mutualGroup").and_then(Value::as_bool).unwrap_or(false),
     })
 }
+
+/// How many friends in common VRChat gives at once at most ([`Client::mutual_friends`]).
+pub const MUTUALS_PAGE: usize = 100;
 
 /// Why the account did not leave a group ([`Client::leave_group`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -610,7 +614,7 @@ impl Client {
         }
         self.group_refusal = None;
         self.authenticated().map_err(|e| Failure::of(e, false))?;
-        let family = if write { WRITES } else if path.starts_with("/file") { "files" } else { READS };
+        let family = if write { WRITES } else if path.starts_with("/file") { "files" } else if path.contains("/mutuals/") { "users" } else if path == "/auth/user" { "auth" } else { READS };
         let sent = self.request_with(family, method, format!("{BASE}{path}"), None, body, form, &REFUSED, leave);
         self.group_refusal = match &sent {
             Ok(r) if REFUSED.contains(&r.status) => Some(Refusal { status: r.status, words: refusal_words(&r.body) }),
@@ -719,6 +723,23 @@ impl Client {
         let v = self.group_read(&format!("/users/{}/groups", encode(user)))?;
         let list = v.as_array().ok_or(Failure::BadAnswer)?;
         Ok(list.iter().filter_map(parse_membership).map(|(card, _)| card).take(1000).collect())
+    }
+
+    /// `GET /users/{u}/mutuals/friends`: a page of the friends the account and `user` have in common (the friends' graph, batch 1260),
+    /// [`MUTUALS_PAGE`] at most from `offset` on. [`Failure::Forbidden`] or [`Failure::NotFound`]: that person does not share them.
+    pub fn mutual_friends(&mut self, user: &str, offset: usize) -> GroupResult<Vec<String>> {
+        if !crate::vrchat_accounts::is_user_id(user) {
+            return Err(Failure::NotFound);
+        }
+        let v = self.group_read(&format!("/users/{}/mutuals/friends?n={MUTUALS_PAGE}&offset={offset}", encode(user)))?;
+        let list = v.as_array().ok_or(Failure::BadAnswer)?;
+        // (Someone VRChat does not name is in the list under an id of zeros.)
+        Ok(list.iter().map(|f| s(f, "id")).take(MUTUALS_PAGE).collect())
+    }
+
+    /// Whether the account itself takes part in sharing friends in common: with that off in VRChat's settings, VRChat shows it nobody's.
+    pub fn shares_connections(&mut self) -> GroupResult<bool> {
+        Ok(self.group_read("/auth/user")?.get("hasSharedConnectionsOptOut").and_then(Value::as_bool) != Some(true))
     }
 
     /// `GET /users/{u}/groups`, whole: the groups `user` shows on their profile, the account's own ones when it is them (batch

@@ -65,6 +65,10 @@ pub mod kind {
     pub const FRIEND_GROUPS: &str = "friend-groups";
     pub const SEEN_GROUP: &str = "seen-group";
     pub const EXPLORE: &str = "explore";
+    /// The friends' graph (batch 1260, `friend_graph`): the friends each friend has in common with the account, by the friend's id,
+    /// or that they do not share them; and until when nothing is asked (`list`). Private to the account: it is sent to nobody.
+    pub const FRIEND_MUTUALS: &str = "friend-mutuals";
+    pub const MUTUALS_WAIT: &str = "friend-mutuals-wait";
 }
 /// The id of a record there is one of.
 pub const ONLY: &str = "list";

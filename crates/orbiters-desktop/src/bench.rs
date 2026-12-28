@@ -813,6 +813,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut warmup = 15usize;
     // Explore groups alone, 2,500 made-up groups: its 2D graph dragged, its 3D one turned, and that one still (batch 1233).
     let mut groups = false;
+    // The friends' graph alone, with this many made-up friends: turned, then still (batch 1260).
+    let mut friends = None::<usize>;
     let mut optimized = false;
     // A person's window with what they wear, at rest and moving ([`person`]).
     let mut person = false;
@@ -841,6 +843,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--warmup" => warmup = it.next().context("--warmup <n>")?.parse()?,
             "--optimized" => optimized = true,
             "--groups" => groups = true,
+            "--friends" => friends = Some(it.next().context("--friends <n>")?.parse()?),
             "--person" => person = true,
             "--appearance" => appearance = it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <theme or palette>")?,
             "--surfaces" => of_surfaces = Some(it.next().context("--surfaces <frames>:<elements>/...")?.clone()),
@@ -950,7 +953,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     ];
 
     let cases = if groups {
-        &[("groups-2d-drag", Page::Home, Background::None, false, false), ("groups-3d-turn", Page::Home, Background::None, false, false), ("groups-3d-still", Page::Home, Background::None, false, false)]
+        &[("groups-2d-drag", Page::Home, Background::None, false, false), ("groups-3d-turn", Page::Home, Background::None, false, false), ("groups-3d-still", Page::Home, Background::None, false, false), ("groups-3d-pictures-turn", Page::Home, Background::None, false, false), ("groups-3d-pictures-still", Page::Home, Background::None, false, false), ("groups-2d-pictures-drag", Page::Home, Background::None, false, false)]
+    } else if friends.is_some() {
+        &[("friends-list", Page::Home, Background::None, false, false), ("friends-turn", Page::Home, Background::None, false, false), ("friends-still", Page::Home, Background::None, false, false)]
     } else {
         cases
     };
@@ -972,7 +977,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         let sessions = controller::list_sessions(&settings.sessions_dir);
         let ctl = Controller::new(settings.clone());
         let mut snapshot = crate::screenshot::idle_snapshot(&settings, &sessions);
-        if groups {
+        if groups || friends.is_some() {
             snapshot = crate::screenshot::b1233_groups_3d::signed_in(&snapshot);
         }
         ctl.set_snapshot(snapshot.clone());
@@ -982,7 +987,11 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         let mut app = App::offline(backend);
         app.set_gpu(drawing.handles());
         app.set_page(page, 0.0);
-        if groups {
+        // Near enough for the groups' pictures: the scene of batch 1260, its wheel turned first.
+        let near = name.contains("-pictures").then_some(if name.contains("2d") { "graph-groups-flat-near" } else { "graph-groups-near" });
+        if let Some(n) = friends {
+            crate::screenshot::launcher::stand_in(&ctx, &mut app, crate::screenshot::b1260_graph::list(n));
+        } else if groups && near.is_none() {
             crate::screenshot::b1233_groups_3d::open(&ctx, &mut app, &snapshot, name != "groups-2d-drag", orbiters_core::group_explore::View::Friends, false);
         }
 
@@ -991,7 +1000,10 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         let mut tess_ms = Vec::with_capacity(frames);
         let mut gpu_ms = Vec::with_capacity(frames);
 
+        // (The graph's pictures are read, and it is in place.)
+        let warmup = if friends.is_some() || near.is_some() { warmup.max(240) } else { warmup };
         let total_iters = warmup + frames;
+        let mut rests = Duration::ZERO;
         for step in 0..total_iters {
             let t = step as f64 / 60.0;
             let mut raw = RawInput {
@@ -1001,12 +1013,22 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
                 ..Default::default()
             };
             raw.viewports.entry(ViewportId::ROOT).or_default().focused = Some(true);
-            if groups && name != "groups-3d-still" {
+            // (The list's own frames come first; what `friends-list` holds is what the graph adds to.)
+            if step == 5 && friends.is_some() && name != "friends-list" {
+                let n = friends.unwrap_or_default();
+                crate::screenshot::b1260_graph::open(&ctx, &mut app, orbiters_core::friend_graph::made_up(n, n, n / 25));
+            }
+            if let Some(scene) = near {
+                crate::screenshot::b1260_graph::stage(&ctx, &mut app, scene, &snapshot, step as u32);
+                raw.events.extend(crate::screenshot::b1260_graph::act(scene, step as u32, vec2(size[0], size[1])));
+            }
+            let pressed = if friends.is_some() || near.is_some() { 210 } else { 1 };
+            if (groups || name == "friends-turn") && !name.ends_with("-still") && step + 1 >= pressed {
                 // A drag round and round the graph's middle.
                 let a = t as f32 * 1.2;
                 let at = pos2(760.0, 500.0) + vec2(160.0 * a.cos(), 60.0 * (2.0 * a).sin());
                 raw.events.push(Event::PointerMoved(at));
-                if step == 1 {
+                if step == pressed {
                     raw.events.push(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
                 }
             }
@@ -1033,6 +1055,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             let full = ctx.run_ui(raw, |ui| app.draw(ui));
             let dt_cpu = t_frame.elapsed().as_secs_f64() * 1e3;
 
+            rests = full.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
             let (dt_tess, dt_gpu) = drawing.present(&ctx, full)?;
             let dt_total = t_frame.elapsed().as_secs_f64() * 1e3;
 
@@ -1044,6 +1067,12 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             }
         }
 
+        if groups || friends.is_some() {
+            let next = if rests > Duration::from_secs(3600) { "never".to_owned() } else { format!("in {:.2} s", rests.as_secs_f32()) }; // i18n: not shown (a developer's bench)
+            println!("{name:>20}  {}; next frame asked for: {next}", crate::perf::own::now()); // i18n: not shown (a developer's bench)
+            let who: std::collections::BTreeSet<String> = ctx.repaint_causes().iter().map(|c| format!("{}:{}", c.file.rsplit("/src/").next().unwrap_or(c.file), c.line)).collect();
+            println!("{name:>20}  asked by {}", who.into_iter().collect::<Vec<_>>().join(", ")); // i18n: not shown (a developer's bench)
+        }
         drawing.shed();
 
         let stats = |v: &mut Vec<f64>| -> (f64, f64, f64) {

@@ -156,6 +156,20 @@ pub(crate) fn reach(corners: Corners, radius: f32, limit: f32) -> f32 {
     }
 }
 
+/// How a shader cuts what it draws to the outline of a frame of now ([`crate::widgets::frame`], [`crate::surface::pane`]) of `radius`,
+/// `side` its shorter side: the shape of a corner (0 none, 1 a quarter circle, 2 the squircle of [`paint::superellipse_points`], 3
+/// cut straight, 4 a notch) and how far it reaches along each side.
+pub fn mask(radius: f32, side: f32) -> [f32; 2] {
+    let (corners, limit) = (corners(), side * 0.5);
+    match corners {
+        Corners::Rounded => [1.0, reach(corners, radius, limit)],
+        Corners::Squircle => [2.0, theme::squircle(radius).min(limit)],
+        Corners::Bevel => [3.0, reach(corners, radius, limit)],
+        Corners::Rabbet => [4.0, reach(corners, radius, limit)],
+        Corners::Sharp => [0.0; 2],
+    }
+}
+
 /// The corners of `rect` in the shape `corners`, radii as for quarter circles, clockwise from the top left. Star-shaped about
 /// its centre always, convex but for [`Corners::Rabbet`].
 pub(crate) fn outline(rect: Rect, radii: [f32; 4], corners: Corners) -> Vec<Pos2> {

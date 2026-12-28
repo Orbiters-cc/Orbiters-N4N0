@@ -2377,9 +2377,12 @@ impl App {
         if !self.windowed {
             return;
         }
+        // Full screen for a video is not where the person left the window: what it was before stays kept.
+        if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
+            return self.write_place(closing);
+        }
         #[cfg(windows)]
         {
-            let _ = ctx;
             if let Some(now) = crate::window_place::win::now(self.hwnd) {
                 self.place.follow(now);
             }

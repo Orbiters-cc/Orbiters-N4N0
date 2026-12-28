@@ -57,7 +57,7 @@ impl Stamp {
         self == other
     }
 
-    fn said(&self, user: Option<&str>) -> VerifiedFor {
+    pub(super) fn said(&self, user: Option<&str>) -> VerifiedFor {
         VerifiedFor { epoch: self.epoch, member: self.owner.member.clone(), user: user.map(str::to_string) }
     }
 }

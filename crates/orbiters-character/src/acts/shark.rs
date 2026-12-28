@@ -393,6 +393,7 @@ fn edge(t: f32) -> f32 {
     )
 }
 /// Along each: t, y.
+#[allow(clippy::approx_constant)] // 0.318 is a place on the fish, and near 1/π by chance.
 const GILLS: [[(f32, f32); 4]; 6] = [
     [(0.208, 0.014), (0.210, -0.007), (0.207, -0.063), (0.203, -0.069)],
     [(0.234, 0.002), (0.232, -0.022), (0.230, -0.065), (0.226, -0.071)],

@@ -10,7 +10,8 @@ the avatar as soon as it can be drawn, makes it sharp just after, keeps it, and 
 **In short.** One new request kind on the device link. The computer with the project packs the avatar once into one file: the
 model (about 1.4 MB), the same pictures at 256 (about 0.14 MB) and at up to 1024 (about 1.7 MB). The other one reads pieces of
 that file, shows the avatar after the first two parts and again when the third is there. With the file ready, that is computed
-at 0.23 s and 0.45 s on 100 Mbit/s. The time nobody has measured is the first reading of the Unity project.
+at 0.23 s and 0.45 s on 100 Mbit/s. The first reading of the Unity project adds 0.5 to
+1.1 s from an SSD (M, below).
 
 Every figure is marked: **M** measured, **C** computed from measured ones, **A** assumed.
 
@@ -41,6 +42,26 @@ places 0.006 of a texel at 1024, weights 0.0002. In a 900 by 1200 picture 1,248 
 
 **As built** (`orbiters_character::packed`, the same avatar, load 13, middle of nine): 3,136 KB in all, of it the model 1,359, the small
 pictures 135 and the sharp ones 1,641; packed in 125 ms, the model alone 51 ms; opened with small pictures in 9 ms, with sharp ones in 18 ms.
+
+**The first reading of a Unity project** (`character::load`, then `pack`; Apple M3, internal SSD, load 11 to 17, two cold runs each):
+
+| | Cold | Warm | Read from the disk, cold |
+|---|---|---|---|
+| Unity's database there (opened in Unity before) | **0.49 and 0.50 s** | 0.45 s | 272 MB |
+| No database (copied, never opened): every `.meta` file | **1.06 and 1.03 s** | 0.86 s | 292 MB |
+| Read before, nothing changed (the `.orb` file) | | 0.01 s | |
+
+Packing took 0.08 s more in each. The reading process needed up to 572 MB of memory.
+
+- *The project* is made up: 15,915 assets with their `.meta` files in 12 roots, a scene of 4,000 other objects (1.6 MB), a prefab, a
+  binary FBX of 26 MB (126,000 triangles in 9 meshes, 238 shapes of which 35 are used, 154 bones), 21 pictures of 2048 and 4096
+  (209 MB), 9 materials, an FX controller of 2.3 MB with 60 clips, 20 PhysBones, a 40 MB `SourceAssetDB`. The avatar came
+  out whole. The other assets' own data are holes: the reader never opens them.
+- *Cold:* every file's pages were dropped, and none of about 280,000 was left in memory (`mincore`); then 477,783 other files were
+  looked at, more than the system remembers (251,499), so the project's names were forgotten too. The bytes the process
+  itself read from the disk agree. Not proven cold: the file system's own tables, and the drive's cache.
+- *Not measured:* Windows and its virus scanner, a hard disk, models read from Unity's `Library/Artifacts`. A hard disk would take about
+  3 s with the database, and a minute or more without it (C, from 272 MB at 120 MB/s and one seek a `.meta` file).
 
 ## 1. The format
 
@@ -163,7 +184,7 @@ What comes on top:
 |---|---|---|
 | The very first 3D picture since the app started | 0.15 to 1.0 s, as today for a local avatar | M |
 | The source has read the project before but not packed it | about 0.25 s: start a process 0.1 (A), read 8 ms, pack all of it 125 ms (M) | A and M |
-| **The source has never read the project** | **seconds, perhaps 2 to 20** | **A: the largest unknown** |
+| **The source has never read the project** | **0.7 s with Unity's database, 1.3 s without** (SSD): read, pack, start a process 0.1 (A) | C from M |
 | 40 pictures instead of 8 | first +48 ms, sharp +0.6 s in all at 100 Mbit/s | C |
 | Kept here already | no link: about 0.05 s after the file is read | C |
 
@@ -177,7 +198,8 @@ answers held back to the line's rate; asked, brought, hashed and written, middle
 
 So the link is not the slow part. What makes the feature quick is packing **before** anyone asks: when a computer notices
 the worn avatar change, and it has the project, and another computer of the person is present, it packs then. Both computers
-learn of the change from VRChat by themselves. Without that, the first showing of each avatar waits for Unity's files.
+learn of the change from VRChat by themselves. Without that, the first showing of each avatar waits about a second for
+Unity's files on an SSD, and up to minutes on a hard disk that holds a project Unity never opened.
 
 ## 4. What is kept
 

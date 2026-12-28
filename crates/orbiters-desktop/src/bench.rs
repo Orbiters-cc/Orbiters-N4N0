@@ -1067,6 +1067,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         if groups || friends.is_some() {
             let next = if rests > Duration::from_secs(3600) { "never".to_owned() } else { format!("in {:.2} s", rests.as_secs_f32()) }; // i18n: not shown (a developer's bench)
             println!("{name:>20}  {}; next frame asked for: {next}", crate::perf::own::now()); // i18n: not shown (a developer's bench)
+            let who: std::collections::BTreeSet<String> = ctx.repaint_causes().iter().map(|c| format!("{}:{}", c.file.rsplit("/src/").next().unwrap_or(c.file), c.line)).collect();
+            println!("{name:>20}  asked by {}", who.into_iter().collect::<Vec<_>>().join(", ")); // i18n: not shown (a developer's bench)
         }
         drawing.shed();
 

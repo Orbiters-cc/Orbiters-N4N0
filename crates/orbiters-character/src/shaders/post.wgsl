@@ -15,38 +15,40 @@ fn vs_full(@builtin(vertex_index) i: u32) -> Q {
     o.uv = p;
     return o;
 }
-fn down(uv: vec2<f32>, first: bool) -> vec4<f32> {
+@fragment
+fn fs_bright(q: Q) -> @location(0) vec4<f32> {
     let px = 1.0 / vec2<f32>(textureDimensions(src));
     var c = vec3<f32>(0.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            var s = textureSampleLevel(src, samp, uv + vec2<f32>(f32(x), f32(y)) * px * 1.5, 0.0).rgb;
-            if (first) {
-                let l = max(s.r, max(s.g, s.b));
-                s *= smoothstep(0.95, 2.0, l) / (1.0 + l * 0.12);
-            }
-            c += s;
+            let s = textureSampleLevel(src, samp, q.uv + vec2<f32>(f32(x), f32(y)) * px * 1.5, 0.0).rgb;
+            let l = max(s.r, max(s.g, s.b));
+            c += s * (smoothstep(0.95, 2.0, l) / (1.0 + l * 0.12));
         }
     }
     return vec4<f32>(c / 9.0, 0.0);
 }
-@fragment
-fn fs_bright(q: Q) -> @location(0) vec4<f32> {
-    return down(q.uv, true);
-}
+// The mean of nine looks one and a half pixels apart, in four: each level is half the one before to the pixel (the picture's sides are
+// multiples of 32), so the four pixels of a row weigh 1, 1/2, 1/2 and 1, and one look takes two of them.
 @fragment
 fn fs_down(q: Q) -> @location(0) vec4<f32> {
-    return down(q.uv, false);
+    let o = 7.0 / 6.0 / vec2<f32>(textureDimensions(src));
+    let c = textureSampleLevel(src, samp, q.uv - o, 0.0).rgb + textureSampleLevel(src, samp, q.uv + o, 0.0).rgb
+        + textureSampleLevel(src, samp, q.uv + vec2<f32>(o.x, -o.y), 0.0).rgb + textureSampleLevel(src, samp, q.uv + vec2<f32>(-o.x, o.y), 0.0).rgb;
+    return vec4<f32>(c * 0.25, 0.0);
 }
+// The mean of nine looks a pixel apart, in four: the four pixels of a row weigh 1 - f, 1, 1 and f.
 @fragment
 fn fs_up(q: Q) -> @location(0) vec4<f32> {
     let px = 1.0 / vec2<f32>(textureDimensions(extra));
-    var c = vec3<f32>(0.0);
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            c += textureSampleLevel(extra, samp, q.uv + vec2<f32>(f32(x), f32(y)) * px, 0.0).rgb;
-        }
-    }
+    let on = q.uv / px - 0.5;
+    let f = fract(on);
+    let a = 2.0 - f;
+    let b = 1.0 + f;
+    let lo = (floor(on) - 0.5 + 1.0 / a) * px;
+    let hi = (floor(on) + 1.5 + f / b) * px;
+    let c = (textureSampleLevel(extra, samp, lo, 0.0).rgb * a.x + textureSampleLevel(extra, samp, vec2<f32>(hi.x, lo.y), 0.0).rgb * b.x) * a.y
+        + (textureSampleLevel(extra, samp, vec2<f32>(lo.x, hi.y), 0.0).rgb * a.x + textureSampleLevel(extra, samp, hi, 0.0).rgb * b.x) * b.y;
     return vec4<f32>(textureSampleLevel(src, samp, q.uv, 0.0).rgb + c / 9.0, 0.0);
 }
 
@@ -82,6 +84,12 @@ fn fs_page(q: Q) -> @location(0) vec4<f32> {
     }
     if (g.behind[0].w > 0.0) {
         light += textureSampleLevel(extra, samp, q.uv, 0.0).rgb * g.behind[0].w;
+    }
+    // Most of the picture is empty. As little light as this over the page is less than half a step of the screen's darkest values,
+    // and what the page's own light would turn into there ([`shoulder`]) only counts where it is very bright.
+    let bright = max(max(g.behind[0].rgb, g.behind[1].rgb), max(g.behind[2].rgb, g.behind[3].rgb));
+    if (a == 0.0 && g.flash.w == 0.0 && all(light < vec3<f32>(1.4e-4)) && all(bright < vec3<f32>(0.79))) {
+        return vec4<f32>(0.0);
     }
     let at = q.uv * g.size.xy;
     let off = (at - g.lens.xy) / g.lens.z * vec2<f32>(1.3, 0.9);

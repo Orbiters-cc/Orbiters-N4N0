@@ -305,7 +305,13 @@ fn a_circle_through_another_program_stops_and_is_said() {
     k.ctl.osc_routes_command(Command::KeepOn(id));
     k.ctl.osc_routes_circled(&[id]);
     let route = k.ctl.view().osc_routes.routes[0].route.clone();
-    assert!(route.on && !route.circled && route.stays_on && k.state(id).runs());
+    assert!(route.on && !route.circled && route.stays_on, "{route:?}");
+    // Its port was let go on the way: a test beside this one may have it for a moment, and the look every three seconds takes it back.
+    let runs = within(10_000, || {
+        k.ctl.osc_routes_look();
+        k.state(id).runs()
+    });
+    assert!(runs, "{:?}", k.state(id));
     let again = app(&k.dir);
     again.osc_routes.rt.locked().load();
     assert_eq!(again.osc_routes.rt.locked().ours(), [route]);

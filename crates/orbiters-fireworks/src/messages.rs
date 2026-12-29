@@ -8,7 +8,7 @@ pub const TAGS: [&str; 11] = ["en", "ja", "fr", "es", "pt-BR", "ko", "pl", "zh-H
 pub fn message(tag: &str) -> Message {
     let (word, lines) = match tag {
         "ja" => ("ありがとう", ["N4N0を使ってくれて\u{200b}ありがとう！", "2027年も、\u{200b}私が共有している\u{200b}ツールも、\u{200b}たくさん\u{200b}楽しんで\u{200b}もらえたら\u{200b}うれしいです\u{a0}<3", "あなたにとって\u{200b}最高の一年に\u{200b}なりますように\u{a0}:D"]),
-        "fr" => ("Merci", ["Merci d'utiliser N4N0\u{a0}!", "Profites bien de 2027 et de tous les ptits outils que je share\u{a0}<3", "Bonne année et plein de bonnes choses pour l'année à venir\u{a0}:D"]),
+        "fr" => ("Merci", ["Merci d'utiliser N4N0\u{a0}!", "Profite bien de 2027 et de tous les ptits outils que je share\u{a0}<3", "Bonne année et plein de bonnes choses pour l'année à venir\u{a0}:D"]),
         "es" => ("Gracias", ["¡Gracias por usar N4N0!", "Espero que disfrutes mucho de 2027 y de todas las herramientas que comparto\u{a0}<3", "Te deseo lo mejor para este nuevo año\u{a0}:D"]),
         "pt-BR" => ("Valeu", ["Valeu por usar o N4N0!", "Espero que você curta muito 2027 e todas as ferramentas que eu compartilho\u{a0}<3", "Te desejo tudo de melhor neste novo ano\u{a0}:D"]),
         "ko" => ("고마워요", ["N4N0를 사용해 줘서 고마워요!", "2027년도, 제가 나누는 모든 도구들도 즐겁게 누려 주길 바라요\u{a0}<3", "다가오는 한 해에 좋은 일만 가득하길 바랄게요\u{a0}:D"]),

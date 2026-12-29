@@ -3031,7 +3031,11 @@ pub(crate) mod tests {
                 assert!(in_step(&service, &window) && in_step(&service, &overlay), "round {round}");
             }
         }
-        assert!(in_step(&service, &window) && in_step(&service, &overlay));
+        // A state seen only here, and back: "in step" must not be an earlier A with a B still on its way.
+        for frames in [201, 200] {
+            ctl.update(|s| s.capture.stats.get_or_insert_with(Default::default).frames = frames);
+            assert!(in_step(&service, &window) && in_step(&service, &overlay));
+        }
         assert_eq!(whole(&window.snapshot()), whole(&a), "back on A, whole");
         assert_ne!(window.snapshot().settings.walk_boost.strength, 0.9);
     }

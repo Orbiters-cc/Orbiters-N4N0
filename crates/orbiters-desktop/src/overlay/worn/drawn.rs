@@ -187,6 +187,8 @@ struct Board {
     slots: Vec<Slot>,
     /// Which one shows.
     shown: Option<usize>,
+    /// Or this one, of the size before, until there is one of the new size: there may be none free for a moment, and it is not to vanish for that.
+    last: Option<Slot>,
     /// Of another size than now: until SteamVR is done with them.
     old: Vec<Slot>,
     size: [u32; 2],
@@ -205,7 +207,7 @@ impl Board {
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, order);
         let _ = overlay.set_alpha(handle, 0.0);
-        Ok(Self { handle, slots: vec![], shown: None, old: vec![], size: [0; 2], roomy: None, up: false, alpha: 0.0, wide: 0.0 })
+        Ok(Self { handle, slots: vec![], shown: None, last: None, old: vec![], size: [0; 2], roomy: None, up: false, alpha: 0.0, wide: 0.0 })
     }
 
     /// How large each eye's picture is made, for one that needs `need`: as it was while that does, so that nothing is made anew with every breath.
@@ -223,10 +225,26 @@ impl Board {
         self.size = size;
         self.roomy = None;
         if let Some(k) = self.shown.take() {
-            self.slots[k].left = Some((None, now));
+            self.last = Some(self.slots.swap_remove(k));
         }
         self.old.append(&mut self.slots);
         size
+    }
+
+    /// There is a picture of it to be seen.
+    fn shows(&self) -> bool {
+        self.shown.is_some() || self.last.is_some()
+    }
+
+    /// SteamVR has something else now, or nothing.
+    fn leave(&mut self, frame: Option<u32>, now: Instant) {
+        if let Some(k) = self.shown.take() {
+            self.slots[k].left = Some((frame, now));
+        }
+        if let Some(mut last) = self.last.take() {
+            last.left = Some((frame, now));
+            self.old.push(last);
+        }
     }
 
     /// One SteamVR is done with. None while it reads them all: it stands still, and so does what it shows.
@@ -235,7 +253,7 @@ impl Board {
         if let Some(k) = (0..self.slots.len()).find(|k| self.shown != Some(*k) && done(&self.slots[*k])) {
             return Ok(Some(k));
         }
-        if self.slots.len() + self.old.len() > FRAMES_KEPT as usize + 1 {
+        if self.slots.len() + self.old.len() + usize::from(self.last.is_some()) > FRAMES_KEPT as usize + 1 {
             return Ok(None);
         }
         let (picture, face) = side.fresh_of(device, [2 * self.size[0], self.size[1]])?;
@@ -248,7 +266,7 @@ impl Board {
     fn tidy(&mut self, frame: Option<u32>, now: Instant) -> bool {
         let had = self.slots.len() + self.old.len();
         self.old.retain(|s| !s.done(frame, now));
-        if self.shown.is_none() && self.slots.iter().all(|s| s.left.is_none_or(|(_, at)| now.duration_since(at) > EMPTY_FOR)) {
+        if !self.shows() && self.slots.iter().all(|s| s.left.is_none_or(|(_, at)| now.duration_since(at) > EMPTY_FOR)) {
             self.slots.clear();
             self.size = [0; 2];
         }
@@ -257,9 +275,8 @@ impl Board {
 
     fn show(&mut self, overlay: &vr::Overlay, k: usize, side: &mut OverlaySide, frame: Option<u32>, now: Instant) -> Result<(), i32> {
         side.give(overlay, self.handle, &self.slots[k].face)?;
-        if let Some(before) = self.shown.replace(k) {
-            self.slots[before].left = Some((frame, now));
-        }
+        self.leave(frame, now);
+        self.shown = Some(k);
         self.slots[k].left = None;
         Ok(())
     }
@@ -277,7 +294,7 @@ impl Board {
             self.alpha = alpha;
             let _ = overlay.set_alpha(self.handle, alpha);
         }
-        let up = alpha > 0.0 && self.shown.is_some();
+        let up = alpha > 0.0 && self.shows();
         if up != self.up {
             self.up = up;
             let _ = if up { overlay.show(self.handle) } else { overlay.hide(self.handle) };
@@ -285,7 +302,7 @@ impl Board {
     }
 
     fn bytes(&self) -> u64 {
-        self.slots.iter().chain(&self.old).map(|s| u64::from(s.picture.width()) * u64::from(s.picture.height()) * 4).sum()
+        self.slots.iter().chain(&self.old).chain(&self.last).map(|s| u64::from(s.picture.width()) * u64::from(s.picture.height()) * 4).sum()
     }
 }
 
@@ -481,6 +498,7 @@ impl Running {
         for b in &mut self.boards {
             b.slots.clear();
             b.old.clear();
+            b.last = None;
         }
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         self.overlay_side.flush();
@@ -676,10 +694,7 @@ impl Running {
 
     /// Nothing of it is in view: what its board showed is not seen again. (Not so where only every picture is SteamVR's still: the last one stays.)
     fn unseen(&mut self, board: usize, now: Instant) -> Option<Placed> {
-        let b = &mut self.boards[board];
-        if let Some(k) = b.shown.take() {
-            b.slots[k].left = Some((self.frame, now));
-        }
+        self.boards[board].leave(self.frame, now);
         None
     }
 
@@ -694,12 +709,28 @@ impl Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay::floating::screen::stand_in::ONE_TEST;
     use orbiters_character::made_up::{character, Build};
     use orbiters_openvr::compositor::Eye as Side;
     use orbiters_openvr::stand_in;
 
-    /// The stand-in of SteamVR is the process's own: one test at a time looks at it.
-    static ONE: Mutex<()> = Mutex::new(());
+    /// The stand-in of SteamVR is the process's own, its headset and controllers with it: one test at a time moves them, the menus' too (under a
+    /// lock of its own a test here looked straight ahead once one of the menus had put the headset back: 2026-12-29). The next one finds them as
+    /// they were.
+    struct Alone {
+        was: [orbiters_openvr::Matrix34; 3],
+        _one: std::sync::MutexGuard<'static, ()>,
+    }
+    fn alone() -> Alone {
+        let one = ONE_TEST.locked();
+        Alone { was: *stand_in::controls().poses.locked(), _one: one }
+    }
+    impl Drop for Alone {
+        fn drop(&mut self) {
+            *stand_in::controls().poses.locked() = self.was;
+            stand_in::controls().game_hz.store(0, Ordering::Relaxed);
+        }
+    }
 
     fn made_up() -> Load {
         Box::new(|_| Ok((Arc::new(character(Build::DIGITIGRADE)), vec![])))
@@ -764,7 +795,7 @@ mod tests {
     /// each eye. And they see it only where they look at it.
     #[test]
     fn each_eye_s_picture_is_where_the_body_is() {
-        let _one = ONE.locked();
+        let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
         let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
         let shared = Shared::default();
@@ -773,11 +804,17 @@ mod tests {
         let mut it = it.unwrap();
         let (devices, headset) = (seen::devices(&client), headset(&client));
         assert_eq!(devices.len(), 3);
-        for _ in 0..60 {
+        for turn in 0..60 {
+            it.picture(&link, &devices, Default::default(), &headset, true, true).unwrap();
+            assert!(turn == 0 || it.boards.iter().all(Board::shows), "picture {turn}: it vanished");
+        }
+        // (Far more often than SteamVR lets go of them: the last one stays. One of a new size may have to wait for that.)
+        while it.boards[BODY].shown.is_none() || it.boards[GLASS].shown.is_none() {
+            assert!(it.boards.iter().all(Board::shows), "it vanished");
+            std::thread::sleep(Duration::from_millis(5));
             it.picture(&link, &devices, Default::default(), &headset, true, true).unwrap();
         }
-        // (Far more often than SteamVR lets go of them: the last one stays.)
-        let shows = Shows::of(&it, &headset).unwrap();
+        let shows = Shows::of(&it, &headset).expect("looking down they see their body");
         keep("vr-body-down.png", &shows.pixels, [2 * shows.size[0], shows.size[1]]);
         let (skel, rig) = (it.wearer.skeleton(), it.rig.clone());
         let hips = skel.world_pos(rig.hips);
@@ -810,7 +847,7 @@ mod tests {
     /// little. Once the mirror is closed and nothing of the body is in view, it holds none of it.
     #[test]
     fn it_holds_little_however_they_look_about() {
-        let _one = ONE.locked();
+        let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
         let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
         stand(65.0);
@@ -826,7 +863,7 @@ mod tests {
             while since.elapsed().as_secs_f32() < seconds {
                 stand(down + 12.0 * (since.elapsed().as_secs_f32() * 5.0).sin());
                 it.picture(&link, &devices, Default::default(), &headset, true, mirror).unwrap();
-                assert!(!mirror || since.elapsed().as_secs_f32() < 0.2 || it.boards[GLASS].shown.is_some(), "no mirror, looking {down} down");
+                assert!(!mirror || since.elapsed().as_secs_f32() < 0.2 || it.boards[GLASS].shows(), "no mirror, looking {down} down, after {:?}", since.elapsed());
                 most = most.max(it.worn.sheet_bytes() + it.boards.iter().map(Board::bytes).sum::<u64>());
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -851,7 +888,7 @@ mod tests {
     /// The thread: it comes, stands still while the headset lies on the desk, and is gone with all it holds once it is told to end.
     #[test]
     fn it_comes_and_goes() {
-        let _one = ONE.locked();
+        let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
         stand(65.0);
         let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load: made_up(), how: How::default(), key: "test.two".into() });

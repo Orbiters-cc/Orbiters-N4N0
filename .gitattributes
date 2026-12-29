@@ -4,3 +4,4 @@
 *.qoi binary
 *.onnx binary
 *.sh text eol=lf
+scripts/git/pre-push text eol=lf

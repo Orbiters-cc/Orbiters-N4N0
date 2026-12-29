@@ -9,7 +9,7 @@ use orbiters_character::made_up::{character, Build};
 use orbiters_core::appearance::{AppearanceSettings, Background, WindowTheme};
 use std::sync::Arc;
 
-const SCENES: [&str; 18] = [
+const SCENES: [&str; 19] = [
     "b1252-figure-glass",
     "b1252-figure-light",
     "b1252-figure-warm",
@@ -30,6 +30,8 @@ const SCENES: [&str; 18] = [
     "b1252-figure-own-model",
     "b1252-figure-own-model-retro",
     "b1252-figure-own-blank",
+    // The gallery where nothing moves, and says why.
+    "b1252-figure-gallery-still",
 ];
 
 /// A cat's face, as a person would draw it.
@@ -171,6 +173,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     for name in SCENES {
         let mut snapshot = home.clone();
         snapshot.settings.appearance = look(name, snapshot.settings.appearance.clone());
+        snapshot.settings.reduce_motion |= name.ends_with("-still");
         // (Until it stands there, and a moment more.)
         scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: if name.contains("gallery") { 640 } else if name.contains("-own-") { 780 } else { 480 }, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }

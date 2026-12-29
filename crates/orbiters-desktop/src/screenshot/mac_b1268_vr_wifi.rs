@@ -71,6 +71,15 @@ fn vr(part: &str) -> MacVr {
     }
 }
 
+/// `base` with the made-up Home of "mac-b1268-settings-home-on".
+#[cfg(target_os = "macos")]
+pub(super) fn home(mut base: crate::state::Snapshot) -> crate::state::Snapshot {
+    *base.launcher = super::launcher::data("launcher-where");
+    base.launcher.vr = vr("settings-home-on");
+    (base.settings.launch.mac_vr, base.settings.launch.mac_vr_lobby, base.settings.launch.mac_vr_link) = (true, true, Some(Link::Wifi));
+    base
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     if !cfg!(target_os = "macos") {
         return;

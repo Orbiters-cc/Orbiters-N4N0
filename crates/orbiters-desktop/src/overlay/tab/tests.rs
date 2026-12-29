@@ -214,7 +214,7 @@ fn another_page_of_the_window_opens_on_the_desktop() {
 #[test]
 fn the_dashboard_offers_no_file_dialog() {
     assert!(!crate::pages::in_dashboard());
-    assert!(crate::pages::on_dashboard(crate::pages::in_dashboard));
+    assert!(crate::pages::on_dashboard(false, crate::pages::in_dashboard));
     assert!(!crate::pages::in_dashboard(), "only while the tab draws");
 }
 
@@ -255,4 +255,30 @@ fn a_background_that_could_not_be_made_is_asked_for_again_later() {
     assert!(backdrop.coming.is_none(), "not again at once");
     backdrop.want(&snap, failed + RETRY);
     assert!(backdrop.coming.is_some(), "asked for again once its time has gone by");
+}
+
+/// The owner's order in the headset: Play comes first, whole and without scrolling, its options beside its heading, then Where. The window, and SteamVR's tab with it, keeps
+/// Where above Play.
+#[cfg(target_os = "macos")]
+#[test]
+fn play_is_first_in_the_headset_alone() {
+    for in_headset in [true, false] {
+        let mut run = Run::new();
+        run.snap = Arc::new(crate::screenshot::headset_home());
+        if in_headset {
+            run.tab = Tab::in_headset();
+        }
+        run.settle();
+        let at = |label: &str| widgets::control(&run.ctx, label).map(|(r, _)| r);
+        let options = at("Options");
+        let (play, home) = (at("Play in VR"), at("Home world"));
+        if in_headset {
+            let (options, play, home) = (options.unwrap(), play.unwrap(), home.unwrap());
+            assert!(options.bottom() <= play.top() + 4.0 && play.bottom() < home.top(), "{options:?} {play:?} {home:?}");
+            assert!(play.top() > 0.0 && play.bottom() <= SIZE.y, "whole: {play:?}");
+        } else {
+            let home = home.unwrap();
+            assert!(play.is_none_or(|play| home.bottom() < play.top()), "{home:?} {play:?}");
+        }
+    }
 }

@@ -306,10 +306,10 @@ impl Tab {
         let tokens = look::Tokens::of(&crate::appearance::look(&snap.settings.appearance));
         let ground = self.backdrop.ground;
         let tokens = ground.map_or(tokens, |g| tokens.over(g));
-        let Self { home, friend_world, toasts, visit, entered, .. } = self;
+        let Self { home, friend_world, toasts, visit, entered, in_headset, .. } = self;
         let go = theme::in_tokens(&tokens, || {
             theme::with_background(ground.is_some(), || {
-                pages::on_dashboard(|| {
+                pages::on_dashboard(*in_headset, || {
                     let mut cx = pages::Cx { ctl, snap, toasts: &mut *toasts, entered: *entered, visit: *visit, windowed: false, gpu: None, top: TOP, go: None };
                     if let Some(world) = friend_world {
                         if world.show(ui, &mut cx, home.launcher_mut()) {

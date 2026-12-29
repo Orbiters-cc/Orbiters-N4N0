@@ -1136,7 +1136,27 @@ fn showing(play: PlayState) -> bool {
 // ---------------------------------------------------------------------------------------------------------------------
 // Drawing.
 
-/// Where, as block `index` of Home, above the Play buttons; then the Play heading. Nothing while VRChat runs on the
+/// The Play heading at `left`, its line's middle at `y`, and VRChat's launch options beside it, where VRChat is started through Steam (batch 1129 E1). A Mac's engine takes
+/// none of them: its own are the headset's.
+fn play_heading(ui: &mut Ui, cx: &Cx, state: &mut State, left: f32, y: f32) {
+    let head = widgets::text(ui.painter(), pos2(left, y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr_ctx("launch", "Play")), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
+    if orbiters_core::vrchat_launch::VR_HERE || cx.snap.launcher.vr.offers_quality(&cx.snap.settings.launch) {
+        super::options::button(ui, cx, state, head.right() + 12.0, y);
+    }
+}
+
+/// The Play heading as a block of its own, where the Play buttons stand above Where ([`crate::pages::in_headset`]): as [`row`] has it, whenever that shows, which is settled
+/// here for the buttons drawn before it.
+pub fn play_head(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
+    let offered = super::states::profiles(&state.data, state.added_profile);
+    let next = super::states::next_here(&offered, state.chosen_profile);
+    state.places.showing = state.shown() && showing(super::states::play_here(&state.data, &offered, next));
+    if state.places.showing {
+        super::super::block(ui, cx, index, PLAY_HEAD_H, |ui, rect| play_heading(ui, cx, state, rect.left(), rect.center().y));
+    }
+}
+
+/// Where, as block `index` of Home, above the Play buttons; then the Play heading (not where Play is first: [`play_head`]). Nothing while VRChat runs on the
 /// profile chosen (the Play part says so, and an invite's card offers Join there), nor while nothing can be started.
 pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     state.places.showing = false;
@@ -1209,7 +1229,8 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     // The instance chosen is closed, not known or cannot be asked about: what can be had instead, at the line's end.
     let offer_new = state.places.notice.is_none() && super::previous::alternatives(&state.places);
     let mut take_new = false;
-    let height = HEAD_H + HEAD_GAP + card_h + if hint.is_some() { HINT_H + 4.0 } else { 0.0 } + PLAY_HEAD_GAP + PLAY_HEAD_H;
+    let play_first = super::super::in_headset();
+    let height = HEAD_H + HEAD_GAP + card_h + if hint.is_some() { HINT_H + 4.0 } else { 0.0 } + if play_first { 0.0 } else { PLAY_HEAD_GAP + PLAY_HEAD_H };
     super::super::block(ui, cx, index, height, |ui, rect| {
         // The heading: Where, and what is chosen.
         let p = ui.painter().clone();
@@ -1295,11 +1316,8 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
             }
         }
         // The Play heading, under the row, over the buttons.
-        let py = rect.bottom() - PLAY_HEAD_H * 0.5 - 2.0;
-        let play_r = widgets::text(&p, pos2(rect.left(), py), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr_ctx("launch", "Play")), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
-        // VRChat's launch options, beside it, where VRChat is started through Steam (batch 1129 E1). A Mac's engine takes none of them: its own are the headset's.
-        if orbiters_core::vrchat_launch::VR_HERE || cx.snap.launcher.vr.offers_quality(&cx.snap.settings.launch) {
-            super::options::button(ui, cx, state, play_r.right() + 12.0, py);
+        if !play_first {
+            play_heading(ui, cx, state, rect.left(), rect.bottom() - PLAY_HEAD_H * 0.5 - 2.0);
         }
     });
     if sign_in {

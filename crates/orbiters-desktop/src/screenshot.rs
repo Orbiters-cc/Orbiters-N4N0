@@ -5492,6 +5492,12 @@ fn with_account(base: &Snapshot, state: crate::state::AccountState, error: Optio
     s
 }
 
+/// Home as a Mac's headset has it without a game, all of it made up (`--headset-overlay-run`, and the tests of its order).
+#[cfg(target_os = "macos")]
+pub(crate) fn headset_home() -> Snapshot {
+    mac_b1268_vr_wifi::home(idle_snapshot(&Settings::default(), &[]))
+}
+
 pub(crate) fn idle_snapshot(settings: &Settings, sessions: &[orbiters_core::bundle::SessionSummary]) -> Snapshot {
     let mut s = Snapshot::new(settings.clone());
     s.account.state = crate::state::AccountState::SignedIn { username: "Orbit".into() };

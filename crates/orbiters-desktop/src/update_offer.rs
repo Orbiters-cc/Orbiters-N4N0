@@ -110,7 +110,7 @@ const STEPS: f32 = 20.0;
 pub fn in_the_menus(snap: &Snapshot, pending: Option<&PendingUpdate>, armed: bool) -> Option<Offer> {
     let Some((kind, version)) = now(&snap.update, pending) else {
         let version = snap.update.download_failed.as_ref().filter(|_| matches!(snap.update.state, UpdateState::Failed { .. } | UpdateState::Checking))?;
-        let tip = tr!("Version {version} could not be downloaded: Settings, About in the window looks again", version = version);
+        let tip = tr!("Version {version} was not downloaded: see Settings, About", version = version);
         return Some(Offer { kind: Kind::DownloadFailed, label: tr_ctx("update button", "Update failed"), tip, fraction: None });
     };
     let (mut label, mut tip) = shared(snap, kind, version);
@@ -123,7 +123,11 @@ pub fn in_the_menus(snap: &Snapshot, pending: Option<&PendingUpdate>, armed: boo
         }
         // (Shorter than the window's where a language needs it: the tiles are narrow.)
         Kind::Restarting => label = tr_ctx("update button", "Updating…"),
-        Kind::SetupBlocked => label = tr("Update blocked"),
+        Kind::SetupBlocked => {
+            label = tr("Update blocked");
+            tip = tr!("Windows blocked version {version}: see Settings, About", version = version);
+        }
+        Kind::Waiting => tip = tr!("Version {version} installs once {work} ends", version = version, work = tr(snap.busy_with().unwrap_or(mark("the running work")))),
         Kind::Ready => {
             if armed {
                 label = tr("Update now?");

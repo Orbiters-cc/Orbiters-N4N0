@@ -5,6 +5,8 @@
   "Stand straight, line up with your avatar, then pull both triggers.": "站直，与你的虚拟形象对齐，然后同时扣下两个扳机。",
   "Update blocked": "更新被阻止",
   "Update now?": "现在更新？",
-  "Version {version} could not be downloaded: Settings, About in the window looks again": "版本 {version} 下载失败：窗口中的设置 › 关于可重新检查",
-  "Version {version}: N4N0 closes and is back here in a few seconds": "版本 {version}：N4N0 会关闭，几秒后回到这里"
+  "Version {version} installs once {work} ends": "版本 {version} 将在{work}结束后安装",
+  "Version {version} was not downloaded: see Settings, About": "版本 {version} 下载失败：请看设置 › 关于",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "版本 {version}：N4N0 会关闭，几秒后回到这里",
+  "Windows blocked version {version}: see Settings, About": "Windows 阻止了版本 {version}：请看设置 › 关于"
 }

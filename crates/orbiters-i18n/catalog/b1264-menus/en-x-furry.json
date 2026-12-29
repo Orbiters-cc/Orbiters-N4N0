@@ -5,6 +5,8 @@
   "Stand straight, line up with your avatar, then pull both triggers.": "Stand tall, line up with your fursona, then squeeze both triggers.",
   "Update blocked": "Blocked, oof",
   "Update now?": "Now, fren?",
-  "Version {version} could not be downloaded: Settings, About in the window looks again": "Version {version} could not be fetched: Settings, About in the window sniffs again",
-  "Version {version}: N4N0 closes and is back here in a few seconds": "Version {version}: N4N0 hops out and pops back here in a few seconds"
+  "Version {version} installs once {work} ends": "Version {version} installs once {work} wraps up",
+  "Version {version} was not downloaded: see Settings, About": "Version {version} was not fetched: sniff Settings, About",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "Version {version}: N4N0 hops out and pops back here in a few seconds",
+  "Windows blocked version {version}: see Settings, About": "Windows blocked version {version}: sniff Settings, About"
 }

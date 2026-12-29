@@ -5,6 +5,8 @@
   "Stand straight, line up with your avatar, then pull both triggers.": "똑바로 서서 아바타에 몸을 맞춘 다음 양쪽 트리거를 당기세요.",
   "Update blocked": "업데이트 차단됨",
   "Update now?": "지금 업데이트?",
-  "Version {version} could not be downloaded: Settings, About in the window looks again": "{version} 버전을 내려받지 못했어요. 창의 설정, 정보에서 다시 확인할 수 있어요",
-  "Version {version}: N4N0 closes and is back here in a few seconds": "{version} 버전: N4N0가 닫혔다가 몇 초 뒤 여기로 돌아와요"
+  "Version {version} installs once {work} ends": "{version} 버전은 {work}이(가) 끝나면 설치돼요",
+  "Version {version} was not downloaded: see Settings, About": "{version} 버전을 내려받지 못했어요. 설정, 정보를 확인하세요",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "{version} 버전: N4N0가 닫혔다가 몇 초 뒤 여기로 돌아와요",
+  "Windows blocked version {version}: see Settings, About": "Windows가 {version} 버전을 차단했어요. 설정, 정보를 확인하세요"
 }

@@ -5,7 +5,9 @@
   "Stand straight, line up with your avatar, then pull both triggers.": "Встань прямо, совместись с аватаром и нажми оба курка.",
   "Update blocked": "Заблокировано",
   "Update now?": "Обновить?",
-  "Version {version} could not be downloaded: Settings, About in the window looks again": "Не удалось скачать версию {version}: Настройки, Информация в окне ищет снова",
+  "Version {version} installs once {work} ends": "Версия {version} установится, когда закончится {work}",
+  "Version {version} was not downloaded: see Settings, About": "Версия {version} не скачана: см. Настройки, Информация",
   "Version {version}: N4N0 closes and is back here in a few seconds": "Версия {version}: N4N0 закроется и вернётся сюда через несколько секунд",
+  "Windows blocked version {version}: see Settings, About": "Windows заблокировал версию {version}: см. Настройки, Информация",
   "update button\u0004Update failed": "Не скачано"
 }

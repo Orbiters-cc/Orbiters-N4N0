@@ -5,7 +5,9 @@
   "Stand straight, line up with your avatar, then pull both triggers.": "Tiens-toi droit, aligne-toi sur ton avatar, puis appuie sur les deux gâchettes.",
   "Update blocked": "MAJ bloquée",
   "Update now?": "Mettre à jour ?",
-  "Version {version} could not be downloaded: Settings, About in the window looks again": "La version {version} n’a pas été téléchargée : Paramètres, À propos dans la fenêtre relance la recherche",
+  "Version {version} installs once {work} ends": "La version {version} s’installe dès que {work} se termine",
+  "Version {version} was not downloaded: see Settings, About": "La version {version} n’a pas été téléchargée : voir Paramètres, À propos",
   "Version {version}: N4N0 closes and is back here in a few seconds": "Version {version} : N4N0 se ferme et revient ici en quelques secondes",
+  "Windows blocked version {version}: see Settings, About": "Windows a bloqué la version {version} : voir Paramètres, À propos",
   "update button\u0004Update failed": "MAJ échouée"
 }

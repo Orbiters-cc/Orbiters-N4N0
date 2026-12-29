@@ -3373,7 +3373,7 @@ fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
     let controls = vr::stand_in::controls();
     let up = || -> Vec<String> { controls.overlays().into_iter().filter(|(key, shown, _)| *shown && key.starts_with(KEY)).map(|(key, ..)| key).collect() };
     turn(&mut orbit, &alone, Some(worn), false);
-    // The Quick Menu again and again, no wheel between, whatever page it was left on: each time it comes with All tools and stays.
+    // The Quick Menu again and again, no wheel between, whatever page it was left on: each time it comes with Home and stays.
     for (time, (snap, in_game)) in [(&alone, false), (&alone, false), (&loading, true), (&loading, true), (&alone, false)].into_iter().enumerate() {
         orbit.buttons.open = Open::QuickMenu(time % 2);
         let until = Instant::now() + Duration::from_secs(20);
@@ -3384,7 +3384,7 @@ fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
             std::thread::sleep(Duration::from_millis(5));
         }
         (0..20).for_each(|_| drop(turn(&mut orbit, snap, Some(worn), in_game)));
-        assert!(orbit.buttons.open() == Open::QuickMenu(time % 2) && orbit.panels.facts.sheet == Some(super::super::panels::Sheet::All), "opening {time}");
+        assert!(orbit.buttons.open() == Open::QuickMenu(time % 2) && orbit.panels.facts.sheet == Some(super::super::panels::Sheet::Launcher), "opening {time}");
         orbit.panels.open_sheet(super::super::panels::Sheet::Pictures, "Media", snap);
         turn(&mut orbit, snap, Some(worn), in_game);
         orbit.buttons.open = Open::Closed;
@@ -3403,7 +3403,7 @@ fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
             turn(&mut orbit, snap, Some(worn), in_game);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(orbit.panels.sheet_open(), matches!(open, Open::QuickMenu(_)), "All tools is there with the Quick Menu");
+        assert_eq!(orbit.panels.sheet_open(), matches!(open, Open::QuickMenu(_)), "Home is there with the Quick Menu");
         // The mirror is asked for once, and the menu it was asked from stays.
         orbit.panels.before_picked.push(Pick::Mirror);
         assert_eq!(turn(&mut orbit, snap, Some(worn), in_game).asks, [Ask::Mirror(true)]);

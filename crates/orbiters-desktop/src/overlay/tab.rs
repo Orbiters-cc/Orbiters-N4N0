@@ -143,6 +143,11 @@ impl Keyboard {
         true
     }
 
+    /// The field gives the keyboard up at the next frame: ours was put away.
+    pub fn let_go(&mut self) {
+        self.give_up = true;
+    }
+
     /// Before a frame: the focus is taken from the field when SteamVR closed its keyboard.
     pub fn before_frame(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.give_up) {
@@ -174,8 +179,10 @@ fn mood(snap: &Snapshot) -> Mood {
 
 /// The window's background behind the tab's Home: one still picture of it, made on a thread of its own when the tab shows
 /// and its look changed (and once settled), then kept. Until it is there, and when no GPU could make it, the page's ink.
-#[derive(Default)]
 struct Backdrop {
+    /// Its pixels, and how many a point: those of what it lies behind.
+    px: [u32; 2],
+    ppp: f32,
     /// The look of the picture painted, or being made.
     made: Option<Look>,
     /// The look seen last, and since when.
@@ -192,6 +199,10 @@ struct Backdrop {
 const RETRY: Duration = Duration::from_secs(5);
 
 impl Backdrop {
+    fn of(px: [u32; 2], ppp: f32) -> Self {
+        Self { px, ppp, made: None, seen: None, coming: None, ground: None, failed_at: None }
+    }
+
     /// Starts the picture for `snap`'s look when it changed and settled.
     fn want(&mut self, snap: &Snapshot, now: Instant) {
         let look = (snap.settings.appearance.clone(), mood(snap));
@@ -205,8 +216,9 @@ impl Backdrop {
         }
         let (to, from) = mpsc::channel();
         let (appearance, mood) = look.clone();
+        let (px, ppp) = (self.px, self.ppp);
         let made = std::thread::Builder::new().name("dashboard background".into()).spawn(move || { // i18n: not shown (a thread's name)
-            let _ = to.send(crate::ground_helper::still(&appearance, mood, PX, PPP));
+            let _ = to.send(crate::ground_helper::still(&appearance, mood, px, ppp));
         });
         if made.is_ok() {
             self.coming = Some(from);
@@ -257,11 +269,17 @@ pub struct Tab {
 
 impl Default for Tab {
     fn default() -> Self {
-        Self { home: home::State::in_dashboard(), friend_world: None, toasts: toast::Toasts::default(), keyboard: Keyboard::default(), backdrop: Backdrop::default(), visit: 0, entered: 0.0, shown: false }
+        Self::of(PX, PPP)
     }
 }
 
 impl Tab {
+    /// Home painted on `px` pixels, `ppp` of them a point: the dashboard's ([`Tab::default`]), or the first page of our own Quick Menu
+    /// (`super::orbit::launcher`).
+    pub fn of(px: [u32; 2], ppp: f32) -> Self {
+        Self { home: home::State::in_dashboard(), friend_world: None, toasts: toast::Toasts::default(), keyboard: Keyboard::default(), backdrop: Backdrop::of(px, ppp), visit: 0, entered: 0.0, shown: false }
+    }
+
     /// Home in the tab (the screenshots and tests stage it).
     pub fn home_mut(&mut self) -> &mut home::State {
         &mut self.home
@@ -271,7 +289,7 @@ impl Tab {
     pub fn evict(&mut self) {
         self.home = home::State::in_dashboard();
         self.friend_world = None;
-        self.backdrop = Backdrop::default();
+        self.backdrop = Backdrop::of(self.backdrop.px, self.backdrop.ppp);
         self.shown = false;
     }
 

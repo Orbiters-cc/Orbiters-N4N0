@@ -1,0 +1,2 @@
+# Batch 1291: Home as the first page of our own Quick Menu, and walking with VRChat's stick outside it.
+crates/orbiters-desktop/src/overlay/orbit/launcher.rs

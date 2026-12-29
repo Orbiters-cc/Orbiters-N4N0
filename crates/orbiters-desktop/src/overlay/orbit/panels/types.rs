@@ -53,6 +53,8 @@ pub enum Make {
 /// What pressing something does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    /// Home, our own Quick Menu's first page.
+    Launcher,
     /// On our own wheel, or under our own Quick Menu, before VRChat has an instance.
     Before(crate::overlay::orbit::before::Pick),
     /// One of a 3D picture's buttons on its tile (its place in the gallery).
@@ -424,6 +426,8 @@ pub enum Sheet {
     Problem,
     /// What a menu does as it closes, from Appearance on the sheet of settings (batch 1235).
     Closing,
+    /// Home, the launcher: our own Quick Menu's first page before VRChat (batch 1291).
+    Launcher,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -860,6 +864,8 @@ pub struct Facts {
     pub opened_view: Option<OpenedView>,
     /// The closing effects' page.
     pub closing: ClosingFacts,
+    /// Home's picture, on our own Quick Menu's first page.
+    pub launcher: Option<TextureId>,
     /// The gallery's tiles whose 3D is being made (how far) or waits to be (none): on a screen a press opens one, and it turns there once it is made (batch 1222).
     pub recent_making: Vec<(usize, Option<f32>)>,
     /// Those of them that wait for the end of VR.

@@ -118,6 +118,14 @@ fn drag(ui: &mut Ui, cx: &Cx) {
     let space = cx.snap.steamvr.space.now(cx.snap.steamvr.running && cx.snap.steamvr.overlay);
     let on = cx.snap.settings.vr_space.drag;
     section(ui, cx, 2, icons::HAND_GRABBING, tr("Move your space"), None, |ui| {
+        let (name, what) = vr_space::walk_words();
+        widgets::field(ui, name, Some(what), 48.0, |ui| {
+            let mut walk = cx.snap.settings.vr_space.walk;
+            if widgets::toggle(ui, "home-vr-walk", &mut walk) {
+                cx.ctl.patch_settings(serde_json::json!({ "vr_space": { "walk": walk } }));
+            }
+        });
+        widgets::separator(ui);
         let (name, what) = vr_space::drag_words();
         widgets::field(ui, name, Some(what), 48.0, |ui| {
             let mut now = on;

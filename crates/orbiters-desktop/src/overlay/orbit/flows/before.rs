@@ -23,7 +23,7 @@ fn own_turn(p: &mut Person, open: Open, worn: Worn, page: Page) {
     p.panels.back_place = Some(sized(Zone::SheetBack, 1.0));
     p.panels.set_open(menu, places, &snap);
     if first && menu == Some(Around::QuickMenu) {
-        p.panels.open_all_tools(&snap);
+        p.panels.open_launcher(&snap);
     }
     p.panels.follow(&snap, 0);
     p.panels.menu_turn(&snap);
@@ -78,14 +78,102 @@ fn the_wheel_stands_in_the_ring_with_nothing_that_needs_vrchat() {
     assert!(p.find(Action::Before(Pick::Mirror)).is_some());
 }
 
+/// Turns of our own Quick Menu, at the pace a page of it is drawn at.
+fn home_turns(p: &mut Person, turns: usize) {
+    for _ in 0..turns {
+        own_turn(p, Open::QuickMenu(0), TRACKERS, Page::First);
+        std::thread::sleep(crate::overlay::booster::panel_pace() + Duration::from_millis(1));
+    }
+}
+
+/// Our own Quick Menu open on Home, its entrance over.
+fn on_home() -> Person {
+    orbiters_ui::widgets::watch_controls();
+    let mut p = headset();
+    home_turns(&mut p, 40);
+    assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher), "with no press");
+    p
+}
+
+/// The laser on Home's control of that name: pressed there and let go.
+fn press_home(p: &mut Person, label: &str) {
+    let at = p.panels.launcher.as_ref().and_then(|page| page.control(label)).unwrap_or_else(|| panic!("no {label} on Home")).center();
+    let snap = p.snap.clone();
+    let page = p.panels.all().count() - 1;
+    for step in 0..4 {
+        p.panels.hover(Some((page, at)));
+        match step {
+            1 => assert!(!p.panels.press(&snap).clicked, "it clicks by what was pressed on it"),
+            2 => p.panels.release(),
+            _ => {}
+        }
+        p.panels.run_pending(&snap);
+        home_turns(p, 1);
+    }
+    p.panels.hover(None);
+    assert!(p.panels.take_launcher_press(), "{label} clicked");
+    home_turns(p, 3);
+}
+
+/// Batch 1291 (the owner: "make it so the main quick menu is the launcher screen (that we see in the N4N0 window in SteamVR) instead of the All
+/// tools and make the VR settings menu easier to access"): on the page our own Quick Menu opens with, All tools and VR settings are both whole
+/// within it with nothing scrolled, one press each, and Back leads to it again.
 #[test]
-fn the_quick_menu_opens_as_all_tools_with_the_side_tiles_and_the_mirror() {
+fn our_quick_menu_opens_on_home_with_the_vr_settings_one_press_away() {
+    let mut p = on_home();
+    assert!(p.panels.facts.launcher.is_some(), "its picture is on the page");
+    let page = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 576.0));
+    for label in ["VR settings", "All tools"] {
+        let at = p.panels.launcher.as_ref().and_then(|home| home.control(label)).unwrap_or_else(|| panic!("{label} is on it"));
+        assert!(page.contains_rect(at), "{label} is seen at once: {at:?}");
+    }
+    press_home(&mut p, "VR settings");
+    assert_eq!(p.panels.facts.sheet, Some(Sheet::Tracking), "straight on the VR settings");
+    // Closed and opened again, the menu starts on Home.
+    let snap = p.snap.clone();
+    p.panels.set_open(None, Vec::new(), &snap);
+    home_turns(&mut p, 40);
+    assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher));
+    press_home(&mut p, "All tools");
+    assert_eq!(p.panels.facts.sheet, Some(Sheet::All));
+    // And there the VR settings come before every other accessory, as one reads them.
+    let tools = &p.panels.takeover.as_ref().unwrap().items;
+    let place = |action: Action| tools.iter().find(|i| i.action == action).map(|i| (i.rect.top() as i32, i.rect.left() as i32));
+    let settings = place(Action::Page(Target::Tracking)).expect("VR settings in All tools");
+    for other in [Action::Page(Target::States), Action::Page(Target::Suggest), Action::PublicAvatars, Action::Settings] {
+        assert!(place(other).is_none_or(|at| settings < at), "{other:?} at {:?}, VR settings at {settings:?}", place(other));
+    }
+}
+
+/// The stick scrolls Home as every other page, wherever the laser is; and once the menus have been closed a while nothing of Home is kept.
+#[test]
+fn home_scrolls_with_the_stick_and_goes_with_the_menus() {
+    let mut p = on_home();
+    let place = |p: &Person| p.panels.launcher.as_ref().unwrap().control("VR settings").map(|r| r.top());
+    let before = place(&p).expect("VR settings");
+    let snap = p.snap.clone();
+    p.panels.stick(-1.0, 0.1, &snap);
+    home_turns(&mut p, 20);
+    assert!(place(&p).is_none_or(|now| now < before - 20.0), "pulled, what is lower comes: {before} then {:?}", place(&p));
+    p.panels.set_open(None, Vec::new(), &snap);
+    p.panels.evict_idle_caches(false);
+    assert!(p.panels.launcher.is_none(), "its picture, its fonts and its page are given back");
+}
+
+#[test]
+fn the_quick_menu_opens_with_the_side_tiles_and_the_mirror() {
     let mut p = headset();
     Arc::make_mut(&mut p.snap).settings.orbit.hidden = true;
     for _ in 0..3 {
         own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
     }
-    assert_eq!(p.panels.facts.sheet, Some(Sheet::All), "with no press");
+    assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher), "with no press");
+    let snap = p.snap.clone();
+    p.panels.act(Action::All, &snap, &mut super::super::Pressed::default());
+    for _ in 0..3 {
+        own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+    }
+    assert_eq!(p.panels.facts.sheet, Some(Sheet::All), "All tools one press away");
     let up = zones_up(&p);
     for zone in [Zone::Takeover, Zone::SheetBack, Zone::QmBefore, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingPlaying] {
         assert!(up.contains(&zone), "{zone:?} of {up:?}");
@@ -112,6 +200,11 @@ fn the_quick_menu_opens_as_all_tools_with_the_side_tiles_and_the_mirror() {
 #[test]
 fn a_card_of_all_tools_turns_the_page_of_our_own_menu() {
     let mut p = headset();
+    for _ in 0..3 {
+        own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+    }
+    let snap = p.snap.clone();
+    p.panels.act(Action::All, &snap, &mut super::super::Pressed::default());
     for _ in 0..3 {
         own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
     }

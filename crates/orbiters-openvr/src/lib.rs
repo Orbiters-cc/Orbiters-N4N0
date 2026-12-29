@@ -610,6 +610,22 @@ impl HeadPoseSource {
         head.pose_is_valid.then_some(head.device_to_absolute)
     }
 
+    /// The headset now in the raw tracking space and in the standing one: what separates them is the play space everyone is given.
+    pub fn head_in_both(&self) -> Option<[Matrix34; 2]> {
+        let connected = self.connected.lock().ok()?;
+        if !*connected || self.system.is_null() { return None; }
+        type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
+        let mut out = [Matrix34::IDENTITY; 2];
+        for (universe, to) in [Universe::Raw, Universe::Standing].into_iter().zip(&mut out) {
+            let mut head = Pose::default();
+            // SAFETY: IVRSystem_026 entry 12, device zero is the HMD. The guard keeps the table alive.
+            unsafe { entry::<F>(self.system, 12)(universe as i32, 0.0, &mut head, 1) };
+            if !head.pose_is_valid { return None; }
+            *to = head.device_to_absolute;
+        }
+        Some(out)
+    }
+
     /// Every device's pose `seconds` from now (negative: as it was, from SteamVR's own pose history), standing universe.
     /// False when SteamVR is gone.
     pub fn poses_at(&self, seconds: f32, out: &mut [Pose; MAX_DEVICES]) -> bool {

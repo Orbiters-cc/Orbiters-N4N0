@@ -18,6 +18,8 @@ pub enum SpacePick {
     Press(Which, Option<SpacePress>),
     Drag(bool),
     Follow(bool),
+    /// Walking in SteamVR outside an instance of VRChat's.
+    Walk(bool),
 }
 
 /// The sheet's own pages.
@@ -53,20 +55,25 @@ pub(super) const LEFT: Rect = Rect { min: Pos2 { x: 24.0, y: TOP }, max: Pos2 { 
 pub(super) const RIGHT_X: f32 = 518.0;
 pub(super) const RIGHT: f32 = 1000.0;
 
+/// The walk's card: its switch, and its words beside it.
+const WALK: f32 = 74.0;
+
 struct Places {
     calibration: Option<Rect>,
     smoothing: Rect,
+    walk: Rect,
     drag: Rect,
 }
 
 fn places(facts: &Facts) -> Places {
     if facts.space.status.calibration == vr_space::Calibration::Absent {
-        return Places { calibration: None, smoothing: LEFT, drag: Rect::from_min_max(pos2(RIGHT_X, TOP), pos2(RIGHT, FOOT)) };
+        return Places { calibration: None, smoothing: LEFT, walk: r(RIGHT_X, TOP, RIGHT - RIGHT_X, WALK), drag: Rect::from_min_max(pos2(RIGHT_X, TOP + WALK + 10.0), pos2(RIGHT, FOOT)) };
     }
     Places {
         calibration: Some(LEFT),
-        smoothing: Rect::from_min_max(pos2(RIGHT_X, TOP), pos2(RIGHT, 206.0)),
-        drag: Rect::from_min_max(pos2(RIGHT_X, 218.0), pos2(RIGHT, FOOT)),
+        smoothing: Rect::from_min_max(pos2(RIGHT_X, TOP), pos2(RIGHT, 148.0)),
+        walk: r(RIGHT_X, 158.0, RIGHT - RIGHT_X, WALK),
+        drag: Rect::from_min_max(pos2(RIGHT_X, 168.0 + WALK), pos2(RIGHT, FOOT)),
     }
 }
 
@@ -115,16 +122,20 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
         out.push(Item { action: Action::Set(Pick::Smoothing(!on)), rect: switch_rect(places.smoothing), look: Look::SpaceSwitch(*on) });
     }
     // Without the driver the tiles' own smoothing is still there.
-    let strengths = row(places.smoothing, 0, &[1.0])[0];
+    let strengths = if places.calibration.is_some() { beside_its_words(places.smoothing) } else { row(places.smoothing, 0, &[1.0])[0] };
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Strengths)), rect: strengths, look: Look::SpaceButton { icon: icons::SLIDERS_HORIZONTAL, label: tr("Strengths"), main: false } });
+    out.push(Item { action: pick(SpacePick::Walk(!space.settings.walk)), rect: switch_rect(places.walk), look: Look::SpaceSwitch(space.settings.walk) });
     out.push(Item { action: pick(SpacePick::Drag(!space.settings.drag)), rect: switch_rect(places.drag), look: Look::SpaceSwitch(space.settings.drag) });
     let moved = space.status.moved.is_some();
     let mut foot = vec![(SpacePick::Page(SpacePage::Buttons), icons::GAME_CONTROLLER, tr("Change the buttons"))];
     if moved {
         foot.push((SpacePick::Ask(Ask::PutBack), icons::ARROW_COUNTER_CLOCKWISE, tr("Put my space back")));
     }
-    // What a jump asks for has a row of its own: three in one leave no room for their words.
-    let jump = jump_button(space);
+    // What a jump asks for has a row of its own where there are two already: three in one leave no room for their words.
+    let mut jump = jump_button(space);
+    if let Some((ask, icon, label)) = jump.take_if(|_| !moved) {
+        foot.push((SpacePick::Ask(ask), icon, label));
+    }
     for (up, buttons) in [foot, jump.into_iter().map(|(ask, icon, label)| (SpacePick::Ask(ask), icon, label)).collect()].into_iter().enumerate().filter(|(_, b)| !b.is_empty()) {
         for (rect, (action, icon, label)) in row(places.drag, up, &vec![1.0; buttons.len()]).into_iter().zip(buttons) {
             out.push(Item { action: pick(action), rect, look: Look::SpaceButton { icon, label, main: false } });
@@ -144,6 +155,11 @@ fn jump_button(space: &SpaceFacts) -> Option<(Ask, &'static str, &'static str)> 
 /// A card's switch, at its top right: the whole corner takes the press.
 fn switch_rect(card: Rect) -> Rect {
     r(card.right() - 104.0, card.top() + 8.0, 96.0, 58.0)
+}
+
+/// Smoothing's button in the low card there is beside the calibration.
+fn beside_its_words(card: Rect) -> Rect {
+    r(card.right() - PAD - 206.0, card.top() + 66.0, 206.0, HIGH)
 }
 
 /// Rows of buttons over the first one.
@@ -185,7 +201,7 @@ pub(super) fn draw_card_title(p: &Painter, card: Rect, words: &str, beside: f32)
 
 pub(super) fn draw_page(p: &Painter, facts: &Facts) {
     let places = places(facts);
-    for card in places.calibration.into_iter().chain([places.smoothing, places.drag]) {
+    for card in places.calibration.into_iter().chain([places.smoothing, places.walk, places.drag]) {
         p.tile_filled(card, look::radius(18.0), look::tile());
     }
     if let (Some(card), Some(view)) = (places.calibration, facts.space.status.view()) {
@@ -210,7 +226,16 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
         }
     }
     smoothing(p, places.smoothing, facts, places.calibration.is_none());
+    walk(p, places.walk);
     drag(p, places.drag, facts);
+}
+
+fn walk(p: &Painter, card: Rect) {
+    let (name, what) = vr_space::walk_words();
+    let (x, room) = (card.left() + PAD, card.width() - PAD - 112.0);
+    let (name, font) = fitted(p, name, 19.0, weight::SEMIBOLD, room, 14.0);
+    p.text(pos2(x, card.top() + 19.0), Align2::LEFT_CENTER, name, font, look::label());
+    lines(p, pos2(x, card.top() + 33.0), what, 13.5, weight::MEDIUM, look::muted(), room, 2);
 }
 
 fn smoothing(p: &Painter, card: Rect, facts: &Facts, tall: bool) {
@@ -221,9 +246,13 @@ fn smoothing(p: &Painter, card: Rect, facts: &Facts, tall: bool) {
         Some((_, _, note)) => tr(note),
         None => tr(&facts.tracking_note),
     };
+    if !tall {
+        lines(p, pos2(x, y + 4.0), line, 14.5, weight::MEDIUM, look::muted(), beside_its_words(card).left() - 12.0 - x, 3);
+        return;
+    }
     let mut y = lines(p, pos2(x, y), line, 17.0, weight::MEDIUM, look::muted(), width, 2) + 34.0;
     // Room for what each kind is eased by: a glance says it, the button changes it.
-    let Some((on, ms, _)) = facts.tracking.as_ref().filter(|_| tall) else { return };
+    let Some((on, ms, _)) = facts.tracking.as_ref() else { return };
     for (kind, ms) in ms.iter().enumerate() {
         let name = orbiters_n4n0_core::menu::strings::Strings::builtin(orbiters_i18n::language()).get(orbiters_n4n0_core::menu::strings::TRACKING_KINDS[kind]);
         p.text(pos2(x, y), Align2::LEFT_CENTER, name, look::font(19.0, weight::SEMIBOLD), look::label());
@@ -265,7 +294,7 @@ fn drag(p: &Painter, card: Rect, facts: &Facts) {
         (None, None) if status.jumped.is_some() => {
             let (what, how) = status.jumped.map(|j| j.words()).unwrap_or_default();
             let y = lines(p, pos2(x, y + 4.0), what, 21.0, weight::BOLD, look::label(), width, 2);
-            lines(p, pos2(x, y + 6.0), &how, 17.0, weight::MEDIUM, look::muted(), width, 4)
+            lines(p, pos2(x, y + 6.0), &how, 17.0, weight::MEDIUM, look::muted(), width, if status.moved.is_some() { 3 } else { 4 })
         }
         (None, None) => {
             lines(p, pos2(x, y), moved.as_deref().unwrap_or(note(facts)), 17.0, weight::MEDIUM, if moved.is_some() { look::label() } else { look::muted() }, width, 2)
@@ -282,17 +311,18 @@ fn drag(p: &Painter, card: Rect, facts: &Facts) {
         inks.accent = look::muted();
     }
     // The gestures in the middle of what is left.
-    let high = 74.0 + 76.0;
+    let art = (foot - y - 90.0).clamp(40.0, 64.0);
+    let high = art + 86.0;
     let top = y + ((foot - y - high) * 0.5).max(4.0);
     for (i, (gesture, name, how)) in vr_space::gestures(&facts.space.settings, facts.space.status.pads).into_iter().enumerate() {
         let left = x + i as f32 * (half + 12.0);
-        vr_space::paint_gesture(p, r(left, top, half, 64.0), gesture, inks);
+        vr_space::paint_gesture(p, r(left, top, half, art), gesture, inks);
         let (name, font) = fitted(p, name, 18.0, weight::SEMIBOLD, half, 13.0);
-        p.text(pos2(left + half * 0.5, top + 84.0), Align2::CENTER_CENTER, name, font, look::label());
+        p.text(pos2(left + half * 0.5, top + art + 20.0), Align2::CENTER_CENTER, name, font, look::label());
         let mut job = egui::text::LayoutJob::simple(how, look::font(14.5, weight::MEDIUM), look::muted(), half);
         job.wrap.max_rows = 3;
         job.halign = egui::Align::Center;
-        p.galley(pos2(left + half * 0.5, top + 97.0), p.layout_job(job), look::muted());
+        p.galley(pos2(left + half * 0.5, top + art + 33.0), p.layout_job(job), look::muted());
     }
 }
 
@@ -329,6 +359,7 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
     let (a, b) = match pick {
         SpacePick::Drag(_) => vr_space::drag_words(),
         SpacePick::Follow(_) => vr_space::follow_words(),
+        SpacePick::Walk(_) => vr_space::walk_words(),
         SpacePick::Page(SpacePage::Strengths) => (tr("Strengths"), tr("How much each device and these tiles are eased, in milliseconds")),
         SpacePick::Page(SpacePage::Cards) => (tr(vr_space::TITLE), tr("Trackers, headset and space")),
         SpacePick::Page(SpacePage::Buttons) => (tr("Change the buttons"), tr("Which button drags your space, and which one turns it")),

@@ -331,7 +331,7 @@ fn scene(cx: &Cx, known: Option<(u32, bool)>) -> Option<(u32, bool)> {
 }
 
 #[cfg(windows)]
-fn program(pid: u32) -> Option<String> {
+pub(in crate::overlay) fn program(pid: u32) -> Option<String> {
     use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
     // SAFETY: a process opened to read its program's name only, closed at once.
     unsafe {
@@ -346,7 +346,7 @@ fn program(pid: u32) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn program(_: u32) -> Option<String> {
+pub(in crate::overlay) fn program(_: u32) -> Option<String> {
     None
 }
 

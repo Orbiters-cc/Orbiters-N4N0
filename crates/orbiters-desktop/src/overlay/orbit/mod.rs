@@ -64,6 +64,7 @@ mod page_painter;
 pub mod retro;
 pub mod sheet_view;
 mod closing_page;
+mod launcher;
 #[cfg(target_os = "macos")]
 pub mod live_layer;
 mod clip;
@@ -323,6 +324,8 @@ pub struct Panels {
     view_texture: Option<TextureHandle>,
     /// The closing effects' page, while it is open.
     closing_page: Option<closing_page::ClosingPage>,
+    /// Home as our own Quick Menu's first page, kept a while after it closed.
+    launcher: Option<launcher::LauncherPage>,
     view_plate: Vec<[f32; 2]>,
     turning: Option<Pos2>,
     /// A colour being chosen along the bar: seen at once, saved when let go, and when it last showed.
@@ -806,6 +809,7 @@ impl Panels {
             view_state: None,
             view_texture: None,
             closing_page: None,
+            launcher: None,
             view_plate: Vec::new(),
             turning: None,
             hue_held: None,
@@ -1427,6 +1431,7 @@ impl Panels {
         }
         self.gun_pictures = None;
         self.avatar_pictures = None;
+        self.launcher = None;
         if self.stage.worlds.is_none() {
             // Their textures went with it.
             self.visit_pictures.clear();
@@ -1562,6 +1567,9 @@ impl Panels {
             // its splats and its threads (280 MB of graphics memory) until the next menu opened (batch 1233).
             self.stop_sheet_view();
             self.closing_page = None;
+            if let Some(page) = self.launcher.as_mut() {
+                page.hidden(&self.backend);
+            }
             self.facts.sheet = None;
             // The menu went: nothing of Worlds' page turns or loads behind it (the desktop's loop no longer calls `follow` with no menu up).
             if let Some(worlds) = self.stage.worlds.as_mut() {

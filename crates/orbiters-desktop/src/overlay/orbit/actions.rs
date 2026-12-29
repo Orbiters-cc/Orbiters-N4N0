@@ -167,6 +167,9 @@ impl Panels {
                 worlds.hover_alone(worlds_hover);
             }
         }
+        if let (Some(Sheet::Launcher), Some(page)) = (sheet, self.launcher.as_mut()) {
+            page.point(self.sheet_pointer.filter(|_| !stale));
+        }
         // A second ring blooms from its cell.
         let was = self.bloom.open();
         let group = self.bloom.step(on_zone, Instant::now());
@@ -296,6 +299,13 @@ impl Panels {
                         return out;
                     }
                 }
+            }
+            // Home: its own buttons, pressed as the laser is on them now.
+            Some(Sheet::Launcher) if self.sheet_pointer.is_some() => {
+                if let Some(page) = self.launcher.as_mut() {
+                    page.press();
+                }
+                return out;
             }
             // YouTube's History on its search (REQUEST19 2): not one of the menu's elements, the overlay's own.
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::history_sheet::ON_MENU) => {
@@ -670,6 +680,7 @@ impl Panels {
                 panels::SpacePick::Preset(preset) => preset.patch(),
                 panels::SpacePick::Press(which, press) => crate::vr_space::buttons::choose(&snap.settings.vr_space, which, press),
                 panels::SpacePick::Drag(on) => serde_json::json!({ "vr_space": { "drag": on } }),
+                panels::SpacePick::Walk(on) => serde_json::json!({ "vr_space": { "walk": on } }),
                 panels::SpacePick::Follow(on) => serde_json::json!({ "vr_space": { "follow": on } }),
             },
             panels::Pick::Smoothing(on) => serde_json::json!({ "tracking": { "enabled": on } }),
@@ -764,6 +775,7 @@ impl Panels {
             Sheet::FreeSpace => Action::FreeSpace,
             Sheet::Problem => Action::Problem,
             Sheet::Closing => Action::Closing,
+            Sheet::Launcher => Action::Launcher,
         })
     }
 
@@ -889,6 +901,7 @@ impl Panels {
                 }
             }
             Action::All => self.open_sheet(Sheet::All, mark("All tools"), snap),
+            Action::Launcher => self.open_sheet(Sheet::Launcher, super::launcher::TITLE, snap),
             Action::QuitCancel => {
                 self.armed = None;
             }
@@ -2416,6 +2429,9 @@ impl Panels {
 
     pub fn release(&mut self) {
         self.backspace_held = None;
+        if let Some(page) = self.launcher.as_mut() {
+            page.release();
+        }
         if let Some(web) = self.web.as_mut() {
             web.release();
         }

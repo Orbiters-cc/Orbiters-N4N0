@@ -53,6 +53,7 @@ pub(crate) mod translate_flat;
 pub(crate) mod translate_glass;
 pub(crate) mod translate_screen;
 pub mod space_drag;
+mod home_walk;
 pub mod space_lines;
 mod space_aside;
 mod space_mend;
@@ -1617,6 +1618,8 @@ struct Teardown<'a> {
     tab: tab::Tab,
     walk: walk::WalkBoost,
     space: space_drag::SpaceDrag,
+    /// Walking before VRChat has an instance: what it moved is the drag's, and goes back with it.
+    home_walk: home_walk::HomeWalk,
     /// The trackers' line-up with the headset: dropped, they are back where their own system has them.
     lines: space_lines::SpaceLines,
     menu: menu::MenuOverlay,
@@ -1805,7 +1808,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let boost = booster::Host::new(&steamvr);
     // Let go of right after it, and before the graphics and SteamVR's client.
     let _saved = crate::ipc::Saved;
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn::WornHost::default(), thanks: Default::default(), lining_up: Default::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn::WornHost::default(), thanks: Default::default(), lining_up: Default::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -2112,6 +2115,23 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         };
         meter.add(crate::perf::Part::SteamVr, part);
         part = Instant::now();
+        // Outside an instance the stick that walks in VRChat walks through SteamVR's play space; that is taken back before fast walk's turn.
+        let walking = {
+            let hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
+            let stick = actions.walk.filter(|_| t.home_walk.listens() && input_read).and_then(|walk| {
+                let stick = steamvr.input().ok()?.analog(if hand == 0 { walk.left } else { walk.right }).ok()?;
+                stick.active.then_some([stick.x, stick.y])
+            });
+            let blocked = dashboard
+                || t.menu.host.menu.open
+                || actions.sticks_taken()[hand]
+                || snap.quit_all.state.under_way()
+                || t.menu.worlds.small_showing()
+                || t.lines.measuring()
+                || t.orbit.as_ref().is_some_and(|o| o.holds_the_person());
+            let frame = refresh_hz.filter(|hz| *hz > 1.0).map(|hz| Duration::from_secs_f32(1.0 / hz));
+            t.home_walk.update(&steamvr, &snap, &mut t.space, worn, blocked, stick, frame)
+        };
         t.walk.update(&steamvr, &moment);
         if let Some(path) = t.walk.path_changed() {
             backend.walk_path(path);
@@ -2522,6 +2542,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     next_frame = Some(Instant::now());
                 }
             }
+        } else if let Some(orbit) = t.orbit.as_mut() {
+            orbit.notices(notices);
         }
         // At most 45 pictures a second, whatever asks for them (the laser moving, the service's news), or 30 while the FPS
         // booster paces them.
@@ -2588,7 +2610,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         t.menu.worlds.view.publish(&overlay);
         meter.add(crate::perf::Part::View3d, part);
         let mut busy = turn.elapsed();
-        if t.walk.moving() || dragging {
+        if t.walk.moving() || dragging || walking {
             // Walk boost moves the play space once per frame the compositor shows: unsynchronised steps judder.
             let sync = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::FrameSync);
             let waited = overlay.wait_frame_sync(frame_ms);
@@ -2633,7 +2655,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     ours,
                     seen: vr::seen::count(),
                     moving: orbit_animating || camera_carried || pace.high_res,
-                    sticks: pads_wanted || snap.settings.walk_boost.enabled || snap.settings.vr_space.drag,
+                    sticks: pads_wanted || snap.settings.walk_boost.enabled || snap.settings.vr_space.drag || t.home_walk.listens(),
                     held: actions.held() || (menu::on_avatar_screen(&snap) && snap.n4n0.screen_open),
                 },
                 Instant::now(),

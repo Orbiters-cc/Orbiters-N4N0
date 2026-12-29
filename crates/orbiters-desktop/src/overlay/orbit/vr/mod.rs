@@ -479,8 +479,10 @@ struct Before {
     was: bool,
     wheel: Option<(usize, super::before::Wheel)>,
     lining_up: Option<super::before::LiningUp>,
-    /// All tools was opened with the Quick Menu.
+    /// Its first page was opened with the Quick Menu.
     homed: bool,
+    /// Our Quick Menu is up since then, for the log: how long it stood, and what it showed as it closed.
+    since: Option<(Instant, Option<super::panels::Sheet>)>,
     asks: Vec<super::before::Ask>,
     /// VRChat's setting that a flick of the stick chooses on its wheel.
     flick: bool,
@@ -834,6 +836,11 @@ impl OrbitVr {
         self.standalone_ask = Some(ask);
     }
 
+    /// What the service says, where our own Quick Menu's first page shows it.
+    pub(in crate::overlay) fn notices(&mut self, notices: Vec<crate::controller::Notice>) {
+        self.panels.launcher_notices(notices);
+    }
+
     /// A code marked in the view was pressed: its page opens, over VRChat's camera while that is up, else before the person.
     pub(in crate::overlay) fn open_page_from_view(&mut self, url: &str) {
         self.panels.open_from_view(url);
@@ -1120,6 +1127,9 @@ impl OrbitVr {
         // the next opening, taken for the one before, had no page and closed itself.
         if own.is_none() || !matches!(self.buttons.open(), Open::QuickMenu(_)) {
             self.before.homed = false;
+            if let Some((since, sheet)) = self.before.since.take() {
+                super::super::vr_log::line(&format!("our quick menu: closed after {:.1} s, on {sheet:?}", since.elapsed().as_secs_f32())); // i18n: not shown (a log's line)
+            }
         }
         let wanted = own.is_some() || settings.any() && cx.snap.vrchat.running;
         let stands_somewhere = cx.in_game || own.is_some();
@@ -1806,9 +1816,14 @@ impl OrbitVr {
         self.panels.view_taken = cx.world_status.small_taken;
         self.panels.set_stands(!held);
         self.panels.set_open(menu, places, cx.snap);
-        // The standalone menu opens on All tools, and its page closed closes it, after the presses below.
+        // The standalone menu opens on All tools (before VRChat has an instance on Home, as our own Quick Menu does), and its page closed closes
+        // it, after the presses below.
         if standalone && !self.standalone.homed {
-            self.panels.open_all_tools(cx.snap);
+            if own.is_some() {
+                self.panels.open_launcher(cx.snap);
+            } else {
+                self.panels.open_all_tools(cx.snap);
+            }
             self.standalone.homed = true;
         }
         if self.panels.is_empty() {
@@ -1819,12 +1834,16 @@ impl OrbitVr {
             self.moments.see(cx.steamvr, held.to_string());
             return Turn::default();
         }
-        // Our own Quick Menu is All tools: it opens with it, and goes with it.
+        // Our own Quick Menu is Home, the launcher (batch 1291; All tools until then): it opens with it, and goes with it.
         let own_quick_menu = own.is_some() && !standalone && matches!(open, Open::QuickMenu(_));
         if own_quick_menu && !self.before.homed {
-            self.panels.open_all_tools(cx.snap);
+            self.panels.open_launcher(cx.snap);
+            self.before.since = Some((now, None));
         }
         self.before.homed = own_quick_menu;
+        if let Some((_, sheet)) = self.before.since.as_mut() {
+            *sheet = self.panels.facts.sheet;
+        }
         self.panels.follow(cx.snap, cx.backend.library_version());
         self.panels.serve_assistant(cx.snap);
         self.panels.serve_avatar_gun(cx.snap);
@@ -2297,6 +2316,8 @@ impl OrbitVr {
         }
         let mut turn = Turn::default();
         turn.stick_spots = stick_spots;
+        // What Home says it was pressed on, once it drew the press.
+        turn.clicked |= self.panels.take_launcher_press();
         // The VR sandbox's press inlet (`SANDBOX_PRESS_PORT`): a part named by a datagram is pressed as a laser would.
         if let Some(name) = sandbox_press_asked() {
             turn.clicked |= self.sandbox_press(&name, cx.snap);
@@ -3140,6 +3161,11 @@ impl OrbitVr {
         self.panels.set_before(None);
         self.panels.before_picked.clear();
         self.buttons.reset_because("our own menus gave way to VRChat's"); // i18n: not shown (a menu mismatch report's line)
+    }
+
+    /// Our own menus have the sticks (the wheel's thumb, a page that scrolls), or the person stands still for them.
+    pub(in crate::overlay) fn holds_the_person(&self) -> bool {
+        self.buttons.open() != Open::Closed || self.panels.sheet_open() || self.keyboard.visible() || self.takes_triggers()
     }
 
     /// Lining up has both triggers: they are taken with no part of ours in view.

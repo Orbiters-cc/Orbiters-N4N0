@@ -1097,6 +1097,8 @@ pub struct VrSpaceSettings {
     pub follow: bool,
     /// A play space that jumps is put back.
     pub mend: bool,
+    /// VRChat's walking stick walks through SteamVR's play space until VRChat has an instance.
+    pub walk: bool,
     /// What drags it.
     pub grab: SpacePress,
     /// What turns it with one hand; both hands that drag turn it as well.
@@ -1105,7 +1107,7 @@ pub struct VrSpaceSettings {
 
 impl Default for VrSpaceSettings {
     fn default() -> Self {
-        Self { drag: false, follow: false, mend: true, grab: SpacePress::default(), turn: None }
+        Self { drag: false, follow: false, mend: true, walk: true, grab: SpacePress::default(), turn: None }
     }
 }
 

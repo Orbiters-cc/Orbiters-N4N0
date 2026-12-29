@@ -191,6 +191,7 @@ impl Panels {
             }
         }
         self.turn_closing_page(snap);
+        self.turn_launcher(snap);
         // All tools shows the newest of them too.
         let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All));
         let mut recents_came = false;

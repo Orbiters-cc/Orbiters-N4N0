@@ -132,6 +132,14 @@ fn main() -> anyhow::Result<()> {
             keep.write()?;
             steps.push(("8 kept, after it is shown", at.elapsed()));
         }
+        // Each step of the last time by itself, on a line: when it began and was over, in milliseconds.
+        if std::env::var_os("ORBITERS_LOAD_LINE").is_some() && time.to_string() == *times {
+            let seen = clock::seen();
+            let born = seen.iter().map(|s| s.1 - s.2).min().unwrap_or(at);
+            let mut lines: Vec<_> = seen.iter().map(|s| ((s.1 - s.2 - born).as_secs_f64() * 1e3, (s.1 - born).as_secs_f64() * 1e3, s.0)).collect();
+            lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+            lines.iter().for_each(|(from, to, what)| eprintln!("{from:8.1} {to:8.1} {what}"));
+        }
         if time > 0 {
             let mut sums: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
             for (what, took) in steps.iter().copied().chain(clock::seen().iter().map(|s| (s.0, s.2))) {

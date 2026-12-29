@@ -76,19 +76,21 @@ struct Playing {
     spot: Spot,
     /// One of the animation's own, which knows what it sits on.
     own: bool,
+    /// As it was when this began: one reaction is one thing from its beginning to its end.
     leans: bool,
+    stands: bool,
 }
 impl Playing {
-    fn moment<'a>(&self, ctx: &'a Ctx, stands: bool, root: Root, palms: [Vec3; 2]) -> Moment<'a> {
+    fn moment<'a>(&self, ctx: &'a Ctx, root: Root, palms: [Vec3; 2]) -> Moment<'a> {
         let you = ctx.you().lerp(ctx.pointer, ctx.attention);
-        Moment { t: self.time, side: self.side, arm: self.arm, free: self.free, ctx, you, stands, leans: self.leans, root, palms, nth: self.nth }
+        Moment { t: self.time, side: self.side, arm: self.arm, free: self.free, ctx, you, stands: self.stands, leans: self.leans, root, palms, nth: self.nth }
     }
     fn weight(&self) -> f32 {
         let own = smooth(self.time / self.what.comes) * smooth((self.what.len - self.time) / self.what.goes);
-        own * self.left.map_or(1.0, |t| 1.0 - smooth(t / 0.26))
+        own * self.left.map_or(1.0, |t| 1.0 - smooth(t / 0.36))
     }
     fn over(&self) -> bool {
-        self.time >= self.what.len || self.left.is_some_and(|t| t > 0.26)
+        self.time >= self.what.len || self.left.is_some_and(|t| t > 0.36)
     }
 }
 
@@ -145,6 +147,8 @@ pub struct Touch {
     stands: bool,
     on_feet: Spring<f32>,
     firm: [bool; 2],
+    /// How much each of them bears it: a foot that lands takes the weight, it does not have it at once.
+    bears: [f32; 2],
     free: [bool; 2],
     /// What holds it up, how much of that is a seat or the like, and how much a shoulder of it leans on something (-1 left, 1
     /// right); where that would go without being kept there.
@@ -474,7 +478,7 @@ impl Touch {
             }
         }
         // Hips off to a side of standing feet are lower.
-        f.pose.hips.y -= (above(self.lack(f, rig)) - above(before)).max(0.0);
+        f.pose.hips.y -= (self.lack(f, rig) - before).max(0.0);
         let quiet = self.grip.is_none()
             && !self.behind
             && self.next.is_none()
@@ -502,6 +506,15 @@ impl Touch {
         let k = 0.85 / rig.body.arm.max(0.4);
         self.behind = false;
         for (joints, bones) in self.arms.iter_mut().zip(rig.arm_bones()) {
+            // As far as an elbow folds, or where it is going if that is farther.
+            let bend = |s: &Skeleton| match bones {
+                [_, Some(upper), Some(fore), Some(hand)] => {
+                    let (a, b, c) = (s.world_pos(upper), s.world_pos(fore), s.world_pos(hand));
+                    Some((fore, (c - b).cross(b - a), (b - a).angle_between(c - b).to_degrees()))
+                }
+                _ => None,
+            };
+            let most_bent = bend(s).map_or(180.0, |b| b.2.max(148.0));
             let mut first = None;
             for ((joint, bone), most) in joints.iter_mut().zip(bones).zip([26.0, 38.0, 54.0, 84.0]) {
                 let Some(b) = bone else { continue };
@@ -515,17 +528,17 @@ impl Touch {
             if let Some(b) = first {
                 s.update_from(b);
             }
-            // Each joint behind by its own, an elbow would fold up for a moment: it comes to a soft stop.
-            if let [_, Some(upper), Some(fore), Some(hand)] = bones {
-                let (a, b, c) = (s.world_pos(upper), s.world_pos(fore), s.world_pos(hand));
-                let bent = (b - a).angle_between(c - b).to_degrees();
-                let over = (bent - 148.0).max(0.0);
+            // Each joint behind by its own, an elbow would fold up for a moment: it goes round that, from where it is stopped.
+            if first.is_some()
+                && let Some((fore, axis, bent)) = bend(s)
+            {
+                let over = (bent - most_bent).max(0.0);
                 let back = over - 6.0 * (1.0 - (-over / 6.0).exp());
-                let axis = (c - b).cross(b - a);
                 if back > 0.01 && axis.length_squared() > 0.0 {
                     let q = Quat::from_axis_angle(axis.normalize(), back.to_radians()) * s.world_rot[fore];
                     s.set_world_rot(fore, q);
                     s.update_from(fore);
+                    joints[2].stopped(s.local_rot[fore], dt);
                 }
             }
         }
@@ -535,14 +548,15 @@ impl Touch {
     fn lack(&self, f: &Frame, rig: &Rig) -> f32 {
         // (From 0.984 on a heel rises to help, which is for the animations to say.)
         (0..2)
-            .filter(|&k| self.firm[k])
-            .map(|k| rig.too_high(f, k, 0.974))
-            .fold(-1.0, f32::max)
+            .filter(|&k| self.bears[k] > 0.0)
+            .map(|k| above(rig.too_high(f, k, 0.974)) * self.bears[k])
+            .fold(0.0, f32::max)
     }
 
     /// What the animation is about at this moment.
     fn look_at_frame(&mut self, f: &Frame, rig: &Rig) {
         self.firm = f.feet.map(|t| t.hold > 0.9 && t.pos.y < 0.012);
+        self.bears = f.feet.map(|t| smooth((t.hold - 0.5) / 0.4) * smooth((0.075 - t.pos.y) / 0.07));
         self.stands = stands(f) && matches!(f.held, Upheld::Feet | Upheld::Leans(_));
         self.rests_on = if f.held == Upheld::Feet && !self.stands { Upheld::Sits } else { f.held };
         // (As the animation has it: a hand that is pulled off its cup still has it.)
@@ -587,7 +601,7 @@ impl Touch {
         }
         for p in &self.playing {
             if let Some(more) = p.what.more {
-                more(&p.moment(ctx, self.stands, f.root, self.palms), p.weight(), f);
+                more(&p.moment(ctx, f.root, self.palms), p.weight(), f);
             }
         }
     }
@@ -909,7 +923,7 @@ impl Touch {
                         // (Away from you is toward the wall.)
                         let side = if leans && !own && matches!(what.mood, react::Mood::Looks | react::Mood::Shoos | react::Mood::Enough) { -self.wall() } else { side };
                         let free = [0, 1].map(|k| self.free[k] && !self.needs[k]);
-                        self.playing.push(Playing { what, time: 0.0, left: None, side, arm, free, nth: self.count, spot, own, leans });
+                        self.playing.push(Playing { what, time: 0.0, left: None, side, arm, free, nth: self.count, spot, own, leans, stands: self.stands });
                     }
                 }
             }
@@ -930,7 +944,7 @@ impl Touch {
             if p.what.turns && !self.stands && p.left.is_none() {
                 p.left = Some(0.0);
             }
-            let m = p.moment(ctx, self.stands, f.root, self.palms);
+            let m = p.moment(ctx, f.root, self.palms);
             let mut does = (p.what.make)(&m);
             if p.left.is_none() {
                 (turned, goes) = (does.turned, root.rot() * does.goes);
@@ -964,7 +978,7 @@ impl Touch {
                 }
                 does.head *= k * k;
             }
-            put(f, &does, p.weight(), self.firm, p.free);
+            put(f, &does, p.weight(), self.bears, p.free);
             lifts += f.root.rot() * does.lifts * p.weight();
             forgives |= p.what.turns && p.left.is_none() && p.over();
         }
@@ -988,7 +1002,7 @@ impl Touch {
                 face_k: 0.9,
                 ..Does::default()
             };
-            put(f, &does, k, self.firm, [true; 2]);
+            put(f, &does, k, self.bears, [true; 2]);
         }
     }
 }
@@ -1041,7 +1055,7 @@ pub(crate) fn stands(f: &Frame) -> bool {
 }
 
 /// A reaction over a frame, `w` of it.
-fn put(f: &mut Frame, d: &Does, w: f32, firm: [bool; 2], free: [bool; 2]) {
+fn put(f: &mut Frame, d: &Does, w: f32, bears: [f32; 2], free: [bool; 2]) {
     if w <= 0.0 {
         return;
     }
@@ -1059,9 +1073,7 @@ fn put(f: &mut Frame, d: &Does, w: f32, firm: [bool; 2], free: [bool; 2]) {
             let by = d.nudge[k] * w;
             f.hands[k].pos += if f.hand_space[k] == Space::Stage { f.root.rot() * by } else { by };
         }
-        if firm[k] && d.toes[k] != 0.0 {
-            f.feet[k].roll += d.toes[k] * w;
-        }
+        f.feet[k].roll += d.toes[k] * w * bears[k];
     }
     let lids = (f.face.blink_l, f.face.blink_r);
     f.face = f.face.mix(d.face, d.face_k * w);

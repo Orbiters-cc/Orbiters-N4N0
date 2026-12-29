@@ -64,6 +64,9 @@ impl<T: Linear> Push<T> {
     }
 }
 
+/// Radians a second.
+const QUICK: f32 = 16.0;
+
 /// A joint with weight: it is where it is wanted for as long as that asks for no sudden change of its speed. Where it does (an arm
 /// wanted on the other side of a shoulder from one frame to the next), it speeds up, goes there and slows down.
 #[derive(Clone, Copy, Debug, Default)]
@@ -88,9 +91,14 @@ impl Heavy {
         if dt <= 0.0 {
             return (now, e.length());
         }
-        let Some(mut speed) = self.speed else {
-            *self = Self { now: Some(to), speed: Some(e / dt), wanted: (to, e / dt) };
-            return (to, 0.0);
+        // (No arm is as quick as `QUICK`: that is a goal that jumps, right at the start.)
+        let mut speed = match self.speed {
+            Some(speed) => speed,
+            None if e.length() > QUICK * dt => Vec3::ZERO,
+            None => {
+                *self = Self { now: Some(to), speed: Some(e / dt), wanted: (to, e / dt) };
+                return (to, 0.0);
+            }
         };
         // Half a turn away both ways are as long: it goes on the way it goes.
         if e.length() > 2.8 && e.dot(speed) < 0.0 {
@@ -109,6 +117,17 @@ impl Heavy {
         let next = (Quat::from_scaled_axis(speed * dt) * now).normalize();
         (self.now, self.speed) = (Some(next), Some(speed));
         (next, way(next, to).length())
+    }
+    /// Something stopped it there: it goes on from there, no faster than it came.
+    pub fn stopped(&mut self, at: Quat, dt: f32) {
+        if let (Some(now), Some(speed)) = (self.now, &mut self.speed)
+            && dt > 0.0
+        {
+            let q = at * now.inverse();
+            let by = (if q.w < 0.0 { -q } else { q }).to_scaled_axis() / dt;
+            *speed = (*speed + by).clamp_length_max(speed.length());
+        }
+        self.now = Some(at);
     }
 }
 
@@ -143,6 +162,21 @@ impl Drawn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_goal_that_jumps_at_once_does_not_whirl_it_round() {
+        let (dt, most) = (1.0 / 60.0, 60.0);
+        let mut h = Heavy::default();
+        let to = Quat::from_rotation_x(2.9);
+        h.follow(Quat::IDENTITY, most, dt);
+        let mut was = Quat::IDENTITY;
+        for i in 0..90 {
+            let (now, off) = h.follow(to, most, dt);
+            assert!(was.angle_between(now) < 16.0 * dt, "{i}: {:.2}", was.angle_between(now));
+            assert!(i < 60 || off < 0.02, "{i}: still {off:.2} away");
+            was = now;
+        }
+    }
 
     #[test]
     fn a_heavy_joint_follows_what_is_smooth_and_goes_after_what_jumps() {

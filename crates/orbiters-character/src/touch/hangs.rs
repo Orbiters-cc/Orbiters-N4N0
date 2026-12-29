@@ -72,6 +72,17 @@ type Box3 = (Vec3, Quat, Vec3);
 fn away(b: &Box3, p: Vec3) -> f32 {
     ((b.1.inverse() * (p - b.0)).abs() - b.2).max(Vec3::ZERO).length()
 }
+/// How far two boxes are from each other: from the nearest point of one to the nearest of the other, and back.
+fn gap(a: &Box3, b: &Box3) -> f32 {
+    let on = |b: &Box3, p: Vec3| b.0 + b.1 * (b.1.inverse() * (p - b.0)).clamp(-b.2, b.2);
+    let mut p = on(a, b.0);
+    let mut q = on(b, p);
+    for _ in 0..4 {
+        p = on(a, q);
+        q = on(b, p);
+    }
+    p.distance(q)
+}
 fn prop_turn(t: Vec3) -> Quat {
     Quat::from_rotation_y(t.x.to_radians()) * Quat::from_rotation_x(t.y.to_radians()) * Quat::from_rotation_z(-t.z.to_radians())
 }
@@ -119,7 +130,7 @@ impl Plain {
         for i in 0..n {
             for k in 0..i {
                 let (a, b) = (&self.boxes[i], &self.boxes[k]);
-                if a.0 == b.0 && loose(a.0) && there(i) && there(k) && (away(&a.1, b.1.0) - b.1.2.max_element()).min(away(&b.1, a.1.0) - a.1.2.max_element()) < 0.015 {
+                if a.0 == b.0 && loose(a.0) && there(i) && there(k) && (away(&a.1, b.1.0) - b.1.2.max_element()).min(away(&b.1, a.1.0) - a.1.2.max_element()) < 0.015 && gap(&a.1, &b.1) < 0.015 {
                     let (from, to) = (piece[i], piece[k]);
                     piece.iter_mut().for_each(|p| if *p == from { *p = to });
                 }

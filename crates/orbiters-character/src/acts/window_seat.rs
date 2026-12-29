@@ -329,8 +329,9 @@ fn swings(m: &Moment) -> Does {
     let x = (t * 6.6).sin() * k;
     let face = Face::default().smile(0.6).grin(0.6 * k).ears(0.0, 0.0, 0.4 * k);
     let mut d = Does::at(m.you, face).torso(j(-4.0 * k + 2.0 * x, 0.0, 0.0)).gaze(j(0.0, 0.0, 7.0 * (t * 3.3).sin() * k)).tail(wag(t, 0.7 * k));
-    d.add.leg_l.knee += 26.0 * x;
-    d.add.leg_r.knee -= 26.0 * x;
+    // (Knees that hang are bent far already on one with paws: they swing out further than in.)
+    d.add.leg_l.knee += 24.0 * x - 6.0 * k;
+    d.add.leg_r.knee -= 24.0 * x + 6.0 * k;
     d.add.leg_l.foot -= 8.0 * x;
     d.add.leg_r.foot += 8.0 * x;
     d

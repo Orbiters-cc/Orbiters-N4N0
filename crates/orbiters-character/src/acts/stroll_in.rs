@@ -183,7 +183,11 @@ fn stretches(m: &Moment) -> Does {
     let k = window(t, 0.0, 2.6, 0.45);
     let back = window(t, 0.45, 2.0, 0.5);
     let ah = window(t, 1.7, 2.7, 0.25);
-    let arm = Arm { shrug: 5.0, reach: -8.0, fwd: -20.0, side: 32.0, twist: 26.0, elbow: 84.0, forearm: 10.0, wrist: 14.0, fingers: fingers(0.25), ..Arm::default() };
+    // Its hands in the small of its back.
+    let behind = |s: f32| {
+        let side = m.ctx.body.hip_side;
+        hand(m.ctx, usize::from(s > 0.0), Space::Hips, vec3(s * side * 0.95, 0.12, -0.17), vec3(-s * 0.95, -0.16, -0.10), vec3(-s * 0.1, 0.0, 1.0), vec3(s * 0.65, -0.85, -0.50))
+    };
     let face = Face { jaw: 0.25 * back, squint: 0.2 * back, ..Face::default() }.blink(0.95 * window(t, 0.5, 1.95, 0.25)).smile(0.4 + 0.4 * ah).ears(0.2 * back, 0.3 * back, 0.0);
-    Does { head: 0.4, ..Does::at(m.you, face) }.loose(0, k, arm).loose(1, k, arm).torso(j(-15.0 * back + 2.0 * ah, 0.0, 0.0)).gaze(j(-7.0 * back, 0.0, m.side * 8.0 * back)).hips(0.0, 0.0, 0.03 * back).shrug(4.0 * back - 5.0 * ah).tail(Tail { lift: 14.0 * back, curl: 16.0 * back, ..Tail::default() })
+    Does { head: 0.4, ..Does::at(m.you, face) }.arm(0, k, fingers(0.2), Space::Hips, behind(-1.0)).arm(1, k, fingers(0.2), Space::Hips, behind(1.0)).torso(j(-15.0 * back + 2.0 * ah, 0.0, 0.0)).gaze(j(-7.0 * back, 0.0, m.side * 8.0 * back)).hips(0.0, 0.0, 0.03 * back).shrug(4.0 * back - 5.0 * ah).tail(Tail { lift: 14.0 * back, curl: 16.0 * back, ..Tail::default() })
 }

@@ -51,6 +51,8 @@ pub struct Reaction {
     pub stands: bool,
     /// It turns round: only where the animation stays about where it is.
     pub turns: bool,
+    /// Only with a shoulder on something, and to that first of all.
+    pub leans: bool,
     pub len: f32,
     pub comes: f32,
     pub goes: f32,
@@ -97,6 +99,8 @@ pub struct Moment<'a> {
     /// Who does that: the mouse, or the person at the screen.
     pub you: Vec3,
     pub stands: bool,
+    /// Its shoulder was on something when this began.
+    pub leans: bool,
     /// Where it stands now, steps and turns of its own with it.
     pub root: Root,
     /// Its palms, stage space, a moment ago (in `more`: now).
@@ -123,6 +127,8 @@ pub struct Does {
     pub toes: [f32; 2],
     /// Turned on its feet, degrees.
     pub turned: f32,
+    /// Walked away from its place, its own axes as the animation has them.
+    pub goes: Vec3,
     /// The animation's own hands moved from where it has them, its own axes; what they hold comes along.
     pub nudge: [Vec3; 2],
     /// What floats by it moved further, its own axes.
@@ -143,6 +149,7 @@ impl Default for Does {
             cross: 0.0,
             toes: [0.0; 2],
             turned: 0.0,
+            goes: Vec3::ZERO,
             nudge: [Vec3::ZERO; 2],
             lifts: Vec3::ZERO,
         }
@@ -221,7 +228,7 @@ const ARMS: &[Spot] = &[HandL, HandR, ArmL, ArmR];
 const HANDS: &[Spot] = &[HandL, HandR];
 
 const fn r(id: &'static str, spots: &'static [Spot], mood: Mood, arms: Arms, len: f32, make: fn(&Moment) -> Does) -> Reaction {
-    Reaction { id, spots, mood, arms, stands: false, turns: false, len, comes: 0.24, goes: 0.5, make, more: None, nth: [1, u32::MAX] }
+    Reaction { id, spots, mood, arms, stands: false, turns: false, leans: false, len, comes: 0.24, goes: 0.5, make, more: None, nth: [1, u32::MAX] }
 }
 
 pub const REACTIONS: &[Reaction] = &[
@@ -259,6 +266,7 @@ pub const REACTIONS: &[Reaction] = &[
     r("puffs-its-cheeks", &[], Mood::Shoos, Arms::None, 2.6, puffs_its_cheeks),
     r("shakes-its-head", &[], Mood::Shoos, Arms::None, 2.0, shakes_its_head),
     Reaction { stands: true, turns: true, comes: 0.4, goes: 0.7, ..r("turns-its-back", &[], Mood::Enough, Arms::None, 7.6, turns_its_back) },
+    Reaction { leans: true, comes: 0.4, goes: 0.7, ..r(super::SULKS, &[], Mood::Enough, Arms::None, 5.6, sulks_on_the_wall) },
     Reaction { comes: 0.4, goes: 0.7, ..r("looks-away", &[], Mood::Enough, Arms::None, 4.6, looks_away) },
     r("sighs", &[], Mood::Forgives, Arms::None, 2.4, sighs),
     Reaction { comes: 0.34, goes: 0.55, ..r("shrugs", &[], Mood::Forgives, Arms::Both, 2.5, shrugs) },
@@ -729,12 +737,34 @@ fn turns_its_back(m: &Moment) -> Does {
     let ahead = own(m, vec3(way * 0.4, m.ctx.body.eyes + 0.2, 4.0));
     let at = m.you.lerp(ahead, 1.0 - side).lerp(m.you, peek);
     let face = Face { cheek_puff: 0.5 * k, pucker: 0.2 * k, ..Face::default() }.brows(-0.45 * k * (1.0 - peek)).ears(0.75 * k * (1.0 - 0.6 * peek), 0.0, 0.0).blink(0.35 * k * (1.0 - peek)).blink(on(t, 0.2, 0.9, 0.14));
-    let mut d = Does { head: 0.7, turned: if t < 4.7 { way * 150.0 } else { 0.0 }, ..Does::at(at, face) };
+    let mut d = Does { head: 0.7, turned: if t < 4.7 && t > if m.leans { 0.45 } else { 0.0 } { way * 150.0 } else { 0.0 }, ..Does::at(at, face) };
+    if m.leans && t < 5.2 {
+        // Off the wall first, with a step.
+        d.goes = vec3(m.side * 0.26, 0.0, 0.08);
+    }
     if m.free[0] && m.free[1] {
         d = crossed(m, d, on(t, 0.15, 6.3, 0.5), on(t, 0.28, 6.4, 0.5));
     }
     let huff = on(t, 2.0, 2.7, 0.22);
     d.torso(j(3.0 * k - 5.0 * huff, way * -18.0 * peek, 0.0)).gaze(j(6.0 * k * (1.0 - peek), 0.0, 0.0)).shrug(4.0 * k + 6.0 * huff).tail(Tail { sway: 46.0 * sin(t * 1.25) * k, lift: 10.0 * k, curl: 16.0 * k, ..Tail::default() })
+}
+
+/// In the lean: it turns round its shoulder, half its back to you, chin down, and talks to the wall. One look: still there?
+fn sulks_on_the_wall(m: &Moment) -> Does {
+    let t = m.t;
+    let wall = -m.side;
+    let k = on(t, 0.05, 5.0, 0.6);
+    let peek = on(t, 2.7, 3.7, 0.22);
+    let huff = on(t, 1.35, 2.1, 0.24);
+    let b = m.ctx.body;
+    let at = own(m, vec3(wall * 1.5, b.eyes - 0.55, 0.75));
+    let face = Face { cheek_puff: 0.6 * k * (1.0 - peek), pucker: 0.25 * k, ..Face::default() }.brows(-0.5 * k * (1.0 - 0.7 * peek)).ears(0.7 * k * (1.0 - 0.5 * peek), 0.3 * k, 0.0).blink(0.3 * k).blink(on(t, 0.25, 0.95, 0.14)).blink(blink_at(t, 2.72));
+    let mut d = Does { head: 0.72, ..Does::at(m.you.lerp(at, k * (1.0 - 0.85 * peek)), face) };
+    if m.free[0] && m.free[1] {
+        d = crossed(m, d, on(t, 0.05, 5.0, 0.5), on(t, 0.18, 5.05, 0.5));
+    }
+    d.add.pelvis.yaw += wall * 13.0 * k;
+    d.torso(j(7.0 * k - 6.0 * huff, wall * 25.0 * k, 0.0)).gaze(j(7.0 * k * (1.0 - peek), 0.0, wall * 5.0 * k * (1.0 - peek))).shrug(5.0 * k + 6.0 * huff).tail(Tail { sway: 44.0 * sin(t * 1.3) * k, lift: 6.0 * k, curl: 12.0 * k, ..Tail::default() })
 }
 
 fn looks_away(m: &Moment) -> Does {

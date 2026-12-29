@@ -397,13 +397,13 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
 // Touched.
 use std::f32::consts::TAU;
 const OWN: &[Reaction] = &[
-    Reaction::click("blows-snow-at-you", &[], Arms::Both, 2.8, blows).with(flurry),
-    Reaction::click("makes-a-snowball", &[], Arms::Both, 3.5, kneads).with(ball),
+    Reaction::click("blows-snow-at-you", &[], Arms::Busy, 2.8, blows).with(flurry),
+    Reaction::click("makes-a-snowball", &[], Arms::Busy, 3.5, kneads).with(ball),
     Reaction::click("one-on-its-tongue", &[], Arms::None, 2.9, tastes).with(falls_on),
     Reaction::click("into-its-scarf", &[], Arms::None, 2.6, snuggles),
     Reaction::pulled("shakes-the-snow-off", &[], Arms::None, 2.3, shakes).with(snow_off),
-    Reaction::pulled("warms-its-paws", &[], Arms::Both, 3.2, warms).with(steam),
-    Reaction::pulled("tightens-its-scarf", &[], Arms::Both, 2.7, tightens),
+    Reaction::pulled("warms-its-paws", &[], Arms::Busy, 3.2, warms).with(steam),
+    Reaction::pulled("tightens-its-scarf", &[], Arms::Busy, 2.7, tightens),
 ];
 /// Both palms up side by side, `up` from the chest to the mouth.
 fn cupped(m: &Moment, up: f32, near: f32) -> [Hand; 2] {

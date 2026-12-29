@@ -494,7 +494,7 @@ fn asks_it(m: &Moment) -> Does {
     let y = 1.0 - smooth((t - 1.55) / 0.2);
     let face = Face { squint: 0.3 * hears, brow_up_l: 0.5 * hears, ..Face::default() }.smile(0.35 + 0.45 * (1.0 - y)).ears(0.0, 0.0, 0.6 * hears).blink(blink_at(t, 1.62));
     let d = Does { head: 0.35 + 0.3 * (1.0 - y), ..Does::at(m.you.lerp(it(m), 0.7 * y), face) };
-    both(d, vec3(0.0, 0.055, 0.0) * up).gaze(j(6.0 * hears + 9.0 * nods, -5.0 * hears, 13.0 * hears)).shrug(5.0 * up)
+    both(d, vec3(0.0, 0.115, 0.01) * up).gaze(j(6.0 * hears + 9.0 * nods, -5.0 * hears, 13.0 * hears)).shrug(5.0 * up)
 }
 fn hides(m: &Moment) -> Does {
     let t = m.t;
@@ -502,7 +502,7 @@ fn hides(m: &Moment) -> Does {
     let peeps = window(t, 0.95, 2.1, 0.22);
     let face = Face { wide: 0.45 * peeps, ..Face::default() }.blink(0.85 * window(t, 0.25, 1.0, 0.16)).smile(0.6 * peeps).ears(0.0, 0.6 * up * (1.0 - peeps), 0.4 * peeps);
     let d = Does { head: 0.5, ..Does::at(m.you, face) };
-    both(d, vec3(-0.02 * m.side, 0.13, 0.03) * up).gaze(j(9.0 * up, 0.0, m.side * (4.0 * up + 9.0 * peeps))).torso(j(4.0 * up, 0.0, m.side * 4.0 * peeps)).shrug(8.0 * up).hips(0.0, -0.015 * up, 0.0)
+    both(d, vec3(-0.03 * m.side, 0.20, 0.035) * up).gaze(j(9.0 * up, 0.0, m.side * (4.0 * up + 9.0 * peeps))).torso(j(4.0 * up, 0.0, m.side * 4.0 * peeps)).shrug(8.0 * up).hips(0.0, -0.015 * up, 0.0)
 }
 /// Twice, with a sound one can nearly hear.
 fn nips(m: &Moment) -> Does {
@@ -510,7 +510,9 @@ fn nips(m: &Moment) -> Does {
     let out = window(t, 0.35, 0.72, 0.17) + 0.8 * window(t, 0.86, 1.2, 0.16);
     let k = window(t, 0.0, 1.7, 0.3);
     let face = Face { jaw: 0.35 * out, squint: 0.35 * k, ..Face::default() }.smile(0.5).grin(0.8 * k).brows(0.35 * k).ears(0.0, 0.0, 0.5 * k);
-    both(Does::at(m.you, face), vec3(0.0, 0.05 * k, 0.03 * k + 0.085 * out)).torso(j(-3.0 * k + 8.0 * out, 0.0, 0.0)).gaze(j(2.0 * k, 0.0, m.side * 6.0 * k)).tail(wag(t, 0.7 * k))
+    // It leans into each bite, a little askew.
+    let by = |s: f32| vec3(0.03 * m.side * out, 0.075 * k + 0.02 * s * m.side * out, 0.03 * k + 0.12 * out);
+    Does::at(m.you, face).nudge(0, by(-1.0)).nudge(1, by(1.0)).torso(j(-3.0 * k + 8.0 * out, 0.0, 0.0)).gaze(j(2.0 * k, 0.0, m.side * 6.0 * k)).tail(wag(t, 0.7 * k))
 }
 fn hugs(m: &Moment) -> Does {
     let t = m.t;
@@ -546,5 +548,5 @@ fn rocks(m: &Moment) -> Does {
     let k = window(t, 0.05, 2.5, 0.42);
     let to = ((t - 0.1) * 0.85 * TAU).sin() * k;
     let face = Face { pucker: 0.35 * window(t, 0.7, 1.5, 0.2), ..Face::default() }.blink(0.95 * window(t, 0.4, 2.1, 0.25)).smile(0.6).ears(0.0, 0.3 * k, 0.0);
-    both(Does { head: 0.4, ..Does::at(m.you, face) }, vec3(0.02 * to, 0.02 * k, 0.0)).hips(0.022 * to, 0.0, 0.0).torso(j(3.0 * k, 0.0, 5.0 * to)).gaze(j(8.0 * k, 0.0, 6.0 * k - 3.0 * to)).shrug(4.0 * k)
+    both(Does { head: 0.4, ..Does::at(m.you, face) }, vec3(0.05 * to, 0.03 * k + 0.02 * to * to, 0.0)).hips(0.030 * to, 0.0, 0.0).torso(j(3.0 * k, 0.0, 5.0 * to)).gaze(j(8.0 * k, 0.0, 6.0 * k - 3.0 * to)).shrug(4.0 * k)
 }

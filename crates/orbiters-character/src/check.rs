@@ -371,7 +371,8 @@ pub fn touched(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, h
                 let kept = &mut held[k * 2 + j];
                 // (Where the animation itself moves the foot it is its own affair.)
                 let foot = &p.frame.feet[k];
-                if foot.hold > 0.95 && q.y < 0.006 {
+                // (From the moment it is on its way up it is a step.)
+                if foot.hold > 0.95 && foot.pos.y < 0.004 && q.y < 0.006 {
                     let start = kept.get_or_insert(*q);
                     let d = Vec3::new(q.x - start.x, 0.0, q.z - start.z).length();
                     if d > felt.slides.0 {

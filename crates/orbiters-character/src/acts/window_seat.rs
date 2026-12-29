@@ -18,7 +18,7 @@ const STEPS: u32 = 4;
 const START: f32 = -0.62;
 
 pub const ACT: Act = Act { id: "window-seat", intro_len: 5.7, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 6.7, x: 0.05, low: 0.15, high: 2.0 }, intro, idle };
-const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: &[] };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: OWN };
 
 fn stand_at() -> Root {
     Root::at(vec3(0.05, 0.0, FRONT), -8.0)
@@ -295,4 +295,87 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     toward_pointer(ctx, &mut f, at, 0.3);
     f.props = card_props(ctx, c, 0.5);
     f
+}
+
+// Touched.
+const OWN: &[Reaction] = &[
+    Reaction::click("holds-on", &[], Arms::None, 2.5, holds_on),
+    Reaction::click("swings-its-legs", &[], Arms::None, 2.7, swings),
+    Reaction::click("bounces-on-it", &[], Arms::None, 2.4, bounces),
+    Reaction::click("theres-room-here", &[], Arms::Left, 3.0, pats_the_seat),
+    Reaction::pulled("scoots-back", &[], Arms::None, 2.6, scoots),
+    Reaction::pulled("holds-on", &[], Arms::None, 2.5, holds_on),
+    Reaction::pulled("looks-down", &[], Arms::None, 2.9, looks_down),
+];
+
+fn holds_on(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 1.35, 0.2);
+    let rock = (t * 7.5).sin() * (1.0 - smooth(t / 1.6));
+    let glad = smooth((t - 1.4) / 0.25);
+    let face = Face { wide: 0.85 * k, jaw: 0.3 * k, ..Face::default() }.brows(0.8 * k).grin(0.7 * glad).smile(0.6 * glad).blink(blink_at(t, 1.42)).ears(0.5 * k, 0.0, 0.3 * glad);
+    let mut d = Does::at(m.you, face).torso(j(-9.0 * k, 0.0, -m.side * 7.0 * rock)).gaze(j(5.0 * k, 0.0, m.side * 5.0 * rock)).shrug(11.0 * k);
+    // The legs go up with the fright.
+    for (l, s) in [(&mut d.add.leg_l, -1.0), (&mut d.add.leg_r, 1.0)] {
+        l.fwd += 13.0 * k + 4.0 * rock * s;
+        l.knee -= 24.0 * k;
+        l.foot += 10.0 * k;
+    }
+    d.tail(Tail { lift: 10.0 * k, curl: 14.0 * k, ..Tail::default() })
+}
+fn swings(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.2, 0.35);
+    let x = (t * 6.6).sin() * k;
+    let face = Face::default().smile(0.6).grin(0.6 * k).ears(0.0, 0.0, 0.4 * k);
+    let mut d = Does::at(m.you, face).torso(j(-4.0 * k + 2.0 * x, 0.0, 0.0)).gaze(j(0.0, 0.0, 7.0 * (t * 3.3).sin() * k)).tail(wag(t, 0.7 * k));
+    d.add.leg_l.knee += 26.0 * x;
+    d.add.leg_r.knee -= 26.0 * x;
+    d.add.leg_l.foot -= 8.0 * x;
+    d.add.leg_r.foot += 8.0 * x;
+    d
+}
+fn bounces(m: &Moment) -> Does {
+    let t = m.t;
+    let hop = |a: f32| window(t, a, a + 0.36, 0.17);
+    let b = hop(0.16) + 0.8 * hop(0.56) + 0.5 * hop(0.94);
+    let face = Face { wide: 0.25 * b, ..Face::default() }.smile(0.7).grin(0.7).brows(0.4 * b).ears(0.0, 0.4 * (1.0 - b) * window(t, 0.1, 1.5, 0.1), 0.6 * b);
+    let mut d = Does::at(m.you, face).hips(0.0, 0.028 * b, 0.0).torso(j(-3.0 * b, 0.0, 0.0)).gaze(j(3.0 - 6.0 * b, 0.0, m.side * 5.0)).shrug(-5.0 * b).tail(wag(t, 0.6));
+    d.add.leg_l.knee += 12.0 * b;
+    d.add.leg_r.knee += 12.0 * b;
+    d
+}
+fn pats_the_seat(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 2.4, 0.42);
+    let pat = [0.62, 0.95, 1.28].iter().map(|a| window(t, *a, a + 0.3, 0.14)).sum::<f32>();
+    // Its own left, beside its hip.
+    let goal = hand(m.ctx, 0, Space::Hips, vec3(-0.33, -0.10 + 0.05 * pat, 0.08), vec3(-0.35, -0.1, 0.9), vec3(0.0, -1.0, 0.0), vec3(-1.0, 0.1, -0.5));
+    let face = Face::default().smile(0.75).brows(0.55 * smooth((t - 1.2) / 0.2)).ears(0.0, 0.0, 0.4);
+    let asks = smooth((t - 1.2) / 0.22);
+    Does { head: 0.65, ..Does::at(m.palms[0].lerp(m.you, asks), face) }.arm(0, k, fingers(0.08), Space::Hips, goal).torso(j(2.0 * k, -5.0 * k, -5.0 * k)).gaze(j(0.0, 0.0, 9.0 * asks))
+}
+fn scoots(m: &Moment) -> Does {
+    let t = m.t;
+    let a = window(t, 0.15, 0.62, 0.2);
+    let b = window(t, 0.62, 1.09, 0.2);
+    let done = smooth((t - 1.2) / 0.25);
+    let face = Face { pucker: 0.35 * (a + b), squint: 0.2, ..Face::default() }.smile(0.65 * done).blink(0.8 * window(t, 1.3, 1.7, 0.12));
+    let mut d = Does::at(m.root.point(vec3(0.0, 0.6, 0.5)).lerp(m.you, done), face)
+        .hips(0.018 * (a - b), 0.016 * (a + b), -0.012 * (a + b))
+        .torso(j(5.0 * (a + b), 5.0 * (a - b), 7.0 * (b - a)))
+        .shrug(5.0 * (a + b) - 3.0 * window(t, 1.25, 2.2, 0.3));
+    d.add.pelvis.lean += 7.0 * (a - b);
+    d
+}
+fn looks_down(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 1.7, 0.4);
+    let gulp = window(t, 1.35, 1.8, 0.14);
+    let up = smooth((t - 1.75) / 0.22);
+    let face = Face { wide: 0.55 * k, pupils: -0.4 * k, pucker: 0.4 * gulp, sad: 0.3 * k, ..Face::default() }.brows(0.7 * k).smile(0.5 * up).ears(0.45 * k, 0.0, 0.0);
+    let mut d = Does { head: 0.8, ..Does::at(m.root.point(vec3(0.0, 0.0, 0.75)).lerp(m.you, up), face) }.torso(j(11.0 * k, 0.0, 0.0)).gaze(j(6.0 * k - 5.0 * gulp, 0.0, 0.0)).shrug(6.0 * k);
+    d.add.leg_l.knee += 9.0 * k;
+    d.add.leg_r.knee += 9.0 * k;
+    d
 }

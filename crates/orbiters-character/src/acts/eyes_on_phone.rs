@@ -10,7 +10,7 @@ const START: f32 = -0.60;
 const BONK: f32 = 1.72;
 
 pub const ACT: Act = Act { id: "eyes-on-phone", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.95, high: 2.1 }, intro, idle };
-const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::HandR, 0.5)], temper: Temper::Busy, reactions: &[] };
+const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::HandR, 0.5)], temper: Temper::Busy, reactions: OWN };
 
 /// Its nose at the page's edge.
 fn hit(ctx: &Ctx) -> Root {
@@ -347,4 +347,97 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.look.head = 0.55 * show(t) + 0.35 * ctx.attention * (1.0 - show(t)) * (1.0 - laugh(t));
     f.props = worn(p.put(phone()), Part::UpperChest);
     f
+}
+
+// Touched.
+const OWN: &[Reaction] = &[
+    Reaction::click("holds-it-away", &[], Arms::Right, 2.7, away_with_it),
+    Reaction::click("one-moment", &[], Arms::Left, 2.8, one_moment),
+    Reaction::click("looks-up-annoyed", &[], Arms::None, 2.6, looks_up_annoyed),
+    Reaction::click("takes-your-picture", &[], Arms::Right, 3.1, takes_your_picture).with(flash),
+    Reaction::click("takes-your-picture", &[], Arms::Right, 3.1, takes_your_picture).with(flash).nth(3, 4),
+    Reaction::pulled("nearly-drops-it", &[], Arms::Right, 2.7, nearly_drops_it),
+    Reaction::pulled("wipes-its-screen", &[], Arms::Left, 2.8, wipes_it),
+    Reaction::pulled("holds-it-away", &[], Arms::Right, 2.7, away_with_it),
+];
+
+fn screen(m: &Moment) -> Vec3 {
+    m.palms[1] + vec3(0.0, 0.07, 0.03)
+}
+fn away_with_it(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 2.15, 0.36);
+    // Out to its own right and up, out of reach; it goes on reading there. One look at whoever that is.
+    let glance = window(t, 0.55, 1.35, 0.18);
+    let face = Face { squint: 0.3 * k, brow_down_l: 0.35 * glance, brow_down_r: 0.35 * glance, ..Face::default() }.blink(0.35 * k).smile(0.2);
+    Does { head: 0.5 + 0.2 * glance, ..Does::at(screen(m).lerp(m.you, glance), face) }
+        .nudge(1, vec3(0.09, 0.07, 0.02) * k)
+        .torso(j(-3.0 * k, 11.0 * k, 4.0 * k))
+        .gaze(j(0.0, 3.0 * k, 5.0 * k))
+        .shrug(4.0 * k)
+}
+fn one_moment(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.3, 0.4);
+    let tick = window(t, 0.6, 0.85, 0.11) + window(t, 0.95, 1.2, 0.11);
+    let goal = hand(m.ctx, 0, Space::Chest, vec3(-0.19, 0.17 + 0.02 * tick, 0.25 + 0.03 * tick), vec3(-0.05, 1.0, 0.12), vec3(0.1, -0.1, 1.0), vec3(-0.7, -0.9, 0.0));
+    let face = Face { pucker: 0.2 * up, ..Face::default() }.brows(0.55 * up).blink(0.3 * up);
+    // (It does not look up for that.)
+    Does { head: 0.45, ..Does::at(screen(m), face) }.arm(0, up, Fingers::POINT, Space::Chest, goal).gaze(j(2.0 * up, 0.0, 4.0 * up))
+}
+fn looks_up_annoyed(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.15, 1.85, 0.3);
+    let face = Face { brow_down_l: 0.65 * up, brow_down_r: 0.65 * up, frown: 0.3 * up, ..Face::default() }.blink(0.45 * up).blink(blink_at(t, 1.0)).ears(0.35 * up, 0.0, 0.0);
+    Does { head: 0.75 * up, ..Does::at(screen(m).lerp(m.you, up), face) }
+        .nudge(1, vec3(0.0, -0.05, 0.0) * up)
+        .gaze(j(-3.0 * up, 0.0, -m.side * 8.0 * up))
+        .torso(j(-3.0 * up, 0.0, 0.0))
+        .shrug(3.0 * up - 6.0 * window(t, 1.7, 2.3, 0.2))
+}
+fn takes_your_picture(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.35, 0.45);
+    let aims = 0.012 * (t * 9.0).sin() * window(t, 0.5, 1.2, 0.2);
+    let after = smooth((t - 1.5) / 0.25);
+    let face = Face { tongue_out: 0.35 * up * (1.0 - after), ..Face::default() }.smile(0.45).grin(0.6 * after).brows(0.5 * up);
+    let mut face = face;
+    face.blink_l = 0.95 * up * (1.0 - after);
+    Does { head: 0.6, ..Does::at(m.you.lerp(screen(m), window(t, 1.45, 2.6, 0.2)), face) }
+        .nudge(1, vec3(-0.06 + aims, 0.12, 0.13 + aims) * up)
+        .gaze(j(0.0, 0.0, 9.0 * up))
+        .torso(j(-3.0 * up, 0.0, -4.0 * up))
+        .hips(0.0, -0.02 * up, 0.0)
+}
+fn flash(m: &Moment, w: f32, f: &mut Frame) {
+    let k = track(m.t, &[(1.24, 0.0, Ease::Hold), (1.28, 1.0, Ease::InOut), (1.52, 0.0, Ease::Out)]) * w;
+    if k > 0.01 {
+        let at = m.palms[1] + (m.you - m.palms[1]).normalize_or(Vec3::Z) * 0.07 + vec3(0.0, 0.11, 0.0);
+        f.fx.push(Fx::Sprite(Sprite { at: Anchor::At(at), size: 0.16 + 0.30 * k, color: vec4(1.7, 1.8, 2.0, 0.9 * k), dot: Dot::Soft, ..Sprite::default() }));
+        f.fx.push(Fx::Sprite(Sprite { at: Anchor::At(at), size: 0.26 * k, color: vec4(2.4, 2.4, 2.6, k), dot: Dot::Star, ..Sprite::default() }));
+    }
+}
+fn nearly_drops_it(m: &Moment) -> Does {
+    let t = m.t;
+    // Out of the fingers, up, caught, out again, and then to the chest with it.
+    let hop = |a: f32, b: f32| window(t, a, b, (b - a) * 0.5);
+    let y = 0.13 * hop(0.10, 0.52) + 0.09 * hop(0.55, 0.92);
+    let x = -0.05 * hop(0.12, 0.7) + 0.06 * hop(0.6, 1.1);
+    let safe = window(t, 0.95, 2.1, 0.25);
+    let panic = window(t, 0.02, 1.05, 0.12);
+    let face = Face { wide: 0.9 * panic, jaw: 0.4 * panic, ..Face::default() }.brows(0.8 * panic).blink(0.95 * window(t, 1.12, 1.75, 0.14)).smile(0.5 * safe);
+    Does { head: 0.7, ..Does::at(screen(m).lerp(m.you, smooth((t - 1.8) / 0.2)), face) }
+        .nudge(1, vec3(x - 0.05 * safe, y + 0.02 * safe, 0.05 * panic - 0.07 * safe))
+        .torso(j(6.0 * panic, -4.0 * x / 0.05, 0.0))
+        .hips(0.0, -0.02 * panic, 0.0)
+        .shrug(8.0 * panic - 5.0 * window(t, 1.5, 2.6, 0.3))
+}
+fn wipes_it(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.2, 0.42);
+    let rub = (t * 11.0).sin() * window(t, 0.5, 1.7, 0.2);
+    let q = m.root.rot();
+    let goal = Hand { hold: 1.0, pos: screen(m) + q * vec3(-0.045 + 0.015 * rub, 0.0 + 0.022 * rub, -0.03), fingers: q * vec3(0.8, 0.5, 0.25), palm: q * vec3(0.2, -0.1, 1.0), elbow_out: 18.0, ..Hand::default() };
+    let face = Face { squint: 0.4 * up, pucker: 0.3 * window(t, 0.4, 0.8, 0.12), ..Face::default() }.smile(0.3 * smooth((t - 1.6) / 0.2));
+    Does { head: 0.6, ..Does::at(screen(m), face) }.arm(0, up, fingers(0.3), Space::Stage, goal).nudge(1, vec3(-0.03, 0.02, 0.0) * up).gaze(j(4.0 * up, 0.0, 5.0 * up))
 }

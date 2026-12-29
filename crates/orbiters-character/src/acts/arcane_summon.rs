@@ -2,7 +2,7 @@
 use super::kit::*;
 
 pub const ACT: Act = Act { id: "arcane-summon", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.7, brings: Brings::Nothing, still: Still { at: 2.14, x: 0.0, low: -0.15, high: 2.3 }, intro, idle };
-const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::HandR, 0.9)], temper: Temper::Proud, reactions: &[] };
+const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::HandR, 0.9)], temper: Temper::Proud, reactions: OWN };
 
 const INTRO: f32 = 3.8;
 const IDLE: f32 = 10.0;
@@ -586,4 +586,198 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.look.head = 0.62;
     toward_pointer(ctx, &mut f, seen, 0.62);
     f
+}
+
+// Touched.
+const OWN: &[Reaction] = &[
+    Reaction::click("flame-flares", &[], Arms::Right, 2.3, flares).with(flares_up),
+    Reaction::click("shields-its-flame", &[], Arms::Left, 2.8, shields),
+    Reaction::click("sparks-at-you", &[], Arms::Right, 2.3, sparks).with(spits),
+    Reaction::click("flame-hops", &[Spot::HandR, Spot::ArmR, Spot::ShoulderR, Spot::Back, Spot::Tail], Arms::Right, 2.2, hops),
+    Reaction::click("snuffs-it-and-lights-it", &[], Arms::Right, 3.2, snuffs).with(goes_out).nth(3, 99),
+    Reaction::pulled("catches-the-flame", &[], Arms::Right, 2.4, catches),
+    Reaction::pulled("blows-it-back-to-life", &[], Arms::Right, 3.0, revives).with(grows_back),
+    Reaction::pulled("flame-goes-round-it", &[], Arms::Right, 2.8, goes_round),
+    Reaction::pulled("shields-its-flame", &[Spot::HandR, Spot::ArmR, Spot::HandL], Arms::Left, 2.8, shields),
+];
+
+/// Its flame, `by` times as big and bright.
+fn flame(f: &mut Frame, m: &Moment, by: f32) {
+    f.light.lamp_color *= by;
+    for x in &mut f.fx {
+        if let Fx::Sprite(s) = x
+            && let Anchor::At(at) = s.at
+            && at.distance(m.palms[1]) < 0.9
+        {
+            // (It grows upward from where it sits.)
+            s.at = Anchor::At(at + vec3(0.0, 0.10 * s.size * (by - 1.0), 0.0));
+            s.size *= by;
+            s.color.w *= by.min(1.0);
+        }
+    }
+}
+fn burst(f: &mut Frame, at: Vec3, since: f32, way: Vec3, count: u32, share: f32) {
+    f.fx.push(
+        Fx::Emit(Emitter {
+            now: since,
+            at: Anchor::At(at),
+            born: Born::Sphere(0.03),
+            count,
+            life: [0.4, 0.95],
+            vel: way,
+            burst: [0.12, 0.42],
+            drag: 1.6,
+            size: [0.016, 0.026, 0.0],
+            color: [vec4(2.6, 2.0, 0.65, 0.95), vec4(0.35, 2.1, 1.2, 0.75), vec4(0.2, 1.2, 0.8, 0.0)],
+            dot: Dot::Spark,
+            seed: 311,
+            ..Emitter::default()
+        })
+        .faded(share),
+    );
+}
+/// Where the flame sits.
+fn seat(m: &Moment) -> Vec3 {
+    m.palms[1] + vec3(0.0, 0.13, 0.02)
+}
+fn flares(m: &Moment) -> Does {
+    let t = m.t;
+    let up = track(t, &[(0.12, 0.0, Ease::Hold), (0.42, 1.0, Ease::InOut), (1.2, 0.7, Ease::InOut), (1.9, 0.0, Ease::InOut)]);
+    let sees = 1.0 - smooth((t - 0.95) / 0.2);
+    let face = Face { squint: 0.35 * up, brow_up_r: 0.7 * (1.0 - sees), ..Face::default() }.smile(0.55).blink(0.25 * (1.0 - sees));
+    Does::at(m.you.lerp(seat(m), 0.85 * sees), face)
+        .nudge(1, vec3(0.03, 0.07, 0.05) * up)
+        .torso(j(-4.0 * up, 5.0 * up, 0.0))
+        .gaze(j(-3.0 * (1.0 - sees), 0.0, 6.0 * (1.0 - sees)))
+        .tail(Tail { sway: 10.0 * up, curl: 12.0 * up, ..Tail::default() })
+}
+fn flares_up(m: &Moment, w: f32, f: &mut Frame) {
+    let up = track(m.t, &[(0.18, 0.0, Ease::Hold), (0.40, 1.0, Ease::InOut), (0.9, 0.75, Ease::InOut), (1.7, 0.0, Ease::InOut)]);
+    flame(f, m, 1.0 + (1.0 + 0.12 * (m.t * 21.0).sin()) * up * w);
+    burst(f, seat(m), m.t - 0.3, vec3(0.0, 0.75, 0.0), 18, w);
+}
+fn shields(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.3, 0.42);
+    let peeks = smooth((t - 1.0) / 0.2) * (1.0 - smooth((t - 2.0) / 0.3));
+    // The free hand round the flame, the shoulder between it and whoever that is.
+    let over = m.root.rot() * vec3(-0.10, 0.02, 0.10);
+    let goal = Hand { hold: 1.0, pos: seat(m) + over, fingers: m.root.rot() * vec3(0.55, 0.55, 0.35), palm: m.root.rot() * vec3(0.55, -0.15, -0.75), elbow_out: 24.0, ..Hand::default() };
+    let face = Face { squint: 0.45 * up, brow_up_l: 0.6 * peeks, cheek_puff: 0.25 * up, ..Face::default() }.smile(0.15 + 0.4 * peeks).ears(0.25 * up, 0.0, 0.0);
+    Does::at(seat(m).lerp(m.you, peeks), face)
+        .arm(0, up, fingers(0.22), Space::Stage, goal)
+        .nudge(1, vec3(0.0, 0.0, -0.05) * up)
+        .torso(j(7.0 * up, 13.0 * up, 0.0))
+        .gaze(j(3.0 * up - 4.0 * peeks, 0.0, -5.0 * up))
+        .shrug(5.0 * up)
+}
+fn sparks(m: &Moment) -> Does {
+    let t = m.t;
+    let wind = window(t, 0.08, 0.5, 0.2);
+    let out = track(t, &[(0.42, 0.0, Ease::Hold), (0.62, 1.0, Ease::InOut), (1.25, 0.8, Ease::InOut), (1.8, 0.0, Ease::InOut)]);
+    let face = Face { squint: 0.3, ..Face::default() }.smile(0.4).grin(0.55 * out).brows(0.4 * out).blink(blink_at(t, 1.35));
+    Does::at(m.you, face)
+        .nudge(1, vec3(-0.02, 0.05, 0.13) * out + vec3(0.03, -0.03, -0.08) * wind)
+        .torso(j(5.0 * out - 3.0 * wind, 9.0 * wind - 6.0 * out, 0.0))
+        .gaze(j(0.0, 0.0, 7.0 * out))
+}
+fn spits(m: &Moment, w: f32, f: &mut Frame) {
+    let out = track(m.t, &[(0.45, 0.0, Ease::Hold), (0.62, 1.0, Ease::InOut), (1.2, 0.0, Ease::InOut)]);
+    flame(f, m, 1.0 + 0.55 * out * w);
+    let way = (m.you - seat(m)).normalize_or(Vec3::Z);
+    burst(f, seat(m), m.t - 0.55, way * 1.5 + vec3(0.0, 0.35, 0.0), 20, w);
+    burst(f, seat(m), m.t - 0.75, way * 1.1 + vec3(0.0, 0.6, 0.0), 10, w);
+}
+/// Off the palm and down again.
+fn hop(t: f32, from: f32, secs: f32) -> f32 {
+    let x = ((t - from) / secs).clamp(0.0, 1.0);
+    // (Slowly off and softly in: it is a flame, not a ball.)
+    smooth(x / 0.5) * (1.0 - smooth((x - 0.5) / 0.5))
+}
+fn hops(m: &Moment) -> Does {
+    let t = m.t;
+    let h = hop(t, 0.10, 1.05);
+    let gives = window(t, 1.02, 1.5, 0.2);
+    let there = 1.0 - smooth((t - 1.35) / 0.2);
+    let face = Face { wide: 0.7 * h, jaw: 0.25 * h, ..Face::default() }.brows(0.8 * h).smile(0.65 * (1.0 - there)).blink(0.8 * window(t, 1.4, 1.75, 0.1));
+    Does::at(m.you.lerp(seat(m) + Vec3::Y * 0.42 * h, there), face)
+        .lifts(vec3(0.05 * (t * 5.0).sin() * h, 0.40 * h, 0.02 * h))
+        .nudge(1, vec3(0.02 * h, 0.04 * h - 0.07 * gives, 0.03 * h))
+        .torso(j(-5.0 * h + 3.0 * gives, 3.0 * h, 0.0))
+        .gaze(j(-6.0 * h, 0.0, 0.0))
+        .hips(0.0, -0.016 * gives, 0.0)
+}
+fn catches(m: &Moment) -> Does {
+    let t = m.t;
+    // It slips off to the outside, and the hand goes after it.
+    let away = window(t, 0.05, 1.25, 0.42);
+    let after = window(t, 0.22, 1.42, 0.42);
+    let relief = smooth((t - 1.45) / 0.25);
+    let off = vec3(0.12, 0.17, 0.05);
+    let face = Face { wide: 0.75 * away, jaw: 0.3 * away, ..Face::default() }.brows(0.8 * away).smile(0.6 * relief).blink(0.9 * window(t, 1.5, 1.95, 0.12));
+    Does::at((seat(m) + off * away).lerp(m.you, relief), face)
+        .lifts(off * (away - after) + Vec3::Y * 0.10 * away)
+        .nudge(1, off * 0.8 * after)
+        .torso(j(3.0 * after, -7.0 * after, 6.0 * after))
+        .shrug(6.0 * away - 5.0 * relief * window(t, 1.4, 2.3, 0.3))
+}
+fn grows_back(m: &Moment, w: f32, f: &mut Frame) {
+    let k = track(m.t, &[(0.0, 0.0, Ease::Hold), (0.30, 1.0, Ease::InOut), (1.45, 0.85, Ease::InOut), (1.75, -0.55, Ease::InOut), (2.6, 0.0, Ease::InOut)]);
+    flame(f, m, 1.0 - 0.72 * k * w);
+    burst(f, seat(m), m.t - 1.62, vec3(0.0, 0.7, 0.0), 16, w);
+}
+fn revives(m: &Moment) -> Does {
+    let t = m.t;
+    let near = window(t, 0.15, 2.3, 0.45);
+    let blows = window(t, 0.95, 1.65, 0.16);
+    let glad = smooth((t - 1.75) / 0.2);
+    let face = Face { pucker: 0.95 * blows, cheek_puff: 0.5 * blows, sad: 0.45 * near * (1.0 - glad), wide: 0.35 * window(t, 1.65, 2.2, 0.12), ..Face::default() }.smile(0.75 * glad).brows(0.4 * near);
+    Does::at(seat(m).lerp(m.you, smooth((t - 2.05) / 0.25)), face)
+        .nudge(1, vec3(-0.09, 0.09, 0.0) * near)
+        .torso(j(4.0 * near, 5.0 * near, 0.0))
+        .gaze(j(5.0 * near - 4.0 * window(t, 0.7, 1.0, 0.14), 0.0, 6.0 * near))
+}
+fn goes_round(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.3, 0.5);
+    let a = (t - 0.05) / 2.25 * std::f32::consts::TAU;
+    let by = vec3(-0.17 * (1.0 - a.cos()), 0.12 + 0.13 * (a * 0.5).sin(), 0.12 * a.sin()) * k;
+    let face = Face { brow_up_r: 0.5 * k, ..Face::default() }.smile(0.45 + 0.2 * k).brows(0.2 * k);
+    Does::at((seat(m) + m.root.rot() * by).lerp(m.you, smooth((t - 2.0) / 0.25)), face)
+        .lifts(by)
+        .nudge(1, vec3(0.0, 0.03, 0.03) * k)
+        .gaze(j(0.0, 0.0, 5.0 * a.sin() * k))
+}
+fn snuffs(m: &Moment) -> Does {
+    let t = m.t;
+    let shut = window(t, 0.15, 1.75, 0.2);
+    let opens = window(t, 1.72, 2.5, 0.2);
+    let face = Face { blink_l: 0.45 * shut, blink_r: 0.45 * shut, brow_down_l: 0.4 * shut, brow_down_r: 0.4 * shut, ..Face::default() }.smile(0.6 * opens).brows(0.5 * opens);
+    Does::at(m.you, face)
+        .nudge(1, vec3(-0.02, -0.06, 0.0) * shut + vec3(0.02, 0.07, 0.06) * opens)
+        .gaze(j(2.0 * shut - 3.0 * opens, 0.0, -9.0 * shut + 6.0 * opens))
+        .torso(j(-3.0 * shut, 0.0, 0.0))
+        .shrug(-2.0 * shut)
+}
+fn goes_out(m: &Moment, w: f32, f: &mut Frame) {
+    let gone = window(m.t, 0.22, 1.82, 0.10);
+    flame(f, m, 1.0 + (0.6 * window(m.t, 1.8, 2.5, 0.16) - gone) * w);
+    f.fx.push(
+        Fx::Emit(Emitter {
+            now: m.t - 0.3,
+            at: Anchor::At(seat(m)),
+            born: Born::Sphere(0.02),
+            count: 7,
+            life: [0.6, 1.1],
+            vel: vec3(0.0, 0.26, 0.0),
+            size: [0.03, 0.07, 0.11],
+            color: [vec4(0.55, 0.68, 0.62, 0.26), vec4(0.45, 0.55, 0.50, 0.15), vec4(0.4, 0.45, 0.42, 0.0)],
+            add: 0.0,
+            dot: Dot::Smoke,
+            seed: 312,
+            ..Emitter::default()
+        })
+        .faded(w),
+    );
+    burst(f, seat(m), m.t - 1.78, vec3(0.0, 0.6, 0.0), 22, w);
 }

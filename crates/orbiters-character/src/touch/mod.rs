@@ -167,7 +167,12 @@ pub struct Touch {
     slants: Vec3,
     awake: bool,
     fresh: bool,
+    /// Only small things: it gives way a little where it is touched and does something with its face, stays where it is, and is not pulled.
+    small: bool,
 }
+
+/// The common reactions that are small: a look, the face, the ears.
+const SMALL: [&str; 9] = ["looks-up", "blep", "ear-flicks", "glances", "winks", "wonders", "nuzzles", "chin-up", "tail-away"];
 
 /// Why it reacts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +231,7 @@ pub fn common() -> impl Iterator<Item = &'static str> {
 impl Touch {
     /// Nothing has touched it.
     pub fn forget(&mut self) {
-        *self = Self { seed: self.seed, lately: self.lately, turns_own: self.turns_own, count: self.count, peace: self.peace, ..Self::default() };
+        *self = Self { seed: self.seed, lately: self.lately, turns_own: self.turns_own, count: self.count, peace: self.peace, small: self.small, ..Self::default() };
     }
 
     /// Whether anything of a touch is still to be seen.
@@ -236,6 +241,10 @@ impl Touch {
     /// The next reaction is the one of that name, if the animation or the common stock has it: to look at one.
     pub fn wish(&mut self, id: &str) {
         self.wish = Some(id.into());
+    }
+    /// Whether it does only small things about a touch (less motion is wanted), from the next one on.
+    pub fn small(&mut self, on: bool) {
+        self.small = on;
     }
     /// The next reactions are others.
     pub fn seed(&mut self, seed: u32) {
@@ -281,14 +290,14 @@ impl Touch {
             most: 0.0,
         });
         let q = axes(&frame.root).inverse();
-        self.bump(&hit, q * hit.way, q * (hit.at - rig.part(s, Part::Hips).0) / u, 1.0);
+        self.bump(&hit, q * hit.way, q * (hit.at - rig.part(s, Part::Hips).0) / u, if self.small { 0.4 } else { 1.0 });
     }
 
     /// Where the hand is now, metres.
     pub(crate) fn drag(&mut self, to: Vec3, u: f32) {
         if let Some(g) = &mut self.grip {
             g.to = to / u;
-            g.moved |= !g.hit.low && g.to.distance(g.start) > PULLS;
+            g.moved |= !self.small && !g.hit.low && g.to.distance(g.start) > PULLS;
         }
     }
 
@@ -298,7 +307,7 @@ impl Touch {
         self.since_grip = 0.0;
         let spot = g.hit.spot;
         if !g.moved {
-            self.annoyed += 1.0;
+            self.annoyed += if self.small { 0.0 } else { 1.0 };
             // (It is about to turn its back: only where that does not get in the animation's way.)
             let turns = self.annoyed >= react::ENOUGH && calm();
             self.next = Some((0.10, spot, Why::Click, turns));
@@ -861,6 +870,14 @@ impl Touch {
         {
             // (Not one it could not do now.)
             return self.arm_for(r, spot).is_some().then_some(r);
+        }
+        if self.small {
+            self.seed = self.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let all: Vec<_> = REACTIONS.iter().filter(|r| SMALL.contains(&r.id) && !self.lately[..3].contains(&r.id)).collect();
+            // One for just there before one for elsewhere.
+            let there: Vec<_> = all.iter().copied().filter(|r| r.spots.contains(&spot)).collect();
+            let all = if there.is_empty() { all } else { there };
+            return all.get((self.seed >> 8) as usize % all.len().max(1)).copied();
         }
         let mood = match why {
             Why::Pulled => react::Mood::Pulled,

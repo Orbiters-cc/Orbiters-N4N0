@@ -266,6 +266,12 @@ impl Player {
         self.after(dt);
     }
 
+    /// Stays at this moment of its animation: only what a hand does to it moves, and what hangs on that.
+    pub fn stand(&mut self, dt: f32) {
+        self.pose(self.act.frame_at(&self.ctx, self.time), 0.0, dt.max(0.0));
+        self.step(dt.max(0.0));
+    }
+
     fn back_by(&mut self, secs: f32) {
         self.time -= secs;
         for m in &mut self.history {

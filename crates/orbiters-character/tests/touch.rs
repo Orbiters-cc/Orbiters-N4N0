@@ -209,3 +209,43 @@ fn a_foot_that_never_leaves_the_ground_finds_home_too() {
     });
     assert!(found.is_empty(), "{} found\n{}", found.len(), found.join("\n"));
 }
+
+/// Less motion is wanted: it gives way a little and makes a face, on the spot, no arm goes anywhere, and the moment of its animation
+/// stays the moment.
+#[test]
+fn with_less_motion_a_touch_is_a_small_thing() {
+    for (n, act) in ACTS.iter().enumerate() {
+        let mut p = player(Build::HUMAN);
+        p.touch.small(true);
+        p.play(act);
+        p.seek(act.intro_len + act.crossfade);
+        let time = p.time;
+        let parts = [Part::Head, Part::Hips, Part::HandL, Part::HandR, Part::FootL, Part::FootR];
+        let at = |p: &Player| parts.map(|k| p.rig.part(&p.skel, k).0 / p.rig.unit);
+        (0..90).for_each(|_| p.stand(1.0 / 60.0));
+        let (was, mut far, mut seen) = (at(&p), [0.0f32; 6], 0.0f32);
+        for (k, spot) in [Spot::Head, Spot::HandR, Spot::Chest].into_iter().enumerate() {
+            p.touch.seed((n * 3 + k) as u32);
+            let h = p.aim(spot);
+            p.press(h);
+            // A pull is nothing to it.
+            for i in 0..12 {
+                p.drag(h.at + Vec3::new(0.1 * i as f32, 0.0, 0.0) * p.rig.unit);
+                p.stand(1.0 / 60.0);
+            }
+            p.let_go();
+            for _ in 0..200 {
+                p.stand(1.0 / 60.0);
+                seen = seen.max(p.touch.shown().weight);
+                let now = at(&p);
+                (0..6).for_each(|i| far[i] = far[i].max(now[i].distance(was[i])));
+            }
+        }
+        assert!(seen > 0.9, "{}: it does react", act.id);
+        assert!(far[0] < 0.16 && far[1] < 0.05 && far[2].max(far[3]) < 0.14 && far[4].max(far[5]) < 0.01, "{}: head, hips, hands, feet went {far:.3?}", act.id);
+        for _ in 0..240 {
+            p.stand(1.0 / 60.0);
+        }
+        assert!(p.time == time && !p.touch.awake(), "{}: over, and where it was", act.id);
+    }
+}

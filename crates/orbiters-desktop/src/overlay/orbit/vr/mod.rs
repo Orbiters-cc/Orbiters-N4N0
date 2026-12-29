@@ -1111,6 +1111,11 @@ impl OrbitVr {
             self.leave_before(&mut cx);
         }
         self.before.was = own.is_some();
+        // Our own Quick Menu closed: the next one opens with its page again. Here, in every turn: with no menu up none comes as far as the menus, and
+        // the next opening, taken for the one before, had no page and closed itself.
+        if own.is_none() || !matches!(self.buttons.open(), Open::QuickMenu(_)) {
+            self.before.homed = false;
+        }
         let wanted = own.is_some() || settings.any() && cx.snap.vrchat.running;
         let stands_somewhere = cx.in_game || own.is_some();
         // The parts of menus that closed are kept for a while; with no menu up nothing else comes by to let them go.

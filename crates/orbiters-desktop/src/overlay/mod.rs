@@ -751,6 +751,24 @@ pub(crate) struct TessellatedFrame {
     pub picture_look: Option<orbiters_ui::software::PictureLook>,
 }
 
+#[cfg(test)]
+mod one_at_a_time_tests;
+/// One interface's frame. Canvases of several threads share a context (the page's painter and the panels' own loop), and egui runs one frame of it at
+/// a time: a second beside it ended in a panic (production 59707, 59722), or mixed their shapes. And one whose drawing panicked is closed, where
+/// it left the context in its middle and every frame after panicked too. Never from inside a frame of the same context.
+fn alone(ctx: &egui::Context, input: RawInput, draw: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+    use orbiters_core::locks::*;
+    let turn: Arc<std::sync::Mutex<()>> = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<std::sync::Mutex<()>>>(egui::Id::unique("canvas-turn")).clone());
+    let _turn = turn.locked();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.run_ui(input, draw))) {
+        Ok(full) => full,
+        Err(why) => {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.end_pass().drop_without_applying_deltas()));
+            std::panic::resume_unwind(why)
+        }
+    }
+}
+
 impl Canvas {
     fn next_id() -> u64 { static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1); NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     #[cfg(windows)]
@@ -1102,7 +1120,7 @@ impl Canvas {
         self.follow_ui();
         self.ran = true;
         let phase = Instant::now();
-        let mut full = self.ctx.run_ui(input, |ui| {
+        let mut full = alone(&self.ctx, input, |ui| {
             draw(ui.painter());
             if let Some(pass) = restyle {
                 pass(ui.ctx(), ui.layer_id(), size);
@@ -1180,7 +1198,7 @@ impl Canvas {
         self.follow_ui();
         self.ran = true;
         let phase = Instant::now();
-        let mut full = self.ctx.run_ui(input, |ui| {
+        let mut full = alone(&self.ctx, input, |ui| {
             draw(ui.painter());
             if let Some(pass) = restyle {
                 pass(ui.ctx(), ui.layer_id(), size);
@@ -1216,7 +1234,7 @@ impl Canvas {
         self.follow_ui();
         self.ran = true;
         let phase = Instant::now();
-        let mut full = self.ctx.run_ui(input, |ui| {
+        let mut full = alone(&self.ctx, input, |ui| {
             draw(ui);
             if let Some(pass) = restyle {
                 pass(ui.ctx(), ui.layer_id(), size);
@@ -1621,6 +1639,8 @@ struct Teardown<'a> {
 
 impl Drop for Teardown<'_> {
     fn drop(&mut self) {
+        use crate::ipc::{leaving_at, At};
+        leaving_at(At::PlaySpace);
         self.tab.hidden(self.backend);
         // Always: the menu may have closed on this turn's effects after its state was reported, unheard yet.
         self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false, called: false });
@@ -1631,6 +1651,7 @@ impl Drop for Teardown<'_> {
             }
         }
         self.walk.stop(Instant::now());
+        leaving_at(At::Overlays);
         self.menu.destroy(self.overlay);
         self.coverage.destroy(self.overlay);
         self.quit_veil.destroy(self.overlay);
@@ -1648,9 +1669,11 @@ impl Drop for Teardown<'_> {
         let _ = self.overlay.destroy(self.main);
         // Last: a worker stuck in a call into a SteamVR that hangs must not hold up the rest. Then the process ends without
         // unloading SteamVR's client under that call; the journal, written to survive a kill, keeps what is owed.
+        leaving_at(At::Booster);
         if !self.booster.teardown(self.steamvr_gone) {
             std::process::exit(if self.steamvr_gone { EXIT_STEAMVR_GONE } else { 0 });
         }
+        leaving_at(At::Threads);
     }
 }
 
@@ -1762,6 +1785,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
+    // Let go of right after it, and before the graphics and SteamVR's client.
+    let _saved = crate::ipc::Saved;
     let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
@@ -1826,6 +1851,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         t.menu.worlds.view.input_turn(turn);
         if client.should_close() {
             vr_log::line(&format!("overlay: its link to the service ended: {}", client.ended_because().unwrap_or_else(|| "no reason given".into()))); // i18n: not shown (a log's line)
+            crate::ipc::leaving_at(crate::ipc::At::Threads);
             return Ok(Ended::Closed);
         }
         while let Some(e) = steamvr.poll_event() {

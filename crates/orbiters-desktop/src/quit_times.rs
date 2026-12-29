@@ -68,6 +68,8 @@ pub struct Left {
     pub what: &'static str,
     /// None of its own code ran any more (Windows says so before it has let go of it).
     pub ended: Option<Duration>,
+    /// It had to end itself, held at something ([`crate::ipc::held_at`]).
+    pub held: Option<&'static str>,
     /// Nothing was left of it.
     pub gone: Option<Duration>,
 }
@@ -77,7 +79,7 @@ fn programs_said(programs: &[Left]) -> Took {
     for p in programs {
         match (p.ended, p.gone) {
             (_, Some(gone)) if gone < WORTH_SAYING => {}
-            (Some(ended), Some(gone)) => said.extend([(p.what, " ended after", ended), (p.what, " gone after", gone)]), // i18n: not shown (a log's words)
+            (Some(ended), Some(gone)) => said.extend([(p.what, p.held.unwrap_or(" ended after"), ended), (p.what, " gone after", gone)]), // i18n: not shown (a log's words)
             (None, Some(gone)) => said.push((p.what, " gone after", gone)), // i18n: not shown (a log's words)
             (Some(ended), None) => said.push((p.what, " still there, ended after", ended)), // i18n: not shown (a log's words)
             (None, None) => said.push((p.what, " still runs", Duration::ZERO)), // i18n: not shown (a log's words)
@@ -101,12 +103,14 @@ mod tests {
         quit.step("the settings", begun + ms(910));
         quit.step("the programs", begun + ms(4206));
         assert_eq!(Took(quit.steps).to_string(), "the capture 900 ms, the programs 3296 ms");
-        let left = |what, ended, gone| Left { what, ended, gone };
-        let programs = [left("capture worker", Some(ms(20)), Some(ms(30))), left("window", Some(ms(3027)), Some(ms(3848))), left("overlay", Some(ms(90)), None), left("voice worker", None, None)];
+        let left = |what, ended, gone| Left { what, ended, held: None, gone };
+        let mut programs = [left("capture worker", Some(ms(20)), Some(ms(30))), left("window", Some(ms(3027)), Some(ms(3848))), left("overlay", Some(ms(90)), None), left("voice worker", None, None)];
         assert_eq!(
             programs_said(&programs).to_string(),
             "window ended after 3027 ms, window gone after 3848 ms, overlay still there, ended after 90 ms, voice worker still runs 0 ms"
         );
+        programs[1].held = crate::ipc::held_at(0x4C56_0000);
+        assert!(programs_said(&programs).to_string().starts_with("window ended with its own thread held, after 3027 ms, window gone after"));
         assert_eq!(programs_said(&[]).to_string(), "nothing");
     }
 }

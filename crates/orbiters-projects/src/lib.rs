@@ -396,6 +396,7 @@ fn open_now(project: &discovery::Project, tidy: bool, caller: unity6::authority:
         return Err(starting::ChangeRunning.into());
     }
     // A package change that ended halfway is put back first: Unity empties the folder what it moved away is in.
+    vpm::settle_stopped(&vcc_dir(), &project.path);
     installs::recover(&vcc_dir(), &project.path)?;
     let locked = unity_open(&project.path);
     let editors = editor::running();

@@ -908,7 +908,7 @@ impl OrbitVr {
     /// Its plane from what it rides, and one of its units in metres.
     fn wheel_there(&self, hand: usize, size: f32) -> (Matrix34, f32) {
         match self.wheel_huds[hand] {
-            Some(at) => (wheel_on_head(hand, at, &self.tune), self.tune.hud_radius * size / 100.0),
+            Some(at) => (wheel_on_head(at, &self.tune), self.tune.hud_radius * size / 100.0),
             None => (self.tune.wheel(hand), self.tune.wheel_radius * size / 100.0),
         }
     }

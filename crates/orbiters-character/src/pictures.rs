@@ -6,6 +6,21 @@ pub fn half_size(src: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
     let mut out = vec![0u8; (nw * nh * 4) as usize];
     for y in 0..nh {
+        if w > 1 && h > 1 {
+            // Where nothing is seen through, as nearly everywhere, the weights are all the same.
+            let row = |y: u32| &src[(y * w * 4) as usize..][..(nw * 8) as usize];
+            let (one, two) = (row(y * 2), row(y * 2 + 1));
+            let opaque = |r: &[u8]| r.chunks_exact(4).fold(255, |a, p| a & p[3]) == 255;
+            if opaque(one) && opaque(two) {
+                let to = &mut out[(y * nw * 4) as usize..][..(nw * 4) as usize];
+                for ((to, a), b) in to.chunks_exact_mut(4).zip(one.chunks_exact(8)).zip(two.chunks_exact(8)) {
+                    for k in 0..4 {
+                        to[k] = ((u16::from(a[k]) + u16::from(a[k + 4]) + u16::from(b[k]) + u16::from(b[k + 4])) / 4) as u8;
+                    }
+                }
+                continue;
+            }
+        }
         for x in 0..nw {
             let mut sum = [0u32; 4];
             let mut weight = 0u32;

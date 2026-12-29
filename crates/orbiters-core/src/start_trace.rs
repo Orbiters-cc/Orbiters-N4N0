@@ -161,6 +161,12 @@ pub fn last() -> Option<&'static str> {
     TRACE.locked().as_ref()?.stages.last().map(|(s, _)| *s)
 }
 
+/// How old this process is.
+pub fn age() -> Option<Duration> {
+    static BORN: std::sync::OnceLock<Option<SystemTime>> = std::sync::OnceLock::new();
+    SystemTime::now().duration_since((*BORN.get_or_init(process_born))?).ok()
+}
+
 /// Milliseconds from the process's birth to `stage`, if it was marked.
 pub fn at(stage: &str) -> Option<f64> {
     let trace = TRACE.locked();

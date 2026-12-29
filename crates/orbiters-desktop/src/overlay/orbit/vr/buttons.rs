@@ -982,19 +982,26 @@ pub(super) fn action_menu_sizes() -> [Option<f32>; 2] {
 }
 
 /// VRChat's own "On Hud" for its wheel (Action Menu, Options, Config), a switch per hand: the wheel is held before the eyes and no
-/// longer on the hand. With it, what its "HUD Position" says, right and up, as VRChat keeps it (`None`: never moved).
+/// longer on the hand. With it, what its "HUD Position" says: degrees down (VRChat's X) and degrees to the right (its Y).
 pub(super) fn action_menu_huds() -> [Option<[f32; 2]>; 2] {
     // i18n: not shown (registry value names)
-    [
+    const NAMES: [[&str; 3]; 2] = [
         ["VRC_ACTION_MENU_L_SHOW_ON_HUD_h4080424120", "VRC_ACTION_MENU_L_HUD_ANGLE_X_h672500291", "VRC_ACTION_MENU_L_HUD_ANGLE_Y_h672500290"],
         ["VRC_ACTION_MENU_R_SHOW_ON_HUD_h578424486", "VRC_ACTION_MENU_R_HUD_ANGLE_X_h214254173", "VRC_ACTION_MENU_R_HUD_ANGLE_Y_h214254172"],
-    ]
-    .map(|[on, x, y]| on_hud(vrchat_dword(on), [x, y].map(vrchat_eight)))
+    ];
+    std::array::from_fn(|hand| {
+        let [on, down, right] = NAMES[hand];
+        on_hud(vrchat_dword(on), [down, right].map(vrchat_eight), HUD_UNMOVED[hand])
+    })
 }
 
-pub(super) fn on_hud(on: Option<u32>, at: [Option<[u8; 8]>; 2]) -> Option<[f32; 2]> {
+/// Where VRChat holds each hand's wheel before the eyes until the person moves it, down and right in degrees.
+pub(super) const HUD_UNMOVED: [[f32; 2]; 2] = [[10.0, -10.0], [10.0, 10.0]];
+
+pub(super) fn on_hud(on: Option<u32>, at: [Option<[u8; 8]>; 2], unmoved: [f32; 2]) -> Option<[f32; 2]> {
     on.filter(|&on| on != 0)?;
-    Some(at.map(|bytes| bytes.map(f64::from_le_bytes).filter(|v| v.is_finite() && v.abs() <= 180.0).unwrap_or(0.0) as f32))
+    let read = |i: usize| at[i].map(f64::from_le_bytes).filter(|v| v.is_finite() && v.abs() <= 180.0).map_or(unmoved[i], |v| v as f32);
+    Some([read(0), read(1)])
 }
 
 /// One of VRChat's settings of eight bytes (see [`wheel_fraction`]).

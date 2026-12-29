@@ -173,6 +173,31 @@ pub enum Waiting {
 pub struct Request {
     pub cancel: Arc<AtomicBool>,
     pub deadline: Instant,
+    /// Held while a plan is made in the project, from the first copy kept to the last put away ([`Stop::safe`]).
+    making: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// Asks work of a process that is to end to stop, and says when the process may end ([`crate::keep::run`]).
+#[derive(Clone, Debug, Default)]
+pub struct Stop {
+    asked: Arc<AtomicBool>,
+    making: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Stop {
+    pub fn ask(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+    }
+
+    pub fn asked(&self) -> bool {
+        self.asked.load(Ordering::Relaxed)
+    }
+
+    /// Asks, and returns once no package plan is being made: none begins after. Not from async code.
+    pub fn safe(&self) {
+        self.ask();
+        drop(self.making.blocking_lock());
+    }
 }
 
 impl Default for Request {
@@ -189,7 +214,16 @@ impl Request {
 
     /// One whose cancel is the caller's (a job of the bridge, which `unity_cancel_job` sets).
     pub fn with_cancel(cancel: Arc<AtomicBool>) -> Self {
-        Self { cancel, deadline: Instant::now() + WAIT_LIMIT }
+        Self { cancel, deadline: Instant::now() + WAIT_LIMIT, making: Arc::default() }
+    }
+
+    /// One that `stop` cancels, and that `stop` waits for once its plan is being made.
+    pub fn stopped_by(stop: &Stop) -> Self {
+        Self { making: stop.making.clone(), ..Self::with_cancel(stop.asked.clone()) }
+    }
+
+    pub(crate) async fn making(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.making.lock().await
     }
 
     pub fn cancelled(&self) -> bool {

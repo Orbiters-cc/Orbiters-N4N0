@@ -295,8 +295,9 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, format!("{e:#}"));
             }
         }
-        Some(Press::Developer) => {
-            if let Err(e) = crate::controller::open_url(DEVELOPER_SITE) {
+        Some(Press::Plugged(yes)) => setup.plugged = yes,
+        Some(Press::Meta(page)) => {
+            if let Err(e) = crate::controller::open_url(page) {
                 cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, format!("{e:#}"));
             }
         }
@@ -360,13 +361,18 @@ fn start(state: &mut State, cx: &Cx, clock: f64, go: Go) {
 }
 
 /// Where a developer organization is made (its own page is behind Meta's sign-in).
-const DEVELOPER_SITE: &str = "https://developers.meta.com/horizon/"; // i18n: not shown (an address)
+/// The two pages Meta wants done before its phone app shows Developer Mode at all (owner, 2026-12-28: an account alone was not enough).
+const ORGANIZATION_PAGE: &str = "https://developers.meta.com/vr/manage/organizations/create/"; // i18n: not shown (an address)
+const VERIFY_PAGE: &str = "https://developers.meta.com/vr/manage/verify/"; // i18n: not shown (an address)
 
 enum Press {
     Job(VrJob),
     Stop,
     Terms,
-    Developer,
+    /// One of Meta's pages, by its address.
+    Meta(&'static str),
+    /// "It is plugged in", or back from it.
+    Plugged(bool),
     Play,
     StopStart,
     CloseGame,
@@ -427,11 +433,14 @@ fn show(ui: &Ui, setup: &mut Setup, data: &LauncherState, at: At, asked: &mut Op
                 if now {
                     ui.horizontal_top(|ui| {
                         ui.add_space(34.0);
-                        ui.vertical(|ui| match at {
-                            At::Step(step) => body(ui, setup, vr, step, asked),
-                            At::Again => again(ui, setup, vr),
-                            At::Wait(seconds) => waiting(ui, &tr!("VRChat closed a moment ago and needs a short pause. It starts by itself in {seconds} s.", seconds = seconds)),
-                            _ => going(ui, data),
+                        ui.vertical(|ui| {
+                            match at {
+                                At::Step(step) => body(ui, setup, vr, step, asked),
+                                At::Again => again(ui, setup, vr),
+                                At::Wait(seconds) => waiting(ui, &tr!("VRChat closed a moment ago and needs a short pause. It starts by itself in {seconds} s.", seconds = seconds)),
+                                _ => going(ui, data),
+                            }
+                            buttons(ui, setup, vr, at, asked);
                         });
                     });
                     ui.add_space(8.0);
@@ -444,7 +453,9 @@ fn show(ui: &Ui, setup: &mut Setup, data: &LauncherState, at: At, asked: &mut Op
             ui.add_space(6.0);
         }
         Part::Footer => {
-            footer(ui, setup, vr, at, asked);
+            if at == At::Close {
+                buttons(ui, setup, vr, at, asked);
+            }
             if Button::new(if at == At::Close { tr("Cancel") } else { tr("Close") }).variant(Variant::Ghost).id_salt("mac-vr-close").show(ui).clicked() {
                 close = true;
             }
@@ -560,10 +571,6 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
             if status.is_some_and(|s| !s.tools.installed) {
                 ui.add_space(4.0);
                 para(ui, tr("Google's platform-tools, which reach the headset over the cable, come from Google. By downloading them you accept Google's terms."), 13.0, theme::fg_2());
-                ui.add_space(8.0);
-                if Button::new(tr("Read Google's terms")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Ghost).size(widgets::Size::Sm).id_salt("mac-vr-terms").show(ui).clicked() {
-                    *asked = Some(Press::Terms);
-                }
             }
             if vr.job == Some(VrJob::Install) {
                 let words = match vr.percent {
@@ -595,15 +602,24 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
         }
         2 => {
             para(ui, tr("The headset only answers this Mac with Developer Mode on. Meta asks for this once:"), 13.0, theme::fg_2());
-            lines(ui, 1, &[tr("On Meta's developer site, create an organization and verify your account with a phone number or a payment method (not PayPal). You must be 18 or older.")]);
-            if Button::new(tr("Open Meta's developer site")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Ghost).size(widgets::Size::Sm).id_salt("mac-vr-developer").show(ui).clicked() {
-                *asked = Some(Press::Developer);
-            }
-            lines(ui, 2, &[
+            lines(ui, 1, &[
+                tr("On Meta's developer site, create an organization. Any name will do. Use the account of your headset."),
+                tr("Verify that account with a phone number or a payment method (not PayPal). You must be 18 or older."),
+            ]);
+            ui.horizontal_wrapped(|ui| {
+                for (label, page) in [(tr("Create an organization"), ORGANIZATION_PAGE), (tr("Verify your account"), VERIFY_PAGE)] {
+                    if Button::new(label).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Ghost).size(widgets::Size::Sm).id_salt(page).show(ui).clicked() {
+                        *asked = Some(Press::Meta(page));
+                    }
+                }
+            });
+            lines(ui, 3, &[
                 tr("In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top."),
                 tr("Open Headset Settings, then Developer Mode, and turn it on."),
             ]);
             ui.add_space(6.0);
+            para(ui, tr("No Developer Mode in the app? Meta hides it until the organization exists and the account is verified. Then sign out of the app and in again, with the headset's main account."), 13.0, theme::fg_3());
+            ui.add_space(4.0);
             let still = if setup.usb == Some(true) {
                 tr("It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.")
             } else {
@@ -654,69 +670,64 @@ fn bar(ui: &mut Ui, done: f32) {
     p.rect_filled(Rect::from_min_size(r.min, vec2((r.width() * done.clamp(0.0, 1.0)).max(6.0), 6.0)), theme::radius(3.0), theme::accent());
 }
 
-/// The step's one button.
-fn footer(ui: &mut Ui, setup: &mut Setup, vr: &MacVr, at: At, asked: &mut Option<Press>) {
+/// What the person can press at `at`, in the step itself, under what it says (owner, 2026-12-28). The dialog's own row has only its Close, and the one button
+/// of a dialog without steps.
+fn buttons(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: At, asked: &mut Option<Press>) {
+    use Variant::{Ghost, Primary, Secondary};
     let status = vr.status.as_ref();
-    if vr.job == Some(VrJob::Install) {
-        if Button::new(tr("Stop")).icon(icons::X).variant(Variant::Secondary).id_salt("mac-vr-stop").show(ui).clicked() {
-            *asked = Some(Press::Stop);
-        }
-        ui.add_space(8.0);
-        return;
-    }
-    let press = |ui: &mut Ui, label: &str, glyph: &'static str, variant: Variant, salt: &str, on: bool| {
-        let pressed = widgets::activated_fresh(&Button::new(label).icon(glyph).variant(variant).enabled(on).id_salt(salt).show(ui));
-        ui.add_space(8.0);
-        pressed
-    };
     let free = vr.job.is_none();
+    let failed = |job: VrJob| vr.failed.as_ref().is_some_and(|(of, _)| *of == job);
+    let gone_wrong = setup.failed.as_ref().is_some_and(|why| why.is_some());
+    let mut all: Vec<(&str, &'static str, Variant, &str, bool, Press)> = Vec::new();
     match at {
-        At::Close => {
-            if press(ui, tr("Close VRChat"), icons::X, Variant::Primary, "mac-vr-close-game", true) {
-                *asked = Some(Press::CloseGame);
-            }
-        }
-        At::Going if vr.waits => {
-            if press(ui, tr("Stop"), icons::X, Variant::Secondary, "mac-vr-stop-start", true) {
-                *asked = Some(Press::StopStart);
-            }
-        }
-        At::Step(0) if status.is_some() => {
-            let label = if vr.failed.as_ref().is_some_and(|(job, _)| *job == VrJob::Install) {
-                tr("Try again")
-            } else if status.is_some_and(VrStatus::outdated) {
-                tr("Update")
-            } else {
-                tr("Download")
-            };
-            if press(ui, label, icons::DOWNLOAD_SIMPLE, Variant::Primary, "mac-vr-install", free) {
-                *asked = Some(Press::Job(VrJob::Install));
+        _ if vr.job == Some(VrJob::Install) => all.push((tr("Stop"), icons::X, Secondary, "mac-vr-stop", true, Press::Stop)),
+        At::Close => all.push((tr("Close VRChat"), icons::X, Primary, "mac-vr-close-game", true, Press::CloseGame)),
+        At::Going if vr.waits => all.push((tr("Stop"), icons::X, Secondary, "mac-vr-stop-start", true, Press::StopStart)),
+        At::Step(0) => {
+            if let Some(status) = status {
+                let label = if failed(VrJob::Install) { tr("Try again") } else if status.outdated() { tr("Update") } else { tr("Download") };
+                all.push((label, icons::DOWNLOAD_SIMPLE, Primary, "mac-vr-install", free, Press::Job(VrJob::Install)));
+                if !status.tools.installed {
+                    all.push((tr("Read Google's terms"), icons::ARROW_SQUARE_OUT, Ghost, "mac-vr-terms", true, Press::Terms));
+                }
             }
         }
         // Nothing tells a cable that only charges from a headset without Developer Mode.
-        At::Step(1) if status.is_some_and(|s| s.headset.state == Headset::None) && press(ui, tr("It is plugged in"), icons::ARROW_RIGHT, Variant::Ghost, "mac-vr-plugged", true) => setup.plugged = true,
-        At::Step(2) if setup.usb != Some(true) && press(ui, tr("Back"), icons::ARROW_LEFT, Variant::Secondary, "mac-vr-back", true) => setup.plugged = false,
+        At::Step(1) if status.is_some_and(|s| s.headset.state == Headset::None) => {
+            all.push((tr("It is plugged in"), icons::ARROW_RIGHT, Secondary, "mac-vr-plugged", true, Press::Plugged(true)));
+        }
+        At::Step(2) if setup.usb != Some(true) => all.push((tr("Back"), icons::ARROW_LEFT, Secondary, "mac-vr-back", true, Press::Plugged(false))),
         At::Step(4) => {
-            let label = if vr.failed.as_ref().is_some_and(|(job, _)| *job == VrJob::InstallApp) { tr("Try again") } else { tr("Install on the headset") };
-            if press(ui, label, icons::DOWNLOAD_SIMPLE, Variant::Primary, "mac-vr-app", free) {
-                *asked = Some(Press::Job(VrJob::InstallApp));
-            }
+            let label = if failed(VrJob::InstallApp) { tr("Try again") } else { tr("Install on the headset") };
+            all.push((label, icons::DOWNLOAD_SIMPLE, Primary, "mac-vr-app", free, Press::Job(VrJob::InstallApp)));
         }
         At::Again => {
-            let label = if setup.failed.as_ref().is_some_and(|why| why.is_some()) { tr("Try again") } else { tr("Play in VR") };
-            if press(ui, label, icons::VIRTUAL_REALITY, Variant::Primary, "mac-vr-play", free) {
-                *asked = Some(Press::Play);
-            }
-            let other = status.and_then(|s| s.app.as_ref()).is_some_and(|app| app.known == Some(false));
-            if matches!(setup.go, Go::Home(_)) && setup.failed.as_ref().is_some_and(|why| why.is_some()) && !other && press(ui, tr("Play in Desktop"), icons::DESKTOP, Variant::Secondary, "mac-vr-desktop", free) {
-                *asked = Some(Press::Desktop);
-            }
-            if other && press(ui, tr("Install N4N0's version"), icons::DOWNLOAD_SIMPLE, Variant::Secondary, "mac-vr-app-again", free) {
-                *asked = Some(Press::Job(VrJob::InstallApp));
+            let label = if gone_wrong { tr("Try again") } else { tr("Play in VR") };
+            all.push((label, icons::VIRTUAL_REALITY, Primary, "mac-vr-play", free, Press::Play));
+            if status.and_then(|s| s.app.as_ref()).is_some_and(|app| app.known == Some(false)) {
+                all.push((tr("Install N4N0's version"), icons::DOWNLOAD_SIMPLE, Secondary, "mac-vr-app-again", free, Press::Job(VrJob::InstallApp)));
+            } else if gone_wrong && matches!(setup.go, Go::Home(_)) {
+                all.push((tr("Play in Desktop"), icons::DESKTOP, Secondary, "mac-vr-desktop", free, Press::Desktop));
             }
         }
         _ => {}
     }
+    if all.is_empty() {
+        return;
+    }
+    let mut row = |ui: &mut Ui| {
+        for (label, glyph, variant, salt, on, press) in all.drain(..) {
+            if widgets::activated_fresh(&Button::new(label).icon(glyph).variant(variant).enabled(on).id_salt(salt).show(ui)) {
+                *asked = Some(press);
+            }
+            ui.add_space(8.0);
+        }
+    };
+    if at == At::Close {
+        return row(ui);
+    }
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(row);
 }
 
 /// What is said of the headset while VRChat starts or runs in it: the words, and whether the person has something to do.

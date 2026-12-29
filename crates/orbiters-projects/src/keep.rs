@@ -8,6 +8,7 @@
 //! goes through [`vpm::change_while_closed`] with [`vpm::Change::Plan`]: every folder it changes is kept until the whole plan went
 //! through, and put back when it does not. A project open in Unity is left for a later round.
 use crate::keep_why::Why;
+pub use crate::starting::Stop;
 use crate::{discovery, own, updates, vpm};
 use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
@@ -167,10 +168,14 @@ pub fn kept(choices: &Choices, projects: &[discovery::Project], hidden: &std::co
 
 /// One round over `projects` with the repositories as they were last downloaded: each one closed in Unity gets the updates that may
 /// be made by themselves. `journal` is written after each project, so that a round stopped halfway is known up to there. A failure
-/// in one project never stops the others. Returns what this round did.
-pub async fn round(root: &Path, projects: &[(PathBuf, String)], journal: &Path, open: &(dyn Fn(&Path) -> bool + Sync)) -> Vec<Done> {
+/// in one project never stops the others. Returns what this round did. Once `stop` is asked it goes no further: a project whose
+/// updates were only being downloaded is as it was, and a later round makes them.
+pub async fn round(root: &Path, projects: &[(PathBuf, String)], journal: &Path, open: &(dyn Fn(&Path) -> bool + Sync), stop: &Stop) -> Vec<Done> {
     let mut out = vec![];
     for (path, name) in projects {
+        if stop.asked() {
+            break;
+        }
         // Open in Unity, or waiting for Creator Companion's migration: for a later round.
         if open(path) || vpm::may_change(path).is_err() {
             continue;
@@ -193,10 +198,11 @@ pub async fn round(root: &Path, projects: &[(PathBuf, String)], journal: &Path, 
         }
         let change = vpm::Change::Plan { install: plan.targets, remove: vec![], prerelease: false };
         let mut done = Done { path: path.clone(), name: name.clone(), at: now, moved, ..Default::default() };
-        match vpm::change_while_closed(root, path, change, open).await {
+        match vpm::change_while_closed(root, path, change, open, stop).await {
             Ok(()) => {}
             // Unity was opened on it meanwhile: nothing was changed, and a later round does it.
             Err(e) if e.is::<vpm::OpenInUnity>() => continue,
+            Err(_) if stop.asked() => break,
             Err(e) => {
                 orbiters_core::log_warn!("kept projects: one was not updated: {e:#}", e = e); // i18n: not shown (the log)
                 done.fail(&e);
@@ -227,7 +233,7 @@ fn leave_out(projects: &mut Vec<(PathBuf, String)>, not_ours: &[PathBuf]) {
 /// own (`--keep-projects`): the repositories' listings take memory that a process ending gives back whole.
 ///
 /// `not_ours`: kept the same on several computers, and another one updates their packages (their updates come from there).
-pub fn run(not_ours: &[PathBuf]) -> anyhow::Result<Vec<Done>> {
+pub fn run(not_ours: &[PathBuf], stop: &Stop) -> anyhow::Result<Vec<Done>> {
     let choices = choices();
     let mut projects = kept(&choices, &discovery::cached().projects, &crate::hidden::load());
     leave_out(&mut projects, not_ours);
@@ -245,7 +251,7 @@ pub fn run(not_ours: &[PathBuf]) -> anyhow::Result<Vec<Done>> {
             }
             own::change(&file, Journal::default, |j: &mut Journal| j.asked = now)?;
         }
-        Ok(round(&root, &projects, &file, &crate::unity_open).await)
+        Ok(round(&root, &projects, &file, &crate::unity_open, stop).await)
     })
 }
 

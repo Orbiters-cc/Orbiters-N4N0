@@ -288,7 +288,7 @@ fn sum(cache: &SceneCache) -> u64 {
     use std::hash::{Hash, Hasher};
     cache.iter().fold(cache.len() as u64 + 1, |sum, (path, scene)| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (path, scene.modified, scene.len, scene.avatars.len(), &scene.dependencies).hash(&mut h);
+        (path, scene.read, scene.modified, scene.len, scene.avatars.len(), &scene.dependencies).hash(&mut h);
         sum.wrapping_add(h.finish())
     })
 }
@@ -297,6 +297,10 @@ pub fn cached() -> Scan {
     std::fs::read(crate::data_dir().join("unity-projects.json")).ok().and_then(|s| serde_json::from_slice(&s).ok()).unwrap_or_default()
 }
 
+/// What was found so far, for those who read [`cached`].
+pub fn save(scan: &Scan) {
+    let _ = crate::write_json(&crate::data_dir().join("unity-projects.json"), scan);
+}
 pub fn seeds(registered: &[PathBuf]) -> Vec<PathBuf> {
     let mut paths = registered.to_vec();
     if let Some(dir) = crate::hub_data_dir() {

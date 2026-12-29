@@ -94,6 +94,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             Link::Coming(std::thread::Builder::new().name("window-link".into()).spawn(move || {
                 let client = Client::connect(&endpoint, Role::Window);
                 orbiters_core::start_trace::stage("linked");
+                if let Ok(client) = &client {
+                    crate::home_character::ahead::begin(&client.snapshot());
+                }
                 client
             })?)
         }

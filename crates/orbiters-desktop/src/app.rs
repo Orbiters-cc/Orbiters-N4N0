@@ -143,6 +143,8 @@ pub struct App {
     cached_version: Option<(bool, orbiters_i18n::Language, String, String)>,
     /// Cached sidebar OSC port label `(lang, port, formatted)` to avoid per-frame `tr!`.
     cached_osc: Option<(orbiters_i18n::Language, u16, String)>,
+    /// Last: dropped after every other part of the window.
+    _saved: crate::ipc::Saved,
 }
 
 /// How long an inactive page keeps its decoded textures and 3D views before releasing them ([`pages::lifecycle::UNSEEN_FOR`]).
@@ -287,6 +289,7 @@ impl App {
             cached_subtitle: (0, String::new(), String::new()),
             cached_version: None,
             cached_osc: None,
+            _saved: crate::ipc::Saved,
         }
     }
 
@@ -811,7 +814,10 @@ impl App {
         if let Some(gpu) = self.gpu.as_ref() {
             let (sparing, saving) = crate::power::now();
             let still = snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
-            let paused = saving || !visible_now || (snap.vrchat.running && snap.steamvr.running);
+            // (Wanted beside the game all the same: it moves with half the pictures.)
+            let forced = snap.settings.home.force_show;
+            let paused = saving || !visible_now || (snap.vrchat.running && snap.steamvr.running && !forced);
+            let sparing = sparing || (snap.vrchat.running && forced);
             crate::home_character::view::tell(&ctx, crate::home_character::view::Window { gpu: gpu.clone(), still, paused, sparing });
         }
 
@@ -828,6 +834,18 @@ impl App {
             // The avatar worn, on Home: under the side menu's words and the page's cards.
             let page = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
             self.home.stand(ui, &snap, &self.ctl, full, page, self.visit);
+            let worn = self.home.character_mut();
+            // (Pictures of the pages, and tests, look for nothing on this computer.)
+            let real = !cfg!(test) && !crate::home_character::view::is_at_once(&ctx);
+            let look = self.projects.look_for_worn(&ctx, worn.nowhere().filter(|_| real), ctx.input(|i| i.viewport().focused.unwrap_or(true)));
+            worn.looking = look == pages::projects::Look::Going;
+            if look == pages::projects::Look::News {
+                worn.look_now();
+                ctx.request_repaint();
+            }
+        }
+        if snap.vrchat.running && !snap.settings.home.force_show {
+            self.projects.stop_looking_for_worn();
         }
         {
             self.sidebar(ui, &snap, Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height())));
@@ -2249,6 +2267,7 @@ pub fn window_icon() -> egui::IconData {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::screen_rate::begin(ctx);
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
         if let Some(why) = self.gpu_loss.as_ref().and_then(crate::gpu::Loss::lost) {
@@ -2462,7 +2481,7 @@ impl eframe::App for App {
         self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
-        crate::ipc::LEAVING.store(true, std::sync::atomic::Ordering::Release);
+        crate::ipc::leaving_at(crate::ipc::At::Pages);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

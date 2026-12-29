@@ -26,5 +26,7 @@
   "Update N4N0 here to see it.": "表示するには、ここの N4N0 を更新してください。",
   "Update N4N0 on {computer} to see it here.": "ここに表示するには、{computer} の N4N0 を更新してください。",
   "{computer} couldn't read its Unity project.": "{computer} でUnityプロジェクトを読み込めませんでした。",
-  "{computer} has it. It comes when the game there is over.": "{computer} にあります。そちらのゲームが終わると届きます。"
+  "{computer} has it. It comes when the game there is over.": "{computer} にあります。そちらのゲームが終わると届きます。",
+  "Force show": "それでも表示",
+  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "VRChatの起動中も、アバターをここに表示します。グラフィックボードを少し使います。"
 }

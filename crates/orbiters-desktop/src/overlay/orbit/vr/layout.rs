@@ -100,11 +100,8 @@ pub struct Tune {
     pub wheel_ahead: f32,
     pub wheel_up: f32,
     pub wheel_radius: f32,
-    /// The wheel before the eyes ([`wheel_on_head`]): how far to its hand's side and up, in degrees, what one of VRChat's "HUD Position"
-    /// is in degrees, how far away it is in metres, and its radius there.
-    pub hud_right: f32,
-    pub hud_up: f32,
-    pub hud_step: f32,
+    /// The wheel before the eyes ([`wheel_on_head`]): how far away it is in metres, and its radius there. Measured in VRChat on
+    /// 2026-12-29: 1.00 m from between the eyes, 1.52 times as large as on the hand.
     pub hud_distance: f32,
     pub hud_radius: f32,
     pub qm_tilt: f32,
@@ -128,7 +125,7 @@ pub struct Tune {
 
 impl Default for Tune {
     fn default() -> Self {
-        Self { align: false, wheel_on: [None, Some(WHEEL_RIGHT)], qm_on: [Some(QM_LEFT), Some(QM_RIGHT)], wheel_tilt: 0.0, wheel_ahead: 0.062, wheel_up: -0.018, wheel_radius: 0.101_8, hud_right: 10.0, hud_up: -5.0, hud_step: 1.0, hud_distance: 0.6, hud_radius: 0.101_8, qm_tilt: 10.0, qm_ahead: 0.127, qm_up: -0.03, qm_unit: 0.0009 , camera_panel_m: camera_track::PANEL_M, camera_eye_age_ms: 15.0, camera_window_age_ms: 45.0, camera_use_window: false, camera_window_share: WINDOW_SHARE, camera_window_moved: WINDOW_MOVED, camera_keep_frames: false}
+        Self { align: false, wheel_on: [None, Some(WHEEL_RIGHT)], qm_on: [Some(QM_LEFT), Some(QM_RIGHT)], wheel_tilt: 0.0, wheel_ahead: 0.062, wheel_up: -0.018, wheel_radius: 0.101_8, hud_distance: 1.0, hud_radius: 0.154_7, qm_tilt: 10.0, qm_ahead: 0.127, qm_up: -0.03, qm_unit: 0.0009 , camera_panel_m: camera_track::PANEL_M, camera_eye_age_ms: 15.0, camera_window_age_ms: 45.0, camera_use_window: false, camera_window_share: WINDOW_SHARE, camera_window_moved: WINDOW_MOVED, camera_keep_frames: false}
     }
 }
 
@@ -1281,12 +1278,10 @@ pub fn wheel_plane(grip: &Matrix34, hand: usize, tune: &Tune, size: f32) -> Plan
     Plane { frame: space::compose(grip, &tune.wheel(hand)), unit: tune.wheel_radius * size / 100.0 }
 }
 
-/// VRChat's wheel held before the eyes ("On Hud"), from the head: `at` is its "HUD Position". It faces the eyes, and keeps to the
-/// head as VRChat's does.
-pub fn wheel_on_head(hand: usize, at: [f32; 2], tune: &Tune) -> Matrix34 {
-    let side = if hand == 0 { -1.0 } else { 1.0 };
-    let (right, up) = (side * tune.hud_right + at[0] * tune.hud_step, tune.hud_up + at[1] * tune.hud_step);
-    let ((sy, cy), (sp, cp)) = (right.to_radians().sin_cos(), up.to_radians().sin_cos());
+/// VRChat's wheel held before the eyes ("On Hud"), from the head: `at` is its "HUD Position", degrees down and degrees to the right. It
+/// faces the eyes, and keeps to the head however it turns, as VRChat's does.
+pub fn wheel_on_head([down, right]: [f32; 2], tune: &Tune) -> Matrix34 {
+    let ((sy, cy), (sp, cp)) = (right.to_radians().sin_cos(), (-down).to_radians().sin_cos());
     // Toward the eyes, and what is right and up as seen from them.
     let back = [-sy * cp, -sp, cy * cp];
     let (x, y) = ([cy, 0.0, sy], [-sy * sp, cp, cy * sp]);

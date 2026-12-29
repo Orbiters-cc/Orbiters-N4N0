@@ -646,26 +646,36 @@ fn grip() -> Matrix34 {
 fn a_wheel_before_the_eyes_is_read_and_faces_them() {
     assert_eq!(action_menu_huds(), [None; 2], "no real registry in tests");
     let at = |v: f64| Some(v.to_le_bytes());
-    assert_eq!(on_hud(None, [None; 2]), None);
-    assert_eq!(on_hud(Some(0), [at(4.0), at(2.0)]), None, "off, whatever its place was");
-    assert_eq!(on_hud(Some(1), [None, None]), Some([0.0; 2]), "never moved");
-    assert_eq!(on_hud(Some(1), [at(4.0), at(-2.5)]), Some([4.0, -2.5]));
-    assert_eq!(on_hud(Some(1), [at(f64::NAN), at(1e9)]), Some([0.0; 2]));
+    let left = HUD_UNMOVED[0];
+    assert_eq!(on_hud(None, [None; 2], left), None);
+    assert_eq!(on_hud(Some(0), [at(4.0), at(2.0)], left), None, "off, whatever its place was");
+    assert_eq!(on_hud(Some(1), [None, None], left), Some([10.0, -10.0]), "never moved");
+    assert_eq!(on_hud(Some(1), [at(4.0), at(-2.5)], left), Some([4.0, -2.5]));
+    assert_eq!(on_hud(Some(1), [at(f64::NAN), at(1e9)], left), Some(left));
 
     let tune = Tune::default();
-    for hand in 0..2 {
-        for place in [[0.0, 0.0], [20.0, 10.0], [-15.0, -25.0]] {
-            let on_head = wheel_on_head(hand, place, &tune);
-            let from = space::position(&on_head);
-            assert!((space::length(from) - tune.hud_distance).abs() < 1e-4);
-            assert!(from[2] < 0.0, "before the eyes: {from:?}");
-            let toward = space::scale(from, -1.0 / tune.hud_distance);
-            assert!(space::length(space::sub(space::axis(&on_head, 2), toward)) < 1e-4, "it faces them");
-            let (x, y, z) = (space::axis(&on_head, 0), space::axis(&on_head, 1), space::axis(&on_head, 2));
-            assert!(space::length(space::sub(space::cross(x, y), z)) < 1e-4 && y[1] > 0.0, "upright, not mirrored");
+    for place in [[0.0, 0.0], [20.0, 10.0], [-15.0, -25.0], HUD_UNMOVED[0], HUD_UNMOVED[1]] {
+        let on_head = wheel_on_head(place, &tune);
+        let from = space::position(&on_head);
+        assert!((space::length(from) - tune.hud_distance).abs() < 1e-4);
+        assert!(from[2] < 0.0, "before the eyes: {from:?}");
+        let toward = space::scale(from, -1.0 / tune.hud_distance);
+        assert!(space::length(space::sub(space::axis(&on_head, 2), toward)) < 1e-4, "it faces them");
+        let (x, y, z) = (space::axis(&on_head, 0), space::axis(&on_head, 1), space::axis(&on_head, 2));
+        assert!(space::length(space::sub(space::cross(x, y), z)) < 1e-4 && y[1] > 0.0, "upright, not mirrored");
+    }
+    // Where VRChat's own wheels were seen before the eyes, neither moved by the person (metres from between the eyes).
+    for (place, seen) in HUD_UNMOVED.into_iter().zip([[-0.171, -0.174, -0.969], [0.171, -0.174, -0.969]]) {
+        let from = space::position(&wheel_on_head(place, &tune));
+        assert!(space::length(space::sub(from, seen)) < 0.01, "{from:?} for {seen:?}");
+    }
+    // The rim seen there at 50 and 100 %: inside every ring of ours, at every size of our controls.
+    for (fraction, radius) in [(0.5, 0.157), (1.0, 0.194)] {
+        for size in orbiters_core::settings::OrbitSettings::VR_SIZES {
+            for ring in Zone::WHEEL.iter().filter_map(|zone| zone.ring()) {
+                assert!(ring.inner * tune.hud_radius * wheel_scale(Some(fraction), size) / 100.0 > radius, "{fraction} {size}");
+            }
         }
-        let [middle, right, up] = [[0.0, 0.0], [5.0, 0.0], [0.0, 5.0]].map(|at| space::position(&wheel_on_head(hand, at, &tune)));
-        assert!(right[0] > middle[0] && up[1] > middle[1]);
     }
 }
 

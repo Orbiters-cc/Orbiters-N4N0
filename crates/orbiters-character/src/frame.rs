@@ -279,6 +279,8 @@ pub struct Frame {
     pub fx: Vec<Fx>,
     pub props: Vec<Prop>,
     pub meshes: Vec<MeshProp>,
+    /// One of those is a cloth that moves by itself.
+    pub cloth: Option<crate::cloth::Hung>,
     /// A flash over the avatar's area: color, and how much (kept soft at the edges).
     pub flash: Vec4,
 }
@@ -304,6 +306,7 @@ impl Frame {
             fx: vec![],
             props: vec![],
             meshes: vec![],
+            cloth: None,
             flash: Vec4::ZERO,
         }
     }
@@ -366,6 +369,7 @@ impl Frame {
             light: self.light.mix(o.light, t),
             skin: self.skin.mix(o.skin, t),
             ghosts: if t < 0.5 { self.ghosts } else { o.ghosts },
+            cloth: if t < 0.5 { self.cloth.or(o.cloth) } else { o.cloth.or(self.cloth) },
             flash: self.flash.lerp(o.flash, t),
             backs: self.backs,
             fx: self.fx,

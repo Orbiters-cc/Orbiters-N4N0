@@ -11,6 +11,7 @@ pub mod anim;
 pub mod check;
 mod bytes;
 pub mod clock;
+pub mod cloth;
 pub mod ctx;
 mod expand;
 pub mod extras;

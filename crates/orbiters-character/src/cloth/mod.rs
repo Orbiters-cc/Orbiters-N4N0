@@ -1,0 +1,621 @@
+//! Live cloth: threads that keep their length, a little stiffness, gravity, air, places held (by a fist), and the avatar's own body as
+//! it stands in this frame ([`skin::Skin`]), which it lies on and never goes into. An animation says what there is of it
+//! ([`Hung`], in [`crate::frame::Frame::cloth`]); the player moves it ([`Live`]) and puts it where the animation's stand-in mesh is.
+//!
+//! It goes by steps of [`STEP`] whatever the frames are, and starts afresh, already hanging, after a cut in time or place.
+pub mod check;
+mod draw;
+mod skin;
+
+pub use draw::Weave;
+pub use skin::Skin;
+
+use crate::rig::{Part, Rig};
+use crate::skeleton::Skeleton;
+use glam::{Affine3A, Quat, Vec3, Vec3A, vec3a};
+use skin::{APART, BODY, KINDS, Posed, Touching};
+use std::sync::Arc;
+
+/// Seconds.
+pub const STEP: f32 = 1.0 / 240.0;
+/// The body's pose is taken anew at least this often.
+const POSE: f32 = 1.0 / 59.0;
+/// A longer frame than this was a pause.
+const PAUSE: f32 = 0.12;
+const GRAVITY: f32 = 9.0;
+/// Places that hold it.
+pub const HOLDS: usize = 2;
+
+/// A sheet of threads. Lengths in hip heights before [`Hung::size`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sheet {
+    /// Rows along it, points across.
+    pub rows: usize,
+    pub across: usize,
+    pub long: f32,
+    pub wide: f32,
+    pub thick: f32,
+    /// How much it minds being bent, 0 to 1; how much it rubs on what it lies on; how much air holds it, a second.
+    pub stiff: f32,
+    pub rub: f32,
+    pub air: f32,
+}
+impl Sheet {
+    /// Terry: thick, soft, clings.
+    pub const TOWEL: Self = Self { rows: 36, across: 7, long: 1.20, wide: 0.130, thick: 0.013, stiff: 0.05, rub: 0.9, air: 2.2 };
+
+    pub fn len(&self) -> usize {
+        self.rows * self.across
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn along(&self) -> f32 {
+        self.long / (self.rows - 1) as f32
+    }
+    fn side(&self) -> f32 {
+        self.wide / (self.across - 1) as f32
+    }
+}
+
+/// A place that has some rows of it, gathered.
+#[derive(Clone, Copy, Debug)]
+pub struct Hold {
+    pub on: Part,
+    /// From that part, in its own axes: where row `row` is; the way the rows go on from there toward the last one; across it.
+    pub at: Vec3,
+    pub along: Vec3,
+    pub side: Vec3,
+    pub row: f32,
+    /// How much of its width is left there.
+    pub narrow: f32,
+    /// 0 lets go, 1 has it.
+    pub firm: f32,
+}
+
+/// Shapes worked out before, one after another, in the axes of a part of the body.
+pub struct Film {
+    pub pictures: Vec<Vec<Vec3>>,
+    pub rate: f32,
+    /// How it lies when all is done: where it starts from when it is there at once.
+    pub lies: Vec<Vec3>,
+}
+impl std::fmt::Debug for Film {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a cloth's way in {} pictures", self.pictures.len())
+    }
+}
+
+/// What an animation says of a cloth at one moment.
+#[derive(Clone, Debug)]
+pub struct Hung {
+    /// Drawn in place of the mesh in the frame that has this key, and with that one's material.
+    pub key: u64,
+    pub sheet: Sheet,
+    /// How much larger than that it is, on this body, about: where two hold it, the way between them round the body says.
+    pub size: f32,
+    pub holds: [Option<Hold>; HOLDS],
+    /// Led along a film: seconds into that, and how strictly (1: it is there; 0: on its own).
+    pub film: Arc<Film>,
+    pub at: f32,
+    pub led: f32,
+    /// What the film is measured from: a part, how much larger each way, and where.
+    pub on: Part,
+    pub grow: Vec3,
+    pub from: Vec3,
+}
+
+#[derive(Clone, Copy)]
+struct Thread {
+    a: u16,
+    b: u16,
+    /// Squared, before its size.
+    long: f32,
+    firm: f32,
+}
+
+/// A hold at one moment, stage axes.
+#[derive(Clone, Copy, Default)]
+struct Fist {
+    at: Vec3A,
+    along: Vec3A,
+    side: Vec3A,
+    deep: Vec3A,
+    row: f32,
+    narrow: f32,
+    firm: f32,
+}
+impl Fist {
+    fn toward(&self, o: &Self, x: f32) -> Self {
+        let l = |a: Vec3A, b: Vec3A| a + (b - a) * x;
+        let f = |a: f32, b: f32| a + (b - a) * x;
+        Self {
+            at: l(self.at, o.at),
+            along: l(self.along, o.along),
+            side: l(self.side, o.side),
+            deep: l(self.deep, o.deep),
+            row: f(self.row, o.row),
+            narrow: f(self.narrow, o.narrow),
+            firm: f(self.firm, o.firm),
+        }
+    }
+}
+
+/// One cloth on one avatar.
+pub struct Live {
+    sheet: Sheet,
+    size: f32,
+    now: Vec<Vec3A>,
+    before: Vec<Vec3A>,
+    /// How much of a push each point takes: 0 where it is held.
+    free: Vec<f32>,
+    threads: Vec<Thread>,
+    body: Option<Posed>,
+    near: Vec<[u16; KINDS]>,
+    /// Caught on something: how many times too long a thread at it is, squared.
+    caught: Vec<f32>,
+    /// Whether each kind is near enough to be minded.
+    minds: Vec<[bool; KINDS]>,
+    touching: Vec<[Touching; KINDS]>,
+    frame: Affine3A,
+    fists: [Fist; HOLDS],
+    /// The film's shape on the stage, as far as it is led.
+    led: Vec<Vec3A>,
+    led_was: Vec<Vec3A>,
+    /// Seconds it is behind the frame, less than a step.
+    behind: f32,
+    turn: usize,
+    /// Seconds nothing has moved.
+    still: f32,
+    /// Where it is against the body is not known: all of it looks.
+    lost: bool,
+    shown: Vec<Vec3A>,
+    weave: Weave,
+}
+
+fn pose_of(rig: &Rig, s: &Skeleton, p: Part) -> (Vec3A, Quat) {
+    let (at, turn) = rig.part(s, p);
+    (Vec3A::from(at / rig.unit), turn)
+}
+
+impl Live {
+    fn new(sheet: Sheet, body: Option<Arc<Skin>>) -> Self {
+        let n = sheet.len();
+        let (along, side) = (sheet.along(), sheet.side());
+        let mut threads = vec![];
+        // By rows, so that a pull at one end is at the other in one go.
+        for r in 0..sheet.rows {
+            for (dr, dk, firm) in [(0, 1isize, 1.0), (0, 2, sheet.stiff * 1.6), (1, 0, 1.0), (1, 1, 0.22), (1, -1, 0.22), (2, 0, sheet.stiff)] {
+                for k in 0..sheet.across {
+                    let to = k as isize + dk;
+                    if r + dr < sheet.rows && to >= 0 && to < sheet.across as isize {
+                        let long = (dr as f32 * along).hypot(dk as f32 * side);
+                        threads.push(Thread { a: (r * sheet.across + k) as u16, b: ((r + dr) * sheet.across + to as usize) as u16, long: long * long, firm });
+                    }
+                }
+            }
+        }
+        let z = vec![Vec3A::ZERO; n];
+        Self {
+            sheet,
+            size: 1.0,
+            now: z.clone(),
+            before: z.clone(),
+            free: vec![1.0; n],
+            threads,
+            body: body.map(Posed::new),
+            near: vec![[0; KINDS]; n],
+            caught: vec![0.0; n],
+            minds: vec![[false; KINDS]; n],
+            touching: vec![[Touching::default(); KINDS]; n],
+            frame: Affine3A::IDENTITY,
+            fists: Default::default(),
+            led: z.clone(),
+            led_was: z.clone(),
+            behind: 0.0,
+            turn: 0,
+            still: 0.0,
+            lost: true,
+            shown: z,
+            weave: Weave::new(&sheet),
+        }
+    }
+
+    /// Goes on to the body's pose of this frame, `dt` seconds after the last one. `keep` is what there was of it a frame ago.
+    pub(crate) fn go(keep: &mut Option<Box<Self>>, h: &Hung, rig: &Rig, s: &Skeleton, rest: &Skeleton, body: Option<&Arc<Skin>>, dt: f32) {
+        if keep.as_ref().is_none_or(|l| l.sheet != h.sheet) {
+            let mut l = Box::new(Self::new(h.sheet, body.cloned()));
+            l.size = l.fit(h, rig, rest);
+            l.start(h, rig, s);
+            *keep = Some(l);
+        } else if let Some(l) = keep {
+            l.advance(h, rig, s, dt);
+        }
+    }
+
+    /// Where its points are, stage axes, hip heights: row by row.
+    pub fn points(&self) -> &[Vec3A] {
+        &self.shown
+    }
+    pub fn sheet(&self) -> &Sheet {
+        &self.sheet
+    }
+    /// How much longer than it is a thread along it is at most: 0.1 is a tenth.
+    pub fn stretch(&self) -> f32 {
+        let (n, long) = (self.sheet.across, self.sheet.along() * self.size);
+        self.shown.iter().zip(self.shown.iter().skip(n)).map(|(a, b)| a.distance(*b) / long - 1.0).fold(0.0, f32::max)
+    }
+    /// Between which row and the next, and at which point of it, that is.
+    pub fn stretched(&self) -> (usize, usize) {
+        let n = self.sheet.across;
+        let i = (0..self.shown.len() - n).max_by(|a, b| self.shown[*a].distance(self.shown[a + n]).total_cmp(&self.shown[*b].distance(self.shown[b + n]))).unwrap_or(0);
+        (i / n, i % n)
+    }
+    /// Its size on this body.
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+    /// Nothing about it changes.
+    pub fn rests(&self) -> bool {
+        self.still > 0.5
+    }
+
+    /// How large it has to be for its way from one hold to the other, round this body, to be as long as it is: a line drawn tight there.
+    fn fit(&mut self, h: &Hung, rig: &Rig, rest: &Skeleton) -> f32 {
+        let (Some(body), [Some(a), Some(b)]) = (&mut self.body, &h.holds) else { return h.size };
+        let off = self.sheet.thick * 0.5 + 0.0045;
+        let (n, first, last) = (self.sheet.across, a.row.min(b.row).max(0.0) as usize, a.row.max(b.row) as usize);
+        let (at, turn) = pose_of(rig, rest, h.on);
+        let middle = |r: usize| h.film.lies[r * n..][..n].iter().sum::<Vec3>() / n as f32 * h.grow + h.from;
+        let mut line: Vec<Vec3A> = (first..=last.min(self.sheet.rows - 1)).map(|r| at + Vec3A::from(turn * middle(r))).collect();
+        body.pose(rest, rig.unit);
+        body.stay();
+        body.between(0.0, 1.0);
+        for _ in 0..90 {
+            for i in 1..line.len() - 1 {
+                let p = (line[i - 1] + line[i + 1]) * 0.5;
+                let Some((near, _)) = body.look(BODY, p) else { return h.size };
+                let (near, d) = body.walk(near, p);
+                let t = body.touching(near, p, d);
+                line[i] = p + t.out * if t.there { (t.level + off - t.out.dot(p)).max(0.0) } else { 0.0 };
+            }
+        }
+        let long: f32 = line.windows(2).map(|w| w[0].distance(w[1])).sum();
+        (long / (self.sheet.along() * (line.len() - 1) as f32) * 1.01).clamp(0.5 * h.size, 1.4 * h.size)
+    }
+
+    fn film(&mut self, h: &Hung, frame: &Affine3A) {
+        std::mem::swap(&mut self.led, &mut self.led_was);
+        let f = &h.film;
+        let x = (h.at * f.rate).max(0.0);
+        let i = x as usize;
+        let place = |p: Vec3| frame.transform_point3a(Vec3A::from(p * h.grow + h.from));
+        match (f.pictures.get(i), f.pictures.get(i + 1)) {
+            (Some(a), Some(b)) => self.led.iter_mut().zip(a.iter().zip(b)).for_each(|(l, (a, b))| *l = place(a.lerp(*b, x.fract()))),
+            _ => self.led.iter_mut().zip(&f.lies).for_each(|(l, a)| *l = place(*a)),
+        }
+    }
+    fn fists(&self, h: &Hung, rig: &Rig, s: &Skeleton) -> [Fist; HOLDS] {
+        h.holds.map(|h| {
+            h.map_or(Fist::default(), |h| {
+                let (at, turn) = pose_of(rig, s, h.on);
+                let v = |v: Vec3| Vec3A::from(turn * v);
+                let (along, side) = (v(h.along.normalize_or(Vec3::Z)), v(h.side.normalize_or(Vec3::Y)));
+                Fist { at: at + v(h.at), along, side, deep: along.cross(side), row: h.row, narrow: h.narrow, firm: h.firm }
+            })
+        })
+    }
+
+    /// There at once: as the film has it, off the body, and settled.
+    fn start(&mut self, h: &Hung, rig: &Rig, s: &Skeleton) {
+        let (at, turn) = pose_of(rig, s, h.on);
+        self.frame = Affine3A::from_rotation_translation(turn, at.into());
+        self.film(h, &self.frame.clone());
+        self.led_was.clone_from(&self.led);
+        self.now.clone_from(&self.led);
+        self.before.clone_from(&self.now);
+        self.fists = self.fists(h, rig, s);
+        self.behind = 0.0;
+        self.still = 0.0;
+        if let Some(b) = &mut self.body {
+            b.pose(s, rig.unit);
+            b.stay();
+        }
+        self.lost = true;
+        if h.led < 1.0 {
+            self.settle(1.2);
+        }
+        self.show(h.led);
+    }
+    fn settle(&mut self, secs: f32) {
+        let (frame, fists) = (self.frame, self.fists);
+        for k in 0..(secs / POSE) as usize {
+            self.part(&frame, &frame, &fists, &fists, 0.0, (0.0, 1.0), 4, if k < 12 { 1.0 } else { 0.0 });
+        }
+        self.before.clone_from(&self.now);
+        if let Some(b) = &mut self.body {
+            b.stay();
+        }
+    }
+
+    fn advance(&mut self, h: &Hung, rig: &Rig, s: &Skeleton, dt: f32) {
+        let (at, turn) = pose_of(rig, s, h.on);
+        let frame = Affine3A::from_rotation_translation(turn, at.into());
+        let fists = self.fists(h, rig, s);
+        self.film(h, &frame);
+        if let Some(b) = &mut self.body {
+            b.pose(s, rig.unit);
+        }
+        let went = (frame.translation - self.frame.translation).length();
+        let turned = (self.frame.matrix3.inverse() * frame.matrix3).x_axis.x.min((self.frame.matrix3.inverse() * frame.matrix3).y_axis.y);
+        // Somewhere else at once, or a pause: it was there all along, as it hung, and settles.
+        if went > 0.22 + 4.0 * dt.min(PAUSE) || turned < 0.5 || dt > PAUSE {
+            let by = frame * self.frame.inverse();
+            self.now.iter_mut().for_each(|p| *p = by.transform_point3a(*p));
+            self.before.clone_from(&self.now);
+            self.led_was.clone_from(&self.led);
+            (self.frame, self.fists, self.behind, self.still) = (frame, fists, 0.0, 0.0);
+            if let Some(b) = &mut self.body {
+                b.stay();
+            }
+            self.lost = true;
+            if h.led < 1.0 {
+                self.settle(0.5);
+            }
+            self.show(h.led);
+            return;
+        }
+        let moved = went.max((frame.matrix3.x_axis - self.frame.matrix3.x_axis).length()).max((frame.matrix3.y_axis - self.frame.matrix3.y_axis).length());
+        let moved = fists.iter().zip(&self.fists).map(|(a, b)| (a.at - b.at).length().max((a.along - b.along).length()).max((a.firm - b.firm).abs())).fold(moved, f32::max);
+        if dt > 0.0 && moved > 2e-5 || h.led > 0.0 {
+            self.still = 0.0;
+        } else if self.rests() {
+            return;
+        }
+        let parts = (dt / POSE).ceil().max(1.0);
+        let (last, old) = (self.frame, self.fists);
+        let mut far = 0.0f32;
+        for k in 0..parts as usize {
+            let (a, b) = (k as f32 / parts, (k + 1) as f32 / parts);
+            self.behind += dt / parts;
+            let steps = (self.behind / STEP) as usize;
+            self.behind -= steps as f32 * STEP;
+            far = far.max(self.part(&last, &frame, &old, &fists, h.led, (a, b), steps, 0.0));
+        }
+        (self.frame, self.fists) = (frame, fists);
+        self.still = if far < 1.2e-5 { self.still + dt } else { 0.0 };
+        self.show(h.led);
+    }
+
+    /// Some steps while the body goes from `a` to `b` of the way from its last pose to this one. `calm`: of its speed, how much is lost.
+    /// Answers how far a point went in a step at most.
+    #[allow(clippy::too_many_arguments)]
+    fn part(&mut self, last: &Affine3A, frame: &Affine3A, old: &[Fist; HOLDS], fists: &[Fist; HOLDS], led: f32, (a, b): (f32, f32), steps: usize, calm: f32) -> f32 {
+        self.turn += 1;
+        self.touch(a, b);
+        if steps == 0 {
+            return 0.0;
+        }
+        let air = 1.0 - self.sheet.air * STEP;
+        let air = air * (1.0 - calm);
+        let gravity = vec3a(0.0, -GRAVITY * STEP * STEP, 0.0);
+        let most = 9.0 * STEP;
+        // Some of what the chest does it does at once: it is not left behind in the air.
+        let mix = |x: f32| Affine3A { matrix3: last.matrix3 + (frame.matrix3 - last.matrix3) * x, translation: last.translation.lerp(frame.translation, x) };
+        const WITH: f32 = 0.35;
+        for k in 0..steps {
+            let (x0, x1) = (k as f32 / steps as f32, (k + 1) as f32 / steps as f32);
+            let (y0, y1) = (a + (b - a) * x0, a + (b - a) * x1);
+            let by = mix(y1) * mix(y0).inverse();
+            let by = Affine3A { matrix3: glam::Mat3A::IDENTITY + (by.matrix3 - glam::Mat3A::IDENTITY) * WITH, translation: by.translation * WITH };
+            for (p, q) in self.now.iter_mut().zip(&mut self.before) {
+                let (at, from) = (by.transform_point3a(*p), by.transform_point3a(*q));
+                let v = (at - from) * air;
+                let l = v.length_squared();
+                let v = if l > most * most { v * (most / l.sqrt()) } else { v };
+                (*p, *q) = (at + v + gravity, at);
+            }
+            let held: [Fist; HOLDS] = std::array::from_fn(|i| old[i].toward(&fists[i], y1));
+            self.hold(&held);
+            self.pull(k + self.turn);
+            self.tether(&held);
+            self.hold(&held);
+            if led > 0.0 {
+                let w = led * led;
+                for (p, (l, w0)) in self.now.iter_mut().zip(self.led.iter().zip(&self.led_was)) {
+                    *p += (w0.lerp(*l, y1) - *p) * w;
+                }
+            }
+            self.press(x1, 1.0 / steps as f32);
+        }
+        self.now.iter().zip(&self.before).map(|(p, q)| p.distance_squared(*q)).fold(0.0, f32::max).sqrt()
+    }
+
+    /// The threads, once: down the sheet and up again in turns.
+    fn pull(&mut self, turn: usize) {
+        let size = self.size * self.size;
+        let (now, free) = (&mut self.now[..], &self.free[..]);
+        let mut one = |t: &Thread| {
+            let (a, b) = (usize::from(t.a), usize::from(t.b));
+            let (p, q) = (now[a], now[b]);
+            let d = q - p;
+            let long = t.long * size;
+            // Half of what it is too long, without a root.
+            let by = d * ((0.5 - long / (d.length_squared() + long)) * t.firm);
+            let (x, y) = (free[a], free[b]);
+            now[a] = p + by * (x * (2.0 - y));
+            now[b] = q - by * (y * (2.0 - x));
+        };
+        if turn % 2 == 0 { self.threads.iter().for_each(&mut one) } else { self.threads.iter().rev().for_each(&mut one) }
+    }
+
+    /// Nothing is farther from where it is held than the cloth between is long.
+    fn tether(&mut self, fists: &[Fist; HOLDS]) {
+        let (n, along) = (self.sheet.across, self.sheet.along() * self.size);
+        let slack = self.sheet.wide * self.size * 0.5;
+        for f in fists.iter().filter(|f| f.firm > 0.99) {
+            for (r, row) in self.now.chunks_exact_mut(n).enumerate() {
+                let most = (r as f32 - f.row).abs() * along * 1.02 + slack;
+                for p in row {
+                    let d = *p - f.at;
+                    let l = d.length_squared();
+                    if l > most * most {
+                        *p = f.at + d * (most / l.sqrt());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rows in the fists, in folds.
+    fn hold(&mut self, fists: &[Fist; HOLDS]) {
+        let n = self.sheet.across;
+        let (along, side) = (self.sheet.along() * self.size, self.sheet.side() * self.size);
+        self.free.fill(1.0);
+        for f in fists.iter().filter(|f| f.firm > 0.0) {
+            let fold = side * (1.0 - f.narrow * f.narrow).max(0.0).sqrt() * 0.5;
+            for r in (f.row - 0.8).ceil().max(0.0) as usize..=((f.row + 0.8).floor() as usize).min(self.sheet.rows - 1) {
+                let at = f.at + f.along * ((r as f32 - f.row) * along);
+                for k in 0..n {
+                    let i = r * n + k;
+                    let x = k as f32 - (n - 1) as f32 * 0.5;
+                    let to = at + f.side * (x * side * f.narrow) + f.deep * if k % 2 == 0 { fold } else { -fold };
+                    let p = self.now[i];
+                    self.now[i] = p + (to - p) * f.firm;
+                    self.free[i] = if f.firm > 0.99 { 0.0 } else { 1.0 };
+                }
+            }
+        }
+    }
+
+    /// How thick the air between the body and the middle of the cloth is.
+    fn off(&self) -> f32 {
+        self.sheet.thick * 0.5 + 0.0045
+    }
+
+    /// Where each point is against the body, which goes from `a` to `b` of the way between its poses.
+    fn touch(&mut self, a: f32, b: f32) {
+        let Some(body) = &mut self.body else { return };
+        body.between(a, b);
+        const MIND: f32 = 0.10;
+        let (n, long) = (self.sheet.across, self.sheet.along() * self.size);
+        self.caught.fill(0.0);
+        for i in n..self.now.len() {
+            let much = self.now[i].distance_squared(self.now[i - n]) / (long * long);
+            (self.caught[i], self.caught[i - n]) = (much, self.caught[i - n].max(much));
+        }
+        for i in 0..self.now.len() {
+            // One in eight looks about whether something else is nearer than what was.
+            let looks = self.lost || (i + self.turn) % 8 == 0;
+            for kind in 0..KINDS {
+                let mut near = self.near[i][kind];
+                let mut minds = self.minds[i][kind] && !self.lost;
+                self.touching[i][kind].there = false;
+                if !minds && !looks {
+                    continue;
+                }
+                let mut x = self.now[i];
+                if minds {
+                    // (It goes with the body for this.)
+                    x += body.went(near);
+                    near = body.walk(near, x).0;
+                }
+                if looks {
+                    let Some((other, _)) = body.look(kind, x) else { continue };
+                    let (other, d) = body.walk(other, x);
+                    if !minds || d < body.walk(near, x).1 * 0.8 {
+                        near = other;
+                    }
+                }
+                let (near, d) = body.walk(near, x);
+                self.near[i][kind] = near;
+                minds = kind == BODY || d < MIND * MIND;
+                self.minds[i][kind] = minds;
+                if d < MIND * MIND {
+                    let t = body.touching(near, x, d);
+                    // (That deep it is not on it but round something else: an ear, a lock of hair.)
+                    let deep = t.level - t.out.dot(x);
+                    // And what hangs on by a point is let go: its threads bring it back.
+                    let (deepest, longest) = if kind == BODY { (0.09, 2.2) } else { (0.03, 1.4) };
+                    self.touching[i][kind] = Touching { there: t.there && deep < deepest && self.caught[i] < longest * longest, ..t };
+                }
+            }
+        }
+        self.lost = false;
+    }
+
+    /// Out of the body, `x` of the way to its pose, of which `by` was this step. The trunk has the last word.
+    fn press(&mut self, x: f32, by: f32) {
+        let (off, rub) = (self.off(), self.sheet.rub);
+        // A thread that is pulled wins.
+        let holds = rub * GRAVITY * STEP * STEP * 6.0;
+        for (i, t) in self.touching.iter().enumerate() {
+            for t in t.iter().rev() {
+                if !t.there {
+                    continue;
+                }
+                let p = self.now[i];
+                let in_ = t.level - t.out.dot(t.went) * (1.0 - x) + off - t.out.dot(p);
+                if in_ <= 0.0 {
+                    continue;
+                }
+                let mut p = p + t.out * in_;
+                // Against the skin, which goes on too.
+                let go = p - self.before[i] - t.went * by;
+                let high = go.dot(t.out);
+                let along = go - t.out * high;
+                let l = along.length();
+                let most = (in_ * rub).min(holds);
+                p -= if l <= most { along } else { along * (most / l) };
+                self.now[i] = p;
+                // It does not bounce.
+                self.before[i] += t.out * high;
+            }
+        }
+    }
+
+    /// What is seen of it now: where it will have come since its last step, off the body as that is posed, and in the fists.
+    fn show(&mut self, led: f32) {
+        let x = if led >= 1.0 { 0.0 } else { self.behind / STEP };
+        let off = self.off();
+        for i in 0..self.now.len() {
+            let mut p = self.now[i] + (self.now[i] - self.before[i]) * x;
+            for t in self.touching[i].iter().rev().filter(|t| t.there) {
+                let in_ = t.level + off - t.out.dot(p);
+                if in_ > 0.0 {
+                    p += t.out * in_;
+                }
+            }
+            self.shown[i] = p;
+        }
+        std::mem::swap(&mut self.now, &mut self.shown);
+        self.hold(&self.fists.clone());
+        std::mem::swap(&mut self.now, &mut self.shown);
+    }
+
+    /// Its mesh takes the place of the frame's stand-in.
+    pub(crate) fn hang(&mut self, meshes: &mut [crate::thing::MeshProp], key: u64) {
+        let Some(m) = meshes.iter_mut().find(|m| m.key == crate::thing::own_key(key)) else { return };
+        let rests = self.rests();
+        self.weave.draw(&self.sheet, &self.shown, &m.mesh.materials, self.size, rests);
+        m.mesh = self.weave.mesh.clone();
+        (m.pos, m.turn, m.size, m.on, m.opacity) = (Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, None, 1.0);
+        (m.dents, m.bends) = Default::default();
+    }
+
+    /// The stage's origin has moved by this, hip heights.
+    pub(crate) fn carry(&mut self, by: Vec3) {
+        let by = Vec3A::from(by);
+        for p in [&mut self.now, &mut self.before, &mut self.led, &mut self.led_was, &mut self.shown] {
+            p.iter_mut().for_each(|p| *p += by);
+        }
+        self.frame.translation += by;
+        self.fists.iter_mut().for_each(|f| f.at += by);
+        if let Some(b) = &mut self.body {
+            b.carry(by);
+        }
+    }
+}
+
+/// How far apart the places of [`Skin`] are: what lies nearer to it than a part of this is as good as on it.
+pub const FINE: f32 = APART;

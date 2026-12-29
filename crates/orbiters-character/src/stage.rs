@@ -790,9 +790,13 @@ impl Stage {
             let (rig, skeleton) = Rig::new(c)?;
             let model = Model::new(c, &skeleton, &rig.faces, rig.floor)?;
             drop(_t);
-            Ok::<_, Missing>((rig, skeleton, model, pictures.join().unwrap_or_default()))
+            let body = {
+                let _t = takes("  what cloth lies on");
+                crate::cloth::Skin::new(&model, &rig, &skeleton)
+            };
+            Ok::<_, Missing>((rig, skeleton, model, body, pictures.join().unwrap_or_default()))
         });
-        let (rig, skeleton, model, pictures) = made?;
+        let (rig, skeleton, model, body, pictures) = made?;
         if stop() {
             return Ok(None);
         }
@@ -826,6 +830,7 @@ impl Stage {
         let _t = takes("stage: player");
         let mut player = Player::new(c, Arc::new(rig), skeleton, model.binds, &crate::acts::ACTS[0]);
         player.take_skin(&model.vertices);
+        player.has_body(body);
         Ok(Some((stage, player)))
     }
 

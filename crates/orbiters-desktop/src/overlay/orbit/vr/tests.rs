@@ -2979,6 +2979,57 @@ fn the_screens_words_reach_it_with_the_menus_down_and_up() {
     assert!(orbit.last_shown, "it was still up");
 }
 
+/// A part whose first picture comes while its menu is on a controller, or whose overlay is made anew then, is told on that controller from the first: never in
+/// the room for a turn, beside a menu that goes with the hand.
+#[test]
+fn a_part_that_comes_while_its_menu_is_held_is_on_the_controller_from_the_first() {
+    use super::{tell_part, Sent, Tell, Wanted, Zone};
+    use std::cell::RefCell;
+    #[derive(Default)]
+    struct Recorder(RefCell<Vec<(u64, Option<u32>)>>);
+    impl Tell for Recorder {
+        fn show(&self, _: u64) -> Result<(), i32> {
+            Ok(())
+        }
+        fn hide(&self, _: u64) -> Result<(), i32> {
+            Ok(())
+        }
+        fn width(&self, _: u64, _: f32) -> Result<(), i32> {
+            Ok(())
+        }
+        fn alpha(&self, _: u64, _: f32) -> Result<(), i32> {
+            Ok(())
+        }
+        fn transform(&self, h: u64, _: &super::Matrix34) -> Result<(), i32> {
+            self.0.borrow_mut().push((h, None));
+            Ok(())
+        }
+        fn transform_on(&self, h: u64, device: u32, _: &super::Matrix34) -> Result<(), i32> {
+            self.0.borrow_mut().push((h, Some(device)));
+            Ok(())
+        }
+    }
+    let (tell, mut sent) = (Recorder::default(), Sent::default());
+    let wanted = Wanted::Shown { width: 0.1, transform: super::Matrix34::IDENTITY, alpha: 1.0 };
+    let both = [Zone::WingWorlds, Zone::WingYouTube];
+    let held = |_| Some((2, super::Matrix34::IDENTITY));
+    let told = |sent: &mut Sent, zone, handle| {
+        tell_part(&tell, sent, zone, handle, wanted);
+        std::mem::take(&mut *tell.0.borrow_mut())
+    };
+    sent.carry(&both, |_| None);
+    assert_eq!(told(&mut sent, Zone::WingWorlds, 1), [(1, None)], "in the room");
+    sent.carry(&both, held);
+    assert_eq!(told(&mut sent, Zone::WingWorlds, 1), [(1, Some(2))], "taken by the hand");
+    assert_eq!(told(&mut sent, Zone::WingYouTube, 2), [(2, Some(2))], "its first picture comes now");
+    sent.forget(2);
+    assert_eq!(told(&mut sent, Zone::WingYouTube, 3), [(3, Some(2))], "its overlay made anew");
+    sent.carry(&both, |_| None);
+    assert_eq!(told(&mut sent, Zone::WingYouTube, 3), [(3, None)], "let go");
+    sent.forget(3);
+    assert_eq!(told(&mut sent, Zone::WingYouTube, 4), [(4, None)], "and nothing is left of the hand");
+}
+
 /// Held by a grip, every part of the standalone menu is told on that controller, so SteamVR moves it with the hand at the headset's own rate; let go it is
 /// told in the room again, at the same place.
 #[cfg(windows)]
@@ -3038,12 +3089,24 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
     orbit.standalone.grip([false, true], [false, true], [Some(was[1]), Some(was[2])], &was[0]);
     assert_eq!(orbit.standalone.held(), Some(1));
     orbit.grip_was = [false, true];
-    for i in 0..12 {
-        controls.poses.locked()[2].m[0][3] += 0.01 * i as f32 / 12.0;
+    // Taken while its parts still come up, one after the other: at every turn all that shows is on the controller, a part just come too. Then at rest, so
+    // that what moves from here on is the hand's doing and no tile on its way to its place.
+    let at_rest = |orbit: &OrbitVr| orbit.panels.all().filter(|p| p.shown).all(|p| p.painted && p.appear.settled());
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut turns = 0;
+    while turns < 12 || !at_rest(&orbit) {
+        assert!(Instant::now() < until, "the menu never came to rest");
+        if turns < 12 {
+            controls.poses.locked()[2].m[0][3] += 0.01 * turns as f32 / 12.0;
+        }
         turn(&mut orbit);
+        let held = parts();
+        assert!(!held.is_empty() && held.iter().all(|(_, on, _)| *on == Some(2)), "on the right controller, turn {turns}: {held:?}");
+        turns += 1;
+        std::thread::sleep(Duration::from_millis(5));
     }
+    turn(&mut orbit);
     let held = parts();
-    assert!(!held.is_empty() && held.iter().all(|(_, on, _)| *on == Some(2)), "on the right controller: {held:?}");
     // Closed in the hand, what is left of it stays on that controller, in its place in the hand, while the hand goes on.
     let gone: Vec<Zone> = orbit.panels.all().map(|p| p.zone).collect();
     let mut leaves = (orbit.riding.of(&gone), gone);
@@ -3088,9 +3151,13 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
         turn(&mut orbit);
         std::thread::sleep(Duration::from_millis(5));
     }
-    for _ in 0..200 {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !at_rest(&orbit) {
+        assert!(Instant::now() < until, "the page never came to rest");
         turn(&mut orbit);
+        std::thread::sleep(Duration::from_millis(5));
     }
+    turn(&mut orbit);
     let all_on = |device: Option<u32>| {
         let up = parts();
         assert!(!up.is_empty() && up.iter().all(|(_, on, _)| *on == device), "{device:?}: {up:?}");

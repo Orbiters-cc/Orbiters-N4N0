@@ -2016,7 +2016,7 @@ impl OrbitVr {
         let dragged_by = self.tools_drag.grabbed().and_then(|(h, _)| devices[h]).map(|d| (d, poses[d as usize].device_to_absolute));
         let menu_on = self.standalone_carrier.filter(|_| standalone);
         let (leaving, going_on) = (&self.leaving, self.going_on);
-        self.sent.carry(|zone| match dragged_by.filter(|_| Zone::CAMERA.contains(&zone) && !on_the_picture(zone) && (!on_hand_plane || on_the_hand(zone))) {
+        self.sent.carry(&turn_zones, |zone| match dragged_by.filter(|_| Zone::CAMERA.contains(&zone) && !on_the_picture(zone) && (!on_hand_plane || on_the_hand(zone))) {
             Some(by) => Some(by),
             None if leaving.contains(&zone) => going_on,
             None if !Zone::CAMERA.contains(&zone) => menu_on.or(hand_carries),

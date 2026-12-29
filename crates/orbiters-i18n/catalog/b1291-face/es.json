@@ -1,0 +1,11 @@
+{
+  "Mouth moves as you speak": "La boca se mueve cuando hablas",
+  "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "En el espejo, la boca de tu avatar sigue tu voz con el micrófono que usa N4N0. No se graba ni se envía nada. Si estás en silencio, se queda cerrada.",
+  "Your face on your avatar": "Tu cara en tu avatar",
+  "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "Con un visor que ve tus ojos y tu cara, tu avatar los muestra en el espejo. El seguimiento facial de VRChat sigue como está.",
+  "From Virtual Desktop.": "Desde Virtual Desktop.",
+  "Nothing sends it now.": "Ahora nada lo envía.",
+  "avatar voice microphone mouth lips visemes talk": "avatar voz micrófono boca labios visemas hablar",
+  "avatar face eye tracking blink look Quest Pro VRCFaceTracking": "avatar cara ojos seguimiento parpadeo mirada Quest Pro VRCFaceTracking",
+  "Shown when Your avatar in SteamVR is on": "Aparece cuando «Tu avatar en SteamVR» está activado"
+}

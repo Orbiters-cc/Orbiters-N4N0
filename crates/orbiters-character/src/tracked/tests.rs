@@ -1,6 +1,6 @@
 use super::*;
 use crate::format::Shape;
-use crate::made_up::{character, Build};
+use crate::made_up::{Build, character};
 
 fn found(names: &[&str]) -> HashMap<Key, (String, f32)> {
     let list: Vec<_> = names.iter().copied().enumerate().collect();
@@ -12,7 +12,7 @@ fn found(names: &[&str]) -> HashMap<Key, (String, f32)> {
 }
 
 fn with(names: &[&str]) -> Character {
-    let mut c = character(Build::Short);
+    let mut c = character(Build::HUMAN);
     c.eye_look = None;
     c.humanoid.retain(|b| !matches!(b.0, HumanBone::EyeL | HumanBone::EyeR));
     c.meshes.truncate(1);
@@ -50,7 +50,18 @@ fn faces_of_every_standard_are_known() {
     let all = found(&ue);
     assert!(ue.iter().all(|n| all.values().any(|v| v.0 == *n)) && all.len() == ue.len());
 
-    let arkit = found(&["jawOpen", "mouthSmileLeft", "mouthLeft", "mouthPucker", "browInnerUp", "browDownRight", "mouthRollLower", "eyeWideLeft", "cheekPuff", "eyeLookInLeft"]);
+    let arkit = found(&[
+        "jawOpen",
+        "mouthSmileLeft",
+        "mouthLeft",
+        "mouthPucker",
+        "browInnerUp",
+        "browDownRight",
+        "mouthRollLower",
+        "eyeWideLeft",
+        "cheekPuff",
+        "eyeLookInLeft",
+    ]);
     for (k, n) in [
         (Key::JawOpen, "jawOpen"),
         (Key::MouthCornerPullLeft, "mouthSmileLeft"),
@@ -69,7 +80,21 @@ fn faces_of_every_standard_are_known() {
     }
     assert!(!arkit.contains_key(&Key::EyeWideRight), "never the other side's");
 
-    let sranipal = found(&["Eye_Left_Wide", "Eye_Right_squeeze", "Eye_Left_Right", "Jaw_Open", "Mouth_Ape_Shape", "Mouth_Smile_Left", "Mouth_Sad_Right", "Mouth_Pout", "Mouth_Upper_UpLeft", "Mouth_Upper_Overturn", "Tongue_LongStep1", "Tongue_LongStep2", "Cheek_Suck"]);
+    let sranipal = found(&[
+        "Eye_Left_Wide",
+        "Eye_Right_squeeze",
+        "Eye_Left_Right",
+        "Jaw_Open",
+        "Mouth_Ape_Shape",
+        "Mouth_Smile_Left",
+        "Mouth_Sad_Right",
+        "Mouth_Pout",
+        "Mouth_Upper_UpLeft",
+        "Mouth_Upper_Overturn",
+        "Tongue_LongStep1",
+        "Tongue_LongStep2",
+        "Cheek_Suck",
+    ]);
     for (k, n) in [
         (Key::EyeWideLeft, "Eye_Left_Wide"),
         (Key::EyeSquintRight, "Eye_Right_squeeze"),
@@ -100,7 +125,17 @@ fn a_finer_shape_goes_before_the_same_of_another_standard() {
 
 #[test]
 fn shapes_sculpted_for_tracking_go_before_those_of_the_menus_and_as_far_as_they_should() {
-    let names = ["CheekPuff_L", "LipTrack_CheekPuff_L", "LipTrack_JawOpen", "LipTrack_LowerLipLeft", "LipTrack_Pout_Pucker", "LipTrack_JawLeft", "MouthNarrow", "EyesWide_L", "BrowUp"];
+    let names = [
+        "CheekPuff_L",
+        "LipTrack_CheekPuff_L",
+        "LipTrack_JawOpen",
+        "LipTrack_LowerLipLeft",
+        "LipTrack_Pout_Pucker",
+        "LipTrack_JawLeft",
+        "MouthNarrow",
+        "EyesWide_L",
+        "BrowUp",
+    ];
     let all = found(&names);
     assert_eq!(all[&Key::CheekPuffLeft], ("LipTrack_CheekPuff_L".into(), 0.714));
     assert_eq!(all[&Key::MouthLowerLeft], ("LipTrack_LowerLipLeft".into(), 0.426));

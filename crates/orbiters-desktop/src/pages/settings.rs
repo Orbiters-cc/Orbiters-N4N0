@@ -1430,6 +1430,26 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
         widgets::field(ui, tr(registry::AVATAR_IN_VR), Some(tr(registry::AVATAR_IN_VR_ABOUT)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "avatar-in-vr", &mut draft.avatar_in_vr);
         });
+        if draft.avatar_in_vr {
+            widgets::separator(ui);
+            widgets::field(ui, tr(registry::AVATAR_SPEAKS), Some(tr(registry::AVATAR_SPEAKS_ABOUT)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "avatar-in-vr-speaks", &mut draft.avatar_in_vr_speaks);
+            });
+            widgets::separator(ui);
+            // While it is worn: who tells its face now.
+            use crate::overlay::worn::face::FaceFrom;
+            let mut about = tr(registry::AVATAR_FACE_ABOUT).to_string();
+            if vr.avatar_worn && draft.avatar_in_vr_face {
+                let now = match vr.avatar_face {
+                    FaceFrom::VirtualDesktop => tr("From Virtual Desktop."),
+                    FaceFrom::Nobody => tr("Nothing sends it now."),
+                };
+                about = format!("{now} {about}");
+            }
+            widgets::field(ui, tr(registry::AVATAR_FACE), Some(&about), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "avatar-in-vr-face", &mut draft.avatar_in_vr_face);
+            });
+        }
         widgets::separator(ui);
         let hands = [SegOption::new(CoverageOverlay::Off, tr("Off")), SegOption::new(CoverageOverlay::LeftHand, tr("Left hand")), SegOption::new(CoverageOverlay::RightHand, tr("Right hand"))];
         widgets::field(

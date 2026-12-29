@@ -336,6 +336,14 @@ fn every_nightly_unmet(s: &crate::state::Snapshot) -> Option<&'static str> {
 /// The avatar worn before VRChat runs (overlay/worn), off by default (batch 1264).
 pub const AVATAR_IN_VR: &str = mark("Your avatar in SteamVR");
 pub const AVATAR_IN_VR_ABOUT: &str = mark("Wear the avatar you have selected in VR as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile. Its Unity project has to be on this computer.");
+/// Its mouth and its face, shown with that one on (batch 1291).
+pub const AVATAR_SPEAKS: &str = mark("Mouth moves as you speak");
+pub const AVATAR_SPEAKS_ABOUT: &str = mark("Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.");
+pub const AVATAR_FACE: &str = mark("Your face on your avatar");
+pub const AVATAR_FACE_ABOUT: &str = mark("With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.");
+fn needs_avatar_in_vr(s: &crate::state::Snapshot) -> Option<&'static str> {
+    (!s.settings.avatar_in_vr).then_some(mark("Shown when Your avatar in SteamVR is on"))
+}
 /// The VR motion recorder's switch (flight.rs), off by default (owner's decision 2026-12-14): what it keeps, where, and how much.
 pub const FLIGHT_RECORDER: &str = mark("Record VR motion");
 pub const FLIGHT_RECORDER_ABOUT: &str = mark("To look into a problem in VR: the movements of your headset, controllers and VRChat's camera, the buttons you press and the movement messages VRChat sends. Motion only: no pictures, sound or text, and nothing leaves this computer. Kept in the flight folder of Orbiters' logs, at most 96 MB (about 1 MB a minute in VR), the oldest removed first. Turned off, recording stops at once.");
@@ -657,6 +665,10 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.computer-screen", Vr, CARD_HEADSET, crate::computer_screen::TITLE, crate::computer_screen::WHY, mark("desktop monitor window mouse pointer virtual screen overlay"))
         .gate(Gate::ComputerScreen).controls(&["floating-screen"]),
     e("vr.avatar", Vr, CARD_HEADSET, AVATAR_IN_VR, AVATAR_IN_VR_ABOUT, mark("wear avatar body mirror headset before VRChat")).gate(Gate::SteamVr).controls(&["avatar-in-vr"]),
+    e("vr.avatar-speaks", Vr, CARD_HEADSET, AVATAR_SPEAKS, AVATAR_SPEAKS_ABOUT, mark("avatar voice microphone mouth lips visemes talk"))
+        .gate(Gate::SteamVr).needs("vr.avatar", needs_avatar_in_vr).controls(&["avatar-in-vr-speaks"]),
+    e("vr.avatar-face", Vr, CARD_HEADSET, AVATAR_FACE, AVATAR_FACE_ABOUT, mark("avatar face eye tracking blink look Quest Pro VRCFaceTracking"))
+        .gate(Gate::SteamVr).needs("vr.avatar", needs_avatar_in_vr).controls(&["avatar-in-vr-face"]),
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
     e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))
         .gate(Gate::SteamVr).controls(&["walk-boost"]),

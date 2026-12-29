@@ -47,8 +47,10 @@ pub struct WornHost {
     looked: Option<Instant>,
     /// The avatar it is made of, and since when it is wanted.
     avatar: Option<(String, Instant)>,
-    /// It was told that it is worn here.
-    told: bool,
+    /// The person's own face.
+    face: face::Person,
+    /// It was told that it is worn here, and who tells its face.
+    told: (bool, face::FaceFrom),
     mirror: bool,
     #[cfg(windows)]
     drawn: Option<drawn::Drawn>,
@@ -125,7 +127,7 @@ impl WornHost {
         #[cfg(windows)]
         self.going.retain(|d| !d.ended());
         let on = cx.snap.settings.avatar_in_vr && cfg!(windows);
-        if !on && self.avatar.is_none() && !self.told {
+        if !on && self.avatar.is_none() && !self.told.0 {
             return;
         }
         let due = self.looked.is_none_or(|l| now.saturating_duration_since(l) >= Duration::from_secs(1));
@@ -133,6 +135,7 @@ impl WornHost {
             self.looked = Some(now);
             self.scene = scene(cx, self.scene);
         }
+        self.face.follow(cx, due);
         let world = &cx.snap.vrchat.world;
         let facts = Facts {
             on,
@@ -153,9 +156,9 @@ impl WornHost {
         #[cfg(windows)]
         self.draw(cx, say, now);
         // (Said while the last of it fades still: the window's own comes once this one's memory is free.)
-        let here = self.active() || self.fades();
+        let here = (self.active() || self.fades(), self.face.from());
         if std::mem::replace(&mut self.told, here) != here {
-            cx.backend.avatar_in_vr(here);
+            cx.backend.avatar_in_vr(here.0, here.1);
         }
     }
 
@@ -198,7 +201,7 @@ impl WornHost {
                 luid: cx.steamvr.dxgi_adapter_index().and_then(super::worlds::interop::luid_of_index),
                 load: Box::new(crate::home_character::for_vr(cx.snap, avatar)),
                 how: how(),
-                face: face::teller(cx),
+                face: self.face.teller(),
                 key: super::KEY.to_string(),
             }));
             self.devices_read = None;

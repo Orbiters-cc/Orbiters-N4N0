@@ -82,13 +82,13 @@ impl Moved {
 mod tests {
     use super::*;
     use crate::face::Faces;
-    use crate::made_up::{character, Build};
+    use crate::made_up::{Build, character};
     use crate::mesh::Model;
     use crate::skeleton::Skeleton;
 
     #[test]
     fn a_face_that_moves_on_ends_where_one_worked_out_at_once_does() {
-        let c = character(Build::Short);
+        let c = character(Build::HUMAN);
         let (s, faces) = (Skeleton::new(&c.skeleton), Faces::find(&c));
         let m = Model::new(&c, &s, &faces, 0.0).unwrap().morphs;
         let all: Vec<_> = faces.used().collect();

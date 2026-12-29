@@ -1,0 +1,11 @@
+{
+  "Mouth moves as you speak": "話すと口が動く",
+  "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "鏡の中で、アバターの口があなたの声に合わせて動きます。使うのはN4N0のマイクです。録音も送信もしません。ミュート中は閉じたままです。",
+  "Your face on your avatar": "自分の表情をアバターに",
+  "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "目と顔を読み取れるヘッドセットなら、鏡の中のアバターに表情が出ます。VRChatのフェイストラッキングはそのままです。",
+  "From Virtual Desktop.": "Virtual Desktopから受信中です。",
+  "Nothing sends it now.": "今は何も送られていません。",
+  "avatar voice microphone mouth lips visemes talk": "アバター 声 マイク 口 唇 リップシンク 話す",
+  "avatar face eye tracking blink look Quest Pro VRCFaceTracking": "アバター 顔 目 トラッキング まばたき 視線 Quest Pro VRCFaceTracking",
+  "Shown when Your avatar in SteamVR is on": "「SteamVRでのアバター」がオンのときに表示"
+}

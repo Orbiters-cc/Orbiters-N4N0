@@ -254,7 +254,8 @@ impl Set {
     fn new(mesh: usize, m: &Mesh, look: bool) -> Self {
         let found = resolve(&own_names(m));
         let has = |k: Key| found.iter().any(|f| f.0 == k);
-        let mut shows: Vec<_> = found.iter().filter(|f| look || f.0 as usize > Key::EyeLookDownLeft as usize).map(|(k, i, far)| ((mesh, *i), *k, *far)).collect();
+        let mut shows: Vec<_> =
+            found.iter().filter(|f| look || f.0 as usize > Key::EyeLookDownLeft as usize).map(|(k, i, far)| ((mesh, *i), *k, *far)).collect();
         shows.sort_by_key(|s| s.0);
         let by_side = |of: fn(&[Key; 7]) -> Vec<Key>| [0, 1].map(|s| of(&SMILES[s]).into_iter().any(has));
         Self { grin: by_side(|s| vec![s[6]]), lifts: by_side(|s| vec![s[4], s[5]]), up: by_side(|s| vec![s[3]]), shows }

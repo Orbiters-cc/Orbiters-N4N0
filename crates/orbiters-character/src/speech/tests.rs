@@ -1,11 +1,12 @@
 use super::*;
-use crate::made_up::{character, Build};
+use crate::made_up::{Build, character};
 
 /// A voice with these resonances, `pitch` times a second, as long as said: made of sines, no recording.
 fn voice(f: [f32; 3], pitch: f32, loud: f32, seconds: f32) -> Vec<f32> {
     let at = [f[0], f[1], f[2], 3500.0, 4500.0];
     let wide = at.map(|f| 60.0 + 0.05 * f);
-    let tones: Vec<(f32, f32)> = (1..(7000.0 / pitch) as usize).map(|n| n as f32 * pitch).map(|f| (f, (throat_says(f, &at, &wide) / rising(f).max(1e-6)).sqrt())).collect();
+    let tones: Vec<(f32, f32)> =
+        (1..(7000.0 / pitch) as usize).map(|n| n as f32 * pitch).map(|f| (f, (throat_says(f, &at, &wide) / rising(f).max(1e-6)).sqrt())).collect();
     let all: f32 = tones.iter().map(|t| t.1 * t.1 * 0.5).sum::<f32>().sqrt();
     (0..(seconds * RATE as f32) as usize)
         .map(|i| tones.iter().map(|(f, a)| a * (2.0 * PI * f * i as f32 / RATE as f32 + f * 0.7).sin()).sum::<f32>() * loud / all)
@@ -42,7 +43,9 @@ fn most(v: &[f32; VISEMES]) -> usize {
 
 #[test]
 fn vowels_are_heard_from_a_deep_and_from_a_high_voice() {
-    for (f, is) in [([730.0, 1090.0, 2440.0], AA), ([270.0, 2290.0, 3010.0], IH), ([530.0, 1840.0, 2480.0], E), ([570.0, 840.0, 2410.0], OH), ([300.0, 870.0, 2240.0], OU)] {
+    for (f, is) in
+        [([730.0, 1090.0, 2440.0], AA), ([270.0, 2290.0, 3010.0], IH), ([530.0, 1840.0, 2480.0], E), ([570.0, 840.0, 2410.0], OH), ([300.0, 870.0, 2240.0], OU)]
+    {
         for (long, pitch) in [(1.0, 110.0), (1.17, 210.0)] {
             let v = says(&voice(f.map(|f| f * long), pitch, 0.1, 0.6));
             assert_eq!(most(&v), is, "{f:?} x{long}: {v:.2?}");
@@ -74,7 +77,7 @@ fn a_quiet_room_and_a_muted_microphone_leave_the_mouth_closed() {
 
 #[test]
 fn the_mouth_is_open_within_sixty_milliseconds_of_the_sound() {
-    let c = character(Build::Short);
+    let c = character(Build::HUMAN);
     let mut e = Ear::new();
     e.hear(std::iter::repeat_n(0.0, RATE as usize));
     let mut m = Mouth { shows: vec![((0, 0), OPENS)], ..Mouth::find(&c) };
@@ -94,7 +97,7 @@ fn the_mouth_is_open_within_sixty_milliseconds_of_the_sound() {
 
 #[test]
 fn a_mouth_speaks_by_what_it_has() {
-    let mut c = character(Build::Short);
+    let mut c = character(Build::HUMAN);
     let mut heard = [0.0; VISEMES];
     (heard[OH], heard[E]) = (0.5, 0.5);
     let shown = |c: &Character| {

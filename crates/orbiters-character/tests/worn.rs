@@ -57,7 +57,7 @@ impl Room {
         let mut palettes = [vec![], vec![]];
         palettes.iter_mut().enumerate().for_each(|(head, p)| self.wearer.palette(head == 1, p));
         let mut enc = self.d.create_command_encoder(&Default::default());
-        let stance = Stance { palettes: [&palettes[0], &palettes[1]], shaped: self.wearer.shaped(), hips: self.hips, unit: self.unit };
+        let stance = Stance { palettes: [&palettes[0], &palettes[1]], shaped: Some(self.wearer.shaped()), hips: self.hips, unit: self.unit };
         self.worn.pose(&self.q, &mut enc, &self.d, &stance, &Light::default(), 0.011);
         let parts: Vec<[f32; 4]> = looks.iter().filter_map(|l| self.worn.seen(l)).collect();
         if parts.len() < looks.len() {

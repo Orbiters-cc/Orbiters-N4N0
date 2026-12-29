@@ -597,3 +597,38 @@ fn a_piece_with_the_name_and_place_of_a_body_part_goes_with_it() {
     assert_eq!(s.names[s.parent(arm).unwrap()], "Left shoulder");
     assert_eq!(goes_with(&c, [-0.3, 1.45, 0.]), "Left arm");
 }
+
+/// What a headset's sight of a face moves is kept under the avatar's own names, once for each part of it, and a jaw that has one shape is every
+/// open viseme (batch 1291).
+#[test]
+fn the_shapes_of_a_tracked_face_are_kept_by_their_own_names() {
+    let (_dir, s) = fixture();
+    let dir = s.project.join("Assets");
+    let file = dir.join("Model.prefab");
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("10202, guid: 0000000000000000e000000000000000", "4300000, guid: 55555555555555555555555555555555")
+        .replace("  customEyeLookSettings: {}\n", "  customEyeLookSettings: {}\n  lipSync: 2\n  VisemeSkinnedMesh: {fileID: 310}\n  MouthOpenBlendShapeName: Flap\n");
+    fs::write(&file, text).unwrap();
+    fs::write(dir.join("Tri.asset.meta"), "guid: 55555555555555555555555555555555\n").unwrap();
+    let names = ["Unused", "JawForward", "MouthDimpleLeft", "Flap", "jawForward", "mouthSmileRight"];
+    let mut asset = String::from("%YAML 1.1\n--- !u!43 &4300000\nMesh:\n  m_Name: Tri\n  m_SubMeshes:\n  - firstByte: 0\n    indexCount: 3\n  m_Shapes:\n    vertices:\n");
+    for k in 0..names.len() {
+        asset += &format!("    - vertex: {{x: {}, y: 0, z: 0}}\n      normal: {{x: 0, y: 0, z: 0}}\n      tangent: {{x: 0, y: 0, z: 0}}\n      index: 1\n", k + 1);
+    }
+    asset += "    shapes:\n";
+    (0..names.len()).for_each(|k| asset += &format!("    - firstVertex: {k}\n      vertexCount: 1\n"));
+    asset += "    channels:\n";
+    names.iter().enumerate().for_each(|(k, n)| asset += &format!("    - name: {n}\n      frameIndex: {k}\n      frameCount: 1\n"));
+    asset += "  m_IndexBuffer: 000001000200\n  m_VertexData:\n    m_VertexCount: 3\n    m_Channels:\n    - stream: 0\n      offset: 0\n      format: 0\n      dimension: 3\n    m_DataSize: 36\n    _typelessdata: 000000000000000000000000000080400000000000000000000000000000803f00000000\n";
+    fs::write(dir.join("Tri.asset"), asset).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    let kept: Vec<&str> = c.meshes[0].shapes.iter().map(|x| x.name.as_str()).collect();
+    assert_eq!(kept, ["JawForward", "Grin_L", "own:MouthDimpleLeft", "Flap", "Smile_R", "own:mouthSmileRight"]);
+    let (jaw, open) = (Some((0, 3)), &c.visemes[10..15]);
+    assert!(open.iter().all(|v| *v == jaw) && c.visemes[..10].iter().all(Option::is_none), "{:?}", c.visemes);
+    let faces = orbiters_character::face::Faces::find(&c);
+    let used: std::collections::HashSet<_> = faces.used().collect();
+    assert!([(0, 0), (0, 1), (0, 3), (0, 4)].iter().all(|s| used.contains(s)) && !used.contains(&(0, 2)));
+    assert!(!faces.by_itself().used().any(|s| s == (0, 0)), "Home moves no jaw forward");
+}

@@ -5,6 +5,7 @@
 //! draws it; [`view`] where its pictures belong; [`glass`] is the mirror, and [`kept`] the calibrations of the person's trackers: both outlive
 //! the avatar. While it is not worn there is none of it: no thread, no avatar, nothing on the graphics card. The body itself is
 //! `orbiters_character::wear`'s.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub mod face;
 pub mod glass;
 pub mod kept;
@@ -53,8 +54,10 @@ pub struct WornHost {
     looked: Option<Instant>,
     /// The avatar it is made of, and since when it is wanted.
     avatar: Option<(String, Instant)>,
-    /// It was told that it is worn here.
-    told: bool,
+    /// The person's own face.
+    face: face::Person,
+    /// It was told that it is worn here, and who tells its face.
+    told: (bool, face::FaceFrom),
     glass: glass::Glass,
     /// Read as the first avatar is made.
     calibrations: Option<kept::Calibrations>,
@@ -141,7 +144,7 @@ impl WornHost {
             self.going.retain(|_| !ended.next().unwrap_or(false));
         }
         let on = cx.snap.settings.avatar_in_vr && cfg!(windows);
-        if !on && self.avatar.is_none() && !self.told {
+        if !on && self.avatar.is_none() && !self.told.0 {
             self.glass.open(false);
             if !self.glass.idle() {
                 self.mirrors(cx, overlay, presenter, false, now);
@@ -153,6 +156,7 @@ impl WornHost {
             self.looked = Some(now);
             self.scene = scene(cx, self.scene);
         }
+        self.face.follow(cx, due);
         let world = &cx.snap.vrchat.world;
         let news = self.when.hears(cx.snap.vrchat.running, world.log_file.as_deref(), now);
         let facts = Facts {
@@ -175,9 +179,9 @@ impl WornHost {
         #[cfg(windows)]
         self.draw(cx, say, now);
         // (Said while the last of it fades still: the window's own comes once this one's memory is free.)
-        let here = self.active() || self.fades();
+        let here = (self.active() || self.fades(), self.face.from());
         if std::mem::replace(&mut self.told, here) != here {
-            cx.backend.avatar_in_vr(here);
+            cx.backend.avatar_in_vr(here.0, here.1);
         }
     }
 
@@ -215,7 +219,7 @@ impl WornHost {
         self.glass.update(overlay, presenter, at(0), hands, devices, sticks, may, dt);
     }
 
-    /// The hand that holds the mirror: its stick is the mirror's.
+    /// A hand holds the mirror: its stick is the mirror's.
     pub fn mirror_held(&self) -> bool {
         self.glass.held()
     }
@@ -252,7 +256,7 @@ impl WornHost {
                 load: Box::new(crate::home_character::for_vr(cx.snap, avatar)),
                 how: how(),
                 recall: self.calibrations.get_or_insert_with(calibrations).all(),
-                face: face::teller(cx),
+                face: self.face.teller(),
                 key: super::KEY.to_string(),
             }));
             self.devices_read = None;

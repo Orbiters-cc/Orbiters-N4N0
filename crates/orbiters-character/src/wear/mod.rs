@@ -507,6 +507,7 @@ impl Wearer {
         if told.is_some_and(|t| t.lids) {
             (face.blink_l, face.blink_r) = (0.0, 0.0);
         }
+        self.rig.jaw_to(&mut self.skel, told.map_or(0.0, |t| t.jaw));
         self.rig.faces.weights(&face, &mut self.shaped);
         self.shaped.extend(told.into_iter().flat_map(|t| &t.shaped));
         if !self.begun {

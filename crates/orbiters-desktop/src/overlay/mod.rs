@@ -2125,6 +2125,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let blocked = dashboard
                 || t.menu.host.menu.open
                 || actions.sticks_taken()[hand]
+                || t.worn.mirror_held()
                 || snap.quit_all.state.under_way()
                 || t.menu.worlds.small_showing()
                 || t.lines.measuring()

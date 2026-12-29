@@ -6,6 +6,7 @@ use super::kept::News;
 use super::seen::{self, Device};
 use super::view::{self, Eye, Pane, Thrift};
 use super::when::FADE;
+use crate::overlay::home_walk;
 use crate::overlay::orbit::pacing::{until_after_vsync, HighResTimer, AFTER_VSYNC};
 use crate::overlay::worlds::interop::{Face, OverlaySide, RenderSide};
 use crate::overlay::worlds::{pacing::prediction, render};
@@ -20,7 +21,7 @@ use orbiters_character::stage::{Pipes, Stage};
 use orbiters_character::wear::{Calibration, HandInput, How, Input, Kept, Known, Point, Pose, Seen, Wearer};
 use orbiters_core::app_log::{fault, fault_of};
 use orbiters_core::locks::*;
-use orbiters_openvr::{self as vr, overlay_flag, OverlayHandle};
+use orbiters_openvr::{self as vr, overlay_flag, Matrix34, OverlayHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -461,8 +462,18 @@ fn held(adapter: &wgpu::Adapter) -> u64 {
     info.CurrentUsage
 }
 
-fn moved(at: Pose, by: Vec3) -> Pose {
-    Pose { at: at.at + by, ..at }
+/// Where the body's sheet belongs once the head has gone on: it was drawn for a head at `was` with the play space as it stood `then`, and now the
+/// head is at `head` with it as it stands `now`. As far as the head itself went and no farther: what the play space did meanwhile (the person walks
+/// by the stick) moves both. `at`, `was` and `head` in Unity's space, the play space of their own moment.
+fn gone_on(at: Pose, was: Vec3, head: Vec3, then: Option<Matrix34>, now: Option<Matrix34>) -> (Pose, f32) {
+    let stands = then.zip(now).filter(|(a, b)| a != b);
+    let head = stands.map_or(head, |(then, now)| seen::pose(&home_walk::as_it_stands(&seen::matrix(Pose { at: head, ..Pose::HERE }.flipped()), &now, &then)).flipped().at);
+    let step = head - was;
+    // (Farther is no step: the play space was moved by another, and the next picture is where that is.)
+    let step = if step.length() < STEP_MOST { step } else { Vec3::ZERO };
+    let at = Pose { at: at.at + step, ..at };
+    let at = stands.map_or(at, |(then, now)| seen::pose(&home_walk::as_it_stands(&seen::matrix(at.flipped()), &then, &now)).flipped());
+    (at, step.length())
 }
 
 /// SteamVR, for the thread.
@@ -506,8 +517,10 @@ struct Running {
     turn: u32,
     /// The turn each board was drawn in last.
     drawn: [Option<u32>; 2],
-    /// Where the body's sheet stands as it was drawn, how wide it is, and where the head was then.
-    sheet: Option<(Pose, f32, Vec3)>,
+    /// The body's sheet as it was drawn.
+    sheet: Option<Sheet>,
+    /// Where the play space stood as the last poses were read.
+    stood: Option<Matrix34>,
     /// There was no picture free to draw into.
     waits: bool,
     hz: f32,
@@ -521,6 +534,15 @@ struct Running {
     palettes: [Vec<orbiters_character::glam::Mat4>; 2],
     light: Light,
     cost: Cost,
+}
+
+/// Where the body's picture stands (Unity's space) and how wide it is, where the head was as it was drawn, and where the play space stood.
+#[derive(Clone, Copy)]
+struct Sheet {
+    at: Pose,
+    wide: f32,
+    head: Vec3,
+    stood: Option<Matrix34>,
 }
 
 /// A picture that is drawn: which slot of its board, and where the sheet it is on stands (Unity's space) and how wide it is.
@@ -545,7 +567,7 @@ impl Running {
         let (adapter, device, queue) = render::device(luid)?;
         let bare = held(&adapter);
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
-        let Some((stage, player)) = Stage::new(&device, &queue, Arc::new(Pipes::new(&device)), &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
+        let Some((stage, player)) = Stage::told(&device, &queue, Arc::new(Pipes::new(&device)), &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
         if let Some(f) = &mut face {
             f.avatar(&character);
         }
@@ -593,6 +615,7 @@ impl Running {
             turn: 0,
             drawn: [None; 2],
             sheet: None,
+            stood: None,
             waits: false,
             hz: 90.0,
             weighed: began,
@@ -727,6 +750,7 @@ impl Running {
 
         let since = s.poses.time_since_vsync().unwrap_or(0.0);
         let ahead = prediction(self.ready, 0.0, headset.hz, since, headset.photons, 0.0);
+        self.stood = home_walk::stands(&s.poses);
         if !s.poses.poses_at(ahead, &mut self.poses) {
             return Err(fault(GONE, None, GONE));
         }
@@ -773,7 +797,7 @@ impl Running {
                 self.cost.skipped += 1;
                 self.cost.late += missed;
             }
-            return self.go_with(s, head.flipped().at);
+            return self.go_with(s, head.flipped().at, self.stood);
         }
 
         for (k, p) in self.palettes.iter_mut().enumerate() {
@@ -782,7 +806,9 @@ impl Running {
         let skel = self.wearer.skeleton();
         let unit = self.rig.unit * skel.world[self.rig.hips].x_axis.length() / self.rest.max(1e-6);
         let mut enc = self.device.create_command_encoder(&Default::default());
-        let stance = Stance { palettes: [&self.palettes[0], &self.palettes[1]], shaped: self.wearer.shaped(), hips: skel.world_pos(self.rig.hips), unit };
+        // Its face is in the mirror alone.
+        let glass = self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every());
+        let stance = Stance { palettes: [&self.palettes[0], &self.palettes[1]], shaped: glass.then(|| self.wearer.shaped()), hips: skel.world_pos(self.rig.hips), unit };
         self.worn.pose(&self.queue, &mut enc, &self.device, &stance, &self.light, dt);
         self.worn.mark(&self.device, &self.queue, &self.points, self.ink, view::eased(self.marks));
         let fine = headset.fine * self.thrift.fine();
@@ -792,7 +818,7 @@ impl Running {
             placed.push(p);
         }
         self.drawn[BODY] = Some(this);
-        if self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every()) {
+        if glass {
             let glass = self.mirror(&mut enc, [eyes[0].0.at, eyes[1].0.at], fine, began)?;
             // (Where there was no picture free for it, the next frame has it.)
             self.drawn[GLASS] = glass.is_some().then_some(this);
@@ -806,7 +832,7 @@ impl Running {
                 self.cost.waited += 1;
                 self.cost.late += missed;
             }
-            return self.go_with(s, head.flipped().at);
+            return self.go_with(s, head.flipped().at, self.stood);
         }
         self.queue.submit([enc.finish()]);
         let recorded = began.elapsed().as_secs_f64();
@@ -816,22 +842,25 @@ impl Running {
         // show the body beside the person until the next picture.
         let since = s.poses.time_since_vsync().unwrap_or(0.0);
         let left = prediction(0.0, 0.0, headset.hz, since, headset.photons, 0.0);
-        let now = s.poses.poses_at(left, &mut self.poses).then_some(&self.poses[0]).filter(|p| p.pose_is_valid);
-        let step = now.map_or(Vec3::ZERO, |p| seen::pose(&p.device_to_absolute).flipped().at - head.flipped().at);
-        // (Farther is no step: the play space was moved, and the next picture is where that is.)
-        let step = if step.length() < STEP_MOST { step } else { Vec3::ZERO };
+        let was = head.flipped().at;
+        let now = s.poses.poses_at(left, &mut self.poses).then_some(&self.poses[0]).filter(|p| p.pose_is_valid).map_or(was, |p| seen::pose(&p.device_to_absolute).flipped().at);
+        let (stood, stands) = (self.stood, home_walk::stands(&s.poses));
+        let mut righted = 0.0;
         let shown = s.overlays.with(|o| -> Result<(), i32> {
             for p in &placed {
                 let b = &mut self.boards[p.board];
                 b.show(o, p.slot, &mut self.overlay_side, frame, began)?;
-                b.place(o, if p.board == BODY { moved(p.at, step) } else { p.at }, p.wide)?;
+                // (The mirror stands in the room, wherever the person goes.)
+                let (at, by) = if p.board == BODY { gone_on(p.at, was, now, stood, stands) } else { (p.at, 0.0) };
+                b.place(o, at, p.wide)?;
+                righted = by.max(righted);
             }
             Ok(())
         });
         match placed.iter().find(|p| p.board == BODY) {
-            Some(p) => self.sheet = Some((p.at, p.wide, head.flipped().at)),
+            Some(p) => self.sheet = Some(Sheet { at: p.at, wide: p.wide, head: was, stood }),
             // (The mirror had a picture free, the body none.)
-            None => self.go_with(s, head.flipped().at + step)?,
+            None => self.go_with(s, now, stands)?,
         }
         match shown {
             None => return Err(fault(GONE, None, GONE)),
@@ -846,7 +875,7 @@ impl Running {
         c.late += if c.frames > 1 { missed } else { 0 };
         c.age += began.elapsed().as_secs_f64();
         c.ahead += f64::from(left);
-        c.righted = c.righted.max(step.length());
+        c.righted = c.righted.max(righted);
         c.pose += posed;
         c.record += recorded - posed;
         c.card += all - recorded;
@@ -857,12 +886,10 @@ impl Running {
 
     /// A frame without a new picture: the body goes with the head all the same, as far as a picture of a moment ago can. (Its turn is SteamVR's to put
     /// right: the sheet stands in the room.)
-    fn go_with(&mut self, s: &Link, head: Vec3) -> anyhow::Result<()> {
-        if let Some((at, wide, was)) = self.sheet.filter(|_| self.boards[BODY].shows()) {
-            let step = head - was;
-            if step.length() < STEP_MOST {
-                let _ = s.overlays.with(|o| self.boards[BODY].place(o, moved(at, step), wide));
-            }
+    fn go_with(&mut self, s: &Link, head: Vec3, stands: Option<Matrix34>) -> anyhow::Result<()> {
+        if let Some(sheet) = self.sheet.filter(|_| self.boards[BODY].shows()) {
+            let (at, _) = gone_on(sheet.at, sheet.head, head, sheet.stood, stands);
+            let _ = s.overlays.with(|o| self.boards[BODY].place(o, at, sheet.wide));
         }
         self.fade(s);
         Ok(())
@@ -1105,15 +1132,36 @@ mod tests {
             it.picture(&link, &devices, Default::default(), &headset, true, None).unwrap();
         }
         let sheet = || stand_in::controls().overlays().iter().find(|(k, ..)| k.ends_with("five.worn-body")).and_then(|o| o.2).map(|(_, m)| seen::pose(&m).at).unwrap();
-        let (was, head) = (sheet(), it.sheet.unwrap().2);
-        it.go_with(&link, head + Vec3::new(0.04, 0.0, 0.01)).unwrap();
+        let (was, head) = (sheet(), it.sheet.unwrap().head);
+        it.go_with(&link, head + Vec3::new(0.04, 0.0, 0.01), it.stood).unwrap();
         assert!((sheet() - was - Vec3::new(0.04, 0.0, -0.01)).length() < 1e-4, "{was:?} {:?}", sheet());
         // From the picture's own place each time, not from the last step.
-        it.go_with(&link, head + Vec3::new(0.05, 0.0, 0.0)).unwrap();
+        it.go_with(&link, head + Vec3::new(0.05, 0.0, 0.0), it.stood).unwrap();
         assert!((sheet() - was - Vec3::new(0.05, 0.0, 0.0)).length() < 1e-4);
-        it.go_with(&link, head + Vec3::X).unwrap();
-        assert!((sheet() - was - Vec3::new(0.05, 0.0, 0.0)).length() < 1e-4, "no step is that long");
+        it.go_with(&link, head + Vec3::X, it.stood).unwrap();
+        assert!((sheet() - was).length() < 1e-4, "no step is that long");
         it.end(&link);
+    }
+
+    /// The person walks by the stick: the play space goes on under a picture that is being drawn, and the head with it. The sheet stays before the
+    /// head, wherever the two are, and goes with the head's own step alone.
+    #[test]
+    fn the_sheet_stays_before_a_head_whose_play_space_moves() {
+        use orbiters_character::glam::Quat;
+        let place = |x: f32, z: f32, yaw: f32| Pose::new(Vec3::new(x, 0.0, z), Quat::from_rotation_y(yaw));
+        // The head in the raw space, and the play space there, then and now.
+        let (raw, step) = (Vec3::new(0.3, 1.6, -0.2), Vec3::new(0.02, 0.0, 0.01));
+        let (then, now) = (place(1.0, 2.0, 0.4), place(1.5, 1.4, 0.9));
+        let seen_in = |space: Pose, p: Pose| space.inverse().of(p).flipped();
+        let sheet = Pose::new(raw + Vec3::new(0.1, -0.5, -0.6), Quat::from_rotation_x(-0.7));
+        let head = |space: Pose, at: Vec3| seen_in(space, Pose { at, ..Pose::HERE }).at;
+        let (at, by) = gone_on(seen_in(then, sheet), head(then, raw), head(now, raw + step), Some(seen::matrix(then)), Some(seen::matrix(now)));
+        let want = seen_in(now, Pose { at: sheet.at + step, ..sheet });
+        assert!((at.at - want.at).length() < 1e-4 && at.turn.angle_between(want.turn) < 2e-3, "{at:?} {want:?}");
+        assert!((by - step.length()).abs() < 1e-4);
+        // Nobody knows where it stands: with the head, as it is seen.
+        let (at, _) = gone_on(seen_in(then, sheet), head(then, raw), head(then, raw + step), None, None);
+        assert!((at.at - seen_in(then, Pose { at: sheet.at + step, ..sheet }).at).length() < 1e-4);
     }
 
     /// A headset as fine as today's, and a person who looks about before a mirror: pictures of every size come and go, and what it holds stays

@@ -94,7 +94,8 @@ pub struct Thrift {
     rose: bool,
 }
 
-const FINE: [f32; 4] = [1.0, 0.85, 0.7, 0.55];
+/// The first step takes off every second picture of the mirror, the others are coarser.
+const FINE: [f32; 5] = [1.0, 1.0, 0.85, 0.7, 0.55];
 const SETTLES: Duration = Duration::from_millis(500);
 const CALM: Duration = Duration::from_secs(5);
 /// The part of a frame its pictures take from which it may be why SteamVR drops some.
@@ -103,6 +104,16 @@ const MINE: f64 = 0.2;
 impl Thrift {
     pub fn fine(&self) -> f32 {
         FINE[self.level]
+    }
+
+    /// The mirror is drawn again after this many of the headset's frames.
+    pub fn mirror_every(&self) -> u32 {
+        if self.level == 0 { 1 } else { 2 }
+    }
+
+    /// Nothing holds the card up.
+    pub fn easy(&self) -> bool {
+        self.load < 0.4
     }
 
     /// Nothing is left to take off: every second picture only.
@@ -204,7 +215,7 @@ mod tests {
         run(&mut t, 3.0, 0.0015, true);
         assert_eq!(t.fine(), 1.0);
         run(&mut t, 4.0, 0.010, false);
-        assert!(t.fine() == FINE[3] && t.halves(), "{t:?}");
+        assert!(t.fine() == FINE[4] && t.halves(), "{t:?}");
         run(&mut t, 40.0, 0.001, false);
         assert!(t.fine() == 1.0 && !t.halves(), "{t:?}");
         // Dropped while its own take a third of each: it gives way.

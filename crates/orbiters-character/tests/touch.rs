@@ -22,8 +22,8 @@ fn player(b: Build) -> Player {
 /// alone gives 0.6; a hand that is thrown up for a high five 1.3.
 const JOLT: f32 = 1.5;
 const SLIDE: f32 = 0.02;
-/// What shakes itself does so several times a second, and a line that jerks jerks: that is as quick as it is meant.
-const SHAKES: [&str; 3] = ["shakes-the-water-off", "foot-thumps", "the-line-jerks"];
+/// What shakes itself does so several times a second, a line that jerks jerks, and so does a hiccup: as quick as it is meant.
+const SHAKES: [&str; 5] = ["shakes-the-water-off", "foot-thumps", "the-line-jerks", "hic-pardon", "hic-hic-hic"];
 const SHAKEN: f32 = 2.8;
 
 fn all(name: &str, build: Build) {

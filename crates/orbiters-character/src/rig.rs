@@ -183,6 +183,13 @@ impl ArmRig {
     }
 }
 
+/// Most of the way from how a hand would lie by itself to how it is wanted. Where these look opposite ways, all of it: a part of
+/// that way is on one side of it in one frame and on the other in the next.
+fn turned(own: Quat, want: Quat, by: f32) -> Quat {
+    let opposite = crate::anim::smooth((own.angle_between(want).to_degrees() - 140.0) / 35.0);
+    own.slerp(want, by + (1.0 - by) * opposite * crate::anim::smooth(by * 1.2)).normalize()
+}
+
 impl Rig {
     /// The avatar's own skeleton, upright at the origin, and how it is moved.
     pub fn new(c: &Character) -> Result<(Self, Skeleton), Missing> {
@@ -522,7 +529,7 @@ impl Rig {
         for _ in 0..3 {
             if h.turn > 0.0 {
                 let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
-                d_hand = d_hand.slerp(want, h.turn.min(1.0)).normalize();
+                d_hand = turned(d_hand, want, h.turn.min(1.0));
             }
             let wrist = goal - d_hand * r.palm * (1.0 + root.size);
             let (up, ahead) = raised(chest.inverse() * (s.world_pos(r.b.fore) - s.world_pos(r.b.upper)).normalize_or(-Vec3::Y));
@@ -550,7 +557,7 @@ impl Rig {
             } else {
                 let own = d_fo * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
                 let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
-                d_hand = own.slerp(want, h.turn.min(1.0)).normalize();
+                d_hand = turned(own, want, h.turn.min(1.0));
             }
             // The forearm takes half of the hand's twist.
             let rel = d_fo.inverse() * d_hand;

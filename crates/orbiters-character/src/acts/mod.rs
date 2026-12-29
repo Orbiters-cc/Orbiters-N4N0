@@ -4,6 +4,12 @@ use crate::ctx::Ctx;
 use crate::frame::Frame;
 
 mod arcane_summon;
+mod broom_ride;
+mod common;
+mod fresh_bread;
+pub(crate) mod magic_hat;
+mod sculpt;
+mod way;
 pub(crate) mod best_friend;
 pub mod cloth;
 mod cloud_nap;
@@ -35,6 +41,8 @@ pub enum Brings {
     Friend,
     /// The towel, and the way it flies.
     Towel,
+    /// Up to three of a person's own models, out of the hat.
+    Things,
     /// Nothing to make: a light to chase, which is the person's pointer where there is one ([`crate::chase`]).
     Dot,
 }
@@ -88,6 +96,9 @@ pub static ACTS: &[Act] = &[
     snow_nose::ACT,
     pond_angler::ACT,
     cloud_nap::ACT,
+    magic_hat::ACT,
+    broom_ride::ACT,
+    fresh_bread::ACT,
 ];
 
 pub fn act(id: &str) -> Option<&'static Act> {

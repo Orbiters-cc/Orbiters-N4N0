@@ -76,6 +76,11 @@ impl Stream {
         Self { device, context, size: (0, 0), ring: Vec::new(), before: Vec::new(), pictures: 0, shown: false }
     }
 
+    /// The picture SteamVR shows. Nothing writes to it while it is the last one ([`Stream::put`] no more called).
+    pub fn last(&self) -> Option<&ID3D11Texture2D> {
+        self.ring.iter().chain(&self.before).find(|t| t.used == Use::Shown).map(|t| &t.texture)
+    }
+
     /// Its textures are `device`'s.
     pub fn on(&self, device: &ID3D11Device) -> bool {
         self.device == *device

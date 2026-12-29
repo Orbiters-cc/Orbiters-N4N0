@@ -51,6 +51,18 @@ plays it again.
 
 *Quick calibration*, offered after a jump, is one such shake.
 
+### Seen live
+
+While something is measured, each tracker is drawn where it is thought to be (`overlay/space_live.rs`): at first where it was, then as much of
+the way to what the measure says as that is sure (`LineUp::guess`), the one in the hand going straight. The controller it is held with has a
+ring, a line goes from it to the tracker, and the tracker's own ring fills with the measure; the card before the person says within how many
+centimetres its place is known and what to do next.
+
+Only that is shown: the driver moves nothing until a line-up is taken, and then once the marks stand where it has them, half a second later (a
+second at most). What a body in VRChat has on its trackers so moves once, as before, and not with every correction on the way. The marks stay a
+moment, then all of it is gone. SteamVR takes some frames to show the new places; until it does, each mark goes by whichever of the two is no
+leap. Beside another calibrator there are no marks: what that one adds is known only at the end.
+
 ## Jumps
 
 Watched for only with two tracking systems, with *Correct sudden jumps* on, with no other calibrator, and with nothing being

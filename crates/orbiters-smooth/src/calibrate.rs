@@ -104,6 +104,11 @@ impl Rigid {
     pub fn finite(&self) -> bool {
         self.q.iter().chain(&self.t).all(|x| x.is_finite()) && (self.q.iter().map(|x| x * x).sum::<f64>() - 1.0).abs() < 1e-3
     }
+    /// Part of the way to `other`, what is at `about` going there straight: between two spaces far apart everything else swings around it.
+    pub fn toward_about(&self, other: &Self, about: [f64; 3], part: f64) -> Self {
+        let (from, to, q) = (self.apply(about), other.apply(about), self.toward(other, part).q);
+        Self { q, t: sub(add(from, scale(sub(to, from), part)), rotate(q, about)) }
+    }
     /// Part of the way to `other`.
     pub fn toward(&self, other: &Self, part: f64) -> Self {
         let turn = log(quat_mul(other.q, conj(self.q)));

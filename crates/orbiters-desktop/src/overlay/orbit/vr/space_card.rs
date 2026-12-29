@@ -371,7 +371,7 @@ mod tests {
             ("jump", status(Calibration::Lined { within_mm: 4 }, jump(Some(63))), false),
             ("adrift", status(Calibration::Lined { within_mm: 4 }, jump(None)), false),
             ("first", status(shaking(Shaking { trackers: trackers(false), ..Default::default() }), None), true),
-            ("held", status(shaking(Shaking { trackers: trackers(false), held: Some("waist".into()), done: 0.6, ..Default::default() }), None), true),
+            ("held", status(shaking(Shaking { trackers: trackers(false), held: Some("waist".into()), done: 0.6, so_far_mm: Some(120), ..Default::default() }), None), true),
             ("loose", status(shaking(Shaking { trackers: trackers(false), held: Some("left_foot".into()), done: 0.3, loose: true, ..Default::default() }), None), true),
             ("next", status(shaking(Shaking { trackers: trackers(true), last: Some(Shaken::Good), within_mm: Some(9), ..Default::default() }), None), true),
             ("lost", status(shaking(Shaking { trackers: trackers(false), last: Some(Shaken::Lost), quick: true, ..Default::default() }), None), true),

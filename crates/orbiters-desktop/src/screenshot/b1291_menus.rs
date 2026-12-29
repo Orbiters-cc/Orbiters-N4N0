@@ -1,5 +1,6 @@
 //! `--only b1291-menus`: our own Quick Menu as it opens while the avatar is worn before VRChat has an instance: Home, the launcher, on its page
-//! with the side tiles round it, seen straight on, on either hand; the VR settings pointed at; in English and German.
+//! with the side tiles round it, seen straight on, on either hand; the VR settings pointed at; in English and German. Then the trackers' marks at
+//! the steps of a calibration (no words on them).
 
 use super::orbit::b1264_menus as menus;
 use super::{dashboard, Scenario};
@@ -23,5 +24,6 @@ pub(super) fn shots(out: &Path, scenarios: &[Scenario]) -> anyhow::Result<()> {
             Ok(())
         })?;
     }
+    menus::measured(out, "all")?;
     Ok(())
 }

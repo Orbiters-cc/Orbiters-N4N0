@@ -48,11 +48,13 @@ pub struct Fire {
     pub colors: [Color32; 3],
     /// How bright that is, 0 to 1.
     pub bright: f32,
+    /// How high the page is, in points.
+    pub high: f32,
 }
 
 impl PartialEq for Fire {
     fn eq(&self, o: &Self) -> bool {
-        std::ptr::eq(self.variant, o.variant) && (self.seed, self.t, self.share, self.colors, self.bright) == (o.seed, o.t, o.share, o.colors, o.bright)
+        std::ptr::eq(self.variant, o.variant) && (self.seed, self.t, self.share, self.colors, self.bright, self.high) == (o.seed, o.t, o.share, o.colors, o.bright, o.high)
     }
 }
 
@@ -61,6 +63,7 @@ impl Fire {
         let linear = |c: Color32| vivid([c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0));
         Moment {
             day: self.bright,
+            high: self.high,
             share: self.share,
             // (Under a finish the page's own wash is laid over it later, `composite.wgsl`.)
             wash: if how == Drawn::Over { 0.5 } else { 0.0 },
@@ -163,7 +166,7 @@ impl Night {
             let fps = if goes_through(backdrop) { FPS_FINISHED } else if motion.playing { FPS_PLAYING } else { FPS };
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / fps));
         }
-        Some(Fire { variant, seed, t: self.t as f32, share: anim::ease::out_cubic(self.share as f32), colors: colors_of(backdrop), bright })
+        Some(Fire { variant, seed, t: self.t as f32, share: anim::ease::out_cubic(self.share as f32), colors: colors_of(backdrop), bright, high: ctx.content_rect().height().max(1.0) })
     }
 }
 

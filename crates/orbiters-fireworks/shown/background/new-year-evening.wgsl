@@ -20,6 +20,15 @@ const FANS_AT = 14400u;
 const HALOS_AT = 25200u;
 const YEAR_AT = 30400u;
 
+/// How large a point of the page is, 50 before the eye.
+fn point() -> f32 { return 46.63 / S.wash.z; }
+/// Where on the page something is that is to be read: so many points from its left edge and over its lower one, 50 before the eye.
+/// The year and the mark burn in the one strip that is always free, between the side menu's last entry and what it says at the bottom (both
+/// are as large in every window), and beside whoever stands on Home.
+fn on_page(x: f32, y: f32) -> vec3f {
+  let across = S.edge + x / S.wash.z * 0.9326; let up = (y / S.wash.z - 0.5) * 0.9326;
+  return S.eye + 50.0 * vec3f(across, 0.2079 + 0.9781 * up, 0.2079 * up - 0.9781);
+}
 /// When in its passage an orb goes up, and how the evening's two sides take turns.
 fn plan(q: Orb) -> Orb {
   var o = q;
@@ -70,7 +79,8 @@ fn plan(q: Orb) -> Orb {
     let other = select(side, -side, k == HALO + 1u);
     o.far = 54.0;
     o.at = S.eye + vec3f(other * mix(23.0, 28.0, o.r.x), mix(14.0, 19.0, o.r.z), -50.0);
-    if (k == WRITES) { o.at = S.eye + vec3f(-26.5, 18.0, -50.0); }
+    if (k == WRITES) { o.at = on_page(132.0, 318.0); }
+    if (k == HALO && kind == 2u) { o.at = on_page(127.0, 318.0); }
     o.way = norm(o.at - S.eye);
     o.home = vec3f(o.at.x, S.eye.y - 16.0, o.at.z);
     o.wide = 8.4;
@@ -151,8 +161,8 @@ fn halo(o: Orb, j: u32, n: u32) -> Spark {
     let open = 1.0 - exp(-e * 2.4);
     let away = max(e - 2.6 - 0.5 * r.y, 0.0);
     let local = basis[0] * pt.x + basis[1] * pt.y + basis[2] * (r.z - 0.5) * 0.15;
-    let at = o.at + local * (o.wide * 0.78 * (0.2 + 0.8 * open)) + vec3f(0.25 * away, -0.45 * away * away, 0.0);
-    return glow(at, 0.056, select(accent, soft, pt.z > 1.5) * 1.15 * mix(0.68, 1.4, pt.w) * ramp(0.0, 0.35, e) * pow(1.0 - x, 1.3) * thinly(e, 1.8));
+    let at = o.at + local * (59.0 * point() * (0.2 + 0.8 * open)) + vec3f(0.25 * away, -0.45 * away * away, 0.0);
+    return glow(at, 0.81 * point(), select(accent, soft, pt.z > 1.5) * 0.9 * mix(0.68, 1.4, pt.w) * ramp(0.0, 0.35, e) * pow(1.0 - x, 1.3) * thinly(e, 1.8));
   }
   let outer = (j % 2u) == 0u;
   let ang = f32(j) * 2.3999632 + e * select(0.25, -0.2, outer);
@@ -167,14 +177,16 @@ fn year(o: Orb, i: u32) -> Spark {
   let life = 6.6 + 1.2 * r.w; let age = e - 0.05 * f32(ghost);
   if (age < 0.0 || e > life) { return none(); }
   let s = shape(YEAR, j % 2048u);
-  let there = o.at + vec3f(s.x * 10.4, s.y * 10.4, 0.0) + (r.xyz - 0.5) * 0.35;
-  let out_ = o.at + norm(ball(j, 3000u) + (r.xyz - 0.5) * 0.3) * 9.0 * (1.0 - exp(-age * 2.0));
+  let there = o.at + (vec3f(s.x, s.y, 0.0) * 118.0 + (r.xyz - 0.5) * select(3.9, 0.7, S.wash.y > 0.0)) * point();
+  let out_ = o.at + norm(ball(j, 3000u) + (r.xyz - 0.5) * 0.3) * 116.0 * point() * (1.0 - exp(-age * 2.0));
   let come = ramp(0.35, 1.7, age + 0.35 * r.x);
   let fall = max(age - 4.2 - 0.9 * r.y, 0.0);
   let p = mix(out_, there, come) - vec3f((r.z - 0.5) * 1.0 * fall, 1.1 * fall * fall, 0.0);
   let c = mix(mix(tone(0u), vec3f(1.0), 0.15), mix(GOLD, vec3f(1.0), 0.2), s.w);
   let glint = 0.75 + 0.6 * pow(0.5 + 0.5 * sin(T * 4.0 + r.x * 60.0), 6.0);
-  return glow(p, 0.062, c * 0.54 * glint * thinly(age, 3.0) * (1.0 - ramp(life - 2.0, life, e)) * select(1.0, 0.4, ghost == 1u));
+  // (In characters and big pixels it is only a few of them high: thin and without a haze, or its digits close.)
+  if (S.wash.y > 0.0 && ghost == 1u) { return none(); }
+  return glow(p, select(0.88, 0.35, S.wash.y > 0.0) * point(), c * 0.46 * glint * thinly(age, 3.0) * (1.0 - ramp(life - 2.0, life, e)) * select(1.0, 0.4, ghost == 1u));
 }
 
 fn spark(i: u32) -> Spark {

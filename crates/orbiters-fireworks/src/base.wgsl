@@ -4,8 +4,8 @@
 
 struct Scene {
   t: f32, secs: f32, orbs: f32, tiles: f32,
-  // Between the eyes.
-  eye: vec3f, pad: f32,
+  // Between the eyes; the tangent of the picture's left edge (a window is wider or narrower, and as high as ever).
+  eye: vec3f, edge: f32,
   // Where the menu was looked at, level; to its right.
   ahead: vec3f, seed: u32,
   right: vec3f, calm: f32,
@@ -14,7 +14,7 @@ struct Scene {
   day: f32, share: f32, count: u32, puffs: u32,
   // Of a background: three clear colours of what it is laid over.
   tones: array<vec4f, 3>,
-  // How much darker it is toward the lower edge, where the page has its words; how coarse the target is.
+  // How much darker it is toward the lower edge, where the page has its words; how coarse the target is; the page's height in points.
   wash: vec4f,
 };
 struct Eye {

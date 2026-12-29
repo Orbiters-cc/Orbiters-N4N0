@@ -35,7 +35,7 @@ struct Scene {
     orbs: f32,
     tiles: f32,
     eye: [f32; 3],
-    pad: f32,
+    edge: f32,
     ahead: [f32; 3],
     seed: u32,
     right: [f32; 3],
@@ -412,7 +412,7 @@ impl Engine {
                 orbs: orbs as f32,
                 tiles: tiles.len() as f32,
                 eye: m.eye,
-                pad: 0.0,
+                edge: eyes.first().map_or(0.0, |e| e.left),
                 ahead,
                 seed: m.seed,
                 right: [-ahead[2], 0.0, ahead[0]],
@@ -422,7 +422,7 @@ impl Engine {
                 count,
                 puffs,
                 tones: m.tones.map(|[r, g, b]| [r, g, b, 1.0]),
-                wash: [m.wash, m.coarse, 0.0, 0.0],
+                wash: [m.wash, m.coarse, m.high, 0.0],
             }),
         );
         if !tiles.is_empty() {

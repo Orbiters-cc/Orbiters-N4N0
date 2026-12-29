@@ -61,6 +61,8 @@ pub struct Moment {
     pub wash: f32,
     /// How coarse what it is drawn into is, 0 to 1: in big pixels or characters a spark would be lost, so it is as bright as it was meant there.
     pub coarse: f32,
+    /// Of a background: how high the page over it is, in the page's own points; its side menu is as large as ever in a larger window.
+    pub high: f32,
     /// Of a background: the colours of what it is laid over, linear, as [`vivid`] makes them.
     pub tones: [[f32; 3]; 3],
 }
@@ -68,7 +70,7 @@ pub struct Moment {
 impl Moment {
     /// As one is usually seen: whole, in the dark, in the app's own colours.
     pub fn plain(t: f32, seed: u32, eye: [f32; 3]) -> Self {
-        Self { t, seed, eye, ahead: [0.0, 0.0, -1.0], day: 0.0, calm: 0.0, share: 1.0, wash: 0.0, coarse: 0.0, tones: [[0.1, 1.0, 0.45], [0.55, 0.2, 1.0], [0.15, 0.6, 1.0]] }
+        Self { t, seed, eye, ahead: [0.0, 0.0, -1.0], day: 0.0, calm: 0.0, share: 1.0, wash: 0.0, coarse: 0.0, high: 820.0, tones: [[0.1, 1.0, 0.45], [0.55, 0.2, 1.0], [0.15, 0.6, 1.0]] }
     }
 }
 

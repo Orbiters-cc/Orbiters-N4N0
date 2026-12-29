@@ -437,10 +437,10 @@ impl Wallpaper {
         let (wanted, veil, ground) = self.wanted(a);
         let own = self.picture_under(a).map(|(_, ground)| (self.own(a), ground));
         let (under, ground) = own.unwrap_or((wanted, ground));
-        let all = if fireworks { orbiters_fireworks::shown::backgrounds() } else { &[] };
+        let show = orbiters_fireworks::shown::backgrounds().first();
         // (A system that asks for less motion has none, whatever the background is.)
         let motion_here = Motion { reduced: motion.reduced || (fireworks && background::system_reduces_motion()), ..motion };
-        let fire = self.night.step(painter.ctx(), all, fireworks, motion_here, &under, background::brightness(ground));
+        let fire = self.night.step(painter.ctx(), show, fireworks, motion_here, &under, background::brightness(ground));
         let through = fire.filter(|_| background::goes_through(&under));
         let running = self.stage.paint_under(painter, rect, wanted, veil, motion, through.filter(|_| own.is_none()));
         self.paint_picture(painter, rect, a, motion, through.filter(|_| own.is_some()));
@@ -1029,6 +1029,39 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| running = f(ui.painter()));
         out.textures_delta.clear();
         (running, out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay))
+    }
+
+    /// New Year's Day: fireworks over the background chosen, one after another, for as long as they are asked for and the window may move; the
+    /// choice is the same after as before, and with Reduce motion, away from the window or beside a game there are none.
+    #[test]
+    fn fireworks_rise_over_the_background_only_while_they_are_asked_for_and_it_may_move() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let a = AppearanceSettings::default();
+        let before = a.clone();
+        let mut w = Wallpaper::default();
+        let mut t = 0.0;
+        let mut go = |w: &mut Wallpaper, motion: Motion, fireworks: bool, seconds: f64| {
+            for _ in 0..(seconds * 30.0) as usize {
+                t += 1.0 / 30.0;
+                frame(&ctx, t, motion.focused, |p| w.paint_with(p, rect, &a, motion, fireworks));
+            }
+        };
+        let gone = |w: &Wallpaper| w.night.share() <= 0.0;
+        go(&mut w, MOVING, false, 0.5);
+        assert!(gone(&w), "on any other day");
+        go(&mut w, MOVING, true, 4.0);
+        assert!(w.night.share() >= 1.0 || background::system_reduces_motion());
+        go(&mut w, MOVING, false, 4.0);
+        assert!(gone(&w), "the day is over");
+        for still in [Motion { reduced: true, ..MOVING }, Motion { focused: false, ..MOVING }, Motion { playing: true, ..MOVING }] {
+            go(&mut w, MOVING, true, 4.0);
+            go(&mut w, still, true, 0.1);
+            assert!(gone(&w), "{still:?}");
+        }
+        assert!(a == before);
+        theme::set_over_background(false);
     }
 
     /// Batch 1235, row 8 and row 10: while VRChat runs, or in a window drawn for the first time then, what shows is the last picture of the video, with no

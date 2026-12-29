@@ -19,8 +19,17 @@ use std::sync::{Arc, OnceLock};
 const FPS: f64 = 60.0;
 const FPS_PLAYING: f64 = 30.0;
 const FPS_FINISHED: f64 = 24.0;
-/// One firework gives way to the next after so many seconds.
-const EACH: f64 = 100.0;
+/// Where the show is when it comes: right before the fans that open a passage, so that something happens at once.
+const BEGINS: f64 = 35.0;
+/// Another beginning, for pictures of a moment of it (`--screenshot`).
+static BEGIN_AT: OnceLock<f64> = OnceLock::new();
+pub fn begin_at(seconds: f64) {
+    let _ = BEGIN_AT.set(seconds);
+}
+/// After so many seconds, a moment of its calm, it is taken back by [`BACK`], a whole number of its rounds: so that its clock stays fine
+/// enough to move smoothly however long the window is open.
+const FAR: f64 = BACK + 35.6;
+const BACK: f64 = 36.0 * 198.0;
 /// It comes and goes in so many seconds.
 const COMES: f64 = 1.4;
 /// Pixels it is drawn in at most.
@@ -112,34 +121,41 @@ pub fn goes_through(backdrop: &Backdrop) -> bool {
 #[derive(Default)]
 pub struct Night {
     last: Option<f64>,
-    now: Option<(usize, u32)>,
+    /// By chance: which draw of the show it is. None: it has not begun.
+    seed: Option<u32>,
     t: f64,
     share: f64,
-    ends: bool,
-    count: u32,
 }
 
 impl Night {
-    /// One of `all` over `backdrop`, if any rises now; `wished`: they may. To call once a frame before the background is painted. A
-    /// background that stands still has none: a burst that stands still is no firework.
-    pub fn step(&mut self, ctx: &egui::Context, all: &'static [Variant], wished: bool, motion: Motion, backdrop: &Backdrop, bright: f32) -> Option<Fire> {
+    /// How much of it shows, 0 to 1.
+    pub fn share(&self) -> f64 {
+        self.share
+    }
+
+    /// `show` over `backdrop`, if it goes on now; `wished`: it may. To call once a frame before the background is painted. A background that
+    /// stands still has none: a burst that stands still is no firework.
+    pub fn step(&mut self, ctx: &egui::Context, show: Option<&'static Variant>, wished: bool, motion: Motion, backdrop: &Backdrop, bright: f32) -> Option<Fire> {
         let now = anim::time(ctx);
         let dt = self.last.map_or(0.0, |l| (now - l).clamp(0.0, 0.1));
-        if all.is_empty() || motion.still() || (!wished && self.share <= 0.0) {
-            *self = Self { count: self.count, ..Self::default() };
+        let Some(variant) = show.filter(|_| !motion.still() && (wished || self.share > 0.0)) else {
+            *self = Self::default();
             return None;
-        }
+        };
         self.last = Some(now);
         let moves = wished && motion.moves();
         // Away from the person's eyes it stops at once.
         if !motion.focused || (motion.playing && !motion.while_playing) {
             self.share = 0.0;
         }
-        if self.now.is_none_or(|(k, _)| k >= all.len()) || (self.share <= 0.0 && self.ends) {
-            self.next(all.len());
+        let seed = *self.seed.get_or_insert_with(|| {
+            self.t = BEGIN_AT.get().copied().unwrap_or(BEGINS);
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() / 101).wrapping_mul(2_654_435_761)
+        });
+        if self.t >= FAR {
+            self.t -= BACK;
         }
-        self.ends |= self.t > EACH && all.len() > 1;
-        let goal = if moves && !self.ends { 1.0 } else { 0.0 };
+        let goal = if moves { 1.0 } else { 0.0 };
         self.share = (self.share + (goal - self.share).clamp(-dt / COMES, dt / COMES)).clamp(0.0, 1.0);
         let runs = self.share > 0.0 || goal > 0.0;
         if runs {
@@ -147,20 +163,7 @@ impl Night {
             let fps = if goes_through(backdrop) { FPS_FINISHED } else if motion.playing { FPS_PLAYING } else { FPS };
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / fps));
         }
-        let (k, seed) = self.now?;
-        Some(Fire { variant: &all[k], seed, t: self.t as f32, share: anim::ease::out_cubic(self.share as f32), colors: colors_of(backdrop), bright })
-    }
-
-    /// Another than the last, by chance.
-    fn next(&mut self, of: usize) {
-        self.count = self.count.wrapping_add(1);
-        let chance = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() / 101).wrapping_mul(2_654_435_761).wrapping_add(self.count);
-        let k = match self.now {
-            Some((last, _)) if of > 1 => (last + 1 + (chance >> 8) as usize % (of - 1)) % of,
-            _ => (chance >> 8) as usize % of.max(1),
-        };
-        // (It begins with some of its rockets under way already.)
-        (self.now, self.t, self.ends) = (Some((k, chance)), 8.0, false);
+        Some(Fire { variant, seed, t: self.t as f32, share: anim::ease::out_cubic(self.share as f32), colors: colors_of(backdrop), bright })
     }
 }
 

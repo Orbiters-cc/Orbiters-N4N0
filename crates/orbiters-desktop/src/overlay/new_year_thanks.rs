@@ -470,7 +470,9 @@ mod speaker {
                         assert!(bright.iter().all(|b| *b > 2_000), "calm {calm}, {t:.1} s: {bright:?}");
                         assert!(bright[0].abs_diff(bright[1]) * 5 < bright[0].max(bright[1]), "both eyes: {bright:?}");
                     } else {
-                        assert_eq!(bright, [0, 0], "calm {calm}, {t:.1} s");
+                        // (The first sparks of the fireworks are lit as it begins; calm, nothing is.)
+                        let most = if t == 0.0 && !calm { 1_000 } else { 0 };
+                        assert!(bright.iter().all(|b| *b <= most), "calm {calm}, {t:.1} s: {bright:?}");
                     }
                 }
                 it.stage.end(&link);

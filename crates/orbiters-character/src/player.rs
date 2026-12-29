@@ -1,6 +1,7 @@
 //! Plays an animation: asks it for frames, poses the skeleton, lets the PhysBones follow at their fixed rate, and
 //! remembers the last moments for trails and echoes.
-use crate::acts::Act;
+use crate::acts::{Act, Brings};
+use crate::chase::Chase;
 use crate::ctx::{Ctx, Phase};
 use crate::extras::Ready;
 use crate::format::Character;
@@ -49,6 +50,8 @@ pub struct Player {
     gaze: Gaze,
     /// The hand on it.
     pub touch: Touch,
+    /// What a click on its bubble makes it do.
+    popped: Option<&'static str>,
 }
 
 impl Player {
@@ -71,7 +74,7 @@ impl Player {
             .collect();
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default() }
+        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None }
     }
 
     /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
@@ -95,7 +98,7 @@ impl Player {
             started: false,
             skin: self.skin.clone(),
             gaze: Gaze::default(),
-            touch: Touch::default(),
+            touch: Touch::default(), popped: None,
         }
     }
 
@@ -147,6 +150,7 @@ impl Player {
         self.started = false;
         self.gaze.forget();
         self.touch.forget();
+        self.ctx.chase = Chase::default();
         self.history.clear();
     }
 
@@ -168,7 +172,20 @@ impl Player {
 
     /// What of it is under this ray (metres).
     pub fn hit(&self, eye: Vec3, dir: Vec3) -> Option<Hit> {
-        touch::hit(&self.rig, &self.skel, &self.chains, eye, dir)
+        let body = touch::hit(&self.rig, &self.skel, &self.chains, eye, dir);
+        self.bubble(eye, dir).filter(|b| body.is_none_or(|h| b.depth < h.depth)).or(body)
+    }
+    /// The round thing before it, where the ray meets that.
+    fn bubble(&self, eye: Vec3, dir: Vec3) -> Option<Hit> {
+        let b = self.frame.bubble?;
+        let ((o, q), u) = (self.rig.part(&self.skel, b.on), self.rig.unit);
+        let (mid, r) = (o + q * b.at * u, b.round * u);
+        let along = (mid - eye).dot(dir);
+        let off = (eye + dir * along).distance(mid);
+        (along > 0.0 && off < r).then(|| {
+            let depth = along - (r * r - off * off).sqrt();
+            Hit { spot: touch::Spot::Nose, at: eye + dir * depth, way: dir, depth, low: false, link: None }
+        })
     }
     /// A hit on a place of it, without a mouse.
     pub fn aim(&self, spot: touch::Spot) -> Hit {
@@ -176,6 +193,8 @@ impl Player {
     }
     /// A hand comes down there: it gives way at once. Whatever it plays goes on.
     pub fn press(&mut self, hit: Hit) {
+        // (Before it or on the face behind it: it is the same click.)
+        self.popped = self.frame.bubble.filter(|_| matches!(hit.spot, touch::Spot::Nose | touch::Spot::Head)).map(|b| b.does);
         self.touch.press(hit, &self.frame, &self.rig, &self.skel);
     }
     /// The hand that is down is there now, metres: moved far enough it pulls.
@@ -184,6 +203,10 @@ impl Player {
     }
     /// The hand is up again: a click, or the end of a pull.
     pub fn let_go(&mut self) {
+        // (Not when it is pulled.)
+        if let Some(id) = self.popped.take().filter(|_| self.frame.bubble.is_some() && !self.touch.shown().pulls) {
+            self.touch.wish(id);
+        }
         let (act, ctx, t) = (self.act, &self.ctx, self.time);
         self.touch.let_go(|| {
             // For as long as it would have its back turned.
@@ -244,6 +267,9 @@ impl Player {
         let round = self.act.intro_len + self.act.crossfade + self.act.idle_len;
         if self.time > round + self.act.idle_len {
             self.back_by(self.act.idle_len);
+        }
+        if self.act.brings == Brings::Dot {
+            self.ctx.chase.step(self.ctx.around.dot, self.time, &self.ctx.body, dt.max(0.0));
         }
         self.pose_act(dt.max(0.0));
         self.after(dt);
@@ -332,6 +358,7 @@ impl Player {
 
     /// A part some seconds ago (the oldest remembered when it is longer than that).
     pub fn part_at(&self, p: Part, ago: f32) -> (Vec3, Quat) {
+        let p = if p == Part::Clothes { Part::UpperChest } else { p };
         let k = PARTS.iter().position(|q| *q == p).unwrap_or(0);
         let want = self.time - ago;
         if ago <= 0.0 || self.history.is_empty() {

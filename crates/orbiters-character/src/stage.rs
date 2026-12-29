@@ -525,6 +525,15 @@ impl Sight {
         let far = self.vp.inverse() * Vec4::new(at.x, at.y, 1.0, 1.0);
         (self.eye, (far.truncate() / far.w - self.eye).normalize_or(self.fwd))
     }
+
+    /// Where a pixel of the page is for the character ([`crate::ctx::Around`]), hip heights: in the plane it stands in, or on the
+    /// ground before that where it is lower. `unit`: its rig's.
+    pub fn place(&self, at: Vec2, unit: f32) -> Vec3 {
+        let (eye, dir) = self.ray(at);
+        let far = |from: f32, way: f32| if way < -1e-4 { -from / way } else { f32::MAX };
+        let far = far(eye.z, dir.z).min(far(eye.y, dir.y)).min(12.0 * unit);
+        (eye + dir * far) / unit
+    }
 }
 
 /// The finished picture.

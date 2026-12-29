@@ -17,6 +17,8 @@ pub enum Part {
     Spine,
     Chest,
     UpperChest,
+    /// The same place, for what is worn there: no hand that is moved takes it along.
+    Clothes,
     Neck,
     Head,
     EyeL,
@@ -959,7 +961,7 @@ impl Rig {
             Hips => of(self.hips),
             Spine => of(trunk(1)),
             Chest => of(trunk(2)),
-            UpperChest => of(self.chest),
+            UpperChest | Clothes => of(self.chest),
             Neck => of(self.neck.unwrap_or(self.head)),
             Head => of(self.head),
             EyeL => self.eyes[0].map_or_else(|| at_head(self.eye_mid), of),

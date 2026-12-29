@@ -192,7 +192,7 @@ impl Ready {
     pub fn new(act: &Act, extras: &Extras) -> Self {
         let r = Self { extras: extras.clone(), ..Self::default() };
         match act.brings {
-            Brings::Nothing => {}
+            Brings::Nothing | Brings::Dot => {}
             Brings::Friend => drop(r.plush()),
             Brings::Towel => drop(r.towel()),
         }
@@ -201,7 +201,7 @@ impl Ready {
 
     /// Whether [`Ready::new`] has something to do for it: worth a worker.
     pub fn takes_a_while(act: &Act) -> bool {
-        act.brings != Brings::Nothing
+        matches!(act.brings, Brings::Friend | Brings::Towel)
     }
 
     pub fn extras(&self) -> &Extras {

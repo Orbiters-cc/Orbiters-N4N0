@@ -7,7 +7,7 @@ use crate::linear::Linear;
 use crate::pose::{Face, Pose};
 use crate::props::Prop;
 use crate::thing::MeshProp;
-use glam::{Quat, Vec3, Vec4};
+use glam::{Quat, Vec2, Vec3, Vec4};
 
 linear! {
     /// Where the character is. Feet held by goals do not follow it by themselves.
@@ -271,6 +271,44 @@ impl Default for Back {
     }
 }
 
+/// The light it chases while that follows the person's pointer: the page draws it over everything, at this place of the plane it
+/// stands in (stage space, hip heights).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Light {
+    pub at: Vec3,
+    /// 0 to 1.
+    pub glow: f32,
+}
+
+/// How a card of the page's ([`crate::ctx::Around::cards`]) lies now. Nothing said of it: straight.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Turned {
+    /// About its middle, degrees, + clockwise as seen; never more than the card's own `most`, and that is never more than 7.
+    pub turn: f32,
+    /// Moved, hip heights, stage space.
+    pub push: Vec2,
+    /// 0 to 1: how much dust lies on it; and a glint on its way over it (0 and 1 none).
+    pub dust: f32,
+    pub shine: f32,
+}
+impl Turned {
+    pub const MOST: f32 = 7.0;
+    fn mix(self, o: Self, t: f32) -> Self {
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        // (A glint is under way or it is not.)
+        Self { turn: l(self.turn, o.turn), push: self.push.lerp(o.push, t), dust: l(self.dust, o.dust), shine: if t < 0.5 { self.shine } else { o.shine } }
+    }
+}
+
+/// Something round before it that a click can hit, and what it then does: one of its own reactions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bubble {
+    pub on: crate::rig::Part,
+    pub at: Vec3,
+    pub round: f32,
+    pub does: &'static str,
+}
+
 /// The whole answer.
 #[derive(Clone, Debug)]
 pub struct Frame {
@@ -298,6 +336,12 @@ pub struct Frame {
     pub meshes: Vec<MeshProp>,
     /// A flash over the avatar's area: color, and how much (kept soft at the edges).
     pub flash: Vec4,
+    /// What it does on the page round it.
+    pub dot: Option<Light>,
+    pub cards: Vec<Turned>,
+    /// 1: drawn over the page's cards, its hand lies on them. It changes only while none of it is where a card is.
+    pub front: f32,
+    pub bubble: Option<Bubble>,
 }
 
 impl Frame {
@@ -323,6 +367,10 @@ impl Frame {
             props: vec![],
             meshes: vec![],
             flash: Vec4::ZERO,
+            dot: None,
+            cards: vec![],
+            front: 0.0,
+            bubble: None,
         }
     }
 
@@ -370,6 +418,12 @@ impl Frame {
         for (q, _) in self.meshes.iter_mut().zip(met).filter(|(_, m)| !m) {
             q.opacity *= 1.0 - t;
         }
+        // One that is not named lies straight.
+        self.cards.resize(self.cards.len().max(o.cards.len()), Turned::default());
+        for (i, c) in self.cards.iter_mut().enumerate() {
+            *c = c.mix(o.cards.get(i).copied().unwrap_or_default(), t);
+        }
+        let faded = |l: Light, k: f32| Light { glow: l.glow * k, ..l };
         Frame {
             root: self.root.mix(o.root, t),
             pose: self.pose.mix(o.pose, t),
@@ -390,6 +444,14 @@ impl Frame {
             fx: self.fx,
             props: self.props,
             meshes: self.meshes,
+            dot: match (self.dot, o.dot) {
+                (Some(a), Some(b)) => Some(Light { at: a.at.lerp(b.at, t), glow: a.glow + (b.glow - a.glow) * t }),
+                (Some(a), None) => Some(faded(a, 1.0 - t)),
+                (None, b) => b.map(|b| faded(b, t)),
+            },
+            cards: self.cards,
+            front: if t < 0.5 { self.front } else { o.front },
+            bubble: if t < 0.5 { self.bubble } else { o.bubble },
         }
     }
 }

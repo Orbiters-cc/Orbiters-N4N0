@@ -8,6 +8,7 @@
 
 pub mod acts;
 pub mod anim;
+pub mod chase;
 pub mod check;
 mod bytes;
 pub mod clock;

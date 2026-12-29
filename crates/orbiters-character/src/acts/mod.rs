@@ -35,6 +35,8 @@ pub enum Brings {
     Friend,
     /// The towel, and the way it flies.
     Towel,
+    /// Nothing to make: a light to chase, which is the person's pointer where there is one ([`crate::chase`]).
+    Dot,
 }
 
 /// The moment that tells most of an animation, for a picture of it: when, and what of it to show. In hip heights, on the body the

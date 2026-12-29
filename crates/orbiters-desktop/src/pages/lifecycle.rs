@@ -213,7 +213,7 @@ impl CacheTracker {
                 let away = now.saturating_duration_since(*self.background_since.get_or_insert(now));
                 if away >= limit {
                     snapshot_before(&mut before_tex);
-                    out.pages_shed += shed_all_pages(ctx, pages);
+                    out.pages_shed += shed_all_pages(ctx, pages, !hidden && win.page == Page::Home);
                     out.background_shed = true;
                     self.background_shed_done = true;
                     self.unseen_since = [None; 8];
@@ -270,7 +270,7 @@ impl CacheTracker {
             let away = now.saturating_duration_since(*self.unseen_since[home_slot].get_or_insert(now));
             if away >= unseen_for {
                 snapshot_before(&mut before_tex);
-                if pages.home.let_go_of_unseen_cache(include_friends) {
+                if pages.home.let_go_of_unseen_cache(include_friends, false) {
                     self.unseen_since[home_slot] = None;
                     out.pages_shed += 1;
                 }
@@ -418,9 +418,10 @@ impl CacheTracker {
 
 /// Drops decoded textures across every page and the global `worlds::at_once` cache (when safe: open dialogs,
 /// editors, studios, and active viewers keep their own state).
-fn shed_all_pages(ctx: &egui::Context, pages: &mut Pages<'_>) -> usize {
+/// `home_seen`: the window still shows Home, beside a game.
+fn shed_all_pages(ctx: &egui::Context, pages: &mut Pages<'_>, home_seen: bool) -> usize {
     let mut shed = 0;
-    if pages.home.let_go_of_unseen_cache(true) {
+    if pages.home.let_go_of_unseen_cache(true, home_seen) {
         shed += 1;
     }
     if pages.projects.rest_unseen() {

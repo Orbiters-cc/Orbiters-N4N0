@@ -298,6 +298,9 @@ pub struct Loader<'a> {
     pub model_triangles: usize,
     /// Unity's database of its imports, opened when first needed (none in a project never opened).
     artifact_db: Option<Option<ArtifactDb>>,
+    /// The same, being opened on a thread of its own since before it is wanted: all of a table of it is read.
+    pub(crate) artifact_db_coming: Option<std::thread::JoinHandle<Option<ArtifactDb>>>,
+    seen: Option<Option<super::artifact::Seen>>,
     /// Models' artifacts by GUID, once looked for.
     artifacts: HashMap<String, Option<Arc<Artifact>>>,
     /// Models read from their artifacts so far.
@@ -316,6 +319,13 @@ pub struct Loader<'a> {
 
 const MAX_DEPTH: usize = 24;
 
+/// Whether the import `file` is of `path` as it is now: not older than it or its `.meta`.
+fn is_import_of(file: &Path, path: &Path) -> bool {
+    let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let source = time(path).into_iter().chain(time(&meta_path(path))).max();
+    time(file).zip(source).is_some_and(|(a, s)| a + std::time::Duration::from_secs(2) >= s)
+}
+
 impl<'a> Loader<'a> {
     pub fn new(assets: &'a Assets, limits: &'a Limits) -> Self {
         Self {
@@ -332,6 +342,8 @@ impl<'a> Loader<'a> {
             objects_made: 0,
             model_triangles: 0,
             artifact_db: None,
+            artifact_db_coming: None,
+            seen: None,
             artifacts: HashMap::new(),
             artifact_models: 0,
             scene: None,
@@ -344,6 +356,19 @@ impl<'a> Loader<'a> {
         }
     }
 
+    /// Whether Unity's import of the project's file `path` is of it as it is now.
+    pub(crate) fn is_imported_as_it_is(&mut self, path: &Path) -> bool {
+        let seen = self.seen.get_or_insert_with(|| super::artifact::Seen::open(&self.assets.project));
+        seen.as_ref().is_some_and(|s| s.as_it_is(path) && s.as_it_is(&meta_path(path)))
+    }
+
+    /// The file Unity's import of `guid` was last written to.
+    pub(crate) fn imported(&mut self, guid: &str) -> Option<PathBuf> {
+        let coming = &mut self.artifact_db_coming;
+        let open = || coming.take().and_then(|c| c.join().ok()).unwrap_or_else(|| ArtifactDb::open(&self.assets.project));
+        self.artifact_db.get_or_insert_with(open).as_ref()?.file_of(guid)
+    }
+
     /// What Unity's import made of the model `guid`, when the project has it and it is not older than the model (a
     /// model changed while Unity was closed keeps its old artifact until the next import): the file's own format
     /// decides how far that matters, so `stale_too` takes one that is older (a format only Unity's import reads).
@@ -354,15 +379,8 @@ impl<'a> Loader<'a> {
         if let Some(a) = self.artifacts.get(guid) {
             return a.clone();
         }
-        let db = self.artifact_db.get_or_insert_with(|| ArtifactDb::open(&self.assets.project));
-        let found = db.as_ref().and_then(|db| db.file_of(guid)).and_then(|file| {
-            let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-            let source = time(path).into_iter().chain(time(&meta_path(path))).max();
-            let fresh = match (time(&file), source) {
-                (Some(a), Some(s)) => a + std::time::Duration::from_secs(2) >= s,
-                _ => false,
-            };
-            if !fresh && !stale_too {
+        let found = self.imported(guid).and_then(|file| {
+            if !stale_too && !is_import_of(&file, path) {
                 return None;
             }
             match Artifact::open(&file, guid, self.limits.max_model_bytes) {

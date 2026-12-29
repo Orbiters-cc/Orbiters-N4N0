@@ -143,6 +143,8 @@ pub struct App {
     cached_version: Option<(bool, orbiters_i18n::Language, String, String)>,
     /// Cached sidebar OSC port label `(lang, port, formatted)` to avoid per-frame `tr!`.
     cached_osc: Option<(orbiters_i18n::Language, u16, String)>,
+    /// Last: dropped after every other part of the window.
+    _saved: crate::ipc::Saved,
 }
 
 /// How long an inactive page keeps its decoded textures and 3D views before releasing them ([`pages::lifecycle::UNSEEN_FOR`]).
@@ -287,6 +289,7 @@ impl App {
             cached_subtitle: (0, String::new(), String::new()),
             cached_version: None,
             cached_osc: None,
+            _saved: crate::ipc::Saved,
         }
     }
 
@@ -811,7 +814,10 @@ impl App {
         if let Some(gpu) = self.gpu.as_ref() {
             let (sparing, saving) = crate::power::now();
             let still = snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
-            let paused = saving || !visible_now || (snap.vrchat.running && snap.steamvr.running);
+            // (Wanted beside the game all the same: it moves with half the pictures.)
+            let forced = snap.settings.home.force_show;
+            let paused = saving || !visible_now || (snap.vrchat.running && snap.steamvr.running && !forced);
+            let sparing = sparing || (snap.vrchat.running && forced);
             crate::home_character::view::tell(&ctx, crate::home_character::view::Window { gpu: gpu.clone(), still, paused, sparing });
         }
 
@@ -838,7 +844,7 @@ impl App {
                 ctx.request_repaint();
             }
         }
-        if snap.vrchat.running {
+        if snap.vrchat.running && !snap.settings.home.force_show {
             self.projects.stop_looking_for_worn();
         }
         {
@@ -2475,7 +2481,7 @@ impl eframe::App for App {
         self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
-        crate::ipc::LEAVING.store(true, std::sync::atomic::Ordering::Release);
+        crate::ipc::leaving_at(crate::ipc::At::Pages);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -35,6 +35,16 @@ struct Record {
     /// What VRChat said of them ([`learn`]).
     #[serde(default)]
     facts: BTreeMap<String, Fact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<Last>,
+}
+
+/// The avatar worn last as far as N4N0 was told: by which account, and since when (Unix seconds).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Last {
+    pub avatar: String,
+    pub user: Option<String>,
+    pub at: u64,
 }
 
 /// What VRChat said of an avatar worn.
@@ -126,6 +136,28 @@ pub fn remember(path: &Path, id: &str, name: Option<&str>, now: u64) {
         record.avatars.remove(&oldest);
     }
     write_record(path, &record);
+}
+
+/// `last` is what is worn now: kept in `path`, so that the next start knows it before anybody is asked. The same one worn on keeps
+/// its time.
+pub fn keep_last(path: &Path, last: Last) {
+    let _one = RECORD.locked();
+    let mut record = record_at(path);
+    if is_avatar_id(&last.avatar) && !record.last.as_ref().is_some_and(|l| (&l.avatar, &l.user) == (&last.avatar, &last.user)) {
+        record.last = Some(last);
+        write_record(path, &record);
+    }
+}
+
+/// What [`keep_last`] kept, or the newest of the record where that is newer.
+pub fn last(path: &Path) -> Option<Last> {
+    let record = record_at(path);
+    let newest = record.avatars.iter().max_by_key(|(_, (at, _))| *at).map(|(id, (at, _))| Last { avatar: id.clone(), user: None, at: *at });
+    let kept = record.last.filter(|l| is_avatar_id(&l.avatar));
+    match (kept, newest) {
+        (Some(k), Some(n)) if n.at > k.at && n.avatar != k.avatar => Some(n),
+        (k, n) => k.or(n),
+    }
 }
 
 /// N4N0's own record as it is: each avatar's id, when it was last put on (Unix seconds) and its name (batch 1201 A3: the
@@ -497,6 +529,28 @@ mod tests {
         let everyone = read(Some(&x), None, None, None);
         assert!(everyone.iter().any(|a| a.name == "Glass Cat"), "no account known: every account's on this computer");
         assert!(read(Some(&dir.join("none.sqlite3")), None, None, Some(ME)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What was worn last is known at the next start: the last word on it, or what was put on since by the record.
+    #[test]
+    fn the_one_worn_last_is_kept() {
+        let dir = std::env::temp_dir().join(format!("orbiters-worn-last-{}", uuid::Uuid::new_v4()));
+        let own = dir.join("worn.json");
+        assert_eq!(last(&own), None);
+        remember(&own, &id(1), None, 10);
+        assert_eq!(last(&own), Some(Last { avatar: id(1), user: None, at: 10 }), "a record of an older version");
+        let of = |n: usize, at| Last { avatar: id(n), user: Some(ME.into()), at };
+        keep_last(&own, of(2, 20));
+        keep_last(&own, of(2, 30));
+        assert_eq!(last(&own), Some(of(2, 20)));
+        keep_last(&own, Last { avatar: "local:sdk_test".into(), ..of(2, 40) });
+        assert_eq!(last(&own), Some(of(2, 20)));
+        // The rest of the record stays, and what it learnt later is newer.
+        remember(&own, &id(3), None, 50);
+        assert_eq!((last(&own).unwrap().avatar, own_record(&own).len()), (id(3), 2));
+        std::fs::write(&own, b"{").unwrap();
+        assert_eq!(last(&own), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

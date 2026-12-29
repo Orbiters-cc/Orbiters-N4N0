@@ -204,7 +204,7 @@ async fn environment(root: &Path) -> anyhow::Result<(DefaultEnvironmentIo, Setti
 fn ready(root: &Path, path: &Path, changes: &vrc_get_vpm::unity_project::PendingProjectChanges<'_>) -> anyhow::Result<()> {
     crate::disk::staging(path)?;
     for rel in affected(changes) {
-        crate::disk::tree(&path.join(rel))?;
+        crate::disk::tree(&path.join(rel.0))?;
     }
     for p in changes.package_changes().values().filter_map(|c| c.as_install()?.install_package()) {
         crate::repos::archive(root, p.name(), &p.version().to_string());
@@ -458,9 +458,10 @@ impl std::fmt::Display for OpenInUnity {
 impl std::error::Error for OpenInUnity {}
 
 /// [`change`] for a project closed in Unity alone, one nobody asked for just now ([`crate::keep`]): refused with [`OpenInUnity`] as
-/// soon as `open` says Unity has it, up to right before anything is changed (this app's own starts of Unity wait for its end).
-pub async fn change_while_closed(root: &Path, path: &Path, action: Change, open: &(dyn Fn(&Path) -> bool + Sync)) -> anyhow::Result<()> {
-    change_when(root, path, action, &crate::starting::Request::new(), &crate::starting::Here, crate::starting::here(), Some(open)).await
+/// soon as `open` says Unity has it, up to right before anything is changed (this app's own starts of Unity wait for its end). `stop`
+/// ends it at its next safe point.
+pub async fn change_while_closed(root: &Path, path: &Path, action: Change, open: &(dyn Fn(&Path) -> bool + Sync), stop: &crate::starting::Stop) -> anyhow::Result<()> {
+    change_when(root, path, action, &crate::starting::Request::stopped_by(stop), &crate::starting::Here, crate::starting::here(), Some(open)).await
 }
 /// [`change`] whose waits end when `cancel` is set (a job of the bridge: `unity_cancel_job`).
 pub async fn change_cancellable(root: &Path, path: &Path, action: Change, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> anyhow::Result<()> {
@@ -477,7 +478,11 @@ pub(crate) struct Approved {
 
 impl Approved {
     pub(crate) fn list(path: &Path) -> Option<serde_json::Value> {
-        let bytes = std::fs::read(path.join("Packages/vpm-manifest.json")).ok()?;
+        Self::list_of(&path.join("Packages/vpm-manifest.json"))
+    }
+
+    fn list_of(file: &Path) -> Option<serde_json::Value> {
+        let bytes = std::fs::read(file).ok()?;
         let text = String::from_utf8_lossy(&bytes);
         let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
         // What it asks for and locks; how it is written (spacing, order of keys) does not matter.
@@ -568,8 +573,9 @@ async fn change_when(
     let client = crate::vpm_http::Client::new(http()?, &settings)?;
     let mut project = UnityProject::load(crate::disk::project_io(path)?).await?;
     if let Change::Plan { install, remove, prerelease } = &action {
+        let _making = request.making().await;
         request.go_on(Waiting::ForUnity)?;
-        return apply_plan(root, &io, &client, &packages, path, project, install, remove, *prerelease, &plan_journals(root)).await;
+        return apply_plan(root, &io, &client, &packages, path, project, install, remove, *prerelease, &plan_journals(root), request).await;
     }
     let mut asked: Vec<(String, String)> = vec![];
     let changes = match &action {
@@ -636,7 +642,9 @@ async fn apply_plan(
     remove: &[String],
     prerelease: bool,
     journals: &Path,
+    request: &crate::starting::Request,
 ) -> anyhow::Result<()> {
+    let go_on = || request.go_on(crate::starting::Waiting::ForUnity);
     // Every version asked for is looked up before anything changes: one gone from the repositories changes nothing.
     let mut requested = vec![];
     for (name, version) in install {
@@ -653,14 +661,17 @@ async fn apply_plan(
     // lets the next package action finish putting them back if the app stops halfway.
     let mut kept = Kept::begin(path, journals)?;
     let installer = PackageInstaller::new(io, Some(client));
+    // The long part of a change is what the library downloads and unpacks beside the packages, in `Temp`: it can be left at any moment.
+    // What follows is a few renames and the package list, always finished.
+    let stoppable = Stoppable { installer: &installer, request };
     let result: anyhow::Result<()> = async {
         let mut project = project;
         if !remove.is_empty() {
             let names: Vec<&str> = remove.iter().map(String::as_str).collect();
             let changes = project.remove_request(&names).await?;
-            kept.take(&affected(&changes))?;
+            kept.take(&affected(&changes), &go_on)?;
             ready(root, path, &changes)?;
-            project.apply_pending_changes(&installer, changes).await?;
+            project.apply_pending_changes(&stoppable, changes).await?;
             project.save().await?;
             project = UnityProject::load(crate::disk::project_io(path)?).await?;
         }
@@ -674,9 +685,12 @@ async fn apply_plan(
                 )
             );
         }
-        kept.take(&affected(&changes))?;
+        kept.take(&affected(&changes), &go_on)?;
+        kept.journal.last = true;
+        kept.write()?;
         ready(root, path, &changes)?;
-        project.apply_pending_changes(&installer, changes).await?;
+        go_on()?;
+        project.apply_pending_changes(&stoppable, changes).await?;
         project.save().await?;
         Ok(())
     }
@@ -684,6 +698,15 @@ async fn apply_plan(
     let Err(e) = result else {
         return kept.commit();
     };
+    // Most often nothing of the project was touched, or the library moved it back: seen, not made again.
+    match kept.settle() {
+        Ok(Settled::AsBefore) => {
+            go_on()?;
+            return Err(e.context(tr("Nothing was changed: the project's packages are as they were")));
+        }
+        Ok(Settled::WentThrough) => return Ok(()),
+        Ok(Settled::Unknown) | Err(_) => {}
+    }
     // Rolled back: the manifest as it was, whatever else is missing restored by VPM, then the kept entries over what
     // the resolver put there (the exact bytes the project had win). Each step is tried whatever the others did.
     let mut problems: Vec<String> = vec![];
@@ -717,15 +740,38 @@ async fn apply_plan(
 
 /// What `changes` removes or replaces in the project, relative to it: each package's folder and each old asset (with
 /// its `.meta`).
-fn affected(changes: &vrc_get_vpm::unity_project::PendingProjectChanges<'_>) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = changes.package_changes().keys().map(|name| Path::new("Packages").join(name.as_ref())).collect();
+///
+/// With the version each package it installs will have.
+fn affected(changes: &vrc_get_vpm::unity_project::PendingProjectChanges<'_>) -> Vec<(PathBuf, Option<String>)> {
+    let to = |change: &vrc_get_vpm::unity_project::pending_project_changes::PackageChange<'_>| Some(change.as_install()?.install_package()?.version().to_string());
+    let mut paths: Vec<(PathBuf, Option<String>)> = changes.package_changes().iter().map(|(name, change)| (Path::new("Packages").join(name.as_ref()), to(change))).collect();
     for (p, _) in changes.remove_legacy_files().iter().chain(changes.remove_legacy_folders()) {
-        paths.push(p.to_path_buf());
+        paths.push((p.to_path_buf(), None));
         let mut meta = p.as_os_str().to_owned();
         meta.push(".meta");
-        paths.push(PathBuf::from(meta));
+        paths.push((PathBuf::from(meta), None));
     }
     paths
+}
+
+/// The library's installer, left as soon as its request is cancelled.
+struct Stoppable<'a, I> {
+    installer: &'a I,
+    request: &'a crate::starting::Request,
+}
+
+impl<I: vrc_get_vpm::PackageInstaller> vrc_get_vpm::PackageInstaller for Stoppable<'_, I> {
+    async fn install_package(&self, io: &crate::disk::ProjectIo, package: vrc_get_vpm::PackageInfo<'_>, dest_dir: &Path, abort: &vrc_get_vpm::AbortCheck) -> std::io::Result<()> {
+        let stopped = async {
+            while !self.request.cancelled() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            done = self.installer.install_package(io, package, dest_dir, abort) => done,
+            () = stopped => Err(std::io::ErrorKind::Interrupted.into()),
+        }
+    }
 }
 
 /// `bytes` written over `path` through a file beside it, renamed over it: never a half-written file.
@@ -772,6 +818,9 @@ enum Before {
 struct Item {
     path: PathBuf,
     before: Before,
+    /// The version the plan puts there, of a package it installs.
+    #[serde(default)]
+    to: Option<String>,
     /// Put back already (a rollback that stopped halfway is finished from here, never redone).
     #[serde(default)]
     restored: bool,
@@ -786,7 +835,31 @@ struct Journal {
     staging: PathBuf,
     staging_id: crate::owned::FileId,
     state: String,
+    /// Its last part began: with all of `items` as that part leaves them, the plan went through.
+    #[serde(default)]
+    last: bool,
     items: Vec<Item>,
+}
+
+/// What is told of a plan that ended before its journal was closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Settled {
+    /// The project is as it was before the plan.
+    AsBefore,
+    WentThrough,
+    /// Not told for sure: nothing was touched.
+    Unknown,
+}
+
+/// What is now where one thing of a plan was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    AsBefore,
+    /// Nothing: moved away to be replaced.
+    Gone,
+    /// What the plan put there.
+    ThePlans,
+    Unknown,
 }
 
 /// What a plan changes, kept as it was: the manifest and each entry in a folder of the project this plan made
@@ -820,6 +893,7 @@ impl Kept {
                 staging: dir.clone(),
                 staging_id: crate::owned::id_of(&dir)?,
                 state: "pending".into(),
+                last: false,
                 items: vec![],
             };
             let kept = Kept { project: project.to_path_buf(), dir: dir.clone(), journal_path: journals.join(format!("{id}.json")), journal };
@@ -835,10 +909,16 @@ impl Kept {
         replace_bytes(&self.journal_path, &serde_json::to_vec_pretty(&self.journal).unwrap_or_default())
     }
     /// What `paths` (relative to the project) are now, before the phase that changes them, for those not kept yet: a
-    /// copy, a link's target, or that nothing is there. Fails, changing nothing more, when one cannot be read or copied.
-    fn take(&mut self, paths: &[PathBuf]) -> anyhow::Result<()> {
-        for rel in paths {
-            if self.journal.items.iter().any(|i| &i.path == rel) || !allowed(rel) {
+    /// copy, a link's target, or that nothing is there. Fails, changing nothing more, when one cannot be read or copied, or when
+    /// `go_on` does (asked before each file).
+    fn take(&mut self, paths: &[(PathBuf, Option<String>)], go_on: &dyn Fn() -> anyhow::Result<()>) -> anyhow::Result<()> {
+        for (rel, version) in paths {
+            go_on()?;
+            if let Some(item) = self.journal.items.iter_mut().find(|i| &i.path == rel) {
+                item.to = version.clone();
+                continue;
+            }
+            if !allowed(rel) {
                 continue;
             }
             let from = self.project.join(rel);
@@ -851,12 +931,12 @@ impl Kept {
                     let to = self.dir.join("entries").join(rel);
                     crate::disk::create_dir_all(to.parent().unwrap_or(&self.dir))
                         .map_err(anyhow::Error::from)
-                        .and_then(|()| if m.is_dir() { copy_tree(&from, &to) } else { crate::disk::copy(&from, &to).map(drop).map_err(anyhow::Error::from) })
+                        .and_then(|()| if m.is_dir() { copy_tree(&from, &to, go_on) } else { crate::disk::copy(&from, &to).map(drop).map_err(anyhow::Error::from) })
                         .map_err(failed)?;
                     Before::Kept
                 }
             };
-            self.journal.items.push(Item { path: rel.clone(), before, restored: false });
+            self.journal.items.push(Item { path: rel.clone(), before, to: version.clone(), restored: false });
             self.write()?;
         }
         Ok(())
@@ -884,8 +964,8 @@ impl Kept {
                 }
                 match std::fs::symlink_metadata(&at) {
                     Ok(m) if m.file_type().is_symlink() || is_link(&at) => crate::disk::remove_dir(&at).or_else(|_| crate::disk::remove_file(&at))?,
-                    Ok(m) if m.is_dir() => crate::disk::remove_dir_all(&at)?,
-                    Ok(_) => crate::disk::remove_file(&at)?,
+                    // Out in one move, then removed with the copies: a process ended here leaves no half of a folder.
+                    Ok(_) => crate::disk::rename(&at, self.dir.join(format!("replaced-{}", uuid::Uuid::new_v4().simple())))?,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e),
                 }
@@ -910,11 +990,90 @@ impl Kept {
         }
         problems
     }
+    /// How `item` stands in the project now.
+    fn stands(&self, item: &Item) -> std::io::Result<Stands> {
+        let (at, copy) = (self.project.join(&item.path), self.dir.join("entries").join(&item.path));
+        let is_there = match std::fs::symlink_metadata(&at) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        let as_before = match &item.before {
+            Before::Absent => !is_there,
+            _ if !is_there => return Ok(Stands::Gone),
+            Before::Link(target) => is_link(&at) && link_target(&at).is_ok_and(|now| &now == target),
+            // (The copy goes back by one rename: gone with something in its place, it was put back.)
+            Before::Kept => !copy.try_exists()? || same_content(&copy, &at)?,
+        };
+        let the_plans = || item.to.is_some() && !is_link(&at) && crate::installs::version_in(&at) == item.to;
+        Ok(if as_before { Stands::AsBefore } else if the_plans() { Stands::ThePlans } else { Stands::Unknown })
+    }
+
+    /// A plan that ended before its journal was closed, told from what is there: the library saves the package list last, in one piece,
+    /// after moving whole folders. With the list as it was, what the plan had moved away is put back and what it had put there is
+    /// set aside; with the list and the packages it was to leave, it went through. Anything else (the owner's work since) is not
+    /// touched. Can be stopped anywhere and begun again.
+    fn settle(&self) -> anyhow::Result<Settled> {
+        let list = |file: &Path| Approved::list_of(file);
+        let (Some(was), Some(now)) = (list(&self.dir.join(MANIFEST_KEPT)), list(&self.project.join("Packages/vpm-manifest.json"))) else { return Ok(Settled::Unknown) };
+        let stands = self.journal.items.iter().map(|i| Ok((i, self.stands(i)?))).collect::<std::io::Result<Vec<_>>>()?;
+        let settled = if was == now {
+            if stands.iter().any(|(_, s)| *s == Stands::Unknown) {
+                return Ok(Settled::Unknown);
+            }
+            for (item, stands) in &stands {
+                let at = self.project.join(&item.path);
+                if *stands == Stands::ThePlans {
+                    self.set_aside(item)?;
+                }
+                match &item.before {
+                    _ if *stands == Stands::AsBefore => {}
+                    Before::Absent => {}
+                    Before::Kept => crate::disk::rename(self.dir.join("entries").join(&item.path), &at)?,
+                    Before::Link(target) => make_link(target, &at)?,
+                }
+            }
+            Settled::AsBefore
+        } else {
+            // (The old assets a package replaces go after the list is saved: still there as they were, they go now.)
+            let asset = |item: &Item| !item.path.starts_with("Packages"); // i18n: not shown (a folder's name)
+            let left = |(item, stands): &(&Item, Stands)| {
+                let listed = item.path.file_name().and_then(|name| now["locked"][name.to_string_lossy().as_ref()]["version"].as_str());
+                match item.to {
+                    Some(_) => listed == item.to.as_deref() && crate::installs::version_in(&self.project.join(&item.path)) == item.to,
+                    None if asset(item) => *stands != Stands::Unknown,
+                    None => listed.is_none() && (*stands == Stands::Gone || item.before == Before::Absent && *stands == Stands::AsBefore),
+                }
+            };
+            if !self.journal.last || !stands.iter().all(left) {
+                return Ok(Settled::Unknown);
+            }
+            for (item, _) in stands.iter().filter(|(i, s)| asset(i) && i.before != Before::Absent && *s == Stands::AsBefore) {
+                self.set_aside(item)?;
+            }
+            Settled::WentThrough
+        };
+        self.close()?;
+        Ok(settled)
+    }
+
+    /// Moves what is at `item`'s place out of Unity's sight, beside the project's folders: never removed.
+    fn set_aside(&self, item: &Item) -> std::io::Result<()> {
+        let id = self.dir.file_name().unwrap_or_default().to_string_lossy().replace(".orbiters-plan-", ""); // i18n: not shown (a folder's name)
+        let aside = self.project.join(format!(".orbiters-added-{id}")).join(&item.path);
+        crate::disk::create_dir_all(aside.parent().unwrap_or(&self.project))?;
+        crate::disk::rename(self.project.join(&item.path), aside)
+    }
+
     /// The plan went through: its journal says so (or goes), then the copies go. Should neither be possible, the next
     /// change could take the finished plan for a stopped one: that is an error, never ignored.
-    fn commit(mut self) -> anyhow::Result<()> {
-        self.journal.state = "committed".into();
-        if self.write().is_err() && crate::disk::remove_file(&self.journal_path).is_err() {
+    fn commit(self) -> anyhow::Result<()> {
+        self.close()
+    }
+    /// Nothing is waiting in the copies any more: the journal says so before they go, so that a stop between leaves no question.
+    fn close(&self) -> anyhow::Result<()> {
+        let closed = Journal { state: "committed".into(), ..self.journal.clone() };
+        if replace_bytes(&self.journal_path, &serde_json::to_vec_pretty(&closed).unwrap_or_default()).is_err() && crate::disk::remove_file(&self.journal_path).is_err() {
             bail!("{}", tr!("The packages were changed, but the record of the change at {path} could not be closed: remove it before the next package change", path = self.journal_path.display()));
         }
         self.finish();
@@ -952,9 +1111,38 @@ fn make_link(target: &Path, at: &Path) -> std::io::Result<()> {
     crate::disk::link(target, at)
 }
 
-/// A plan of this app's stopped halfway in `project` (the app closed or crashed during it), as `journals` record one: never finished
-/// here. What the project has now may be newer than what was kept, and nothing tells which is wanted: it is said, with where what
-/// was kept is, until that folder is put away. Only a journal written for this very project folder, whose folder of copies is the
+/// Before Unity opens `project`: a plan of this app's that was stopped, settled where that can be told ([`Kept::settle`]). Where it
+/// cannot, the next package change says so.
+pub(crate) fn settle_stopped(root: &Path, project: &Path) {
+    let _ = unfinished(project, &plan_journals(root), true);
+}
+
+/// Whether every file of `copy` is in `at` as it is there; what `at` has more is not looked at.
+fn same_content(copy: &Path, at: &Path) -> std::io::Result<bool> {
+    let kind = |p: &Path| match std::fs::symlink_metadata(p) {
+        Ok(m) => Ok(Some((m.is_dir() && !is_link(p), m.is_file(), m.len()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let (Some((dir, file, len)), Some(now)) = (kind(copy)?, kind(at)?) else { return Ok(false) };
+    if dir {
+        if !now.0 {
+            return Ok(false);
+        }
+        for entry in std::fs::read_dir(copy)? {
+            let name = entry?.file_name();
+            if !same_content(&copy.join(&name), &at.join(&name))? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    Ok(file && now.1 && now.2 == len && std::fs::read(copy)? == std::fs::read(at)?)
+}
+
+/// A plan of this app's stopped halfway in `project` (the app closed or crashed during it), as `journals` record one: settled when what
+/// is there tells what became of it ([`Kept::settle`]), else never finished here. What the project has now may be newer than what was
+/// kept, and nothing tells which is wanted: it is said, with where what was kept is, until that folder is put away. Only a journal written for this very project folder, whose folder of copies is the
 /// very one it made, says so; anything else (a plan folder that came with a copied or imported project) is not looked at. `ours`:
 /// the journals are in Orbiters' own folder, where one that has nothing left to say goes.
 fn unfinished(project: &Path, journals: &Path, ours: bool) -> anyhow::Result<()> {
@@ -988,6 +1176,11 @@ fn unfinished(project: &Path, journals: &Path, ours: bool) -> anyhow::Result<()>
                 Kept { project: project.to_path_buf(), dir: journal.staging.clone(), journal_path: path.clone(), journal: journal.clone() }.finish_if(there);
             }
         } else if there {
+            let kept = Kept { project: project.to_path_buf(), dir: journal.staging.clone(), journal_path: path.clone(), journal: journal.clone() };
+            if ours && kept.settle().is_ok_and(|s| s != Settled::Unknown) {
+                orbiters_core::log_info!("packages: a change that was stopped is settled"); // i18n: not shown (the log)
+                continue;
+            }
             bail!(
                 "{}",
                 tr!(
@@ -1017,16 +1210,17 @@ fn is_link(path: &Path) -> bool {
 }
 
 /// `from` copied to `to` (new) as it is, file times kept; a link inside is refused (it could not be put back as it was).
-fn copy_tree(from: &Path, to: &Path) -> anyhow::Result<()> {
+fn copy_tree(from: &Path, to: &Path, go_on: &dyn Fn() -> anyhow::Result<()>) -> anyhow::Result<()> {
     crate::disk::create_dir(to)?;
     for entry in std::fs::read_dir(from)? {
+        go_on()?;
         let entry = entry?;
         let (source, target) = (entry.path(), to.join(entry.file_name()));
         let meta = std::fs::symlink_metadata(&source)?;
         if meta.file_type().is_symlink() || is_link(&source) {
             bail!("{}", tr!("{path} is a link", path = source.display()));
         } else if meta.is_dir() {
-            copy_tree(&source, &target)?;
+            copy_tree(&source, &target, go_on)?;
         } else {
             crate::disk::copy(&source, &target)?;
             if let Ok(modified) = meta.modified() {
@@ -1131,7 +1325,7 @@ mod tests {
         let (p, journals) = (temp.path().join("Project"), temp.path().join("journals"));
         plan_project(&p);
         let mut kept = Kept::begin(&p, &journals).unwrap();
-        kept.take(&[PathBuf::from("Packages/com.a"), PathBuf::from("Packages/com.new")]).unwrap();
+        kept.take(&[(PathBuf::from("Packages/com.a"), None), (PathBuf::from("Packages/com.new"), None)], &|| Ok(())).unwrap();
         // The removal happened, a new package came, the app stopped, and the owner worked on.
         std::fs::remove_dir_all(p.join("Packages/com.a")).unwrap();
         std::fs::create_dir_all(p.join("Packages/com.new")).unwrap();
@@ -1163,6 +1357,54 @@ mod tests {
         }
     }
 
+    /// 59693: the process that updates kept projects was ended at a quit. Wherever that came between two writes of a plan, the project
+    /// has all its packages again before Unity opens it, local edits included, and its next change is not refused.
+    #[test]
+    fn a_plan_ended_between_two_writes_leaves_a_whole_project() {
+        const NEW: &str = r#"{"dependencies":{},"locked":{"com.a":{"version":"1.1.0","dependencies":{}},"com.new":{"version":"2.0.0","dependencies":{}}}}"#;
+        let package = |at: &Path, version: &str| {
+            std::fs::create_dir_all(at).unwrap();
+            std::fs::write(at.join("package.json"), serde_json::json!({ "version": version }).to_string()).unwrap();
+        };
+        // As the library goes: each old folder out, each new one in, the list, the old assets, then this app's journal.
+        for ended_after in 0..=6 {
+            let temp = tempfile::tempdir().unwrap();
+            let (root, p) = (temp.path().join("vcc"), temp.path().join("Project"));
+            locked_project(&p, &[]);
+            std::fs::write(p.join("Packages/com.a/Mine.cs"), "mine").unwrap();
+            std::fs::create_dir_all(p.join("Assets/Old")).unwrap();
+            std::fs::write(p.join("Assets/Old/a.txt"), "old").unwrap();
+            let list = std::fs::read_to_string(p.join("Packages/vpm-manifest.json")).unwrap();
+            let mut kept = Kept::begin(&p, &plan_journals(&root)).unwrap();
+            let items = [("Packages/com.a", Some("1.1.0")), ("Packages/com.new", Some("2.0.0")), ("Assets/Old", None)];
+            kept.take(&items.map(|(at, to)| (PathBuf::from(at), to.map(String::from))), &|| Ok(())).unwrap();
+            kept.journal.last = true;
+            kept.write().unwrap();
+            let steps: [&dyn Fn(); 6] = [
+                &|| std::fs::rename(p.join("Packages/com.a"), temp.path().join("out")).unwrap(),
+                &|| package(&p.join("Packages/com.a"), "1.1.0"),
+                &|| package(&p.join("Packages/com.new"), "2.0.0"),
+                &|| std::fs::write(p.join("Packages/vpm-manifest.json"), NEW).unwrap(),
+                &|| std::fs::remove_dir_all(p.join("Assets/Old")).unwrap(),
+                &|| kept.close().unwrap(),
+            ];
+            steps[..ended_after].iter().for_each(|step| step());
+            settle_stopped(&root, &p);
+            let (a, new) = (crate::installs::version_in(&p.join("Packages/com.a")), crate::installs::version_in(&p.join("Packages/com.new")));
+            let now = std::fs::read_to_string(p.join("Packages/vpm-manifest.json")).unwrap();
+            if ended_after < 4 {
+                assert_eq!((a.as_deref(), new, now), (Some("1.0.0"), None, list), "ended after {ended_after}");
+                assert_eq!(std::fs::read_to_string(p.join("Packages/com.a/Mine.cs")).unwrap(), "mine", "ended after {ended_after}");
+                assert!(p.join("Assets/Old/a.txt").is_file(), "ended after {ended_after}");
+            } else {
+                assert_eq!((a.as_deref(), new.as_deref(), now.as_str()), (Some("1.1.0"), Some("2.0.0"), NEW), "ended after {ended_after}");
+                assert!(!p.join("Assets/Old").exists(), "ended after {ended_after}");
+            }
+            unfinished(&p, &plan_journals(&root), true).unwrap_or_else(|e| panic!("ended after {ended_after}: {e:#}"));
+            assert!(!kept.dir.exists() && !kept.journal_path.exists(), "ended after {ended_after}");
+        }
+    }
+
     /// Verifier round 2: a plan folder that came with a copied or imported project (its old in-project journal, or a journal of this
     /// app's naming the same place but written for another folder) is not looked at.
     #[test]
@@ -1181,7 +1423,7 @@ mod tests {
         assert!(p.join("Assets/work.txt").is_file());
         // A journal of ours for a project that was at this place before, its folder since replaced by a copy.
         let mut kept = Kept::begin(&p, &journals).unwrap();
-        kept.take(&[PathBuf::from("Packages/com.a")]).unwrap();
+        kept.take(&[(PathBuf::from("Packages/com.a"), None)], &|| Ok(())).unwrap();
         let journal = kept.journal_path.clone();
         let moved = temp.path().join("Original");
         std::fs::rename(&p, &moved).unwrap();
@@ -1193,8 +1435,10 @@ mod tests {
         // Its own folder again.
         std::fs::remove_dir_all(&p).unwrap();
         std::fs::rename(&moved, &p).unwrap();
-        assert!(unfinished(&p, &journals, true).is_err());
-        assert!(p.join("Packages/com.a/Mine.cs").is_file());
+        // (Nothing was moved yet: it is as it was, and nothing is left to say.)
+        unfinished(&p, &journals, true).unwrap();
+        assert_eq!(std::fs::read_to_string(p.join("Packages/com.a/Mine.cs")).unwrap(), "mine");
+        assert!(!journal.exists() && !kept.dir.exists());
     }
 
     /// W1-2's sibling: a plan's journal held a moment by another program is not "no journal": nothing more is changed until it

@@ -471,6 +471,10 @@ pub fn prepare() -> anyhow::Result<()> {
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let mut renderer = eframe::egui_wgpu::Renderer::new(&device, format, eframe::egui_wgpu::RendererOptions::default());
     orbiters_ui::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
+    // Home's avatar, whichever it is and whatever it does.
+    let pipes = orbiters_character::stage::Pipes::new(&device);
+    pipes.ready(&device, [true; 3]);
+    orbiters_character::acts::ACTS.iter().for_each(|act| pipes.ready_for(&device, act));
     let mut left = orbiters_ui::background::Key::every();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !left.is_empty() && std::time::Instant::now() < until {

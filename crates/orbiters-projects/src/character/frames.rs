@@ -91,24 +91,29 @@ fn pixel(b: &[u8], how: Pixels, w: usize, x: usize, y: usize) -> [u8; 4] {
         Pixels::Bc3 => {
             let b = &b[block * 16..];
             let [r, g, bl, _] = colour(&b[8..], at, false);
-            let (lo, hi) = (u32::from(b[0]), u32::from(b[1]));
-            let bits = (0..6).fold(0u64, |a, i| a | u64::from(b[2 + i]) << (8 * i));
-            let k = (bits >> (3 * at) & 7) as u32;
-            let a = match k {
-                0 => lo,
-                1 => hi,
-                _ if lo > hi => ((8 - k) * lo + (k - 1) * hi) / 7,
-                6 => 0,
-                7 => 255,
-                _ => ((6 - k) * lo + (k - 1) * hi) / 5,
-            };
-            [r, g, bl, a as u8]
+            [r, g, bl, alpha(b, at)]
         }
     }
 }
 
+/// One value of a block of 4 by 4 with two values and what lies between them.
+pub(super) fn alpha(b: &[u8], at: usize) -> u8 {
+    let (lo, hi) = (u32::from(b[0]), u32::from(b[1]));
+    let bits = (0..6).fold(0u64, |a, i| a | u64::from(b[2 + i]) << (8 * i));
+    let k = (bits >> (3 * at) & 7) as u32;
+    let a = match k {
+        0 => lo,
+        1 => hi,
+        _ if lo > hi => ((8 - k) * lo + (k - 1) * hi) / 7,
+        6 => 0,
+        7 => 255,
+        _ => ((6 - k) * lo + (k - 1) * hi) / 5,
+    };
+    a as u8
+}
+
 /// One pixel of a block of 4 by 4 with two colours and what lies between them.
-fn colour(b: &[u8], at: usize, clear: bool) -> [u8; 4] {
+pub(super) fn colour(b: &[u8], at: usize, clear: bool) -> [u8; 4] {
     let c = [u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]])];
     let full = c.map(|c| {
         let (r, g, b) = (u32::from(c >> 11), u32::from(c >> 5 & 63), u32::from(c & 31));

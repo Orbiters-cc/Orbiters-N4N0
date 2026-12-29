@@ -3,6 +3,9 @@
 use super::*;
 use scene::material::Props;
 
+/// The picture of an eye, and its material's tiling and offset for it.
+pub(super) type Painted = (Picture, [f32; 2], [f32; 2]);
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Eye {
     revamped: bool,
@@ -188,7 +191,7 @@ impl Eye {
 
     /// Paints it over the part of the UV that `uvs` (the mesh's own) uses: the picture and the material's tiling and offset
     /// for it.
-    pub(super) fn paint(&self, uvs: impl Iterator<Item = Vec2>, limits: &Limits) -> Result<(Picture, [f32; 2], [f32; 2])> {
+    pub(super) fn paint(&self, uvs: impl Iterator<Item = Vec2>, limits: &Limits) -> Result<Painted> {
         let (mut low, mut high) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for uv in uvs.filter(|v| v.is_finite()) {
             low = low.min(uv);

@@ -79,8 +79,15 @@ struct Came {
     scope: Scope,
     list: Vec<WornAvatar>,
     /// Pictures on this computer of those VRChat gave none for.
-    here: HashMap<String, Picture>,
+    here: Here,
     asked: bool,
+}
+
+/// Pictures on this computer: whose, the file and its size.
+pub type Here = Vec<(String, PathBuf, u64)>;
+
+fn pictures(here: Here) -> HashMap<String, Picture> {
+    here.into_iter().map(|(id, path, size)| (id, Picture::Shot { path, size, width: 512 })).collect()
 }
 
 #[derive(Default)]
@@ -90,6 +97,10 @@ pub struct State {
     here: HashMap<String, Picture>,
     /// Whom the list was asked for, with which avatar worn and which pinned: another is asked again.
     asked_for: Option<(Scope, Option<String>, Vec<String>)>,
+    /// The account the list is of ([`account`]).
+    whose: String,
+    /// The list is what Home showed last ([`super::seen`]): the first answer says the order.
+    from_before: bool,
     link: Option<(Sender<Option<Came>>, Receiver<Option<Came>>)>,
     asking: bool,
     /// The order of those not pinned, as first shown on this visit.
@@ -265,13 +276,28 @@ impl State {
                 };
                 if self.asked_for.as_ref().is_some_and(|(scope, ..)| *scope == came.scope) {
                     self.asking &= !came.asked;
+                    if std::mem::take(&mut self.from_before) {
+                        self.order.clear();
+                    }
                     self.list = Some(came.list);
-                    self.here = came.here;
+                    self.here = pictures(came.here);
                 }
             }
         }
         if self.stands_in {
             return;
+        }
+        let account = account(cx.snap);
+        if self.whose != account {
+            // (Another's is not theirs, not even until theirs came.)
+            if self.asked_for.is_some() {
+                (self.list, self.wanted, self.refused, self.from_before) = (None, None, None, false);
+                self.order.clear();
+            }
+            self.whose = account;
+        }
+        if self.list.is_none() && self.asked_for.is_none() {
+            self.begin(super::seen::now());
         }
         let again = self.visit != Some(cx.visit);
         if again {
@@ -284,15 +310,14 @@ impl State {
         if self.asking || (!again && self.asked_for.as_ref() == Some(&want)) {
             return;
         }
-        if self.asked_for.as_ref().is_some_and(|(scope, ..)| scope.vrchat_user() != want.0.vrchat_user()) {
-            (self.list, self.wanted, self.refused) = (None, None, None);
-            self.order.clear();
-        }
         let (scope, ids) = (want.0.clone(), want.2.clone());
         self.asked_for = Some(want);
         self.asking = true;
         let tx = self.link.get_or_insert_with(channel).0.clone();
         let (ctl, ctx) = (cx.ctl.clone(), ui.ctx().clone());
+        // (One on its way back: what is known without it is of every account of this computer.)
+        let keeps = scope.keeps() && scope.vrchat_user().unwrap_or_default() == self.whose;
+        let whose = self.whose.clone();
         let spawned = std::thread::Builder::new().name("home-wearing".into()).spawn(move || {
             // What is known here first, at once; then with what VRChat says of the rest.
             for ask in [false, true] {
@@ -302,6 +327,9 @@ impl State {
                 let Ok(Response::Wearing(mut list)) = ctl.vrchat_data(scope.clone(), Request::Wearing { ids: ids.clone(), ask }) else { break };
                 let here = here(&mut list);
                 let whole = ask || list.iter().all(|a| a.known);
+                if keeps {
+                    super::seen::change(|s| (s.account, s.worn, s.here) = (whose.clone(), list.clone(), here.clone()));
+                }
                 let _ = tx.send(Some(Came { scope: scope.clone(), list, here, asked: whole }));
                 ctx.request_repaint();
                 if whole {
@@ -312,6 +340,13 @@ impl State {
             ctx.request_repaint();
         });
         self.asking = spawned.is_ok();
+    }
+
+    /// What Home showed last, where it is this account's: until the service answers.
+    fn begin(&mut self, seen: Option<super::seen::Seen>) {
+        if let Some(s) = seen.filter(|s| s.account == self.whose && !s.worn.is_empty()) {
+            (self.list, self.here, self.from_before) = (Some(s.worn), pictures(s.here), true);
+        }
     }
 
     /// Lets go of the pictures while Home is not seen.
@@ -347,12 +382,12 @@ impl State {
 
 /// What this computer knows of those VRChat did not name (yet): the picture My Avatar or the thumbnail studio kept, the name the
 /// avatar has in a Unity project. (On a worker: files are read.)
-fn here(list: &mut [WornAvatar]) -> HashMap<String, Picture> {
-    let mut pictures = HashMap::new();
+fn here(list: &mut [WornAvatar]) -> Here {
+    let mut pictures = vec![];
     for a in list.iter().filter(|a| a.picture.is_empty()) {
         let file: Option<PathBuf> = orbiters_projects::avatars::local_thumbnail(&a.id);
         if let Some((path, size)) = file.and_then(|p| p.metadata().ok().map(|m| (p, m.len()))) {
-            pictures.insert(a.id.clone(), Picture::Shot { path, size, width: 512 });
+            pictures.push((a.id.clone(), path, size));
         }
     }
     if list.iter().any(|a| a.name.trim().is_empty()) {
@@ -419,7 +454,9 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
     let signed_out = cx.snap.vrchat_login.presence() == Presence::SignedOut;
     let list = state.list.clone().unwrap_or_default();
     let loading = state.list.is_none();
-    if list.is_empty() && (signed_out || !cx.snap.vrchat_login.allowed) {
+    // (The one worn is in it: where one is known, its place is there before the list is.)
+    let will_be = loading && worn_now(cx.snap).is_some();
+    if list.is_empty() && !will_be && (signed_out || !cx.snap.vrchat_login.allowed) {
         return;
     }
     let scope = Scope::of(cx.snap);
@@ -758,6 +795,19 @@ mod tests {
         // Looked through again: nothing pulls it back.
         (s.page, s.follow) = (0, None);
         assert_eq!(page(&mut s, &list, &mut order, &[], 6, 3).0, 0);
+    }
+
+    /// What Home showed last is there until the service answers, whose order then counts; another account's is not.
+    #[test]
+    fn it_begins_with_what_home_showed_last() {
+        let seen = |account: &str| super::super::seen::Seen { account: account.into(), worn: (1..=3).map(avatar).collect(), here: vec![(id(2), "p".into(), 1)], stood: None };
+        let mut s = State { whose: "usr_a".into(), ..State::default() };
+        for not in [None, Some(seen("usr_b")), Some(seen("")), Some(super::super::seen::Seen { worn: vec![], ..seen("usr_a") })] {
+            s.begin(not);
+            assert!(s.list.is_none() && !s.from_before);
+        }
+        s.begin(Some(seen("usr_a")));
+        assert!(s.list.as_ref().unwrap().len() == 3 && s.here.contains_key(&id(2)) && s.from_before);
     }
 
     /// Pins are each account's own, in the order pinned, each once.

@@ -27,7 +27,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     let mut total = 0;
     // The materials do not wait for the meshes, and their pictures are decoded meanwhile.
     let seen = renderers.iter().filter(|(_, k, r)| !lower.contains(k) && (r.skinned || filters.contains_key(&r.game_object)));
-    let mut looks = pictures::Looks::ahead(loader, seen.flat_map(|(_, _, r)| &r.materials), parts)?;
+    let looks = pictures::Looks::ahead(loader, seen.flat_map(|(_, _, r)| &r.materials), parts)?;
     let eye = d.get("customEyeLookSettings");
     let lids = eye.get("eyelidsBlendshapes");
     let lid_indices: [Option<usize>; 3] = std::array::from_fn(|i| {
@@ -239,12 +239,10 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             missing: loader.missing[missed..].to_vec(),
         });
     }
-    // (Most of its pictures were kept: it is there soon as it is.)
-    if let Some(first) = first.filter(|_| !parts.had_some) {
-        quick::show(c, loader, &slots, &mut looks, first);
-    }
     let t = takes("  materials and pictures");
-    pictures::read(c, loader, &slots, &mut looks, parts, false)?;
+    // (Most of its pictures were kept: it is there soon as it is.)
+    let first = first.filter(|_| !parts.had_some);
+    pictures::read(c, loader, &slots, &looks, parts, pictures::For::Good(first))?;
     drop(t);
     bumps(c, loader.limits);
     Ok(())

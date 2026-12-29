@@ -7,10 +7,11 @@
 
 use anyhow::{bail, ensure, Context as _};
 use orbiters_i18n::tr;
+use super::jpeg;
 use image::RgbaImage;
 use std::path::Path;
 
-const MAX_SIDE: u32 = 8192;
+pub(super) const MAX_SIDE: u32 = 8192;
 
 /// A picture ready for the preview file.
 pub struct Encoded {
@@ -36,7 +37,116 @@ pub fn decode(path: &Path, max_bytes: u64) -> anyhow::Result<RgbaImage> {
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(512 << 20);
     reader.limits(limits);
-    Ok(reader.decode().with_context(|| tr!("a .{ext} the preview cannot read", ext = ext))?.to_rgba8())
+    Ok(reader.decode().with_context(|| tr!("a .{ext} the preview cannot read", ext = ext))?.into_rgba8())
+}
+
+/// The same by up to so many threads, where it is a file that can be ([`super::png`]). Of a very large one the two smaller sizes
+/// ([`halves`]) instead of itself. `alone`: when one thread goes on without the others.
+pub(crate) fn decode_in_parts(path: &Path, limits: &super::Limits, threads: usize, alone: &dyn Fn()) -> anyhow::Result<(RgbaImage, Option<RgbaImage>)> {
+    // A small one is read at once by one.
+    const LARGE: u64 = 64 << 10;
+    let size = std::fs::metadata(path)?.len();
+    if (LARGE..=limits.max_texture_bytes).contains(&size) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        if let Some(sizes) = super::png::read(&std::fs::read(path)?, limits, threads, true, alone) {
+            return Ok(sizes);
+        }
+    }
+    alone();
+    let image = decode(path, limits.max_texture_bytes)?;
+    Ok(match halves(image.width(), image.height()).and_then(|times| two_smaller(&image, times)) {
+        Some((two, one)) => (two, Some(one)),
+        None => (image, None),
+    })
+}
+
+/// How many times smaller a very large picture is made to be 2048 wide or high: nobody asks for a larger one, and half of that is the other
+/// size that is asked for. None where either is not a whole number of pixels, or could be worked out to be one less in some way.
+pub(crate) fn halves(w: u32, h: u32) -> Option<u32> {
+    let times = match w.max(h) {
+        4096 => 2,
+        8192 => 4,
+        _ => return None,
+    };
+    (w % (times * 2) == 0 && h % (times * 2) == 0).then_some(times)
+}
+
+/// `image` made smaller, each pixel the average of those it covers: what `image`'s own `thumbnail` gives, sooner where the one size
+/// is a whole number of times the other, as nearly every texture's is.
+pub(crate) fn thumbnail(image: &RgbaImage, nw: u32, nh: u32) -> RgbaImage {
+    let (w, h) = image.dimensions();
+    if nw == 0 || nh == 0 || w % nw != 0 || h % nh != 0 || w == 0 || h == 0 || (w / nw) * (h / nh) > 1 << 16 {
+        return image::imageops::thumbnail(image, nw, nh);
+    }
+    let (kx, ky) = ((w / nw) as usize, h / nh);
+    let of = kx as u32 * ky;
+    let line = w as usize * 4;
+    let mut out = Vec::with_capacity(nw as usize * nh as usize * 4);
+    let mut sums = vec![0u32; nw as usize * 4];
+    for rows in image.as_raw().chunks_exact(line * ky as usize) {
+        sums.fill(0);
+        for row in rows.chunks_exact(line) {
+            match kx {
+                1 => sums.iter_mut().zip(row).for_each(|(s, &v)| *s += u32::from(v)),
+                2 => add_up::<8>(&mut sums, row),
+                4 => add_up::<16>(&mut sums, row),
+                _ => {
+                    for (s, group) in sums.chunks_exact_mut(4).zip(row.chunks_exact(kx * 4)) {
+                        group.chunks_exact(4).for_each(|p| (0..4).for_each(|k| s[k] += u32::from(p[k])));
+                    }
+                }
+            }
+        }
+        if of.is_power_of_two() {
+            let by = of.trailing_zeros();
+            out.extend(sums.iter().map(|&s| ((s + of / 2) >> by) as u8));
+        } else {
+            out.extend(sums.iter().map(|&s| ((s + of / 2) / of) as u8));
+        }
+    }
+    RgbaImage::from_raw(nw, nh, out).unwrap_or_else(|| image::imageops::thumbnail(image, nw, nh))
+}
+
+/// `image` made `times` smaller, and twice that: both what [`thumbnail`] gives, in one go. None when they are not whole numbers of pixels.
+pub(crate) fn two_smaller(image: &RgbaImage, times: u32) -> Option<(RgbaImage, RgbaImage)> {
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 || !matches!(times, 2 | 4) || w % (times * 2) != 0 || h % (times * 2) != 0 {
+        return None;
+    }
+    let line = w as usize * 4;
+    let mut two = vec![0u8; line / times as usize * (h / times) as usize];
+    let mut one = vec![0u8; two.len() / 4];
+    let wide = line / times as usize;
+    for ((rows, two), one) in image.as_raw().chunks_exact(line * times as usize * 2).zip(two.chunks_exact_mut(wide * 2)).zip(one.chunks_exact_mut(wide / 2)) {
+        group_smaller(rows, line, times as usize, two, one);
+    }
+    Some((RgbaImage::from_raw(w / times, h / times, two)?, RgbaImage::from_raw(w / times / 2, h / times / 2, one)?))
+}
+
+/// Twice `times` lines, `line` bytes each, to two of the picture `times` smaller and one of the other.
+pub(super) fn group_smaller(rows: &[u8], line: usize, times: usize, two: &mut [u8], one: &mut [u8]) {
+    let wide = line / times;
+    let of = (times * times) as u32;
+    let mut sums = [vec![0u32; wide], vec![0u32; wide]];
+    for ((rows, sums), to) in rows.chunks_exact(line * times).zip(&mut sums).zip(two.chunks_exact_mut(wide)) {
+        for row in rows.chunks_exact(line) {
+            if times == 2 { add_up::<8>(sums, row) } else { add_up::<16>(sums, row) }
+        }
+        let by = of.trailing_zeros();
+        to.iter_mut().zip(&*sums).for_each(|(to, &s)| *to = ((s + of / 2) >> by) as u8);
+    }
+    let by = of.trailing_zeros() + 2;
+    for ((to, up), low) in one.as_chunks_mut::<4>().0.iter_mut().zip(sums[0].as_chunks::<8>().0).zip(sums[1].as_chunks::<8>().0) {
+        *to = std::array::from_fn(|k| ((up[k] + up[k + 4] + low[k] + low[k + 4] + of * 2) >> by) as u8);
+    }
+}
+
+/// `N` bytes of a row go to each pixel.
+fn add_up<const N: usize>(sums: &mut [u32], row: &[u8]) {
+    for (s, group) in sums.chunks_exact_mut(4).zip(row.as_chunks::<N>().0) {
+        for k in 0..4 {
+            s[k] += (0..N / 4).map(|i| u32::from(group[i * 4 + k])).sum::<u32>();
+        }
+    }
 }
 
 /// A picture in linear light: lightmaps and skies, whose values run far above 1.
@@ -230,16 +340,21 @@ pub fn encode(image: &RgbaImage, max_side: u32, keep_alpha: bool) -> anyhow::Res
     let (w, h) = image.dimensions();
     let scale = (max_side as f32 / w.max(h) as f32).min(1.0);
     let (nw, nh) = (((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1));
-    let small = if (nw, nh) == (w, h) { image.clone() } else { image::imageops::thumbnail(image, nw, nh) };
-    let has_alpha = small.pixels().any(|p| p[3] < 250);
+    let made;
+    let small = if (nw, nh) == (w, h) {
+        image
+    } else {
+        made = thumbnail(image, nw, nh);
+        &made
+    };
+    let has_alpha = small.as_raw().chunks(4096).any(|c| c.chunks_exact(4).fold(255, |a, p| p[3].min(a)) < 250);
     let mut bytes = Vec::new();
     let png = keep_alpha && has_alpha;
     if png {
         image::codecs::png::PngEncoder::new_with_quality(&mut bytes, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive)
             .write_image(small.as_raw(), nw, nh, image::ExtendedColorType::Rgba8)?;
     } else {
-        let rgb: Vec<u8> = small.pixels().flat_map(|p| [p[0], p[1], p[2]]).collect();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90).encode(&rgb, nw, nh, image::ExtendedColorType::Rgb8)?;
+        bytes = jpeg::encode(small, 90)?;
     }
     Ok(Encoded { width: nw, height: nh, png, bytes, has_alpha })
 }
@@ -361,6 +476,57 @@ fn packbits(src: &[u8], row: usize, out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Noise with some of it opaque.
+    fn noise(w: u32, h: u32, opaque: bool) -> RgbaImage {
+        let mut n = u64::from(w * 31 + h) | 1;
+        RgbaImage::from_fn(w, h, |_, _| {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let [a, b, c, d, ..] = (n >> 24).to_le_bytes();
+            image::Rgba([a, b, c, if opaque { 250 | d } else { d }])
+        })
+    }
+
+    #[test]
+    fn a_smaller_picture_is_the_one_the_image_crate_makes() {
+        for (w, h) in [(64, 64), (128, 32), (96, 60), (48, 200), (37, 11), (1, 9), (0, 0)] {
+            let img = noise(w, h, false);
+            for (nw, nh) in [(w, h), (w / 2, h / 2), (w / 4, h / 4), (w / 8, h / 2), (w / 3, h / 3), (w / 2, h), (30, 20), (1, 1)] {
+                let (nw, nh) = (nw.max(1), nh.max(1));
+                assert!(thumbnail(&img, nw, nh) == image::imageops::thumbnail(&img, nw, nh), "{w}x{h} to {nw}x{nh}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_sizes_at_once_are_the_two_sizes() {
+        let img = noise(64, 48, false);
+        for times in [2, 4] {
+            let (two, one) = two_smaller(&img, times).unwrap();
+            assert!(two == thumbnail(&img, 64 / times, 48 / times) && one == thumbnail(&img, 32 / times, 24 / times));
+        }
+        assert!(two_smaller(&noise(66, 48, false), 2).is_none());
+    }
+
+    #[test]
+    fn a_picture_is_written_as_it_always_was() {
+        for (opaque, side) in [(true, 64), (true, 32), (false, 64), (false, 16), (true, 50)] {
+            let img = noise(64, 48, opaque);
+            let (w, h) = (side, side * 3 / 4);
+            let small = if side == 64 { img.clone() } else { image::imageops::thumbnail(&img, w, (side as f32 * 0.75).round() as u32) };
+            let mut before = vec![];
+            if opaque {
+                let rgb: Vec<u8> = small.pixels().flat_map(|p| [p[0], p[1], p[2]]).collect();
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut before, 90).encode(&rgb, small.width(), small.height(), image::ExtendedColorType::Rgb8).unwrap();
+            } else {
+                image::codecs::png::PngEncoder::new_with_quality(&mut before, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive)
+                    .write_image(small.as_raw(), small.width(), small.height(), image::ExtendedColorType::Rgba8)
+                    .unwrap();
+            }
+            let now = encode(&img, side, true).unwrap();
+            assert!(now.bytes == before && now.png != opaque, "{w}x{h}");
+        }
+    }
 
     /// A 2×2 RGB PSD, RLE-compressed: red, green / blue, white.
     fn tiny_psd(rle: bool) -> Vec<u8> {

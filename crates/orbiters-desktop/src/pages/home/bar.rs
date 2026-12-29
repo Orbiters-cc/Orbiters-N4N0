@@ -16,6 +16,7 @@ const LEAN: f32 = 0.28;
 const CUT: f32 = 2.0;
 /// Beside a word, at each side; and the least a part takes.
 const BESIDE: f32 = 11.0;
+const BESIDE_CLOSE: f32 = 6.5;
 const LEAST: f32 = 50.0;
 const ICON_ALONE: f32 = 46.0;
 const ROUND: f32 = 13.0;
@@ -43,7 +44,7 @@ pub struct Drawn {
 }
 
 /// How wide each part is where its word takes `words`, in a bar at most `most` wide, and whether the words show: as wide as each
-/// other where they fit so, else each as wide as its word needs, else icons.
+/// other where they fit so, else each as wide as its word needs, then with less beside it, else icons.
 fn widths(words: &[f32], most: f32) -> (Vec<f32>, bool) {
     let need: Vec<f32> = words.iter().map(|w| (w + 2.0 * BESIDE).max(LEAST)).collect();
     let widest = need.iter().fold(0.0f32, |a, w| a.max(*w)).ceil();
@@ -51,6 +52,7 @@ fn widths(words: &[f32], most: f32) -> (Vec<f32>, bool) {
     match () {
         () if widest * n <= most => (vec![widest; need.len()], true),
         () if sum <= most => (need, true),
+        () if words.iter().map(|w| w + 2.0 * BESIDE_CLOSE).sum::<f32>() <= most => (words.iter().map(|w| w + 2.0 * BESIDE_CLOSE).collect(), true),
         () => (vec![ICON_ALONE.min(most / n); need.len()], false),
     }
 }
@@ -134,6 +136,7 @@ mod tests {
     fn the_words_give_way_before_the_bar_grows_too_wide() {
         assert_eq!(widths(&[50.0, 45.0, 52.0], 230.0), (vec![74.0; 3], true));
         assert_eq!(widths(&[50.0, 40.0, 70.0], 230.0), (vec![72.0, 62.0, 92.0], true));
+        assert_eq!(widths(&[50.0, 60.0, 70.0], 230.0), (vec![63.0, 73.0, 83.0], true));
         assert_eq!(widths(&[50.0, 90.0, 70.0], 230.0), (vec![ICON_ALONE; 3], false));
         assert_eq!(widths(&[50.0, 45.0], 230.0), (vec![72.0; 2], true));
         assert_eq!(widths(&[50.0; 3], 120.0), (vec![40.0; 3], false));

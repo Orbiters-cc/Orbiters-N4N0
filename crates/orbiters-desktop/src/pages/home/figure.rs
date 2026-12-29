@@ -52,7 +52,7 @@ pub const STILL_HERE: &str = mark("Your avatar stands still because Reduce motio
 pub const RESTS: &str = mark("Resting while VRChat runs");
 pub const WORN: &str = mark("In your headset");
 pub const AWAY: &str = mark("Out on your desktop");
-pub const FELL: &str = mark("Your avatar came back home because something went wrong on the desktop.");
+pub const FELL: &str = mark("An error brought your avatar back home.");
 pub const FORCE: &str = mark("Force show");
 pub const FORCE_SAYS: &str = mark("Shows your avatar here while VRChat runs too. It takes a little of your graphics card.");
 

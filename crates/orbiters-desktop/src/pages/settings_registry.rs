@@ -466,6 +466,12 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.own-font", Appearance, appearance::FONT, appearance::OWN_FONT, mark("Any font installed here, drawn at Orbiters' size so pages keep their layout."), mark("system font installed Windows typeface")).needs("appearance.theme", looks::needs_font).controls(&[mark("Choose a font"), mark("Hide"), "appearance-font-search", "appearance-installed"]),
     e("appearance.size", Appearance, appearance::FONT, mark("Size"), mark("Of the text and everything in the window."), mark("zoom scale bigger smaller large text")).controls(&["appearance-size"]),
     e("appearance.background", Appearance, appearance::BACKGROUND, appearance::BACKGROUND, mark("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), mark("wallpaper animated shards waves ASCII window light profile neon glyphs picture photo")).needs("appearance.theme", looks::needs_look).controls(&["appearance-background"]).whole(),
+    e("appearance.new-year", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_SHOWN, appearance::NEW_YEAR_SHOWN_ABOUT, mark("new year fireworks January holiday party celebration background closing effect off"))
+        .needs("appearance.new-year", appearance::needs_new_year)
+        .controls(&["new-year"]),
+    e("appearance.new-year-trial", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_TRIAL, appearance::NEW_YEAR_TRIAL_ABOUT, mark("new year fireworks preview try early owner"))
+        .needs("appearance.new-year", appearance::needs_new_year_trial)
+        .controls(&["new-year-trial"]),
     e("appearance.background-colors", Appearance, appearance::BACKGROUND, mark("Background's colors"), mark("The colors the background is drawn in."), mark("wallpaper palette color"))
         .needs("appearance.background", appearance::needs_background)
         .controls(&["appearance-background-colors"]),

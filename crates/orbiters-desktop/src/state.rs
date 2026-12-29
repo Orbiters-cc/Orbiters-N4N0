@@ -1058,6 +1058,9 @@ pub struct Snapshot {
     /// The experimental add-on, the app's add-on (`crate::addon`): only filled in for an account the server says has it.
     #[serde(default)]
     pub bridge: crate::addon::shown::Status,
+    /// Orbiters says the member signed in may have New Year's Day before its date (`controller/new_year.rs`).
+    #[serde(default)]
+    pub new_year_trial: bool,
     /// What the person allowed the add-on, what it asks them, and what it did with it.
     #[serde(default)]
     pub addon_consent: crate::addon::shown::Consent,
@@ -1489,6 +1492,11 @@ orbiters_core::parts!(Snapshot {
 });
 
 impl Snapshot {
+    /// What there is of New Year's Day now.
+    pub fn new_year(&self) -> orbiters_core::new_year::State {
+        orbiters_core::new_year::State::now(&self.settings, self.new_year_trial)
+    }
+
     /// The VRChat account whose friends are on show: the list's, or while its first read goes on, the one whose friends come.
     pub fn friends_account(&self) -> Option<&str> {
         match &self.launcher.source {
@@ -1688,6 +1696,7 @@ impl Snapshot {
             cleanup: None,
             vr_audio: Default::default(),
             bridge: Default::default(),
+            new_year_trial: false,
             addon_consent: Default::default(),
         }
     }

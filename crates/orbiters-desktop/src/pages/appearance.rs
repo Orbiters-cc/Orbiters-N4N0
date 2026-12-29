@@ -23,6 +23,12 @@ use std::sync::OnceLock;
 pub const COLOURS: &str = mark("Colors");
 pub const FONT: &str = mark("Font");
 pub const BACKGROUND: &str = mark("Background");
+/// Only that day, and for those who have it before (`orbiters_core::new_year`).
+pub const NEW_YEAR: &str = mark("New Year's Day");
+pub const NEW_YEAR_SHOWN: &str = mark("Fireworks today");
+pub const NEW_YEAR_SHOWN_ABOUT: &str = mark("They rise over the background you chose, and menus in the headset close into them. What you chose stays, and is back as it was tomorrow.");
+pub const NEW_YEAR_TRIAL: &str = mark("See it before the day");
+pub const NEW_YEAR_TRIAL_ABOUT: &str = mark("All of New Year's Day, now. Only Orbiters' owners have this switch.");
 
 // What the registry calls the controls that have no label of their own.
 pub const RESET: &str = mark("Back to Orbiters' look");
@@ -101,6 +107,24 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
     let reduced = draft.reduce_motion;
     let orbit = &mut draft.orbit;
     let a = &mut draft.appearance;
+    let owner = cx.snap.new_year_trial;
+    let days = &mut draft.new_year;
+    if owner || cx.snap.new_year().here {
+        card(ui, 7, NEW_YEAR, icons::SPARKLE, tr("A new year begins"), &mut |ui| {
+            if owner {
+                widgets::field(ui, tr(NEW_YEAR_TRIAL), Some(tr(NEW_YEAR_TRIAL_ABOUT)), 48.0, |ui| changed |= widgets::toggle(ui, "new-year-trial", &mut days.trial));
+                widgets::separator(ui);
+            }
+            let about = if reduced { tr("Reduce motion is on in App & updates: there are none.") } else { tr(NEW_YEAR_SHOWN_ABOUT) };
+            widgets::field(ui, tr(NEW_YEAR_SHOWN), Some(about), 48.0, |ui| {
+                let mut on = days.wanted();
+                if widgets::toggle(ui, "new-year", &mut on) {
+                    days.want(on);
+                    changed = true;
+                }
+            });
+        });
+    }
     card(ui, 1, looks::THEME, icons::SPARKLE, tr("How everything in the window is drawn"), &mut |ui| {
         changed |= looks::theme_card(ui, &mut state.looks, a);
         widgets::separator(ui);
@@ -1272,6 +1296,15 @@ pub fn needs_any(s: &crate::state::Snapshot) -> Option<&'static str> {
 /// And of how big it is.
 pub fn needs_style(s: &crate::state::Snapshot) -> Option<&'static str> {
     needs_any(s).or((s.settings.appearance.background_style() == BackgroundStyle::Normal).then_some(mark("Shown with the Pixel art or ASCII style")))
+}
+
+/// What the settings' search says of New Year's Day's switch, and of the one its owners have before.
+pub fn needs_new_year(s: &crate::state::Snapshot) -> Option<&'static str> {
+    (!s.new_year_trial && !s.new_year().here).then_some(mark("Shown on New Year's Day"))
+}
+
+pub fn needs_new_year_trial(s: &crate::state::Snapshot) -> Option<&'static str> {
+    (!s.new_year_trial).then_some(mark("Shown to Orbiters' owners"))
 }
 
 /// What the settings' search says of motion: a background that moves, a scene or a video of one's own.

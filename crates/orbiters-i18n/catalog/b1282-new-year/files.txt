@@ -1,0 +1,4 @@
+# Batch 1282: New Year's Day. Its switches live in pages/appearance.rs and pages/settings_registry.rs, which the settings' own folder covers.
+crates/orbiters-core/src/new_year.rs
+crates/orbiters-desktop/src/controller/new_year.rs
+crates/orbiters-desktop/src/overlay/closing_fireworks.rs

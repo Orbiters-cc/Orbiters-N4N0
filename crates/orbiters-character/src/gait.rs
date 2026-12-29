@@ -300,6 +300,8 @@ pub struct Step {
     pub count: u32,
     /// When it was decided on: its heel does not rise before that.
     pub known: f32,
+    /// One that is sent elsewhere in the air: as big as it still looks. Its heel and its lift change no faster than a leg does.
+    pub(crate) sized: Option<(f32, f32)>,
 }
 
 /// Where a walk has come to.
@@ -360,14 +362,25 @@ struct Rolls {
     heel: f32,
     toes: f32,
 }
-impl Rolls {
-    fn of(s: &Step, g: &Gait, paw: f32) -> Self {
-        let way = s.to.pos - s.from.pos;
+impl Step {
+    /// How far it goes, and how much of that ahead, 1, or back, -1.
+    fn reach(&self) -> (f32, f32) {
+        let way = self.to.pos - self.from.pos;
         let far = way.length();
-        let ahead = s.to.yaw.to_radians();
+        let ahead = self.to.yaw.to_radians();
         let ahead = if far > 1e-4 { way.dot(Vec3::new(ahead.sin(), 0.0, ahead.cos())) / far } else { 0.0 };
         // (Turned on the spot it comes up as in a small step.)
-        let size = clamp01((far + (s.to.yaw - s.from.yaw).abs() * 0.002) / 0.75);
+        (far + (self.to.yaw - self.from.yaw).abs() * 0.002, ahead)
+    }
+    /// The same as it is seen.
+    fn size(&self) -> (f32, f32) {
+        self.sized.unwrap_or_else(|| self.reach())
+    }
+}
+impl Rolls {
+    fn of(s: &Step, g: &Gait, paw: f32) -> Self {
+        let (far, ahead) = s.size();
+        let size = clamp01(far / 0.75);
         let full = smooth(size);
         Self {
             heel: g.heel * (0.3 + 0.7 * full) * (0.75 + 0.25 * ahead.max(0.0)) * size.sqrt(),
@@ -446,8 +459,7 @@ impl Row {
                 + (1.0 - g.runs()) * (1.3 * (x * (1.0 - x)).powi(2) + 0.2 * x * (1.0 - x).powi(3)),
         );
         f.roll = foot.roll;
-        let way = s.to.pos - s.from.pos;
-        let far = way.length() + (s.to.yaw - s.from.yaw).abs() * 0.002;
+        let far = s.size().0;
         let high = g.lift * (0.3 + 0.7 * clamp01(far / 0.9));
         let h = 0.016f32;
         let (r0, r1) = (risen(roll_at(s.up), ctx), risen(roll_at(s.down), ctx));
@@ -459,7 +471,9 @@ impl Row {
         let ankle = line + high * bow * bow;
         let clear = ankle - risen(f.roll, ctx);
         // Never lower than a hand's breadth of nothing above the ground.
-        let least = (0.012 + 0.018 * g.runs()) * smooth(x / (0.07 + 0.13 * g.runs())) * smooth((1.0 - x) / (0.075 + 0.095 * g.runs()));
+        let least = (0.012 + 0.018 * g.runs()) * smooth(x / (0.07 + 0.13 * g.runs())) * smooth((1.0 - x) / (0.075 + 0.095 * g.runs()))
+            // (A short one on a nearly straight leg comes down slowly, or its knee snaps.)
+            * (1.0 - 0.55 * (1.0 - smooth(far / 0.4)) * (1.0 - smooth((1.0 - x) / 0.35)));
         f.pos.y += least + (clear - least) * smooth((clear - least + 0.02) / 0.04);
         // Broad feet go round the one that stands.
         if let Some(other) = self.all().filter(|o| o.foot != k && o.up <= s.up).last().map(|o| o.to).or(Some(self.feet[1 - k])) {
@@ -476,7 +490,7 @@ impl Row {
     /// What the body does at `t`, on top of how it carries itself.
     fn body(&self, ctx: &Ctx, t: f32, g: &Gait, root: &Root, d: &Drive) -> (Pose, f32) {
         let mut all =
-            [Step { foot: 0, up: 0.0, down: 0.0, from: self.feet[0], to: self.feet[0], beat: 0.5, long: 0.0, behind: 0.0, moves: (Vec3::ZERO, 0.0), count: 0, known: f32::MIN }; 6];
+            [Step { foot: 0, up: 0.0, down: 0.0, from: self.feet[0], to: self.feet[0], beat: 0.5, long: 0.0, behind: 0.0, moves: (Vec3::ZERO, 0.0), count: 0, known: f32::MIN, sized: None }; 6];
         let mut n = 0;
         for s in self.all() {
             all[n] = *s;
@@ -632,19 +646,23 @@ impl Row {
         let turned = Quat::from_rotation_y(p.yaw.to_radians()) * Quat::from_rotation_x(p.pitch.to_radians()) * Quat::from_rotation_z(-p.lean.to_radians());
         let (hips, joint) = ctx.hips_and_joint();
         let mut over = [0.0f32; 2];
+        let mut apart = 0.0f32;
         for (k, f) in feet.iter().enumerate() {
             let side = if k == 0 { -1.0 } else { 1.0 };
-            let turn = Quat::from_rotation_x(f.roll.to_radians());
-            let pivot = Vec3::Z * if f.roll >= 0.0 { b.ball } else { -b.heel };
+            let step = self.all().find(|s| s.foot == k && s.up < t && t < s.down);
+            let x = step.map_or(0.0, |s| (t - s.up) / (s.down - s.up));
+            // (A short one is not flung up behind, and its heel is soon down: the hips are ready for that.)
+            let short = step.map_or(0.0, |s| 1.0 - smooth((s.to.pos - s.from.pos).length() / 0.4));
+            let roll = f.roll * (1.0 - short * smooth(x / 0.2));
+            let turn = Quat::from_rotation_x(roll.to_radians());
+            let pivot = Vec3::Z * if roll >= 0.0 { b.ball } else { -b.heel };
             let ankle = own * (f.pos - root.pos) + Quat::from_rotation_y((f.yaw - root.yaw).to_radians()) * (pivot + turn * (Vec3::Y * b.ankle - pivot));
             let hip = pose.hips + hips + turned * ((joint - hips) * Vec3::new(side, 1.0, 1.0)) - Vec3::Y * (EASE + g.crouch);
             let flat = (ankle - hip) * Vec3::new(1.0, 0.0, 1.0);
             let high = ankle.y + ((0.996 * (b.thigh + b.shin)).powi(2) - flat.length_squared()).max(0.04).sqrt();
+            apart = apart.max(flat.length());
             // (In the air it may hang back; about to land it may not.)
-            let air = self.all().find(|s| s.foot == k && s.up < t && t < s.down).map_or(0.0, |s| {
-                let x = (t - s.up) / (s.down - s.up);
-                smooth(x / 0.2) * (1.0 - smooth((x - 0.68) / 0.32))
-            });
+            let air = smooth(x / 0.2) * (1.0 - smooth((x - 0.68) / 0.32)) * (1.0 - short);
             over[k] = hip.y - high - 0.08 * air;
         }
         // (Softly: neither leg takes over from the other at once, nor from none.)
@@ -654,8 +672,8 @@ impl Row {
             *was += (down - *was) * (1.0 - (-dt * 30.0).exp());
             down = *was;
         }
-        // (Standing on straight legs is no fault.)
-        pose.hips.y -= down.min(0.16) * smooth(going * 4.0);
+        // (Standing on straight legs is no fault. A step that is turned round is none at all for a moment, but the feet are far.)
+        pose.hips.y -= down.min(0.16) * smooth(going * 4.0).max(smooth((apart - 0.15) / 0.2));
         Walked { root, feet, pose, going }
     }
 }
@@ -787,6 +805,7 @@ pub fn walk(ctx: &Ctx, t: f32, start: f32, steps: u32, left: bool, gait: &Gait, 
                 moves: (Vec3::ZERO, 0.0),
                 count: i,
                 known: f32::MIN,
+                sized: None,
             };
             leaves(ctx, &mut s, g, if i > 0 { strike(i - 1) } else { f32::MIN }, |t| path(t).pos);
             row.steps[slot] = Some(s);
@@ -902,6 +921,8 @@ pub struct Walker {
     lowered: f32,
     /// The foot to set off with, where the other one cannot: they are crossed.
     pub(crate) rather: Option<usize>,
+    /// The foot to put down anew where it stands, though nothing is wrong with its place.
+    pub(crate) again: Option<usize>,
 }
 
 /// How far the body may be from over its feet and still come back without a step: ahead, behind, aside.
@@ -929,6 +950,7 @@ impl Walker {
             leans: Spring::default(),
             lowered: 0.0,
             rather: None,
+            again: None,
         }
     }
 
@@ -1159,13 +1181,14 @@ impl Walker {
                 }
             }
             let Some(s) = self.steps[i] else { continue };
+            let was = s.size();
             // One that still stands leaves sooner when the body has got faster than it was foreseen.
             let mut s = s;
             if s.up > t + 0.03 {
                 let landed = self.steps[..i].iter().flatten().last().map_or(f32::MIN, |o| o.down);
                 let up = s.up;
                 leaves(ctx, &mut s, &g, landed.max(t), |at| self.foreseen(goal, (at - t).max(0.01)).pos);
-                s.up = s.up.max(up - 0.02).max(t + 0.01);
+                s.up = s.up.max(up - 0.015).max(t + 0.01);
             }
             // (A leg has weight: neither its place nor its speed jumps.)
             const QUICK: f32 = 20.0;
@@ -1174,6 +1197,11 @@ impl Walker {
             yaw.toward(s.to.yaw + (want.yaw - s.to.yaw) * ease, QUICK, 1.0, dt);
             (s.to.pos, s.to.yaw, s.moves) = (at.x, yaw.x, (at.v, yaw.v));
             s.long = apart(&other, &s.to);
+            if s.up <= t {
+                let (is, will) = (was, s.reach());
+                let k = 1.0 - (-dt * 9.0).exp();
+                s.sized = Some((is.0 + (will.0 - is.0) * k, is.1 + (will.1 - is.1) * k));
+            }
             self.steps[i] = Some(s);
             // The one after it starts from there.
             let to = self.steps[i].map(|s| s.to);
@@ -1207,6 +1235,7 @@ impl Walker {
             let errs = [0, 1].map(|k| self.wrong(ctx, k, &b));
             let foot = match &live {
                 Some(l) => 1 - l.foot,
+                None if self.again.is_some() && falls <= 1.0 && errs[0].max(errs[1]) < 1.0 => self.again.unwrap_or(0),
                 None if self.rather.is_some_and(|k| falls > 1.0 || errs[k].max(errs[1 - k]) >= 1.0) => self.rather.unwrap_or(0),
                 None => {
                     // Pushed or going aside, the foot on that side; else the one that is more wrong, a turn's own side first.
@@ -1215,7 +1244,7 @@ impl Walker {
                 }
             };
             let need = if steps_on { 0.55 } else { 1.0 };
-            if errs[foot] < need && !(live.is_none() && (falls > 1.0 || self.rather.is_some())) {
+            if errs[foot] < need && !(live.is_none() && (falls > 1.0 || self.rather.is_some() || self.again.is_some())) {
                 // (The other one may still be behind.)
                 if live.is_none() || errs[1 - foot] < 1.0 {
                     return;
@@ -1223,11 +1252,11 @@ impl Walker {
             }
             let to = self.lands_at(ctx, foot, &b, &g, beat, &self.placed(1 - foot), self.count == 0);
             let mut step =
-                Step { foot, up, down, from: self.placed(foot), to, beat, long: apart(&self.placed(1 - foot), &to), behind: 0.0, moves: (Vec3::ZERO, 0.0), count: self.count, known: t };
+                Step { foot, up, down, from: self.placed(foot), to, beat, long: apart(&self.placed(1 - foot), &to), behind: 0.0, moves: (Vec3::ZERO, 0.0), count: self.count, known: t, sized: None };
             leaves(ctx, &mut step, &g, live.map_or(f32::MIN, |l| l.down).max(t - 0.05 * beat + 0.02), |at| self.foreseen(goal, (at - t).max(0.01)).pos);
             let Some(slot) = self.steps.iter().position(Option::is_none) else { return };
             self.steps[slot] = Some(step);
-            self.rather = None;
+            (self.rather, self.again) = (None, None);
             self.count += 1;
         }
     }

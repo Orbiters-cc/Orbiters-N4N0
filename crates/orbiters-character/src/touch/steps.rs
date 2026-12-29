@@ -122,6 +122,10 @@ impl Steps {
             let at = [0, 1].map(|k| back * (feet[k].pos - root.pos));
             let crossed = w.walker.is_idle() && firm[0] && firm[1] && at[1].x - at[0].x < 0.4 * (w.rest[1].pos.x - w.rest[0].pos.x);
             w.walker.rather = crossed.then(|| usize::from(at[1].z > at[0].z));
+            // Let go in the middle of a step, a foot may stand beside its place, and nothing calls it from there: it takes another step.
+            let settled = comes_home && w.walker.is_idle() && firm[0] && firm[1] && self.push.is_none();
+            let left = |k: &usize| w.plain[*k] > 0.02 || self.off[*k].0.length() > 2e-3 || self.off[*k].1.abs() > 0.5;
+            w.walker.again = [0, 1].into_iter().filter(|_| settled).find(left);
             if let Some((by, p)) = &mut self.push {
                 match p.step(dt) {
                     Some(share) => w.walker.pushed(*by, share),
@@ -146,7 +150,9 @@ impl Steps {
                     let near = if comes_home { 1.0 - smooth(miss.0.length() / 0.055 + miss.1.abs() / 17.0 - 2.0) } else { 0.0 };
                     // (Told to go home in the middle of a step it changes its mind no faster than a leg does.)
                     let mut mind = w.on[k].filter(|o| o.0 == count).map_or(Spring { x: near, v: 0.0 }, |o| o.3);
-                    mind.toward(near, 16.0, 1.0, dt);
+                    // (And no more when it is about to land: it would come down sliding. Another step takes it home from there.)
+                    let still = 1.0 - smooth((x - 0.45) / 0.35);
+                    mind.toward(mind.x + (near - mind.x) * still, 16.0, 1.0, dt);
                     let ends = (plain.0.lerp(miss.0, mind.x), plain.1 + (miss.1 - plain.1) * mind.x, 1.0 - mind.x);
                     w.on[k] = Some((count, began, ends, mind));
                     let x = smooth(x);

@@ -1,14 +1,15 @@
 //! A hand on it: whatever it does and wherever it is taken, no foot slides, nothing jumps, and it goes back to what it did.
 use glam::Vec3;
-use orbiters_character::acts::ACTS;
-use orbiters_character::frame::Upheld;
+use orbiters_character::acts::{ACTS, Act, Brings, Still};
+use orbiters_character::ctx::Ctx;
+use orbiters_character::frame::{Frame, Upheld};
 use orbiters_character::check::{Hands, touched};
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::mesh::Model;
 use orbiters_character::player::Player;
 use orbiters_character::rig::{Part, Rig};
 use orbiters_character::touch::{Spot, common};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 fn player(b: Build) -> Player {
     let c = character(b);
@@ -151,4 +152,60 @@ fn holds(name: &str, build: Build) {
 fn what_holds_it_stays_under_it() {
     holds("human", Build::HUMAN);
     holds("digitigrade", Build::DIGITIGRADE);
+}
+
+/// Feet that never leave the ground: one crossed before the other, wide and turned out, on the toes of one.
+fn planted(t: f32, ctx: &Ctx, by: [(Vec3, f32); 2], tips: f32) -> Frame {
+    let mut f = Frame::new(ctx);
+    for (foot, (at, yaw)) in f.feet.iter_mut().zip(by) {
+        foot.pos += at;
+        foot.yaw += yaw;
+    }
+    f.feet[1].roll += tips;
+    f.pose.hips.x += 0.05 + 0.01 * (t * 1.5).sin();
+    f
+}
+fn act(id: &'static str, idle: fn(f32, &Ctx) -> Frame) -> Act {
+    let still = Still { at: 0.0, x: 0.0, low: 0.0, high: 2.0 };
+    Act { id, intro_len: 0.5, idle_len: 8.0, echo: 0.0, crossfade: 0.0, brings: Brings::Nothing, still, intro: idle, idle }
+}
+static PLANTED: LazyLock<[Act; 4]> = LazyLock::new(|| {
+    [
+        act("crossed", |t, c| planted(t, c, [(Vec3::ZERO, 0.0), (Vec3::new(-0.13, 0.0, 0.10), 8.0)], 0.0)),
+        act("wide", |t, c| planted(t, c, [(Vec3::new(-0.10, 0.0, 0.03), -14.0), (Vec3::new(0.10, 0.0, -0.05), 16.0)], 0.0)),
+        act("one ahead", |t, c| planted(t, c, [(Vec3::new(0.02, 0.0, -0.09), -5.0), (Vec3::new(0.0, 0.0, 0.10), 12.0)], 12.0)),
+        act("close", |t, c| planted(t, c, [(Vec3::new(0.02, 0.0, 0.0), 0.0), (Vec3::new(-0.02, 0.0, 0.0), 0.0)], 0.0)),
+    ]
+});
+
+/// Let go in the middle of a step, it still ends in its own stance, though the animation never lifts a foot to help.
+#[test]
+fn a_foot_that_never_leaves_the_ground_finds_home_too() {
+    let v = Vec3::new;
+    let pulls = [(Spot::Head, v(0.3, -0.15, 0.1)), (Spot::HandR, v(0.75, 0.1, 0.5)), (Spot::HandL, v(-0.6, 0.0, -0.3)), (Spot::Tail, v(-0.5, 0.1, -0.5)), (Spot::Chest, v(0.0, 0.0, 0.6))];
+    let found: Vec<String> = std::thread::scope(|s| {
+        let all: Vec<_> = PLANTED
+            .iter()
+            .flat_map(|act| [Build::HUMAN, Build::DIGITIGRADE, Build::SMALL].map(|b| (act, b)))
+            .map(|(act, build)| {
+                s.spawn(move || {
+                    let (mut p, mut found) = (player(build), vec![]);
+                    let mut q = p.again();
+                    for (spot, by) in pulls {
+                        for held in [0.3, 0.5, 0.7, 0.8, 0.9, 1.1, 1.4] {
+                            p.touch.seed((held * 10.0) as u32);
+                            let f = touched(&mut p, &mut q, act, 2.0, Hands::Pull(spot, by, held));
+                            // (Seconds after it was let go; what it has to say about it is among them.)
+                            if !(f.back < 9.0) || f.slides.0 > SLIDE || f.jolt.0 > JOLT {
+                                found.push(format!("{} {spot:?} {held}: back {:.1}, far {:.3}, slides {:.3}, {:?} jolts {:.2} at {:.2} {:?}", act.id, f.back, f.far, f.slides.0, f.jolt.2, f.jolt.0, f.jolt.1, f.reactions));
+                            }
+                        }
+                    }
+                    found
+                })
+            })
+            .collect();
+        all.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    assert!(found.is_empty(), "{} found\n{}", found.len(), found.join("\n"));
 }

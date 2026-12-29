@@ -108,18 +108,27 @@ fn fs_main(in: Full) -> @location(0) vec4f {
   // Mist is paler and greyer than what is behind it.
   let misted = min(mix(fogged, vec3f(grey), 0.18) * 0.92 + 0.02 * u.cover.z, vec3f(u.cover.z));
   var col = misted;
+  // Fireworks are bright enough to be seen through the mist.
+  let burst = fired(uv);
+  var fire = mix(0.45, 0.85, clear) * burst;
+  col = mix(col, seen(uv), 0.45 * burst);
   if (clear > 0.0) {
     col = mix(col, seen(uv), 0.85 * clear);
   }
   if (drop.there > 0.0) {
     let r2 = min(dot(drop.at, drop.at), 1.0);
     let lens = drop.at * (0.05 + 0.13 * r2);
-    var inside = seen(clamp(uv - lens * vec2f(1.0 / shape, 1.0), vec2f(0.0), vec2f(1.0)));
+    let through = clamp(uv - lens * vec2f(1.0 / shape, 1.0), vec2f(0.0), vec2f(1.0));
+    fire = mix(fire, fired(through), drop.there);
+    var inside = seen(through);
     // Dark at its upper edge, lit at its lower one, and a glint.
     inside *= 0.72 + 0.40 * smoothstep(-0.9, 0.9, drop.at.y) - 0.35 * smoothstep(0.65, 1.0, r2) * step(drop.at.y, 0.2);
     let glint = smoothstep(0.30, 0.08, length(drop.at - vec2f(-0.34, -0.42)));
     inside = inside + (0.10 + 0.45 * grey) * glint;
-    col = mix(col, min(inside, vec3f(u.cover.z)), drop.there);
+    col = mix(col, min(inside, vec3f(max(u.cover.z, fire))), drop.there);
+  }
+  if (u.cell.w > 0.5) {
+    return vec4f(clamp(col, vec3f(0.0), vec3f(1.0)), min(max(fire, 1.6 * textureSampleLevel(mist, linear_clamp, uv, 0.0).a), 1.0));
   }
   return vec4f(clamp(col, vec3f(0.0), vec3f(1.0)), 1.0);
 }

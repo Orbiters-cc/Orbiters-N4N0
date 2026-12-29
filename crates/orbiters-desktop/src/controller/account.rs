@@ -245,6 +245,7 @@ impl Controller {
             due = sooner(due, rt.refused.map(|(at, n)| until(Some(at), refused_recheck(n))));
         }
         due = sooner(due, self.assistant_access_wait());
+        due = sooner(due, self.new_year_wait());
         // (Never in a row: one due but still being asked is looked at again at the old pace.)
         due.map(|due| due.max(LOOK_APART))
     }
@@ -319,6 +320,7 @@ impl Controller {
             self.read_account(server, modified, !changed && refused_due);
         }
         self.assistant_access_refresh();
+        self.new_year_refresh();
     }
 
     /// What the account's file says at launch, before the account thread installed it.

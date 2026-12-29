@@ -90,13 +90,18 @@ fn snorm(v: Vec3, w: f32) -> [i16; 4] {
 impl Model {
     /// `floor` is how high the soles are above the avatar's own origin, metres.
     pub fn new(c: &Character, s: &Skeleton, faces: &Faces, floor: f32) -> Result<Self, Missing> {
+        Self::but(c, s, faces, floor, &[])
+    }
+
+    /// The same with nothing of the meshes that are `true` in `without`.
+    pub fn but(c: &Character, s: &Skeleton, faces: &Faces, floor: f32, without: &[bool]) -> Result<Self, Missing> {
         let mut out = Self::default();
         let mut used: HashMap<ShapeAt, Vec<(u32, Vec3, Vec3)>> = faces.used().map(|s| (s, vec![])).collect();
         let needed = faces.needed(c);
         for (k, mesh) in c.meshes.iter().enumerate() {
             let first = out.vertices.len() as u32;
             let base = out.binds.len();
-            if mesh.positions.is_empty() || mesh.skin_bones.is_empty() || base + mesh.skin_bones.len() > usize::from(u16::MAX) {
+            if without.get(k) == Some(&true) || mesh.positions.is_empty() || mesh.skin_bones.is_empty() || base + mesh.skin_bones.len() > usize::from(u16::MAX) {
                 continue;
             }
             // The mesh as the bone that holds most of it shows it: standing, in metres, whatever its file has.
@@ -167,5 +172,26 @@ impl Model {
         out.pieces.sort_by_key(|p| c.materials[p.material].alpha == Alpha::Blend);
         out.morphs.shapes = used;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::made_up::{Build, character};
+    use crate::rig::Rig;
+
+    /// Nothing of a mesh that is off is made, and the others keep their numbers.
+    #[test]
+    fn a_mesh_that_is_off_is_left_out() {
+        let mut c = character(Build::HUMAN);
+        let twice = c.meshes[0].clone();
+        c.meshes.insert(0, twice);
+        let (rig, s) = Rig::new(&c).unwrap();
+        let all = Model::new(&c, &s, &rig.faces, rig.floor).unwrap();
+        let some = Model::but(&c, &s, &rig.faces, rig.floor, &[true]).unwrap();
+        assert_eq!(all.vertices.len() - some.vertices.len(), c.meshes[0].positions.len());
+        assert_eq!(all.indices.len() - some.indices.len(), c.meshes[0].indices.len());
+        assert!(some.pieces.iter().all(|p| p.mesh > 0) && all.pieces.iter().any(|p| p.mesh == 0));
     }
 }

@@ -35,6 +35,27 @@ const ECHOES: usize = 4;
 const THINGS: usize = 64;
 /// No picture is larger than this on the card: an avatar on Home is about a thousand pixels tall.
 pub const LARGEST_PICTURE: u32 = 1024;
+/// How much of an avatar is made for the card.
+#[derive(Clone, Copy, Debug)]
+pub struct Made<'a> {
+    /// The longest side of its coloured pictures, and of the others: how it shines, its small bumps.
+    pub largest: [u32; 2],
+    /// Its meshes that will not be shown: nothing of those is made. (It is measured with them all the same.)
+    pub without: &'a [bool],
+}
+impl Default for Made<'_> {
+    fn default() -> Self {
+        Self { largest: [LARGEST_PICTURE; 2], without: &[] }
+    }
+}
+impl Made<'_> {
+    /// The materials that something of it shows.
+    fn used<'c>(&'c self, c: &'c Character) -> impl Iterator<Item = &'c Material> {
+        let without: &'c [bool] = self.without;
+        let shown = c.meshes.iter().enumerate().filter(move |(k, _)| without.get(*k) != Some(&true));
+        shown.flat_map(|(_, m)| &m.submeshes).filter(|s| s.count >= 3).filter_map(move |s| c.materials.get(s.material))
+    }
+}
 /// How strongly what is brighter than white glows.
 const GLOW: f32 = 0.13;
 /// How open each place is: one number.
@@ -684,15 +705,17 @@ fn target(d: &wgpu::Device, label: &str, [w, h]: [u32; 2], samples: u32, format:
     })
 }
 
-/// A picture's pixels, no side longer than [`LARGEST_PICTURE`].
-fn decoded(data: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
-    if let Some(both) = crate::packed::pictures::pixels(data) {
-        return both.ok();
-    }
-    let img = image::load_from_memory(data).ok()?.into_rgba8();
-    let (mut w, mut h) = img.dimensions();
-    let mut pixels = img.into_raw();
-    while w.max(h) > LARGEST_PICTURE {
+/// A picture's pixels, no side longer than `largest`.
+fn decoded(data: &[u8], largest: u32) -> Option<(Vec<u8>, (u32, u32))> {
+    let (mut pixels, (mut w, mut h)) = match crate::packed::pictures::pixels(data) {
+        Some(both) => both.ok()?,
+        None => {
+            let img = image::load_from_memory(data).ok()?.into_rgba8();
+            let size = img.dimensions();
+            (img.into_raw(), size)
+        }
+    };
+    while w.max(h) > largest.max(1) {
         (pixels, w, h) = pictures::half_size(&pixels, w, h);
     }
     (w > 0 && h > 0).then_some((pixels, (w, h)))
@@ -730,10 +753,9 @@ fn material_uniform(m: &Material, has: [bool; 4]) -> [f32; 28] {
 }
 
 /// The pictures some material of it shows, on the graphics card.
-fn sent(d: &wgpu::Device, q: &wgpu::Queue, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Vec<Option<wgpu::TextureView>> {
+fn sent(d: &wgpu::Device, q: &wgpu::Queue, c: &Character, made: &Made, stop: &(dyn Fn() -> bool + Sync)) -> Vec<Option<wgpu::TextureView>> {
     let pictures: Vec<Mutex<Option<wgpu::TextureView>>> = c.pictures.iter().map(|_| Mutex::default()).collect();
-    let used = c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
-    let mut wanted: Vec<usize> = used.flat_map(|m| [m.picture, m.normal_picture, m.surface_picture, m.emission_picture]).flatten().filter(|i| *i < c.pictures.len()).collect();
+    let mut wanted: Vec<usize> = made.used(c).flat_map(|m| [m.picture, m.normal_picture, m.surface_picture, m.emission_picture]).flatten().filter(|i| *i < c.pictures.len()).collect();
     wanted.sort_unstable();
     wanted.dedup();
     // The largest first, so that none is waited for at the end.
@@ -745,11 +767,11 @@ fn sent(d: &wgpu::Device, q: &wgpu::Queue, c: &Character, stop: &(dyn Fn() -> bo
         let p = &c.pictures[wanted[i]];
         let format = if p.linear { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
         let t = takes("  a picture decoded");
-        let pixels = decoded(&p.data);
+        let pixels = decoded(&p.data, made.largest[usize::from(p.linear)]);
         drop(t);
         let _t = takes("  a picture made smaller and sent");
-        let made = pixels.map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
-        *pictures[wanted[i]].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made;
+        let sent = pixels.map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
+        *pictures[wanted[i]].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = sent;
     });
     pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect()
 }
@@ -763,7 +785,7 @@ pub struct Clothes {
 impl Clothes {
     /// Takes a while, as [`Stage::new`] does; `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: &Pipes, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Option<Self> {
-        let pictures = sent(d, q, c, stop);
+        let pictures = sent(d, q, c, &Made::default(), stop);
         (!stop()).then(|| Self::of(d, q, pipes, c, &pictures))
     }
 
@@ -783,21 +805,25 @@ impl Clothes {
 impl Stage {
     /// The avatar's buffers and pictures, and what plays it. Takes a while: on a worker. `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
+        Self::made(d, q, pipes, c, &Made::default(), stop)
+    }
+
+    /// The same with less of it.
+    pub fn made(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, made: &Made, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
         use wgpu::BufferUsages as U;
         // What its materials ask for: their pictures and the pipelines are made while its corners are.
-        let used = || c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
         let mut culls = [false; 3];
-        used().for_each(|m| culls[cull_at(m.cull)] = true);
+        made.used(c).for_each(|m| culls[cull_at(m.cull)] = true);
         let t = takes("stage: corners, pictures and pipelines");
-        let made = std::thread::scope(|s| {
+        let all = std::thread::scope(|s| {
             s.spawn(|| {
                 let _t = takes("  pipelines");
                 pipes.ready(d, culls)
             });
-            let pictures = s.spawn(|| sent(d, q, c, stop));
+            let pictures = s.spawn(|| sent(d, q, c, made, stop));
             let _t = takes("  rig and corners");
             let (rig, skeleton) = Rig::new(c)?;
-            let model = Model::new(c, &skeleton, &rig.faces, rig.floor)?;
+            let model = Model::but(c, &skeleton, &rig.faces, rig.floor, made.without)?;
             drop(_t);
             let body = {
                 let _t = takes("  what cloth lies on");
@@ -805,7 +831,7 @@ impl Stage {
             };
             Ok::<_, Missing>((rig, skeleton, model, body, pictures.join().unwrap_or_default()))
         });
-        let (rig, skeleton, model, body, pictures) = made?;
+        let (rig, skeleton, model, body, pictures) = all?;
         if stop() {
             return Ok(None);
         }
@@ -1554,6 +1580,16 @@ fn torus(bend: f32) -> Solids {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Halved until it is no longer than asked; one that is small enough stays as it is.
+    #[test]
+    fn a_picture_is_no_larger_than_asked() {
+        let mut png = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(64, 16, image::Rgba([10, 200, 30, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let size = |largest| decoded(png.get_ref(), largest).map(|(pixels, size)| (pixels.len(), size));
+        assert_eq!(size(64), Some((64 * 16 * 4, (64, 16))));
+        assert_eq!(size(20), Some((16 * 4 * 4, (16, 4))));
+    }
 
     /// Without holes and with nothing of the body gone, a piece is drawn by what never leaves a pixel out; everything else as before.
     #[test]

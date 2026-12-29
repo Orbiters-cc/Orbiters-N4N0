@@ -5,7 +5,8 @@ struct Finish {
   // What of the picture shows ("cover"): the share of its width and height; the most a channel may be; how many characters
   // or steps there are.
   cover: vec4f,
-  // Size of a cell in window heights, across and down; the colours of the palette (0: the picture keeps its own); unused.
+  // Size of a cell in window heights, across and down; the colours of the palette (0: the picture keeps its own); 1 when
+  // there may be fireworks in the picture: its alpha is how much of a pixel is theirs.
   cell: vec4f,
   a: vec4f,
   b: vec4f,
@@ -22,6 +23,17 @@ struct Finish {
 // The picture at `uv` of the window (y down), over the gradient every background lies on.
 fn seen(uv: vec2f) -> vec3f {
   let s = textureSampleLevel(picture, linear_clamp, 0.5 + (uv - 0.5) * u.cover.xy, 0.0);
+  if (u.cell.w > 0.5) {
+    return s.rgb;
+  }
   let ground = mix(mix(u.a.rgb, u.b.rgb, 0.35), u.a.rgb, clamp(uv.y, 0.0, 1.0));
   return s.rgb + ground * (1.0 - s.a);
+}
+
+// How much of the picture at `uv` is fireworks.
+fn fired(uv: vec2f) -> f32 {
+  if (u.cell.w < 0.5) {
+    return 0.0;
+  }
+  return textureSampleLevel(picture, linear_clamp, 0.5 + (uv - 0.5) * u.cover.xy, 0.0).a;
 }

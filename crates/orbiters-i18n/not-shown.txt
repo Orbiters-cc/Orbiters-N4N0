@@ -279,3 +279,7 @@ crates/orbiters-character
 crates/orbiters-desktop/src/bench/character.rs
 # Tests of turned cards, in a file of their own.
 crates/orbiters-ui/src/turn_tests.rs
+# The avatar on the desktop: what it is doing, by name, for the films of it; its errors go to the log (`service/buddy.rs`).
+crates/orbiters-buddy
+# Batch 1282: the fireworks engine, GPU labels and what is wrong with a variant (the log, and the sandbox they are made in).
+crates/orbiters-fireworks

@@ -42,6 +42,70 @@ impl OrbitNeeds {
     }
 }
 
+/// Where the worn avatar is that may go out on the desktop (`crate::buddy`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuddyStage {
+    /// At home, or not read yet.
+    #[default]
+    In,
+    /// Its process has everything of it: it can come out.
+    Ready,
+    Out,
+    /// It stands in Home's place, still in its own window: Home can have it.
+    Landed,
+}
+
+/// Home's place for it, on the desktop, in its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuddyDoor {
+    /// Under its feet.
+    pub at: [f32; 2],
+    /// How tall it stands there, to the top of its head.
+    pub tall: f32,
+    /// The process whose window that is.
+    pub process: u32,
+}
+
+/// The avatar on the desktop, and Home's place for it, for the one to find the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuddyStatus {
+    pub stage: BuddyStage,
+    /// None while Home is not to be seen.
+    pub door: Option<BuddyDoor>,
+    /// Home lets it go; and shows it down in its crouch until it is to be seen out there.
+    pub left: bool,
+    /// So many seconds it waited there for that.
+    pub waited: Option<f32>,
+    /// Home shows it again: its own window goes.
+    pub taken: bool,
+    /// Nobody sent it out yet, but somebody may in a moment: its process gets everything ready.
+    #[serde(default)]
+    pub ahead: bool,
+    /// It came home by itself, as something of its process went wrong: said on Home until it goes out again.
+    pub fell: bool,
+}
+
+/// What its process and Home say of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuddyWord {
+    Ready,
+    Out,
+    Landed,
+    /// It is home, or there is none to be out: its process ends.
+    Home,
+    /// It cannot go on; its log says why.
+    Failed,
+    Door { at: Option<BuddyDoor> },
+    /// The mouse is by what sends it out.
+    Near,
+    /// Home lets it go; with how long it waited, where it stands there, down in its crouch.
+    Leaves { waited: Option<f32> },
+    /// Home shows it again.
+    Taken,
+}
+
 /// What the panels around VRChat's menus can do now: for Settings to tell the person.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrbitStatus {
@@ -1058,9 +1122,15 @@ pub struct Snapshot {
     /// The experimental add-on, the app's add-on (`crate::addon`): only filled in for an account the server says has it.
     #[serde(default)]
     pub bridge: crate::addon::shown::Status,
+    /// Orbiters says the member signed in may have New Year's Day before its date (`controller/new_year.rs`).
+    #[serde(default)]
+    pub new_year_trial: bool,
     /// What the person allowed the add-on, what it asks them, and what it did with it.
     #[serde(default)]
     pub addon_consent: crate::addon::shown::Consent,
+    /// The avatar out on the desktop.
+    #[serde(default)]
+    pub buddy: BuddyStatus,
     /// What the panels around VRChat's menus last said of themselves.
     #[serde(default)]
     pub orbit: Slice<OrbitStatus>,
@@ -1482,13 +1552,18 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, feedback, projects_changed, listings_changed, window_rest, avatar_gun, avatar_build, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
+    plain: [smoothing_revision, new_year_trial, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, feedback, projects_changed, listings_changed, window_rest, avatar_gun, avatar_build, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked, buddy],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, friends_coming, friend_bios, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
 });
 
 impl Snapshot {
+    /// What there is of New Year's Day now.
+    pub fn new_year(&self) -> orbiters_core::new_year::State {
+        orbiters_core::new_year::State::now(&self.settings, self.new_year_trial)
+    }
+
     /// The VRChat account whose friends are on show: the list's, or while its first read goes on, the one whose friends come.
     pub fn friends_account(&self) -> Option<&str> {
         match &self.launcher.source {
@@ -1585,6 +1660,7 @@ impl Snapshot {
     pub fn with(settings: Slice<Settings>) -> Self {
         Self {
             smoothing_revision: 0,
+            buddy: Default::default(),
             orbit: Default::default(),
             translate: Default::default(),
             booster: Default::default(),
@@ -1688,6 +1764,7 @@ impl Snapshot {
             cleanup: None,
             vr_audio: Default::default(),
             bridge: Default::default(),
+            new_year_trial: false,
             addon_consent: Default::default(),
         }
     }

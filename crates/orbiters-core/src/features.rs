@@ -16,6 +16,9 @@ pub const N4N0_CALLS: &str = "n4n0-calls";
 /// starting somewhere (its intents of risk class b). Without it those are not offered to it, are refused when asked for, and the
 /// page where the person does it opens instead. Off for everyone until an administrator switches an account on (owners pass).
 pub const N4N0_ASSISTANT_ACTIONS: &str = "n4n0-assistant-actions";
+/// New Year's Day before its date (`crate::new_year`). As [`VRCHAT_BRIDGE`], no rule names it on the server: owners pass, everybody else is
+/// refused.
+pub const NEW_YEAR_TRIAL: &str = "n4n0-new-year";
 pub const REFRESH: Duration = Duration::from_secs(3 * 60 * 60);
 #[derive(Deserialize)]
 struct Reply {

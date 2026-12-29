@@ -76,7 +76,9 @@ mod b1260_people;
 mod b1260_avatar;
 mod b1260_wear;
 mod b1261_logo;
+mod b1284_desktop;
 mod b1264_worn;
+mod b1282_new_year;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -3806,7 +3808,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1260_wear::append(&mut scenarios);
     // Batch 1261: the N4N0 mark's animations.
     b1261_logo::append(&mut scenarios);
+    b1284_desktop::append(&mut scenarios);
     b1264_worn::append(&mut scenarios);
+    b1282_new_year::append(&mut scenarios);
+    b1282_new_year::over_any(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4039,7 +4044,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(scale), focused: Some(true), ..Default::default() });
         // A scene that shows a tooltip (`-tooltip`): the pointer comes once and stays still, as a hand on a mouse does; sent
         // again each frame, egui takes it for a move and never opens the tooltip.
-        let there = b1260_avatar::pointer(&ctx, &mut app, sc.name).or_else(|| b1261_logo::pointer(&ctx, sc.name, f)).or(sc.pointer);
+        let there = b1260_avatar::pointer(&ctx, &mut app, sc.name).or_else(|| b1261_logo::pointer(&ctx, sc.name, f)).or_else(|| b1284_desktop::pointer(&ctx, sc.name)).or(sc.pointer);
         if let Some(p) = there.filter(|_| f == 0 || !sc.name.ends_with("-tooltip")) {
             input.events.push(Event::PointerMoved(p));
         }
@@ -4174,6 +4179,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
         b1252_home::wait(&ctx, &mut app, sc.name, f);
         b1260_avatar::stage(&ctx, &mut app, sc.name, f);
+        b1284_desktop::stage(&ctx, &mut app, sc.name, f);
         b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
@@ -4201,6 +4207,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);
         b1246_downloads::stage(&mut app, sc.name, f, t);
+        b1282_new_year::stage(&mut app, sc.name, f, t);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.
         if let Some(p) = release.take() {
             input.events.push(Event::PointerButton { pos: p, button: release_button, pressed: false, modifiers: egui::Modifiers::NONE });

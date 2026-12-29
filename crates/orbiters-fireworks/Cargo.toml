@@ -1,0 +1,11 @@
+[package]
+name = "orbiters-fireworks"
+description = "The New Year fireworks of Orbiters - N4N0: what a menu in the headset closes with on that day, and what rises over the window's background."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { workspace = true }
+# The version egui-wgpu draws with: its device is the one the fireworks are drawn on.
+wgpu = { version = "30.0.1", default-features = false, features = ["wgsl"] }

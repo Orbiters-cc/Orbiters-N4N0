@@ -12,6 +12,7 @@ pub mod ahead;
 pub mod beside;
 mod choice;
 mod early;
+pub mod out;
 pub mod elsewhere;
 pub mod kept;
 pub mod own;
@@ -396,6 +397,8 @@ pub struct Host {
     crowded: Option<Instant>,
     /// The animation it plays, once one was given to it.
     playing: Option<String>,
+    /// Out on the desktop, or not.
+    out: out::Out,
     /// Drawn with shapes in the character's place (the screenshot review).
     stand_in: Option<fn(&egui::Painter, Lane)>,
     wait: wait::Wait,
@@ -449,10 +452,20 @@ pub fn opening(settings: &HomeSettings, chance: u64) -> &'static str {
     ANIMATIONS[at].id
 }
 
+/// The avatar Home shows, for the process that takes it out on the desktop.
+pub fn on_home(snap: &Snapshot) -> Option<&str> {
+    wanted(snap)
+}
+
 /// The avatar whose character Home shows: the one worn, unless it is switched off or drawn plainly (Optimized).
 fn wanted(snap: &Snapshot) -> Option<&str> {
     if !snap.settings.home.character || snap.settings.orbit.rendering.is_optimized() {
         return None;
+    }
+    // (The one of [`from_file`] is worn by nobody, and goes out on the desktop all the same.)
+    static BY_FILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *BY_FILE.get_or_init(|| orbiters_home::developer_switches() && std::env::var_os("ORBITERS_SHOW_CHARACTER").is_some()) {
+        return Some("avtr_00000000-0000-0000-0000-000000000000");
     }
     crate::parts::public_avatars::worn_now(snap).filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id))
 }

@@ -11,6 +11,8 @@ use crate::gpu::Handles;
 use crate::screen_rate::Beat;
 use eframe::egui_wgpu::wgpu;
 use egui::{pos2, vec2, Context, CursorIcon, Id, Rect, Sense, TextureId, Ui};
+use orbiters_buddy::draw::{daylight, lit};
+use orbiters_buddy::moves;
 use orbiters_character::acts::{Act, ACTS};
 use orbiters_character::extras::{Extras, Ready};
 use orbiters_character::format::Character;
@@ -254,6 +256,8 @@ pub struct View {
     /// The avatar's meshes that are switched off, and the one pointed at.
     hidden: Vec<bool>,
     pointed: Option<usize>,
+    /// It is told what to do, on its way out of the page or back.
+    told: Option<Told>,
 }
 
 impl Default for View {
@@ -283,6 +287,7 @@ impl Default for View {
             beside: Beside::default(),
             hidden: vec![],
             pointed: None,
+            told: None,
         }
     }
 }
@@ -488,6 +493,53 @@ impl View {
         self.came
     }
 
+    /// It may go out, and that takes a moment yet: it shows at once that it heard.
+    pub fn gets_ready(&mut self) {
+        self.tell(What::Waits);
+    }
+
+    /// Down in its crouch for the jump out of the page: the desktop has it from there.
+    pub fn leaves(&mut self) {
+        self.tell(What::Crouches);
+    }
+
+    /// It is down, and waits there. (Where nothing moves, at once.)
+    pub fn is_down(&self) -> bool {
+        self.made.as_ref().is_none_or(|m| m.posed) || self.told.as_ref().is_some_and(|t| t.what == What::Crouches && t.t >= moves::DOWN_AT - 0.04)
+    }
+
+    /// How long it waited before it was let go, seconds.
+    pub fn waited(&self) -> f32 {
+        self.told.as_ref().map_or(0.0, |t| t.waited)
+    }
+
+    /// It is back: it stands as it does out there, in the same light, until that one is gone.
+    pub fn arrives(&mut self) {
+        if self.told.as_ref().is_none_or(|t| t.what != What::Arrives) {
+            self.told = Some(Told { what: What::Arrives, t: 0.0, waited: 0.0, most: 1.0, lit: 1.0 });
+        }
+    }
+
+    /// It does as it likes on the page, from wherever it was.
+    pub fn stays(&mut self) {
+        if let Some(t) = &mut self.told {
+            t.what = t.what.done();
+        }
+    }
+
+    /// Nothing of its way out is left: it is gone.
+    pub fn went(&mut self) {
+        self.told = None;
+    }
+
+    fn tell(&mut self, what: What) {
+        let t = self.told.get_or_insert(Told { what, t: 0.0, waited: 0.0, most: 0.0, lit: 0.0 });
+        if t.what != what {
+            (t.waited, t.t) = (if t.what == What::Waits { t.t } else { 0.0 }, 0.0);
+            t.what = what;
+        }
+    }
+
     /// Its picture is on the page.
     pub fn is_drawn(&self) -> bool {
         self.made.as_ref().is_some_and(|m| m.shown.is_some() && m.drawn.is_some())
@@ -627,13 +679,27 @@ impl View {
         let (due, dt) = (step.is_some(), step.map_or(0.0, |s| s.0 as f32));
         if let Some(ready) = next {
             made.player.play_ready(self.act, ready);
+            let arrives = self.told.as_ref().is_some_and(|t| t.what == What::Arrives);
+            if arrives {
+                // It is here: its animation does not bring it in.
+                self.from = self.from.max(self.act.intro_len + self.act.crossfade);
+            }
             if self.from > 0.0 {
                 made.player.seek(std::mem::take(&mut self.from));
             }
+            if arrives {
+                // Its tail hangs and swings as that of the one out there does by now.
+                (0..90).rev().for_each(|k| made.player.advance_with(1.0 / 60.0, |ctx| moves::at_home(ctx, moves::clock() - k as f32 / 60.0)));
+            }
             (self.again, self.held, made.posed) = (false, None, false);
         }
+        // (On its way out or back it is busy: no hand holds it up.)
+        let busy = self.told.is_some();
+        if busy && self.held.take().is_some() {
+            made.player.let_go();
+        }
         if moves.is_some() || stands {
-            touch(ui, made, &shot, origin, lane, page, &mut self.held, &mut self.pointer, &mut self.notice, if due { dt } else { 0.0 }, stands);
+            touch(ui, made, &shot, origin, lane, page, &mut self.held, &mut self.pointer, &mut self.notice, if due { dt } else { 0.0 }, stands, busy);
         } else if self.held.take().is_some() {
             made.player.let_go();
         }
@@ -661,7 +727,9 @@ impl View {
             }
             (None, None) => {}
         }
-        let light = self.light.unwrap_or_default();
+        let own = self.light.unwrap_or_default();
+        self.told.take_if(|t| t.is_over());
+        let light = self.told.as_ref().map_or(own, |t| own.mix(lit(&daylight(), 1.0), smoothed(t.lit)));
         if made.stage.hidden != self.hidden || made.stage.pointed != self.pointed {
             (made.stage.hidden, made.stage.pointed, made.drawn) = (self.hidden.clone(), self.pointed, None);
         }
@@ -672,7 +740,11 @@ impl View {
         }
         if due || made.drawn != Some((shot, light)) {
             if let Some((_, when)) = step {
-                if stands { made.player.stand(dt) } else { made.player.advance(dt) }
+                match &mut self.told {
+                    Some(t) => t.plays(&mut made.player, dt),
+                    None if stands => made.player.stand(dt),
+                    None => made.player.advance(dt),
+                }
                 made.when = when;
             }
             draw(made, &window.gpu, &light, &shot);
@@ -712,6 +784,66 @@ impl Drop for View {
     }
 }
 
+/// What it is told to do instead of its animation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum What {
+    /// It cannot wait to go out.
+    Waits,
+    Crouches,
+    /// It came back, and stands as it does in its own window.
+    Arrives,
+    /// The same once nobody tells it any more: its animation has it again by and by.
+    Waited,
+    Crouched,
+    Arrived,
+}
+impl What {
+    fn done(self) -> Self {
+        match self {
+            What::Waits => What::Waited,
+            What::Crouches => What::Crouched,
+            What::Arrives => What::Arrived,
+            done => done,
+        }
+    }
+}
+
+struct Told {
+    what: What,
+    /// Seconds of it, and how long it waited before.
+    t: f32,
+    waited: f32,
+    /// How much of what it does this is, 0 its animation to 1; and how much of its light is the desktop's.
+    most: f32,
+    lit: f32,
+}
+impl Told {
+    fn is_over(&self) -> bool {
+        self.what == self.what.done() && self.most <= 0.0 && self.lit <= 0.0
+    }
+    fn plays(&mut self, player: &mut Player, dt: f32) {
+        let goes = self.what != self.what.done();
+        self.t += dt;
+        // (Down in its crouch it waits.)
+        let (up, down) = if goes { (dt / 0.15, dt / 0.3) } else { (-dt / 0.6, -dt / 0.6) };
+        (self.most, self.lit) = ((self.most + up).clamp(0.0, 1.0), (self.lit + down).clamp(0.0, 1.0));
+        let was = player.act().frame_at(&player.ctx, player.time);
+        player.advance_with(dt, |ctx| {
+            let told = match self.what {
+                What::Waits | What::Waited => moves::eager(ctx, self.t),
+                What::Crouches | What::Crouched => moves::lets_go(ctx, self.waited, self.t),
+                What::Arrives | What::Arrived => moves::at_home(ctx, moves::clock()),
+            };
+            was.mix(told, smoothed(self.most))
+        });
+    }
+}
+
+fn smoothed(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 /// Its picture at this moment.
 fn draw(made: &mut Made, gpu: &Handles, light: &Light, shot: &Shot) {
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("home character") }); // i18n: not shown (a debug label of the graphics driver)
@@ -746,9 +878,9 @@ fn face_of(p: &Player, sight: &Sight) -> Option<(Vec2, f32, f32)> {
     Some((at, half, apart / wide.max(1e-4) * half))
 }
 
-/// The pointer: the eyes may follow it, and it is a hand on the character. `small`: less motion is wanted.
+/// The pointer: the eyes may follow it, and it is a hand on the character. `small`: less motion is wanted. `busy`: it takes no hand.
 #[allow(clippy::too_many_arguments)]
-fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: Lane, page: Rect, held: &mut Option<Hit>, pointer: &mut Option<(egui::Pos2, f32)>, notice: &mut Notice, dt: f32, small: bool) {
+fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: Lane, page: Rect, held: &mut Option<Hit>, pointer: &mut Option<(egui::Pos2, f32)>, notice: &mut Notice, dt: f32, small: bool, busy: bool) {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let at = ctx.input(|i| i.pointer.latest_pos()).filter(|p| held.is_some() || page.contains(*p));
@@ -768,7 +900,9 @@ fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: La
         let face = Face { at: mid, eyes, half };
         notice.step(face, at.filter(|_| held.is_none()).map(on_page), still <= dt, dt);
     }
-    hand(ui, made, shot, origin, lane, page, held, small);
+    if !busy {
+        hand(ui, made, shot, origin, lane, page, held, small);
+    }
     if small {
         return;
     }

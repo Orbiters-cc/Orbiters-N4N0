@@ -31,6 +31,7 @@ use std::time::Duration;
 
 
 pub(crate) mod feedback;
+mod bar;
 pub mod clothes;
 pub mod copies;
 mod elsewhere_line;
@@ -266,13 +267,22 @@ impl State {
             figure::open(ui.ctx(), false);
             self.own.close(&mut self.character);
             self.clothes.close(&mut self.character);
+            self.character.no_door(ctl);
             return;
         }
         let ctx = ui.ctx().clone();
         let room = figure::place(page, self.launcher.shown());
         // (While a game runs and it is shown all the same, the switch for that stands under its buttons.)
         let room = if snap.settings.home.force_show && self.character.plays() { room.map(figure::Place::over_switch) } else { room };
+        let away = self.character.goes_out(&ctx, snap, ctl, room.map(|r| r.lane));
         match room {
+            // (Out on the desktop: nothing of it is made here.)
+            // (Called home, it is read again meanwhile.)
+            _ if away => {
+                if self.character.comes_home() && room.is_some() {
+                    self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
+                }
+            }
             // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
             Some(at) => {
                 self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
@@ -294,11 +304,11 @@ impl State {
         let worn = crate::parts::public_avatars::worn_now(snap);
         let awaited = self.character.preparing() && worn.is_some_and(seen::stood);
         self.keep_stood(worn, room.is_some());
-        let place = room.filter(|_| self.character.ready() || card.is_some() || awaited);
+        let place = room.filter(|_| self.character.ready() || card.is_some() || awaited || away || self.character.is_back());
         self.card = card;
         let moved = figure::moved(&ctx, visit, place.is_some());
         self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));
-        if place.is_none() {
+        if place.is_none() || away {
             figure::open(&ctx, false);
             self.own.close(&mut self.character);
             self.clothes.close(&mut self.character);
@@ -757,7 +767,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if let Some((at, moved)) = standing {
         character.over(ui);
         let under = card.as_ref().map(|(picture, _)| figure::portrait(ui, at.lane, picture, moved));
-        figure::called(ui, at.lane, full.top() + cx.top, card.is_some(), wearing.name_worn(cx.snap), moved);
+        if character.is_out() {
+            let words = if cx.snap.vrchat.running { figure::RESTS } else { figure::AWAY };
+            figure::away(ui, at.lane, wearing.name_worn(cx.snap), tr(words), moved);
+        } else {
+            figure::called(ui, at.lane, full.top() + cx.top, card.is_some(), wearing.name_worn(cx.snap), moved);
+        }
         if card.is_some() || character.stands_still() {
             let coming = match card.as_ref().map(|c| c.1) {
                 Some(Said::Elsewhere(line)) => elsewhere_line::words(cx.snap, line),
@@ -781,8 +796,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             clothes.close(character);
         } else {
             let buttons = figure::controls(ui, cx, character, own, clothes, at.lane, moved);
-            if character.plays() {
-                figure::force(ui, cx, at.lane, buttons.clothes.unwrap_or(buttons.change).bottom() + 6.0, moved);
+            if character.plays() && !character.is_out() {
+                figure::force(ui, cx, at.lane, buttons.bottom + 6.0, moved);
+            } else if cx.snap.buddy.fell && !cx.snap.settings.home.on_desktop && buttons.own.is_none() {
+                figure::waits(ui, at.lane, Some(buttons.bottom - 4.0), tr(figure::FELL), None, moved);
             }
             figure::gallery(ui, cx, character, full, at.lane, buttons.change);
             own::panel(ui, cx, character, own, full, at.lane, buttons.own);

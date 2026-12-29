@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 orbiters-i18n = { workspace = true }
+# What rises over a background on New Year's Day (background::fire).
+orbiters-fireworks = { workspace = true }
 egui = { workspace = true }
 egui-wgpu = { workspace = true }
 bytemuck = { workspace = true }

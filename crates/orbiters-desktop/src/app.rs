@@ -349,6 +349,9 @@ impl App {
             )
         });
         let window_shown = crate::win_cover::is_shown(ctx) && vp_visible;
+        if minimized || self.page != Page::Home {
+            self.home.character_mut().no_door(&self.ctl);
+        }
         self.let_go_of_unseen_with(ctx, now, &snap, focused, minimized, window_shown)
     }
 
@@ -1027,7 +1030,12 @@ impl App {
             playing: snap.vrchat.running || snap.steamvr.running,
             resting: anim::is_resting(ctx),
         };
-        self.wallpaper.paint(ui.painter(), full, a, motion);
+        let new_year = snap.new_year();
+        self.wallpaper.paint_with(ui.painter(), full, a, motion, new_year.on);
+        // Midnight passes while the window is in front: its next frame is then at the latest.
+        if let Some(wait) = orbiters_core::new_year::next_change().filter(|w| focused && w.as_secs() < 3600) {
+            ctx.request_repaint_after(wait);
+        }
     }
 
     /// The title strip; says where it put N4N0's bar (drawn after it, with the chat).

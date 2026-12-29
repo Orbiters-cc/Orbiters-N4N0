@@ -135,6 +135,8 @@ pub struct Settings {
     pub steamvr_overlay: bool,
     /// The avatar selected is worn in SteamVR until VRChat has the person in an instance (batch 1264). Off unless turned on.
     pub avatar_in_vr: bool,
+    /// New Year's Day: turned off, or an owner's before its date.
+    pub new_year: crate::new_year::NewYearSettings,
     /// N4N0, the Orbiters companion on the avatar.
     pub n4n0: N4n0Settings,
     /// Share VRChat's frame rate in each world with Orbiters, a summary a minute (contracts `Docs/world-performance.md`).
@@ -396,6 +398,12 @@ pub struct HomeSettings {
     pub different_each_time: bool,
     /// The avatar stands there while VRChat runs too, instead of its picture.
     pub force_show: bool,
+    /// The avatar is out on the desktop: N4N0 starting again brings it out again.
+    pub on_desktop: bool,
+    /// How large it is there (`orbiters_buddy::SIZES`), whether it may move windows, and whether it jumps for the pointer.
+    pub desktop_size: usize,
+    pub desktop_pushes: bool,
+    pub desktop_jumps: bool,
     /// The avatars pinned in Wearing, by VRChat account.
     pub pins: Vec<AccountPins>,
     /// The worlds pinned in Where, in the order pinned: this computer's, whatever account plays (a world is anyone's to go to).
@@ -404,7 +412,7 @@ pub struct HomeSettings {
 
 impl Default for HomeSettings {
     fn default() -> Self {
-        Self { character: true, animation: "headphones-on".into(), different_each_time: false, force_show: false, pins: Vec::new(), worlds: Vec::new() }
+        Self { character: true, animation: "headphones-on".into(), different_each_time: false, force_show: false, on_desktop: false, desktop_size: 1, desktop_pushes: false, desktop_jumps: true, pins: Vec::new(), worlds: Vec::new() }
     }
 }
 
@@ -1716,6 +1724,7 @@ impl Default for Settings {
             calibration_check_last: None,
             splat_timings: false,
             avatar_in_vr: false,
+            new_year: Default::default(),
             vr_start: crate::vr_start::VrStartSettings::default(),
         }
     }

@@ -344,7 +344,6 @@ mod tests {
             ("avatar_gun.rs", "account_api()", 1, "the stream's own member, read with its identity's epoch: what a hit may still do is checked against it as it leaves, and answered as it"),
             ("calls.rs", "account_api()", 6, "the calls' own identity: every request is stamped with it and checked as it goes (verify3 of calls); and whether somebody is signed in, for how long the calls' loop rests (XCT-23)"),
             ("devices.rs", "account_api()", 1, "My devices' own member, read with its identity's epoch, and the stream ends when the epoch moves"),
-            ("explorer.rs", "account_api()", 1, "reading the points shown"),
             ("maps.rs", "account_api()", 2, "reading My maps, kept by whose they are"),
             ("n4n0.rs", "c.account_api()", 1, "Host::account: whether somebody is signed in (tests_identity holds its uses)"),
             ("shared_view.rs", "account_api()", 3, "its own identity, stamped on every request and checked as it goes"),

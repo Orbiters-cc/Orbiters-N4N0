@@ -981,7 +981,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             } else if facts.player_why.greyed() {
                 facts.player_why.name()
             } else if !facts.drop_why.visible() || matches!(facts.pointed, Some(Action::VideoPlay(_))) {
-                tr("Hand player: plays it on your avatar")
+                if facts.player_why == crate::hand_player::PlayerWhy::Can { tr("Hand player: plays it on your avatar") } else { tr(crate::hand_player::place::PLAY_ON_DESKTOP) }
             } else {
                 tr("Drop in world: a card anyone can grab")
             };

@@ -133,6 +133,7 @@ pub(crate) mod b1233_groups_3d;
 pub(crate) mod b1260_graph;
 mod b1233_rows;
 mod b1234_rows;
+mod b1292_small;
 mod b1219_social_player;
 mod b1220_desktop_polish;
 mod b1222_desktop_ux_trim;
@@ -3686,6 +3687,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1219_tools::append(&mut scenarios);
     // Batch 1219 (social-player): dedicated desktop World view, Social friend list, Home hand-player gating.
     b1219_social_player::append(&mut scenarios);
+    // Batch 1292: under the hand player, where its video is seen.
+    b1292_small::append(&mut scenarios);
     // Batch 1220 (desktop-polish): immediate Update feedback, recording toast + gallery highlight, Home idle Close all, VRChat link UX.
     b1220_desktop_polish::append(&mut scenarios);
     b1222_desktop_ux_trim::append(&mut scenarios);
@@ -4157,6 +4160,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 b1252_home::stage(&ctx, &mut app, sc.name);
             }
             b1260_wear::stage(&ctx, &mut app, sc.name);
+            if sc.name.starts_with("b1292-player") {
+                b1292_small::stage(&mut app);
+            }
             if sc.name.starts_with("b1219-") {
                 b1219_social_player::stage(&ctx, &mut app, sc.name);
             }

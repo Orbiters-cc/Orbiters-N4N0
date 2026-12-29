@@ -1131,8 +1131,8 @@ impl App {
         );
         if let Some(at) = points_at {
             self.explorer_window.at(at);
-            if open_points {
-                self.explorer_window.pressed(at);
+            if open_points && self.explorer_window.pressed(at) {
+                self.ctl.explorer(crate::controller::explorer::Command::PointsOpened);
             }
         }
 
@@ -2297,13 +2297,13 @@ impl eframe::App for App {
                 let middle = ctx.content_rect().center();
                 self.restart_or_ask(ctx, Rect::from_center_size(middle, vec2(300.0, 200.0)));
             } else if let Some(asked) = page.strip_prefix(crate::hand_player::PAGE_PREFIX) {
-                // "Play on hand player": in VR on an N4N0 avatar route straight to the avatar's hand screen (never duplicate in the desktop window);
+                // "Play on hand player": in VR (SteamVR's) on an N4N0 avatar route straight to the avatar's hand screen (never duplicate in the desktop window);
                 // otherwise play in the window.
                 let (id, title) = asked.split_once('\t').unwrap_or((asked, ""));
                 let snap = self.ctl.view();
-                if !cfg!(target_os = "macos") && snap.vrchat.running && !snap.n4n0.desktop_mode && snap.n4n0.player {
+                if crate::hand_player::place::in_headset(&snap) {
                     self.ctl.n4n0(crate::ipc::N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { window_session: None, video: id.to_string(), title: title.to_string() } });
-                    self.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
+                    self.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr(crate::hand_player::place::OPENING));
                 } else {
                     self.set_page(Page::Home, anim::time(ctx));
                     self.home.play_on_hand_player(ctx, id, title);

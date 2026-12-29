@@ -260,18 +260,18 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             }
             // Received grid above the friend list: full bright (day 0 & day 3) + half faded (day 22) + late fade (day 31).
             play_intents.received = vec![
-                crate::parts::social::PlayIntent { vrchat_id: data.friends[0].id.clone(), set_at: NOW - 1800 },
-                crate::parts::social::PlayIntent { vrchat_id: data.friends[1].id.clone(), set_at: NOW - 3 * 86_400 },
-                crate::parts::social::PlayIntent { vrchat_id: data.friends[2].id.clone(), set_at: NOW - 22 * 86_400 },
-                crate::parts::social::PlayIntent { vrchat_id: data.friends[3].id.clone(), set_at: NOW - 31 * 86_400 },
+                crate::parts::social::PlayIntent::of(data.friends[0].id.clone(), NOW - 1800),
+                crate::parts::social::PlayIntent::of(data.friends[1].id.clone(), NOW - 3 * 86_400),
+                crate::parts::social::PlayIntent::of(data.friends[2].id.clone(), NOW - 22 * 86_400),
+                crate::parts::social::PlayIntent::of(data.friends[3].id.clone(), NOW - 31 * 86_400),
             ];
             match name {
                 "launcher-social-play-lit" | "launcher-social-play-modal" => {
-                    play_intents.sent.push(crate::parts::social::PlayIntent { vrchat_id: friend.id.clone(), set_at: NOW - 600 });
+                    play_intents.sent.push(crate::parts::social::PlayIntent::of(friend.id.clone(), NOW - 600));
                 }
                 "launcher-social-play-fading" => {
                     // Day 22 = 7 full days + 15 fade days -> 50% brightness.
-                    play_intents.sent.push(crate::parts::social::PlayIntent { vrchat_id: friend.id.clone(), set_at: NOW - 22 * 86_400 });
+                    play_intents.sent.push(crate::parts::social::PlayIntent::of(friend.id.clone(), NOW - 22 * 86_400));
                 }
                 _ => {}
             }

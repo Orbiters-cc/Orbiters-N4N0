@@ -725,7 +725,8 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
     let mut any_animating = false;
 
     for (col, (id, set_at)) in items.iter().enumerate() {
-        let Some(friend) = state.data.friend(id).cloned() else { continue };
+        let Some(friend) = cx.snap.social.play_intents.received.iter().find(|p| p.vrchat_id == *id).map(|p| list::play_person(&state.data, p)) else { continue };
+        let listed = state.data.friend(id).is_some();
         let brightness = orbiters_core::social::play_intent_brightness(*set_at, now);
         if brightness <= 0.0 {
             continue;
@@ -788,11 +789,14 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
             widgets::text(&p, avatar_c, Align2::CENTER_CENTER, &Txt::new(initial, avatar_r * 0.92).weight(weight::BOLD).color(theme::alpha(Color32::WHITE, a)));
         }
 
-        // Status dot at bottom-right of avatar.
+        // Status dot at bottom-right of avatar (none for whom the list does not have yet: where they are is not known).
         let dot_r = 4.5;
         let dot_c = pos2(avatar_c.x + avatar_r * 0.68, avatar_c.y + avatar_r * 0.68);
-        p.circle_filled(dot_c, dot_r + 1.8, state.column.ring(column_fill()));
+        if listed {
+            p.circle_filled(dot_c, dot_r + 1.8, state.column.ring(column_fill()));
+        }
         match friend.presence {
+            _ if !listed => {}
             Presence::InGame => {
                 p.circle_filled(dot_c, dot_r, super::status_color(friend.status));
             }

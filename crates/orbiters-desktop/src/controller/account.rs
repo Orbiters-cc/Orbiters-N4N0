@@ -217,6 +217,8 @@ impl Controller {
         let server = Server::current();
         self.account_runtime.locked().starting = true;
         if let Ok(saved) = account::read_saved(server) {
+            // First of all that is asked: the points are on the window's first frame.
+            self.points_at_launch(server, saved.as_ref());
             self.account_saved_at_launch(server, saved);
         }
         self.schedule(super::scheduler::Lane::Io, "account", |_| (), move |ctl| {

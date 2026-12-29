@@ -386,6 +386,8 @@ impl crate::runtime::N4n0 {
         let ended = {
             let mut rt = self.n4n0.locked();
             rt.screen.player.wanted.open = false;
+            // Opened next from the Action Menu, with nothing playing here, it shows the world's video, not a code for nothing (batch 1292).
+            rt.screen.player.wanted.mine = false;
             rt.screen.player.wanted.tag = None;
             rt.screen.player.wanted.qr = None;
             rt.wake();

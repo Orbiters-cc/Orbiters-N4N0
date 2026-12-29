@@ -1,0 +1,2 @@
+# Batch 1292: where the hand player's video is seen (the window, the avatar's screen, for whom), and the step that is missing.
+crates/orbiters-desktop/src/hand_player/place.rs

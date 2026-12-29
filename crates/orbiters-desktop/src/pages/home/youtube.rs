@@ -147,23 +147,29 @@ pub(super) fn hand_player_section(ui: &mut Ui, cx: &Cx, player: &mut (crate::han
         if did.design {
             crate::pages::settings_n4n0::change_design(cx);
         }
-        if let Some(line) = hand_line(cx.snap.n4n0.hand.as_ref().filter(|h| h.video == session.video_id)) {
-            let (note, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-            let txt = Txt::new(line, 12.5).color(theme::fg_3());
-            widgets::text(ui.painter(), pos2(note.left(), note.center().y), Align2::LEFT_CENTER, &txt);
-        }
+        where_it_shows(ui, &crate::hand_player::place::of(cx.snap, &session.video_id), acts);
     });
 }
 
-/// Under the hand player: where it plays and who watches (the broadcaster sees a count only), or why no one around can.
-pub(super) fn hand_line(hand: Option<&orbiters_n4n0::hand::HandStatus>) -> Option<String> {
-    let hand = hand?;
-    Some(match (&hand.alone, hand.shared, hand.viewers) {
-        (Some(why), _, _) => why.clone(),
-        (None, true, 0) => tr("On your avatar's screen. No one watches through Orbiters yet.").to_string(),
-        (None, true, n) => orbiters_i18n::tr_n("On your avatar's screen. {count} person watches through Orbiters.", "On your avatar's screen. {count} people watch through Orbiters.", u64::from(n)),
-        (None, false, _) => tr("On your avatar's screen. Connecting to Orbiters…").to_string(),
-    })
+/// Under the hand player: where its video is seen and what is missing, then the buttons that do something about it (batch 1292).
+fn where_it_shows(ui: &mut Ui, place: &crate::hand_player::place::Place, acts: &mut Vec<Act>) {
+    ui.add_space(6.0);
+    let line = ui.painter().layout_job(Txt::new(&place.line, 13.0).color(theme::fg_2()).line_height(19.0).job(ui.available_width()));
+    let (note, _) = ui.allocate_exact_size(vec2(ui.available_width(), line.size().y), Sense::hover());
+    ui.painter().galley(note.min, line, theme::fg_2());
+    if place.steps.is_empty() {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (i, step) in place.steps.iter().enumerate() {
+            let look = if i == 0 { Variant::Secondary } else { Variant::Ghost };
+            if Button::new(step.label()).size(Size::Sm).variant(look).hint(step.says()).id_salt(("hand-player-step", i)).show(ui).clicked() {
+                acts.push(Act::PlayerStep(*step));
+            }
+        }
+    });
 }
 
 pub(super) fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<TextureId>, copied: Option<&str>, playing: Option<&str>, acts: &mut Vec<Act>) {

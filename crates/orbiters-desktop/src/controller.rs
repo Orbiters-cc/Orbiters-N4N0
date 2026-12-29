@@ -502,6 +502,7 @@ mod picture_scan;
 pub mod video_rec;
 pub mod vr_audio;
 pub mod explorer;
+pub mod explorer_points;
 mod shared_view;
 pub mod shared_inbox;
 mod flows_mine;

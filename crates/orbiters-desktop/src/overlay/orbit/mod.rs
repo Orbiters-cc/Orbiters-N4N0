@@ -1761,7 +1761,7 @@ impl Panels {
                     self.drop_said(tr("Hand player"), tr("Closed."));
                 } else {
                     self.hand_asked = Some((video_id.to_string(), title.to_string()));
-                    self.drop_said(tr("Play on hand player"), tr("Playing on your avatar's screen."));
+                    self.drop_said(tr("Play on hand player"), tr(crate::hand_player::place::OPENING));
                 }
             }
         } else if crate::hand_player::SUPPORTED {

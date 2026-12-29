@@ -1,11 +1,12 @@
 //! The picture files of an avatar: each is read once, however many of its materials use it and for whatever, and made as large as each
 //! of them asks. What came out of a file that is as it was comes from the character kept before ([`super::cache::Parts`]).
 use super::*;
+use orbiters_core::locks::*;
 use paint::Decoded;
 use scene::texture;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex};
 
 /// What the avatar wants of one file.
 struct One {
@@ -36,15 +37,12 @@ pub(super) struct Read {
 const ROOM: u64 = 512 << 20;
 struct Room(Mutex<u64>, Condvar);
 struct Taken(Arc<Room>, u64);
-fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
 impl Room {
     fn take(self: &Arc<Self>, bytes: u64) -> Taken {
         let bytes = bytes.min(ROOM);
-        let mut free = held(&self.0);
+        let mut free = self.0.locked();
         while *free < bytes {
-            free = self.1.wait(free).unwrap_or_else(|e| e.into_inner());
+            free = self.1.wait_locked(free);
         }
         *free -= bytes;
         Taken(self.clone(), bytes)
@@ -53,14 +51,14 @@ impl Room {
     /// The same without waiting.
     fn take_now(self: &Arc<Self>, bytes: u64) -> Option<Taken> {
         let bytes = bytes.min(ROOM);
-        let mut free = held(&self.0);
+        let mut free = self.0.locked();
         *free = free.checked_sub(bytes)?;
         Some(Taken(self.clone(), bytes))
     }
 }
 impl Drop for Taken {
     fn drop(&mut self) {
-        *held(&self.0 .0) += self.1;
+        *self.0 .0.locked() += self.1;
         self.0 .1.notify_all();
     }
 }
@@ -102,19 +100,19 @@ impl Ahead {
 
     /// Nothing more is begun.
     fn stop(&self) {
-        held(&self.0.todo).clear();
+        self.0.todo.locked().clear();
         self.0.stop.store(true, Ordering::Relaxed);
     }
 
     /// It is there, or will be in a moment.
     fn has(&self, path: &Path) -> bool {
-        held(&self.0.here).contains_key(path)
+        self.0.here.locked().contains_key(path)
     }
 
     fn take(&self, path: &Path) -> Option<Whole> {
-        let mut here = held(&self.0.here);
+        let mut here = self.0.here.locked();
         while matches!(here.get(path), Some(None)) {
-            here = self.0.came.wait(here).unwrap_or_else(|e| e.into_inner());
+            here = self.0.came.wait_locked(here);
         }
         here.remove(path).flatten()
     }
@@ -132,17 +130,17 @@ impl Coming {
         impl Drop for Promise<'_> {
             fn drop(&mut self) {
                 let made = self.2.take().unwrap_or_else(|| Err("could not be read".into()));
-                held(&self.0.here).insert(std::mem::take(&mut self.1), Some(made));
+                self.0.here.locked().insert(std::mem::take(&mut self.1), Some(made));
                 self.0.came.notify_all();
             }
         }
         loop {
             let (mut promise, room) = {
-                let mut todo = held(&self.todo);
+                let mut todo = self.todo.locked();
                 let Some(path) = todo.last().cloned() else { return };
                 let Some(room) = self.room.take_now(weighs(&path)) else { return };
                 todo.pop();
-                held(&self.here).insert(path.clone(), None);
+                self.here.locked().insert(path.clone(), None);
                 (Promise(self, path, None), room)
             };
             if self.stop.load(Ordering::Relaxed) || limits.check("reading avatar pictures").is_err() {

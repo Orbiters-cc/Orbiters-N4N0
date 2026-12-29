@@ -33,5 +33,16 @@
   "People near you who are in VR with N4N0 can watch it there. Nobody does yet.": "근처에서 VR로 N4N0를 쓰는 사람은 거기서 볼 수 있어요. 아직 아무도 보고 있지 않아요.",
   "Connecting to Orbiters, so that people near you can watch it.": "근처 사람들이 볼 수 있도록 Orbiters에 연결하는 중이에요.",
   "{count} person near you watches it there, in VR.": "근처의 {count}명이 VR로 거기서 보고 있어요.",
-  "{count} people near you watch it there, in VR.": "근처의 {count}명이 VR로 거기서 보고 있어요."
+  "{count} people near you watch it there, in VR.": "근처의 {count}명이 VR로 거기서 보고 있어요.",
+  "Animations are off in Windows": "Windows에서 애니메이션이 꺼져 있어요",
+  "Animations are reduced on this Mac": "이 Mac에서 애니메이션이 줄어 있어요",
+  "Animations are reduced in Settings": "설정에서 애니메이션이 줄어 있어요",
+  "Animations pause to save your battery": "배터리를 아끼려고 애니메이션을 멈췄어요",
+  "Play them here anyway": "여기서는 재생하기",
+  "Stand still": "가만히 서 있기",
+  "Windows settings": "Windows 설정",
+  "Mac settings": "Mac 설정",
+  "Those settings could not open.": "해당 설정을 열 수 없어요.",
+  "Your avatar stands still because Reduce motion is on in macOS.": "macOS에서 '동작 줄이기'가 켜져 있어 아바타가 가만히 서 있어요.",
+  "Your avatar stands still while your computer saves its battery.": "컴퓨터가 배터리를 아끼는 동안 아바타가 가만히 서 있어요."
 }

@@ -819,12 +819,7 @@ impl App {
         }
         orbiters_ui::surroundings::mark(ui.painter(), full);
         if let Some(gpu) = self.gpu.as_ref() {
-            let (sparing, saving) = crate::power::now();
-            let still = snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
-            // (Wanted beside the game all the same: it moves with half the pictures.)
-            let forced = snap.settings.home.force_show;
-            let paused = saving || !visible_now || (snap.vrchat.running && snap.steamvr.running && !forced);
-            let sparing = sparing || (snap.vrchat.running && forced);
+            let pages::home::still_line::Moves { still, paused, sparing } = pages::home::still_line::moves(&snap, &pages::home::still_line::facts(&ctx, &snap), visible_now, crate::power::now().0);
             crate::home_character::view::tell(&ctx, crate::home_character::view::Window { gpu: gpu.clone(), still, paused, sparing });
         }
 

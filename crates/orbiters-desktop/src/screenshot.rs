@@ -3807,6 +3807,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1260: the people of the friends list.
     b1260_people::append(&mut scenarios);
     b1260_avatar::append(&mut scenarios);
+    b1292_small::append_still(&mut scenarios);
     // Batch 1260: an avatar put on with no VRChat sign-in.
     b1260_wear::append(&mut scenarios);
     // Batch 1261: the N4N0 mark's animations.
@@ -4188,6 +4189,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
         b1252_home::wait(&ctx, &mut app, sc.name, f);
         b1260_avatar::stage(&ctx, &mut app, sc.name, f);
+        b1292_small::still(&ctx, &mut app, sc.name, f);
         b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);

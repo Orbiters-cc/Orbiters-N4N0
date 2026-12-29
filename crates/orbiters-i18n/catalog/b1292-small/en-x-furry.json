@@ -33,5 +33,16 @@
   "People near you who are in VR with N4N0 can watch it there. Nobody does yet.": "Furs near you who are in VR with N4N0 can watch it there. Nofur does yet.",
   "Connecting to Orbiters, so that people near you can watch it.": "Sniffing out Orbiters, so that furs near you can watch it.",
   "{count} person near you watches it there, in VR.": "{count} fur near you watches it there, in VR.",
-  "{count} people near you watch it there, in VR.": "{count} furs near you watch it there, in VR."
+  "{count} people near you watch it there, in VR.": "{count} furs near you watch it there, in VR.",
+  "Animations are off in Windows": "Animations are napping in Windows",
+  "Animations are reduced on this Mac": "Animations are calmer on this Mac",
+  "Animations are reduced in Settings": "Animations are calmer in Settings",
+  "Animations pause to save your battery": "Animations nap to save your battery",
+  "Play them here anyway": "Play them here anyway",
+  "Stand still": "Stand still",
+  "Windows settings": "Windows settings",
+  "Mac settings": "Mac settings",
+  "Those settings could not open.": "Those settings could not open.",
+  "Your avatar stands still because Reduce motion is on in macOS.": "Your fluff stands still because Reduce motion is on in macOS.",
+  "Your avatar stands still while your computer saves its battery.": "Your fluff stands still while your computer saves its battery."
 }

@@ -33,5 +33,16 @@
   "People near you who are in VR with N4N0 can watch it there. Nobody does yet.": "Quem está perto e em VR com N4N0 pode assistir lá. Ninguém está assistindo ainda.",
   "Connecting to Orbiters, so that people near you can watch it.": "Conectando ao Orbiters, para que as pessoas por perto possam assistir.",
   "{count} person near you watches it there, in VR.": "{count} pessoa por perto assiste lá, em VR.",
-  "{count} people near you watch it there, in VR.": "{count} pessoas por perto assistem lá, em VR."
+  "{count} people near you watch it there, in VR.": "{count} pessoas por perto assistem lá, em VR.",
+  "Animations are off in Windows": "As animações estão desativadas no Windows",
+  "Animations are reduced on this Mac": "As animações estão reduzidas neste Mac",
+  "Animations are reduced in Settings": "As animações estão reduzidas nas configurações",
+  "Animations pause to save your battery": "As animações pausam para poupar bateria",
+  "Play them here anyway": "Reproduzir aqui mesmo assim",
+  "Stand still": "Ficar parado",
+  "Windows settings": "Configurações do Windows",
+  "Mac settings": "Ajustes do Mac",
+  "Those settings could not open.": "Não foi possível abrir essas configurações.",
+  "Your avatar stands still because Reduce motion is on in macOS.": "Seu avatar fica parado porque “Reduzir Movimento” está ativado no macOS.",
+  "Your avatar stands still while your computer saves its battery.": "Seu avatar fica parado enquanto o computador economiza bateria."
 }

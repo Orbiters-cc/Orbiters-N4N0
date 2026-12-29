@@ -529,7 +529,7 @@ pub mod notice_switch;
 pub mod public_avatars;
 mod wearing;
 pub mod avatar_cache;
-pub use account::open_url;
+pub use account::{open_motion_settings, open_url};
 /// What a person reads for a failure of a Mac's engine (a picture's).
 pub(crate) fn engine_words(code: &str) -> String {
     obelisk_cli::words(code, "")

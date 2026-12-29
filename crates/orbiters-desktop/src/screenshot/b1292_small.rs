@@ -1,12 +1,37 @@
 //! Batch 1292: where the hand player's video is seen, said under it on Home with the button for the missing step; the Explorer points before
-//! their first answer.
+//! their first answer; and the avatar on Home standing still, with the line that says why (`b1292-still-*`), in the gallery of animations too.
 
 use super::{Page, Scenario};
 use crate::app::App;
+use crate::pages::home::{figure, still_line};
+use orbiters_core::settings::StillBy;
 use orbiters_n4n0::hand::HandStatus;
 
 const VIDEO: &str = "aqz-KE-bpKQ";
 const TITLE: &str = "Big Buck Bunny";
+
+/// What asks for less motion in each scene (`here`, `system`, `battery`), and whether on a Mac.
+const STILL: [(&str, [bool; 3], bool); 8] = [
+    ("b1292-still-windows", [false, true, false], false),
+    ("b1292-still-mac", [false, true, false], true),
+    ("b1292-still-here", [true, false, false], false),
+    ("b1292-still-battery", [false, false, true], false),
+    ("b1292-still-closed", [false, true, false], false),
+    ("b1292-still-played", [false, true, false], false),
+    ("b1292-still-gallery", [false, true, false], false),
+    ("b1292-still-gallery-played", [false, true, false], false),
+];
+
+pub(super) fn append_still(scenarios: &mut Vec<Scenario>) {
+    let Some(home) = scenarios.iter().find(|s| s.name == "b1252-lane").map(|s| s.snapshot.clone()) else { return };
+    for (name, ..) in STILL {
+        let mut snapshot = home.clone();
+        snapshot.settings.home.moves_anyway.system = name.ends_with("-played");
+        snapshot.settings.home.still_told.system = name.ends_with("-closed");
+        let frames = if name.contains("-gallery") { 640 } else { 520 };
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
+}
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios.iter().find(|s| s.name == "home-results").unwrap_or(&scenarios[0]).snapshot.clone();
@@ -40,6 +65,21 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             home: None,
             library: None,
         });
+    }
+}
+
+/// Before frame `f` of a `b1292-still-*` scene: a made-up avatar stands there, waited for, and what asks for less motion holds.
+pub(super) fn still(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
+    let Some((_, [here, system, battery], mac)) = STILL.into_iter().find(|s| s.0 == name) else { return };
+    if f == 0 {
+        still_line::stage(ctx, still_line::Facts { by: StillBy { here, system, battery }, mac });
+        super::b1252_figure::stage(ctx, app, name);
+    }
+    if (2..400).contains(&f) && !app.home_mut().character_mut().ready() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if f == 400 && name.contains("-gallery") {
+        figure::open(ctx, true);
     }
 }
 

@@ -33,5 +33,16 @@
   "People near you who are in VR with N4N0 can watch it there. Nobody does yet.": "近くにいてVRでN4N0を使っている人は、そこで見られます。まだ誰も見ていません。",
   "Connecting to Orbiters, so that people near you can watch it.": "近くの人が見られるように、Orbitersに接続しています。",
   "{count} person near you watches it there, in VR.": "近くの{count}人がVRでそこから見ています。",
-  "{count} people near you watch it there, in VR.": "近くの{count}人がVRでそこから見ています。"
+  "{count} people near you watch it there, in VR.": "近くの{count}人がVRでそこから見ています。",
+  "Animations are off in Windows": "Windowsでアニメーションがオフです",
+  "Animations are reduced on this Mac": "このMacでは動きが抑えられています",
+  "Animations are reduced in Settings": "設定で動きが抑えられています",
+  "Animations pause to save your battery": "バッテリー節約のためアニメーションを停止中",
+  "Play them here anyway": "ここでは再生する",
+  "Stand still": "静止する",
+  "Windows settings": "Windowsの設定",
+  "Mac settings": "Macの設定",
+  "Those settings could not open.": "その設定を開けませんでした。",
+  "Your avatar stands still because Reduce motion is on in macOS.": "macOSで「視差効果を減らす」がオンのため、アバターは静止しています。",
+  "Your avatar stands still while your computer saves its battery.": "パソコンがバッテリーを節約している間、アバターは静止しています。"
 }

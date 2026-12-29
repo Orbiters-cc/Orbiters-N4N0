@@ -34,5 +34,16 @@
   "Connecting to Orbiters, so that people near you can watch it.": "Подключение к Orbiters, чтобы люди рядом могли смотреть.",
   "{count} person near you watches it there, in VR.": "{count} человек рядом смотрит его там, в VR.",
   "{count} people near you watch it there, in VR.": "{count} человек рядом смотрят его там, в VR.",
-  "few\u0004{count} people near you watch it there, in VR.": "{count} человека рядом смотрят его там, в VR."
+  "few\u0004{count} people near you watch it there, in VR.": "{count} человека рядом смотрят его там, в VR.",
+  "Animations are off in Windows": "Анимация отключена в Windows",
+  "Animations are reduced on this Mac": "На этом Mac анимация ограничена",
+  "Animations are reduced in Settings": "Анимация ограничена в настройках",
+  "Animations pause to save your battery": "Анимация на паузе ради экономии заряда",
+  "Play them here anyway": "Всё равно показывать здесь",
+  "Stand still": "Стоять неподвижно",
+  "Windows settings": "Настройки Windows",
+  "Mac settings": "Настройки Mac",
+  "Those settings could not open.": "Не удалось открыть эти настройки.",
+  "Your avatar stands still because Reduce motion is on in macOS.": "Аватар стоит неподвижно, потому что в macOS включено «Уменьшение движения».",
+  "Your avatar stands still while your computer saves its battery.": "Аватар стоит неподвижно, пока компьютер экономит заряд."
 }

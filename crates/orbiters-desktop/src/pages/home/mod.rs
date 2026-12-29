@@ -36,6 +36,7 @@ pub mod copies;
 mod elsewhere_line;
 pub mod figure;
 pub mod own;
+pub mod still_line;
 mod tiles;
 mod views;
 mod vr_settings;
@@ -215,6 +216,8 @@ pub struct State {
     own: own::State,
     /// Where they take off what it wears.
     clothes: clothes::State,
+    /// Why it stands still, under its feet (batch 1292).
+    still: still_line::State,
 }
 
 impl State {
@@ -296,6 +299,9 @@ impl State {
         let room = figure::place(page, self.launcher.shown());
         // (While a game runs and it is shown all the same, the switch for that stands under its buttons.)
         let room = if snap.settings.home.force_show && self.character.plays() { room.map(figure::Place::over_switch) } else { room };
+        // (And why it stands still, where it does: right under its feet.)
+        let there = self.character.ready() && !self.character.stands_still();
+        let room = room.map(|at| at.raised(self.still.follow(ui, snap, at.lane, there)));
         match room {
             // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
             Some(at) => {
@@ -625,7 +631,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, own, clothes } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, own, clothes, still } = state;
     // The avatar worn stands beside Home itself alone.
     let standing = standing.filter(|_| holder.is_none());
     let host = wired(&ctx, cx, host, launcher, *holder);
@@ -808,7 +814,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             own.close(character);
             clothes.close(character);
         } else {
-            let buttons = figure::controls(ui, cx, character, own, clothes, at.lane, moved);
+            still.show(ui, cx, at.lane, moved);
+            let under = crate::home_character::view::Lane { floor: at.lane.floor + still.lift(), ..at.lane };
+            let buttons = figure::controls(ui, cx, character, own, clothes, under, moved);
             if character.plays() {
                 figure::force(ui, cx, at.lane, buttons.clothes.unwrap_or(buttons.change).bottom() + 6.0, moved);
             }

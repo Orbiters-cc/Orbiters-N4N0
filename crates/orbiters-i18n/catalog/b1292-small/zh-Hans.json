@@ -33,5 +33,16 @@
   "People near you who are in VR with N4N0 can watch it there. Nobody does yet.": "附近在 VR 中使用 N4N0 的人可以在那里观看。目前还没有人在看。",
   "Connecting to Orbiters, so that people near you can watch it.": "正在连接 Orbiters，以便附近的人观看。",
   "{count} person near you watches it there, in VR.": "附近有 {count} 人在 VR 中从那里观看。",
-  "{count} people near you watch it there, in VR.": "附近有 {count} 人在 VR 中从那里观看。"
+  "{count} people near you watch it there, in VR.": "附近有 {count} 人在 VR 中从那里观看。",
+  "Animations are off in Windows": "Windows 已关闭动画",
+  "Animations are reduced on this Mac": "这台 Mac 已减少动画",
+  "Animations are reduced in Settings": "设置中已减少动画",
+  "Animations pause to save your battery": "为节省电量，动画已暂停",
+  "Play them here anyway": "仍在这里播放",
+  "Stand still": "保持静止",
+  "Windows settings": "Windows 设置",
+  "Mac settings": "Mac 设置",
+  "Those settings could not open.": "无法打开这些设置。",
+  "Your avatar stands still because Reduce motion is on in macOS.": "由于 macOS 中开启了“减弱动态效果”，虚拟形象静止不动。",
+  "Your avatar stands still while your computer saves its battery.": "电脑省电期间，虚拟形象静止不动。"
 }

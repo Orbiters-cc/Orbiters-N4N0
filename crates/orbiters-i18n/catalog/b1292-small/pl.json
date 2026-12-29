@@ -34,5 +34,16 @@
   "Connecting to Orbiters, so that people near you can watch it.": "Łączenie z Orbiters, aby osoby w pobliżu mogły oglądać.",
   "{count} person near you watches it there, in VR.": "{count} osoba w pobliżu ogląda je tam, w VR.",
   "{count} people near you watch it there, in VR.": "{count} osób w pobliżu ogląda je tam, w VR.",
-  "few\u0004{count} people near you watch it there, in VR.": "{count} osoby w pobliżu oglądają je tam, w VR."
+  "few\u0004{count} people near you watch it there, in VR.": "{count} osoby w pobliżu oglądają je tam, w VR.",
+  "Animations are off in Windows": "Animacje są wyłączone w systemie Windows",
+  "Animations are reduced on this Mac": "Animacje są ograniczone na tym Macu",
+  "Animations are reduced in Settings": "Animacje są ograniczone w ustawieniach",
+  "Animations pause to save your battery": "Animacje wstrzymane, by oszczędzać baterię",
+  "Play them here anyway": "Odtwarzaj je tu mimo to",
+  "Stand still": "Stój nieruchomo",
+  "Windows settings": "Ustawienia systemu Windows",
+  "Mac settings": "Ustawienia Maca",
+  "Those settings could not open.": "Nie udało się otworzyć tych ustawień.",
+  "Your avatar stands still because Reduce motion is on in macOS.": "Twój awatar stoi nieruchomo, bo w macOS włączono „Redukuj ruch”.",
+  "Your avatar stands still while your computer saves its battery.": "Twój awatar stoi nieruchomo, gdy komputer oszczędza baterię."
 }

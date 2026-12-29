@@ -93,5 +93,19 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "No app Meta Horizon do celular, toque no ícone do headset e depois no seu headset, no topo.",
   "Open Headset Settings, then Developer Mode, and turn it on.": "Abra as configurações do headset, depois o modo de desenvolvedor, e ative-o.",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "Já está ativado? No headset, abra o controle rápido, a engrenagem, Desenvolvedor, e ative “MTP Notification”. Ainda nada: reinicie o headset e conecte-o de novo.",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "Já está ativado? Este Mac não vê nenhum headset no cabo: tente outro, pois alguns só carregam. Ainda nada: reinicie o headset e conecte-o de novo."
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "Já está ativado? Este Mac não vê nenhum headset no cabo: tente outro, pois alguns só carregam. Ainda nada: reinicie o headset e conecte-o de novo.",
+  "Connected. Getting ready": "Conectado. Preparando",
+  "Starting Steam": "Iniciando a Steam",
+  "VRChat is loading": "O VRChat está carregando",
+  "VRChat is busy. It goes on in a moment": "O VRChat está ocupado. Continua em instantes",
+  "VRChat has ended": "O VRChat foi encerrado",
+  "VRChat could not start": "Não foi possível iniciar o VRChat",
+  "Picture in the headset": "Imagem no headset",
+  "headset picture\u0004Smooth": "Fluida",
+  "headset picture\u0004Balanced": "Equilibrada",
+  "headset picture\u0004Sharp": "Nítida",
+  "The steadiest, with a softer picture. Applies at the next start.": "A mais estável, com uma imagem mais suave. Vale a partir do próximo início.",
+  "For most worlds. Applies at the next start.": "Para a maioria dos mundos. Vale a partir do próximo início.",
+  "The clearest, for light worlds. Applies at the next start.": "A mais nítida, para mundos leves. Vale a partir do próximo início.",
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR headset Quest Mac imagem qualidade resolução fluida equilibrada nítida"
 }

@@ -169,6 +169,8 @@ pub enum Gate {
     /// The same whose headset can also be reached over Wi-Fi, and with one paired.
     MacVrLink,
     MacVrPaired,
+    /// The same, whose picture is a choice.
+    MacVrQuality,
     Windows,
     /// The add-on, for an account the server offers it to (on a Mac too).
     Bridge,
@@ -180,6 +182,9 @@ pub enum Gate {
     GpuChoice,
     /// The window can choose its GPU and is on the graphics card.
     GpuSplit,
+    /// New Year's Day is here, or this member may have it before (`orbiters_core::new_year`); and only the second.
+    NewYear,
+    NewYearTrial,
     /// VRChat runs here and a gun changed this player's avatar once (`avatar_gun.changed_once`): who may do it shows from
     /// then on (Enzo, 2026-11-24).
     AvatarGunChanged,
@@ -214,8 +219,10 @@ pub struct Open {
     /// The other VRChat tools on this computer, and whether a copy of a database of theirs is here.
     pub other_tools: [bool; 4],
     pub tool_backup: bool,
+    /// New Year's Day: it is here, or this member may have it before; and that second one alone.
+    pub new_year: [bool; 2],
     /// VR on a Mac: offered, its parts are there, its app is on the headset plugged in, Wi-Fi is a choice, a headset is paired.
-    pub mac_vr: [bool; 5],
+    pub mac_vr: [bool; 6],
 }
 
 impl Open {
@@ -250,6 +257,7 @@ impl Open {
             Gate::MacVrRemoveApp => self.mac_vr[2],
             Gate::MacVrLink => self.mac_vr[3],
             Gate::MacVrPaired => self.mac_vr[4],
+            Gate::MacVrQuality => self.mac_vr[5],
             Gate::Windows => cfg!(windows),
             Gate::Bridge => self.bridge,
             Gate::BridgeAbsent => self.bridge_absent,
@@ -260,11 +268,13 @@ impl Open {
             Gate::Devices => HERE.devices && self.devices,
             Gate::OtherTool(i) => self.other_tools.get(i).copied().unwrap_or(false),
             Gate::ToolBackup => self.tool_backup,
+            Gate::NewYear => self.new_year[0],
+            Gate::NewYearTrial => self.new_year[1],
         }
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { mac_vr: [cfg!(target_os = "macos"); 5], video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
+    pub const ALL: Open = Open { mac_vr: [cfg!(target_os = "macos"); 6], video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true, new_year: [true; 2] };
 }
 
 /// One setting.
@@ -466,6 +476,16 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.own-font", Appearance, appearance::FONT, appearance::OWN_FONT, mark("Any font installed here, drawn at Orbiters' size so pages keep their layout."), mark("system font installed Windows typeface")).needs("appearance.theme", looks::needs_font).controls(&[mark("Choose a font"), mark("Hide"), "appearance-font-search", "appearance-installed"]),
     e("appearance.size", Appearance, appearance::FONT, mark("Size"), mark("Of the text and everything in the window."), mark("zoom scale bigger smaller large text")).controls(&["appearance-size"]),
     e("appearance.background", Appearance, appearance::BACKGROUND, appearance::BACKGROUND, mark("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), mark("wallpaper animated shards waves ASCII window light profile neon glyphs picture photo")).needs("appearance.theme", looks::needs_look).controls(&["appearance-background"]).whole(),
+    e("appearance.new-year", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_SHOWN, appearance::NEW_YEAR_SHOWN_ABOUT, mark("new year fireworks January holiday party celebration background closing effect off"))
+        .gate(Gate::NewYear)
+        .controls(&["new-year"]),
+    e("appearance.new-year-trial", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_TRIAL, appearance::NEW_YEAR_TRIAL_ABOUT, mark("new year fireworks preview try early owner"))
+        .gate(Gate::NewYearTrial)
+        .controls(&["new-year-trial"]),
+    e("appearance.new-year-only", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_ONLY, appearance::NEW_YEAR_ONLY_ABOUT, mark("new year fireworks closing in turn bubbles paper planes peony dragon eggs try owner"))
+        .needs("appearance.new-year-trial", appearance::needs_new_year_trial)
+        .gate(Gate::NewYearTrial)
+        .controls(&["new-year-only"]),
     e("appearance.background-colors", Appearance, appearance::BACKGROUND, mark("Background's colors"), mark("The colors the background is drawn in."), mark("wallpaper palette color"))
         .needs("appearance.background", appearance::needs_background)
         .controls(&["appearance-background-colors"]),
@@ -711,6 +731,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vrchat.mac-render", Vrchat, mark("Play VRChat"), mark("Picture detail"), mark("How many pixels VRChat draws on this Mac, per side; macOS scales the picture to the screen. Less is faster and softer. 100 % is the screen's own pixels. Applies at the next start."), mark("resolution render scale pixels sharp fast Mac")).gate(Gate::NotVrchatHere).controls(&["launch-mac-render"]),
     e("vrchat.mac-vr", Vrchat, mark("Play VRChat"), mark("VR on this Mac (experimental)"), mark("Play VRChat in a Meta Quest over a USB cable, from a second Play button on Home. It is early and can be slow, and VRChat supports neither Macs nor VR this way."), mark("VR headset Quest Mac play cable experimental")).gate(Gate::MacVr).controls(&["launch-mac-vr"]),
     e("vrchat.mac-vr-link", Vrchat, mark("Play VRChat"), mark("Connection to the headset"), mark("Wi-Fi needs no cable and no Developer Mode. A USB cable gives a steadier picture. Applies at the next start."), mark("VR headset Quest Mac Wi-Fi wireless USB cable")).gate(Gate::MacVrLink).controls(&["launch-mac-vr-link"]),
+    e("vrchat.mac-vr-quality", Vrchat, mark("Play VRChat"), mark("Picture in the headset"), mark("For most worlds. Applies at the next start."), mark("VR headset Quest Mac picture quality resolution smooth balanced sharp")).gate(Gate::MacVrQuality).controls(&["launch-mac-vr-quality"]),
     e("vrchat.mac-vr-paired", Vrchat, mark("Play VRChat"), mark("Paired headset"), mark("Forgotten here, a headset cannot connect to this Mac over Wi-Fi any more."), mark("VR headset Quest Mac Wi-Fi pair forget")).gate(Gate::MacVrPaired).controls(&["launch-mac-vr-forget"]),
     e("vrchat.mac-vr-remove", Vrchat, mark("Play VRChat"), mark("VR parts on this Mac"), mark("Deletes what was downloaded for the headset from this Mac. VRChat and its settings stay."), mark("VR headset remove uninstall delete Mac")).gate(Gate::MacVrRemove).controls(&["launch-mac-vr-remove"]),
     e("vrchat.mac-vr-remove-app", Vrchat, mark("Play VRChat"), mark("Streaming app on the headset"), mark("Removes OXRSys from the headset that is plugged in."), mark("VR headset Quest remove uninstall app OXRSys")).gate(Gate::MacVrRemoveApp).controls(&["launch-mac-vr-remove-app"]),

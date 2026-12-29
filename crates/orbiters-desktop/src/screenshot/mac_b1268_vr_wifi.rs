@@ -4,13 +4,15 @@
 
 use super::{Page, Scenario};
 use orbiters_core::launcher::{Game, GameProfile, LaunchMode};
-use orbiters_core::mac_vr::{Link, MacVr, Pack, PairState, Paired, Pairing, Stage, VrJob, VrRun, VrStatus, Wifi};
+use orbiters_core::mac_vr::{Link, MacVr, Pack, PairState, Paired, Pairing, Quality, Stage, VrJob, VrRun, VrStatus, Wifi};
 
-const NAMES: [&str; 25] = [
+const NAMES: [&str; 28] = [
     "mac-b1268-wifi-choose", "mac-b1268-wifi-gone", "mac-b1268-wifi-parts", "mac-b1268-wifi-downloading", "mac-b1268-wifi-app", "mac-b1268-wifi-pair", "mac-b1268-wifi-pair-failed",
     "mac-b1268-wifi-waiting", "mac-b1268-wifi-waiting-long", "mac-b1268-wifi-network", "mac-b1268-wifi-code", "mac-b1268-wifi-wrong", "mac-b1268-wifi-paired", "mac-b1268-wifi-connecting",
     "mac-b1268-wifi-open", "mac-b1268-wifi-allow", "mac-b1268-wifi-connected", "mac-b1268-wifi-drawing", "mac-b1268-wifi-lost", "mac-b1268-wifi-failed", "mac-b1268-wifi-cable",
     "mac-b1268-run-open", "mac-b1268-run-lost", "mac-b1268-settings", "mac-b1268-settings-cable",
+    // The headset's picture, in Settings and in Home's launch options.
+    "mac-b1268-settings-smooth", "mac-b1268-settings-sharp", "mac-b1268-options-picture",
 ];
 
 fn part(name: &str) -> &str {
@@ -42,6 +44,7 @@ fn vr(part: &str) -> MacVr {
     MacVr {
         offered: true,
         knows_wifi: true,
+        knows_quality: true,
         invitation: (part != "wifi-gone").then(|| "https://www.meta.com/s/sample".into()),
         invitation_known: true,
         status: Some(VrStatus {
@@ -72,6 +75,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let mut snapshot = base.clone();
         snapshot.launcher.vr = vr(part);
         snapshot.settings.launch.mac_vr = true;
+        snapshot.settings.launch.mac_vr_quality = match part {
+            "settings-smooth" => Quality::Smooth,
+            "settings-sharp" => Quality::Sharp,
+            _ => Quality::Balanced,
+        };
         snapshot.settings.launch.mac_vr_link = match part {
             "wifi-choose" => None,
             "wifi-cable" | "settings-cable" => Some(Link::Cable),
@@ -102,6 +110,9 @@ pub(super) fn stage(app: &mut crate::app::App, name: &str, f: u32, now: f64) {
     }
     if part(name).starts_with("wifi-") {
         app.home_mut().launcher_mut().vr.stage(part(name));
+    }
+    if part(name).starts_with("options") {
+        app.home_mut().launcher_mut().stand_in_options(None);
     }
     if part(name).starts_with("settings") {
         app.open_settings("vrchat.mac-vr-link", now);

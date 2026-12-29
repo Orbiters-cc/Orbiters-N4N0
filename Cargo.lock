@@ -5582,6 +5582,7 @@ dependencies = [
  "orbiters-contracts",
  "orbiters-core",
  "orbiters-device-reconstruct",
+ "orbiters-fireworks",
  "orbiters-home",
  "orbiters-i18n",
  "orbiters-link",
@@ -5673,6 +5674,14 @@ dependencies = [
  "serde_json",
  "ureq 3.4.2",
  "zeroize",
+]
+
+[[package]]
+name = "orbiters-fireworks"
+version = "0.3.12"
+dependencies = [
+ "bytemuck",
+ "wgpu",
 ]
 
 [[package]]
@@ -6047,6 +6056,7 @@ dependencies = [
  "egui-wgpu",
  "memmap2",
  "naga",
+ "orbiters-fireworks",
  "orbiters-i18n",
  "png",
  "pollster 1.0.1",

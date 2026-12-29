@@ -201,6 +201,9 @@ impl Harness {
         snap.translate.set(crate::state::TranslateStatus { models: vec!["made-up-model".into()], ..Default::default() });
         snap.account.state = AccountState::SignedIn { username: "TestMember".into() };
         snap.vrchat_login.allowed = true;
+        // An owner of Orbiters, who has New Year's Day before its date.
+        snap.new_year_trial = true;
+        snap.settings.new_year.trial = true;
         snap.bridge.allowed = true;
         snap.bridge.part = installed();
         snap.n4n0.player = true;
@@ -270,7 +273,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { mac_vr: [false; 5], video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
+const HERE: Open = Open { mac_vr: [false; 6], video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true, new_year: [true; 2] };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -288,6 +291,7 @@ impl Harness {
         s.launch.performance = false;
         s.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
         s.appearance.background = orbiters_core::appearance::Background::None;
+        s.new_year.trial = false;
         self.snap.account.state = AccountState::SignedOut;
         self.snap.translate.set(crate::state::TranslateStatus::default());
     }
@@ -457,6 +461,33 @@ fn the_avatar_gun_setting_shows_once_a_gun_changed_the_avatar() {
     h.settle();
     assert!(gun(&h), "drawn from then on");
     assert_eq!(registry::search("who can change my avatar", &super::open_of(&h.snap, None))[0].entry.id, "n4n0.avatar-gun");
+}
+
+/// New Year's Day is neither in Settings nor found by its search before its date, but for the owners of Orbiters; their switch turns it on and
+/// leaves every choice of theirs as it was.
+#[test]
+fn new_year_s_day_is_there_on_the_day_and_before_it_for_the_owners() {
+    if orbiters_core::new_year::State::now(&Settings::default(), false).here {
+        return; // (That day itself: everybody has it.)
+    }
+    let mut h = Harness::new();
+    let controls = |h: &Harness| h.state.seen_controls.iter().filter(|(card, ..)| *card == super::super::appearance::NEW_YEAR).map(|(_, key, _)| key.clone()).collect::<Vec<_>>();
+    let found = |h: &Harness| registry::search("new year", &super::open_of(&h.snap, None)).iter().map(|f| f.entry.id).filter(|id| id.contains("new-year")).count();
+    h.snap.settings.new_year.trial = false;
+    h.open("appearance");
+    assert_eq!(controls(&h), ["new-year-trial", "new-year"]);
+    assert_eq!(found(&h), 3);
+    assert!(!h.snap.new_year().on, "only once it is turned on");
+    let before = h.snap.settings.clone();
+    h.snap.settings.new_year.trial = true;
+    assert!(h.snap.new_year().on);
+    assert!(h.snap.settings.appearance == before.appearance && h.snap.settings.orbit == before.orbit);
+    // Another member, with the same settings file.
+    h.snap.new_year_trial = false;
+    assert_eq!(h.snap.new_year(), Default::default());
+    h.settle();
+    assert!(controls(&h).is_empty());
+    assert_eq!(found(&h), 0);
 }
 
 /// The search lists what matches with its sub-tab; the arrows and Enter open one: its sub-tab shows, the search
@@ -934,7 +965,8 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 54] = [
+const DEPENDENT: [&str; 55] = [
+    "appearance.new-year-only",
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -1063,6 +1095,10 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
     use orbiters_core::settings::TranslateProvider as P;
     use orbiters_core::appearance::{Background, Fill};
     vec![
+        (
+            "appearance.new-year-only",
+            vec![("tried", |h| h.snap.settings.new_year.trial = true, None), ("not tried", |h| h.snap.settings.new_year.trial = false, Some("Shown when “See it before the day” is on"))],
+        ),
         ("appearance.palette", of_look()),
         ("appearance.accent", of_look()),
         ("appearance.own-accent", of_look()),

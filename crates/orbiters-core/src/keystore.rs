@@ -1643,7 +1643,12 @@ mod tests {
         let first = write(&store, &path, &serde_json::json!({ "n": 1 }), b"l", None).unwrap();
         let ours = std::fs::read(&path).unwrap();
         let p = path.clone();
-        *files::AT_COMMIT.lock().unwrap() = Some(Box::new(move |_| std::fs::write(&p, b"restored by another program").unwrap()));
+        // (Only at this file: the tests beside it, which write theirs meanwhile, call the hook too.)
+        *files::AT_COMMIT.lock().unwrap() = Some(Box::new(move |at| {
+            if at == p {
+                std::fs::write(&p, b"restored by another program").unwrap();
+            }
+        }));
         let written = write(&store, &path, &serde_json::json!({ "n": 2 }), b"l", Some(first));
         *files::AT_COMMIT.lock().unwrap() = None;
         assert!(written.is_err(), "not published over what appeared");

@@ -2224,6 +2224,7 @@ esac
         restarting: Mutex::default(),
         repairing: std::sync::atomic::AtomicBool::new(false),
         vr_link: Default::default(),
+        vr_quality: Default::default(),
         vr_stops: Default::default(),
     }
 }
@@ -2394,6 +2395,65 @@ fn a_headset_is_paired_over_wifi_and_a_start_keeps_the_way_that_was_chosen() {
     c.launcher_do(Action::ForgetVr { id: "h1".into() });
     eventually(|| vr().forgetting.is_none() && vr().status.is_some_and(|s| s.wifi.paired.is_empty()));
     assert!(std::fs::read_to_string(root.join("asked")).unwrap().contains("vr wifi forget h1"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An engine that shows words in the headset is given the person's with the start, from the file it is told, each reason in words and none a bare code; one that does not
+/// name them is asked as before (the whole line in `play_in_vr_goes_through_the_engine_s_headset_and_a_desktop_start_after_it_is_whole`).
+#[test]
+#[cfg(target_os = "macos")]
+fn the_headset_has_the_persons_words_from_the_first_second() {
+    let (root, machine, c) = with_a_headset("vr-words", true);
+    std::fs::write(root.join("options"), r#","play_options":["--no-saved-arguments","--vr","--vr-link"],"vr_features":["words"]"#).unwrap();
+    *machine.host_options.lock().unwrap() = None;
+    *machine.vr_link.lock().unwrap() = orbiters_core::mac_vr::Link::Wifi;
+    orbiters_i18n::in_language(orbiters_i18n::Language::Fr, || {
+        machine.start_for(&["-screen-fullscreen".to_string()], &Errand::plain(LaunchMode::Vr, Some(0)), None).unwrap();
+    });
+    eventually(|| machine.play.newest().is_some_and(|l| l.running));
+    let file = root.join("headset-words.json");
+    let asked = std::fs::read_to_string(root.join("asked")).unwrap();
+    assert!(asked.contains(&format!(" --vr --vr-link wifi --vr-words {} -- ", file.display())), "{asked}");
+    let words: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!((words["title"].as_str(), words["loading"].as_str()), (Some("VRChat"), Some("VRChat charge")));
+    assert!(words["updating"].as_str().unwrap().contains("{percent}"), "the program puts the share in");
+    for (code, why) in words["failed_reasons"].as_object().unwrap() {
+        assert!(why.as_str().is_some_and(|why| why.contains(' ') && why != code), "{code}: {why}");
+    }
+    assert!(!words["failed_reasons"]["vr_no_connection"].as_str().unwrap().contains("câble"), "over Wi-Fi there is none");
+    std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
+    eventually(|| machine.play.attached().is_none());
+    drop(c);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The picture chosen in Settings goes with a start in the headset, on an engine that names the option alone; a desktop start has none.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_picture_chosen_goes_with_a_start_in_the_headset() {
+    let (root, machine, c) = with_a_headset("vr-quality", true);
+    let asked = || std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with("steam play")).unwrap().to_owned();
+    let mut session = 0;
+    let mut start = |mode| {
+        assert!(matches!(c.launcher_play(Errand::plain(mode, Some(0))), Notice::Sent { .. }));
+        eventually(|| machine.play.newest().is_some_and(|l| l.running));
+        c.launcher_game(machine.as_ref());
+        session += 1;
+        std::fs::write(root.join(format!("stop-5e551011-0000-4000-8000-00000000000{session}")), "").unwrap();
+        eventually(|| machine.play.attached().is_none() && !root.join(format!("stop-5e551011-0000-4000-8000-00000000000{session}")).exists());
+        c.launcher_game(machine.as_ref());
+        asked()
+    };
+    c.update(|s| s.settings.launch.mac_vr_quality = orbiters_core::mac_vr::Quality::Sharp);
+    assert!(!c.view().launcher.vr.knows_quality && !start(LaunchMode::Vr).contains("--vr-quality"), "an older engine");
+    std::fs::write(root.join("options"), r#","play_options":["--no-saved-arguments","--vr","--vr-link","--vr-quality"]"#).unwrap();
+    *machine.host_options.lock().unwrap() = None;
+    c.launcher_game(machine.as_ref());
+    assert!(c.view().launcher.vr.offers_quality(&c.view().settings.launch));
+    let line = start(LaunchMode::Vr);
+    assert!(line.contains(" --vr --vr-quality sharp -- "), "{line}");
+    let line = start(LaunchMode::Desktop);
+    assert!(!line.contains("--vr"), "{line}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

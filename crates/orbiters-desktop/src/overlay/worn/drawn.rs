@@ -47,7 +47,7 @@ const SHEET_AHEAD: f32 = 0.7;
 const BEYOND: f32 = 0.05;
 /// A picture SteamVR has shown another in place of is drawn into again after this many of its frames, or this long where it counts none.
 const FRAMES_KEPT: u32 = 3;
-const KEPT_FOR: Duration = Duration::from_millis(80);
+pub(in crate::overlay) const KEPT_FOR: Duration = Duration::from_millis(80);
 /// SteamVR's count of its frames says nothing once it has not moved for this long: it does not count, or shows none.
 const STANDS_STILL: Duration = Duration::from_millis(250);
 
@@ -171,7 +171,7 @@ impl Drop for Drawn {
 }
 
 /// One picture SteamVR can be shown.
-struct Slot {
+pub(in crate::overlay) struct Slot {
     picture: wgpu::Texture,
     face: Face,
     /// When another was shown in its place: SteamVR's frame, and the time.
@@ -191,7 +191,7 @@ impl Slot {
 }
 
 /// One overlay and the pictures it shows by turns.
-struct Board {
+pub(in crate::overlay) struct Board {
     handle: OverlayHandle,
     slots: Vec<Slot>,
     /// Which one shows.
@@ -210,7 +210,7 @@ struct Board {
 }
 
 impl Board {
-    fn new(overlay: &vr::Overlay, key: &str, name: &str, order: u32) -> anyhow::Result<Self> {
+    pub(in crate::overlay) fn new(overlay: &vr::Overlay, key: &str, name: &str, order: u32) -> anyhow::Result<Self> {
         let handle = overlay.create(key, name).map_err(|c| fault(OVERLAY_ERROR, Some(c as i64), OVERLAY_ERROR))?; // i18n: not shown (the log)
         let _ = overlay.set_flag(handle, overlay_flag::SIDE_BY_SIDE_PARALLEL, true);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
@@ -220,7 +220,7 @@ impl Board {
     }
 
     /// How large each eye's picture is made, for one that needs `need`: as it was while that does, so that nothing is made anew with every breath.
-    fn sized(&mut self, need: [u32; 2], now: Instant) -> [u32; 2] {
+    pub(in crate::overlay) fn sized(&mut self, need: [u32; 2], now: Instant) -> [u32; 2] {
         let fits = need[0] <= self.size[0] && need[1] <= self.size[1];
         let much = u64::from(self.size[0]) * u64::from(self.size[1]) * 2 > 3 * u64::from(need[0]) * u64::from(need[1]);
         self.roomy = (fits && much).then(|| self.roomy.unwrap_or(now));
@@ -246,7 +246,7 @@ impl Board {
     }
 
     /// SteamVR has something else now, or nothing.
-    fn leave(&mut self, frame: Option<u32>, now: Instant) {
+    pub(in crate::overlay) fn leave(&mut self, frame: Option<u32>, now: Instant) {
         if let Some(k) = self.shown.take() {
             self.slots[k].left = Some((frame, now));
         }
@@ -257,7 +257,7 @@ impl Board {
     }
 
     /// One SteamVR is done with. None while it reads them all: it stands still, and so does what it shows.
-    fn free(&mut self, device: &wgpu::Device, side: &RenderSide, frame: Option<u32>, now: Instant) -> anyhow::Result<Option<usize>> {
+    pub(in crate::overlay) fn free(&mut self, device: &wgpu::Device, side: &RenderSide, frame: Option<u32>, now: Instant) -> anyhow::Result<Option<usize>> {
         let done = |s: &Slot| s.done(frame, now);
         if let Some(k) = (0..self.slots.len()).find(|k| self.shown != Some(*k) && done(&self.slots[*k])) {
             return Ok(Some(k));
@@ -272,7 +272,7 @@ impl Board {
 
     /// Lets go of what it needs no more, and says whether there was any: pictures of another size, and all of them once it has shown none for a
     /// while (the mirror is closed, nothing of the body is in view).
-    fn tidy(&mut self, frame: Option<u32>, now: Instant) -> bool {
+    pub(in crate::overlay) fn tidy(&mut self, frame: Option<u32>, now: Instant) -> bool {
         let had = self.slots.len() + self.old.len();
         self.old.retain(|s| !s.done(frame, now));
         if !self.shows() && self.slots.iter().all(|s| s.left.is_none_or(|(_, at)| now.duration_since(at) > EMPTY_FOR)) {
@@ -282,7 +282,7 @@ impl Board {
         self.slots.len() + self.old.len() < had
     }
 
-    fn show(&mut self, overlay: &vr::Overlay, k: usize, side: &mut OverlaySide, frame: Option<u32>, now: Instant) -> Result<(), i32> {
+    pub(in crate::overlay) fn show(&mut self, overlay: &vr::Overlay, k: usize, side: &mut OverlaySide, frame: Option<u32>, now: Instant) -> Result<(), i32> {
         side.give(overlay, self.handle, &self.slots[k].face)?;
         self.leave(frame, now);
         self.shown = Some(k);
@@ -290,7 +290,7 @@ impl Board {
         Ok(())
     }
 
-    fn place(&mut self, overlay: &vr::Overlay, at: Pose, wide: f32) -> Result<(), i32> {
+    pub(in crate::overlay) fn place(&mut self, overlay: &vr::Overlay, at: Pose, wide: f32) -> Result<(), i32> {
         if wide != self.wide {
             overlay.set_width_in_meters(self.handle, wide)?;
             self.wide = wide;
@@ -298,7 +298,7 @@ impl Board {
         overlay.set_transform_absolute(self.handle, &seen::matrix(at.flipped()))
     }
 
-    fn set(&mut self, overlay: &vr::Overlay, alpha: f32) {
+    pub(in crate::overlay) fn set(&mut self, overlay: &vr::Overlay, alpha: f32) {
         if alpha != self.alpha {
             self.alpha = alpha;
             let _ = overlay.set_alpha(self.handle, alpha);
@@ -308,6 +308,29 @@ impl Board {
             self.up = up;
             let _ = if up { overlay.show(self.handle) } else { overlay.hide(self.handle) };
         }
+    }
+
+    /// What slot `k` is drawn into.
+    pub(in crate::overlay) fn picture(&self, k: usize) -> &wgpu::Texture {
+        &self.slots[k].picture
+    }
+
+    /// What SteamVR has of it, both eyes' beside one another, and its size.
+    #[cfg(test)]
+    pub(in crate::overlay) fn read(&self, side: &OverlaySide) -> Option<(Vec<u8>, [u32; 2])> {
+        Some((side.read(&self.slots[self.shown?].face).ok()?, [2 * self.size[0], self.size[1]]))
+    }
+
+    pub(in crate::overlay) fn destroy(&self, overlay: &vr::Overlay) {
+        let _ = overlay.destroy(self.handle);
+    }
+
+    /// Its pictures go: SteamVR has long shown none of them.
+    pub(in crate::overlay) fn clear(&mut self) {
+        self.slots.clear();
+        self.old.clear();
+        self.last = None;
+        self.shown = None;
     }
 
     fn bytes(&self) -> u64 {
@@ -497,7 +520,7 @@ impl Running {
     fn end(mut self, s: &Link) {
         let _ = s.overlays.with(|o| {
             for b in &self.boards {
-                let _ = o.destroy(b.handle);
+                b.destroy(o);
             }
         });
         // SteamVR may be reading the last picture still.
@@ -505,9 +528,7 @@ impl Running {
         // The pictures before the context they are destroyed by is flushed: let go of after that, as this struct's end alone would have it, they
         // stayed until something else was shown (95 MB in SteamVR, 2026-12-29).
         for b in &mut self.boards {
-            b.slots.clear();
-            b.old.clear();
-            b.last = None;
+            b.clear();
         }
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         self.overlay_side.flush();

@@ -1058,6 +1058,9 @@ pub struct Snapshot {
     /// The experimental add-on, the app's add-on (`crate::addon`): only filled in for an account the server says has it.
     #[serde(default)]
     pub bridge: crate::addon::shown::Status,
+    /// Orbiters says the member signed in may have New Year's Day before its date (`controller/new_year.rs`).
+    #[serde(default)]
+    pub new_year_trial: bool,
     /// What the person allowed the add-on, what it asks them, and what it did with it.
     #[serde(default)]
     pub addon_consent: crate::addon::shown::Consent,
@@ -1482,13 +1485,18 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, feedback, projects_changed, listings_changed, window_rest, avatar_gun, avatar_build, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
+    plain: [smoothing_revision, new_year_trial, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, feedback, projects_changed, listings_changed, window_rest, avatar_gun, avatar_build, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, friends_coming, friend_bios, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
 });
 
 impl Snapshot {
+    /// What there is of New Year's Day now.
+    pub fn new_year(&self) -> orbiters_core::new_year::State {
+        orbiters_core::new_year::State::now(&self.settings, self.new_year_trial)
+    }
+
     /// The VRChat account whose friends are on show: the list's, or while its first read goes on, the one whose friends come.
     pub fn friends_account(&self) -> Option<&str> {
         match &self.launcher.source {
@@ -1688,6 +1696,7 @@ impl Snapshot {
             cleanup: None,
             vr_audio: Default::default(),
             bridge: Default::default(),
+            new_year_trial: false,
             addon_consent: Default::default(),
         }
     }

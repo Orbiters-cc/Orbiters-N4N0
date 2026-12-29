@@ -667,7 +667,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.avatar", Vr, CARD_HEADSET, AVATAR_IN_VR, AVATAR_IN_VR_ABOUT, mark("wear avatar body mirror headset before VRChat")).gate(Gate::SteamVr).controls(&["avatar-in-vr"]),
     e("vr.avatar-speaks", Vr, CARD_HEADSET, AVATAR_SPEAKS, AVATAR_SPEAKS_ABOUT, mark("avatar voice microphone mouth lips visemes talk"))
         .gate(Gate::SteamVr).needs("vr.avatar", needs_avatar_in_vr).controls(&["avatar-in-vr-speaks"]),
-    e("vr.avatar-face", Vr, CARD_HEADSET, AVATAR_FACE, AVATAR_FACE_ABOUT, mark("avatar face eye tracking blink look Quest Pro VRCFaceTracking"))
+    e("vr.avatar-face", Vr, CARD_HEADSET, AVATAR_FACE, AVATAR_FACE_ABOUT, mark("avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking"))
         .gate(Gate::SteamVr).needs("vr.avatar", needs_avatar_in_vr).controls(&["avatar-in-vr-face"]),
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
     e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))

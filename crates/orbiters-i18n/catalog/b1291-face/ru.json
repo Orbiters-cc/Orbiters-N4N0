@@ -3,9 +3,16 @@
   "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "В зеркале рот аватара повторяет вашу речь: звук берётся с микрофона, который использует N4N0. Ничего не записывается и не отправляется. Пока микрофон выключен, рот закрыт.",
   "Your face on your avatar": "Ваше лицо на аватаре",
   "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "Если шлем видит ваши глаза и лицо, аватар показывает их в зеркале. Отслеживание лица в VRChat остаётся как есть.",
-  "From Virtual Desktop.": "Из Virtual Desktop.",
+  "From {app}.": "Из {app}.",
+  "From a program that sends to VRChat.": "Из программы, которая передаёт данные в VRChat.",
   "Nothing sends it now.": "Сейчас ничего не передаётся.",
+  "If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset.": "Если шлем видит ваше лицо, включите отслеживание лица и глаз в Virtual Desktop на шлеме.",
+  "If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both.": "Если шлем видит ваши глаза или лицо, откройте настройки SteamVR, раздел Steam Link, и включите OSC и передачу того и другого.",
+  "If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking.": "Если шлем видит ваше лицо, включите отслеживание лица в PICO Connect или запустите VRCFaceTracking.",
+  "If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking.": "Если шлем видит ваше лицо, включите отслеживание лица в ALVR и его передачу в VRCFaceTracking.",
+  "If your headset or a tracker sees your face, start VRCFaceTracking.": "Если шлем или датчик видит ваше лицо, запустите VRCFaceTracking.",
+  "VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it.": "VRCFaceTracking открыт, но ничего не передаёт. Проверьте в нём, видит ли он шлем, и перезапустите его.",
   "avatar voice microphone mouth lips visemes talk": "аватар голос микрофон рот губы виземы речь",
-  "avatar face eye tracking blink look Quest Pro VRCFaceTracking": "аватар лицо глаза отслеживание моргание взгляд Quest Pro VRCFaceTracking",
+  "avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking": "аватар лицо глаза отслеживание моргание взгляд Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking",
   "Shown when Your avatar in SteamVR is on": "Показывается, когда включён «Ваш аватар в SteamVR»"
 }

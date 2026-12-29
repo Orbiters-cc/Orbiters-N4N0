@@ -19,7 +19,7 @@ fn of(f: &FaceTold, s: ShapeAt) -> f32 {
     f.shaped.iter().filter(|x| x.0 == s).map(|x| x.1).sum()
 }
 fn own(c: &Character) -> Own {
-    let mut o = Own::new(Arc::new(Shared::default()), Sight::named("orbiters-test-nobody"));
+    let mut o = Own::new(Arc::new(Shared::default()), vec![(FaceFrom::VirtualDesktop, Sight::named("orbiters-test-nobody"))]);
     o.avatar(c);
     o
 }
@@ -31,7 +31,7 @@ fn aa() -> [f32; VISEMES] {
 fn a_mouth_that_is_seen_says_nothing_on_top_and_what_is_heard_comes_back() {
     let mut o = own(&with(&["jawOpen", "eyeBlinkLeft", "eyeBlinkRight"]));
     let mut f = FaceTold::default();
-    let mut seen = sight::Seen { mouth: true, lids: true, closed: [1.0, 0.0], gaze: Some([Vec2::new(9.0, -4.0); 2]), ..Default::default() };
+    let mut seen = Seen { mouth: true, lids: true, closed: [1.0, 0.0], gaze: Some([Vec2::new(9.0, -4.0); 2]), ..Default::default() };
     seen.told[Key::JawOpen] = 0.5;
     for _ in 0..60 {
         o.face(0.011, Some(seen), Some(&aa()), &mut f);
@@ -53,7 +53,7 @@ fn a_mouth_that_is_seen_says_nothing_on_top_and_what_is_heard_comes_back() {
 fn an_avatar_with_no_jaw_to_move_speaks_by_its_visemes_though_its_mouth_is_seen() {
     let mut o = own(&with(&["mouthSmileLeft"]));
     let mut f = FaceTold::default();
-    let mut seen = sight::Seen { mouth: true, ..Default::default() };
+    let mut seen = Seen { mouth: true, ..Default::default() };
     seen.told[Key::MouthCornerPullLeft] = 0.8;
     for _ in 0..60 {
         o.face(0.011, Some(seen), Some(&aa()), &mut f);
@@ -65,7 +65,7 @@ fn an_avatar_with_no_jaw_to_move_speaks_by_its_visemes_though_its_mouth_is_seen(
 fn a_look_and_a_tremble_are_smooth_and_not_late() {
     let mut o = own(&with(&["jawOpen"]));
     let mut f = FaceTold::default();
-    let mut seen = sight::Seen { mouth: true, ..Default::default() };
+    let mut seen = Seen { mouth: true, ..Default::default() };
     seen.told[Key::JawOpen] = 1.0;
     // Two pictures of the headset after a word begins, most of it shows; at any rate of pictures the same.
     for (hz, n) in [(72.0, 3), (144.0, 6)] {
@@ -97,8 +97,8 @@ fn who_tells_it_is_known_with_a_mirror_or_none_and_with_the_switch_at_once() {
     const NAME: &str = "orbiters-test-face-who-tells";
     let from = sight::pretend::Streamer::new(NAME);
     let person = Person::default();
-    person.0.sees.store(true, Ordering::Relaxed);
-    let mut o = Own::new(person.0.clone(), Sight::named(NAME));
+    person.shared.sees.store(true, Ordering::Relaxed);
+    let mut o = Own::new(person.shared.clone(), vec![(FaceFrom::VirtualDesktop, Sight::named(NAME))]);
     o.avatar(&with(&["jawOpen"]));
     let mut f = None;
     for i in 0..60 {
@@ -109,10 +109,25 @@ fn who_tells_it_is_known_with_a_mirror_or_none_and_with_the_switch_at_once() {
     from.write(&sight::pretend::face(&[(24, 0.9)], 1, Some([0.0, 0.0, 0.0, 1.0])));
     o.now(0.01, true, &mut f);
     assert!(f.as_ref().is_some_and(|f| f.eyes.is_some() && f.lids && of(f, (0, 0)) > 0.1));
-    person.0.sees.store(false, Ordering::Relaxed);
+    person.shared.sees.store(false, Ordering::Relaxed);
     o.now(0.01, true, &mut f);
-    assert!(f.as_ref().is_some_and(|f| f.eyes.is_none() && !f.lids) && person.from() == FaceFrom::Nobody);
-    person.0.sees.store(true, Ordering::Relaxed);
+    assert!(f.as_ref().is_some_and(|f| f.eyes.is_none() && !f.lids) && person.from() == FaceFrom::default());
+    person.shared.sees.store(true, Ordering::Relaxed);
     drop(o);
-    assert_eq!(person.from(), FaceFrom::Nobody);
+    assert_eq!(person.from(), FaceFrom::default());
+}
+
+#[test]
+fn everyone_who_tells_it_is_said_and_nobody_with_what_helps() {
+    let mut person = Person::default();
+    for from in FaceFrom::ALL {
+        person.shared.tells(Some(from));
+        assert_eq!(person.from(), from);
+    }
+    person.shared.tells(None);
+    person.help = FaceHelp::of("vrlink", false, false);
+    assert_eq!(person.from(), FaceFrom::Nobody(FaceHelp::SteamLink));
+    assert_eq!(FaceHelp::of("vrlink", false, true), FaceHelp::Silent);
+    assert_eq!(FaceHelp::of("lighthouse", false, false), FaceHelp::VrcFaceTracking);
+    assert_eq!(FaceHelp::of("lighthouse", true, true), FaceHelp::Nothing);
 }

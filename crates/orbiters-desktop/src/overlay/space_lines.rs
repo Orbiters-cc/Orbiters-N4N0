@@ -548,6 +548,11 @@ impl SpaceLines {
         self.shared.jumps.locked().1
     }
 
+    /// Something is being measured, a shake included: nothing may move the space meanwhile.
+    pub fn measuring(&self) -> bool {
+        matches!(self.shared.said.locked().0, Calibration::Measuring { .. } | Calibration::Shaking(_))
+    }
+
     /// Fills its part of what the surfaces show.
     pub fn say(&self, status: &mut SpaceStatus) {
         (status.calibration, status.undo) = self.shared.said.locked().clone();

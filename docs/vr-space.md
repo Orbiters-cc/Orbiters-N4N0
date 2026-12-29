@@ -3,15 +3,34 @@
 What *VR settings* does to SteamVR's spaces, and what it leaves alone. The code: `overlay/space_*.rs` and `vr_space/` in
 `orbiters-desktop`, `lineup.rs`, `shake.rs` and `jump.rs` in `orbiters-smooth`, and the driver, `orbiters-smooth-driver`.
 
-## Three things that move
+## Four things that move
 
 | What | Where it is done | Kept |
 | --- | --- | --- |
 | The trackers' line-up with the headset | N4N0's SteamVR driver moves each pose of the second tracking system | `vr-space.json` in N4N0's configuration folder |
 | Dragging and turning the space | SteamVR's play space, as a preview that is never saved | until SteamVR ends |
+| Walking outside an instance of VRChat's | the same preview, counted apart | until an instance is joined, or SteamVR or N4N0 ends |
 | A jump put right | the line-up is carried along; where the headset's own space jumped, the play space too, as the same kind of preview | the line-up only |
 
-Whatever ends N4N0 ends all three: the driver passes poses on untouched once its owner is gone.
+Whatever ends N4N0 ends all four: the driver passes poses on untouched once its owner is gone.
+
+## Walking before there is a world
+
+*Walk outside VRChat*, on by default. The stick that walks in VRChat (fast walk's: the same hand, the same dead zone, ahead by the head
+or the hand as set there) walks through SteamVR's play space at VRChat's running speed while no instance is there: SteamVR's home, no
+game, VRChat starting or loading. `overlay/home_walk.rs` says when and how fast, `SpaceDrag::walk` moves the space: everybody sees one
+play space, so everything of ours that moves it has one owner.
+
+- It ends as VRChat's log says *Joining*, before anybody is placed in the world, and the way walked is taken back at once; so it is when
+  the switch goes off, another game has the scene, the headset comes off, or N4N0 or SteamVR ends. A drag of the space, and a jump put right,
+  stay where they are; *Put my space back* takes both the drag and the walk.
+- The room's walls stay on the room's walls: only where the world is under them changes.
+- It stands still while a menu of ours, SteamVR's dashboard, a capture or a calibration has the stick, and until the stick was at rest
+  once after that.
+- While another application moves the play space (OVR Advanced Settings' drag) it lets go, waits until that was quiet for 0.4 s, and goes on
+  from where that left it. What it showed is what comes back.
+- Steps are whole frames long and go with the compositor's frames. What is drawn for a place in the standing universe on a thread of its
+  own (the avatar) corrects its placing by how far the space went meanwhile: `home_walk::stands` and `as_it_stands`.
 
 ## Two ways to calibrate, one engine
 

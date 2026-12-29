@@ -680,6 +680,7 @@ impl Panels {
                 panels::SpacePick::Preset(preset) => preset.patch(),
                 panels::SpacePick::Press(which, press) => crate::vr_space::buttons::choose(&snap.settings.vr_space, which, press),
                 panels::SpacePick::Drag(on) => serde_json::json!({ "vr_space": { "drag": on } }),
+                panels::SpacePick::Walk(on) => serde_json::json!({ "vr_space": { "walk": on } }),
                 panels::SpacePick::Follow(on) => serde_json::json!({ "vr_space": { "follow": on } }),
             },
             panels::Pick::Smoothing(on) => serde_json::json!({ "tracking": { "enabled": on } }),

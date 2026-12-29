@@ -3163,6 +3163,11 @@ impl OrbitVr {
         self.buttons.reset_because("our own menus gave way to VRChat's"); // i18n: not shown (a menu mismatch report's line)
     }
 
+    /// Our own menus have the sticks (the wheel's thumb, a page that scrolls), or the person stands still for them.
+    pub(in crate::overlay) fn holds_the_person(&self) -> bool {
+        self.buttons.open() != Open::Closed || self.panels.sheet_open() || self.keyboard.visible() || self.takes_triggers()
+    }
+
     /// Lining up has both triggers: they are taken with no part of ours in view.
     pub fn takes_triggers(&self) -> bool {
         self.before.lining_up.is_some()

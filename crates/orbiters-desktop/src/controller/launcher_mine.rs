@@ -268,6 +268,11 @@ impl Controller {
                     Notice::Error(t) | Notice::Failed { text: t, .. } => t,
                     _ => tr("VRChat did not take the change. Try again in a moment.").to_string(),
                 };
+                // An icon from when they had VRC+: the chooser's own words, not VRChat's code and English.
+                let text = match &edit {
+                    ProfileEdit::Picture(_) if text.contains("VRC+") => tr("Your own icons are a VRC+ feature: with VRC+, upload them in VRChat and choose them here. Without it, your avatar's picture shows.").to_string(),
+                    _ => text,
+                };
                 self.launcher_mine_saving(&by, Saving::Failed(part, text), None);
             }
         }

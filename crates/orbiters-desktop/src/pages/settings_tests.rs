@@ -270,7 +270,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { mac_vr: [false; 3], video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
+const HERE: Open = Open { mac_vr: [false; 5], video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.

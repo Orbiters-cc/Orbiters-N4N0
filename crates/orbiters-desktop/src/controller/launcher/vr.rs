@@ -2,7 +2,18 @@
 //! `LauncherState::vr`. The start itself is Home's one start (`launch.rs`).
 
 use super::*;
-use orbiters_core::mac_vr::VrJob;
+use orbiters_core::app_log::Word;
+use orbiters_core::log_info;
+use orbiters_core::mac_vr::{self, PairCode, PairState, Pairing, VrJob};
+
+/// How long an answer about the invitation holds, and how soon it is asked again without one.
+const INVITED_FOR: Duration = Duration::from_secs(3 * 60 * 60);
+const INVITED_AGAIN: Duration = Duration::from_secs(5 * 60);
+
+/// Where the invitation's address is remembered, as its file said it.
+fn invitation_file() -> std::path::PathBuf {
+    orbiters_core::paths::cache_dir().join("headset-app-invitation.json") // i18n: not shown (a file)
+}
 
 impl Controller {
     /// Home offers VR here: the engine does it, and the person turned it on.
@@ -22,6 +33,7 @@ impl Controller {
             });
             return;
         };
+        self.launcher_look_for_invitation();
         if self.view().launcher.vr.job.is_some() || std::mem::replace(&mut self.launcher.locked().looking_vr, true) {
             return;
         }
@@ -32,6 +44,138 @@ impl Controller {
         });
         if spawned.is_err() {
             self.launcher.locked().looking_vr = false;
+        }
+    }
+
+    /// Where the headset's app is got from, for a Mac whose VR is on and whose engine knows Wi-Fi: what an earlier run was told at once, then our releases page's word
+    /// now and again. Nothing of the person is in that request.
+    fn launcher_look_for_invitation(self: &Shared) {
+        let view = self.view();
+        if !view.launcher.vr.knows_wifi || !view.settings.launch.mac_vr {
+            return;
+        }
+        let first = {
+            let mut launcher = self.launcher.locked();
+            if launcher.invited.is_some_and(|again| Instant::now() < again) {
+                return;
+            }
+            launcher.invited.replace(Instant::now() + INVITED_AGAIN).is_none()
+        };
+        let remembered = || std::fs::read_to_string(invitation_file()).ok().and_then(|file| mac_vr::invitation(&file));
+        if first {
+            if let Some(address) = remembered() {
+                self.publish_machine(|m| (m.vr.invitation, m.vr.invitation_known) = (Some(address), true));
+            }
+        }
+        // (No test asks the network.)
+        if cfg!(test) {
+            self.publish_machine(|m| m.vr.invitation_known = true);
+            return;
+        }
+        let ctl = self.clone();
+        let asked = orbiters_core::threads::start("launcher-vr-invitation", move || {
+            let answer = super::super::obelisk_cli::invitation();
+            log_info!("Play in VR: the headset app's invitation: {said}", said = Word(match &answer { Ok(Some(_)) => "there is one", Ok(None) => "there is none", Err(_) => "not known now" })); // i18n: not shown (the log)
+            if let Ok(address) = &answer {
+                ctl.launcher.locked().invited = Some(Instant::now() + INVITED_FOR);
+                match address {
+                    Some(address) => {
+                        let file = serde_json::json!({ "format": 1, "address": address }).to_string();
+                        orbiters_core::paths::write_cache_file(&invitation_file(), file.as_bytes()).or_log("the invitation's address was not kept");
+                    }
+                    None => drop(std::fs::remove_file(invitation_file())),
+                }
+            }
+            ctl.publish_machine(|m| {
+                m.vr.invitation_known = true;
+                if let Ok(address) = answer {
+                    m.vr.invitation = address;
+                }
+            });
+        });
+        if !asked {
+            self.publish_machine(|m| m.vr.invitation_known = true);
+        }
+    }
+
+    /// Pairs a headset with this Mac, as the person pressed (macOS may ask about the network from here on, and not before).
+    pub(super) fn launcher_pair_vr(self: &Shared) {
+        #[cfg(unix)]
+        {
+            let machine = self.launcher_machine_now();
+            let Some(program) = machine.as_mac().and_then(MacMachine::program) else { return };
+            let stop = Arc::new(AtomicBool::new(false));
+            let (send, codes) = std::sync::mpsc::channel();
+            {
+                let mut launcher = self.launcher.locked();
+                if launcher.pairing_vr.is_some() {
+                    return;
+                }
+                launcher.pairing_vr = Some((stop.clone(), send));
+            }
+            self.publish_machine(|m| (m.vr.pairing, m.vr.pair_failed) = (Some(Pairing::default()), None));
+            let ctl = self.clone();
+            let started = orbiters_core::threads::start("launcher-pair-vr", move || {
+                let done = super::super::obelisk_cli::vr_pair(&program, &stop, &codes, &|mut pairing| {
+                    log_info!("Play in VR: pairing, {state}", state = Word(pair_word(pairing.state))); // i18n: not shown (the log)
+                    ctl.publish_machine(|m| {
+                        // (Only some of its lines name the headset.)
+                        pairing.headset = pairing.headset.take().or_else(|| m.vr.pairing.as_ref().and_then(|p| p.headset.clone()));
+                        pairing.answers = m.vr.pairing.as_ref().map_or(0, |before| before.answers) + 1;
+                        m.vr.pairing = Some(pairing.clone());
+                    });
+                });
+                // The headset is there before the pairing is over: the next step shows at once.
+                ctl.launcher_looked_vr(&program);
+                ctl.launcher.locked().pairing_vr = None;
+                ctl.publish_machine(|m| {
+                    m.vr.pairing = None;
+                    m.vr.pair_failed = done.err().filter(|failure| failure.code != "cancelled").map(|failure| failure.words);
+                });
+            });
+            if !started {
+                self.launcher.locked().pairing_vr = None;
+                self.publish_machine(|m| m.vr.pairing = None);
+            }
+        }
+    }
+
+    /// The digits the headset shows, as typed.
+    pub(super) fn launcher_pair_code(&self, code: PairCode) {
+        if let Some((_, codes)) = &self.launcher.locked().pairing_vr {
+            // (A pairing that just ended takes none.)
+            let _ = codes.send(code);
+        }
+    }
+
+    pub(super) fn launcher_stop_pair_vr(&self) {
+        if let Some((stop, _)) = &self.launcher.locked().pairing_vr {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The paired headset `id` is let in no more.
+    pub(super) fn launcher_forget_vr(self: &Shared, id: String) {
+        let machine = self.launcher_machine_now();
+        let Some(program) = machine.as_mac().and_then(MacMachine::program) else { return };
+        let mut mine = false;
+        self.publish_machine(|m| {
+            mine = m.vr.forgetting.is_none();
+            if mine {
+                (m.vr.forgetting, m.vr.forget_failed) = (Some(id.clone()), None);
+            }
+        });
+        if !mine {
+            return;
+        }
+        let ctl = self.clone();
+        let started = orbiters_core::threads::start("launcher-forget-vr", move || {
+            let done = super::super::obelisk_cli::vr_forget(&program, &id);
+            ctl.launcher_looked_vr(&program);
+            ctl.publish_machine(|m| (m.vr.forgetting, m.vr.forget_failed) = (None, done.err()));
+        });
+        if !started {
+            self.publish_machine(|m| m.vr.forgetting = None);
         }
     }
 
@@ -107,5 +251,16 @@ impl Controller {
             self.launcher.locked().pending = None;
         }
         self.launcher_game(machine.as_ref());
+    }
+}
+
+fn pair_word(state: PairState) -> &'static str {
+    // i18n: not shown (the log)
+    match state {
+        PairState::Waiting => "waiting for the headset", // i18n: not shown (the log)
+        PairState::AllowNetwork => "macOS asks about the network", // i18n: not shown (the log)
+        PairState::EnterCode => "the headset shows its digits", // i18n: not shown (the log)
+        PairState::WrongCode => "other digits were typed", // i18n: not shown (the log)
+        PairState::Paired => "done", // i18n: not shown (the log)
     }
 }

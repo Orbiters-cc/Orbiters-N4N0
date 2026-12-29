@@ -54,7 +54,7 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   `docs/CLI.md`, Graphics). A real game on this Mac: at most a few starts, never one within 80 s of an early quit, close it
   when done (`obelisk-cli steam quit 438100 --wait 60`), and know each start signs the owner's Steam in here and out on his PC.
 
-- **Play in VR on a Mac is experimental** (batch 1253): a Meta Quest over a USB cable, all of its work done by obelisk-cli (its `docs/CLI-VR.md`
+- **Play in VR on a Mac is experimental** (batch 1253): a Meta Quest over a USB cable or Wi-Fi, all of its work done by obelisk-cli (its `docs/CLI-VR.md`
   is the contract, 0.1.17 or later). Home has the second Play button when both hold: the switch "VR on this Mac (experimental)" (`LaunchSettings::mac_vr`, off by
   default) and an engine whose `status` names `--vr` in its play options (`MacVr::plays`; an older program changes nothing).
   `VR_HERE` stays false on a Mac: it means SteamVR's rows and the Windows tools, so ask `MacVr::plays` only where the two ways to play are offered.
@@ -74,6 +74,14 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   VRChat saves that tiny size, so the next desktop start says the screen's (`obelisk::game_arguments_after`). While it waits for the headset, Stop ends N4N0's own
   obelisk-cli process, which counts as no early end. Panels over the game are off in VR (`panels_wanted`).
   Pictures: `--screenshot <folder> --only mac-b1253`.
+  **Over Wi-Fi** (batch 1268, obelisk-cli 0.1.18 or later: its `status` names `--vr-link`): no cable and no Developer Mode, with the app Orbiters VR from Meta's store. The guide
+  asks first how to connect (`LaunchSettings::mac_vr_link`, none until asked; also in Settings) and then has four steps of its own: the parts (without Google's tools), the app, the
+  pairing (`vr wifi pair`, six digits typed here), the start. An older engine: nothing of it shows, all as before.
+  The app's page at Meta comes from `invitation.json` at the engine's releases (`mac_vr::INVITATION`), so it changes without a new N4N0 or engine: asked for once in a run and every few
+  hours, only with VR on, remembered, and opened only on Meta's own domains (`mac_vr::metas`). No address and no paired headset: Wi-Fi is not offered (`MacVr::offers_wifi`).
+  A start keeps the way that was chosen: Wi-Fi the engine or the invitation no longer gives is said and asked about (`MacVr::asks_link`), never swapped for the cable or the desktop.
+  macOS asks about the local network only once "Pair the headset" or a start over Wi-Fi was pressed. The digits, the invitation's address and a headset's name or id are in no log
+  (`PairCode`, `Paired`). Every test runs with `OBELISK_VR_LINK=loopback` and a stand-in engine. Pictures: `--only mac-b1268`.
 - **A game starts on one complete released set of engine files or not at all, and they never change under it** (obelisk-cli
   0.1.11, its `docs/CLI.md`, Keyboard layout): the exact digests of every file (the manifest's `generations`) proven on every path
   that lets a launch go on, and every other file a start needs looked at (there, a file, its size, can be run). One lock for the

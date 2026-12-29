@@ -153,7 +153,11 @@ impl Steps {
                     // (And no more when it is about to land: it would come down sliding. Another step takes it home from there.)
                     let still = 1.0 - smooth((x - 0.45) / 0.35);
                     mind.toward(mind.x + (near - mind.x) * still, 16.0, 1.0, dt);
-                    let ends = (plain.0.lerp(miss.0, mind.x), plain.1 + (miss.1 - plain.1) * mind.x, 1.0 - mind.x);
+                    let mut ends = (plain.0.lerp(miss.0, mind.x), plain.1 + (miss.1 - plain.1) * mind.x, 1.0 - mind.x);
+                    // (The animation may walk off in the meantime: where the foot comes down is settled before it does.)
+                    if let Some((_, _, was, _)) = w.on[k].filter(|o| o.0 == count) {
+                        ends = (was.0.lerp(ends.0, still), was.1 + (ends.1 - was.1) * still, was.2 + (ends.2 - was.2) * still);
+                    }
                     w.on[k] = Some((count, began, ends, mind));
                     let x = smooth(x);
                     w.by[k] = (began.0.lerp(ends.0, x), began.1 + (ends.1 - began.1) * x);

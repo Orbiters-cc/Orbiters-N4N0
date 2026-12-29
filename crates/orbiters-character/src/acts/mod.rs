@@ -11,6 +11,7 @@ pub(crate) mod magic_hat;
 mod sculpt;
 mod way;
 pub(crate) mod best_friend;
+mod bit_crooked;
 pub mod cloth;
 mod cloud_nap;
 mod eyes_on_phone;
@@ -101,6 +102,7 @@ pub static ACTS: &[Act] = &[
     broom_ride::ACT,
     fresh_bread::ACT,
     red_dot::ACT,
+    bit_crooked::ACT,
 ];
 
 pub fn act(id: &str) -> Option<&'static Act> {

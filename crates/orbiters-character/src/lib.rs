@@ -22,6 +22,7 @@ pub mod frame;
 pub mod fx;
 pub mod gait;
 pub mod gaze;
+pub mod hangs;
 pub mod hat;
 pub mod kept;
 pub mod light;
@@ -83,4 +84,5 @@ pub const ANIMATIONS: &[AnimationInfo] = &[
     AnimationInfo { id: "broom-ride", intro: 4.6, idle: 18.0 },
     AnimationInfo { id: "fresh-bread", intro: 10.6, idle: 18.0 },
     AnimationInfo { id: "red-dot", intro: 7.4, idle: 15.0 },
+    AnimationInfo { id: "bit-crooked", intro: 11.3, idle: 18.0 },
 ];

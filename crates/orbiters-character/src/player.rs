@@ -170,6 +170,7 @@ impl Player {
         self.gaze.forget();
         self.touch.forget();
         self.ctx.chase = Chase::default();
+        self.ctx.hangs = None;
         self.ctx.burst = None;
         self.cloth = None;
         self.history.clear();
@@ -299,6 +300,9 @@ impl Player {
         if let Some(b) = &mut self.ctx.burst {
             b.0 += dt.max(0.0);
         }
+        let mut hangs = self.ctx.hangs.take().unwrap_or_default();
+        hangs.step(&self.ctx.around.cards, self.ctx.edge(), &self.ctx.body, dt.max(0.0));
+        self.ctx.hangs = Some(hangs);
         if self.act.brings == Brings::Dot {
             self.ctx.chase.step(self.ctx.around.dot, self.time, &self.ctx.body, dt.max(0.0));
         }

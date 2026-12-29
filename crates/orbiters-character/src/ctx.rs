@@ -1,6 +1,7 @@
 //! What an animation is given: the moment, and what it may know of the body and the page.
 use crate::chase::Chase;
 use crate::extras::Ready;
+use crate::hangs::Hangs;
 use crate::frame::{Foot, Frame, Root, Space};
 use crate::measure::Body;
 use crate::rig::{Part, Rig};
@@ -53,6 +54,8 @@ pub struct Ctx {
     pub burst: Option<(f32, f32)>,
     /// How it takes the pointer, where that is the light it chases: [`crate::chase`].
     pub chase: Chase,
+    /// The cards beside it as it knows them: [`Ctx::hangs`].
+    pub hangs: Option<Hangs>,
     /// What a person chose for the animation, and what takes too long to make in a frame.
     pub ready: Ready,
 }
@@ -71,6 +74,7 @@ impl Ctx {
             around: Around::default(),
             burst: None,
             chase: Chase::default(),
+            hangs: None,
             ready: Ready::default(),
         }
     }
@@ -144,6 +148,15 @@ impl Ctx {
     pub fn at_chest(&self, p: Vec3) -> Vec3 {
         let (b, r) = (&self.body, &Body::REFERENCE);
         Vec3::new(p.x * (b.shoulder_half / r.shoulder_half).clamp(0.6, 1.6), self.fit(Space::Chest, p).y, p.z + b.chest_front - r.chest_front)
+    }
+
+    /// The cards beside it: the page's, or its own.
+    pub fn hangs(&self) -> Hangs {
+        self.hangs.unwrap_or_else(|| {
+            let mut h = Hangs::default();
+            h.step(&self.around.cards, self.edge(), &self.body, 0.0);
+            h
+        })
     }
 
     /// Where Home's content begins beside it: the edge of its lane, which is as wide for every avatar.

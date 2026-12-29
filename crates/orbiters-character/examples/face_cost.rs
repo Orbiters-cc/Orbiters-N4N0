@@ -6,7 +6,6 @@ use orbiters_character::glam::Vec3;
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::mesh::Model;
 use orbiters_character::morphed::Moved;
-use orbiters_character::skeleton::Skeleton;
 use orbiters_character::speech::{Ear, Mouth, RATE};
 use orbiters_character::tracked::{KEYS, Told, Tracked};
 use std::time::Instant;
@@ -37,7 +36,7 @@ fn main() {
             offsets: (0..corners).map(|i| ((last + (k * 97 + i) % more) as u32, Vec3::splat(0.01), Vec3::splat(0.1))).collect(),
         })
         .collect();
-    let (s, faces, tracked) = (Skeleton::new(&c.skeleton), Faces::find(&c), Tracked::find(&c));
+    let (s, faces, tracked) = (c.skeleton.clone(), Faces::find(&c), Tracked::find(&c));
     let morphs = Model::new(&c, &s, &faces, 0.0).unwrap().morphs;
     let (mut moved, mut whole, mut out) = (Moved::default(), vec![], vec![]);
     for (what, still) in [("all of it moves", 0.0), ("a face at rest", 1.0)] {

@@ -13,7 +13,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     for (name, face) in [
         ("settings-avatar-in-vr-face", FaceFrom::default()),
         ("settings-avatar-in-vr-face-told", FaceFrom::VirtualDesktop),
-        ("settings-avatar-in-vr-face-help", FaceFrom::Nobody(FaceHelp::SteamLink)),
+        ("settings-avatar-in-vr-face-help", FaceFrom::Nobody(FaceHelp::VirtualDesktop)),
     ] {
         let mut snapshot = scenarios[0].snapshot.clone();
         snapshot.settings.avatar_in_vr = true;

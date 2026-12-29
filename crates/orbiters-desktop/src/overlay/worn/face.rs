@@ -85,16 +85,16 @@ impl FaceHelp {
             // It takes the face from here on, and has it again in its first instance.
             return Self::Nothing;
         }
-        if vrcft {
-            return Self::Silent;
-        }
-        match crate::calcheck::driver_code(system) {
+        let help = match crate::calcheck::driver_code(system) {
+            _ if vrcft => Self::Silent,
             3 => Self::VirtualDesktop,
             4 => Self::SteamLink,
             5 => Self::Alvr,
             7 => Self::PicoConnect,
             _ => Self::VrcFaceTracking,
-        }
+        };
+        // (The others' advice ends at VRChat's port: while that is left alone, it would help nobody.)
+        if ports::VRCHATS_PORT || matches!(help, Self::VirtualDesktop | Self::Alvr) { help } else { Self::Nothing }
     }
 }
 

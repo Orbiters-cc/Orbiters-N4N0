@@ -84,12 +84,11 @@ mod tests {
     use crate::face::Faces;
     use crate::made_up::{Build, character};
     use crate::mesh::Model;
-    use crate::skeleton::Skeleton;
 
     #[test]
     fn a_face_that_moves_on_ends_where_one_worked_out_at_once_does() {
         let c = character(Build::HUMAN);
-        let (s, faces) = (Skeleton::new(&c.skeleton), Faces::find(&c));
+        let (s, faces) = (c.skeleton.clone(), Faces::find(&c));
         let m = Model::new(&c, &s, &faces, 0.0).unwrap().morphs;
         let all: Vec<_> = faces.used().collect();
         assert!(m.slots > 0 && all.len() > 3);

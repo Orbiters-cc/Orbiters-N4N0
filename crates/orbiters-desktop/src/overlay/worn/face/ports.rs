@@ -31,6 +31,10 @@ enum Speech {
 static PORTS: [(u16, Speech); 6] =
     [(9000, Speech::Osc), (9015, Speech::Osc), (0xA1F7, Speech::Alvr), (29765, Speech::Pico), (29763, Speech::PicoOlder), (8888, Speech::Babble)];
 
+/// Whether VRChat's own port is among them. Off: whatever holds it as VRChat asks for it leaves VRChat without OSC for its whole session, and its
+/// window, by which [`open`] knows it, may come after that. Losing that is worse than a face source missing.
+pub const VRCHATS_PORT: bool = false;
+
 /// Which of the two others run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Runs {
@@ -42,8 +46,10 @@ struct Runs {
 fn open(runs: Runs) -> &'static [(u16, Speech)] {
     match runs {
         Runs { vrchat: true, .. } => &[],
-        Runs { vrcft: true, .. } => &PORTS[..1],
-        _ => &PORTS,
+        Runs { vrcft: true, .. } if VRCHATS_PORT => &PORTS[..1],
+        Runs { vrcft: true, .. } => &[],
+        _ if VRCHATS_PORT => &PORTS,
+        _ => &PORTS[1..],
     }
 }
 
@@ -374,9 +380,10 @@ mod tests {
     const NONE: Runs = Runs { vrchat: false, vrcft: false };
 
     #[test]
-    fn beside_vrchat_nothing_is_held_and_beside_vrcfacetracking_only_what_it_sends_vrchat() {
-        assert_eq!(open(NONE).len(), PORTS.len());
-        assert_eq!(open(Runs { vrcft: true, ..NONE }), [(9000, Speech::Osc)]);
+    fn beside_vrchat_nothing_is_held_and_its_own_port_never() {
+        assert_eq!(open(NONE).len(), PORTS.len() - 1);
+        assert!(open(Runs { vrcft: true, ..NONE }).is_empty());
+        assert!([NONE, Runs { vrcft: true, ..NONE }].iter().all(|r| open(*r).iter().all(|p| p.0 != 9000)));
         for vrcft in [false, true] {
             assert!(open(Runs { vrchat: true, vrcft }).is_empty());
         }

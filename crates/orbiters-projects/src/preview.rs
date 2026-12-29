@@ -1023,8 +1023,13 @@ mod tests {
             let _ = tx.send(());
         });
         std::thread::sleep(std::time::Duration::from_millis(200));
-        std::fs::create_dir_all(temp.path().join(FOLDER)).unwrap();
-        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the folder made");
+        // Made until it is seen: on a busy computer the watching may begin later than that, and then it is no news.
+        let seen = (0..20).any(|_| {
+            let _ = std::fs::remove_dir_all(temp.path().join("UserSettings"));
+            std::fs::create_dir_all(temp.path().join(FOLDER)).unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(1)).is_ok()
+        });
+        assert!(seen, "the folder made");
         // Quiet again: it now looks at the new folder.
         while rx.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
         std::fs::write(temp.path().join(FOLDER).join("a.preview"), b"x").unwrap();

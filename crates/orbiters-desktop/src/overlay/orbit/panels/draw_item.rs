@@ -29,6 +29,7 @@ pub(super) fn is_selected(item: &Item, facts: &Facts) -> bool {
         (_, Action::Pictures) if facts.picture_wait.is_some() => true,
         // Fast walk's tile is lit while it is on.
         (_, Action::FastWalk) => facts.fast_walk,
+        (_, Action::Before(pick)) => facts.before.is_some_and(|shown| before_draw::on(pick, &shown)),
         (Some(Sheet::Worlds), Action::Worlds) | (Some(Sheet::All), Action::All) | (Some(Sheet::Pictures), Action::Pictures) => true,
         (Some(Sheet::Menu), Action::Page(Target::YouTube)) => facts.sheet_title == "YouTube",
         (Some(Sheet::Instances), Action::Page(Target::Instances)) | (Some(Sheet::Results | Sheet::VideoHistory), Action::Page(Target::YouTube)) => true,
@@ -86,11 +87,8 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::Tile { icon, label, badge: has_badge } => {
             let selected = is_selected(item, facts);
             let hue = tool_tint(item.action);
-            // A tool of VRChat's keeps its place, and waits for it.
-            let waits = facts.before.is_some() && crate::overlay::orbit::before::needs_vrchat(item.action);
-            let hue = if waits { theme::fg_4() } else { hue };
-            let mut ink = if waits { theme::fg_4() } else { part_ink(item.action) };
-            let mut name_ink = if waits { look::muted() } else { look::label() };
+            let mut ink = part_ink(item.action);
+            let mut name_ink = look::label();
             if look::retro() {
                 tile_back(p, rect, hovered, pressed, selected);
             } else {

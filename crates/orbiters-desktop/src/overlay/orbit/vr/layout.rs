@@ -1283,6 +1283,10 @@ pub(crate) fn own_places(open: Open, settings: &orbiters_core::settings::OrbitSe
         Open::Wheel(hand) => {
             places.retain(|p| settings.wheel_on_hand(hand) && !matches!(p.zone, Zone::WheelVeil | Zone::BloomPeople | Zone::BloomWorld));
             places.push(wheel_place(Zone::WheelMenu));
+            // No Hide beside the head: as far to its right as to its left.
+            for head in places.iter_mut().filter(|p| p.zone == Zone::WheelCaption) {
+                head.rect.max.x = -head.rect.min.x;
+            }
         }
         Open::QuickMenu(_) => {
             places.retain(|_| settings.around_quick_menu());

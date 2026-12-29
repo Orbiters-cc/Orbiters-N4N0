@@ -201,8 +201,8 @@ impl LiningUp {
     }
 }
 
-/// What does nothing without VRChat: left out of the wheel's ring and of All tools, greyed on the Quick Menu's side tiles, which keep their
-/// places.
+/// What does nothing without VRChat: not there. (Translation reads what VRChat's scene shows. YouTube finds a video and copies its link, and Instances
+/// sends VRChat's own invite, which waits there: those are real before it. Fast walk's side tile is the mirror's meanwhile.)
 pub fn needs_vrchat(action: Action) -> bool {
     matches!(
         action,
@@ -210,6 +210,7 @@ pub fn needs_vrchat(action: Action) -> bool {
             | Action::Picture(_)
             | Action::Record
             | Action::AvatarGun
+            | Action::Translate
             | Action::Page(Target::WorldFeedback | Target::States | Target::Light)
     )
 }

@@ -132,7 +132,7 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
     }
     // In a headset the wheel has one head over the ring's top, on its axis: this, and Hide at its right end (round 19's judges: two stacked pills).
     if on_the_wheel && !facts.desktop {
-        draw_wheel_head(p, rect, &first, &second);
+        draw_wheel_head(p, rect, &first, &second, facts.before.is_none());
         return;
     }
     draw_words_marked(p, rect, &first, &second, on_the_wheel);
@@ -145,8 +145,9 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
 pub(super) fn caption_words(zone: Zone, facts: &Facts, pointed: Option<Action>) -> Option<(String, String)> {
     said_now(facts)
         .or_else(|| pointed.and_then(|a| caption(a, facts)))
-        .or_else(|| osc_caption(zone, facts))
-        .or_else(|| facts.hint.map(|(a, b)| (tr(a).to_string(), tr(b).to_string())))
+        // (Neither VRChat's switch nor how to use its menus means anything before it is there.)
+        .or_else(|| osc_caption(zone, facts).filter(|_| facts.before.is_none()))
+        .or_else(|| facts.hint.filter(|_| facts.before.is_none()).map(|(a, b)| (tr(a).to_string(), tr(b).to_string())))
 }
 
 /// The OSC-off line a caption says when it has nothing else to say ([`super::osc_line_in`]): the wheel's and the Quick Menu's wing's, in
@@ -212,10 +213,12 @@ pub fn wait_words(wait: orbiters_n4n0::status::PhotoWait, mode: Option<PhotoMode
     }
 }
 
-/// The wheel's head in a headset: all of its part, round at its left where Hide ends it at its right, its mark and then its words from the left.
-pub(super) fn draw_wheel_head(p: &Painter, rect: Rect, first: &str, second: &str) {
+/// The wheel's head in a headset: all of its part, round at its left where Hide ends it at its right (`hides`; over our own wheel it is alone, and
+/// round at both), its mark and then its words from the left.
+pub(super) fn draw_wheel_head(p: &Painter, rect: Rect, first: &str, second: &str, hides: bool) {
     let r = (rect.height() / 2.0) as u8;
-    p.tile_filled(rect, egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, look::panel());
+    let right = if hides { 0 } else { r };
+    p.tile_filled(rect, egui::CornerRadius { nw: r, sw: r, ne: right, se: right }, look::panel());
     widgets::icon(p, pos2(rect.left() + 26.0, rect.center().y), icons::N4N0_MARK, 20.0, look::label());
     // The beta's chip right after the mark: whose the ring is and what it is, whatever the head says.
     let chip = beta_chip(p, pos2(rect.left() + 44.0, rect.center().y), BETA_SIZE + 0.5);

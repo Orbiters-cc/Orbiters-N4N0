@@ -1096,7 +1096,8 @@ impl Facts {
 
     /// A Mac overlay must not offer a Play action the window will ignore.
     pub fn offers_hand_player(&self) -> bool {
-        !self.mac || crate::hand_player::SUPPORTED
+        // (Nor is there a hand of an avatar's to play it on before VRChat has one.)
+        self.before.is_none() && (!self.mac || crate::hand_player::SUPPORTED)
     }
 
     /// VRChat's stream camera cannot be read here: nothing takes a picture.

@@ -159,10 +159,12 @@ fn lining_up(out: &Path, tag: &str) -> anyhow::Result<()> {
     let mut image = figure(&before, false, [0.0; 3]);
     for t in &trackers {
         let laid = lining_up::lay(t, before.at);
-        let px = lining_up::pixels(laid.long);
-        let mut mark = Canvas::new(px[0], px[1]);
-        let pixels = mark.paint(0.0, |p| lining_up::paint_mark(p, px, laid.known)).to_vec();
-        before.lay(&mut image, &pixels, px, lining_up::corners(&laid));
+        for (at, long) in laid.line.into_iter().chain([(laid.tracker, 0.0)]) {
+            let px = lining_up::pixels(long);
+            let mut mark = Canvas::new(px[0], px[1]);
+            let pixels = mark.paint(0.0, |p| lining_up::paint_mark(p, px, laid.known)).to_vec();
+            before.lay(&mut image, &pixels, px, lining_up::corners(&at, long));
+        }
     }
     let path = out.join(format!("b1264-lining-up-marks-{tag}.png"));
     save_png(&path, &over_ground(&image, SEEN[0], SEEN[1]))?;
@@ -200,7 +202,7 @@ pub fn shots(out: &Path) -> anyhow::Result<()> {
             wheel(out, &format!("b1264-wheel-options-{tag}"), &facts(mirror, Page::Options, Some(Pick::Calibrate)), true, None)?;
             wheel(out, &format!("b1264-wheel-no-trackers-{tag}"), &facts(plain, Page::First, Some(Pick::Options)), false, None)?;
             for (hand, name) in [(0, "left"), (1, "right")] {
-                let all = |worn| Facts { sheet: Some(panels::Sheet::All), sheet_title: "All tools".into(), ..facts(worn, Page::First, None) };
+                let all = |worn| Facts { wing_on_the_left: hand == 1, sheet: Some(panels::Sheet::All), sheet_title: "All tools".into(), ..facts(worn, Page::First, None) };
                 quick_menu(out, &format!("b1264-quick-menu-{name}-{tag}"), &all(trackers), hand, None)?;
                 quick_menu(out, &format!("b1264-quick-menu-{name}-mirror-on-{tag}"), &all(Worn { mirror: true, ..plain }), hand, Some(0))?;
             }

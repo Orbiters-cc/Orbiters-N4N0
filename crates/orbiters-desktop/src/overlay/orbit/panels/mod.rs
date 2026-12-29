@@ -1158,6 +1158,7 @@ fn tool_tint(action: Action) -> Color32 {
         // The accessories have colours of their own too (batch 1208: All tools' small tiles were grey beside its cards).
         Action::PublicAvatars => theme::PURPLE,
         Action::Translate => theme::CYAN,
+        Action::Before(pick) => before_draw::tint(pick),
         Action::CameraVideo | Action::CameraFirstPerson => theme::REC,
         _ => theme::mark(),
     }

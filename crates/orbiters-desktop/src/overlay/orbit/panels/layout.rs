@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 #[allow(unused_imports)]
+use crate::overlay::orbit::before::Pick as Own;
 use crate::overlay::orbit::zones::{self, Ring, Zone};
 #[allow(unused_imports)]
 use super::look::Tiles as _;
@@ -640,6 +641,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false),
         // In a headset, Fast walk (Enzo, 2026-12-01: "replace the 'Assistant' tile by a 'fast walk' tile"; Ask N4N0 stays on the head's tabs and in All tools).
         // On the desktop, where Fast walk cannot work, Ask N4N0 as before.
+        // (Before VRChat there is nobody to walk: the mirror.)
+        Zone::WingTalk if facts.before.is_some() => tile(Action::Before(Own::Mirror), before_draw::icon(Own::Mirror), before_draw::name(Own::Mirror), false),
         Zone::WingTalk if !facts.desktop => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
         Zone::WingTalk => with_assistant_switch(vec![Item { action: Action::Talk, rect: whole, look: Look::Talk }], facts),
         Zone::WingAll => tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false),
@@ -1239,7 +1242,7 @@ pub(super) fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false, at(2.0)),
         tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false, at(3.0)),
         // The wing's fifth tile: Fast walk in a headset, Ask N4N0 on the desktop ([`items`], `Zone::WingTalk`).
-        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
+        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else if facts.before.is_some() { tile(Action::Before(Own::Mirror), before_draw::icon(Own::Mirror), before_draw::name(Own::Mirror), false, at(4.0)) } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
         tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false, at(5.0)),
     ];
     if facts.music.is_some() {
@@ -1372,7 +1375,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             let row2 = y0 + first_h + gap;
             let mut out = vec![
                 hero(Action::Worlds, r(x0, y0, first_w, first_h), icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), tr("Search any world. See the ones captured in 3D."), true),
-                hero(Action::Page(Target::YouTube), r(x0 + first_w + gap, y0, tube_w, first_h), icons::YOUTUBE_LOGO, "YouTube", tr("Find a video for this world's player"), false),
+                hero(Action::Page(Target::YouTube), r(x0 + first_w + gap, y0, tube_w, first_h), icons::YOUTUBE_LOGO, "YouTube", if facts.before.is_some() { tr(before_draw::FIND_A_VIDEO) } else { tr("Find a video for this world's player") }, false),
                 hero(Action::Page(Target::Instances), r(x0 + first_w + gap * 2.0 + tube_w, y0, rest_w, first_h), icons::CLOCK, tr("Instances"), tr("Where you were lately: go back"), false),
             ];
             let playing = r(x0, row2, first_w + gap + tube_w, second_h);
@@ -1405,7 +1408,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 let rect = r(24.0 + c * (width + 12.0), y, width, height);
                 out.push(Item { action: Action::Video(i), rect, look: Look::Video(i) });
                 // The row's toolbar: Copy link, then Play on hand player (disabled when avatar lacks N4N0) and Drop in world (hidden completely without N4N0).
-                let [copy, play, drop] = toolbar(rect, facts.offers_hand_player(), facts.drop_why.visible());
+                let [copy, play, drop] = toolbar(rect, facts.offers_hand_player(), facts.drop_why.visible() && facts.before.is_none());
                 out.extend(copy.map(|rect| Item { action: Action::Video(i), rect, look: Look::VideoCopy(i) }));
                 out.extend(play.map(|rect| Item { action: Action::VideoPlay(i), rect, look: Look::VideoPlay(i) }));
                 out.extend(drop.map(|rect| Item { action: Action::VideoDrop(i), rect, look: Look::VideoDrop }));

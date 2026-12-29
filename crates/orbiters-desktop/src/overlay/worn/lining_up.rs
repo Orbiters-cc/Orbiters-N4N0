@@ -13,8 +13,8 @@ use orbiters_ui::theme;
 /// Over the avatar and its mirror, under what a hand points with.
 const ORDER: u32 = 20;
 /// A mark's picture: this wide, and its middle this far from its end. Metres, at so many pixels each.
-const WIDE: f32 = 0.05;
-const PER_METRE: f32 = 1200.0;
+const WIDE: f32 = 0.07;
+const PER_METRE: f32 = 1000.0;
 /// The part nearer to its tracker than this has no line.
 const NEAR: f32 = 0.03;
 /// A line this much longer or shorter than it was drawn is drawn again; until then its picture stretches.
@@ -26,12 +26,13 @@ const WORDS_WIDE: f32 = 0.78;
 const WORDS_AHEAD: f32 = 1.05;
 const WORDS_OVER: f32 = 0.35;
 
-/// A mark, laid out: from the tracker to the part, turned to the eyes.
+/// A mark, laid out: the tracker's own, which looks at the eyes from wherever it is, and the line from it to the part, turned to them about itself.
+/// (One picture of both was seen edge on wherever a line points at the eyes, and the tracker with it.)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Laid {
-    pub at: Matrix34,
-    /// From one to the other; none where there is no part, or it is right there.
-    pub long: f32,
+    pub tracker: Matrix34,
+    /// And how long it is; none where there is no part, or it is right there.
+    pub line: Option<(Matrix34, f32)>,
     pub known: bool,
 }
 
@@ -41,31 +42,32 @@ fn there(v: Vec3) -> V3 {
 
 pub fn lay(t: &Tracked, eyes: V3) -> Laid {
     let from = there(t.at.at);
-    let part = t.part.map(there).map(|p| (p, space::length(space::sub(p, from)))).filter(|(_, long)| *long >= NEAR);
-    let at = match part {
-        Some((p, long)) => space::along(from, space::scale(space::sub(p, from), 1.0 / long), long, eyes),
-        None => space::facing(from, eyes, [0.0, 1.0, 0.0]).unwrap_or_else(|| space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], from)),
-    };
-    Laid { at, long: part.map_or(0.0, |p| p.1), known: t.role.is_some() }
+    let line = t.part.map(there).map(|p| (p, space::length(space::sub(p, from)))).filter(|(_, long)| *long >= NEAR);
+    Laid {
+        tracker: space::facing(from, eyes, [0.0, 1.0, 0.0]).unwrap_or_else(|| space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], from)),
+        line: line.map(|(p, long)| (space::along(from, space::scale(space::sub(p, from), 1.0 / long), long, eyes), long)),
+        known: t.role.is_some(),
+    }
 }
 
-/// How large the picture of a mark this long is.
+/// How large the picture of a line this long is; of none, the tracker's own.
 pub fn pixels(long: f32) -> [u32; 2] {
     [WIDE, WIDE + long].map(|m| (m * PER_METRE).round() as u32)
 }
 
-/// The tracker at the bottom, the part at the top, on `size` pixels.
+/// A line from the bottom, where the tracker is, to the part at the top; or, as high as it is wide, the tracker's own mark.
 pub fn paint_mark(p: &Painter, size: [u32; 2], known: bool) {
     let (w, h) = (size[0] as f32, size[1] as f32);
     let (tracker, part) = (pos2(w / 2.0, h - w / 2.0), pos2(w / 2.0, w / 2.0));
     let (ink, edge) = (if known { look::bright(look::accent()) } else { Color32::from_gray(170) }, Color32::from_black_alpha(170));
-    let ring = w * 0.2;
-    if h > w + 1.0 {
+    if size[1] > size[0] {
+        let ring = w * 0.2;
         let line = [part + vec2(0.0, ring), tracker];
         p.line_segment(line, Stroke::new(w * 0.15, edge));
         p.line_segment(line, Stroke::new(w * 0.08, ink));
         p.circle_stroke(part, ring, Stroke::new(w * 0.15, edge));
         p.circle_stroke(part, ring, Stroke::new(w * 0.08, ink));
+        return;
     }
     p.circle_filled(tracker, w * 0.32, edge);
     p.circle_filled(tracker, w * 0.27, ink);
@@ -87,14 +89,20 @@ pub fn words_at(head: &Matrix34) -> Matrix34 {
     space::before_eyes(head, WORDS_AHEAD, -WORDS_OVER)
 }
 
-struct Mark {
-    id: u32,
+/// A tracker's mark or its line, as SteamVR has it.
+struct Board {
     handle: OverlayHandle,
-    canvas: Canvas,
     /// What its picture was drawn for.
     drawn: Option<(f32, bool)>,
-    told: Option<Laid>,
+    told: Option<(Matrix34, f32)>,
     visible: bool,
+}
+
+struct Mark {
+    id: u32,
+    canvas: Canvas,
+    tracker: Board,
+    line: Option<Board>,
 }
 
 /// All of it, for the overlay's loop. Nothing while nobody lines anything up.
@@ -139,24 +147,35 @@ impl LiningUp {
     }
 
     fn handles(&self) -> impl Iterator<Item = OverlayHandle> + '_ {
-        self.marks.iter().map(|m| m.handle).chain(self.words)
+        self.marks.iter().flat_map(|m| std::iter::once(&m.tracker).chain(&m.line)).map(|b| b.handle).chain(self.words)
     }
 
     fn marks(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, now: &Calibration, eyes: V3) {
-        for m in self.marks.iter_mut().filter(|m| m.visible && now.trackers.iter().all(|t| t.id != m.id)) {
+        for m in self.marks.iter_mut().filter(|m| now.trackers.iter().all(|t| t.id != m.id)) {
             // Lost from sight: its mark comes back with it.
-            m.visible = overlay.hide(m.handle).is_err();
+            m.tracker.hide(overlay);
+            m.line.iter_mut().for_each(|l| l.hide(overlay));
         }
         for t in &now.trackers {
+            let laid = lay(t, eyes);
             let i = self.marks.iter().position(|m| m.id == t.id).or_else(|| {
                 // (SteamVR has no overlay left: the others show.)
-                let handle = made(overlay, &format!("tracker.{}", t.id), WIDE)?;
-                let _ = overlay.set_alpha(handle, self.alpha);
-                self.marks.push(Mark { id: t.id, handle, canvas: Canvas::new(8, 8), drawn: None, told: None, visible: false });
+                let tracker = Board::new(overlay, &format!("tracker.{}", t.id), ORDER + 1, self.alpha)?;
+                self.marks.push(Mark { id: t.id, canvas: Canvas::new(8, 8), tracker, line: None });
                 Some(self.marks.len() - 1)
             });
-            if let Some(i) = i {
-                self.marks[i].put(overlay, presenter, lay(t, eyes));
+            let Some(mark) = i.map(|i| &mut self.marks[i]) else { continue };
+            mark.tracker.put(overlay, presenter, &mut mark.canvas, laid.tracker, 0.0, laid.known);
+            match laid.line {
+                Some((at, long)) => {
+                    if mark.line.is_none() {
+                        mark.line = Board::new(overlay, &format!("line.{}", t.id), ORDER, self.alpha);
+                    }
+                    if let Some(line) = &mut mark.line {
+                        line.put(overlay, presenter, &mut mark.canvas, at, long, laid.known);
+                    }
+                }
+                None => mark.line.iter_mut().for_each(|l| l.hide(overlay)),
             }
         }
     }
@@ -178,39 +197,49 @@ impl LiningUp {
     }
 }
 
-impl Mark {
-    fn put(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, laid: Laid) {
-        let anew = self.drawn.is_none_or(|(long, known)| known != laid.known || (long == 0.0) != (laid.long == 0.0) || (laid.long - long).abs() > STRETCHES * (long + WIDE));
+impl Board {
+    fn new(overlay: &vr::Overlay, what: &str, order: u32, alpha: f32) -> Option<Self> {
+        let handle = made(overlay, what, WIDE, order)?;
+        let _ = overlay.set_alpha(handle, alpha);
+        Some(Self { handle, drawn: None, told: None, visible: false })
+    }
+
+    fn put(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, canvas: &mut Canvas, at: Matrix34, long: f32, known: bool) {
+        let anew = self.drawn.is_none_or(|(l, k)| k != known || (long - l).abs() > STRETCHES * (l + WIDE));
         if anew {
-            let px = pixels(laid.long);
-            self.canvas.resize(px[0], px[1], 1.0);
-            let picture = self.canvas.paint(0.0, |p| paint_mark(p, px, laid.known));
-            presenter.show(overlay, self.handle, picture, px[0], px[1]);
-            self.drawn = Some((laid.long, laid.known));
+            let px = pixels(long);
+            canvas.resize(px[0], px[1], 1.0);
+            presenter.show(overlay, self.handle, canvas.paint(0.0, |p| paint_mark(p, px, known)), px[0], px[1]);
+            self.drawn = Some((long, known));
         }
-        let long = self.drawn.map_or(laid.long, |d| d.0);
-        if anew || self.told.is_none_or(|t| (t.long - laid.long).abs() > 0.001) {
-            let _ = overlay.set_texel_aspect(self.handle, (long + WIDE) / (laid.long + WIDE));
-        }
-        if self.told.is_none_or(|t| !space::near(&t.at, &laid.at, 0.0005, 1e-5)) && overlay.set_transform_absolute(self.handle, &laid.at).is_ok() || anew {
-            self.told = Some(laid);
+        let drawn = self.drawn.map_or(long, |d| d.0);
+        let moved = self.told.is_none_or(|(t, l)| !space::near(&t, &at, 0.0005, 1e-5) || (l - long).abs() > 0.001);
+        if anew || moved {
+            let _ = overlay.set_texel_aspect(self.handle, (drawn + WIDE) / (long + WIDE));
+            self.told = overlay.set_transform_absolute(self.handle, &at).is_ok().then_some((at, long));
         }
         if !self.visible {
             self.visible = overlay.show(self.handle).is_ok();
         }
     }
+
+    fn hide(&mut self, overlay: &vr::Overlay) {
+        if self.visible {
+            self.visible = overlay.hide(self.handle).is_err();
+        }
+    }
 }
 
-fn made(overlay: &vr::Overlay, what: &str, wide: f32) -> Option<OverlayHandle> {
+fn made(overlay: &vr::Overlay, what: &str, wide: f32, order: u32) -> Option<OverlayHandle> {
     let handle = slots::create(overlay, &format!("{}.lining-up.{what}", crate::overlay::KEY), "Orbiters trackers").ok()?; // i18n: not shown (a name for SteamVR)
     let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
     let _ = overlay.set_width_in_meters(handle, wide);
-    let _ = overlay.set_sort_order(handle, ORDER);
+    let _ = overlay.set_sort_order(handle, order);
     Some(handle)
 }
 
 fn words(overlay: &vr::Overlay, presenter: &mut Presenter, at: &Matrix34) -> Option<OverlayHandle> {
-    let handle = made(overlay, "words", WORDS_WIDE)?;
+    let handle = made(overlay, "words", WORDS_WIDE, ORDER)?;
     let canvas = words_canvas();
     presenter.show(overlay, handle, canvas.pixels(), WORDS_PX[0], WORDS_PX[1]);
     let _ = overlay.set_transform_absolute(handle, at);
@@ -219,16 +248,10 @@ fn words(overlay: &vr::Overlay, presenter: &mut Presenter, at: &Matrix34) -> Opt
     Some(handle)
 }
 
-/// Where a point of a mark's picture is in the room: `x` across, `y` from its bottom, metres.
-#[cfg(test)]
-fn on(laid: &Laid, x: f32, y: f32) -> V3 {
-    space::apply(&laid.at, [x, y - (laid.long + WIDE) / 2.0, 0.0])
-}
-
-/// For the pictures: `laid`'s four corners in the room, from its picture's top left around.
-pub fn corners(laid: &Laid) -> [V3; 4] {
-    let (x, y) = (WIDE / 2.0, (laid.long + WIDE) / 2.0);
-    [[-x, y, 0.0], [x, y, 0.0], [x, -y, 0.0], [-x, -y, 0.0]].map(|c| space::apply(&laid.at, c))
+/// For the pictures: the four corners of a mark's picture in the room, from its top left around. `long`: of its line, or none.
+pub fn corners(at: &Matrix34, long: f32) -> [V3; 4] {
+    let (x, y) = (WIDE / 2.0, (long + WIDE) / 2.0);
+    [[-x, y, 0.0], [x, y, 0.0], [x, -y, 0.0], [-x, -y, 0.0]].map(|c| space::apply(at, c))
 }
 
 /// The same of the sentence.
@@ -236,7 +259,6 @@ pub fn words_corners(head: &Matrix34) -> [V3; 4] {
     let (x, y) = (WORDS_WIDE / 2.0, WORDS_WIDE / 2.0 * WORDS_PX[1] as f32 / WORDS_PX[0] as f32);
     [[-x, y, 0.0], [x, y, 0.0], [x, -y, 0.0], [-x, -y, 0.0]].map(|c| space::apply(&words_at(head), c))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -256,20 +278,30 @@ mod tests {
     #[test]
     fn a_line_goes_from_the_tracker_to_the_part_it_is_taken_for() {
         let laid = lay(&tracked(Some(Vec3::new(-0.1, 0.08, 0.05))), EYES);
+        let (at, long) = laid.line.unwrap();
         // (Unity's space, Z the other way.)
-        close(on(&laid, 0.0, WIDE / 2.0), [-0.2, 0.12, -0.3]);
-        close(on(&laid, 0.0, laid.long + WIDE / 2.0), [-0.1, 0.08, -0.05]);
-        let middle = space::position(&laid.at);
-        assert!(space::dot(space::axis(&laid.at, 2), space::sub(EYES, middle)) > 0.0, "it faces the eyes");
-        assert_eq!(pixels(laid.long)[0], 60);
+        close(space::position(&laid.tracker), [-0.2, 0.12, -0.3]);
+        close(space::apply(&at, [0.0, -long / 2.0, 0.0]), [-0.2, 0.12, -0.3]);
+        close(space::apply(&at, [0.0, long / 2.0, 0.0]), [-0.1, 0.08, -0.05]);
+        assert!(space::dot(space::axis(&at, 2), space::sub(EYES, space::position(&at))) > 0.0, "it faces the eyes");
+        assert_eq!(pixels(long)[0], pixels(0.0)[1], "as wide as the tracker's own mark, which is round");
+    }
+
+    /// Right under the eyes, a line that points at them: the tracker is seen whole all the same.
+    #[test]
+    fn the_trackers_own_mark_looks_at_the_eyes_wherever_its_line_points() {
+        let mut t = tracked(Some(Vec3::new(0.0, 0.4, 0.0)));
+        t.at.at = Vec3::new(0.0, 0.1, 0.0);
+        let at = lay(&t, [0.05, 1.6, 0.0]).tracker;
+        let to = space::unit(space::sub([0.05, 1.6, 0.0], space::position(&at))).unwrap();
+        assert!(space::dot(space::axis(&at, 2), to) > 0.999);
     }
 
     #[test]
-    fn a_tracker_on_nobody_or_right_there_is_a_mark_alone() {
+    fn a_tracker_on_nobody_or_right_there_has_no_line() {
         for t in [tracked(None), tracked(Some(Vec3::new(-0.2, 0.12, 0.31)))] {
             let laid = lay(&t, EYES);
-            assert_eq!((laid.long, laid.known), (0.0, t.role.is_some()));
-            close(space::position(&laid.at), [-0.2, 0.12, -0.3]);
+            assert_eq!((laid.line, laid.known), (None, t.role.is_some()));
         }
     }
 

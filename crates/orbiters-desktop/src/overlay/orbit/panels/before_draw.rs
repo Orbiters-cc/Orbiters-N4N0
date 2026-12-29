@@ -17,12 +17,12 @@ const STANDS: f32 = 67.0;
 
 pub const MIRROR: &str = mark("Mirror");
 pub const CALIBRATE: &str = mark("Calibrate trackers");
-/// What the side tile of a tool that is VRChat's says before there is any.
-pub const IN_VRCHAT: &str = mark("Works once you are in VRChat.");
+/// What YouTube is good for before there is a world with a player.
+pub const FIND_A_VIDEO: &str = mark("Find a video and copy its link");
 /// While the trackers are lined up ([`crate::overlay::worn::lining_up`]).
 pub const STAND_STRAIGHT: &str = mark("Stand straight, line up with your avatar, then pull both triggers.");
 
-fn name(pick: Pick) -> &'static str {
+pub fn name(pick: Pick) -> &'static str {
     match pick {
         Pick::Mirror => tr(MIRROR),
         Pick::Calibrate => tr(CALIBRATE),
@@ -31,7 +31,7 @@ fn name(pick: Pick) -> &'static str {
     }
 }
 
-fn icon(pick: Pick) -> &'static str {
+pub fn icon(pick: Pick) -> &'static str {
     match pick {
         Pick::Mirror => icons::FLIP_HORIZONTAL,
         Pick::Calibrate => icons::PERSON_ARMS_SPREAD,
@@ -40,7 +40,7 @@ fn icon(pick: Pick) -> &'static str {
     }
 }
 
-fn tint(pick: Pick) -> Color32 {
+pub fn tint(pick: Pick) -> Color32 {
     match pick {
         Pick::Mirror => theme::CYAN,
         Pick::Calibrate => theme::VIOLET,
@@ -48,7 +48,7 @@ fn tint(pick: Pick) -> Color32 {
     }
 }
 
-fn on(pick: Pick, shown: &Shown) -> bool {
+pub fn on(pick: Pick, shown: &Shown) -> bool {
     pick == Pick::Mirror && shown.worn.mirror
 }
 
@@ -117,6 +117,9 @@ pub fn place(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool, 
     let words = if on { look::on(tint) } else { look::label() };
     let large = shown.page == Page::First;
     let (glyph, font) = if large { (27.0, 11.5) } else { (21.0, 9.5) };
+    // Its longest word fits where its place is narrowest, low on the wheel's side.
+    let wide = |size: f32| name(pick).split_whitespace().map(|w| p.layout_no_wrap(w.to_string(), look::font(size, weight::SEMIBOLD), words).size().x).fold(0.0, f32::max);
+    let font = font * (if large { 46.0 } else { 35.0 } / wide(font).max(1.0)).clamp(0.7, 1.0);
     let mut job = egui::text::LayoutJob::simple(name(pick).to_string(), look::font(font, weight::SEMIBOLD), words, rect.width() + 4.0);
     job.wrap.max_rows = 2;
     job.wrap.overflow_character = Some('\u{2026}');

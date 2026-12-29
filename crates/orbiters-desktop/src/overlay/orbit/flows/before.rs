@@ -92,10 +92,13 @@ fn the_quick_menu_opens_as_all_tools_with_the_side_tiles_and_the_mirror() {
     }
     assert!(!p.panels.all().any(|p| p.zone == Zone::SheetPeek), "nothing of VRChat's lies under it to reach");
     assert!(p.find(Action::Peek).is_none());
-    // What is VRChat's alone is not on the page; the side tile keeps its place and does nothing.
+    // What is VRChat's alone is nowhere; Fast walk's side tile is the mirror's.
     let page = |p: &Person, action| p.panels.takeover.as_ref().is_some_and(|t| t.items.iter().any(|i| i.action == action));
     assert!(!page(&p, Action::FastWalk) && !page(&p, Action::Page(Target::WorldFeedback)));
-    assert!(page(&p, Action::Settings));
+    assert!(!page(&p, Action::Translate) && page(&p, Action::Settings));
+    assert!(p.find(Action::FastWalk).is_none());
+    let tile = p.panels.all().find(|p| p.zone == Zone::WingTalk).unwrap();
+    assert_eq!(tile.items.iter().map(|i| i.action).collect::<Vec<_>>(), [Action::Before(Pick::Mirror)]);
     let walks = p.panels.facts.fast_walk;
     let mut out = super::super::Pressed::default();
     let snap = p.snap.clone();

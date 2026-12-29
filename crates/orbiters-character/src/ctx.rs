@@ -49,6 +49,8 @@ pub struct Ctx {
     pub stare: f32,
     pub cross: f32,
     pub around: Around,
+    /// The last time a click burst its bubble ([`crate::frame::Bubble`]): seconds since, and how large that was.
+    pub burst: Option<(f32, f32)>,
     /// How it takes the pointer, where that is the light it chases: [`crate::chase`].
     pub chase: Chase,
     /// What a person chose for the animation, and what takes too long to make in a frame.
@@ -67,6 +69,7 @@ impl Ctx {
             stare: 0.0,
             cross: 0.0,
             around: Around::default(),
+            burst: None,
             chase: Chase::default(),
             ready: Ready::default(),
         }

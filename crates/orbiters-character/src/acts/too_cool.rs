@@ -1,6 +1,7 @@
 //! Comes out from behind the cards looking elsewhere, finds their edge with a shoulder, crosses ankles and arms, and
-//! only then lets its eyes come to you.
+//! only then lets its eyes come to you. It chews gum all the while, and blows the biggest bubble there ever was: a click bursts it.
 use super::kit::*;
+use std::f32::consts::TAU;
 
 const IDLE: f32 = 16.0;
 /// The shoulder meets the card; the ankles cross; the arms cross.
@@ -8,8 +9,19 @@ const TOUCH: f32 = 1.78;
 const ANKLES: f32 = 2.12;
 const ARMS: f32 = 2.62;
 
-pub const ACT: Act = Act { id: "too-cool", intro_len: 4.9, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: 5.9, x: 0.0, low: 0.75, high: 2.1 }, intro, idle };
+pub const ACT: Act = Act { id: "too-cool", intro_len: IN, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: IN + LARGE[1] - 0.25, x: 0.0, low: 0.75, high: 2.1 }, intro, idle };
+/// Of the idle: a small bubble, sucked back in; the great one, until it bursts; it is pulled off the nose.
+const IN: f32 = 4.9;
+const SMALL: [f32; 2] = [1.2, 3.0];
+const LARGE: [f32; 2] = [7.5, 9.95];
+const PEEL: f32 = 11.05;
+/// Seconds after a click burst it: the same.
+const PEELED: f32 = 1.85;
+const CLEAN: f32 = 4.5;
 const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Cool, reactions: OWN };
+
+/// While a bubble of its own is there, or about to be: what needs its mouth waits.
+const BLOWS: Touched = Touched { hangs: &[], temper: Temper::Cool, reactions: WAITS };
 
 fn mark() -> Root {
     Root::at(vec3(0.03, 0.0, 0.0), 14.0)
@@ -60,6 +72,105 @@ fn crossed(ctx: &Ctx, hold: f32) -> [Hand; 2] {
         hand(ctx, 1, Space::Chest, vec3(-0.14, -0.035, 0.205), vec3(-1.0, 0.32, -0.12), vec3(-0.15, 0.0, -1.0), vec3(0.75, -0.6, 0.35)).held(hold),
     ]
 }
+
+const PINK: Vec3 = vec3(0.90, 0.24, 0.42);
+/// Where this one's mouth is, from the head.
+fn lips(ctx: &Ctx) -> Vec3 {
+    let b = &ctx.body;
+    vec3(0.0, b.eyes_up - 0.43 * b.head_up, b.head_front)
+}
+/// How large the bubble is over a breath from `a` to the bang at `b`: it comes in puffs.
+fn size(t: f32, a: f32, b: f32, most: f32) -> f32 {
+    if t < a || t >= b {
+        return 0.0;
+    }
+    let x = span(t, a, b);
+    let puffs = x - 0.030 * (x * 6.0 * TAU).sin();
+    most * (0.10 + 0.90 * puffs.clamp(0.0, 1.0).powf(0.85)) * smooth(x / 0.05)
+}
+/// The jaw goes round, in no hurry.
+fn chew(t: f32) -> f32 {
+    0.5 - 0.5 * (t * TAU * 1.5).cos()
+}
+fn soft(at: Anchor, size: f32, color: Vec4) -> Sprite {
+    Sprite { at, size, color, add: 0.0, dot: Dot::Soft, ..Sprite::default() }
+}
+fn bubble(f: &mut Frame, ctx: &Ctx, t: f32, r: f32) {
+    if r <= 0.0 {
+        return;
+    }
+    let l = lips(ctx);
+    let w = 1.0 + 0.03 * (t * 14.0).sin();
+    let at = l + vec3(0.0, -0.004 - 0.11 * r, 0.85 * r);
+    // Thinner as it grows: the light comes through.
+    let thin = 1.0 - 0.42 * (r / 0.14).min(1.0);
+    f.props.push(Prop { opacity: thin, ..part(Solid::Sphere, at, vec3(2.0 * r * w, 2.0 * r * (2.0 - w), 2.0 * r), PINK).metal(0.0, 0.08).worn(Part::Head) });
+    f.props.push(part(Solid::Sphere, l - vec3(0.0, 0.004, 0.0), vec3(0.030, 0.026, 0.026), PINK * 0.8).metal(0.0, 0.3).worn(Part::Head));
+    f.fx.push(Fx::Sprite(Sprite { add: 0.7, ..soft(Anchor::On(Part::Head, at + vec3(0.42, 0.48, 0.80) * r), 0.34 * r, vec4(1.0, 0.92, 0.95, 0.75)) }));
+    if r > 0.025 {
+        f.bubble = Some(Bubble { on: Part::Head, at, round: r * 1.05, does: "bursts-on-its-nose" });
+    }
+}
+/// `x`: seconds since it burst, as large as `r`.
+fn bang(f: &mut Frame, ctx: &Ctx, x: f32, r: f32) {
+    if !(0.0..0.7).contains(&x) {
+        return;
+    }
+    let l = Anchor::On(Part::Head, lips(ctx) + vec3(0.0, 0.0, 0.8 * r));
+    let ring = span(x, 0.0, 0.24);
+    if ring < 1.0 {
+        f.fx.push(Fx::Sprite(Sprite { dot: Dot::Ring, ..soft(l, 2.0 * r + 0.10 * Ease::Out.at(ring), PINK.extend(0.6 * (1.0 - ring))) }));
+    }
+    let c = PINK.extend(0.95);
+    f.fx.push(Fx::Emit(Emitter { now: x, at: l, born: Born::Sphere(0.6 * r), start: 0.0, count: 14, life: [0.3, 0.55], burst: [0.5, 1.1], pull: vec3(0.0, -2.0, 0.0), drag: 2.2, size: [0.026, 0.020, 0.008], color: [c, c, c * vec4(1.0, 1.0, 1.0, 0.0)], add: 0.0, dot: Dot::Soft, stretch: 0.03, seed: 4, ..Emitter::default() }));
+}
+/// All over its nose: `k` how much is still there, `drawn` how far it is pulled out toward the hand.
+fn on_nose(f: &mut Frame, ctx: &Ctx, k: f32, drawn: f32) {
+    if k <= 0.01 {
+        return;
+    }
+    // A splat over the tip, thicker below, where it wants to go.
+    let n = ctx.nose() + vec3(0.0, 0.010, 0.13 * ctx.body.head_front);
+    const SPLAT: [(Vec3, Vec3); 8] = [
+        (vec3(0.0, 0.002, 0.000), vec3(0.074, 0.054, 0.034)),
+        (vec3(0.034, 0.013, -0.012), vec3(0.046, 0.034, 0.030)),
+        (vec3(-0.037, 0.008, -0.013), vec3(0.050, 0.030, 0.030)),
+        (vec3(0.027, -0.022, -0.006), vec3(0.044, 0.040, 0.032)),
+        (vec3(-0.022, -0.026, -0.005), vec3(0.040, 0.046, 0.032)),
+        (vec3(0.004, -0.038, -0.004), vec3(0.032, 0.040, 0.026)),
+        (vec3(0.012, 0.030, -0.010), vec3(0.036, 0.024, 0.024)),
+        (vec3(-0.016, 0.027, -0.010), vec3(0.028, 0.030, 0.024)),
+    ];
+    for (at, s) in SPLAT {
+        f.props.push(part(Solid::Sphere, n + at * vec3(0.85, 0.85, 1.6) * (0.4 + 0.6 * k), s * (0.25 + 0.75 * k), PINK).metal(0.0, 0.22).worn(Part::Head));
+    }
+    if drawn > 0.0 {
+        // One string of it, thinnest in the middle, that sags.
+        let to = PULLED * drawn;
+        const N: usize = 18;
+        // (Let go of at the nose it goes to the fingers.)
+        for i in 0..=N {
+            let x = 1.0 - k * (1.0 - i as f32 / N as f32);
+            let at = n + to * x - Vec3::Y * 0.07 * drawn * x * (1.0 - x);
+            let r = 0.030 - (0.010 + 0.006 * drawn) * (x * 0.5 * TAU).sin();
+            f.props.push(part(Solid::Sphere, at, Vec3::splat(r), PINK).metal(0.0, 0.22).worn(Part::Head));
+        }
+    }
+}
+/// The gum on its face from the bang on, `x` seconds ago, till it is off at `off`.
+fn stuck(f: &mut Frame, ctx: &Ctx, x: f32, off: f32) {
+    if x >= 0.0 && x < off + 0.4 {
+        on_nose(f, ctx, smooth(x / 0.05) * (1.0 - smooth((x - off - 0.18) / 0.14)), Ease::InOut.over(x, off - 0.12, off + 0.22));
+    }
+}
+/// How far from the nose it comes off.
+const PULLED: Vec3 = vec3(0.085, -0.05, 0.10);
+/// Two fingers at its nose; and then at its lips: it is still good.
+fn peels(ctx: &Ctx, drawn: f32, eats: f32) -> Hand {
+    let n = (ctx.nose() + PULLED * drawn).lerp(lips(ctx) + vec3(0.012, -0.012, 0.012), eats);
+    hand_at(ctx, 1, Space::Head, n + vec3(0.055, -0.045, 0.055), vec3(-0.62, 0.62, -0.30), vec3(-0.45, -0.15, -0.88), vec3(0.95, -0.9, 0.05))
+}
+const PINCH: Fingers = Fingers { thumb: 0.42, index: 0.50, middle: 0.62, ring: 0.78, little: 0.82, spread: 0.0 };
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
@@ -136,6 +247,8 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     f.face.smile_l = 0.85 * Ease::InOut.over(t, 4.05, 4.4);
     f.face.smile_r = 0.2 * Ease::InOut.over(t, 4.05, 4.4);
     f.face.ear_back_l = 0.3 * window(t, TOUCH, TOUCH + 0.4, 0.1);
+    f.face.jaw += 0.17 * chew(t - IN) * (1.0 - window(t, 3.95, 4.5, 0.15));
+    f.face.pucker += 0.18 * chew(t - IN);
     breathe(&mut f.pose, &mut f.face, window(t, 3.05, 4.3, 0.45), 1.6);
     f.skin.opacity = smooth(t / 0.4);
     f
@@ -143,19 +256,31 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
-    f.touched = TOUCHED;
+    f.touched = if t < SMALL[1] || (LARGE[0] - 1.4..PEEL + 0.7).contains(&t) || t > IDLE - 0.3 { BLOWS } else { TOUCHED };
     f.held = Upheld::Leans(0);
     f.root = mark();
     f.feet = stance(ctx);
-    // It blows a tuft of hair out of its eyes; later it changes nothing but the angle of a foot.
-    let puff = |t: f32| window(t, 9.0, 9.95, 0.2);
+    // Two bubbles, the second one too large; what a click burst is gone, and so is the next one until it is off its nose.
+    let mine = ctx.burst.filter(|b| b.0 < CLEAN);
+    let there = f32::from(u8::from(mine.is_none()));
+    let small = if t < SMALL[1] - 0.45 { size(t, SMALL[0], SMALL[1], 0.075) } else { size(SMALL[1] - 0.45, SMALL[0], SMALL[1], 0.075) * (1.0 - Ease::In.over(t, SMALL[1] - 0.45, SMALL[1] - 0.2)) };
+    let large = size(t, LARGE[0], LARGE[1], 0.145);
+    let blows = |t: f32| there * (window(t, SMALL[0] - 0.3, SMALL[1] - 0.3, 0.3) + window(t, LARGE[0] - 0.35, LARGE[1] + 0.02, 0.35)).min(1.0);
+    let shock = |t: f32| there * window(t, LARGE[1], PEEL + 0.1, 0.05);
+    let bang_at = |t: f32| there * window(t, LARGE[1], LARGE[1] + 0.64, 0.09);
     let ankle = window(t, 5.0, 6.6, 0.3) * (0.5 - 0.5 * ((t - 5.0) * 1.9 * std::f32::consts::TAU).cos());
     f.feet[1].roll += 7.0 * ankle;
     f.pose = overlap(t, Lag::default(), |t| {
         let mut p = leaning();
         p.hips.x += 0.006 * wave(t, IDLE, 2, 0.1);
-        p = p.torso(j(-3.0 * puff(t), 0.0, 0.8 * wave(t, IDLE, 2, 0.2)));
-        p = p.gaze(j(-9.0, 0.0, 3.0) * puff(t) + j(-4.0, 0.0, 6.0) * window(t, 12.3, 13.3, 0.3));
+        p = p.torso(j(0.0, 0.0, 0.8 * wave(t, IDLE, 2, 0.2)));
+        p = p.gaze(j(-4.0, 0.0, 6.0) * window(t, 13.2, 14.2, 0.3));
+        // Its head goes back from the thing as it grows.
+        let x = there * span(t, LARGE[0], LARGE[1]) * window(t, LARGE[0], LARGE[1], 0.02);
+        p = p.gaze(j(-7.0, 0.0, -5.0) * x + j(-9.0, 0.0, 0.0) * bang_at(t) + j(6.0, 0.0, 3.0) * there * window(t, LARGE[1] + 0.4, PEEL + 0.1, 0.25));
+        p = p.torso(j(-3.0, 0.0, 0.0) * (x + 1.4 * bang_at(t)));
+        p.arm_l.shrug += 9.0 * bang_at(t);
+        p.arm_r.shrug += 9.0 * bang_at(t);
         p.tail += Tail { sway: 30.0 * wave(t, IDLE, 4, 0.1), curl: 22.0 * wave(t, IDLE, 3, 0.3), ..Tail::default() };
         p
     });
@@ -163,8 +288,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.hands = crossed(ctx, 1.0);
     f.hand_space = [Space::Chest; 2];
     // Fine, a greeting: two fingers leave the brow, and the arm goes back to where it was.
-    let out = Ease::InOut.over(t, 11.6, 12.2) * (1.0 - Ease::InOut.over(t, 13.1, 13.8));
-    let flick = Ease::InOut.over(t, 12.35, 12.6);
+    let out = Ease::InOut.over(t, 12.5, 13.1) * (1.0 - Ease::InOut.over(t, 14.0, 14.7));
+    let flick = Ease::InOut.over(t, 13.25, 13.5);
     let salute = hand(
         ctx,
         1,
@@ -175,8 +300,12 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         vec3(0.6, -0.8, 0.0),
     );
     f.hands[1] = f.hands[1].mix(salute, out);
-    f.hands[1].pos.z += 0.09 * window(t, 11.6, 12.2, 0.3) + 0.09 * window(t, 13.1, 13.8, 0.3);
+    f.hands[1].pos.z += 0.09 * window(t, 12.5, 13.1, 0.3) + 0.09 * window(t, 14.0, 14.7, 0.3);
+    let off = there * Ease::InOut.over(t, PEEL - 0.65, PEEL - 0.12) * (1.0 - Ease::InOut.over(t, PEEL + 0.75, PEEL + 1.30));
+    let to_nose = peels(ctx, Ease::InOut.over(t, PEEL - 0.12, PEEL + 0.22), Ease::InOut.over(t, PEEL + 0.28, PEEL + 0.58));
+    f.over.push(Over { hand: 1, hold: off, goal: Reach::To(Space::Head, to_nose) });
     f.pose.arm_r.fingers = f.pose.arm_r.fingers.mix(Fingers { thumb: 0.6, index: 0.02, middle: 0.04, ring: 0.85, little: 0.9, spread: 0.0 }, out);
+    f.pose.arm_r.fingers = f.pose.arm_r.fingers.mix(PINCH, off);
     // Fingers tap on the arm, one after the other.
     let tap = window(t, 2.4, 4.7, 0.25);
     let beat = |k: f32| (((t * 2.2 - k * 0.13) * std::f32::consts::TAU).sin().max(0.0)).powi(2) * -0.3 * tap;
@@ -189,18 +318,37 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.face = Face {
         blink_l: lids,
         blink_r: lids,
-        smile_l: 0.8 - 0.4 * puff(t),
-        smile_r: 0.2,
-        brow_up_r: 0.5 * window(t, 12.0, 14.0, 0.25) + 0.3,
-        pucker: puff(t - 0.12),
-        cheek_puff: 0.7 * window(t, 8.95, 9.3, 0.12),
-        jaw: 0.12 * puff(t - 0.12),
+        smile_l: 0.8 * (1.0 - blows(t)) * (1.0 - shock(t)),
+        smile_r: 0.2 * (1.0 - blows(t)),
+        brow_up_r: 0.5 * window(t, 12.9, 14.9, 0.25) + 0.3,
         ..Face::default()
     };
-    f.face = f.face.blink(blinks(t, IDLE, 4, 17)).blink(0.8 * window(t, 9.05, 9.7, 0.12));
+    // The jaw works when there is nothing to blow; nothing at all moves when that bursts, but its eyes.
+    let (b, s) = (blows(t), shock(t));
+    let c = chew(t) * (1.0 - b) * (1.0 - s);
+    let big = there * smooth((large - 0.055) / 0.06);
+    f.face.jaw += 0.18 * c;
+    f.face.pucker += 0.9 * b + 0.18 * c;
+    f.face.cheek_puff += 0.80 * b;
+    f.face = f.face.brows(0.5 * big + 0.6 * s).ears(0.2 * big, 0.0, 0.5 * bang_at(t)).blink(blinks(t, IDLE, 4, 17) * (1.0 - big)).blink(hit(t, LARGE[1], 0.03, 0.12) * there);
+    let open = 1.0 - 0.9 * (0.6 * big + s).min(1.0);
+    (f.face.blink_l, f.face.blink_r) = (f.face.blink_l * open.max(f32::from(t > LARGE[1]) * hit(t, LARGE[1], 0.03, 0.12)), f.face.blink_r * open.max(f32::from(t > LARGE[1]) * hit(t, LARGE[1], 0.03, 0.12)));
+    f.face.wide += 0.45 * big + 0.55 * s;
+    match mine {
+        Some((x, r)) => {
+            bang(&mut f, ctx, x, r);
+            stuck(&mut f, ctx, x, PEELED);
+        }
+        None => {
+            bubble(&mut f, ctx, t, small.max(large));
+            bang(&mut f, ctx, t - LARGE[1], 0.145);
+            stuck(&mut f, ctx, t - LARGE[1], PEEL - LARGE[1]);
+        }
+    }
     f.face.ear_back_l = 0.3 * window(t, 7.4, 7.7, 0.11);
     breathe(&mut f.pose, &mut f.face, breath(t, IDLE, 4), 1.1);
     let you = you(ctx);
+    let near = f.root.point(vec3(-0.08, ctx.body.eyes - 0.06, 0.62));
     let at = glances(
         t,
         IDLE,
@@ -208,20 +356,29 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
             (0.0, you),
             (1.9, vec3(2.4, ctx.body.eyes + 0.1, 3.0)),
             (6.9, page(ctx)),
-            (8.6, vec3(0.5, ctx.body.eyes + 1.6, 4.0)),
-            (10.2, you),
-            (14.6, vec3(2.0, ctx.body.eyes - 0.4, 3.4)),
-            (15.6, you),
+            (LARGE[0] + 0.7, if there > 0.0 { near } else { you }),
+            (PEEL + 0.3, you),
+            (14.9, vec3(2.0, ctx.body.eyes - 0.4, 3.4)),
+            (15.7, you),
         ],
     );
     f.look.head = 0.4;
     toward_pointer(ctx, &mut f, at, 0.45);
+    f.look.cross = f.look.cross.max(there * 0.75 * smooth((t - LARGE[0] - 1.1) / 0.4) * (1.0 - smooth((t - PEEL) / 0.2)));
     f
 }
 
 // Touched.
-use std::f32::consts::TAU;
+/// Up at once, down slower; 0 before `at`.
+fn hit(t: f32, at: f32, up: f32, down: f32) -> f32 {
+    if t <= at { 0.0 } else { Ease::Out.over(t, at, at + up) * (1.0 - Ease::InOut.over(t, at + up, at + up + down)) }
+}
 const OWN: &[Reaction] = &[
+    // (Only when somebody bursts its bubble: `Frame::bubble`.)
+    Reaction::click("bursts-on-its-nose", &[], Arms::Right, 4.2, bursts).nth(u32::MAX, u32::MAX),
+    Reaction::click("pops-one-at-you", &[], Arms::None, 2.8, pops).with(pops_fx),
+    Reaction::click("want-one", &[], Arms::Right, 3.0, want_one).with(stick),
+    Reaction::click("swallowed-it", &[], Arms::Right, 3.2, swallowed).nth(3, 99),
     Reaction::click("only-its-eyes-move", &[], Arms::None, 2.8, only_eyes),
     Reaction::click("did-not-notice", &[], Arms::None, 3.2, whistles).nth(1, 3),
     Reaction::click("two-fingers", &[], Arms::Right, 2.5, salutes),
@@ -234,6 +391,84 @@ const OWN: &[Reaction] = &[
 const LIDS: f32 = 0.34;
 fn cool() -> Face {
     Face { blink_l: LIDS, blink_r: LIDS, smile_l: 0.45, smile_r: 0.1, ..Face::default() }
+}
+const WAITS: &[Reaction] = &[
+    Reaction::click("bursts-on-its-nose", &[], Arms::Right, 4.2, bursts).nth(u32::MAX, u32::MAX),
+    Reaction::click("only-its-eyes-move", &[], Arms::None, 2.8, only_eyes),
+    Reaction::click("two-fingers", &[], Arms::Right, 2.5, salutes),
+    Reaction::pulled("settles-back", &[], Arms::None, 2.8, settles),
+    Reaction::pulled("really", &[], Arms::None, 2.8, really),
+];
+/// Bang. Nothing in its face moves. Its eyes go to its nose; to you; it pulls the stuff off, and it is still good.
+fn bursts(m: &Moment) -> Does {
+    let t = m.t;
+    // (Counted from the bang, that was a moment before this.)
+    let at = m.ctx.burst.map_or(t, |b| b.0.min(t + 0.4));
+    let bang = hit(t, 0.0, 0.08, 0.35);
+    let sees = window(at, 0.10, 0.95, 0.10);
+    let k = window(at, PEELED - 0.75, PEELED + 1.25, 0.50);
+    let (drawn, eats) = (Ease::InOut.over(at, PEELED - 0.12, PEELED + 0.22), Ease::InOut.over(at, PEELED + 0.28, PEELED + 0.58));
+    let still = 1.0 - smooth((at - PEELED - 0.2) / 0.3);
+    let fine = smooth((at - PEELED - 0.7) / 0.3);
+    let near = m.root.point(vec3(-0.08, m.ctx.body.eyes - 0.06, 0.62));
+    let face = Face { wide: 0.8 * bang + 0.35 * sees, blink_l: 0.55 * (still - sees).max(0.0), blink_r: 0.55 * (still - sees).max(0.0), jaw: 0.18 * chew(at) * fine, brow_up_r: 0.9 * fine, smile_l: 0.7 * fine, ..Face::default() }
+        .brows(0.8 * bang + 0.4 * sees)
+        .ears(0.0, 0.2 * still, 0.6 * bang)
+        .blink(hit(t, 0.0, 0.03, 0.10))
+        .blink(blink_at(at, 1.0).max(blink_at(at, PEELED + 0.9)))
+        .blink(LIDS * fine);
+    let mut d = Does { head: 0.35, ..Does::at(if at < 0.95 { near } else { m.you }, face) }.arm(1, k, PINCH, Space::Head, peels(m.ctx, drawn, eats));
+    d.cross = 0.8 * sees;
+    d.gaze(j(-10.0 * bang + 5.0 * sees - 3.0 * fine, 0.0, 5.0 * fine)).torso(j(-5.0 * bang, 0.0, 0.0)).shrug(9.0 * bang)
+}
+const QUICK: [f32; 2] = [0.30, 1.35];
+/// A small one, just for you: pop.
+fn pops(m: &Moment) -> Does {
+    let t = m.t;
+    let blow = window(t, 0.12, QUICK[1], 0.16);
+    let after = window(t, QUICK[1] + 0.05, 2.7, 0.2);
+    let bang = hit(t, QUICK[1], 0.08, 0.4);
+    let face = Face { cheek_puff: 0.7 * blow, pucker: 0.9 * blow, wide: 0.3 * bang, smile_l: 0.8 * after, brow_up_r: 0.8 * after, jaw: 0.16 * chew(t) * after, blink_l: LIDS, blink_r: LIDS, ..Face::default() }.ears(0.0, 0.0, 0.4 * bang);
+    Does { head: 0.7, ..Does::at(m.you, face) }.torso(j(2.0 * blow - 4.0 * bang, 0.0, 0.0)).gaze(j(-3.0 * blow - 6.0 * bang - 3.0 * after, 0.0, 6.0 * after))
+}
+fn pops_fx(m: &Moment, w: f32, f: &mut Frame) {
+    // (Not a second one beside the one that is there.)
+    if w > 0.5 && m.ctx.burst.is_none_or(|b| b.0 > CLEAN) {
+        // (A click on that is one more on its face.)
+        let own = f.bubble;
+        bubble(f, m.ctx, m.t, size(m.t, QUICK[0], QUICK[1], 0.080));
+        f.bubble = own;
+        bang(f, m.ctx, m.t - QUICK[1], 0.080);
+    }
+}
+/// A stick of it, held out between two fingers.
+fn want_one(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.1, 2.45, 0.42);
+    let tick = window(t, 0.95, 1.25, 0.14) + window(t, 1.4, 1.7, 0.14);
+    let goal = hand(m.ctx, 1, Space::Chest, vec3(0.17, 0.04 + 0.02 * tick, 0.42), vec3(-0.35, 0.55, 0.75), vec3(-0.5, 0.25, -0.6), vec3(0.8, -1.0, 0.0));
+    let face = Face { jaw: 0.18 * chew(t), brow_up_l: 0.7 * tick, ..cool() };
+    let face = Face { brow_up_r: 0.8 * tick, smile_l: 0.7 * k, ..face };
+    Does { head: 0.6, ..Does::at(m.you, face) }.arm(1, k, PINCH, Space::Chest, goal).gaze(j(-4.0 * tick, 0.0, 5.0 * k))
+}
+fn stick(m: &Moment, w: f32, f: &mut Frame) {
+    let k = window(m.t, 0.35, 2.2, 0.2) * w;
+    if k > 0.02 {
+        let at = m.palms[1] + m.root.rot() * vec3(-0.075, 0.075, 0.045);
+        let turn = |p: Prop| Prop { opacity: k, ..p.turned(m.root.yaw - 12.0, 0.0, -18.0) };
+        f.props.push(turn(part(Solid::Box, at, vec3(0.034, 0.100, 0.007), PINK).metal(0.0, 0.5)));
+        f.props.push(turn(part(Solid::Box, at + vec3(0.0, -0.018, 0.0), vec3(0.036, 0.062, 0.009), vec3(0.7, 0.72, 0.72)).metal(0.6, 0.35)));
+    }
+}
+/// Gulp. A hand to its throat. Gone. Nothing happened.
+fn swallowed(m: &Moment) -> Does {
+    let t = m.t;
+    let gulp = hit(t, 0.25, 0.12, 0.35);
+    let k = window(t, 0.35, 2.2, 0.42);
+    let fine = window(t, 2.1, 3.1, 0.22);
+    let goal = hand_at(m.ctx, 1, Space::Chest, m.ctx.at_chest(vec3(0.02, 0.105, 0.20)), vec3(-0.85, 0.5, 0.0), vec3(0.0, 0.1, -1.0), vec3(1.0, -0.8, 0.1));
+    let face = Face { wide: 0.7 * k, pucker: 0.3 * k, pupils: -0.3 * k, blink_l: LIDS * fine, blink_r: LIDS * fine, smile_l: 0.6 * fine, ..Face::default() }.brows(0.8 * k).ears(0.0, 0.0, 0.7 * k).blink(blink_at(t, 1.1).max(blink_at(t, 1.45)));
+    Does { head: 0.6, ..Does::at(m.you, face) }.arm(1, k, Fingers { spread: 0.2, ..fingers(0.08) }, Space::Chest, goal).gaze(j(7.0 * gulp - 4.0 * fine, 0.0, 5.0 * fine)).shrug(7.0 * gulp + 2.0 * k)
 }
 fn only_eyes(m: &Moment) -> Does {
     let t = m.t;

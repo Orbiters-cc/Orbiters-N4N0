@@ -82,6 +82,8 @@ pub struct Shaking {
     pub taken: u64,
     /// What they make together: places in the room are right within this.
     pub within: Option<f64>,
+    /// The same of the shake under way, as far as it is measured.
+    pub so_far: Option<f64>,
     /// What became of the last shake.
     pub last: Option<Shaken>,
 }
@@ -231,6 +233,22 @@ pub struct LineUp {
     adrift: bool,
     /// The shakes that ended, until they are asked for.
     reports: Vec<Report>,
+    /// What the figure eights say so far, and how much of them is done.
+    so_far: Option<(Rigid, f64)>,
+}
+
+/// Where the second system is thought to lie while that is being measured, for the eyes: nothing is moved by it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guess {
+    /// From where it lay before to where the measure has it now, as far as that is sure: it comes nearer as it gets better, and is there
+    /// when the line-up is taken.
+    pub space: Rigid,
+    /// The tracker in the hand, in its own system: what goes straight from the one to the other.
+    pub about: [f64; 3],
+    /// The controller and the tracker in one hand.
+    pub held: Option<(u32, u32)>,
+    /// How much of it is done, 0 to 1.
+    pub done: f64,
 }
 
 /// How a shake went, for the log and to look into: nothing of whose devices they are.
@@ -286,7 +304,34 @@ impl LineUp {
             before_jump: None,
             adrift: false,
             reports: Vec::new(),
+            so_far: None,
         }
+    }
+
+    /// Where the trackers are thought to be now, while something is measured; `about` is their own system's place then.
+    pub fn guess(&self, devices: &[Device]) -> Option<Guess> {
+        if !self.measuring() {
+            return None;
+        }
+        let was = self.moves(devices).map_or(Rigid::IDENTITY, |(_, space)| space);
+        let (found, from) = self.shakes.as_ref().map_or((self.found, self.began), |s| (s.found, s.since));
+        // The first place of the one in the hand: the same all along, so that nothing sways with the hand.
+        let place = |f: Found| self.tracks.get(&f.b).and_then(|t| t.get(t.partition_point(|s| s.at < from))).map(|s| s.pose.t);
+        let (fit, done) = match &self.shakes {
+            None => (self.so_far, self.so_far.map_or(0.0, |s| s.1)),
+            Some(s) => {
+                let part = |k: &Shook| match &s.all {
+                    // Those shaken before say it as well: each as sure as it is.
+                    Some(all) => all.room.powi(2) / (all.room.powi(2) + k.room.powi(2)),
+                    None => s.is.done / 0.95,
+                };
+                let fit = s.shook.as_ref().filter(|(_, k)| s.found.is_some() && !leans(&k.space)).map(|(_, k)| (k.space, part(k)));
+                (fit, if s.found.is_some() { s.is.done } else { 0.0 })
+            }
+        };
+        let about = found.and_then(place).unwrap_or_default();
+        let space = fit.filter(|_| found.is_some()).map_or(was, |(to, part)| was.toward_about(&to, about, part.clamp(0.0, 1.0)));
+        Some(Guess { space, about, held: found.map(|f| (f.a, f.b)), done })
     }
 
     /// The shakes that ended since this was last asked.
@@ -328,6 +373,7 @@ impl LineUp {
         self.began = now;
         self.looked = now;
         self.shakes = None;
+        self.so_far = None;
         self.step = Step::Looking;
     }
 
@@ -513,14 +559,14 @@ impl LineUp {
                 if let Some(found) = self.shaken(devices, &s, now) {
                     (s.found, s.since, s.active) = (Some(found), s.from.max(now - SHAKE_FOUND - 0.35), now);
                     (s.shook, s.parted) = (None, None);
-                    s.is = Shaking { held: Some(found.b), done: 0.1, loose: false, last: None, ..s.is };
+                    s.is = Shaking { held: Some(found.b), done: 0.1, loose: false, last: None, so_far: None, ..s.is };
                 }
             }
             Some(found) => {
                 if let Some(end) = self.shake_on(now, devices, &mut s, found) {
                     let (hand, tracker) = (self.since(found.a, s.since), self.since(found.b, s.since));
                     self.reports.push(Report { end, seconds: now - s.since, shook: s.shook.take().map(|x| x.1), hand, tracker });
-                    s.is = Shaking { held: None, done: 0.0, loose: false, last: Some(end), ..s.is };
+                    s.is = Shaking { held: None, done: 0.0, loose: false, last: Some(end), so_far: None, ..s.is };
                     (s.found, s.from, s.active) = (None, now, now);
                     let left = devices.iter().any(|d| s.system.as_ref() == Some(&d.system) && d.kind != Kind::Fixed && s.is.taken & bit(d.index) == 0);
                     if matches!(end, Shaken::Good | Shaken::WasRight) && (s.quick || !left) {
@@ -574,6 +620,7 @@ impl LineUp {
             return Some(self.took(devices, s, found, shake, &shook));
         }
         s.is.loose = gives && lasted > 2.0;
+        s.is.so_far = Some(shook.within()).filter(|_| !leans(&shook.space));
         // Forward only: what is there stays there.
         let sure = (enough(lasted) / shook.room).min(1.0);
         s.is.done = s.is.done.max(0.95 * (lasted / 2.0).min(1.0) * if sane { sure } else { sure.min(0.5) });
@@ -639,11 +686,15 @@ impl LineUp {
         let seen_lately = pair.last().is_some_and(|p| now - p.at < 1.5);
         if !seen_lately || [found.a, found.b].iter().any(|i| !devices.iter().any(|d| d.index == *i)) {
             self.found = None;
+            self.so_far = None;
             self.step = Step::Looking;
             return;
         }
         let (part, one_axis) = done(&pair);
         let line = (part > 0.35).then(|| self.fit_since(&found, from)).flatten();
+        if let Some((_, fit)) = line.as_ref().filter(|(_, fit)| !leans(&fit.space)) {
+            self.so_far = Some((fit.space, part.min(1.0)));
+        }
         let within = line.map(|l| l.1.within);
         let advice = if too_fast(&pair, now) {
             Advice::Slower

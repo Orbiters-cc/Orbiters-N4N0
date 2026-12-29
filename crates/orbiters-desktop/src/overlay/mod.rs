@@ -56,6 +56,7 @@ pub mod space_drag;
 mod home_walk;
 pub mod space_lines;
 mod space_aside;
+pub(crate) mod space_live;
 mod space_mend;
 mod space_other;
 mod space_turn;
@@ -1648,6 +1649,8 @@ struct Teardown<'a> {
     thanks: new_year_thanks::ThanksHost,
     /// Its trackers' marks while they are lined up.
     lining_up: worn::lining_up::LiningUp,
+    /// The trackers where they are thought to be, while that is measured.
+    space_live: space_live::SpaceLive,
     /// SteamVR's server ended without a quit: nothing is restored through it, as nothing can be read from it.
     steamvr_gone: bool,
 }
@@ -1687,6 +1690,7 @@ impl Drop for Teardown<'_> {
         self.worn.destroy();
         self.thanks.destroy();
         self.lining_up.destroy(self.overlay);
+        self.space_live.destroy(self.overlay);
         if let Some(f) = &mut self.floating {
             f.destroy(self.overlay);
         }
@@ -1808,7 +1812,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let boost = booster::Host::new(&steamvr);
     // Let go of right after it, and before the graphics and SteamVR's client.
     let _saved = crate::ipc::Saved;
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn::WornHost::default(), thanks: Default::default(), lining_up: Default::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn::WornHost::default(), thanks: Default::default(), lining_up: Default::default(), space_live: Default::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -2504,6 +2508,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz }, Instant::now());
         let known = (t.worn.active() || t.lining_up.up()).then(|| t.worn.calibration());
         t.lining_up.update(&overlay, &steamvr, &mut presenter, known.as_ref(), frame_ms as f32 / 1000.0);
+        orbit::block::step("the trackers being lined up"); // i18n: not shown (a log's word)
+        t.space_live.update(&overlay, &steamvr, &mut presenter, t.lines.live(), worn != Some(false), frame_ms as f32 / 1000.0);
         orbit::block::step("the new year's thanks"); // i18n: not shown (a log's word)
         let thanks_now = new_year_thanks::Now {
             worn: worn != Some(false),
@@ -2609,7 +2615,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         t.menu.worlds.view.publish(&overlay);
         meter.add(crate::perf::Part::View3d, part);
         let mut busy = turn.elapsed();
-        if t.walk.moving() || dragging || walking {
+        if t.walk.moving() || dragging || walking || t.space_live.up() {
             // Walk boost moves the play space once per frame the compositor shows: unsynchronised steps judder.
             let sync = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::FrameSync);
             let waited = overlay.wait_frame_sync(frame_ms);

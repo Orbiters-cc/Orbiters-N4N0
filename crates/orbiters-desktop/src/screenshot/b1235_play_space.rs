@@ -41,7 +41,7 @@ fn shakes() -> Vec<(&'static str, VrSpaceSettings, SpaceStatus)> {
     vec![
         ("b1235-shake-start", settings.clone(), SpaceStatus { calibration: Calibration::Ready, ..Default::default() }),
         ("b1235-shake-first", settings.clone(), shaking(Shaking { trackers: trackers(false), ..Default::default() })),
-        ("b1235-shake-held", settings.clone(), shaking(Shaking { trackers: trackers(false), held: Some("waist".into()), done: 0.6, ..Default::default() })),
+        ("b1235-shake-held", settings.clone(), shaking(Shaking { trackers: trackers(false), held: Some("waist".into()), done: 0.6, so_far_mm: Some(34), ..Default::default() })),
         ("b1235-shake-loose", settings.clone(), shaking(Shaking { trackers: trackers(false), held: Some("waist".into()), done: 0.3, loose: true, ..Default::default() })),
         ("b1235-shake-next", settings.clone(), shaking(Shaking { trackers: trackers(true), last: Some(Shaken::Good), within_mm: Some(9), ..Default::default() })),
         ("b1235-shake-lost", settings.clone(), shaking(Shaking { trackers: trackers(false), last: Some(Shaken::Lost), quick: true, ..Default::default() })),

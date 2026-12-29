@@ -56,6 +56,61 @@ fn both_trackers_shaken_one_after_the_other_line_the_room_up() {
     }
 }
 
+/// The owner: "I would like the playspace calibration progress to be seen live so we seen in live the trackers getting closer to their real
+/// location (and to the controllers we're shaking)". Where they are thought to be while the hand still shakes; nothing is moved yet.
+#[test]
+fn the_guess_brings_the_shaken_tracker_nearer_to_its_real_place_all_along() {
+    for seed in 1..=4 {
+        let (mut l, mut dice) = (LineUp::default(), dice(seed));
+        assert_eq!(l.guess(&room()), None, "nothing is measured");
+        l.start_shakes(0.0, false);
+        // How far the tracker in the hand is shown from where it is; `f64::NAN` once it is taken.
+        let mut far: Vec<f64> = Vec::new();
+        let mut taken = None;
+        let start = shakes(&mut l, 0.0, 5, Play { seconds: 4.0, hz: 90.0, ..Default::default() }, &mut dice, |l, _| {
+            let guess = l.guess(&room()).unwrap();
+            if now_is(l).taken != 0 {
+                taken.get_or_insert(guess.space);
+                return;
+            }
+            assert_eq!(l.moves(&room()), None, "shown only");
+            let raw = l.tracks[&5].back().unwrap().pose.t;
+            let (is, there) = (guess.space.apply(raw), truth().0.apply(raw));
+            far.push(length(std::array::from_fn(|k| is[k] - there[k])));
+        });
+        let (first, last) = (far[0], *far.last().unwrap());
+        assert!(first > 0.5, "where its own system has it: {first}");
+        assert!(last < 0.65 * first, "seed {seed}: well on its way before it is there: {first} {last}");
+        let nearest = far.iter().scan(f64::MAX, |m, x| { *m = m.min(*x); Some(x - *m) }).fold(0.0, f64::max);
+        assert!(nearest < 0.12 * first + 0.05, "seed {seed}: never far back: {nearest}");
+        println!("seed {seed}: {}", far.iter().step_by(20).map(|x| format!("{:.0} ", x * 100.0)).collect::<String>());
+        assert_eq!(taken, l.moves(&room()).map(|m| m.1), "taken, it is where the line-up has it");
+        // The next one: a hand's breadth at most from what the first said.
+        let was = taken.unwrap();
+        shakes(&mut l, start + 1.0, 6, Play { seconds: 4.0, at: [-0.4, 0.8, 0.2], ..Default::default() }, &mut dice, |l, _| {
+            if let Some(g) = l.guess(&room()) {
+                assert!(crate::shake::apart(&g.space, &was, [0.0, 1.0, 0.0]) < 0.2);
+            }
+        });
+        assert_eq!(l.guess(&room()), None);
+    }
+}
+
+/// Shaken badly, or left: back to where they were.
+#[test]
+fn a_shake_that_came_to_nothing_shows_them_where_they_were() {
+    let old = Kept { systems: ["home".into(), "far".into()], space: Rigid { t: [9.0, 0.0, 0.0], ..Rigid::IDENTITY }, within: 0.004, on_head: None };
+    let mut l = LineUp::new(Some(old.clone()));
+    l.start_shakes(0.0, false);
+    assert_eq!(l.guess(&room()).map(|g| (g.space, g.held)), Some((old.space, None)));
+    let mut moved = false;
+    shakes(&mut l, 0.0, 5, Play { seconds: 1.8, ..Default::default() }, &mut dice(3), |l, _| moved |= l.guess(&room()).is_some_and(|g| g.space != old.space));
+    assert!(moved);
+    l.turn(30.0, &room());
+    assert_eq!(now_is(&l).last, Some(Shaken::Lost));
+    assert_eq!(l.guess(&room()).map(|g| g.space), Some(old.space));
+}
+
 #[test]
 fn one_shaken_is_enough_when_the_person_says_so() {
     let mut l = LineUp::default();

@@ -107,5 +107,8 @@
   "The steadiest, with a softer picture. Applies at the next start.": "Самое стабильное, но картинка мягче. Применится при следующем запуске.",
   "For most worlds. Applies at the next start.": "Для большинства миров. Применится при следующем запуске.",
   "The clearest, for light worlds. Applies at the next start.": "Самое чёткое, для лёгких миров. Применится при следующем запуске.",
-  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR шлем Quest Mac изображение качество разрешение плавное сбалансированное чёткое"
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR шлем Quest Mac изображение качество разрешение плавное сбалансированное чёткое",
+  "Looking for a newer engine…": "Поиск более нового движка…",
+  "New engine ready: {version}": "Новый движок готов: {version}",
+  "Engine {version} ready": "Движок {version} готов"
 }

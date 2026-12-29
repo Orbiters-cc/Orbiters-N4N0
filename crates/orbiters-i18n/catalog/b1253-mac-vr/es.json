@@ -107,5 +107,8 @@
   "The steadiest, with a softer picture. Applies at the next start.": "La más estable, con una imagen más suave. Se aplica en el próximo inicio.",
   "For most worlds. Applies at the next start.": "Para la mayoría de los mundos. Se aplica en el próximo inicio.",
   "The clearest, for light worlds. Applies at the next start.": "La más nítida, para mundos ligeros. Se aplica en el próximo inicio.",
-  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR visor Quest Mac imagen calidad resolución fluida equilibrada nítida"
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR visor Quest Mac imagen calidad resolución fluida equilibrada nítida",
+  "Looking for a newer engine…": "Buscando un motor más nuevo…",
+  "New engine ready: {version}": "Motor nuevo listo: {version}",
+  "Engine {version} ready": "Motor {version} listo"
 }

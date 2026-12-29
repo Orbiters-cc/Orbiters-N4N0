@@ -1269,7 +1269,7 @@ fn home_shows_an_update_and_a_repair_before_play_on_a_mac() {
 #[test]
 fn the_guide_over_wifi_asks_first_pairs_and_starts() {
     use orbiters_core::launcher::{Action, Game, LaunchMode, LauncherState};
-    use orbiters_core::mac_vr::{Link, PairState, Paired, Pairing, VrStatus};
+    use orbiters_core::mac_vr::{Link, PairState, Paired, Pairing, VrJob, VrStatus};
     orbiters_ui::widgets::watch_controls();
     let mut h = where_signed_in(Vec::new());
     h.snap.settings.launch.mac_vr = true;
@@ -1278,17 +1278,34 @@ fn the_guide_over_wifi_asks_first_pairs_and_starts() {
     data.invites.clear();
     (data.vr.offered, data.vr.knows_wifi, data.game) = (true, true, Game::NotRunning);
     h.state.launcher_mut().set_data(Arc::new(data.clone()));
-    // A newer engine on its way: the button says so, and the guide waits for it.
+    // A newer engine on its way: the button says so; then its parts for the headset, and only after them it is said to be ready.
     data.vr.engine = Some(43);
     h.state.launcher_mut().set_data(Arc::new(data.clone()));
     h.settle();
     assert!(h.texts().contains("Downloading what VR needs: 43 %"), "{}", h.texts());
+    (data.vr.engine, data.vr.engine_new) = (None, Some("0.1.20".into()));
+    let mut old_parts = VrStatus::default();
+    (old_parts.pack.installed, old_parts.pack.update) = (true, true);
+    data.vr.status = Some(old_parts);
+    for (job, asked) in [(Some(VrJob::InstallForWifi), false), (None, true), (None, false)] {
+        (data.vr.job, data.vr.engine_asked) = (job, asked);
+        assert_eq!(data.vr.ready(), None, "{job:?} {asked}");
+    }
+    data.vr.status = None;
+    h.state.launcher_mut().set_data(Arc::new(data.clone()));
+    h.settle();
+    assert!(h.texts().contains("New engine ready: 0.1.20"), "{}", h.texts());
+    // A press during the download waits for it.
+    data.vr.engine = Some(43);
+    h.state.launcher_mut().set_data(Arc::new(data.clone()));
+    h.settle();
     click(&mut h, "Play in VR");
     data.vr.looks += 1;
     h.state.launcher_mut().set_data(Arc::new(data.clone()));
     h.settle();
-    assert!(!h.texts().contains("Looking for your headset…"), "{}", h.texts());
+    assert!(h.texts().contains("Downloading what VR needs: 43 %"), "{}", h.texts());
     data.vr.engine = None;
+    data.vr.engine_new = None;
     let says = |h: &mut Harness, data: &LauncherState, words: &str| {
         h.state.launcher_mut().set_data(Arc::new(data.clone()));
         h.settle();
@@ -1299,7 +1316,7 @@ fn the_guide_over_wifi_asks_first_pairs_and_starts() {
     let mut status = VrStatus::default();
     status.pack.installed = true;
     (data.vr.looks, data.vr.status) = (data.vr.looks + 1, Some(status.clone()));
-    says(&mut h, &data, "Looking for your headset…");
+    says(&mut h, &data, "Starting VRChat…");
     (data.vr.invitation, data.vr.invitation_known) = (Some("https://www.meta.com/s/a".into()), true);
     says(&mut h, &data, "the sound stays on this Mac");
     click(&mut h, "Use Wi-Fi");
@@ -1367,7 +1384,7 @@ fn the_guide_leads_from_play_in_vr_to_the_picture_in_the_headset() {
     let answer = |data: &mut LauncherState, status: &VrStatus| (data.vr.looks, data.vr.status) = (data.vr.looks + 1, Some(status.clone()));
 
     let (mut h, mut data) = begin(Game::NotRunning);
-    says(&mut h, &data, "Looking for your headset…");
+    says(&mut h, &data, "Starting VRChat…");
     answer(&mut data, &VrStatus::default());
     says(&mut h, &data, "N4N0 downloads what sends VRChat's picture to the headset");
     assert_eq!(starts(&h), [], "nothing starts while something lacks");
@@ -1415,6 +1432,63 @@ fn the_guide_leads_from_play_in_vr_to_the_picture_in_the_headset() {
     answer(&mut data, &ready);
     says(&mut h, &data, "Starting VRChat…");
     assert_eq!(starts(&h), [LaunchMode::Vr; 2]);
+}
+
+/// Play in VR on a Mac whose headset is paired: the press starts VRChat at once and once, with no guide in the way (owner, 2026-12-29); under the button stands what the
+/// headset waits for, and the guide is one press from there. A start given up leaves nothing open, one that failed brings the guide with its reason.
+#[cfg(target_os = "macos")]
+#[test]
+fn play_in_vr_starts_at_once_when_the_headset_is_ready() {
+    use orbiters_core::launcher::{Action, Game, LaunchMode, LauncherState};
+    use orbiters_core::mac_vr::{Link, Paired, Stage, VrRun, VrStatus, VrStop};
+    orbiters_ui::widgets::watch_controls();
+    let guide = "Start VRChat in the headset";
+    let show = |h: &mut Harness, data: &LauncherState| {
+        h.state.launcher_mut().set_data(Arc::new(data.clone()));
+        h.settle();
+        h.texts()
+    };
+    let starts = |h: &Harness| h.recorder.launcher.lock().unwrap().iter().filter(|a| matches!(a, Action::As { action, .. } if matches!(**action, Action::PlayOn { mode: LaunchMode::Vr, .. }))).count();
+    let begin = || {
+        let mut h = where_signed_in(Vec::new());
+        (h.snap.settings.launch.mac_vr, h.snap.settings.launch.mac_vr_link, h.snap.launcher.vr.offered) = (true, Some(Link::Wifi), true);
+        let mut data = (*h.state.launcher_mut().data_for_tests()).clone();
+        data.invites.clear();
+        let mut status = VrStatus::default();
+        status.pack.installed = true;
+        status.wifi.paired.push(Paired { id: "a".into(), name: "Quest Pro".into() });
+        (data.vr.offered, data.vr.knows_wifi, data.vr.status, data.vr.run_link, data.game) = (true, true, Some(status), Link::Wifi, Game::NotRunning);
+        data.vr.invitation_known = true;
+        show(&mut h, &data);
+        click(&mut h, "Play in VR");
+        let texts = show(&mut h, &data);
+        assert!(texts.contains("Starting VRChat…") && !texts.contains(guide), "{texts}");
+        assert_eq!(starts(&h), 1, "with no look before it");
+        (h, data)
+    };
+    let run = |state, fps| Some(VrRun { state, fps, rate: None });
+    let (mut h, mut data) = begin();
+    (data.game, data.vr.run) = (Game::Starting(LaunchMode::Vr), run(Stage::OpenTheApp, None));
+    let texts = show(&mut h, &data);
+    assert!(texts.contains("open Orbiters VR in its library") && !texts.contains(guide), "{texts}");
+    click(&mut h, "Show me how");
+    assert!(show(&mut h, &data).contains(guide));
+
+    let (mut h, mut data) = begin();
+    (data.game, data.vr.run) = (Game::Running(LaunchMode::Vr), run(Stage::Connected, Some(36.0)));
+    let texts = show(&mut h, &data);
+    assert!(texts.contains("at 36 frames per second") && !texts.contains(guide), "{texts}");
+    (data.game, data.vr.run) = (Game::NotRunning, None);
+    let texts = show(&mut h, &data);
+    assert!(!texts.contains(guide) && !texts.contains("Starting VRChat…"), "{texts}");
+
+    let (mut h, mut data) = begin();
+    (data.vr.refused, data.vr.stopped) = (1, Some(VrStop { code: "vr_no_connection".into(), why: "Not in time.".into(), wait: None }));
+    show(&mut h, &data);
+    data.vr.looks += 1;
+    let texts = show(&mut h, &data);
+    assert!(texts.contains("Not in time.") && texts.contains(guide), "{texts}");
+    assert_eq!(starts(&h), 1);
 }
 
 /// A Mac: the profile choice of Windows' Home under its one Play button, for one VRChat at a time. Play starts the profile

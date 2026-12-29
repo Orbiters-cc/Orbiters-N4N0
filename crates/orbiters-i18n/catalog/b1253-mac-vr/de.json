@@ -107,5 +107,8 @@
   "The steadiest, with a softer picture. Applies at the next start.": "Am ruhigsten, mit weicherem Bild. Gilt ab dem nächsten Start.",
   "For most worlds. Applies at the next start.": "Für die meisten Welten. Gilt ab dem nächsten Start.",
   "The clearest, for light worlds. Applies at the next start.": "Am klarsten, für leichte Welten. Gilt ab dem nächsten Start.",
-  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR Headset Quest Mac Bild Qualität Auflösung flüssig ausgewogen scharf"
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR Headset Quest Mac Bild Qualität Auflösung flüssig ausgewogen scharf",
+  "Looking for a newer engine…": "Suche nach einer neueren Engine …",
+  "New engine ready: {version}": "Neue Engine bereit: {version}",
+  "Engine {version} ready": "Engine {version} bereit"
 }

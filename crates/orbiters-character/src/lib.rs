@@ -38,6 +38,7 @@ pub mod props;
 pub mod rig;
 pub mod skeleton;
 pub mod stage;
+mod starts_off;
 pub mod thing;
 mod thing_stage;
 pub mod wear;

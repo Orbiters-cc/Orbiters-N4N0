@@ -22,7 +22,8 @@ const GROUND: f32 = 1.2;
 const TALLEST: f32 = 1100.0;
 
 fn file(avatar: &str) -> PathBuf {
-    let name: String = Sha256::digest(avatar.as_bytes())[..12].iter().map(|b| format!("{b:02x}")).collect();
+    // (The number: those kept before some parts started off are not shown again.)
+    let name: String = Sha256::digest(format!("{avatar} 2"))[..12].iter().map(|b| format!("{b:02x}")).collect();
     orbiters_core::paths::cache_dir().join(FOLDER).join(format!("{name}.png"))
 }
 

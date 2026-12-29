@@ -41,6 +41,9 @@ const STEP: u32 = 64;
 /// where a picture is seen from a little beside the place it was drawn for. (Not `SetOverlayTransformProjection`: that puts it 10 m away, and
 /// takes an overlay an eye, both measured in SteamVR on 2026-12-29.)
 const SHEET_AHEAD: f32 = 0.7;
+/// The body's picture reaches this much farther than the eye sees, tangents: while the head turns fast it is seen from a little beside where it
+/// was drawn for, and an arm would end before the view does.
+const BEYOND: f32 = 0.05;
 /// A picture SteamVR has shown another in place of is drawn into again after this many of its frames, or this long where it counts none.
 const FRAMES_KEPT: u32 = 3;
 const KEPT_FOR: Duration = Duration::from_millis(80);
@@ -465,7 +468,7 @@ impl Running {
     }
 
     /// Its overlays are SteamVR's no more.
-    fn end(self, s: &Link) {
+    fn end(mut self, s: &Link) {
         let _ = s.overlays.with(|o| {
             for b in &self.boards {
                 let _ = o.destroy(b.handle);
@@ -473,6 +476,14 @@ impl Running {
         });
         // SteamVR may be reading the last picture still.
         std::thread::sleep(KEPT_FOR);
+        // The pictures before the context they are destroyed by is flushed: let go of after that, as this struct's end alone would have it, they
+        // stayed until something else was shown (95 MB in SteamVR, 2026-12-29).
+        for b in &mut self.boards {
+            b.slots.clear();
+            b.old.clear();
+        }
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        self.overlay_side.flush();
     }
 
     fn go(&mut self, s: &Link, shared: &Shared) -> anyhow::Result<()> {
@@ -642,7 +653,7 @@ impl Running {
 
     fn body(&mut self, enc: &mut wgpu::CommandEncoder, head: Pose, eyes: [(Pose, [f32; 4]); 2], fine: f32, now: Instant) -> anyhow::Result<Option<Placed>> {
         let pane = Pane { at: head.of(Pose { at: Vec3::Z * SHEET_AHEAD, ..Pose::HERE }) };
-        let looks = eyes.map(|(at, sides)| Look::eye(Pose::new(at.at, head.turn), sides));
+        let looks = eyes.map(|(at, [l, r, d, u])| Look::eye(Pose::new(at.at, head.turn), [l - BEYOND, r + BEYOND, d - BEYOND, u + BEYOND]));
         let parts = [self.worn.seen(&looks[0]), self.worn.seen(&looks[1])];
         let at = [eyes[0].0.at, eyes[1].0.at];
         let Some((start, need)) = pane.takes(at, parts, fine / SHEET_AHEAD, STEP) else { return Ok(self.unseen(BODY, now)) };
@@ -828,7 +839,13 @@ mod tests {
         stand_in::controls().game_hz.store(0, Ordering::Relaxed);
         assert_eq!((it.worn.sheet_bytes(), it.boards.iter().map(Board::bytes).sum::<u64>()), (0, 0));
         it.cost.log(it.thrift.fine());
+        // They look down again, and it ends with its pictures as large as they get: nothing of them stays.
+        look(&mut it, 65.0, 0.5, true);
+        let adapter = it.adapter.clone();
         it.end(&link);
+        let after = held(&adapter);
+        println!("worn avatar: {} MB with its avatar and device, {} MB once it is gone", bare >> 20, after >> 20);
+        assert!(after < bare + (20 << 20), "{} MB stayed", after.saturating_sub(bare) >> 20);
     }
 
     /// The thread: it comes, stands still while the headset lies on the desk, and is gone with all it holds once it is told to end.

@@ -426,6 +426,12 @@ fn hwnd_alive(raw: isize) -> bool {
 #[cfg(windows)]
 const ROUNDED_CORNER_INSET: i32 = 10;
 
+/// Whether the window `raw`, which has drawn, can be seen now.
+#[cfg(windows)]
+pub fn visibility_of(raw: isize) -> Visibility {
+    query_visibility(raw, true)
+}
+
 /// Read-only Win32 visibility check for `raw` (`HWND`).
 #[cfg(windows)]
 fn query_visibility(raw: isize, painted_once: bool) -> Visibility {

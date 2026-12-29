@@ -37,6 +37,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
     let (a, b): (String, String) = match action {
         // Said above.
         Action::Settings => return None,
+        // Each says all of it itself.
+        Action::Before(_) => return None,
         Action::PictureTimerSet(_) | Action::PictureLengthSet(_) | Action::CameraMore | Action::CameraToolsOn(_) | Action::CameraDrag => return None,
         Action::ShareTo(_) => (tr(share_sheet::SHARE_TO).into(), tr(share_sheet::SHARE_TO_WHY).into()),
         Action::SharePublic(_) => (tr(share_sheet::SHARE_PUBLICLY).into(), tr(share_sheet::SHARE_PUBLICLY_WHY).into()),
@@ -197,6 +199,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::WebRetry => (tr("Try again").into(), tr("Opens this page again over the camera.").into()),
         Action::Page(Target::Instances) => (tr("Instances").into(), tr("Where you were lately. Go back with an invite.").into()),
         Action::Page(Target::History) => (tr("Your captures").into(), tr("Your 3D pictures and scenes: see them, share them.").into()),
+        Action::Page(Target::YouTube) if facts.before.is_some() => ("YouTube".into(), tr(before_draw::FIND_A_VIDEO).into()),
         Action::Page(Target::YouTube) => ("YouTube".into(), tr("Find a video, and put its link in the world's video player.").into()),
         Action::Page(Target::Call) if facts.calls_soon => (tr!("{tool} · Coming soon", tool = tr_ctx("voice call", "Call")), tr(CALLS_SOON_WHY).into()),
         // A friend's conversation, the friend not among those Orbiters can ring (greyed out there): why.
@@ -386,6 +389,10 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::FreeSpaceMovePick(_)
         | Action::FreeSpaceMoveGo => return free_space_sheet::caption(action, facts),
         Action::QuitCancel => return None,
+        Action::Update => {
+            let offer = facts.update.as_ref()?;
+            (offer.label.into(), offer.tip.clone())
+        }
         Action::QuitStage(stage) => quit_expand::stage_caption(stage, facts),
         Action::QuitAll if quit_expand::expanded(facts) && facts.corner.quit_selection.any() => {
             (tr_ctx("tile", "Press again").into(), quit_expand::armed_line(facts))

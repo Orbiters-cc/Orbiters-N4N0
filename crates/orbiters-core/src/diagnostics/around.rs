@@ -150,6 +150,21 @@ impl Around {
         None
     }
 
+    /// Whether the computer went to sleep after `sign`, or as it was given.
+    pub(crate) fn slept_after(&self, sign: i64) -> bool {
+        self.0.iter().any(|(at, what)| matches!(what, What::Sleeps(..)) && *at >= sign - STILL_THERE_S)
+    }
+
+    /// Whether the computer stopped without shutting down after `sign` (said by the start after it).
+    pub(crate) fn stopped_after(&self, sign: i64) -> bool {
+        self.0.iter().any(|(at, what)| matches!(what, What::Stopped) && *at >= sign)
+    }
+
+    /// Whether Windows said that memory ran out within `near` seconds of `sign`.
+    pub(crate) fn short_of_memory(&self, sign: i64, near: i64) -> bool {
+        self.0.iter().any(|(at, what)| matches!(what, What::ShortOfMemory(_)) && (at - sign).abs() <= near)
+    }
+
     /// What the report's facts say of it: the nearest event of each kind, from an hour before the last sign of life on.
     pub(crate) fn said(&self, before: &Running) -> Vec<String> {
         let sign = last_sign(before);

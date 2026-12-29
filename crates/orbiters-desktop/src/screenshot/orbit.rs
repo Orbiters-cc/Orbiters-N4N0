@@ -11,6 +11,7 @@ use egui::{pos2, vec2, Color32, ColorImage, TextureOptions, Vec2};
 use orbiters_ui::offscreen::save_png;
 use std::path::{Path, PathBuf};
 
+pub(super) mod b1264_menus;
 pub(super) mod keyboard;
 
 /// Four recent captures, with stand-in pictures (dusk colours) that `paint` makes textures of.
@@ -3339,7 +3340,7 @@ fn vr_wing_flat_on(hand: usize, name: &str, out: &Path, facts: &Facts, pointed: 
     let k = 1.6;
     // Quit everything pressed once grows as `Panels::set_open` grows it (batch 1218 O10).
     let grows = panels::quit_shown(facts) && panels::quit_expand::expanded(facts);
-    let parts: Vec<Placed> = vr::quick_menu_places(hand)
+    let mut parts: Vec<Placed> = vr::quick_menu_places(hand)
         .into_iter()
         .map(|mut p| {
             if grows && p.zone == Zone::QmQuit {
@@ -3350,6 +3351,7 @@ fn vr_wing_flat_on(hand: usize, name: &str, out: &Path, facts: &Facts, pointed: 
         .map(|p| vr::clear_of_sheet(p, false))
         .filter(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts))
         .collect();
+    panels::over_the_update(&mut parts, facts);
     let menu = [(-188.0, -204.0, 188.0, 204.0), (-351.0, -150.0, 351.0, 186.0)];
     let mut bounds = egui::Rect::from_min_max(pos2(-352.0, -240.0), pos2(352.0, 243.0));
     for p in &parts {
@@ -3370,8 +3372,8 @@ fn vr_wing_flat_on(hand: usize, name: &str, out: &Path, facts: &Facts, pointed: 
     });
     let mut image = ground.pixels().to_vec();
     for placed in parts {
-        // The grown Quit everything is laid in its own units, as in a headset.
-        let unit = if grows && placed.zone == Zone::QmQuit { k * placed.unit } else { k };
+        // Each part is laid in its own units, as in a headset.
+        let unit = k * placed.unit;
         let at = Placed { zone: placed.zone, rect: to(placed.rect), center: pos2(0.0, 0.0), unit };
         let hovered = pointed(placed.zone, at.logical());
         let (pixels, px) = picture(&at, facts, hovered, None);

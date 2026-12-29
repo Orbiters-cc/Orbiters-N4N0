@@ -295,6 +295,9 @@ fn start_if_enabled<T>(disabled: bool, start: impl FnOnce() -> anyhow::Result<T>
     (!disabled).then(start).transpose()
 }
 
+/// How soon after the last start a network browser whose thread ended is started again.
+const DAEMON_AGAIN: Duration = Duration::from_secs(10);
+
 impl LanBrowser {
     /// An intentionally disabled network needs neither a socket nor an error report.
     pub fn start() -> anyhow::Result<Option<Self>> {
@@ -313,10 +316,11 @@ impl LanBrowser {
         let stop = Arc::new(AtomicBool::new(false));
         let again = Arc::new(AtomicBool::new(false));
         let (shared, stopping, asked) = (found.clone(), stop.clone(), again.clone());
-        let worker = daemon.clone();
+        let mut worker = daemon.clone();
+        let mut ended = Instant::now();
         let thread = std::thread::Builder::new().name("vrchat-lan".into())
             .spawn(move || {
-                let next = |again: bool| {
+                let mut next = |again: bool| {
                     if again {
                         let _ = worker.stop_browse(SERVICE);
                         if let Ok(fresh) = worker.browse(SERVICE) {
@@ -326,13 +330,23 @@ impl LanBrowser {
                     match events.recv_timeout(Duration::from_millis(250)) {
                         Ok(event) => Some(event),
                         Err(mdns_sd::RecvTimeoutError::Timeout) => None,
+                        // Its thread is gone (mio's own panic after a socket refused, production 59903): a new one, not at once again and again.
                         Err(_) => {
                             std::thread::sleep(Duration::from_millis(250));
+                            if ended.elapsed() >= DAEMON_AGAIN {
+                                ended = Instant::now();
+                                if let Ok(daemon) = mdns_sd::ServiceDaemon::new() {
+                                    if let Ok(fresh) = daemon.browse(SERVICE) {
+                                        events = fresh;
+                                    }
+                                    worker = daemon;
+                                }
+                            }
                             None
                         }
                     }
                 };
-                browse(next, &shared, &stopping, &asked, &ask);
+                browse(&mut next, &shared, &stopping, &asked, &ask);
                 let _ = worker.shutdown();
             })
             .map_err(|e| {

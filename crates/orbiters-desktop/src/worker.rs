@@ -203,12 +203,14 @@ impl WorkerHandle {
         let _ = self.send(&WorkerCommand::Quit);
         let deadline = Instant::now() + wait;
         while Instant::now() < deadline {
-            if !self.alive() {
+            if crate::children::over(&mut self.child) {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(20));
         }
         let _ = self.child.kill();
+        // (a Mac keeps an ended program listed until it is waited for; Windows may take seconds to let go of one, for nobody)
+        #[cfg(not(windows))]
         let _ = self.child.wait();
     }
 }

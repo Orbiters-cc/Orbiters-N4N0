@@ -1,11 +1,13 @@
-//! "Customize" (batch 1260): the avatar's meshes, each to switch off and on again, so that one takes off a jacket or an accessory.
+//! "Customize" (batch 1260): the avatar's parts, each to switch off and on again, so that one takes off a jacket or an accessory, or
+//! puts on what is off in the game or starts off (`orbiters_character::starts_off`): those come below, and are read when they are switched on.
 //! A small panel beside the character, under whose feet its button is; what the pointer is over in the list is lit on the avatar.
-//! What is switched off is kept for each avatar on this computer (`crate::home_character`), and changes nothing of the avatar itself.
+//! What is switched is kept for each avatar on this computer (`crate::home_character`), and changes nothing of the avatar itself.
 
 use super::super::Cx;
 use crate::home_character::view::Lane;
 use crate::home_character::{Host, Part};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
+use orbiters_character::parts::Is;
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
@@ -18,11 +20,16 @@ const WIDE: f32 = 316.0;
 const ROW_H: f32 = 40.0;
 const ROW_GAP: f32 = 4.0;
 const FOOT: f32 = 46.0;
+/// A small heading over a group of them.
+const GROUP: f32 = 34.0;
 
 pub const TITLE: &str = mark("What your avatar wears here");
 pub const BUTTON: &str = mark("Customize");
 pub const SAYS: &str = mark("Show or hide parts of your avatar");
-const ALL: &str = mark("Show every part");
+const ALL: &str = mark("Undo my changes");
+/// (Off in the game, or off until it is put on here: true of both, whatever is on now.)
+const OFF: &str = mark("More parts");
+const UNREADABLE: &str = mark("Could not be read");
 const UNNAMED: &str = mark("A part without a name");
 
 /// The panel, in one window.
@@ -49,7 +56,8 @@ impl State {
 
 /// There is something to take off this avatar.
 pub fn offers(host: &Host) -> bool {
-    host.parts().len() > 1
+    let parts = host.parts();
+    parts.len() > 1 || parts.iter().any(|p| !p.worn)
 }
 
 /// The open panel, over the content beside the character. `anchor`: its button.
@@ -63,9 +71,12 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
     let ctx = ui.ctx().clone();
     let on = state.open;
     let area = Rect::from_min_max(pos2(lane.right, page.top() + cx.top), page.max);
-    let parts: Vec<(Part, bool)> = host.parts().iter().map(|p| (p.clone(), host.is_on(p))).collect();
-    let foot = if parts.iter().any(|p| !p.1) { FOOT } else { 0.0 };
-    let all = parts.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP;
+    // (Each stays in its group, wherever its switch is: a row that is pressed does not run away.)
+    let of = |worn: bool| host.parts().iter().filter(move |p| p.worn == worn).map(|p| (p.clone(), host.is_on(p)));
+    let parts: Vec<(Part, bool)> = of(true).chain(of(false)).collect();
+    let others = parts.iter().position(|p| !p.0.worn);
+    let foot = if host.is_changed() { FOOT } else { 0.0 };
+    let all = parts.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP + if others.is_some() { GROUP } else { 0.0 };
     let list = all.min(area.height() - 24.0 - 2.0 * PAD - HEAD - foot);
     let size = vec2((WIDE + 2.0 * PAD).min(area.width() - 16.0), 2.0 * PAD + HEAD + list + foot);
     let base = Rect::from_min_size(pos2(area.left() + 6.0, (area.bottom() - 12.0 - size.y).max(area.top() + 8.0).round()), size);
@@ -95,6 +106,11 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
         egui::ScrollArea::vertical().id_salt("home-clothes-rows").auto_shrink([false, false]).max_height(rows.height()).show(&mut rows_ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             for (i, (part, is_on)) in parts.iter().enumerate() {
+                if others == Some(i) {
+                    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP), Sense::hover());
+                    let words = Txt::new(tr(OFF), 12.5).weight(weight::MEDIUM).color(theme::fg_3());
+                    widgets::text_truncated(ui.painter(), pos2(line.left() + 2.0, line.bottom() - 14.0), Align2::LEFT_CENTER, &words, line.width() - 4.0);
+                }
                 let (hovered, pressed) = row(ui, id.with(i), i, part, *is_on);
                 if hovered {
                     over = Some(i);
@@ -108,7 +124,7 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
         if foot > 0.0 {
             let line = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 32.0), inner.max);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(line).id_salt("home-clothes-foot"));
-            everything = widgets::activated(&Button::new(tr(ALL)).icon(icons::EYE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-clothes-all").show(&mut ui));
+            everything = widgets::activated(&Button::new(tr(ALL)).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-clothes-all").show(&mut ui));
         }
     });
     if on {
@@ -142,6 +158,15 @@ fn row(ui: &mut Ui, id: Id, at: usize, part: &Part, on: bool) -> (bool, bool) {
         "" => tr(UNNAMED),
         name => name,
     };
+    if part.is == Is::Unreadable {
+        // (Nothing to switch: a line that says so, as calm as the others.)
+        widgets::frame(ui.painter(), rect, 12.0, theme::mix(theme::surface_soft(), theme::surface_strong(), 0.10));
+        let why = Txt::new(tr(UNREADABLE), 12.5).color(theme::fg_3());
+        let wide = widgets::text_truncated(ui.painter(), pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, &why, rect.width() * 0.55).width();
+        let words = Txt::new(name, 13.5).weight(weight::MEDIUM).color(theme::fg_3());
+        widgets::text_truncated(ui.painter(), pos2(rect.left() + 16.0, rect.center().y), Align2::LEFT_CENTER, &words, rect.width() - 16.0 - 14.0 - 12.0 - wide);
+        return (false, false);
+    }
     widgets::note_control(&ctx, name, rect, true);
     let lit = resp.hovered() || resp.has_focus() || resp.contains_pointer();
     let hover = anim::toggle(&ctx, id.with("hover"), lit, Spring::SNAPPY).clamp(0.0, 1.0);

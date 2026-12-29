@@ -42,7 +42,7 @@ pub(super) enum For<'a, 'b> {
     /// Someone who waits: of Unity's small pictures alone ([`quick`]).
     Now,
     /// The character itself. If there is someone who waits, he is shown it with small pictures meanwhile.
-    Good(Option<&'a mut (dyn FnMut(Arc<Character>) + 'b)>),
+    Good(Option<&'a mut (dyn FnMut(Arc<Character>, &[i64]) + 'b)>),
 }
 
 /// Says whether all were there that it was to be made of.
@@ -139,10 +139,13 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
     }
     paints.0.iter_mut().for_each(|j| j.0.small(largest));
     if !overlays.is_empty() {
-        // (What is left of the meshes is not what was read of them.)
-        parts.meshes = None;
-        for m in &mut c.meshes {
+        for (i, m) in c.meshes.iter_mut().enumerate() {
+            let all = m.submeshes.len();
             m.submeshes.retain(|s| !overlays.contains(&s.material));
+            // (What is left of it is not what was read of it.)
+            if let Some(one) = parts.meshes.as_mut().and_then(|p| p.each.get_mut(i)).filter(|_| m.submeshes.len() != all) {
+                one.key = None;
+            }
         }
         let mut indices = vec![];
         c.meshes.retain(|m| {
@@ -150,6 +153,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             indices.push(keep);
             keep
         });
+        parts.keep_only(&indices);
         let mut next = 0;
         let remap: Vec<_> = indices
             .iter()
@@ -218,7 +222,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
     let Some(shop::Done { plain: mut read, paints: mut done_paints, maps: mut done_maps, eyes: mut done_eyes, lost, missing }) = (match whom {
         For::Good(Some(first)) => std::thread::scope(|s| {
             let made = s.spawn(|| shop::make(&order, limits));
-            quick::show(c, loader, slots, looks, first);
+            quick::show(c, loader, slots, looks, &parts.owners, first);
             made.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
         }),
         // (Someone waits for the first look, and the whole one is made beside it.)

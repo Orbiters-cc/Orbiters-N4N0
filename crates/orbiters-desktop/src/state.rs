@@ -906,6 +906,10 @@ pub struct UpdateStatus {
     /// and in Settings, About, until one starts after all ([`crate::children::blocked`]).
     #[serde(default)]
     pub blocked_parts: Vec<BlockedPart>,
+    /// The version whose download stopped on an error, until a download starts or a look ends otherwise: a look that merely failed is
+    /// not said in a headset, this is.
+    #[serde(default)]
+    pub download_failed: Option<String>,
 }
 
 /// A program of the app that Windows can block on its own, and what goes without it.

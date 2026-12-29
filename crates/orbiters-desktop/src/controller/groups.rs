@@ -650,9 +650,12 @@ fn read_failure_line(what: &'static str, failure: Failure, took: Duration, refus
 /// card stays unnamed, the explored group is kept so it is not asked again.
 const CARD_READS: [&str; 3] = ["group card", "explored group", "friend's groups"]; // i18n: not shown (the log)
 
+const RIGHTS_LIST: &str = "rights list"; // i18n: not shown (the log)
+
 /// Reads of a group's page or picture where HTTP 404/403 is an expected VRChat state (a deleted, left, or private group
 /// opened from cache/link, or an image URL VRChat no longer serves), or a friend who does not share their friends in common, handled cleanly by the UI (N22 / G78).
-const PAGE_ABSENCE_READS: [&str; 3] = ["group page", "group picture", friends::WHAT]; // i18n: not shown (the log)
+/// The rights list is refused as a whole to some accounts (production 12-28): the groups then show without it.
+const PAGE_ABSENCE_READS: [&str; 4] = ["group page", "group picture", friends::WHAT, RIGHTS_LIST]; // i18n: not shown (the log)
 
 /// A read failure that is a state of the session, not a problem: signed out, another account or a change of what shows
 /// (the window asks again with what shows now), or VRChat's rate limit or its servers' own trouble, waited out; and for a
@@ -1140,7 +1143,11 @@ impl Controller {
         let me = scope_user(scope)?;
         // One wait for the whole list (Astra 1214 SOC-04): Home hears within it, and nothing of it goes on after.
         let deadline = Instant::now() + LIST_WAIT;
-        let rights = self.groups_read_until(scope, deadline, "rights list", |c| c.my_group_permissions())?; // i18n: not shown (the log)
+        let rights = match self.groups_read_until(scope, deadline, RIGHTS_LIST, |c| c.my_group_permissions()) {
+            // Without its rights the account still has its groups, and those it owns with every right.
+            Err(Failure::Api(GroupFailure::Forbidden)) => Default::default(),
+            read => read?,
+        };
         let listed = self.groups_read_until(scope, deadline, "memberships list", |c| c.my_groups())?; // i18n: not shown (the log)
         let mut cards: Vec<GroupCard> = Vec::new();
         for (id, permissions) in &rights {

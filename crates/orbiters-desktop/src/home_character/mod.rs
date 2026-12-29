@@ -9,6 +9,7 @@
 
 pub mod copies;
 pub mod ahead;
+mod choice;
 mod early;
 pub mod elsewhere;
 pub mod kept;
@@ -18,11 +19,15 @@ pub mod stills;
 pub mod view;
 mod wait;
 
+use crate::parts::public_avatars::wearer;
 use crate::state::Snapshot;
+use choice::Choice;
 use orbiters_character::format::Character;
 use orbiters_character::ANIMATIONS;
 use orbiters_core::settings::HomeSettings;
-use orbiters_projects::character::{self, packed::Folders, Source};
+use orbiters_projects::character::{self, packed::Folders, Source, Wearing};
+use orbiters_character::parts::Is;
+pub use orbiters_character::parts::Part;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -80,14 +85,33 @@ fn stamp(path: &Path) -> Stamp {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// A character, its parts, and what the person switched on and off of them.
+struct Dressed {
+    character: Arc<Character>,
+    parts: Vec<Part>,
+    choice: Choice,
+}
+
+impl Dressed {
+    /// What a page shows of it: without what N4N0 itself put on it. `parts`: none, when the character came without a list.
+    fn new(mut character: Arc<Character>, parts: Option<Vec<Part>>, choice: Choice) -> Self {
+        let ours = character.n4n0_parts();
+        if !ours.is_empty() {
+            Arc::make_mut(&mut character).leave_out(&ours);
+        }
+        let mut parts = parts.map_or_else(|| character.parts(), |p| character.only_seen(p));
+        character.start_off(&mut parts);
+        Self { character, parts, choice }
+    }
+}
+
 /// What a worker found.
 enum Found {
     /// No project of this computer has it.
     Nowhere,
-    /// And which of its meshes are switched off.
-    Ready(Arc<Character>, BTreeSet<String>),
+    Ready(Dressed),
     /// The same, there sooner: with small pictures. The whole one follows.
-    First(Arc<Character>, BTreeSet<String>),
+    First(Dressed),
     /// Why it cannot be shown (the log's).
     Failed(String),
     /// Looked at again: as it was.
@@ -99,7 +123,9 @@ enum Found {
 struct From {
     source: Option<Source>,
     file: Stamp,
-    /// Every file it was read from, in one number (`character::files_now`).
+    /// The parts that were read though the game has them off.
+    on: BTreeSet<String>,
+    /// Every file it was read from and what the game says of it, in one number (`character::files_now`).
     files: Option<u64>,
     /// The projects known on this computer.
     projects: Stamp,
@@ -139,6 +165,10 @@ struct Errand {
     avatar: String,
     before: Option<From>,
     heard: Option<Option<Parts>>,
+    /// The account that wears it.
+    user: Option<String>,
+    /// What is switched on and off of it on the page; none: as it was kept.
+    choice: Option<Choice>,
     /// What the person made theirs was read already.
     known: bool,
     chosen: Option<(String, Option<Source>)>,
@@ -149,7 +179,7 @@ struct Errand {
 
 impl Errand {
     fn run(self) {
-        let Self { reader, avatar: of, before, heard, known, chosen, cancel: gone, tx, wake } = self;
+        let Self { reader, avatar: of, before, heard, user, choice, known, chosen, cancel: gone, tx, wake } = self;
         let wake = || {
             if let Some(ctx) = wake.get() {
                 ctx.request_repaint();
@@ -166,7 +196,7 @@ impl Errand {
                 wake();
             }
         };
-        let mut answer = Answer { own, ..reader.read(&of, before.as_ref(), heard.as_ref(), gone.clone(), &mut first) };
+        let mut answer = Answer { own, ..reader.read(&of, user.as_deref(), choice, before.as_ref(), heard.as_ref(), gone.clone(), &mut first) };
         let keep = answer.keep.take();
         // (Told to stop: another avatar is worn, or a game runs. This is no answer.)
         if gone.load(Ordering::Relaxed) {
@@ -183,26 +213,6 @@ impl Errand {
             log_info!("home character: the avatar could not be kept: {why}", why = e.root_cause().to_string()); // i18n: not shown (the log)
         }
     }
-}
-
-/// One of the avatar's meshes, as a person can switch it off.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Part {
-    pub name: String,
-    /// What it is remembered by: its name, and which of those of the same name it is.
-    pub key: String,
-    mesh: usize,
-}
-
-/// The meshes of an avatar one can see something of.
-fn parts_of(c: &Character) -> Vec<Part> {
-    let mut parts: Vec<Part> = vec![];
-    for (mesh, m) in c.meshes.iter().enumerate().filter(|(_, m)| m.submeshes.iter().any(|s| s.count >= 3)) {
-        let same = parts.iter().filter(|p| p.name == m.name).count();
-        let key = if same == 0 { m.name.clone() } else { format!("{}#{}", m.name, same + 1) };
-        parts.push(Part { name: m.name.clone(), key, mesh });
-    }
-    parts
 }
 
 /// What a page can say of the avatar worn.
@@ -234,12 +244,14 @@ struct Reader {
     folders: Folders,
     /// The copies chosen by hand.
     copies: Arc<Copies>,
-    /// The meshes switched off, by [`Part::key`].
-    off: Arc<Kept<BTreeSet<String>>>,
+    /// The parts switched on and off.
+    choices: Arc<Kept<Choice>>,
+    /// Where VRChat keeps how the avatars were left; none: where it does.
+    game: Option<PathBuf>,
     find: Arc<dyn Fn(&str) -> Option<Source> + Send + Sync>,
-    files: Arc<dyn Fn(&Source) -> Option<u64> + Send + Sync>,
+    files: Arc<dyn Fn(&Source, &Wearing) -> Option<u64> + Send + Sync>,
     #[allow(clippy::type_complexity)]
-    load: Arc<dyn Fn(&Source, Arc<AtomicBool>, &mut dyn FnMut(Arc<Character>)) -> Result<character::Loaded, String> + Send + Sync>,
+    load: Arc<dyn Fn(&Source, &Wearing, Arc<AtomicBool>, character::First) -> Result<character::Loaded, String> + Send + Sync>,
 }
 
 impl Default for Reader {
@@ -249,26 +261,39 @@ impl Default for Reader {
             own: orbiters_core::paths::home_dir(),
             folders: Folders::default(),
             copies: Arc::new(Copies::new(orbiters_core::paths::home_dir())),
-            off: Arc::new(Kept::new(orbiters_core::paths::home_dir(), "avatar-parts.json")),
+            choices: Arc::new(Kept::new(orbiters_core::paths::home_dir(), "avatar-parts.json")),
+            game: None,
             find: Arc::new(|avatar| character::find(avatar, &orbiters_projects::discovery::cached().projects)),
             files: Arc::new(character::files_now),
-            load: Arc::new(|source, cancel, first| {
+            load: Arc::new(|source, wearing, cancel, first| {
                 let limits = character::Limits { cancel: Some(cancel), ..character::Limits::new(READS_FOR) };
-                character::load_first(source, &limits, first).map_err(|e| format!("{e:#}"))
+                character::load_first(source, wearing, &limits, first).map_err(|e| format!("{e:#}"))
             }),
         }
     }
 }
 
 impl Reader {
+    fn wearing(&self, avatar: &str, user: Option<&str>, choice: &Choice) -> Wearing {
+        let (user, on) = (user.map(str::to_string), choice.on().clone());
+        match &self.game {
+            Some(folder) => Wearing::at(Some(folder.clone()), avatar, user, on),
+            None => Wearing::new(avatar, user, on),
+        }
+    }
+
     /// `before`: what the last answer came from, when it is only looked at again. `heard`: [`elsewhere::heard`]. `first`: is given what
     /// can be shown before the answer.
-    fn read(&self, avatar: &str, before: Option<&From>, heard: Option<&Option<Parts>>, cancel: Arc<AtomicBool>, first: &mut dyn FnMut(Found)) -> Answer {
+    #[allow(clippy::too_many_arguments)]
+    fn read(&self, avatar: &str, user: Option<&str>, choice: Option<Choice>, before: Option<&From>, heard: Option<&Option<Parts>>, cancel: Arc<AtomicBool>, first: &mut dyn FnMut(Found)) -> Answer {
         let projects = stamp(&self.projects);
         let mut known_nowhere = false;
+        let choice = choice.unwrap_or_else(|| self.choices.of(avatar).unwrap_or_default());
+        let wearing = self.wearing(avatar, user, &choice);
+        let files_now = |s: &Source| (self.files)(s, &wearing);
         if let Some(b) = before {
             let file = b.source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
-            if b.projects == projects && b.file == file && b.files == b.source.as_ref().and_then(|s| (self.files)(s)) {
+            if b.projects == projects && b.file == file && (b.source.is_none() || b.on == wearing.on) && b.files == b.source.as_ref().and_then(files_now) {
                 known_nowhere = b.source.is_none();
                 if !known_nowhere {
                     return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same, own: None, says: None, keep: None };
@@ -278,9 +303,9 @@ impl Reader {
         let t = takes("looked for"); // i18n: not shown (the log)
         let source = if known_nowhere { None } else { self.copies.of(avatar).or_else(|| (self.find)(avatar)) };
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
-        let files = source.as_ref().and_then(|s| (self.files)(s));
+        let files = source.as_ref().and_then(files_now);
         drop(t);
-        let mut from = From { source: source.clone(), file, files, projects, came: None };
+        let mut from = From { source: source.clone(), file, on: wearing.on.clone(), files, projects, came: None };
         let (mut says, mut keep) = (None, None);
         let found = match source {
             None => {
@@ -294,23 +319,21 @@ impl Reader {
                         (from.came, from.files) = (shown, before.and_then(|b| b.files));
                         Found::Same
                     }
-                    Look::Ready(mut c, came) => {
-                        let parts = c.n4n0_parts();
-                        c.leave_out(&parts);
+                    Look::Ready(c, came) => {
                         // (Its pictures in the gallery are of these files, soft or sharp.)
                         from.files = Some(u64::from_le_bytes(came.0[..8].try_into().unwrap_or_default()) ^ u64::from(came.1));
                         from.came = Some(came);
-                        Found::Ready(Arc::from(c), self.off.of(avatar).unwrap_or_default())
+                        Found::Ready(Dressed::new(Arc::from(c), None, choice))
                     }
                 }
             }
             // The list of projects was written again, this one is as it was.
-            Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file && b.files == files) => Found::Same,
-            Some(s) => match (self.load)(&s, cancel, &mut |c| first(Found::First(worn(c), self.off.of(avatar).unwrap_or_default()))) {
+            Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file && b.on == wearing.on && b.files == files) => Found::Same,
+            Some(s) => match (self.load)(&s, &wearing, cancel, &mut |c, parts| first(Found::First(Dressed::new(c, Some(parts), choice.clone())))) {
                 Ok(loaded) => {
                     // (What it was read from may be other files than before.)
                     (from.files, keep) = (loaded.files, loaded.keep);
-                    Found::Ready(worn(loaded.character), self.off.of(avatar).unwrap_or_default())
+                    Found::Ready(Dressed::new(loaded.character, Some(loaded.parts), choice))
                 }
                 Err(e) => Found::Failed(e),
             },
@@ -322,46 +345,25 @@ impl Reader {
 /// Reads the avatar worn for the headset (`overlay::worn`): what would stand on Home, whatever Home's own switch says, and which of its
 /// meshes are off. For a worker of the caller's; a word of why when there is nothing to wear.
 pub fn for_vr(snap: &Snapshot, avatar: &str) -> impl FnOnce(Arc<AtomicBool>) -> Result<(Arc<Character>, Vec<bool>), String> + Send + 'static {
-    let (heard, avatar) = (elsewhere::heard(snap, avatar), avatar.to_string());
+    let (heard, avatar, user) = (elsewhere::heard(snap, avatar), avatar.to_string(), wearer(snap));
     move |cancel| {
         if let Some(c) = from_file() {
             return Ok((c, vec![]));
         }
-        let mut answer = Reader::default().read(&avatar, None, heard.as_ref(), cancel, &mut |_| {});
+        let mut answer = Reader::default().read(&avatar, user.as_deref(), None, None, heard.as_ref(), cancel, &mut |_| {});
         // (Kept, it is read at once the next time, by the window too.)
         if let Some(keep) = answer.keep.take() {
             keep.write().map_err(|e| log_info!("the avatar in the headset: it could not be kept: {why}", why = e.root_cause().to_string())).ok(); // i18n: not shown (the log)
         }
         match answer.found {
-            Found::Ready(c, off) => {
-                let hidden = hidden_of(&parts_of(&c), &off);
-                Ok((c, hidden))
+            Found::Ready(d) => {
+                let hidden = d.choice.hidden(&d.parts);
+                Ok((d.character, hidden))
             }
             Found::Failed(why) => Err(why),
             Found::Nowhere | Found::Same | Found::First(..) => Err("no project of this computer has it".into()), // i18n: not shown (the log)
         }
     }
-}
-
-/// By mesh: whether it is among those switched off.
-fn hidden_of(parts: &[Part], off: &BTreeSet<String>) -> Vec<bool> {
-    let mut hidden = vec![];
-    for p in parts.iter().filter(|p| off.contains(&p.key)) {
-        if hidden.len() <= p.mesh {
-            hidden.resize(p.mesh + 1, false);
-        }
-        hidden[p.mesh] = true;
-    }
-    hidden
-}
-
-/// What a page shows of it: without what N4N0 itself put on it.
-fn worn(mut c: Arc<Character>) -> Arc<Character> {
-    let parts = c.n4n0_parts();
-    if !parts.is_empty() {
-        Arc::make_mut(&mut c).leave_out(&parts);
-    }
-    c
 }
 
 /// The character of one window's Home.
@@ -417,9 +419,11 @@ pub struct Host {
     /// What was there of it from another computer when it was looked at last.
     heard: Option<Option<Parts>>,
     asks: Asks,
-    /// The meshes of the one that stands there, and those switched off.
+    /// The parts of the one that stands there, and what is switched on and off of them.
     parts: Vec<Part>,
-    off: BTreeSet<String>,
+    choice: Choice,
+    /// What was switched on when a worker was sent last.
+    reading: BTreeSet<String>,
     /// What the screenshot review stages: whether a game runs, and what is said.
     game: Option<bool>,
     says: Option<Said>,
@@ -495,6 +499,11 @@ impl Host {
         if self.leaves && !self.asks.is_open() {
             self.let_go(ctx);
         }
+        // (Something was switched on that is not read yet.)
+        let wants = self.wants();
+        if wants && self.from.is_some() && self.reading != *self.choice.on() {
+            self.working = None;
+        }
         if self.working.is_some() {
             self.early.stop();
             return;
@@ -510,7 +519,7 @@ impl Host {
         let look = self.from.is_some();
         let heard = elsewhere::heard(snap, &avatar);
         let news = heard != self.heard && self.from.as_ref().is_some_and(|f| f.source.is_none());
-        if look && !news && self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
+        if look && !news && !wants && self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
             return;
         }
         self.looked = Some(Instant::now());
@@ -534,6 +543,8 @@ impl Host {
             avatar: avatar.clone(),
             before: self.from.clone(),
             heard: heard.clone(),
+            user: wearer(snap),
+            choice: self.stands(&avatar).then(|| self.choice.clone()),
             known: self.own.known,
             chosen: self.chosen.take(),
             cancel: cancel.clone(),
@@ -541,6 +552,7 @@ impl Host {
             wake: Arc::new(ctx.clone().into()),
         };
         self.heard = heard;
+        self.reading = self.choice.on().clone();
         let spawned = std::thread::Builder::new().name("home-character".into()).spawn(move || errand.run());
         if spawned.is_ok() && !look {
             self.view.warm(ctx);
@@ -555,11 +567,11 @@ impl Host {
         let answers: Vec<Answer> = self.link.as_ref().map(|(_, rx)| rx.try_iter().collect()).unwrap_or_default();
         let mut choose = Some(choose);
         for answer in answers {
-            if let Found::First(character, off) = answer.found {
+            if let Found::First(dressed) = answer.found {
                 // (Not when another was put on since, or this one is read anew.)
                 if self.avatar.as_deref() == Some(answer.avatar.as_str()) && self.working.as_ref().is_some_and(|w| w.0 == answer.avatar) && self.from.is_none() {
                     (self.leaves, self.unreadable, self.since) = (false, false, None);
-                    self.dress(&character, off);
+                    let character = self.dress(&answer.avatar, dressed);
                     self.view.set_quick(ctx, character);
                     self.comes(answer.avatar, snap, &mut choose);
                 }
@@ -594,13 +606,17 @@ impl Host {
                         self.let_go(ctx);
                     }
                 }
-                Found::Ready(character, off) => {
+                Found::Ready(dressed) => {
                     self.leaves = false;
-                    self.dress(&character, off);
+                    let character = self.dress(&answer.avatar, dressed);
                     self.unreadable = false;
                     if !character.left_out.is_empty() {
                         let kinds = character::kinds(&character.left_out).join("; ");
                         log_info!("home character: {count} things of the avatar are not shown: {kinds}", count = character.left_out.len(), kinds = kinds); // i18n: not shown (the log)
+                    }
+                    let off = self.parts.iter().filter(|p| !p.worn).count();
+                    if off > 0 {
+                        log_info!("home character: {off} parts of the avatar are off to begin with", off = off); // i18n: not shown (the log)
                     }
                     self.view.complete(ctx, character);
                     self.comes(answer.avatar, snap, &mut choose);
@@ -760,41 +776,56 @@ impl Host {
         self.from.as_ref()?.source.as_ref()
     }
 
-    /// The meshes of this one, some of them switched off.
-    fn dress(&mut self, c: &Character, off: BTreeSet<String>) {
-        (self.parts, self.off) = (parts_of(c), off);
-        self.view.set_hidden(self.hidden());
+    /// The parts of this one, some of them switched on or off.
+    fn dress(&mut self, avatar: &str, Dressed { character, parts, choice }: Dressed) -> Arc<Character> {
+        // (What was pressed while it was read counts.)
+        if !self.stands(avatar) {
+            self.choice = choice;
+        }
+        self.parts = parts;
+        self.view.set_hidden(self.choice.hidden(&self.parts));
+        character
     }
 
-    fn hidden(&self) -> Vec<bool> {
-        hidden_of(&self.parts, &self.off)
+    /// It stands there, and its parts are known.
+    fn stands(&self, avatar: &str) -> bool {
+        self.has.as_deref() == Some(avatar) && !self.parts.is_empty()
     }
 
-    /// The avatar's meshes one can switch off.
+    /// A part was switched on that is not there, and was not looked for since.
+    fn wants(&self) -> bool {
+        let read = self.from.as_ref().map(|f| &f.on);
+        self.has.is_some() && self.parts.iter().any(|p| p.is == Is::Named && self.choice.shows(p) && read.is_some_and(|on| !on.contains(&p.key)))
+    }
+
+    /// The avatar's parts one can switch on and off, and those that could not be read.
     pub fn parts(&self) -> &[Part] {
         &self.parts
     }
     pub fn is_on(&self, part: &Part) -> bool {
-        !self.off.contains(&part.key)
+        self.choice.shows(part)
+    }
+    /// Something is not as in the game.
+    pub fn is_changed(&self) -> bool {
+        self.choice.changes(&self.parts)
     }
 
-    /// Shows this mesh of the avatar, or does not, from now on; none: all of them.
+    /// Shows this part of the avatar, or does not, from now on; none: all of them are as in the game again.
     pub fn switch(&mut self, part: Option<&Part>, on: bool) {
         match part {
-            Some(p) if on => drop(self.off.remove(&p.key)),
-            Some(p) => drop(self.off.insert(p.key.clone())),
-            None => self.off.clear(),
+            Some(p) => self.choice.switch(p, on),
+            None => self.choice = Choice::default(),
         }
-        self.view.set_hidden(self.hidden());
+        self.view.set_hidden(self.choice.hidden(&self.parts));
         let Some(avatar) = self.has.clone().filter(|_| self.given.is_none()) else { return };
-        let (kept, off) = (self.reader.get_or_insert_with(Reader::default).off.clone(), Some(self.off.clone()).filter(|o| !o.is_empty()));
+        let (kept, choice) = (self.reader.get_or_insert_with(Reader::default).choices.clone(), Some(self.choice.clone()).filter(|c| !c.is_empty()));
         let turn = kept.turn();
-        orbiters_core::threads::start("home-character-keep", move || kept.choose_in(turn, &avatar, off));
+        orbiters_core::threads::start("home-character-keep", move || kept.choose_in(turn, &avatar, choice));
     }
 
     /// This one is pointed at in the list: it is lit on the avatar.
     pub fn point_at(&mut self, part: Option<&Part>) {
-        self.view.point_at(part.map(|p| p.mesh));
+        self.view.point_at(part.and_then(Part::mesh));
     }
 
     /// [`View::face`].
@@ -855,8 +886,9 @@ impl Host {
         // (One given by hand has no files: what it is made of stands for them.)
         let made_of = |c: &Arc<Character>| c.meshes.iter().map(|m| m.positions.len() as u64).sum::<u64>();
         let files = self.from.as_ref().and_then(|f| f.files).or_else(|| self.given.as_ref().map(made_of)).unwrap_or(0);
-        // (With other clothes it is another picture.)
-        let files = self.off.iter().flat_map(|k| k.bytes().chain([0])).fold(files, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        // (With other clothes it is another picture, and with others that start off.)
+        let hidden = self.choice.hidden(&self.parts).into_iter().map(u8::from);
+        let files = self.choice.marks().into_iter().chain(hidden).fold(files, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
         let of = stills::Of { avatar, files, look };
         if !self.stills.as_ref().is_some_and(|s| s.is_of(&of, self.view.choice())) {
             let Some(twin) = self.view.twin() else { return };
@@ -961,10 +993,16 @@ impl Host {
     /// `character` is shown, whoever wears what (the screenshot review), `playing` this animation.
     pub fn give(&mut self, ctx: &egui::Context, character: Arc<Character>, playing: &str) {
         (self.given, self.has) = (Some(character.clone()), Some(character.avatar_id.clone()));
-        let off = std::mem::take(&mut self.off);
-        self.dress(&character, off);
+        let choice = std::mem::take(&mut self.choice);
+        let character = self.dress("", Dressed::new(character, None, choice));
         self.view.set_character(ctx, Some(character));
         self.play(playing);
+    }
+
+    /// The same with these parts, those too that are off or could not be read.
+    pub fn stage_parts(&mut self, parts: Vec<Part>) {
+        self.parts = parts;
+        self.view.set_hidden(self.choice.hidden(&self.parts));
     }
 }
 
@@ -977,10 +1015,11 @@ impl Host {
             own: dir.into(),
             folders: Folders::at(dir.join("link")),
             copies: Arc::new(Copies::new(dir.into())),
-            off: Arc::new(Kept::new(dir.into(), "avatar-parts.json")),
+            choices: Arc::new(Kept::new(dir.into(), "avatar-parts.json")),
+            game: None,
             find: Arc::new(|_| None),
-            files: Arc::new(|_| None),
-            load: Arc::new(|_, _, _| Err("no project".into())),
+            files: Arc::new(|_, _| None),
+            load: Arc::new(|_, _, _, _| Err("no project".into())),
         };
         Self { reader: Some(reader), ..Self::default() }
     }
@@ -1043,20 +1082,21 @@ mod tests {
             own: dir.join("home"),
             folders: Folders::at(dir.join("link")),
             copies: Arc::new(Copies::new(dir.join("home"))),
-            off: Arc::new(Kept::new(dir.join("home"), "avatar-parts.json")),
+            choices: Arc::new(Kept::new(dir.join("home"), "avatar-parts.json")),
+            game: None,
             find: {
                 let (dir, scene) = (dir.clone(), scene.clone());
                 Arc::new(move |a| (a != id(9)).then(|| Source { project: dir.clone(), scene_or_prefab: scene.clone(), object: "Fox".into(), avatar_id: a.into() }))
             },
             files: {
                 let files = files.clone();
-                Arc::new(move |_| Some(files.load(Ordering::Relaxed)))
+                Arc::new(move |_, _| Some(files.load(Ordering::Relaxed)))
             },
             load: {
                 let (broken, loads, files) = (broken.clone(), loads.clone(), files.clone());
-                Arc::new(move |s, _, _| {
+                Arc::new(move |s, _, _, _| {
                     loads.lock().unwrap().push(s.avatar_id.clone());
-                    if broken.load(Ordering::Relaxed) { Err("half written".into()) } else { Ok(character::Loaded { character: Arc::default(), files: Some(files.load(Ordering::Relaxed)), keep: None }) }
+                    if broken.load(Ordering::Relaxed) { Err("half written".into()) } else { Ok(character::Loaded { character: Arc::default(), parts: vec![], files: Some(files.load(Ordering::Relaxed)), keep: None }) }
                 })
             },
         };
@@ -1134,14 +1174,15 @@ mod tests {
             own: dir.clone(),
             folders: Folders::at(dir.join("link")),
             copies: Arc::new(Copies::new(dir.clone())),
-            off: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            game: None,
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
-            files: Arc::new(|_| Some(1)),
+            files: Arc::new(|_, _| Some(1)),
             load: {
                 let loads = loads.clone();
-                Arc::new(move |_, _, _| {
+                Arc::new(move |_, _, _, _| {
                     loads.fetch_add(1, Ordering::Relaxed);
-                    Ok(character::Loaded { character: Arc::default(), files: Some(1), keep: None })
+                    Ok(character::Loaded { character: Arc::default(), parts: vec![], files: Some(1), keep: None })
                 })
             },
         };
@@ -1201,14 +1242,15 @@ mod tests {
             own: dir.clone(),
             folders: Folders::at(dir.join("link")),
             copies: Arc::new(Copies::new(dir.clone())),
-            off: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            game: None,
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
-            files: Arc::new(|_| Some(1)),
+            files: Arc::new(|_, _| Some(1)),
             load: {
                 let loads = loads.clone();
-                Arc::new(move |_, _, _| {
+                Arc::new(move |_, _, _, _| {
                     loads.fetch_add(1, Ordering::Relaxed);
-                    Ok(character::Loaded { character: Arc::default(), files: Some(1), keep: None })
+                    Ok(character::Loaded { character: Arc::default(), parts: vec![], files: Some(1), keep: None })
                 })
             },
         };
@@ -1257,20 +1299,21 @@ mod tests {
             own: dir.clone(),
             folders: Folders::at(dir.join("link")),
             copies: Arc::new(Copies::new(dir.clone())),
-            off: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            game: None,
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
             files: {
                 let files = files.clone();
-                Arc::new(move |_| Some(files.load(Ordering::Relaxed)))
+                Arc::new(move |_, _| Some(files.load(Ordering::Relaxed)))
             },
             load: {
                 let files = files.clone();
-                Arc::new(move |_, _, first| {
+                Arc::new(move |_, _, _, first| {
                     let wait = || goes.lock().unwrap().recv().map_err(|e| e.to_string());
                     wait()?;
-                    first(Arc::default());
+                    first(Arc::default(), vec![]);
                     wait()?;
-                    Ok(character::Loaded { character: Arc::default(), files: Some(files.load(Ordering::Relaxed)), keep: None })
+                    Ok(character::Loaded { character: Arc::default(), parts: vec![], files: Some(files.load(Ordering::Relaxed)), keep: None })
                 })
             },
         };
@@ -1311,6 +1354,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A part that is off in the game is only named until it is switched on: then the avatar is read once more, with it. Off and on again
+    /// nothing is read, and the headset wears the same parts.
+    #[test]
+    fn a_part_that_is_off_is_read_once_it_is_switched_on() {
+        use orbiters_character::made_up::{character, dressed, Build};
+        let dir = own::tests::folder("off-parts");
+        let whole = Arc::new(dressed(character(Build::HUMAN)));
+        let loads = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            own: dir.clone(),
+            folders: Folders::at(dir.join("link")),
+            copies: Arc::new(Copies::new(dir.clone())),
+            choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            game: Some(dir.join("game")),
+            find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
+            files: Arc::new(|_, wearing| Some(1 + wearing.on.len() as u64)),
+            load: {
+                let (whole, loads) = (whole.clone(), loads.clone());
+                Arc::new(move |_, wearing, _, _| {
+                    loads.lock().unwrap().push(wearing.on.iter().cloned().collect());
+                    let mut parts = whole.parts();
+                    let last = parts.last_mut().unwrap();
+                    last.worn = false;
+                    let mut character = whole.clone();
+                    if !wearing.on.contains(&last.key) {
+                        last.is = Is::Named;
+                        Arc::make_mut(&mut character).meshes.pop();
+                    }
+                    Ok(character::Loaded { character, parts, files: Some(1 + wearing.on.len() as u64), keep: None })
+                })
+            },
+        };
+        let ctx = egui::Context::default();
+        let mut host = Host { reader: Some(reader.clone()), ..Host::default() };
+        let mut until = |host: &mut Host, what: &dyn Fn(&Host) -> bool| {
+            assert!(own::tests::until(|| {
+                host.follow(&ctx, &wearing(1), |_| {});
+                what(host)
+            }));
+        };
+        until(&mut host, &|h| h.from.is_some());
+        let hat = host.parts().last().unwrap().clone();
+        assert!(!hat.worn && hat.is == Is::Named && !host.is_on(&hat) && !host.is_changed());
+        assert!(host.parts().iter().filter(|p| p.key != hat.key).all(|p| host.is_on(p)));
+        host.switch(Some(&hat), true);
+        assert!(host.is_on(&hat) && host.is_changed());
+        until(&mut host, &|h| h.working.is_none() && h.parts().last().unwrap().mesh().is_some());
+        assert_eq!(*loads.lock().unwrap(), [vec![], vec![hat.key.clone()]]);
+        assert!(host.is_on(&hat) && host.choice.hidden(host.parts()).is_empty());
+        // As the headset reads it.
+        assert!(own::tests::until(|| reader.choices.of(&id(1)).is_some_and(|c| c.on().contains(&hat.key))));
+        let Found::Ready(d) = reader.read(&id(1), None, None, None, None, Default::default(), &mut |_| {}).found else { panic!("it is there") };
+        assert!(d.parts == host.parts() && d.character.meshes.len() == whole.meshes.len() && d.choice.hidden(&d.parts).is_empty());
+        let read = loads.lock().unwrap().len();
+        for on in [false, true, false] {
+            host.switch(Some(&hat), on);
+            for _ in 0..3 {
+                host.follow(&ctx, &wearing(1), |_| {});
+            }
+            assert_eq!(host.choice.hidden(host.parts()).iter().filter(|h| **h).count(), usize::from(!on));
+        }
+        assert!(loads.lock().unwrap().len() == read && !host.is_changed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Home with an avatar of a project here, and what is kept in `dir`.
+    fn wears(dir: &Path, dressed: &Arc<Character>, n: u8) -> Host {
+        let ctx = egui::Context::default();
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            own: dir.to_path_buf(),
+            folders: Folders::at(dir.join("link")),
+            copies: Arc::new(Copies::new(dir.to_path_buf())),
+            choices: Arc::new(Kept::new(dir.to_path_buf(), "avatar-parts.json")),
+            game: None,
+            find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
+            files: Arc::new(|_, _| Some(1)),
+            load: {
+                let dressed = dressed.clone();
+                Arc::new(move |_, _, _, _| Ok(character::Loaded { character: dressed.clone(), parts: dressed.parts(), files: Some(1), keep: None }))
+            },
+        };
+        let mut host = Host { reader: Some(reader), ..Host::default() };
+        assert!(own::tests::until(|| {
+            host.follow(&ctx, &wearing(n), |_| {});
+            host.has.as_deref() == Some(id(n).as_str())
+        }));
+        host
+    }
+
     /// What was taken off an avatar stays off it, and on every other; two parts of one name are two.
     #[test]
     fn what_was_taken_off_an_avatar_stays_off() {
@@ -1322,45 +1456,56 @@ mod tests {
         let twin = dressed.meshes.last().unwrap().clone();
         dressed.meshes.push(twin);
         let dressed = Arc::new(dressed);
-        let ctx = egui::Context::default();
-        let wears = |n: u8| {
-            let reader = Reader {
-                projects: dir.join("projects.json"),
-                own: dir.clone(),
-                folders: Folders::at(dir.join("link")),
-                copies: Arc::new(Copies::new(dir.clone())),
-                off: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
-                find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
-                files: Arc::new(|_| Some(1)),
-                load: {
-                    let dressed = dressed.clone();
-                    Arc::new(move |_, _, _| Ok(character::Loaded { character: dressed.clone(), files: Some(1), keep: None }))
-                },
-            };
-            let mut host = Host { reader: Some(reader), ..Host::default() };
-            assert!(own::tests::until(|| {
-                host.follow(&ctx, &wearing(n), |_| {});
-                host.has.as_deref() == Some(id(n).as_str())
-            }));
-            host
-        };
+        let wears = |n: u8| wears(&dir, &dressed, n);
         let mut host = wears(1);
         let parts = host.parts().to_vec();
         let last = parts.last().unwrap().clone();
-        assert!(parts.len() > 2 && parts.iter().all(|p| host.is_on(p)) && host.hidden().is_empty());
+        assert!(parts.len() > 2 && parts.iter().all(|p| host.is_on(p)) && host.choice.hidden(host.parts()).is_empty());
         // (In this order only the last of the three kept is what is waited for below.)
         host.switch(Some(&parts[0]), false);
         host.switch(Some(&last), false);
         host.switch(Some(&parts[0]), true);
-        assert_eq!(host.hidden().iter().filter(|h| **h).count(), 1);
-        assert!(host.hidden()[last.mesh] && parts.iter().filter(|p| p.name == last.name).count() == 2);
-        assert!(own::tests::until(|| Kept::<BTreeSet<String>>::new(dir.clone(), "avatar-parts.json").of(&id(1)) == Some([last.key.clone()].into())));
+        assert_eq!(host.choice.hidden(host.parts()).iter().filter(|h| **h).count(), 1);
+        assert!(host.choice.hidden(host.parts())[last.mesh().unwrap()] && parts.iter().filter(|p| p.name == last.name).count() == 2);
+        let mut only = Choice::default();
+        only.switch(&last, false);
+        assert!(own::tests::until(|| Kept::<Choice>::new(dir.clone(), "avatar-parts.json").of(&id(1)).as_ref() == Some(&only)));
         // The next time, and on another one.
         let mut again = wears(1);
         assert!(!again.is_on(&last) && again.is_on(&parts[0]));
         assert!(wears(2).parts().iter().all(|p| wears(2).is_on(p)));
         again.switch(None, true);
-        assert!(own::tests::until(|| Kept::<BTreeSet<String>>::new(dir.clone(), "avatar-parts.json").of(&id(1)).is_none()));
+        assert!(own::tests::until(|| Kept::<Choice>::new(dir.clone(), "avatar-parts.json").of(&id(1)).is_none()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An intimate part is off whatever the game says, here and as another computer sends it, until somebody puts it on; that stays.
+    #[test]
+    fn an_intimate_part_waits_to_be_put_on() {
+        let dir = own::tests::folder("starts-off");
+        let mut whole = {
+            use orbiters_character::made_up::{character, dressed, Build};
+            dressed(character(Build::HUMAN))
+        };
+        whole.meshes.last_mut().unwrap().name = "Canine_Cock".into();
+        let whole = Arc::new(whole);
+        assert!(whole.parts().iter().all(|p| p.worn), "on in the game");
+        let mut host = wears(&dir, &whole, 1);
+        let part = host.parts().last().unwrap().clone();
+        let hidden = |host: &Host| host.choice.hidden(host.parts());
+        assert!(!host.is_on(&part) && part.mesh().is_some() && !host.is_changed() && hidden(&host)[part.mesh().unwrap()]);
+        assert!(host.parts().iter().rev().skip(1).all(|p| p.worn && host.is_on(p)));
+        let sent = Dressed::new(whole.clone(), None, Choice::default());
+        assert_eq!(sent.choice.hidden(&sent.parts), hidden(&host));
+        host.switch(Some(&part), true);
+        assert!(host.is_on(&part) && hidden(&host).is_empty());
+        assert!(own::tests::until(|| Kept::<Choice>::new(dir.clone(), "avatar-parts.json").of(&id(1)).is_some_and(|c| c.on().contains(&part.key))));
+        // The next time, and on another one.
+        let mut again = wears(&dir, &whole, 1);
+        assert!(again.is_on(&part) && hidden(&again).is_empty() && !wears(&dir, &whole, 2).is_on(&part));
+        again.switch(None, true);
+        assert!(!again.is_on(&part));
+        assert!(own::tests::until(|| Kept::<Choice>::new(dir.clone(), "avatar-parts.json").of(&id(1)).is_none()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

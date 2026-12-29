@@ -29,6 +29,7 @@ pub(super) fn is_selected(item: &Item, facts: &Facts) -> bool {
         (_, Action::Pictures) if facts.picture_wait.is_some() => true,
         // Fast walk's tile is lit while it is on.
         (_, Action::FastWalk) => facts.fast_walk,
+        (_, Action::Before(pick)) => facts.before.is_some_and(|shown| before_draw::on(pick, &shown)),
         (Some(Sheet::Worlds), Action::Worlds) | (Some(Sheet::All), Action::All) | (Some(Sheet::Pictures), Action::Pictures) => true,
         (Some(Sheet::Menu), Action::Page(Target::YouTube)) => facts.sheet_title == "YouTube",
         (Some(Sheet::Instances), Action::Page(Target::Instances)) | (Some(Sheet::Results | Sheet::VideoHistory), Action::Page(Target::YouTube)) => true,
@@ -55,6 +56,8 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
     let shape = shaped(zone, rect);
     match item.look {
         Look::Blank => {}
+        Look::BeforePlace(pick) => before_draw::place(p, rect, pick, facts, hovered, pressed),
+        Look::BeforeButton(pick) => before_draw::button(p, rect, pick, facts, hovered, pressed),
         Look::FavoriteVeil | Look::FavoriteCard | Look::FavoriteList(_) | Look::FavoriteRemove => paint_favorite(p, item.look, rect, facts, hovered, pressed),
         // Drawn above ([`share_sheet::draw`]).
         Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareSee | Look::ShareMake(_) | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ShareHereClose | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
@@ -74,7 +77,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 corner_badge(p, at, size);
             }
             curved(p, center, ring.outer - 11.5, ring.middle(), label, CELL_WORDS, weight::BOLD, look::label(), true);
-            if zone.blooms().is_some() {
+            if zone.blooms().is_some_and(|group| facts.before.is_none() || group != zones::Group::Pictures) {
                 bloom_mark(p, ring, center);
             }
             if facts.key_caps {
@@ -1400,6 +1403,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::QuitConfirm => quit_expand::draw_confirm(p, rect, facts, hovered, pressed),
         Look::QuitCancel => quit_expand::draw_cancel(p, rect, hovered, pressed),
         Look::QuitStage(stage) => quit_expand::draw_stage(p, rect, stage, facts, hovered, pressed),
+        Look::Update => draw_update(p, rect, facts, hovered, pressed),
         Look::QuitPill => {
             let armed = facts.corner.armed == Some(Action::QuitAll);
             let radius = look::radius(rect.height() / 2.0);
@@ -1651,8 +1655,6 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 (false, false) => tr("Hide tiles"),
                 (_, true) => tr("Show Orbiters"),
             };
-            let font = look::font(13.0, weight::SEMIBOLD);
-            let wide = p.layout_no_wrap(words.to_string(), font.clone(), look::label()).size().x;
             // The wing's whole name pill: its mark at its start, what it does in the rest.
             let mut rect = rect;
             if zone == Zone::WingName && rect.width() > HIDE_TILES + 1.0 {
@@ -1660,6 +1662,8 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 p.line_segment([pos2(rect.left() + 36.0, rect.top() + 8.0), pos2(rect.left() + 36.0, rect.bottom() - 8.0)], Stroke::new(1.0, Color32::from_white_alpha(40)));
                 rect.min.x += 36.0;
             }
+            let (words, font) = super::fitted(p, words, 13.0, weight::SEMIBOLD, rect.width() - 22.0 - 16.0, 9.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x;
             let left = rect.center().x - (wide + 22.0) / 2.0;
             widgets::icon(p, pos2(left + 8.0, rect.center().y), if facts.hidden { icons::EYE } else { icons::EYE_SLASH }, 16.0, look::label());
             p.text(pos2(left + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());

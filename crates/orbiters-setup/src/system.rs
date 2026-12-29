@@ -156,6 +156,15 @@ const CLOSED_BY_SETUP: u32 = 0x4E34_0001;
 /// program is checked again on the handle that ends it: a number reused by another process meanwhile is left alone.
 pub fn terminate_programs(programs: &[PathBuf]) {
     let wanted: Vec<String> = programs.iter().map(|p| key(p)).collect();
+    // The app itself first: its capture worker sees it end and writes down with which code (`orbiters-core`'s `diagnostics::witness`), then
+    // leaves by itself. Ended side by side, nothing was left to say that the setup had closed the app.
+    let (app, others): (Vec<PathBuf>, Vec<PathBuf>) = programs.iter().cloned().partition(|p| p.file_stem().is_some_and(|n| n.eq_ignore_ascii_case("orbiters-desktop")));
+    terminate(&app, &wanted);
+    wait_for_programs(&others, Duration::from_secs(2), || false);
+    terminate(&others, &wanted);
+}
+
+fn terminate(programs: &[PathBuf], wanted: &[String]) {
     for pid in processes_of(programs) {
         unsafe {
             if let Ok(process) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {

@@ -53,6 +53,8 @@ pub enum Make {
 /// What pressing something does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    /// On our own wheel, or under our own Quick Menu, before VRChat has an instance.
+    Before(crate::overlay::orbit::before::Pick),
     /// One of a 3D picture's buttons on its tile (its place in the gallery).
     Tile(usize, TileAct),
     /// The sheet and all with it away for a moment, or back.
@@ -206,6 +208,8 @@ pub enum Action {
     QuitAll,
     QuitStage(crate::parts::quit_all::Stage),
     QuitCancel,
+    /// The update button: the first press asks, the second installs it ([`crate::update_offer`]).
+    Update,
     /// The link of what plays: to the clipboard, and into the world as a card. N4N0's menu's own, `Target::CopyPlaying` and `Target::DropPlaying`.
     PlayingLink(Target),
     /// What the computer plays.
@@ -813,8 +817,12 @@ pub struct Clip {
 /// What the panels show of Orbiters' state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
+    /// The menus are our own: the avatar is worn and VRChat has no instance yet.
+    pub before: Option<crate::overlay::orbit::before::Shown>,
     /// All tools' corner and its two tiles of batch 1201 C.
     pub corner: Corner,
+    /// The update button, while there is an update to tell of.
+    pub update: Option<crate::update_offer::Offer>,
     /// VRChat's status, while its sheet shows (round 5).
     pub status: crate::parts::vrchat_service::Status,
     /// Orbiters' footprint, while its sheet shows (round 5).
@@ -1092,7 +1100,8 @@ impl Facts {
 
     /// A Mac overlay must not offer a Play action the window will ignore.
     pub fn offers_hand_player(&self) -> bool {
-        !self.mac || crate::hand_player::SUPPORTED
+        // (Nor is there a hand of an avatar's to play it on before VRChat has one.)
+        self.before.is_none() && (!self.mac || crate::hand_player::SUPPORTED)
     }
 
     /// VRChat's stream camera cannot be read here: nothing takes a picture.

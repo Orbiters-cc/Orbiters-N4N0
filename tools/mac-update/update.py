@@ -92,7 +92,13 @@ def hindrance(idle):
 
 
 def start(hidden):
-    subprocess.run(["/usr/bin/open", "-g", str(APP), *(["--args", "--hidden"] if hidden else [])], check=True)
+    # Right after a quit macOS can refuse the start ("error -600"): the app would stay closed.
+    for left in range(9, -1, -1):
+        if subprocess.run(["/usr/bin/open", "-g", str(APP), *(["--args", "--hidden"] if hidden else [])]).returncode == 0:
+            return
+        if left:
+            time.sleep(1)
+    sys.exit("the app was quit and macOS does not start it: start it by hand")
 
 
 def restart():

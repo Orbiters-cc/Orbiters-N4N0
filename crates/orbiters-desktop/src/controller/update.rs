@@ -1055,6 +1055,7 @@ impl Controller {
                         let checking = matches!(s.update.state, UpdateState::Checking);
                         if checking {
                             s.update.state = after.clone();
+                            s.update.download_failed = None;
                         }
                         checking
                     });
@@ -1155,12 +1156,16 @@ impl Controller {
                     let mine = !another_ready(&s.update.state, &version);
                     if mine {
                         s.update.state = UpdateState::Failed { message };
+                        s.update.download_failed = Some(version.clone());
                     }
                     mine
                 });
                 return;
             }
-            self.update(|s| s.update.state = UpdateState::Downloading { version: version.clone(), fraction: 0.0 });
+            self.update(|s| {
+                s.update.state = UpdateState::Downloading { version: version.clone(), fraction: 0.0 };
+                s.update.download_failed = None;
+            });
             let mut shown = 0.0f32;
             let mut step = orbiters_update::net::Step("starting"); // i18n: not shown (the log)
             let started = std::time::Instant::now();
@@ -1215,6 +1220,7 @@ impl Controller {
                     let mine = !another_ready(&s.update.state, &version);
                     if mine {
                         s.update.state = UpdateState::Failed { message };
+                        s.update.download_failed = Some(version.clone());
                     }
                     mine
                 });
@@ -1252,6 +1258,7 @@ impl Controller {
                         let mine = !another_ready(&s.update.state, &version);
                         if mine {
                             s.update.state = UpdateState::Failed { message };
+                            s.update.download_failed = Some(version.clone());
                         }
                         mine
                     });

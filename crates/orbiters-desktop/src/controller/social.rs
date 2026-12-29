@@ -410,6 +410,8 @@ const PLACES_WAITING_MOST: usize = 5000;
 struct Places {
     waiting: std::collections::BTreeMap<String, Vec<(String, social::Visit)>>,
     failing: bool,
+    /// Refusals in a row ([`REFUSALS_TOLD`]).
+    refusals: u32,
     loaded: std::collections::HashSet<String>,
     oldest: Option<Instant>,
 }
@@ -506,14 +508,23 @@ impl Places {
 
     fn outcome(&mut self, refused: Option<PlacesNotKept>) {
         match refused {
-            Some(e) if !self.failing => {
+            Some(e) => {
                 self.failing = true;
+                self.refusals += 1;
+                if self.refusals != 1 && self.refusals != REFUSALS_TOLD {
+                    return;
+                }
                 let waiting = self.waiting.values().map(Vec::len).sum::<usize>();
                 let age = self.oldest.map_or(0, |t| t.elapsed().as_millis());
-                orbiters_core::log_warn!("history: friends' places not kept: {e}; {waiting} waiting for {age} ms", e = e, waiting = waiting, age = age); // i18n: not shown (the log)
+                if self.refusals == 1 {
+                    orbiters_core::log_info!("history: friends' places wait for the next write: {e}; {waiting} waiting for {age} ms", e = e, waiting = waiting, age = age); // i18n: not shown (the log)
+                } else {
+                    orbiters_core::log_warn!("history: friends' places not kept: {e}; {waiting} waiting for {age} ms", e = e, waiting = waiting, age = age); // i18n: not shown (the log)
+                }
             }
             None if self.failing => {
                 self.failing = false;
+                self.refusals = 0;
                 orbiters_core::log_info!("history: friends' places kept again"); // i18n: not shown (the log)
             }
             _ => {}
@@ -524,6 +535,10 @@ impl Places {
         !self.waiting.is_empty()
     }
 }
+
+/// How many refusals in a row are a fault to report: a busy history's rows wait and are written with the next ones, so one refusal alone
+/// loses nothing (production 12-29: "DatabaseBusy after 8808 ms; 1 waiting").
+const REFUSALS_TOLD: u32 = 3;
 
 /// Why the history did not take friends' places, in plain words only (the database's kind and code, [`Plain`]).
 ///
@@ -560,6 +575,8 @@ struct Journal {
     /// Whether a tool here takes them.
     tool_on: bool,
     failing: bool,
+    /// Refusals in a row ([`REFUSALS_TOLD`]).
+    refusals: u32,
 }
 
 impl Journal {
@@ -601,13 +618,18 @@ impl Journal {
             match kept {
                 Ok(()) => {
                     q.failing = false;
+                    q.refusals = 0;
                     if let Some(waiting) = q.waiting.get_mut(&account) {
                         waiting.retain(|e| !events.contains(e));
                     }
                     q.waiting.retain(|_, w| !w.is_empty());
                 }
                 Err(e) => {
-                    if !std::mem::replace(&mut q.failing, true) {
+                    q.failing = true;
+                    q.refusals += 1;
+                    if q.refusals == 1 {
+                        orbiters_core::log_info!("history: friends' changes wait for the next write: {e}", e = e); // i18n: not shown (the log)
+                    } else if q.refusals == REFUSALS_TOLD {
                         orbiters_core::log_warn!("history: friends' changes not kept yet: {e}", e = e); // i18n: not shown (the log)
                     }
                 }
@@ -1573,10 +1595,10 @@ mod tests {
         places.keep("usr_me", vec![visit(1), visit(2)], &mut put);
         assert!(places.any() && places.failing, "the first batch waits");
         places.keep("usr_me", vec![visit(3)], &mut put);
-        assert!(places.any(), "still refused: both wait");
+        assert!(places.any() && places.refusals == 2, "still refused: both wait, and neither refusal is a fault to report yet");
         // The next pass (a minute later, the logs' read).
         places.write(&mut put);
-        assert!(!places.any() && !places.failing);
+        assert!(!places.any() && !places.failing && places.refusals == 0);
         assert_eq!(written, vec![("usr_me".to_string(), vec![1, 2, 3])], "nothing lost, in order, one write");
         // The cause is said, by its kind and code.
         use orbiters_core::app_log::{Arg, ByPlain as _};

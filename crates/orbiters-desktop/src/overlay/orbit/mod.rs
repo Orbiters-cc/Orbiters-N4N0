@@ -8,6 +8,7 @@
 //! **Nothing here touches the game**: no injection, no reading of its memory, ordinary windows and overlays, its own window's picture through Windows Graphics Capture only while a menu is
 //! showing or a key has just asked for one. Closed, nothing is painted, and no window or overlay shows.
 
+pub mod before;
 pub mod block;
 pub mod camera_frames;
 pub mod camera_share;
@@ -274,6 +275,8 @@ pub struct Panels {
     /// Play on hand player in a headset (batch 1214): the video the VR overlay plays next, and a close asked of it.
     pub(crate) hand_asked: Option<(String, String)>,
     pub(crate) hand_close_asked: bool,
+    /// Pressed on our own menus before VRChat has any, for whoever has the avatar worn.
+    pub(crate) before_picked: Vec<before::Pick>,
     /// The egui passes its parts and pages took (here or on the page worker), for the performance record and the idle tests.
     pub drawn: Drawn,
     /// What reads the computer's music for the menu on the sheet: this process's own ([`crate::media::watcher`]), but in a test, which says what plays.
@@ -368,6 +371,8 @@ pub struct Panels {
     invited: Option<(String, Instant)>,
     /// All tools' Clean VRChat cache or Quit everything pressed once, and when: a second press within [`ARM_FOR`] does it (batch 1201 C).
     armed: Option<(Action, Instant)>,
+    /// What the update button's second press asked of the service, shown until it answers.
+    update_asked: Option<crate::update_pending::PendingUpdate>,
     quit_selection: crate::parts::quit_all::Selection,
     deleting_state: Option<(String, String, Instant)>,
     /// The last press of Fast walk's tile ([`FAST_WALK_AGAIN`]).
@@ -737,6 +742,7 @@ impl Panels {
             backend,
             hand_asked: None,
             hand_close_asked: false,
+            before_picked: Vec::new(),
             drawn: Drawn::default(),
             stage: Stage::new([1, 1], false, &media),
             media,
@@ -825,6 +831,7 @@ impl Panels {
             trace_scrolls: false,
             invited: None,
             armed: None,
+            update_asked: None,
             quit_selection: Default::default(),
             deleting_state: None,
             fast_walk_pressed: None,
@@ -1198,6 +1205,23 @@ impl Panels {
         self.peek_client = client;
     }
 
+    /// The menus are our own until VRChat has an instance, or VRChat's own again.
+    pub fn set_before(&mut self, before: Option<before::Shown>) {
+        let was = std::mem::replace(&mut self.facts.before, before);
+        if was == before {
+            return;
+        }
+        if was.is_some() != before.is_some() {
+            // Whether they are hidden is asked anew: ours never are.
+            self.hidden_from_snap = None;
+            self.paint_all_again();
+            return;
+        }
+        for panel in self.list.iter_mut().filter(|p| matches!(p.zone, Zone::WheelMenu | Zone::QmBefore)) {
+            panel.dirty = true;
+        }
+    }
+
     /// Syncs hidden mode from `snap.settings.orbit.hidden` (the Quick Menu's) and `hidden_wheel` on startup or external settings change.
     fn sync_hidden(&mut self, snap: &Snapshot) {
         let want = HiddenMenus { quick_menu: snap.settings.orbit.hidden, wheel: snap.settings.orbit.hidden_wheel };
@@ -1214,6 +1238,10 @@ impl Panels {
 
     /// Whether what is ours around `menu` is hidden: the wheel's ring has its own Hide, the Quick Menu's (with the camera's, and with no menu up) another.
     fn hidden_for(&self, menu: Option<Around>) -> bool {
+        // Our own menus are all there is before VRChat's: nothing under them to reach.
+        if self.facts.before.is_some() {
+            return false;
+        }
         match menu {
             Some(Around::Wheel) => self.hidden_menus.wheel,
             _ => self.hidden_menus.quick_menu,
@@ -1556,6 +1584,8 @@ impl Panels {
                 p.rect = panels::quit_expand::grown(p.rect, p.unit, snap.virtual_desktop_active);
             }
         }
+        // The caption's words stand over the update button while there is one.
+        panels::over_the_update(&mut places, &self.facts);
         let live = !snap.settings.reduce_motion;
         // OWNER DECISION, DO NOT REMOVE: the Quick Menu's side tiles (the wing, or the strip in that layout, its caption and Stop) STAY while a page is open, on either
         // hand, to see and to point at. Enzo asked for this repeatedly (2026-11-09; again 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay
@@ -1583,7 +1613,7 @@ impl Panels {
         let back = self.takeover.is_some().then_some(self.back_place).flatten();
         // The "Show Orbiters" pill sits above the top-right of VRChat's Quick Menu group (never over any VRChat surface),
         // present whenever a sheet is open (ready to show on Hide) or whenever the Quick Menu opens in hidden mode.
-        let peek = if back.is_some() || (self.hidden && around == Some(Around::QuickMenu)) {
+        let peek = if self.facts.before.is_none() && (back.is_some() || self.hidden && around == Some(Around::QuickMenu)) {
             self.peek_placed()
         } else {
             None

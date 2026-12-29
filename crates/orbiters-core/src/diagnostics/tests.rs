@@ -716,6 +716,14 @@ fn only_the_graphics_and_window_crates_errors_are_taken() {
     }
 }
 
+/// Production 59868, 59869: one full memory, two reports.
+#[test]
+fn a_full_memory_is_no_report_of_the_graphics_crates() {
+    assert!(beside_only("wgpu::backend::wgpu_core: Shader translation error for stage ShaderStages(VERTEX | FRAGMENT): Not enough memory resources are available to complete this operation. (0x8007000E)"));
+    assert!(beside_only("wgpu::backend::wgpu_core: Please report it to https://github.com/gfx-rs/wgpu"));
+    assert!(!beside_only("wgpu::backend::wgpu_core: Shader translation error for stage ShaderStages(VERTEX | FRAGMENT): FXC D3DCompile error (0x80004005)"));
+}
+
 #[test]
 fn a_lost_reply_keeps_one_delivery_even_after_restart() {
     let dir = temp("lost-reply");

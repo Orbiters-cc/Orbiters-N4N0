@@ -79,7 +79,10 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
   is never reported. **Its trail** is the service's lines of the local log after the marker line written when that consent and
   run began (`diagnostics: reports from here (consent <id>, run <run>)`, at every turn on and at each start while on), in the
   order of the file whatever their times, up to the first line of the run that reports it (`diagnostics: run <run> starts`), the
-  last 40; no marker, no trail. Another start in between (the person opened the app again, SteamVR started it) is a line of it.
+  last 40; no marker, no trail. **An end that left no word of its cause** (no crash, panic, error or exit code of its own) is read by what is around it
+  (`diagnostics/unseen.rs`): the app opened again just before, no sign of life for minutes, or Windows out of memory is said as its
+  cause; otherwise (the computer slept or stopped, another version replaced it, another program ended it) nothing points at the app, and it is
+  a number of the usage statistics ("The run before"), not a report. Another start in between (the person opened the app again, SteamVR started it) is a line of it.
   A sign of life is taken every minute (last sign of life, private memory, installed app or a copy): the run
   and its consent first, then the memory sampled and the sign written beside the mark (`.alive`), then, under the run's lock, it
   becomes the mark only if that very consent and run still hold; else it is deleted (also at a turn off and at a start). No

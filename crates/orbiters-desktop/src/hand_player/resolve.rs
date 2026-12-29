@@ -331,6 +331,22 @@ pub fn parse_json(video_id: &str, stdout: &str) -> Option<Answer> {
     })
 }
 
+/// Why [`parse_json`] found nothing to play in an answer yt-dlp gave as a success.
+fn unread(stdout: &str) -> &'static str {
+    let Ok(info) = serde_json::from_str::<serde_json::Value>(stdout.trim()) else {
+        return if stdout.trim().is_empty() { "parse: empty answer" } else { "parse: not json" }; // i18n: not shown (diagnostics)
+    };
+    let formats = info.get("formats").and_then(|f| f.as_array()).map_or(&[][..], Vec::as_slice);
+    let has = |f: &serde_json::Value, k: &str| f.get(k).and_then(|c| c.as_str()).is_some_and(|c| !c.is_empty() && c != "none");
+    if formats.is_empty() {
+        "no stream: no formats at all" // i18n: not shown (diagnostics)
+    } else if !formats.iter().any(|f| has(f, "vcodec") && has(f, "acodec")) {
+        "no stream: picture and sound only apart" // i18n: not shown (diagnostics)
+    } else {
+        "no stream: none this player decodes" // i18n: not shown (diagnostics)
+    }
+}
+
 /// The `expire` parameter of a googlevideo address (`.../expire/<n>/...` in HLS manifests, `expire=<n>` otherwise).
 pub fn expiry(url: &str) -> Option<u64> {
     let after = url.split_once("/expire/").map(|(_, r)| r).or_else(|| url.split_once("expire=").map(|(_, r)| r))?;
@@ -693,7 +709,7 @@ fn run_with(video_id: &str, tools: super::tools::Installed) -> Result<Answer, Re
     }
     match parse_json(video_id, &stdout) {
         Some(answer) if status.success() => Ok(answer),
-        None if status.success() => Err(ResolveError::Other("parse: unparseable yt-dlp output".into())), // i18n: not shown (diagnostics)
+        None if status.success() => Err(ResolveError::Other(unread(&stdout).into())),
         _ => {
             if stderr.trim().is_empty() {
                 Err(ResolveError::Other(format!("exit code {}", status.code().unwrap_or(-1)))) // i18n: not shown (diagnostics)
@@ -770,6 +786,11 @@ mod tests {
         assert_eq!(answer.expires_unix, Some(4102444800));
         assert!(parse_json("x", "WARNING: something").is_none());
         assert!(parse_json("x", r#"{"formats":[]}"#).is_none());
+        // Production 12-24: each of these was "parse".
+        assert_eq!(unread("WARNING: something"), "parse: not json");
+        assert_eq!(unread(r#"{"formats":[]}"#), "no stream: no formats at all");
+        assert_eq!(unread(r#"{"formats":[{"vcodec":"avc1","acodec":"none"},{"vcodec":"none","acodec":"mp4a"}]}"#), "no stream: picture and sound only apart");
+        assert_eq!(unread(r#"{"formats":[{"vcodec":"av01","acodec":"mp4a"}]}"#), "no stream: none this player decodes");
     }
 
     #[test]

@@ -175,6 +175,11 @@ impl State {
         self.gallery.holds() || self.detail.is_some() || self.viewer.is_some() || self.storage.is_some() || self.export.is_some()
     }
 
+    /// The photo editor is open.
+    pub fn editing(&self) -> bool {
+        self.gallery.editing()
+    }
+
     /// Whether Photos & captures (the gallery or capture thumbnails) holds decoded GPU textures safe to release.
     pub fn has_unseen_cache(&self) -> bool {
         (!self.thumbs.is_empty() && self.detail.is_none()) || self.gallery.has_unseen_cache()

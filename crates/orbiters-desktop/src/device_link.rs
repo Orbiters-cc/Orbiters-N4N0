@@ -433,8 +433,8 @@ impl AccountLink {
 
     /// The avatar worn, both ways: another computer's Home asks for one of this computer's projects, this one's for one of theirs. `shown`: what
     /// there is to say of the one asked for changed.
-    /// `worn`: the avatar worn now.
-    pub fn avatars_turn(&mut self, on: bool, verified: Option<Instant>, current: crate::device_pictures::Current, playing: crate::device_pictures::Current, worn: Arc<dyn Fn() -> Option<String> + Send + Sync>, shown: Arc<dyn Fn() + Send + Sync>) {
+    /// `worn`: the avatar worn now, `wearer`: by which account.
+    pub fn avatars_turn(&mut self, on: bool, verified: Option<Instant>, current: crate::device_pictures::Current, playing: crate::device_pictures::Current, worn: Arc<dyn Fn() -> Option<String> + Send + Sync>, wearer: Arc<dyn Fn() -> Option<String> + Send + Sync>, shown: Arc<dyn Fn() + Send + Sync>) {
         let peers = self.roster.approved();
         if on && verified.is_some() && self.avatars_of.as_ref() != Some(&peers) {
             // What a computer gave that is no longer the person's goes.
@@ -455,8 +455,10 @@ impl AccountLink {
             #[cfg(not(test))]
             let (shelf, coming) = {
                 let playing = playing.clone();
-                (Arc::new(crate::avatar_pack::Packs::new(move || playing())), orbiters_projects::character::packed::Folders::default().coming())
+                (Arc::new(crate::avatar_pack::Packs::new(move || playing(), wearer)), orbiters_projects::character::packed::Folders::default().coming())
             };
+            #[cfg(test)]
+            drop(wearer);
             #[cfg(test)]
             let (shelf, coming) = (TEST_SHELVES.locked().get(&self.id.to_string()).cloned().expect("a shelf of its own"), self.data.join("link").join(self.id.to_string()).join("avatar"));
             orbiters_avatar_link::Host {

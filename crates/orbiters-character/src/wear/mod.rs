@@ -167,6 +167,8 @@ pub struct Tracked {
     pub role: Option<Role>,
     /// Where it is on the person, its system lined up with the headset's. Unity's space.
     pub at: Pose,
+    /// Where the avatar has the part of the body it is taken for, in the same space.
+    pub part: Option<Vec3>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -385,6 +387,9 @@ impl Wearer {
         self.begun = true;
         self.calibration.known = self.worn.known();
         self.worn.list(&mut self.calibration.trackers);
+        for t in &mut self.calibration.trackers {
+            t.part = t.role.map(|r| self.joints.at[self.body.part(r)]);
+        }
     }
 
     fn write(&mut self, dt: f32) {

@@ -43,10 +43,13 @@ impl Starts for Verified {
 
 impl Ends for Child {
     fn ended(&mut self) -> bool {
-        !matches!(self.try_wait(), Ok(None))
+        crate::children::over(self)
     }
 
     fn end(&mut self) {
+        if self.ended() {
+            return;
+        }
         let _ = self.kill();
         let _ = self.wait();
     }

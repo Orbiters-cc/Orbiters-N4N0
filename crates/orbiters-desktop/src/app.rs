@@ -8,7 +8,7 @@ use crate::pages::{self, Page, TITLE_H};
 use crate::state::{AccountState, CaptureState, Snapshot, UpdateState};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, ResizeDirection, Sense, Ui, Vec2, ViewportCommand};
 use orbiters_core::app_log::OrLog as _;
-use orbiters_i18n::{mark, tr, tr_n};
+use orbiters_i18n::{tr, tr_n};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::glow::Mood;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -56,6 +56,8 @@ pub struct App {
     gpu: Option<crate::gpu::Handles>,
     /// Whether the window's GPU device was lost (batch 1209): the window then starts again on its page.
     gpu_loss: Option<crate::gpu::Loss>,
+    /// The page last said to [`crate::window_up`].
+    page_said: Option<(Page, pages::settings_registry::Group)>,
     page: Page,
     page_since: f64,
     /// Unified off-page dwell and background/in-VR cache shedding (`pages::lifecycle`).
@@ -183,6 +185,10 @@ impl App {
         let mut app = Self::offline(ctl);
         app.windowed = true;
         app.hwnd = win32_hwnd(cc);
+        crate::window_up::is(app.hwnd);
+        if crate::window_up::test_word("start") {
+            crate::children::hang_here();
+        }
         // Where the person left it, before it first shows (batch 1228 N5); the first start ever opens as it always did.
         #[cfg(windows)]
         {
@@ -235,6 +241,7 @@ impl App {
             reopening: Default::default(),
             gpu: None,
             gpu_loss: None,
+            page_said: None,
             page: Page::Home,
             page_since: 0.0,
             cache_tracker: pages::lifecycle::CacheTracker::default(),
@@ -1240,7 +1247,7 @@ impl App {
         crate::window_rest::resume::save(&self.page_to_come_back_on(&self.ctl.view().settings));
         self.ctl.reopen_window();
         orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
-        std::process::exit(0)
+        crate::ipc::end_here(0)
     }
 
     /// The system's side of a see-through window; an opaque one that is to be one opens again by itself on its page, once the line that
@@ -1269,7 +1276,7 @@ impl App {
             self.ctl.remake_window();
             // (At once, as after the loss of the GPU: a window that closes first would show its old self on the way out.)
             orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
-            std::process::exit(0)
+            crate::ipc::end_here(0)
         }
     }
 
@@ -1631,39 +1638,15 @@ impl App {
     /// job would be cut short, what it waits for). Up to date, a part of the app Windows blocks is said there in the same
     /// place (production 12-14, os 4551), and it opens Settings, About. Nothing otherwise.
     fn update_button(&mut self, ui: &mut Ui, snap: &Snapshot, right_center: egui::Pos2, name_end: f32, id: Id) {
-        use crate::update_pending::{self, PendingUpdate};
+        use crate::update_offer::{self, Kind};
+        use crate::update_pending;
         let ctx = ui.ctx().clone();
-        let u = &snap.update;
-        let pending = update_pending::effective(&ctx, u);
-        let (label, tip, fraction, spinner, live) = match (&u.state, &pending) {
-            (UpdateState::Restarting { version, .. }, _) | (_, Some(PendingUpdate::Restarting { version, .. })) => {
-                (tr("Updating…"), tr!("Starting update {version}…", version = version), None, true, false)
-            }
-            (UpdateState::Downloading { version, fraction }, _) => {
-                (tr("Update"), tr!("Downloading version {version}: {percent} %", version = version, percent = format!("{:.0}", fraction * 100.0)), Some(*fraction), false, false)
-            }
-            (UpdateState::Ready { version, .. }, _) if u.restart_when_idle => {
-                let work = tr(snap.busy_with().unwrap_or(mark("the running work")));
-                (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false, false)
-            }
-            (_, Some(PendingUpdate::Deferring { version, .. })) => {
-                let work = tr(snap.busy_with().unwrap_or(mark("the running work")));
-                (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false, false)
-            }
-            (UpdateState::Ready { version, blocked: true, .. }, _) => (tr("Update"), tr!("Windows blocked the setup of version {version}: Settings, About says what can be done", version = version), None, false, true),
-            (UpdateState::Ready { version, notes, .. }, _) => {
-                let first = notes.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
-                let tip = match snap.busy_with() {
-                    Some(work) => tr!("Version {version} is ready: it installs once {work} ends{first}", version = version, work = tr(work), first = first),
-                    None => tr!("Version {version} is ready: Orbiters - N4N0 restarts to install it{first}", version = version, first = first),
-                };
-                (tr("Update"), tip, None, false, true)
-            }
-            _ if !u.blocked_parts.is_empty() => (tr("Blocked"), blocked_tip(&u.blocked_parts), None, false, true),
-            _ => return,
-        };
+        let pending = update_pending::effective(&ctx, &snap.update);
+        let Some(offer) = update_offer::in_the_window(snap, pending.as_ref()) else { return };
+        let update_offer::Offer { kind, label, ref tip, fraction } = offer;
+        let (spinner, live) = (kind == Kind::Restarting, matches!(kind, Kind::Ready | Kind::SetupBlocked | Kind::PartBlocked));
         // Windows blocking a part: the warning's tone, its own icon, and it leads to what can be done.
-        let warn = !spinner && matches!(u.state, UpdateState::Idle | UpdateState::Checking | UpdateState::Failed { .. });
+        let warn = offer.warns();
         let (tone, tone_hover, on_tone) = if warn { (theme::WARN, theme::WARN, theme::ink_950()) } else { (theme::accent(), theme::accent_hover(), theme::on_accent()) };
         let words = |size: f32| Txt::new(label, size).weight(weight::SEMIBOLD).color(if warn { tone } else if live { on_tone } else { tone });
         // Beside the name, in the room it leaves: a longer word ("Mettre à jour") first gives up the icon (a download keeps its ring, and starting keeps its spinner), then a little size.
@@ -1709,12 +1692,8 @@ impl App {
             if warn {
                 self.open_settings("app.updates", anim::time(&ctx));
             } else {
-                if let UpdateState::Ready { version, .. } = &u.state {
-                    if snap.busy_with().is_some() {
-                        update_pending::begin_defer(&ctx, version);
-                    } else {
-                        update_pending::begin_restart(&ctx, version);
-                    }
+                if let UpdateState::Ready { version, .. } = &snap.update.state {
+                    update_pending::set(&ctx, update_offer::pressed(snap, version));
                 }
                 self.ctl.updates(UpdateAction::Restart { now: false });
             }
@@ -2041,12 +2020,6 @@ fn discord_link(ui: &mut Ui, right_center: egui::Pos2, id: Id) -> Rect {
 /// Discord's own colour, for its mark.
 const DISCORD_BLURPLE: egui::Color32 = egui::Color32::from_rgb(0x58, 0x65, 0xF2);
 
-/// The tip of the button that says Windows blocks parts of the app: which, and where what can be done is said.
-fn blocked_tip(parts: &[crate::state::BlockedPart]) -> String {
-    let lines: Vec<String> = parts.iter().map(|p| p.means()).collect();
-    tr!("Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.", parts = lines.join("\n"))
-}
-
 /// What that chip says.
 fn dev_words() -> Txt {
     Txt::new(tr("dev mode"), 10.5).weight(weight::SEMIBOLD).color(theme::WARN)
@@ -2270,6 +2243,7 @@ impl eframe::App for App {
         crate::screen_rate::begin(ctx);
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
+        self.say_where_it_stands();
         if let Some(why) = self.gpu_loss.as_ref().and_then(crate::gpu::Loss::lost) {
             self.start_again_after_gpu_loss(why);
         }
@@ -2421,9 +2395,16 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         self.drain_notices(ctx);
+        if self.windowed {
+            // (no frame follows of a window that is not seen)
+            crate::window_up::at(crate::window_up::Place::Rest);
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if self.windowed {
+            crate::window_up::at(crate::window_up::Place::Page);
+        }
         crate::screen_rate::follow(ui.ctx(), frame);
         self.follow_see_through(ui.ctx(), frame);
         if std::mem::take(&mut self.first_page_waits) {
@@ -2462,6 +2443,9 @@ impl eframe::App for App {
         if let Some(turns) = self.live_meter.take("window", now, || true) {
             self.ctl.perf_live(turns);
         }
+        if self.windowed {
+            crate::window_up::at(crate::window_up::Place::Shapes);
+        }
     }
 
     /// A drag out of the window asked for in the last frame (Photos & captures' cards) runs here, once that frame is on
@@ -2477,11 +2461,20 @@ impl eframe::App for App {
     /// The window closes with Talk held: let go of it, or VRChat would stay muted and N4N0 go on listening.
     fn on_exit(&mut self) {
         // Closed (to the tray, or quit): its place as it was left, for the next window.
+        if self.windowed {
+            crate::window_up::at(crate::window_up::Place::Leaving);
+            // Whatever holds what follows (a page, the graphics driver), the process is gone soon: held, it kept its link to the
+            // service, and the app opened again asked a window that was no more.
+            crate::ipc::leave_from_now();
+        }
         self.write_place(true);
         self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
         crate::ipc::leaving_at(crate::ipc::At::Pages);
+        if self.windowed && crate::window_up::test_word("leave") {
+            crate::children::hang_here();
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -2490,6 +2483,22 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// A turn begins: said for whoever waits for the window ([`crate::window_up`]), with what it would come back on.
+    fn say_where_it_stands(&mut self) {
+        if !self.windowed {
+            return;
+        }
+        crate::window_up::turn();
+        let at = (self.page, self.settings.group());
+        if self.page_said.replace(at) != Some(at) {
+            crate::window_up::page(self.page_to_come_back_on(&self.ctl.view().settings));
+        }
+        crate::window_up::unsaved(self.projects.studio_unsaved() || self.sessions.editing() || self.chat.holds());
+        if crate::window_up::test_word("turn") {
+            crate::children::hang_here();
+        }
+    }
+
     /// Follows where the window is (`window_place`): what the person leaves is written at most once a second while it moves,
     /// and when it closes.
     fn follow_place(&mut self, ctx: &egui::Context, closing: bool) {

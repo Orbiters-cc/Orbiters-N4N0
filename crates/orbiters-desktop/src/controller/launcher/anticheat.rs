@@ -199,7 +199,7 @@ impl Controller {
 
     /// The start did not happen: it is over (Play is free at once), said, and made once more where waiting is all it needs.
     fn anticheat_failed(self: &Shared, machine: &Arc<dyn Machine>, errand: Errand, why: Failure, claim: u64, again: bool) {
-        orbiters_core::log_warn!("VRChat did not start: {kind} {code} {words}", kind = format!("{:?}", why.kind), code = why.code.unwrap_or(0), words = why.words.clone()); // i18n: not shown (the log)
+        orbiters_core::log_warn!("VRChat did not start: {kind} {code} {words}", kind = orbiters_core::app_log::Word(why.kind.word()), code = why.code.unwrap_or(0), words = why.words.clone()); // i18n: not shown (the log)
         *self.launcher_started.locked() = None;
         self.launcher_unclaim(claim);
         {

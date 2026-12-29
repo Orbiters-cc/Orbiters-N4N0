@@ -1,4 +1,6 @@
-//! Draw the avatars of Unity projects as Home has them, each beside its own thumbnail: to find what is read wrong.
+//! Draw the avatars of Unity projects as Home has them, each beside its own thumbnail: to find what is read wrong. With what the
+//! game says of each, by the file it wrote last, where ORBITERS_SURVEY_GAME is VRChat's folder of them (LocalAvatarData; read, never
+//! written: an example does not look for it by itself). ORBITERS_SURVEY_ON: parts that are off to switch on, by name, with a comma between.
 //! character_survey <out folder> <part> <of parts> <seconds> <project>...
 //! Reads the projects and writes nothing there. Set ORBITERS_PREVIEW_CACHE to a scratch folder.
 #[allow(dead_code)]
@@ -61,8 +63,27 @@ fn main() -> anyhow::Result<()> {
             continue;
         }
         let start = Instant::now();
-        let c = match character::load(s, &Default::default()) {
-            Ok(c) => c,
+        let mut wearing = character::Wearing::at(std::env::var_os("ORBITERS_SURVEY_GAME").map(PathBuf::from), &s.avatar_id, None, Default::default());
+        let mut loaded = character::load_as(s, &wearing, &Default::default());
+        if let (Ok(l), Ok(on)) = (&loaded, std::env::var("ORBITERS_SURVEY_ON")) {
+            wearing.on = l.parts.iter().filter(|p| !p.worn && on.split(',').any(|n| n == p.name)).map(|p| p.key.clone()).collect();
+            let again = Instant::now();
+            if !wearing.on.is_empty() {
+                loaded = character::load_as(s, &wearing, &Default::default());
+                println!("{i} with {} more in {:?}", wearing.on.len(), again.elapsed());
+            }
+        }
+        let mut hidden = vec![];
+        let c = match loaded {
+            Ok(mut l) => {
+                let game: Vec<bool> = l.parts.iter().map(|p| p.worn).collect();
+                l.character.start_off(&mut l.parts);
+                let is = |(p, game): (&character::Part, bool)| format!("{}\t{:?}\t{}", if p.worn { "on" } else if game { "starts off" } else { "off" }, p.is, p.key);
+                std::fs::write(PathBuf::from(out).join(format!("{i:03}-parts.txt")), l.parts.iter().zip(game).map(is).collect::<Vec<_>>().join("\n"))?;
+                hidden = vec![false; l.character.meshes.len()];
+                l.parts.iter().filter(|p| !p.worn && !wearing.on.contains(&p.key)).filter_map(character::Part::mesh).for_each(|m| hidden[m] = true);
+                l.character
+            }
             Err(e) => {
                 println!("{i} not read: {e:#}");
                 continue;
@@ -71,6 +92,7 @@ fn main() -> anyhow::Result<()> {
         let took = start.elapsed();
         std::fs::write(PathBuf::from(out).join(format!("{i:03}-joints.txt")), joints(&c))?;
         let (mut st, mut p) = Stage::new(&g.d, &g.q, pipes.clone(), &c, &|| false)?.unwrap();
+        st.hidden = hidden;
         let mut sheet = image::RgbaImage::from_pixel(1840, 560, image::Rgba([46, 46, 49, 255]));
         let shots = [
             ("nose-boop", None, 500., 540., 300),

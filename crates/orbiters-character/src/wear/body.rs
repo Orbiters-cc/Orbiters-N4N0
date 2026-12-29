@@ -60,6 +60,18 @@ pub struct Body {
 }
 
 impl Body {
+    /// The joint of the part of the body a tracker is for.
+    pub fn part(&self, role: super::Role) -> usize {
+        use super::Role::*;
+        match role {
+            Chest => self.chest,
+            FootL | FootR => leg((role == FootR) as usize) + 2,
+            KneeL | KneeR => leg((role == KneeR) as usize) + 1,
+            ElbowL | ElbowR => arm((role == ElbowR) as usize) + 2,
+            Waist | Other => HIPS,
+        }
+    }
+
     /// `rest` stands as the avatar was made.
     pub fn new(rig: &Rig, rest: &Skeleton) -> Self {
         let bone = rig.joints();

@@ -719,7 +719,7 @@ impl Panels {
     pub(super) fn act(&mut self, action: Action, snap: &Snapshot, out: &mut Pressed) {
         out.clicked = action != Action::Idle;
         // A tile pressed once waits for its own second press: anything else pressed lets it go.
-        if !matches!(action, Action::QuitAll | Action::QuitStage(_) | Action::Idle) {
+        if !matches!(action, Action::QuitAll | Action::QuitStage(_) | Action::Update | Action::Idle) {
             self.armed = None;
         }
         // Whatever it sends is for the member the picture pressed showed.
@@ -830,7 +830,14 @@ impl Panels {
     }
 
     pub(super) fn act_on(&mut self, action: Action, snap: &Snapshot, out: &mut Pressed) {
+        if self.facts.before.is_some() && super::before::needs_vrchat(action) {
+            return;
+        }
         match action {
+            Action::Before(pick) => {
+                self.before_picked.push(pick);
+                out.clicked = true;
+            }
             Action::Back => self.go_back(snap, out),
             // By the menu's own press, so it does here what it does on N4N0's page: that says so, and offers Drop once it was copied.
             // Greyed where the avatar cannot drop a card (F3): pointed at, it says why; pressed, it does nothing, and above all does not mark the link copied
@@ -908,6 +915,20 @@ impl Panels {
                     self.armed = Some((action, Instant::now()));
                 }
             }
+            // Never at one press: nobody in a game loses N4N0 to a press that missed its tile. The first asks, on the button itself.
+            Action::Update => match crate::update_offer::now(&snap.update, self.update_asked.as_ref()) {
+                Some((crate::update_offer::Kind::Ready, version)) => match self.armed.filter(|(a, at)| *a == action && at.elapsed() < ARM_FOR) {
+                    // A trigger that bounced, or a finger's double tap, is the same press.
+                    Some((_, at)) if at.elapsed() < FAST_WALK_AGAIN => out.clicked = false,
+                    Some(_) => {
+                        self.armed = None;
+                        self.update_asked = Some(crate::update_offer::pressed(snap, version));
+                        self.backend.updates(crate::ipc::UpdateAction::Restart { now: false });
+                    }
+                    None => self.armed = Some((action, Instant::now())),
+                },
+                _ => out.clicked = false,
+            },
             // Round 5: their sheets, laid out for a laser (the page itself is one press further).
             Action::ServiceStatus => {
                 self.open_sheet(Sheet::ServiceStatus, mark("VRChat servers"), snap);

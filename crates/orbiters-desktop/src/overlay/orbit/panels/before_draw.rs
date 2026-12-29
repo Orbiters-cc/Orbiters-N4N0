@@ -1,0 +1,166 @@
+//! Our own wheel, where VRChat's would stand, and the row under the page of our own Quick Menu ([`crate::overlay::orbit::before`]).
+
+use super::*;
+use crate::overlay::orbit::before::{Page, Pick, Shown};
+use crate::overlay::orbit::zones::{self, Zone};
+use egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use orbiters_i18n::{mark, tr};
+use orbiters_ui::theme::{self, weight};
+use orbiters_ui::{icons, widgets};
+
+/// In hundredths of VRChat's wheel's radius: the middle, where the thumb rests, the band what is chosen stands on, and where it stands.
+const HUB: f32 = 31.0;
+const FROM: f32 = 36.0;
+const TO: f32 = 97.0;
+const STANDS: f32 = 67.0;
+
+pub const MIRROR: &str = mark("Mirror");
+pub const CALIBRATE: &str = mark("Calibrate trackers");
+/// What YouTube is good for before there is a world with a player.
+pub const FIND_A_VIDEO: &str = mark("Find a video and copy its link");
+/// While the trackers are lined up ([`crate::overlay::worn::lining_up`]).
+pub const STAND_STRAIGHT: &str = mark("Stand straight, line up with your avatar, then pull both triggers.");
+
+pub fn name(pick: Pick) -> &'static str {
+    match pick {
+        Pick::Mirror => tr(MIRROR),
+        Pick::Calibrate => tr(CALIBRATE),
+        Pick::Options => tr("Options"),
+        Pick::Back => tr("Back"),
+    }
+}
+
+pub fn icon(pick: Pick) -> &'static str {
+    match pick {
+        Pick::Mirror => icons::FLIP_HORIZONTAL,
+        Pick::Calibrate => icons::PERSON_ARMS_SPREAD,
+        Pick::Options => icons::GEAR_SIX,
+        Pick::Back => icons::ARROW_LEFT,
+    }
+}
+
+pub fn tint(pick: Pick) -> Color32 {
+    match pick {
+        Pick::Mirror => theme::CYAN,
+        Pick::Calibrate => theme::VIOLET,
+        Pick::Options | Pick::Back => look::accent(),
+    }
+}
+
+pub fn on(pick: Pick, shown: &Shown) -> bool {
+    pick == Pick::Mirror && shown.worn.mirror
+}
+
+pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Vec<Item> {
+    let Some(shown) = facts.before else { return Vec::new() };
+    if zone == Zone::WheelMenu {
+        let side = if shown.page == Page::First { 58.0 } else { 46.0 };
+        let stands = |at: f32| Rect::from_center_size(pos2(w / 2.0, h / 2.0) + zones::polar(STANDS, at), Vec2::splat(side));
+        return shown.page.picks(&shown.worn).into_iter().map(|(at, pick)| Item { action: Action::Before(pick), rect: stands(at), look: Look::BeforePlace(pick) }).collect();
+    }
+    // The row: each as wide as the other, together in the middle.
+    let picks: &[Pick] = if shown.worn.trackers { &[Pick::Mirror, Pick::Calibrate] } else { &[Pick::Mirror] };
+    let (wide, gap) = (158.0f32, 8.0);
+    let from = (w - wide * picks.len() as f32 - gap * (picks.len() - 1) as f32) / 2.0;
+    picks.iter().enumerate().map(|(i, pick)| Item { action: Action::Before(*pick), rect: Rect::from_min_size(pos2(from + (wide + gap) * i as f32, 0.0), vec2(wide, h)), look: Look::BeforeButton(*pick) }).collect()
+}
+
+/// The wheel's own ground: a disc as large as VRChat's, its empty places and its middle.
+pub fn ground(p: &Painter, size: Vec2, facts: &Facts) {
+    let Some(shown) = facts.before else { return };
+    let c = pos2(size.x / 2.0, size.y / 2.0);
+    p.circle_filled(c, 100.0, look::opaque());
+    let picks = shown.page.picks(&shown.worn);
+    for place in 0..shown.page.places() {
+        let at = place as f32 * shown.page.wide();
+        if !picks.iter().any(|(a, _)| (a - at).abs() < 1.0) {
+            band(p, c, at, shown.page.wide(), theme::alpha(look::cell_far(), 0.45));
+        }
+    }
+    p.circle_stroke(c, 99.25, Stroke::new(1.5, if look::retro() { crate::overlay::orbit::retro::LINE } else { Color32::from_white_alpha(38) }));
+    p.circle_filled(c, HUB, look::cell_near());
+    p.circle_stroke(c, HUB, Stroke::new(1.0, Color32::from_white_alpha(26)));
+    // Which way the thumb has it, on the middle's edge.
+    if let Some((at, pick)) = shown.lit.and_then(|lit| picks.iter().find(|(_, pick)| *pick == lit)) {
+        arc(p, c, HUB, at - 24.0, at + 24.0, 3.5, tint(*pick));
+    }
+}
+
+/// A place of the wheel, with a gap of the ring's own to its neighbours.
+fn band(p: &Painter, c: Pos2, at: f32, wide: f32, color: Color32) {
+    let half = wide / 2.0 - 1.6;
+    arc(p, c, (FROM + TO) / 2.0, at - half, at + half, TO - FROM, color);
+}
+
+fn arc(p: &Painter, c: Pos2, radius: f32, from: f32, to: f32, wide: f32, color: Color32) {
+    let steps = ((to - from) / 2.0).ceil().max(2.0) as usize;
+    let line: Vec<Pos2> = (0..=steps).map(|i| c + zones::polar(radius, from + (to - from) * i as f32 / steps as f32)).collect();
+    p.add(Shape::line(line, Stroke::new(wide, color)));
+}
+
+/// One thing on the wheel. The wheel's middle is that of the part it is drawn on, `size` units large.
+pub fn place(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool, pressed: bool) {
+    let Some(shown) = facts.before else { return };
+    let half = zones::Zone::WheelMenu.units().size() / 2.0;
+    let c = half.to_pos2();
+    let wide = shown.page.wide();
+    let Some(at) = shown.page.picks(&shown.worn).into_iter().find(|(_, k)| *k == pick).map(|(at, _)| at) else { return };
+    let (tint, lit, on) = (tint(pick), hovered || shown.lit == Some(pick), on(pick, &shown));
+    let fill = if on { look::solid(tint, look::tone(lit, pressed)) } else { theme::mix(look::cell_near(), tint, if pressed { 0.66 } else if lit { 0.5 } else if look::retro() { 0.0 } else { 0.18 }) };
+    band(p, c, at, wide, fill);
+    if lit {
+        let half = wide / 2.0 - 1.6;
+        arc(p, c, TO - 1.0, at - half, at + half, 2.5, if on { theme::mix(tint, Color32::WHITE, 0.65) } else { look::bright(tint) });
+    }
+    let ink = if on { look::on(tint) } else if lit { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) };
+    let words = if on { look::on(tint) } else { look::label() };
+    let large = shown.page == Page::First;
+    let (glyph, font) = if large { (27.0, 11.5) } else { (21.0, 9.5) };
+    // Its longest word fits where its place is narrowest, low on the wheel's side.
+    let wide = |size: f32| name(pick).split_whitespace().map(|w| p.layout_no_wrap(w.to_string(), look::font(size, weight::SEMIBOLD), words).size().x).fold(0.0, f32::max);
+    let font = font * (if large { 46.0 } else { 35.0 } / wide(font).max(1.0)).clamp(0.7, 1.0);
+    let mut job = egui::text::LayoutJob::simple(name(pick).to_string(), look::font(font, weight::SEMIBOLD), words, rect.width() + 4.0);
+    job.wrap.max_rows = 2;
+    job.wrap.overflow_character = Some('\u{2026}');
+    job.halign = egui::Align::Center;
+    let galley = p.layout_job(job);
+    let top = rect.center().y - (glyph + 3.0 + galley.size().y) / 2.0;
+    widgets::icon(p, pos2(rect.center().x, top + glyph / 2.0), icon(pick), glyph, ink);
+    p.galley(pos2(rect.center().x, top + glyph + 3.0), galley, words);
+}
+
+/// What to do, on its own ground, in one line or two.
+pub fn sentence(p: &Painter, size: Vec2, text: &str) {
+    let rect = Rect::from_min_size(Pos2::ZERO, size);
+    let words = look::label();
+    let job = |font: f32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), look::font(font, weight::SEMIBOLD), words, size.x - 48.0);
+        job.halign = egui::Align::Center;
+        p.layout_job(job)
+    };
+    let galley = [21.0, 19.0, 17.0].map(job).into_iter().reduce(|a, b| if a.rows.len() <= 2 { a } else { b });
+    let Some(galley) = galley else { return };
+    // The ground is as large as the words are.
+    let ground = Rect::from_center_size(rect.center(), (galley.size() + vec2(48.0, 26.0)).min(size));
+    p.tile_filled(ground, look::radius(20.0), look::opaque());
+    p.galley(pos2(rect.center().x, rect.center().y - galley.size().y / 2.0), galley, words);
+}
+
+/// A button of the row under the page.
+pub fn button(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool, pressed: bool) {
+    let Some(shown) = facts.before else { return };
+    let (tint, on, tone) = (tint(pick), on(pick, &shown), look::tone(hovered, pressed));
+    let radius = look::radius(rect.height() / 2.0);
+    // Nothing lies under it but the room: its colour on the pages' own ground.
+    p.tile_filled(rect, radius, look::opaque());
+    p.tile_filled(rect, radius, if on { look::solid(tint, tone) } else { look::tonal(tint, tone) });
+    if hovered {
+        p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, if on { theme::mix(tint, Color32::WHITE, 0.65) } else { look::bright(tint) }), egui::StrokeKind::Middle);
+    }
+    let (ink, words) = if on { (look::on(tint), look::on(tint)) } else { (look::bright(tint), look::label()) };
+    let (label, font) = fitted(p, name(pick), 14.0, weight::SEMIBOLD, rect.width() - 50.0, 10.0);
+    let wide = p.layout_no_wrap(label.clone(), font.clone(), words).size().x;
+    let from = rect.center().x - (wide + 26.0) / 2.0;
+    widgets::icon(p, pos2(from + 9.0, rect.center().y), icon(pick), 19.0, ink);
+    p.text(pos2(from + 26.0, rect.center().y), Align2::LEFT_CENTER, label, font, words);
+}

@@ -185,7 +185,7 @@ impl Worn {
                 if o.role == Some(WAIST) || (waist.is_none() && o.role == Some(CHEST)) {
                     waist = Some(on.len());
                 }
-                on.push(Own { id: o.id, pose: o.own, said: o.said.and_then(who::index), alive: o.alive });
+                on.push(Own { id: o.id, pose: o.own, said: o.said.and_then(who::index), alive: o.alive, known: o.said.is_some() || o.role.is_some() });
             }
             l.step(&on, s, n.head.at, waist, still, dt);
         }
@@ -214,6 +214,7 @@ impl Worn {
                 continue;
             }
             let said = o.said.and_then(who::index);
+            let known = said.is_some() || o.role.is_some();
             let mut c = who::costs(space.at(o.own.at), s);
             c.iter_mut().enumerate().for_each(|(r, c)| {
                 let foot = r == FEET || r == FEET + 1;
@@ -223,7 +224,7 @@ impl Worn {
                     *c = if r == said { (*c * 0.3).min(who::NOBODY * 0.8) + if *c >= 30.0 { 30.0 } else { 0.0 } } else { 30.0 };
                 }
                 // What lies still is on nobody; a trunk that never moved is not one yet.
-                *c += 30.0 * o.alive.lies(foot);
+                *c += 30.0 * o.alive.lies(foot, known);
                 if !foot && !o.alive.moved && said.is_none() {
                     *c += 6.0;
                 }
@@ -233,7 +234,7 @@ impl Worn {
                 (o.hops, o.judged, o.role) = (hops, 0.0, None);
             }
             // What lies still is let go at once.
-            if o.role.is_some_and(|r| o.alive.lies(r == FEET || r == FEET + 1) > 0.5) {
+            if o.role.is_some_and(|r| o.alive.lies(r == FEET || r == FEET + 1, true) > 0.5) {
                 (o.judged, o.role) = (0.0, None);
             }
             // Somebody with a leg in the air is not somebody else: the longer it has been so, the longer it takes to change.
@@ -399,7 +400,11 @@ impl Worn {
                         h.at = hips.of(self.from_hips[r]);
                     }
                 }
-                _ => h.much = (h.much - dt / 0.5).max(0.0),
+                _ => {
+                    h.much = (h.much - dt / 0.5).max(0.0);
+                    // (Back before it is let go of wholly, it goes on from where it was.)
+                    self.lost[r] = h.much > 0.0;
+                }
             }
         }
     }
@@ -427,7 +432,7 @@ impl Worn {
 
     pub fn list(&self, out: &mut Vec<Tracked>) {
         out.clear();
-        out.extend(self.all.iter().filter(|o| o.seen).map(|o| Tracked { id: o.id, role: o.role.map(|r| who::ROLES[r]), at: self.space(o.system).pose().of(o.own) }));
+        out.extend(self.all.iter().filter(|o| o.seen).map(|o| Tracked { id: o.id, role: o.role.map(|r| who::ROLES[r]), at: self.space(o.system).pose().of(o.own), part: None }));
     }
 
     pub fn calibrating(&self) -> bool {

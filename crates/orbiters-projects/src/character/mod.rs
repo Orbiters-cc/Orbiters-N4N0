@@ -3,17 +3,21 @@ pub(crate) mod fields;
 use crate::discovery::Project;
 pub use crate::scene::Limits;
 pub use cache::Keep;
+pub use game::Wearing;
+pub use orbiters_character::parts::Part;
 mod bc7;
 mod cache;
 mod components;
 mod frames;
 mod imported;
 mod fx;
+mod game;
 mod expressions;
 mod files;
 pub(crate) mod eyes;
 pub(crate) mod follow;
 mod large_mesh;
+mod listed;
 mod mesh;
 pub mod packed;
 pub(crate) mod paint;
@@ -64,38 +68,48 @@ pub fn find(avatar_id: &str, projects: &[Project]) -> Option<Source> {
         .map(|(_, scene_or_prefab, object, project)| Source { project: project.clone(), scene_or_prefab, object: object.clone(), avatar_id: avatar_id.into() })
 }
 
-/// The files the avatar was last read from (its scene, prefabs, materials, pictures), as they are now, in one number: compared to
-/// the one after [`load`], it says whether to load again. `None` when nothing of it was kept. Reads no file but the kept one's
-/// head; on a worker.
-pub fn files_now(source: &Source) -> Option<u64> {
-    cache::files_now(source)
+/// The files the avatar was last read from (its scene, prefabs, materials, pictures) and what the game says of it, as they are now, in
+/// one number: compared to the one after [`load`], it says whether to load again. `None` when nothing of it was kept. Reads no file but
+/// the kept one's head and the game's small one; on a worker.
+pub fn files_now(source: &Source, wearing: &Wearing) -> Option<u64> {
+    cache::files_now(source, wearing)
 }
 
-/// On a dedicated worker. Set limits.cancel to stop an obsolete request.
+/// Is given a character, and its parts.
+pub type First<'a> = &'a mut dyn FnMut(Arc<Character>, Vec<Part>);
+
+/// On a dedicated worker. Set limits.cancel to stop an obsolete request. As the project alone has it.
 pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
-    let mut loaded = read(source, &hurried(limits), None)?;
+    Ok(load_as(source, &Wearing::default(), limits)?.character)
+}
+
+/// The same as it is worn, kept as it was read.
+pub fn load_as(source: &Source, wearing: &Wearing, limits: &Limits) -> Result<Loaded> {
+    let mut loaded = read(source, wearing, &hurried(limits), None)?;
     if let Some(Err(e)) = loaded.keep.take().map(Keep::write) {
         Arc::make_mut(&mut loaded.character).left_out.push(format!("Could not cache this avatar: {e}"));
     }
     limits.check("finishing the avatar")?;
-    Ok(loaded.character)
+    Ok(loaded)
 }
 
 /// A character to be shown at once, and what is to be written of it after that.
 pub struct Loaded {
     pub character: Arc<Character>,
+    /// Its parts, those too that are off.
+    pub parts: Vec<Part>,
     /// [`files_now`] of the files it was read from.
     pub files: Option<u64>,
     pub keep: Option<Keep>,
 }
 
 /// Keeps the avatar for when it is wanted, with little of the computer and without haste; says whether it had to be read.
-pub fn prepare(source: &Source, limits: &Limits) -> Result<bool> {
-    if cache::is_current(source) {
+pub fn prepare(source: &Source, wearing: &Wearing, limits: &Limits) -> Result<bool> {
+    if cache::is_current(source, wearing) {
         return Ok(false);
     }
     let limits = Limits { background: true, threads: 2, ..limits.clone() };
-    if let Some(keep) = read(source, &limits, None)?.keep {
+    if let Some(keep) = read(source, wearing, &limits, None)?.keep {
         keep.write()?;
     }
     Ok(true)
@@ -103,25 +117,25 @@ pub fn prepare(source: &Source, limits: &Limits) -> Result<bool> {
 
 /// The same, with the writing left to the caller: someone waits for the character. `first` is given it before that, where that is
 /// sooner: the same in all but its pictures, which are smaller.
-pub fn load_first(source: &Source, limits: &Limits, first: &mut dyn FnMut(Arc<Character>)) -> Result<Loaded> {
-    read(source, &hurried(limits), Some(first))
+pub fn load_first(source: &Source, wearing: &Wearing, limits: &Limits, first: First) -> Result<Loaded> {
+    read(source, wearing, &hurried(limits), Some(first))
 }
 
 fn hurried(limits: &Limits) -> Limits {
     Limits { background: true, threads: threads(), ..limits.clone() }
 }
 
-fn read(source: &Source, limits: &Limits, first: Option<&mut dyn FnMut(Arc<Character>)>) -> Result<Loaded> {
+fn read(source: &Source, wearing: &Wearing, limits: &Limits, first: Option<First>) -> Result<Loaded> {
     limits.check("reading the avatar")?;
-    if let Some(c) = cache::read(source, limits) {
+    if let Some((character, files, parts)) = cache::read(source, wearing, limits) {
         limits.check("reading cached avatar")?;
-        return Ok(Loaded { character: Arc::new(c.0), files: c.1, keep: None });
+        return Ok(Loaded { character: Arc::new(character), parts, files, keep: None });
     }
     // (What is kept is there in a moment. The rest is work, beside which the window and other programs go first.)
     limits.lower_priority();
     limits.check("reading avatar files")?;
     // It was kept, and something of it changed: what did not is used again.
-    let mut parts = cache::Parts::before(source, limits);
+    let mut parts = cache::Parts::before(source, wearing, limits);
     let started = std::time::SystemTime::now();
     let imports = {
         let (project, limits) = (source.project.clone(), limits.clone());
@@ -157,7 +171,9 @@ fn read(source: &Source, limits: &Limits, first: Option<&mut dyn FnMut(Arc<Chara
 
     let descriptor = descriptor.clone();
     t = after(t, "read: FX");
-    fx::apply(&mut c, &rig, &mut graph, &descriptor, &mut loader)?;
+    let asked = fx::apply(&mut c, &rig, &mut graph, &descriptor, &mut loader, &wearing.values())?;
+    let listed = listed::list(&c, &rig, &graph, &loader);
+    listed::put_on(&mut graph, &listed, &wearing.on);
     let notes = std::mem::take(&mut c.left_out);
     t = after(t, "read: hierarchy again");
     (c, rig) = rig::hierarchy(source, &graph, &loader, true)?;
@@ -178,7 +194,7 @@ fn read(source: &Source, limits: &Limits, first: Option<&mut dyn FnMut(Arc<Chara
     rig::attach(&mut c, &mut rig, &mut components)?;
     components::read(&mut c, &rig, &components, &descriptor);
     t = after(t, "read: meshes and pictures");
-    mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader, &mut parts, first)?;
+    let listed = mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader, &mut parts, &listed, first)?;
     t = after(t, "read: checked");
     ensure!(!c.meshes.is_empty(), "No visible meshes could be read for this avatar: {}", loader.missing.join(", "));
     if assets.missing_imports() {
@@ -192,8 +208,9 @@ fn read(source: &Source, limits: &Limits, first: Option<&mut dyn FnMut(Arc<Chara
     limits.check("finishing the avatar")?;
     let _t = after(t, "read: kept");
     let character = Arc::new(c);
-    let keep = cache::keep(source, character.clone(), loader.files, parts, started, limits)?;
-    Ok(Loaded { character, files: keep.files(), keep: Some(keep) })
+    let of = cache::Of { source: source.clone(), wearing: wearing.clone(), asked, listed: listed.clone() };
+    let keep = cache::keep(of, character.clone(), loader.files, parts, started, limits)?;
+    Ok(Loaded { character, parts: listed, files: keep.files(), keep: Some(keep) })
 }
 
 /// How many threads read one: someone waits for it, and the window and what else runs need some too.
@@ -210,7 +227,7 @@ fn after(before: Takes, next: &'static str) -> Takes {
 /// have no place. A line that names none stays as it is.
 pub fn kinds(left_out: &[String]) -> Vec<String> {
     // i18n: not shown (the log)
-    const COUNTED: [(&str, &str); 8] = [
+    const COUNTED: [(&str, &str); 9] = [
         ("a mesh that is not in the project", "meshes that are not in the project"),
         ("has weights on missing bones", "meshes with weights on missing bones"),
         ("Armature target missing for", "links to an armature that is not there"),
@@ -218,6 +235,7 @@ pub fn kinds(left_out: &[String]) -> Vec<String> {
         ("Material: ", "materials that could not be read"),
         ("Screen overlay ", "overlays of the whole screen"),
         ("Picture ", "pictures that could not be read"),
+        ("Mesh of ", "parts whose mesh could not be read"),
         ("", "files that could not be read"),
     ];
     const PLAIN: [&str; 11] = [
@@ -276,3 +294,5 @@ mod look_tests;
 mod parts_tests;
 #[cfg(test)]
 mod quick_tests;
+#[cfg(test)]
+mod worn_tests;

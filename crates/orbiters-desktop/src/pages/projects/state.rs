@@ -665,6 +665,11 @@ impl State {
         self.photoshoot.refuse_leave(ctx)
     }
 
+    /// The thumbnail studio holds something that is not saved.
+    pub fn studio_unsaved(&self) -> bool {
+        self.photoshoot.unsaved()
+    }
+
     /// A dialog of the page is open (`crate::window_rest`).
     pub fn holds(&self) -> bool {
         self.modal.is_some() || self.photoshoot.is_open()
@@ -1453,7 +1458,12 @@ impl State {
                     ctx.request_repaint_after(*wait);
                 }
                 None => {
-                    orbiters_core::log_warn!("project picture retries exhausted: {stage}, code {code}", stage = stage, code = code);
+                    // A server that is down for a while is a state: said to the person, and a line of the log.
+                    if (500..600).contains(&code) {
+                        orbiters_core::log_info!("project picture retries exhausted: {stage}, code {code}", stage = stage, code = code);
+                    } else {
+                        orbiters_core::log_warn!("project picture retries exhausted: {stage}, code {code}", stage = stage, code = code);
+                    }
                     self.thumb_retry.remove(&id);
                     given_up += 1;
                 }

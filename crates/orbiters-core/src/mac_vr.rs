@@ -347,6 +347,8 @@ pub struct MacVr {
     pub invitation: Option<String>,
     /// That was looked up in this run, or is known from an earlier one: before that the page does not say there is none.
     pub invitation_known: bool,
+    /// A newer release of the program is being got: how far.
+    pub engine: Option<u8>,
     pub status: Option<VrStatus>,
     /// How many looks (`vr status`) were answered: the page tells an answer to its own from an earlier one.
     pub looks: u64,
@@ -379,6 +381,11 @@ impl MacVr {
     /// engine and the person's switch.
     pub fn plays(&self, launch: &crate::vrchat_launch::LaunchSettings) -> bool {
         crate::here::HERE.play_vr || (cfg!(target_os = "macos") && self.offered && launch.mac_vr)
+    }
+
+    /// What is being downloaded for VR now, and how far when that is known.
+    pub fn downloading(&self) -> Option<Option<u8>> {
+        self.engine.map(Some).or_else(|| self.job.filter(|job| job.downloads()).map(|_| self.percent))
     }
 
     /// Whether Wi-Fi is a choice here: the program does it, and the headset's app can be got or is on a headset already.

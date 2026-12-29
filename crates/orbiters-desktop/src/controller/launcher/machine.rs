@@ -136,15 +136,6 @@ pub(super) const HOME_LAUNCHES: usize = 16;
 
 impl MacMachine {
     pub fn new(home: &std::path::Path) -> Self {
-        // A newer release of the program (the engine's fixes come with it) is got once per run, a little after the start.
-        let tools = orbiters_core::obelisk::tools(&orbiters_core::paths::config_dir());
-        std::thread::Builder::new().name("obelisk-update".into()).spawn(move || {
-            if cfg!(test) {
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(15));
-            super::super::obelisk_cli::update(&tools, &AtomicBool::new(false), &|_| {});
-        }).or_log("a thread could not be started");
         // Whatever VRChat the engine runs, its hangs and quits that do not finish are kept as they happen.
         #[cfg(target_os = "macos")]
         if !cfg!(test) {
@@ -244,6 +235,11 @@ impl MacMachine {
         let drop_old = mine.len().saturating_sub(HOME_LAUNCHES);
         mine.drain(..drop_old);
         Ok(())
+    }
+
+    /// Where the programs are kept.
+    pub(super) fn tools(&self) -> &std::path::Path {
+        &self.tools
     }
 
     /// The newest release of the program there is, got when the one here is too old (a download: never while a start is held).

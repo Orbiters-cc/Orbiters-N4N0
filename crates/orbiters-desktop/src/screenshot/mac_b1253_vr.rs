@@ -6,7 +6,7 @@ use super::{Page, Scenario};
 use orbiters_core::launcher::{Game, GameProfile, LaunchMode};
 use orbiters_core::mac_vr::{App, Headset, HeadsetSeen, MacVr, Pack, Stage, Tools, VrJob, VrRun, VrStatus};
 
-const NAMES: [&str; 28] = [
+const NAMES: [&str; 31] = [
     "mac-b1253-vr-buttons", "mac-b1253-vr-step-parts", "mac-b1253-vr-step-downloading", "mac-b1253-vr-step-plug", "mac-b1253-vr-step-developer", "mac-b1253-vr-step-allow",
     "mac-b1253-vr-step-app", "mac-b1253-vr-step-app-failed", "mac-b1253-vr-run-open", "mac-b1253-vr-run-connected", "mac-b1253-vr-run-lost",
     "mac-b1253-vr-small-buttons", "mac-b1253-vr-small-run-open", "mac-b1253-vr-settings", "mac-b1253-vr-settings-off", "mac-b1253-vr-step-update",
@@ -15,6 +15,8 @@ const NAMES: [&str; 28] = [
     // The guide from the press to the picture in the headset (batch 1263).
     "mac-b1253-vr-step-looking", "mac-b1253-vr-step-close", "mac-b1253-vr-step-wait", "mac-b1253-vr-step-connecting", "mac-b1253-vr-step-open", "mac-b1253-vr-step-connected",
     "mac-b1253-vr-step-drawing", "mac-b1253-vr-step-lost", "mac-b1253-vr-step-failed", "mac-b1253-vr-step-developer-unseen",
+    // What VR needs is being downloaded.
+    "mac-b1253-vr-getting", "mac-b1253-vr-lane-getting", "mac-b1253-vr-step-getting",
 ];
 
 fn part(name: &str) -> &str {
@@ -41,6 +43,7 @@ fn vr(part: &str) -> MacVr {
             wifi: Default::default(),
         }),
         looks: 1,
+        engine: part.ends_with("getting").then_some(43),
         job: (part == "step-downloading").then_some(VrJob::Install),
         percent: (part == "step-downloading").then_some(43),
         failed: (part == "step-app-failed").then(|| (VrJob::InstallApp, crate::controller::engine_words("no_space"))),

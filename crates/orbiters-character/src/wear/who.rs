@@ -146,11 +146,13 @@ impl Alive {
             self.left = self.left.max(Vec2::new(head.x - self.head.x, head.z - self.head.z).length());
         }
     }
-    /// 0 it may be on them, 1 it is not: they went, or moved, and it stayed.
-    pub fn lies(&self, foot: bool) -> f32 {
-        // A foot stands still while the rest moves, but no farther than a step.
-        let far = if foot { 0.55 } else { 0.06 };
-        let long = if foot { 2.0 } else { 0.7 };
+    /// 0 it may be on them, 1 it is not: they went, or moved, and it stayed. `known`: it is taken for a part of them, or SteamVR says so.
+    pub fn lies(&self, foot: bool, known: bool) -> f32 {
+        // A foot stands still while the rest moves, but no farther than a step. So do the hips of somebody who sits and bends: what
+        // has moved with them is not left behind for as little as what has lain there from the start.
+        let rests = foot || (known && self.moved);
+        let far = if rests { 0.55 } else { 0.06 };
+        let long = if rests { 2.0 } else { 0.7 };
         smooth((self.left - far) / (0.4 * far)) * smooth((self.still - long) / 0.3)
     }
 }

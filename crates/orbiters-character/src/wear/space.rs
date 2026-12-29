@@ -237,6 +237,8 @@ pub struct Own {
     /// What SteamVR says it is on.
     pub said: Option<usize>,
     pub alive: who::Alive,
+    /// Taken for a part of them, or SteamVR says it is one.
+    pub known: bool,
 }
 
 impl Line {
@@ -290,7 +292,7 @@ impl Line {
                 if let Some(said) = o.said {
                     c.iter_mut().enumerate().filter(|(r, _)| *r != said).for_each(|(_, c)| *c = f32::INFINITY);
                 }
-                c.iter_mut().enumerate().for_each(|(r, c)| *c += 20.0 * o.alive.lies(r == 2 || r == 3));
+                c.iter_mut().enumerate().for_each(|(r, c)| *c += 20.0 * o.alive.lies(r == 2 || r == 3, o.known));
                 c
             })
             .collect();

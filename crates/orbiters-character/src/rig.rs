@@ -1,7 +1,7 @@
 //! From a pose by meaning to this avatar's bones: roles, neutral stand, two-bone IK, look-at, face.
 use crate::face::Faces;
 use crate::format::{Character, EyeLook, ShapeAt};
-use crate::frame::{Foot, Frame, Hand, Root, Space};
+use crate::frame::{Foot, Frame, Hand, Over, Reach, Root, Space};
 use crate::gaze::{Turn, Want, soft_limit};
 use crate::measure::{ArmBones, Body, Bones, LegBones, Missing, close_legs, measure, toes_bend, upright};
 use crate::pose::{Arm, Fingers, J, Leg};
@@ -71,6 +71,32 @@ struct ArmRig {
 /// Shoulder blade and collarbone come along as an arm rises, a little at first and more from the height of the shoulder on: (the
 /// arm from hanging down, the shoulder up), degrees.
 pub(crate) const RISES: [(f32, f32); 7] = [(0.0, -5.0), (30.0, -3.0), (60.0, 3.0), (90.0, 11.0), (120.0, 21.0), (150.0, 32.0), (180.0, 40.0)];
+
+/// The shoulder for an arm that goes this way from it, in the chest's axes: (up, ahead), degrees.
+fn raised(dir: Vec3) -> (f32, f32) {
+    let up = dir.normalize_or(-Vec3::Y).dot(-Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
+    (crate::anim::curve(up, &RISES), 10.0 * dir.z.clamp(-0.6, 1.0))
+}
+/// No elbow folds further than 149 degrees: a hand wanted nearer to the shoulder stops there.
+fn folded(l1: f32, l2: f32) -> f32 {
+    (l1 * l1 + l2 * l2 - 2.0 * l1 * l2 * 0.857).max(0.0).sqrt()
+}
+/// The elbow from the shoulder, the wrist `dist` away along `dir`.
+fn elbow_at(l1: f32, l2: f32, dist: f32, dir: Vec3, side: Vec3) -> Vec3 {
+    let along = (l1 * l1 - l2 * l2 + dist * dist) / (2.0 * dist);
+    dir * along + side * (l1 * l1 - along * along).max(0.0).sqrt()
+}
+/// The forearm on an upper arm turned by `up`, when it goes along `way`: an elbow is a hinge.
+fn hinged(up: Quat, way: Vec3) -> Quat {
+    up * Quat::from_rotation_x(-(up * -Vec3::Y).angle_between(way))
+}
+/// What a hand's goals are measured from.
+struct HeldBy {
+    chest: Quat,
+    head: Quat,
+    pelvis: Quat,
+    root: Root,
+}
 
 /// How much of the upper arm's turn about itself (degrees, -180 to 180) its bone has. Half: the mesh has no bones to share a turn
 /// among, and all of it in one place wrings the shoulder like a cloth; the other half is taken at the elbow. A half turn and its
@@ -294,6 +320,18 @@ impl Rig {
         self.head
     }
 
+    /// Of each arm: shoulder, upper arm, forearm, hand.
+    pub(crate) fn arm_bones(&self) -> [[Option<usize>; 4]; 2] {
+        [0, 1].map(|k: usize| {
+            let b = &self.arms[k].b;
+            [b.shoulder, Some(b.upper), Some(b.fore), Some(b.hand)]
+        })
+    }
+    /// The bones at the tips of its ears.
+    pub(crate) fn ear_tips(&self) -> [Option<usize>; 2] {
+        self.ears
+    }
+
     /// The bones by joint, as [`crate::wear`] numbers them.
     pub(crate) fn joints(&self) -> [Option<usize>; crate::wear::body::JOINTS] {
         use crate::wear::body::{HEAD, NECK, arm, leg};
@@ -324,6 +362,14 @@ impl Rig {
     /// Which way thigh and shin lead at rest.
     pub(crate) fn leg_ways(&self, k: usize) -> [Vec3; 2] {
         [self.legs[k].d_thigh, self.legs[k].d_shin]
+    }
+    /// The hip joints above the soles at rest, hip heights.
+    pub(crate) fn hip_joint(&self) -> f32 {
+        self.rest_world[self.legs[0].b.thigh].y / self.unit
+    }
+    /// Its hips and its right hip joint as it was modelled, over where it stands.
+    pub(crate) fn hips_and_joint(&self) -> (Vec3, Vec3) {
+        (self.rest_world[self.hips] / self.unit, self.rest_world[self.legs[1].b.thigh] / self.unit)
     }
     /// 1 where the toes stay on the ground while the heel rises, 0 for a paw.
     pub(crate) fn toes_bend(&self, k: usize) -> f32 {
@@ -440,7 +486,7 @@ impl Rig {
 
         for k in 0..2 {
             let (arm, leg) = if k == 0 { (&p.arm_l, &p.leg_l) } else { (&p.arm_r, &p.leg_r) };
-            self.arm(s, k, arm, &f.hands[k], f.hand_space[k], d_chest, dh, base * joint(p.pelvis), r);
+            self.arm(s, k, arm, &f.hands[k], f.hand_space[k], &f.over, &HeldBy { chest: d_chest, head: dh, pelvis: base * joint(p.pelvis), root: *r });
             self.leg(s, k, leg, &f.feet[k], base * joint(p.pelvis));
         }
         lids
@@ -452,122 +498,202 @@ impl Rig {
         s.update_from(b);
     }
 
+    /// Where a hand is wanted, all the way: the shoulder with it, the elbow where it falls, the hand as the goal turns it.
     #[allow(clippy::too_many_arguments)]
-    fn arm(&self, s: &mut Skeleton, k: usize, a: &Arm, h: &Hand, space: Space, chest: Quat, head: Quat, pelvis: Quat, root: &Root) {
+    fn reach_for(&self, s: &mut Skeleton, k: usize, a: &Arm, h: &Hand, space: Space, mut d_hand: Quat, held: &HeldBy) -> (Quat, Quat, Quat) {
         let r = &self.arms[k];
         let sg = if k == 0 { -1.0 } else { 1.0 };
-        // The arm keeps the direction asked for; the shoulder only carries it.
-        let raised = |dir: Vec3| {
-            let up = dir.normalize_or(-Vec3::Y).dot(-Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
-            (crate::anim::curve(up, &RISES), 10.0 * dir.z.clamp(-0.6, 1.0))
+        let (chest, root) = (held.chest, held.root);
+        let bend = Quat::from_rotation_z(-sg * deg(a.wrist)) * Quat::from_rotation_x(-deg(a.wrist_side));
+        let u = self.unit * (1.0 + root.size);
+        let (o, q) = match space {
+            Space::Stage => (Vec3::ZERO, Quat::IDENTITY),
+            Space::Root => (root.pos * self.unit, root.rot()),
+            Space::Hips => (s.world_pos(self.hips), held.pelvis),
+            Space::Chest => (s.world_pos(self.chest), chest),
+            Space::Head => (s.world_pos(self.head), held.head),
         };
+        let goal = o + q * (h.pos * u);
+        let mut d_goal = Quat::IDENTITY;
+        // The shoulder follows the elbow, which hangs from the shoulder: each round goes half the way, so that they agree.
+        let mut carries = raised(chest.inverse() * (goal - s.world_pos(r.b.upper)).normalize_or(-Vec3::Y));
+        for _ in 0..3 {
+            if h.turn > 0.0 {
+                let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
+                d_hand = d_hand.slerp(want, h.turn.min(1.0)).normalize();
+            }
+            let wrist = goal - d_hand * r.palm * (1.0 + root.size);
+            let (up, ahead) = raised(chest.inverse() * (s.world_pos(r.b.fore) - s.world_pos(r.b.upper)).normalize_or(-Vec3::Y));
+            carries = ((carries.0 + up) * 0.5, (carries.1 + ahead) * 0.5);
+            self.shoulder(s, k, chest, a.shrug + carries.0, a.reach + carries.1);
+            let p0 = s.world_pos(r.b.upper);
+            let (l1, l2) = self.arm_long(s, k);
+            let to = wrist - p0;
+            let dist = to.length().clamp(folded(l1, l2), (l1 + l2) * 0.998);
+            let dir = to.normalize_or(-Vec3::Y);
+            // The elbow falls down, back and a little out. A hand straight the other way from there leaves it no side to
+            // fall to: then it goes out.
+            let falls = Vec3::new(sg * 0.45, -0.9, -0.55);
+            let against = crate::anim::smooth((-(chest.inverse() * dir).dot(falls.normalize()) - 0.92) / 0.07);
+            let hint = chest * (falls + Vec3::new(sg * 0.9, 0.0, 0.35) * against);
+            let side = (hint - dir * dir.dot(hint)).normalize_or(chest * -Vec3::Z);
+            let side = Quat::from_axis_angle(dir, sg * deg(h.elbow_out) * -1.0) * side;
+            let elbow = p0 + elbow_at(l1, l2, dist, dir, side);
+            let d_up = onto(-Vec3::Y, -Vec3::Z, elbow - p0, side);
+            self.upper_arm(s, k, chest, d_up);
+            d_goal = d_up;
+            let d_fo = onto(-Vec3::Y, -Vec3::Z, p0 + dir * dist - elbow, side);
+            if h.turn <= 0.0 {
+                d_hand = d_fo * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
+            } else {
+                let own = d_fo * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
+                let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
+                d_hand = own.slerp(want, h.turn.min(1.0)).normalize();
+            }
+            // The forearm takes half of the hand's twist.
+            let rel = d_fo.inverse() * d_hand;
+            let tw = Quat::from_xyzw(0.0, rel.y, 0.0, rel.w).normalize();
+            let tw = if tw.w < 0.0 { -tw } else { tw };
+            let fore = d_fo * Quat::IDENTITY.slerp(tw, 0.5);
+            self.turn(s, r.b.fore, fore);
+            self.turn(s, r.b.hand, d_hand);
+        }
+        // Nor does a wrist break: on another body than theirs a hand may not lie as flat.
+        let fore = s.world_rot[r.b.fore] * self.n[r.b.fore].inverse();
+        let bent = fore.angle_between(d_hand).to_degrees();
+        if bent > 94.0 {
+            d_hand = fore.slerp(d_hand, 94.0 / bent).normalize();
+            self.turn(s, r.b.hand, d_hand);
+        }
+        (d_goal, fore, d_hand)
+    }
+
+    fn shoulder(&self, s: &mut Skeleton, k: usize, chest: Quat, up: f32, reach: f32) {
+        let sg = if k == 0 { -1.0 } else { 1.0 };
+        if let Some(b) = self.arms[k].b.shoulder {
+            self.turn(s, b, chest * Quat::from_rotation_z(sg * deg(up)) * Quat::from_rotation_y(-sg * deg(reach)));
+        }
+    }
+    /// Upper arm and forearm, metres.
+    fn arm_long(&self, s: &Skeleton, k: usize) -> (f32, f32) {
+        let b = &self.arms[k].b;
+        let elbow = s.world_pos(b.fore);
+        ((elbow - s.world_pos(b.upper)).length(), (s.world_pos(b.hand) - elbow).length())
+    }
+
+    /// An arm by its angles. `held`: how much goals have of its hand. Answers (upper arm with all of its turn, forearm, hand).
+    fn arm_by(&self, s: &mut Skeleton, k: usize, a: &Arm, held: f32, chest: Quat) -> (Quat, Quat, Quat) {
+        let r = &self.arms[k];
+        let sg = if k == 0 { -1.0 } else { 1.0 };
         // With the arms hanging straight down a broad hip can swallow the
         // wrist. Clear the measured sides in a relaxed stance. Fade the
         // correction out as the arm swings forward, crosses the torso or
         // reaches a hand target, so deliberate poses keep their angles.
-        let relaxed = (1. - a.fwd.abs() / 32. - a.elbow.abs() / 65. - (-a.side).max(0.) / 12.).clamp(0., 1.) * (1. - h.hold.clamp(0., 1.));
+        let relaxed = (1. - a.fwd.abs() / 32. - a.elbow.abs() / 65. - (-a.side).max(0.) / 12.).clamp(0., 1.) * (1. - held.clamp(0., 1.));
         let side = a.side + (self.arm_clearance - a.side.max(0.)).max(0.) * relaxed;
-        let swing = Vec3::new(-deg(a.fwd), 0.0, sg * deg(side));
-        let shoulder = |s: &mut Skeleton, up: f32, reach: f32| {
-            if let Some(b) = r.b.shoulder {
-                self.turn(s, b, chest * Quat::from_rotation_z(sg * deg(up)) * Quat::from_rotation_y(-sg * deg(reach)));
-            }
-        };
-        let swung = Quat::from_scaled_axis(swing);
+        let swung = Quat::from_scaled_axis(Vec3::new(-deg(a.fwd), 0.0, sg * deg(side)));
+        // The arm keeps the direction asked for; the shoulder only carries it.
         let (up, ahead) = raised(swung * -Vec3::Y);
-        shoulder(s, a.shrug + up, a.reach + ahead);
+        self.shoulder(s, k, chest, a.shrug + up, a.reach + ahead);
         let d_up = chest * swung * Quat::from_rotation_y(-sg * deg(a.twist));
         self.upper_arm(s, k, chest, d_up);
         let d_el = d_up * Quat::from_rotation_x(-deg(a.elbow));
         let fore = d_el * Quat::from_rotation_y(-sg * deg(a.forearm) * 0.5);
         self.turn(s, r.b.fore, fore);
         let bend = Quat::from_rotation_z(-sg * deg(a.wrist)) * Quat::from_rotation_x(-deg(a.wrist_side));
-        let mut d_hand = d_el * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
+        let d_hand = d_el * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
         self.turn(s, r.b.hand, d_hand);
+        (d_up, fore, d_hand)
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn arm(&self, s: &mut Skeleton, k: usize, a: &Arm, h: &Hand, space: Space, over: &[Over], held: &HeldBy) {
+        let r = &self.arms[k];
+        let sg = if k == 0 { -1.0 } else { 1.0 };
+        let chest = held.chest;
+        let (mut d_up, mut fore, mut d_hand) = self.arm_by(s, k, a, h.hold, chest);
         if h.hold > 0.0 {
-            let u = self.unit * (1.0 + root.size);
             // Each against the one before it, the upper arm with all of its turn: between two arms these go the short way.
             let linked = |up: Quat, fore: Quat, hand: Quat| [chest.inverse() * up, up.inverse() * fore, fore.inverse() * hand];
             let (posed, carried) = (linked(d_up, fore, d_hand), r.b.shoulder.map(|b| s.local_rot[b]));
-            let mut d_goal = d_up;
-            let (o, q) = match space {
-                Space::Stage => (Vec3::ZERO, Quat::IDENTITY),
-                Space::Root => (root.pos * self.unit, root.rot()),
-                Space::Hips => (s.world_pos(self.hips), pelvis),
-                Space::Chest => (s.world_pos(self.chest), chest),
-                Space::Head => (s.world_pos(self.head), head),
-            };
-            let goal = o + q * (h.pos * u);
-            // The shoulder follows the elbow, which hangs from the shoulder: each round goes half the way, so that they agree.
-            let mut carries = raised(chest.inverse() * (goal - s.world_pos(r.b.upper)).normalize_or(-Vec3::Y));
-            for _ in 0..3 {
-                if h.turn > 0.0 {
-                    let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
-                    d_hand = d_hand.slerp(want, h.turn.min(1.0)).normalize();
-                }
-                let wrist = goal - d_hand * r.palm * (1.0 + root.size);
-                let (up, ahead) = raised(chest.inverse() * (s.world_pos(r.b.fore) - s.world_pos(r.b.upper)).normalize_or(-Vec3::Y));
-                carries = ((carries.0 + up) * 0.5, (carries.1 + ahead) * 0.5);
-                shoulder(s, a.shrug + carries.0, a.reach + carries.1);
-                let p0 = s.world_pos(r.b.upper);
-                let (l1, l2) = ((s.world_pos(r.b.fore) - p0).length(), (s.world_pos(r.b.hand) - s.world_pos(r.b.fore)).length());
-                let to = wrist - p0;
-                // No elbow folds further than 149 degrees: a hand wanted nearer stops there.
-                let folded = (l1 * l1 + l2 * l2 - 2.0 * l1 * l2 * 0.857).max(0.0).sqrt();
-                let dist = to.length().clamp(folded, (l1 + l2) * 0.998);
-                let dir = to.normalize_or(-Vec3::Y);
-                // The elbow falls down, back and a little out. A hand straight the other way from there leaves it no side to
-                // fall to: then it goes out.
-                let falls = Vec3::new(sg * 0.45, -0.9, -0.55);
-                let against = crate::anim::smooth((-(chest.inverse() * dir).dot(falls.normalize()) - 0.92) / 0.07);
-                let hint = chest * (falls + Vec3::new(sg * 0.9, 0.0, 0.35) * against);
-                let side = (hint - dir * dir.dot(hint)).normalize_or(chest * -Vec3::Z);
-                let side = Quat::from_axis_angle(dir, sg * deg(h.elbow_out) * -1.0) * side;
-                let along = (l1 * l1 - l2 * l2 + dist * dist) / (2.0 * dist);
-                let off = (l1 * l1 - along * along).max(0.0).sqrt();
-                let elbow = p0 + dir * along + side * off;
-                let d_up = onto(-Vec3::Y, -Vec3::Z, elbow - p0, side);
-                self.upper_arm(s, k, chest, d_up);
-                d_goal = d_up;
-                let d_fo = onto(-Vec3::Y, -Vec3::Z, p0 + dir * dist - elbow, side);
-                if h.turn <= 0.0 {
-                    d_hand = d_fo * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
-                } else {
-                    let own = d_fo * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
-                    let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
-                    d_hand = own.slerp(want, h.turn.min(1.0)).normalize();
-                }
-                // The forearm takes half of the hand's twist.
-                let rel = d_fo.inverse() * d_hand;
-                let tw = Quat::from_xyzw(0.0, rel.y, 0.0, rel.w).normalize();
-                let tw = if tw.w < 0.0 { -tw } else { tw };
-                let fore = d_fo * Quat::IDENTITY.slerp(tw, 0.5);
-                self.turn(s, r.b.fore, fore);
-                self.turn(s, r.b.hand, d_hand);
-            }
-            // Nor does a wrist break: on another body than theirs a hand may not lie as flat.
-            let fore = s.world_rot[r.b.fore] * self.n[r.b.fore].inverse();
-            let bent = fore.angle_between(d_hand).to_degrees();
-            if bent > 94.0 {
-                d_hand = fore.slerp(d_hand, 94.0 / bent).normalize();
-                self.turn(s, r.b.hand, d_hand);
-            }
+            (d_up, fore, d_hand) = self.reach_for(s, k, a, h, space, d_hand, held);
             if h.hold < 1.0 {
-                let there = linked(d_goal, fore, d_hand);
-                let [up, fo, hand] = std::array::from_fn(|i| posed[i].slerp(there[i], h.hold).normalize());
+                let there = linked(d_up, fore, d_hand);
+                let [up, fo, hand]: [Quat; 3] = std::array::from_fn(|i| posed[i].slerp(there[i], h.hold).normalize());
                 if let (Some(b), Some(q)) = (r.b.shoulder, carried) {
                     s.local_rot[b] = q.slerp(s.local_rot[b], h.hold).normalize();
                     s.update_from(b);
                 }
-                let (up, fore) = (chest * up, chest * up * fo);
+                (d_up, fore) = (chest * up, chest * up * fo);
                 d_hand = (fore * hand).normalize();
-                self.upper_arm(s, k, chest, up);
+                self.upper_arm(s, k, chest, d_up);
                 self.turn(s, r.b.fore, fore);
                 self.turn(s, r.b.hand, d_hand);
             }
         }
+        for o in over.iter().filter(|o| o.hand == k && o.hold > 0.0) {
+            (d_up, d_hand) = self.arm_over(s, k, a, o, (d_up, d_hand), held);
+        }
         self.fingers(s, r, sg, &a.fingers, d_hand);
+    }
+
+    /// From however the arm is some of the way to something else, `o.hold` of it: the hand goes round the shoulder, the elbow is a
+    /// hinge and what the forearm turns is counted, so that between any two arms there is one way and no sudden other one.
+    fn arm_over(&self, s: &mut Skeleton, k: usize, a: &Arm, o: &Over, from: (Quat, Quat), held: &HeldBy) -> (Quat, Quat) {
+        let r = &self.arms[k];
+        let sg = if k == 0 { -1.0 } else { 1.0 };
+        let chest = held.chest;
+        // An arm as: which way the wrist is from the shoulder and how far, the way the elbow points, the hand on the forearm as a
+        // turn about it and the rest.
+        let told = |s: &Skeleton, up: Quat, hand: Quat| {
+            let (p0, p1, p2) = (s.world_pos(r.b.upper), s.world_pos(r.b.fore), s.world_pos(r.b.hand));
+            let on = hinged(up, p2 - p1).inverse() * hand;
+            let on = if on.w < 0.0 { -on } else { on };
+            // (Palm down farther than palm up, as arms are made: from -150 to 210 degrees.)
+            let turn = 2.0 * on.y.atan2(on.w) * -sg;
+            let turn = -sg * (turn - std::f32::consts::TAU * ((turn - deg(30.0)) / std::f32::consts::TAU).round());
+            ((p2 - p0).normalize_or(-Vec3::Y), (p2 - p0).length(), up * -Vec3::Z, turn, (Quat::from_rotation_y(-turn) * on).normalize())
+        };
+        let carried = r.b.shoulder.map(|b| s.local_rot[b]);
+        let was = told(s, from.0, from.1);
+        let mut to = match &o.goal {
+            Reach::Like(arm) => {
+                let (up, _, hand) = self.arm_by(s, k, arm, 1.0, chest);
+                told(s, up, hand)
+            }
+            Reach::To(space, h) => {
+                let (up, _, hand) = self.reach_for(s, k, a, h, *space, from.1, held);
+                told(s, up, hand)
+            }
+        };
+        if matches!(&o.goal, Reach::To(_, h) if h.turn <= 0.0) {
+            // Taken by the wrist: the hand hangs on the forearm as the arm's angles say.
+            to.3 = -sg * deg(a.forearm);
+            to.4 = Quat::from_rotation_z(-sg * deg(a.wrist)) * Quat::from_rotation_x(-deg(a.wrist_side));
+        }
+        let x = o.hold.min(1.0);
+        if let (Some(b), Some(q)) = (r.b.shoulder, carried) {
+            s.local_rot[b] = q.slerp(s.local_rot[b], x).normalize();
+            s.update_from(b);
+        }
+        let (l1, l2) = self.arm_long(s, k);
+        // Between two that point apart it goes round the front.
+        let apart = (1.0 - was.0.dot(to.0)) * 0.5;
+        let front = chest * Vec3::new(sg * 0.4, 0.0, 0.9);
+        let dir = (was.0.lerp(to.0, x) + front * apart * 4.0 * x * (1.0 - x)).normalize_or(front);
+        let dist = (was.1 + (to.1 - was.1) * x).clamp(folded(l1, l2), (l1 + l2) * 0.998);
+        let out = (1.0 - was.2.dot(to.2)) * 0.5;
+        let hint = was.2.lerp(to.2, x) + chest * Vec3::new(sg * 0.8, -0.5, -0.2) * out * 4.0 * x * (1.0 - x);
+        let side = (hint - dir * dir.dot(hint)).normalize_or(chest * -Vec3::Z);
+        let at = elbow_at(l1, l2, dist, dir, side);
+        let up = onto(-Vec3::Y, -Vec3::Z, at, side);
+        self.upper_arm(s, k, chest, up);
+        let el = hinged(up, dir * dist - at);
+        let turn = was.3 + (to.3 - was.3) * x;
+        self.turn(s, r.b.fore, el * Quat::from_rotation_y(turn * 0.5));
+        let hand = (el * Quat::from_rotation_y(turn) * was.4.slerp(to.4, x)).normalize();
+        self.turn(s, r.b.hand, hand);
+        (up, hand)
     }
 
     /// The upper arm where `d` has it, its bone with a part only of the turn about itself.
@@ -622,14 +748,27 @@ impl Rig {
         let fk = bones.map(|b| b.map(|b| s.local_rot[b]));
         // A longer foot tips further at the ankle for the same heel: it stops where an ankle does.
         let mut f = *f;
-        for _ in 0..4 {
+        f.roll += self.heel_up(s, k, &f);
+        const EASY: f32 = 62.0;
+        const MOST: f32 = 75.5;
+        // (Between one that is too much and one that is not.)
+        let (mut much, mut fine, mut limit) = (None, None, EASY);
+        for _ in 0..5 {
             self.stand_on(s, k, &f, pelvis);
             let part = |b: usize| s.world_rot[b] * self.n[b].inverse();
-            let over = part(r.b.shin).angle_between(part(r.b.foot)).to_degrees() - 74.5;
-            if over <= 0.0 || f.roll <= 0.0 {
+            let bent = part(r.b.shin).angle_between(part(r.b.foot)).to_degrees();
+            if much.is_none() && bent > EASY {
+                limit = EASY + (MOST - EASY) * (1.0 - (-(bent - EASY) / (MOST - EASY)).exp());
+            }
+            let over = bent - limit;
+            if much.is_none() && over <= 0.0 || f.roll <= 0.0 && over > 0.0 || over.abs() < 0.05 {
                 break;
             }
-            f.roll = (f.roll - over - 0.5).max(0.0);
+            if over > 0.0 { much = Some((f.roll, over)) } else { fine = Some((f.roll, over)) }
+            f.roll = match (much, fine) {
+                (Some((a, x)), Some((b, y))) => b + (a - b) * (y / (y - x)),
+                _ => (f.roll - over).max(0.0),
+            };
         }
         if f.hold < 1.0 {
             for (b, q) in bones.into_iter().zip(fk) {
@@ -639,6 +778,58 @@ impl Rig {
             }
             s.update_from(r.b.thigh);
         }
+    }
+
+    /// How much more the heel must rise for the leg to reach a foot that stands: a knee is never pulled straight.
+    fn heel_up(&self, s: &Skeleton, k: usize, f: &Foot) -> f32 {
+        // (On its heel it cannot; coming down from there it begins to, and not all at once.)
+        let on_ground = (1.0 - crate::anim::smooth((f.pos.y - 0.004) / 0.07)) * crate::anim::smooth(1.0 + f.roll / 8.0);
+        if on_ground <= 0.0 {
+            return 0.0;
+        }
+        let (b, r, u) = (&self.body, &self.legs[k], self.unit);
+        let p0 = s.world_pos(r.b.thigh);
+        let leg = (s.world_pos(r.b.shin) - p0).length() + (s.world_pos(r.b.foot) - s.world_pos(r.b.shin)).length();
+        let yaw = Quat::from_rotation_y(deg(f.yaw));
+        let reach = |roll: f32| {
+            let pivot = Vec3::Z * b.ball;
+            (f.pos * u + yaw * ((pivot + Quat::from_rotation_x(deg(roll)) * (Vec3::Y * b.ankle - pivot)) * u) - p0).length() / leg
+        };
+        const EASY: f32 = 0.991;
+        const GIVES: f32 = 0.007;
+        let is = reach(f.roll);
+        if is <= EASY {
+            return 0.0;
+        }
+        // (Up to where the ankle is nearest to the hip: beyond it, or with the hips on the heel's side, more brings the leg nothing.)
+        let hip = yaw.inverse() * (p0 / u - f.pos) - Vec3::Z * b.ball;
+        let nearest = hip.z.atan2(hip.y).to_degrees() + b.ball.atan2(b.ankle).to_degrees() - f.roll;
+        let want = EASY + GIVES * (1.0 - (-(is - EASY) / GIVES).exp());
+        let most = nearest.min(62.0 - f.roll).max(0.0);
+        // (The nearer that is to all a heel can do, the slower it goes on: it never gets there with a jerk.)
+        let least = reach(f.roll + most);
+        let want = least + 0.5 * (want - least + ((want - least).powi(2) + 0.012 * 0.012).sqrt());
+        let (mut low, mut high) = (0.0, most);
+        for _ in 0..12 {
+            let mid = (low + high) * 0.5;
+            if reach(f.roll + mid) > want { low = mid } else { high = mid }
+        }
+        high * on_ground
+    }
+
+    /// How far the hips are too high for leg `k` to have its foot where the frame wants it with `most` of its length, hip heights.
+    pub(crate) fn too_high(&self, f: &Frame, k: usize, most: f32) -> f32 {
+        let (b, t) = (&self.body, &f.feet[k]);
+        let (hips, joint_r) = self.hips_and_joint();
+        let mut out = joint_r - hips;
+        out.x *= if k == 0 { -1.0 } else { 1.0 };
+        let hip = f.root.pos + f.root.rot() * (hips + f.pose.hips + joint(f.pose.pelvis) * out);
+        let pivot = if t.roll >= 0.0 { Vec3::Z * b.ball } else { Vec3::Z * -b.heel };
+        let ankle = t.pos + Quat::from_rotation_y(deg(t.yaw)) * (pivot + Quat::from_rotation_x(deg(t.roll)) * (Vec3::Y * b.ankle - pivot));
+        let leg = (b.thigh + b.shin) * most;
+        // (Farther than that it takes a step, and does not go down on its knees.)
+        let flat = soft_limit(((hip - ankle) * Vec3::new(1.0, 0.0, 1.0)).length(), leg * 0.62);
+        hip.y - ankle.y - (leg * leg - flat * flat).sqrt()
     }
 
     /// The leg so that its foot is where the goal says.
@@ -656,7 +847,14 @@ impl Rig {
         let p0 = s.world_pos(r.b.thigh);
         let (l1, l2) = ((s.world_pos(r.b.shin) - p0).length(), (s.world_pos(r.b.foot) - s.world_pos(r.b.shin)).length());
         let to = ankle - p0;
-        let dist = to.length().clamp((l1 - l2).abs() + 1e-3, (l1 + l2) * 0.9998);
+        // A leg that is asked to go farther than it reaches comes to its end softly, instead of locking and snapping loose. (What a foot
+        // then hangs over the ground is less than anybody sees.)
+        let (all, far) = (l1 + l2, to.length());
+        const EASY: f32 = 0.984;
+        const GIVES: f32 = 0.014;
+        let e = far / all;
+        let far = if e > EASY { all * (EASY + GIVES * (1.0 - (-(e - EASY) / GIVES).exp())) } else { far };
+        let dist = far.clamp((l1 - l2).abs() + 1e-3, all * 0.9998);
         let dir = to.normalize_or(-Vec3::Y);
         // The knee points between where the toes and where the hips look.
         let ahead = (yaw * Quat::from_rotation_y(sg * deg(f.knee_out)) * Vec3::Z) * 0.65 + (pelvis * Vec3::Z) * 0.35;

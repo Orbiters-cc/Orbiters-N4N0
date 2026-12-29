@@ -1,10 +1,11 @@
 //! The animations. Each is a pure function of time: the same moment gives the same frame, in any order.
+//! What they are written with is open ([`kit`], [`things`], [`cloth`]): others can be written outside of this crate and played by it.
 use crate::ctx::Ctx;
 use crate::frame::Frame;
 
 mod arcane_summon;
 pub(crate) mod best_friend;
-mod cloth;
+pub mod cloth;
 mod cloud_nap;
 mod eyes_on_phone;
 mod first_sip;
@@ -12,14 +13,14 @@ mod five_more_minutes;
 mod glitch_warp;
 mod headphones_on;
 pub(crate) mod hello_in_there;
-mod kit;
+pub mod kit;
 mod nose_boop;
 mod pond_angler;
 mod rainy_day;
 mod shark;
 mod snow_nose;
 mod stroll_in;
-mod things;
+pub mod things;
 mod too_cool;
 mod window_seat;
 
@@ -49,7 +50,7 @@ pub struct Still {
     pub high: f32,
 }
 /// Counted up when the animations or the light on them change so that pictures kept of them are no longer right.
-pub const STILLS: u32 = 1;
+pub const STILLS: u32 = 2;
 
 pub struct Act {
     pub id: &'static str,

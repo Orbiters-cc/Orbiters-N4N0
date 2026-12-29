@@ -6,6 +6,7 @@ const INTRO: f32 = 3.8;
 const IDLE: f32 = 12.0;
 
 pub const ACT: Act = Act { id: "pond-angler", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Nothing, still: Still { at: INTRO + 1.0, x: -0.12, low: -0.25, high: 2.15 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[Hang::line(Part::HandR)], temper: Temper::Busy, reactions: OWN };
 
 const GRIP_R: Fingers = Fingers { thumb: 0.78, index: 0.92, middle: 0.94, ring: 0.94, little: 0.94, spread: -0.18 };
 const GRIP_L: Fingers = Fingers { thumb: 0.86, index: 0.92, middle: 0.94, ring: 0.94, little: 0.94, spread: -0.16 };
@@ -213,13 +214,14 @@ fn set_hand_along_rod(f: &mut Frame, r_pos: Vec3, dir: Vec3, l_hold: f32, l_pos:
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let pool = ripple_pos();
     // Hidden at 0.00 beyond the window's tabs edge.
     let start_x = OUTSIDE;
     let end_root = mark();
     let walk_start = 0.16;
     let walk_steps = 3;
-    let gait = Gait { step: 0.42, bounce: 0.028, arms: 20.0, ..Gait::HAPPY };
+    let gait = Gait { step: 0.42, bounce: 0.028, arms: 20.0, crouch: 0.06, ..Gait::HAPPY };
     let walk_done = walk_end(walk_start, walk_steps, &gait);
 
     let path = |u: f32| -> Root {
@@ -378,6 +380,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let pool = ripple_pos();
     f.root = mark();
     f.feet = stance(ctx);
@@ -487,4 +490,86 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         .lerp(ctx.page(), sh_rest);
     toward_pointer(ctx, &mut f, default_look, 0.55);
     f
+}
+
+// Touched.
+const OWN: &[Reaction] = &[
+    Reaction::click("shushes-you", &[], Arms::Left, 2.8, shushes),
+    Reaction::click("the-line-jerks", &[], Arms::None, 2.6, jerks).with(rings),
+    Reaction::click("looks-for-the-fish", &[], Arms::None, 2.8, looks_for_it).with(rings),
+    Reaction::click("there-it-was", &[], Arms::Left, 2.9, there_it_was),
+    Reaction::pulled("holds-its-rod", &[], Arms::None, 2.4, holds_on_to_it),
+    Reaction::pulled("looks-for-the-fish", &[], Arms::None, 2.8, looks_for_it).with(rings),
+    Reaction::pulled("the-line-jerks", &[], Arms::None, 2.6, jerks).with(rings),
+];
+
+fn shushes(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.3, 0.42);
+    let b = m.ctx.body;
+    let goal = hand(m.ctx, 0, Space::Head, vec3(-0.015, 0.0, 0.18), vec3(0.12, 1.0, -0.05), vec3(0.9, 0.0, -0.3), vec3(-0.6, -0.8, 0.2));
+    let goal = Hand { pos: vec3(-0.012, b.head_up * 0.10, b.head_front + 0.05), ..goal };
+    let shh = window(t, 0.6, 1.6, 0.18);
+    // To whoever that is; then a look at the water.
+    let water = smooth((t - 1.65) / 0.2);
+    let face = Face { pucker: 0.85 * shh, squint: 0.25 * up, ..Face::default() }.brows(0.4 * shh).smile(0.35 * (1.0 - shh));
+    Does { head: 0.7, ..Does::at(m.you.lerp(ripple_pos(), water), face) }.arm(0, up, Fingers::POINT, Space::Head, goal).torso(j(5.0 * up, 0.0, 0.0)).gaze(j(4.0 * up, 0.0, 6.0 * up)).shrug(4.0 * up)
+}
+fn jerks(m: &Moment) -> Does {
+    let t = m.t;
+    let pull = track(t, &[(0.18, 0.0, Ease::Hold), (0.32, 1.0, Ease::InOut), (0.55, 0.25, Ease::InOut), (0.72, 0.9, Ease::InOut), (1.0, 0.0, Ease::InOut)]);
+    let back = window(t, 0.85, 1.75, 0.25);
+    let face = Face { wide: 0.7 * window(t, 0.2, 1.3, 0.12), jaw: 0.35 * window(t, 0.25, 1.2, 0.14), ..Face::default() }.brows(0.7 * window(t, 0.2, 1.4, 0.14)).smile(0.6 * smooth((t - 1.4) / 0.3)).ears(0.0, 0.0, 0.7);
+    let by = vec3(0.0, -0.07, 0.07) * pull + vec3(0.0, 0.05, -0.06) * back;
+    Does { head: 0.75, ..Does::at(ripple_pos().lerp(m.you, smooth((t - 1.85) / 0.25)), face) }
+        .nudge(0, by)
+        .nudge(1, by)
+        .torso(j(9.0 * pull - 9.0 * back, 0.0, 0.0))
+        .hips(0.0, -0.03 * back, 0.03 * pull - 0.045 * back)
+        .shrug(5.0 * pull)
+}
+fn rings(m: &Moment, w: f32, f: &mut Frame) {
+    f.fx.push(Fx::Emit(
+        Emitter {
+            now: m.t - 0.3,
+            at: Anchor::At(ripple_pos() + vec3(0.0, 0.02, 0.0)),
+            born: Born::Circle(0.04),
+            count: 9,
+            life: [0.3, 0.6],
+            vel: vec3(0.0, 0.8, 0.0),
+            burst: [0.1, 0.3],
+            pull: vec3(0.0, -3.5, 0.0),
+            size: [0.024, 0.018, 0.006],
+            color: [vec4(0.70, 0.98, 1.0, 0.95 * w), vec4(0.32, 0.88, 1.0, 0.65 * w), vec4(0.2, 0.7, 1.0, 0.0)],
+            dot: Dot::Bubble,
+            floor: true,
+            seed: 511,
+            ..Emitter::default()
+        },
+    ));
+}
+fn looks_for_it(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.1, 0.42);
+    let to = track(t, &[(0.6, 0.0, Ease::Hold), (0.95, -1.0, Ease::InOut), (1.25, -1.0, Ease::Hold), (1.6, 1.0, Ease::InOut)]);
+    let face = Face { squint: 0.45 * k, ..Face::default() }.brows(0.45 * k).ears(0.0, 0.0, 0.5 * k).smile(0.1);
+    Does { head: 0.85, ..Does::at(ripple_pos() + vec3(0.22 * to, 0.0, 0.0), face) }.torso(j(17.0 * k, 0.0, 3.0 * to * k)).gaze(j(5.0 * k, 0.0, 9.0 * to * k)).hips(0.0, -0.045 * k, -0.02 * k)
+}
+fn there_it_was(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.35, 0.42);
+    let jab = window(t, 0.55, 0.85, 0.13) + window(t, 0.95, 1.25, 0.13);
+    let tells = smooth((t - 1.3) / 0.22);
+    // Down at the water, twice, and then to whoever that is: did you see that?
+    let goal = hand(m.ctx, 0, Space::Chest, vec3(-0.20, -0.13 - 0.03 * jab, 0.30 + 0.03 * jab), vec3(0.05, -0.75, 0.65), vec3(0.35, -0.6, -0.7), vec3(-0.9, -0.4, -0.2));
+    let face = Face { wide: 0.5 * up, jaw: 0.22 * (jab + 0.6 * tells * up), ..Face::default() }.brows(0.8 * up).grin(0.5 * tells).smile(0.4).ears(0.0, 0.0, 0.6 * up);
+    Does { head: 0.75, ..Does::at(ripple_pos().lerp(m.you, tells), face) }.arm(0, up, Fingers::POINT, Space::Chest, goal).torso(j(6.0 * up * (1.0 - tells), -5.0 * up, 0.0)).gaze(j(0.0, 0.0, -6.0 * tells * up))
+}
+fn holds_on_to_it(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 1.8, 0.3);
+    let face = Face { squint: 0.4 * k, brow_down_l: 0.4 * k, brow_down_r: 0.4 * k, cheek_puff: 0.3 * k, ..Face::default() }.blink(blink_at(t, 1.4));
+    let by = vec3(-0.03, 0.02, -0.08) * k;
+    // Mine.
+    Does { head: 0.6, ..Does::at(m.you, face) }.nudge(0, by).nudge(1, by).torso(j(4.0 * k, 9.0 * k, 0.0)).gaze(j(3.0 * k, -7.0 * k, 0.0)).shrug(8.0 * k)
 }

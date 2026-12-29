@@ -16,6 +16,7 @@ const BOOP: f32 = 2.12;
 const HOPS: [(f32, f32, f32); 2] = [(2.62, 2.98, 1.31), (3.16, 3.54, 0.0)];
 
 pub const ACT: Act = Act { id: "nose-boop", intro_len: 4.9, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: BOOP + 0.10, x: 0.0, low: 0.55, high: 1.85 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Playful, reactions: OWN };
 
 fn mark(z: f32, turned: f32) -> Root {
     Root::at(vec3(-0.02 * turned, 0.0, z), -4.0 + (TURN + 4.0) * turned)
@@ -71,6 +72,7 @@ fn path(t: f32) -> Root {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let w = walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx, NEAR, 0.0), path);
     f.root = w.root;
     f.feet = w.feet;
@@ -214,6 +216,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark(0.0, 1.0);
     f.feet = stance(ctx, 0.0, 1.0);
     // When it can wait no longer it is up on its toes, paws before the chest, bounces twice, and folds again.
@@ -265,4 +268,117 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     let at = glances(t, IDLE, &[(0.0, you), (4.6, page(ctx)), (6.0, you)]);
     toward_pointer(ctx, &mut f, at, 0.7);
     f
+}
+
+// Touched.
+const OWN: &[Reaction] = &[
+    Reaction::click("play-bow", &[], Arms::None, 2.4, bows),
+    Reaction::click("nips-at-you", &[Spot::Head, Spot::Nose, Spot::Chest, Spot::HandL, Spot::HandR, Spot::EarL, Spot::EarR], Arms::None, 1.9, nips),
+    Reaction::click("foot-thumps", &[Spot::Head, Spot::EarL, Spot::EarR, Spot::Back, Spot::ShoulderL, Spot::ShoulderR], Arms::None, 2.6, thumps),
+    Reaction::click("after-its-tail", &[Spot::Tail, Spot::Back], Arms::None, 2.4, after_its_tail),
+    Reaction::click("barks-at-you", &[], Arms::None, 1.9, barks),
+    Reaction::pulled("gives-its-paw", &[], Arms::Any, 2.6, gives_its_paw),
+    Reaction::pulled("tugs-back", &[], Arms::None, 2.2, tugs_back),
+    Reaction::pulled("shakes-all-over", &[], Arms::None, 2.2, shakes_all_over),
+    Reaction::pulled("play-bow", &[Spot::Tail, Spot::Back, Spot::Chest], Arms::None, 2.4, bows),
+];
+
+fn wags(t: f32, k: f32) -> Tail {
+    crate::touch::own::wag(t, 1.25 * k)
+}
+fn bows(m: &Moment) -> Does {
+    let t = m.t;
+    let down = window(t, 0.10, 1.55, 0.28);
+    let hop = window(t, 1.55, 1.95, 0.16);
+    let face = Face { wide: 0.3 * down, pupils: 0.8, jaw: 0.3, ..Face::default() }.grin(0.85).brows(0.5 * down).ears(0.0, 0.0, 0.6);
+    let wiggle = (t * 16.0).sin() * down;
+    let mut d = Does::at(m.you, face)
+        .hips(0.012 * wiggle, 0.055 * down + 0.03 * hop, -0.085 * down)
+        .torso(j(27.0 * down - 8.0 * hop, 0.0, 2.0 * wiggle))
+        .gaze(j(-31.0 * down + 3.0 * hop, 0.0, 6.0 * m.side * down))
+        .tail(wags(t, 1.0));
+    d.add.pelvis.pitch += 13.0 * down;
+    d
+}
+fn nips(m: &Moment) -> Does {
+    let t = m.t;
+    let snap = |a: f32| track(t, &[(a - 0.16, 0.0, Ease::Hold), (a - 0.05, -0.35, Ease::InOut), (a + 0.09, 1.0, Ease::InOut), (a + 0.34, 0.0, Ease::InOut)]);
+    let go = snap(0.42) + snap(0.95);
+    let open = window(t, 0.26, 0.52, 0.10) + window(t, 0.79, 1.05, 0.10);
+    let face = Face { jaw: 0.75 * open, squint: 0.35 * go.max(0.0), pupils: 0.8, ..Face::default() }.grin(0.7 * (1.0 - 0.5 * open)).ears(0.35 * go.max(0.0), 0.0, 0.4);
+    Does { head: 0.85, ..Does::at(m.you, face) }
+        .torso(j(6.0 * go, 0.0, 0.0))
+        .gaze(j(-7.0 * go, 0.0, m.side * 7.0 * go))
+        .hips(0.0, 0.0, 0.03 * go)
+        .tail(wags(t, 0.9))
+}
+fn thumps(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.15, 2.05, 0.3);
+    // The foot of that side has a life of its own.
+    let beat = 0.5 - 0.5 * (t * 27.0).cos();
+    let face = Face { tongue_out: 0.35 * k, jaw: 0.22 * k, ..Face::default() }.blink(0.95 * window(t, 0.2, 1.9, 0.2)).smile(0.9).ears(0.1, 0.6 * k, 0.0);
+    let mut d = Does::at(m.you, face)
+        .gaze(j(-9.0 * k, 0.0, m.side * 17.0 * k))
+        .torso(j(0.0, 0.0, m.side * 6.0 * k))
+        .hips(-m.side * 0.02 * k, 0.0, 0.0)
+        .tail(wags(t, 0.6 * k));
+    d.toes[usize::from(m.side > 0.0)] = 15.0 * beat * k;
+    d
+}
+fn after_its_tail(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 1.75, 0.36);
+    let snap = window(t, 0.75, 1.0, 0.11) + window(t, 1.12, 1.37, 0.11);
+    let behind = m.root.point(vec3(m.side * 0.75, 0.75, -0.55));
+    let face = Face { jaw: 0.55 * snap, pupils: 0.8, wide: 0.3 * k, ..Face::default() }.grin(0.7).ears(0.0, 0.0, 0.5);
+    Does { head: 0.9, ..Does::at(m.you.lerp(behind, k), face) }
+        .torso(j(0.0, m.side * (17.0 + 5.0 * snap) * k, m.side * 5.0 * k))
+        .gaze(j(0.0, m.side * (10.0 + 8.0 * snap) * k, 0.0))
+        .tail(Tail { sway: -m.side * 26.0 * k, ..Tail::default() } + wags(t, 0.7 * (1.0 - k)))
+}
+fn barks(m: &Moment) -> Does {
+    let t = m.t;
+    let b = window(t, 0.30, 0.52, 0.09) + window(t, 0.72, 0.94, 0.09);
+    let dip = window(t, 0.05, 0.34, 0.13) + 0.6 * window(t, 0.50, 0.75, 0.12);
+    let face = Face { jaw: 0.65 * b, pupils: 0.7, ..Face::default() }.grin(0.6).brows(0.4 * b).ears(0.0, 0.0, 0.7 * b);
+    Does::at(m.you, face)
+        .hips(0.0, 0.03 * b - 0.025 * dip, 0.02 * b)
+        .torso(j(5.0 * dip - 5.0 * b, 0.0, 0.0))
+        .gaze(j(5.0 * dip - 11.0 * b, 0.0, m.side * 5.0 * smooth((t - 1.0) / 0.3)))
+        .tail(wags(t, 1.0))
+}
+fn gives_its_paw(m: &Moment) -> Does {
+    let (t, a) = (m.t, m.arm.unwrap_or(1));
+    let s = sg(a);
+    let up = window(t, 0.0, 2.15, 0.42);
+    let shake = 0.022 * ((t - 0.7) * 13.0).sin() * window(t, 0.75, 1.75, 0.2);
+    let goal = hand(m.ctx, a, Space::Chest, vec3(s * 0.12, 0.02 + shake, 0.42), vec3(-s * 0.1, 0.25, 1.0), vec3(0.0, -1.0, 0.25), vec3(s * 0.6, -1.0, 0.0));
+    let face = Face { pupils: 0.9, wide: 0.25, jaw: 0.2, ..Face::default() }.grin(0.6).brows(0.6).ears(0.0, 0.25, 0.0);
+    Does::at(m.you, face).arm(a, up, fingers(0.45), Space::Chest, goal).gaze(j(0.0, 0.0, -s * 11.0 * up)).torso(j(0.0, -s * 4.0 * up, 0.0)).tail(wags(t, 0.8))
+}
+fn tugs_back(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 1.7, 0.3);
+    let to = (t * 15.0).sin() * window(t, 0.3, 1.5, 0.25);
+    let face = Face { squint: 0.6 * k, nose_snarl: 0.25 * k, pupils: 0.7, ..Face::default() }.grin(0.95 * k).ears(0.5 * k, 0.0, 0.0);
+    Does::at(m.you, face)
+        .hips(0.0, -0.025 * k, -0.05 * k)
+        .torso(j(5.0 * k, 5.0 * to, 0.0))
+        .gaze(j(-6.0 * k, 13.0 * to, 5.0 * to))
+        .tail(wags(t, 1.1))
+}
+fn shakes_all_over(m: &Moment) -> Does {
+    let t = m.t;
+    let wave = |late: f32, a: f32, b: f32| ((t - late) * 21.0).sin() * window(t, a, b, 0.2);
+    let k = window(t, 0.1, 1.4, 0.2);
+    let face = Face { jaw: 0.15, ..Face::default() }.blink(window(t, 0.08, 1.3, 0.12)).grin(0.6 * smooth((t - 1.35) / 0.15)).ears(0.4 * k, 0.4 * k, 0.6 * smooth((t - 1.35) / 0.15));
+    // From the nose to the tail.
+    let mut d = Does::at(m.you, face)
+        .gaze(j(8.0 * k, 17.0 * wave(0.0, 0.12, 0.9), 0.0))
+        .torso(j(3.0 * k, 9.0 * wave(0.07, 0.25, 1.15), 0.0))
+        .shrug(6.0 * k)
+        .tail(Tail { sway: 40.0 * wave(0.2, 0.5, 1.55), ..Tail::default() });
+    d.add.pelvis.yaw += 5.0 * wave(0.13, 0.4, 1.3);
+    d
 }

@@ -18,6 +18,7 @@ pub mod face;
 pub mod format;
 pub mod frame;
 pub mod fx;
+pub mod gait;
 pub mod gaze;
 pub mod kept;
 pub mod light;
@@ -41,6 +42,7 @@ pub mod stage;
 mod starts_off;
 pub mod thing;
 mod thing_stage;
+pub mod touch;
 pub mod wear;
 
 pub use glam;

@@ -8,6 +8,7 @@ pub use crate::fx::*;
 pub use crate::pose::*;
 pub use crate::props::*;
 pub use crate::rig::Part;
+pub use crate::touch::own::*;
 pub use glam::{Quat, Vec3, Vec4, vec3, vec4};
 
 pub fn you(ctx: &Ctx) -> Vec3 {

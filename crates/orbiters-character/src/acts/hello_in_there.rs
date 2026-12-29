@@ -8,9 +8,9 @@ use std::sync::LazyLock;
 
 const IDLE: f32 = 16.0;
 const INTRO: f32 = 8.0;
-const GAIT: Gait = Gait { step: 0.44, arms: 13.0, ..Gait::WALK };
+const GAIT: Gait = Gait { step: 0.56, arms: 15.0, ..Gait::WALK };
 const STEPS: u32 = 4;
-const START: f32 = -0.42;
+const START: f32 = -0.86;
 const KNOCK: f32 = 1.72;
 const PEER: f32 = 2.35;
 const HAA: f32 = 3.75;
@@ -19,6 +19,7 @@ const DRAW: f32 = 4.75;
 pub(crate) const SHOWS: f32 = INTRO + 3.3;
 
 pub const ACT: Act = Act { id: "hello-in-there", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: INTRO + 8.6, x: 0.0, low: 0.92, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Playful, reactions: OWN };
 
 /// The glass, and where on it the breath goes.
 const GLASS: f32 = 0.50;
@@ -180,12 +181,13 @@ fn breathing_on(p: Pose, k: f32) -> Pose {
 }
 
 fn path(t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.1, 0.4);
-    Root { pos: vec3(0.12, 0.0, -1.5).lerp(mark().pos, k), ..mark() }
+    let k = along(t, START, STEPS, &GAIT);
+    Root { pos: vec3(0.12, 0.0, -2.15).lerp(mark().pos, k), ..mark() }
 }
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let w = walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx), path);
     f.root = w.root;
     f.feet = w.feet;
@@ -274,6 +276,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     // Breathes on the glass again and draws a heart; two soft knocks when you do not answer.
@@ -328,4 +331,102 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     knocked(&mut f, t - TAP - 0.23, knock_at(ctx));
     glass.fogged(&mut f, Ease::Out.over(t, HA, HA + 0.65) * (1.0 - smooth((t - 8.6 - late) / 3.0)), x);
     f
+}
+
+// Touched.
+const OWN: &[Reaction] = &[
+    Reaction::click("knocks-back", &[], Arms::Left, 2.4, knocks).with(rings),
+    Reaction::click("nose-on-the-glass", &[], Arms::None, 2.7, noses).with(nose_fog),
+    Reaction::click("follows-you-with-a-finger", &[], Arms::Left, 3.4, follows_you),
+    Reaction::click("its-palm-to-yours", &[], Arms::Left, 2.9, palms),
+    Reaction::pulled("wipes-the-glass", &[], Arms::Left, 2.9, wipes),
+    Reaction::pulled("looks-where-you-went", &[], Arms::Left, 3.0, peers),
+    Reaction::pulled("breathes-on-it", &[], Arms::None, 2.8, hahs).with(nose_fog),
+];
+fn knocks(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 1.85, 0.42);
+    let hit = window(t, 0.66, 0.82, 0.07) + window(t, 0.90, 1.06, 0.07) + window(t, 1.14, 1.30, 0.07);
+    let ask = smooth((t - 1.35) / 0.2);
+    let face = Face { jaw: 0.10 * hit, ..Face::default() }.smile(0.6).brows(0.7 * ask).ears(0.0, 0.0, 0.6 * ask);
+    Does { head: 0.55, ..Does::at(m.you, face) }.arm(0, up, Fingers { thumb: 0.6, ..Fingers::FIST }, Space::Stage, knuckles(m.ctx, hit)).torso(j(3.0 * up, 0.0, 0.0)).gaze(j(0.0, 0.0, 11.0 * ask))
+}
+fn rings(m: &Moment, w: f32, f: &mut Frame) {
+    if w > 0.5 {
+        for at in [0.74, 0.98, 1.22] {
+            knocked(f, m.t - at, knock_at(m.ctx));
+        }
+    }
+}
+/// Flat against it, both eyes on its own nose.
+fn noses(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 2.1, 0.4);
+    let on = window(t, 0.4, 1.85, 0.12);
+    let face = Face { nose_snarl: 0.7 * on, cheek_puff: 0.35 * on, tongue_out: 0.3 * window(t, 0.9, 1.7, 0.2), jaw: 0.1 * on, ..Face::default() }.smile(0.7).brows(0.4 * on).ears(0.0, 0.0, 0.4 * on);
+    Does { head: 0.55, cross: 0.7 * window(t, 0.7, 1.7, 0.2), ..Does::at(m.you, face) }.hips(0.0, -0.012 * k, 0.07 * k).torso(j(15.0 * k, 0.0, 0.0)).gaze(j(-12.0 * k, 0.0, m.side * 6.0 * window(t, 1.0, 1.7, 0.25))).tail(wag(t, 0.6 * k))
+}
+fn nose_fog(m: &Moment, w: f32, f: &mut Frame) {
+    let fog = Ease::Out.over(m.t, 0.55, 1.0) * (1.0 - smooth((m.t - 1.5) / 1.1)) * w;
+    let nose = m.ctx.place(f, Part::Head) + m.root.rot() * m.ctx.nose();
+    for i in 0..5u32 {
+        let a = TAU * i as f32 / 5.0;
+        let at = vec3(nose.x + 0.04 * a.cos(), nose.y - 0.03 + 0.032 * a.sin(), GLASS + 0.004);
+        f.fx.push(Fx::Sprite(Sprite { at: at.into(), size: 0.13, color: vec4(0.62, 0.70, 0.72, 0.42 * fog), add: 0.0, seed: i as f32, ..Sprite::default() }));
+    }
+}
+/// Where the way from its eyes to the pointer goes through the glass, within what a finger reaches.
+fn on_the_glass(m: &Moment) -> Vec3 {
+    let eyes = m.root.point(vec3(0.0, m.ctx.body.eyes, 0.1));
+    let to = m.you - eyes;
+    let at = eyes + to * ((GLASS - eyes.z) / to.z.max(0.3)).clamp(0.0, 1.0);
+    let mid = m.ctx.fit(Space::Stage, vec3(-0.10, 1.30, GLASS));
+    let d = at - mid;
+    vec3(mid.x + 0.13 * (d.x / 0.13).tanh(), mid.y + 0.14 * (d.y / 0.14).tanh(), GLASS)
+}
+fn follows_you(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.85, 0.42);
+    let tip = on_the_glass(m) + vec3(0.02 * (t * 0.9 * TAU).sin(), 0.02 * (t * 0.9 * TAU).cos(), 0.0) * smooth((t - 0.6) / 0.3);
+    let face = Face { squint: 0.2 * up, tongue_out: 0.25 * window(t, 0.6, 2.5, 0.2), jaw: 0.06 * up, pupils: 0.4, ..Face::default() }.smile(0.65).brows(0.4 * up).ears(0.0, 0.0, 0.5 * up);
+    Does { head: 0.75, ..Does::at(m.you, face) }.arm(0, up, Fingers::POINT, Space::Stage, finger(m.ctx, tip, 0.012)).torso(j(3.0 * up, 0.0, 0.0)).gaze(j(0.0, 0.0, -5.0 * up)).tail(wag(t, 0.7 * up))
+}
+fn palms(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.35, 0.42);
+    let sees = window(t, 0.35, 1.2, 0.18);
+    let r = palm(m.ctx, 0.05 * (1.0 - smooth((t - 0.3) / 0.25)));
+    let l = Hand { pos: r.pos * vec3(-1.0, 1.0, 1.0) + vec3(-0.02, 0.0, 0.0), fingers: r.fingers * vec3(-1.0, 1.0, 1.0), palm: r.palm * vec3(-1.0, 1.0, 1.0), elbow_out: 12.0, ..r };
+    let face = Face { wide: 0.25 * sees, ..Face::default() }.smile(0.8).brows(0.3 * up).ears(0.0, 0.25 * up, 0.0).blink(blink_at(t, 1.25));
+    Does { head: 0.55, ..Does::at(m.you.lerp(l.pos, sees), face) }.arm(0, up, Fingers { thumb: -0.1, spread: 0.55, ..fingers(-0.02) }, Space::Stage, l).torso(j(5.0 * up, 0.0, 0.0)).gaze(j(2.0 * up, 0.0, 9.0 * up)).hips(0.0, 0.0, 0.012 * up)
+}
+fn wipes(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.35, 0.42);
+    let x = (t - 0.4) * 1.25 * TAU;
+    let k = window(t, 0.4, 2.0, 0.25);
+    let r = palm(m.ctx, 0.05 * (1.0 - smooth((t - 0.3) / 0.25)));
+    let at = m.ctx.fit(Space::Stage, vec3(-0.115, 1.33, GLASS)) - Vec3::Z * 0.030 + vec3(0.055 * x.cos(), 0.055 * x.sin(), 0.0) * k;
+    let l = Hand { pos: vec3(at.x, at.y, r.pos.z), fingers: vec3(0.25 - 0.2 * x.cos() * k, 1.0, 0.06), palm: r.palm, elbow_out: 12.0, ..r };
+    let face = Face { squint: 0.3 * k, tongue_out: 0.25 * k, jaw: 0.05 * k, ..Face::default() }.smile(0.45 + 0.35 * (1.0 - k)).blink(blink_at(t, 2.05));
+    Does { head: 0.5, ..Does::at(m.you.lerp(l.pos, 0.8 * k), face) }.arm(0, up, Fingers { spread: 0.35, ..fingers(0.0) }, Space::Stage, l).torso(j(4.0 * up, 3.0 * x.cos() * k, 0.0)).gaze(j(0.0, 0.0, -5.0 * up))
+}
+/// A hand over its eyes, this way and that.
+fn peers(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.4, 0.42);
+    let to = track(t, &[(0.4, 0.0, Ease::Hold), (0.75, -1.0, Ease::InOut), (1.2, -1.0, Ease::Hold), (1.6, 1.0, Ease::InOut), (2.0, 1.0, Ease::Hold), (2.25, 0.0, Ease::InOut)]);
+    let b = m.ctx.body;
+    let goal = hand(m.ctx, 0, Space::Head, vec3(-0.10, 0.13, 0.14), vec3(0.95, 0.12, 0.25), vec3(0.05, -0.95, 0.15), vec3(-0.9, -0.55, 0.2));
+    let there = m.root.point(vec3(1.1 * to, b.eyes - 0.05, 1.6));
+    let face = Face { squint: 0.4 * up, ..Face::default() }.smile(0.35 + 0.4 * smooth((t - 2.2) / 0.2)).brows(0.3 * up).ears(0.0, 0.0, 0.6 * up);
+    Does { head: 0.8, ..Does::at(m.you.lerp(there, window(t, 0.4, 2.2, 0.2)), face) }.arm(0, up, Fingers { thumb: 0.1, ..fingers(0.08) }, Space::Head, goal).torso(j(7.0 * up, 6.0 * to, 0.0)).hips(0.0, 0.0, 0.02 * up)
+}
+fn hahs(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 1.5, 0.35);
+    let ha = window(t, 0.45, 1.2, 0.14);
+    let sees = window(t, 1.3, 2.4, 0.25);
+    let face = Face { jaw: 0.7 * ha, say_aa: 0.4 * ha, ..Face::default() }.smile(0.8 * sees).brows(0.4 * sees).blink(blink_at(t, 1.35));
+    Does { head: 0.5, ..Does::at(m.you, face) }.hips(0.0, -0.012 * k, 0.06 * k).torso(j(14.0 * k, 0.0, 0.0)).gaze(j(-8.0 * k, 0.0, 10.0 * sees)).tail(wag(t, 0.5 * sees))
 }

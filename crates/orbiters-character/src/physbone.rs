@@ -160,6 +160,19 @@ impl PhysBoneChain {
     pub fn grab(&mut self, target: Option<(usize, Vec3)>) {
         self.grab = target.filter(|(_, p)| self.grabbable() && p.is_finite());
     }
+    /// The whole space moved by `by`, metres: nothing of the motion changes.
+    pub fn carry(&mut self, by: Vec3) {
+        for l in &mut self.links {
+            l.tip += by;
+            l.base.p += by;
+        }
+        for p in [&mut self.tick_anchor.p, &mut self.tick_origin, &mut self.anchor.p, &mut self.origin] {
+            *p += by;
+        }
+        if let Some((_, at)) = &mut self.grab {
+            *at += by;
+        }
+    }
     /// Input is the animated pose, freshly evaluated before each call.
     pub fn step(&mut self, sk: &mut Skeleton, dt: f32) {
         let s = &self.settings;

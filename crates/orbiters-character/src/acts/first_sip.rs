@@ -3,29 +3,16 @@ use super::kit::*;
 
 const IDLE: f32 = 15.0;
 const INTRO: f32 = 7.2;
-const GAIT: Gait = Gait {
-    step: 0.5,
-    lift: 0.028,
-    low: 0.03,
-    bounce: 0.008,
-    sway: 0.03,
-    twist: 4.0,
-    drop: 2.0,
-    arms: 0.0,
-    lean: 5.0,
-    heel: 16.0,
-    toes: 3.0,
-    width: 0.85,
-    air: 0.7,
-};
-const STEPS: u32 = 5;
-const START: f32 = -0.35;
+const GAIT: Gait = Gait { step: 0.68, lift: 0.03, arms: 0.0, lean: 4.0, heel: 46.0, toes: 17.0, width: 0.65, ..Gait::STROLL };
+const STEPS: u32 = 4;
+const START: f32 = -0.62;
 /// The sip that hurts; the one that does not.
 const OW: f32 = 3.12;
 const BLOW: f32 = 4.55;
 const SIP: f32 = 5.55;
 
 pub const ACT: Act = Act { id: "first-sip", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.95, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: OWN };
 
 fn mark() -> Root {
     Root::at(vec3(0.015, 0.0, 0.0), -10.0)
@@ -128,8 +115,8 @@ fn steam(f: &mut Frame, now: f32, period: f32, m: Place, k: f32, blown: f32) {
 }
 
 fn path(t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.1, 0.7);
-    Root { pos: vec3(0.10, 0.0, -1.15).lerp(mark().pos, k), yaw: 6.0 - 16.0 * smooth(k), ..mark() }
+    let k = along(t, START, STEPS, &GAIT);
+    Root { pos: vec3(0.12, 0.0, -1.78).lerp(mark().pos, k), yaw: 6.0 - 16.0 * smooth(k), ..mark() }
 }
 fn mug_at(ctx: &Ctx, t: f32) -> Place {
     places(
@@ -152,6 +139,7 @@ fn mug_at(ctx: &Ctx, t: f32) -> Place {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let w = walk(ctx, t, START, STEPS, false, &GAIT, stance(ctx), path);
     f.root = w.root;
     f.feet = w.feet;
@@ -245,6 +233,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     let blow = |t: f32| window(t, 3.7, 4.75, 0.16);
@@ -297,4 +286,102 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.props = worn(m.put(mug()), Part::UpperChest);
     steam(&mut f, t, IDLE, m, 1.0 + 0.6 * sigh(t), blow(t));
     f
+}
+
+// Touched.
+const OWN: &[Reaction] = &[
+    Reaction::click("saves-its-drink", &[], Arms::None, 2.6, saves).with(slops),
+    Reaction::click("hides-behind-its-mug", &[], Arms::Busy, 3.0, hides),
+    Reaction::click("sips-at-you", &[], Arms::Busy, 3.2, sips),
+    Reaction::click("holds-it-closer", &[], Arms::None, 2.4, hugs),
+    Reaction::pulled("saves-its-drink", &[], Arms::None, 2.6, saves).with(slops),
+    Reaction::pulled("counts-what-is-left", &[], Arms::Busy, 2.9, counts),
+    Reaction::pulled("blows-on-it", &[], Arms::Busy, 2.8, cools),
+];
+
+/// Both hands and the mug at a place of its own.
+fn with_mug(d: Does, m: &Moment, at: Place, share: f32) -> Does {
+    let [l, r] = paws(m.ctx, at);
+    d.arm(0, share, ROUND, Space::Chest, l).arm(1, share, ROUND, Space::Chest, r)
+}
+fn saves(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 1.35, 0.2);
+    // It swings to one side, to the other, and stands.
+    let swing = (t * 8.6).sin() * (1.0 - smooth(t / 1.4)) * smooth(t / 0.15);
+    let phew = window(t, 1.35, 2.4, 0.25);
+    let cup = (m.palms[0] + m.palms[1]) * 0.5;
+    let face = Face { wide: 0.8 * k, jaw: 0.3 * k, sad: 0.2 * phew, pucker: 0.6 * phew, ..Face::default() }.brows(0.8 * k).blink(0.9 * window(t, 1.4, 1.9, 0.15)).smile(0.6 * phew);
+    let by = vec3(0.065 * swing * -m.side, 0.045 * k, 0.05 * k);
+    Does { head: 0.7, ..Does::at(m.you.lerp(cup, 1.0 - smooth((t - 1.75) / 0.2)), face) }
+        .nudge(0, by)
+        .nudge(1, by)
+        .torso(j(6.0 * k - 3.0 * phew, 0.0, 6.0 * swing * m.side))
+        .hips(-0.02 * swing * m.side, -0.022 * k, 0.0)
+        .shrug(7.0 * k - 4.0 * phew)
+}
+fn slops(m: &Moment, w: f32, f: &mut Frame) {
+    let at = (m.palms[0] + m.palms[1]) * 0.5 + vec3(0.0, 0.07, 0.0);
+    f.fx.push(
+        Fx::Emit(Emitter {
+            now: m.t - 0.14,
+            at: Anchor::At(at),
+            born: Born::Circle(0.03),
+            count: 5,
+            life: [0.45, 0.7],
+            vel: vec3(-0.22 * m.side, 0.85, 0.12),
+            burst: [0.05, 0.2],
+            pull: vec3(0.0, -3.4, 0.0),
+            size: [0.016, 0.014, 0.010],
+            color: [vec4(0.42, 0.24, 0.12, 0.95), vec4(0.42, 0.24, 0.12, 0.9), vec4(0.42, 0.24, 0.12, 0.0)],
+            add: 0.0,
+            dot: Dot::Soft,
+            seed: 411,
+            ..Emitter::default()
+        })
+        .faded(w),
+    );
+}
+fn hides(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.45, 0.42);
+    let peeps = window(t, 1.05, 2.2, 0.2);
+    let face = Face { blink_l: 0.2 * up, blink_r: 0.2 * up, wide: 0.35 * peeps, ..Face::default() }.brows(0.75 * peeps).smile(0.5).ears(0.0, 0.6 * up * (1.0 - peeps), 0.4 * peeps);
+    let at = below_mouth(m.ctx).to(at_mouth(m.ctx, 0.0), 0.75);
+    with_mug(Does { head: 0.7, ..Does::at(m.you, face) }, m, at, up).gaze(j(9.0 * up, 0.0, m.side * 5.0 * peeps)).shrug(11.0 * up).torso(j(3.0 * up, 0.0, 0.0))
+}
+fn sips(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.35, 0.45);
+    let sip = window(t, 0.65, 1.75, 0.3);
+    let ah = window(t, 2.2, 3.1, 0.22);
+    // The whole time it looks at whoever that was.
+    let face = Face { pucker: 0.6 * sip, brow_up_l: 0.8 * sip, jaw: 0.14 * ah, ..Face::default() }.blink(0.35 * up).blink(0.9 * window(t, 2.25, 2.75, 0.14)).smile(0.75 * ah);
+    let at = below_mouth(m.ctx).to(at_mouth(m.ctx, 20.0 + 9.0 * sip), smooth(sip * 1.4));
+    with_mug(Does { head: 0.55, ..Does::at(m.you, face) }, m, at, up).gaze(j(-4.0 * sip, 0.0, 0.0)).shrug(3.0 * up + 4.0 * window(t, 2.1, 2.6, 0.2) - 3.0 * ah)
+}
+fn hugs(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 1.95, 0.34);
+    let face = Face { cheek_puff: 0.35 * k, squint: 0.4 * k, ..Face::default() }.smile(0.1).ears(0.45 * k, 0.0, 0.0).blink(blink_at(t, 1.2));
+    let by = vec3(-m.side * 0.05, 0.035, -0.05) * k;
+    // Turned away with it, the eyes stay.
+    Does { head: 0.55, ..Does::at(m.you, face) }.nudge(0, by).nudge(1, by).torso(j(5.0 * k, -m.side * 17.0 * k, 0.0)).gaze(j(2.0 * k, m.side * 6.0 * k, m.side * 4.0 * k)).shrug(9.0 * k)
+}
+fn counts(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.0, 0.42);
+    let sad = window(t, 0.95, 2.7, 0.25);
+    let cup = (m.palms[0] + m.palms[1]) * 0.5;
+    let up = smooth((t - 1.75) / 0.25);
+    let face = Face { sad: 0.75 * sad, pucker: 0.35 * sad, squint: 0.3 * k * (1.0 - sad), ..Face::default() }.brows(0.4 * sad).ears(0.0, 0.7 * sad, 0.0);
+    let at = rest(m.ctx).to(below_mouth(m.ctx), 0.45);
+    with_mug(Does { head: 0.75, ..Does::at(cup.lerp(m.you, up), face) }, m, at, k).gaze(j(8.0 * k, 0.0, m.side * 7.0 * k)).torso(j(3.0 * k, 0.0, 0.0)).shrug(-3.0 * sad)
+}
+fn cools(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 2.2, 0.45);
+    let blow = window(t, 0.7, 1.75, 0.16);
+    let face = Face { pucker: 0.95 * blow, cheek_puff: 0.55 * blow, ..Face::default() }.blink(0.45 * k).smile(0.7 * smooth((t - 1.9) / 0.2));
+    with_mug(Does { head: 0.6, ..Does::at(m.you.lerp((m.palms[0] + m.palms[1]) * 0.5, k), face) }, m, below_mouth(m.ctx), k).gaze(j(3.0 * k, 0.0, 0.0)).shrug(6.0 * window(t, 0.35, 0.8, 0.15) - 2.0 * blow)
 }

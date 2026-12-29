@@ -107,6 +107,36 @@ pub enum Space {
     Head,
 }
 
+/// What holds the body, when a hand comes and it reacts: that stays where it is. Hands it props itself up on are found by
+/// themselves (their goal is on the stage and there is nothing in them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Upheld {
+    /// Its feet, if they stand; if they do not, whatever it sits, lies or rides on, as [`Upheld::Sits`].
+    #[default]
+    Feet,
+    /// Its feet and a shoulder, 0 the left one, 1 the right one, against something upright (a card, the page's edge).
+    Leans(usize),
+    /// What is under its hips: a seat, the ground, a cloud.
+    Sits,
+    /// Its hands, from above.
+    Hangs,
+}
+
+/// One more goal for a hand (0 left, 1 right).
+#[derive(Clone, Copy, Debug)]
+pub struct Over {
+    pub hand: usize,
+    /// 0 not at all, 1 all the way.
+    pub hold: f32,
+    pub goal: Reach,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Reach {
+    To(Space, Hand),
+    /// An arm by its angles; its fingers are left as they are.
+    Like(crate::pose::Arm),
+}
+
 linear! {
     /// Eyes and head following a point.
     pub struct Look {
@@ -252,6 +282,12 @@ pub struct Frame {
     pub feet: [Foot; 2],
     pub hands: [Hand; 2],
     pub hand_space: [Space; 2],
+    /// What of it goes with the body when somebody touches it, and what it does about that.
+    pub touched: crate::touch::Touched,
+    /// What holds the body at this moment: a touch keeps to that.
+    pub held: Upheld,
+    /// Goals that come after those, each from where the one before it left the hand: a touch's ([`crate::touch`]).
+    pub over: Vec<Over>,
     pub camera: Camera,
     pub light: OwnLight,
     pub skin: Skin,
@@ -275,6 +311,9 @@ impl Frame {
             feet: ctx.stand(&Root::default()),
             hands: [Hand::default(); 2],
             hand_space: [Space::Hips; 2],
+            touched: crate::touch::Touched::PLAIN,
+            held: Upheld::Feet,
+            over: vec![],
             camera: Camera::default(),
             light: OwnLight::default(),
             skin: Skin::default(),
@@ -339,6 +378,9 @@ impl Frame {
             feet: self.feet.mix(o.feet, t),
             hands: self.hands.mix(o.hands, t),
             hand_space: if t < 0.5 { self.hand_space } else { o.hand_space },
+            touched: if t < 0.5 { self.touched } else { o.touched },
+            held: if t < 0.5 { self.held } else { o.held },
+            over: if t < 0.5 { self.over } else { o.over },
             camera: self.camera.mix(o.camera, t),
             light: self.light.mix(o.light, t),
             skin: self.skin.mix(o.skin, t),

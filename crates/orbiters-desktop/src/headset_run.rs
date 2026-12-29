@@ -10,12 +10,12 @@ use crate::controller::Controller;
 use crate::ipc::Endpoint;
 use crate::overlay::{headset, tab, EXIT_STEAMVR_GONE};
 use crate::service::Service;
-use crate::space::compose;
+use crate::overlay::floating::space::{compose, inverse, vrchat_touch_laser};
 use anyhow::Context as _;
 use orbiters_core::launcher::{Game, LaunchMode};
 use orbiters_core::mac_vr::{Lobby, Stage, VrRun};
 use orbiters_openvr::headset::file::{self, Frame, Place, Quad, Sample};
-use orbiters_openvr::headset::stand_in::Host;
+use orbiters_openvr::headset::{raw_in_grip, stand_in::Host};
 use orbiters_openvr::Matrix34;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -146,6 +146,12 @@ fn place_of(label: &str, snap: &crate::state::Snapshot) -> anyhow::Result<[f32; 
     Ok([at.center().x / tab::SIZE.x, at.center().y / tab::SIZE.y])
 }
 
+/// How the right hand is held for its laser to be `laser`: the overlay takes a Touch controller's from the controller's own pose, as VRChat does.
+fn held_for(laser: &Place) -> Place {
+    let raw = compose(&laser.matrix(), &inverse(&vrchat_touch_laser(&Matrix34::IDENTITY)));
+    Place::of(&compose(&raw, &inverse(&raw_in_grip(1)))).0
+}
+
 /// Right before the middle of `quad`, and pointing at it.
 fn before(quad: &Quad, left: &Place) -> Option<Place> {
     let own = quad.pose.matrix();
@@ -199,7 +205,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_millis(300));
         let log = std::fs::read_to_string(folder.join("local/logs/vr-test.log")).unwrap_or_default();
         let lines: Vec<&str> = log.lines().collect();
-        eprintln!("the overlay's log, its end:\n{}", lines[lines.len().saturating_sub(40)..].join("\n"));
+        println!("the overlay's log, its end:\n{}", lines[lines.len().saturating_sub(40)..].join("\n"));
     }
     done
 }
@@ -248,14 +254,27 @@ fn steps(run: &mut Run, ctl: &crate::controller::Shared, options: [f32; 2], out:
     run.tap(0, file::SECONDARY);
     run.until("Y brought the tiles around the Quick Menu", SOON, |_, quads| shown(quads, false).count() > up)?;
     run.rest(Duration::from_millis(1500));
-    let quads = run.frame();
-    let largest = shown(&quads, false).filter_map(|(at, q)| Some((q.width_m * q.height_m, at, before(q, &run.grips[0])?))).max_by(|a, b| a.0.total_cmp(&b.0));
-    let (_, tile, aim) = largest.context("no tile to point at")?;
-    run.aims[1] = aim;
-    run.until(&format!("the right hand points at quad {tile}: its trigger is kept from the game, the left one's is not"), SOON, |run, _| {
-        run.host.taken().map(|kept| kept & 1 << file::TRIGGER != 0) == [false, true]
-    })?;
-    run.aims[1] = run.grips[1];
+    let rests = run.grips[1];
+    let tiles: Vec<Place> = shown(&run.frame(), false).filter_map(|(_, q)| before(q, &run.grips[0])).collect();
+    let mut kept = 0;
+    for laser in &tiles {
+        (run.aims[1], run.grips[1]) = (*laser, held_for(laser));
+        let began = Instant::now();
+        let mut takes = [false; 2];
+        while takes == [false; 2] && began.elapsed() < Duration::from_millis(600) {
+            run.frame();
+            takes = run.host.taken().map(|kept| kept & 1 << file::TRIGGER != 0);
+            std::thread::sleep(STEP);
+        }
+        anyhow::ensure!(!takes[0], "the left hand's trigger is kept from the game while the right one points");
+        kept += usize::from(takes[1]);
+        (run.aims[1], run.grips[1]) = (rests, rests);
+        run.rest(Duration::from_millis(150));
+    }
+    println!("{:5.1} s  the right hand's laser on {} parts in turn: its trigger was kept from the game on {kept}", run.began.elapsed().as_secs_f32(), tiles.len());
+    // (The caption is only read.)
+    anyhow::ensure!(kept > 0 && kept + 1 >= tiles.len(), "a tile does not take the laser's trigger");
+    (run.aims[1], run.grips[1]) = (rests, rests);
     run.until("it points away: the game has it back", SOON, |run, _| run.host.taken()[1] & 1 << file::TRIGGER == 0)?;
     run.tap(0, file::SECONDARY);
     run.until("Y again: the tiles are gone", SOON, |_, quads| shown(quads, false).count() <= up)?;

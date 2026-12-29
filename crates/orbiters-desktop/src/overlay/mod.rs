@@ -1795,7 +1795,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut presenter = Presenter::new(&steamvr);
     // What of the dashboard tab's picture SteamVR has taken: its laser's events are taken only while its picture is current.
     let mut tab_presented = crate::overlay::presented::Presented::default();
-    if let Some(icon) = thumbnail() {
+    // (The bar it stands in is SteamVR's.)
+    if let Some(icon) = steamvr_itself.then(thumbnail).flatten() {
         presenter.show(&overlay, thumb, &icon, 128, 128);
     }
     let mut bindings = actions::BindingWatch::default();

@@ -2292,7 +2292,7 @@ fn play_in_vr_goes_through_the_engine_s_headset_and_a_desktop_start_after_it_is_
     look();
     let l = c.view().launcher.clone();
     assert_eq!((l.game.clone(), l.vr.run.and_then(|r| r.fps), l.vr.waits), (Game::Running(LaunchMode::Vr), Some(36.0), false));
-    assert_eq!(asked(), "steam play 438100 --render-percent 100 --no-saved-arguments --vr -- -screen-fullscreen 0 -screen-width 100 -screen-height 100 --profile=2");
+    assert_eq!(asked(), "steam play 438100 --render-percent 50 --no-saved-arguments --vr -- -screen-fullscreen 0 -screen-width 100 -screen-height 100 --profile=2");
     assert!(l.desktop_game.and_then(|pid| machine.home_session(pid)).is_some());
     let gone = |n: u32| {
         std::fs::write(root.join(format!("stop-5e551011-0000-4000-8000-00000000000{n}")), "").unwrap();
@@ -2633,16 +2633,20 @@ fn home_repairs_before_play_and_asks_the_repaired_engine_for_both_features() {
     let notice = std::thread::scope(|scope| {
         let first = scope.spawn(press);
         eventually(|| controller.view().launcher.engine_trouble.as_ref().is_some_and(|trouble| trouble.repairing && trouble.percent == Some(50)));
-        assert_eq!(press(), Notice::Error(tr("It is being repaired already.").into()));
-        assert!(!asked().contains("steam play"));
+        // Another start waits for that repair, asks for none of its own and is ready with it.
+        let second = scope.spawn(|| machine.make_ready(&|_| {}, &|_| {}, &AtomicBool::new(false)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!second.is_finished() && !asked().contains("steam play"));
         std::fs::remove_file(pause).unwrap();
+        assert!(second.join().unwrap().is_ok_and(|status| status.is_some_and(|status| status.options.len() == 2)));
         first.join().unwrap()
     });
     assert!(matches!(notice, Notice::Sent { .. }), "{notice:?}");
     eventually(|| machine.play.attached().is_none());
     assert!(controller.view().launcher.engine_trouble.is_none());
     let commands = asked();
-    assert!(commands.starts_with("status\nengine repair\nstatus\nsteam play"), "{commands}");
+    assert!(commands.starts_with("status\nengine repair\nstatus\n"), "{commands}");
+    assert_eq!(commands.matches("engine repair").count(), 1, "{commands}");
     let starts: Vec<_> = commands.lines().filter(|line| line.starts_with("steam play")).collect();
     assert_eq!(starts.len(), 1);
     assert!(starts[0].contains("--free-pointer --shared-textures"), "{commands}");

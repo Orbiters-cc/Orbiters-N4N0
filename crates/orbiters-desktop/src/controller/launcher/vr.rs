@@ -9,8 +9,9 @@ use orbiters_core::mac_vr::{self, PairCode, PairState, Pairing, VrJob};
 /// How long an answer about the invitation holds, and how soon it is asked again without one.
 const INVITED_FOR: Duration = Duration::from_secs(3 * 60 * 60);
 const INVITED_AGAIN: Duration = Duration::from_secs(5 * 60);
-/// How soon a newer release of the program is looked for again, while the guide is open.
+/// How soon a newer release of the program is looked for again, and how soon after nobody answered.
 const NEWER_AGAIN: Duration = Duration::from_secs(10 * 60);
+const NEWER_AFTER_NONE: Duration = Duration::from_secs(30);
 
 /// Where the invitation's address is remembered, as its file said it.
 fn invitation_file() -> std::path::PathBuf {
@@ -50,8 +51,34 @@ impl Controller {
         }
     }
 
-    /// Gets a newer release of the program, when there is one: a little after the start, and as Play in VR is pressed. Its folder is watched, so what it can do shows at once.
+    /// Looks for a newer release of the program at once and for as long as N4N0 runs, so that Home shows it come and says when it is there.
+    pub(super) fn launcher_watch_newer_engine(self: &Shared) {
+        // (No test asks the network.)
+        if cfg!(test) || self.launcher_machine_now().as_mac().is_none() {
+            return;
+        }
+        self.publish_machine(|m| m.vr.engine_asked = true);
+        let weak = Arc::downgrade(self);
+        orbiters_core::threads::start("obelisk-update", move || loop {
+            let Some(ctl) = weak.upgrade() else { return };
+            ctl.launcher_get_newer_engine();
+            let again = ctl.launcher.locked().newer_engine.map_or(NEWER_AGAIN, |again| again.saturating_duration_since(Instant::now()));
+            drop(ctl);
+            std::thread::sleep(again.max(NEWER_AFTER_NONE));
+        });
+    }
+
+    /// The same as Play in VR is pressed, unless that was a moment ago.
     pub(super) fn launcher_newer_engine(self: &Shared) {
+        if cfg!(test) || self.launcher.locked().newer_engine.is_some_and(|again| Instant::now() < again) {
+            return;
+        }
+        let ctl = self.clone();
+        orbiters_core::threads::start("obelisk-update-now", move || ctl.launcher_get_newer_engine());
+    }
+
+    /// Gets a newer release when there is one, then the parts for the headset it wants. Its folder is watched, so what it can do shows at once.
+    fn launcher_get_newer_engine(self: &Shared) {
         let Some(tools) = self.launcher_machine_now().as_mac().map(|mac| mac.tools().to_path_buf()) else { return };
         {
             let mut launcher = self.launcher.locked();
@@ -60,29 +87,67 @@ impl Controller {
             }
             launcher.newer_engine = Some(Instant::now() + NEWER_AGAIN);
         }
-        // (No test asks the network.)
-        if cfg!(test) {
-            return;
+        let got = super::super::obelisk_cli::update(&tools, &AtomicBool::new(false), &|step| {
+            let percent = match step {
+                EngineSetup::Downloading { percent } => percent,
+                _ => 100,
+            };
+            self.publish_machine(|m| (m.vr.engine, m.vr.engine_asked) = (Some(percent), false));
+        });
+        if got.is_ok() {
+            self.launcher.locked().newer_engine_failed = 0;
         }
-        let ctl = self.clone();
-        orbiters_core::threads::start("obelisk-update", move || {
-            super::super::obelisk_cli::update(&tools, &AtomicBool::new(false), &|step| {
-                let percent = match step {
-                    EngineSetup::Downloading { percent } => percent,
-                    _ => 100,
-                };
-                ctl.publish_machine(|m| m.vr.engine = Some(percent));
-            });
-            if ctl.view().launcher.vr.engine.is_some() {
+        match got {
+            Ok(Some(version)) => {
+                let number = |i: usize| version.split('.').nth(i).and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+                log_info!("the engine {major}.{minor}.{patch} was got", major = number(0), minor = number(1), patch = number(2)); // i18n: not shown (the log)
                 // What the new one can do is known before the guide goes on.
-                let machine = ctl.launcher_machine_now();
+                let machine = self.launcher_machine_now();
                 if let Some(mac) = machine.as_mac() {
                     *mac.host_options.locked() = None;
                 }
-                ctl.launcher_game(machine.as_ref());
-                ctl.publish_machine(|m| m.vr.engine = None);
+                self.launcher_game(machine.as_ref());
+                self.launcher.locked().vr_parts_due = true;
+                self.launcher_get_vr_parts();
+                self.publish_machine(|m| m.vr.engine_new = Some(version));
             }
-        });
+            Ok(None) => self.launcher_get_vr_parts(),
+            Err(()) => {
+                let mut launcher = self.launcher.locked();
+                launcher.newer_engine = Some(Instant::now() + (NEWER_AFTER_NONE * (1 << launcher.newer_engine_failed.min(5))).min(NEWER_AGAIN));
+                launcher.newer_engine_failed += 1;
+            }
+        }
+        // What the headset lacks is known before Play in VR is pressed, so that the press only starts VRChat.
+        if self.launcher_mac_vr() && self.view().launcher.vr.status.is_none() {
+            let program = self.launcher_machine_now().as_mac().and_then(MacMachine::program);
+            if let Some(program) = program {
+                self.launcher_looked_vr(&program);
+            }
+        }
+        self.publish_machine(|m| (m.vr.engine, m.vr.engine_asked) = (None, false));
+    }
+
+    /// The headset's parts that belong to a release just got, where VR is used already: without a press, and never under a game or a job of the person's.
+    pub(super) fn launcher_get_vr_parts(self: &Shared) {
+        if !self.launcher.locked().vr_parts_due || !self.launcher_mac_vr() {
+            return;
+        }
+        let machine = self.launcher_machine_now();
+        let Some(program) = machine.as_mac().and_then(MacMachine::program) else { return };
+        let (free, link) = {
+            let view = self.view();
+            (view.launcher.vr.job.is_none() && matches!(view.launcher.game, Game::NotRunning), view.settings.launch.mac_vr_link.unwrap_or_default())
+        };
+        if !free {
+            return;
+        }
+        self.launcher_looked_vr(&program);
+        let status = self.view().launcher.vr.status.clone().unwrap_or_default();
+        self.launcher.locked().vr_parts_due = false;
+        if status.pack.installed && status.pack.update {
+            self.launcher_vr_job(VrJob::install(link));
+        }
     }
 
     /// Where the headset's app is got from, for a Mac whose VR is on and whose engine knows Wi-Fi: what an earlier run was told at once, then our releases page's word

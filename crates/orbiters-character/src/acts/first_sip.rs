@@ -3,26 +3,9 @@ use super::kit::*;
 
 const IDLE: f32 = 15.0;
 const INTRO: f32 = 7.2;
-const GAIT: Gait = Gait {
-    step: 0.5,
-    lift: 0.028,
-    low: 0.03,
-    bounce: 0.008,
-    sway: 0.03,
-    twist: 4.0,
-    drop: 2.0,
-    arms: 0.0,
-    lean: 5.0,
-    heel: 16.0,
-    toes: 3.0,
-    width: 0.85,
-    air: 0.7,
-    vary: 1.0,
-    crouch: 0.0,
-    droop: 0.0,
-};
-const STEPS: u32 = 5;
-const START: f32 = -0.35;
+const GAIT: Gait = Gait { step: 0.68, lift: 0.03, arms: 0.0, lean: 4.0, heel: 46.0, toes: 17.0, width: 0.65, ..Gait::STROLL };
+const STEPS: u32 = 4;
+const START: f32 = -0.62;
 /// The sip that hurts; the one that does not.
 const OW: f32 = 3.12;
 const BLOW: f32 = 4.55;
@@ -132,8 +115,8 @@ fn steam(f: &mut Frame, now: f32, period: f32, m: Place, k: f32, blown: f32) {
 }
 
 fn path(t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.1, 0.7);
-    Root { pos: vec3(0.10, 0.0, -1.15).lerp(mark().pos, k), yaw: 6.0 - 16.0 * smooth(k), ..mark() }
+    let k = along(t, START, STEPS, &GAIT);
+    Root { pos: vec3(0.12, 0.0, -1.78).lerp(mark().pos, k), yaw: 6.0 - 16.0 * smooth(k), ..mark() }
 }
 fn mug_at(ctx: &Ctx, t: f32) -> Place {
     places(

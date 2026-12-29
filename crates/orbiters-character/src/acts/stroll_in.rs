@@ -6,12 +6,12 @@ const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: 
 
 const INTRO: f32 = 3.4;
 const IDLE: f32 = 12.0;
-const GAIT: Gait = Gait { step: 0.52, ..Gait::WALK };
+const GAIT: Gait = Gait { step: 0.57, ..Gait::WALK };
 const STEPS: u32 = 5;
 /// Weight over the idle: mostly on the right leg, once onto the left and back.
 const SIDE: &[(f32, f32)] = &[(0.0, 0.9), (4.2, 0.98), (5.7, -0.5), (9.4, -0.6), (10.9, 0.86)];
 /// Before 0: it is already walking when the picture opens.
-const START: f32 = -0.95;
+const START: f32 = -1.21;
 /// The feet it ends on and keeps: the left one, free of weight, a little ahead and turned out.
 fn stance(ctx: &Ctx) -> [Foot; 2] {
     let [l, r] = ctx.feet(&mark(), 1.1, 8.0);
@@ -24,11 +24,10 @@ fn mark() -> Root {
 }
 
 fn path(t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.35, 0.9);
-    let from = vec3(-1.85, 0.0, -1.06);
-    // A slightly curved way, and the body turns to the viewer over the last steps.
-    let bow = vec3(-0.25, 0.0, 0.3) * (k * std::f32::consts::PI).sin();
-    Root { pos: from.lerp(mark().pos, k) + bow, yaw: track(t, &[(0.2, 62.0, Ease::InOut), (1.75, -9.0, Ease::Strong)]), ..Root::default() }
+    let k = along(t, START, STEPS, &GAIT);
+    // Out from beside the page, and round towards the viewer; the last turn of the body comes with the last foot.
+    let (pos, yaw) = bend(vec3(-2.16, 0.0, -1.75), vec3(-0.45, 0.0, -1.00), mark().pos, k);
+    Root { pos, yaw: yaw + (mark().yaw - yaw) * smooth((k - 0.72) / 0.28), ..Root::default() }
 }
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
@@ -183,7 +182,11 @@ fn stretches(m: &Moment) -> Does {
     let k = window(t, 0.0, 2.6, 0.45);
     let back = window(t, 0.45, 2.0, 0.5);
     let ah = window(t, 1.7, 2.7, 0.25);
-    let arm = Arm { shrug: 5.0, reach: -8.0, fwd: -20.0, side: 32.0, twist: 26.0, elbow: 84.0, forearm: 10.0, wrist: 14.0, fingers: fingers(0.25), ..Arm::default() };
+    // Its hands in the small of its back.
+    let behind = |s: f32| {
+        let side = m.ctx.body.hip_side;
+        hand(m.ctx, usize::from(s > 0.0), Space::Hips, vec3(s * side * 0.95, 0.12, -0.17), vec3(-s * 0.95, -0.16, -0.10), vec3(-s * 0.1, 0.0, 1.0), vec3(s * 0.65, -0.85, -0.50))
+    };
     let face = Face { jaw: 0.25 * back, squint: 0.2 * back, ..Face::default() }.blink(0.95 * window(t, 0.5, 1.95, 0.25)).smile(0.4 + 0.4 * ah).ears(0.2 * back, 0.3 * back, 0.0);
-    Does { head: 0.4, ..Does::at(m.you, face) }.loose(0, k, arm).loose(1, k, arm).torso(j(-15.0 * back + 2.0 * ah, 0.0, 0.0)).gaze(j(-7.0 * back, 0.0, m.side * 8.0 * back)).hips(0.0, 0.0, 0.03 * back).shrug(4.0 * back - 5.0 * ah).tail(Tail { lift: 14.0 * back, curl: 16.0 * back, ..Tail::default() })
+    Does { head: 0.4, ..Does::at(m.you, face) }.arm(0, k, fingers(0.2), Space::Hips, behind(-1.0)).arm(1, k, fingers(0.2), Space::Hips, behind(1.0)).torso(j(-15.0 * back + 2.0 * ah, 0.0, 0.0)).gaze(j(-7.0 * back, 0.0, m.side * 8.0 * back)).hips(0.0, 0.0, 0.03 * back).shrug(4.0 * back - 5.0 * ah).tail(Tail { lift: 14.0 * back, curl: 16.0 * back, ..Tail::default() })
 }

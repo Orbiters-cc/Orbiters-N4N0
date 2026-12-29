@@ -64,15 +64,18 @@ fn crossed(ctx: &Ctx, hold: f32) -> [Hand; 2] {
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
     f.touched = TOUCHED;
-    let gait = Gait { step: 0.47, width: 0.5, arms: 15.0, ..Gait::SWAGGER };
+    if t > TOUCH {
+        f.held = Upheld::Leans(0);
+    }
+    let gait = Gait { step: 0.58, arms: 15.0, ..Gait::SWAGGER };
     const STEPS: u32 = 5;
     let start = TOUCH - 0.02 - 5.0 * gait.step;
     let path = |t: f32| {
-        let k = travel(t, start, walk_end(start, STEPS, &gait), 0.6, 0.6);
-        let from = vec3(-0.7, 0.0, -1.75);
+        let k = along(t, start, STEPS, &gait);
+        let from = vec3(-1.05, 0.0, -2.64);
         Root {
             pos: from.lerp(mark().pos, k) + vec3(0.16, 0.0, 0.0) * (k * std::f32::consts::PI).sin(),
-            yaw: track(t, &[(0.3, 38.0, Ease::Hold), (1.5, 14.0, Ease::InOut)]),
+            yaw: track(t, &[(0.55, 26.0, Ease::Hold), (1.55, 14.0, Ease::InOut)]),
             ..Root::default()
         }
     };
@@ -141,6 +144,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
     f.touched = TOUCHED;
+    f.held = Upheld::Leans(0);
     f.root = mark();
     f.feet = stance(ctx);
     // It blows a tuft of hair out of its eyes; later it changes nothing but the angle of a foot.

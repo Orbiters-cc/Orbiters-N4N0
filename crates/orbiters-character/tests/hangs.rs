@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// How far a thing in a hand may leave the place it has there, and how far one that floats may once the hand has stood still a
 /// moment; on the way it trails by as much as its spring lets it. Hip heights.
-const HELD: f32 = 0.08;
+const HELD: f32 = 0.085;
 /// All but a few moments, where a hand is just coming to it or leaving it.
 const MOSTLY: f32 = 0.04;
 const FLOATS: f32 = 0.08;

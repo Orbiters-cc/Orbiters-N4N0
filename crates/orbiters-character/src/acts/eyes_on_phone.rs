@@ -3,9 +3,9 @@ use super::kit::*;
 
 const IDLE: f32 = 15.0;
 const INTRO: f32 = 6.0;
-const GAIT: Gait = Gait { step: 0.46, arms: 11.0, lean: 3.0, ..Gait::WALK };
+const GAIT: Gait = Gait { step: 0.56, arms: 12.0, ..Gait::WALK };
 const STEPS: u32 = 5;
-const START: f32 = -0.60;
+const START: f32 = -1.24;
 /// Meets the page.
 const BONK: f32 = 1.72;
 
@@ -93,9 +93,9 @@ fn reads() -> Pose {
 }
 
 fn path(ctx: &Ctx, t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.1, 0.25);
+    let k = along(t, START, STEPS, &GAIT);
     let hit = hit(ctx);
-    Root { pos: vec3(1.75, 0.0, -0.16).lerp(hit.pos, k), ..hit }
+    Root { pos: vec3(2.80, 0.0, -0.20).lerp(hit.pos, k), ..hit }
 }
 fn phone_at(ctx: &Ctx, t: f32) -> Place {
     let jolt = place(ctx.at_chest(vec3(0.12, 0.05, 0.27)), 20.0, 10.0, 14.0);

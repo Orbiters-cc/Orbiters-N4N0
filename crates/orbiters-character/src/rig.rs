@@ -782,8 +782,9 @@ impl Rig {
 
     /// How much more the heel must rise for the leg to reach a foot that stands: a knee is never pulled straight.
     fn heel_up(&self, s: &Skeleton, k: usize, f: &Foot) -> f32 {
-        let on_ground = 1.0 - crate::anim::smooth((f.pos.y - 0.004) / 0.07);
-        if on_ground <= 0.0 || f.roll < 0.0 {
+        // (On its heel it cannot; coming down from there it begins to, and not all at once.)
+        let on_ground = (1.0 - crate::anim::smooth((f.pos.y - 0.004) / 0.07)) * crate::anim::smooth(1.0 + f.roll / 8.0);
+        if on_ground <= 0.0 {
             return 0.0;
         }
         let (b, r, u) = (&self.body, &self.legs[k], self.unit);
@@ -794,8 +795,8 @@ impl Rig {
             let pivot = Vec3::Z * b.ball;
             (f.pos * u + yaw * ((pivot + Quat::from_rotation_x(deg(roll)) * (Vec3::Y * b.ankle - pivot)) * u) - p0).length() / leg
         };
-        const EASY: f32 = 0.984;
-        const GIVES: f32 = 0.013;
+        const EASY: f32 = 0.991;
+        const GIVES: f32 = 0.007;
         let is = reach(f.roll);
         if is <= EASY {
             return 0.0;
@@ -846,11 +847,14 @@ impl Rig {
         let p0 = s.world_pos(r.b.thigh);
         let (l1, l2) = ((s.world_pos(r.b.shin) - p0).length(), (s.world_pos(r.b.foot) - s.world_pos(r.b.shin)).length());
         let to = ankle - p0;
-        let far = to.length();
-        // Near the end of its reach the knee opens ever slower: on its way to straight it would snap.
-        let (easy, most) = ((l1 + l2) * 0.98, (l1 + l2) * 0.9985);
-        let far = if far > easy { easy + (most - easy) * (1.0 - (-(far - easy) / (most - easy)).exp()) } else { far };
-        let dist = far.max((l1 - l2).abs() + 1e-3);
+        // A leg that is asked to go farther than it reaches comes to its end softly, instead of locking and snapping loose. (What a foot
+        // then hangs over the ground is less than anybody sees.)
+        let (all, far) = (l1 + l2, to.length());
+        const EASY: f32 = 0.984;
+        const GIVES: f32 = 0.014;
+        let e = far / all;
+        let far = if e > EASY { all * (EASY + GIVES * (1.0 - (-(e - EASY) / GIVES).exp())) } else { far };
+        let dist = far.clamp((l1 - l2).abs() + 1e-3, all * 0.9998);
         let dir = to.normalize_or(-Vec3::Y);
         // The knee points between where the toes and where the hips look.
         let ahead = (yaw * Quat::from_rotation_y(sg * deg(f.knee_out)) * Vec3::Z) * 0.65 + (pelvis * Vec3::Z) * 0.35;

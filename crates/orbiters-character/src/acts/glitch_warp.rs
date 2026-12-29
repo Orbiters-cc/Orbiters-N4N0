@@ -487,7 +487,7 @@ fn snaps(m: &Moment) -> Does {
     let t = m.t;
     let up = window(t, 0.0, 1.95, 0.4);
     let hit = smooth((t - 0.78) / 0.07);
-    let goal = hand(m.ctx, 0, Space::Chest, vec3(-0.22, 0.16 + 0.02 * hit, 0.24), vec3(0.25, 0.9, 0.35), vec3(0.75, -0.1, -0.6), vec3(-0.8, -0.7, 0.1));
+    let goal = hand(m.ctx, 0, Space::Chest, vec3(-0.31, 0.11 + 0.02 * hit, 0.22), vec3(0.25, 0.9, 0.35), vec3(0.75, -0.1, -0.6), vec3(-0.8, -0.7, 0.1));
     let g = Fingers { thumb: 0.55, index: 0.12, middle: 0.35 + 0.5 * hit, ring: 0.75, little: 0.8, spread: 0.0 };
     let face = Face { brow_up_l: 0.7 * hit, squint: 0.25, ..Face::default() }.smile(0.3 + 0.4 * hit).blink(blink_at(t, 0.80));
     Does::at(m.you, face).arm(0, up, g, Space::Chest, goal).gaze(j(-4.0 * hit, 0.0, -7.0 * hit)).torso(j(0.0, 4.0 * up, 0.0))

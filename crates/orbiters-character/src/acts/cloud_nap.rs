@@ -409,7 +409,7 @@ fn bounces(m: &Moment) -> Does {
     let up = wobble(t, 1.7, 0.34) * k;
     let on = window(t, 0.05, 1.8, 0.25);
     let face = Face { wide: 0.6 * window(t, 0.05, 0.6, 0.12), jaw: 0.2 * on, ..Face::default() }.smile(0.8).grin(0.7 * smooth((t - 0.5) / 0.2)).ears(0.0, 0.0, 0.6 * on);
-    let mut d = Does::at(m.you, face).hips(0.0, -0.065 * up, 0.0).torso(j(-2.0 * on, 0.0, m.side * 4.0 * up)).gaze(j(3.0 * up, 0.0, m.side * 5.0 * on)).shrug(5.0 * up.abs()).tail(Tail { lift: 20.0 * up, ..wag(t, 0.5 * on) });
+    let mut d = Does::at(m.you, face).hips(0.0, -0.10 * up, 0.0).torso(j(-2.0 * on, 0.0, m.side * 4.0 * up)).gaze(j(3.0 * up, 0.0, m.side * 5.0 * on)).shrug(5.0 * up.abs()).tail(Tail { lift: 20.0 * up, ..wag(t, 0.5 * on) });
     d.add.leg_l.knee += 16.0 * up;
     d
 }
@@ -491,13 +491,13 @@ fn little_cloud(m: &Moment, w: f32, f: &mut Frame) {
             at: Anchor::On(Part::Head, nose + vec3(0.0, -0.05, 0.03)),
             born: Born::Sphere(0.015),
             secs: 0.45,
-            count: 12,
-            life: [0.7, 1.2],
+            count: 16,
+            life: [0.9, 1.5],
             vel: vec3(0.16 * m.side, 0.10, 0.22),
             random: 0.05,
             drag: 1.2,
-            size: [0.022, 0.062, 0.05],
-            color: [vec4(0.80, 0.86, 0.96, 0.0), vec4(0.76, 0.83, 0.95, 0.42), vec4(0.68, 0.78, 0.92, 0.0)],
+            size: [0.035, 0.10, 0.085],
+            color: [vec4(0.80, 0.86, 0.96, 0.0), vec4(0.80, 0.87, 0.98, 0.62), vec4(0.68, 0.78, 0.92, 0.0)],
             add: 0.1,
             dot: Dot::Smoke,
             seed: 331,

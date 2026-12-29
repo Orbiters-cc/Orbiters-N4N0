@@ -8,9 +8,9 @@ use std::sync::LazyLock;
 
 const IDLE: f32 = 16.0;
 const INTRO: f32 = 8.0;
-const GAIT: Gait = Gait { step: 0.44, arms: 13.0, ..Gait::WALK };
+const GAIT: Gait = Gait { step: 0.56, arms: 15.0, ..Gait::WALK };
 const STEPS: u32 = 4;
-const START: f32 = -0.42;
+const START: f32 = -0.86;
 const KNOCK: f32 = 1.72;
 const PEER: f32 = 2.35;
 const HAA: f32 = 3.75;
@@ -181,8 +181,8 @@ fn breathing_on(p: Pose, k: f32) -> Pose {
 }
 
 fn path(t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.1, 0.4);
-    Root { pos: vec3(0.12, 0.0, -1.5).lerp(mark().pos, k), ..mark() }
+    let k = along(t, START, STEPS, &GAIT);
+    Root { pos: vec3(0.12, 0.0, -2.15).lerp(mark().pos, k), ..mark() }
 }
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
@@ -364,7 +364,7 @@ fn noses(m: &Moment) -> Does {
     let k = window(t, 0.0, 2.1, 0.4);
     let on = window(t, 0.4, 1.85, 0.12);
     let face = Face { nose_snarl: 0.7 * on, cheek_puff: 0.35 * on, tongue_out: 0.3 * window(t, 0.9, 1.7, 0.2), jaw: 0.1 * on, ..Face::default() }.smile(0.7).brows(0.4 * on).ears(0.0, 0.0, 0.4 * on);
-    Does { head: 0.55, cross: 0.7 * window(t, 0.7, 1.7, 0.2), ..Does::at(m.you, face) }.hips(0.0, -0.008 * k, 0.03 * k).torso(j(9.0 * k, 0.0, 0.0)).gaze(j(-7.0 * k, 0.0, m.side * 6.0 * window(t, 1.0, 1.7, 0.25))).tail(wag(t, 0.6 * k))
+    Does { head: 0.55, cross: 0.7 * window(t, 0.7, 1.7, 0.2), ..Does::at(m.you, face) }.hips(0.0, -0.012 * k, 0.07 * k).torso(j(15.0 * k, 0.0, 0.0)).gaze(j(-12.0 * k, 0.0, m.side * 6.0 * window(t, 1.0, 1.7, 0.25))).tail(wag(t, 0.6 * k))
 }
 fn nose_fog(m: &Moment, w: f32, f: &mut Frame) {
     let fog = Ease::Out.over(m.t, 0.55, 1.0) * (1.0 - smooth((m.t - 1.5) / 1.1)) * w;
@@ -372,7 +372,7 @@ fn nose_fog(m: &Moment, w: f32, f: &mut Frame) {
     for i in 0..5u32 {
         let a = TAU * i as f32 / 5.0;
         let at = vec3(nose.x + 0.04 * a.cos(), nose.y - 0.03 + 0.032 * a.sin(), GLASS + 0.004);
-        f.fx.push(Fx::Sprite(Sprite { at: at.into(), size: 0.13, color: vec4(0.62, 0.70, 0.72, 0.22 * fog), add: 0.0, seed: i as f32, ..Sprite::default() }));
+        f.fx.push(Fx::Sprite(Sprite { at: at.into(), size: 0.13, color: vec4(0.62, 0.70, 0.72, 0.42 * fog), add: 0.0, seed: i as f32, ..Sprite::default() }));
     }
 }
 /// Where the way from its eyes to the pointer goes through the glass, within what a finger reaches.
@@ -428,5 +428,5 @@ fn hahs(m: &Moment) -> Does {
     let ha = window(t, 0.45, 1.2, 0.14);
     let sees = window(t, 1.3, 2.4, 0.25);
     let face = Face { jaw: 0.7 * ha, say_aa: 0.4 * ha, ..Face::default() }.smile(0.8 * sees).brows(0.4 * sees).blink(blink_at(t, 1.35));
-    Does { head: 0.5, ..Does::at(m.you, face) }.hips(0.0, -0.01 * k, 0.025 * k).torso(j(9.0 * k, 0.0, 0.0)).gaze(j(-3.0 * k, 0.0, 10.0 * sees)).tail(wag(t, 0.5 * sees))
+    Does { head: 0.5, ..Does::at(m.you, face) }.hips(0.0, -0.012 * k, 0.06 * k).torso(j(14.0 * k, 0.0, 0.0)).gaze(j(-8.0 * k, 0.0, 10.0 * sees)).tail(wag(t, 0.5 * sees))
 }

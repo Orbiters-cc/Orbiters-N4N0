@@ -22,7 +22,9 @@ struct Walk {
     /// Beside where the walker has each foot: a step that ends near its place ends in it.
     by: [(Vec3, f32); 2],
     /// The step a foot is on, where that began and ends, and how much it is one home.
-    on: [Option<(u32, (Vec3, f32), (Vec3, f32), Spring<f32>)>; 2],
+    on: [Option<(u32, (Vec3, f32, f32), (Vec3, f32, f32), Spring<f32>)>; 2],
+    /// How much each stands as it stands anywhere, and not in the animation's own stance (crossed, wide, on its toes).
+    plain: [f32; 2],
     /// The body has its share of `by` later than the feet: it is heavier.
     share: (Spring<Vec3>, Spring<f32>),
     /// Feet have weight: where each is beside its place, and how it is turned (heel, yaw).
@@ -47,6 +49,9 @@ pub struct Steps {
     push: Option<(Vec3, Push<f32>)>,
     left: Option<(Pose, f32)>,
     at: Vec3,
+    yaw: f32,
+    /// How much of it is on its own feet somewhere else, 0 to 1, and not as the animation has it.
+    own: Spring<f32>,
 }
 
 /// What the steps do to the body at this moment.
@@ -56,13 +61,15 @@ pub struct Going {
     pub off: Vec3,
     pub turn: f32,
     pub pose: Pose,
+    /// How much it stands on its own there, out of the animation's stance: 0 to 1.
+    pub own: f32,
 }
 
 const FLAT: Vec3 = Vec3::new(1.0, 0.0, 1.0);
 
 impl Steps {
     pub fn still(&self) -> bool {
-        self.walk.is_none() && self.left.is_none() && self.home() && self.body.still(1e-4) && self.turn.still(1e-2)
+        self.walk.is_none() && self.left.is_none() && self.home() && self.body.still(1e-4) && self.turn.still(1e-2) && self.own.still(1e-3)
     }
     fn home(&self) -> bool {
         self.off.iter().all(|o| o.0.length() < 1e-3 && o.1.abs() < 0.1)
@@ -70,6 +77,11 @@ impl Steps {
     /// Where it is now beside its place.
     pub fn stands(&self) -> Vec3 {
         self.at
+    }
+
+    /// How far it is turned beside the way the animation has it.
+    pub fn turns(&self) -> f32 {
+        self.yaw
     }
 
     fn begins(&mut self, ctx: &Ctx, root: &Root) -> &mut Walk {
@@ -81,6 +93,7 @@ impl Steps {
                 rest: ctx.feet(&at, 1.0, 8.0),
                 by: [(Vec3::ZERO, 0.0); 2],
                 on: [None; 2],
+                plain: [0.0; 2],
                 share: Default::default(),
                 drawn: Default::default(),
                 pose: Pose::default(),
@@ -102,8 +115,13 @@ impl Steps {
         let comes_home = self.goal == Vec3::ZERO && self.turned == 0.0;
         let (mut off, mut turn, mut pose) = (Vec3::ZERO, 0.0, Pose::default());
         let mut lands = false;
+        let mut own = 0.0;
         if let Some(w) = &mut self.walk {
             let back = w.turn.inverse();
+            // Crossed, the one in front has to go first.
+            let at = [0, 1].map(|k| back * (feet[k].pos - root.pos));
+            let crossed = w.walker.is_idle() && firm[0] && firm[1] && at[1].x - at[0].x < 0.4 * (w.rest[1].pos.x - w.rest[0].pos.x);
+            w.walker.rather = crossed.then(|| usize::from(at[1].z > at[0].z));
             if let Some((by, p)) = &mut self.push {
                 match p.step(dt) {
                     Some(share) => w.walker.pushed(*by, share),
@@ -111,25 +129,30 @@ impl Steps {
                 }
             }
             let walked = w.walker.go(ctx, dt, &Goal::to(back * self.goal).speed(speed).keeping(self.turned));
+            let mut home = [(Vec3::ZERO, 0.0); 2];
             for k in 0..2 {
                 let (is, rest) = (&walked.feet[k], &w.rest[k]);
                 let d = ((is.pos - rest.pos) * FLAT, is.yaw - rest.yaw);
                 let step = w.walker.on_its_way(k);
+                // From the animation's stance to a plain one.
+                let had = back * ((feet[k].pos - root.pos) * FLAT);
+                let plain = ((rest.pos - had) * FLAT, rest.yaw - (feet[k].yaw - root.yaw));
                 if let Some((count, to, x)) = step {
                     let by = w.by[k];
-                    let began = w.on[k].filter(|o| o.0 == count).map_or(by, |o| o.1);
+                    let began = w.on[k].filter(|o| o.0 == count).map_or((by.0, by.1, w.plain[k]), |o| o.1);
                     let miss = ((rest.pos - to.pos) * FLAT, rest.yaw - to.yaw);
                     let near = if comes_home { 1.0 - smooth(miss.0.length() / 0.055 + miss.1.abs() / 17.0 - 2.0) } else { 0.0 };
                     // (Told to go home in the middle of a step it changes its mind no faster than a leg does.)
                     let mut mind = w.on[k].filter(|o| o.0 == count).map_or(Spring { x: near, v: 0.0 }, |o| o.3);
                     mind.toward(near, 16.0, 1.0, dt);
-                    let ends = (miss.0 * mind.x, miss.1 * mind.x);
+                    let ends = (plain.0.lerp(miss.0, mind.x), plain.1 + (miss.1 - plain.1) * mind.x, 1.0 - mind.x);
                     w.on[k] = Some((count, began, ends, mind));
                     let x = smooth(x);
                     w.by[k] = (began.0.lerp(ends.0, x), began.1 + (ends.1 - began.1) * x);
+                    w.plain[k] = began.2 + (ends.2 - began.2) * x;
                     lands = true;
                 } else if let Some((_, _, ends, _)) = w.on[k].take() {
-                    w.by[k] = ends;
+                    (w.by[k], w.plain[k]) = ((ends.0, ends.1), ends.2);
                 }
                 if firm[k] || step.is_some() {
                     self.air[k] = 0.0;
@@ -138,6 +161,7 @@ impl Steps {
                     self.air[k] += dt;
                     let kept = (-dt * 9.0 * smooth(self.air[k] / 0.25)).exp();
                     w.by[k] = ((d.0 + w.by[k].0) * kept - d.0, (d.1 + w.by[k].1) * kept - d.1);
+                    w.plain[k] *= kept;
                 }
                 let [at, turned] = &mut w.drawn[k];
                 let at = at.follow(w.turn * (d.0 + w.by[k].0) + Vec3::Y * is.pos.y, 42.0, dt);
@@ -145,14 +169,18 @@ impl Steps {
                 self.off[k] = (at * FLAT, turned.y);
                 let f = &mut feet[k];
                 f.pos += at;
-                // (On a step it is a step's foot, and away from its place it no longer leans there with one crossed over on its toes.)
-                f.roll *= (1.0 - 0.85 * smooth(at.y / 0.06)) * (1.0 - 0.85 * smooth(self.at.length() / 0.16));
+                // (On a step it is a step's foot, and away from its place it no longer stands there on its toes.)
+                let stance = 1.0 - w.plain[k];
+                f.roll *= (1.0 - 0.85 * smooth(at.y / 0.06)) * stance;
+                (f.bank, f.knee_out) = (f.bank * stance, f.knee_out * stance);
+                home[k] = (w.by[k].0 - plain.0 * w.plain[k], w.by[k].1 - plain.1 * w.plain[k]);
                 f.yaw += turned.y;
                 f.roll += if turned.x > 0.0 { turned.x * (1.0 - smooth(f.roll / 40.0)) } else { turned.x };
                 f.bank += is.bank;
             }
-            w.share.0.toward((w.by[0].0 + w.by[1].0) * 0.5, 13.0, 1.0, dt);
-            w.share.1.toward((w.by[0].1 + w.by[1].1) * 0.5, 13.0, 1.0, dt);
+            w.share.0.toward((home[0].0 + home[1].0) * 0.5, 13.0, 1.0, dt);
+            own = (w.plain[0] + w.plain[1]) * 0.5;
+            w.share.1.toward((home[0].1 + home[1].1) * 0.5, 13.0, 1.0, dt);
             off = w.turn * (walked.root.pos * FLAT + w.share.0.x);
             turn = walked.root.yaw + w.share.1.x;
             pose = walked.pose;
@@ -179,6 +207,8 @@ impl Steps {
             }
         }
         self.at = off + self.body.x;
-        Going { off: self.at, turn: turn + self.turn.x, pose }
+        self.yaw = turn + self.turn.x;
+        self.own.toward(own, 11.0, 1.0, dt);
+        Going { off: self.at, turn: turn + self.turn.x, pose, own: self.own.x.clamp(0.0, 1.0) }
     }
 }

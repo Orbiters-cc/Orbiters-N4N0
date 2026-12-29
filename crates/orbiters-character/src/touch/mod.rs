@@ -18,7 +18,7 @@ pub use own::{Temper, Touched};
 
 use crate::anim::smooth;
 use crate::ctx::Ctx;
-use crate::frame::{Frame, Hand, Over, Reach, Root, Space};
+use crate::frame::{Frame, Hand, Over, Reach, Root, Space, Upheld};
 use crate::gaze::soft_limit;
 use crate::physbone::PhysBoneChain;
 use crate::pose::{Arm, Face, j};
@@ -74,11 +74,14 @@ struct Playing {
     free: [bool; 2],
     nth: u32,
     spot: Spot,
+    /// One of the animation's own, which knows what it sits on.
+    own: bool,
+    leans: bool,
 }
 impl Playing {
     fn moment<'a>(&self, ctx: &'a Ctx, stands: bool, root: Root, palms: [Vec3; 2]) -> Moment<'a> {
         let you = ctx.you().lerp(ctx.pointer, ctx.attention);
-        Moment { t: self.time, side: self.side, arm: self.arm, free: self.free, ctx, you, stands, root, palms, nth: self.nth }
+        Moment { t: self.time, side: self.side, arm: self.arm, free: self.free, ctx, you, stands, leans: self.leans, root, palms, nth: self.nth }
     }
     fn weight(&self) -> f32 {
         let own = smooth(self.time / self.what.comes) * smooth((self.what.len - self.time) / self.what.goes);
@@ -143,6 +146,21 @@ pub struct Touch {
     on_feet: Spring<f32>,
     firm: [bool; 2],
     free: [bool; 2],
+    /// What holds it up, how much of that is a seat or the like, and how much a shoulder of it leans on something (-1 left, 1
+    /// right); where that would go without being kept there.
+    rests_on: Upheld,
+    sits: Spring<f32>,
+    leans: Spring<f32>,
+    strays: Vec3,
+    kept: Vec3,
+    dt: f32,
+    /// Where a reaction walks, beside its place, stage axes.
+    goes: Vec3,
+    /// Hands it props itself up on, and whether it cannot do without them.
+    props: [Spring<f32>; 2],
+    needs: [bool; 2],
+    /// From the hips to the chest as the animation has them, its own axes.
+    slants: Vec3,
     awake: bool,
     fresh: bool,
 }
@@ -171,6 +189,12 @@ pub struct Shown {
     pub annoyed: f32,
 }
 
+/// The reaction for having had enough in a lean, before it gets up from there.
+const SULKS: &str = "sulks-on-the-wall";
+
+fn sign(k: usize) -> f32 {
+    if k == 0 { -1.0 } else { 1.0 }
+}
 /// Along the character's axes, however it lies.
 fn axes(r: &Root) -> Quat {
     r.rot() * Quat::from_rotation_x(r.pitch.to_radians()) * Quat::from_rotation_z(-r.lean.to_radians())
@@ -188,6 +212,11 @@ fn kick(part: usize) -> f32 {
 /// 0 below nothing, x far above, and no corner between.
 fn above(x: f32) -> f32 {
     0.5 * (x + (x * x + 1e-4).sqrt())
+}
+
+/// The names of the reactions any animation can have, for a look at each ([`Touch::wish`]).
+pub fn common() -> impl Iterator<Item = &'static str> {
+    REACTIONS.iter().map(|r| r.id)
 }
 
 impl Touch {
@@ -353,9 +382,13 @@ impl Touch {
         self.pull(rig, s, chains, dt);
         if self.fresh {
             self.on_feet.x = f32::from(self.stands);
+            self.leans.x = self.wall();
+            self.sits.x = f32::from(self.sits());
             self.fresh = false;
         }
         self.on_feet.toward(f32::from(self.stands), 7.0, 0.95, dt);
+        self.leans.toward(self.wall(), 7.0, 1.0, dt);
+        self.sits.toward(f32::from(self.sits()), 7.0, 1.0, dt);
         let q = axes(&f.root);
         let before = self.lack(f, rig);
         // The feet, and the ground under it.
@@ -368,6 +401,7 @@ impl Touch {
         let going = self.steps.step(ctx, &f.root, &mut f.feet, self.firm, if self.pulls() { 0.95 } else { 0.75 }, dt);
         f.root.pos += going.off;
         f.root.yaw += going.turn;
+        self.on_its_own(f, going.own);
         let left = 1.0 - smooth((going.off.length() - 0.08) / 0.2).max(smooth((going.turn.abs() - 20.0) / 40.0));
         for k in 0..2 {
             // What it leaned on stays where it is.
@@ -403,12 +437,18 @@ impl Touch {
             };
         }
         self.strained(f, q);
+        // The shoulder it leans on stays there: the rest of it turns about that.
+        let kept = self.leans.x.abs().min(1.0) * (1.0 - going.own) * (1.0 - smooth((self.strain.x.length() - 0.06) / 0.16));
+        self.kept = soft(self.strays, 0.12) * kept;
+        f.pose.hips -= f.root.rot().inverse() * self.kept;
         // A hand that is somewhere beside the body goes with it.
         let moved = f.pose - had;
         let (hips, bent) = (moved.hips, moved.pelvis + moved.spine + moved.chest + moved.upper_chest * 0.6);
         let up = (rig.body.shoulders - 1.0) * 0.6;
         let along = q * (hips + up * Vec3::new(bent.lean.to_radians().sin(), 0.0, bent.pitch.to_radians().sin()));
-        for (h, space) in f.hands.iter_mut().zip(f.hand_space) {
+        for ((h, space), prop) in f.hands.iter_mut().zip(f.hand_space).zip(&self.props) {
+            // (Not one it props itself up on.)
+            let along = along * (1.0 - prop.x.clamp(0.0, 1.0));
             match space {
                 Space::Stage => h.pos += along + going.off,
                 Space::Root => h.pos += f.root.rot().inverse() * along,
@@ -503,12 +543,29 @@ impl Touch {
     /// What the animation is about at this moment.
     fn look_at_frame(&mut self, f: &Frame, rig: &Rig) {
         self.firm = f.feet.map(|t| t.hold > 0.9 && t.pos.y < 0.012);
-        self.stands = stands(f);
+        self.stands = stands(f) && matches!(f.held, Upheld::Feet | Upheld::Leans(_));
+        self.rests_on = if f.held == Upheld::Feet && !self.stands { Upheld::Sits } else { f.held };
         // (As the animation has it: a hand that is pulled off its cup still has it.)
         let Some(plain) = &self.plain else { return };
         self.free = plain.holds.map(|h| !h);
         let floating = f.light.lamp_color.max_element() + f.props.iter().filter(|p| p.on.is_none()).count() as f32 > 0.01;
         self.minds = [Part::HandL, Part::HandR].map(|h| floating && f.touched.hangs.iter().any(|x| x.by == h));
+        // On the seat, on the ground, on the wall: with nothing in it, that is what it rests on.
+        let at = |p| plain.at(rig, p);
+        self.slants = f.root.rot().inverse() * (at(Part::UpperChest) - at(Part::Hips));
+        for k in 0..2 {
+            let there = f.hands[k].hold > 0.8 && matches!(f.hand_space[k], Space::Stage | Space::Root) && !plain.holds[k];
+            let palm = at([Part::HandL, Part::HandR][k]);
+            let rests = there
+                && match self.rests_on {
+                    Upheld::Sits => palm.y < at(Part::Hips).y + 0.12,
+                    Upheld::Leans(s) => s == k && (palm.x - at([Part::UpperArmL, Part::UpperArmR][k]).x) * sign(k) > -0.03,
+                    Upheld::Hangs => true,
+                    Upheld::Feet => false,
+                };
+            self.props[k].toward(f32::from(rests), 8.0, 1.0, self.dt);
+            self.needs[k] = rests && self.rests_on == Upheld::Hangs;
+        }
         self.turned = [0, 1].map(|k| if !self.free[k] || self.minds[k] { plain.turned(rig, f, k) } else { None });
     }
 
@@ -523,6 +580,11 @@ impl Touch {
         self.palms = [Part::HandL, Part::HandR].map(|h| rig.part(s, h).0 / rig.unit);
         let Some(plain) = &mut self.plain else { return };
         plain.hang(f, rig, s, self.lifts, dt);
+        if let Upheld::Leans(k) = self.rests_on {
+            let shoulder = [Part::UpperArmL, Part::UpperArmR][k];
+            // (Off its place it is not the lean that moves it.)
+            self.strays = (rig.part(s, shoulder).0 / rig.unit - plain.at(rig, shoulder)) * Vec3::new(1.0, 0.0, 0.5) + self.kept;
+        }
         for p in &self.playing {
             if let Some(more) = p.what.more {
                 more(&p.moment(ctx, self.stands, f.root, self.palms), p.weight(), f);
@@ -620,14 +682,18 @@ impl Touch {
             // Past its balance it goes along.
             let flat = self.pull * Vec3::new(1.0, 0.0, 1.0);
             if self.stands && flat.length() > BALANCE {
-                let to = self.steps.stands() + flat.normalize_or_zero() * (flat.length() * 0.8).min(0.30);
+                let mut to = self.steps.stands() + flat.normalize_or_zero() * (flat.length() * 0.8).min(0.30);
+                if self.wall() != 0.0 {
+                    // Not through what it leans on.
+                    to.x -= self.wall() * (to.x * self.wall()).max(0.0);
+                }
                 self.steps.goal = to.clamp_length_max(LEAD);
             }
         } else {
             self.pull = Vec3::ZERO;
             // Its place has it back when it has found its feet.
             if self.since_grip > 0.45 {
-                self.steps.goal = Vec3::ZERO;
+                self.steps.goal = self.goes;
             }
         }
         if let Some(g) = &mut self.grip {
@@ -662,9 +728,48 @@ impl Touch {
         }
     }
 
+    /// Which way what it leans on is: -1 or 1 along the stage, 0 for none.
+    fn wall(&self) -> f32 {
+        if let Upheld::Leans(k) = self.rests_on { sign(k) } else { 0.0 }
+    }
+    /// Whether something is under it that stays there.
+    fn sits(&self) -> bool {
+        matches!(self.rests_on, Upheld::Sits | Upheld::Hangs)
+    }
+    /// Away from its place it stands as one stands anywhere, `own` of the way: what held it does not any more.
+    fn on_its_own(&self, f: &mut Frame, own: f32) {
+        if own <= 0.0 {
+            return;
+        }
+        let kept = 1.0 - own;
+        f.root.lean *= kept;
+        f.root.pitch *= kept;
+        let p = &mut f.pose;
+        p.hips *= Vec3::new(kept, 1.0 - 0.7 * own, kept);
+        let k = own * self.leans.x.abs().min(1.0);
+        if k > 0.0 {
+            let up = crate::anim::stand::relaxed();
+            for (a, b) in [
+                (&mut p.pelvis, up.pelvis),
+                (&mut p.spine, up.spine),
+                (&mut p.chest, up.chest),
+                (&mut p.upper_chest, up.upper_chest),
+                (&mut p.neck, up.neck),
+                (&mut p.head, up.head),
+            ] {
+                *a = a.mix(b, k);
+            }
+            (p.arm_l, p.arm_r) = (p.arm_l.mix(up.arm_l, k), p.arm_r.mix(up.arm_r, k));
+        }
+    }
+
     /// The body goes after what is held: near parts bend first, then the hips go, then the feet.
     fn strained(&mut self, f: &mut Frame, q: Quat) {
-        let v = q.inverse() * self.strain.x;
+        let mut v = self.strain.x;
+        // (Nothing at all of nothing: what leans stays put.)
+        let into = (v.x * self.leans.x.signum()).max(0.0);
+        v.x -= self.leans.x * into * into / (into + 0.01);
+        let v = q.inverse() * v;
         if v.length() < 1e-5 {
             return;
         }
@@ -717,7 +822,7 @@ impl Touch {
     fn arm_for(&self, r: &Reaction, spot: Spot) -> Option<Option<usize>> {
         use react::Arms;
         let mine = spot.side();
-        let free = |k: usize| self.free[k] && !self.minds[k];
+        let free = |k: usize| self.free[k] && !self.minds[k] && !self.needs[k];
         let pick = |want: Option<usize>| match want {
             Some(k) => free(k).then_some(k),
             None => {
@@ -740,7 +845,8 @@ impl Touch {
         if let Some(id) = self.wish.take()
             && let Some(r) = touched.reactions.iter().chain(REACTIONS).find(|r| r.id == id)
         {
-            return Some(r);
+            // (Not one it could not do now.)
+            return self.arm_for(r, spot).is_some().then_some(r);
         }
         let mood = match why {
             Why::Pulled => react::Mood::Pulled,
@@ -754,7 +860,7 @@ impl Touch {
         self.seed = self.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
         self.turns_own = if self.turns_own >= 2 { 0 } else { self.turns_own + 1 };
         let ok = |r: &Reaction| {
-            (r.spots.is_empty() || r.spots.contains(&spot)) && (!r.stands || self.stands) && (!r.turns || turns) && (r.nth[0]..=r.nth[1]).contains(&self.count) && self.arm_for(r, spot).is_some()
+            (r.spots.is_empty() || r.spots.contains(&spot)) && (!r.stands || self.stands) && (!r.turns || turns && (self.wall() == 0.0 || self.lately[0] == SULKS)) && (!r.leans || self.wall() != 0.0) && (r.nth[0]..=r.nth[1]).contains(&self.count) && self.arm_for(r, spot).is_some()
         };
         // Not one of the last ones; where that leaves nothing, not the last one.
         // The animation's own come two times out of three, and first of all; the rest are the common ones that are like it.
@@ -775,7 +881,7 @@ impl Touch {
         for kept in [5, 3, 1, 0] {
             let suits = |r: &Reaction| kept == 0 || touched.temper.suits(r.id);
             let all: Vec<&'static Reaction> = REACTIONS.iter().filter(|r| r.mood == mood && ok(r) && suits(r) && !self.lately[..kept].contains(&r.id)).collect();
-            if let Some(r) = all.iter().find(|r| r.turns).or_else(|| all.get((self.seed >> 8) as usize % all.len().max(1))) {
+            if let Some(r) = all.iter().find(|r| r.turns || r.leans).or_else(|| all.get((self.seed >> 8) as usize % all.len().max(1))) {
                 return Some(r);
             }
         }
@@ -797,8 +903,13 @@ impl Touch {
                         self.lately.rotate_right(1);
                         self.lately[0] = what.id;
                         let arm = self.arm_for(what, spot).flatten();
-                        let side = spot.side().or(arm).map_or(if self.seed & 2 == 0 { -1.0 } else { 1.0 }, |k| if k == 0 { -1.0 } else { 1.0 });
-                        self.playing.push(Playing { what, time: 0.0, left: None, side, arm, free: self.free, nth: self.count, spot });
+                        let leans = self.wall() != 0.0;
+                        let own = f.touched.reactions.iter().any(|r| r.id == what.id);
+                        let side = spot.side().or(arm).map_or(if self.seed & 2 == 0 { -1.0 } else { 1.0 }, sign);
+                        // (Away from you is toward the wall.)
+                        let side = if leans && !own && matches!(what.mood, react::Mood::Looks | react::Mood::Shoos | react::Mood::Enough) { -self.wall() } else { side };
+                        let free = [0, 1].map(|k| self.free[k] && !self.needs[k]);
+                        self.playing.push(Playing { what, time: 0.0, left: None, side, arm, free, nth: self.count, spot, own, leans });
                     }
                 }
             }
@@ -807,7 +918,8 @@ impl Touch {
         if self.pulls() {
             self.playing.iter_mut().filter(|p| p.left.is_none()).for_each(|p| p.left = Some(0.0));
         }
-        let mut turned = 0.0;
+        let (mut turned, mut goes) = (0.0, Vec3::ZERO);
+        let root = Root { yaw: f.root.yaw - self.steps.turns(), ..f.root };
         let mut forgives = false;
         let mut lifts = Vec3::ZERO;
         for p in &mut self.playing {
@@ -819,15 +931,45 @@ impl Touch {
                 p.left = Some(0.0);
             }
             let m = p.moment(ctx, self.stands, f.root, self.palms);
-            let does = (p.what.make)(&m);
+            let mut does = (p.what.make)(&m);
             if p.left.is_none() {
-                turned = does.turned;
+                (turned, goes) = (does.turned, root.rot() * does.goes);
+            }
+            let sits = self.sits.x.clamp(0.0, 1.0);
+            if !p.own && sits > 0.0 {
+                // What is under it stays under it: it bends above that.
+                let stood = does.add * (1.0 - sits);
+                let was = does.add.pelvis;
+                does.add.hips *= Vec3::new(0.12, 0.0, 0.12);
+                does.add.pelvis = was * 0.25;
+                does = does.torso(was * 0.6);
+                // A hand it was propped up on is away, or one is to be seen that would point at the ground: it sits up.
+                let v = self.slants;
+                let bowed = smooth((v.z.atan2(v.y.max(0.05)).to_degrees() - 12.0) / 14.0);
+                let taken = (0..2).map(|k| does.arm_k[k] * self.props[k].x.clamp(0.0, 1.0).max(bowed)).fold(0.0, f32::max);
+                if taken > 0.0 && v.y > 0.05 {
+                    let off = |x: f32| soft_limit((x / v.y).atan().to_degrees(), 46.0) * -0.8 * taken;
+                    let up = j(off(v.z), 0.0, off(v.x));
+                    does = does.torso(up).gaze(up * -0.6);
+                }
+                does.add = does.add * sits + stood;
+            }
+            if !p.own {
+                // With its chin in its hands it does what can be done without taking it out of them.
+                let rests = (0..2).map(|k| if f.hand_space[k] == Space::Head && self.free[k] { f.hands[k].hold * (1.0 - does.arm_k[k]) } else { 0.0 });
+                let k = 1.0 - 0.65 * rests.sum::<f32>().min(1.0);
+                let a = &mut does.add;
+                for j in [&mut a.neck, &mut a.head, &mut a.spine, &mut a.chest, &mut a.upper_chest, &mut a.pelvis] {
+                    *j = *j * k;
+                }
+                does.head *= k * k;
             }
             put(f, &does, p.weight(), self.firm, p.free);
             lifts += f.root.rot() * does.lifts * p.weight();
             forgives |= p.what.turns && p.left.is_none() && p.over();
         }
         self.steps.turned = turned;
+        self.goes = goes;
         self.lifts = lifts;
         if forgives {
             self.annoyed = 0.5;
@@ -898,7 +1040,6 @@ pub(crate) fn stands(f: &Frame) -> bool {
         && f.skin.opacity > 0.5
 }
 
-/// Whether a hand has a thing in it: worn on it, or there where the palm is. What it sits on or leans on is no such thing.
 /// A reaction over a frame, `w` of it.
 fn put(f: &mut Frame, d: &Does, w: f32, firm: [bool; 2], free: [bool; 2]) {
     if w <= 0.0 {

@@ -298,6 +298,8 @@ pub fn touched(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, h
         q.advance(0.0);
     }
     let mut felt = Felt { back: f32::NAN, ..Felt::default() };
+    // (Long arms swing farther with the same turn.)
+    let arms = (0.85 / p.rig.body.arm.max(0.1)).min(1.0);
     // (Ears and the tail are the PhysBones' own.)
     let own = PARTS.iter().position(|p| *p == Part::TailBase).unwrap_or(PARTS.len());
     let mut last: Option<[Vec<Vec3>; 2]> = None;
@@ -354,8 +356,8 @@ pub fn touched(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, h
                     // (A hand is at the end of an arm, and a fingertip at the end of everything: they flick.)
                     let change = |i: usize| speed[i][k].distance(b[i][k]);
                     let d = (change(0) - change(1)) * match PARTS[k] {
-                        Part::HandL | Part::HandR => 0.7,
-                        Part::IndexTipL | Part::IndexTipR => 0.5,
+                        Part::HandL | Part::HandR => 0.7 * arms,
+                        Part::IndexTipL | Part::IndexTipR => 0.5 * arms,
                         _ => 1.0,
                     };
                     if d > felt.jolt.0 {
@@ -371,7 +373,8 @@ pub fn touched(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, h
                 let kept = &mut held[k * 2 + j];
                 // (Where the animation itself moves the foot it is its own affair.)
                 let foot = &p.frame.feet[k];
-                if foot.hold > 0.95 && q.y < 0.006 {
+                // (From the moment it is on its way up it is a step.)
+                if foot.hold > 0.95 && foot.pos.y < 0.004 && q.y < 0.006 {
                     let start = kept.get_or_insert(*q);
                     let d = Vec3::new(q.x - start.x, 0.0, q.z - start.z).length();
                     if d > felt.slides.0 {

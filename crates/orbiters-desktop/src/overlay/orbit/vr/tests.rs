@@ -3263,12 +3263,18 @@ fn a_page_closing_with_an_effect_and_the_tiles_left_open_do_not_move_each_other(
     // The hand goes to the right and says so.
     controls.speeds.locked()[2] = [SPEED, 0.0, 0.0];
     let start = Instant::now();
-    // For `ms`: the open menu's turns (`menu`) and those of what closes. How far the tiles, and the closing page, are from the hand at the end.
+    let constant = snap.settings.orbit.vr_smoothing_quick_menu_ms / 1000.0;
+    // For `ms`: the open menu's turns (`menu`) and those of what closes. How far the tiles, and the closing page, are at the end from where the smoothing
+    // alone has them, stepped here at the same moments: how far that is behind the hand hangs on how long the turns take, so on how busy the computer is.
     let mut go = |orbit: &mut OrbitVr, ms: u64, menu: bool, mut going: Option<Riding>| -> (f32, f32) {
         let (since, mut last) = (Instant::now(), Vec::new());
+        let (mut smooth, mut stepped) = (None, since);
         while since.elapsed() < Duration::from_millis(ms) {
-            let x = was[2].m[0][3] + SPEED * start.elapsed().as_secs_f32();
+            let now = Instant::now();
+            let x = was[2].m[0][3] + SPEED * now.duration_since(start).as_secs_f32();
             controls.poses.locked()[2].m[0][3] = x;
+            let hand = controls.poses.locked()[2];
+            let x = smooth.get_or_insert(Smooth::at(&hand)).step(&hand, constant, now.duration_since(std::mem::replace(&mut stepped, now)).as_secs_f32()).m[0][3];
             let mut closing = f32::NAN;
             if let Some(ride) = going.take() {
                 orbit.going = ride;
@@ -3296,8 +3302,8 @@ fn a_page_closing_with_an_effect_and_the_tiles_left_open_do_not_move_each_other(
     let (tiles, page) = go(&mut orbit, 500, true, Some(page));
     controls.speeds.locked()[2] = [0.0; 3];
     *controls.poses.locked() = was;
-    assert!((tiles - tiles_alone).abs() < 0.008, "the tiles: {tiles} m from the hand, {tiles_alone} with nothing closing");
-    assert!((page - page_alone).abs() < 0.008, "what closes: {page} m from the hand, {page_alone} by itself");
+    assert!((tiles - tiles_alone).abs() < 0.008, "the tiles: {tiles} m from where the smoothing has them, {tiles_alone} with nothing closing");
+    assert!((page - page_alone).abs() < 0.008, "what closes: {page} m from where the smoothing has it, {page_alone} by itself");
 }
 
 /// Batch 1264: before VRChat has an instance our own menus open by its rule for these controllers, on the hand that pressed.

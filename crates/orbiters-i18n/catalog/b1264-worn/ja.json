@@ -1,6 +1,6 @@
 {
   "Your avatar in SteamVR": "SteamVRでのアバター",
-  "Wear the avatar you have selected in VR as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile.": "ヘッドセットをかぶるとすぐ、選択中のアバターをVRで着用します。VRChatに切り替わるまで続きます。その間、デスクトップのウィンドウには表示されません。",
+  "Wear the avatar you have selected in VR as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile. Its Unity project has to be on this computer.": "ヘッドセットをかぶるとすぐ、選択中のアバターをVRで着用します。VRChatに切り替わるまで続きます。その間、デスクトップのウィンドウには表示されません。アバターのUnityプロジェクトがこのパソコンにある必要があります。",
   "wear avatar body mirror headset before VRChat": "着用 アバター 体 ミラー ヘッドセット VRChatの前",
   "In your headset": "ヘッドセットで着用中"
 }

@@ -1,6 +1,6 @@
 {
   "Your avatar in SteamVR": "Ваш аватар в SteamVR",
-  "Wear the avatar you have selected in VR as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile.": "Носите выбранный аватар в VR с того момента, как надели шлем, пока его не сменит VRChat. На это время он исчезает из окна на рабочем столе.",
+  "Wear the avatar you have selected in VR as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile. Its Unity project has to be on this computer.": "Носите выбранный аватар в VR с того момента, как надели шлем, пока его не сменит VRChat. На это время он исчезает из окна на рабочем столе. Его проект Unity должен быть на этом компьютере.",
   "wear avatar body mirror headset before VRChat": "носить аватар тело зеркало шлем до VRChat",
   "In your headset": "В вашем шлеме"
 }

@@ -1,0 +1,11 @@
+{
+  "Calibrated. Trackers in place: {taken} of {all}": "Calibrated, yip! Trackers snug in place: {taken} of {all}",
+  "Dashed ring: SteamVR has lost this tracker. Wake it up, or bring it where it can be seen.": "Dashed ring: SteamVR lost the scent of this tracker. Wake it up, or bring it where it can be seen.",
+  "Orange ring: another tracker is on that part of your body already.": "Orange ring: another tracker is snuggled up there already.",
+  "Orange ring: no part of your body is where this tracker is.": "Orange ring: no paw, tail or tum is where this tracker is.",
+  "Orange ring: this tracker is not lined up with your headset yet. Walk a few steps.": "Orange ring: this tracker is not lined up with your headset yet. Trot a few steps.",
+  "Orange ring: this tracker is too far from you.": "Orange ring: this tracker is too far from you, fren.",
+  "Switched on, but not found by SteamVR yet: {count}": "Switched on, but not sniffed out by SteamVR yet: {count}",
+  "Trackers in place: {taken} of {all}": "Trackers snug in place: {taken} of {all}",
+  "Your trackers sit elsewhere than before. Calibrate them again when you are ready.": "Your trackers sit elsewhere than before. Calibrate them again when your paws are ready."
+}

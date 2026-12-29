@@ -2,9 +2,12 @@
 //! has it whole. Off unless turned on in Settings.
 //!
 //! [`when`] decides when it is worn; [`seen`] is what SteamVR tracks, as the body takes it; [`drawn`] is the thread that has the avatar and
-//! draws it; [`view`] where its pictures belong. While it is not worn there is none of it: no thread, no avatar, nothing on the graphics
-//! card. The body itself is `orbiters_character::wear`'s.
+//! draws it; [`view`] where its pictures belong; [`glass`] is the mirror, and [`kept`] the calibrations of the person's trackers: both outlive
+//! the avatar. While it is not worn there is none of it: no thread, no avatar, nothing on the graphics card. The body itself is
+//! `orbiters_character::wear`'s.
 pub mod face;
+pub mod glass;
+pub mod kept;
 pub mod lining_up;
 pub mod seen;
 pub mod view;
@@ -14,6 +17,7 @@ pub mod when;
 pub(in crate::overlay) mod drawn;
 
 use crate::backend::Ctl;
+use crate::overlay::floating::input::HandIn;
 use crate::state::Snapshot;
 use orbiters_character::wear::{Calibration, HandInput};
 use orbiters_openvr as vr;
@@ -36,6 +40,8 @@ pub struct Cx<'a> {
     pub worn: Option<bool>,
     /// The headset's rate.
     pub hz: Option<f32>,
+    /// Something of ours or SteamVR's is open that a laser is for.
+    pub covered: bool,
 }
 
 /// It, for the overlay's loop.
@@ -49,7 +55,10 @@ pub struct WornHost {
     avatar: Option<(String, Instant)>,
     /// It was told that it is worn here.
     told: bool,
-    mirror: bool,
+    glass: glass::Glass,
+    /// Read as the first avatar is made.
+    calibrations: Option<kept::Calibrations>,
+    turned: Option<Instant>,
     #[cfg(windows)]
     drawn: Option<drawn::Drawn>,
     /// Those that are fading away.
@@ -72,18 +81,19 @@ impl WornHost {
     /// It stands on the person now.
     pub fn stands(&self) -> bool {
         #[cfg(windows)]
-        return self.drawn.as_ref().is_some_and(|d| d.told().stands);
+        return self.drawn.as_ref().is_some_and(|d| d.stands());
         #[cfg(not(windows))]
         false
     }
 
-    /// A mirror before the person, where they look as it opens; it closes with the avatar.
+    /// A mirror before the person, where they look as it opens. It stays theirs until it is closed: with another avatar, and past a round of
+    /// VRChat ([`glass`]).
     pub fn mirror(&mut self, open: bool) {
-        self.mirror = open;
+        self.glass.open(open);
     }
 
     pub fn mirror_open(&self) -> bool {
-        self.mirror
+        self.glass.is_open()
     }
 
     /// The person begins to line their trackers up: the avatar stands straight under their head until [`Self::finish_calibrating`] takes
@@ -106,7 +116,7 @@ impl WornHost {
     /// Which trackers are known, and where they are on the body.
     pub fn calibration(&self) -> Calibration {
         #[cfg(windows)]
-        return self.drawn.as_ref().map(|d| d.told().calibration).unwrap_or_default();
+        return self.drawn.as_ref().map(|d| d.calibration()).unwrap_or_default();
         #[cfg(not(windows))]
         Calibration::default()
     }
@@ -121,11 +131,21 @@ impl WornHost {
 
 impl WornHost {
     /// Once a turn of the overlay's loop.
-    pub fn update(&mut self, cx: &Cx, now: Instant) {
+    pub(in crate::overlay) fn update(&mut self, cx: &Cx, overlay: &vr::Overlay, presenter: &mut super::Presenter, now: Instant) {
         #[cfg(windows)]
-        self.going.retain(|d| !d.ended());
+        {
+            // (Which have ended first: what one says as it ends is heard before it goes.)
+            let ended: Vec<bool> = self.going.iter().map(|d| d.ended()).collect();
+            self.hear();
+            let mut ended = ended.into_iter();
+            self.going.retain(|_| !ended.next().unwrap_or(false));
+        }
         let on = cx.snap.settings.avatar_in_vr && cfg!(windows);
         if !on && self.avatar.is_none() && !self.told {
+            self.glass.open(false);
+            if !self.glass.idle() {
+                self.mirrors(cx, overlay, presenter, false, now);
+            }
             return;
         }
         let due = self.looked.is_none_or(|l| now.saturating_duration_since(l) >= Duration::from_secs(1));
@@ -134,10 +154,11 @@ impl WornHost {
             self.scene = scene(cx, self.scene);
         }
         let world = &cx.snap.vrchat.world;
+        let news = self.when.hears(cx.snap.vrchat.running, world.log_file.as_deref(), now);
         let facts = Facts {
             on,
             worn: cx.worn == Some(true),
-            avatar: wanted(cx.snap),
+            avatar: wanted(cx.snap, news),
             vrchat: cx.snap.vrchat.running,
             arriving: world.in_world && (world.spawn_started || world.arrived),
             log: world.log_file.as_deref(),
@@ -150,6 +171,7 @@ impl WornHost {
             self.failed = false;
             self.avatar = avatar.map(|a| (a.to_string(), now));
         }
+        self.mirrors(cx, overlay, presenter, say == Say::Shows && self.active(), now);
         #[cfg(windows)]
         self.draw(cx, say, now);
         // (Said while the last of it fades still: the window's own comes once this one's memory is free.)
@@ -166,9 +188,40 @@ impl WornHost {
         false
     }
 
+    /// What the avatars say of their calibration, those that end too.
+    #[cfg(windows)]
+    fn hear(&mut self) {
+        for news in self.drawn.iter().chain(&self.going).flat_map(|d| d.news()) {
+            self.calibrations.get_or_insert_with(calibrations).hear(news);
+        }
+    }
+
+    /// The mirror's turn, with the hands that may take it.
+    fn mirrors(&mut self, cx: &Cx, overlay: &vr::Overlay, presenter: &mut super::Presenter, shown: bool, now: Instant) {
+        let dt = self.turned.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.1));
+        if self.glass.idle() {
+            return;
+        }
+        let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
+        cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
+        let at = |d: u32| poses[d as usize].pose_is_valid.then_some(poses[d as usize].device_to_absolute);
+        let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|r| cx.steamvr.controller_index(r));
+        let (tips, triggers, grabs) = (cx.actions.lasers(cx.steamvr, 0.0), cx.actions.triggers(), cx.actions.grabs(cx.steamvr));
+        let hands = std::array::from_fn(|h| devices[h].and_then(at).map(|grip| HandIn { grip, tip: tips[h].unwrap_or(grip), trigger: triggers[h], grab: grabs[h] }));
+        let sticks = if grabs.contains(&true) || triggers.contains(&true) { cx.actions.sticks(cx.steamvr) } else { None };
+        let sticks = sticks.map_or([[0.0; 2]; 2], |p| std::array::from_fn(|h| [p.sticks[h].x, p.sticks[h].y]));
+        let calibrates = self.calibration().known == orbiters_character::wear::Known::Calibrating;
+        let may = glass::May { shown, stands: self.stands(), from_afar: !cx.covered, triggers: !calibrates };
+        self.glass.update(overlay, presenter, at(0), hands, devices, sticks, may, dt);
+    }
+
+    /// The hand that holds the mirror: its stick is the mirror's.
+    pub fn mirror_held(&self) -> bool {
+        self.glass.held()
+    }
+
     /// The one worn fades away, and all it holds goes.
     fn let_go(&mut self) {
-        self.mirror = false;
         #[cfg(windows)]
         if let Some(d) = self.drawn.take() {
             d.ask(|a| a.end = true);
@@ -181,7 +234,7 @@ impl WornHost {
         let Some((avatar, since)) = &self.avatar else { return };
         if self.drawn.as_ref().is_some_and(|d| d.ended()) {
             // (Why is in the log.)
-            self.drawn = None;
+            self.going.extend(self.drawn.take());
             self.failed = true;
         }
         if self.failed {
@@ -198,11 +251,14 @@ impl WornHost {
                 luid: cx.steamvr.dxgi_adapter_index().and_then(super::worlds::interop::luid_of_index),
                 load: Box::new(crate::home_character::for_vr(cx.snap, avatar)),
                 how: how(),
+                recall: self.calibrations.get_or_insert_with(calibrations).all(),
                 face: face::teller(cx),
                 key: super::KEY.to_string(),
             }));
             self.devices_read = None;
-            self.mirror |= std::env::var_os("ORBITERS_WORN_MIRROR").is_some();
+            if std::env::var_os("ORBITERS_WORN_MIRROR").is_some() && !self.glass.is_open() {
+                self.glass.open(true);
+            }
         }
         let Some(d) = &self.drawn else { return };
         let read = self.devices_read.is_none_or(|r| now.saturating_duration_since(r) >= Duration::from_secs(1)).then(|| {
@@ -213,38 +269,52 @@ impl WornHost {
             self.hands_read = Some(now);
             hands(cx)
         });
-        if hands.is_none() && read.is_none() {
-            return;
-        }
+        let ink = super::orbit::panels::look::bright(super::orbit::panels::look::accent());
         d.ask(|a| {
+            a.ink = orbiters_character::glam::Vec3::new(f32::from(ink.r()), f32::from(ink.g()), f32::from(ink.b())) / 255.0;
             if let Some((devices, headset)) = read {
                 (a.devices, a.headset) = (devices, Some(headset));
             }
             if let Some(hands) = hands {
                 a.hands = hands;
             }
-            (a.shows, a.mirror) = (say == Say::Shows, self.mirror);
+            (a.shows, a.mirror) = (say == Say::Shows, self.glass.at());
         });
     }
 
     /// Now: the overlay ends.
-    pub fn destroy(&mut self) {
+    pub fn destroy(&mut self, overlay: &vr::Overlay) {
         #[cfg(windows)]
         {
+            // (What it knows of the calibration last is said as it ends.)
+            for d in self.drawn.iter().chain(&self.going) {
+                d.stop();
+            }
+            self.hear();
             self.drawn = None;
             self.going.clear();
         }
+        self.glass.let_go(overlay, None);
         self.avatar = None;
     }
 }
 
-/// The avatar selected, one that can be asked for (or a developer's file).
-fn wanted(snap: &Snapshot) -> Option<&str> {
+/// The calibrations of before, from their file; a test has none.
+#[cfg(windows)]
+fn calibrations() -> kept::Calibrations {
+    kept::Calibrations::load((!cfg!(test)).then(|| orbiters_core::paths::config_dir().join("vr-calibrations.json")))
+}
+
+/// The avatar selected, one that can be asked for (or a developer's file). `news`: VRChat's log is of the VRChat that runs. Until it is, and until
+/// that has said which avatar it loads, what the game is said to wear is what the last run ended with, however often it was changed since.
+fn wanted(snap: &Snapshot, news: bool) -> Option<&str> {
     static FILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *FILE.get_or_init(|| std::env::var_os("ORBITERS_SHOW_CHARACTER").is_some()) {
         return Some("file");
     }
-    crate::parts::public_avatars::worn_now(snap).filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id))
+    let of_this_run = !snap.vrchat.running || (news && snap.vrchat.world.local_avatar_id.is_some());
+    let worn = if of_this_run { crate::parts::public_avatars::worn_now(snap) } else { crate::parts::public_avatars::selected(snap) };
+    worn.filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id))
 }
 
 /// Which program has the scene, and whether that is a game of another's. `known`: the last answer.

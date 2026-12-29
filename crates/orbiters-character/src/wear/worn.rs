@@ -108,7 +108,9 @@ pub struct Worn {
     /// How long the trackers have sat elsewhere than they were calibrated, and how often that ended it.
     elsewhere: f32,
     pub ended: u32,
-    /// Why each that is on no part is not, as the person calibrates.
+    /// How often the person has calibrated.
+    pub finished: u32,
+    /// Why each that is on no part is not, as the person calibrates, and as they did.
     why: Vec<(u32, Why)>,
     pub held: [Held; N],
     /// Each part from the hips, for one whose tracker is lost; the hips from the head.
@@ -335,6 +337,7 @@ impl Worn {
         if self.elsewhere > ELSEWHERE {
             (self.moment, self.elsewhere) = (None, 0.0);
             self.earlier.clear();
+            self.why.clear();
             self.all.iter_mut().for_each(|o| (o.role, o.judged) = (None, 0.0));
             self.ended += 1;
         }
@@ -648,7 +651,7 @@ impl Worn {
         out.extend(self.all.iter().filter(|o| o.seen || o.lost < 1e3).map(|o| Tracked {
             id: o.id,
             role: o.role.map(|r| who::ROLES[r]),
-            why: self.why.iter().find(|w| self.calibrating && w.0 == o.id).map(|w| w.1),
+            why: self.why.iter().find(|w| o.role.is_none() && w.0 == o.id).map(|w| w.1),
             seen: o.lost <= BLINKS,
             at: self.space(o.system).pose().of(o.own),
             part: None,
@@ -677,6 +680,7 @@ impl Worn {
             self.by_place(&self.someone(n));
             self.moment = Some(self.now(n, 1.0, true));
             (self.calibrating, self.before, self.elsewhere) = (false, None, 0.0);
+            self.finished += 1;
             // This one is what holds from now on.
             self.earlier.clear();
         }
@@ -691,6 +695,7 @@ impl Worn {
             }
         }
         self.calibrating = false;
+        self.why.clear();
     }
 }
 

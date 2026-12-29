@@ -1681,7 +1681,7 @@ impl Drop for Teardown<'_> {
         self.space_chip.destroy(self.overlay);
         self.translate.destroy(self.overlay);
         self.codes.destroy(self.overlay);
-        self.worn.destroy();
+        self.worn.destroy(self.overlay);
         self.thanks.destroy();
         self.lining_up.destroy(self.overlay);
         if let Some(f) = &mut self.floating {
@@ -2481,7 +2481,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         stall.note(began_codes.elapsed(), || t.codes.doing());
         meter.add(crate::perf::Part::Translate, began);
         orbit::block::step("the avatar worn"); // i18n: not shown (a log's word)
-        t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz }, Instant::now());
+        let over_it = dashboard || menus_up || t.menu.host.menu.open;
+        t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it }, &overlay, &mut presenter, Instant::now());
         let known = (t.worn.active() || t.lining_up.up()).then(|| t.worn.calibration());
         t.lining_up.update(&overlay, &steamvr, &mut presenter, known.as_ref(), frame_ms as f32 / 1000.0);
         orbit::block::step("the new year's thanks"); // i18n: not shown (a log's word)

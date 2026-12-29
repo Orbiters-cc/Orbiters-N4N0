@@ -679,6 +679,11 @@ pub fn pushed(stick: [f32; 2], dt: f32) -> f32 {
     resting(stick)[1] * PUSH * dt.min(0.1)
 }
 
+/// How much larger the stick makes what a hand holds this turn (1: as it is).
+pub fn sized(stick: [f32; 2], dt: f32) -> f32 {
+    (resting(stick)[0] * GROW * dt.min(0.1)).exp()
+}
+
 /// The stick past its rest, along the way it is pushed more: pushing the screen away does not size it too.
 fn resting([x, y]: [f32; 2]) -> [f32; 2] {
     let past = |v: f32| if v.is_finite() && v.abs() > DEAD { v.signum() * (v.abs() - DEAD) / (1.0 - DEAD) } else { 0.0 };

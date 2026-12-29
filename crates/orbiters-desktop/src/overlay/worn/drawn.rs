@@ -2,6 +2,7 @@
 //! with all it holds, once it is not. A frame: where everything will be when the picture is seen, one pose of the body, each eye's part of
 //! it, and the mirror's every second time.
 use super::face::Teller;
+use super::kept::News;
 use super::seen::{self, Device};
 use super::view::{self, Eye, Pane, Thrift};
 use super::when::FADE;
@@ -16,7 +17,7 @@ use orbiters_character::light::Light;
 use orbiters_character::rig::Rig;
 use orbiters_character::stage::worn::{Look, Stance, Worn};
 use orbiters_character::stage::{Pipes, Stage};
-use orbiters_character::wear::{Calibration, HandInput, How, Input, Pose, Seen, Wearer};
+use orbiters_character::wear::{Calibration, HandInput, How, Input, Kept, Known, Point, Pose, Seen, Wearer};
 use orbiters_core::app_log::{fault, fault_of};
 use orbiters_core::locks::*;
 use orbiters_openvr::{self as vr, overlay_flag, OverlayHandle};
@@ -32,9 +33,11 @@ const BODY: usize = 0;
 const GLASS: usize = 1;
 /// A board that shows nothing keeps its pictures for this long.
 const EMPTY_FOR: Duration = Duration::from_secs(2);
-/// The mirror, metres, and how far before the person it stands.
-const MIRROR: Vec2 = Vec2::new(1.4, 1.7);
-const MIRROR_AHEAD: f32 = 1.1;
+/// The tracked points come and go over this, seconds.
+const MARKS_FADE: f32 = 0.18;
+/// What is known of where the trackers sit is looked at again this often, and said where it is off by more than this, metres.
+const KEPT_EVERY: Duration = Duration::from_secs(10);
+const KEPT_OFF: f32 = 0.005;
 /// Pictures change their size by this many pixels.
 const STEP: u32 = 64;
 /// Where the sheet stands that the body's picture is on, before the eyes: about where the hands and the chest are, so that they are the least off
@@ -80,8 +83,11 @@ pub struct Ask {
     pub hands: [HandInput; 2],
     pub headset: Option<Headset>,
     pub shows: bool,
-    pub mirror: bool,
+    /// Where the mirror stands (Unity's space) and how large it is, metres; none: it is closed.
+    pub mirror: Option<(Pose, Vec2)>,
     pub calibrate: Option<Calibrate>,
+    /// The colour of a tracked point that is taken, the screen's values.
+    pub ink: Vec3,
     /// Fade, and end.
     pub end: bool,
 }
@@ -92,6 +98,8 @@ pub struct Told {
     /// It is there to be seen.
     pub stands: bool,
     pub calibration: Calibration,
+    /// Of the calibration, until it is taken ([`Drawn::news`]).
+    news: Vec<News>,
 }
 
 #[derive(Default)]
@@ -114,6 +122,8 @@ pub struct Start {
     pub luid: Option<u64>,
     pub load: Load,
     pub how: How,
+    /// Calibrations of before, the likeliest first.
+    pub recall: Vec<Kept>,
     pub face: Option<Box<dyn Teller>>,
     /// SteamVR's keys for its overlays begin with this.
     pub key: String,
@@ -148,8 +158,17 @@ impl Drawn {
         self.shared.bell.notify_one();
     }
 
-    pub fn told(&self) -> Told {
-        self.shared.told.locked().clone()
+    pub fn stands(&self) -> bool {
+        self.shared.told.locked().stands
+    }
+
+    pub fn calibration(&self) -> Calibration {
+        self.shared.told.locked().calibration.clone()
+    }
+
+    /// What came of the calibration since this was asked last.
+    pub fn news(&self) -> Vec<News> {
+        std::mem::take(&mut self.shared.told.locked().news)
     }
 
     pub fn ended(&self) -> bool {
@@ -157,20 +176,24 @@ impl Drawn {
     }
 }
 
-/// At once: its overlays are SteamVR's no more when this returns.
-impl Drop for Drawn {
-    fn drop(&mut self) {
+impl Drawn {
+    /// At once, without fading: its overlays are SteamVR's no more when this returns, and it has said all it says ([`Self::news`]).
+    pub fn stop(&self) {
         self.shared.drop.store(true, Ordering::Relaxed);
         self.shared.bell.notify_one();
-        if let Some(t) = self.thread.take() {
-            // (A graphics driver that hangs must not hold the overlay's end.)
-            let since = Instant::now();
-            while !t.is_finished() && since.elapsed() < Duration::from_secs(2) {
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            if t.is_finished() {
-                let _ = t.join();
-            }
+        // (A graphics driver that hangs must not hold the overlay's end.)
+        let since = Instant::now();
+        while !self.ended() && since.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+impl Drop for Drawn {
+    fn drop(&mut self) {
+        self.stop();
+        if let Some(t) = self.thread.take().filter(|t| t.is_finished()) {
+            let _ = t.join();
         }
     }
 }
@@ -417,10 +440,13 @@ impl Cost {
 }
 
 fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
-    let Start { overlays, poses, luid, load, how, face, key } = s;
+    let Start { overlays, poses, luid, load, how, recall, face, key } = s;
     let s = Link { overlays, poses };
     let Some(mut it) = Running::new(&s, luid, load, how, face, &key, shared)? else { return Ok(()) };
+    it.wearer.recall(recall);
     let ended = it.go(&s, shared);
+    let last = it.kept(true, &[], Instant::now());
+    shared.told.locked().news.extend(last);
     it.cost.log(it.thrift.fine(), it.hz);
     it.end(&s);
     ended
@@ -459,8 +485,16 @@ struct Running {
     overlay_side: OverlaySide,
     /// The body's, the mirror's.
     boards: [Board; 2],
-    /// Where the mirror stands (Unity's space), while it is open or going.
-    glass: Option<Pose>,
+    /// Where the mirror stands (Unity's space) and how large it is, while it is open or going.
+    glass: Option<(Pose, Vec2)>,
+    /// The tracked points, and how much of them is seen: as the person calibrates.
+    points: Vec<Point>,
+    marks: f32,
+    ink: Vec3,
+    /// The calibration as it was said last, when, and how often one was ended and made then.
+    kept: Option<Kept>,
+    kept_at: Instant,
+    counts: (u32, u32),
     thrift: Thrift,
     /// Seconds a picture takes from its poses to the card having it.
     ready: f64,
@@ -546,6 +580,12 @@ impl Running {
             overlay_side,
             boards,
             glass: None,
+            points: vec![],
+            marks: 0.0,
+            ink: Vec3::ONE,
+            kept: None,
+            kept_at: began,
+            counts: (0, 0),
             thrift: Thrift::default(),
             ready: 0.004,
             alpha: 0.0,
@@ -589,6 +629,7 @@ impl Running {
         loop {
             let (devices, hands, headset, shows, mirror, calibrate, end) = {
                 let mut a = shared.ask.locked();
+                self.ink = a.ink;
                 (a.devices.clone(), a.hands, a.headset, a.shows, a.mirror, a.calibrate.take(), a.end)
             };
             if shared.drop.load(Ordering::Relaxed) || (end && self.alpha == 0.0) {
@@ -613,15 +654,59 @@ impl Running {
             let since = s.poses.time_since_vsync().unwrap_or(0.0);
             timer.sleep(until_after_vsync(headset.hz, since, AFTER_VSYNC), true);
             self.picture(s, &devices, hands, &headset, shows, mirror)?;
+            let news = self.kept(false, &devices, Instant::now());
             let mut told = shared.told.locked();
             told.stands = self.alpha > 0.0;
+            told.news.extend(news);
             if told.calibration != *self.wearer.calibration() {
                 told.calibration = self.wearer.calibration().clone();
             }
         }
     }
 
-    fn picture(&mut self, s: &Link, devices: &[Device], hands: [HandInput; 2], headset: &Headset, shows: bool, mirror: bool) -> anyhow::Result<()> {
+    /// What is new of the person's calibration: they calibrated, what is known of a second tracking system became better, or it does not hold any
+    /// more. `last`: it is asked once more, and then not again.
+    fn kept(&mut self, last: bool, devices: &[Device], now: Instant) -> Option<News> {
+        let c = self.wearer.calibration();
+        let counts = (c.ended, c.finished);
+        let was = std::mem::replace(&mut self.counts, counts);
+        if counts.0 != was.0 {
+            self.log_calibration(devices);
+            return self.kept.take().map(News::Ended);
+        }
+        if counts.1 == was.1 && !last && now.duration_since(self.kept_at) < KEPT_EVERY {
+            return None;
+        }
+        self.kept_at = now;
+        let kept = self.wearer.kept().filter(|_| c.known == Known::Done)?;
+        // (One that was taken up is known as it is: a tracker of it that is asleep is in it all the same.)
+        let same = self.kept.as_ref().is_some_and(|k| k.off(&kept).is_some_and(|off| off < KEPT_OFF));
+        if same && counts.1 == was.1 {
+            return None;
+        }
+        if !last && (counts.1 != was.1 || self.kept.is_none()) {
+            self.log_calibration(devices);
+        }
+        self.kept = Some(kept.clone());
+        Some(News::Is(kept))
+    }
+
+    /// Which tracker is on which part, and why one is on none: no names and no numbers of theirs, only SteamVR's places for them.
+    fn log_calibration(&self, devices: &[Device]) {
+        let c = self.wearer.calibration();
+        let each = c.trackers.iter().map(|t| {
+            let said = devices.iter().find(|d| d.id == t.id).and_then(|d| d.said);
+            let off = t.part.map_or(String::new(), |p| format!(", {} cm from it", (p.distance(t.at.at) * 100.0).round()));
+            match t.role {
+                Some(part) => format!("{}: {part:?}{off} (SteamVR has it as {said:?})", t.id), // i18n: not shown (the log)
+                None => format!("{}: none, {:?} (SteamVR has it as {said:?})", t.id, t.why), // i18n: not shown (the log)
+            }
+        });
+        let each = each.collect::<Vec<_>>().join("; ");
+        log_info!("worn avatar: the trackers are {known:?}, calibrated {times} times here and let go of {ended} times: {each}; {away} more that were never tracked", known = c.known, times = c.finished, ended = c.ended, each = each, away = c.away); // i18n: not shown (the log)
+    }
+
+    fn picture(&mut self, s: &Link, devices: &[Device], hands: [HandInput; 2], headset: &Headset, shows: bool, mirror: Option<(Pose, Vec2)>) -> anyhow::Result<()> {
         let began = Instant::now();
         let dt = self.last.replace(began).map_or(1.0 / headset.hz, |l| began.duration_since(l).as_secs_f32().min(0.25));
         // Frames of the headset that passed without a turn of this.
@@ -654,15 +739,20 @@ impl Running {
         };
         self.alpha = toward(self.alpha, shows);
         if let Some(f) = &mut self.face {
-            f.now(dt, self.glass_alpha > 0.0 || mirror, self.wearer.face_told());
+            f.now(dt, self.glass_alpha > 0.0 || mirror.is_some(), self.wearer.face_told());
         }
         self.wearer.step(&Input { seen: &self.seen, hands, dt });
-        if mirror && self.glass.is_none() {
-            self.glass = Some(view::before(head.flipped(), MIRROR.y, MIRROR_AHEAD));
-        }
-        self.glass_alpha = toward(self.glass_alpha, mirror && shows);
-        if !mirror && self.glass_alpha == 0.0 && self.glass.take().is_some() {
+        self.glass = mirror.or(self.glass);
+        self.glass_alpha = toward(self.glass_alpha, mirror.is_some() && shows);
+        if mirror.is_none() && self.glass_alpha == 0.0 && self.glass.take().is_some() {
             self.unseen(GLASS, began);
+        }
+        let calibrates = self.wearer.calibration().known == Known::Calibrating;
+        self.marks = (self.marks + (if calibrates { dt } else { -dt }) / MARKS_FADE).clamp(0.0, 1.0);
+        if self.marks > 0.0 {
+            self.wearer.points(&mut self.points);
+        } else {
+            self.points.clear();
         }
         let mut less = false;
         self.boards.iter_mut().for_each(|b| less |= b.tidy(frame, began));
@@ -694,6 +784,7 @@ impl Running {
         let mut enc = self.device.create_command_encoder(&Default::default());
         let stance = Stance { palettes: [&self.palettes[0], &self.palettes[1]], shaped: self.wearer.shaped(), hips: skel.world_pos(self.rig.hips), unit };
         self.worn.pose(&self.queue, &mut enc, &self.device, &stance, &self.light, dt);
+        self.worn.mark(&self.device, &self.queue, &self.points, self.ink, view::eased(self.marks));
         let fine = headset.fine * self.thrift.fine();
         let mut placed: Vec<Placed> = vec![];
         let eyes = headset.eyes.map(|e| (head.of(e.at).flipped(), e.sides));
@@ -798,8 +889,8 @@ impl Running {
     }
 
     fn mirror(&mut self, enc: &mut wgpu::CommandEncoder, eyes: [Vec3; 2], fine: f32, now: Instant) -> anyhow::Result<Option<Placed>> {
-        let Some(glass) = self.glass else { return Ok(None) };
-        let [Some(l), Some(r)] = eyes.map(|e| Look::mirror(e, glass, MIRROR)) else { return Ok(self.unseen(GLASS, now)) };
+        let Some((glass, large)) = self.glass else { return Ok(None) };
+        let [Some(l), Some(r)] = eyes.map(|e| Look::mirror(e, glass, large)) else { return Ok(self.unseen(GLASS, now)) };
         let parts = [self.worn.seen(&l), self.worn.seen(&r)];
         let pane = Pane { at: glass };
         let per_metre = fine / pane.far(eyes).max(0.3);
@@ -874,6 +965,12 @@ mod tests {
         *stand_in::controls().poses.locked() = [at(0.0, 1.6, 0.0, down), at(-0.2, 1.1, -0.35, 0.0), at(0.2, 1.1, -0.35, 0.0)];
     }
 
+    /// The mirror as it opens before them.
+    fn glass() -> Option<(Pose, Vec2)> {
+        use crate::overlay::worn::glass::{AHEAD, SIZE};
+        Some((view::before(Pose { at: Vec3::new(0.0, 1.6, 0.0), ..Pose::HERE }, SIZE.y, AHEAD), SIZE))
+    }
+
     /// With `ORBITERS_CHARACTER_PICTURES` naming a folder, what SteamVR has is kept there to look at.
     fn keep(name: &str, pixels: &[u8], [w, h]: [u32; 2]) {
         let Some(folder) = std::env::var_os("ORBITERS_CHARACTER_PICTURES").map(std::path::PathBuf::from) else { return };
@@ -928,14 +1025,14 @@ mod tests {
         let (devices, headset) = (seen::devices(&client), headset(&client));
         assert_eq!(devices.len(), 3);
         for turn in 0..60 {
-            it.picture(&link, &devices, Default::default(), &headset, true, true).unwrap();
+            it.picture(&link, &devices, Default::default(), &headset, true, glass()).unwrap();
             assert!(turn == 0 || it.boards.iter().all(Board::shows), "picture {turn}: it vanished");
         }
         // (Far more often than SteamVR lets go of them: the last one stays. One of a new size may have to wait for that.)
         while it.boards[BODY].shown.is_none() || it.boards[GLASS].shown.is_none() {
             assert!(it.boards.iter().all(Board::shows), "it vanished");
             std::thread::sleep(Duration::from_millis(5));
-            it.picture(&link, &devices, Default::default(), &headset, true, true).unwrap();
+            it.picture(&link, &devices, Default::default(), &headset, true, glass()).unwrap();
         }
         let shows = Shows::of(&it, &headset).expect("looking down they see their body");
         keep("vr-body-down.png", &shows.pixels, [2 * shows.size[0], shows.size[1]]);
@@ -956,7 +1053,7 @@ mod tests {
         // They look up: nothing of the body is before their eyes, and nothing is drawn of it. The mirror closes.
         stand(-60.0);
         for _ in 0..60 {
-            it.picture(&link, &devices, Default::default(), &headset, true, false).unwrap();
+            it.picture(&link, &devices, Default::default(), &headset, true, None).unwrap();
             std::thread::sleep(Duration::from_millis(8));
         }
         assert!(!up("one.worn-body") && !up("one.worn-mirror") && it.glass.is_none());
@@ -983,7 +1080,7 @@ mod tests {
             let mut gone = 0;
             for _ in 0..90 {
                 let since = Instant::now();
-                it.picture(&link, &devices, Default::default(), &headset, true, true).unwrap();
+                it.picture(&link, &devices, Default::default(), &headset, true, glass()).unwrap();
                 gone += u32::from(it.drawn != [Some(it.turn); 2]);
                 std::thread::sleep(Duration::from_secs_f32(1.0 / 90.0).saturating_sub(since.elapsed()));
             }
@@ -1005,7 +1102,7 @@ mod tests {
         let mut it = it.unwrap();
         let (devices, headset) = (seen::devices(&client), headset(&client));
         for _ in 0..3 {
-            it.picture(&link, &devices, Default::default(), &headset, true, false).unwrap();
+            it.picture(&link, &devices, Default::default(), &headset, true, None).unwrap();
         }
         let sheet = || stand_in::controls().overlays().iter().find(|(k, ..)| k.ends_with("five.worn-body")).and_then(|o| o.2).map(|(_, m)| seen::pose(&m).at).unwrap();
         let (was, head) = (sheet(), it.sheet.unwrap().2);
@@ -1038,7 +1135,7 @@ mod tests {
             let mut most = 0;
             while since.elapsed().as_secs_f32() < seconds {
                 stand(down + 12.0 * (since.elapsed().as_secs_f32() * 5.0).sin());
-                it.picture(&link, &devices, Default::default(), &headset, true, mirror).unwrap();
+                it.picture(&link, &devices, Default::default(), &headset, true, glass().filter(|_| mirror)).unwrap();
                 assert!(!mirror || since.elapsed().as_secs_f32() < 0.2 || it.boards[GLASS].shows(), "no mirror, looking {down} down, after {:?}", since.elapsed());
                 most = most.max(it.worn.sheet_bytes() + it.boards.iter().map(Board::bytes).sum::<u64>());
                 std::thread::sleep(Duration::from_millis(5));
@@ -1067,7 +1164,7 @@ mod tests {
         let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
         stand(65.0);
-        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load: made_up(), how: How::default(), face: None, key: "test.two".into() });
+        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load: made_up(), how: How::default(), recall: vec![], face: None, key: "test.two".into() });
         let (devices, headset) = (seen::devices(&client), headset(&client));
         d.ask(|a| (a.devices, a.headset, a.shows) = (devices, Some(headset), true));
         let wait = |what: &str, is: &dyn Fn() -> bool| {
@@ -1077,18 +1174,18 @@ mod tests {
             }
             is() || d.ended() || panic!("{what}")
         };
-        wait("it never stood", &|| d.told().stands);
+        wait("it never stood", &|| d.stands());
         if d.ended() {
             // (No graphics card here.)
             return;
         }
         d.ask(|a| a.shows = false);
-        wait("it stayed", &|| !d.told().stands);
+        wait("it stayed", &|| !d.stands());
         assert!(!d.ended());
         d.ask(|a| a.shows = true);
-        wait("it did not come back", &|| d.told().stands);
+        wait("it did not come back", &|| d.stands());
         d.ask(|a| a.end = true);
         wait("it did not end", &|| d.ended());
-        assert!(!d.told().stands && !stand_in::controls().overlays().iter().any(|(k, up, _)| k.contains("test.two") && *up));
+        assert!(!d.stands() && !stand_in::controls().overlays().iter().any(|(k, up, _)| k.contains("test.two") && *up));
     }
 }

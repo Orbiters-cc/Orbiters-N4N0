@@ -169,7 +169,7 @@ pub struct Tracked {
     pub id: u32,
     /// None: it is not on the body, or not yet known to be.
     pub role: Option<Role>,
-    /// Then why, while the person calibrates.
+    /// Then why, from when the person calibrates on.
     pub why: Option<Why>,
     /// It is tracked now.
     pub seen: bool,
@@ -203,6 +203,8 @@ pub struct Calibration {
     pub away: usize,
     /// The trackers sit elsewhere than when they were calibrated, so that was let go of: how often that has been.
     pub ended: u32,
+    /// How often the person has calibrated since the avatar is worn.
+    pub finished: u32,
 }
 
 /// A calibration by the person, to take up again: by the same avatar or another, today or later ([`Wearer::kept`], [`Wearer::recall`]).
@@ -230,6 +232,22 @@ impl Kept {
     /// How many of these trackers it knows.
     pub fn knows(&self, keys: &[u64]) -> usize {
         self.trackers.iter().filter(|t| keys.contains(&t.key)).count()
+    }
+
+    /// Every place in it is one: it comes from a file.
+    pub fn sound(&self) -> bool {
+        let pose = |p: &(Vec3, Quat)| p.0.is_finite() && p.0.length() < 100.0 && p.1.is_normalized();
+        self.trackers.iter().all(|t| pose(&t.at) && pose(&t.view) && t.yaw.is_finite() && t.elbows.iter().all(|e| e.is_finite())) && self.spaces.iter().all(|s| s.1.is_finite() && s.2.is_finite())
+    }
+
+    /// The farthest any tracker is from where the other one has it on the person, metres; none where they are not of the same trackers.
+    pub fn off(&self, other: &Self) -> Option<f32> {
+        let on = |t: &KeptTracker| t.view.1.inverse() * (t.at.0 - t.view.0);
+        let same = |t: &KeptTracker| other.trackers.iter().find(|o| (o.key, o.role) == (t.key, t.role)).map(|o| on(t).distance(on(o)));
+        if self.trackers.len() != other.trackers.len() || self.spaces.len() != other.spaces.len() {
+            return None;
+        }
+        self.trackers.iter().map(same).try_fold(0.0f32, |a, d| Some(a.max(d?)))
     }
 }
 
@@ -463,7 +481,8 @@ impl Wearer {
         self.write(dt);
         self.begun = true;
         self.calibration.known = self.worn.known();
-        (self.calibration.ended, self.calibration.away) = (self.worn.ended, self.worn.away());
+        let c = &mut self.calibration;
+        (c.ended, c.finished, c.away) = (self.worn.ended, self.worn.finished, self.worn.away());
         self.worn.list(&mut self.calibration.trackers);
         for t in &mut self.calibration.trackers {
             t.part = t.role.map(|r| self.joints.at[self.body.part(r)]);

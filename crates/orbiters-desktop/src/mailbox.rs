@@ -178,6 +178,7 @@ fn can_be_missed(message: &ToClient) -> bool {
         | ToClient::Member { .. }
         | ToClient::Translated { .. }
         | ToClient::Show
+        | ToClient::AreYouUp
         | ToClient::ShowPage { .. }
         | ToClient::Close => false,
     }

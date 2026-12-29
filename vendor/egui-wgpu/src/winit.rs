@@ -902,6 +902,10 @@ impl Painter {
                     on_stage("presented");
                 }
             }
+            // Orbiters - N4N0 (batch 1277): every frame that reached the screen.
+            if let Some(on_stage) = &self.config.on_stage {
+                on_stage("shown");
+            }
         }
 
         vsync_sec

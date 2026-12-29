@@ -29,6 +29,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "release_notes",
         // Tracking math and raw window frames have no overlay dependency.
         "space", "window_frames", "window_place",
+        // Batch 1277: whether the window asked for is there: said by the window, judged by the service.
+        "window_up",
         // Batch 1233: VR settings' status, commands, words and pictures (nothing of the app), carried by the state and the messages.
         "vr_space",
         // Batch 1236: where a 3D view is made, read from the state alone, for the service, the window and the menus.

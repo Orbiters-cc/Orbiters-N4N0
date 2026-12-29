@@ -74,6 +74,11 @@ impl Photoshoot {
         self.session = Some(s);
     }
 
+    /// Something is unsaved or being saved.
+    pub fn unsaved(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| !s.morph.is_closing() && !s.may_leave())
+    }
+
     /// The one decision for everything that would take the studio away (ST04: Sign in, another avatar, the window closing
     /// to the tray, quitting, restarting): refused while something is unsaved or being saved, the studio then pointing at
     /// its Save and Discard. Returns whether it was refused.

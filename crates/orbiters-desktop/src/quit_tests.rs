@@ -1,6 +1,6 @@
 //! Batch 1129 A: "Quit N4N0" ends every process of the app, for good. These run the real programs of this build
 //! (`orbiters-desktop` and `orbiters-capture`, built beside this test program) as a whole app over a folder of its own
-//! (`--hidden --sandbox <folder>`, `service::run`): the service, the capture worker it starts at once, and its window when
+//! (`--hidden --sandbox <folder>`, `service::run`): the service and its window when
 //! asked. Then the app is told to quit as the tray's Quit does (`Service::quit`, reached by `--quit` as by the tray's menu),
 //! and nothing of it may run `ALIVE_AFTER` later, nor come back within `WATCHED` after that.
 //!
@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+mod opening;
 
 /// Everything of the app gone this long after Quit was asked (the window's and the worker's own leaving, the service's 5 s for
 /// what has not, with room for a loaded machine).
@@ -28,8 +31,12 @@ enum Layout {
     Installed,
 }
 
-/// Where the built programs are: the test program is in `<target>/<profile>/deps`.
+/// Where the built programs are: the test program is in `<target>/<profile>/deps` (`ORBITERS_TEST_PROGRAMS`: another folder, to run the
+/// same on an earlier version).
 fn built(name: &str) -> PathBuf {
+    if let Some(dir) = std::env::var_os("ORBITERS_TEST_PROGRAMS") {
+        return PathBuf::from(dir).join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    }
     let exe = std::env::current_exe().unwrap();
     exe.parent().and_then(Path::parent).unwrap().join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
@@ -44,6 +51,10 @@ impl Run {
     fn start(layout: Layout, hang: Option<&str>) -> Self {
         let root = std::env::temp_dir().join(format!("orbiters-quit-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(root.join("config")).unwrap();
+        if std::env::var_os("ORBITERS_TEST_PROGRAMS").is_some() {
+            // (a version before `gpu::room_for_nvidias_shaders`: over a minute without a window in a folder this new)
+            std::fs::create_dir_all(root.join("account/Home/appdata/local/NVIDIA/DXCache")).unwrap();
+        }
         // Nothing sent anywhere, no OSC socket beside the person's app.
         std::fs::write(root.join("config/settings.json"), r#"{"osc":{"enabled":false},"usage":{"enabled":false}}"#).unwrap();
         let (desktop, capture) = (built("orbiters-desktop"), built("orbiters-capture"));
@@ -92,6 +103,8 @@ impl Drop for Run {
 
 fn sandboxed(cmd: &mut Command, root: &Path, hang: Option<&str>) {
     cmd.env("ORBITERS_SANDBOX_LOGS", root.join("logs")).env("ORBITERS_NO_NETWORK_LISTENING", "1").env("ORBITERS_TEST_QUIT_LIMIT_S", "12");
+    // (a window goes wrong once there is a word in it: opening.rs)
+    cmd.env("ORBITERS_TEST_WINDOW", root.join("window-word"));
     match hang {
         Some(role) => cmd.env("ORBITERS_TEST_HANG_AT_QUIT", role),
         None => cmd.env_remove("ORBITERS_TEST_HANG_AT_QUIT"),
@@ -155,6 +168,17 @@ impl SamePath for PathBuf {
     }
 }
 
+/// The run's own log, all of it.
+fn log(run: &Run) -> String {
+    let files = files_of(&run.root.join("logs"));
+    files.iter().filter_map(|f| std::fs::read(f).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
+}
+
+fn files_of(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries.flatten().flat_map(|e| if e.path().is_dir() { files_of(&e.path()) } else { vec![e.path()] }).collect()
+}
+
 fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let begun = Instant::now();
     while begun.elapsed() < limit {
@@ -166,17 +190,17 @@ fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
-/// Starts the app, waits for its tree (the worker, the window when `window`), quits it, and checks nothing of it runs or comes
+/// Starts the app, waits for its tree (the window when `window`), quits it, and checks nothing of it runs or comes
 /// back. Returns how long it took to be gone.
 fn quit_and_watch(layout: Layout, window: bool, hang: Option<&str>) -> Duration {
     let mut run = Run::start(layout, hang);
     let service = run.service.id();
-    let worker = |t: &BTreeMap<u32, String>| t.values().any(|c| c.contains("orbiters-capture") && c.contains("worker"));
-    assert!(until(Duration::from_secs(60), || worker(&tree(service))), "the service starts its capture worker: {:?}", tree(service));
-    // The worker has no console host of its own (children::CONSOLE_WORKER): no `conhost.exe` under it.
-    let worker_pid = tree(service).into_iter().find(|(_, c)| c.contains("orbiters-capture")).map(|(pid, _)| pid).unwrap();
-    let hosts: Vec<String> = tree(worker_pid).into_iter().filter(|(pid, _)| *pid != worker_pid).map(|(_, c)| c).collect();
-    assert!(hosts.is_empty(), "the capture worker's own processes: {hosts:?}");
+    assert!(until(Duration::from_secs(60), || log(&run).contains("ready")), "the service runs: {:?}", tree(service));
+    // The worker has no console host of its own (children::CONSOLE_WORKER): no `conhost.exe` under it. (It rests while VRChat is closed.)
+    if let Some(worker) = tree(service).into_iter().find(|(_, c)| c.contains("orbiters-capture")).map(|(pid, _)| pid) {
+        let hosts: Vec<String> = tree(worker).into_iter().filter(|(pid, _)| *pid != worker).map(|(_, c)| c).collect();
+        assert!(hosts.is_empty(), "the capture worker's own processes: {hosts:?}");
+    }
     if window {
         run.ask("--show");
         assert!(until(Duration::from_secs(60), || tree(service).values().any(|c| c.contains("--window"))), "the window opens: {:?}", tree(service));

@@ -360,6 +360,27 @@ fn plain_dx12_instance() -> bool {
     wgpu::Backends::from_env().is_none() && !wgpu::InstanceFlags::from_build_config().with_env().intersects(checked)
 }
 
+/// NVIDIA's driver keeps the shaders it compiles in a folder of the account's, and weighs how full it is as a graphics device is made. Where
+/// that folder is not there (a new account; one that emptied it by hand against stutters) it goes through the whole disk of Windows instead:
+/// the first window took over a minute, or was taken for one that hangs (seen 2026-12-29 on a driver of 2026). The driver makes the folder
+/// itself once it is through; made before, it has nothing to go through. Nothing is made on a computer without NVIDIA's driver.
+#[cfg(windows)]
+pub fn room_for_nvidias_shaders() {
+    let of = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
+    // The driver goes by the profile's folder. A sandbox names the two apart; for an account they are one.
+    let of_the_profile = of("USERPROFILE").map(|home| home.join("AppData").join("Local"));
+    if !of("SystemRoot").is_some_and(|windows| windows.join("System32").join("nvapi64.dll").is_file()) {
+        return;
+    }
+    for local in [of_the_profile, of("LOCALAPPDATA")].into_iter().flatten() {
+        let kept = local.join("NVIDIA").join("DXCache");
+        if !kept.is_dir() {
+            // (refused: the start is as slow as it was)
+            let _ = std::fs::create_dir_all(kept);
+        }
+    }
+}
+
 /// The window's first stage (batch 1230 round 2): the D3D12 device of the GPU it will draw on, made on a thread now, beside
 /// what the window does before its GPU instance; the instance's listing then finds it made
 /// (`wgpu::hal::dx12::make_device_early`). Only when the GPU it draws on was seen at an earlier start ([`Seen`]).

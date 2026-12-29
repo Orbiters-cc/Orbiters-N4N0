@@ -433,7 +433,8 @@ pub struct WgpuConfiguration {
     pub on_device_created: Option<Arc<dyn Fn(&wgpu::Device) + Send + Sync>>,
 
     /// Orbiters - N4N0 (batch 1230): told each stage of the window's GPU start as it is reached (`"adapters"`,
-    /// `"device"`, `"renderer"`, `"surface"`, `"presented"` for the first frame shown), for the app's start trace.
+    /// `"device"`, `"renderer"`, `"surface"`, `"presented"` for the first frame shown), for the app's start trace; and `"shown"`
+    /// after every frame handed to the screen (batch 1277).
     pub on_stage: Option<Arc<dyn Fn(&'static str) + Send + Sync>>,
 }
 

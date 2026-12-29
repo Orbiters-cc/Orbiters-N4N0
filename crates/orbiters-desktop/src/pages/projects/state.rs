@@ -665,6 +665,11 @@ impl State {
         self.photoshoot.refuse_leave(ctx)
     }
 
+    /// The thumbnail studio holds something that is not saved.
+    pub fn studio_unsaved(&self) -> bool {
+        self.photoshoot.unsaved()
+    }
+
     /// A dialog of the page is open (`crate::window_rest`).
     pub fn holds(&self) -> bool {
         self.modal.is_some() || self.photoshoot.is_open()

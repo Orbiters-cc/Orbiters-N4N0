@@ -420,6 +420,11 @@ impl State {
             || self.requests.is_out()
     }
 
+    /// The photo editor is open: what was done in it is not saved yet.
+    pub fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
     /// The window open on an item.
     pub fn window(&mut self) -> Option<&mut Dialog> {
         self.dialog.as_mut()

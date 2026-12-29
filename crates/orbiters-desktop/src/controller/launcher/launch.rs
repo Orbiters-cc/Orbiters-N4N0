@@ -1291,6 +1291,7 @@ impl Controller {
             machine.set_render_percent(settings.mac_render_percent);
             if let Some(mac) = machine.as_mac() {
                 *mac.vr_link.locked() = settings.mac_vr_link.unwrap_or_default();
+                *mac.vr_quality.locked() = settings.mac_vr_quality;
             }
             match mode {
                 LaunchMode::Vr => orbiters_core::mac_vr::game_arguments(asked),

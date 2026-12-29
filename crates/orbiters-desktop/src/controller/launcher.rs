@@ -349,6 +349,8 @@ pub(super) struct Runtime {
     looking_vr: bool,
     /// The pairing of a headset under way: what ends it, and where the digits go.
     pairing_vr: Option<(Arc<AtomicBool>, std::sync::mpsc::Sender<orbiters_core::mac_vr::PairCode>)>,
+    /// When a newer release of the Mac's program is looked for again; none before the first time.
+    newer_engine: Option<Instant>,
     /// When the address of the headset app's invitation is asked for again; none before the first time.
     invited: Option<Instant>,
     /// Starts under way, by profile (Home's Play and profile choice, Go there, an agent's): each claims its
@@ -512,6 +514,7 @@ impl Default for Runtime {
             repairing: None,
             looking_vr: false,
             pairing_vr: None,
+            newer_engine: None,
             invited: None,
             starting: Vec::new(),
             claims_made: 0,

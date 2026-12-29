@@ -53,6 +53,9 @@ pub struct RenderSide {
     d3d11: ID3D11Device5,
     /// The older kind of sharing works here.
     plain: Cell<bool>,
+    /// Let go of last: with the last of wgpu's goes its instance, which unloads d3d12.dll, and the device above lives in that library (the avatar
+    /// worn had its own wgpu device go before this, and the overlay ended in an access violation, 2026-12-29).
+    _wgpu: wgpu::Device,
 }
 
 impl RenderSide {
@@ -62,7 +65,7 @@ impl RenderSide {
         // SAFETY: a plain query of a live device.
         let luid = unsafe { d3d12.GetAdapterLuid() };
         let (d3d11, _) = shared_device(((luid.HighPart as u32 as u64) << 32) | luid.LowPart as u64)?;
-        Ok(Self { d3d12, d3d11, plain: Cell::new(true) })
+        Ok(Self { d3d12, d3d11, plain: Cell::new(true), _wgpu: device.clone() })
     }
 
     /// A texture for one picture of one face (twice `width` across, `width` high): to draw into on `device`, and to show once that is done.
@@ -373,6 +376,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The last of wgpu's to go takes d3d12.dll with it, and the render side's own device lives in that library: it must hold wgpu's as long as
+    /// it is there itself (nightly.40: the overlay ended in an access violation each time the avatar worn went). In a process of its own, as
+    /// other tests hold the library too, and without Direct3D's debug layer, which does so itself in a debug build.
+    #[test]
+    fn it_outlives_what_it_was_made_of() {
+        use eframe::wgpu;
+        use windows::{core::w, Win32::System::LibraryLoader::GetModuleHandleW};
+        const ALONE: &str = "ORBITERS_TEST_RENDER_SIDE_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let test = concat!(module_path!(), "::it_outlives_what_it_was_made_of").split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap()).env(ALONE, "1").args(["--exact", test, "--nocapture"]).output().unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && said.contains("1 passed"), "{:?} {said} {}", output.status, String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        // SAFETY: a plain question about this process.
+        let loaded = || unsafe { GetModuleHandleW(w!("d3d12.dll")) }.is_ok();
+        let made = || {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, flags: wgpu::InstanceFlags::empty(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
+            super::super::render::device_of(&instance, None, false)
+        };
+        let Ok(gone) = made() else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        assert!(loaded());
+        drop(gone);
+        if loaded() {
+            eprintln!("something else here holds d3d12.dll: this can show nothing");
+            return;
+        }
+        let (adapter, device, queue) = made().unwrap();
+        let render = super::RenderSide::new(&device).unwrap();
+        drop((adapter, device, queue));
+        assert!(loaded(), "its device's library is gone before it");
+        drop(render);
+        assert!(!loaded(), "and it keeps nothing after it");
     }
 
     /// What a face showed goes once another shows there, and all of it with the view. Through the stand-in runtime.

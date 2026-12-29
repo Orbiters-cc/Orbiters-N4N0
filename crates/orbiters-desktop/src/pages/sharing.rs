@@ -2907,7 +2907,7 @@ mod tests {
                     if cut.load(Ordering::Relaxed) {
                         return Err(Ended::Lost { kept: true }.into());
                     }
-                    report(Stage::Receiving { done: 20_000_000 + i * 1000, total: 62_000_000 });
+                    report(Stage::Receiving { done: 20_000_000 + i % 100 * 1000, total: 62_000_000 });
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 anyhow::bail!("nobody stopped it")

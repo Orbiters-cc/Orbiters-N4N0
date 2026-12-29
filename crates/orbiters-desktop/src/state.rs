@@ -75,7 +75,8 @@ pub struct BuddyStatus {
     pub door: Option<BuddyDoor>,
     /// Home lets it go; and shows it down in its crouch until it is to be seen out there.
     pub left: bool,
-    pub seen: bool,
+    /// So many seconds it waited there for that.
+    pub waited: Option<f32>,
     /// Home shows it again: its own window goes.
     pub taken: bool,
     /// It came home by itself, as something of its process went wrong: said on Home until it goes out again.
@@ -94,8 +95,8 @@ pub enum BuddyWord {
     /// It cannot go on; its log says why.
     Failed,
     Door { at: Option<BuddyDoor> },
-    /// Home lets it go: `seen`, it stands there, down in its crouch.
-    Leaves { seen: bool },
+    /// Home lets it go; with how long it waited, where it stands there, down in its crouch.
+    Leaves { waited: Option<f32> },
     /// Home shows it again.
     Taken,
 }

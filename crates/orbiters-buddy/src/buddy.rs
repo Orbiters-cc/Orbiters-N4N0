@@ -238,6 +238,16 @@ impl Buddy {
         b.doing = Doing::Comes { from: home, to, on: l.on, rel: to - b.corner(l.on).unwrap_or_default(), l: leap };
         b
     }
+    /// What it did in the window before it was let go, `waited` seconds of it, nobody sees here: its tail swings as it does there.
+    pub fn remembers(player: &mut Player, waited: f32) {
+        const DT: f32 = 1.0 / 60.0;
+        let from = waited - waited.min(1.5);
+        let down = moves::DOWN_AT + STAYS_DOWN;
+        for k in 1..=((waited - from + down) / DT) as usize {
+            let t = from + k as f32 * DT;
+            player.advance_with(DT, |ctx| if t < waited { moves::eager(ctx, t) } else { moves::lets_go(ctx, waited, t - waited) });
+        }
+    }
     /// Where a leap out of the window at `from` ends: a few steps to the right (that is where it looks as the window lets it go; to the
     /// left where there is nothing), as near to its height as there is something.
     fn lands(&self, from: P) -> Option<(Ledge, P)> {
@@ -266,7 +276,7 @@ impl Buddy {
     }
     /// It stands in its place in the window, which may draw it from here on.
     pub fn is_home(&self) -> bool {
-        matches!(self.doing, Doing::Returns { l, .. } if self.t >= l.secs())
+        matches!(self.doing, Doing::Returns { l, .. } if self.t >= l.secs() + CALMS)
     }
     /// The place under it, on the desktop.
     pub fn base(&self) -> P {
@@ -1104,6 +1114,8 @@ const STAYS_DOWN: f32 = 0.09;
 const OVER: f32 = 1.5;
 /// Down in the window it comes to rest in so many seconds.
 const AT_REST: f32 = 0.3;
+/// Home, its tail still swings from the way; the window has it once that is over, as the one there has not swung.
+const CALMS: f32 = 0.9;
 /// The leap's own time as it comes out, `t` seconds after it was drawn first; and when it is down.
 fn came_at(t: f32) -> f32 {
     moves::DOWN_AT + (t - STAYS_DOWN).max(0.0)

@@ -219,6 +219,10 @@ pub fn eager(ctx: &Ctx, t: f32) -> Frame {
     f.face = Face { wide: 0.35 * y, ..Face::default() }.smile(0.3 + 0.5 * y).brows(0.5 * y).ears(0.4 * y, 0.0, 0.0).blink(blink_at(t.rem_euclid(3.0), 1.7));
     f
 }
+/// The way from there down into its crouch, `t` seconds after it was let go, `waited` before; down there it stays.
+pub fn lets_go(ctx: &Ctx, waited: f32, t: f32) -> Frame {
+    eager(ctx, waited + t).mix(far_leap(1.0, 1.0).at(ctx, t.min(DOWN_AT)), smooth(t / 0.24))
+}
 /// Home again, in the app's window: as it comes to rest there. `clock` is the same for the one who brought it and the window that takes
 /// it over ([`clock`]), so that both draw the same.
 pub fn at_home(ctx: &Ctx, clock: f32) -> Frame {

@@ -150,7 +150,7 @@ impl Hears {
         let b = s.buddy;
         if !self.out && b.stage == BuddyStage::Ready && (b.left || b.door.is_none()) {
             self.out = true;
-            asks.push(Ask::Out { from: b.door.map(place), seen: b.seen });
+            asks.push(Ask::Out { from: b.door.map(place), waited: b.waited });
         }
         asks
     }
@@ -184,8 +184,8 @@ mod tests {
         // Everything of it is there, and Home has yet to let it go.
         (s.buddy.stage, s.buddy.door) = (BuddyStage::Ready, Some(door));
         assert_eq!(h.news(&s, now), vec![]);
-        (s.buddy.left, s.buddy.seen) = (true, true);
-        assert_eq!(h.news(&s, now), vec![Ask::Out { from: Some(place(door)), seen: true }]);
+        (s.buddy.left, s.buddy.waited) = (true, Some(0.7));
+        assert_eq!(h.news(&s, now), vec![Ask::Out { from: Some(place(door)), waited: Some(0.7) }]);
         assert_eq!(h.news(&s, now), vec![]);
         s.buddy.stage = BuddyStage::Out;
         s.vrchat.running = true;
@@ -211,7 +211,7 @@ mod tests {
         let mut s = worn();
         let mut h = Hears::new(&s);
         s.buddy.stage = BuddyStage::Ready;
-        assert_eq!(h.news(&s, now), vec![Ask::Out { from: None, seen: false }]);
+        assert_eq!(h.news(&s, now), vec![Ask::Out { from: None, waited: None }]);
         s.public_avatars.wears = None;
         assert_eq!(h.news(&s, now), vec![]);
         assert_eq!(h.news(&s, now + NOBODY), vec![Ask::Home]);

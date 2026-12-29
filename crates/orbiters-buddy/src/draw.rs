@@ -1,4 +1,5 @@
 //! The avatar's picture: the graphics card, the stage, and the shot of it round the place under its feet.
+use crate::moves;
 use crate::world::{P, Size, p};
 use orbiters_character::format::Character;
 use orbiters_character::light::Light;
@@ -52,6 +53,16 @@ impl Figure {
     /// In every movement as rich as in the app's window, or as plain as it is out here, small.
     pub fn as_at_home(&mut self, on: bool) {
         self.stage.rich = if on { Rich::default() } else { Rich { hollows: false, flares: false } };
+    }
+    /// Everything its first picture needs that takes long, a second on some computers: this large, seen by nobody.
+    pub fn gets_ready(&mut self, card: &Card, size: Size) {
+        self.player.advance_with(0.0, |ctx| moves::at_home(ctx, 0.0));
+        self.as_at_home(true);
+        let (_, s) = shot(size, p(0.0, 0.0), self.player.rig.body.height);
+        let mut enc = card.device.create_command_encoder(&Default::default());
+        self.stage.draw(&card.device, &card.queue, &mut enc, &self.player, &self.light, &s);
+        let sent = card.queue.submit([enc.finish()]);
+        let _ = card.device.poll(wgpu::PollType::Wait { submission_index: Some(sent), timeout: Some(std::time::Duration::from_secs(5)) });
     }
     pub fn size(&self, hip: f32) -> Size {
         Size::new(hip, self.player.rig.body.top)

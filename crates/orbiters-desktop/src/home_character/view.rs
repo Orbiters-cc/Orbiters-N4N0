@@ -510,6 +510,11 @@ impl View {
         self.made.as_ref().is_none_or(|m| m.posed) || self.told.as_ref().is_some_and(|t| t.what == What::Crouches && t.t >= moves::DOWN_AT - 0.04)
     }
 
+    /// How long it waited before it was let go, seconds.
+    pub fn waited(&self) -> f32 {
+        self.told.as_ref().map_or(0.0, |t| t.waited)
+    }
+
     /// It is back: it stands as it does out there, in the same light, until that one is gone.
     pub fn arrives(&mut self) {
         if self.told.as_ref().is_none_or(|t| t.what != What::Arrives) {
@@ -673,12 +678,17 @@ impl View {
         let (due, dt) = (step.is_some(), step.map_or(0.0, |s| s.0 as f32));
         if let Some(ready) = next {
             made.player.play_ready(self.act, ready);
-            if self.told.as_ref().is_some_and(|t| t.what == What::Arrives) {
+            let arrives = self.told.as_ref().is_some_and(|t| t.what == What::Arrives);
+            if arrives {
                 // It is here: its animation does not bring it in.
                 self.from = self.from.max(self.act.intro_len + self.act.crossfade);
             }
             if self.from > 0.0 {
                 made.player.seek(std::mem::take(&mut self.from));
+            }
+            if arrives {
+                // Its tail hangs and swings as that of the one out there does by now.
+                (0..90).rev().for_each(|k| made.player.advance_with(1.0 / 60.0, |ctx| moves::at_home(ctx, moves::clock() - k as f32 / 60.0)));
             }
             (self.again, self.held, made.posed) = (false, None, false);
         }
@@ -790,10 +800,7 @@ impl Told {
         player.advance_with(dt, |ctx| {
             let told = match self.what {
                 What::Waits | What::Waited => moves::eager(ctx, self.t),
-                What::Crouches | What::Crouched => {
-                    let down = moves::far_leap(1.0, 1.0).at(ctx, self.t.min(moves::DOWN_AT));
-                    moves::eager(ctx, self.waited + self.t).mix(down, smoothed(self.t / 0.24))
-                }
+                What::Crouches | What::Crouched => moves::lets_go(ctx, self.waited, self.t),
                 What::Arrives | What::Arrived => moves::at_home(ctx, moves::clock()),
             };
             was.mix(told, smoothed(self.most))

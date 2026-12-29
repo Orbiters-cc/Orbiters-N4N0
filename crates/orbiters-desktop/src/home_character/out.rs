@@ -16,7 +16,7 @@ const TOLD_EVERY: Duration = Duration::from_millis(300);
 const KEPT_FOR: Duration = Duration::from_secs(8);
 
 /// Down in its crouch, so long it is shown there at most: its own window does not come.
-const WAITS_FOR: Duration = Duration::from_millis(1500);
+const WAITS_FOR: Duration = Duration::from_millis(2500);
 
 /// Between Home and the one out on the desktop.
 #[derive(Default)]
@@ -120,7 +120,7 @@ impl Host {
                 ctx.request_repaint();
                 if self.view.is_down() && self.out.left.is_none() {
                     self.out.left = Some(Instant::now());
-                    ctl.buddy(BuddyWord::Leaves { seen: true });
+                    ctl.buddy(BuddyWord::Leaves { waited: Some(self.view.waited()) });
                 }
             }
             Does::Arrives => {
@@ -143,7 +143,7 @@ impl Host {
                 self.out.comes = !on;
                 if says {
                     self.out.left = Some(Instant::now());
-                    ctl.buddy(BuddyWord::Leaves { seen: false });
+                    ctl.buddy(BuddyWord::Leaves { waited: None });
                 }
                 self.empty(ctx);
             }

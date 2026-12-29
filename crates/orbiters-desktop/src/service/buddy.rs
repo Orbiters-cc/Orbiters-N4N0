@@ -205,7 +205,7 @@ impl Service {
             }
             (Role::Buddy, BuddyWord::Failed) => self.buddy.locked().told = true,
             (Role::Window, BuddyWord::Door { at }) => ctl.buddy_door(at),
-            (Role::Window, BuddyWord::Leaves { seen }) => ctl.buddy_leaves(seen),
+            (Role::Window, BuddyWord::Leaves { waited }) => ctl.buddy_leaves(waited),
             (Role::Window, BuddyWord::Taken) => ctl.buddy_taken(),
             _ => {}
         }

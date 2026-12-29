@@ -158,12 +158,10 @@ impl<'a> Film<'a> {
         }
         self.t += dt;
         if let Some(from) = self.waits {
-            use orbiters_buddy::moves::{DOWN_AT, eager, far_leap};
-            use orbiters_character::acts::kit::smooth;
-            let t = self.t - from;
+            use orbiters_buddy::moves::{eager, lets_go};
             // Let go after a second and a half.
-            let down = t - 1.5;
-            self.figure.player.advance_with(0.0, |ctx| eager(ctx, t).mix(far_leap(1.0, 1.0).at(ctx, down.clamp(0.0, DOWN_AT)), smooth(down / 0.24)));
+            let (t, waited) = (self.t - from, 1.5);
+            self.figure.player.advance_with(0.0, |ctx| if t < waited { eager(ctx, t) } else { lets_go(ctx, waited, t - waited) });
         }
     }
     /// What `view` of the desktop shows, `w` by `h` pixels.

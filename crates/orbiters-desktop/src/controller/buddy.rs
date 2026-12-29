@@ -24,7 +24,7 @@ impl super::Controller {
     pub(crate) fn buddy_stage(self: &Shared, stage: BuddyStage) {
         self.buddy(|b| {
             (b.stage, b.left, b.fell) = (stage, b.left && stage == BuddyStage::Ready, b.fell && stage == BuddyStage::In);
-            (b.seen, b.taken) = (b.seen && b.left, b.taken && stage == BuddyStage::Landed);
+            (b.waited, b.taken) = (b.waited.filter(|_| b.left), b.taken && stage == BuddyStage::Landed);
         });
     }
 
@@ -33,9 +33,12 @@ impl super::Controller {
         self.buddy(|b| b.door = at);
     }
 
-    /// Home lets it go, and it is to come out there; `seen`: Home shows it until then.
-    pub(crate) fn buddy_leaves(self: &Shared, seen: bool) {
-        self.buddy(|b| (b.left, b.seen) = (b.stage == BuddyStage::Ready, seen && b.stage == BuddyStage::Ready));
+    /// Home lets it go, and it is to come out there; `waited`: Home shows it until then, after so many seconds.
+    pub(crate) fn buddy_leaves(self: &Shared, waited: Option<f32>) {
+        self.buddy(|b| {
+            b.left = b.stage == BuddyStage::Ready;
+            b.waited = waited.filter(|_| b.left);
+        });
     }
 
     /// Home shows it again.

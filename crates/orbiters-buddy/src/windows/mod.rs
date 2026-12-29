@@ -58,9 +58,9 @@ pub struct Set {
 /// What it is told.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
-    /// Out of its place in the app's window; nowhere: from above. `seen`: the window shows it there, down in its crouch
-    /// ([`crate::moves::DOWN_AT`]), until this one does ([`Says::Out`]).
-    Out { from: Option<Door>, seen: bool },
+    /// Out of its place in the app's window; nowhere: from above. `waited`: the window shows it there, down in its crouch
+    /// ([`crate::moves::lets_go`]) after so many seconds, until this one does ([`Says::Out`]).
+    Out { from: Option<Door>, waited: Option<f32> },
     /// Back into it.
     Home,
     /// The window shows it in its place again ([`Says::Landed`]).
@@ -262,7 +262,7 @@ pub struct App {
     /// Ready, and since when nobody has said from where it is to come.
     waits: Option<Instant>,
     /// Where it is to come out, as soon as it can.
-    from: Option<(Option<Door>, bool)>,
+    from: Option<(Option<Door>, Option<f32>)>,
     desk: Desk,
     moves: Moves,
     /// What the person does with the mouse and the keys; none in a rehearsal.
@@ -352,6 +352,12 @@ impl App {
                 self.picture = Some(p);
                 self.at = [i32::MIN; 2];
                 if self.buddy.is_none() && self.waits.is_none() {
+                    // (The window that lets it go waits for its first picture here, down in its crouch.)
+                    let large = (self.door)().and_then(|d| self.place(d)).map(|home| home.hip);
+                    if let Some(q) = &mut self.picture {
+                        let size = q.figure.size(large.unwrap_or(SIZES[self.set.size]));
+                        q.figure.gets_ready(&q.card, size);
+                    }
                     self.waits = Some(Instant::now());
                     (self.says)(Says::Ready);
                 }
@@ -374,20 +380,25 @@ impl App {
         let from = match (self.from, self.waits) {
             _ if self.buddy.is_some() || self.picture.is_none() || self.hidden() => return,
             (Some(from), _) => from,
-            (None, Some(since)) if since.elapsed() > WAITS_FOR => (None, false),
+            (None, Some(since)) if since.elapsed() > WAITS_FOR => (None, None),
             _ => return,
         };
         desk::dirty();
         let world = self.desk.read().unwrap_or_default();
         let first = world.screens.iter().find(|s| s.all.has(p(1.0, 1.0))).or(world.screens.first()).copied();
         let top = first.map_or(p(300.0, 0.0), |s| p(s.all.x0 + s.all.w() * 0.62, s.all.y0));
-        let (from, seen) = from;
+        let (from, waited) = from;
         self.scale = world.screen(from.map_or(top, |d| d.at)).map_or(1.0, |s| s.scale);
         let Some(size) = self.size() else { return };
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |t| t.as_micros() as u64);
         let seed = if self.watch.is_some() { 7 } else { seed };
         let mut b = match from.and_then(|d| self.place(d)) {
-            Some(home) => Buddy::from_home(seed, size, world, home, seen),
+            Some(home) => {
+                if let (Some(waited), Some(q)) = (waited, &mut self.picture) {
+                    Buddy::remembers(&mut q.figure.player, waited);
+                }
+                Buddy::from_home(seed, size, world, home, waited.is_some())
+            }
             None => {
                 let mut b = Buddy::new(seed, size, top, P::default());
                 b.sees(world);
@@ -482,7 +493,7 @@ impl App {
     }
     fn asked(&mut self, a: Ask) {
         match a {
-            Ask::Out { from, seen } => self.from = Some((from, seen)),
+            Ask::Out { from, waited } => self.from = Some((from, waited)),
             Ask::Taken => self.taken = Some(self.taken.unwrap_or(STAYS)),
             Ask::Home => {
                 self.moves.back();

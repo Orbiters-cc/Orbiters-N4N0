@@ -38,6 +38,7 @@ fn vr(part: &str) -> MacVr {
             headset: HeadsetSeen { state, model: ready.then(|| "Quest Pro".into()), battery: ready.then_some(80), other_adb: false },
             app: ready.then(|| App { installed, version: installed.then(|| "1.3.0".into()), known: installed.then_some(true) }),
             running: false,
+            wifi: Default::default(),
         }),
         looks: 1,
         job: (part == "step-downloading").then_some(VrJob::Install),

@@ -530,6 +530,11 @@ pub use account::open_url;
 pub(crate) fn engine_words(code: &str) -> String {
     obelisk_cli::words(code, "")
 }
+
+/// The same of a start over Wi-Fi.
+pub(crate) fn engine_words_over_wifi(code: &str) -> String {
+    obelisk_cli::words_over_wifi(code).unwrap_or_else(|| engine_words(code))
+}
 pub(crate) use maps::{prepare as prepare_upload, prepare_noting as prepare_upload_noting, Prepared};
 
 impl Controller {

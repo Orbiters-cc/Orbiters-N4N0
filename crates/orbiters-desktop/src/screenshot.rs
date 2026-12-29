@@ -121,6 +121,7 @@ pub(crate) mod b1239_person;
 mod mac_b1221_ui2;
 mod mac_b1222;
 mod mac_b1253_vr;
+mod mac_b1268_vr_wifi;
 mod b1227_guide;
 mod b1218_link;
 mod capture_3d_window;
@@ -3787,6 +3788,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     appearance::append_glass(&mut scenarios);
     // Batch 1253: Play in VR on a Mac.
     mac_b1253_vr::append(&mut scenarios);
+    mac_b1268_vr_wifi::append(&mut scenarios);
     // Batch 1260: the friends' graph, and Explore groups' placements and pictures.
     b1260_graph::append(&mut scenarios);
     // Batch 1260: small things that were in the way.
@@ -3850,6 +3852,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 && !(o == "groups" && sc.name.starts_with("groups-"))
                 && !(o == "history" && sc.name.starts_with("history-"))
                 && !(o == "mac-b1253" && sc.name.starts_with("mac-b1253-"))
+                && !(o == "mac-b1268" && sc.name.starts_with("mac-b1268-"))
                 && !(o == "launcher" && sc.name.starts_with("launcher-") && !sc.name.starts_with("launcher-small"))
                 && !(o == "sharing" && (sc.name.starts_with("gallery-") || sc.name.starts_with("world-share")))
                 && !(o == "events" && (sc.name.starts_with("events") || sc.name.starts_with("gallery-community")))
@@ -4355,6 +4358,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             b1222_desktop_ux_trim::stage_gallery(&ctx, gallery, sc.name, f);
         }
         mac_b1253_vr::stage(&mut app, sc.name, f, t);
+        mac_b1268_vr_wifi::stage(&mut app, sc.name, f, t);
         if let Some(p) = mac_video::stage(&ctx, &mut app, sc.name, f, &mut input.events) {
             input.events.push(Event::PointerMoved(p));
             input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });

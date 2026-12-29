@@ -5,8 +5,36 @@ use serde::{Deserialize, Serialize};
 
 /// The option of `steam play` for a start in the headset. A program whose `status` does not name it has no VR.
 pub const VR: &str = "--vr";
+/// The option that says how the picture gets there ([`Link`]). A program whose `status` does not name it knows the cable alone.
+pub const VR_LINK: &str = "--vr-link";
+/// Where the address of the headset app's invitation is kept, so that it can change without a new N4N0 or a new program: a small file on the page of the releases both
+/// take their VR parts from. A `format` of 1 and an `address`; none, or an empty one, and Wi-Fi is not offered to who has not paired a headset yet.
+pub const INVITATION: &str = "https://github.com/Orbiters-cc/Obelisk/releases/download/vr-app/invitation.json"; // i18n: not shown (an address)
+/// The longest such file read.
+pub const INVITATION_BYTES: u64 = 4096;
 /// Where Google says what its platform-tools may be used for: named before they are downloaded.
 pub const TOOLS_TERMS: &str = "https://developer.android.com/studio/terms"; // i18n: not shown (an address)
+
+/// How VRChat's picture gets to the headset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Link {
+    /// A USB cable, with OXRSys on a headset in Developer Mode.
+    #[default]
+    Cable,
+    /// This network, with Orbiters VR from Meta's store on a headset paired with this Mac.
+    Wifi,
+}
+
+impl Link {
+    /// The options of `steam play` for a start this way. The cable's are those of a program that knows nothing else.
+    pub fn options(self) -> &'static [&'static str] {
+        match self {
+            Link::Cable => &[VR],
+            Link::Wifi => &[VR, VR_LINK, "wifi"], // i18n: not shown (a program's option)
+        }
+    }
+}
 
 /// What the cable leads to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +67,29 @@ pub struct VrStatus {
     pub app: Option<App>,
     /// A start in the headset is under way or runs.
     pub running: bool,
+    pub wifi: Wifi,
+}
+
+/// What it says of headsets on this network.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wifi {
+    /// Those paired with this Mac.
+    pub paired: Vec<Paired>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Paired {
+    pub id: String,
+    pub name: String,
+}
+
+/// (A headset's id and name are the person's: no log says them.)
+impl std::fmt::Debug for Paired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Paired") // i18n: not shown (the log)
+    }
 }
 
 /// The program's own VR parts, as one.
@@ -66,16 +117,32 @@ pub struct Tools {
 impl Tools {
     /// Google's terms: the program's address when it is one of Google's own, else [`TOOLS_TERMS`].
     pub fn terms(&self) -> &str {
-        self.terms.as_deref().filter(|address| googles(address)).unwrap_or(TOOLS_TERMS)
+        self.terms.as_deref().filter(|address| on(address, &["google.com", "android.com"])).unwrap_or(TOOLS_TERMS) // i18n: not shown (addresses)
     }
 }
 
-/// An https address on google.com or android.com, with no name, port or odd letter that could lead elsewhere.
-fn googles(address: &str) -> bool {
+/// The invitation's address in what [`INVITATION`] holds: Meta's own, or none.
+pub fn invitation(file: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct File {
+        format: u32,
+        address: String,
+    }
+    let file: File = serde_json::from_str(file).ok()?;
+    (file.format == 1 && metas(&file.address)).then_some(file.address)
+}
+
+/// Whether N4N0 opens `address` as Meta's.
+pub fn metas(address: &str) -> bool {
+    address.len() <= 500 && on(address, &["meta.com", "oculus.com"]) // i18n: not shown (addresses)
+}
+
+/// An https address on one of `owns`, with no name, port or odd letter that could lead elsewhere.
+fn on(address: &str, owns: &[&str]) -> bool {
     let Some(rest) = address.strip_prefix("https://") else { return false };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     address.chars().all(|c| c.is_ascii_graphic() && c != '\\')
-        && ["google.com", "android.com"].iter().any(|own| host.strip_suffix(own).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))) // i18n: not shown (addresses)
+        && owns.iter().any(|own| host.strip_suffix(own).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')))
         && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
 }
 
@@ -106,10 +173,20 @@ pub enum Need {
     Headset,
     Allow,
     App,
+    /// Over Wi-Fi: a headset paired with this Mac. Whether the app is on it is the person's to say.
+    Pair,
 }
 
 impl VrStatus {
-    pub fn lacks(&self) -> Option<Need> {
+    pub fn lacks(&self, link: Link) -> Option<Need> {
+        match link {
+            Link::Cable => self.lacks_on_the_cable(),
+            Link::Wifi if !self.pack.installed || self.pack.update => Some(Need::Parts),
+            Link::Wifi => self.wifi.paired.is_empty().then_some(Need::Pair),
+        }
+    }
+
+    fn lacks_on_the_cable(&self) -> Option<Need> {
         if !self.pack.installed || self.pack.update || !self.tools.installed {
             return Some(Need::Parts);
         }
@@ -127,9 +204,11 @@ impl VrStatus {
     }
 
     /// What is to download; 0: not said (an update's size is not: `bytes` is then what the old ones take).
-    pub fn to_download(&self) -> u64 {
+    pub fn to_download(&self, link: Link) -> u64 {
         let of = |there: bool, bytes: u64| if there { 0 } else { bytes };
-        if self.outdated() { 0 } else { of(self.pack.installed, self.pack.bytes) + of(self.tools.installed, self.tools.bytes) }
+        // (Google's tools reach the headset over the cable: Wi-Fi has no use for them.)
+        let tools = if link == Link::Wifi { 0 } else { of(self.tools.installed, self.tools.bytes) };
+        if self.outdated() { 0 } else { of(self.pack.installed, self.pack.bytes) + tools }
     }
 
     /// What VR takes on this Mac.
@@ -143,20 +222,70 @@ impl VrStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VrJob {
     Install,
+    /// The same without Google's tools, and so without their terms.
+    InstallForWifi,
     InstallApp,
     RemoveApp,
     Remove,
 }
 
 impl VrJob {
+    /// What puts on this Mac what a start over `link` needs.
+    pub fn install(link: Link) -> VrJob {
+        if link == Link::Wifi { VrJob::InstallForWifi } else { VrJob::Install }
+    }
+
+    /// It downloads to this Mac.
+    pub fn downloads(self) -> bool {
+        matches!(self, VrJob::Install | VrJob::InstallForWifi)
+    }
+
     pub fn command(self) -> &'static [&'static str] {
         // i18n: not shown (a program's commands)
         match self {
             VrJob::Install => &["vr", "install"],
+            VrJob::InstallForWifi => &["vr", "install", "--link", "wifi"],
             VrJob::InstallApp => &["vr", "headset", "install"],
             VrJob::RemoveApp => &["vr", "headset", "remove"],
             VrJob::Remove => &["vr", "remove"],
         }
+    }
+}
+
+/// Where a pairing over Wi-Fi is (`vr wifi pair`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairState {
+    /// The person opens the app in the headset.
+    #[default]
+    Waiting,
+    /// macOS asks whether N4N0 may find devices on the network, or was told no.
+    AllowNetwork,
+    /// The headset shows six digits.
+    EnterCode,
+    WrongCode,
+    Paired,
+}
+
+/// One event of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pairing {
+    pub state: PairState,
+    /// The headset's name, once it answered.
+    #[serde(default)]
+    pub headset: Option<String>,
+    /// Counted by N4N0: the page tells an answer to the digits it sent from the one before.
+    #[serde(default)]
+    pub answers: u32,
+}
+
+/// The digits the headset shows, as typed: no log says them.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairCode(pub String);
+
+impl std::fmt::Debug for PairCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairCode") // i18n: not shown (the log)
     }
 }
 
@@ -165,6 +294,8 @@ impl VrJob {
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     Starting,
+    /// As [`PairState::AllowNetwork`], of a start over Wi-Fi.
+    AllowNetwork,
     /// The headset did not open the streaming app by itself: the person does.
     OpenTheApp,
     Connected,
@@ -200,7 +331,7 @@ impl VrStop {
     /// Whether it is about the headset: the guide through what VR needs opens for it, wherever the start came from.
     pub fn of_vr(&self) -> bool {
         // i18n: not shown (a program's codes)
-        self.code.starts_with("vr_") || matches!(self.code.as_str(), "no_headset" | "unauthorized" | "several_headsets" | "headset_app_missing" | "headset_offline" | "unsupported_headset")
+        self.code.starts_with("vr_") || matches!(self.code.as_str(), "no_headset" | "unauthorized" | "several_headsets" | "headset_app_missing" | "headset_offline" | "unsupported_headset" | "not_paired")
     }
 }
 
@@ -210,6 +341,12 @@ impl VrStop {
 pub struct MacVr {
     /// The program starts VRChat in a headset (or would, once repaired).
     pub offered: bool,
+    /// It also does over Wi-Fi ([`VR_LINK`]).
+    pub knows_wifi: bool,
+    /// Meta's page the headset's app is taken from ([`INVITATION`]), when there is one.
+    pub invitation: Option<String>,
+    /// That was looked up in this run, or is known from an earlier one: before that the page does not say there is none.
+    pub invitation_known: bool,
     pub status: Option<VrStatus>,
     /// How many looks (`vr status`) were answered: the page tells an answer to its own from an earlier one.
     pub looks: u64,
@@ -219,11 +356,20 @@ pub struct MacVr {
     pub percent: Option<u8>,
     /// How the last job failed, in the page's language, until the next one.
     pub failed: Option<(VrJob, String)>,
+    /// The pairing under way.
+    pub pairing: Option<Pairing>,
+    /// How the last one failed, in the page's language, until the next one.
+    pub pair_failed: Option<String>,
+    /// The headset being forgotten, by its id, and why the last was not.
+    pub forgetting: Option<String>,
+    pub forget_failed: Option<String>,
     /// Starts in the headset that came to nothing, unless the person gave them up.
     pub refused: u64,
     /// Why the last of them did.
     pub stopped: Option<VrStop>,
     pub run: Option<VrRun>,
+    /// How that start's picture gets to the headset.
+    pub run_link: Link,
     /// The start under way can still be given up: its game is not there yet.
     pub waits: bool,
 }
@@ -233,6 +379,20 @@ impl MacVr {
     /// engine and the person's switch.
     pub fn plays(&self, launch: &crate::vrchat_launch::LaunchSettings) -> bool {
         crate::here::HERE.play_vr || (cfg!(target_os = "macos") && self.offered && launch.mac_vr)
+    }
+
+    /// Whether Wi-Fi is a choice here: the program does it, and the headset's app can be got or is on a headset already.
+    pub fn offers_wifi(&self) -> bool {
+        self.offered && self.knows_wifi && (self.invitation.is_some() || self.status.as_ref().is_some_and(|status| !status.wifi.paired.is_empty()))
+    }
+
+    /// Whether the person is asked how to connect before anything else: never chosen where there is a choice, or Wi-Fi chosen where it is none (any more). A start never
+    /// changes from the one to the other by itself.
+    pub fn asks_link(&self, launch: &crate::vrchat_launch::LaunchSettings) -> bool {
+        match launch.mac_vr_link {
+            None => self.offers_wifi(),
+            Some(link) => link == Link::Wifi && !self.offers_wifi(),
+        }
     }
 }
 
@@ -275,17 +435,17 @@ mod tests {
         };
         // (Said by obelisk-cli 0.1.17 of an empty library.)
         let none = look(r#"{"event":"vr_status","pack":{"installed":false,"version":null,"update":false,"bytes":3240408},"tools":{"installed":false,"bytes":16597626,"terms":"https://developer.android.com/studio/terms"},"headset":{"state":"none","model":null,"battery":null},"running":false}"#);
-        assert_eq!((none.lacks(), none.to_download()), (Some(Need::Parts), 19_838_034));
-        let with = |headset: &str| look(&format!(r#"{{"event":"vr_status","pack":{{"installed":true,"version":"1"}},"tools":{{"installed":true}},"headset":{headset}}}"#)).lacks();
+        assert_eq!((none.lacks(Link::Cable), none.to_download(Link::Cable)), (Some(Need::Parts), 19_838_034));
+        let with = |headset: &str| look(&format!(r#"{{"event":"vr_status","pack":{{"installed":true,"version":"1"}},"tools":{{"installed":true}},"headset":{headset}}}"#)).lacks(Link::Cable);
         assert_eq!(with(r#"{"state":"none"}"#), Some(Need::Headset));
         assert_eq!(with(r#"{"state":"asleep"}"#), Some(Need::Headset), "a word of a later program is no headset that is ready");
         assert_eq!(with(r#"{"state":"unauthorized"}"#), Some(Need::Allow));
         assert_eq!(with(r#"{"state":"ready","model":"Quest Pro","battery":80}"#), Some(Need::App), "nothing said of the app");
         assert_eq!(with(r#"{"state":"ready"},"app":{"installed":true,"version":"1.3.0","known":true}"#), None);
         let old = look(r#"{"event":"vr_status","pack":{"installed":true,"update":true,"bytes":5},"tools":{"installed":true},"headset":{"state":"ready"},"app":{"installed":true}}"#);
-        assert_eq!((old.lacks(), old.to_download()), (Some(Need::Parts), 0), "a start with old parts is refused");
+        assert_eq!((old.lacks(Link::Cable), old.to_download(Link::Cable)), (Some(Need::Parts), 0), "a start with old parts is refused");
         let half = look(r#"{"event":"vr_status","pack":{"installed":true,"bytes":5},"tools":{"installed":false,"bytes":7}}"#);
-        assert_eq!((half.to_download(), half.on_disk()), (7, 5));
+        assert_eq!((half.to_download(Link::Cable), half.on_disk()), (7, 5));
     }
 
     #[test]
@@ -297,5 +457,45 @@ mod tests {
         for other in ["http://developer.android.com/", "https://notgoogle.com/", "https://google.com.evil.io/", "https://google.com@evil.io/", "https://evil.io\\.google.com/", "https://evil.io/google.com", "https://evil.io:1#.google.com", "file:///google.com"] {
             assert!(!opened(other), "{other}");
         }
+    }
+
+    /// The invitation's address comes from a file anyone who holds the releases can change: only Meta's own pages are opened.
+    #[test]
+    fn only_metas_own_address_is_an_invitation() {
+        let read = |address: &str| invitation(&serde_json::json!({ "format": 1, "address": address }).to_string());
+        for own in ["https://www.meta.com/s/abc123", "https://meta.com/experiences/1/?token=a%20b", "https://www.oculus.com/experiences/quest/1"] {
+            assert_eq!(read(own).as_deref(), Some(own));
+        }
+        for other in ["", "http://www.meta.com/s/a", "https://notmeta.com/", "https://meta.com.evil.io/", "https://meta.com@evil.io/", "https://evil.io/meta.com", "https://evil.io\\.meta.com/", "https://www.meta.com:8443/", "https://www.meta.com/ a", "oculus://meta.com"] {
+            assert_eq!(read(other), None, "{other}");
+        }
+        assert_eq!(invitation(r#"{"format":2,"address":"https://www.meta.com/s/abc123"}"#), None);
+        assert_eq!(invitation("<html>"), None);
+    }
+
+    /// Over Wi-Fi neither Google's tools nor what is on the cable counts, and a program that knows only the cable offers nothing new.
+    #[test]
+    fn over_wifi_the_parts_and_a_paired_headset_are_all_it_takes() {
+        let look = |line: &str| match event(line) {
+            Some(Event::VrStatus(status)) => status,
+            other => panic!("{other:?}"),
+        };
+        let none = look(r#"{"event":"vr_status","pack":{"installed":false,"bytes":5},"tools":{"installed":false,"bytes":7},"headset":{"state":"none"},"links":["cable","wifi"],"wifi":{"paired":[]}}"#);
+        assert_eq!((none.lacks(Link::Wifi), none.to_download(Link::Wifi), none.to_download(Link::Cable)), (Some(Need::Parts), 5, 12));
+        let with = |wifi: &str| look(&format!(r#"{{"event":"vr_status","pack":{{"installed":true}},"tools":{{"installed":false}},"headset":{{"state":"none"}}{wifi}}}"#));
+        assert_eq!(with(r#","wifi":{"paired":[]}"#).lacks(Link::Wifi), Some(Need::Pair));
+        let paired = with(r#","wifi":{"paired":[{"id":"a","name":"Quest Pro"}]}"#);
+        assert_eq!((paired.lacks(Link::Wifi), paired.lacks(Link::Cable)), (None, Some(Need::Parts)));
+
+        let mut launch = LaunchSettings::default();
+        let old = MacVr { offered: true, invitation: Some("https://www.meta.com/s/a".into()), status: Some(with("")), ..Default::default() };
+        assert!(!old.offers_wifi() && !old.asks_link(&launch), "as before");
+        let new = MacVr { knows_wifi: true, ..old.clone() };
+        assert!(new.offers_wifi() && new.asks_link(&launch));
+        assert!(!MacVr { invitation: None, ..new.clone() }.offers_wifi(), "no page to get the app from");
+        let has_one = MacVr { invitation: None, status: Some(paired), ..new.clone() };
+        assert!(has_one.offers_wifi(), "the app is on it already");
+        launch.mac_vr_link = Some(Link::Wifi);
+        assert!(!new.asks_link(&launch) && old.asks_link(&launch), "Wi-Fi that is gone is asked about, never swapped for the cable");
     }
 }

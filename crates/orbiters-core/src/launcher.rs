@@ -653,6 +653,12 @@ pub enum Action {
     LookVr,
     /// On a Mac: put VR's parts on this Mac or on the headset, or take them off.
     VrJob(crate::mac_vr::VrJob),
+    /// On a Mac: pair a headset with this Mac over Wi-Fi (macOS may ask about the network from here on), the digits it shows, and give that up.
+    PairVr,
+    PairVrCode(crate::mac_vr::PairCode),
+    StopPairVr,
+    /// On a Mac: a paired headset, by its id, is not let in any more.
+    ForgetVr { id: String },
     /// On a Mac: give up a start in the headset whose game is not up yet.
     StopVrStart,
     /// Closes the VRChat Home started, to play in the headset instead.

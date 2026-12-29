@@ -749,14 +749,26 @@ impl Rig {
         // A longer foot tips further at the ankle for the same heel: it stops where an ankle does.
         let mut f = *f;
         f.roll += self.heel_up(s, k, &f);
-        for _ in 0..4 {
+        const EASY: f32 = 62.0;
+        const MOST: f32 = 75.5;
+        // (Between one that is too much and one that is not.)
+        let (mut much, mut fine, mut limit) = (None, None, EASY);
+        for _ in 0..5 {
             self.stand_on(s, k, &f, pelvis);
             let part = |b: usize| s.world_rot[b] * self.n[b].inverse();
-            let over = part(r.b.shin).angle_between(part(r.b.foot)).to_degrees() - 74.5;
-            if over <= 0.0 || f.roll <= 0.0 {
+            let bent = part(r.b.shin).angle_between(part(r.b.foot)).to_degrees();
+            if much.is_none() && bent > EASY {
+                limit = EASY + (MOST - EASY) * (1.0 - (-(bent - EASY) / (MOST - EASY)).exp());
+            }
+            let over = bent - limit;
+            if much.is_none() && over <= 0.0 || f.roll <= 0.0 && over > 0.0 || over.abs() < 0.05 {
                 break;
             }
-            f.roll = (f.roll - over - 0.5).max(0.0);
+            if over > 0.0 { much = Some((f.roll, over)) } else { fine = Some((f.roll, over)) }
+            f.roll = match (much, fine) {
+                (Some((a, x)), Some((b, y))) => b + (a - b) * (y / (y - x)),
+                _ => (f.roll - over).max(0.0),
+            };
         }
         if f.hold < 1.0 {
             for (b, q) in bones.into_iter().zip(fk) {
@@ -770,7 +782,7 @@ impl Rig {
 
     /// How much more the heel must rise for the leg to reach a foot that stands: a knee is never pulled straight.
     fn heel_up(&self, s: &Skeleton, k: usize, f: &Foot) -> f32 {
-        let on_ground = 1.0 - crate::anim::smooth((f.pos.y - 0.004) / 0.02);
+        let on_ground = 1.0 - crate::anim::smooth((f.pos.y - 0.004) / 0.07);
         if on_ground <= 0.0 || f.roll < 0.0 {
             return 0.0;
         }
@@ -788,15 +800,35 @@ impl Rig {
         if is <= EASY {
             return 0.0;
         }
-        // (Where the hips are on the heel's side of it, or beside it, that brings the leg nothing.)
-        let helps = crate::anim::smooth((is - reach(f.roll + 12.0)) / 0.012);
+        // (Up to where the ankle is nearest to the hip: beyond it, or with the hips on the heel's side, more brings the leg nothing.)
+        let hip = yaw.inverse() * (p0 / u - f.pos) - Vec3::Z * b.ball;
+        let nearest = hip.z.atan2(hip.y).to_degrees() + b.ball.atan2(b.ankle).to_degrees() - f.roll;
         let want = EASY + GIVES * (1.0 - (-(is - EASY) / GIVES).exp());
-        let (mut low, mut high) = (0.0, (62.0 - f.roll).max(0.0));
+        let most = nearest.min(62.0 - f.roll).max(0.0);
+        // (The nearer that is to all a heel can do, the slower it goes on: it never gets there with a jerk.)
+        let least = reach(f.roll + most);
+        let want = least + 0.5 * (want - least + ((want - least).powi(2) + 0.012 * 0.012).sqrt());
+        let (mut low, mut high) = (0.0, most);
         for _ in 0..12 {
             let mid = (low + high) * 0.5;
             if reach(f.roll + mid) > want { low = mid } else { high = mid }
         }
-        high * on_ground * helps
+        high * on_ground
+    }
+
+    /// How far the hips are too high for leg `k` to have its foot where the frame wants it with `most` of its length, hip heights.
+    pub(crate) fn too_high(&self, f: &Frame, k: usize, most: f32) -> f32 {
+        let (b, t) = (&self.body, &f.feet[k]);
+        let (hips, joint_r) = self.hips_and_joint();
+        let mut out = joint_r - hips;
+        out.x *= if k == 0 { -1.0 } else { 1.0 };
+        let hip = f.root.pos + f.root.rot() * (hips + f.pose.hips + joint(f.pose.pelvis) * out);
+        let pivot = if t.roll >= 0.0 { Vec3::Z * b.ball } else { Vec3::Z * -b.heel };
+        let ankle = t.pos + Quat::from_rotation_y(deg(t.yaw)) * (pivot + Quat::from_rotation_x(deg(t.roll)) * (Vec3::Y * b.ankle - pivot));
+        let leg = (b.thigh + b.shin) * most;
+        // (Farther than that it takes a step, and does not go down on its knees.)
+        let flat = soft_limit(((hip - ankle) * Vec3::new(1.0, 0.0, 1.0)).length(), leg * 0.62);
+        hip.y - ankle.y - (leg * leg - flat * flat).sqrt()
     }
 
     /// The leg so that its foot is where the goal says.
@@ -814,7 +846,11 @@ impl Rig {
         let p0 = s.world_pos(r.b.thigh);
         let (l1, l2) = ((s.world_pos(r.b.shin) - p0).length(), (s.world_pos(r.b.foot) - s.world_pos(r.b.shin)).length());
         let to = ankle - p0;
-        let dist = to.length().clamp((l1 - l2).abs() + 1e-3, (l1 + l2) * 0.9998);
+        let far = to.length();
+        // Near the end of its reach the knee opens ever slower: on its way to straight it would snap.
+        let (easy, most) = ((l1 + l2) * 0.98, (l1 + l2) * 0.9985);
+        let far = if far > easy { easy + (most - easy) * (1.0 - (-(far - easy) / (most - easy)).exp()) } else { far };
+        let dist = far.max((l1 - l2).abs() + 1e-3);
         let dir = to.normalize_or(-Vec3::Y);
         // The knee points between where the toes and where the hips look.
         let ahead = (yaw * Quat::from_rotation_y(sg * deg(f.knee_out)) * Vec3::Z) * 0.65 + (pelvis * Vec3::Z) * 0.35;

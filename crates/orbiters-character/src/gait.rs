@@ -9,6 +9,7 @@ use crate::ctx::Ctx;
 use crate::frame::{Foot, Root};
 use crate::linear;
 use crate::pose::{Arm, Pose, Tail, fingers, j};
+use crate::touch::spring::Spring;
 use glam::{Quat, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -289,6 +290,8 @@ pub struct Step {
     pub long: f32,
     /// How far the body is ahead of it as it leaves.
     pub behind: f32,
+    /// How fast the place where it lands is moving, and turning, as its walker changes its mind.
+    pub moves: (Vec3, f32),
     /// Which one it is, for what differs from step to step.
     pub count: u32,
 }
@@ -453,7 +456,7 @@ impl Row {
 
     /// What the body does at `t`, on top of how it carries itself.
     fn body(&self, ctx: &Ctx, t: f32, g: &Gait, root: &Root, d: &Drive) -> (Pose, f32) {
-        let mut all = [Step { foot: 0, up: 0.0, down: 0.0, from: self.feet[0], to: self.feet[0], beat: 0.5, long: 0.0, behind: 0.0, count: 0 }; 6];
+        let mut all = [Step { foot: 0, up: 0.0, down: 0.0, from: self.feet[0], to: self.feet[0], beat: 0.5, long: 0.0, behind: 0.0, moves: (Vec3::ZERO, 0.0), count: 0 }; 6];
         let mut n = 0;
         for s in self.all() {
             all[n] = *s;
@@ -707,7 +710,7 @@ pub fn walk(ctx: &Ctx, t: f32, start: f32, steps: u32, left: bool, gait: &Gait, 
             let (down, to) = (strike(i), place(i));
             let other = if i >= 1 { place(i - 1) } else { feet[1 - foot_of(i)] };
             let beat = if i == 0 { g.step } else { down - strike(i - 1) };
-            let mut s = Step { foot: foot_of(i), up: down - g.step * g.air, down, from: was(i), to, beat, long: apart(&other, &to), behind: 0.0, count: i };
+            let mut s = Step { foot: foot_of(i), up: down - g.step * g.air, down, from: was(i), to, beat, long: apart(&other, &to), behind: 0.0, moves: (Vec3::ZERO, 0.0), count: i };
             leaves(ctx, &mut s, g, if i > 0 { strike(i - 1) } else { f32::MIN }, |t| path(t).pos);
             row.steps[slot] = Some(s);
         }
@@ -811,7 +814,11 @@ pub struct Walker {
     reels: f32,
     /// What was left over when its plan changed, and how long ago: that fades.
     left: Pose,
+    /// And how fast it was going, a second.
+    going_on: Pose,
     since: f32,
+    /// What it leans into, stage space: that swings round no faster than a trunk does.
+    leans: Spring<Vec3>,
 }
 
 /// How far the body may be from over its feet and still come back without a step: ahead, behind, aside.
@@ -834,7 +841,9 @@ impl Walker {
             stands: (1.0, 8.0),
             reels: 0.0,
             left: Pose::default(),
+            going_on: Pose::default(),
             since: 1.0,
+            leans: Spring::default(),
         }
     }
 
@@ -1009,7 +1018,7 @@ impl Walker {
         }
         let before = self.count;
         let was = Row { steps: self.steps, feet: self.feet };
-        self.plan(ctx, goal, falls, steps_on);
+        self.plan(ctx, dt, goal, falls, steps_on);
 
         // The way it goes changes no faster than legs do.
         let going = self.body.speed.length().max(0.45 * f32::from(u8::from(goal.speed < 0.6)));
@@ -1018,18 +1027,23 @@ impl Walker {
         let root = self.root();
         let row = Row { steps: self.steps, feet: self.feet };
         let own = root.rot().inverse();
-        let drive = Drive { speed: own * self.body.speed, push: own * self.body.push, turn: self.body.turn };
+        self.leans.toward(self.body.push, 17.0, 0.9, dt);
+        let drive = Drive { speed: own * self.body.speed, push: own * self.leans.x, turn: self.body.turn };
         let (mut pose, going) = row.body(ctx, t, &self.gait, &root, &drive);
         // Another step after the last one: the body goes over into it from where it is.
         const FADES: f32 = 0.34;
-        let keeps = |since: f32| 1.0 - Ease::InOut.at(since / FADES);
+        let rest = |w: &Self, since: f32| (w.left + w.going_on * since) * (1.0 - Ease::InOut.at(since / FADES));
         self.since += dt;
-        if self.count != before {
-            let old = was.body(ctx, t, &self.gait, &root, &drive).0;
-            self.left = self.left * keeps(self.since) + (old - pose);
+        if self.count != before && dt > 0.0 {
+            // (Where it was and how fast: neither jumps.)
+            let at = |row: &Row, t: f32| row.body(ctx, t, &self.gait, &root, &drive).0;
+            let (old, ago) = (at(&was, t) - pose, at(&was, t - dt) - at(&row, t - dt));
+            let (left, left_ago) = (rest(self, self.since), rest(self, self.since - dt));
+            self.going_on = (old - ago + left - left_ago) * (1.0 / dt);
+            self.left = left + old;
             self.since = 0.0;
         }
-        pose += self.left * keeps(self.since);
+        pose += rest(self, self.since);
         // Now and then it looks about while it goes; not when it runs.
         let about = noise(t, 97.0, 41, 3);
         pose = pose.gaze(j(0.0, 13.0 * about * about * about.signum(), 0.0) * (going * (1.0 - smooth((self.body.speed.length() - 1.4) / 0.8))));
@@ -1037,7 +1051,7 @@ impl Walker {
     }
 
     /// Lets the feet follow: corrects where the ones in the air land and says which goes next.
-    fn plan(&mut self, ctx: &Ctx, goal: &Goal, falls: f32, steps_on: bool) {
+    fn plan(&mut self, ctx: &Ctx, dt: f32, goal: &Goal, falls: f32, steps_on: bool) {
         let t = self.time;
         for i in 0..self.steps.len() {
             let Some(s) = self.steps[i].filter(|s| s.down > t) else { continue };
@@ -1045,11 +1059,16 @@ impl Walker {
             let g = (self.way)(b.speed.length());
             // Later the less: what is about to land lands.
             let x = clamp01((t - s.up) / (s.down - s.up).max(1e-3));
-            let ease = 0.22 * (1.0 - smooth((x - 0.45) / 0.4));
+            let ease = 1.0 - smooth((x - 0.45) / 0.4);
             let other = self.steps[..i].iter().flatten().filter(|o| o.foot != s.foot).last().map_or(self.feet[1 - s.foot], |o| o.to);
             let want = self.lands_at(ctx, s.foot, &b, &g, s.beat, &other);
             if let Some(s) = &mut self.steps[i] {
-                s.to = s.to.mix(want, ease);
+                // (A leg has weight: neither its place nor its speed jumps.)
+                const QUICK: f32 = 20.0;
+                let (mut at, mut yaw) = (Spring { x: s.to.pos, v: s.moves.0 }, Spring { x: s.to.yaw, v: s.moves.1 });
+                at.toward(s.to.pos.lerp(want.pos, ease), QUICK, 1.0, dt);
+                yaw.toward(s.to.yaw + (want.yaw - s.to.yaw) * ease, QUICK, 1.0, dt);
+                (s.to.pos, s.to.yaw, s.moves) = (at.x, yaw.x, (at.v, yaw.v));
                 s.long = apart(&other, &s.to);
             }
             // The one after it starts from there.
@@ -1098,7 +1117,7 @@ impl Walker {
                 }
             }
             let to = self.lands_at(ctx, foot, &b, &g, beat, &self.placed(1 - foot));
-            let mut step = Step { foot, up, down, from: self.placed(foot), to, beat, long: apart(&self.placed(1 - foot), &to), behind: 0.0, count: self.count };
+            let mut step = Step { foot, up, down, from: self.placed(foot), to, beat, long: apart(&self.placed(1 - foot), &to), behind: 0.0, moves: (Vec3::ZERO, 0.0), count: self.count };
             leaves(ctx, &mut step, &g, live.map_or(f32::MIN, |l| l.down).max(t - 0.05 * beat + 0.02), |at| self.foreseen(goal, (at - t).max(0.01)).pos);
             let Some(slot) = self.steps.iter().position(Option::is_none) else { return };
             self.steps[slot] = Some(step);

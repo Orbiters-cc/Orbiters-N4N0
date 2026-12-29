@@ -22,7 +22,9 @@ struct Walk {
     /// Beside where the walker has each foot: a step that ends near its place ends in it.
     by: [(Vec3, f32); 2],
     /// The step a foot is on, where that began and ends, and how much it is one home.
-    on: [Option<(u32, (Vec3, f32), (Vec3, f32), f32)>; 2],
+    on: [Option<(u32, (Vec3, f32), (Vec3, f32), Spring<f32>)>; 2],
+    /// The body has its share of `by` later than the feet: it is heavier.
+    share: (Spring<Vec3>, Spring<f32>),
     /// Feet have weight: where each is beside its place, and how it is turned (heel, yaw).
     drawn: [[Drawn; 2]; 2],
     pose: Pose,
@@ -79,6 +81,7 @@ impl Steps {
                 rest: ctx.feet(&at, 1.0, 8.0),
                 by: [(Vec3::ZERO, 0.0); 2],
                 on: [None; 2],
+                share: Default::default(),
                 drawn: Default::default(),
                 pose: Pose::default(),
             })
@@ -117,10 +120,11 @@ impl Steps {
                     let began = w.on[k].filter(|o| o.0 == count).map_or(by, |o| o.1);
                     let miss = ((rest.pos - to.pos) * FLAT, rest.yaw - to.yaw);
                     let near = if comes_home { 1.0 - smooth(miss.0.length() / 0.055 + miss.1.abs() / 17.0 - 2.0) } else { 0.0 };
-                    let had = w.on[k].filter(|o| o.0 == count).map_or(near, |o| o.3);
-                    let near = had + (near - had) * (1.0 - (-dt * 14.0).exp());
-                    let ends = (miss.0 * near, miss.1 * near);
-                    w.on[k] = Some((count, began, ends, near));
+                    // (Told to go home in the middle of a step it changes its mind no faster than a leg does.)
+                    let mut mind = w.on[k].filter(|o| o.0 == count).map_or(Spring { x: near, v: 0.0 }, |o| o.3);
+                    mind.toward(near, 16.0, 1.0, dt);
+                    let ends = (miss.0 * mind.x, miss.1 * mind.x);
+                    w.on[k] = Some((count, began, ends, mind));
                     let x = smooth(x);
                     w.by[k] = (began.0.lerp(ends.0, x), began.1 + (ends.1 - began.1) * x);
                     lands = true;
@@ -141,12 +145,16 @@ impl Steps {
                 self.off[k] = (at * FLAT, turned.y);
                 let f = &mut feet[k];
                 f.pos += at;
+                // (On a step it is a step's foot, and away from its place it no longer leans there with one crossed over on its toes.)
+                f.roll *= (1.0 - 0.85 * smooth(at.y / 0.06)) * (1.0 - 0.85 * smooth(self.at.length() / 0.16));
                 f.yaw += turned.y;
                 f.roll += if turned.x > 0.0 { turned.x * (1.0 - smooth(f.roll / 40.0)) } else { turned.x };
                 f.bank += is.bank;
             }
-            off = w.turn * (walked.root.pos * FLAT + (w.by[0].0 + w.by[1].0) * 0.5);
-            turn = walked.root.yaw + (w.by[0].1 + w.by[1].1) * 0.5;
+            w.share.0.toward((w.by[0].0 + w.by[1].0) * 0.5, 13.0, 1.0, dt);
+            w.share.1.toward((w.by[0].1 + w.by[1].1) * 0.5, 13.0, 1.0, dt);
+            off = w.turn * (walked.root.pos * FLAT + w.share.0.x);
+            turn = walked.root.yaw + w.share.1.x;
             pose = walked.pose;
             w.pose = pose;
         }

@@ -10,7 +10,7 @@ mod hangs;
 mod hit;
 pub mod own;
 mod react;
-mod spring;
+pub(crate) mod spring;
 mod steps;
 
 pub use hit::{Hit, SPOTS, Spot, hit};
@@ -476,21 +476,10 @@ impl Touch {
 
     /// How much too far the hips are from the feet that stand, for legs as long as these.
     fn lack(&self, f: &Frame, rig: &Rig) -> f32 {
-        let b = &rig.body;
         // (From 0.984 on a heel rises to help, which is for the animations to say.)
-        let leg = (b.thigh + b.shin) * 0.974;
-        let q = axes(&f.root);
         (0..2)
             .filter(|&k| self.firm[k])
-            .map(|k| {
-                let sg = if k == 0 { -1.0 } else { 1.0 };
-                let foot = &f.feet[k];
-                let pelvis = Quat::from_rotation_y(f.pose.pelvis.yaw.to_radians()) * Quat::from_rotation_z(-f.pose.pelvis.lean.to_radians());
-                let hip = f.root.pos + Vec3::Y + q * (f.pose.hips + pelvis * Vec3::new(sg * b.hip_half, b.ankle + b.thigh + b.shin - 1.0, 0.0));
-                let ankle = foot.pos + Vec3::Y * (b.ankle + foot.roll.max(0.0).to_radians().sin() * b.ball);
-                let flat = ((hip - ankle) * Vec3::new(1.0, 0.0, 1.0)).length();
-                (hip.y - ankle.y) - (leg * leg - flat * flat).max(0.01).sqrt()
-            })
+            .map(|k| rig.too_high(f, k, 0.974))
             .fold(-1.0, f32::max)
     }
 

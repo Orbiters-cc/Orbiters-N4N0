@@ -150,6 +150,44 @@ fn a_matcap_is_laid_where_its_mask_is() {
     assert!(a[1] > 100 && a[0].abs_diff(b[0]) < 6, "{a:?} {b:?}");
 }
 
+/// What a matcap makes glow is in the colour of the body it is laid on, however strong: dark fur stays dark and stripes keep their
+/// colour, never white all over.
+#[test]
+fn a_matcap_glows_in_the_colour_under_it() {
+    let light = |c: &Character, x: f32| {
+        let m = &c.materials[0];
+        let at = m.emission_picture.map_or([255; 3], |p| pixel(c, p, x));
+        (0..3).map(|i| m.emission[i] * scene::material::srgb_to_linear(f32::from(at[i]) / 255.)).collect::<Vec<_>>()
+    };
+    let gold = |i: usize| scene::material::srgb_to_linear(f32::from(GOLD[i]) / 255.);
+    // Half gold, half black, and a white matcap that only glows: by its own strength and by what it adds to the light.
+    let glows = "_MatcapEnable: 1, _MatcapReplace: 0, _MatcapEmissionStrength: 3, _MatcapAddToLight: 1, _MatcapBaseColorMix";
+    let c = load_with(POIYOMI, &[("_MainTex", "6")], &format!("{glows}: 1"), "");
+    let (l, r) = (light(&c, 0.2), light(&c, 0.8));
+    assert!((0..3).all(|i| (l[i] - 4. * gold(i)).abs() < 0.2 && r[i] < 0.05), "{l:?} {r:?}");
+    let c = load_with(POIYOMI, &[("_MainTex", "6")], &format!("{glows}: 0"), "");
+    assert!(light(&c, 0.8).iter().all(|v| (v - 4.).abs() < 0.05), "{:?}", light(&c, 0.8));
+    // The second takes the colour the first has left, and one whose picture is gone changes nothing of that.
+    let second = "_Matcap2Enable: 1, _Matcap2EmissionStrength: 2, _Matcap2BaseColorMix: 1";
+    let blue = "_MatcapColor: {r: 0, g: 0, b: 1, a: 1}";
+    let c = load_with(POIYOMI, &[("_MainTex", "6")], &format!("_MatcapEnable: 1, _MatcapReplace: 1, {second}"), blue);
+    assert!((0..3).all(|i| (light(&c, 0.8)[i] - [0., 0., 2.][i]).abs() < 0.05), "{:?}", light(&c, 0.8));
+    let c = load_with(POIYOMI, &[("_MainTex", "6"), ("_Matcap", "f")], &format!("_MatcapEnable: 1, _MatcapReplace: 1, {second}"), blue);
+    assert!(light(&c, 0.8)[2] < 0.05 && light(&c, 0.2)[0] > 1.8, "{:?} {:?}", light(&c, 0.2), light(&c, 0.8));
+}
+
+/// All the blends of one matcap lay the same colour, that of the body before any of them.
+#[test]
+fn the_blends_of_a_matcap_lay_one_colour() {
+    let half = "_MatcapColor: {r: 0.5, g: 0.5, b: 0.5, a: 1}";
+    let c = load_with(POIYOMI, &[("_MainTex", "6")], "_MatcapEnable: 1, _MatcapReplace: 1, _MatcapAdd: 1, _MatcapBaseColorMix: 1", half);
+    // Half as light, and that added once more: as light as it was.
+    let grey = scene::material::srgb_to_linear(0.5);
+    let want: [f32; 3] = std::array::from_fn(|i| 2. * grey * scene::material::srgb_to_linear(f32::from(GOLD[i]) / 255.));
+    let got = base(&c, 0.2);
+    assert!((0..3).all(|i| (scene::material::srgb_to_linear(f32::from(got[i]) / 255.) - want[i]).abs() < 0.04), "{got:?} {want:?}");
+}
+
 /// A glow that takes the base's place is laid there and glows, and one for the dark is not lost in the light.
 #[test]
 fn a_glow_in_place_of_the_base_and_one_for_the_dark() {

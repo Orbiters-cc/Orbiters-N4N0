@@ -1009,6 +1009,13 @@ pub(super) fn on_hud(on: Option<u32>, at: [Option<[u8; 8]>; 2], unmoved: [f32; 2
     Some([read(0), read(1)])
 }
 
+/// VRChat's settings that move and size its menus on a screen, as it keeps them: its field of view, and each hand's wheel's size. For the log.
+#[cfg(windows)]
+pub(in crate::overlay) fn menus_on_screen_settings() -> String {
+    let fov = vrchat_eight("FIELD_OF_VIEW_h2031753091").map(f64::from_le_bytes); // i18n: not shown (a registry value name)
+    format!("field of view {fov:?}, wheel sizes (left, right) {:?}", action_menu_sizes()) // i18n: not shown (the log)
+}
+
 /// One of VRChat's settings of eight bytes (see [`wheel_fraction`]).
 #[cfg(windows)]
 fn vrchat_eight(name: &str) -> Option<[u8; 8]> {

@@ -8,7 +8,8 @@
 //!
 //! No loop. Two routes, or one, that would bring a message back to where it came from never run together: that is seen before
 //! anything is sent ([`check`]). A loop closed by another program (it sends back what it is sent) cannot be seen so; the engine finds
-//! it by keeping one message back for a moment, and bounds what any loop can send meanwhile ([`engine`]).
+//! it by keeping one message back for a moment, and bounds what any loop can send meanwhile ([`engine`]). A route the person keeps on,
+//! or one that takes what the avatar says, is only bounded ([`Route::stops_itself`]).
 
 use orbiters_core::osc::{PARAMETERS_PREFIX, VRCHAT_OSC_PORT};
 use orbiters_i18n::{tr, tr_n};
@@ -52,6 +53,9 @@ pub struct Route {
     /// It went in a circle and turned itself off: said until the person turns it on again.
     #[serde(default)]
     pub circled: bool,
+    /// The person keeps it on though another program sends its messages straight back.
+    #[serde(default)]
+    pub stays_on: bool,
     pub from: From,
     /// Which messages: an address, `*` standing for anything; empty: all.
     #[serde(default)]
@@ -271,7 +275,13 @@ impl Route {
     }
 
     pub fn new(from: From, to: Place) -> Route {
-        Route { kind: KIND, id: 0, name: String::new(), on: false, muted: false, circled: false, from, only: String::new(), change: Change::default(), to: vec![To { place: to, path: String::new() }] }
+        Route { kind: KIND, id: 0, name: String::new(), on: false, muted: false, circled: false, stays_on: false, from, only: String::new(), change: Change::default(), to: vec![To { place: to, path: String::new() }] }
+    }
+
+    /// Whether it turns itself off when it goes in a circle through another program. Never one that takes what the avatar says: a program
+    /// writes back to VRChat what it was told without us too, once a frame at most, and nobody minds.
+    pub fn stops_itself(&self) -> bool {
+        self.from != From::Avatar && !self.stays_on
     }
 
     /// The name given to it, or what it does.
@@ -414,7 +424,7 @@ pub const EARS: u64 = 1 << 62;
 
 /// The `n`th ear: what comes `from` there, at the addresses of `only`.
 pub fn ear(n: usize, from: From, only: &str) -> Route {
-    Route { kind: KIND, id: EARS + n as u64, name: String::new(), on: true, muted: true, circled: false, from, only: only.into(), change: Change::default(), to: Vec::new() }
+    Route { kind: KIND, id: EARS + n as u64, name: String::new(), on: true, muted: true, circled: false, stays_on: false, from, only: only.into(), change: Change::default(), to: Vec::new() }
 }
 
 /// Why nothing can be heard at `port` here.

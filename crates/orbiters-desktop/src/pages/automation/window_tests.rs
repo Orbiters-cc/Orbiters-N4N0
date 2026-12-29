@@ -532,6 +532,38 @@ fn a_route_s_row_does_what_it_says() {
     assert_eq!(said(&w), ["MuteAll(true)"]);
 }
 
+/// A route that turned itself off is kept on from its row, or from its editor; one that takes what the avatar says never does, and has no
+/// such switch.
+#[test]
+fn a_route_that_went_in_a_circle_is_kept_on() {
+    use crate::osc_routes_view::State as Goes;
+    use orbiters_n4n0_core::routes::{From, Route};
+    let (mut snap, _) = signed_in();
+    snap.osc_routes.routes = vec![shown(3, Goes::Off)];
+    let route = &mut snap.osc_routes.routes[0].route;
+    (route.on, route.circled) = (false, true);
+    let route = route.clone();
+    let mut w = Window::new(snap);
+    w.state.show_osc();
+    w.settle();
+    w.said();
+    w.tab_to("Keep it on");
+    w.key(Key::Enter);
+    assert_eq!(w.said(), ["KeepOn(3)"]);
+    let edits = |w: &mut Window, route: &Route| {
+        w.state.show_osc().stage_editor(Rect::from_min_size(Pos2::ZERO, vec2(100.0, 40.0)), Some(route.clone()));
+        w.settle();
+    };
+    edits(&mut w, &route);
+    let stays = |w: &Window| w.state.osc.editor.as_ref().unwrap().route().0.stays_on;
+    assert!(!stays(&w));
+    let switch = w.at("route-stops");
+    w.click(switch.center());
+    assert!(stays(&w));
+    edits(&mut w, &Route { from: From::Avatar, ..route });
+    assert!(widgets::control(&w.ctx, "route-stops").is_none());
+}
+
 /// Other devices are heard only after a press that says what Windows will ask.
 #[test]
 fn other_devices_are_a_press_of_their_own() {

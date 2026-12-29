@@ -400,7 +400,11 @@ impl Worn {
                         h.at = hips.of(self.from_hips[r]);
                     }
                 }
-                _ => h.much = (h.much - dt / 0.5).max(0.0),
+                _ => {
+                    h.much = (h.much - dt / 0.5).max(0.0);
+                    // (Back before it is let go of wholly, it goes on from where it was.)
+                    self.lost[r] = h.much > 0.0;
+                }
             }
         }
     }

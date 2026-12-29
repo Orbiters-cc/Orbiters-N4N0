@@ -10,6 +10,7 @@ const START: f32 = -0.60;
 const BONK: f32 = 1.72;
 
 pub const ACT: Act = Act { id: "eyes-on-phone", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.95, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::HandR, 0.5)], temper: Temper::Busy, reactions: &[] };
 
 /// Its nose at the page's edge.
 fn hit(ctx: &Ctx) -> Root {
@@ -113,6 +114,7 @@ fn phone_at(ctx: &Ctx, t: f32) -> Place {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let shut = ctx.feet(&hit(ctx), 0.7, 5.0);
     let w = walk(ctx, t, START, STEPS, true, &GAIT, shut, |t| path(ctx, t));
     let rec = Ease::InOut.over(t, BONK + 0.02, BONK + 0.4);
@@ -302,6 +304,7 @@ fn turn_step(t: f32, from: Foot, to: Foot, a: f32, z: f32) -> Foot {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     let laugh = |t: f32| window(t, 4.1, 6.4, 0.35);

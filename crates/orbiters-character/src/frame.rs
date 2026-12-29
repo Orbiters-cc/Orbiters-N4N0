@@ -267,6 +267,8 @@ pub struct Frame {
     pub feet: [Foot; 2],
     pub hands: [Hand; 2],
     pub hand_space: [Space; 2],
+    /// What of it goes with the body when somebody touches it, and what it does about that.
+    pub touched: crate::touch::Touched,
     /// Goals that come after those, each from where the one before it left the hand: a touch's ([`crate::touch`]).
     pub over: Vec<Over>,
     pub camera: Camera,
@@ -292,6 +294,7 @@ impl Frame {
             feet: ctx.stand(&Root::default()),
             hands: [Hand::default(); 2],
             hand_space: [Space::Hips; 2],
+            touched: crate::touch::Touched::PLAIN,
             over: vec![],
             camera: Camera::default(),
             light: OwnLight::default(),
@@ -357,6 +360,7 @@ impl Frame {
             feet: self.feet.mix(o.feet, t),
             hands: self.hands.mix(o.hands, t),
             hand_space: if t < 0.5 { self.hand_space } else { o.hand_space },
+            touched: if t < 0.5 { self.touched } else { o.touched },
             over: if t < 0.5 { self.over } else { o.over },
             camera: self.camera.mix(o.camera, t),
             light: self.light.mix(o.light, t),

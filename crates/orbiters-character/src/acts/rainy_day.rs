@@ -20,6 +20,7 @@ const OTHER: f32 = TOWEL + 0.92;
 const LIES: f32 = TOWEL + 1.50;
 
 pub const ACT: Act = Act { id: "rainy-day", intro_len: INTRO, idle_len: IDLE, echo: 0.6, crossfade: 0.8, brings: Brings::Towel, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.95, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: &[] };
 
 fn mark() -> Root {
     Root::at(vec3(0.0, 0.0, 0.0), 12.0)
@@ -370,6 +371,7 @@ fn spray(f: &mut Frame, now: f32, start: f32, secs: f32, count: u32, k: f32, on:
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let w = walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx), path);
     f.root = w.root;
     f.feet = w.feet;
@@ -621,6 +623,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     // Rubs its neck dry with the towel; later a sneeze that has been coming for a while.

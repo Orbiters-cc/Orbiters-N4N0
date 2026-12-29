@@ -3,6 +3,7 @@ use super::kit::*;
 use crate::measure::Body;
 
 pub const ACT: Act = Act { id: "glitch-warp", intro_len: INTRO, idle_len: IDLE, echo: 0.15, crossfade: 0.7, brings: Brings::Nothing, still: Still { at: 1.06, x: 0.0, low: -0.15, high: 2.3 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Cool, reactions: &[] };
 
 const INTRO: f32 = 3.4;
 const IDLE: f32 = 10.0;
@@ -176,6 +177,7 @@ impl TorsoAdd for Pose {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let base_feet = stance(ctx);
 
     let dash = Ease::InOut.over(t, 0.36, LAND);
@@ -332,6 +334,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     f.pose = overlap(t, Lag::default().times(0.85), idle_body);

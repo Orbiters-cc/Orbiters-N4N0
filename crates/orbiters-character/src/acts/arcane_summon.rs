@@ -2,6 +2,7 @@
 use super::kit::*;
 
 pub const ACT: Act = Act { id: "arcane-summon", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.7, brings: Brings::Nothing, still: Still { at: 2.14, x: 0.0, low: -0.15, high: 2.3 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::HandR, 0.9)], temper: Temper::Proud, reactions: &[] };
 
 const INTRO: f32 = 3.8;
 const IDLE: f32 = 10.0;
@@ -305,6 +306,7 @@ fn push_hand_flame(f: &mut Frame, world_pos: Vec3, scale: f32, t: f32) {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     f.pose = overlap(t, Lag::default().times(1.15), intro_body);
@@ -463,6 +465,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     f.pose = overlap(t, Lag::default(), idle_body);

@@ -6,6 +6,7 @@ const INTRO: f32 = 4.0;
 const IDLE: f32 = 14.0;
 
 pub const ACT: Act = Act { id: "snow-nose", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Nothing, still: Still { at: INTRO + 4.4, x: 0.0, low: 1.0, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Playful, reactions: &[] };
 
 const CUP_FINGERS: Fingers = Fingers { thumb: 0.16, index: 0.26, middle: 0.30, ring: 0.34, little: 0.38, spread: 0.14 };
 
@@ -180,6 +181,7 @@ fn push_snowfall(ctx: &Ctx, f: &mut Frame, now: f32, period: f32, alpha: f32) {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let b = ctx.body;
     // 0.00: completely empty lane!
     let start_x = OUTSIDE;
@@ -277,6 +279,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let b = ctx.body;
     f.root = mark();
     f.feet = stance(ctx);

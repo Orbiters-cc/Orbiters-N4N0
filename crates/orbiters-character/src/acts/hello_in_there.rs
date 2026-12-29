@@ -19,6 +19,7 @@ const DRAW: f32 = 4.75;
 pub(crate) const SHOWS: f32 = INTRO + 3.3;
 
 pub const ACT: Act = Act { id: "hello-in-there", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: INTRO + 8.6, x: 0.0, low: 0.92, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Playful, reactions: &[] };
 
 /// The glass, and where on it the breath goes.
 const GLASS: f32 = 0.50;
@@ -186,6 +187,7 @@ fn path(t: f32) -> Root {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let w = walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx), path);
     f.root = w.root;
     f.feet = w.feet;
@@ -274,6 +276,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     // Breathes on the glass again and draws a heart; two soft knocks when you do not answer.

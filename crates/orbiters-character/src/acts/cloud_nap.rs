@@ -6,6 +6,7 @@ const INTRO: f32 = 3.6;
 const IDLE: f32 = 14.0;
 
 pub const ACT: Act = Act { id: "cloud-nap", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Nothing, still: Still { at: INTRO + 4.2, x: 0.0, low: 0.4, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::Hips, 1.3), Hang::floats(Part::HandR, 0.45)], temper: Temper::Gentle, reactions: &[] };
 
 /// Hovering seat height of the cloud's top surface (in hip heights), high enough that the dangling paw clears the floor.
 const CLOUD_TOP: f32 = 0.78;
@@ -154,6 +155,7 @@ fn apply_perch_hands(f: &mut Frame, ctx: &Ctx, left_hold: f32, right_hold: f32, 
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     // Empty lane at 0.00: cloud + rider descend cleanly from above the top of the frame.
     let drop = Ease::Out.over(t, 0.14, 1.72);
     let bounce = if t > 1.55 { -0.095 * wobble(t - 1.55, 1.35, 0.36) } else { 0.0 };
@@ -227,6 +229,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     // Action 1 (2.0..6.4 s): Actually dozes off! Head slowly sinks to one shoulder with eyes closed & drooped ears,
     // then the cloud gives a gentle hiccup-dip at 4.55 s -> wakes up with a sudden wide-eyed start and pats the cloud sheepishly!
     let doze = window(t, 2.00, 4.70, 0.55);

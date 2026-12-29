@@ -9,6 +9,7 @@ const ANKLES: f32 = 2.12;
 const ARMS: f32 = 2.62;
 
 pub const ACT: Act = Act { id: "too-cool", intro_len: 4.9, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: 5.9, x: 0.0, low: 0.75, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Cool, reactions: &[] };
 
 fn mark() -> Root {
     Root::at(vec3(0.03, 0.0, 0.0), 14.0)
@@ -62,6 +63,7 @@ fn crossed(ctx: &Ctx, hold: f32) -> [Hand; 2] {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let gait = Gait { step: 0.47, width: 0.5, arms: 15.0, ..Gait::SWAGGER };
     const STEPS: u32 = 5;
     let start = TOUCH - 0.02 - 5.0 * gait.step;
@@ -138,6 +140,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     // It blows a tuft of hair out of its eyes; later it changes nothing but the angle of a foot.

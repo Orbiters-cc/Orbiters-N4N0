@@ -18,6 +18,7 @@ const STEPS: u32 = 4;
 const START: f32 = -0.62;
 
 pub const ACT: Act = Act { id: "window-seat", intro_len: 5.7, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 6.7, x: 0.05, low: 0.15, high: 2.0 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: &[] };
 
 fn stand_at() -> Root {
     Root::at(vec3(0.05, 0.0, FRONT), -8.0)
@@ -119,6 +120,7 @@ fn path(t: f32) -> Root {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let w = walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx), path);
     let c = card(ctx, t);
     let sat = Ease::InOut.over(t, UP - 0.04, DOWN);
@@ -255,6 +257,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = seated();
     let c = card_idle(ctx, t);
     for foot in &mut f.feet {

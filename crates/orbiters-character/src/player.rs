@@ -196,10 +196,12 @@ impl Player {
     fn pose(&mut self, frame: Frame, stare: f32, dt: f32) {
         self.frame = frame;
         stares(&mut self.frame, &self.ctx, stare);
+        self.touch.without(&self.rig, &self.skel, &self.gaze, &self.frame, dt);
         self.touch.step(&mut self.frame, &self.ctx, &self.rig, &self.skel, &mut self.chains, dt);
         let gaze = &mut self.gaze;
         self.shaped = self.rig.apply_with(&mut self.skel, &self.frame, |want| gaze.step(want, dt));
         self.touch.weigh(&self.rig, &mut self.skel, dt);
+        self.touch.hang(&mut self.frame, &self.ctx, &self.rig, &self.skel, dt);
         let shut = gaze.blink();
         if shut > 0.0 {
             let face = &mut self.frame.face;

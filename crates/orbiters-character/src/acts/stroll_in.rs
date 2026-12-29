@@ -2,6 +2,7 @@
 use super::kit::*;
 
 pub const ACT: Act = Act { id: "stroll-in", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 0.72, x: -0.45, low: -0.08, high: 2.15 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: &[] };
 
 const INTRO: f32 = 3.4;
 const IDLE: f32 = 12.0;
@@ -32,6 +33,7 @@ fn path(t: f32) -> Root {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let w = walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx), path);
     f.root = w.root;
     f.feet = w.feet;
@@ -63,6 +65,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     // Two changes of weight in a loop, three breaths, small wandering that never repeats within it.

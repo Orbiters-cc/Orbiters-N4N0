@@ -28,6 +28,7 @@ const BLOW: f32 = 4.55;
 const SIP: f32 = 5.55;
 
 pub const ACT: Act = Act { id: "first-sip", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.95, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: &[] };
 
 fn mark() -> Root {
     Root::at(vec3(0.015, 0.0, 0.0), -10.0)
@@ -154,6 +155,7 @@ fn mug_at(ctx: &Ctx, t: f32) -> Place {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let w = walk(ctx, t, START, STEPS, false, &GAIT, stance(ctx), path);
     f.root = w.root;
     f.feet = w.feet;
@@ -247,6 +249,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     let blow = |t: f32| window(t, 3.7, 4.75, 0.16);

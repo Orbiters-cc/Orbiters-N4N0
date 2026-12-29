@@ -16,6 +16,7 @@ const BOOP: f32 = 2.12;
 const HOPS: [(f32, f32, f32); 2] = [(2.62, 2.98, 1.31), (3.16, 3.54, 0.0)];
 
 pub const ACT: Act = Act { id: "nose-boop", intro_len: 4.9, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: BOOP + 0.10, x: 0.0, low: 0.55, high: 1.85 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Playful, reactions: &[] };
 
 fn mark(z: f32, turned: f32) -> Root {
     Root::at(vec3(-0.02 * turned, 0.0, z), -4.0 + (TURN + 4.0) * turned)
@@ -71,6 +72,7 @@ fn path(t: f32) -> Root {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let w = walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx, NEAR, 0.0), path);
     f.root = w.root;
     f.feet = w.feet;
@@ -214,6 +216,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark(0.0, 1.0);
     f.feet = stance(ctx, 0.0, 1.0);
     // When it can wait no longer it is up on its toes, paws before the chest, bounces twice, and folds again.

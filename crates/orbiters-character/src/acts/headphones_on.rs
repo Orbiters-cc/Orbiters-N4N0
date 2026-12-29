@@ -16,6 +16,7 @@ const GO_ON: f32 = 8.0;
 const SLIDE: f32 = 0.27;
 
 pub const ACT: Act = Act { id: "headphones-on", intro_len: 10.0 * BEAT, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Nothing, still: Still { at: 15.45, x: 0.0, low: 0.95, high: 2.15 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Cool, reactions: &[] };
 
 fn mark() -> Root {
     Root::at(Vec3::ZERO, -10.0)
@@ -152,6 +153,7 @@ fn glide(ctx: &Ctx, b: f32) -> (Root, [Foot; 2], f32) {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let b = t / BEAT;
     // The music stops for the two beats it is caught; from then on it is in step again.
     let song = |b: f32| {
@@ -290,6 +292,7 @@ fn notes(f: &mut Frame, t: f32, k: f32, looped: bool) {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let b = t / BEAT;
     f.root = mark();
     f.feet = stance(ctx);

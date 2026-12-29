@@ -5,7 +5,7 @@ use super::Spot;
 use crate::anim::*;
 use crate::acts::kit::hand;
 use crate::ctx::Ctx;
-use crate::frame::{Hand, Root, Space};
+use crate::frame::{Frame, Hand, Root, Space};
 use crate::pose::{Arm, Face, Fingers, J, Pose, Tail, fingers, j};
 use glam::{Vec3, vec3};
 use std::f32::consts::TAU;
@@ -34,8 +34,13 @@ pub enum Arms {
     Same,
     Other,
     Both,
+    /// That one, or both, whatever they have in them: for the animation's own, which know what that is.
+    Left,
+    Right,
+    Busy,
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct Reaction {
     pub id: &'static str,
     /// None: anywhere.
@@ -50,6 +55,34 @@ pub struct Reaction {
     pub comes: f32,
     pub goes: f32,
     pub make: fn(&Moment) -> Does,
+    /// What it does to the rest of the frame, `share` 0 to 1, once everything is where the body has it: sparks, a flame that flares.
+    pub more: Option<fn(&Moment, f32, &mut Frame)>,
+    /// Only for the so-many-th touch in a row, from and to.
+    pub nth: [u32; 2],
+}
+impl Reaction {
+    /// One of an animation's own to a click on one of `spots` (none: anywhere).
+    pub const fn click(id: &'static str, spots: &'static [Spot], arms: Arms, len: f32, make: fn(&Moment) -> Does) -> Self {
+        r(id, spots, Mood::Friendly, arms, len, make)
+    }
+    /// One of an animation's own to a pull, when it is let go.
+    pub const fn pulled(id: &'static str, spots: &'static [Spot], arms: Arms, len: f32, make: fn(&Moment) -> Does) -> Self {
+        r(id, spots, Mood::Pulled, arms, len, make)
+    }
+    pub const fn with(self, more: fn(&Moment, f32, &mut Frame)) -> Self {
+        Self { more: Some(more), ..self }
+    }
+    pub const fn nth(self, from: u32, to: u32) -> Self {
+        Self { nth: [from, to], ..self }
+    }
+    /// Only while it stands on its feet.
+    pub const fn standing(self) -> Self {
+        Self { stands: true, ..self }
+    }
+    /// How long it takes to come and to go.
+    pub const fn eased(self, comes: f32, goes: f32) -> Self {
+        Self { comes, goes, ..self }
+    }
 }
 
 /// What a reaction knows.
@@ -66,6 +99,10 @@ pub struct Moment<'a> {
     pub stands: bool,
     /// Where it stands now, steps and turns of its own with it.
     pub root: Root,
+    /// Its palms, stage space, a moment ago (in `more`: now).
+    pub palms: [Vec3; 2],
+    /// How many touches in a row this one is.
+    pub nth: u32,
 }
 
 /// What it does to a frame.
@@ -86,6 +123,10 @@ pub struct Does {
     pub toes: [f32; 2],
     /// Turned on its feet, degrees.
     pub turned: f32,
+    /// The animation's own hands moved from where it has them, its own axes; what they hold comes along.
+    pub nudge: [Vec3; 2],
+    /// What floats by it moved further, its own axes.
+    pub lifts: Vec3,
 }
 impl Default for Does {
     fn default() -> Self {
@@ -102,61 +143,73 @@ impl Default for Does {
             cross: 0.0,
             toes: [0.0; 2],
             turned: 0.0,
+            nudge: [Vec3::ZERO; 2],
+            lifts: Vec3::ZERO,
         }
     }
 }
 impl Does {
-    fn at(look: Vec3, face: Face) -> Self {
+    pub fn at(look: Vec3, face: Face) -> Self {
         Self { look: Some(look), face, ..Self::default() }
     }
-    fn torso(mut self, a: J) -> Self {
+    pub fn torso(mut self, a: J) -> Self {
         self.add = self.add.torso(a);
         self
     }
-    fn gaze(mut self, a: J) -> Self {
+    pub fn gaze(mut self, a: J) -> Self {
         self.add = self.add.gaze(a);
         self
     }
-    fn hips(mut self, x: f32, y: f32, z: f32) -> Self {
+    pub fn hips(mut self, x: f32, y: f32, z: f32) -> Self {
         self.add.hips += vec3(x, y, z);
         self
     }
-    fn shrug(mut self, by: f32) -> Self {
+    pub fn shrug(mut self, by: f32) -> Self {
         self.add.arm_l.shrug += by;
         self.add.arm_r.shrug += by;
         self
     }
-    fn tail(mut self, t: Tail) -> Self {
+    pub fn tail(mut self, t: Tail) -> Self {
         self.add.tail += t;
         self
     }
-    fn arm(mut self, k: usize, share: f32, fingers: Fingers, space: Space, goal: Hand) -> Self {
+    /// A hand taken to a goal, `share` of the way.
+    pub fn arm(mut self, k: usize, share: f32, fingers: Fingers, space: Space, goal: Hand) -> Self {
         self.arm_k[k] = share;
         self.arms[k] = Arm { fingers, ..stand::relaxed().arm_l };
         self.hands[k] = Some((space, Hand { turn: 1.0, ..goal }));
         self
     }
-    fn loose(mut self, k: usize, share: f32, a: Arm) -> Self {
+    /// An arm by its angles.
+    pub fn loose(mut self, k: usize, share: f32, a: Arm) -> Self {
         self.arm_k[k] = share;
         self.arms[k] = a;
         self
     }
+    pub fn nudge(mut self, k: usize, by: Vec3) -> Self {
+        self.nudge[k] += by;
+        self
+    }
+    pub fn lifts(mut self, by: Vec3) -> Self {
+        self.lifts += by;
+        self
+    }
 }
-fn sg(k: usize) -> f32 {
+pub fn sg(k: usize) -> f32 {
     if k == 0 { -1.0 } else { 1.0 }
 }
 /// Out and back within a..b.
-fn on(t: f32, a: f32, b: f32, ramp: f32) -> f32 {
+pub fn on(t: f32, a: f32, b: f32, ramp: f32) -> f32 {
     window(t, a, b, ramp)
 }
 fn sin(turns: f32) -> f32 {
     (turns * TAU).sin()
 }
 /// A place in its own axes from the ground under it.
-fn own(m: &Moment, p: Vec3) -> Vec3 {
+pub fn own(m: &Moment, p: Vec3) -> Vec3 {
     m.root.point(p)
 }
-fn wag(t: f32, k: f32) -> Tail {
+pub fn wag(t: f32, k: f32) -> Tail {
     Tail { sway: 34.0 * sin(t * 2.6) * k, side: 12.0 * sin(t * 2.6 + 0.12) * k, curl: 10.0 * k, ..Tail::default() }
 }
 
@@ -168,7 +221,7 @@ const ARMS: &[Spot] = &[HandL, HandR, ArmL, ArmR];
 const HANDS: &[Spot] = &[HandL, HandR];
 
 const fn r(id: &'static str, spots: &'static [Spot], mood: Mood, arms: Arms, len: f32, make: fn(&Moment) -> Does) -> Reaction {
-    Reaction { id, spots, mood, arms, stands: false, turns: false, len, comes: 0.24, goes: 0.5, make }
+    Reaction { id, spots, mood, arms, stands: false, turns: false, len, comes: 0.24, goes: 0.5, make, more: None, nth: [1, u32::MAX] }
 }
 
 pub const REACTIONS: &[Reaction] = &[

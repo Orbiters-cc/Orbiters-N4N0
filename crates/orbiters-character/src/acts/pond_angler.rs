@@ -6,6 +6,7 @@ const INTRO: f32 = 3.8;
 const IDLE: f32 = 12.0;
 
 pub const ACT: Act = Act { id: "pond-angler", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Nothing, still: Still { at: INTRO + 1.0, x: -0.12, low: -0.25, high: 2.15 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[Hang::line(Part::HandR)], temper: Temper::Busy, reactions: &[] };
 
 const GRIP_R: Fingers = Fingers { thumb: 0.78, index: 0.92, middle: 0.94, ring: 0.94, little: 0.94, spread: -0.18 };
 const GRIP_L: Fingers = Fingers { thumb: 0.86, index: 0.92, middle: 0.94, ring: 0.94, little: 0.94, spread: -0.16 };
@@ -213,6 +214,7 @@ fn set_hand_along_rod(f: &mut Frame, r_pos: Vec3, dir: Vec3, l_hold: f32, l_pos:
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let pool = ripple_pos();
     // Hidden at 0.00 beyond the window's tabs edge.
     let start_x = OUTSIDE;
@@ -378,6 +380,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let pool = ripple_pos();
     f.root = mark();
     f.feet = stance(ctx);

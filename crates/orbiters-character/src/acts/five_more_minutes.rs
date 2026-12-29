@@ -5,6 +5,7 @@ const IDLE: f32 = 18.0;
 const POP: f32 = 1.25;
 
 pub const ACT: Act = Act { id: "five-more-minutes", intro_len: 6.0, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 13.9, x: 0.0, low: 0.85, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Sleepy, reactions: &[] };
 
 fn mark() -> Root {
     Root::at(vec3(0.025, 0.0, 0.0), 20.0)
@@ -167,6 +168,7 @@ fn body(ctx: &Ctx, t: f32) -> Pose {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     let high = floats(t);
@@ -303,6 +305,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     // It goes under slowly, tips, and catches itself.

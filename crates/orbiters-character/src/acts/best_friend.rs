@@ -18,6 +18,7 @@ const CATCH: f32 = 3.80;
 pub(crate) const SHOWS: f32 = BOP - 0.7;
 
 pub const ACT: Act = Act { id: "best-friend", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Friend, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.92, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[Hang::held(Part::UpperChest, 0.9)], temper: Temper::Gentle, reactions: &[] };
 
 fn mark() -> Root {
     Root::at(vec3(-0.008, 0.0, 0.0), -8.0)
@@ -242,6 +243,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     let w = &**ctx.ready.plush();
     let [held, near] = [w.held, w.near].map(|p| w.before(ctx, p));
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let gone = walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx), path);
     f.root = gone.root;
     f.feet = gone.feet;
@@ -418,6 +420,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     let w = &**ctx.ready.plush();
     let [held, near, shown] = [w.held, w.near, w.shown].map(|p| w.before(ctx, p));
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     let wave_on = |t: f32| Ease::InOut.over(t, 2.6, 3.2) * (1.0 - Ease::InOut.over(t, 5.6, 6.3));

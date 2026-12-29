@@ -725,8 +725,9 @@ impl EngineRepair {
 /// One line of what the program says (its JSON Lines), as far as N4N0 acts on it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// `status`: the Steam account signed in, if one is, and the options `steam play` takes (0.1.15 and later say them).
-    Status { account: Option<String>, steam_id: Option<String>, play_options: Vec<String>, repair: EngineRepair },
+    /// `status`: the Steam account signed in, if one is, the options `steam play` takes (0.1.15 and later say them), and what it shows in a
+    /// headset besides the game ([`crate::mac_vr::WORDS`]; an older one names nothing).
+    Status { account: Option<String>, steam_id: Option<String>, play_options: Vec<String>, vr_features: Vec<String>, repair: EngineRepair },
     /// The address to show as a QR code, for the Steam app on the person's phone.
     Challenge { qr_url: String },
     SignedIn { account: String },
@@ -803,7 +804,7 @@ pub fn event(line: &str) -> Option<Event> {
                     .filter(|file| file["state"].as_str().is_some_and(|state| state != "ours"))
                     .filter_map(|file| file["path"].as_str().map(str::to_owned)).collect(),
             };
-            Event::Status { account: account("account_name"), steam_id: account("steam_id"), play_options: options("play_options").unwrap_or_default(), repair }
+            Event::Status { account: account("account_name"), steam_id: account("steam_id"), play_options: options("play_options").unwrap_or_default(), vr_features: options("vr_features").unwrap_or_default(), repair }
         }
         "challenge" => Event::Challenge { qr_url: Some(text("qr_url")).filter(|url| url.starts_with("https://"))? },
         "signed_in" => Event::SignedIn { account: text("account_name") },
@@ -1276,8 +1277,8 @@ mod tests {
 
     #[test]
     fn the_program_s_lines_are_read_as_what_n4n0_acts_on() {
-        assert_eq!(event(r#"{"event":"status","version":"0.1.0","account":null,"keychain":"ok"}"#), Some(Event::Status { account: None, steam_id: None, play_options: Vec::new(), repair: EngineRepair::default() }));
-        assert_eq!(event(r#"{"event":"status","account":{"steam_id":"7656","account_name":"someone"}}"#), Some(Event::Status { account: Some("someone".into()), steam_id: Some("7656".into()), play_options: Vec::new(), repair: EngineRepair::default() }));
+        assert_eq!(event(r#"{"event":"status","version":"0.1.0","account":null,"keychain":"ok"}"#), Some(Event::Status { account: None, steam_id: None, play_options: Vec::new(), vr_features: Vec::new(), repair: EngineRepair::default() }));
+        assert_eq!(event(r#"{"event":"status","account":{"steam_id":"7656","account_name":"someone"}}"#), Some(Event::Status { account: Some("someone".into()), steam_id: Some("7656".into()), play_options: Vec::new(), vr_features: Vec::new(), repair: EngineRepair::default() }));
         assert_eq!(event(r#"{"event":"challenge","qr_url":"https://s.team/q/1/2"}"#), Some(Event::Challenge { qr_url: "https://s.team/q/1/2".into() }));
         assert_eq!(event(r#"{"event":"challenge","qr_url":"javascript:alert(1)"}"#), None, "only a web address is ever shown as a code");
         assert_eq!(event(r#"{"event":"signed_in","steam_id":"7656","account_name":"someone"}"#), Some(Event::SignedIn { account: "someone".into() }));

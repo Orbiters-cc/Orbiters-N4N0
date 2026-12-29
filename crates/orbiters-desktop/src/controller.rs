@@ -459,6 +459,7 @@ mod linux_vrchat;
 pub mod dismissals;
 pub mod launcher;
 mod obelisk_cli;
+mod headset_words;
 mod identity;
 mod incident;
 mod picture;

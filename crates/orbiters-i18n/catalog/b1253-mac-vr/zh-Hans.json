@@ -93,5 +93,19 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "在手机的 Meta Horizon 应用中，点按头显图标，再点按顶部的你的头显。",
   "Open Headset Settings, then Developer Mode, and turn it on.": "打开头显设置，再打开开发者模式，将其开启。",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "已经打开了？在头显中打开快捷控制、齿轮图标、“开发者”，然后开启“MTP Notification”。仍然没有反应：重启头显并重新连接。",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "已经打开了？这台 Mac 在线缆上看不到头显：请换一根试试，有些线只能充电。仍然没有反应：重启头显并重新连接。"
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "已经打开了？这台 Mac 在线缆上看不到头显：请换一根试试，有些线只能充电。仍然没有反应：重启头显并重新连接。",
+  "Connected. Getting ready": "已连接，正在准备",
+  "Starting Steam": "正在启动 Steam",
+  "VRChat is loading": "VRChat 正在加载",
+  "VRChat is busy. It goes on in a moment": "VRChat 正忙，稍后会继续",
+  "VRChat has ended": "VRChat 已结束",
+  "VRChat could not start": "VRChat 无法启动",
+  "Picture in the headset": "头显中的画面",
+  "headset picture\u0004Smooth": "流畅",
+  "headset picture\u0004Balanced": "均衡",
+  "headset picture\u0004Sharp": "清晰",
+  "The steadiest, with a softer picture. Applies at the next start.": "最稳定，画面较柔和。下次启动时生效。",
+  "For most worlds. Applies at the next start.": "适合大多数世界。下次启动时生效。",
+  "The clearest, for light worlds. Applies at the next start.": "最清晰，适合轻量世界。下次启动时生效。",
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR 头显 Quest Mac 画面 画质 分辨率 流畅 均衡 清晰"
 }

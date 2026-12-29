@@ -39,6 +39,7 @@ pub mod own;
 mod tiles;
 mod views;
 mod vr_settings;
+pub mod seen;
 pub mod wearing;
 mod youtube;
 #[cfg(test)]
@@ -289,7 +290,11 @@ impl State {
             Said::Reading | Said::Resting | Said::Elsewhere(Line::Coming | Line::Not) if room.is_some() && !self.character.ready() => self.wearing.picture_worn(snap, ctl, &ctx).map(|t| (t, said)),
             _ => None,
         };
-        let place = room.filter(|_| self.character.ready() || card.is_some());
+        // (The one that stood there last has its place from the first picture on, while it is read.)
+        let worn = crate::parts::public_avatars::worn_now(snap);
+        let awaited = self.character.preparing() && worn.is_some_and(seen::stood);
+        self.keep_stood(worn, room.is_some());
+        let place = room.filter(|_| self.character.ready() || card.is_some() || awaited);
         self.card = card;
         let moved = figure::moved(&ctx, visit, place.is_some());
         self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));
@@ -297,6 +302,16 @@ impl State {
             figure::open(&ctx, false);
             self.own.close(&mut self.character);
             self.clothes.close(&mut self.character);
+        }
+    }
+
+    /// Whether the avatar worn stands there is known for the next time.
+    fn keep_stood(&self, worn: Option<&str>, room: bool) {
+        let (Some(worn), true) = (worn, room) else { return };
+        let stands = self.character.ready();
+        let not = matches!(self.character.said(), Said::Nowhere | Said::Unreadable);
+        if (stands && !seen::stood(worn)) || (not && seen::stood(worn)) {
+            seen::change(|s| s.stood = stands.then(|| worn.to_string()));
         }
     }
 
@@ -748,7 +763,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 _ => None,
             };
             let again = card.as_ref().is_some_and(|c| c.1 == Said::Elsewhere(Line::Not)).then(|| elsewhere_line::again("home-elsewhere-again"));
-            let (pressed, end) = figure::waits(ui, at.lane, under, coming.as_deref().unwrap_or(tr(if card.as_ref().is_some_and(|c| c.1 == Said::Reading) { wearing::PREPARING } else { figure::RESTS })), again, moved);
+            let why = match card.as_ref().map(|c| c.1) {
+                Some(Said::Reading) => wearing::PREPARING,
+                _ if cx.snap.steamvr.avatar_worn => figure::WORN,
+                _ => figure::RESTS,
+            };
+            let (pressed, end) = figure::waits(ui, at.lane, under, coming.as_deref().unwrap_or(tr(why)), again, moved);
             if pressed {
                 elsewhere_line::ask_again(cx);
             }

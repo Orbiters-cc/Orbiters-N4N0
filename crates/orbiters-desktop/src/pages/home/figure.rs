@@ -40,6 +40,7 @@ pub const CHANGE: &str = mark("Change animation");
 pub const EACH_TIME: &str = mark("A different one each time N4N0 opens");
 pub const TITLE: &str = mark("How your avatar shows up");
 pub const RESTS: &str = mark("Resting while VRChat runs");
+pub const WORN: &str = mark("In your headset");
 pub const FORCE: &str = mark("Force show");
 pub const FORCE_SAYS: &str = mark("Shows your avatar here while VRChat runs too. It takes a little of your graphics card.");
 

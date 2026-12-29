@@ -319,6 +319,42 @@ impl Reader {
     }
 }
 
+/// Reads the avatar worn for the headset (`overlay::worn`): what would stand on Home, whatever Home's own switch says, and which of its
+/// meshes are off. For a worker of the caller's; a word of why when there is nothing to wear.
+pub fn for_vr(snap: &Snapshot, avatar: &str) -> impl FnOnce(Arc<AtomicBool>) -> Result<(Arc<Character>, Vec<bool>), String> + Send + 'static {
+    let (heard, avatar) = (elsewhere::heard(snap, avatar), avatar.to_string());
+    move |cancel| {
+        if let Some(c) = from_file() {
+            return Ok((c, vec![]));
+        }
+        let mut answer = Reader::default().read(&avatar, None, heard.as_ref(), cancel, &mut |_| {});
+        // (Kept, it is read at once the next time, by the window too.)
+        if let Some(keep) = answer.keep.take() {
+            keep.write().map_err(|e| log_info!("the avatar in the headset: it could not be kept: {why}", why = e.root_cause().to_string())).ok(); // i18n: not shown (the log)
+        }
+        match answer.found {
+            Found::Ready(c, off) => {
+                let hidden = hidden_of(&parts_of(&c), &off);
+                Ok((c, hidden))
+            }
+            Found::Failed(why) => Err(why),
+            Found::Nowhere | Found::Same | Found::First(..) => Err("no project of this computer has it".into()), // i18n: not shown (the log)
+        }
+    }
+}
+
+/// By mesh: whether it is among those switched off.
+fn hidden_of(parts: &[Part], off: &BTreeSet<String>) -> Vec<bool> {
+    let mut hidden = vec![];
+    for p in parts.iter().filter(|p| off.contains(&p.key)) {
+        if hidden.len() <= p.mesh {
+            hidden.resize(p.mesh + 1, false);
+        }
+        hidden[p.mesh] = true;
+    }
+    hidden
+}
+
 /// What a page shows of it: without what N4N0 itself put on it.
 fn worn(mut c: Arc<Character>) -> Arc<Character> {
     let parts = c.n4n0_parts();
@@ -594,11 +630,11 @@ impl Host {
         self.play(id);
     }
 
-    /// A game runs: the character becomes its own picture, and everything else of it goes; nothing is read until the game ends.
+    /// A game runs, or the headset wears it: the character becomes its own picture, and everything else of it goes; nothing is read until the game ends.
     fn rest(&mut self, ctx: &egui::Context, snap: &Snapshot) -> bool {
         self.plays = self.game.unwrap_or(snap.vrchat.running) || is_told_a_game_runs(ctx);
-        // (The person may want to see it all the same.)
-        let rests = self.plays && !snap.settings.home.force_show;
+        // (The person may want to see it all the same beside a game; what the headset wears is read once.)
+        let rests = snap.steamvr.avatar_worn || (self.plays && !snap.settings.home.force_show);
         if let Some(s) = &mut self.standing {
             s.take(ctx);
         }
@@ -731,14 +767,7 @@ impl Host {
     }
 
     fn hidden(&self) -> Vec<bool> {
-        let mut hidden = vec![];
-        for p in self.parts.iter().filter(|p| self.off.contains(&p.key)) {
-            if hidden.len() <= p.mesh {
-                hidden.resize(p.mesh + 1, false);
-            }
-            hidden[p.mesh] = true;
-        }
-        hidden
+        hidden_of(&self.parts, &self.off)
     }
 
     /// The avatar's meshes one can switch off.
@@ -1146,6 +1175,19 @@ mod tests {
         game.settings.home.force_show = false;
         host.follow(&ctx, &game, |_| {});
         assert!(host.plays() && host.view.is_empty() && host.said() == Said::Resting);
+        // The headset wears it before any game runs: the same.
+        let mut worn = wearing(3);
+        worn.steamvr.avatar_worn = true;
+        worn.settings.home.force_show = true;
+        for _ in 0..4 {
+            host.follow(&ctx, &worn, |_| {});
+        }
+        assert!(host.view.is_empty() && host.said() == Said::Resting);
+        let read = loads.load(Ordering::Relaxed);
+        assert!(own::tests::until(|| {
+            host.follow(&ctx, &wearing(3), |_| {});
+            loads.load(Ordering::Relaxed) == read + 1
+        }));
     }
 
     /// What was begun before Home was there is taken over: read once, and the page is woken for it. One of another avatar than the one

@@ -703,6 +703,9 @@ pub struct SteamVrStatus {
     /// Someone wears the headset (SteamVR's activity level, read by the overlay); `None` without the overlay.
     #[serde(default)]
     pub headset_in_use: Option<bool>,
+    /// The avatar is worn in the headset, before VRChat runs (`overlay::worn`): it is let go of everywhere else.
+    #[serde(default)]
+    pub avatar_worn: bool,
     /// The space calibration and the space drag, as the overlay last said.
     #[serde(default)]
     pub space: crate::vr_space::SpaceStatus,

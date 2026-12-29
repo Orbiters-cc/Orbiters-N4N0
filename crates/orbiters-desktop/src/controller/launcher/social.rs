@@ -186,7 +186,7 @@ impl Controller {
                         *with_it.locked() = None;
                         let Some(place) = launch.place() else { return Ok(launch.args.clone()) };
                         let profile = orbiters_core::vrchat_launch::profile_of(&launch.args);
-                        let errand = Errand { bound: launch.bound, asked: asked.clone(), pressed, ..Errand::plain(if launch.vr { LaunchMode::Vr } else { LaunchMode::Desktop }, Some(profile)).to(Some(place.clone()), launch.account.as_deref()) };
+                        let errand = Errand { bound: launch.bound, asked: asked.clone(), pressed, ..Errand::plain(if launch.vr.is_some() { LaunchMode::Vr } else { LaunchMode::Desktop }, Some(profile)).to(Some(place.clone()), launch.account.as_deref()) };
                         let mut args = launch.without_place();
                         match ctl.launcher_start_way(machine.as_ref(), &errand, profile) {
                             Way::Direct => {
@@ -258,6 +258,22 @@ impl Controller {
             }
             Action::VrJob(job) => {
                 self.launcher_vr_job(job);
+                None
+            }
+            Action::PairVr => {
+                self.launcher_pair_vr();
+                None
+            }
+            Action::PairVrCode(code) => {
+                self.launcher_pair_code(code);
+                None
+            }
+            Action::StopPairVr => {
+                self.launcher_stop_pair_vr();
+                None
+            }
+            Action::ForgetVr { id } => {
+                self.launcher_forget_vr(id);
                 None
             }
             Action::CloseForVr => self.launcher_close_for_vr(),

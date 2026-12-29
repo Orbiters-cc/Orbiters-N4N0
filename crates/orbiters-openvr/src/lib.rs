@@ -209,6 +209,12 @@ pub struct Matrix34 {
 
 impl Matrix34 {
     pub const IDENTITY: Self = Self { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+
+    /// The way back, of a turn and a place alone.
+    fn inverse(&self) -> Self {
+        let m = &self.m;
+        Self { m: std::array::from_fn(|r| [m[0][r], m[1][r], m[2][r], -(0..3).map(|k| m[k][r] * m[k][3]).sum::<f32>()]) }
+    }
 }
 
 /// `TrackedDevicePose_t` (80 bytes).
@@ -617,6 +623,18 @@ impl HeadPoseSource {
         unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, seconds, out.as_mut_ptr(), MAX_DEVICES as u32) };
         true
     }
+
+    /// [`Client::time_since_vsync`].
+    pub fn time_since_vsync(&self) -> Option<f32> {
+        let connected = self.connected.lock().ok()?;
+        if !*connected || self.system.is_null() {
+            return None;
+        }
+        type F = unsafe extern "system" fn(*mut f32, *mut u64) -> bool;
+        let (mut seconds, mut frame) = (0f32, 0u64);
+        // SAFETY: entry 6 is GetTimeSinceLastVsync; both out parameters are valid. The guard keeps the table alive.
+        unsafe { entry::<F>(self.system, 6)(&mut seconds, &mut frame) }.then_some(seconds)
+    }
 }
 
 /// A connection to SteamVR. Dropping it disconnects (`IVRClientCore::Cleanup`) and unloads the client.
@@ -851,6 +869,15 @@ impl Client {
         unsafe { entry::<F>(self.system, 12)(universe as i32, seconds, out.as_mut_ptr(), MAX_DEVICES as u32) }
     }
 
+    /// How large SteamVR would have a scene draw each eye, pixels: with the person's own resolution setting in it.
+    pub fn eye_size(&self) -> [u32; 2] {
+        type F = unsafe extern "system" fn(*mut u32, *mut u32);
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: entry 0 is GetRecommendedRenderTargetSize; both out parameters are valid.
+        unsafe { entry::<F>(self.system, 0)(&mut w, &mut h) };
+        [w, h]
+    }
+
     /// Where `eye` sits in the headset's space (half the lens distance to its side, any canting).
     pub fn eye_to_head(&self, eye: compositor::Eye) -> Matrix34 {
         type F = unsafe extern "system" fn(i32) -> Matrix34;
@@ -1023,7 +1050,13 @@ impl Client {
     // ------------------------------------------------------------------------------------------------ IVROverlay
 
     pub fn overlay(&self) -> Option<Overlay<'_>> {
-        self.overlay.map(|table| Overlay { table, _client: self, injected: Default::default() })
+        self.overlay.map(|table| Overlay { table, client: Some(self), frames: None, injected: Default::default() })
+    }
+
+    /// The overlays for another thread of this process, which shows its own pictures. None without them.
+    pub fn overlay_source(&self) -> Option<OverlaySource> {
+        let frames = self.compositor().ok().map(|c| c.mirror_source());
+        self.overlay.map(|table| OverlaySource { table, frames, connected: self.connected.clone() })
     }
 }
 
@@ -1041,10 +1074,36 @@ pub type OverlayHandle = u64;
 /// `IVROverlay_028`, for clients connected as [`AppType::Overlay`]. Methods return the `EVROverlayError` (0 = none).
 pub struct Overlay<'a> {
     table: *const usize,
-    _client: &'a Client,
+    client: Option<&'a Client>,
+    /// Where the compositor's frames are counted, without a client at hand.
+    frames: Option<compositor::MirrorSource>,
     /// Events this process made for its own overlays (its own lasers' mouse), handed out by [`Overlay::poll_event`]
     /// before SteamVR's.
     injected: std::cell::RefCell<std::collections::VecDeque<(OverlayHandle, Event)>>,
+}
+
+/// [`Overlay`] for a thread of its own ([`Client::overlay_source`]). Client teardown waits for what it is doing and closes it.
+pub struct OverlaySource {
+    table: *const usize,
+    frames: Option<compositor::MirrorSource>,
+    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+}
+
+// SAFETY: SteamVR's overlay table may be called on any thread; `connected` fences Cleanup.
+unsafe impl Send for OverlaySource {}
+
+impl OverlaySource {
+    /// `f` with the overlays; none once SteamVR is gone. Not for a call that waits.
+    pub fn with<R>(&self, f: impl FnOnce(&Overlay) -> R) -> Option<R> {
+        let connected = self.connected.lock().ok()?;
+        connected.then(|| f(&Overlay { table: self.table, client: None, frames: self.frames, injected: Default::default() }))
+    }
+
+    /// The compositor's latest frame.
+    pub fn frame_timing(&self) -> Option<compositor::FrameTiming> {
+        let connected = self.connected.lock().ok()?;
+        connected.then(|| self.frames.and_then(|f| f.frame_timing())).flatten()
+    }
 }
 
 /// `VROverlayFlags` used here (bit masks).
@@ -1115,7 +1174,10 @@ impl Overlay<'_> {
 
     /// The number of the last frame SteamVR's compositor made (none where it does not say).
     pub fn frame(&self) -> Option<u32> {
-        self._client.compositor().ok()?.mirror_source().frame_index()
+        match self.client {
+            Some(c) => c.compositor().ok()?.mirror_source().frame_index(),
+            None => self.frames?.frame_index(),
+        }
     }
 
     pub fn set_width_in_meters(&self, handle: OverlayHandle, width: f32) -> Result<(), i32> {
@@ -1262,6 +1324,20 @@ impl Overlay<'_> {
         type F = unsafe extern "system" fn(u64, i32, *const Matrix34) -> i32;
         // SAFETY: entry 33 is SetOverlayTransformAbsolute; TrackingUniverseStanding = 1.
         overlay_result(unsafe { entry::<F>(self.table, 33)(handle, 1, transform) })
+    }
+
+    /// Shows the overlay to `eye` alone, as a view drawn from `seen_from` (that eye's place in the standing play space: +X its right, +Y up, it
+    /// looks along -Z) with `sides`: the tangents of the picture's left, right, top and bottom, in the order and with the signs of
+    /// [`Client::projection_raw`]. SteamVR turns it again for where the eye is once it shows: exactly so for turns of the head.
+    ///
+    /// Measured in SteamVR on 2026-12-29 (`examples/projection_probe`): an overlay keeps one eye only, the last it was told of, so it takes
+    /// two; the matrix is the way from the room to the eye, not where the eye is; and the picture stands 10 m away.
+    pub fn set_transform_projection(&self, handle: OverlayHandle, seen_from: &Matrix34, sides: [f32; 4], eye: compositor::Eye) -> Result<(), i32> {
+        calls::count(calls::Call::Placement);
+        type F = unsafe extern "system" fn(u64, i32, *const Matrix34, *const [f32; 4], i32) -> i32;
+        // SAFETY: IVROverlay_028 entry 41 is SetOverlayTransformProjection (openvr_capi.h: after SetOverlayTransformCursor 39 and
+        // GetOverlayTransformCursor 40); TrackingUniverseStanding = 1, VROverlayProjection_t is four floats.
+        overlay_result(unsafe { entry::<F>(self.table, 41)(handle, 1, &seen_from.inverse(), &sides, eye as i32) })
     }
 
     /// Colour multiplier on the overlay texture. White restores the original picture.

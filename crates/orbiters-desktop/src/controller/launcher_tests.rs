@@ -2133,7 +2133,7 @@ case "$1 $2" in
     echo '{"event":"error","code":"voile_failed","message":"m","key":null}'; exit 1 ;;
 "vr status")
     is() { [ -e "$root/$1" ] && echo true || echo false; }
-    echo "{\"event\":\"vr_status\",\"pack\":{\"installed\":$(is vr-parts),\"update\":$(is vr-old),\"bytes\":60000000},\"tools\":{\"installed\":$(is vr-parts)},\"headset\":{\"state\":\"ready\",\"model\":\"Quest Pro\"},\"app\":{\"installed\":$(is vr-app)},\"running\":false}" ;;
+    echo "{\"event\":\"vr_status\",\"pack\":{\"installed\":$(is vr-parts),\"update\":$(is vr-old),\"bytes\":60000000},\"tools\":{\"installed\":$(is vr-parts)},\"headset\":{\"state\":\"ready\",\"model\":\"Quest Pro\"},\"app\":{\"installed\":$(is vr-app)},\"links\":[\"cable\",\"wifi\"],\"wifi\":{\"paired\":[$(cat "$root/vr-paired" 2>/dev/null)]},\"running\":false}" ;;
 "vr install")
     echo '{"event":"progress","phase":"vr","done":30,"total":60}'
     while [ -e "$root/pause-vr" ]; do sleep 0.02; done
@@ -2143,6 +2143,20 @@ case "$1 $2" in
     if [ -e "$root/vr-full" ]; then echo '{"event":"error","code":"no_space","message":"m"}'; exit 1; fi
     if [ "$3" = install ]; then touch "$root/vr-app"; else rm "$root/vr-app"; fi
     echo '{"event":"done"}' ;;
+"vr wifi")
+    if [ "$3" = forget ]; then rm "$root/vr-paired"; echo '{"event":"done"}'; exit 0; fi
+    trap 'touch "$root/pair-ended"; exit 1' TERM
+    echo '{"event":"vr_wifi","state":"waiting"}'
+    while [ -e "$root/pause-vr" ]; do sleep 0.02; done
+    echo '{"event":"vr_wifi","state":"enter_code","headset":"Quest Pro"}'
+    while read -r code; do
+        if [ "$code" = 123456 ]; then
+            echo '{"id":"h1","name":"Quest Pro"}' > "$root/vr-paired"
+            echo '{"event":"vr_wifi","state":"paired","headset":"Quest Pro"}'; echo '{"event":"done"}'; exit 0
+        fi
+        echo '{"event":"vr_wifi","state":"wrong_code"}'
+    done
+    echo '{"event":"error","code":"cancelled","message":"m"}'; exit 1 ;;
 "steam quit") touch "$root/stop-$5"; while [ -e "$root/stop-$5" ]; do sleep 0.05; done; echo '{"event":"quit_requested","app_id":438100,"forced":false}' ;;
 "steam play")
     if [ -e "$root/refuses" ]; then
@@ -2194,6 +2208,7 @@ esac
         host_options: Mutex::default(),
         restarting: Mutex::default(),
         repairing: std::sync::atomic::AtomicBool::new(false),
+        vr_link: Default::default(),
         vr_stops: Default::default(),
     }
 }
@@ -2311,6 +2326,62 @@ fn a_start_asked_for_in_vr_is_never_one_on_the_desktop() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Over Wi-Fi: a headset is paired with the digits typed (other ones may be typed again), given up without a failure, and the start says the way chosen and no other. An
+/// engine that knows the cable alone starts nothing over Wi-Fi, and nothing over the cable in its place.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_headset_is_paired_over_wifi_and_a_start_keeps_the_way_that_was_chosen() {
+    use orbiters_core::mac_vr::{Link, Need, PairCode, PairState};
+    let (root, machine, c) = with_a_headset("vr-wifi", true);
+    let vr = || c.view().launcher.vr.clone();
+    let play = || c.launcher_play(Errand::plain(LaunchMode::Vr, Some(0)));
+    let starts = || std::fs::read_to_string(root.join("asked")).unwrap().lines().filter(|l| l.starts_with("steam play")).map(str::to_owned).collect::<Vec<_>>();
+    c.update_settings(|s| s.launch.mac_vr_link = Some(Link::Wifi));
+    assert!(!vr().knows_wifi && vr().asks_link(&c.view().settings.launch), "this engine has no Wi-Fi");
+    assert!(matches!(play(), Notice::Error(_)));
+    assert_eq!(starts(), Vec::<String>::new());
+
+    std::fs::write(root.join("options"), r#","play_options":["--render-percent","--no-saved-arguments","--vr","--vr-link"]"#).unwrap();
+    *machine.host_options.lock().unwrap() = None;
+    c.launcher_game(machine.as_ref());
+    assert!(vr().knows_wifi);
+    std::fs::write(root.join("vr-parts"), "").unwrap();
+    c.launcher_do(Action::LookVr);
+    eventually(|| vr().status.map(|s| s.lacks(Link::Wifi)) == Some(Some(Need::Pair)));
+
+    let state = || vr().pairing.map(|p| p.state);
+    std::fs::write(root.join("pause-vr"), "").unwrap();
+    c.launcher_do(Action::PairVr);
+    eventually(|| state() == Some(PairState::Waiting) && vr().pairing.is_some_and(|p| p.answers == 1));
+    c.launcher_do(Action::StopPairVr);
+    eventually(|| state().is_none());
+    assert!(root.join("pair-ended").exists(), "asked to end, so that it lets go of its port");
+    assert_eq!(vr().pair_failed, None, "given up is no failure");
+    std::fs::remove_file(root.join("pause-vr")).unwrap();
+
+    c.launcher_do(Action::PairVr);
+    eventually(|| state() == Some(PairState::EnterCode));
+    c.launcher_do(Action::PairVrCode(PairCode("654321".into())));
+    eventually(|| state() == Some(PairState::WrongCode));
+    assert_eq!(vr().pairing.and_then(|p| p.headset).as_deref(), Some("Quest Pro"));
+    c.launcher_do(Action::PairVrCode(PairCode("123456".into())));
+    eventually(|| state().is_none());
+    assert_eq!((vr().pair_failed, vr().status.unwrap().lacks(Link::Wifi)), (None, None));
+
+    assert!(matches!(play(), Notice::Sent { .. }));
+    eventually(|| machine.play.newest().is_some_and(|l| l.running));
+    c.launcher_game(machine.as_ref());
+    assert_eq!(vr().run_link, Link::Wifi);
+    assert!(starts().len() == 1 && starts()[0].contains(" --vr --vr-link wifi -- "), "{:?}", starts());
+    std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
+    eventually(|| machine.play.attached().is_none());
+
+    c.launcher_do(Action::ForgetVr { id: "h1".into() });
+    eventually(|| vr().forgetting.is_none() && vr().status.is_some_and(|s| s.wifi.paired.is_empty()));
+    assert!(std::fs::read_to_string(root.join("asked")).unwrap().contains("vr wifi forget h1"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The setup's jobs: how far, how it failed in the person's words, and what is there read again before the job is over.
 #[test]
 #[cfg(target_os = "macos")]
@@ -2318,7 +2389,7 @@ fn what_vr_lacks_is_put_there_by_the_engine_and_read_again() {
     use orbiters_core::mac_vr::{Need, VrJob};
     let (root, _machine, c) = with_a_headset("vr-setup", true);
     let vr = || c.view().launcher.vr.clone();
-    let lacks = || vr().status.map(|s| s.lacks());
+    let lacks = || vr().status.map(|s| s.lacks(orbiters_core::mac_vr::Link::Cable));
     c.launcher_do(Action::LookVr);
     eventually(|| lacks() == Some(Some(Need::Parts)));
     std::fs::write(root.join("pause-vr"), "").unwrap();

@@ -133,6 +133,8 @@ pub struct Settings {
     pub close_minimized_window: bool,
     /// Show Orbiters in SteamVR's dashboard while SteamVR runs.
     pub steamvr_overlay: bool,
+    /// The avatar selected is worn in SteamVR until VRChat has the person in an instance (batch 1264). Off unless turned on.
+    pub avatar_in_vr: bool,
     /// N4N0, the Orbiters companion on the avatar.
     pub n4n0: N4n0Settings,
     /// Share VRChat's frame rate in each world with Orbiters, a summary a minute (contracts `Docs/world-performance.md`).
@@ -1713,6 +1715,7 @@ impl Default for Settings {
             calibration_check: false,
             calibration_check_last: None,
             splat_timings: false,
+            avatar_in_vr: false,
             vr_start: crate::vr_start::VrStartSettings::default(),
         }
     }

@@ -20,6 +20,7 @@ pub(crate) mod paint;
 mod pictures;
 mod quick;
 mod rig;
+mod shop;
 pub(crate) mod surface;
 use crate::scene::{
     self, build,

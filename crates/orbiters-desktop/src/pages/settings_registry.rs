@@ -166,6 +166,9 @@ pub enum Gate {
     /// The same with something of it installed to take off.
     MacVrRemove,
     MacVrRemoveApp,
+    /// The same whose headset can also be reached over Wi-Fi, and with one paired.
+    MacVrLink,
+    MacVrPaired,
     Windows,
     /// The add-on, for an account the server offers it to (on a Mac too).
     Bridge,
@@ -211,8 +214,8 @@ pub struct Open {
     /// The other VRChat tools on this computer, and whether a copy of a database of theirs is here.
     pub other_tools: [bool; 4],
     pub tool_backup: bool,
-    /// VR on a Mac: offered, its parts are there, its app is on the headset plugged in.
-    pub mac_vr: [bool; 3],
+    /// VR on a Mac: offered, its parts are there, its app is on the headset plugged in, Wi-Fi is a choice, a headset is paired.
+    pub mac_vr: [bool; 5],
 }
 
 impl Open {
@@ -245,6 +248,8 @@ impl Open {
             Gate::MacVr => self.mac_vr[0],
             Gate::MacVrRemove => self.mac_vr[1],
             Gate::MacVrRemoveApp => self.mac_vr[2],
+            Gate::MacVrLink => self.mac_vr[3],
+            Gate::MacVrPaired => self.mac_vr[4],
             Gate::Windows => cfg!(windows),
             Gate::Bridge => self.bridge,
             Gate::BridgeAbsent => self.bridge_absent,
@@ -259,7 +264,7 @@ impl Open {
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { mac_vr: [cfg!(target_os = "macos"); 3], video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
+    pub const ALL: Open = Open { mac_vr: [cfg!(target_os = "macos"); 5], video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 }
 
 /// One setting.
@@ -318,6 +323,9 @@ fn every_nightly_unmet(s: &crate::state::Snapshot) -> Option<&'static str> {
     }
 }
 
+/// The avatar worn before VRChat runs (overlay/worn), off by default (batch 1264).
+pub const AVATAR_IN_VR: &str = mark("Your avatar in SteamVR");
+pub const AVATAR_IN_VR_ABOUT: &str = mark("Wear the avatar you have selected in VR as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile.");
 /// The VR motion recorder's switch (flight.rs), off by default (owner's decision 2026-12-14): what it keeps, where, and how much.
 pub const FLIGHT_RECORDER: &str = mark("Record VR motion");
 pub const FLIGHT_RECORDER_ABOUT: &str = mark("To look into a problem in VR: the movements of your headset, controllers and VRChat's camera, the buttons you press and the movement messages VRChat sends. Motion only: no pictures, sound or text, and nothing leaves this computer. Kept in the flight folder of Orbiters' logs, at most 96 MB (about 1 MB a minute in VR), the oldest removed first. Turned off, recording stops at once.");
@@ -625,6 +633,7 @@ pub static ENTRIES: &[Entry] = &[
         .gate(Gate::SteamVr).controls(&["floating-watch"]),
     e("vr.computer-screen", Vr, CARD_HEADSET, crate::computer_screen::TITLE, crate::computer_screen::WHY, mark("desktop monitor window mouse pointer virtual screen overlay"))
         .gate(Gate::ComputerScreen).controls(&["floating-screen"]),
+    e("vr.avatar", Vr, CARD_HEADSET, AVATAR_IN_VR, AVATAR_IN_VR_ABOUT, mark("wear avatar body mirror headset before VRChat")).gate(Gate::SteamVr).controls(&["avatar-in-vr"]),
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
     e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))
         .gate(Gate::SteamVr).controls(&["walk-boost"]),
@@ -701,6 +710,8 @@ pub static ENTRIES: &[Entry] = &[
     e("vrchat.tiny-window", Vrchat, mark("Play VRChat"), mark("Tiny desktop window in VR"), mark("A 100 × 100 window on the monitor while you play in VR, so it costs almost nothing. Turn it off to show or record the game on the monitor. Desktop mode keeps its window."), mark("window monitor desktop small")).gate(Gate::Play).needs("vrchat.launch-options", launch_off).controls(&["launch-small-window"]),
     e("vrchat.mac-render", Vrchat, mark("Play VRChat"), mark("Picture detail"), mark("How many pixels VRChat draws on this Mac, per side; macOS scales the picture to the screen. Less is faster and softer. 100 % is the screen's own pixels. Applies at the next start."), mark("resolution render scale pixels sharp fast Mac")).gate(Gate::NotVrchatHere).controls(&["launch-mac-render"]),
     e("vrchat.mac-vr", Vrchat, mark("Play VRChat"), mark("VR on this Mac (experimental)"), mark("Play VRChat in a Meta Quest over a USB cable, from a second Play button on Home. It is early and can be slow, and VRChat supports neither Macs nor VR this way."), mark("VR headset Quest Mac play cable experimental")).gate(Gate::MacVr).controls(&["launch-mac-vr"]),
+    e("vrchat.mac-vr-link", Vrchat, mark("Play VRChat"), mark("Connection to the headset"), mark("Wi-Fi needs no cable and no Developer Mode. A USB cable gives a steadier picture. Applies at the next start."), mark("VR headset Quest Mac Wi-Fi wireless USB cable")).gate(Gate::MacVrLink).controls(&["launch-mac-vr-link"]),
+    e("vrchat.mac-vr-paired", Vrchat, mark("Play VRChat"), mark("Paired headset"), mark("Forgotten here, a headset cannot connect to this Mac over Wi-Fi any more."), mark("VR headset Quest Mac Wi-Fi pair forget")).gate(Gate::MacVrPaired).controls(&["launch-mac-vr-forget"]),
     e("vrchat.mac-vr-remove", Vrchat, mark("Play VRChat"), mark("VR parts on this Mac"), mark("Deletes what was downloaded for the headset from this Mac. VRChat and its settings stay."), mark("VR headset remove uninstall delete Mac")).gate(Gate::MacVrRemove).controls(&["launch-mac-vr-remove"]),
     e("vrchat.mac-vr-remove-app", Vrchat, mark("Play VRChat"), mark("Streaming app on the headset"), mark("Removes OXRSys from the headset that is plugged in."), mark("VR headset Quest remove uninstall app OXRSys")).gate(Gate::MacVrRemoveApp).controls(&["launch-mac-vr-remove-app"]),
     e("vrchat.perf-report", Vrchat, mark("Performance report"), mark("Performance report"), mark("If VRChat or your computer lags with N4N0, this puts together what N4N0 measured over the last hour with your computer's specifications and the settings that matter. You see it before anything is sent, and it is kept on this computer."), mark("lag slow report diagnostics")).gate(Gate::Performance).whole().controls(&[mark("Make a report"), mark("Making it…")]),

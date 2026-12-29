@@ -752,6 +752,8 @@ pub enum Event {
     VrProgress { fraction: Option<f32> },
     /// Where a start in the headset is.
     Vr(crate::mac_vr::VrRun),
+    /// Where a pairing over Wi-Fi is.
+    VrPairing(crate::mac_vr::Pairing),
     /// Anything else the program tells.
     Other,
 }
@@ -807,6 +809,7 @@ pub fn event(line: &str) -> Option<Event> {
         "signed_in" => Event::SignedIn { account: text("account_name") },
         "vr_status" => Event::VrStatus(serde_json::from_value(value.clone()).ok()?),
         "vr" => Event::Vr(serde_json::from_value(value.clone()).ok()?),
+        "vr_wifi" => Event::VrPairing(serde_json::from_value(value.clone()).ok()?),
         "progress" if value["phase"] == "vr" => {
             let of = |key: &str| value[key].as_f64();
             let fraction = of("fraction").or_else(|| Some(of("done")? / of("total").filter(|total| *total > 0.0)?));

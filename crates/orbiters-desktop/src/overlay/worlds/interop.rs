@@ -67,16 +67,21 @@ impl RenderSide {
 
     /// A texture for one picture of one face (twice `width` across, `width` high): to draw into on `device`, and to show once that is done.
     pub fn fresh(&self, device: &wgpu::Device, width: u32) -> anyhow::Result<(wgpu::Texture, Face)> {
+        self.fresh_of(device, [2 * width, width])
+    }
+
+    /// The same for a picture this large, both eyes' beside one another.
+    pub fn fresh_of(&self, device: &wgpu::Device, size: [u32; 2]) -> anyhow::Result<(wgpu::Texture, Face)> {
         let (resource, face) = if self.plain.get() {
-            self.plain(width).or_else(|e| {
+            self.plain(size).or_else(|e| {
                 log_warn!("3D view: no textures SteamVR reads itself, it copies them: {e}", e = format!("{e:#}"));
                 self.plain.set(false);
-                self.opened(width)
+                self.opened(size)
             })
         } else {
-            self.opened(width)
+            self.opened(size)
         }?;
-        let size = wgpu::Extent3d { width: 2 * width, height: width, depth_or_array_layers: 1 };
+        let size = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
         // SAFETY: the resource matches the description given to wgpu (format, size, one mip, one sample). wgpu is told it is a copy
         // destination already: it is only ever copied into, and a simultaneous-access texture is promoted to that state from the common
         // one it decays to after each submission, so no barrier is needed.
@@ -101,10 +106,10 @@ impl RenderSide {
     }
 
     /// A texture of the older kind of sharing, as both devices have it.
-    fn plain(&self, width: u32) -> anyhow::Result<(ID3D12Resource, Face)> {
+    fn plain(&self, [width, height]: [u32; 2]) -> anyhow::Result<(ID3D12Resource, Face)> {
         let desc = D3D11_TEXTURE2D_DESC {
-            Width: 2 * width,
-            Height: width,
+            Width: width,
+            Height: height,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -128,11 +133,11 @@ impl RenderSide {
         let flags = unsafe { resource.GetDesc() }.Flags;
         // Without it the texture would have to be brought back to the common state after each drawing, which wgpu is not told of.
         anyhow::ensure!(flags.contains(D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS), "a face texture without simultaneous access ({flags:?})"); // i18n: not shown (the log)
-        Ok((resource, Face { texture, shared: Some(handle.0 as usize), width }))
+        Ok((resource, Face { texture, shared: Some(handle.0 as usize), width: width / 2 }))
     }
 
     /// A shared D3D12 texture, opened by the D3D11 device.
-    fn opened(&self, width: u32) -> anyhow::Result<(ID3D12Resource, Face)> {
+    fn opened(&self, [width, height]: [u32; 2]) -> anyhow::Result<(ID3D12Resource, Face)> {
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_DEFAULT,
             CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -143,8 +148,8 @@ impl RenderSide {
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Alignment: 0,
-            Width: 2 * width as u64,
-            Height: width,
+            Width: u64::from(width),
+            Height: height,
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -166,7 +171,7 @@ impl RenderSide {
             opened
         }
         .map_err(|e| anyhow!("{}", tr!("opening a face texture: {error}", error = e)))?;
-        Ok((resource, Face { texture, shared: None, width }))
+        Ok((resource, Face { texture, shared: None, width: width / 2 }))
     }
 }
 
@@ -272,6 +277,16 @@ impl OverlaySide {
             self.kept.keep(before, overlay.frame(), Instant::now());
         }
         Ok(())
+    }
+
+    /// Overlay `handle` shows `face`, which stays the caller's: drawn into again only once SteamVR has long shown another.
+    pub fn give(&mut self, overlay: &Overlay, handle: OverlayHandle, face: &Face) -> Result<(), i32> {
+        match face.shared.filter(|_| !self.copied) {
+            Some(shared) if overlay.set_texture_shared(handle, shared as *mut _).is_ok() => return Ok(()),
+            Some(_) => self.copied = true,
+            None => {}
+        }
+        overlay.set_texture_d3d11(handle, face.texture.as_raw())
     }
 
     /// Nothing shows on these overlays any more: their textures go at a [`OverlaySide::let_go`] soon after.

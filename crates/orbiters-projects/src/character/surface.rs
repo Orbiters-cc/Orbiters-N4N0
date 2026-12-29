@@ -103,24 +103,30 @@ impl Surface {
         self.0.iter().filter_map(|ch| ch.map.as_ref())
     }
 
-    pub(super) fn paint(&self, maps: &HashMap<String, Result<image::RgbaImage, String>>) -> Result<Picture> {
+    /// `source`: the picture of a file.
+    pub(super) fn paint<'a>(&self, source: impl Fn(&str) -> Option<&'a Result<image::RgbaImage, String>>) -> Result<Picture> {
         let mut sources = [None; 4];
-        for (source, ch) in sources.iter_mut().zip(&self.0) {
+        for (to, ch) in sources.iter_mut().zip(&self.0) {
             let Some(guid) = &ch.map else { continue };
-            *source = match maps.get(guid) {
+            *to = match source(guid) {
                 Some(Ok(img)) => Some(img),
                 Some(Err(e)) => anyhow::bail!("{e}"),
                 None => anyhow::bail!("missing surface map"),
             };
         }
         let (width, height) = largest(&sources);
-        let rgba = image::RgbaImage::from_fn(width, height, |x, y| {
-            image::Rgba(std::array::from_fn(|i| {
-                let ch = &self.0[i];
-                let v = sources[i].map_or(1., |img| img.get_pixel(x * img.width() / width, y * img.height() / height)[ch.component] as f32 / 255.);
-                (ch.sample(v) * 255.).round() as u8
-            }))
-        });
+        // What each byte of a map comes to.
+        let of: [[u8; 256]; 4] = std::array::from_fn(|i| std::array::from_fn(|v| (self.0[i].sample(v as f32 / 255.) * 255.).round() as u8));
+        let plain: [u8; 4] = std::array::from_fn(|i| (self.0[i].sample(1.) * 255.).round() as u8);
+        let mut rgba = image::RgbaImage::from_pixel(width, height, image::Rgba(plain));
+        for (i, img) in sources.iter().enumerate().filter_map(|(i, s)| Some((i, (*s)?))) {
+            let across: Vec<usize> = (0..width).map(|x| (x * img.width() / width) as usize * 4 + self.0[i].component).collect();
+            let line = img.width() as usize * 4;
+            for (y, to) in (0..height).zip(rgba.chunks_exact_mut(width as usize * 4)) {
+                let from = &img.as_raw()[(y * img.height() / height) as usize * line..][..line];
+                to.chunks_exact_mut(4).zip(&across).for_each(|(to, &x)| to[i] = of[i][usize::from(from[x])]);
+            }
+        }
         let mut data = vec![];
         image::codecs::png::PngEncoder::new(&mut data).write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)?;
         Ok(Picture { width, height, linear: true, data })
@@ -135,5 +141,5 @@ fn largest(sources: &[Option<&image::RgbaImage>; 4]) -> (u32, u32) {
 pub(super) fn small(src: &image::RgbaImage) -> image::RgbaImage {
     let (w, h) = src.dimensions();
     let scale = 1024. / w.max(h) as f32;
-    if scale >= 1. { src.clone() } else { image::imageops::thumbnail(src, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1)) }
+    if scale >= 1. { src.clone() } else { scene::texture::thumbnail(src, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1)) }
 }

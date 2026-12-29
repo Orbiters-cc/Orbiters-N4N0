@@ -326,6 +326,8 @@ pub struct LaunchSettings {
     pub mac_render_default: u32,
     /// On a Mac: Home offers VR where the engine does (experimental, off by default: [`crate::mac_vr`]).
     pub mac_vr: bool,
+    /// How the picture gets to the headset there; `None` until the person was asked (then the cable, as before there was a choice).
+    pub mac_vr_link: Option<crate::mac_vr::Link>,
     /// Home's Options, per VRChat profile, those that differ from the defaults alone, by profile. A list, not a map: a
     /// window's change of it replaces it whole (`Settings::patched` changes the keys a map already has, and adds none).
     pub options: Vec<ProfileOptions>,
@@ -364,6 +366,7 @@ impl Default for LaunchSettings {
             mac_render_percent: crate::obelisk::DEFAULT_RENDER_PERCENT,
             mac_render_default: crate::obelisk::DEFAULT_RENDER_PERCENT,
             mac_vr: false,
+            mac_vr_link: None,
             options: Vec::new(),
         }
     }

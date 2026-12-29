@@ -1,0 +1,161 @@
+//! The made-up figures as the person who wears them sees them, on the graphics card and off screen. With `ORBITERS_CHARACTER_PICTURES`
+//! naming a folder it leaves the pictures there to look at.
+use orbiters_character::glam::{Quat, Vec2, Vec3};
+use orbiters_character::light::Light;
+use orbiters_character::made_up::{Build, character};
+use orbiters_character::rig::Part;
+use orbiters_character::stage::worn::{Look, Stance, WORN, Worn, sized};
+use orbiters_character::stage::{Pipes, Stage};
+use orbiters_character::wear::{How, Pose, Wearer};
+use std::sync::Arc;
+
+const EYE: [f32; 4] = [-1.0, 1.0, -1.1, 1.0];
+const FINE: f32 = 320.0;
+
+fn card() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let backends = if cfg!(windows) {
+        wgpu::Backends::DX12
+    } else if cfg!(target_os = "macos") {
+        wgpu::Backends::METAL
+    } else {
+        wgpu::Backends::VULKAN
+    };
+    let i = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        flags: wgpu::InstanceFlags::default().with_env(),
+        backend_options: wgpu::BackendOptions::default(),
+        memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+        display: None,
+    });
+    let a = pollster::block_on(i.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).ok()?;
+    pollster::block_on(a.request_device(&wgpu::DeviceDescriptor { required_limits: a.limits(), ..Default::default() })).ok()
+}
+
+struct Room {
+    d: wgpu::Device,
+    q: wgpu::Queue,
+    worn: Worn,
+    wearer: Wearer,
+    hips: Vec3,
+    unit: f32,
+    eyes: Vec3,
+}
+
+impl Room {
+    fn new(d: wgpu::Device, q: wgpu::Queue, build: Build) -> Self {
+        let pipes = Arc::new(Pipes::new(&d));
+        let (stage, player) = Stage::new(&d, &q, pipes, &character(build), &|| false).unwrap().unwrap();
+        let (rig, skel, chains, binds) = player.into_parts();
+        let eyes = [Part::EyeL, Part::EyeR].map(|p| rig.part(&skel, p).0);
+        let (hips, unit) = (skel.world_pos(rig.hips), rig.unit);
+        let worn = Worn::new(&d, stage);
+        Self { d, q, worn, wearer: Wearer::new(rig, skel, chains, binds, How::default()), hips, unit, eyes: (eyes[0] + eyes[1]) * 0.5 }
+    }
+
+    /// The pixels of what these see, rows from the top, and how large each is.
+    fn draw(&mut self, looks: &[Look]) -> Option<(Vec<u8>, [u32; 2])> {
+        let mut palettes = [vec![], vec![]];
+        palettes.iter_mut().enumerate().for_each(|(head, p)| self.wearer.palette(head == 1, p));
+        let mut enc = self.d.create_command_encoder(&Default::default());
+        let stance = Stance { palettes: [&palettes[0], &palettes[1]], shaped: self.wearer.shaped(), hips: self.hips, unit: self.unit };
+        self.worn.pose(&self.q, &mut enc, &self.d, &stance, &Light::default(), 0.011);
+        let parts: Vec<[f32; 4]> = looks.iter().filter_map(|l| self.worn.seen(l)).collect();
+        if parts.len() < looks.len() {
+            return None;
+        }
+        let each: Vec<_> = looks.iter().zip(parts).map(|(l, p)| sized(p, l.sides, FINE, 32)).collect();
+        let size = each.iter().fold([0; 2], |a: [u32; 2], (_, s)| [a[0].max(s[0]), a[1].max(s[1])]);
+        let looks: Vec<Look> = looks.iter().zip(&each).map(|(l, (s, _))| l.within([s[0], s[0] + size[0] as f32 / FINE, s[2], s[2] + size[1] as f32 / FINE])).collect();
+        let [w, h] = [size[0] * looks.len() as u32, size[1]];
+        let texture = self.d.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: WORN,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.worn.draw(&self.d, &self.q, &mut enc, 0, &looks, size, &texture);
+        let row = (w * 4).next_multiple_of(256);
+        let b = self.d.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * h), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        enc.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &b, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.q.submit([enc.finish()]);
+        b.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        self.d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let all = b.slice(..).get_mapped_range().unwrap();
+        Some((all.chunks_exact(row as usize).flat_map(|r| r[..w as usize * 4].to_vec()).collect(), [w, h]))
+    }
+}
+
+fn keep(name: &str, (pixels, [w, h]): &(Vec<u8>, [u32; 2])) {
+    let Some(folder) = std::env::var_os("ORBITERS_CHARACTER_PICTURES").map(std::path::PathBuf::from) else { return };
+    let page: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [0, 1, 2].map(|k| p[k].saturating_add(((255 - u32::from(p[3])) * 90 / 255) as u8))).collect();
+    std::fs::create_dir_all(&folder).unwrap();
+    image::save_buffer(folder.join(name), &page, *w, *h, image::ExtendedColorType::Rgb8).unwrap();
+}
+fn covered(p: &(Vec<u8>, [u32; 2])) -> usize {
+    p.0.chunks_exact(4).filter(|p| p[3] > 127).count()
+}
+
+fn eyes(at: Vec3, down: f32, yaw: f32) -> [Look; 2] {
+    let turn = Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(down.to_radians());
+    [-0.032, 0.032].map(|x| Look::eye(Pose::new(at + turn * Vec3::X * x, turn), EYE))
+}
+
+/// Looking down there is a body and no head before the eyes; straight ahead nothing of one; and the mirror has it whole.
+#[test]
+fn what_its_wearer_sees_of_it() {
+    let Some((d, q)) = card() else { return };
+    // (For the overlay's own trial in the VR sandbox: `ORBITERS_SHOW_CHARACTER`.)
+    if let Some(folder) = std::env::var_os("ORBITERS_CHARACTER_PICTURES").map(std::path::PathBuf::from) {
+        std::fs::write(folder.join("made-up.character"), character(Build::DIGITIGRADE).write().unwrap()).unwrap();
+    }
+    let mut room = Room::new(d, q, Build::DIGITIGRADE);
+    let at = room.eyes;
+    for (name, down) in [("down", 62.0), ("ahead", 15.0)] {
+        if let Some(p) = room.draw(&eyes(at, down, 0.0)) {
+            keep(&format!("worn-{name}.png"), &p);
+            assert!(down < 60.0 || covered(&p) > 5000, "{name}: {}", covered(&p));
+        }
+    }
+    // The eyes stand in the head: with it, they would see little else.
+    let with_head = eyes(at, 62.0, 0.0).map(|l| l.with_head(true));
+    let seen = room.draw(&with_head).unwrap();
+    keep("worn-down-with-head.png", &seen);
+
+    // From behind the eyes, back to back with nothing: where the head was there is nothing.
+    let from_ahead = |head| [Look::eye(Pose::new(at + Vec3::Z * 0.9, Quat::from_rotation_y(180f32.to_radians())), [-0.3, 0.3, -0.1, 0.4]).with_head(head)];
+    let (without, with) = (room.draw(&from_ahead(false)), room.draw(&from_ahead(true)).unwrap());
+    keep("worn-face.png", &with);
+    let gone = without.as_ref().map_or(0, covered);
+    if let Some(p) = &without {
+        keep("worn-no-face.png", p);
+    }
+    assert!(covered(&with) > 2000 && gone * 4 < covered(&with), "{gone} of {}", covered(&with));
+
+    let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
+    let looks = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.4, 1.6)).unwrap());
+    let p = room.draw(&looks).unwrap();
+    keep("worn-mirror.png", &p);
+    assert!(covered(&p) > 5000);
+}
+
+/// What it says the body takes has all of it.
+#[test]
+fn nothing_of_the_body_is_cut_off() {
+    let Some((d, q)) = card() else { return };
+    let mut room = Room::new(d, q, Build::DIGITIGRADE);
+    let away = Look::eye(Pose::new(room.hips + Vec3::new(0.0, 0.2, 3.0), Quat::from_rotation_y(180f32.to_radians())), EYE).with_head(true);
+    let part = room.draw(&[away]).unwrap();
+    let n = covered(&part);
+    let [w, h] = part.1;
+    let at = |x: u32, y: u32| part.0[((y * w + x) * 4 + 3) as usize];
+    let edge = (0..w).any(|x| at(x, 0) > 0 || at(x, h - 1) > 0) || (0..h).any(|y| at(0, y) > 0 || at(w - 1, y) > 0);
+    assert!(n > 3000 && !edge, "{n} {edge}");
+}

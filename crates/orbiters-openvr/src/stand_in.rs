@@ -216,6 +216,8 @@ fn tables() -> &'static Tables {
     TABLES.get_or_init(|| {
         let blank = || Box::new([zero as *const () as usize; ENTRIES]);
         let mut system = blank();
+        system[0] = eye_size as *const () as usize;
+        system[2] = eye_sides as *const () as usize;
         system[5] = eye_to_head as *const () as usize;
         system[6] = since_vsync as *const () as usize;
         system[12] = poses as *const () as usize;
@@ -234,6 +236,7 @@ fn tables() -> &'static Tables {
         overlay[47] = wait_frame_sync as *const () as usize;
         overlay[33] = placed as *const () as usize;
         overlay[35] = placed_on as *const () as usize;
+        overlay[41] = projected as *const () as usize;
         overlay[43] = show as *const () as usize;
         overlay[44] = hide as *const () as usize;
         overlay[45] = is_visible as *const () as usize;
@@ -249,6 +252,7 @@ fn tables() -> &'static Tables {
         input[6] = analog as *const () as usize;
         input[7] = pose_action as *const () as usize;
         let mut compositor = blank();
+        compositor[10] = frame_timing as *const () as usize;
         compositor[11] = frame_timings as *const () as usize;
         compositor[24] = scene_focus as *const () as usize;
         compositor[35] = no_mirror as *const () as usize;
@@ -271,6 +275,21 @@ fn tables() -> &'static Tables {
 // for leave to the caller to clean up.
 unsafe extern "system" fn zero() -> usize {
     0
+}
+
+unsafe extern "system" fn eye_size(w: *mut u32, h: *mut u32) {
+    // SAFETY: valid out-parameters, from `Client::eye_size`.
+    unsafe { (*w, *h) = (2000, 2040) };
+}
+
+/// A headset's eyes: each sees farther outwards than towards the nose, and farther down than up.
+unsafe extern "system" fn eye_sides(eye: i32, l: *mut f32, r: *mut f32, a: *mut f32, b: *mut f32) {
+    let (out, inner) = (1.2, 0.9);
+    // SAFETY: valid out-parameters, from `Client::projection_raw`.
+    unsafe {
+        (*l, *r) = if eye == 0 { (-out, inner) } else { (-inner, out) };
+        (*a, *b) = (-1.2, 0.95);
+    }
 }
 
 unsafe extern "system" fn eye_to_head(eye: i32) -> Matrix34 {
@@ -399,6 +418,11 @@ unsafe extern "system" fn placed_on(handle: u64, device: u32, at: *const Matrix3
     put(handle, Some(device), unsafe { *at })
 }
 
+unsafe extern "system" fn projected(handle: u64, _: i32, _: *const Matrix34, _: *const [f32; 4], _: i32) -> i32 {
+    controls().note(Answer::Placed, handle);
+    0
+}
+
 fn put(handle: u64, on: Option<u32>, at: Matrix34) -> i32 {
     let c = controls();
     c.places.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(handle, (on, at));
@@ -477,6 +501,12 @@ unsafe extern "system" fn pose_action(action: u64, _: i32, seconds: f32, data: *
     // SAFETY: a valid out-parameter, from `Input::pose`.
     unsafe { *data = answer };
     0
+}
+
+/// The newest frame's, as SteamVR has it; none while no game's frames are counted.
+unsafe extern "system" fn frame_timing(out: *mut crate::compositor::FrameTiming, _: u32) -> bool {
+    // SAFETY: one entry, from `Compositor::frame_timing`.
+    unsafe { frame_timings(out, 1) == 1 }
 }
 
 unsafe extern "system" fn frame_timings(out: *mut crate::compositor::FrameTiming, count: u32) -> u32 {

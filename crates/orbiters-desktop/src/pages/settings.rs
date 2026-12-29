@@ -547,7 +547,7 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         mac_vr: {
             let vr = &snap.launcher.vr;
             let has = |f: fn(&orbiters_core::mac_vr::VrStatus) -> bool| vr.offered && vr.status.as_ref().is_some_and(f);
-            [vr.offered, has(|s| s.pack.installed || s.tools.installed), has(|s| s.app.as_ref().is_some_and(|app| app.installed))]
+            [vr.offered, has(|s| s.pack.installed || s.tools.installed), has(|s| s.app.as_ref().is_some_and(|app| app.installed)), vr.offers_wifi() && snap.settings.launch.mac_vr, vr.knows_wifi && has(|s| !s.wifi.paired.is_empty())]
         },
     }
 }
@@ -1422,6 +1422,10 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::segmented(ui, "floating-watch-hand", &mut draft.floating.watch_hand, &wrists, true);
             });
         }
+        widgets::separator(ui);
+        widgets::field(ui, tr(registry::AVATAR_IN_VR), Some(tr(registry::AVATAR_IN_VR_ABOUT)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "avatar-in-vr", &mut draft.avatar_in_vr);
+        });
         widgets::separator(ui);
         let hands = [SegOption::new(CoverageOverlay::Off, tr("Off")), SegOption::new(CoverageOverlay::LeftHand, tr("Left hand")), SegOption::new(CoverageOverlay::RightHand, tr("Right hand"))];
         widgets::field(

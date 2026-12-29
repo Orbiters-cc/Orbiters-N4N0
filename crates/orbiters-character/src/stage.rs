@@ -23,6 +23,8 @@ use glam::{DMat3, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub mod worn;
+
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// What the page gets.
 pub const PAGE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

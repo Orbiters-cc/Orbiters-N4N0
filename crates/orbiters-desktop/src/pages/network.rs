@@ -149,7 +149,7 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize, state: &mut State, draft: &m
     }
     if open_privacy {
         // System Settings' page, by the address macOS gives it.
-        if let Err(e) = std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork").spawn() {
+        if let Err(e) = open_local_network() {
             cx.toasts.push(&ctx, toast::Kind::Error, tr!("System Settings did not open: {error}", error = e));
         }
     }
@@ -161,6 +161,11 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize, state: &mut State, draft: &m
         cx.toasts.push(&ctx, toast::Kind::Error, message);
     }
     changed
+}
+
+/// System Settings, Privacy & Security, Local Network.
+pub(super) fn open_local_network() -> std::io::Result<()> {
+    std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork").spawn().map(drop) // i18n: not shown (an address)
 }
 
 /// [`card`] on a page that has no draft of the settings of its own: what it changes is saved here.

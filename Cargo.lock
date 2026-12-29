@@ -5829,6 +5829,7 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "crc32fast",
  "flate2",
  "futures",
  "glam",
@@ -5854,6 +5855,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "simd-adler32",
  "sysinfo",
  "tempfile",
  "time",

@@ -40,6 +40,7 @@ pub mod skeleton;
 pub mod stage;
 pub mod thing;
 mod thing_stage;
+pub mod wear;
 
 pub use glam;
 

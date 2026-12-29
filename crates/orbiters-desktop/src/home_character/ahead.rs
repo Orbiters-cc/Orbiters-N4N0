@@ -27,7 +27,7 @@ pub(super) struct Soon {
 
 /// What Home would read at once, if anything.
 fn wants(snap: &Snapshot) -> Option<&str> {
-    wanted(snap).filter(|_| !snap.vrchat.running || snap.settings.home.force_show)
+    wanted(snap).filter(|_| !snap.steamvr.avatar_worn && (!snap.vrchat.running || snap.settings.home.force_show))
 }
 
 /// The window is linked.

@@ -300,6 +300,8 @@ pub trait Backend: Send + Sync {
     fn steamvr_devices(&self, _kinds: Vec<crate::tracking::DeviceKind>) {}
     /// How Fast walk carries the person now (the overlay decides it).
     fn walk_path(&self, _path: crate::state::WalkPath) {}
+    /// The avatar is worn in the headset, before VRChat runs: the windows let go of theirs (the overlay says it).
+    fn avatar_in_vr(&self, _worn: bool) {}
     /// What VR settings asks of the space calibration and the space drag (the overlay does it).
     fn vr_space(&self, _ask: crate::vr_space::Ask) {}
     /// What the overlay says of them.
@@ -637,6 +639,9 @@ impl Backend for Remote {
     }
     fn walk_path(&self, path: crate::state::WalkPath) {
         self.0.send(&ToService::WalkPath { path });
+    }
+    fn avatar_in_vr(&self, worn: bool) {
+        self.0.send(&ToService::AvatarInVr { worn });
     }
 
     fn booster_report(&self, report: crate::booster::OverlayReport) {

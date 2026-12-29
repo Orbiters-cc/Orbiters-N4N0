@@ -114,6 +114,14 @@ impl Player {
         Some((at, out.normalize_or(Vec3::Y)))
     }
 
+    /// What it is made of, for whoever moves it otherwise ([`crate::wear::Wearer::new`]): it stands as it did in its scene.
+    pub fn into_parts(self) -> (Arc<Rig>, Skeleton, Vec<PhysBoneChain>, Vec<(usize, Mat4)>) {
+        let skel = self.ctx.rest().clone();
+        let mut chains = self.chains;
+        chains.iter_mut().for_each(|c| c.reset(&skel));
+        (self.rig, skel, chains, self.binds)
+    }
+
     pub fn act(&self) -> &'static Act {
         self.act
     }

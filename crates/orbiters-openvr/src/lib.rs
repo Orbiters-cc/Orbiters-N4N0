@@ -18,6 +18,8 @@ pub mod chaperone;
 pub mod compositor;
 #[cfg(windows)]
 pub mod gpu;
+#[cfg(target_os = "macos")]
+pub mod headset;
 pub mod input;
 pub mod stand_in;
 pub mod seen;
@@ -703,6 +705,14 @@ impl Client {
     /// counted. For the resource bench (`--vr-idle-bench`) only.
     pub fn connect_stand_in() -> Result<Self, Error> {
         let mut client = Self::on_core(stand_in::core(), AppType::Background, None)?;
+        client.overlay = Some(client.interface(OVERLAY_VERSION)?);
+        Ok(client)
+    }
+
+    /// A client of the headset on a Mac: SteamVR's calls answered from the memory called `name`, which obelisk-cli's `vrhost` has too ([`headset`]).
+    #[cfg(target_os = "macos")]
+    pub fn connect_headset(name: &str) -> Result<Self, Error> {
+        let mut client = Self::on_core(headset::begin(name)?, AppType::Background, None)?;
         client.overlay = Some(client.interface(OVERLAY_VERSION)?);
         Ok(client)
     }

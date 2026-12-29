@@ -268,6 +268,7 @@ impl Rehearsal {
             "rest" => a.does(Ask::Rest(n(1) > 0.0)),
             "out" => a.does(Ask::Out { from: (w.len() > 1).then(|| door(&[n(1), n(2), n(3)])), waited: Some(0.0) }),
             "taken" => a.does(Ask::Taken),
+            "called" => a.does(Ask::Called),
             "another" => a.does(Ask::Another),
             "shot" => {
                 let (w1, h1, px) = whole(a, self.mouse);

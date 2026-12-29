@@ -79,6 +79,9 @@ pub struct BuddyStatus {
     pub waited: Option<f32>,
     /// Home shows it again: its own window goes.
     pub taken: bool,
+    /// Nobody sent it out yet, but somebody may in a moment: its process gets everything ready.
+    #[serde(default)]
+    pub ahead: bool,
     /// It came home by itself, as something of its process went wrong: said on Home until it goes out again.
     pub fell: bool,
 }
@@ -95,6 +98,8 @@ pub enum BuddyWord {
     /// It cannot go on; its log says why.
     Failed,
     Door { at: Option<BuddyDoor> },
+    /// The mouse is by what sends it out.
+    Near,
     /// Home lets it go; with how long it waited, where it stands there, down in its crouch.
     Leaves { waited: Option<f32> },
     /// Home shows it again.

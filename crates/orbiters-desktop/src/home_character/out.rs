@@ -15,8 +15,13 @@ const TOLD_EVERY: Duration = Duration::from_millis(300);
 /// How long its place is kept for it once it is home.
 const KEPT_FOR: Duration = Duration::from_secs(8);
 
-/// Down in its crouch, so long it is shown there at most: its own window does not come.
+/// Down in its crouch, so long it waits there at most: its own window is late.
 const WAITS_FOR: Duration = Duration::from_millis(2500);
+
+/// The mouse stays by what sends it out for so long: its process is told, so that a press finds everything ready. And again while it
+/// stays there, this often.
+const LINGERS: Duration = Duration::from_millis(70);
+const STILL_THERE: Duration = Duration::from_secs(4);
 
 /// Between Home and the one out on the desktop.
 #[derive(Default)]
@@ -34,6 +39,8 @@ pub struct Out {
     taken: bool,
     /// There was something of it to choose from as it went.
     chosen: Option<bool>,
+    /// Since when the mouse is by what sends it out, and when that was said.
+    near: Option<(Instant, Option<Instant>)>,
 }
 
 /// What Home does about it.
@@ -58,7 +65,9 @@ fn does(on: bool, stage: BuddyStage, left: bool, late: bool, drawn: bool) -> Doe
         (BuddyStage::Landed, true) => Does::Empty(false),
         (BuddyStage::Out, _) => Does::Empty(false),
         (_, false) => Does::Stands,
-        (BuddyStage::Ready, true) if drawn && !late => Does::Leaves,
+        // (Never an empty place before it is seen out there: late, it gets up again and stands here until then.)
+        (BuddyStage::Ready, true) if drawn && late => Does::Stands,
+        (BuddyStage::Ready, true) if drawn => Does::Leaves,
         (BuddyStage::Ready, true) if left => Does::Empty(false),
         (BuddyStage::Ready, true) => Does::Empty(true),
         // (Its process still reads it: it stands there until then, but none is made for so short a while.)
@@ -94,10 +103,10 @@ impl Host {
         let on = snap.settings.home.on_desktop && super::wanted(snap).is_some() && self.stand_in.is_none() && (self.given.is_none() || self.by_file);
         let stage = snap.buddy.stage;
         if !on && stage == BuddyStage::In {
-            self.door(ctl, None);
+            self.door(ctl, lane.filter(|_| snap.buddy.ahead).and_then(|l| place(ctx, l)));
             self.view.stays();
             let back = if self.out.away { Some(Instant::now()) } else { self.out.back.filter(|_| !self.view.is_drawn()) };
-            self.out = Out { told: self.out.told, back, ..Out::default() };
+            self.out = Out { told: self.out.told, back, near: self.out.near, ..Out::default() };
             return false;
         }
         self.door(ctl, lane.and_then(|l| place(ctx, l)));
@@ -149,6 +158,23 @@ impl Host {
             }
         }
         self.out.away
+    }
+
+    /// What sends it out is on the page, and `near` says whether the mouse is by it.
+    pub fn may_go(&mut self, ctx: &egui::Context, ctl: &Ctl, near: bool) {
+        if !near {
+            self.out.near = None;
+            return;
+        }
+        let (since, said) = self.out.near.get_or_insert((Instant::now(), None));
+        let left = LINGERS.saturating_sub(since.elapsed());
+        if !left.is_zero() {
+            return ctx.request_repaint_after(left);
+        }
+        if said.is_none_or(|s| s.elapsed() > STILL_THERE) {
+            *said = Some(Instant::now());
+            ctl.buddy(BuddyWord::Near);
+        }
     }
 
     /// Nothing of it stays here, nor on the graphics card.
@@ -204,9 +230,11 @@ mod tests {
         use BuddyStage::*;
         assert_eq!(does(true, In, false, false, true), Does::Waits);
         assert_eq!(does(true, Ready, false, false, true), Does::Leaves);
-        // Shown there until it is to be seen outside; not for ever.
+        // Shown there until it is to be seen outside; not down in its crouch for ever.
         assert_eq!(does(true, Ready, true, false, true), Does::Leaves);
-        assert_eq!(does(true, Ready, true, true, true), Does::Empty(false));
+        assert_eq!(does(true, Ready, true, true, true), Does::Stands);
+        // Made ready ahead: it stands there as ever.
+        assert_eq!(does(false, Ready, false, false, true), Does::Stands);
         assert_eq!(does(true, Out, true, false, true), Does::Empty(false));
         // N4N0 opened with it out: none is made on Home first, and it comes out of its place there all the same.
         assert_eq!(does(true, In, false, false, false), Does::Empty(false));

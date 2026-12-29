@@ -1108,8 +1108,10 @@ const PULL: f32 = 0.42;
 /// Seconds until its hands are on the window; and for the way home.
 const PUSH_IN: f32 = 0.55;
 const HOME: f32 = 0.75;
-/// So long it stays down in its crouch as it comes out: the window has let go of it by then.
-const STAYS_DOWN: f32 = 0.09;
+/// Its picture out here comes over the window's, and goes from it, in so many seconds: the window's is finer.
+pub const FADES: f32 = 0.07;
+/// So long it stays down in its crouch as it comes out: its picture is there, and the window has let go of it by then.
+const STAYS_DOWN: f32 = FADES + 0.09;
 /// How high a leap out of the window or into it goes over both its ends, hip heights.
 const OVER: f32 = 1.5;
 /// Down in the window it comes to rest in so many seconds.

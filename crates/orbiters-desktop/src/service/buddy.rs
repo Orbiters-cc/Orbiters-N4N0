@@ -3,7 +3,7 @@
 //! again and says so, and the log has why.
 
 use super::Service;
-use crate::controller::buddy::{wanted, ROLE};
+use crate::controller::buddy::{may_be_ahead, wanted, ROLE};
 use crate::ipc::Role;
 use crate::state::{BuddyStage, BuddyWord};
 use orbiters_core::locks::*;
@@ -19,6 +19,8 @@ pub(super) const PACE: Duration = Duration::from_millis(250);
 const LOOKS: Duration = Duration::from_secs(1);
 /// Called home, it is there by then.
 const HOME_BY: Duration = Duration::from_secs(12);
+/// Made ready ahead, it waits so long after the mouse was last by what sends it out.
+const WAITS_AHEAD: Duration = Duration::from_secs(15);
 /// Signed out this long, it was no hiccup.
 const SIGNED_OUT: Duration = Duration::from_secs(3);
 
@@ -35,6 +37,10 @@ pub(super) struct Buddy {
     /// The VRChat account it went out with, and since when nobody is signed in.
     user: Option<String>,
     nobody: Option<Instant>,
+    /// When the mouse was last by what sends it out.
+    near: Option<Instant>,
+    /// It could not be made ready ahead: not tried again before somebody sends it out.
+    vain: bool,
 }
 
 /// What became of a process.
@@ -77,6 +83,11 @@ enum Account {
 }
 
 impl Buddy {
+    /// Its process is gone.
+    fn over(&mut self, vain: bool) {
+        *self = Self { user: self.user.take(), near: self.near, vain, ..Self::default() };
+    }
+
     fn account(&mut self, user: Option<&str>, on: bool, now: Instant) -> Account {
         match (user, &self.user) {
             (Some(user), _) => (self.user, self.nobody) = (Some(user.to_string()), None),
@@ -97,7 +108,7 @@ impl Service {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(super) fn keep_buddy(self: &Arc<Self>) -> std::io::Result<()> {
         let svc = self.clone();
-        let rest = self.ctl.rest("buddy-keeper", |s| (wanted(s).is_some(), s.buddy.stage, s.vrchat_login.user.as_ref().map(|u| u.id.clone())));
+        let rest = self.ctl.rest("buddy-keeper", |s| (wanted(s).is_some(), s.settings.home.on_desktop, s.buddy.stage, s.vrchat_login.user.as_ref().map(|u| u.id.clone())));
         std::thread::Builder::new().name("buddy-keeper".into()).spawn(move || {
             while !svc.quitting.load(Ordering::Relaxed) {
                 let runs = svc.see_to_buddy();
@@ -109,8 +120,17 @@ impl Service {
 
     /// Whether there is one to look after.
     fn see_to_buddy(self: &Arc<Self>) -> bool {
-        let snap = self.ctl.view();
+        let mut snap = self.ctl.view();
+        let near = self.buddy.locked().near;
+        // Sent out, or nobody does: it is no more ahead.
+        if snap.buddy.ahead && (!may_be_ahead(&snap) || near.is_none_or(|n| n.elapsed() > WAITS_AHEAD)) {
+            self.ctl.buddy_ahead(false);
+            snap = self.ctl.view();
+        }
+        // Whatever goes wrong before somebody sent it out is nobody's to hear of.
+        let unasked = snap.buddy.ahead;
         let mut b = self.buddy.locked();
+        b.vain &= !snap.settings.home.on_desktop;
         // Signed out: the avatar was that account's.
         let user = snap.vrchat_login.user.as_ref().map(|u| u.id.as_str());
         match b.account(user, snap.settings.home.on_desktop, Instant::now()) {
@@ -130,7 +150,7 @@ impl Service {
             match end(ended, goes, told, called) {
                 End::Runs => return true,
                 End::Went => {
-                    *b = Buddy { user: b.user.take(), ..Buddy::default() };
+                    b.over(false);
                     drop(b);
                     self.ctl.buddy_stage(BuddyStage::In);
                     // (Called out again meanwhile: at once.)
@@ -141,9 +161,13 @@ impl Service {
                         let _ = child.kill();
                         let _ = child.wait();
                     }
-                    *b = Buddy { user: b.user.take(), ..Buddy::default() };
+                    b.over(unasked);
                     drop(b);
-                    if !self.quitting.load(Ordering::Relaxed) {
+                    if unasked {
+                        log_info!("the avatar could not be made ready for the desktop ahead"); // i18n: not shown (the log)
+                        self.ctl.buddy_ahead(false);
+                        self.ctl.buddy_stage(BuddyStage::In);
+                    } else if !self.quitting.load(Ordering::Relaxed) {
                         match fall {
                             Fall::Told => log_info!("the avatar on the desktop is home again: its process said why"), // i18n: not shown (the log)
                             Fall::Ended(code) => log_warn!("the avatar on the desktop is home again: its process ended with {code}", code = code.unwrap_or(-1)),
@@ -165,6 +189,13 @@ impl Service {
             }
             Err(e) if crate::children::quitting() => {
                 log_info!("the avatar does not go out on the desktop, the app quits: {e}", e = e); // i18n: not shown (the log)
+                false
+            }
+            Err(e) if unasked => {
+                b.vain = true;
+                drop(b);
+                log_info!("the avatar could not be made ready for the desktop ahead: {e}", e = e); // i18n: not shown (the log)
+                self.ctl.buddy_ahead(false);
                 false
             }
             Err(e) => {
@@ -205,6 +236,16 @@ impl Service {
             }
             (Role::Buddy, BuddyWord::Failed) => self.buddy.locked().told = true,
             (Role::Window, BuddyWord::Door { at }) => ctl.buddy_door(at),
+            (Role::Window, BuddyWord::Near) => {
+                let vain = {
+                    let mut b = self.buddy.locked();
+                    b.near = Some(Instant::now());
+                    b.vain
+                };
+                if !vain && may_be_ahead(&ctl.view()) {
+                    ctl.buddy_ahead(true);
+                }
+            }
             (Role::Window, BuddyWord::Leaves { waited }) => ctl.buddy_leaves(waited),
             (Role::Window, BuddyWord::Taken) => ctl.buddy_taken(),
             _ => {}
@@ -227,6 +268,17 @@ mod tests {
         assert_eq!(end(Some(Some(1)), false, false, secs(1)), End::Went);
         assert_eq!(end(Some(Some(5)), false, false, None), End::Fell(Fall::Ended(Some(5))));
         assert_eq!(end(Some(Some(0)), true, true, None), End::Fell(Fall::Told));
+    }
+
+    /// Its process gone, the account and the mouse are still known; one made ready in vain is not made ready again.
+    #[test]
+    fn what_is_kept_of_one_that_ended() {
+        let near = Some(Instant::now());
+        let mut b = Buddy { goes: true, told: true, called: near, user: Some("a".into()), near, ..Buddy::default() };
+        b.over(true);
+        assert_eq!((b.goes, b.told, b.called, b.user.as_deref(), b.near, b.vain), (false, false, None, Some("a"), near, true));
+        b.over(false);
+        assert!(!b.vain);
     }
 
     /// Signing out brings it home, once; a hiccup, another account, or one that never signed in here does not.

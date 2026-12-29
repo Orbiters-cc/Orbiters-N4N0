@@ -244,6 +244,10 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     if part("home-change-animation").is_some_and(|d| d.pressed) {
         open(&ctx, !is_open(&ctx));
     }
+    if let Some(d) = part("home-on-desktop").filter(|_| !out) {
+        let mouse = ctx.pointer_latest_pos().is_some_and(|m| d.rect.expand(NEARBY).contains(m));
+        host.may_go(&ctx, cx.ctl, mouse || d.resp.has_focus());
+    }
     if part("home-on-desktop").is_some_and(|d| d.pressed) {
         cx.ctl.patch_settings(serde_json::json!({ "home": { "on_desktop": !out } }));
     }
@@ -276,6 +280,9 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     let bottom = add.map_or(whole, |a| a.1).bottom();
     Buttons { change, own: add, clothes: part("home-clothes-button").map(|d| d.rect), bottom }
 }
+
+/// The mouse is by a part of the bar within so much of it.
+const NEARBY: f32 = 28.0;
 
 /// Its empty place, while it is out on the desktop: who is, and where, over where it stood.
 pub fn away(ui: &mut Ui, lane: Lane, name: &str, words: &str, shown: f32) {

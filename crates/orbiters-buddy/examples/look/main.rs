@@ -17,13 +17,14 @@ fn main() -> anyhow::Result<()> {
     let value = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let num = |k: &str, or: f32| value(k).and_then(|v| v.parse().ok()).unwrap_or(or);
     let body = value("--body");
-    // One of its toys as a file, for `ORBITERS_SHOW_CHARACTER`.
-    if let Some(to) = value("--character") {
-        return Ok(std::fs::write(to, character(body.as_deref())?.write()?)?);
+    // One of its toys as a new file, for `ORBITERS_SHOW_CHARACTER`; never over one that is there.
+    if let Some(to) = value("--write-toy") {
+        let bytes = character(body.as_deref())?.write()?;
+        return Ok(std::io::Write::write_all(&mut std::fs::File::create_new(to)?, &bytes)?);
     }
     if let Some(script) = value("--film") {
         let card = draw::Card::new(draw::Card::instance(), None)?;
-        let mut figure = draw::Figure::new(&card, &character(body.as_deref())?)?;
+        let mut figure = draw::Figure::new(&card, &character(body.as_deref())?, &[])?;
         let mut f = film::Film::new(&card, &mut figure, num("--hip", 110.0), num("--x", 760.0), &script);
         let view = value("--view").map(|v| {
             let n: Vec<f32> = v.split(',').map(|x| x.parse().expect("a number")).collect();
@@ -44,6 +45,7 @@ fn main() -> anyhow::Result<()> {
         load: Arc::new(move |_| Ok((Arc::new(character(body.as_deref())?), vec![]))),
         set: Set { size: num("--size", 1.0) as usize, pushes: false, jumps: true },
         rests: false,
+        ahead: args.iter().any(|a| a == "--ahead"),
         door: Box::new(move || at),
         says: Box::new(|s| println!("        it says {s:?}")),
     };

@@ -7,7 +7,7 @@
 mod menu;
 
 use crate::backend::Ctl;
-use crate::controller::buddy::wanted;
+use crate::controller::buddy::{rests, wanted};
 use crate::ipc::{Client, Endpoint, Role};
 use crate::overlay_bell::BELL;
 use crate::state::{BuddyDoor, BuddyStage, BuddyWord, Snapshot};
@@ -15,7 +15,7 @@ use anyhow::Context as _;
 use orbiters_buddy::windows::{asker, Ask, Door, How, Says, Set};
 use orbiters_buddy::world::p;
 use orbiters_core::app_log::{OrLog as _, Word};
-use orbiters_core::log_warn;
+use orbiters_core::{log_info, log_warn};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 const NOBODY: Duration = Duration::from_secs(3);
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
+    let began = Instant::now();
     let endpoint = Endpoint::from_args(args).context("--buddy needs --service <port> <token>")?;
+    crate::gpu::for_the_buddy();
     let client = Client::connect(&endpoint, Role::Buddy)?;
     let ctl: Ctl = Arc::new(crate::backend::Remote(client.clone()));
     let snap = client.snapshot();
@@ -33,6 +35,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let how = How {
         set: hears.set,
         rests: hears.rests,
+        ahead: hears.ahead,
         load: {
             let ctl = ctl.clone();
             Arc::new(move |stop| {
@@ -48,7 +51,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         says: {
             let (ctl, asker) = (ctl.clone(), asker.clone());
             Box::new(move |s| match s {
-                Says::Ready => ctl.buddy(BuddyWord::Ready),
+                Says::Ready => {
+                    // (It has a device of its own now, the same one.)
+                    wgpu::hal::dx12::let_go_early_device();
+                    log_info!("the avatar can go out on the desktop after {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
+                    ctl.buddy(BuddyWord::Ready);
+                }
                 Says::Out => ctl.buddy(BuddyWord::Out),
                 Says::Landed => ctl.buddy(BuddyWord::Landed),
                 Says::Home => ctl.buddy(BuddyWord::Home),
@@ -97,18 +105,14 @@ struct Hears {
     avatar: Option<String>,
     set: Set,
     rests: bool,
+    /// Made ready before anybody sent it out.
+    ahead: bool,
     /// Told where to come out, or to come out by itself.
     out: bool,
     home: bool,
     /// Home has it again, or it is to go out once more: its window goes.
     taken: bool,
     nobody: Option<Instant>,
-}
-
-/// Something runs that wants the whole computer, or shows its own avatar: SteamVR and VRChat. (Any other game, and a film, it sees
-/// by itself: they fill the screen.)
-fn rests(s: &Snapshot) -> bool {
-    s.vrchat.running || s.steamvr.running
 }
 
 fn set(s: &Snapshot) -> Set {
@@ -118,7 +122,7 @@ fn set(s: &Snapshot) -> Set {
 
 impl Hears {
     fn new(s: &Snapshot) -> Self {
-        Self { avatar: wanted(s).map(str::to_string), set: set(s), rests: rests(s), out: false, home: false, taken: false, nobody: None }
+        Self { avatar: wanted(s).map(str::to_string), set: set(s), rests: rests(s), ahead: !s.settings.home.on_desktop, out: false, home: false, taken: false, nobody: None }
     }
 
     fn news(&mut self, s: &Snapshot, now: Instant) -> Vec<Ask> {
@@ -135,11 +139,13 @@ impl Hears {
             self.nobody = None;
         }
         // (Between two avatars there may be none for a moment.)
-        if !s.settings.home.on_desktop || worn.is_none() && now.saturating_duration_since(*self.nobody.get_or_insert(now)) >= NOBODY {
+        let on = s.settings.home.on_desktop;
+        if !(on || self.ahead && s.buddy.ahead) || worn.is_none() && now.saturating_duration_since(*self.nobody.get_or_insert(now)) >= NOBODY {
             self.home = true;
             return vec![Ask::Home];
         }
         let differs = |new: bool, a: Ask| new.then_some(a);
+        asks.extend(differs(on && std::mem::take(&mut self.ahead), Ask::Called));
         asks.extend(differs(std::mem::replace(&mut self.rests, rests(s)) != self.rests, Ask::Rest(self.rests)));
         asks.extend(differs(std::mem::replace(&mut self.set, set(s)) != self.set, Ask::Set(self.set)));
         if let Some(worn) = worn.filter(|w| self.avatar.as_deref() != Some(*w)) {
@@ -148,7 +154,7 @@ impl Hears {
         }
         // Out of Home's place once it left there; where Home is not to be seen, from above.
         let b = s.buddy;
-        if !self.out && b.stage == BuddyStage::Ready && (b.left || b.door.is_none()) {
+        if on && !self.out && b.stage == BuddyStage::Ready && (b.left || b.door.is_none()) {
             self.out = true;
             asks.push(Ask::Out { from: b.door.map(place), waited: b.waited });
         }
@@ -202,6 +208,29 @@ mod tests {
         s.buddy.taken = true;
         assert_eq!(h.news(&s, now), vec![Ask::Taken]);
         assert_eq!(h.news(&s, now), vec![]);
+    }
+
+    /// Made ready before it is sent out, it stays where it is until then; and goes again where nobody does.
+    #[test]
+    fn made_ready_ahead_it_waits_to_be_called() {
+        let now = Instant::now();
+        let mut s = worn();
+        (s.settings.home.on_desktop, s.buddy.ahead) = (false, true);
+        let mut h = Hears::new(&s);
+        assert!(h.ahead);
+        assert_eq!(h.news(&s, now), vec![]);
+        // (Home is not to be seen: not even then.)
+        s.buddy.stage = BuddyStage::Ready;
+        assert_eq!(h.news(&s, now), vec![]);
+        let mut left = Hears::new(&s);
+        assert_eq!(left.news(&s, now), vec![]);
+        s.settings.home.on_desktop = true;
+        assert_eq!(h.news(&s, now), vec![Ask::Called, Ask::Out { from: None, waited: None }]);
+        // Called home at once: what it was before does not keep it.
+        s.settings.home.on_desktop = false;
+        assert_eq!(h.news(&s, now), vec![Ask::Home]);
+        s.buddy.ahead = false;
+        assert_eq!(left.news(&s, now), vec![Ask::Home]);
     }
 
     /// Where Home is not to be seen it comes from above; with nothing worn it goes home after a moment.

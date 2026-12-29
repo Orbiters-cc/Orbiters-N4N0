@@ -4,7 +4,7 @@ use crate::world::{P, Size, p};
 use orbiters_character::format::Character;
 use orbiters_character::light::Light;
 use orbiters_character::player::Player;
-use orbiters_character::stage::{Area, Pipes, Rich, Shot, Stage};
+use orbiters_character::stage::{Area, Made, Pipes, Rich, Shot, Stage};
 use std::sync::Arc;
 
 pub struct Card {
@@ -31,8 +31,11 @@ impl Card {
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'static>>) -> anyhow::Result<Self> {
         let ask = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: surface, ..Default::default() };
         let adapter = pollster::block_on(instance.request_adapter(&ask))?;
-        let memory_hints = wgpu::MemoryHints::MemoryUsage;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), memory_hints, ..Default::default() }))?;
+        // What is on the card counts as this process's own memory too. In small blocks: larger ones stay half empty for as long as it is
+        // out. And a table for thousands of views, not for the million a card can have, which takes 32 MB as the device is made.
+        let memory_hints = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(8 << 20) };
+        let required_limits = wgpu::Limits { max_non_sampler_bindings: 16_384, ..wgpu::Limits::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, memory_hints, ..Default::default() }))?;
         Ok(Self { instance, adapter, device, queue })
     }
 }
@@ -42,10 +45,19 @@ pub struct Figure {
     pub player: Player,
     pub light: Light,
 }
+/// The longest side of its coloured pictures and of the others: it stands a few hundred pixels tall at most, but for the leap out of
+/// the app's window and back into it.
+const PICTURES: [u32; 2] = [512, 256];
+
 impl Figure {
-    pub fn new(card: &Card, c: &Character) -> anyhow::Result<Self> {
+    /// `hidden`: its meshes that are off, of which nothing is made.
+    pub fn new(card: &Card, c: &Character, hidden: &[bool]) -> anyhow::Result<Self> {
         let pipes = Arc::new(Pipes::new(&card.device));
-        let (mut stage, player) = Stage::new(&card.device, &card.queue, pipes, c, &|| false)?.ok_or_else(|| anyhow::anyhow!("it cannot stand"))?;
+        // (One with everything off is made whole, and shows nothing.)
+        let without = if hidden.len() >= c.meshes.len() && hidden.iter().all(|h| *h) { &[][..] } else { hidden };
+        let made = Made { largest: PICTURES, without };
+        let (mut stage, player) = Stage::made(&card.device, &card.queue, pipes, c, &made, &|| false)?.ok_or_else(|| anyhow::anyhow!("it cannot stand"))?;
+        stage.hidden = hidden.to_vec();
         // As small as it is here nobody sees these, and they cost a third of its picture.
         stage.rich = Rich { hollows: false, flares: false };
         Ok(Self { stage, player, light: daylight() })
@@ -182,16 +194,17 @@ impl Blit {
         let m = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(
-                "@group(0) @binding(0) var<uniform> at: vec4f;
+                "struct At { at: vec4f, shown: vec4f }
+                @group(0) @binding(0) var<uniform> a: At;
                 @group(0) @binding(1) var pic: texture_2d<f32>;
                 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
                     let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
                     return vec4f(p * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
                 }
                 @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
-                    let q = vec2i(floor(p.xy)) - vec2i(at.xy);
-                    if (any(q < vec2i(0)) || any(q >= vec2i(at.zw))) { return vec4f(0.0); }
-                    return textureLoad(pic, q, 0);
+                    let q = vec2i(floor(p.xy)) - vec2i(a.at.xy);
+                    if (any(q < vec2i(0)) || any(q >= vec2i(a.at.zw))) { return vec4f(0.0); }
+                    return textureLoad(pic, q, 0) * a.shown.x;
                 }"
                 .into(),
             ),
@@ -208,12 +221,13 @@ impl Blit {
             multiview_mask: None,
             cache: None,
         });
-        let at = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let at = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         Self { pipe, layout, at }
     }
-    pub fn draw(&self, c: &Card, enc: &mut wgpu::CommandEncoder, to: &wgpu::TextureView, stage: &Stage, area: Option<Area>) {
+    /// `shown`: how much of it is there, 0 to 1, over what is behind it.
+    pub fn draw(&self, c: &Card, enc: &mut wgpu::CommandEncoder, to: &wgpu::TextureView, stage: &Stage, area: Option<Area>, shown: f32) {
         let bind = stage.picture().zip(area).map(|((view, _), a)| {
-            let at = [a.x as f32, a.y as f32, a.width as f32, a.height as f32];
+            let at = [a.x as f32, a.y as f32, a.width as f32, a.height as f32, shown, 0.0, 0.0, 0.0];
             c.queue.write_buffer(&self.at, 0, &at.map(f32::to_ne_bytes).concat());
             c.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,

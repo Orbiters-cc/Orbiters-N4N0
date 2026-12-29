@@ -3,7 +3,7 @@
 pub mod desk;
 
 use crate::SIZES;
-use crate::buddy::Buddy;
+use crate::buddy::{Buddy, FADES};
 use crate::draw::{Blit, Card, Figure, LONGEST, Seen, extent, lit, shot};
 use crate::world::{P, Place, Size, p};
 use desk::{Desk, Full, Moves, wide};
@@ -31,8 +31,7 @@ const ASKED: u32 = WM_APP + 1;
 const KEEPS_FOR: Duration = Duration::from_secs(4);
 /// It comes out by itself where nobody says from where.
 const WAITS_FOR: Duration = Duration::from_millis(2200);
-/// The window took it over: so many pictures more it is shown here too, and at the latest it goes after so long.
-const STAYS: u32 = 2;
+/// Nobody took it over there: at the latest it goes after so long.
 const TAKEN_BY: Duration = Duration::from_secs(4);
 /// So often in a row the graphics card may go away under it.
 const TRIES: u32 = 3;
@@ -58,6 +57,8 @@ pub struct Set {
 /// What it is told.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
+    /// It was made ready ahead ([`How::ahead`]), and is wanted now.
+    Called,
     /// Out of its place in the app's window; nowhere: from above. `waited`: the window shows it there, down in its crouch
     /// ([`crate::moves::lets_go`]) after so many seconds, until this one does ([`Says::Out`]).
     Out { from: Option<Door>, waited: Option<f32> },
@@ -101,6 +102,8 @@ pub struct How {
     pub load: Load,
     pub set: Set,
     pub rests: bool,
+    /// Only made ready, so that it is there at once when it is called ([`Ask::Called`]).
+    pub ahead: bool,
     /// Its place in the app's window, for the way home.
     pub door: Box<dyn Fn() -> Option<Door>>,
     pub says: Box<dyn FnMut(Says)>,
@@ -212,8 +215,7 @@ impl Picture {
         let (gone, wrong) = (lost.clone(), lost.clone());
         card.device.set_device_lost_callback(move |_, _| gone.store(true, Ordering::Release));
         card.device.on_uncaptured_error(Arc::new(move |_| wrong.store(true, Ordering::Release)));
-        let mut figure = Figure::new(&card, c)?;
-        figure.stage.hidden = hidden;
+        let figure = Figure::new(&card, c, &hidden)?;
         let caps = surface.get_capabilities(&card.adapter);
         let format = caps.formats.iter().copied().find(|f| *f == wgpu::TextureFormat::Bgra8Unorm).or(caps.formats.first().copied()).ok_or_else(|| anyhow::anyhow!("no picture for a window"))?;
         let config = wgpu::SurfaceConfiguration {
@@ -253,9 +255,13 @@ pub struct App {
     says: Box<dyn FnMut(Says)>,
     /// It has yet to be seen out here, and that is to be said.
     comes: bool,
-    /// Since when it stands in the window; and how many pictures more it is shown there after the window took it.
+    /// Since when it stands in the window; and that the window took it.
     landed: Option<Instant>,
-    taken: Option<u32>,
+    taken: bool,
+    /// How much of its picture is there, over the window's as that one hands it over, and as that one takes it back.
+    there: f32,
+    /// Nobody called it yet.
+    ahead: bool,
     seen: Seen,
     /// Once it came out.
     pub buddy: Option<Buddy>,
@@ -311,7 +317,7 @@ impl App {
             RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let mut app = Self {
-            w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, comes: false, landed: None, taken: None, seen: Seen::default(), buddy: None, waits: None, from: None,
+            w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
             desk: Desk::new(), moves: Moves::default(), hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
             rests: how.rests, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
@@ -378,7 +384,7 @@ impl App {
     /// Out of the app's window, or down from above.
     fn come_out(&mut self) {
         let from = match (self.from, self.waits) {
-            _ if self.buddy.is_some() || self.picture.is_none() || self.hidden() => return,
+            _ if self.ahead || self.buddy.is_some() || self.picture.is_none() || self.hidden() => return,
             (Some(from), _) => from,
             (None, Some(since)) if since.elapsed() > WAITS_FOR => (None, None),
             _ => return,
@@ -396,6 +402,7 @@ impl App {
             Some(home) => {
                 if let (Some(waited), Some(q)) = (waited, &mut self.picture) {
                     Buddy::remembers(&mut q.figure.player, waited);
+                    self.there = 0.0;
                 }
                 Buddy::from_home(seed, size, world, home, waited.is_some())
             }
@@ -494,7 +501,11 @@ impl App {
     fn asked(&mut self, a: Ask) {
         match a {
             Ask::Out { from, waited } => self.from = Some((from, waited)),
-            Ask::Taken => self.taken = Some(self.taken.unwrap_or(STAYS)),
+            Ask::Taken => self.taken = true,
+            Ask::Called => {
+                self.ahead = false;
+                self.waits = self.waits.map(|_| Instant::now());
+            }
             Ask::Home => {
                 self.moves.back();
                 // (Behind another window there is nothing to be seen of its place.)
@@ -545,10 +556,10 @@ impl App {
             return self.picture.is_some().then(|| self.hidden_since.map_or(0.0, |s| KEEPS_FOR.saturating_sub(s.elapsed()).as_secs_f32()));
         }
         let (Some(b), Some(_)) = (&self.buddy, &self.picture) else {
-            return self.waits.map(|s| WAITS_FOR.saturating_sub(s.elapsed()).as_secs_f32() + 0.01);
+            return self.waits.filter(|_| !self.ahead).map(|s| WAITS_FOR.saturating_sub(s.elapsed()).as_secs_f32() + 0.01);
         };
         // (Fifo waits for the display by itself: this only has to be ready in time.)
-        if desk::is_dirty() { return Some(most * 0.8) }
+        if desk::is_dirty() || self.comes || self.taken { return Some(most * 0.8) }
         let Some(rate) = b.rate() else { return Some(most * 0.8) };
         // A pointer that comes near may press it soon, and it has to be there for that.
         let near = self.pointer().is_some_and(|q| (q - b.base()).long() < 5.0 * b.size.hip);
@@ -625,8 +636,9 @@ impl App {
             (self.says)(Says::Landed);
         }
         // Its place in the window went while it was on its way, nobody takes it there, or it is there.
-        let left = self.taken == Some(0) || self.landed.is_some_and(|l| home.is_none() || l.elapsed() > TAKEN_BY);
-        self.taken = self.taken.map(|n| n.saturating_sub(1));
+        let left = self.taken && self.there <= 0.0 || self.landed.is_some_and(|l| home.is_none() || l.elapsed() > TAKEN_BY);
+        let step = if self.taken { -dt / FADES } else { dt / FADES };
+        let there = std::mem::replace(&mut self.there, (self.there + step).clamp(0.0, 1.0));
         if b.gone || left {
             self.quit = true;
             return (self.says)(Says::Home);
@@ -639,7 +651,7 @@ impl App {
             let ex = unsafe { GetWindowLongW(self.w, GWL_EXSTYLE) } as u32;
             unsafe { SetWindowLongW(self.w, GWL_EXSTYLE, (if through { ex | WS_EX_TRANSPARENT } else { ex & !WS_EX_TRANSPARENT }) as i32) };
         }
-        if draws || !self.shown || self.at[0] == i32::MIN {
+        if draws || self.comes || there != self.there || !self.shown || self.at[0] == i32::MIN {
             self.draw();
         }
     }
@@ -659,7 +671,7 @@ impl App {
         let mut enc = c.device.create_command_encoder(&Default::default());
         let f = &mut q.figure;
         let area = f.stage.draw(&c.device, &c.queue, &mut enc, &f.player, &light, &s);
-        q.blit.draw(c, &mut enc, &to, &f.stage, area);
+        q.blit.draw(c, &mut enc, &to, &f.stage, area, self.there);
         c.queue.submit([enc.finish()]);
         if corner != self.at || !self.shown {
             let [w, h] = [q.config.width as i32, q.config.height as i32];
@@ -669,7 +681,9 @@ impl App {
         }
         c.queue.present(pic);
         self.frames += 1;
-        if std::mem::take(&mut self.comes) {
+        // (All of it: the window's own goes now.)
+        if self.comes && self.there >= 1.0 {
+            self.comes = false;
             (self.says)(Says::Out);
         }
         // (It has been well for a minute or so.)

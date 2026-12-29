@@ -181,15 +181,18 @@ pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bo
             });
             widgets::separator(ui);
         }
-        widgets::field(
-            ui,
-            tr("Controller button"),
-            Some(tr("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.")),
-            48.0,
-            |ui| {
-                apply |= widgets::toggle(ui, "n4n0-menu-button", &mut draft.n4n0.menu.button);
-            },
-        );
+        // (Bound in SteamVR, which a Mac has none of.)
+        if orbiters_core::here::HERE.steam_vr {
+            widgets::field(
+                ui,
+                tr("Controller button"),
+                Some(tr("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.")),
+                48.0,
+                |ui| {
+                    apply |= widgets::toggle(ui, "n4n0-menu-button", &mut draft.n4n0.menu.button);
+                },
+            );
+        }
         let say = if draft.n4n0.wake_word {
             tr("The wake word on its own opens the menu.")
         } else {

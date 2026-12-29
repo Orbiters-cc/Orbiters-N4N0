@@ -1819,7 +1819,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let boost = booster::Host::new(&steamvr);
     // Let go of right after it, and before the graphics and SteamVR's client.
     let _saved = crate::ipc::Saved;
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn::WornHost::default(), lining_up: Default::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: if cfg!(target_os = "macos") { tab::Tab::in_headset() } else { tab::Tab::default() }, walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn::WornHost::default(), lining_up: Default::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();

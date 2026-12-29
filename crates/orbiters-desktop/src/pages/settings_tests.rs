@@ -586,6 +586,10 @@ fn moved_settings_save_the_same_values() {
         ("n4n0", "Calls", "/n4n0/calls", true),
         ("app", "Reduce motion", "/reduce_motion", defaults.reduce_motion),
     ] {
+        // (Bound in SteamVR: not there without it.)
+        if label == "Controller button" && !orbiters_core::here::HERE.steam_vr {
+            continue;
+        }
         h.open(group);
         h.recorder.patches.lock().unwrap().clear();
         let row = h.row(label);

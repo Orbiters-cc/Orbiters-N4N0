@@ -1,5 +1,5 @@
 //! The fireworks the app shows on New Year's Day: the ones chosen, a file each in `shown/`. To choose another, put its file there and its
-//! line here.
+//! line here. Menus take the closings in turn, in this order; over the window's background there is one show, an evening of many parts.
 use crate::{Kind, Variant};
 use std::sync::LazyLock;
 
@@ -7,8 +7,8 @@ macro_rules! files {
     ($folder:literal, $($id:literal),+ $(,)?) => { &[$(($id, include_str!(concat!("../shown/", $folder, "/", $id, ".wgsl")))),+] };
 }
 
-const CLOSINGS: &[(&str, &str)] = files!("closing", "menu-in-sparks", "peony", "cat-that-winks", "midnight-strikes", "dandelions", "paw-parade");
-const BACKGROUNDS: &[(&str, &str)] = files!("background", "colour-turns", "golden-rain", "great-slow-one", "long-exposure", "the-year", "orbital-saturn");
+const CLOSINGS: &[(&str, &str)] = files!("closing", "fireworks-in-bubbles", "paper-planes", "peony", "crackle-eggs");
+const BACKGROUNDS: &[(&str, &str)] = files!("background", "new-year-evening");
 
 fn read(kind: Kind, files: &[(&str, &str)]) -> Vec<Variant> {
     // (One that cannot be read is left out: a test reads them all.)
@@ -25,15 +25,6 @@ pub fn closings() -> &'static [Variant] {
 pub fn backgrounds() -> &'static [Variant] {
     static ALL: LazyLock<Vec<Variant>> = LazyLock::new(|| read(Kind::Background, BACKGROUNDS));
     &ALL
-}
-
-/// One of `of`, by chance, and another than `last`.
-pub fn another(last: Option<usize>, of: usize, chance: u32) -> usize {
-    let of = of.max(1);
-    match last {
-        Some(last) if of > 1 => (last + 1 + chance as usize % (of - 1)) % of,
-        _ => chance as usize % of,
-    }
 }
 
 #[cfg(test)]
@@ -53,14 +44,10 @@ mod tests {
         }
     }
 
+    /// The owner's choice of 29 December 2026, in its order.
     #[test]
-    fn none_comes_twice_in_a_row() {
-        for of in 2..9 {
-            for last in 0..of {
-                let seen: std::collections::HashSet<_> = (0..100).map(|c| another(Some(last), of, c)).collect();
-                assert!(!seen.contains(&last) && seen.len() == of - 1, "{last} of {of}: {seen:?}");
-            }
-        }
-        assert_eq!((another(Some(0), 1, 7), another(None, 0, 7)), (0, 0));
+    fn the_chosen_ones_in_their_order() {
+        assert_eq!(closings().iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["fireworks-in-bubbles", "paper-planes", "peony", "crackle-eggs"]);
+        assert_eq!(backgrounds().iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["new-year-evening"]);
     }
 }

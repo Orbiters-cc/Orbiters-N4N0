@@ -81,7 +81,7 @@ pub(crate) const KEY: &str = "cc.orbiters.desktop";
 /// Identifies an established overlay ending because SteamVR quit or disappeared.
 /// It does not permanently suppress retries: every connection is non-launching.
 /// ("ST": no runtime exits with it, unlike 3, which is the C runtime's `abort`.)
-pub const EXIT_STEAMVR_GONE: i32 = 0x5354;
+pub const EXIT_STEAMVR_GONE: i32 = if cfg!(windows) { 0x5354 } else { 0x54 };
 /// SteamVR's server can end without a quit event (a crash): once the service has not seen it this long, the overlay
 /// ends too, and the next SteamVR gets a new one.
 const STEAMVR_GONE_AFTER: Duration = Duration::from_secs(5);

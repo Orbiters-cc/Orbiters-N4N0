@@ -673,6 +673,7 @@ impl Service {
             if install {
                 self.install_at_quit();
             }
+            #[cfg(any(windows, target_os = "macos"))]
             self.open_again_after_quit();
         }
         #[cfg(not(windows))]

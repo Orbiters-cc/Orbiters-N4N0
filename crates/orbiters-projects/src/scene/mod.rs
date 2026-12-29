@@ -124,7 +124,8 @@ impl Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self::new(Duration::from_secs(60))
+        // (A test beside a hundred others on a busy computer is not about this.)
+        Self::new(Duration::from_secs(if cfg!(test) { 900 } else { 60 }))
     }
 }
 

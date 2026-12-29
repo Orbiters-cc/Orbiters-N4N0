@@ -143,7 +143,12 @@ enum Step {
     Dye { mask: Map, colors: [[f32; 4]; 4], adds: bool },
     /// `plus` is added to how much of it is there.
     Layer { map: Option<Map>, place: Option<Place>, clip: bool, color: [f32; 4], amount: f32, plus: f32, hue: Option<Hue>, mask: Mask, blend: Blend, of_base: f32 },
+    /// Poiyomi's: one colour, of what was there before any of its blends, laid by each of them in turn ([`MATCAP`]).
+    Matcap { map: Option<Map>, color: [f32; 4], hue: Option<Hue>, mask: Mask, amounts: [f32; 5], of_base: f32 },
 }
+
+/// The blends of a matcap in their order, and what each is called.
+const MATCAP: [(&str, Blend); 5] = [("Replace", Blend::Replace), ("Multiply", Blend::Multiply), ("Add", Blend::Add), ("Screen", Blend::Screen), ("Mixed", Blend::Mixed)];
 
 #[derive(Clone, Debug, PartialEq)]
 struct Glow {
@@ -154,6 +159,8 @@ struct Glow {
     hue: Option<Hue>,
     mask: Mask,
     of_base: f32,
+    /// How many steps of the base were done when it took that colour. None: all of them.
+    after: Option<usize>,
     over: Over,
 }
 
@@ -475,6 +482,7 @@ impl Paint {
                     hue,
                     mask: mask.clone(),
                     of_base: 0.,
+                    after: None,
                     over: Over::Nothing,
                 });
             }
@@ -497,31 +505,16 @@ impl Paint {
             };
             let hue = on(&key("HueShiftEnabled")).then(|| hue(&key("HueShift"), &key("HueShiftColorSpace"), &key("HueSelectOrShift")));
             let picture = matcap(p, &format!("_Matcap{n}"));
-            let mut lay = |k: &str, default: f32, blend: Blend| {
-                let amount = p.f(&key(k), default);
-                if amount > 0. {
-                    s.base.push(Step::Layer {
-                        map: picture.clone(),
-                        place: None,
-                        clip: false,
-                        color: tint,
-                        amount,
-                        plus: 0.,
-                        hue,
-                        mask: mask.clone(),
-                        blend,
-                        of_base: p.f(&key("BaseColorMix"), 0.),
-                    });
-                }
-            };
-            lay("Replace", if i == 0 { 1. } else { 0. }, Blend::Replace);
-            lay("Multiply", 0., Blend::Multiply);
-            lay("Add", 0., Blend::Add);
-            lay("Screen", 0., Blend::Screen);
-            lay("Mixed", 0., Blend::Mixed);
-            let shine = p.f(&key("EmissionStrength"), 0.) * tint[3];
+            let of_base = p.f(&key("BaseColorMix"), 0.);
+            // "Unlit Add" is added to the light as it is, like what glows.
+            let shine = (p.f(&key("EmissionStrength"), 0.) + p.f(&key("AddToLight"), 0.)) * tint[3];
             if shine > 0. {
-                s.glow.push(Glow { map: picture, place: None, color: [tint[0], tint[1], tint[2]], strength: shine, hue, mask, of_base: 0., over: Over::Nothing });
+                let (map, mask, after) = (picture.clone(), mask.clone(), Some(s.base.len()));
+                s.glow.push(Glow { map, place: None, color: [tint[0], tint[1], tint[2]], strength: shine, hue, mask, of_base, after, over: Over::Nothing });
+            }
+            let amounts = MATCAP.map(|(k, how)| p.f(&key(k), if i == 0 && how == Blend::Replace { 1. } else { 0. }));
+            if amounts.iter().any(|a| *a > 0.) {
+                s.base.push(Step::Matcap { map: picture, color: tint, hue, mask, amounts, of_base });
             }
         }
         if let Some(mut film) = map(p, "_FlipbookTexArray", "_FlipbookTexArrayUV").filter(|_| on("_EnableFlipbook")) {
@@ -554,7 +547,7 @@ impl Paint {
             let map = Some(film);
             if shine > 0. {
                 let (map, place, mask) = (map.clone(), place.clone(), mask.clone());
-                s.glow.push(Glow { map, place, color: [tint[0], tint[1], tint[2]], strength: shine, hue, mask, of_base: 0., over: Over::Nothing });
+                s.glow.push(Glow { map, place, color: [tint[0], tint[1], tint[2]], strength: shine, hue, mask, of_base: 0., after: None, over: Over::Nothing });
             }
             s.base.push(Step::Layer { map, place, clip: false, color: tint, amount, plus: 0., hue, mask, blend: laid_as("_FlipbookBlendType"), of_base: 0. });
         }
@@ -600,6 +593,7 @@ impl Paint {
                     ..Mask::default()
                 },
                 of_base: p.f(&key("EmissionBaseColorAsMap"), 0.),
+                after: None,
                 over: if on(&format!("_EmissionReplace{i}")) { Over::Bright } else { Over::Nothing },
             });
         }
@@ -639,7 +633,7 @@ impl Paint {
             let shine = p.number(&format!("_RGBA{name}EmissionStrength"), 0.) * (tint[3] + add).clamp(0., 1.);
             if each && shine > 0. {
                 let color = [tint[0], tint[1], tint[2]];
-                s.glow.push(Glow { map: map.clone(), place: None, color, strength: shine, hue: None, mask: mask.clone(), of_base: 0., over: Over::Nothing });
+                s.glow.push(Glow { map: map.clone(), place: None, color, strength: shine, hue: None, mask: mask.clone(), of_base: 0., after: None, over: Over::Nothing });
             }
             s.base.push(Step::Layer { map, place: None, clip: false, color: tint, amount: 1., plus: if each { add } else { 0. }, hue: None, mask, blend, of_base: 0. });
         }
@@ -748,6 +742,7 @@ impl Paint {
                 hue: None,
                 mask: whole(&format!("{k}BlendMask")),
                 of_base,
+                after: None,
                 over: if how == Blend::Replace { Over::Cover } else { Over::Nothing },
             });
         }
@@ -780,6 +775,7 @@ impl Paint {
                 hue: None,
                 mask: Mask::default(),
                 of_base: 0.,
+                after: None,
                 over: Over::Nothing,
             });
         }
@@ -796,7 +792,7 @@ impl Paint {
                 Step::Adjust { gamma, saturation, brightness, .. } => out.extend([gamma, saturation, brightness].into_iter().flat_map(|m| m.1.maps())),
                 Step::Detail { map, mask, .. } => out.extend(map.iter().chain(mask.maps())),
                 Step::Dye { mask, .. } => out.push(mask),
-                Step::Layer { map, mask, .. } => {
+                Step::Layer { map, mask, .. } | Step::Matcap { map, mask, .. } => {
                     out.extend(map);
                     out.extend(mask.maps());
                 }
@@ -1237,6 +1233,18 @@ impl Job {
                     let laid = hue.map_or(laid, |h| h.on(laid));
                     base = base.lerp(blend(base, laid, *how), there);
                 }
+                Step::Matcap { map, color, hue, mask, amounts, of_base } => {
+                    let mask = mask.at(pics, uv);
+                    if mask == 0. {
+                        continue;
+                    }
+                    let c = pics.layer(map, &None, false, uv);
+                    let laid = Vec3::new(c[0] * color[0], c[1] * color[1], c[2] * color[2]) * Vec3::ONE.lerp(base, of_base.clamp(0., 1.));
+                    let laid = hue.map_or(laid, |h| h.on(laid));
+                    for ((_, how), amount) in MATCAP.iter().zip(amounts).filter(|(_, a)| **a > 0.) {
+                        base = base.lerp(blend(base, laid, *how), (c[3] * color[3] * amount * mask).clamp(0., 1.));
+                    }
+                }
             }
         }
         base
@@ -1254,13 +1262,16 @@ impl Job {
         // A picture that cannot be read lays nothing on: never a white body.
         let mut job = self.clone();
         let lost = |m: &Option<Map>| m.as_ref().is_some_and(|m| pics.of(m).is_none());
-        for steps in [&mut job.paint.first, &mut job.paint.base] {
-            steps.retain(|s| match s {
-                Step::Layer { map, mask, .. } | Step::Detail { map, mask, .. } => !lost(map) && !mask.lost(&pics),
-                Step::Dye { mask, .. } => pics.of(mask).is_some(),
-                _ => true,
-            });
+        let stays = |s: &Step| match s {
+            Step::Layer { map, mask, .. } | Step::Matcap { map, mask, .. } | Step::Detail { map, mask, .. } => !lost(map) && !mask.lost(&pics),
+            Step::Dye { mask, .. } => pics.of(mask).is_some(),
+            _ => true,
+        };
+        for n in job.paint.glow.iter_mut().filter_map(|g| g.after.as_mut()) {
+            *n = self.paint.base.iter().take(*n).filter(|s| stays(s)).count();
         }
+        job.paint.first.retain(stays);
+        job.paint.base.retain(stays);
         job.paint.glow.retain(|g| !lost(&g.map) && !g.mask.lost(&pics));
         job.paint.glow.iter_mut().for_each(|g| g.strength = g.strength.min(g.most(&pics)));
         if job.paint.holes.as_ref().is_some_and(|h| pics.of(&h.map).is_none()) {
@@ -1308,12 +1319,17 @@ impl Painting<'_> {
         self.glow.map_or(0, |s| s.1.div_ceil(BAND))
     }
 
+    /// Its own picture there in its colour, before any step of the base, and the picture as it is.
+    fn bare(&self, uv: Vec2) -> (Vec3, [f32; 4]) {
+        let c = self.job.main.as_ref().map_or([1.; 4], |m| self.pics.at(m, uv));
+        (Job::laid(&self.job.paint.first, &self.pics, uv, Vec3::new(c[0], c[1], c[2])) * self.color, c)
+    }
+
     /// The base colour at the mesh's UV, linear, and how much of it is there.
     fn base(&self, uv: Vec2) -> (Vec3, f32) {
         let (job, pics) = (&self.job, &self.pics);
-        let c = job.main.as_ref().map_or([1.; 4], |m| pics.at(m, uv));
-        let base = Job::laid(&job.paint.first, pics, uv, Vec3::new(c[0], c[1], c[2]));
-        let base = Job::laid(&job.paint.base, pics, uv, base * self.color);
+        let (base, c) = self.bare(uv);
+        let base = Job::laid(&job.paint.base, pics, uv, base);
         let alpha = job.paint.holes.as_ref().map_or(c[3], |h| h.at(pics, uv, c[3]));
         (base.max(Vec3::ZERO), alpha)
     }
@@ -1336,9 +1352,16 @@ impl Painting<'_> {
 
     /// What glows there.
     fn light(&self, uv: Vec2) -> Vec3 {
-        let base = if self.of_base { self.base(uv).0 } else { Vec3::ZERO };
+        let steps = &self.job.paint.base;
+        // The base goes on from glow to glow: those of matcaps come in the order of their steps, before those of the whole base.
+        let (mut base, mut done) = (if self.of_base { self.bare(uv).0 } else { Vec3::ZERO }, 0);
         let (mut glow, mut laid) = (Vec3::ZERO, Vec3::ZERO);
         for g in &self.job.paint.glow {
+            let to = g.after.unwrap_or(steps.len());
+            if g.of_base > 0. && to > done {
+                base = Job::laid(&steps[done..to], &self.pics, uv, base);
+                done = to;
+            }
             let light = g.at(&self.pics, uv, base).0;
             glow += light;
             if g.over == Over::Bright {

@@ -1656,10 +1656,19 @@ impl Drop for Teardown<'_> {
             }
         }
         self.walk.stop(Instant::now());
+        self.quit_veil.destroy(self.overlay);
+        // A worker stuck in a call into a SteamVR that hangs must not hold up the rest: the process ends without unloading SteamVR's
+        // client under that call. The journal, written to survive a kill, keeps what is owed, and SteamVR takes the overlays down itself.
+        leaving_at(At::Booster);
+        if !self.booster.teardown(self.steamvr_gone) {
+            std::process::exit(if self.steamvr_gone { EXIT_STEAMVR_GONE } else { 0 });
+        }
+        // What is the person's is back. The overlays and their threads (one may be in the middle of reading a picture) go with the
+        // process if they take long: they held a Quit for 3 s (59920).
+        crate::ipc::saved();
         leaving_at(At::Overlays);
         self.menu.destroy(self.overlay);
         self.coverage.destroy(self.overlay);
-        self.quit_veil.destroy(self.overlay);
         self.voice_chip.destroy(self.overlay);
         self.ear_mark.destroy(self.overlay);
         self.space_chip.destroy(self.overlay);
@@ -1674,12 +1683,6 @@ impl Drop for Teardown<'_> {
             o.destroy(self.overlay);
         }
         let _ = self.overlay.destroy(self.main);
-        // Last: a worker stuck in a call into a SteamVR that hangs must not hold up the rest. Then the process ends without
-        // unloading SteamVR's client under that call; the journal, written to survive a kill, keeps what is owed.
-        leaving_at(At::Booster);
-        if !self.booster.teardown(self.steamvr_gone) {
-            std::process::exit(if self.steamvr_gone { EXIT_STEAMVR_GONE } else { 0 });
-        }
         leaving_at(At::Threads);
     }
 }

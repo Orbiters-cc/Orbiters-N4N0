@@ -325,7 +325,7 @@ fn every_nightly_unmet(s: &crate::state::Snapshot) -> Option<&'static str> {
 
 /// The avatar worn before VRChat runs (overlay/worn), off by default (batch 1264).
 pub const AVATAR_IN_VR: &str = mark("Your avatar in SteamVR");
-pub const AVATAR_IN_VR_ABOUT: &str = mark("Wear the avatar you have selected in VR as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile.");
+pub const AVATAR_IN_VR_ABOUT: &str = mark("Wear the avatar you have selected in VR as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile. Its Unity project has to be on this computer.");
 /// The VR motion recorder's switch (flight.rs), off by default (owner's decision 2026-12-14): what it keeps, where, and how much.
 pub const FLIGHT_RECORDER: &str = mark("Record VR motion");
 pub const FLIGHT_RECORDER_ABOUT: &str = mark("To look into a problem in VR: the movements of your headset, controllers and VRChat's camera, the buttons you press and the movement messages VRChat sends. Motion only: no pictures, sound or text, and nothing leaves this computer. Kept in the flight folder of Orbiters' logs, at most 96 MB (about 1 MB a minute in VR), the oldest removed first. Turned off, recording stops at once.");

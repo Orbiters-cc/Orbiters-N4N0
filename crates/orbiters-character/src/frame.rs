@@ -107,6 +107,21 @@ pub enum Space {
     Head,
 }
 
+/// One more goal for a hand (0 left, 1 right).
+#[derive(Clone, Copy, Debug)]
+pub struct Over {
+    pub hand: usize,
+    /// 0 not at all, 1 all the way.
+    pub hold: f32,
+    pub goal: Goal,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Goal {
+    To(Space, Hand),
+    /// An arm by its angles; its fingers are left as they are.
+    Like(crate::pose::Arm),
+}
+
 linear! {
     /// Eyes and head following a point.
     pub struct Look {
@@ -252,6 +267,8 @@ pub struct Frame {
     pub feet: [Foot; 2],
     pub hands: [Hand; 2],
     pub hand_space: [Space; 2],
+    /// Goals that come after those, each from where the one before it left the hand: a touch's ([`crate::touch`]).
+    pub over: Vec<Over>,
     pub camera: Camera,
     pub light: OwnLight,
     pub skin: Skin,
@@ -275,6 +292,7 @@ impl Frame {
             feet: ctx.stand(&Root::default()),
             hands: [Hand::default(); 2],
             hand_space: [Space::Hips; 2],
+            over: vec![],
             camera: Camera::default(),
             light: OwnLight::default(),
             skin: Skin::default(),
@@ -339,6 +357,7 @@ impl Frame {
             feet: self.feet.mix(o.feet, t),
             hands: self.hands.mix(o.hands, t),
             hand_space: if t < 0.5 { self.hand_space } else { o.hand_space },
+            over: if t < 0.5 { self.over } else { o.over },
             camera: self.camera.mix(o.camera, t),
             light: self.light.mix(o.light, t),
             skin: self.skin.mix(o.skin, t),

@@ -41,6 +41,7 @@ pub mod stage;
 mod starts_off;
 pub mod thing;
 mod thing_stage;
+pub mod touch;
 pub mod wear;
 
 pub use glam;

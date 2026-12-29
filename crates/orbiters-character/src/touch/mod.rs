@@ -1,0 +1,794 @@
+//! A hand on the character while it does whatever it does: a click is a friendly bump, holding and pulling tugs it along, and it
+//! has something to say about both. This stands between an animation's frame and the skeleton: the animation goes on under it
+//! and never begins again. Its clock never waits either: rain, smoke and what is held go on with it, and the body comes back to
+//! wherever the animation is by then.
+//!
+//! Three things on top of each other: springs (the body gives way at once and swings back), steps (feet that stand stay where
+//! they are, so a body off its place walks back), and reactions ([`react`]), little animations that fade in and out over
+//! the part of the body they need.
+mod hit;
+mod react;
+mod spring;
+mod steps;
+
+pub use hit::{Hit, SPOTS, Spot, hit};
+
+use crate::anim::smooth;
+use crate::ctx::Ctx;
+use crate::frame::{Frame, Goal, Hand, Over, Root, Space};
+use crate::gaze::soft_limit;
+use crate::physbone::PhysBoneChain;
+use crate::pose::{Arm, Face, j};
+use crate::rig::{Part, Rig};
+use crate::skeleton::Skeleton;
+use glam::{Quat, Vec3};
+use react::{Does, Moment, REACTIONS, Reaction};
+use spring::{Push, Spring};
+use steps::Steps;
+
+/// What gives way: a place in [`Touch::parts`], how stiff it is and how little it swings.
+const HIPS: usize = 0;
+const PELVIS: usize = 1;
+const TORSO: usize = 2;
+const HEAD: usize = 3;
+/// Left; the right one is the next.
+const ARM: usize = 4;
+const HAND: usize = 6;
+const PARTS: usize = 8;
+const STIFF: [(f32, f32); PARTS] = [(11.0, 0.55), (13.0, 0.5), (13.5, 0.42), (15.5, 0.38), (8.5, 0.32), (8.5, 0.32), (12.0, 0.5), (12.0, 0.5)];
+
+/// The mouse has to go this far with it held for a pull, hip heights.
+const PULLS: f32 = 0.035;
+/// This much of a pull and its weight is no longer over its feet.
+const BALANCE: f32 = 0.17;
+/// How far from its place it is led.
+const LEAD: f32 = 0.52;
+
+struct Grip {
+    hit: Hit,
+    /// Where it is held, from the part's own origin and axes, hip heights.
+    on: Vec3,
+    /// From the held place to the palm.
+    palm: Vec3,
+    start: Vec3,
+    to: Vec3,
+    was: Vec3,
+    /// How fast the hand goes, hip heights a second.
+    speed: Vec3,
+    time: f32,
+    moved: bool,
+    /// The farthest it was pulled.
+    most: f32,
+}
+
+struct Playing {
+    what: &'static Reaction,
+    time: f32,
+    /// Fading out before its end: since when, and how long that takes.
+    left: Option<f32>,
+    side: f32,
+    arm: Option<usize>,
+    free: [bool; 2],
+    spot: Spot,
+}
+impl Playing {
+    fn weight(&self) -> f32 {
+        let own = smooth(self.time / self.what.comes) * smooth((self.what.len - self.time) / self.what.goes);
+        own * self.left.map_or(1.0, |t| 1.0 - smooth(t / 0.26))
+    }
+    fn over(&self) -> bool {
+        self.time >= self.what.len || self.left.is_some_and(|t| t > 0.26)
+    }
+}
+
+#[derive(Default)]
+pub struct Touch {
+    parts: [Spring<Vec3>; PARTS],
+    pushes: Vec<(usize, Push<Vec3>)>,
+    grip: Option<Grip>,
+    /// How far it is pulled, stage axes, hip heights: what the hand wants, and what the body has of it.
+    pull: Vec3,
+    strain: Spring<Vec3>,
+    /// Which part was pulled last: the strain goes back out of the same parts it came in by.
+    pulled: Option<Spot>,
+    /// A held hand's goal, and how far it has it.
+    reach: [(Spring<f32>, Spring<Vec3>); 2],
+    held: Spring<f32>,
+    steps: Steps,
+    /// Thrown off its feet a moment ago: seconds left of that.
+    stagger: f32,
+    since_grip: f32,
+    playing: Vec<Playing>,
+    /// The next reaction: when, for what.
+    next: Option<(f32, Spot, Why, bool)>,
+    lately: [&'static str; 5],
+    /// How much of it there was lately: a friendly one is 0 to 2, from 9 it has had enough.
+    annoyed: f32,
+    seed: u32,
+    /// What the last frame was: whether it could go on its feet, which feet stood, and which hands had nothing in them.
+    stands: bool,
+    on_feet: Spring<f32>,
+    firm: [bool; 2],
+    free: [bool; 2],
+    awake: bool,
+    fresh: bool,
+}
+
+/// Why it reacts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    Click,
+    /// Let go after a pull; after one that made it stagger.
+    Pulled,
+    Staggered,
+    /// After it had turned its back.
+    Forgives,
+}
+
+/// For whoever wants to see inside.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    pub reaction: &'static str,
+    pub weight: f32,
+    pub spot: Option<Spot>,
+    pub pulls: bool,
+    /// How far it is pulled, and led from its place, hip heights.
+    pub strain: f32,
+    pub off: f32,
+    pub annoyed: f32,
+}
+
+/// Along the character's axes, however it lies.
+fn axes(r: &Root) -> Quat {
+    r.rot() * Quat::from_rotation_x(r.pitch.to_radians()) * Quat::from_rotation_z(-r.lean.to_radians())
+}
+fn soft(v: Vec3, most: f32) -> Vec3 {
+    let l = v.length();
+    if l < 1e-6 { v } else { v * (soft_limit(l, most) / l) }
+}
+/// The speed that makes a spring swing out by 1.
+fn kick(part: usize) -> f32 {
+    let (w, z) = STIFF[part];
+    let r = (1.0 - z * z).sqrt();
+    w * (z / r * (r / z).atan()).exp()
+}
+/// 0 below nothing, x far above, and no corner between.
+fn above(x: f32) -> f32 {
+    0.5 * (x + (x * x + 1e-4).sqrt())
+}
+
+impl Touch {
+    /// Nothing has touched it.
+    pub fn forget(&mut self) {
+        *self = Self { seed: self.seed, lately: self.lately, ..Self::default() };
+    }
+
+    /// Whether anything of a touch is still to be seen.
+    pub fn awake(&self) -> bool {
+        self.awake
+    }
+    /// The next reactions are others.
+    pub fn seed(&mut self, seed: u32) {
+        self.seed = seed;
+    }
+
+    pub fn shown(&self) -> Shown {
+        let p = self.playing.iter().max_by(|a, b| a.weight().total_cmp(&b.weight()));
+        Shown {
+            reaction: p.map_or("", |p| p.what.id),
+            weight: p.map_or(0.0, Playing::weight),
+            spot: self.grip.as_ref().map(|g| g.hit.spot).or(p.map(|p| p.spot)),
+            pulls: self.pulls(),
+            strain: self.strain.x.length(),
+            off: self.steps.stands().length(),
+            annoyed: self.annoyed,
+        }
+    }
+
+    fn pulls(&self) -> bool {
+        self.grip.as_ref().is_some_and(|g| g.moved)
+    }
+
+    /// A hand comes down on it: it gives way there at once.
+    pub(crate) fn press(&mut self, hit: Hit, frame: &Frame, rig: &Rig, s: &Skeleton) {
+        self.fresh |= !self.awake;
+        self.awake = true;
+        let u = rig.unit;
+        let (o, q) = rig.part(s, hit.spot.part());
+        let palm = hit.spot.side().map_or(Vec3::ZERO, |k| rig.part(s, [Part::HandL, Part::HandR][k]).0 - hit.at);
+        self.grip = Some(Grip {
+            hit,
+            on: q.inverse() * (hit.at - o) / u,
+            palm: palm / u,
+            start: hit.at / u,
+            to: hit.at / u,
+            was: hit.at / u,
+            speed: Vec3::ZERO,
+            time: 0.0,
+            moved: false,
+            most: 0.0,
+        });
+        let q = axes(&frame.root).inverse();
+        self.bump(&hit, q * hit.way, q * (hit.at - rig.part(s, Part::Hips).0) / u, 1.0);
+    }
+
+    /// Where the hand is now, metres.
+    pub(crate) fn drag(&mut self, to: Vec3, u: f32) {
+        if let Some(g) = &mut self.grip {
+            g.to = to / u;
+            g.moved |= !g.hit.low && g.to.distance(g.start) > PULLS;
+        }
+    }
+
+    /// The hand is off it. `calm`: whether the animation stands about where it is for the next seconds.
+    pub(crate) fn let_go(&mut self, calm: impl FnOnce() -> bool) {
+        let Some(g) = self.grip.take() else { return };
+        self.since_grip = 0.0;
+        let spot = g.hit.spot;
+        if !g.moved {
+            self.annoyed += 1.0;
+            // (It is about to turn its back: only where that does not get in the animation's way.)
+            let turns = self.annoyed >= react::ENOUGH && calm();
+            self.next = Some((0.10, spot, Why::Click, turns));
+            return;
+        }
+        // What it was thrown with stays in it.
+        let throw = g.speed.clamp_length_max(5.0);
+        self.strain.v += throw * 0.35;
+        let far = self.strain.x + throw * 0.075;
+        let flat = far * Vec3::new(1.0, 0.0, 1.0);
+        let staggers = self.stands && flat.length() > 0.21 && throw.length() > 1.3;
+        if staggers {
+            self.steps.goal = (self.steps.stands() + flat.normalize_or_zero() * (flat.length() * 0.85).clamp(0.16, 0.34)).clamp_length_max(LEAD);
+            self.stagger = 0.62;
+            self.annoyed += 0.6;
+        }
+        self.annoyed += 0.5;
+        self.next = Some((if staggers { 0.55 } else { 0.22 }, spot, if staggers { Why::Staggered } else { Why::Pulled }, false));
+    }
+
+    fn push(&mut self, part: usize, by: Vec3, wait: f32) {
+        self.pushes.push((part, Push::new(wait, 0.075, by * kick(part))));
+    }
+
+    /// `v`: which way it is pushed, `r`: where, from the hips; both in its own axes. What is hit goes first, the rest of the body a
+    /// moment later, less and less.
+    fn bump(&mut self, h: &Hit, v: Vec3, r: Vec3, k: f32) {
+        use Spot::*;
+        let turn = (r.z * v.x - r.x * v.z) * k;
+        let arms = |t: &mut Self, by: f32| {
+            t.push(ARM, Vec3::new(v.z * 9.0, v.x * -7.0, 5.0) * by, 0.06);
+            t.push(ARM + 1, Vec3::new(v.z * 9.0, v.x * 7.0, 5.0) * by, 0.075);
+        };
+        if h.low {
+            self.push(HIPS, Vec3::new(v.x * 0.022, -0.008, v.z * 0.016) * k, 0.0);
+            self.push(PELVIS, Vec3::new(0.0, turn * 14.0, v.x * -4.0 * k), 0.0);
+            self.push(TORSO, Vec3::new(v.z * -2.0, 0.0, v.x * -3.0) * k, 0.05);
+            return;
+        }
+        match h.spot {
+            Head | Nose | EarL | EarR => {
+                self.push(HEAD, Vec3::new((v.z * 9.0 - v.y * 11.0) * k, turn * 22.0, v.x * 11.0 * k), 0.0);
+                self.push(TORSO, Vec3::new(v.z * 3.0 - v.y * 2.5, turn * 5.0, v.x * 3.5) * k, 0.05);
+                self.push(HIPS, Vec3::new(v.x * 0.012, v.y.min(0.0) * 0.014, v.z * 0.012) * k, 0.09);
+                arms(self, 0.3 * k);
+            }
+            ShoulderL | ShoulderR | Chest | Back => {
+                self.push(TORSO, Vec3::new(v.z * 8.0 * k, turn * 52.0, v.x * 7.0 * k), 0.0);
+                self.push(PELVIS, Vec3::new(v.z * 1.5, turn * 12.0, v.x * 1.5) * k, 0.045);
+                self.push(HIPS, Vec3::new(v.x * 0.030, -0.006, v.z * 0.030) * k, 0.035);
+                // The head stays behind and is taken along.
+                self.push(HEAD, Vec3::new(v.z * -5.0, turn * -18.0, v.x * -5.0) * k, 0.02);
+                arms(self, k);
+            }
+            ArmL | ArmR | HandL | HandR => {
+                let a = h.spot.side().unwrap_or(0);
+                let sg = if a == 0 { -1.0 } else { 1.0 };
+                self.push(ARM + a, Vec3::new(v.z * 17.0, v.x * sg * 14.0, 7.0) * k, 0.0);
+                self.push(HAND + a, v * 0.035 * k, 0.0);
+                self.push(TORSO, Vec3::new(v.z * 2.0, turn * 12.0, v.x * 3.0) * k, 0.045);
+                self.push(HIPS, v * 0.011 * k, 0.08);
+                self.push(HEAD, Vec3::new(0.0, turn * -6.0, v.x * -2.5) * k, 0.03);
+            }
+            Tail => {
+                self.push(PELVIS, Vec3::new(v.z * 4.0, turn * 24.0 + v.x * 5.0 * k, v.x * 3.0), 0.0);
+                self.push(HIPS, Vec3::new(v.x * 0.02, 0.0, v.z.abs() * 0.022) * k, 0.02);
+                self.push(TORSO, Vec3::new(-3.0, turn * -8.0, 0.0) * k, 0.05);
+                self.push(HEAD, Vec3::new(-3.0, 0.0, 0.0) * k, 0.07);
+            }
+        }
+    }
+
+    /// Everything a touch does to this moment of an animation. `s`: the body as it was a frame ago.
+    pub(crate) fn step(&mut self, f: &mut Frame, ctx: &Ctx, rig: &Rig, s: &Skeleton, chains: &mut [PhysBoneChain], dt: f32) {
+        if !self.awake {
+            return;
+        }
+        self.look_at_frame(f, rig, s);
+        self.since_grip += dt;
+        self.annoyed = (self.annoyed - dt * 0.16).max(0.0);
+        self.stagger -= dt;
+        self.pull(rig, s, chains, dt);
+        if self.fresh {
+            self.on_feet.x = f32::from(self.stands);
+            self.fresh = false;
+        }
+        self.on_feet.toward(f32::from(self.stands), 7.0, 0.95, dt);
+        let q = axes(&f.root);
+        let before = self.lack(f, rig);
+        // The feet, and the ground under it.
+        if !self.stands {
+            (self.steps.goal, self.steps.turned) = (Vec3::ZERO, 0.0);
+        }
+        let held = self.pulls() || self.stagger > 0.0;
+        self.steps.hurry = if self.stagger > 0.0 { 1.0 } else if self.pulls() { 0.7 } else { 0.35 };
+        let going = self.steps.step(&f.root, &mut f.feet, self.firm, held, dt);
+        f.root.pos += going.off;
+        f.root.yaw += going.turn;
+        let left = 1.0 - smooth((going.off.length() - 0.08) / 0.2).max(smooth((going.turn.abs() - 20.0) / 40.0));
+        for k in 0..2 {
+            // What it leaned on stays where it is.
+            if f.hand_space[k] == Space::Stage {
+                f.hands[k].hold *= left;
+            }
+        }
+        // Springs.
+        self.pushes.retain_mut(|(part, p)| p.step(dt).map(|v| self.parts[*part].v += v).is_some());
+        for (p, (w, z)) in self.parts.iter_mut().zip(STIFF) {
+            p.toward(Vec3::ZERO, w, z, dt);
+        }
+        let of = |k: usize| self.parts[k].x;
+        let as_j = |v: Vec3| j(v.x, v.y, v.z);
+        let had = f.pose;
+        let p = &mut f.pose;
+        p.hips += soft(of(HIPS), 0.075) * (0.35 + 0.65 * self.on_feet.x.clamp(0.0, 1.0)) + Vec3::new(going.over * 0.034, going.up * -0.010, 0.0);
+        p.pelvis += as_j(soft(of(PELVIS), 12.0)) + j(0.0, 0.0, going.over * -1.5);
+        *p = p.torso(as_j(soft(of(TORSO), 19.0)) + j(going.up * 1.0, 0.0, going.over * 2.0)).gaze(as_j(soft(of(HEAD), 22.0)));
+        for (k, a) in [&mut p.arm_l, &mut p.arm_r].into_iter().enumerate() {
+            let v = soft(of(ARM + k), 34.0);
+            (a.fwd, a.side, a.elbow) = (a.fwd + v.x, a.side + v.y, (a.elbow + v.z).max(a.elbow.min(0.0)));
+            let away = soft(of(HAND + k), 0.06);
+            f.hands[k].pos += match f.hand_space[k] {
+                Space::Stage => q * away,
+                _ => away,
+            };
+        }
+        self.strained(f, q);
+        // A hand that is somewhere beside the body goes with it.
+        let moved = f.pose - had;
+        let (hips, bent) = (moved.hips, moved.pelvis + moved.spine + moved.chest + moved.upper_chest * 0.6);
+        let up = (rig.body.shoulders - 1.0) * 0.6;
+        let along = q * (hips + up * Vec3::new(bent.lean.to_radians().sin(), 0.0, bent.pitch.to_radians().sin()));
+        for (h, space) in f.hands.iter_mut().zip(f.hand_space) {
+            match space {
+                Space::Stage => h.pos += along + going.off,
+                Space::Root => h.pos += f.root.rot().inverse() * along,
+                _ => {}
+            }
+        }
+        self.react(f, ctx, dt);
+        for k in 0..2 {
+            let (hold, at) = (self.reach[k].0.x, self.reach[k].1.x);
+            if hold > 1e-3 {
+                f.over.push(Over { hand: k, hold: hold.min(1.0), goal: Goal::To(Space::Stage, Hand { hold: 1.0, pos: at, ..Hand::default() }) });
+                let a = if k == 0 { &mut f.pose.arm_l } else { &mut f.pose.arm_r };
+                a.fingers = a.fingers.mix(crate::pose::Fingers::RELAXED, hold.min(1.0));
+            }
+        }
+        // Hips off to a side of standing feet are lower.
+        f.pose.hips.y -= (above(self.lack(f, rig)) - above(before)).max(0.0);
+        let quiet = self.grip.is_none()
+            && self.next.is_none()
+            && self.playing.is_empty()
+            && self.pushes.is_empty()
+            && self.annoyed <= 0.0
+            && self.steps.still()
+            && self.strain.still(1e-4)
+            && self.held.still(1e-3)
+            && self.reach.iter().all(|r| r.0.still(1e-3))
+            && self.parts.iter().enumerate().all(|(k, p)| p.still(if k == HIPS || k >= HAND { 1e-4 } else { 1e-2 }));
+        if quiet {
+            self.forget();
+        }
+    }
+
+    /// How much too far the hips are from the feet that stand, for legs as long as these.
+    fn lack(&self, f: &Frame, rig: &Rig) -> f32 {
+        let b = &rig.body;
+        let leg = (b.thigh + b.shin) * 0.990;
+        let q = axes(&f.root);
+        (0..2)
+            .filter(|&k| self.firm[k])
+            .map(|k| {
+                let sg = if k == 0 { -1.0 } else { 1.0 };
+                let foot = &f.feet[k];
+                let pelvis = Quat::from_rotation_y(f.pose.pelvis.yaw.to_radians()) * Quat::from_rotation_z(-f.pose.pelvis.lean.to_radians());
+                let hip = f.root.pos + Vec3::Y + q * (f.pose.hips + pelvis * Vec3::new(sg * b.hip_half, b.ankle + b.thigh + b.shin - 1.0, 0.0));
+                let ankle = foot.pos + Vec3::Y * (b.ankle + foot.roll.max(0.0).to_radians().sin() * b.ball);
+                let flat = ((hip - ankle) * Vec3::new(1.0, 0.0, 1.0)).length();
+                (hip.y - ankle.y) - (leg * leg - flat * flat).max(0.01).sqrt()
+            })
+            .fold(-1.0, f32::max)
+    }
+
+    /// What the animation is about at this moment.
+    fn look_at_frame(&mut self, f: &Frame, rig: &Rig, s: &Skeleton) {
+        self.firm = f.feet.map(|t| t.hold > 0.9 && t.pos.y < 0.012);
+        self.stands = stands(f);
+        let u = rig.unit;
+        self.free = [Part::HandL, Part::HandR].map(|h| !holds(f, rig, s, rig.part(s, h).0 / u, h));
+    }
+
+    fn pull(&mut self, rig: &Rig, s: &Skeleton, chains: &mut [PhysBoneChain], dt: f32) {
+        let u = rig.unit;
+        let mut reach = [false; 2];
+        let mut link = None;
+        if let Some(g) = &mut self.grip {
+            g.time += dt;
+        }
+        let at = |p| rig.part(s, p).0 / u;
+        if let Some(g) = self.grip.as_mut().filter(|g| g.moved) {
+            self.pulled = Some(g.hit.spot);
+            let now = {
+                let (o, q) = rig.part(s, g.hit.spot.part());
+                o / u + q * g.on
+            };
+            let limit = |from: Vec3, far: f32| {
+                let d = g.to - from;
+                d.normalize_or_zero() * (d.length() - far).max(0.0)
+            };
+            let miss = match g.hit.spot {
+                Spot::HandL | Spot::HandR | Spot::ArmL | Spot::ArmR => {
+                    let k = g.hit.spot.side().unwrap_or(0);
+                    let shoulder = at([Part::UpperArmL, Part::UpperArmR][k]);
+                    if self.free[k] || self.reach[k].0.x > 0.5 {
+                        reach[k] = true;
+                        let to = g.to + g.palm;
+                        let had = self.reach[k].0.x;
+                        // (Taken from where the hand is.)
+                        if had < 0.01 {
+                            self.reach[k].1 = Spring { x: at([Part::HandL, Part::HandR][k]), v: Vec3::ZERO };
+                        }
+                        let goal = &mut self.reach[k].1;
+                        // (No arm is torn straight: the last of it goes slowly.)
+                        let way = to - shoulder;
+                        let arm = rig.body.arm;
+                        let far = way.length();
+                        let kept = if far < arm * 0.8 { far } else { arm * (0.97 - 0.17 * (-(far / arm - 0.8) / 0.17).exp()) };
+                        goal.toward(shoulder + way.normalize_or_zero() * kept, 17.0, 0.95, dt);
+                        goal.v = goal.v.clamp_length_max(6.0);
+                        let arm = rig.body.arm * 0.90;
+                        let d = to - shoulder;
+                        // Some of it goes to the shoulder from the start.
+                        d.normalize_or_zero() * (above(d.length() - arm) + 0.10 * (d.length() - arm * 0.7).max(0.0))
+                    } else {
+                        g.to - now
+                    }
+                }
+                Spot::EarL | Spot::EarR | Spot::Head if g.hit.link.is_some() => {
+                    link = g.hit.link;
+                    limit(now, 0.07)
+                }
+                Spot::Tail => {
+                    link = g.hit.link;
+                    limit(at(Part::TailBase), rig.body.tail.min(1.2) * 0.62)
+                }
+                _ => {
+                    link = g.hit.link;
+                    g.to - now
+                }
+            };
+            // What is not followed yet is pulled at more; what it gives stays within what a body has.
+            self.pull += (miss * 5.0 - self.pull * 0.8) * dt.min(0.05);
+            self.pull = soft(self.pull, 0.62);
+            g.most = g.most.max(self.pull.length());
+            // Past its balance it goes along.
+            let flat = self.pull * Vec3::new(1.0, 0.0, 1.0);
+            if self.stands && flat.length() > BALANCE && !self.steps.swings() && self.steps.rest > 0.05 {
+                let to = self.steps.stands() + flat.normalize_or_zero() * (flat.length() * 0.8).min(0.30);
+                self.steps.goal = to.clamp_length_max(LEAD);
+            }
+        } else {
+            self.pull = Vec3::ZERO;
+            // Its place has it back when it has found its feet.
+            if self.stagger <= 0.0 && self.since_grip > 0.45 && self.steps.goal != Vec3::ZERO && !self.steps.swings() {
+                self.steps.goal = Vec3::ZERO;
+            }
+        }
+        if let Some(g) = &mut self.grip {
+            if dt > 0.0 {
+                g.speed += ((g.to - g.was) / dt - g.speed) * (1.0 - (-dt * 22.0).exp());
+                g.was = g.to;
+            }
+        }
+        let pulls = self.pulls();
+        if pulls { self.strain.toward(self.pull, 15.0, 0.92, dt) } else { self.strain.toward(Vec3::ZERO, 8.5, 0.42, dt) }
+        self.held.toward(f32::from(pulls), 9.0, 0.95, dt);
+        for (r, on) in self.reach.iter_mut().zip(reach) {
+            r.0.toward(f32::from(on), if on { 17.0 } else { 10.0 }, 0.999, dt);
+            if !on {
+                // Let go it flies on a little.
+                r.1.x += r.1.v * dt;
+                r.1.v *= (-dt * 7.0).exp();
+                if r.0.x < 1e-3 {
+                    r.0 = Spring::default();
+                }
+            }
+        }
+        for (i, c) in chains.iter_mut().enumerate() {
+            let mine = link.filter(|l| l.0 == i);
+            c.grab(mine.map(|(_, b)| (b, self.grip.as_ref().map_or(Vec3::ZERO, |g| g.to) * u)));
+        }
+    }
+
+    /// The body goes after what is held: near parts bend first, then the hips go, then the feet.
+    fn strained(&mut self, f: &mut Frame, q: Quat) {
+        let v = q.inverse() * self.strain.x;
+        if v.length() < 1e-5 {
+            return;
+        }
+        use Spot::*;
+        let spot = self.pulled.unwrap_or(Chest);
+        let deg = |x: f32, lever: f32, most: f32| soft_limit((x / lever).atan().to_degrees(), most);
+        let p = &mut f.pose;
+        let flat = Vec3::new(v.x, 0.0, v.z);
+        let (hips, torso, turn) = match spot {
+            Tail => (0.60, -0.15, 0.0),
+            Head | Nose | EarL | EarR => (0.26, 0.55, 0.0),
+            Chest | Back => (0.36, 0.75, 0.0),
+            _ => (0.34, 0.62, 1.0),
+        };
+        // (Sitting or lying it stays on what is under it.)
+        let feet = self.on_feet.x.clamp(0.0, 1.0);
+        p.hips += soft(flat * hips, 0.115) * (0.22 + 0.78 * feet);
+        // Down it goes into its knees, up on its toes a little.
+        p.hips.y += soft_limit(v.y * 0.42, if v.y < 0.0 { 0.13 } else { 0.012 }) * feet;
+        let down = (-v.y).max(0.0);
+        let bend = j(deg(v.z, 0.5, 24.0) + deg(down, 0.6, 17.0) * smooth((v.z + 0.14) / 0.14), 0.0, deg(v.x, 0.5, 21.0)) * torso;
+        p.pelvis += bend * 0.25;
+        *p = p.torso(bend * 0.85);
+        if turn > 0.0 {
+            let sg = if spot.side() == Some(0) { -1.0 } else { 1.0 };
+            // The held side goes ahead or back.
+            let yaw = -sg * deg(v.z + v.x * sg * 0.25, 0.42, 26.0);
+            p.pelvis.yaw += yaw * 0.3;
+            *p = p.torso(j(0.0, yaw * 0.7, 0.0));
+            let a = if sg < 0.0 { &mut p.arm_l } else { &mut p.arm_r };
+            a.reach += soft_limit(v.z * 60.0, 14.0);
+            a.shrug += soft_limit(v.y * 60.0, 12.0);
+            // The other arm keeps the balance.
+            let o = if sg < 0.0 { &mut p.arm_r } else { &mut p.arm_l };
+            o.side += soft_limit(flat.length() * 70.0, 24.0);
+            o.elbow += soft_limit(flat.length() * 40.0, 14.0);
+        }
+        match spot {
+            Head | Nose | EarL | EarR => {
+                *p = p.gaze(j(deg(v.z, 0.34, 26.0) + deg(-v.y, 0.4, 20.0), 0.0, deg(v.x, 0.34, 26.0)));
+            }
+            Tail => {
+                p.pelvis += j(soft_limit(-v.y * 40.0 - v.z * 20.0, 12.0), soft_limit(-v.x * 60.0, 16.0), 0.0);
+                *p = p.torso(j(soft_limit(-v.z * 45.0, 14.0), 0.0, soft_limit(-v.x * 40.0, 12.0)));
+            }
+            _ => *p = p.gaze(j(0.0, 0.0, soft_limit(v.x * -22.0, 9.0))),
+        }
+    }
+
+    fn arm_for(&self, r: &Reaction, spot: Spot) -> Option<Option<usize>> {
+        use react::Arms;
+        let mine = spot.side();
+        let pick = |want: Option<usize>| match want {
+            Some(k) => self.free[k].then_some(k),
+            None => {
+                let k = usize::from(self.seed & 1 == 1);
+                if self.free[k] { Some(k) } else { self.free[1 - k].then_some(1 - k) }
+            }
+        };
+        match r.arms {
+            Arms::None => Some(None),
+            Arms::Any => pick(None).map(Some),
+            Arms::Same => pick(mine).map(Some),
+            Arms::Other => pick(mine.map(|k| 1 - k)).map(Some),
+            Arms::Both => (self.free[0] && self.free[1]).then_some(Some(0)),
+        }
+    }
+
+    fn choose(&mut self, spot: Spot, why: Why, turns: bool) -> Option<&'static Reaction> {
+        let mood = match why {
+            Why::Pulled => react::Mood::Pulled,
+            Why::Staggered => react::Mood::Staggered,
+            Why::Forgives => react::Mood::Forgives,
+            Why::Click if self.annoyed >= react::ENOUGH => react::Mood::Enough,
+            Why::Click if self.annoyed >= 6.4 => react::Mood::Shoos,
+            Why::Click if self.annoyed >= 3.6 => react::Mood::Looks,
+            Why::Click => react::Mood::Friendly,
+        };
+        self.seed = self.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let ok = |r: &Reaction| {
+            r.mood == mood && (r.spots.is_empty() || r.spots.contains(&spot)) && (!r.stands || self.stands) && (!r.turns || turns) && self.arm_for(r, spot).is_some()
+        };
+        // Not one of the last ones; where that leaves nothing, not the last one.
+        for kept in [5, 3, 1, 0] {
+            let all: Vec<&'static Reaction> = REACTIONS.iter().filter(|r| ok(r) && !self.lately[..kept].contains(&r.id)).collect();
+            if let Some(r) = all.iter().find(|r| r.turns).or_else(|| all.get((self.seed >> 8) as usize % all.len().max(1))) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    fn react(&mut self, f: &mut Frame, ctx: &Ctx, dt: f32) {
+        let steady = self.playing.last().is_some_and(|p| p.what.turns && p.left.is_none());
+        if let Some((wait, spot, why, turns)) = &mut self.next {
+            *wait -= dt;
+            let (ready, spot, why, turns) = (*wait <= 0.0, *spot, *why, *turns);
+            // One that has just begun is seen first.
+            let fresh = self.playing.last().is_some_and(|p| p.left.is_none() && p.time < p.what.comes + 0.35);
+            if ready {
+                self.next = None;
+                if !steady && !(fresh && why == Why::Click) && self.grip.as_ref().is_none_or(|g| !g.moved) {
+                    if let Some(what) = self.choose(spot, why, turns) {
+                        self.playing.iter_mut().filter(|p| p.left.is_none()).for_each(|p| p.left = Some(0.0));
+                        self.lately.rotate_right(1);
+                        self.lately[0] = what.id;
+                        let arm = self.arm_for(what, spot).flatten();
+                        let side = spot.side().or(arm).map_or(if self.seed & 2 == 0 { -1.0 } else { 1.0 }, |k| if k == 0 { -1.0 } else { 1.0 });
+                        self.playing.push(Playing { what, time: 0.0, left: None, side, arm, free: self.free, spot });
+                    }
+                }
+            }
+        }
+        // Pulled at, it has other things to think of.
+        if self.pulls() {
+            self.playing.iter_mut().filter(|p| p.left.is_none()).for_each(|p| p.left = Some(0.0));
+        }
+        let mut turned = 0.0;
+        let mut forgives = false;
+        for p in &mut self.playing {
+            p.time += dt;
+            if let Some(t) = &mut p.left {
+                *t += dt;
+            }
+            if p.what.turns && !self.stands && p.left.is_none() {
+                p.left = Some(0.0);
+            }
+            let you = ctx.you().lerp(ctx.pointer, ctx.attention);
+            let m = Moment { t: p.time, side: p.side, arm: p.arm, free: p.free, ctx, you, stands: self.stands, root: f.root };
+            let does = (p.what.make)(&m);
+            if p.left.is_none() {
+                turned = does.turned;
+            }
+            put(f, &does, p.weight(), self.firm);
+            forgives |= p.what.turns && p.left.is_none() && p.over();
+        }
+        self.steps.turned = turned;
+        if forgives {
+            self.annoyed = 0.5;
+            self.next = Some((0.0, Spot::Head, Why::Forgives, false));
+        }
+        self.playing.retain(|p| !p.over());
+        // While it is held: it sees what holds it.
+        let k = self.held.x.clamp(0.0, 1.0);
+        if k > 1e-3 {
+            let far = smooth(self.strain.x.length() / 0.3);
+            let does = Does {
+                look: Some(ctx.near.lerp(ctx.you(), 0.3)),
+                look_k: 0.85,
+                head: 0.55,
+                face: Face { wide: 0.25 + 0.35 * far, brow_up_l: 0.55, brow_up_r: 0.35, jaw: 0.10 + 0.14 * far, ear_back_l: 0.25 * far, ear_back_r: 0.25 * far, ..Face::default() }.smile(0.25 * (1.0 - far)),
+                face_k: 0.9,
+                ..Does::default()
+            };
+            put(f, &does, k, self.firm);
+        }
+    }
+}
+
+/// A hit on a place of it, from where the viewer is (its back from behind), without a mouse.
+pub fn aim(rig: &Rig, s: &Skeleton, chains: &[PhysBoneChain], spot: Spot) -> Hit {
+    use Spot::*;
+    let (u, b) = (rig.unit, &rig.body);
+    let (o, q) = rig.part(s, spot.part());
+    let sg = if spot.side() == Some(0) { -1.0 } else { 1.0 };
+    let (on, way) = match spot {
+        Head => (Vec3::new(0.02, b.head_up * 0.85, b.head_side * 0.7), Vec3::new(-0.1, -0.7, -0.7)),
+        Nose => (Vec3::new(0.0, b.nose_up, b.head_front), -Vec3::Z),
+        EarL | EarR => (Vec3::new(sg * b.head_side, b.head_up * 0.9, 0.0), Vec3::new(-sg * 0.7, -0.3, -0.6)),
+        ShoulderL | ShoulderR => (Vec3::new(sg * b.shoulder_half * 1.1, b.shoulders_up, 0.05), Vec3::new(-sg * 0.7, -0.2, -0.7)),
+        Chest => (Vec3::new(0.03, 0.02, b.chest_front * 0.9), -Vec3::Z),
+        Back => (Vec3::new(-0.03, 0.02, -b.chest_front * 0.7), Vec3::Z),
+        ArmL | ArmR | HandL | HandR => (Vec3::new(0.0, 0.0, 0.04), Vec3::new(-sg * 0.4, 0.0, -0.9)),
+        Tail => (Vec3::ZERO, Vec3::new(0.3, 0.0, -0.9)),
+    };
+    let mut at = o + q * on * u;
+    let mut link = None;
+    let mut depth = 0.0;
+    if matches!(spot, Tail | EarL | EarR) {
+        // The end of the bone that is farthest out on that thing.
+        for (i, c) in chains.iter().enumerate().filter(|(_, c)| c.grabbable()) {
+            for (bone, _, _, to) in c.bones(s) {
+                let far = to.distance(o);
+                let mine = if spot == Tail { rig.tails.iter().any(|t| s.under(bone, t[0])) } else { rig.ear_tips()[spot.side().unwrap_or(0)].is_some_and(|e| s.under(e, bone) || s.under(bone, e)) && s.under(bone, rig.head_bone()) };
+                if mine && far > depth {
+                    (at, link, depth) = (to, Some((i, bone)), far);
+                }
+            }
+        }
+    }
+    Hit { spot, at, way: (q * way).normalize(), depth, low: false, link }
+}
+
+/// On its own two feet, somewhere it can take a step from.
+pub(crate) fn stands(f: &Frame) -> bool {
+    let r = &f.root;
+    let near = |t: &crate::frame::Foot| ((t.pos - r.pos) * Vec3::new(1.0, 0.0, 1.0)).length() < 0.42;
+    f.feet.iter().all(|t| t.hold > 0.9 && near(t))
+        && r.pitch.abs() < 20.0
+        && r.lean.abs() < 20.0
+        && r.pos.y.abs() < 0.03
+        && f.pose.hips.y > -0.22
+        && r.size > -0.2
+        && f.skin.opacity > 0.5
+}
+
+/// Whether a hand has a thing in it: worn on it, or there where the palm is. What it sits on or leans on is no such thing.
+fn holds(f: &Frame, rig: &Rig, s: &Skeleton, palm: Vec3, hand: Part) -> bool {
+    let place = |on: Option<Part>, pos: Vec3, turn: Quat| match on {
+        Some(p) => {
+            let (o, q) = rig.part(s, p);
+            (o / rig.unit + q * pos, q * turn)
+        }
+        None => (pos, turn),
+    };
+    let low = f.root.pos.y + 0.92 + f.pose.hips.y;
+    let near = |mid: Vec3, turn: Quat, half: Vec3, worn: bool| {
+        let v = (turn.inverse() * (palm - mid)).abs() - half;
+        let broad = half.to_array().iter().filter(|h| **h > 0.32).count();
+        v.max(Vec3::ZERO).length() < 0.05 && (worn || (mid.y > low && broad < 2))
+    };
+    let mine = |on: Option<Part>| on == Some(hand);
+    f.props.iter().any(|p| {
+        p.opacity > 0.25 && (mine(p.on) || {
+            let q = Quat::from_rotation_y(p.turn.x.to_radians()) * Quat::from_rotation_x(p.turn.y.to_radians()) * Quat::from_rotation_z(-p.turn.z.to_radians());
+            let (o, q) = place(p.on, p.pos, q);
+            near(o, q, p.size.abs() * 0.5, p.on.is_some())
+        })
+    }) || f.meshes.iter().any(|m| {
+        m.opacity > 0.25 && (mine(m.on) || {
+            let [a, b] = m.mesh.box_;
+            let (o, q) = place(m.on, m.pos + m.turn * ((a + b) * 0.5 * m.size), m.turn);
+            near(o, q, ((b - a) * 0.5 * m.size).abs(), m.on.is_some())
+        })
+    })
+}
+
+/// A reaction over a frame, `w` of it.
+fn put(f: &mut Frame, d: &Does, w: f32, firm: [bool; 2]) {
+    if w <= 0.0 {
+        return;
+    }
+    f.pose += d.add * w;
+    for k in 0..2 {
+        let share = d.arm_k[k] * w;
+        if share > 0.0 {
+            let a: &mut Arm = if k == 0 { &mut f.pose.arm_l } else { &mut f.pose.arm_r };
+            a.fingers = a.fingers.mix(d.arms[k].fingers, share);
+            f.over.push(Over { hand: k, hold: share, goal: d.hands[k].map_or(Goal::Like(d.arms[k]), |(space, h)| Goal::To(space, h)) });
+        }
+        if firm[k] && d.toes[k] != 0.0 {
+            f.feet[k].roll += d.toes[k] * w;
+        }
+    }
+    let lids = (f.face.blink_l, f.face.blink_r);
+    f.face = f.face.mix(d.face, d.face_k * w);
+    // It blinks when it blinks.
+    let open = 1.0 - 0.6 * d.face_k * w;
+    (f.face.blink_l, f.face.blink_r) = (f.face.blink_l.max(lids.0 * open), f.face.blink_r.max(lids.1 * open));
+    if let Some(at) = d.look {
+        let k = d.look_k * w;
+        f.look.at = f.look.at.lerp(at, k);
+        f.look.eyes += (1.0 - f.look.eyes) * k;
+        f.look.head += (d.head - f.look.head) * k;
+        f.look.body += (0.0 - f.look.body) * k;
+        f.look.cross += (d.cross - f.look.cross) * k;
+    }
+}

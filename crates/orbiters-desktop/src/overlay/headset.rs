@@ -133,7 +133,7 @@ pub fn corner(x: usize, y: usize) -> f32 {
 }
 
 /// Whether the game has the headset, from the moment its start reached it: what happens then is told by the lobby's own words. A start that came to nothing gives it back.
-fn game_has_it(snap: &Snapshot, headset: u32) -> bool {
+pub(super) fn game_has_it(snap: &Snapshot, headset: u32) -> bool {
     let reached = snap.launcher.vr.run.is_some_and(|run| matches!(run.state, Stage::Connected | Stage::Back | Stage::Lost));
     headset & panel::GAME != 0
         || match snap.launcher.game {

@@ -1395,11 +1395,19 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     }
 }
 
+/// On a Mac: the memory its headset's overlay is in, from this process's arguments.
+#[cfg(target_os = "macos")]
+static HEADSET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// One non-launching runtime connection, admitted after bounded passive process observation.
 /// Overlay APIs use that same Background client: no probe/drop/Overlay Init window.
 pub(crate) fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
     if stand_in_bench::on() {
         return vr::Client::connect_stand_in().map(Some).map_err(steamvr_refused);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(memory) = HEADSET.get() {
+        return vr::Client::connect_headset(memory).map(Some).map_err(steamvr_refused);
     }
     let identity = crate::steamvr_start::ready_session();
     let Some(identity) = identity else { return Ok(None) };
@@ -1690,8 +1698,28 @@ impl Drop for Teardown<'_> {
     }
 }
 
+/// A look at a Mac's headset: Home gives way to a start in VR, whose words the engine shows until the game's pictures come; and an overlay it does not show is said, once.
+#[cfg(target_os = "macos")]
+fn headset_turn(snap: &crate::state::Snapshot, said: &mut Option<(String, u32)>) {
+    if HEADSET.get().is_none() {
+        return;
+    }
+    vr::headset::game_comes(vr::headset::game() != Some(true) && headset::game_has_it(snap, 0));
+    let refused = vr::headset::refused();
+    if refused != *said {
+        if let Some((key, why)) = &refused {
+            vr_log::line(&format!("the headset does not show {key}: {why}")); // i18n: not shown (a log's line)
+        }
+        *said = refused;
+    }
+}
+
 fn session(args: &[String]) -> anyhow::Result<Ended> {
     let endpoint = Endpoint::from_args(args).context("--overlay needs --service <port> <token>")?;
+    #[cfg(target_os = "macos")]
+    if let Some(memory) = args.iter().position(|a| a == headset::FILE).and_then(|at| args.get(at + 1)) {
+        let _ = HEADSET.set(memory.clone());
+    }
     // SteamVR first: an overlay that finds it gone leaves before the app ever counts it connected.
     let Some(steamvr) = connect_steamvr()? else { return Ok(Ended::Retry) };
     orbiters_core::start_trace::stage("steamvr");
@@ -1715,19 +1743,23 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut startup_attempt = Instant::now();
     let mut startup_seen = backend.view().settings.startup.clone();
     let mut settling = crate::backend::Settling::default();
-    if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
+    // SteamVR's own start-up list and switches, which nothing else has.
+    let steamvr_itself = !cfg!(target_os = "macos");
+    if let Some(startup) = steamvr_itself.then(|| crate::startup::reconcile(&steamvr, &startup_seen)).flatten() {
         client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"startup": startup}) });
     }
     // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
     let vr = backend.view().settings.vr_start.clone();
     let mut vr_start_seen = vr.steamvr_pending.clone();
-    let (headset, told) = crate::vr_start::on_steamvr(&steamvr, &vr);
+    let (headset, told) = if steamvr_itself { crate::vr_start::on_steamvr(&steamvr, &vr) } else { Default::default() };
     if headset.is_some() || !told.is_empty() {
         client.send(&crate::ipc::ToService::VrStartReport { headset, told });
     }
     // A background connection is known to SteamVR by its program's name, not as the application: the bindings it then
     // reads are that name's, an old save without the menus' buttons (0.3.5-dev.42 and dev.43: no menu ever opened in VR).
-    crate::startup::keep_known(&steamvr);
+    if steamvr_itself {
+        crate::startup::keep_known(&steamvr);
+    }
     let identified = steamvr.is_application_installed(orbiters_update::STEAMVR_APP_KEY).then(|| steamvr.identify_application(orbiters_update::STEAMVR_APP_KEY));
     vr_log::line(&format!("SteamVR knows this overlay as {:?} (told it who it is: {identified:?})", steamvr.own_application_key())); // i18n: not shown (a log's line)
     let overlay = steamvr.overlay().context("SteamVR has no overlay interface")?; // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
@@ -1841,6 +1873,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut quiet_gate = quiet::Gate::default();
     // What was asked of VR settings before this overlay is not done again.
     let mut space_turn = space_turn::SpaceTurn::new(&backend);
+    #[cfg(target_os = "macos")]
+    let mut headset_said = None;
     loop {
         let turn = Instant::now();
         #[cfg(windows)]
@@ -1957,14 +1991,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         backend.shown(settling.turn(snap.n4n0.account_epoch, Instant::now()), orbiters_n4n0::Surface::Overlay);
         if snap.settings.vr_start.steamvr_pending != vr_start_seen {
             vr_start_seen = snap.settings.vr_start.steamvr_pending.clone();
-            if !vr_start_seen.is_empty() {
+            if steamvr_itself && !vr_start_seen.is_empty() {
                 if let Some(told) = crate::vr_start::on_steamvr_switches(&steamvr, &snap.settings.vr_start) {
                     client.send(&crate::ipc::ToService::VrStartReport { headset: None, told });
                 }
             }
         }
         // The runtime can accept our connection before its applications service is ready.
-        if snap.settings.startup != startup_seen || (startup_seen.steamvr_pending && startup_attempt.elapsed() >= Duration::from_secs(30)) {
+        if steamvr_itself && (snap.settings.startup != startup_seen || (startup_seen.steamvr_pending && startup_attempt.elapsed() >= Duration::from_secs(30))) {
             startup_attempt = Instant::now();
             startup_seen = snap.settings.startup.clone();
             if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
@@ -1978,6 +2012,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         crate::flight::set_wanted(snap.settings.flight_recorder);
         // The calibration check follows its switch; it ends by itself after two minutes and turns the switch off, saying its file.
         calcheck.follow(&snap, &backend, &steamvr);
+        #[cfg(target_os = "macos")]
+        headset_turn(&snap, &mut headset_said);
         // SteamVR's server can end without a quit event: its process is watched here, and by the service.
         if snap.steamvr.running {
             steamvr_seen = Instant::now();
@@ -2003,7 +2039,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if vrchat_read.is_none_or(|r| r.elapsed() >= Duration::from_millis(100)) {
             vrchat_read = Some(Instant::now());
             let compositor = steamvr.compositor().ok();
-            vrchat_scene = compositor.is_some_and(|c| snap.vrchat.pid.is_some_and(|pid| c.scene_focus_process() == pid) && !c.is_scene_loading())
+            // (On a Mac the game is the engine's, and the only one its headset ever shows.)
+            #[cfg(target_os = "macos")]
+            let has_scene = |c: &vr::compositor::Compositor| c.scene_focus_process() != 0;
+            #[cfg(not(target_os = "macos"))]
+            let has_scene = |c: &vr::compositor::Compositor| snap.vrchat.pid.is_some_and(|pid| c.scene_focus_process() == pid);
+            vrchat_scene = compositor.is_some_and(|c| has_scene(&c) && !c.is_scene_loading())
                 && snap.vrchat.world.in_world;
         }
         if worn_read.is_none_or(|r| r.elapsed() >= Duration::from_secs(1)) {

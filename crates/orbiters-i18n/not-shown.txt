@@ -277,3 +277,5 @@ crates/orbiters-character/src/format.rs
 crates/orbiters-character
 # The avatar's drawing bench (batch 1263): a developer's command, numbers in the console.
 crates/orbiters-desktop/src/bench/character.rs
+# Batch 1282: the fireworks engine, GPU labels and what is wrong with a variant (the log, and the sandbox they are made in).
+crates/orbiters-fireworks

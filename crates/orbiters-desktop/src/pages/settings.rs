@@ -544,6 +544,7 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         devices: super::settings_devices::offered(&snap.devices),
         other_tools: orbiters_core::other_tools::TOOLS.map(|t| snap.other_tools.rows.iter().any(|r| r.tool == t)),
         tool_backup: snap.other_tools.rows.iter().any(|r| r.has_copy()),
+        new_year: [snap.new_year_trial || snap.new_year().here, snap.new_year_trial],
         mac_vr: {
             let vr = &snap.launcher.vr;
             let has = |f: fn(&orbiters_core::mac_vr::VrStatus) -> bool| vr.offered && vr.status.as_ref().is_some_and(f);

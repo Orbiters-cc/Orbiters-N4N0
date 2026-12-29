@@ -19,6 +19,7 @@ const GAIT: Gait = Gait {
     air: 0.7,
     vary: 1.0,
     crouch: 0.0,
+    droop: 0.0,
 };
 const STEPS: u32 = 5;
 const START: f32 = -0.35;

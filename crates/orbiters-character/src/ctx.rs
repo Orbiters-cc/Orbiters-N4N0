@@ -35,7 +35,17 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new(rig: Arc<Rig>, rest: Arc<Skeleton>) -> Self {
-        Self { body: rig.body, rig, rest, pointer: Vec3::new(0.0, 1.5, 3.0), attention: 0.0, near: Vec3::new(0.0, 1.5, 1.0), stare: 0.0, cross: 0.0, ready: Ready::default() }
+        Self {
+            body: rig.body,
+            rig,
+            rest,
+            pointer: Vec3::new(0.0, 1.5, 3.0),
+            attention: 0.0,
+            near: Vec3::new(0.0, 1.5, 1.0),
+            stare: 0.0,
+            cross: 0.0,
+            ready: Ready::default(),
+        }
     }
 
     pub(crate) fn rest(&self) -> &Skeleton {
@@ -56,6 +66,11 @@ impl Ctx {
     /// Its hip joints above the ground as it was modelled.
     pub(crate) fn hip_joint(&self) -> f32 {
         self.rig.hip_joint()
+    }
+
+    /// Its hips and its right hip joint as it was modelled, over where it stands.
+    pub(crate) fn hips_and_joint(&self) -> (Vec3, Vec3) {
+        self.rig.hips_and_joint()
     }
 
     /// 1 for paws that tip as a whole, 0 where toes stay on the ground while the heel rises.

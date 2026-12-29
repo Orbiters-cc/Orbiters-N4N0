@@ -367,6 +367,10 @@ impl Rig {
     pub(crate) fn hip_joint(&self) -> f32 {
         self.rest_world[self.legs[0].b.thigh].y / self.unit
     }
+    /// Its hips and its right hip joint as it was modelled, over where it stands.
+    pub(crate) fn hips_and_joint(&self) -> (Vec3, Vec3) {
+        (self.rest_world[self.hips] / self.unit, self.rest_world[self.legs[1].b.thigh] / self.unit)
+    }
     /// 1 where the toes stay on the ground while the heel rises, 0 for a paw.
     pub(crate) fn toes_bend(&self, k: usize) -> f32 {
         self.legs[k].toes_bend

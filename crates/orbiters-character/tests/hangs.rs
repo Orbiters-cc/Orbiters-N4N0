@@ -118,7 +118,9 @@ fn all(build: Build) {
                                     continue;
                                 }
                                 let away = |t: &(String, bool, Vec3, Quat, Vec3), p: Vec3| ((t.3.inverse() * (p - t.2)).abs() - t.4).max(Vec3::ZERO).length();
-                                for hand in [Part::HandL, Part::HandR] {
+                                // (One that only touches things has none in it: a card on the wall stays there.)
+                                let empty = |hand: Part| q.frame.touched.hangs.iter().any(|h| h.by == hand && h.how == How::Own && h.within == 0.0);
+                                for hand in [Part::HandL, Part::HandR].into_iter().filter(|h| !empty(*h)) {
                                     let (was, is) = (away(b, part(&q, hand).0), away(a, part(&p, hand).0));
                                     if was < 0.02 && b.2.y > 0.93 {
                                         seen[0] += 1;

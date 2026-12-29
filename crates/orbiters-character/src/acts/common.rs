@@ -64,11 +64,6 @@ pub fn laughs(d: Does, t: f32, k: f32) -> Does {
     let ha = (t * 29.0).sin() * k;
     d.shrug(5.0 * k + 2.6 * ha).torso(j(3.0 * k + 1.6 * ha, 0.0, 0.0)).gaze(j(-7.0 * k + 1.5 * ha, 0.0, 0.0))
 }
-/// Shaken loosely from the wrist.
-pub fn shaken(t: f32, a: f32, b: f32) -> f32 {
-    (t * 34.0).sin() * window(t, a, b, 0.15)
-}
-
 // Things in its hands.
 /// Turned on the lathe: rings of (radius, height, color) from the bottom up. `frill`: how far its rim waves, and how often.
 pub fn lathe(rings: &[(f32, f32, Vec3)], frill: (f32, f32), stuff: Material) -> std::sync::Arc<Mesh> {

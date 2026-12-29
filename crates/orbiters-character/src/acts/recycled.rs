@@ -427,21 +427,6 @@ fn inspects(m: &Moment) -> Does {
     Does { head: 0.7, ..Does::at(m.you.lerp(at, window(t, 0.3, 1.9, 0.14)), face) }.arm(a, k, Fingers::POINT, Space::Chest, goal).torso(j(3.0 * k, 0.0, 0.0)).gaze(j(5.0 * k, 0.0, 0.0))
 }
 
-/// It has something in its paw from that. Shaken, blown on.
-pub const THAT_STUNG: Reaction = Reaction::pulled("that-stung", &[], Arms::Any, 3.1, that_stung).shared();
-fn that_stung(m: &Moment) -> Does {
-    let ((a, s), t) = (mine(m), m.t);
-    let shake = shaken(t, 0.25, 1.0);
-    let near = window(t, 1.0, 2.55, 0.36);
-    let blow = window(t, 1.45, 2.3, 0.14);
-    let loose = before(m, a, vec3(0.31 + 0.035 * shake, 0.04, 0.25), vec3(0.25 * shake, -0.35, 0.8), vec3(0.0, -1.0, -0.4), vec3(0.9, -0.9, -0.2));
-    let lips = mouth(m.ctx);
-    let cup = hand_at(m.ctx, a, Space::Chest, vec3(s * 0.19, lips.y - 0.115, lips.z + 0.01), vec3(-0.12 * s, 0.95, 0.25), vec3(-0.95 * s, 0.0, -0.2), vec3(0.9 * s, -1.0, -0.1));
-    let ow = window(t, 0.05, 1.0, 0.14);
-    let face = Face { wide: 0.45 * ow, pucker: 0.9 * blow, cheek_puff: 0.5 * blow, sad: 0.3 * ow, jaw: 0.2 * ow, ..Face::default() }.brows(0.6 * ow).smile(0.4).blink(0.3 * near).ears(0.4 * ow, 0.0, 0.0);
-    Does { head: 0.75 - 0.45 * near, ..Does::at(m.you, face) }.arm(a, window(t, 0.0, 2.95, 0.36), Fingers { spread: 0.4, ..fingers(0.12) }, Space::Chest, loose.mix(cup, near)).torso(j(4.0 * ow, 0.0, 0.0)).gaze(j(6.0 * near, s * 20.0 * near, -s * 3.0 * near)).shrug(5.0 * ow)
-}
-
 /// Both arms round as much of the glass as there is, a cheek on it: that is for you.
 pub const HUGS_THE_GLASS: Reaction = Reaction::click("hugs-the-glass", &[], Arms::Busy, 3.4, hugs).with(hugs_fx).eased(0.36, 0.6).shared();
 fn hugs(m: &Moment) -> Does {

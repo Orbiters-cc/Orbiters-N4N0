@@ -347,7 +347,7 @@ const OWN: &[Reaction] = &[
     recycled::HUGS_THE_GLASS,
     recycled::ONE_ROUND,
     recycled::HIDES,
-    recycled::THAT_STUNG,
+    recycled::WHEW_AFTER,
 ];
 fn knocks(m: &Moment) -> Does {
     let t = m.t;

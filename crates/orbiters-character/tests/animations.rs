@@ -253,3 +253,60 @@ fn a_live_walk_arrives_and_its_feet_hold() {
         assert!(w.stands_still() && w.root().pos.length() < 0.06 && (w.root().yaw + 20.0).abs() < 4.0, "{:?}", w.root());
     }
 }
+
+/// Stolen up on nobody: the first walks came down flat on bent legs, sank to each foot and rocked over it.
+#[test]
+fn a_walk_lands_on_the_heel_of_a_straight_leg_and_stays_level() {
+    use orbiters_character::acts::{Act, Brings, Still};
+    use orbiters_character::anim::{Gait, along, stand, walk};
+    use orbiters_character::ctx::Ctx;
+    use orbiters_character::frame::{Frame, Root};
+    use orbiters_character::glam::vec3;
+    use orbiters_character::rig::Part;
+    const STEPS: u32 = 8;
+    const LONG: f32 = 0.66;
+    fn goes(t: f32, ctx: &Ctx) -> Frame {
+        let g = Gait { vary: 0.0, ..Gait::WALK };
+        let path = |t: f32| Root::at(vec3(0.0, 0.0, LONG * (STEPS as f32 - 0.8) * along(t, 0.0, STEPS, &g)), 0.0);
+        let w = walk(ctx, t, 0.0, STEPS, true, &g, ctx.feet(&path(99.0), 1.0, 8.0), path);
+        Frame { root: w.root, feet: w.feet, pose: stand::relaxed() + w.pose, ..Frame::new(ctx) }
+    }
+    static WALKS: Act = Act {
+        id: "walks",
+        intro_len: 6.0,
+        idle_len: 4.0,
+        echo: 0.0,
+        crossfade: 0.1,
+        brings: Brings::Nothing,
+        still: Still { at: 1.0, x: 0.0, low: 0.0, high: 2.0 },
+        intro: goes,
+        idle: |_, ctx| Frame::new(ctx),
+    };
+    for (name, build) in [("human", Build::HUMAN), ("small", Build::SMALL), ("digitigrade", Build::DIGITIGRADE)] {
+        let mut p = player(&character(build)).unwrap();
+        p.play(&WALKS);
+        p.advance(0.0);
+        let (mut high, mut low, mut aside, mut landings) = (f32::MIN, f32::MAX, 0.0f32, 0);
+        let mut was = [1.0f32; 2];
+        // The middle of it: no first and no last steps.
+        while p.time < 6.0 * Gait::WALK.step {
+            p.advance(1.0 / 60.0);
+            let feet = p.frame.feet;
+            if p.time > 2.0 * Gait::WALK.step {
+                let hips = p.rig.part(&p.skel, Part::Hips).0 / p.rig.unit;
+                (high, low, aside) = (high.max(hips.y), low.min(hips.y), aside.max(hips.x.abs()));
+                for k in 0..2 {
+                    if was[k] > 1e-4 && feet[k].pos.y <= 1e-4 {
+                        landings += 1;
+                        let knee = p.rig.bends(&p.skel)[2 + k];
+                        assert!(feet[k].roll < -13.0, "{name}: the toes are up at a landing, not {:.0}", feet[k].roll);
+                        assert!(name == "digitigrade" || knee < 27.0, "{name}: a leg lands straight, not bent by {knee:.0}");
+                    }
+                }
+            }
+            was = feet.map(|f| f.pos.y);
+        }
+        assert!(landings >= 3, "{name}: {landings} landings");
+        assert!(high - low < 0.055 && aside < 0.02, "{name}: level, not {:.3} up and down and {aside:.3} aside", high - low);
+    }
+}

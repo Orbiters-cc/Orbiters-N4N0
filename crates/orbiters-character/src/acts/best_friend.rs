@@ -8,16 +8,26 @@ use std::sync::Arc;
 
 const IDLE: f32 = 15.0;
 const INTRO: f32 = 6.8;
-const GAIT: Gait = Gait { step: 0.46, arms: 12.0, lean: 4.0, ..Gait::WALK };
+const GAIT: Gait = Gait { step: 0.56, arms: 14.0, ..Gait::WALK };
 const STEPS: u32 = 4;
-const START: f32 = -0.64;
+const START: f32 = -1.02;
 /// It lands on the head; it lands in the arms.
 const BOP: f32 = 3.42;
 const CATCH: f32 = 3.80;
 /// Just before that ([`crate::extras::shows_at`]).
 pub(crate) const SHOWS: f32 = BOP - 0.7;
 
-pub const ACT: Act = Act { id: "best-friend", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Friend, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.92, high: 2.1 }, intro, idle };
+pub const ACT: Act = Act {
+    id: "best-friend",
+    intro_len: INTRO,
+    idle_len: IDLE,
+    echo: 0.0,
+    crossfade: 0.8,
+    brings: Brings::Friend,
+    still: Still { at: INTRO + 1.0, x: 0.0, low: 0.92, high: 2.1 },
+    intro,
+    idle,
+};
 
 fn mark() -> Root {
     Root::at(vec3(-0.008, 0.0, 0.0), -8.0)
@@ -217,8 +227,8 @@ fn loves() -> Pose {
 }
 
 fn path(t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.1, 0.4);
-    Root { pos: vec3(0.10, 0.0, -1.35).lerp(mark().pos, k), ..mark() }
+    let k = along(t, START, STEPS, &GAIT);
+    Root { pos: vec3(0.12, 0.0, -2.15).lerp(mark().pos, k), ..mark() }
 }
 /// Falling: off the window's top, on the head, in an arc over the face into the arms. From the moment it lies on the
 /// head it goes with the chest.
@@ -298,7 +308,8 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         let mut p = track(
             t,
             &[
-                (1.15, seek, Ease::Hold),
+                (0.45, stand::relaxed(), Ease::Hold),
+                (1.15, seek, Ease::InOut),
                 (1.6, left, Ease::InOut),
                 (1.85, left, Ease::Hold),
                 (2.25, right, Ease::InOut),

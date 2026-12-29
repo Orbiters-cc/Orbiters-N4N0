@@ -1247,8 +1247,15 @@ impl Drop for Saved {
         // (One of a test's: this process has more of them.)
         if !cfg!(test) {
             leaving_at(At::Graphics);
-            *SAVED.locked() = Some(Instant::now());
+            saved();
         }
+    }
+}
+
+/// All that is this process's own is done, before the last of it is let go of.
+pub(crate) fn saved() {
+    if !cfg!(test) {
+        SAVED.locked().get_or_insert_with(Instant::now);
     }
 }
 

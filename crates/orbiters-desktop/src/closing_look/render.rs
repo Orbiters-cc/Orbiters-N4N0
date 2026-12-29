@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA,
     D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE, D3D11_FILL_SOLID,
     D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
+    D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11Query,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 
@@ -77,6 +77,37 @@ impl Picture {
     pub fn size(&self) -> [u32; 2] {
         self.size
     }
+}
+
+/// A copy of a picture, on its way ([`Renderer::copy`]).
+pub struct Copied {
+    pub texture: ID3D11Texture2D,
+    context: ID3D11DeviceContext,
+    made: ID3D11Query,
+}
+
+impl Copied {
+    /// The card has made it: another device may read it. (One that does not answer is lost: nobody waits for it.)
+    pub fn there(&self) -> bool {
+        let mut done = 0u32;
+        // SAFETY: an event query's answer is a BOOL; one still under way leaves it as it is.
+        unsafe { self.context.GetData(&self.made, Some(std::ptr::from_mut(&mut done).cast()), 4, 0) }.is_err() || done != 0
+    }
+}
+
+/// How large a copy no more than `most` pixels long is, and the sizes on the way to it: never less than half of the one before, so that every pixel
+/// of the first has its say (a page's thin lines would come and go).
+fn steps(size: [u32; 2], most: u32) -> Vec<[u32; 2]> {
+    let long = size[0].max(size[1]).max(1);
+    let to = most.clamp(1, long);
+    let last = size.map(|v| ((u64::from(v) * u64::from(to) + u64::from(long) / 2) / u64::from(long)).max(1) as u32);
+    let (mut all, mut at) = (Vec::new(), size);
+    while at[0] > 2 * last[0] || at[1] > 2 * last[1] {
+        at = [0, 1].map(|k| at[k].div_ceil(2).max(last[k]));
+        all.push(at);
+    }
+    all.push(last);
+    all
 }
 
 fn viewport(x: f32, y: f32, w: f32, h: f32) -> D3D11_VIEWPORT {
@@ -163,6 +194,11 @@ impl Renderer {
 
     /// A texture that is drawn into and read, of this size; with these pixels (RGBA, premultiplied) when there are any.
     pub fn texture(&self, size: [u32; 2], rgba: Option<&[u8]>) -> Result<ID3D11Texture2D, String> {
+        self.texture_for(size, rgba, false)
+    }
+
+    /// [`Renderer::texture`]; `shared`: other devices may open it, as those SteamVR is given.
+    fn texture_for(&self, size: [u32; 2], rgba: Option<&[u8]>, shared: bool) -> Result<ID3D11Texture2D, String> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: size[0],
             Height: size[1],
@@ -173,7 +209,7 @@ impl Renderer {
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
             CPUAccessFlags: 0,
-            MiscFlags: 0,
+            MiscFlags: if shared { D3D11_RESOURCE_MISC_SHARED.0 as u32 } else { 0 },
         };
         let data = rgba.map(|rgba| {
             assert_eq!(rgba.len(), size[0] as usize * size[1] as usize * 4);
@@ -183,6 +219,40 @@ impl Renderer {
         // SAFETY: a valid description; the pixels, if any, are as many as it says (above) and live through the call.
         unsafe { self.device.CreateTexture2D(&desc, data.as_ref().map(std::ptr::from_ref), Some(&mut out)) }.map_err(|e| format!("CreateTexture2D: {e}"))?;
         out.ok_or_else(|| "no texture".into())
+    }
+
+    /// A copy of `from`, of this device and any order of its colours, `most` pixels long at most: as the overlays' own textures are, so that all that
+    /// is made of those is made of it too.
+    pub fn copy(&self, from: &ID3D11Texture2D, most: u32) -> Result<Copied, String> {
+        let mut picture = Picture::of(&self.device, from)?;
+        let steps = steps(picture.size, most);
+        let mut texture = None;
+        for (n, size) in steps.iter().copied().enumerate() {
+            let to = self.texture_for(size, None, n + 1 == steps.len())?;
+            let target = self.begin(&to, size)?;
+            let [w, h] = size.map(|v| v as f32);
+            let params = Params { size: [w, h, picture.size[0] as f32, picture.size[1] as f32], place: [0.0, 0.0, w, h], time: [1.0, 0.0, 0.0, 0.0], ..Params::default() };
+            self.bind(&params, &picture, &self.vs_part, &self.ps_part, false)?;
+            // SAFETY: a live context, with all it draws with bound by `begin` and `bind`.
+            unsafe {
+                self.context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                self.context.Draw(4, 0);
+            }
+            self.end();
+            drop(target);
+            picture = Picture::of(&self.device, &to)?;
+            texture = Some(to);
+        }
+        let mut made = None;
+        // SAFETY: a valid description and out parameter; a live context, flushed so that the card gets to it.
+        unsafe {
+            self.device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut made)).map_err(|e| format!("CreateQuery: {e}"))?;
+            if let Some(made) = &made {
+                self.context.End(made);
+            }
+            self.context.Flush();
+        }
+        Ok(Copied { texture: texture.ok_or("no texture")?, context: self.context.clone(), made: made.ok_or("no query")? })
     }
 
     /// `parts` of `plane` as one picture. One part that is all of it, at its own sharpness, is read as it is: nothing is drawn.
@@ -458,6 +528,40 @@ mod tests {
             let left = last.chunks_exact(4).map(|p| p[3]).max().unwrap();
             assert!(left <= 8, "{effect:?} ends with nothing: {left}");
         }
+    }
+
+    /// A copy is as long as asked at most, keeps its proportions and its colours whatever their order, and every pixel has its say in it.
+    #[test]
+    fn a_copy_of_a_large_picture_has_all_of_it() {
+        assert_eq!(steps([5120, 2880], 1920), [[2560, 1440], [1920, 1080]]);
+        assert_eq!(steps([1920, 1080], 1920), [[1920, 1080]]);
+        assert_eq!(steps([1080, 7680], 1920), [[540, 3840], [270, 1920]]);
+        assert_eq!((steps([300, 200], 1920), steps([1, 5], 0)), (vec![[300, 200]], vec![[1, 3], [1, 2], [1, 1]]));
+        let (device, context, _) = device();
+        let r = Renderer::new(device, context).unwrap();
+        let (w, h) = (640u32, 320u32);
+        // Red with every fourth line black, as Windows gives it: blue first.
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let pixels: Vec<u8> = (0..w * h).flat_map(|k| if (k / w) % 4 == 0 { [0, 0, 0, 255] } else { [0, 0, 240, 255] }).collect();
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: w * 4, SysMemSlicePitch: 0 };
+        let mut from = None;
+        // SAFETY: a valid description, and as many pixels as it says.
+        unsafe { r.device().CreateTexture2D(&desc, Some(&data), Some(&mut from)) }.unwrap();
+        let copy = r.copy(&from.unwrap(), 160).unwrap();
+        let ([cw, ch], got) = read(&r, &copy.texture);
+        assert!([cw, ch] == [160, 80] && copy.there());
+        assert!(got.chunks_exact(4).all(|p| p[0].abs_diff(180) <= 2 && p[1] == 0 && p[2] == 0 && p[3] == 255), "{:?}", &got[..8]);
     }
 
     /// A menu's middle `t` seconds after it closed, on a hand that does each of these, and what it does.

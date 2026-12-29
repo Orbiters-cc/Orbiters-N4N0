@@ -2644,7 +2644,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 || snap.capture.state != crate::state::CaptureState::Idle
                 || t.orbit.as_ref().is_some_and(|o| o.space_card_up())
                 || actions.timing_taps(Instant::now());
-            let orbit_animating = t.menu.closing.playing() || t.orbit.as_ref().is_some_and(|o| o.animating());
+            let orbit_animating = t.menu.closing.playing() || t.floating.as_ref().is_some_and(|f| f.screen_leaves()) || t.orbit.as_ref().is_some_and(|o| o.animating());
             if let Some(hz) = refresh_hz {
                 vr_pacer.set_refresh_hz(hz);
             }

@@ -30,6 +30,8 @@ pub struct Sent {
     pub px: [u32; 2],
     pub at: Matrix34,
     pub width_m: f32,
+    /// How much of a full turn its width goes round: 0, flat.
+    pub bend: f32,
     /// Its tiles, as [`super::closing::Part::pieces`].
     pub pieces: Vec<[f32; 4]>,
 }
@@ -434,12 +436,12 @@ fn shelves(sizes: &[[u32; 2]], most: u32) -> (Vec<Option<[u32; 2]>>, [u32; 2]) {
 /// The menu's tiles where they stood, the largest first when there are too many, and how many of them become orbs; then the parts they lay on.
 fn tiles(parts: &[Sent], places: &[Option<[u32; 2]>], size: [u32; 2]) -> (Vec<Tile>, u32) {
     let tile = |part: &Sent, [px, py]: [u32; 2], [l, t, r, b]: [f32; 4], round: f32| {
-        let m = &part.at.m;
         let high = part.width_m * part.px[1] as f32 / part.px[0] as f32;
         let (x, y) = (((l + r) * 0.5 - 0.5) * part.width_m, (0.5 - (t + b) * 0.5) * high);
         let (wide, tall) = ((r - l) * part.width_m * 0.5, (b - t) * high * 0.5);
+        let m = &crate::space::compose(&part.at, &crate::closing_look::layout::on_face(x, y, part.width_m, part.bend)).m;
         Tile {
-            at: [0, 1, 2].map(|k| m[k][0] * x + m[k][1] * y + m[k][3]),
+            at: [0, 1, 2].map(|k| m[k][3]),
             wide,
             right: [0, 1, 2].map(|k| m[k][0]),
             high: tall,
@@ -461,9 +463,14 @@ fn tiles(parts: &[Sent], places: &[Option<[u32; 2]>], size: [u32; 2]) -> (Vec<Ti
     orbs.sort_by(|a, b| (b.wide * b.high).total_cmp(&(a.wide * a.high)));
     orbs.truncate(MAX_ORBS as usize);
     let count = orbs.len();
-    orbs.extend(there().map(|(part, place)| tile(part, place, [0.0, 0.0, 1.0, 1.0], 0.0)).take(MAX_TILES - count));
+    // (What is bent is bent here too, strip by strip.)
+    let strips = |bend: f32| if bend > 0.0 { STRIPS } else { 1 };
+    orbs.extend(there().flat_map(|(part, place)| (0..strips(part.bend)).map(move |n| tile(part, place, [n as f32 / strips(part.bend) as f32, 0.0, (n + 1) as f32 / strips(part.bend) as f32, 1.0], 0.0))).take(MAX_TILES - count));
     (orbs, count as u32)
 }
+
+/// A bent part is this many flat ones side by side: two and a half metres bent the most are then never 6 mm out.
+const STRIPS: usize = 6;
 
 #[cfg(test)]
 mod tests {
@@ -510,7 +517,7 @@ mod tests {
     }
 
     fn part(at: Matrix34, pieces: Vec<[f32; 4]>) -> Sent {
-        Sent { handle: 0, px: [400, 200], at, width_m: 0.8, pieces }
+        Sent { handle: 0, px: [400, 200], at, width_m: 0.8, bend: 0.0, pieces }
     }
 
     #[test]
@@ -522,6 +529,11 @@ mod tests {
         assert!(near(&all[0].at, &[0.3, 1.5, -0.7]) && near(&[all[0].wide, all[0].high], &[0.2, 0.2]), "the larger first: {:?}", all[0]);
         assert!(near(&all[1].at, &[-0.2, 1.6, -0.7]) && near(&all[1].uv, &[0.0, 0.0, 0.25, 0.25]), "{:?}", all[1]);
         assert!(near(&all[2].uv, &[0.0, 0.0, 1.0, 0.5]) && all[2].round == 0.0);
+        // Bent, its sides are nearer and turned, and what they lay on is in strips.
+        let (all, orbs) = tiles(&[Sent { bend: 0.1, ..part(at, vec![[0.0, 0.0, 0.25, 1.0], [0.4, 0.0, 0.6, 1.0]]) }], &[Some([0, 0])], [400, 400]);
+        assert_eq!((all.len(), orbs), (2 + STRIPS, 2));
+        assert!(all[0].at[2] > -0.67 && all[0].right[2] < -0.1 && (all[1].at[2] + 0.7).abs() < 1e-5, "{:?}", &all[..2]);
+        assert!((all[2..].iter().map(|t| t.uv[2]).sum::<f32>() - 1.0).abs() < 1e-5);
         let many = part(at, (0..60).map(|k| [k as f32 / 60.0, 0.0, (k as f32 + 1.0) / 60.0, 1.0]).collect());
         let (all, orbs) = tiles(&vec![many; 30], &[Some([0, 0]); 30], [400, 400]);
         assert!(orbs == MAX_ORBS && all.len() == MAX_TILES);
@@ -574,7 +586,7 @@ mod tests {
         it.stage.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let Some(handle) = _face.handle() else { return };
         let at = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, -0.8]] };
-        let sent = Sent { handle, px: [w, h], at, width_m: 0.6, pieces: vec![[0.0, 0.0, 0.48, 1.0], [0.52, 0.0, 1.0, 1.0]] };
+        let sent = Sent { handle, px: [w, h], at, width_m: 0.6, bend: 0.0, pieces: vec![[0.0, 0.0, 0.48, 1.0], [0.52, 0.0, 1.0, 1.0]] };
         let head = stand_in::controls().poses.locked()[0];
         let mut menu = it.menu(&[sent], &head).unwrap().expect("a menu");
         assert_eq!((menu.orbs, menu.tiles.len()), (2, 3));

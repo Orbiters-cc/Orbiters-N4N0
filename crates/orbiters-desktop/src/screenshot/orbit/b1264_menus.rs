@@ -210,6 +210,55 @@ fn lining_up(out: &Path, tag: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The play space being measured, as whoever shakes a tracker sees it: before the first shake, on the way and once it is known. The real trackers,
+/// which nobody in the headset sees, are drawn as grey spots under the marks: that is where those have to arrive.
+pub fn measured(out: &Path, tag: &str) -> anyhow::Result<()> {
+    use crate::overlay::space_live::{self, Live};
+    use orbiters_smooth::calibrate::{exp, Rigid};
+    let eye = Eye { at: [0.0, 1.6, 0.0], ahead: [0.0, 0.0, -1.0], down: 0.5 };
+    let at = |x: f64, y: f64, z: f64, turned: f64| Rigid { q: exp([0.0, turned, 0.0]), t: [x, y, z] };
+    let ours = [(0, at(0.0, 1.6, 0.0, 0.0)), (1, at(-0.32, 1.0, -0.6, 0.0)), (2, at(0.12, 1.12, -0.75, 0.0))];
+    let real = [(3, at(0.15, 1.16, -0.73, 0.4)), (4, at(-0.35, 0.1, -1.5, 0.2)), (5, at(0.2, 0.1, -1.6, -0.3)), (6, at(0.75, 0.5, -1.7, 0.9))];
+    // Where the second system's space belongs in the headset's; SteamVR has it nowhere near.
+    let belongs = at(0.35, 0.12, -0.3, 0.45);
+    let raw: Vec<_> = ours.iter().map(|(i, r)| (*i, space_live::matrix(r))).chain(real.iter().map(|(i, r)| (*i, space_live::matrix(&belongs.inverse().then(r))))).collect();
+    let about = belongs.inverse().then(&real[0].1).t;
+    for (step, part, done, held) in [("1-before", 0.0, 0.0, true), ("2-on-its-way", 0.55, 0.45, true), ("3-nearly", 0.92, 0.85, true), ("4-there", 1.0, 1.0, false)] {
+        let mut live = Live::new(Rigid::IDENTITY.toward_about(&belongs, about, part), Rigid::IDENTITY, 0.0);
+        (live.trackers, live.done, live.held) = (0b111_1000, done, held.then_some((2, 3)));
+        let laid = space_live::lay(&live, 1.0, &raw, &space_live::matrix(&Rigid::IDENTITY), &mut Vec::new());
+        let mut ground = Canvas::new(SEEN[0], SEEN[1]);
+        let mut image = ground
+            .paint(0.0, |p| {
+                p.rect_filled(egui::Rect::from_min_size(Pos2::ZERO, vec2(SEEN[0] as f32, SEEN[1] as f32)), 0.0, Color32::from_rgb(52, 62, 74));
+                let floor = egui::Stroke::new(2.0, Color32::from_rgb(70, 82, 96));
+                for k in -4..=4 {
+                    let x = k as f32 * 0.5;
+                    p.line_segment([eye.pixel([x, 0.0, -0.9]), eye.pixel([x, 0.0, -4.0])], floor);
+                }
+                for k in 2..=8 {
+                    let z = k as f32 * -0.5;
+                    p.line_segment([eye.pixel([-2.0, 0.0, z]), eye.pixel([2.0, 0.0, z])], floor);
+                }
+                for (_, r) in &real {
+                    p.circle_filled(eye.pixel(r.t.map(|v| v as f32)), 14.0, Color32::from_rgb(110, 120, 132));
+                }
+                for (_, r) in &ours[1..] {
+                    let [x, y, z] = r.t.map(|v| v as f32);
+                    p.line_segment([eye.pixel([x, y + 0.02, z - 0.03]), eye.pixel([x, y - 0.05, z + 0.07])], egui::Stroke::new(36.0, Color32::from_rgb(28, 32, 38)));
+                }
+            })
+            .to_vec();
+        for (pixels, px, corners) in space_live::pictures(&laid) {
+            eye.lay(&mut image, &pixels, px, corners);
+        }
+        let path = out.join(format!("b1291-calibration-{step}-{tag}.png"));
+        save_png(&path, &over_ground(&image, SEEN[0], SEEN[1]))?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
 pub fn shots(out: &Path) -> anyhow::Result<()> {
     let facts = |worn: Worn, page: Page, lit: Option<Pick>| Facts {
         before: Some(Shown { worn, page, lit }),

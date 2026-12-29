@@ -227,6 +227,20 @@ impl Bar {
         (shown && alpha > 0.4 && self.drawn.is_some() && self.presented.current()).then_some(at)
     }
 
+    /// It as it closes with the screen, a `screen` that is `far` from the eyes and rides the controller `on`: none while it does not show.
+    #[cfg(windows)]
+    pub(super) fn leaves(&self, screen: &Quad, far: f32, on: Option<u32>) -> Option<crate::overlay::closing::Part> {
+        let look = self.drawn.as_ref().filter(|_| self.visible && self.alpha > 0.4)?;
+        let at = under(screen, far, self.px);
+        Some(crate::overlay::closing::Part { handle: self.handle, at: at.transform, width_m: at.width, alpha: self.alpha, on, pieces: pieces(&look.under) })
+    }
+
+    /// It is gone at once.
+    pub(super) fn went(&mut self, overlay: &vr::Overlay) {
+        let _ = overlay.hide(self.handle);
+        (self.fade, self.alpha, self.visible) = (Follow::at(0.0), 0.0, false);
+    }
+
     /// Its picture, painted when what it shows changed.
     pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>, look: Look) {
         if !self.visible {
@@ -256,6 +270,19 @@ impl Bar {
         self.presented.hand_over(changed, Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), px[0], px[1], r));
         self.drawn = Some(look);
     }
+}
+
+/// Its buttons, and the keys or the choices under them, as parts of the whole.
+#[cfg(windows)]
+fn pieces(under: &Under) -> Vec<[f32; 4]> {
+    let px = under.px().map(|v| v as f32);
+    let more: Vec<Rect> = match under {
+        Under::Nothing => Vec::new(),
+        Under::Keys { .. } => (0..keys::count()).map(|n| Part::Key(n).rect()).collect(),
+        Under::Choices { all, .. } => (0..all.len()).map(|n| Part::Choice(n).rect()).collect(),
+        Under::Failing | Under::Refused => vec![Rect::from_min_size(pos2(0.0, ROW + UNDER), vec2(px[0], SAID_H))],
+    };
+    crate::overlay::closing::pieces(Part::ROW.into_iter().map(|(part, _)| part.rect()).chain(more), vec2(px[0], px[1]))
 }
 
 /// Its buttons, as every free one of Orbiters': discs of the theme's darkest ink, lighter under a laser. Nothing round them.
@@ -409,6 +436,8 @@ mod tests {
                 assert!(parts[i + 1..].iter().all(|b| !a.rect().intersects(b.rect())), "{a:?}");
             }
         }
+        #[cfg(windows)]
+        assert_eq!(pieces(&Under::Nothing).len(), Part::ROW.len(), "each its own as it closes");
         // Close stands apart: a laser that slips off its neighbour is on nothing before it is on it.
         let between = (Part::Hand.rect().max.x + Part::Close.rect().min.x) / 2.0;
         assert_eq!(Part::at([between / WIDE as f32, 0.5], &Under::Nothing), None);

@@ -192,6 +192,11 @@ SteamVR was showing (`overlay/closing.rs`, `closing_look/`); a first picture not
 just disappears. None with Reduce motion, as SteamVR's dashboard opens, or when the headset comes off. The shader is `closing_look/effect.hlsl`,
 compiled ahead into `dxbc.rs`; both settings pages show it with the same renderer (`closing_look/preview.rs`).
 
+This computer's screen closes with it too, its bar and buttons with it (batch 1291, `floating/screen/leaving.rs`), from the wrist's button and from
+its own. Its pictures are not the presenter's, so it hands over the last one (`Closing::begin_given`), which is copied once on the graphics card, 1920
+pixels long at most, whatever the monitor has. The effect is bent as the screen was, a thousand units across (larger flames, not more of them), rides
+the hand the screen hung on, and goes at once where the screen would: a menu, SteamVR's dashboard, a first-person video, the headset taken off.
+
 What is decided against: fading a page into the next (a headset's sheet is one overlay, head and page: fading the page alone means
 blending two megapixel pictures on the CPU and handing the sheet over at each step), and scaling a desktop part (a new bitmap a step).
 

@@ -156,6 +156,17 @@ pub fn planes(parts: &[Shown], unit_m: f32, effect: ClosingEffect) -> (Vec<Plane
     (planes, [(whole[2] - whole[0]) / unit_m, (whole[3] - whole[1]) / unit_m])
 }
 
+/// The place `x` along and `y` up from the middle of a face `width_m` wide, bent by `bend` as SteamVR bends an overlay (how much of a full turn its
+/// width goes round, 0 flat; its middle stays and its sides come forward), and the way it faces there: in the face's own space.
+pub fn on_face(x: f32, y: f32, width_m: f32, bend: f32) -> Matrix34 {
+    if bend < 0.001 {
+        return moved(x, y);
+    }
+    let radius = width_m / (std::f32::consts::TAU * bend);
+    let (s, c) = (x / radius).sin_cos();
+    Matrix34 { m: [[c, 0.0, -s, radius * s], [0.0, 1.0, 0.0, y], [s, 0.0, c, radius * (1.0 - c)]] }
+}
+
 /// `part`'s box in `first`'s plane: left, top, right, bottom, in metres from its middle, down positive.
 fn rect(first: &Shown, part: &Shown) -> [f32; 4] {
     let to = space::compose(&space::inverse(&first.at), &part.at).m;
@@ -206,6 +217,16 @@ mod tests {
         assert_eq!(planes.iter().map(|p| p.device).collect::<Vec<_>>(), [None, None, Some(3)]);
         assert!(planes[1].corner[0].abs() < 0.5 && (planes[0].corner[0] - 400.0).abs() < 0.5, "{planes:?}");
         assert!((whole[0] - 1100.0).abs() < 0.5, "{whole:?}");
+    }
+
+    #[test]
+    fn a_bent_face_comes_forward_at_its_sides_and_looks_inwards_there() {
+        assert_eq!(on_face(0.3, 0.1, 2.0, 0.0).m, moved(0.3, 0.1).m);
+        for x in [-1.0, -0.4, 0.0, 0.7] {
+            let (at, as_pointed_at) = (on_face(x, 0.2, 2.0, 0.1).m, crate::overlay::floating::space::Quad { transform: moved(0.0, 0.0), width: 2.0, height: 1.0 }.point(0.1, [x / 2.0 + 0.5, 0.3]));
+            assert!((0..3).all(|k| (at[k][3] - as_pointed_at[k]).abs() < 1e-5), "where a laser meets it: {at:?} {as_pointed_at:?}");
+            assert!(x == 0.0 || (at[0][2] * x < 0.0 && at[2][3] > 0.0), "{at:?}");
+        }
     }
 
     #[test]

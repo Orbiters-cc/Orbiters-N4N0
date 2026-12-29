@@ -14,7 +14,8 @@
 //! frames: the marks go as evenly as the frames do, however often the estimate comes. Nothing of it is there while nothing is measured.
 
 use super::floating::space::{self, compose, inverse, V3};
-use super::space_mend::{matrix, rigid};
+pub use super::space_mend::matrix;
+use super::space_mend::rigid;
 use super::{slots, Canvas, Presenter};
 use crate::overlay::orbit::panels::look;
 use egui::{pos2, vec2, Color32, Painter, Pos2, Shape, Stroke};

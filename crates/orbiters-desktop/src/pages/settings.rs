@@ -1037,7 +1037,13 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                     let mut apply = false;
                     let beside = if orbiters_core::here::camera_frames() { tr("Orbiters beside VRChat's Quick Menu, its wheel and its camera") } else { tr("Orbiters beside VRChat's Quick Menu and its wheel") };
                     section(ui, cx, 1, icons::STACK, tr(registry::CARD_AROUND), Some(beside), |ui| {
-                        apply = orbit_settings(ui, snap, &mut draft.orbit, (&mut state.closing, draft.reduce_motion), &mut smoothing_reset, &mut allow);
+                        if cfg!(target_os = "macos") && orbiters_core::here::vr_overlay() {
+                            widgets::field(ui, tr(registry::IN_HEADSET), Some(tr(registry::IN_HEADSET_WHY)), 48.0, |ui| {
+                                apply |= widgets::toggle(ui, "vr-in-headset", &mut draft.steamvr_overlay);
+                            });
+                            widgets::separator(ui);
+                        }
+                        apply |= orbit_settings(ui, snap, &mut draft.orbit, (&mut state.closing, draft.reduce_motion), &mut smoothing_reset, &mut allow);
                     });
                     apply
                 });
@@ -2301,7 +2307,7 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     widgets::field(ui, tr("Around the Action Menu's wheel"), Some(tr(registry::AROUND_WHEEL)), 48.0, |ui| {
         apply |= widgets::toggle(ui, "orbit-wheel", &mut orbit.wheel);
     });
-    if here.vr_overlay && orbit.wheel {
+    if orbiters_core::here::vr_overlay() && orbit.wheel {
         widgets::separator(ui);
         widgets::field(ui, tr("Left hand ring"), Some(tr(registry::WHEEL_LEFT)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "orbit-wheel-left", &mut orbit.wheel_left);
@@ -2368,7 +2374,7 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
             apply |= widgets::toggle(ui, "orbit-keep-looks", &mut orbit.keep_looks);
         });
     }
-    if here.vr_overlay {
+    if orbiters_core::here::vr_overlay() {
         orbit_headset(ui, orbit, closing, reset, &mut apply);
     }
     let (now, needs) = orbit_now(snap);

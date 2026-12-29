@@ -114,5 +114,10 @@
   "Home in the headset without VRChat": "Strona główna w goglach bez VRChat",
   "Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets.": "Otwórz Orbiters VR w goglach, gdy działa N4N0: jest tam strona główna, a Graj w VR uruchamia z niej VRChat. Gdy ta opcja jest włączona, ten Mac trzyma otwarty port sieciowy (UDP 9950) dla sparowanych gogli.",
   "VR headset Quest Mac Home menu start network port": "VR gogle Quest Mac strona główna menu uruchom port sieciowy",
-  "Opened on your Mac's screen": "Otwarto na ekranie Maca"
+  "Opened on your Mac's screen": "Otwarto na ekranie Maca",
+  "Orbiters in your headset": "Orbiters w twoich goglach",
+  "While you play in VR: the tiles around VRChat's menus, the watch on your wrist, notices, and Home on the left controller's menu button.": "Gdy grasz w VR: kafelki wokół menu VRChat, zegarek na nadgarstku, powiadomienia i Start pod przyciskiem menu lewego kontrolera.",
+  "N4N0's own menu, opened by the watch on your wrist, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "Własne menu N4N0, otwierane zegarkiem na nadgarstku, pojawia się na ekranie N4N0 awatara, jeśli go ma, a w przeciwnym razie unosi się przed tobą.",
+  "N4N0's own menu, opened by the watch on your wrist, floats before you, even with an avatar that has N4N0's screen.": "Własne menu N4N0, otwierane zegarkiem na nadgarstku, unosi się przed tobą, nawet gdy awatar ma ekran N4N0.",
+  "Opens in your headset, in front of you": "Otwiera się w goglach, przed tobą"
 }

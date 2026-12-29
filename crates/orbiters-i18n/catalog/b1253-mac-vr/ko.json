@@ -114,5 +114,10 @@
   "Home in the headset without VRChat": "VRChat 없이 헤드셋에서 홈 보기",
   "Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets.": "N4N0이 실행 중일 때 헤드셋에서 Orbiters VR을 열면 홈이 나타나고, ‘VR 플레이’를 눌러 VRChat을 시작할 수 있습니다. 켜져 있는 동안 이 Mac은 페어링된 헤드셋을 위해 네트워크 포트(UDP 9950)를 열어 둡니다.",
   "VR headset Quest Mac Home menu start network port": "VR 헤드셋 Quest Mac 홈 메뉴 시작 네트워크 포트",
-  "Opened on your Mac's screen": "Mac 화면에서 열었습니다"
+  "Opened on your Mac's screen": "Mac 화면에서 열었습니다",
+  "Orbiters in your headset": "헤드셋 속 Orbiters",
+  "While you play in VR: the tiles around VRChat's menus, the watch on your wrist, notices, and Home on the left controller's menu button.": "VR로 플레이하는 동안 VRChat 메뉴 주위의 타일, 손목 시계, 알림, 그리고 왼쪽 컨트롤러의 메뉴 버튼으로 여는 홈이 표시됩니다.",
+  "N4N0's own menu, opened by the watch on your wrist, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "N4N0 자체 메뉴는 손목 시계로 열리며, 아바타에 N4N0 화면이 있으면 그 화면에 나타나고 없으면 눈앞에 떠 있습니다.",
+  "N4N0's own menu, opened by the watch on your wrist, floats before you, even with an avatar that has N4N0's screen.": "N4N0 자체 메뉴는 손목 시계로 열리며, N4N0 화면이 있는 아바타에서도 눈앞에 떠 있습니다.",
+  "Opens in your headset, in front of you": "헤드셋 안, 눈앞에서 열려요"
 }

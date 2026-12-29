@@ -76,6 +76,8 @@ mod win {
             let mutex = CreateMutexW(None, false, PCWSTR(instance.as_ptr()))?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 if show {
+                    // This process was started by the person and may give the foreground away; the one that runs may not take it.
+                    let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
                     signal(Request::Show);
                 }
                 return Ok(Instance::Other);

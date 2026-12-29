@@ -78,6 +78,7 @@ pub mod pose;
 pub mod processes;
 pub mod protocol;
 pub mod proton;
+mod read_ahead;
 pub mod recent;
 pub mod reconstruction;
 pub mod search;

@@ -119,6 +119,33 @@ pub fn end_all(grace: Duration) -> Vec<(u32, &'static str)> {
     APP.end_all(grace)
 }
 
+/// Ends the program `pid` this process started, by its own handle, and waits a moment for it to be gone. Whether it was one of them.
+pub fn end(pid: u32) -> bool {
+    APP.end(pid)
+}
+
+/// Whether nothing of `child`'s own code runs any more. Windows can take seconds more to let go of what it held (a graphics driver's: 2 to 4 s,
+/// production 59394 and 59822): nobody waits for that.
+pub fn over(child: &mut Child) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        exit_code_of(child.as_raw_handle()).is_some() || !matches!(child.try_wait(), Ok(None))
+    }
+    #[cfg(not(windows))]
+    !matches!(child.try_wait(), Ok(None))
+}
+
+/// The exit code of the program behind `handle`, once it is set.
+#[cfg(windows)]
+fn exit_code_of(handle: std::os::windows::io::RawHandle) -> Option<i32> {
+    use windows::Win32::Foundation::{HANDLE, STILL_ACTIVE};
+    use windows::Win32::System::Threading::GetExitCodeProcess;
+    let mut code = 0;
+    // SAFETY: a handle its owner keeps open during this call, and a number of this frame.
+    unsafe { GetExitCodeProcess(HANDLE(handle), &mut code) }.is_ok().then_some(code).filter(|c| *c != STILL_ACTIVE.0 as u32).map(|c| c as i32)
+}
+
 /// Follows each program of the app that runs now until Quit's end: when it ended and when it was gone, for the log
 /// ([`crate::quit_times`]). A thread of its own, only while the app quits.
 pub fn follow() -> Following {
@@ -250,11 +277,30 @@ impl Family {
         family.known.iter().map(|k| (k.pid, k.what)).collect()
     }
 
+    pub fn end(&self, pid: u32) -> bool {
+        // (out of the list first: nobody waits behind the end of it)
+        let known = {
+            let mut family = self.0.locked();
+            let Some(i) = family.known.iter().position(|k| k.pid == pid) else { return false };
+            family.known.swap_remove(i)
+        };
+        if let Ending::Refused(e) = known.finish() {
+            log_info!("{what} (process {pid}) could not be ended yet: {e}", what = Word(known.what), pid = pid, e = e); // i18n: not shown (a log's line)
+        }
+        wait_for_exit(std::slice::from_ref(&known), Duration::from_secs(2));
+        if known.still_there() {
+            // Windows lets go of it when its driver does: Quit still sees it.
+            self.0.locked().known.push(known);
+        }
+        true
+    }
+
     pub fn end_all(&self, grace: Duration) -> Vec<(u32, &'static str)> {
         let until = Instant::now() + grace;
         let mut known = std::mem::take(&mut self.0.locked().known);
         loop {
-            known.retain(Known::alive);
+            // (what has ended is Windows' to clear away: a quit does not wait for that, and what comes after it looks for itself)
+            known.retain(|k| k.alive() && !k.ending());
             if known.is_empty() || Instant::now() >= until {
                 break;
             }
@@ -346,11 +392,7 @@ impl Known {
 
     fn exit_code(&self) -> Option<i32> {
         use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::{HANDLE, STILL_ACTIVE};
-        use windows::Win32::System::Threading::GetExitCodeProcess;
-        let mut code = 0;
-        // SAFETY: a handle this list owns, and a number of this frame.
-        unsafe { GetExitCodeProcess(HANDLE(self.handle.as_raw_handle()), &mut code) }.is_ok().then_some(code).filter(|c| *c != STILL_ACTIVE.0 as u32).map(|c| c as i32)
+        exit_code_of(self.handle.as_raw_handle())
     }
 
     fn alive(&self) -> bool {
@@ -511,6 +553,19 @@ mod tests {
         };
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         cmd
+    }
+
+    #[test]
+    fn a_program_is_over_once_its_own_code_is() {
+        let mut child = sleeper().spawn().unwrap();
+        assert!(!over(&mut child));
+        child.kill().unwrap();
+        let begun = Instant::now();
+        while !over(&mut child) {
+            assert!(begun.elapsed() < Duration::from_secs(20), "it is not over");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = child.wait();
     }
 
     /// A program that does not leave by itself is ended by Quit, by its own handle, after its moment (and before it, nothing

@@ -52,6 +52,10 @@ fn ground_from_args(args: &[String]) -> Option<egui::Color32> {
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let endpoint = Endpoint::from_args(args).context("--window needs --service <port> <token>")?;
+    crate::window_up::begin(crate::pages::working_now, args.iter().any(|a| a == "--no-focus"));
+    if crate::window_up::test_word("fail") {
+        std::process::exit(0);
+    }
     // Whoever opened a page waits for its captures.
     orbiters_core::bundle::listed_for_a_person();
     // The GPU's device first, on a thread, when the service told which GPU (batch 1230 round 2). Not when it told the ground too: the
@@ -175,6 +179,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     #[cfg(windows)]
     let active = !args.iter().any(|a| a == "--no-focus");
     wgpu_options.on_stage = Some(Arc::new(move |stage| {
+        if stage == "shown" { // i18n: not shown (the start trace)
+            crate::window_up::shown();
+            return;
+        }
         // The window exists and nothing of the GPU does: it shows now, on its ground (batch 1236).
         #[cfg(windows)]
         if stage == "painter" { // i18n: not shown (the start trace)

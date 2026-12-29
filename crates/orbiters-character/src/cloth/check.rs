@@ -11,6 +11,8 @@ pub struct Flesh {
     triangles: Vec<[u32; 3]>,
     binds: Vec<(usize, Mat4)>,
     now: Vec<Vec3>,
+    /// Every place of the cloth that was under the skin when last looked, and how deep.
+    pub under: Vec<(Vec3, f32)>,
 }
 
 /// What was found of a cloth in one frame. Hip heights.
@@ -49,7 +51,17 @@ impl Flesh {
                 }));
             }
         }
-        Self { now: vec![Vec3::ZERO; corners.len()], corners, triangles, binds: model.binds.clone() }
+        Self { under: vec![], now: vec![Vec3::ZERO; corners.len()], corners, triangles, binds: model.binds.clone() }
+    }
+
+    /// The skin nearest to a place, as of the last look: where, which way is out there, and the bone it is most on.
+    pub fn nearest(&self, p: Vec3) -> (Vec3, Vec3, usize) {
+        let of = |t: &[u32; 3]| t.map(|i| self.now[i as usize]);
+        let t = self.triangles.iter().min_by(|a, b| nearest(p, of(a)).total_cmp(&nearest(p, of(b)))).unwrap_or(&[0; 3]);
+        let [a, b, c] = of(t);
+        let (_, joints, weights) = self.corners[t[0] as usize];
+        let k = (0..4).max_by(|a, b| weights[*a].total_cmp(&weights[*b])).unwrap_or(0);
+        ((a + b + c) / 3.0, (b - a).cross(c - a).normalize_or_zero(), self.binds[usize::from(joints[k])].0)
     }
 
     /// The cloth `p` has on, against its body in this frame.
@@ -87,8 +99,10 @@ impl Flesh {
                 .collect();
             parts.into_iter().flat_map(|p| p.join().unwrap_or_default()).collect()
         });
+        self.under.clear();
         for (deep, i) in found {
             if deep > 0.0 {
+                self.under.push((seen[i], deep));
                 d.share += 1.0;
             }
             if deep > d.deep {

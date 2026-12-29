@@ -81,6 +81,14 @@ fn main() {
             cost.push(took);
         }
         if !a.iter().any(|x| x == "--cost") && n % ((fps / 10.0) as i32).max(1) == 0 && let Some(d) = flesh.look(&p) {
+            if a.iter().any(|x| x == "--why") && d.deep > 0.012 && time > 5.0 {
+                println!("{time:.2} {:.3}, {} places under", d.deep, flesh.under.len());
+                flesh.under.sort_by(|a, b| b.1.total_cmp(&a.1));
+                for (at, deep) in flesh.under.clone().into_iter().step_by(6).take(3) {
+                    let (near, out, bone) = flesh.nearest(at);
+                    println!("   {deep:.3} at {at:.2}, skin {:.2} {out:.1} of {}; places {:.2?}", near, p.skel.names.get(bone).cloned().unwrap_or_default(), p.cloth_mut().unwrap().round(near));
+                }
+            }
             for (k, v) in [d.deep, d.share, d.stretch].into_iter().enumerate() {
                 if v > worst[k].0 {
                     worst[k] = (v, time);
@@ -94,6 +102,12 @@ fn main() {
                 second = [0.0; 3];
             }
         }
+    }
+    if let Some(c) = p.cloth() {
+        let n = c.sheet().across;
+        let long = c.sheet().long / (c.sheet().rows - 1) as f32 * c.size();
+        let rows: Vec<String> = c.points().chunks(n).zip(c.points().chunks(n).skip(1)).map(|(a, b)| format!("{:.0}", (0..n).map(|k| a[k].distance(b[k]) / long * 100.0 - 100.0).fold(f32::MIN, f32::max))).collect();
+        println!("longest of each row, percent: {}", rows.join(" "));
     }
     cost.sort_by(f32::total_cmp);
     println!("size {:.3}; a frame of the player, ms: median {:.4}, 99 of 100 {:.4}", p.cloth().map_or(0.0, |c| c.size()), cost[cost.len() / 2], cost[cost.len() * 99 / 100]);

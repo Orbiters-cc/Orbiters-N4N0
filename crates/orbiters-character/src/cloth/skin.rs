@@ -13,7 +13,9 @@ pub(super) const APART: f32 = 0.017;
 pub(super) const KINDS: usize = 3;
 pub(super) const BODY: usize = 0;
 const ARMS: usize = 1;
-const HEAD: usize = 2;
+pub(super) const HEAD: usize = 2;
+/// And how far apart the few of them are from which one looks for the nearest.
+pub(super) const FEW: f32 = APART * 4.5;
 const NEAR: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
@@ -165,7 +167,9 @@ impl Skin {
             for y in 0..grid.n[1] {
                 for x in 0..grid.n[0] {
                     let c = [x, y, z];
-                    if (0..3).any(|k| c[k] == 0 || c[k] + 1 == grid.n[k]) && empty(grid.index(c)) {
+                    // (Not from below: there the body is cut off and open.)
+                    let edge = c[1] + 1 == grid.n[1] || [0, 2].iter().any(|k| c[*k] == 0 || c[*k] + 1 == grid.n[*k]);
+                    if edge && empty(grid.index(c)) {
                         solid[grid.index(c)] = 0.0;
                         stack.push(c);
                     }
@@ -244,6 +248,21 @@ impl Skin {
                     let corner = dots[best.1 as usize].corner;
                     let Some(kind) = of(corner) else { continue };
                     let Some(c) = grid.cell(at) else { continue };
+                    // On its way out it comes to the back of the body's own surface: this is the inside of it, got into by some opening.
+                    let within = (3..60).find_map(|k| {
+                        let c = grid.index(grid.cell(at + out * (APART * 0.8 * k as f32))?);
+                        let (mut back, mut n) = (0.0, 0);
+                        for o in &order[first[c] as usize..first[c + 1] as usize] {
+                            let d = &dots[*o as usize];
+                            if of(d.corner) == Some(BODY) {
+                                (back, n) = (back + d.out.dot(out), n + 1);
+                            }
+                        }
+                        (n > 0).then(|| back > 0.2 * n as f32)
+                    });
+                    if kind == BODY && within == Some(true) {
+                        continue;
+                    }
                     let twin = (0..27).any(|k| {
                         let c = [c[0] + k % 3, c[1] + k / 3 % 3, c[2] + k / 9];
                         (0..3).all(|k| c[k] > 0 && c[k] <= grid.n[k]) && {
@@ -337,15 +356,20 @@ impl Skin {
 
         let mut few: [Vec<u16>; KINDS] = Default::default();
         for (i, (p, kind)) in places.iter().enumerate() {
-            if few[*kind].iter().all(|f| places[usize::from(*f)].0.at.distance_squared(p.at) > (APART * 4.5) * (APART * 4.5)) {
+            if few[*kind].iter().all(|f| places[usize::from(*f)].0.at.distance_squared(p.at) > FEW * FEW) {
                 few[*kind].push(i as u16);
             }
         }
         // Only the bones that carry some of it.
+        // (Largest first, and none that hardly count.)
         let mut binds = vec![];
         let mut number = vec![u16::MAX; model.binds.len()];
         let mut places: Vec<Place> = places.into_iter().map(|p| p.0).collect();
         for p in &mut places {
+            let mut by: [(f32, u16); 4] = std::array::from_fn(|k| (if p.weights[k] < 0.04 { 0.0 } else { p.weights[k] }, p.joints[k]));
+            by.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let all = by.iter().map(|b| b.0).sum::<f32>().max(1e-6);
+            (p.weights, p.joints) = (by.map(|b| b.0 / all), by.map(|b| b.1));
             for k in 0..4 {
                 if p.weights[k] <= 0.0 {
                     p.joints[k] = 0;
@@ -394,7 +418,6 @@ pub(super) struct Posed {
     to: Vec<Affine3A>,
     at: Vec<Vec3A>,
     out: Vec<Vec3A>,
-    was: Vec<Vec3A>,
     done: Vec<u32>,
     turn: u32,
 }
@@ -402,7 +425,7 @@ impl Posed {
     pub fn new(skin: Arc<Skin>) -> Self {
         let n = skin.len();
         let z = vec![Vec3A::ZERO; n];
-        Self { skin, last: vec![], now: vec![], from: vec![], to: vec![], at: z.clone(), out: z.clone(), was: z, done: vec![0; n], turn: 1 }
+        Self { skin, last: vec![], now: vec![], from: vec![], to: vec![], at: z.clone(), out: z, done: vec![0; n], turn: 1 }
     }
     /// The body is posed so now.
     pub fn pose(&mut self, s: &Skeleton, unit: f32) {
@@ -443,28 +466,30 @@ impl Posed {
     fn see(&mut self, i: usize) -> Vec3A {
         if self.done[i] != self.turn {
             let p = &self.skin.places[i];
-            let carried = |by: &[Affine3A]| {
-                let mut at = Vec3A::ZERO;
-                for (j, w) in p.joints.iter().zip(p.weights) {
-                    if w > 0.0 {
-                        at += by[usize::from(*j)].transform_point3a(p.at) * w;
+            let mut m = self.to[usize::from(p.joints[0])];
+            if p.weights[1] > 0.0 {
+                m.matrix3 *= p.weights[0];
+                m.translation *= p.weights[0];
+                for (j, w) in p.joints.iter().zip(p.weights).skip(1) {
+                    if w <= 0.0 {
+                        break;
                     }
-                }
-                at
-            };
-            self.was[i] = if self.done[i] + 1 == self.turn { self.at[i] } else { carried(&self.from) };
-            let (mut at, mut out) = (Vec3A::ZERO, Vec3A::ZERO);
-            for (j, w) in p.joints.iter().zip(p.weights) {
-                if w > 0.0 {
-                    let m = &self.to[usize::from(*j)];
-                    at += m.transform_point3a(p.at) * w;
-                    out += m.transform_vector3a(p.out) * w;
+                    let o = &self.to[usize::from(*j)];
+                    m.matrix3 += o.matrix3 * w;
+                    m.translation += o.translation * w;
                 }
             }
-            (self.at[i], self.out[i]) = (at, out);
+            (self.at[i], self.out[i]) = (m.transform_point3a(p.at), m.transform_vector3a(p.out));
             self.done[i] = self.turn;
         }
         self.at[i]
+    }
+
+    /// The very nearest of a kind, by looking at all of them.
+    pub fn nearest(&mut self, kind: usize, x: Vec3A) -> Option<(Vec3A, Vec3A, f32)> {
+        let few = self.skin.few[kind].clone();
+        let i = few.into_iter().map(|i| self.walk(i, x)).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some((self.at[usize::from(i.0)], self.out[usize::from(i.0)].normalize_or_zero(), i.1.sqrt()))
     }
 
     /// The nearest of the few of a kind.
@@ -497,13 +522,25 @@ impl Posed {
         }
         (i, d)
     }
+    pub fn place(&mut self, i: u16) -> Vec3A {
+        self.see(usize::from(i))
+    }
     /// How far a place has come.
     pub fn went(&mut self, i: u16) -> Vec3A {
-        self.see(usize::from(i)) - self.was[usize::from(i)]
+        let p = &self.skin.places[usize::from(i)];
+        let mut was = Vec3A::ZERO;
+        for (j, w) in p.joints.iter().zip(p.weights) {
+            if w <= 0.0 {
+                break;
+            }
+            was += self.from[usize::from(*j)].transform_point3a(p.at) * w;
+        }
+        self.see(usize::from(i)) - was
     }
 
     /// The surface round place `i`, which is the nearest to `x`, `d` (squared) away.
     pub fn touching(&mut self, i: u16, x: Vec3A, d: f32) -> Touching {
+        let went = self.went(i);
         const R: f32 = 1.0 / (1.7 * APART * 1.7 * APART);
         let own = usize::from(i);
         let (mut all, mut high, mut out) = (1.0, (x - self.at[own]).dot(self.out[own]), self.out[own]);
@@ -528,7 +565,7 @@ impl Posed {
         Touching {
             out,
             level: out.dot(x) - high,
-            went: self.at[own] - self.was[own],
+            went,
             // Beyond an edge of it there is nothing.
             there: d - high * high < (2.6 * APART) * (2.6 * APART),
         }

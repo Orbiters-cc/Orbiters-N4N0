@@ -13,7 +13,7 @@ pub use skin::Skin;
 use crate::rig::{Part, Rig};
 use crate::skeleton::Skeleton;
 use glam::{Affine3A, Quat, Vec3, Vec3A, vec3a};
-use skin::{APART, BODY, KINDS, Posed, Touching};
+use skin::{APART, BODY, FEW, HEAD, KINDS, Posed, Touching};
 use std::sync::Arc;
 
 /// Seconds.
@@ -112,6 +112,8 @@ struct Thread {
     /// Squared, before its size.
     long: f32,
     firm: f32,
+    /// Pushed together it gives way, it does not push back like a stick.
+    push: f32,
 }
 
 /// A hold at one moment, stage axes.
@@ -157,8 +159,12 @@ pub struct Live {
     /// Whether each kind is near enough to be minded.
     minds: Vec<[bool; KINDS]>,
     touching: Vec<[Touching; KINDS]>,
+    /// Where each was from the place nearest to it when that was last looked at closely.
+    from: Vec<[Vec3A; KINDS]>,
     frame: Affine3A,
     fists: [Fist; HOLDS],
+    /// Rows each has let slip toward the end.
+    slipped: [f32; HOLDS],
     /// The film's shape on the stage, as far as it is led.
     led: Vec<Vec3A>,
     led_was: Vec<Vec3A>,
@@ -185,12 +191,19 @@ impl Live {
         let mut threads = vec![];
         // By rows, so that a pull at one end is at the other in one go.
         for r in 0..sheet.rows {
-            for (dr, dk, firm) in [(0, 1isize, 1.0), (0, 2, sheet.stiff * 1.6), (1, 0, 1.0), (1, 1, 0.22), (1, -1, 0.22), (2, 0, sheet.stiff)] {
+            for (dr, dk, firm, push) in [
+                (0, 1isize, 1.0, 0.6),
+                (0, 2, sheet.stiff, sheet.stiff),
+                (1, 0, 1.0, 0.4),
+                (1, 1, 0.22, 0.12),
+                (1, -1, 0.22, 0.12),
+                (2, 0, sheet.stiff, sheet.stiff),
+            ] {
                 for k in 0..sheet.across {
                     let to = k as isize + dk;
                     if r + dr < sheet.rows && to >= 0 && to < sheet.across as isize {
                         let long = (dr as f32 * along).hypot(dk as f32 * side);
-                        threads.push(Thread { a: (r * sheet.across + k) as u16, b: ((r + dr) * sheet.across + to as usize) as u16, long: long * long, firm });
+                        threads.push(Thread { a: (r * sheet.across + k) as u16, b: ((r + dr) * sheet.across + to as usize) as u16, long: long * long, firm, push });
                     }
                 }
             }
@@ -208,8 +221,10 @@ impl Live {
             caught: vec![0.0; n],
             minds: vec![[false; KINDS]; n],
             touching: vec![[Touching::default(); KINDS]; n],
+            from: vec![[Vec3A::ZERO; KINDS]; n],
             frame: Affine3A::IDENTITY,
             fists: Default::default(),
+            slipped: [0.0; HOLDS],
             led: z.clone(),
             led_was: z.clone(),
             behind: 0.0,
@@ -250,6 +265,15 @@ impl Live {
         let n = self.sheet.across;
         let i = (0..self.shown.len() - n).max_by(|a, b| self.shown[*a].distance(self.shown[a + n]).total_cmp(&self.shown[*b].distance(self.shown[b + n]))).unwrap_or(0);
         (i / n, i % n)
+    }
+    /// What a point lies on: for each kind of surface which way is out, how far in that way it is, whether it counts.
+    pub fn on(&self, i: usize) -> [(Vec3, f32, bool); KINDS] {
+        self.touching[i].map(|t| (t.out.into(), t.out.dot(self.shown[i]) - t.level, t.there))
+    }
+    /// The nearest place of each kind to one, which way is out there, and how far that is.
+    pub fn round(&mut self, at: Vec3) -> [Option<(Vec3, Vec3, f32)>; KINDS] {
+        let at = Vec3A::from(at);
+        std::array::from_fn(|k| self.body.as_mut()?.nearest(k, at).map(|(p, out, d)| (p.into(), out.into(), d)))
     }
     /// Its size on this body.
     pub fn size(&self) -> f32 {
@@ -295,13 +319,35 @@ impl Live {
             _ => self.led.iter_mut().zip(&f.lies).for_each(|(l, a)| *l = place(*a)),
         }
     }
+    /// A cloth drawn tighter than it is long slips through a fist, and is taken in again when it is loose.
+    fn slip(&mut self, h: &Hung, dt: f32) {
+        const ROWS: usize = 6;
+        let (n, long, last) = (self.sheet.across, self.sheet.along() * self.size, self.sheet.rows - 1);
+        for k in 0..HOLDS {
+            let Some(h) = h.holds[k].filter(|h| h.firm > 0.99) else {
+                self.slipped[k] = 0.0;
+                continue;
+            };
+            let first = h.row < last as f32 * 0.5;
+            let row = |i: usize| {
+                let r = if first { (h.row.ceil() as usize + i).min(last) } else { (h.row as usize).saturating_sub(i) };
+                self.now[r * n + n / 2]
+            };
+            let tight = (0..ROWS).map(|i| row(i).distance(row(i + 1))).sum::<f32>() / (long * ROWS as f32) - 1.0;
+            let most = if first { h.row } else { last as f32 - h.row } - 0.35;
+            let by = if tight > 0.06 { ((tight - 0.06) * 500.0).min(40.0) } else if tight < 0.04 { -4.0 } else { 0.0 };
+            self.slipped[k] = (self.slipped[k] + by * dt).clamp(0.0, most.max(0.0));
+        }
+    }
+
     fn fists(&self, h: &Hung, rig: &Rig, s: &Skeleton) -> [Fist; HOLDS] {
-        h.holds.map(|h| {
-            h.map_or(Fist::default(), |h| {
+        let last = (self.sheet.rows - 1) as f32;
+        std::array::from_fn(|k| {
+            h.holds[k].map_or(Fist::default(), |h| {
                 let (at, turn) = pose_of(rig, s, h.on);
                 let v = |v: Vec3| Vec3A::from(turn * v);
                 let (along, side) = (v(h.along.normalize_or(Vec3::Z)), v(h.side.normalize_or(Vec3::Y)));
-                Fist { at: at + v(h.at), along, side, deep: along.cross(side), row: h.row, narrow: h.narrow, firm: h.firm }
+                Fist { at: at + v(h.at), along, side, deep: along.cross(side), row: if h.row < last * 0.5 { h.row - self.slipped[k] } else { h.row + self.slipped[k] }, narrow: h.narrow, firm: h.firm }
             })
         })
     }
@@ -341,6 +387,7 @@ impl Live {
     fn advance(&mut self, h: &Hung, rig: &Rig, s: &Skeleton, dt: f32) {
         let (at, turn) = pose_of(rig, s, h.on);
         let frame = Affine3A::from_rotation_translation(turn, at.into());
+        self.slip(h, dt.min(POSE * 2.0));
         let fists = self.fists(h, rig, s);
         self.film(h, &frame);
         if let Some(b) = &mut self.body {
@@ -392,7 +439,7 @@ impl Live {
     #[allow(clippy::too_many_arguments)]
     fn part(&mut self, last: &Affine3A, frame: &Affine3A, old: &[Fist; HOLDS], fists: &[Fist; HOLDS], led: f32, (a, b): (f32, f32), steps: usize, calm: f32) -> f32 {
         self.turn += 1;
-        self.touch(a, b);
+        self.touch(a, b, led);
         if steps == 0 {
             return 0.0;
         }
@@ -403,17 +450,23 @@ impl Live {
         // Some of what the chest does it does at once: it is not left behind in the air.
         let mix = |x: f32| Affine3A { matrix3: last.matrix3 + (frame.matrix3 - last.matrix3) * x, translation: last.translation.lerp(frame.translation, x) };
         const WITH: f32 = 0.35;
+        const HOME: f32 = 45.0;
+        let home = HOME * STEP * STEP;
         for k in 0..steps {
             let (x0, x1) = (k as f32 / steps as f32, (k + 1) as f32 / steps as f32);
             let (y0, y1) = (a + (b - a) * x0, a + (b - a) * x1);
             let by = mix(y1) * mix(y0).inverse();
             let by = Affine3A { matrix3: glam::Mat3A::IDENTITY + (by.matrix3 - glam::Mat3A::IDENTITY) * WITH, translation: by.translation * WITH };
-            for (p, q) in self.now.iter_mut().zip(&mut self.before) {
+            for ((p, q), (l, w0)) in self.now.iter_mut().zip(&mut self.before).zip(self.led.iter().zip(&self.led_was)) {
                 let (at, from) = (by.transform_point3a(*p), by.transform_point3a(*q));
                 let v = (at - from) * air;
                 let l = v.length_squared();
                 let v = if l > most * most { v * (most / l.sqrt()) } else { v };
-                (*p, *q) = (at + v + gravity, at);
+                // It would rather lie as it was laid.
+                let to = *w0 + (*l - *w0) * y1 - at;
+                let far = to.length_squared();
+                let to = if far > 0.08 * 0.08 { to * (0.08 / far.sqrt()) } else { to };
+                (*p, *q) = (at + v + gravity + to * home, at);
             }
             let held: [Fist; HOLDS] = std::array::from_fn(|i| old[i].toward(&fists[i], y1));
             self.hold(&held);
@@ -441,7 +494,8 @@ impl Live {
             let d = q - p;
             let long = t.long * size;
             // Half of what it is too long, without a root.
-            let by = d * ((0.5 - long / (d.length_squared() + long)) * t.firm);
+            let l = d.length_squared();
+            let by = d * ((0.5 - long / (l + long)) * if l > long { t.firm } else { t.push });
             let (x, y) = (free[a], free[b]);
             now[a] = p + by * (x * (2.0 - y));
             now[b] = q - by * (y * (2.0 - x));
@@ -460,7 +514,8 @@ impl Live {
                     let d = *p - f.at;
                     let l = d.length_squared();
                     if l > most * most {
-                        *p = f.at + d * (most / l.sqrt());
+                        let l = l.sqrt();
+                        *p -= d * ((l - most).min(0.004) / l);
                     }
                 }
             }
@@ -494,49 +549,72 @@ impl Live {
     }
 
     /// Where each point is against the body, which goes from `a` to `b` of the way between its poses.
-    fn touch(&mut self, a: f32, b: f32) {
+    fn touch(&mut self, a: f32, b: f32, led: f32) {
         let Some(body) = &mut self.body else { return };
         body.between(a, b);
-        const MIND: f32 = 0.10;
+        // (A film knows nothing of how large a head is: it may lead right through one.)
+        let mind = if led > 0.0 { 0.24f32 } else { 0.075 };
+        const NEXT: f32 = APART * 0.2;
         let (n, long) = (self.sheet.across, self.sheet.along() * self.size);
         self.caught.fill(0.0);
+        let mut about = [None; KINDS];
         for i in n..self.now.len() {
             let much = self.now[i].distance_squared(self.now[i - n]) / (long * long);
             (self.caught[i], self.caught[i - n]) = (much, self.caught[i - n].max(much));
         }
         for i in 0..self.now.len() {
-            // One in eight looks about whether something else is nearer than what was.
-            let looks = self.lost || (i + self.turn) % 8 == 0;
+            // One row in eight looks about whether something else is nearer than what was; a third of them looks closely.
+            let looks = self.lost || (i / n + self.turn) % 8 == 0;
+            let close = looks || led > 0.0 || (i / n + self.turn) % 3 == 0;
+            if looks && i % n == 0 {
+                let middle = self.now[i + n / 2];
+                let far = middle.distance(self.now[i]).max(middle.distance(self.now[i + n - 1])) + mind + FEW;
+                about = std::array::from_fn(|kind| body.look(kind, middle).filter(|l| self.lost || kind == BODY || l.1 < far * far).map(|l| l.0));
+            }
             for kind in 0..KINDS {
                 let mut near = self.near[i][kind];
                 let mut minds = self.minds[i][kind] && !self.lost;
-                self.touching[i][kind].there = false;
                 if !minds && !looks {
+                    self.touching[i][kind].there = false;
                     continue;
                 }
                 let mut x = self.now[i];
+                let mut d = f32::MAX;
                 if minds {
                     // (It goes with the body for this.)
-                    x += body.went(near);
-                    near = body.walk(near, x).0;
+                    let went = body.went(near);
+                    x += went;
+                    if !close && (x - body.place(near)).distance_squared(self.from[i][kind]) < NEXT * NEXT {
+                        // Where it was on the skin: what it touches has only gone along.
+                        let t = &mut self.touching[i][kind];
+                        t.level += t.out.dot(went);
+                        t.went = went;
+                        continue;
+                    }
+                    (near, d) = body.walk(near, x);
                 }
                 if looks {
-                    let Some((other, _)) = body.look(kind, x) else { continue };
-                    let (other, d) = body.walk(other, x);
-                    if !minds || d < body.walk(near, x).1 * 0.8 {
-                        near = other;
+                    if let Some(other) = about[kind] {
+                        let (other, e) = body.walk(other, x);
+                        if !minds || e < d * 0.8 {
+                            (near, d) = (other, e);
+                        }
+                    } else if !minds {
+                        self.touching[i][kind].there = false;
+                        continue;
                     }
                 }
-                let (near, d) = body.walk(near, x);
                 self.near[i][kind] = near;
-                minds = kind == BODY || d < MIND * MIND;
+                self.touching[i][kind].there = false;
+                self.from[i][kind] = x - body.place(near);
+                minds = kind == BODY || d < mind * mind;
                 self.minds[i][kind] = minds;
-                if d < MIND * MIND {
+                if d < mind * mind {
                     let t = body.touching(near, x, d);
                     // (That deep it is not on it but round something else: an ear, a lock of hair.)
                     let deep = t.level - t.out.dot(x);
                     // And what hangs on by a point is let go: its threads bring it back.
-                    let (deepest, longest) = if kind == BODY { (0.09, 2.2) } else { (0.03, 1.4) };
+                    let (deepest, longest) = if led > 0.0 { (0.24, 9.0) } else if kind == HEAD { (0.03, 1.4) } else { (0.09, 2.5) };
                     self.touching[i][kind] = Touching { there: t.there && deep < deepest && self.caught[i] < longest * longest, ..t };
                 }
             }

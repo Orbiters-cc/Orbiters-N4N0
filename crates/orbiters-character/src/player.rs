@@ -116,6 +116,9 @@ impl Player {
         self.body = body;
     }
     /// The cloth it has on at this moment.
+    pub fn cloth_mut(&mut self) -> Option<&mut crate::cloth::Live> {
+        self.cloth.as_deref_mut()
+    }
     pub fn cloth(&self) -> Option<&Live> {
         self.cloth.as_deref()
     }

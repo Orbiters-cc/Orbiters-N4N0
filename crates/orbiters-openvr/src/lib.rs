@@ -209,6 +209,12 @@ pub struct Matrix34 {
 
 impl Matrix34 {
     pub const IDENTITY: Self = Self { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+
+    /// The way back, of a turn and a place alone.
+    fn inverse(&self) -> Self {
+        let m = &self.m;
+        Self { m: std::array::from_fn(|r| [m[0][r], m[1][r], m[2][r], -(0..3).map(|k| m[k][r] * m[k][3]).sum::<f32>()]) }
+    }
 }
 
 /// `TrackedDevicePose_t` (80 bytes).
@@ -1323,12 +1329,15 @@ impl Overlay<'_> {
     /// Shows the overlay to `eye` alone, as a view drawn from `seen_from` (that eye's place in the standing play space: +X its right, +Y up, it
     /// looks along -Z) with `sides`: the tangents of the picture's left, right, top and bottom, in the order and with the signs of
     /// [`Client::projection_raw`]. SteamVR turns it again for where the eye is once it shows: exactly so for turns of the head.
+    ///
+    /// Measured in SteamVR on 2026-12-29 (`examples/projection_probe`): an overlay keeps one eye only, the last it was told of, so it takes
+    /// two; the matrix is the way from the room to the eye, not where the eye is; and the picture stands 10 m away.
     pub fn set_transform_projection(&self, handle: OverlayHandle, seen_from: &Matrix34, sides: [f32; 4], eye: compositor::Eye) -> Result<(), i32> {
         calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, i32, *const Matrix34, *const [f32; 4], i32) -> i32;
         // SAFETY: IVROverlay_028 entry 41 is SetOverlayTransformProjection (openvr_capi.h: after SetOverlayTransformCursor 39 and
         // GetOverlayTransformCursor 40); TrackingUniverseStanding = 1, VROverlayProjection_t is four floats.
-        overlay_result(unsafe { entry::<F>(self.table, 41)(handle, 1, seen_from, &sides, eye as i32) })
+        overlay_result(unsafe { entry::<F>(self.table, 41)(handle, 1, &seen_from.inverse(), &sides, eye as i32) })
     }
 
     /// Colour multiplier on the overlay texture. White restores the original picture.

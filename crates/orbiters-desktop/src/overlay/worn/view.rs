@@ -12,13 +12,6 @@ pub struct Eye {
     pub sides: [f32; 4],
 }
 
-/// Where both eyes' pictures begin, left and down, and one size in pixels that holds either's part. None where neither sees anything.
-pub fn alike(parts: [Option<[f32; 4]>; 2], wholes: [[f32; 4]; 2], fine: f32, step: u32) -> Option<([[f32; 2]; 2], [u32; 2])> {
-    let each = [0, 1].map(|k| parts[k].map(|p| sized(p, wholes[k], fine, step)));
-    let size = each.iter().flatten().map(|e| e.1).reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])])?;
-    Some(([0, 1].map(|k| each[k].map_or([wholes[k][0], wholes[k][2]], |(s, _)| [s[0], s[2]])), size))
-}
-
 /// How far a picture of this size reaches that begins there.
 pub fn reaching(left: f32, down: f32, size: [u32; 2], fine: f32) -> [f32; 4] {
     [left, left + size[0] as f32 / fine, down, down + size[1] as f32 / fine]
@@ -99,6 +92,8 @@ pub struct Thrift {
 const FINE: [f32; 4] = [1.0, 0.85, 0.7, 0.55];
 const SETTLES: Duration = Duration::from_millis(500);
 const CALM: Duration = Duration::from_secs(5);
+/// The part of a frame its pictures take from which it may be why SteamVR drops some.
+const MINE: f64 = 0.2;
 
 impl Thrift {
     pub fn fine(&self) -> f32 {
@@ -114,16 +109,18 @@ impl Thrift {
     pub fn took(&mut self, seconds: f64, frame: f64, dropped: bool, now: Instant) {
         self.load += ((seconds / frame).min(3.0) - self.load) * 0.08;
         self.drops += (f64::from(u8::from(dropped)) - self.drops) * 0.03;
-        if self.load > 0.25 || self.drops > 0.05 {
+        // (Frames dropped while its pictures take next to nothing are the game's own: it loads, or is slow.)
+        let drops = if self.load > MINE { self.drops } else { 0.0 };
+        if self.load > 0.25 || drops > 0.05 {
             self.calm = None;
         }
         let since = self.changed.map_or(Duration::MAX, |c| now.saturating_duration_since(c));
-        if (self.load > 0.4 || self.drops > 0.2) && since > SETTLES && self.level + 1 < FINE.len() {
+        if (self.load > 0.4 || drops > 0.2) && since > SETTLES && self.level + 1 < FINE.len() {
             if std::mem::take(&mut self.rose) && since < 4 * CALM {
                 self.patience = (self.patience + 1).min(4);
             }
             (self.level, self.changed) = (self.level + 1, Some(now));
-        } else if self.level > 0 && self.load <= 0.25 && self.drops <= 0.05 {
+        } else if self.level > 0 && self.load <= 0.25 && drops <= 0.05 {
             let calm = *self.calm.get_or_insert(now);
             if now.saturating_duration_since(calm) > CALM * (1 << self.patience) {
                 (self.level, self.changed, self.calm, self.rose) = (self.level - 1, Some(now), None, true);
@@ -160,18 +157,6 @@ mod tests {
     }
 
     #[test]
-    fn one_size_holds_what_either_eye_sees() {
-        let wholes = [[-1.1, 0.9, -1.0, 0.9], [-0.9, 1.1, -1.0, 0.9]];
-        let (starts, size) = alike([Some([-0.3, 0.2, -1.0, -0.4]), Some([-0.4, 0.2, -1.0, -0.3])], wholes, 800.0, 64).unwrap();
-        for (start, part) in starts.iter().zip([[-0.3, 0.2, -1.0, -0.4], [-0.4, 0.2, -1.0, -0.3]]) {
-            let s = reaching(start[0], start[1], size, 800.0);
-            assert!(s[0] <= part[0] + 1e-5 && s[1] >= part[1] - 1e-5 && s[2] <= part[2] + 1e-5 && s[3] >= part[3] - 1e-5, "{s:?} {part:?}");
-        }
-        assert!(alike([None, None], wholes, 800.0, 64).is_none());
-        assert!(alike([None, Some([-0.4, 0.2, -1.0, -0.3])], wholes, 800.0, 64).is_some());
-    }
-
-    #[test]
     fn the_mirror_stands_before_the_person_upright() {
         for down in [0.0, 0.7, 1.5] {
             let head = Pose::new(Vec3::new(1.0, 1.6, 2.0), Quat::from_rotation_y(0.9) * Quat::from_rotation_x(down));
@@ -187,19 +172,24 @@ mod tests {
         let (mut t, start) = (Thrift::default(), Instant::now());
         let frame = 1.0 / 90.0;
         let mut at = start;
-        let mut run = |t: &mut Thrift, seconds: f64, took: f64| {
+        let mut run = |t: &mut Thrift, seconds: f64, took: f64, dropped: bool| {
             let until = at + Duration::from_secs_f64(seconds);
             while at < until {
                 at += Duration::from_secs_f64(frame);
-                t.took(took, frame, false, at);
+                t.took(took, frame, dropped, at);
             }
         };
-        run(&mut t, 3.0, 0.002);
+        // A game that loads drops frames: not for these.
+        run(&mut t, 3.0, 0.0015, true);
         assert_eq!(t.fine(), 1.0);
-        run(&mut t, 4.0, 0.010);
+        run(&mut t, 4.0, 0.010, false);
         assert!(t.fine() == FINE[3] && t.halves(), "{t:?}");
-        run(&mut t, 40.0, 0.001);
+        run(&mut t, 40.0, 0.001, false);
         assert!(t.fine() == 1.0 && !t.halves(), "{t:?}");
+        // Dropped while its own take a third of each: it gives way.
+        run(&mut t, 3.0, 0.0036, true);
+        assert!(t.fine() < 1.0, "{t:?}");
+        run(&mut t, 80.0, 0.001, false);
         // One slow picture is nothing.
         t.took(0.05, frame, true, at);
         assert_eq!(t.fine(), 1.0);

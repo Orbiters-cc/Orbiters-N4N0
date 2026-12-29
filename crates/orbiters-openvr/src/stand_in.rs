@@ -44,8 +44,6 @@ pub struct Controls {
     pub keys: Mutex<HashMap<u64, String>>,
     /// Where each overlay was last placed: in the room, or on that device.
     places: Mutex<HashMap<u64, (Option<u32>, Matrix34)>>,
-    /// The overlays placed as what an eye sees: from where, and its sides, for the left and the right one.
-    pub projections: Mutex<HashMap<u64, [Option<(Matrix34, [f32; 4])>; 2]>>,
     names: Mutex<Vec<String>>,
     /// Reads of each action by handle (digital and analog), for the bench's breakdown.
     reads: Mutex<HashMap<u64, u64>>,
@@ -169,7 +167,6 @@ pub fn controls() -> &'static Controls {
             shown: Mutex::new(Default::default()),
             keys: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
-        projections: Mutex::default(),
             names: Mutex::new(Vec::new()),
             reads: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(0x1000),
@@ -420,12 +417,8 @@ unsafe extern "system" fn placed_on(handle: u64, device: u32, at: *const Matrix3
     put(handle, Some(device), unsafe { *at })
 }
 
-unsafe extern "system" fn projected(handle: u64, _: i32, from: *const Matrix34, sides: *const [f32; 4], eye: i32) -> i32 {
-    let c = controls();
-    // SAFETY: valid pointers, from `Overlay::set_transform_projection`.
-    let said = unsafe { (*from, *sides) };
-    c.projections.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(handle).or_default()[usize::from(eye != 0)] = Some(said);
-    c.note(Answer::Placed, handle);
+unsafe extern "system" fn projected(handle: u64, _: i32, _: *const Matrix34, _: *const [f32; 4], _: i32) -> i32 {
+    controls().note(Answer::Placed, handle);
     0
 }
 

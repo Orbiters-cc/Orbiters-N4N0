@@ -1,10 +1,10 @@
-//! Whether a projection overlay ([`orbiters_openvr::Overlay::set_transform_projection`]) sits still in the room: the outline of a square at a
-//! known place is drawn for each eye, and stays or is drawn anew, while the head moves. Beside a scene that shows a picture at that place, the
+//! Whether a picture drawn for each eye sits still in the room, on a sheet before the eyes or as what each eye sees
+//! ([`orbiters_openvr::Overlay::set_transform_projection`]): the outline of a square at a known place, drawn once or anew each frame, while the head moves. Beside a scene that shows a picture at that place, the
 //! eyes' pictures say how far the two part. For the VR sandbox: it never starts SteamVR.
 //!
-//!     projection_probe <one|two> <once|follow> <seconds> [x y z side]
+//!     projection_probe <sheet|two> <once|follow> <seconds> [x y z side]
 //!
-//! `one`: a single overlay side by side, placed for both eyes; `two`: an overlay an eye. `once`: drawn at the start alone.
+//! `sheet`: one overlay side by side, 0.7 m before the head as it was drawn; `two`: a projection an eye. `once`: drawn at the start alone.
 #[cfg(windows)]
 fn main() {
     use orbiters_openvr::{compositor::Eye, gpu::OverlayTextures, overlay_flag, Client, Matrix34, Pose, Universe, MAX_DEVICES};
@@ -42,11 +42,18 @@ fn main() {
             let head = poses[0].device_to_absolute.m;
             let mut pictures = vec![vec![0u8; (N * N * 4) as usize]; 2];
             let mut from = [Matrix34::IDENTITY; 2];
+            // The sheet: straight before the head, as wide as what the eyes see through it.
+            const AHEAD: f32 = 0.7;
+            let half_wide = 0.8 * AHEAD;
             for (e, eye) in [Eye::Left, Eye::Right].into_iter().enumerate() {
                 let to_head = client.eye_to_head(eye).m;
                 let m: [[f32; 4]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| head[r][k] * to_head[k][c]).sum::<f32>() + if c == 3 { head[r][3] } else { 0.0 }));
                 from[e] = Matrix34 { m };
-                let [l, r, t, b] = sides[e];
+                // (Through the sheet: the head's turn, from the eye's place.)
+                let side = to_head[0][3];
+                let m = if two { m } else { std::array::from_fn(|r| [head[r][0], head[r][1], head[r][2], m[r][3]]) };
+                let deep = AHEAD + to_head[2][3];
+                let [l, r, t, b] = if two { sides[e] } else { [(-half_wide - side) / deep, (half_wide - side) / deep, -half_wide / deep, half_wide / deep] };
                 let seen = corners.map(|p| {
                     let d: [f32; 3] = std::array::from_fn(|k| p[k] - m[k][3]);
                     let at: [f32; 3] = std::array::from_fn(|c| (0..3).map(|k| m[k][c] * d[k]).sum());
@@ -86,9 +93,10 @@ fn main() {
                     }
                 }
                 said.push(format!("{:?}", textures.present(&overlay, handles[0], &both, 2 * N, N)));
-                for e in 0..2 {
-                    said.push(format!("{:?}", overlay.set_transform_projection(handles[0], &from[e], sides[e], if e == 0 { Eye::Left } else { Eye::Right })));
-                }
+                let mut at = Matrix34 { m: head };
+                (0..3).for_each(|r| at.m[r][3] -= head[r][2] * AHEAD);
+                said.push(format!("{:?}", overlay.set_width_in_meters(handles[0], 2.0 * half_wide)));
+                said.push(format!("{:?}", overlay.set_transform_absolute(handles[0], &at)));
             }
             if drawn == 0 {
                 println!("placed {said:?}");

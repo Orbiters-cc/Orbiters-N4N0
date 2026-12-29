@@ -17,7 +17,6 @@ use orbiters_character::stage::worn::{Look, Stance, Which, Worn};
 use orbiters_character::stage::{Pipes, Stage};
 use orbiters_character::wear::{Calibration, HandInput, How, Input, Pose, Seen, Wearer};
 use orbiters_core::locks::*;
-use orbiters_openvr::compositor::Eye as Side;
 use orbiters_openvr::{self as vr, overlay_flag, OverlayHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,11 +28,11 @@ const MIRROR_ORDER: u32 = 1;
 /// The mirror, metres, and how far before the person it stands.
 const MIRROR: Vec2 = Vec2::new(1.4, 1.7);
 const MIRROR_AHEAD: f32 = 1.1;
-/// How fine its pictures are against the eyes' own.
-const MIRROR_FINE: f32 = 0.75;
 /// Pictures change their size by this many pixels.
 const STEP: u32 = 64;
-/// Where the body's picture stands when it is a sheet in the room ([`Fit::Sheet`]): about where the hands and the chest are.
+/// Where the sheet stands that the body's picture is on, before the eyes: about where the hands and the chest are, so that they are the least off
+/// where a picture is seen from a little beside the place it was drawn for. (Not `SetOverlayTransformProjection`: that puts it 10 m away, and
+/// takes an overlay an eye, both measured in SteamVR on 2026-12-29.)
 const SHEET_AHEAD: f32 = 0.7;
 /// A picture SteamVR has shown another in place of is drawn into again after this many of its frames, or this long where it counts none.
 const FRAMES_KEPT: u32 = 3;
@@ -152,15 +151,6 @@ impl Drop for Drawn {
     }
 }
 
-/// How SteamVR is told where the body's picture belongs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fit {
-    /// As what each eye sees from where it was drawn from.
-    Projection,
-    /// On a sheet that stands in the room before the eyes: where SteamVR refuses the other.
-    Sheet,
-}
-
 /// One picture SteamVR can be shown.
 struct Slot {
     picture: wgpu::Texture,
@@ -182,6 +172,8 @@ struct Board {
     roomy: Option<Instant>,
     up: bool,
     alpha: f32,
+    /// As SteamVR has it, metres.
+    wide: f32,
 }
 
 impl Board {
@@ -191,7 +183,7 @@ impl Board {
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, order);
         let _ = overlay.set_alpha(handle, 0.0);
-        Ok(Self { handle, slots: vec![], shown: None, old: vec![], size: [0; 2], roomy: None, up: false, alpha: 0.0 })
+        Ok(Self { handle, slots: vec![], shown: None, old: vec![], size: [0; 2], roomy: None, up: false, alpha: 0.0, wide: 0.0 })
     }
 
     /// How large each eye's picture is made, for one that needs `need`: as it was while that does, so that nothing is made anew with every breath.
@@ -244,6 +236,14 @@ impl Board {
         Ok(())
     }
 
+    fn place(&mut self, overlay: &vr::Overlay, at: Pose, wide: f32) -> Result<(), i32> {
+        if wide != self.wide {
+            overlay.set_width_in_meters(self.handle, wide)?;
+            self.wide = wide;
+        }
+        overlay.set_transform_absolute(self.handle, &seen::matrix(at.flipped()))
+    }
+
     fn set(&mut self, overlay: &vr::Overlay, alpha: f32) {
         if alpha != self.alpha {
             self.alpha = alpha;
@@ -276,18 +276,24 @@ struct Cost {
 }
 
 impl Cost {
-    fn say(&self, fine: f32, held: u64) -> String {
-        let ms = |s: f64| s * 1000.0 / f64::from(self.frames.max(1));
-        format!(
-            "worn avatar: {} pictures, {} passed over, {:.2} ms pose, {:.2} ms recording, {:.2} ms until the card had it, {:.1} ms at worst, an eye at most {} x {}, fineness {fine:.2}, {} of SteamVR's frames dropped, shared pictures {:.1} MB", // i18n: not shown (the log)
-            self.frames, self.skipped, ms(self.pose), ms(self.record), ms(self.card), self.worst * 1000.0, self.most[0], self.most[1], self.dropped, held as f64 / 1e6
-        )
+    fn log(&self, fine: f32, held: u64) {
+        let hundredths = |v: f64| (v * 100.0).round() / 100.0;
+        let ms = |s: f64| hundredths(s * 1000.0 / f64::from(self.frames.max(1)));
+        log_info!(
+            "worn avatar: {pictures} pictures, {over} passed over, {pose} ms pose, {record} ms recording, {card} ms until the card had it, {worst} ms at worst, an eye at most {w} x {h}, fineness {fine}, {dropped} of SteamVR's frames dropped, shared pictures {mb} MB", // i18n: not shown (the log)
+            pictures = self.frames,
+            over = self.skipped,
+            pose = ms(self.pose),
+            record = ms(self.record),
+            card = ms(self.card),
+            worst = hundredths(self.worst * 1000.0),
+            w = self.most[0],
+            h = self.most[1],
+            fine = hundredths(f64::from(fine)),
+            dropped = self.dropped,
+            mb = held / 1_000_000
+        );
     }
-}
-
-/// `ORBITERS_WORN_SHEET`: the other [`Fit`], to compare them.
-fn fit() -> Fit {
-    if std::env::var_os("ORBITERS_WORN_SHEET").is_some() { Fit::Sheet } else { Fit::Projection }
 }
 
 fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
@@ -295,7 +301,7 @@ fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
     let s = Link { overlays, poses };
     let Some(mut it) = Running::new(&s, luid, load, how, &key, shared)? else { return Ok(()) };
     let ended = it.go(&s, shared);
-    log_info!("{it}", it = it.cost.say(it.thrift.fine(), it.boards.iter().map(Board::bytes).sum())); // i18n: not shown (the log)
+    it.cost.log(it.thrift.fine(), it.boards.iter().map(Board::bytes).sum());
     it.end(&s);
     ended
 }
@@ -318,7 +324,6 @@ struct Running {
     overlay_side: OverlaySide,
     /// The body's, the mirror's.
     boards: [Board; 2],
-    fit: Fit,
     /// Where the mirror stands (Unity's space), while it is open or going.
     glass: Option<Pose>,
     thrift: Thrift,
@@ -338,16 +343,12 @@ struct Running {
     cost: Cost,
 }
 
-/// A picture that is drawn: which slot of its board, and how SteamVR is to place it.
+/// A picture that is drawn: which slot of its board, and where the sheet it is on stands (Unity's space) and how wide it is.
 struct Placed {
     board: usize,
     slot: usize,
-    how: Place,
-}
-
-enum Place {
-    Eyes([(Pose, [f32; 4]); 2]),
-    Sheet(Pose, f32),
+    at: Pose,
+    wide: f32,
 }
 
 impl Running {
@@ -385,7 +386,6 @@ impl Running {
             render,
             overlay_side,
             boards,
-            fit: fit(),
             glass: None,
             thrift: Thrift::default(),
             ready: 0.004,
@@ -511,7 +511,7 @@ impl Running {
             placed.push(p);
         }
         if self.turn % 2 == 0 && self.glass_alpha > 0.0 {
-            placed.extend(self.mirror(&mut enc, [eyes[0].0.at, eyes[1].0.at], fine * MIRROR_FINE, began)?);
+            placed.extend(self.mirror(&mut enc, [eyes[0].0.at, eyes[1].0.at], fine, began)?);
         }
         if placed.is_empty() {
             // (What was written for it is let go of with nothing.)
@@ -524,32 +524,17 @@ impl Running {
         let recorded = began.elapsed().as_secs_f64();
         self.device.poll(wgpu::PollType::wait_indefinitely()).context("the card")?; // i18n: not shown (the log)
         let all = began.elapsed().as_secs_f64();
-        let fit = self.fit;
         let shown = s.overlays.with(|o| -> Result<(), i32> {
             for p in &placed {
                 let b = &mut self.boards[p.board];
                 b.show(o, p.slot, &mut self.overlay_side, frame, began)?;
-                match &p.how {
-                    Place::Eyes(eyes) => {
-                        for ((at, sides), side) in eyes.iter().zip([Side::Left, Side::Right]) {
-                            o.set_transform_projection(b.handle, &seen::matrix(at.flipped()), *sides, side)?;
-                        }
-                    }
-                    Place::Sheet(at, wide) => {
-                        o.set_width_in_meters(b.handle, *wide)?;
-                        o.set_transform_absolute(b.handle, &seen::matrix(at.flipped()))?;
-                    }
-                }
+                b.place(o, p.at, p.wide)?;
             }
             Ok(())
         });
         match shown {
             None => anyhow::bail!("SteamVR is gone"), // i18n: not shown (the log)
             Some(Ok(())) => {}
-            Some(Err(code)) if fit == Fit::Projection => {
-                log_warn!("worn avatar: SteamVR does not take what each eye sees (overlay error {code}), it stands on a sheet", code = code); // i18n: not shown (the log)
-                self.fit = Fit::Sheet;
-            }
             Some(Err(code)) => anyhow::bail!("SteamVR overlay error {code}"), // i18n: not shown (the log)
         }
         self.fade(s);
@@ -575,27 +560,14 @@ impl Running {
     }
 
     fn body(&mut self, enc: &mut wgpu::CommandEncoder, head: Pose, eyes: [(Pose, [f32; 4]); 2], fine: f32, now: Instant) -> anyhow::Result<Option<Placed>> {
-        let (looks, how, need) = match self.fit {
-            Fit::Projection => {
-                let looks = eyes.map(|(at, sides)| Look::eye(at, sides));
-                let parts = [self.worn.seen(&looks[0]), self.worn.seen(&looks[1])];
-                let Some((starts, need)) = view::alike(parts, [looks[0].sides, looks[1].sides], fine, STEP) else { return Ok(self.unseen(0, now)) };
-                let size = self.boards[0].sized(need, now);
-                let sides = starts.map(|[x, y]| view::reaching(x, y, size, fine));
-                ([looks[0].within(sides[0]), looks[1].within(sides[1])], Place::Eyes([(eyes[0].0, sides[0]), (eyes[1].0, sides[1])]), size)
-            }
-            Fit::Sheet => {
-                let pane = Pane { at: head.of(Pose { at: Vec3::Z * SHEET_AHEAD, ..Pose::HERE }) };
-                let looks = eyes.map(|(at, sides)| Look::eye(Pose::new(at.at, head.turn), sides));
-                let parts = [self.worn.seen(&looks[0]), self.worn.seen(&looks[1])];
-                let at = [eyes[0].0.at, eyes[1].0.at];
-                let Some((start, need)) = pane.takes(at, parts, fine / SHEET_AHEAD, STEP) else { return Ok(self.unseen(0, now)) };
-                let size = self.boards[0].sized(need, now);
-                let (sides, middle, wide) = pane.sides(at, start, size, fine / SHEET_AHEAD);
-                ([looks[0].within(sides[0]), looks[1].within(sides[1])], Place::Sheet(middle, wide), size)
-            }
-        };
-        self.draw(enc, Which::Eyes, 0, &looks, need, how, now)
+        let pane = Pane { at: head.of(Pose { at: Vec3::Z * SHEET_AHEAD, ..Pose::HERE }) };
+        let looks = eyes.map(|(at, sides)| Look::eye(Pose::new(at.at, head.turn), sides));
+        let parts = [self.worn.seen(&looks[0]), self.worn.seen(&looks[1])];
+        let at = [eyes[0].0.at, eyes[1].0.at];
+        let Some((start, need)) = pane.takes(at, parts, fine / SHEET_AHEAD, STEP) else { return Ok(self.unseen(0, now)) };
+        let size = self.boards[0].sized(need, now);
+        let (sides, middle, wide) = pane.sides(at, start, size, fine / SHEET_AHEAD);
+        self.draw(enc, Which::Eyes, 0, &[looks[0].within(sides[0]), looks[1].within(sides[1])], size, (middle, wide), now)
     }
 
     fn mirror(&mut self, enc: &mut wgpu::CommandEncoder, eyes: [Vec3; 2], fine: f32, now: Instant) -> anyhow::Result<Option<Placed>> {
@@ -607,7 +579,7 @@ impl Running {
         let Some((start, need)) = pane.takes(eyes, parts, per_metre, STEP) else { return Ok(self.unseen(1, now)) };
         let size = self.boards[1].sized(need, now);
         let (sides, middle, wide) = pane.sides(eyes, start, size, per_metre);
-        self.draw(enc, Which::Mirror, 2, &[l.within(sides[0]), r.within(sides[1])], size, Place::Sheet(middle, wide), now)
+        self.draw(enc, Which::Mirror, 2, &[l.within(sides[0]), r.within(sides[1])], size, (middle, wide), now)
     }
 
     /// Nothing of it is in view: what its board showed is not seen again. (Not so where only every picture is SteamVR's still: the last one stays.)
@@ -620,12 +592,12 @@ impl Running {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, enc: &mut wgpu::CommandEncoder, which: Which, first: usize, looks: &[Look; 2], size: [u32; 2], how: Place, now: Instant) -> anyhow::Result<Option<Placed>> {
+    fn draw(&mut self, enc: &mut wgpu::CommandEncoder, which: Which, first: usize, looks: &[Look; 2], size: [u32; 2], (at, wide): (Pose, f32), now: Instant) -> anyhow::Result<Option<Placed>> {
         let board = which as usize;
         let Some(slot) = self.boards[board].free(&self.device, &self.render, self.frame, now)? else { return Ok(None) };
         let (picture, [w, h]) = self.worn.draw(&self.device, &self.queue, enc, which, first, looks, size);
         enc.copy_texture_to_texture(picture.as_image_copy(), self.boards[board].slots[slot].picture.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
-        Ok(Some(Placed { board, slot, how }))
+        Ok(Some(Placed { board, slot, at, wide }))
     }
 }
 
@@ -633,6 +605,7 @@ impl Running {
 mod tests {
     use super::*;
     use orbiters_character::made_up::{character, Build};
+    use orbiters_openvr::compositor::Eye as Side;
     use orbiters_openvr::stand_in;
 
     /// The stand-in of SteamVR is the process's own: one test at a time looks at it.
@@ -664,30 +637,32 @@ mod tests {
         image::save_buffer(folder.join(name), &page, w, h, image::ExtendedColorType::Rgb8).unwrap();
     }
 
-    fn of(key: &str) -> Option<u64> {
-        stand_in::controls().keys.locked().iter().find(|(_, k)| k.ends_with(key)).map(|(h, _)| *h)
-    }
-
     /// Where a place of the room is in what SteamVR shows an eye of the body, by what it was told of the picture: covered or not.
     struct Shows {
         pixels: Vec<u8>,
         size: [u32; 2],
-        told: [Option<(vr::Matrix34, [f32; 4])>; 2],
+        /// Where the sheet is, its width and height, and each eye.
+        sheet: Pose,
+        wide: [f32; 2],
+        eyes: [Vec3; 2],
     }
 
     impl Shows {
-        fn of(it: &Running) -> Option<Self> {
+        fn of(it: &Running, headset: &Headset) -> Option<Self> {
             let b = &it.boards[0];
             let pixels = it.overlay_side.read(&b.slots[b.shown?].face).unwrap();
-            Some(Self { pixels, size: b.size, told: *stand_in::controls().projections.locked().get(&of("one.worn-body")?)? })
+            let head = seen::pose(&stand_in::controls().poses.locked()[0]);
+            let sheet = seen::pose(&stand_in::controls().overlays().iter().find(|(k, ..)| k.ends_with("one.worn-body"))?.2?.1);
+            Some(Self { pixels, size: b.size, sheet, wide: [b.wide, b.wide * b.size[1] as f32 / b.size[0] as f32], eyes: headset.eyes.map(|e| head.of(e.at).at) })
         }
 
         fn alpha(&self, eye: usize, place: Vec3) -> Option<u8> {
-            let (from, [l, r, d, u]) = self.told[eye]?;
-            let p = seen::pose(&from).inverse();
-            let p = p.at + p.turn * place;
-            let (x, y) = ((p.x / -p.z - l) / (r - l), (u - p.y / -p.z) / (u - d));
-            if p.z > 0.0 || !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+            // Where the line from the eye to the place goes through the sheet.
+            let on = |p: Vec3| self.sheet.inverse().turn * (p - self.sheet.at);
+            let (e, p) = (on(self.eyes[eye]), on(place));
+            let hit = e + (p - e) * (e.z / (e.z - p.z));
+            let (x, y) = (hit.x / self.wide[0] + 0.5, 0.5 - hit.y / self.wide[1]);
+            if e.z <= p.z || !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
                 return None;
             }
             let (x, y) = (((x + eye as f32) * self.size[0] as f32) as usize, (y * self.size[1] as f32) as usize);
@@ -712,7 +687,7 @@ mod tests {
             it.picture(&link, &devices, Default::default(), &headset, true, true).unwrap();
         }
         // (Far more often than SteamVR lets go of them: the last one stays.)
-        let shows = Shows::of(&it).unwrap();
+        let shows = Shows::of(&it, &headset).unwrap();
         keep("vr-body-down.png", &shows.pixels, [2 * shows.size[0], shows.size[1]]);
         let (skel, rig) = (it.wearer.skeleton(), it.rig.clone());
         let hips = skel.world_pos(rig.hips);
@@ -736,7 +711,7 @@ mod tests {
         }
         assert!(!up("one.worn-body") && !up("one.worn-mirror") && it.glass.is_none());
         assert!(it.boards.iter().all(|b| b.slots.len() + b.old.len() <= 2 * (FRAMES_KEPT as usize + 2)));
-        println!("{}", it.cost.say(it.thrift.fine(), it.boards.iter().map(Board::bytes).sum()));
+        it.cost.log(it.thrift.fine(), it.boards.iter().map(Board::bytes).sum());
         it.end(&link);
         assert!(!stand_in::controls().overlays().iter().any(|(k, up, _)| k.contains("test.one") && *up));
     }

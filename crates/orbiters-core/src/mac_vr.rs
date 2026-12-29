@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub const VR: &str = "--vr";
 /// The option that says how the picture gets there ([`Link`]). A program whose `status` does not name it knows the cable alone.
 pub const VR_LINK: &str = "--vr-link";
+/// The option with the picture's [`Quality`], for a program that names it.
+pub const VR_QUALITY: &str = "--vr-quality";
 /// What `status` names in `vr_features` when a start takes [`VR_WORDS`].
 pub const WORDS: &str = "words"; // i18n: not shown (a program's word)
 /// The option with the file of what the headset says before the game's first picture, in the person's language (the fork's `docs/PANEL.md`).
@@ -36,6 +38,27 @@ impl Link {
         match self {
             Link::Cable => &[VR],
             Link::Wifi => &[VR, VR_LINK, "wifi"], // i18n: not shown (a program's option)
+        }
+    }
+}
+
+/// How many pixels the headset's picture has. The program's own default is the middle one too, but it is always said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    Smooth,
+    #[default]
+    Balanced,
+    Sharp,
+}
+
+impl Quality {
+    /// The program's word for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Quality::Smooth => "smooth", // i18n: not shown (a program's option)
+            Quality::Balanced => "balanced", // i18n: not shown (a program's option)
+            Quality::Sharp => "sharp", // i18n: not shown (a program's option)
         }
     }
 }
@@ -347,6 +370,8 @@ pub struct MacVr {
     pub offered: bool,
     /// It also does over Wi-Fi ([`VR_LINK`]).
     pub knows_wifi: bool,
+    /// Its picture's quality can be chosen ([`VR_QUALITY`]).
+    pub knows_quality: bool,
     /// Meta's page the headset's app is taken from ([`INVITATION`]), when there is one.
     pub invitation: Option<String>,
     /// That was looked up in this run, or is known from an earlier one: before that the page does not say there is none.
@@ -395,6 +420,11 @@ impl MacVr {
     /// Whether Wi-Fi is a choice here: the program does it, and the headset's app can be got or is on a headset already.
     pub fn offers_wifi(&self) -> bool {
         self.offered && self.knows_wifi && (self.invitation.is_some() || self.status.as_ref().is_some_and(|status| !status.wifi.paired.is_empty()))
+    }
+
+    /// Whether the headset's picture is a choice here.
+    pub fn offers_quality(&self, launch: &crate::vrchat_launch::LaunchSettings) -> bool {
+        self.offered && self.knows_quality && launch.mac_vr
     }
 
     /// Whether the person is asked how to connect before anything else: never chosen where there is a choice, or Wi-Fi chosen where it is none (any more). A start never

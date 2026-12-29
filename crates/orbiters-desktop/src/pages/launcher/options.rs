@@ -21,6 +21,8 @@ pub(crate) struct Open {
     origin: Rect,
     profile: u32,
     drafts: BTreeMap<u32, Draft>,
+    /// The picture in this Mac's headset, once changed here (every profile's).
+    quality: Option<orbiters_core::mac_vr::Quality>,
 }
 
 /// A profile's options being changed, with the text of each typed field as typed (a number half typed stays).
@@ -125,7 +127,7 @@ pub(super) fn button(ui: &mut Ui, cx: &Cx, state: &mut State, left: f32, y: f32)
             Some(_) => {}
             None => {
                 state.options_serial += 1;
-                state.options = Some(Open { serial: state.options_serial, origin: at, profile, drafts: BTreeMap::new() });
+                state.options = Some(Open { serial: state.options_serial, origin: at, profile, drafts: BTreeMap::new(), quality: None });
             }
         }
     }
@@ -141,7 +143,7 @@ pub(super) fn stand_in(state: &mut State, extra: Option<&str>) {
         d.options.extra = extra.to_string();
         drafts.insert(profile, d);
     }
-    state.options = Some(Open { serial: state.options_serial, origin: Rect::from_min_size(pos2(110.0, 560.0), vec2(96.0, 32.0)), profile, drafts });
+    state.options = Some(Open { serial: state.options_serial, origin: Rect::from_min_size(pos2(110.0, 560.0), vec2(96.0, 32.0)), profile, drafts, quality: None });
 }
 
 fn id(serial: u64) -> Id {
@@ -172,6 +174,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         Part::Body => {
             if offered.len() > 1 {
                 profiles(ui, &offered, &mut profile);
+            }
+            if cx.snap.launcher.vr.offers_quality(saved) {
+                group(ui, tr("VR"));
+                let mut quality = open.quality.unwrap_or(saved.mac_vr_quality);
+                if super::mac_vr::quality(ui, "launch-options-mac-vr-quality", &mut quality) {
+                    open.quality = Some(quality);
+                }
             }
             let draft = open.drafts.entry(profile).or_insert_with(|| Draft::of(saved.chosen(profile)));
             body(ui, saved, profile, draft);
@@ -218,6 +227,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         for (p, d) in &open.drafts {
             new.launch.choose(*p, d.options.clone());
         }
+        new.launch.mac_vr_quality = open.quality.unwrap_or(new.launch.mac_vr_quality);
         cx.ctl.save_changes(&cx.snap.settings, &new);
         dialog::close(&ctx, did);
     } else if cancel {

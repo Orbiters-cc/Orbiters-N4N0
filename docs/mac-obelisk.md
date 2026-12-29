@@ -82,6 +82,8 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   A start keeps the way that was chosen: Wi-Fi the engine or the invitation no longer gives is said and asked about (`MacVr::asks_link`), never swapped for the cable or the desktop.
   macOS asks about the local network only once "Pair the headset" or a start over Wi-Fi was pressed. The digits, the invitation's address and a headset's name or id are in no log
   (`PairCode`, `Paired`). Every test runs with `OBELISK_VR_LINK=loopback` and a stand-in engine. Pictures: `--only mac-b1268`.
+  **The headset's picture** (`LaunchSettings::mac_vr_quality`; obelisk-cli 0.1.20 or later, whose `play_options` name `--vr-quality`) is chosen in Settings and in Home's launch options, and
+  goes with every start in VR. An older engine: no choice shows and nothing is said to it.
 - **A game starts on one complete released set of engine files or not at all, and they never change under it** (obelisk-cli
   0.1.11, its `docs/CLI.md`, Keyboard layout): the exact digests of every file (the manifest's `generations`) proven on every path
   that lets a launch go on, and every other file a start needs looked at (there, a file, its size, can be run). One lock for the

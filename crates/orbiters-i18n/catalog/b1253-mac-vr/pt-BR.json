@@ -99,5 +99,13 @@
   "VRChat is loading": "O VRChat está carregando",
   "VRChat is busy. It goes on in a moment": "O VRChat está ocupado. Continua em instantes",
   "VRChat has ended": "O VRChat foi encerrado",
-  "VRChat could not start": "Não foi possível iniciar o VRChat"
+  "VRChat could not start": "Não foi possível iniciar o VRChat",
+  "Picture in the headset": "Imagem no headset",
+  "headset picture\u0004Smooth": "Fluida",
+  "headset picture\u0004Balanced": "Equilibrada",
+  "headset picture\u0004Sharp": "Nítida",
+  "The steadiest, with a softer picture. Applies at the next start.": "A mais estável, com uma imagem mais suave. Vale a partir do próximo início.",
+  "For most worlds. Applies at the next start.": "Para a maioria dos mundos. Vale a partir do próximo início.",
+  "The clearest, for light worlds. Applies at the next start.": "A mais nítida, para mundos leves. Vale a partir do próximo início.",
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR headset Quest Mac imagem qualidade resolução fluida equilibrada nítida"
 }

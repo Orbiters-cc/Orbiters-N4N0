@@ -2224,6 +2224,7 @@ esac
         restarting: Mutex::default(),
         repairing: std::sync::atomic::AtomicBool::new(false),
         vr_link: Default::default(),
+        vr_quality: Default::default(),
         vr_stops: Default::default(),
     }
 }
@@ -2423,6 +2424,36 @@ fn the_headset_has_the_persons_words_from_the_first_second() {
     std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
     eventually(|| machine.play.attached().is_none());
     drop(c);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The picture chosen in Settings goes with a start in the headset, on an engine that names the option alone; a desktop start has none.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_picture_chosen_goes_with_a_start_in_the_headset() {
+    let (root, machine, c) = with_a_headset("vr-quality", true);
+    let asked = || std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with("steam play")).unwrap().to_owned();
+    let mut session = 0;
+    let mut start = |mode| {
+        assert!(matches!(c.launcher_play(Errand::plain(mode, Some(0))), Notice::Sent { .. }));
+        eventually(|| machine.play.newest().is_some_and(|l| l.running));
+        c.launcher_game(machine.as_ref());
+        session += 1;
+        std::fs::write(root.join(format!("stop-5e551011-0000-4000-8000-00000000000{session}")), "").unwrap();
+        eventually(|| machine.play.attached().is_none() && !root.join(format!("stop-5e551011-0000-4000-8000-00000000000{session}")).exists());
+        c.launcher_game(machine.as_ref());
+        asked()
+    };
+    c.update(|s| s.settings.launch.mac_vr_quality = orbiters_core::mac_vr::Quality::Sharp);
+    assert!(!c.view().launcher.vr.knows_quality && !start(LaunchMode::Vr).contains("--vr-quality"), "an older engine");
+    std::fs::write(root.join("options"), r#","play_options":["--no-saved-arguments","--vr","--vr-link","--vr-quality"]"#).unwrap();
+    *machine.host_options.lock().unwrap() = None;
+    c.launcher_game(machine.as_ref());
+    assert!(c.view().launcher.vr.offers_quality(&c.view().settings.launch));
+    let line = start(LaunchMode::Vr);
+    assert!(line.contains(" --vr --vr-quality sharp -- "), "{line}");
+    let line = start(LaunchMode::Desktop);
+    assert!(!line.contains("--vr"), "{line}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

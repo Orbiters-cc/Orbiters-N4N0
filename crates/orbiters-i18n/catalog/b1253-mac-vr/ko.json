@@ -99,5 +99,13 @@
   "VRChat is loading": "VRChat 불러오는 중",
   "VRChat is busy. It goes on in a moment": "VRChat이 작업 중입니다. 잠시 후 계속됩니다",
   "VRChat has ended": "VRChat이 종료되었습니다",
-  "VRChat could not start": "VRChat을 시작하지 못했습니다"
+  "VRChat could not start": "VRChat을 시작하지 못했습니다",
+  "Picture in the headset": "헤드셋 화면",
+  "headset picture\u0004Smooth": "부드럽게",
+  "headset picture\u0004Balanced": "균형",
+  "headset picture\u0004Sharp": "선명하게",
+  "The steadiest, with a softer picture. Applies at the next start.": "가장 안정적이지만 화면이 조금 흐립니다. 다음 시작부터 적용됩니다.",
+  "For most worlds. Applies at the next start.": "대부분의 월드에 적합합니다. 다음 시작부터 적용됩니다.",
+  "The clearest, for light worlds. Applies at the next start.": "가장 선명하며 가벼운 월드에 적합합니다. 다음 시작부터 적용됩니다.",
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR 헤드셋 Quest Mac 화면 화질 해상도 부드럽게 균형 선명하게"
 }

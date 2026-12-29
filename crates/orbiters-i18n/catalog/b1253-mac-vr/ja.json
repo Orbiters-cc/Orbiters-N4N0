@@ -99,5 +99,13 @@
   "VRChat is loading": "VRChatを読み込んでいます",
   "VRChat is busy. It goes on in a moment": "VRChatは処理中です。まもなく再開します",
   "VRChat has ended": "VRChatが終了しました",
-  "VRChat could not start": "VRChatを起動できませんでした"
+  "VRChat could not start": "VRChatを起動できませんでした",
+  "Picture in the headset": "ヘッドセットの映像",
+  "headset picture\u0004Smooth": "なめらか",
+  "headset picture\u0004Balanced": "バランス",
+  "headset picture\u0004Sharp": "くっきり",
+  "The steadiest, with a softer picture. Applies at the next start.": "最も安定しますが、映像は少しぼやけます。次回の起動から適用されます。",
+  "For most worlds. Applies at the next start.": "ほとんどのワールド向け。次回の起動から適用されます。",
+  "The clearest, for light worlds. Applies at the next start.": "最も鮮明。軽いワールド向け。次回の起動から適用されます。",
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR ヘッドセット Quest Mac 映像 画質 解像度 なめらか バランス くっきり"
 }

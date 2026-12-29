@@ -87,7 +87,16 @@ pub struct MacMachine {
     /// Starts in the headset the program refused because something lacks.
     /// How the next start in the headset gets its picture there, as the person chose.
     pub(super) vr_link: Mutex<Link>,
+    pub(super) vr_quality: Mutex<orbiters_core::mac_vr::Quality>,
     pub(super) vr_stops: Mutex<(u64, Option<orbiters_core::mac_vr::VrStop>)>,
+}
+
+/// What the program can do in a headset, now or once its engine is repaired.
+#[derive(Clone, Copy, Default)]
+pub struct VrOffered {
+    pub(super) plays: bool,
+    pub(super) wifi: bool,
+    pub(super) quality: bool,
 }
 
 #[derive(Clone)]
@@ -99,6 +108,8 @@ pub struct EngineStatus {
     pub(super) vr: bool,
     /// Over Wi-Fi too.
     pub(super) vr_link: bool,
+    /// With a quality of its picture there.
+    pub(super) vr_quality: bool,
     /// What it shows in the headset besides the game, by its own names.
     pub(super) vr_features: Vec<String>,
     pub(super) repair: orbiters_core::obelisk::EngineRepair,
@@ -156,6 +167,7 @@ impl MacMachine {
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
             vr_link: Mutex::default(),
+            vr_quality: Mutex::default(),
             vr_stops: Mutex::default(),
         }
     }
@@ -184,6 +196,7 @@ impl MacMachine {
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
             vr_link: Mutex::default(),
+            vr_quality: Mutex::default(),
             vr_stops: Mutex::default(),
         }
     }
@@ -393,6 +406,9 @@ impl MacMachine {
                 return Err(super::super::obelisk_cli::Refused::Failed(tr("What runs VRChat on this Mac cannot reach a headset over Wi-Fi yet.").into()));
             }
             options.extend(link.options());
+            if status.vr_quality {
+                options.extend([orbiters_core::mac_vr::VR_QUALITY, self.vr_quality.locked().word()]);
+            }
             // (An engine that takes none of ours says its own.)
             if status.vr_features.iter().any(|feature| feature == orbiters_core::mac_vr::WORDS) {
                 words = super::super::headset_words::write(&self.tools.with_file_name("headset-words.json"), link); // i18n: not shown (a file)
@@ -409,7 +425,7 @@ impl MacMachine {
         if let Some(status) = said.as_ref().filter(|status| !fresh && status.program == program && status.at.elapsed() < STATUS_FOR) {
             return Ok(status.clone());
         }
-        let super::super::obelisk_cli::Offers { options, vr, vr_link, vr_features, repair } = match super::super::obelisk_cli::host_options(program) {
+        let super::super::obelisk_cli::Offers { options, vr, vr_link, vr_quality, vr_features, repair } = match super::super::obelisk_cli::host_options(program) {
             Ok(answer) => answer,
             // No answer is no news: what the same program said before stands, and it is asked again in a while.
             Err(why) => {
@@ -422,7 +438,7 @@ impl MacMachine {
                 return if fresh { Err(why) } else { Ok(status.clone()) };
             }
         };
-        let status = EngineStatus { program: program.to_path_buf(), at: Instant::now(), options, vr, vr_link, vr_features, repair };
+        let status = EngineStatus { program: program.to_path_buf(), at: Instant::now(), options, vr, vr_link, vr_quality, vr_features, repair };
         *said = Some(status.clone());
         Ok(status)
     }
@@ -433,7 +449,7 @@ impl MacMachine {
         }
         // (Without an answer now, by the last one.)
         let status = self.status(program, true).or_else(|why| self.host_options.locked().clone().filter(|status| status.program == program).ok_or(why)).unwrap_or_else(|_| EngineStatus {
-            program: program.to_path_buf(), at: Instant::now(), options: Vec::new(), vr: false, vr_link: false, vr_features: Vec::new(), repair: Default::default(),
+            program: program.to_path_buf(), at: Instant::now(), options: Vec::new(), vr: false, vr_link: false, vr_quality: false, vr_features: Vec::new(), repair: Default::default(),
         });
         let Some(problem) = status.repair.problem() else { return Ok(status) };
         self.repair(program, Some(problem), repair, stop)
@@ -527,10 +543,14 @@ impl MacMachine {
     }
 
     /// Whether the engine starts VRChat in a headset, or would once repaired (which a start does first), and whether over Wi-Fi too; `None` while it never answered.
-    pub(super) fn vr_offered(&self) -> Option<(bool, bool)> {
+    pub(super) fn vr_offered(&self) -> Option<VrOffered> {
         let status = self.status(&self.program()?, false).ok()?;
         let repaired = |wanted: &str| status.repair.play_options_after_repair.as_ref().is_some_and(|options| options.iter().any(|option| option == wanted));
-        Some((status.vr || repaired(orbiters_core::mac_vr::VR), status.vr_link || repaired(orbiters_core::mac_vr::VR_LINK)))
+        Some(VrOffered {
+            plays: status.vr || repaired(orbiters_core::mac_vr::VR),
+            wifi: status.vr_link || repaired(orbiters_core::mac_vr::VR_LINK),
+            quality: status.vr_quality || repaired(orbiters_core::mac_vr::VR_QUALITY),
+        })
     }
 
     /// A start in the headset came to nothing.

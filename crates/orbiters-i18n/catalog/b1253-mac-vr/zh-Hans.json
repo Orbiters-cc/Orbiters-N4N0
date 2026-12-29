@@ -99,5 +99,13 @@
   "VRChat is loading": "VRChat 正在加载",
   "VRChat is busy. It goes on in a moment": "VRChat 正忙，稍后会继续",
   "VRChat has ended": "VRChat 已结束",
-  "VRChat could not start": "VRChat 无法启动"
+  "VRChat could not start": "VRChat 无法启动",
+  "Picture in the headset": "头显中的画面",
+  "headset picture\u0004Smooth": "流畅",
+  "headset picture\u0004Balanced": "均衡",
+  "headset picture\u0004Sharp": "清晰",
+  "The steadiest, with a softer picture. Applies at the next start.": "最稳定，画面较柔和。下次启动时生效。",
+  "For most worlds. Applies at the next start.": "适合大多数世界。下次启动时生效。",
+  "The clearest, for light worlds. Applies at the next start.": "最清晰，适合轻量世界。下次启动时生效。",
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR 头显 Quest Mac 画面 画质 分辨率 流畅 均衡 清晰"
 }

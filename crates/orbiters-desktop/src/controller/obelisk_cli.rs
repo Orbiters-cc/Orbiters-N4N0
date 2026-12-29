@@ -338,6 +338,8 @@ pub struct Offers {
     /// It plays in a headset ([`orbiters_core::mac_vr::VR`]), and over Wi-Fi too ([`orbiters_core::mac_vr::VR_LINK`]).
     pub vr: bool,
     pub vr_link: bool,
+    /// It takes a quality for the picture there ([`orbiters_core::mac_vr::VR_QUALITY`]).
+    pub vr_quality: bool,
     /// What it shows in the headset besides the game, by its own names.
     pub vr_features: Vec<String>,
     pub repair: obelisk::EngineRepair,
@@ -349,7 +351,7 @@ pub fn host_options(program: &Path) -> Result<Offers, String> {
     run_for(program, &["status"], Duration::from_secs(5), |line| {
         if let Some(Event::Status { play_options, vr_features, repair, .. }) = obelisk::event(line) {
             let names = |wanted: &str| play_options.iter().any(|option| option == wanted);
-            options = Some(Offers { options: obelisk::host_options(&play_options), vr: names(orbiters_core::mac_vr::VR), vr_link: names(orbiters_core::mac_vr::VR_LINK), vr_features, repair });
+            options = Some(Offers { options: obelisk::host_options(&play_options), vr: names(orbiters_core::mac_vr::VR), vr_link: names(orbiters_core::mac_vr::VR_LINK), vr_quality: names(orbiters_core::mac_vr::VR_QUALITY), vr_features, repair });
         }
     })?;
     options.ok_or_else(|| tr("What runs VRChat on this Mac stopped without saying why.").to_string())

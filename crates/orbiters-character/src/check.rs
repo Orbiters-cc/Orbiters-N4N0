@@ -276,7 +276,7 @@ pub struct Felt {
     /// How far a standing foot slides, hip heights.
     pub slides: (f32, f32),
     /// How much the speed of a joint changes from one frame to the next more than in the animation alone, hip heights a second; a
-    /// fingertip's counts half.
+    /// fingertip's counts half, a hand's seven tenths.
     pub jolt: (f32, f32, Option<Part>),
     /// The farthest a joint was from where the animation has it.
     pub far: f32,
@@ -351,9 +351,13 @@ pub fn touched(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, h
             let speed: [Vec<Vec3>; 2] = std::array::from_fn(|i| now[i].iter().zip(&l[i]).map(|(a, b)| (*a - *b) * RATE).collect());
             if let Some(b) = &speeds {
                 for k in 0..own {
-                    // (A fingertip is at the end of everything: it flicks.)
+                    // (A hand is at the end of an arm, and a fingertip at the end of everything: they flick.)
                     let change = |i: usize| speed[i][k].distance(b[i][k]);
-                    let d = (change(0) - change(1)) * if matches!(PARTS[k], Part::IndexTipL | Part::IndexTipR) { 0.5 } else { 1.0 };
+                    let d = (change(0) - change(1)) * match PARTS[k] {
+                        Part::HandL | Part::HandR => 0.7,
+                        Part::IndexTipL | Part::IndexTipR => 0.5,
+                        _ => 1.0,
+                    };
                     if d > felt.jolt.0 {
                         felt.jolt = (d, time, Some(PARTS[k]));
                     }

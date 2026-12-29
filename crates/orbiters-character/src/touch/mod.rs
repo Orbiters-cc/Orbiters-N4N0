@@ -23,7 +23,7 @@ use crate::rig::{Part, Rig};
 use crate::skeleton::Skeleton;
 use glam::{Quat, Vec3};
 use react::{Does, Moment, REACTIONS, Reaction};
-use spring::{Push, Spring};
+use spring::{Heavy, Push, Spring};
 use steps::Steps;
 
 /// What gives way: a place in [`Touch::parts`], how stiff it is and how little it swings.
@@ -95,6 +95,9 @@ pub struct Touch {
     reach: [(Spring<f32>, Spring<Vec3>); 2],
     held: Spring<f32>,
     steps: Steps,
+    /// Shoulders, upper arms, forearms and hands, and whether any is still behind.
+    arms: [[Heavy; 4]; 2],
+    behind: bool,
     /// Thrown off its feet a moment ago: seconds left of that.
     stagger: f32,
     since_grip: f32,
@@ -378,6 +381,7 @@ impl Touch {
         // Hips off to a side of standing feet are lower.
         f.pose.hips.y -= (above(self.lack(f, rig)) - above(before)).max(0.0);
         let quiet = self.grip.is_none()
+            && !self.behind
             && self.next.is_none()
             && self.playing.is_empty()
             && self.pushes.is_empty()
@@ -389,6 +393,32 @@ impl Touch {
             && self.parts.iter().enumerate().all(|(k, p)| p.still(if k == HIPS || k >= HAND { 1e-4 } else { 1e-2 }));
         if quiet {
             self.forget();
+        }
+    }
+
+    /// The arms have weight: however far apart what they are asked for from one frame to the next, they go there. After the frame is
+    /// in the skeleton.
+    pub(crate) fn weigh(&mut self, rig: &Rig, s: &mut Skeleton, dt: f32) {
+        if !self.awake {
+            return;
+        }
+        // (Long arms are as heavy as they are long.)
+        let k = 0.85 / rig.body.arm.max(0.4);
+        self.behind = false;
+        for (joints, bones) in self.arms.iter_mut().zip(rig.arm_bones()) {
+            let mut first = None;
+            for ((joint, bone), most) in joints.iter_mut().zip(bones).zip([40.0, 60.0, 85.0, 130.0]) {
+                let Some(b) = bone else { continue };
+                let (q, off) = joint.follow(s.local_rot[b], most * k, dt);
+                if off > 0.0 {
+                    s.local_rot[b] = q;
+                    first = first.or(Some(b));
+                    self.behind |= off > 1e-3;
+                }
+            }
+            if let Some(b) = first {
+                s.update_from(b);
+            }
         }
     }
 

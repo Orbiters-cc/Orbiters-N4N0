@@ -320,6 +320,13 @@ impl Rig {
         self.head
     }
 
+    /// Of each arm: shoulder, upper arm, forearm, hand.
+    pub(crate) fn arm_bones(&self) -> [[Option<usize>; 4]; 2] {
+        [0, 1].map(|k: usize| {
+            let b = &self.arms[k].b;
+            [b.shoulder, Some(b.upper), Some(b.fore), Some(b.hand)]
+        })
+    }
     /// The bones at the tips of its ears.
     pub(crate) fn ear_tips(&self) -> [Option<usize>; 2] {
         self.ears

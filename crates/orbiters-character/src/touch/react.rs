@@ -745,8 +745,8 @@ fn wipes_its_brow(m: &Moment) -> Does {
     let up = on(t, 0.0, 2.05, 0.42);
     let wipe = Ease::InOut.over(t, 0.6, 1.2);
     let b = m.ctx.body;
-    let goal = hand(m.ctx, a, Space::Head, vec3(s * 0.05, 0.2, 0.2), vec3(-s, 0.25, 0.1), vec3(0.0, 0.25, 1.0), vec3(s, 0.1, 0.4));
-    let goal = Hand { pos: vec3(s * (b.head_side * (1.15 * wipe - 0.35)), b.eyes_up + (b.head_up - b.eyes_up) * 0.45, b.head_front * 0.62 + 0.045 - 0.05 * wipe), ..goal };
+    let goal = hand(m.ctx, a, Space::Head, vec3(s * 0.05, 0.2, 0.2), vec3(-s, 0.1, 0.1), vec3(0.0, 0.25, 1.0), vec3(s, 0.75, 0.15));
+    let goal = Hand { pos: vec3(s * (b.head_side * (1.15 * wipe - 0.35)), b.eyes_up + (b.head_up - b.eyes_up) * 0.7, b.head_front * 0.62 + 0.045 - 0.05 * wipe), ..goal };
     let phew = on(t, 0.9, 1.9, 0.2);
     let face = Face { pucker: 0.55 * phew, jaw: 0.12 * phew, breath: 0.9 * on(t, 0.3, 1.0, 0.3), ..Face::default() }.blink(on(t, 0.35, 1.15, 0.14)).brows(0.55).smile(0.4 * smooth((t - 1.7) / 0.3)).ears(0.0, 0.4 * up, 0.0);
     Does::at(m.you, face).arm(a, up, fingers(0.2), Space::Head, goal).torso(j(4.0 * phew - 3.0 * on(t, 0.2, 0.9, 0.3), 0.0, 0.0)).gaze(j(2.0, 0.0, s * 5.0 * wipe * up))

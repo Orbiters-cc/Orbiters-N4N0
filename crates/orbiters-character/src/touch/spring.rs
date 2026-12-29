@@ -1,5 +1,6 @@
 //! Something with weight on a spring.
 use crate::linear::Linear;
+use glam::{Quat, Vec3};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Spring<T> {
@@ -60,5 +61,80 @@ impl<T: Linear> Push<T> {
         let before = so_far(self.time);
         self.time += dt;
         (before < 1.0).then(|| self.gives.times(so_far(self.time) - before))
+    }
+}
+
+/// A joint with weight: it is where it is wanted for as long as that asks for no sudden change of its speed. Where it does (an arm
+/// wanted on the other side of a shoulder from one frame to the next), it speeds up, goes there and slows down.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Heavy {
+    now: Option<Quat>,
+    /// Radians a second, about its parent's axes: its own and that of where it is wanted.
+    speed: Vec3,
+    wanted: (Quat, Vec3),
+}
+impl Heavy {
+    /// `most`: how fast its speed may change, radians a second each second. Answers where it is and how far that is from `to`.
+    pub fn follow(&mut self, to: Quat, most: f32, dt: f32) -> (Quat, f32) {
+        let Some(now) = self.now else {
+            *self = Self { now: Some(to), speed: Vec3::ZERO, wanted: (to, Vec3::ZERO) };
+            return (to, 0.0);
+        };
+        let way = |a: Quat, b: Quat| {
+            let q = b * a.inverse();
+            (if q.w < 0.0 { -q } else { q }).to_scaled_axis()
+        };
+        let mut e = way(now, to);
+        if dt <= 0.0 {
+            return (now, e.length());
+        }
+        // Half a turn away both ways are as long: it goes on the way it goes.
+        if e.length() > 2.8 && e.dot(self.speed) < 0.0 {
+            e -= e.normalize() * std::f32::consts::TAU;
+        }
+        let most = most * dt;
+        let goes = way(self.wanted.0, to) / dt;
+        self.wanted = (to, self.wanted.1 + (goes - self.wanted.1).clamp_length_max(most * 2.0));
+        let there = e / dt;
+        if (there - self.speed).length() <= most {
+            (self.now, self.speed) = (Some(to), there);
+            return (to, 0.0);
+        }
+        let want = self.wanted.1 + e.normalize_or_zero() * (1.2 * most / dt * e.length()).sqrt();
+        self.speed += (want - self.speed).clamp_length_max(most);
+        let next = (Quat::from_scaled_axis(self.speed * dt) * now).normalize();
+        self.now = Some(next);
+        (next, way(next, to).length())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_heavy_joint_follows_what_is_smooth_and_goes_after_what_jumps() {
+        let (dt, most) = (1.0 / 60.0, 60.0);
+        let mut h = Heavy::default();
+        let to = |t: f32| Quat::from_rotation_x((t * 3.0).sin()) * Quat::from_rotation_y(if t > 1.0 { 2.5 } else { 0.0 });
+        let (mut was, mut speed): (Option<Quat>, Option<Vec3>) = (None, None);
+        for i in 0..180 {
+            let t = i as f32 * dt;
+            let (q, off) = h.follow(to(t), most, dt);
+            if t > 0.1 && t < 0.99 {
+                assert!(off < 1e-4, "{off} behind at {t}");
+            }
+            if t > 1.8 {
+                assert!(q.angle_between(to(t)) < 0.01, "{} off at {t}", q.angle_between(to(t)));
+            }
+            if let Some(w) = was {
+                let v = (q * w.inverse()).to_scaled_axis() / dt;
+                if let Some(s) = speed.filter(|_| t > 0.1) {
+                    assert!((v - s).length() < most * dt * 1.2, "{} at {t}", (v - s).length());
+                }
+                speed = Some(v);
+            }
+            was = Some(q);
+        }
     }
 }

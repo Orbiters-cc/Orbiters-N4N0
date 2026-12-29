@@ -63,7 +63,7 @@ pub struct Still {
     pub high: f32,
 }
 /// Counted up when the animations or the light on them change so that pictures kept of them are no longer right.
-pub const STILLS: u32 = 3;
+pub const STILLS: u32 = 4;
 
 pub struct Act {
     pub id: &'static str,

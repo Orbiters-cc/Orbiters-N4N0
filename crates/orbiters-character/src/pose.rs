@@ -96,7 +96,8 @@ impl Default for Leg {
 }
 
 linear! {
-    /// The tail's rest pose; its PhysBone swings on top of it. All zero is the shape it was modelled in.
+    /// The tail's rest pose; its PhysBone swings on top of it. All zero is the shape it was modelled in, or, where that is a
+    /// rod, the one a tail hangs in. What it does by itself comes on top ([`crate::tail`]).
     /// Ignored by an avatar without a tail.
     pub struct Tail {
         /// Base up +, down -.
@@ -109,6 +110,10 @@ linear! {
         pub sway: f32,
         /// More bend for each of eight parts from base to tip: (up, right).
         pub parts: [[f32; 2]; 8],
+        /// How awake it is by itself ([`crate::tail`]): -1 drowsy, 0 at ease, 1 excited.
+        pub brisk: f32,
+        /// How little it does by itself: 0 all, 1 nothing.
+        pub still: f32,
     }
 }
 impl Default for Tail {

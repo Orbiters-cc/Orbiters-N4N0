@@ -246,6 +246,9 @@ impl Touch {
     pub fn small(&mut self, on: bool) {
         self.small = on;
     }
+    pub(crate) fn is_small(&self) -> bool {
+        self.small
+    }
     /// The next reactions are others.
     pub fn seed(&mut self, seed: u32) {
         self.seed = seed;

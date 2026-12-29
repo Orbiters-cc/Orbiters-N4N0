@@ -295,17 +295,18 @@ fn part_of(v: &mut [f32], share: f32) -> Option<f32> {
 }
 
 /// A corner of a mesh as the scene shows it, and which part of the body holds it.
-struct Corner {
-    at: Vec3,
-    held: u8,
+pub(crate) struct Corner {
+    pub at: Vec3,
+    pub held: u8,
 }
-const FOOT: u8 = 1;
+pub(crate) const FOOT: u8 = 1;
 const HEAD: u8 = 2;
 const TRUNK: u8 = 4;
 /// Anywhere under the head: hair, ears, hats.
 const ON_HEAD: u8 = 8;
 const THIGH: u8 = 16;
 const SHIN: u8 = 32;
+pub(crate) const TOES: u8 = 64;
 
 /// The skeleton with its root at the origin, unturned, its own scale kept; and how high its soles are above that.
 pub(crate) fn upright(c: &Character) -> Skeleton {
@@ -319,12 +320,15 @@ pub(crate) fn upright(c: &Character) -> Skeleton {
     s
 }
 
-fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
+pub(crate) fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
     let trunk: Vec<usize> = b.trunk.iter().map(|t| t.0).collect();
     let mut kind = vec![0u8; s.len()];
     for (i, k) in kind.iter_mut().enumerate() {
         if s.under(i, b.legs[0].foot) || s.under(i, b.legs[1].foot) {
             *k |= FOOT;
+        }
+        if b.legs.iter().filter_map(|l| l.toes).any(|t| s.under(i, t)) {
+            *k |= TOES;
         }
         if i == b.head {
             *k |= HEAD;
@@ -354,7 +358,7 @@ fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
         // A hundred thousand corners say no more than ten thousand.
         let step = (at.len() / 20_000).max(1);
         for v in (0..at.len()).step_by(step) {
-            let (mut p, mut all, mut by) = (Vec3::ZERO, 0.0, [0.0f32; 6]);
+            let (mut p, mut all, mut by) = (Vec3::ZERO, 0.0, [0.0f32; 7]);
             for (j, w) in m.joints[v].iter().zip(m.weights[v]) {
                 if w <= 0.0 {
                     continue;
@@ -439,6 +443,46 @@ pub(crate) fn close_legs(c: &Character, s: &mut Skeleton, b: &Bones) {
             s.rest_rot[i] = s.local_rot[i];
         }
     }
+}
+
+/// How far the surface is from each bone of these tails, most of it, hip heights; and how much of a tail's length has any on it.
+pub(crate) fn thick(c: &Character, s: &Skeleton, tails: &[Vec<usize>], unit: f32) -> Vec<(Vec<f32>, f32)> {
+    let mut of: Vec<Option<(usize, usize)>> = vec![None; s.len()];
+    for (t, tail) in tails.iter().enumerate() {
+        for (k, &b) in tail.iter().enumerate() {
+            of[b] = Some((t, k));
+        }
+    }
+    // Where each bone is along its tail, metres.
+    let had: Vec<Vec<f32>> = tails.iter().map(|t| t.iter().scan((0.0, None), |(sum, last), &b| {
+        let p = s.world_pos(b);
+        *sum += last.replace(p).map_or(0.0, |l: Vec3| l.distance(p));
+        Some(*sum)
+    }).collect()).collect();
+    let mut ends: Vec<Vec<f32>> = vec![vec![]; tails.len()];
+    let mut far: Vec<Vec<Vec<f32>>> = tails.iter().map(|t| vec![vec![]; t.len()]).collect();
+    for m in &c.meshes {
+        let mine: Vec<_> = m.skin_bones.iter().zip(&m.bind_poses).map(|(&b, bind)| of[b].map(|at| (at, s.world[b] * *bind))).collect();
+        if mine.iter().all(Option::is_none) {
+            continue;
+        }
+        for v in (0..m.positions.len()).step_by((m.positions.len() / 20_000).max(1)) {
+            let most = (0..4).max_by(|a, b| m.weights[v][*a].total_cmp(&m.weights[v][*b])).unwrap_or(0);
+            let Some(((t, k), skin)) = mine.get(usize::from(m.joints[v][most])).copied().flatten() else { continue };
+            let p = skin.transform_point3(m.positions[v]);
+            let from = s.world_pos(tails[t][k]);
+            let way = tails[t].get(k + 1).map_or(Vec3::ZERO, |&n| s.world_pos(n) - from);
+            let along = ((p - from).dot(way) / way.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            far[t][k].push(p.distance(from + way * along) / unit);
+            ends[t].push(had[t][k] + way.length() * along);
+        }
+    }
+    let thick = far.into_iter().map(|t| t.into_iter().map(|mut v| part_of(&mut v, 0.7).filter(|r| r.is_finite()).unwrap_or(0.02).clamp(0.01, 0.2)).collect());
+    let seen = ends.iter_mut().zip(&had).map(|(v, had)| match (part_of(v, 0.98), had.last()) {
+        (Some(end), Some(all)) if *all > 1e-5 && end.is_finite() => (end / all).clamp(0.25, 1.0),
+        _ => 1.0,
+    });
+    thick.zip(seen).collect()
 }
 
 /// `palm` is how far the middle of the palm is from the wrist, metres.

@@ -10,9 +10,10 @@ use crate::frame::Frame;
 use crate::gaze::Gaze;
 use crate::mesh::Vertex;
 use crate::physbone::PhysBoneChain;
-use crate::physdata::ColliderSettings;
+use crate::physdata::{ColliderSettings, PhysBoneSettings};
 use crate::rig::{PARTS, Part, Rig, Shaped};
 use crate::skeleton::Skeleton;
+use crate::tail::Living;
 use crate::touch::{self, Hit, Touch};
 use glam::{Mat4, Quat, Vec3};
 use std::collections::VecDeque;
@@ -34,6 +35,11 @@ pub struct Player {
     pub rig: Arc<Rig>,
     pub skel: Skeleton,
     chains: Vec<PhysBoneChain>,
+    /// Which of them are a tail's, and whether each works round the pose it is in on the avatar itself. The last ones of `chains`
+    /// may be ours: a tail without PhysBones swings too.
+    tails: Vec<(usize, bool)>,
+    own: usize,
+    tail: Living,
     /// Every mesh's bones one after another, with their bind poses.
     binds: Vec<(usize, Mat4)>,
     act: &'static Act,
@@ -62,7 +68,8 @@ impl Player {
     /// `binds` are [`crate::mesh::Model`]'s.
     pub fn new(c: &Character, rig: Arc<Rig>, skel: Skeleton, binds: Vec<(usize, Mat4)>, act: &'static Act) -> Self {
         let colliders: Arc<[ColliderSettings]> = c.colliders.clone().into();
-        let chains = c
+        let is_tail = |p: &PhysBoneSettings| rig.tails.iter().any(|t| skel.under(p.root, t[0]) || skel.under(t[0], p.root));
+        let mut chains: Vec<_> = c
             .phys_bones
             .iter()
             .filter(|p| p.enabled)
@@ -76,9 +83,20 @@ impl Player {
                 PhysBoneChain::new(p, colliders.clone(), &skel)
             })
             .collect();
+        let own = chains.len();
+        // One nothing moves would follow like a board.
+        for t in rig.tails.iter().filter(|t| t.len() > 1 && !chains.iter().any(|c| c.moves(t[t.len() / 2]))).collect::<Vec<_>>() {
+            chains.push(PhysBoneChain::new(crate::tail::swings(t[0]), colliders.clone(), &skel));
+        }
+        // What we bend in a tail is what it swings round here, also where VRChat would swing it round the shape it was modelled in.
+        let mut tails = vec![];
+        for (i, c) in chains.iter_mut().enumerate().filter(|(_, c)| is_tail(&c.settings)) {
+            tails.push((i, c.settings.is_animated));
+            c.settings.is_animated = true;
+        }
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
+        Self { rig, skel, chains, tails, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
     }
 
     /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
@@ -91,6 +109,9 @@ impl Player {
         Self {
             rig: self.rig.clone(),
             chains,
+            tails: self.tails.clone(),
+            own: self.own,
+            tail: Living::default(),
             binds: self.binds.clone(),
             act: self.act,
             time: 0.0,
@@ -144,6 +165,12 @@ impl Player {
     pub fn into_parts(self) -> (Arc<Rig>, Skeleton, Vec<PhysBoneChain>, Vec<(usize, Mat4)>) {
         let skel = self.ctx.rest().clone();
         let mut chains = self.chains;
+        // The scene's own, as the scene has them.
+        for (i, animated) in self.tails {
+            chains[i].settings.is_animated = animated;
+            chains[i].meet_nothing();
+        }
+        chains.truncate(self.own);
         chains.iter_mut().for_each(|c| c.reset(&skel));
         (self.rig, skel, chains, self.binds)
     }
@@ -169,6 +196,7 @@ impl Player {
         self.started = false;
         self.gaze.forget();
         self.touch.forget();
+        self.tail.forget();
         self.ctx.chase = Chase::default();
         self.ctx.hangs = None;
         self.ctx.burst = None;
@@ -250,6 +278,11 @@ impl Player {
         stares(&mut self.frame, &self.ctx, stare);
         self.touch.without(&self.rig, &self.skel, &self.gaze, &self.frame, dt);
         self.touch.step(&mut self.frame, &self.ctx, &self.rig, &self.skel, &mut self.chains, dt);
+        if !self.tails.is_empty() {
+            let pulled = self.touch.shown();
+            let held = f32::from(pulled.pulls && pulled.spot == Some(touch::Spot::Tail));
+            self.tail.step(&mut self.frame, held, self.touch.is_small(), dt);
+        }
         let gaze = &mut self.gaze;
         self.shaped = self.rig.apply_with(&mut self.skel, &self.frame, |want| gaze.step(want, dt));
         self.touch.weigh(&self.rig, &mut self.skel, dt);
@@ -365,6 +398,14 @@ impl Player {
     }
 
     fn step(&mut self, dt: f32) {
+        let (rig, rest) = (&self.rig, self.ctx.rest());
+        // (Without a tail none of this is worked out.)
+        let body = if self.tails.is_empty() { Default::default() } else { crate::tail::body(&rig.body, rig.unit, |p| rig.part(&self.skel, p).0) };
+        // (Under the stage's ground while it is let down there itself.)
+        let ground = self.frame.root.pos.y.min(0.0) * rig.unit;
+        for (i, _) in &self.tails {
+            self.chains[*i].meet(rig.unit, ground, self.frame.tail_meets, body, |b| rig.thick_at(rest, b).unwrap_or(0.02));
+        }
         for c in &mut self.chains {
             c.step(&mut self.skel, dt);
         }

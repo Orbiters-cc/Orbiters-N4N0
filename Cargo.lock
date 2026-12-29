@@ -5582,6 +5582,7 @@ dependencies = [
  "orbiters-contracts",
  "orbiters-core",
  "orbiters-device-reconstruct",
+ "orbiters-fireworks",
  "orbiters-home",
  "orbiters-i18n",
  "orbiters-link",

@@ -7,6 +7,7 @@
 //! [`Engine`] has what all of them share, [`Show`] is one of them ready to be drawn, [`Targets`] the pictures it is drawn in.
 mod pipes;
 mod shapes;
+pub mod shown;
 mod variant;
 
 pub use pipes::{Engine, Onto, Ready, Show, PER_METRE};

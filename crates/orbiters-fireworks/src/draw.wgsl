@@ -246,11 +246,19 @@ fn under_a_tile(p: vec3f) -> bool {
   }
   return false;
 }
+/// What a tile shows there, and how much of it there is: one of a menu that has its own shape (`look` 1) comes with its light already
+/// lessened by that, in the screen's own values.
+fn shows(tile: Tile, uv: vec2f) -> vec4f {
+  let p = textureSampleLevel(PICTURE, SMOOTH, uv, 0.0);
+  if (tile.look < 0.5) { return vec4f(p.rgb, 1.0); }
+  return vec4f(p.rgb / pow(max(p.a, 0.05), 2.2), p.a);
+}
 @fragment fn fs_tile(v: TileOut) -> @location(0) vec4f {
   T = S.t;
   let tile = TILES[v.n];
   let fine = max(fwidth(v.q.x), 1e-5);
-  let picture = back(textureSampleLevel(PICTURE, SMOOTH, v.uv, 0.0).rgb);
+  let there = shows(tile, v.uv);
+  let picture = back(there.rgb);
   let light = lit(v.world) * 0.5;
   if (v.n >= orbs()) {
     // A sheet: it falls apart into small squares, from below.
@@ -258,8 +266,10 @@ fn under_a_tile(p: vec3f) -> bool {
     let cell = hash2(floor(v.q / M * 190.0) + 3.0);
     let gone = ramp(0.03, 0.42, T);
     let left = step(gone * 1.25, cell * 0.8 + 0.25 * (v.q.y / tile.high * 0.5 + 0.5) + 0.02);
-    let on = ramp(fine, -fine, d) * left * (1.0 - ramp(0.3, 0.5, T));
-    let c = select(picture, vec3f(0.0035, 0.004, 0.005), under_a_tile(v.world));
+    let under = under_a_tile(v.world);
+    // (What has its own shape may have nothing round its tiles: nothing is under them either.)
+    let on = ramp(fine, -fine, d) * left * (1.0 - ramp(0.3, 0.5, T)) * there.a * f32(tile.look < 0.5 || !under);
+    let c = select(picture, vec3f(0.0035, 0.004, 0.005), under);
     return vec4f((c * (1.0 + light) + light * 0.02 + vec3f(0.3, 0.45, 0.6) * hump(0.0, 0.1, 0.1, 0.25, gone * 1.25 - cell * 0.8) * 0.6 * gone) * on, on);
   }
   let o = orb(v.n);
@@ -281,7 +291,7 @@ fn under_a_tile(p: vec3f) -> bool {
     d = mix(d, ball_ * min(tile.wide, tile.high), x);
     rim = ramp(0.006 * M, 0.0, abs(d)) * x;
   }
-  let on = ramp(fine, -fine, d) * left * (1.0 - ramp(0.8, 1.0, x));
+  let on = ramp(fine, -fine, d) * left * (1.0 - ramp(0.8, 1.0, x)) * mix(there.a, 1.0, ramp(0.0, 0.3, x));
   let hot = mix(o.color, vec3f(1.0), 0.45);
   let c = mix(picture * (1.0 + light) + light * 0.02, hot * (1.0 + 4.0 * x), ramp(0.1, 0.75, x)) + hot * rim * 5.0 * ramp(0.0, 0.1, x);
   let glow_ = exp(-max(d, 0.0) / M * 260.0) * x * (1.0 - ramp(0.85, 1.0, x)) * 0.8 * (1.0 - on) * f32(MORPH != 1);

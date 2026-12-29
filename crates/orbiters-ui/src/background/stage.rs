@@ -2,7 +2,7 @@
 //! Settings, Appearance through it (`orbiters-desktop`'s `appearance::Wallpaper`), and the setup lays Orbiters - N4N0's own
 //! ([`crate::own_look`]) through it, so that both move, rest and stand still alike.
 
-use super::{paint, tidy, Backdrop, Laid, Scene, Time, Touching};
+use super::{paint, tidy, Backdrop, Fire, Laid, Scene, Time, Touching};
 use crate::{anim, theme};
 use egui::{Id, Painter, Rect};
 
@@ -125,6 +125,11 @@ impl Stage {
     /// Paints `wanted` under `veil` over `rect` (the whole window, over its glow). Says whether it moves now; asks for the frames
     /// it needs, at its own rate while it moves and none at rest.
     pub fn paint(&mut self, painter: &Painter, rect: Rect, wanted: Backdrop, veil: f32, motion: Motion) -> bool {
+        self.paint_under(painter, rect, wanted, veil, motion, None)
+    }
+
+    /// [`Stage::paint`], with fireworks that go through `wanted`'s finish ([`super::goes_through`]).
+    pub fn paint_under(&mut self, painter: &Painter, rect: Rect, wanted: Backdrop, veil: f32, motion: Motion, fire: Option<Fire>) -> bool {
         let ctx = painter.ctx();
         let now = anim::time(ctx);
         let dt = self.last.map_or(0.0, |l| (now - l).clamp(0.0, 0.1));
@@ -176,7 +181,7 @@ impl Stage {
         if fade >= 1.0 {
             self.leaving = None;
         }
-        let laid = Laid { fade: anim::ease::out_cubic(fade), veil, ..Laid::PAGE };
+        let laid = Laid { fade: anim::ease::out_cubic(fade), veil, fire, ..Laid::PAGE };
         paint(painter, shown.id, rect, &wanted, time(shown), laid);
         if wanted.scene == Scene::None && self.leaving.is_none() {
             tidy(painter, rect);

@@ -332,6 +332,8 @@ pub struct Wallpaper {
     touching: background::Touching,
     /// The GPU refused the finish of the person's own picture: it shows as it is.
     unfinished: bool,
+    /// New Year's Day: the fireworks over it.
+    night: background::Night,
 }
 
 /// A picture or a video of the person's own, read on a thread of its own, then on the screen ([`crate::wallpaper_picture`]):
@@ -420,17 +422,38 @@ impl Wallpaper {
         Some(background::under_filtered(p.peak, filter, opacity, &tokens))
     }
 
-    /// [`Wallpaper::paint_as`] for the settings, then the person's own picture over it when that is the one chosen.
+    /// The background the settings ask for, then the person's own picture over it when that is the one chosen.
     pub fn paint(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion) -> bool {
+        self.paint_with(painter, rect, a, motion, false)
+    }
+
+    /// [`Wallpaper::paint`], with fireworks over it when there are to be any: through its finish, where it has one.
+    pub fn paint_with(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion, fireworks: bool) -> bool {
         // A background the GPU refused is left out (the page shows without it, never a black frame): said once, by its id.
         for scene in background::take_refused() {
             self.unfinished |= scene == Scene::Media.id();
             log_warn!("background left out, the GPU refused it: {scene}", scene = orbiters_core::app_log::Word(scene));
         }
-        let (wanted, veil, _) = self.wanted(a);
-        let running = self.paint_as(painter, rect, wanted, veil, motion);
-        self.paint_picture(painter, rect, a, motion);
+        let (wanted, veil, ground) = self.wanted(a);
+        let own = self.picture_under(a).map(|(_, ground)| (self.own(a), ground));
+        let (under, ground) = own.unwrap_or((wanted, ground));
+        let all = if fireworks { orbiters_fireworks::shown::backgrounds() } else { &[] };
+        // (A system that asks for less motion has none, whatever the background is.)
+        let motion_here = Motion { reduced: motion.reduced || (fireworks && background::system_reduces_motion()), ..motion };
+        let fire = self.night.step(painter.ctx(), all, fireworks, motion_here, &under, background::brightness(ground));
+        let through = fire.filter(|_| background::goes_through(&under));
+        let running = self.stage.paint_under(painter, rect, wanted, veil, motion, through.filter(|_| own.is_none()));
+        self.paint_picture(painter, rect, a, motion, through.filter(|_| own.is_some()));
+        if let Some(fire) = fire.filter(|_| through.is_none()) {
+            background::paint_fire(painter, egui::Id::unique("orbiters-wallpaper-fireworks"), rect, &fire);
+        }
         running
+    }
+
+    /// The person's own picture as a background that fireworks rise over.
+    fn own(&self, a: &AppearanceSettings) -> Backdrop {
+        let page = theme::ink_950();
+        Backdrop { scene: Scene::Media, colors: [page; 3], primary: page, finish: if self.unfinished { Finish::default() } else { finish(a) } }
     }
 
     /// Gives the person's own picture back: Optimized draws none. Never for a window merely hidden, or left while VRChat runs (batch 1235:
@@ -451,7 +474,7 @@ impl Wallpaper {
 
     /// The person's own picture: read when it is chosen, over the page "cover" under the website's wash and the veil that keeps
     /// words readable, coming and going as the scenes do; given back once it is gone.
-    fn paint_picture(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion) {
+    fn paint_picture(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion, fire: Option<background::Fire>) {
         let ctx = painter.ctx().clone();
         let wanted = a.shown_picture();
         let custom = a.custom.bounded();
@@ -545,12 +568,14 @@ impl Wallpaper {
             }
             // (It falls from where a pane is wet already.)
             let time = if motion.still() { background::Time::STILL } else { background::Time { hand, ..background::Time::moved(8.0 + p.rained) } };
-            background::paint_media(painter, egui::Id::unique("orbiters-wallpaper-finish"), rect, media, finish, time, background::Laid { fade: k, ..background::Laid::PAGE });
+            background::paint_media(painter, egui::Id::unique("orbiters-wallpaper-finish"), rect, media, finish, time, background::Laid { fade: k, veil: if fire.is_some() { veil } else { 0.0 }, tinted: if fire.is_some() { (filter, opacity) } else { (filter, 0.0) }, fire, ..background::Laid::PAGE });
         }
-        if opacity > 0.002 {
+        // (With fireworks in the picture, the filter and the veil are in it too, under them.)
+        let inside = fire.is_some() && finished.is_some_and(drawn);
+        if opacity > 0.002 && !inside {
             painter.rect_filled(rect, 0.0, theme::alpha(filter, opacity * k));
         }
-        if veil * k > 0.002 {
+        if veil * k > 0.002 && !inside {
             painter.rect_filled(rect, 0.0, theme::black(veil * k));
         }
         if p.shown < 1.0 && motion.focused {
@@ -559,6 +584,7 @@ impl Wallpaper {
     }
 
     /// Paints it over `rect` (the whole window, over its glow). Says whether it moves now.
+    #[cfg(test)]
     fn paint_as(&mut self, painter: &Painter, rect: Rect, wanted: Backdrop, veil: f32, motion: Motion) -> bool {
         self.stage.paint(painter, rect, wanted, veil, motion)
     }

@@ -16,6 +16,7 @@ use orbiters_character::rig::Rig;
 use orbiters_character::stage::worn::{Look, Stance, Worn};
 use orbiters_character::stage::{Pipes, Stage};
 use orbiters_character::wear::{Calibration, HandInput, How, Input, Pose, Seen, Wearer};
+use orbiters_core::app_log::{fault, fault_of};
 use orbiters_core::locks::*;
 use orbiters_openvr::{self as vr, overlay_flag, OverlayHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,7 +99,10 @@ struct Shared {
     drop: Arc<AtomicBool>,
 }
 
-type Load = Box<dyn FnOnce(Arc<AtomicBool>) -> Result<(Arc<Character>, Vec<bool>), String> + Send>;
+const GONE: &str = "SteamVR is gone"; // i18n: not shown (the log)
+const OVERLAY_ERROR: &str = "SteamVR overlay error"; // i18n: not shown (the log)
+
+type Load = Box<dyn FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send>;
 
 pub struct Start {
     pub overlays: vr::OverlaySource,
@@ -121,7 +125,12 @@ impl Drawn {
         let to = shared.clone();
         let thread = std::thread::Builder::new().name("worn-avatar".into()).spawn(move || {
             if let Err(e) = run(s, &to) {
-                log_warn!("the avatar in the headset: {e}", e = format!("{e:#}"));
+                // (Someone else's avatar is worn, as often: nothing went wrong.)
+                if fault_of(&e).is_some_and(|f| f.what == crate::home_character::NOWHERE) {
+                    log_info!("the avatar in the headset: {e}", e = e);
+                } else {
+                    log_warn!("the avatar in the headset: {e}", e = e);
+                }
             }
             to.told.locked().stands = false;
         });
@@ -202,7 +211,7 @@ struct Board {
 
 impl Board {
     fn new(overlay: &vr::Overlay, key: &str, name: &str, order: u32) -> anyhow::Result<Self> {
-        let handle = overlay.create(key, name).map_err(|c| anyhow!("SteamVR overlay error {c}"))?; // i18n: not shown (the log)
+        let handle = overlay.create(key, name).map_err(|c| fault(OVERLAY_ERROR, Some(c as i64), OVERLAY_ERROR))?; // i18n: not shown (the log)
         let _ = overlay.set_flag(handle, overlay_flag::SIDE_BY_SIDE_PARALLEL, true);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, order);
@@ -427,14 +436,14 @@ impl Running {
         let began = Instant::now();
         let gone = || shared.drop.load(Ordering::Relaxed) || shared.ask.locked().end;
         // (The projects' reader has its own word for stopping.)
-        let (character, hidden) = load(shared.drop.clone()).map_err(|e| anyhow!(e))?;
+        let (character, hidden) = load(shared.drop.clone())?;
         if gone() {
             return Ok(None);
         }
         let read = began.elapsed();
         let (adapter, device, queue) = render::device(luid)?;
         let bare = held(&adapter);
-        let luid = render::adapter_luid(&adapter).context("the headset's adapter")?; // i18n: not shown (the log)
+        let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
         let Some((stage, player)) = Stage::new(&device, &queue, Arc::new(Pipes::new(&device)), &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
         drop(character);
         let (rig, skel, chains, binds) = player.into_parts();
@@ -444,7 +453,7 @@ impl Running {
         worn.ready(&device, false);
         worn.ready(&device, true);
         let (render, overlay_side) = (RenderSide::new(&device)?, OverlaySide::new(luid)?);
-        let made = |name: &str, order| s.overlays.with(|o| Board::new(o, &format!("{key}.worn-{name}"), "Orbiters", order)).context("SteamVR is gone")?; // i18n: not shown (the log)
+        let made = |name: &str, order| s.overlays.with(|o| Board::new(o, &format!("{key}.worn-{name}"), "Orbiters", order)).ok_or_else(|| fault(GONE, None, GONE))?; // i18n: not shown (the log)
         let boards = [made("body", BODY_ORDER)?, made("mirror", MIRROR_ORDER)?];
         let mb = |bytes: u64| bytes >> 20;
         log_info!(
@@ -561,7 +570,7 @@ impl Running {
         let since = s.poses.time_since_vsync().unwrap_or(0.0);
         let ahead = prediction(self.ready, 0.0, headset.hz, since, headset.photons, 0.0);
         if !s.poses.poses_at(ahead, &mut self.poses) {
-            anyhow::bail!("SteamVR is gone"); // i18n: not shown (the log)
+            return Err(fault(GONE, None, GONE));
         }
         seen::places(devices, &self.poses, &mut self.seen);
         let Some(head) = self.seen.iter().find(|s| s.what == orbiters_character::wear::What::Head).and_then(|s| s.pose) else {
@@ -643,9 +652,9 @@ impl Running {
             Ok(())
         });
         match shown {
-            None => anyhow::bail!("SteamVR is gone"), // i18n: not shown (the log)
+            None => return Err(fault(GONE, None, GONE)),
             Some(Ok(())) => {}
-            Some(Err(code)) => anyhow::bail!("SteamVR overlay error {code}"), // i18n: not shown (the log)
+            Some(Err(code)) => return Err(fault(OVERLAY_ERROR, Some(code as i64), OVERLAY_ERROR)),
         }
         self.fade(s);
         self.ready += (all - self.ready) * 0.1;

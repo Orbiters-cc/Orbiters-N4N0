@@ -24,6 +24,7 @@ use crate::state::Snapshot;
 use choice::Choice;
 use orbiters_character::format::Character;
 use orbiters_character::ANIMATIONS;
+use orbiters_core::app_log::fault;
 use orbiters_core::settings::HomeSettings;
 use orbiters_projects::character::{self, packed::Folders, Source, Wearing};
 use orbiters_character::parts::Is;
@@ -342,9 +343,12 @@ impl Reader {
     }
 }
 
+/// What [`for_vr`] says of an avatar that is nobody's of this computer's projects.
+pub const NOWHERE: &str = "no project of this computer has it"; // i18n: not shown (the log)
+
 /// Reads the avatar worn for the headset (`overlay::worn`): what would stand on Home, whatever Home's own switch says, and which of its
 /// meshes are off. For a worker of the caller's; a word of why when there is nothing to wear.
-pub fn for_vr(snap: &Snapshot, avatar: &str) -> impl FnOnce(Arc<AtomicBool>) -> Result<(Arc<Character>, Vec<bool>), String> + Send + 'static {
+pub fn for_vr(snap: &Snapshot, avatar: &str) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
     let (heard, avatar, user) = (elsewhere::heard(snap, avatar), avatar.to_string(), wearer(snap));
     move |cancel| {
         if let Some(c) = from_file() {
@@ -360,8 +364,8 @@ pub fn for_vr(snap: &Snapshot, avatar: &str) -> impl FnOnce(Arc<AtomicBool>) -> 
                 let hidden = d.choice.hidden(&d.parts);
                 Ok((d.character, hidden))
             }
-            Found::Failed(why) => Err(why),
-            Found::Nowhere | Found::Same | Found::First(..) => Err("no project of this computer has it".into()), // i18n: not shown (the log)
+            Found::Failed(why) => Err(fault("it could not be read", None, why)), // i18n: not shown (the log)
+            Found::Nowhere | Found::Same | Found::First(..) => Err(fault(NOWHERE, None, NOWHERE)),
         }
     }
 }

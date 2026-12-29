@@ -227,7 +227,7 @@ fn a_moving_background_moves_behind_the_glass() {
     let textures = gpu.textures().clone();
     let mut at = |moved: f64| {
         let scene = background::Backdrop::of(Scene::GradientWaves);
-        let page = move |p: &Painter| background::paint(p, Id::unique("glass-test-scene"), p.clip_rect(), &scene, Time::moved(moved), Laid { fade: 1.0, veil: 0.0, picture: false, size: None, radius: 0.0, fire: None });
+        let page = move |p: &Painter| background::paint(p, Id::unique("glass-test-scene"), p.clip_rect(), &scene, Time::moved(moved), Laid::PAGE);
         // (Taken up every other frame at most.)
         frame(&mut gpu, &ctx, SIZE, Some((middle(SIZE), 1.0)), false, &page);
         frame(&mut gpu, &ctx, SIZE, Some((middle(SIZE), 1.0)), false, &page);

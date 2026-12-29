@@ -16,6 +16,8 @@ struct Over {
   // picture is one of characters (`finish_cells.wgsl`: the ink, and which one); 1 when
   // there may be fireworks in it (how far it is faded in then).
   fit: vec4f,
+  // A colour over it, and how much of that (what somebody chose over their own picture).
+  tinted: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: Over;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -49,6 +51,15 @@ fn present(fire: f32) -> f32 {
 // The page's wash, a quarter at the top to three quarters at the bottom; half of it over fireworks.
 fn wash(col: vec3f, y: f32, fire: f32) -> vec3f {
   return mix(col, u.page.rgb, mix(0.25, 0.75, y) * (1.0 - 0.5 * fire));
+}
+
+// What lies over it all, the colour somebody chose over their own picture and then the veil: less of both over fireworks.
+fn covered(c: vec4f, fire: f32) -> vec4f {
+  let spared = 1.0 - 0.6 * fire;
+  let tint = u.tinted.w * spared;
+  let veil = u.frame.w * spared;
+  let out = vec4f(mix(c.rgb, u.tinted.rgb, tint), c.a + tint * (1.0 - c.a));
+  return vec4f(out.rgb * (1.0 - veil), out.a + veil * (1.0 - out.a));
 }
 
 fn srgb_to_linear(c: vec3f) -> vec3f {
@@ -100,8 +111,7 @@ fn fs_main(in: Full) -> @location(0) vec4f {
   }
   let k = present(fire);
   // The veil lies over the group and what is behind it, as one layer of black.
-  var out = vec4f(col * k, k);
-  out = vec4f(out.rgb * (1.0 - u.frame.w), out.a + u.frame.w * (1.0 - out.a));
+  var out = covered(vec4f(col * k, k), fire);
   // Rounded corners (a picture of it in a card).
   let r = u.page.w;
   if (r > 0.5) {
@@ -141,7 +151,7 @@ fn fs_opaque(in: Full) -> @location(0) vec4f {
   }
   col = wash(col, uv.y, fire);
   let k = present(fire);
-  var rgb = (col * k + u.page.rgb * (1.0 - k)) * (1.0 - u.frame.w);
+  var rgb = covered(vec4f(col * k + u.page.rgb * (1.0 - k), 1.0), fire).rgb;
   if (u.extra.x > 0.5) {
     rgb = srgb_to_linear(rgb);
   }
@@ -183,8 +193,7 @@ fn fs_written(in: Full) -> @location(0) vec4f {
   let uv = vec2f(in.uv.x, 1.0 - in.uv.y);
   let col = washed(uv);
   let k = present(col.a);
-  var out = vec4f(col.rgb * k, k);
-  out = vec4f(out.rgb * (1.0 - u.frame.w), out.a + u.frame.w * (1.0 - out.a));
+  var out = covered(vec4f(col.rgb * k, k), col.a);
   if (u.extra.x > 0.5) {
     out = vec4f(srgb_to_linear(out.rgb / max(out.a, 1e-4)) * out.a, out.a);
   }
@@ -196,7 +205,7 @@ fn fs_written_opaque(in: Full) -> @location(0) vec4f {
   let uv = vec2f(in.uv.x, 1.0 - in.uv.y);
   let w = washed(uv);
   let k = present(w.a);
-  var rgb = (w.rgb * k + u.page.rgb * (1.0 - k)) * (1.0 - u.frame.w);
+  var rgb = covered(vec4f(w.rgb * k + u.page.rgb * (1.0 - k), 1.0), w.a).rgb;
   if (u.extra.x > 0.5) {
     rgb = srgb_to_linear(rgb);
   }

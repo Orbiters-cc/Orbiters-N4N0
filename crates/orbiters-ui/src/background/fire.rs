@@ -104,7 +104,8 @@ fn own_colors(backdrop: &Backdrop, accent: Color32) -> [Color32; 3] {
 
 /// Whether the fireworks go through what is done to `backdrop`'s picture, rather than onto the window.
 pub fn goes_through(backdrop: &Backdrop) -> bool {
-    backdrop.finish.changes() || backdrop.scene == Scene::RainOnGlass
+    // (Orbiters' glow has no picture: a finish changes nothing of it.)
+    backdrop.scene != Scene::None && (backdrop.finish.changes() || backdrop.scene == Scene::RainOnGlass)
 }
 
 /// When fireworks rise over a window's background, and which.

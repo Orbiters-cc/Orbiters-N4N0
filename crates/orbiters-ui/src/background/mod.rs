@@ -395,6 +395,8 @@ pub struct Laid {
     pub fade: f32,
     /// [`Backdrop::veil`], or none.
     pub veil: f32,
+    /// A colour over it, under the veil, and how much of that.
+    pub tinted: (Color32, f32),
     /// A picture of it alone: at full opacity, without the wash (the picker's tiles).
     pub picture: bool,
     /// The scene's size in points when it is not where it is painted (a picture of a page-sized one, made smaller).
@@ -406,7 +408,7 @@ pub struct Laid {
 }
 
 impl Laid {
-    pub const PAGE: Laid = Laid { fade: 1.0, veil: 0.0, picture: false, size: None, radius: 0.0, fire: None };
+    pub const PAGE: Laid = Laid { fade: 1.0, veil: 0.0, tinted: (Color32::BLACK, 0.0), picture: false, size: None, radius: 0.0, fire: None };
 }
 
 impl Scene {
@@ -463,6 +465,7 @@ fn lay(painter: &Painter, id: Id, rect: Rect, backdrop: &Backdrop, media: Option
         c: of(c),
         page: { let [r, g, b, _] = of(crate::theme::ink_950()); [r, g, b, laid.radius] },
         fit: [1.0, 1.0, 0.0, 0.0],
+        tinted: { let [r, g, b, _] = of(laid.tinted.0); [r, g, b, laid.tinted.1.clamp(0.0, 1.0) * laid.fade] },
     };
     let size = laid.size.unwrap_or(rect.size());
     if let Some(g) = scenes::finish::grid(backdrop.finish, [size.x, size.y], ctx.pixels_per_point()) {
@@ -552,6 +555,7 @@ struct Over {
     c: [f32; 4],
     page: [f32; 4],
     fit: [f32; 4],
+    tinted: [f32; 4],
 }
 
 /// GPU objects of the backgrounds, kept in egui-wgpu's callback resources: pipelines made the first time a scene shows,

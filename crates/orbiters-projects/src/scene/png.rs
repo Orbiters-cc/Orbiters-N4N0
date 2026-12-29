@@ -33,12 +33,12 @@ fn read_in_parts(file: &[u8], limits: &Limits, threads: usize, part: usize, size
     let size = png.line() * png.height as usize;
     let parts = threads.min(png.stream.len() / part.max(1)).max(1);
     let raw = {
-        let _t = takes("        inflated");
+        let _t = takes("        inflated"); // i18n: not shown (a measurement)
         // (Where a cut was none after all, which is one in millions: from end to end.)
         inflate(&png.stream, size, limits, parts).or_else(|| inflate(&png.stream, size, limits, (parts > 1).then_some(1)?))?
     };
     limits.check("").ok()?;
-    let _t = takes("        its lines");
+    let _t = takes("        its lines"); // i18n: not shown (a measurement)
     let times = if sizes { texture::halves(png.width, png.height) } else { None };
     lines(&raw, &png, times, threads, limits, alone)
 }

@@ -23,7 +23,7 @@ pub fn encode(rgba: &image::RgbaImage, quality: u8) -> Result<Vec<u8>> {
     }
     let rgb: Vec<u8> = rgba.pixels().flat_map(|p| [p[0], p[1], p[2]]).collect();
     let mut bytes = vec![];
-    JpegEncoder::new_with_quality(&mut bytes, quality).encode(&rgb, w, h, Rgb8).context("a JPEG")?;
+    JpegEncoder::new_with_quality(&mut bytes, quality).encode(&rgb, w, h, Rgb8).context("a JPEG")?; // i18n: not shown (the log)
     Ok(bytes)
 }
 

@@ -16,8 +16,13 @@
 //!   theme or brightness) with what they look like. 4 or more of the 7 at 0.5 or better: on 18 frames of it at 10 window
 //!   sizes and 4 pages, 5 to 7; on every other frame 0. On a Mac by their outlines too: a bright sign behind the row leaves those.
 //!
+//! **To stay, the Quick Menu needs less than to open** (2026-12-29): its row lets the world through, and over a bright world the icons' shades come and go from one
+//! frame to the next, so any two good frames opened the panels and three bad ones took them away at once, for good. Once open its icons are looked for in each
+//! colour too, by shades or outlines ([`icons_left`]): 6 or 7 on every real frame of it, 0 or 1 on every frame without it.
+//!
 //! Once open, looks without it close the panels: two frames in a row just after Esc or R, else three looks in a row, about 180 ms, as a
-//! sub-page's slide lasts that long. And it takes two frames in a row to open: a frame caught mid-animation opens nothing. When frames stop coming (a hitch, a loading screen) nothing can be said, and the
+//! sub-page's slide lasts that long. And it takes two frames in a row to open: a frame caught mid-animation opens nothing. When frames stop coming (a hitch, a loading screen) a new
+//! capture is asked for, whose first frame is what the window shows now; with none for [`NO_FRAME_AT_MOST`] nothing can be said, and the
 //! panels go: **a wrong "open" is worse than a late one.**
 
 use super::zones::{self, Around};
@@ -71,7 +76,7 @@ pub fn parts(client: Vec2) -> [Rect; 2] {
     let (center, radius) = zones::wheel(client);
     let wheel = Rect::from_center_size(center, Vec2::splat(radius * 2.0 * WHEEL_OUTSIDE + 4.0)).intersect(window);
     let (center, unit) = zones::quick_menu(client);
-    let reach = ICON_HALF + SHIFTS.iter().chain(DOWN).fold(0.0f32, |a, s| a.max(s.abs())) + 1.0;
+    let reach = ICON_HALF + SHIFTS.iter().chain(&DOWN).fold(0.0f32, |a, s| a.max(s.abs())) + 1.0;
     let row = Rect::from_min_max(
         center + vec2(zones::QM_ICONS_X[0] - reach, zones::QM_ICONS_Y - reach) * unit,
         center + vec2(zones::QM_ICONS_X[6] + reach, zones::QM_ICONS_Y + reach) * unit,
@@ -145,8 +150,9 @@ pub const ICON_HALF: f32 = 15.0;
 /// Each frame's row is tried at these small shifts too (units): the scale's fit is within 1%, which is a few pixels that far down.
 const SHIFTS: [f32; 3] = [-4.0, 0.0, 4.0];
 /// And these up and down. On a Mac's full screen (1470 x 956) the row lies 7 units lower than its place on every Windows size measured: at 4 the icons were at 0.6
-/// at best, and one bright sign behind them was enough to lose the menu (2026-12-23, `testdata/mac`).
-const DOWN: &[f32] = if cfg!(target_os = "macos") { &[-4.0, 0.0, 4.0, 7.0] } else { &SHIFTS };
+/// at best, and one bright sign behind them was enough to lose the menu (2026-12-23, `testdata/mac`). Looked for on Windows too: no screen of that shape was measured
+/// there.
+const DOWN: [f32; 4] = [-4.0, 0.0, 4.0, 7.0];
 pub const ICON_MATCH: f32 = 0.5;
 /// How much an icon's outline must be the template's ([`outline`]), where outlines are looked at too: on a Mac alone, where they were measured. A bright sign seen
 /// through the row spoils an icon's shades and leaves most of its outline: 4 to 6 icons there. At 215,000 other places of 160 real pictures never more than 1.
@@ -154,6 +160,11 @@ const OUTLINE_MATCH: Option<f32> = if cfg!(target_os = "macos") { Some(0.4) } el
 /// Steps of a patch steeper than this count as this steep: one bright edge does not outweigh an icon.
 const OUTLINE_STEEPEST: f32 = 12.0;
 pub const ICONS_NEEDED: usize = 4;
+/// Of [`icons_left`]: with this many an open Quick Menu is still there, with this few it is gone, and between them a look tells nothing.
+pub const ICONS_TO_STAY: usize = 3;
+pub const ICONS_GONE: usize = 1;
+/// How much an icon's outline must be the template's in one colour, for a menu that is open already.
+const OUTLINE_LEFT: f32 = 0.4;
 
 /// One icon's box from a frame, sampled to the template's size.
 pub fn icon_patch(part: &Part, client: Vec2, icon: usize, dx: f32, dy: f32) -> [f32; ICON_PATCH * ICON_PATCH] {
@@ -230,7 +241,7 @@ pub fn icon_correlation(patch: &[f32; ICON_PATCH * ICON_PATCH], icon: usize) -> 
 /// How many of the row's icons are there, at the shift that finds most: by their shades, or by their outlines where those are looked at.
 pub fn icons_found(part: &Part, client: Vec2) -> usize {
     let mut best = 0;
-    for &dy in DOWN {
+    for dy in DOWN {
         for dx in SHIFTS {
             let (mut shades, mut outlines) = (0, 0);
             for i in 0..zones::QM_ICONS_X.len() {
@@ -244,20 +255,54 @@ pub fn icons_found(part: &Part, client: Vec2) -> usize {
     best
 }
 
+/// How many of the row's icons are left, for a Quick Menu that is open already: each by its shades or its outline, in the grey or in any one colour. VRChat blends the
+/// row with the world in linear light, 9% of it through the glass and 6% through an icon (measured on `qm-audio-row`): over a white wall an icon is as grey as what is
+/// behind it, and still has its own colour. On every fixture with the menu 6 or 7, on every one without it 0 or 1.
+pub fn icons_left(part: &Part, client: Vec2) -> usize {
+    let (center, unit) = zones::quick_menu(client);
+    let mut best = 0;
+    for dy in DOWN {
+        for dx in SHIFTS {
+            let left = (0..zones::QM_ICONS_X.len())
+                .filter(|&i| {
+                    let at = center + vec2(zones::QM_ICONS_X[i] + dx, zones::QM_ICONS_Y + dy) * unit;
+                    let g = |v: usize| ((v as f32 + 0.5) / ICON_PATCH as f32 * 2.0 - 1.0) * ICON_HALF * unit;
+                    let seen: [[f32; 3]; ICON_PATCH * ICON_PATCH] = std::array::from_fn(|k| part.at(at.x + g(k % ICON_PATCH), at.y + g(k / ICON_PATCH)));
+                    let like = |patch: [f32; ICON_PATCH * ICON_PATCH]| icon_correlation(&patch, i) >= ICON_MATCH || outlines_match(&outline(&patch), &icon_outlines()[i]) >= OUTLINE_LEFT;
+                    like(seen.map(|c| (c[0] + c[1] + c[2]) / 3.0)) || (0..3).any(|c| like(seen.map(|p| p[c])))
+                })
+                .count();
+            best = best.max(left);
+        }
+    }
+    best
+}
+
 pub fn quick_menu_seen(part: &Part, client: Vec2) -> bool {
     icons_found(part, client) >= ICONS_NEEDED
 }
 
 /// What a look at a frame found.
-pub fn look(wheel: &Part, row: &Part, client: Vec2) -> Option<Around> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuSight {
+    pub menu: Option<Around>,
+    /// The wheel's rim is in place ([`wheel_coming`]).
+    pub coming: bool,
+    /// With no menu found: how many of the Quick Menu's icons are left ([`icons_left`]), where that was asked.
+    pub left: Option<usize>,
+}
+
+/// A look at a frame; `quick_menu`: the Quick Menu is open, and what is left of it is asked too.
+pub fn look(wheel: &Part, row: &Part, client: Vec2, quick_menu: bool) -> MenuSight {
     // The wheel first: it is cheaper, and the Quick Menu's row is not under it when it shows.
-    if wheel_seen(wheel, client) {
+    let menu = if wheel_seen(wheel, client) {
         Some(Around::Wheel)
     } else if quick_menu_seen(row, client) {
         Some(Around::QuickMenu)
     } else {
         None
-    }
+    };
+    MenuSight { menu, coming: wheel_coming(wheel, client), left: (quick_menu && menu.is_none()).then(|| icons_left(row, client)) }
 }
 
 // --------------------------------------------------------------------------------------------- VRChat's camera panel on the desktop
@@ -791,9 +836,13 @@ pub const LOOKS_TO_CLOSE: u32 = 2;
 pub const LOOK_EVERY: Duration = Duration::from_millis(60);
 /// Looks in a row it takes to say a menu went with no key pressed: its sub-pages slide through frames that do not look like it.
 pub const LOOKS_TO_CLOSE_UNASKED: u32 = 3;
-/// With no new frame for this long nothing can be said, and open panels go (a frame of VRChat's comes at least every 100 ms at 10 frames a
-/// second).
+/// With no new frame for this long nothing can be said (a frame of VRChat's comes at least every 100 ms at 10 frames a second): the camera's tools go, and an open
+/// menu asks for a new capture ([`Watcher::starved`]).
 pub const NO_FRAME: Duration = Duration::from_millis(600);
+/// With none for this long, new captures included, an open menu's panels go.
+pub const NO_FRAME_AT_MOST: Duration = Duration::from_millis(2000);
+/// Looks at an open Quick Menu that tell neither that it is there nor that it is gone count as without it after this long.
+pub const UNCLEAR_AT_MOST: Duration = Duration::from_millis(1500);
 
 /// How long a menu may still look like itself after the key that closes it: VRChat's own closing lasts about 80 ms for the wheel and 200 ms for the Quick
 /// Menu. Past this, a menu that still shows did not close, and its panels come back.
@@ -819,6 +868,39 @@ pub enum Seen {
     Open(Around),
 }
 
+/// Why the panels round an open menu went: a line of the app's log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum Went {
+    /// The key that closes it.
+    Key(MenuKey),
+    /// Looks without it, so many in a row, the last with so many of the Quick Menu's icons left.
+    NotSeen { looks: u32, icons: Option<usize>, other: Option<Around> },
+    /// No new picture of VRChat's window.
+    NoFrame,
+    /// The wheel's rim came and never its inside.
+    RimOnly,
+    /// VRChat's log says a room was left or joined.
+    World,
+    /// VRChat's window went, or the person said it should be off.
+    Reset,
+}
+
+impl std::fmt::Display for Went {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Key(key) => write!(f, "{key:?} was pressed"), // i18n: not shown (the log)
+            Self::NotSeen { looks, other: Some(other), .. } => write!(f, "{other:?} was seen instead, {looks} looks in a row"), // i18n: not shown (the log)
+            Self::NotSeen { looks, icons: Some(icons), other: None } => write!(f, "it was not seen in {looks} looks in a row (icons left in the last: {icons} of 7)"), // i18n: not shown (the log)
+            Self::NotSeen { looks, icons: None, other: None } => write!(f, "it was not seen in {looks} looks in a row"), // i18n: not shown (the log)
+            Self::NoFrame => write!(f, "no new picture of VRChat's window for {} ms", NO_FRAME_AT_MOST.as_millis()), // i18n: not shown (the log)
+            Self::RimOnly => f.write_str("only the wheel's rim was seen"), // i18n: not shown (the log)
+            Self::World => f.write_str("VRChat left or joined a world"), // i18n: not shown (the log)
+            Self::Reset => f.write_str("VRChat's window went, or the person said it should be off"), // i18n: not shown (the log)
+        }
+    }
+}
+
 /// From keys and frames to what shows (tested without any window). `key`, `frame` and `reset` are told as they happen.
 #[derive(Debug)]
 pub struct Watcher {
@@ -834,11 +916,18 @@ pub struct Watcher {
     early: bool,
     /// Opened on the rim alone: by when the whole wheel must have been seen.
     confirm_by: Option<Instant>,
+    /// When the open menu opened, and when a look last saw it there.
+    opened: Option<Instant>,
+    there: Option<Instant>,
+    /// When a new capture was last asked for ([`Watcher::starved`]).
+    anew: Option<Instant>,
+    /// Why the last menu went and how long it had been open, once: for the log.
+    went: Option<(Around, Went, Duration)>,
 }
 
 impl Default for Watcher {
     fn default() -> Self {
-        Self { seen: Seen::Resting, until: None, candidate: None, hits: 0, misses: 0, last_frame: None, going: None, early: false, confirm_by: None }
+        Self { seen: Seen::Resting, until: None, candidate: None, hits: 0, misses: 0, last_frame: None, going: None, early: false, confirm_by: None, opened: None, there: None, anew: None, went: None }
     }
 }
 
@@ -859,6 +948,43 @@ impl Watcher {
             self.confirm_by.is_some(),
             self.until.is_some()
         ) // i18n: not shown (a report's line)
+    }
+
+    /// Why the panels round a menu went, once, since this was last asked: which, why, and how long it had been open.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn take_went(&mut self) -> Option<(Around, Went, Duration)> {
+        self.went.take()
+    }
+
+    /// The open menu goes, for `why`.
+    fn goes(&mut self, why: Went, now: Instant) {
+        if let Seen::Open(menu) = self.seen {
+            self.went = Some((menu, why, self.opened.map_or(Duration::ZERO, |t| now.saturating_duration_since(t))));
+        }
+    }
+
+    /// [`Watcher::reset`], for `why`.
+    fn rest(&mut self, why: Went, now: Instant) {
+        self.goes(why, now);
+        *self = Self { went: self.went.take(), ..Self::default() };
+    }
+
+    /// VRChat's log says a room was left or joined: its menus closed for the load, whatever its last frames show.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn left_world(&mut self, now: Instant) {
+        self.rest(Went::World, now);
+    }
+
+    /// An open menu whose frames stopped, every [`NO_FRAME`] they do: a new capture is due, whose first frame is what VRChat's window shows now. A picture that does not
+    /// change gives no frame of its own.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn starved(&mut self, now: Instant) -> bool {
+        let since = self.last_frame.max(self.anew);
+        let due = matches!(self.seen, Seen::Open(_)) && since.is_some_and(|t| now.saturating_duration_since(t) >= NO_FRAME);
+        if due {
+            self.anew = Some(now);
+        }
+        due
     }
 
     /// Whether the capture should run: there is something to look for.
@@ -883,6 +1009,7 @@ impl Watcher {
         if let Seen::Open(menu) = self.seen {
             self.early = false;
             if key == MenuKey::Esc || menu == Around::Wheel {
+                self.goes(Went::Key(key), now);
                 self.going = Some((menu, now + STILL_GOING));
                 self.seen = Seen::Looking;
                 self.candidate = None;
@@ -917,6 +1044,12 @@ impl Watcher {
 
     /// A new frame's look, with whether the wheel's rim is in place ([`wheel_coming`]).
     pub fn frame_coming(&mut self, found: Option<Around>, coming: bool, now: Instant) -> Seen {
+        self.looked(MenuSight { menu: found, coming, left: Some(0) }, now)
+    }
+
+    /// A new frame's look, whole ([`look`]).
+    pub fn looked(&mut self, look: MenuSight, now: Instant) -> Seen {
+        let MenuSight { menu: found, coming, left } = look;
         self.last_frame = Some(now);
         match self.seen {
             Seen::Resting => {}
@@ -936,18 +1069,27 @@ impl Watcher {
                     self.until = None;
                     self.early = false;
                     self.confirm_by = on_rim.then_some(now + TO_CONFIRM);
+                    self.opened = Some(now);
+                    self.there = Some(now);
+                    self.anew = None;
                 }
             }
             Seen::Open(menu) => {
-                if found == Some(menu) {
+                let row = found.is_none() && menu == Around::QuickMenu;
+                let unclear_for = self.there.map_or(Duration::MAX, |t| now.saturating_duration_since(t));
+                if found == Some(menu) || row && left.is_some_and(|n| n >= ICONS_TO_STAY) {
                     self.misses = 0;
                     self.confirm_by = None;
+                    self.there = Some(now);
+                } else if row && left.is_none_or(|n| n > ICONS_GONE) && unclear_for < UNCLEAR_AT_MOST {
+                    // (`None`: a frame from before it opened, whose icons nobody asked for)
                 } else if self.confirm_by.is_none() {
                     self.misses += 1;
                     let asked = self.until.is_some_and(|u| now < u);
                     if self.misses >= if asked { LOOKS_TO_CLOSE } else { LOOKS_TO_CLOSE_UNASKED } {
                         // Gone, or become the other one. After a key it goes on looking for what is left of that key's time: if the menu was still
                         // there it comes back, and the next menu does not need a new capture.
+                        self.goes(Went::NotSeen { looks: self.misses, icons: left.filter(|_| row), other: found }, now);
                         self.candidate = found;
                         self.hits = u32::from(found.is_some());
                         self.seen = if found.is_some() || asked { Seen::Looking } else { Seen::Resting };
@@ -972,8 +1114,10 @@ impl Watcher {
                 }
             }
             Seen::Open(_) => {
-                if self.last_frame.is_none_or(|f| now.duration_since(f) >= NO_FRAME) || self.confirm_by.is_some_and(|by| now >= by) {
-                    self.reset();
+                if self.last_frame.is_none_or(|f| now.saturating_duration_since(f) >= NO_FRAME_AT_MOST) {
+                    self.rest(Went::NoFrame, now);
+                } else if self.confirm_by.is_some_and(|by| now >= by) {
+                    self.rest(Went::RimOnly, now);
                 }
             }
         }
@@ -982,7 +1126,7 @@ impl Watcher {
 
     /// The game went behind another window, closed, or the setting went off: nothing shows, nothing is looked for.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.rest(Went::Reset, Instant::now());
     }
 }
 
@@ -1613,8 +1757,145 @@ mod tests {
         w.key(t0);
         w.frame(Some(Around::Wheel), at(t0, 50));
         w.frame(Some(Around::Wheel), at(t0, 100));
+        assert!(!w.starved(at(t0, 500)));
         assert_eq!(w.tick(at(t0, 500)), Seen::Open(Around::Wheel));
-        assert_eq!(w.tick(at(t0, 100) + NO_FRAME), Seen::Resting, "stay away when not sure");
+        // No frame is no news while VRChat is in front: a new capture is asked for, now and then, and its first frame says what the window shows.
+        assert!(w.starved(at(t0, 700)) && !w.starved(at(t0, 708)));
+        assert_eq!(w.tick(at(t0, 700)), Seen::Open(Around::Wheel));
+        assert_eq!(w.frame(Some(Around::Wheel), at(t0, 720)), Seen::Open(Around::Wheel));
+        assert!(!w.starved(at(t0, 1300)) && w.starved(at(t0, 1330)) && w.starved(at(t0, 1940)));
+        // Not one of them either: the panels are not left standing.
+        assert_eq!(w.tick(at(t0, 720) + NO_FRAME_AT_MOST), Seen::Resting, "stay away when not sure");
+        assert_eq!(w.take_went().map(|(menu, why, _)| (menu, why)), Some((Around::Wheel, Went::NoFrame)));
+    }
+
+    /// The real row of icons over crops of real pictures of worlds, blended as VRChat does ([`icons_left`]), `bright` times as bright, with a theme's icons at `ink` of
+    /// the default's light; `None`: that part of the world with no menu.
+    fn over_a_world(row: &image::RgbaImage, world: &image::RgbaImage, at: (u32, u32), bright: f32, ink: Option<f32>) -> Vec<u8> {
+        let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let shown = |v: f32| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        let mut out = Vec::with_capacity((row.width() * row.height() * 4) as usize);
+        for (x, y, p) in row.enumerate_pixels() {
+            let behind = world.get_pixel(at.0 + x, at.1 + y);
+            let icon = ((p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0 - 14.0).clamp(0.0, 65.0) / 65.0;
+            for c in [2, 1, 0] {
+                let world = (behind[c] as f32 * bright).min(255.0) / 255.0;
+                let seen = ink.map_or(world, |ink| shown(linear(p[c] as f32 / 255.0) * (icon * ink + 1.0 - icon) + linear(world) * (0.093 - 0.031 * icon)));
+                out.push((seen * 255.0).round().min(255.0) as u8);
+            }
+            out.push(255);
+        }
+        out
+    }
+
+    /// Production, 2026-12-29: the panels round the Quick Menu came and went at once. Its row lets the world through, and over a bright one, with a darker colour of the
+    /// menu's icons, their shades are there in one frame and not in the next: enough to open, not to stay.
+    #[test]
+    fn over_a_bright_moving_world_the_panels_stay_until_the_menu_goes() {
+        let client = vec2(1280.0, 720.0);
+        let picture = |path: &str| image::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit").join(path)).unwrap().to_rgba8();
+        let row = picture("testdata/qm-forest-1280x720-row_1280x720_488_600.png");
+        let worlds = ["panel-bright-station", "none-street", "none-corridor-window"].map(|name| picture(&format!("testdata_camera/desktop/{name}.jpg")));
+        let frame = |i: u32, ink: Option<f32>| {
+            // Four looks at each, a quarter of a second: a turn of the head.
+            let world = &worlds[i as usize / 4 % worlds.len()];
+            let (across, down) = (world.width() - row.width(), world.height() - row.height());
+            over_a_world(&row, world, (i * 211 % across, i * 97 % down), 3.0, ink)
+        };
+        fn part<'a>(row: &image::RgbaImage, bgra: &'a [u8]) -> Part<'a> {
+            Part { x0: 488, y0: 600, width: row.width(), height: row.height(), stride: row.width() * 4, bgra }
+        }
+        // A look at the row as `look` does it, there being no wheel.
+        let looked = |bgra: &[u8]| {
+            let menu = quick_menu_seen(&part(&row, bgra), client).then_some(Around::QuickMenu);
+            MenuSight { menu, coming: false, left: menu.is_none().then(|| icons_left(&part(&row, bgra), client)) }
+        };
+        let t0 = Instant::now();
+        let opened = || {
+            let mut w = Watcher::default();
+            w.pressed(MenuKey::Esc, t0);
+            w.frame(Some(Around::QuickMenu), at(t0, 250));
+            assert_eq!(w.frame(Some(Around::QuickMenu), at(t0, 266)), Seen::Open(Around::QuickMenu));
+            w
+        };
+        let (mut w, mut before, mut unseen) = (opened(), opened(), 0);
+        for i in 0..36 {
+            let now = at(t0, 330 + 60 * i as u64);
+            let look = looked(&frame(i, Some(0.35)));
+            unseen += u32::from(look.menu.is_none());
+            before.frame(look.menu, now);
+            assert_eq!(w.looked(look, now), Seen::Open(Around::QuickMenu), "frame {i}: {look:?}");
+        }
+        assert!(unseen >= 5, "{unseen}: these frames are no trouble");
+        assert_ne!(before.seen(), Seen::Open(Around::QuickMenu), "by the opening's rule alone they went");
+        // Closed by a click beside it, no key: the same worlds with no menu over them.
+        for i in 0..3 {
+            let look = looked(&frame(i, None));
+            assert!(look.menu.is_none() && look.left <= Some(ICONS_GONE), "world {i}: {look:?}");
+            w.looked(look, at(t0, 2500 + 60 * i as u64));
+        }
+        assert_eq!(w.seen(), Seen::Resting, "gone in three looks");
+        assert!(matches!(w.take_went(), Some((Around::QuickMenu, Went::NotSeen { looks: 3, .. }, _))));
+        assert_eq!(w.take_went(), None, "said once");
+    }
+
+    /// Every real frame: what is left of the row tells the Quick Menu from all else, VRChat's Main Menu included, on a screen of a Mac's shape too.
+    #[test]
+    fn what_is_left_of_the_row_tells_the_quick_menu_from_all_else() {
+        for (name, client, bgra, x0, y0, width, height) in frames().iter().chain(&frames_in("mac")).filter(|f| f.0.contains("-row")) {
+            let left = icons_left(&Part { x0: *x0, y0: *y0, width: *width, height: *height, stride: width * 4, bgra }, *client);
+            if name.starts_with("qm") {
+                assert!(left > ICONS_TO_STAY, "{name}: {left} icons left");
+            } else {
+                assert!(left <= ICONS_GONE, "{name}: {left} icons left on a frame without it");
+            }
+        }
+    }
+
+    #[test]
+    fn looks_that_cannot_tell_keep_the_panels_for_a_while_only() {
+        let t0 = Instant::now();
+        let mut w = Watcher::default();
+        w.pressed(MenuKey::Esc, t0);
+        w.frame(Some(Around::QuickMenu), at(t0, 0));
+        w.frame(Some(Around::QuickMenu), at(t0, 16));
+        let look = |left| MenuSight { menu: None, coming: false, left };
+        // Frames read before it opened say nothing of its icons.
+        for ms in [20, 24, 28, 32] {
+            assert_eq!(w.looked(look(None), at(t0, ms)), Seen::Open(Around::QuickMenu));
+        }
+        assert_eq!(w.looked(look(Some(ICONS_TO_STAY)), at(t0, 100)), Seen::Open(Around::QuickMenu));
+        for ms in (160..1600).step_by(60) {
+            assert_eq!(w.looked(look(Some(2)), at(t0, ms)), Seen::Open(Around::QuickMenu), "at {ms}");
+        }
+        for ms in [1610, 1670, 1730] {
+            w.looked(look(Some(2)), at(t0, ms));
+        }
+        assert_eq!(w.seen(), Seen::Resting, "never left standing");
+    }
+
+    /// On the way to VRChat's Main Menu: a second Esc takes ours with the key, and neither its frames nor the Quick Menu's closing bring them back. A world left or
+    /// joined takes them with no look.
+    #[test]
+    fn a_second_esc_and_a_world_change_take_the_panels_at_once() {
+        let t0 = Instant::now();
+        let mut w = Watcher::default();
+        w.pressed(MenuKey::Esc, t0);
+        w.frame(Some(Around::QuickMenu), at(t0, 230));
+        assert_eq!(w.frame(Some(Around::QuickMenu), at(t0, 246)), Seen::Open(Around::QuickMenu));
+        w.pressed(MenuKey::Esc, at(t0, 300));
+        assert_eq!(w.seen(), Seen::Looking);
+        for (ms, found) in [(316, Some(Around::QuickMenu)), (332, Some(Around::QuickMenu)), (400, None), (600, None)] {
+            assert_eq!(w.frame(found, at(t0, ms)), Seen::Looking);
+        }
+        assert_eq!(w.take_went(), Some((Around::QuickMenu, Went::Key(MenuKey::Esc), Duration::from_millis(54))));
+        let mut w = Watcher::default();
+        w.pressed(MenuKey::Esc, t0);
+        w.frame(Some(Around::QuickMenu), at(t0, 230));
+        w.frame(Some(Around::QuickMenu), at(t0, 246));
+        w.left_world(at(t0, 900));
+        assert_eq!(w.seen(), Seen::Resting);
+        assert!(matches!(w.take_went(), Some((_, Went::World, _))));
     }
 
     #[test]

@@ -141,6 +141,12 @@ pub(in crate::overlay::orbit) fn pump() {
     }
 }
 
+/// Whether a key was pressed since the last look: it is down now, or Windows says it was in between (`since`), and it was up at that look. Held, Windows repeats it
+/// (and the mouse's listener notes it for as long as it is down): counted again, the Esc that opened VRChat's Quick Menu took ours away as they came.
+pub(super) fn pressed_now(was: bool, down: bool, since: bool) -> bool {
+    !was && (down || since)
+}
+
 /// Esc and R pressed since the last look, with the game in front.
 #[derive(Default)]
 pub(super) struct Keys {
@@ -159,7 +165,7 @@ impl Keys {
             let state = unsafe { GetAsyncKeyState(code) } as u16;
             let down = state & 0x8000 != 0;
             let packet_edge = super::super::desk_mouse::take_menu_edge(i);
-            if (down && !*was) || state & 1 != 0 || packet_edge {
+            if pressed_now(*was, down, state & 1 != 0 || packet_edge) {
                 any = any.or(Some(key));
             }
             *was = down;

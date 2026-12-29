@@ -613,7 +613,7 @@ fn the_camera_column_at_rest_costs_a_turn_nothing_and_a_change_only_its_parts() 
 #[test]
 fn asking_for_looks_never_waits_for_the_capture() {
     let looker = Looker::start();
-    let ask = Ask { window: 0x7fff_fff0, pid: 0, client: vec2(2560.0, 1440.0), menus: true, menu_every: Duration::ZERO, camera: true, shown: None, open: true };
+    let ask = Ask { window: 0x7fff_fff0, pid: 0, client: vec2(2560.0, 1440.0), menus: true, menu_every: Duration::ZERO, quick_menu: false, capture: 0, camera: true, shown: None, open: true };
     let mut took: Vec<Duration> = (0..15).map(|_| {
         let t = Instant::now();
         looker.ask(Some(ask));
@@ -2059,4 +2059,15 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
     return;
     }
     panic!("the graphics card stood still for ten seconds four times");
+}
+
+/// The Esc that opens VRChat's Quick Menu, held: Windows repeats it, and the mouse's listener notes it for as long as it is down. It is one press (production, 2026-12-29).
+#[test]
+fn a_key_held_is_one_press() {
+    use super::input::pressed_now;
+    assert!(pressed_now(false, true, true), "pressed");
+    assert!(!pressed_now(true, true, true) && !pressed_now(true, true, false), "held, and repeated");
+    assert!(!pressed_now(true, false, true), "let go, its last repeat not read yet");
+    assert!(pressed_now(false, false, true), "a tap between two looks");
+    assert!(!pressed_now(false, false, false));
 }

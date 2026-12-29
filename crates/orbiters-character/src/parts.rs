@@ -8,7 +8,8 @@ pub struct Part {
     pub name: String,
     /// What it is remembered by: its name, and which of those of the same name it is.
     pub key: String,
-    /// It is on in the game, as far as is known.
+    /// It is on unless a person says otherwise: as in the game, as far as is known, but for what starts off
+    /// ([`Character::start_off`]).
     pub worn: bool,
     pub is: Is,
 }

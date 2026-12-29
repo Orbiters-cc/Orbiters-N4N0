@@ -82,4 +82,5 @@ pub const ANIMATIONS: &[AnimationInfo] = &[
     AnimationInfo { id: "magic-hat", intro: 5.8, idle: 36.0 },
     AnimationInfo { id: "broom-ride", intro: 4.6, idle: 18.0 },
     AnimationInfo { id: "fresh-bread", intro: 10.6, idle: 18.0 },
+    AnimationInfo { id: "red-dot", intro: 7.4, idle: 15.0 },
 ];

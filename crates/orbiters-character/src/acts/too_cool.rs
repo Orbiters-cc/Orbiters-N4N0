@@ -267,7 +267,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     let large = size(t, LARGE[0], LARGE[1], 0.145);
     let blows = |t: f32| there * (window(t, SMALL[0] - 0.3, SMALL[1] - 0.3, 0.3) + window(t, LARGE[0] - 0.35, LARGE[1] + 0.02, 0.35)).min(1.0);
     let shock = |t: f32| there * window(t, LARGE[1], PEEL + 0.1, 0.05);
-    let bang_at = |t: f32| there * window(t, LARGE[1], LARGE[1] + 0.64, 0.09);
+    let bang_at = |t: f32| there * window(t, LARGE[1], LARGE[1] + 0.64, 0.11);
     let ankle = window(t, 5.0, 6.6, 0.3) * (0.5 - 0.5 * ((t - 5.0) * 1.9 * std::f32::consts::TAU).cos());
     f.feet[1].roll += 7.0 * ankle;
     f.pose = overlap(t, Lag::default(), |t| {

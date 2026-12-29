@@ -48,6 +48,8 @@ pub const BACK: [f32; 2] = [0.30, 0.62];
 /// Seconds of the animation at which it can go over to this: between two of its own jumps, and after them.
 const TAKES: [f32; 2] = [2.06, 2.60];
 const AFTER: f32 = 3.90;
+/// But not with a hand on its own nose.
+const BUSY: [f32; 2] = [5.05, 6.80];
 /// The eye the stage is seen from.
 const VIEWER: Vec3 = Vec3::new(0.0, 1.34, 5.9);
 
@@ -68,8 +70,9 @@ pub struct Chase {
     /// Seconds since that began, and since it all did.
     pub t: f32,
     pub time: f32,
-    /// What it goes for; and what it went for.
+    /// What it goes for, or went for; and where it last jumped at it.
     pub aim: Vec3,
+    jumped: Vec3,
     /// Down on its toes, 0 to 1; and how much it is about to jump.
     pub low: f32,
     pub keen: f32,
@@ -117,7 +120,10 @@ impl Chase {
     fn begin(&mut self, game: Game) {
         (self.was, self.over) = ((self.game, self.t), 0.0);
         (self.game, self.t, self.from) = (game, 0.0, self.to);
-        self.aim = self.at;
+        // (What it did before still has its hand where it went for it.)
+        if !matches!(game, Game::Watches | Game::Searches | Game::Returns | Game::Slaps) {
+            self.aim = self.at;
+        }
     }
 
     /// `t`: seconds since the animation began.
@@ -145,11 +151,11 @@ impl Chase {
         if self.live <= 0.0 {
             self.time = 0.0;
             let begins = (TAKES[0]..TAKES[1]).contains(&t);
-            if !(self.seen && (begins || t >= AFTER)) {
+            if !(self.seen && (begins || t >= AFTER && !(BUSY[0]..BUSY[1]).contains(&t))) {
                 return;
             }
             let here = Vec2::new(0.0, if begins { 0.0 } else { 1.0 });
-            *self = Self { at: self.at, slow: self.at, speed: self.speed, glow: self.glow, seen: true, low: 1.0, from: here, to: here, since: 1.0, patted: 0.0, asked: 4.0, turned: -9.0, over: 1.0, ..Self::default() };
+            *self = Self { at: self.at, slow: self.at, speed: self.speed, glow: self.glow, seen: true, low: 1.0, from: here, to: here, since: 1.0, patted: 0.0, asked: 4.0, turned: -9.0, over: 1.0, jumped: Vec3::splat(9.0), ..Self::default() };
         }
         let w = 9.0;
         self.drift += ((self.at - self.slow) * w * w - self.drift * 2.0 * w) * dt;
@@ -161,14 +167,14 @@ impl Chase {
         self.live = (self.live + if leaves { -dt / 0.7 } else { dt / 0.45 }).clamp(0.0, 1.0);
 
         let near = self.near(b);
-        // Low for what is low; it does not get up and down for every inch.
-        let on = if self.game == Game::Pounces || self.game == Game::Slaps { self.aim.y } else { self.at.y };
-        let knee = 0.62 * b.eyes / Body::REFERENCE.eyes;
+        // As low as that is: its shoulders stay well over it, so that a hand goes down to it.
+        let on = if matches!(self.game, Game::Pounces | Game::Slaps | Game::Asks | Game::Pats(_)) { self.aim.y } else { self.at.y };
+        let knee = 0.90 * b.shoulders / Body::REFERENCE.shoulders;
         let want = match self.game {
             Game::Returns => 1.0,
-            Game::Dizzy | Game::Asks | Game::Searches => self.low.round(),
-            _ if !near => 0.30,
-            _ => 1.0 - smooth((on - knee + if self.low > 0.5 { -0.10 } else { 0.10 }) / 0.22 + 0.5),
+            Game::Dizzy | Game::Searches => 0.45,
+            _ if !near && self.game != Game::Asks => 0.30,
+            _ => 1.0 - ((on - 0.12) / (knee - 0.12)).clamp(0.0, 1.0),
         };
         // (A spring without a swing.)
         let k = 7.0;
@@ -180,7 +186,7 @@ impl Chase {
 
         if self.game == Game::Pounces && self.t < JUMP[0] {
             // (To the last moment.)
-            self.aim = self.at;
+            (self.aim, self.jumped) = (self.at, self.at);
             // On the floor it is as far back as it looks from where the person is: no further than that.
             let back = if self.at.y < 0.10 { (self.at.z + (VIEWER.z - self.at.z) * -self.at.y / (VIEWER.y - self.at.y)) / 0.36 } else { 1.0 };
             self.to = Vec2::new((self.at.x * 0.55).clamp(-0.12, 0.13), back.clamp(0.0, 1.0));
@@ -220,7 +226,7 @@ impl Chase {
                     self.begin(Game::Asks);
                 } else if self.still > 0.8 && self.since > 2.0 && near {
                     // Where it already went for it, there is no use in jumping again.
-                    let again = self.at.distance(self.aim) < 0.12 && self.since < 14.0;
+                    let again = self.at.distance(self.jumped) < 0.12 && self.since < 14.0;
                     if !again {
                         self.since = 0.0;
                         self.begin(Game::Pounces);
@@ -234,6 +240,8 @@ impl Chase {
                 }
             }
             Game::Pounces if self.t > 1.45 && self.t < 1.6 && self.there() => self.begin(Game::Slaps),
+            // It is not lying there any more.
+            Game::Asks if fast > 0.5 && self.t > 0.4 => self.begin(Game::Watches),
             Game::Searches if self.seen && self.t > 0.3 => self.begin(Game::Watches),
             Game::Searches if over => {
                 self.to = Vec2::new(0.0, 1.0);
@@ -245,9 +253,7 @@ impl Chase {
             Game::Returns if self.seen && self.t > Game::Returns.len() => self.begin(Game::Watches),
             Game::Returns => {}
             _ if over => {
-                let aim = self.aim;
                 self.begin(Game::Watches);
-                self.aim = aim;
             }
             _ => {}
         }

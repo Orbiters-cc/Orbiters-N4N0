@@ -23,6 +23,7 @@ pub mod kit;
 mod nose_boop;
 mod pond_angler;
 mod rainy_day;
+mod red_dot;
 mod shark;
 mod snow_nose;
 mod stroll_in;
@@ -99,6 +100,7 @@ pub static ACTS: &[Act] = &[
     magic_hat::ACT,
     broom_ride::ACT,
     fresh_bread::ACT,
+    red_dot::ACT,
 ];
 
 pub fn act(id: &str) -> Option<&'static Act> {

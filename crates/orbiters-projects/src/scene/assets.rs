@@ -140,7 +140,7 @@ impl Assets {
 
     #[cfg(test)]
     pub fn insert(&mut self, guid: &str, path: PathBuf) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         if let Some(name) = path.file_name() {
             s.names.get_or_insert_with(HashMap::new).entry(name.to_string_lossy().to_ascii_lowercase()).or_default().push(path.clone());
         }

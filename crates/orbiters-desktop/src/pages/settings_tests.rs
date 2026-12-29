@@ -475,8 +475,8 @@ fn new_year_s_day_is_there_on_the_day_and_before_it_for_the_owners() {
     let found = |h: &Harness| registry::search("new year", &super::open_of(&h.snap, None)).iter().map(|f| f.entry.id).filter(|id| id.contains("new-year")).count();
     h.snap.settings.new_year.trial = false;
     h.open("appearance");
-    assert_eq!(controls(&h), ["new-year-trial", "new-year"]);
-    assert_eq!(found(&h), 3);
+    assert_eq!(controls(&h), ["new-year-trial", "Show it now", "new-year"]);
+    assert_eq!(found(&h), 4);
     assert!(!h.snap.new_year().on, "only once it is turned on");
     let before = h.snap.settings.clone();
     h.snap.settings.new_year.trial = true;

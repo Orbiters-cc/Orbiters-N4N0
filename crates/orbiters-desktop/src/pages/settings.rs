@@ -482,8 +482,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let picked = if side {
         let r = Rect::from_min_size(pos2(head.left(), content_top), vec2(side_w, page.bottom() - content_top));
+        let list = Rect::from_min_size(r.min, vec2(r.width(), groups.len() as f32 * (SIDE_ITEM + 4.0)));
+        orbiters_ui::background::words_at(ui.ctx(), orbiters_ui::background::Words::List, list);
         side_list(ui, r, groups, state.group, searching, counts)
     } else {
+        orbiters_ui::background::words_at(ui.ctx(), orbiters_ui::background::Words::List, tabs_r);
         tab_row(ui, tabs_r, groups, state.group, searching, counts)
     };
     if let Some(group) = picked {

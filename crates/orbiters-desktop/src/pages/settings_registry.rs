@@ -482,6 +482,9 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.new-year-trial", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_TRIAL, appearance::NEW_YEAR_TRIAL_ABOUT, mark("new year fireworks preview try early owner"))
         .gate(Gate::NewYearTrial)
         .controls(&["new-year-trial"]),
+    e("appearance.new-year-thanks", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_THANKS, appearance::NEW_YEAR_THANKS_ABOUT, mark("new year thanks message headset fireworks preview try owner"))
+        .gate(Gate::NewYearTrial)
+        .controls(&[appearance::NEW_YEAR_THANKS_SHOW]),
     e("appearance.new-year-only", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_ONLY, appearance::NEW_YEAR_ONLY_ABOUT, mark("new year fireworks closing in turn bubbles paper planes peony dragon eggs try owner"))
         .needs("appearance.new-year-trial", appearance::needs_new_year_trial)
         .gate(Gate::NewYearTrial)

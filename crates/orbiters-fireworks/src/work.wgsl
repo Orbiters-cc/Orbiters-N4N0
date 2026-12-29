@@ -30,6 +30,14 @@ fn lit(p: vec3f) -> vec3f {
 /// A closing stays round the user: whatever is farther than 77 centimetres is drawn in, none beyond 98, and none nearer than 32, each in the
 /// direction it has and as large as it looks. What it returns: how much nearer (below 1) or farther it is.
 fn within(p: vec3f) -> f32 {
+  if (THANKS) {
+    // Never behind the plane of the text, never more than a metre away beside it, and not nearer than 36 centimetres.
+    let d = p - S.eye;
+    let far = max(length(d), 1e-3);
+    let c = dot(d, S.ahead) / far;
+    let most = select(20.0, mix(20.0, min(20.0 / max(c, 0.5), 22.0), ramp(0.8, 0.88, c)), c > 0.8);
+    return clamp(far, 7.2, most) / far;
+  }
   if (!CLOSING) { return 1.0; }
   let d = max(distance(p, S.eye), 1e-3);
   var to = d;
@@ -47,7 +55,9 @@ fn keep(s: Spark, i: u32) {
   let by = within(s.at);
   let put = S.eye + (s.at - S.eye) * by;
   let end = s.at + s.tail;
-  OUT[at] = Packed(vec4f(put, select(0.0, s.size * by, there)), S.eye + (end - S.eye) * within(end) - put, (s.shape & 255u) | (turn << 8u) | (thin << 22u), vec4f(max(s.color, vec3f(0.0)), s.cover));
+  var tail = S.eye + (end - S.eye) * within(end) - put;
+  if (THANKS && s.shape == 9u) { tail = s.tail; }
+  OUT[at] = Packed(vec4f(put, select(0.0, s.size * by, there)), tail, (s.shape & 255u) | (turn << 8u) | (thin << 22u), vec4f(max(s.color, vec3f(0.0)), s.cover));
 }
 
 @compute @workgroup_size(1) fn work_lamps() {
@@ -68,8 +78,21 @@ fn keep(s: Spark, i: u32) {
   if (i < heads) { s = head(orb(i % c), i / c); }
   else if (i < trails) { let q = i - heads; s = trail(orb(q % c), q / c, TRAIL); }
   else if (i < dusts) { let q = i - trails; s = dust(orb(q % c), q / c, DUST); }
-  else { s = spark(i - dusts); }
+  else if (!THANKS) { s = spark(i - dusts); }
   keep(s, i);
+}
+// A message's own two are programs of their own: a compiler needs much longer for one large program than for three that are made side by side.
+@compute @workgroup_size(64) fn work_text(@builtin(global_invocation_id) id: vec3u) {
+  T = S.t;
+  let i = id.x + id.y * 4096u;
+  if (i >= SPARKS) { return; }
+  keep(spark(i), i + orbs() * (2u + TRAIL));
+}
+@compute @workgroup_size(64) fn work_extra(@builtin(global_invocation_id) id: vec3u) {
+  T = S.t;
+  let i = id.x + id.y * 4096u;
+  if (i >= EXTRA) { return; }
+  keep(extra(i), i + orbs() * (2u + TRAIL) + SPARKS);
 }
 @compute @workgroup_size(16) fn work_puffs(@builtin(global_invocation_id) id: vec3u) {
   T = S.t;

@@ -6,38 +6,21 @@
 //! ([`super::closing::Closing::rest`]). What it shows is a picture: the menu is closed, nothing points at them, and a menu that opens ends
 //! them at once.
 
+use super::fireworks_stage::{ahead_of, chance, let_go, Link, Stage3d, FINEST, GONE};
 use super::orbit::pacing::{until_after_vsync, HighResTimer, AFTER_VSYNC};
-use super::worlds::interop::{OverlaySide, RenderSide};
-use super::worlds::{pacing::prediction, render};
-use super::worn::drawn::{Board, Headset};
-use super::worn::seen;
-use super::worn::view::{Pane, Thrift};
+use super::worn::drawn::Headset;
 use anyhow::Context as _;
 use eframe::wgpu;
-use orbiters_character::glam::Vec3;
-use orbiters_character::wear::Pose;
 use orbiters_core::app_log::fault;
 use orbiters_core::locks::*;
-use orbiters_fireworks::{shown, vivid, Engine, Eye, Moment, Show, Targets, Tile, MAX_ORBS, MAX_TILES};
+use orbiters_fireworks::{shown, vivid, Moment, Show, Tile, MAX_ORBS, MAX_TILES};
 use orbiters_openvr::{self as vr, Matrix34};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// Where the sheet stands that both eyes' pictures are on, before them, metres: about where the menu was.
-const SHEET_AHEAD: f32 = 0.7;
-/// The picture reaches this much farther than the eye sees, tangents: a head that turns fast sees it from beside where it was drawn for.
-const BEYOND: f32 = 0.05;
-/// Sparks are soft: finer than this, pixels a tangent, they gain nothing.
-const FINEST: f32 = 760.0;
-/// Sizes go by this many pixels.
-const STEP: u32 = 64;
 /// The atlas of what the menu showed is this wide at most, and as high.
 const ATLAS: u32 = 4096;
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-
-const GONE: &str = "SteamVR is gone"; // i18n: not shown (the log)
-const OVERLAY_ERROR: &str = "SteamVR overlay error"; // i18n: not shown (the log)
 
 /// A part of the menu as SteamVR shows it.
 #[derive(Clone, Debug)]
@@ -174,39 +157,15 @@ impl Drop for Fireworks {
         self.shared.drop.store(true, Ordering::Relaxed);
         self.shared.bell.notify_one();
         if let Some(t) = self.thread.take() {
-            // (A graphics driver that hangs, or a program still being made, must not hold the overlay's loop: its end is its own then.)
-            let since = Instant::now();
-            while !t.is_finished() && since.elapsed() < Duration::from_millis(500) {
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            if t.is_finished() {
-                let _ = t.join();
-            }
+            let_go(t);
         }
     }
 }
 
-/// SteamVR, for the thread.
-struct Link {
-    overlays: vr::OverlaySource,
-    poses: vr::HeadPoseSource,
-}
-
 struct Running {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    engine: Engine,
+    stage: Stage3d,
     /// By their place among [`shown::closings`]: those made so far, or refused by the graphics card.
     shows: Vec<Option<Option<Show>>>,
-    render: RenderSide,
-    overlay_side: OverlaySide,
-    board: Board,
-    targets: Targets,
-    /// Both eyes' picture, drawn before SteamVR's copy of it is written.
-    sheet: Option<(wgpu::Texture, wgpu::TextureView)>,
-    thrift: Thrift,
-    ready: f64,
-    poses: Box<[vr::Pose; vr::MAX_DEVICES]>,
 }
 
 /// What a menu showed, on this device.
@@ -225,7 +184,7 @@ fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
     let link = Link { overlays, poses };
     let mut it = Running::new(&link, luid, &key, order)?;
     let ended = it.go(&link, shared, began);
-    it.end(&link);
+    it.stage.end(&link);
     ended
 }
 
@@ -250,32 +209,10 @@ fn had(k: usize) {
     let _ = orbiters_core::paths::write_cache_file(&turn_file(), next.to_string().as_bytes());
 }
 
-fn chance() -> u32 {
-    (orbiters_core::clock::now_ns() as u32 / 101).wrapping_mul(2_654_435_761) >> 8
-}
-
 impl Running {
     fn new(s: &Link, luid: Option<u64>, key: &str, order: u32) -> anyhow::Result<Self> {
-        let (adapter, device, queue) = render::device(luid)?;
-        let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
-        let engine = Engine::new(&device, &queue, &[(FORMAT, 1)]);
-        let (render, overlay_side) = (RenderSide::new(&device)?, OverlaySide::new(luid)?);
-        let board = s.overlays.with(|o| Board::new(o, &format!("{key}.new-year"), "Orbiters", order)).ok_or_else(|| fault(GONE, None, GONE))??; // i18n: not shown (an overlay's name in SteamVR)
-        let shows = shown::closings().iter().map(|_| None).collect();
-        Ok(Self {
-            device,
-            queue,
-            engine,
-            shows,
-            render,
-            overlay_side,
-            board,
-            targets: Targets::default(),
-            sheet: None,
-            thrift: Thrift::default(),
-            ready: 0.004,
-            poses: Box::new([vr::Pose::default(); vr::MAX_DEVICES]),
-        })
+        let stage = Stage3d::new(s, luid, &format!("{key}.new-year"), order)?; // i18n: not shown (an overlay's name in SteamVR)
+        Ok(Self { stage, shows: shown::closings().iter().map(|_| None).collect() })
     }
 
     fn go(&mut self, s: &Link, shared: &Shared, began: Instant) -> anyhow::Result<()> {
@@ -297,7 +234,7 @@ impl Running {
                 let from = only.unwrap_or_else(turn);
                 let k = (0..of).map(|n| (from + n) % of).find(|k| matches!(self.shows[*k], Some(Some(_))));
                 let played = k.map_or(Ok(false), |k| self.play(s, shared, k, closing, &parts, &headset));
-                self.hide(s);
+                self.stage.hide(s);
                 shared.told.locked().over = closing;
                 if let (true, None, Some(k)) = (played?, only, k) {
                     had(k);
@@ -327,17 +264,17 @@ impl Running {
     }
 
     fn make(&mut self, k: usize) {
-        let made = self.engine.make(&shown::closings()[k]);
+        let made = self.stage.engine.make(&shown::closings()[k]);
         self.shows[k] = Some(made.map_err(|e| log_warn!("fireworks in the headset: one is left out: {e}", e = e)).ok());
     }
 
     /// Firework `k` of what closed. Whether any of it was seen.
     fn play(&mut self, s: &Link, shared: &Shared, k: usize, closing: u32, parts: &[Sent], headset: &Headset) -> anyhow::Result<bool> {
         let asked = Instant::now();
-        if !s.poses.poses_at(0.0, &mut self.poses) {
+        if !s.poses.poses_at(0.0, &mut self.stage.poses) {
             return Err(fault(GONE, None, GONE));
         }
-        let Some(head) = self.poses.first().filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute) else { return Ok(false) };
+        let Some(head) = self.stage.poses.first().filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute) else { return Ok(false) };
         let Some(menu) = self.menu(parts, &head)? else { return Ok(false) };
         let secs = shown::closings()[k].secs;
         let timer = HighResTimer::new();
@@ -378,88 +315,16 @@ impl Running {
             coming.duration_since(asked).as_millis(),
             since.map_or(0.0, |s| s.elapsed().as_secs_f32()),
             worst * 1000.0,
-            self.thrift.fine(),
+            self.stage.thrift.fine(),
         ));
         Ok(since.is_some())
     }
 
     /// One picture for both eyes, `t` seconds after the menu closed. False: there was none free to draw into.
     fn picture(&mut self, s: &Link, k: usize, menu: &Menu, t: f32, headset: &Headset) -> anyhow::Result<bool> {
-        let began = Instant::now();
-        let timing = s.overlays.frame_timing();
-        let frame = timing.map(|t| t.frame_index);
-        let since = s.poses.time_since_vsync().unwrap_or(0.0);
-        if !s.poses.poses_at(prediction(self.ready, 0.0, headset.hz, since, headset.photons, 0.0), &mut self.poses) {
-            return Err(fault(GONE, None, GONE));
-        }
-        let Some(head) = self.poses.first().filter(|p| p.pose_is_valid).map(|p| seen::pose(&p.device_to_absolute)) else { return Ok(false) };
-        self.board.tidy(frame, began);
-        let pane = Pane { at: head.flipped().of(Pose { at: Vec3::Z * SHEET_AHEAD, ..Pose::HERE }) };
-        let at = headset.eyes.map(|e| head.of(e.at).flipped().at);
-        let parts = headset.eyes.map(|e| {
-            let [l, r, d, u] = e.sides;
-            Some([l - BEYOND, r + BEYOND, d - BEYOND, u + BEYOND])
-        });
-        let per_metre = headset.fine.min(FINEST) * self.thrift.fine() / SHEET_AHEAD;
-        let Some((start, need)) = pane.takes(at, parts, per_metre, STEP) else { return Ok(false) };
-        let size = self.board.sized(need, began);
-        let Some(slot) = self.board.free(&self.device, &self.render, frame, began)? else { return Ok(false) };
-        let (sides, middle, wide) = pane.sides(at, start, size, per_metre);
-        // The sheet's axes, as SteamVR has them.
-        let turned = seen::matrix(pane.at.flipped());
-        let axis = |k: usize| [0, 1, 2].map(|row| turned.m[row][k]);
-        let eyes = [0, 1].map(|n| {
-            let [l, r, d, _] = sides[n];
-            Eye {
-                rect: [n as u32 * size[0], 0, size[0], size[1]],
-                at: Pose { at: at[n], ..Pose::HERE }.flipped().at.to_array(),
-                right: axis(0),
-                up: axis(1),
-                ahead: axis(2).map(|v| -v),
-                left: l,
-                low: d,
-                per: size[0] as f32 / (r - l).max(0.01),
-            }
-        });
-        let both = [2 * size[0], size[1]];
-        let extent = wgpu::Extent3d { width: both[0], height: both[1], depth_or_array_layers: 1 };
-        if self.sheet.as_ref().is_none_or(|(t, _)| t.size() != extent) {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("new year"), // i18n: not shown (a GPU debug label)
-                size: extent,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&Default::default());
-            self.sheet = Some((texture, view));
-        }
-        let (Some((sheet, view)), Some(show)) = (self.sheet.as_ref(), self.shows[k].as_ref().and_then(Option::as_ref)) else { return Ok(false) };
-        let mut enc = self.device.create_command_encoder(&Default::default());
+        let Some(show) = self.shows[k].as_ref().and_then(Option::as_ref) else { return Ok(false) };
         let moment = Moment { ahead: menu.ahead, ..Moment::plain(t, menu.seed, menu.eye) };
-        self.engine.draw(&mut enc, show, &mut self.targets, &moment, &menu.tiles, menu.orbs, Some(&menu.picture), &eyes, view, both);
-        enc.copy_texture_to_texture(sheet.as_image_copy(), self.board.picture(slot).as_image_copy(), extent);
-        self.queue.submit([enc.finish()]);
-        self.device.poll(wgpu::PollType::wait_indefinitely()).context("the card")?; // i18n: not shown (the log)
-        let took = began.elapsed().as_secs_f64();
-        let shown = s.overlays.with(|o| -> Result<(), i32> {
-            self.board.show(o, slot, &mut self.overlay_side, frame, began)?;
-            self.board.place(o, middle, wide)?;
-            self.board.set(o, 1.0);
-            Ok(())
-        });
-        match shown {
-            None => return Err(fault(GONE, None, GONE)),
-            Some(Ok(())) => {}
-            Some(Err(code)) => return Err(fault(OVERLAY_ERROR, Some(code as i64), OVERLAY_ERROR)),
-        }
-        self.ready += (took - self.ready) * 0.1;
-        let dropped = timing.is_some_and(|t| t.num_dropped_frames > 0);
-        self.thrift.took(took, 1.0 / f64::from(headset.hz.max(1.0)), dropped, began);
-        Ok(true)
+        self.stage.picture(s, headset, FINEST, |engine, enc, targets, eyes, to, size| engine.draw(enc, show, targets, &moment, &menu.tiles, menu.orbs, Some(&menu.picture), eyes, to, size))
     }
 
     /// What the menu showed, taken over: one picture of all its parts, and where in the room its tiles were.
@@ -469,7 +334,7 @@ impl Running {
         if places.iter().all(Option::is_none) {
             return Ok(None);
         }
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.stage.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("the menu that closed"), // i18n: not shown (a GPU debug label)
             size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
             mip_level_count: 1,
@@ -479,18 +344,18 @@ impl Running {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let mut enc = self.device.create_command_encoder(&Default::default());
+        let mut enc = self.stage.device.create_command_encoder(&Default::default());
         let mut opened = Vec::new();
         for (part, place) in parts.iter().zip(&places) {
             let Some([x, y]) = *place else { continue };
-            let from = self.render.open(&self.device, part.handle, part.px)?;
+            let from = self.stage.render.open(&self.stage.device, part.handle, part.px)?;
             let to = wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x, y, z: 0 }, ..texture.as_image_copy() };
             enc.copy_texture_to_texture(from.as_image_copy(), to, wgpu::Extent3d { width: part.px[0], height: part.px[1], depth_or_array_layers: 1 });
             opened.push(from);
         }
         let (mut tiles, orbs) = tiles(parts, &places, size);
         // Three lines of each tile's picture tell its colour.
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = self.stage.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: u64::from(orbs.max(1)) * LINES.len() as u64 * u64::from(ROW),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -511,9 +376,9 @@ impl Running {
                 );
             }
         }
-        self.queue.submit([enc.finish()]);
+        self.stage.queue.submit([enc.finish()]);
         buffer.map_async(wgpu::MapMode::Read, .., |_| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).context("the card")?; // i18n: not shown (the log)
+        self.stage.device.poll(wgpu::PollType::wait_indefinitely()).context("the card")?; // i18n: not shown (the log)
         {
             let bytes = buffer.get_mapped_range(..).context("the menu's colours")?; // i18n: not shown (the log)
             for (k, t) in tiles.iter_mut().take(orbs as usize).enumerate() {
@@ -525,26 +390,7 @@ impl Running {
             }
         }
         drop(opened);
-        let look = head.m.map(|row| -row[2]);
-        let level = look[0].hypot(look[2]);
-        let ahead = if level > 0.05 { [look[0] / level, 0.0, look[2] / level] } else { [0.0, 0.0, -1.0] };
-        Ok(Some(Menu { picture: texture.create_view(&Default::default()), tiles, orbs, eye: head.m.map(|row| row[3]), ahead, seed: chance() }))
-    }
-
-    fn hide(&mut self, s: &Link) {
-        let frame = s.overlays.frame_timing().map(|t| t.frame_index);
-        let _ = s.overlays.with(|o| self.board.set(o, 0.0));
-        self.board.leave(frame, Instant::now());
-    }
-
-    /// Its overlay is SteamVR's no more.
-    fn end(mut self, s: &Link) {
-        let _ = s.overlays.with(|o| self.board.destroy(o));
-        // SteamVR may be reading the last picture still; and the pictures go before the context they are destroyed by is flushed.
-        std::thread::sleep(super::worn::drawn::KEPT_FOR);
-        self.board.clear();
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        self.overlay_side.flush();
+        Ok(Some(Menu { picture: texture.create_view(&Default::default()), tiles, orbs, eye: head.m.map(|row| row[3]), ahead: ahead_of(head), seed: chance() }))
     }
 }
 
@@ -721,11 +567,11 @@ mod tests {
         let Ok(mut it) = Running::new(&link, None, "test.eyes", 12) else { return };
         // The menu: two tiles of one colour each, on a texture of the kind SteamVR is handed.
         let (w, h) = (640u32, 320u32);
-        let (texture, _face) = it.render.fresh_of(&it.device, [w, h]).unwrap();
+        let (texture, _face) = it.stage.render.fresh_of(&it.stage.device, [w, h]).unwrap();
         let rgba: Vec<u8> = (0..w * h).flat_map(|k| if k % w < w / 2 { [240, 60, 40, 255] } else { [40, 90, 240, 255] }).collect();
-        it.queue.write_texture(texture.as_image_copy(), &rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) }, texture.size());
-        it.queue.submit([]);
-        it.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        it.stage.queue.write_texture(texture.as_image_copy(), &rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) }, texture.size());
+        it.stage.queue.submit([]);
+        it.stage.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let Some(handle) = _face.handle() else { return };
         let at = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, -0.8]] };
         let sent = Sent { handle, px: [w, h], at, width_m: 0.6, pieces: vec![[0.0, 0.0, 0.48, 1.0], [0.52, 0.0, 1.0, 1.0]] };
@@ -751,7 +597,7 @@ mod tests {
                         assert!(Instant::now() < until, "no picture was free");
                         std::thread::sleep(Duration::from_millis(2));
                     }
-                    let (pixels, size) = it.board.read(&it.overlay_side).unwrap();
+                    let (pixels, size) = it.stage.board.read(&it.stage.overlay_side).unwrap();
                     if seed == DRAWS[0] {
                         keep(&format!("vr-{}-{n}.png", shown::closings()[k].id), &pixels, size);
                     }
@@ -769,7 +615,7 @@ mod tests {
                 }
             }
         }
-        it.end(&link);
+        it.stage.end(&link);
         assert!(!stand_in::controls().overlays().iter().any(|(k, up, _)| k.contains("test.eyes") && *up));
     }
 }

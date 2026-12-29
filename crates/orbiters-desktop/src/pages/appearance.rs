@@ -29,6 +29,9 @@ pub const NEW_YEAR_SHOWN: &str = mark("Fireworks today");
 pub const NEW_YEAR_SHOWN_ABOUT: &str = mark("They rise over the background you chose, and menus in the headset close into them. What you chose stays, and is back as it was tomorrow.");
 pub const NEW_YEAR_TRIAL: &str = mark("See it before the day");
 pub const NEW_YEAR_TRIAL_ABOUT: &str = mark("All of New Year's Day, now. Only Orbiters' owners have this switch.");
+pub const NEW_YEAR_THANKS: &str = mark("Thanks in the headset");
+pub const NEW_YEAR_THANKS_ABOUT: &str = mark("What everybody sees once in VRChat, ten minutes into the new year. Shown as soon as you wear the headset and no menu is open. Only Orbiters' owners have this button.");
+pub const NEW_YEAR_THANKS_SHOW: &str = mark("Show it now");
 pub const NEW_YEAR_ONLY: &str = mark("Menus close with");
 pub const NEW_YEAR_ONLY_ABOUT: &str = mark("In turn is what everybody has. With one of them, every menu in the headset closes with it.");
 /// The fireworks menus close with, in the order of `orbiters_fireworks::shown::closings`, after all of them in turn.
@@ -117,6 +120,13 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
         card(ui, 7, NEW_YEAR, icons::SPARKLE, tr("A new year begins"), &mut |ui| {
             if owner {
                 widgets::field(ui, tr(NEW_YEAR_TRIAL), Some(tr(NEW_YEAR_TRIAL_ABOUT)), 48.0, |ui| changed |= widgets::toggle(ui, "new-year-trial", &mut days.trial));
+                widgets::separator(ui);
+                widgets::field(ui, tr(NEW_YEAR_THANKS), Some(tr(NEW_YEAR_THANKS_ABOUT)), 48.0, |ui| {
+                    if Button::new(tr(NEW_YEAR_THANKS_SHOW)).icon(icons::SPARKLE).variant(Variant::Secondary).size(Size::Sm).id_salt("new-year-thanks").show(ui).clicked() {
+                        days.thanks_asked = days.thanks_asked.wrapping_add(1);
+                        changed = true;
+                    }
+                });
                 widgets::separator(ui);
                 if days.trial {
                     heading(ui, tr(NEW_YEAR_ONLY), Some(tr(NEW_YEAR_ONLY_ABOUT)));

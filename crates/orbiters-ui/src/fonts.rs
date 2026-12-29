@@ -884,6 +884,11 @@ impl SystemFallback {
     }
 }
 
+/// The boldest face this computer has for a letter the app's own fonts lack, in a text of `language`.
+pub(crate) fn boldest(c: char, language: &str) -> Option<FontData> {
+    in_preferred_language(language, || SystemFallback { cjk: cjk() }.face(c, 700)).map(|(_, data)| data)
+}
+
 /// The font this computer itself would write `c` with, where it has none of the fonts known by name (every distribution brings its own): fontconfig's
 /// answer, asked once for a letter.
 #[cfg(target_os = "linux")]

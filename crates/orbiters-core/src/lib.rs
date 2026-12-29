@@ -64,6 +64,7 @@ pub mod mac_windows;
 pub mod maps;
 pub mod measured;
 pub mod new_year;
+pub mod new_year_thanks;
 pub mod notice_log;
 pub mod obelisk;
 pub mod origin;

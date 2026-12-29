@@ -151,6 +151,7 @@ impl Player {
         self.gaze.forget();
         self.touch.forget();
         self.ctx.chase = Chase::default();
+        self.ctx.burst = None;
         self.history.clear();
     }
 
@@ -194,7 +195,11 @@ impl Player {
     /// A hand comes down there: it gives way at once. Whatever it plays goes on.
     pub fn press(&mut self, hit: Hit) {
         // (Before it or on the face behind it: it is the same click.)
-        self.popped = self.frame.bubble.filter(|_| matches!(hit.spot, touch::Spot::Nose | touch::Spot::Head)).map(|b| b.does);
+        let bubble = self.frame.bubble.filter(|_| matches!(hit.spot, touch::Spot::Nose | touch::Spot::Head));
+        self.popped = bubble.map(|b| b.does);
+        if let Some(b) = bubble {
+            self.ctx.burst = Some((0.0, b.round));
+        }
         self.touch.press(hit, &self.frame, &self.rig, &self.skel);
     }
     /// The hand that is down is there now, metres: moved far enough it pulls.
@@ -204,7 +209,7 @@ impl Player {
     /// The hand is up again: a click, or the end of a pull.
     pub fn let_go(&mut self) {
         // (Not when it is pulled.)
-        if let Some(id) = self.popped.take().filter(|_| self.frame.bubble.is_some() && !self.touch.shown().pulls) {
+        if let Some(id) = self.popped.take().filter(|_| !self.touch.shown().pulls) {
             self.touch.wish(id);
         }
         let (act, ctx, t) = (self.act, &self.ctx, self.time);
@@ -267,6 +272,9 @@ impl Player {
         let round = self.act.intro_len + self.act.crossfade + self.act.idle_len;
         if self.time > round + self.act.idle_len {
             self.back_by(self.act.idle_len);
+        }
+        if let Some(b) = &mut self.ctx.burst {
+            b.0 += dt.max(0.0);
         }
         if self.act.brings == Brings::Dot {
             self.ctx.chase.step(self.ctx.around.dot, self.time, &self.ctx.body, dt.max(0.0));

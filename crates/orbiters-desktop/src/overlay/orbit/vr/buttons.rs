@@ -961,6 +961,11 @@ pub(super) fn vrchat_double_tap_main_menu() -> Option<bool> {
     vrchat_dword("VRC_DOUBLE_TAP_MAIN_MENU_STEAMVR2_h2259292525").map(|v| v != 0) // i18n: not shown (a registry value name)
 }
 
+/// VRChat's setting that a flick of the stick chooses on its wheel. Off where it cannot be read.
+pub(super) fn vrchat_flick_chooses() -> bool {
+    vrchat_dword("VRC_ACTION_MENU_FLICK_SELECT_h2064861260").is_some_and(|v| v != 0) // i18n: not shown (a registry value name)
+}
+
 /// The registry value that holds it, by SteamVR's controller type.
 pub(super) fn hold_qm_value(controller: &str) -> Option<&'static str> {
     match controller {

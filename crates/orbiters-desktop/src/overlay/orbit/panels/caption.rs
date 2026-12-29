@@ -37,6 +37,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
     let (a, b): (String, String) = match action {
         // Said above.
         Action::Settings => return None,
+        // Each says all of it itself.
+        Action::Before(_) => return None,
+        Action::FastWalk if facts.before.is_some() => (tr("Fast walk").into(), tr(before_draw::IN_VRCHAT).into()),
         Action::PictureTimerSet(_) | Action::PictureLengthSet(_) | Action::CameraMore | Action::CameraToolsOn(_) | Action::CameraDrag => return None,
         Action::ShareTo(_) => (tr(share_sheet::SHARE_TO).into(), tr(share_sheet::SHARE_TO_WHY).into()),
         Action::SharePublic(_) => (tr(share_sheet::SHARE_PUBLICLY).into(), tr(share_sheet::SHARE_PUBLICLY_WHY).into()),

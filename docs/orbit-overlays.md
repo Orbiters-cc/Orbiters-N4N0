@@ -124,6 +124,15 @@ to 0.3.12; in the sandbox, a head held level puts the Quick Menu's row at the pi
 
 In VR the same units are laid on a plane: the wheel's rides the hand facing the eyes, the Quick Menu's stays where it opened. **Sizes and offsets in VR are estimates** (`vr.rs`), adjustable by Settings' size until measured.
 
+## Before VRChat has any menu: our own wheel and Quick Menu
+
+While the avatar is worn in SteamVR (`overlay/worn`, until the person arrives in an instance) nobody else answers the menu buttons. `MenuButtons` reads them by VRChat's own rule, its switches in the registry included (hold for the wheel, a flick chooses), and what it takes as open is then ours (`orbit/before.rs`, `vr::own_places`). VRChat's Main Menu has nothing in its place: a double tap is two taps.
+
+- **The wheel** (`Zone::WheelMenu`) is as large as VRChat's and lies on its plane, "On Hud" included. Its places are VRChat's: six of 60 degrees on the first page with Options straight up, nine of 40 under Options with Back straight up and the mirror at 280 degrees, where VRChat has Personal Mirror. The mirror and Calibrate trackers are on the first page too, at 240 and 120 degrees, where VRChat has things that mean nothing here. Empty places are drawn, so that the rest is where the hand looks for it. The stick picks the nearest thing within one place, the trigger chooses, a flick as well where VRChat takes one, the other hand's laser too. After Options and Back, which turn the page under it, the thumb comes back to the middle first.
+- **The Quick Menu** is All tools on VRChat's Quick Menu's own area, open with it and gone with it, the side tiles round it, and under it a row (`Zone::QmBefore`) with Mirror and Calibrate trackers.
+- **What needs VRChat** (`before::needs_vrchat`) is left out of the ring and of All tools; the side tiles keep their places and are greyed, and say so when pointed at.
+- **Lining the trackers up** closes the menus, opens the mirror if it was closed (and closes it again after), and takes both triggers and the menu buttons to itself: both triggers end it, a menu button leaves the trackers as they were, as do the dashboard and the headset taken off. `worn/lining_up.rs` shows a mark at each tracker, a line to the joint of the avatar it is taken for and one sentence over the mirror: one overlay a tracker and one for the words, made as it begins and given back as it ends. It lines up our body alone; nothing of VRChat's is written.
+
 ## Pointing, and who gets the press
 
 - **Quick Menu, desktop:** the mouse is free. A click on a panel's window stays there, measured: the button under it does not act and VRChat keeps the foreground. VRChat's hover does follow the pointer under a panel, which does nothing.

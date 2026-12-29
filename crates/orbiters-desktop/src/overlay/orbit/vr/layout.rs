@@ -1267,6 +1267,31 @@ pub(crate) fn menu_to_show(open: Open, standalone: bool, settings: &orbiters_cor
     }
 }
 
+/// Our own menu, before VRChat has any: whatever the person chose to have round VRChat's.
+pub(crate) fn own_menu(open: Open) -> Option<Around> {
+    match open {
+        Open::QuickMenu(_) => Some(Around::QuickMenu),
+        Open::Wheel(_) => Some(Around::Wheel),
+        Open::Closed => None,
+    }
+}
+
+/// The parts of our own menu: `places` has those that go round VRChat's. They stay where the person has them round VRChat's, but for those that take a
+/// picture through its camera; and our wheel, or the row under the page, comes where VRChat's menu would be.
+pub(crate) fn own_places(open: Open, settings: &orbiters_core::settings::OrbitSettings, places: &mut Vec<Placed>) {
+    match open {
+        Open::Wheel(hand) => {
+            places.retain(|p| settings.wheel_on_hand(hand) && !matches!(p.zone, Zone::WheelVeil | Zone::BloomPeople | Zone::BloomWorld));
+            places.push(wheel_place(Zone::WheelMenu));
+        }
+        Open::QuickMenu(_) => {
+            places.retain(|_| settings.around_quick_menu());
+            places.push(zones::in_units(Zone::QmBefore));
+        }
+        Open::Closed => {}
+    }
+}
+
 /// A zone over the camera's top edge, in that edge's units ([`camera_top_plane`]).
 pub fn on_camera_top(mut placed: Placed) -> Placed {
     placed.rect = placed.rect.translate(egui::vec2(0.0, zones::CAMERA_HALF[1]));

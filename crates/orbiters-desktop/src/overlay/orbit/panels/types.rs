@@ -53,6 +53,8 @@ pub enum Make {
 /// What pressing something does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    /// On our own wheel, or under our own Quick Menu, before VRChat has an instance.
+    Before(crate::overlay::orbit::before::Pick),
     /// One of a 3D picture's buttons on its tile (its place in the gallery).
     Tile(usize, TileAct),
     /// The sheet and all with it away for a moment, or back.
@@ -813,6 +815,8 @@ pub struct Clip {
 /// What the panels show of Orbiters' state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
+    /// The menus are our own: the avatar is worn and VRChat has no instance yet.
+    pub before: Option<crate::overlay::orbit::before::Shown>,
     /// All tools' corner and its two tiles of batch 1201 C.
     pub corner: Corner,
     /// VRChat's status, while its sheet shows (round 5).

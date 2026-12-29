@@ -627,6 +627,7 @@ impl Panels {
             panels::footprint_sheet::watch(&*self.backend);
         }
         Facts {
+            before: self.facts.before,
             corner: panels::Corner {
                 service: snap.vrchat_service.health,
                 incident: snap.vrchat_service.incidents.first().cloned(),

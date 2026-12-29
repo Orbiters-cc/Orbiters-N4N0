@@ -77,7 +77,7 @@ pub use layout::{
     quick_menu_plane, sheet_place, sheet_place_at, sheet_plane, strip_places, wheel_place,
     wheel_plane, Aimed, Flight, Jelly, Plane, Smooth, Tune,
 };
-pub(crate) use layout::{camera_picture_size, menu_to_show};
+pub(crate) use layout::{camera_picture_size, menu_to_show, own_menu, own_places};
 pub use layout::grip_holding;
 pub(in crate::overlay) use layout::CAMERA_PANEL;
 use layout::*;
@@ -113,6 +113,8 @@ pub struct Cx<'a, 'o> {
     pub dashboard: bool,
     /// VRChat has the scene.
     pub in_game: bool,
+    /// The avatar is worn and VRChat has no instance yet: its menu buttons open menus of our own ([`super::before`]).
+    pub before: Option<super::before::Worn>,
     /// How long a frame of the headset's is, in seconds.
     pub frame: f32,
     /// How long VRChat's own frames are now, in seconds, when that is known.
@@ -144,6 +146,10 @@ pub struct Turn {
     pub(in crate::overlay) small_opening: Option<super::super::worlds::opening::Opening>,
     /// What each hand's stick does where its laser is (left, right): moves in the capture lying in the page's hole, flips captures on its side panel, or nothing of ours.
     pub(in crate::overlay) stick_spots: [Option<super::super::worlds::panel::StickSpot>; 2],
+    /// What our own menus ask of the avatar worn, in order.
+    pub asks: Vec<super::before::Ask>,
+    /// The hand whose thumb chooses on our own wheel: its stick is no other program's meanwhile.
+    pub wheel_thumb: Option<usize>,
     /// Paint-to-present duration whenever the sheet overlay was updated this turn (for Live performance telemetry).
     pub sheet_presented: Option<Duration>,
 }
@@ -455,9 +461,25 @@ pub struct OrbitVr {
     /// The sheet went the GPU's way last turn.
     #[cfg(windows)]
     gpu_sheet_used: bool,
+    /// Our own menus before VRChat has any ([`super::before`]).
+    before: Before,
     /// When all menus/sheets/camera tools last closed, and whether idle VRAM/RAM eviction has run for this closed stretch.
     menus_closed_since: Option<Instant>,
     idle_evicted: bool,
+}
+
+/// Our own menus' turn-to-turn memory, all of it empty but while the avatar is worn before VRChat.
+#[derive(Default)]
+struct Before {
+    /// They were the ones last turn.
+    was: bool,
+    wheel: Option<(usize, super::before::Wheel)>,
+    lining_up: Option<super::before::LiningUp>,
+    /// All tools was opened with the Quick Menu.
+    homed: bool,
+    asks: Vec<super::before::Ask>,
+    /// VRChat's setting that a flick of the stick chooses on its wheel.
+    flick: bool,
 }
 
 impl Drop for OrbitVr {
@@ -687,6 +709,7 @@ impl OrbitVr {
             gpu_sheet_failed: false,
             #[cfg(windows)]
             gpu_sheet_used: false,
+            before: Before::default(),
             menus_closed_since: None,
             idle_evicted: false,
         })
@@ -968,6 +991,8 @@ impl OrbitVr {
         let (walk, scroll) = menu_sticks(cx.snap.settings.walk_boost.hand);
         self.noted.menu_axes = [None; 2];
         let mut turn=self.update_inner(cx, walk, scroll);
+        turn.asks = std::mem::take(&mut self.before.asks);
+        turn.wheel_thumb = self.before.wheel.map(|(hand, _)| hand);
         let after = (self.last_shown, self.panels.open_menu(), self.standalone.is_open(), self.buttons.open(), self.buttons.main_menu());
         if before != after {
             crate::mismatch::menu_event(&format!(
@@ -1080,10 +1105,17 @@ impl OrbitVr {
         let settings = cx.snap.settings.orbit;
         // The page's size chosen in Settings, in a headset (batch 1202 round 3).
         let page = settings.page_size(false);
-        let wanted = settings.any() && cx.snap.vrchat.running;
+        // (VRChat's loading room is no instance: ours stay until the person arrives in one, as the avatar does.)
+        let own = cx.before;
+        if own.is_none() && self.before.was {
+            self.leave_before(&mut cx);
+        }
+        self.before.was = own.is_some();
+        let wanted = own.is_some() || settings.any() && cx.snap.vrchat.running;
+        let stands_somewhere = cx.in_game || own.is_some();
         // The parts of menus that closed are kept for a while; with no menu up nothing else comes by to let them go.
         self.panels.let_go(now);
-        let gate = [settings.any(), cx.snap.vrchat.running, cx.snap.vrchat.world.in_world, cx.in_game, cx.dashboard, wanted && cx.in_game && !cx.dashboard];
+        let gate = [settings.any(), cx.snap.vrchat.running, cx.snap.vrchat.world.in_world, cx.in_game, cx.dashboard, wanted && stands_somewhere && !cx.dashboard];
         if self.gate_said != Some(gate) {
             self.gate_said = Some(gate);
             crate::mismatch::menu_event(&format!("VR menu focus game {} dashboard {} worn {} enabled {}", cx.in_game, cx.dashboard, self.headset_worn, wanted)); // i18n: not shown (diagnostics)
@@ -1098,7 +1130,9 @@ impl OrbitVr {
                 gate[4]
             )); // i18n: not shown (a log's line)
         }
-        if !self.headset_worn || !wanted || !cx.in_game || cx.dashboard {
+        if !self.headset_worn || !wanted || !stands_somewhere || cx.dashboard {
+            self.leave_lining_up();
+            self.before.wheel = None;
             self.hand_players(&mut cx, self.last_shown);
             self.play_space_card(&mut cx, self.last_shown);
             self.standalone.close();
@@ -1146,17 +1180,22 @@ impl OrbitVr {
             let controller = [ControllerRole::RightHand, ControllerRole::LeftHand].into_iter().find_map(|role| cx.steamvr.controller_index(role).and_then(|d| cx.steamvr.string_property(d, vr::prop::CONTROLLER_TYPE)));
             self.hold_opens_wheel = controller.as_deref().and_then(vrchat_hold_opens_wheel).unwrap_or(true);
             self.double_tap = vrchat_double_tap_main_menu().unwrap_or(false);
+            self.before.flick = vrchat_flick_chooses();
             // The headset's frame: two presses within one are one to VRChat, which renders at its rate.
             if let Some(hz) = cx.steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY) {
                 self.buttons.set_frame(hz);
             }
         }
-        let rule = (settings.wheel_hold(), self.hold_opens_wheel, self.double_tap);
+        // (Its Main Menu has nothing of ours in its place.)
+        let rule = (settings.wheel_hold(), self.hold_opens_wheel, self.double_tap && own.is_none());
         if self.rule_noted != Some(rule) {
             self.rule_noted = Some(rule);
             super::super::vr_log::line(&format!("buttons: the wheel after {} ms held, VRChat opens it on a hold: {}, its Main Menu on a double tap: {}", rule.0.as_millis(), rule.1, rule.2)); // i18n: not shown (a log's line)
         }
         self.buttons.set_rule(rule.0, rule.1, rule.2);
+        if let Some(worn) = own {
+            self.before_turn(&mut cx, worn, &menu_reads);
+        } else {
         // VRChat's Main Menu, as its log says (a Quick Menu button, a double press, a binding of its own opened it): the Quick Menu is not what shows.
         // Read here five times a second, or from the app's own reading of the log, once a second, until that has caught up.
         let quick = self.menu_log.read(cx.snap.vrchat.world.log_file.as_deref(), now);
@@ -1189,11 +1228,15 @@ impl OrbitVr {
         let tells = quick.is_some() && held.changes > 0 && !held.still && !held.flying && !said.up();
         self.buttons.log_silent(tells, now);
         self.ghost.told(said.up() || self.buttons.held_for_menu(), tells, now);
+        }
         let free = self.aligning.is_none() && !cx.actions.sticks_taken()[walk];
-        self.noted.menu_axes = menu_reads.apply(&mut self.buttons, free.then_some(walk), |down| {
-            crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
-        });
-        if cx.input_read {
+        // Lining up has the buttons to itself. And nobody walks before there is a world: our own Quick Menu stays whatever the stick does.
+        if self.before.lining_up.is_none() {
+            self.noted.menu_axes = menu_reads.apply(&mut self.buttons, (free && own.is_none()).then_some(walk), |down| {
+                crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
+            });
+        }
+        if cx.input_read && own.is_none() {
             if crate::mismatch::on() {
                 crate::mismatch::note_change("input: triggers [left, right]", &mut self.noted.triggers, cx.actions.triggers()); // i18n: not shown (a menu mismatch report's line)
             }
@@ -1215,7 +1258,7 @@ impl OrbitVr {
             }
         }
         // VRChat's wheel goes when its camera opens.
-        let camera = cx.snap.camera_open_said;
+        let camera = cx.snap.camera_open_said.filter(|_| own.is_none());
         crate::mismatch::note_change("vrchat: camera open (OSC)", &mut self.noted.camera, camera); // i18n: not shown (a menu mismatch report's line)
         let camera_just_opened = camera == Some(true) && self.camera_was != Some(true);
         if camera_just_opened {
@@ -1227,7 +1270,7 @@ impl OrbitVr {
         if self.camera_said_off.is_some_and(|said| said != camera) {
             self.camera_said_off = None;
         }
-        if settings.around_quick_menu() || matches!(self.buttons.open(), Open::Wheel(_)) || matches!(self.qm_taken, Open::Wheel(_)) {
+        if own.is_none() && (settings.around_quick_menu() || matches!(self.buttons.open(), Open::Wheel(_)) || matches!(self.qm_taken, Open::Wheel(_))) {
             if dt >= 0.1 && !self.buttons.said_by_person && !self.buttons.main_menu() && !self.buttons.pressing() && self.buttons.last_hand().is_some() {
                 self.qm_check.after_hitch(now, matches!(self.buttons.open(), Open::QuickMenu(_)));
             }
@@ -1242,7 +1285,7 @@ impl OrbitVr {
             Some(n) if n > moves.count => 0,
             Some(n) => n,
         };
-        for m in moves.after(seen) {
+        for m in moves.after(seen).filter(|_| own.is_none()) {
             let was = self.buttons.open();
             let taken = self.buttons.vrchat_moved_player(log_second_end(m.at, now), m.room, now);
             let what = if m.room { "left or joined a room" } else { "set its seated play mode (a Respawn, a spawn, a seat)" }; // i18n: not shown (a log's line)
@@ -1272,7 +1315,7 @@ impl OrbitVr {
         // wheel alone says nothing about that choice. With no OSC, briefly
         // look for the actual panel using the existing camera reader.
         // What the eye's picture says of the wheel serves only this search: our ring follows the hold as VRChat times it ([`WheelCheck`]).
-        let eye_sees_wheel = matches!(open, Open::Wheel(_)) && (self.buttons.said_by_person || self.wheel_check.visible(now));
+        let eye_sees_wheel = matches!(open, Open::Wheel(_)) && (own.is_some() || self.buttons.said_by_person || self.wheel_check.visible(now));
         if matches!(open, Open::Wheel(_)) && !eye_sees_wheel && self.wheel_check.lost(now) {
             self.camera_search.begin(now);
         }
@@ -1513,7 +1556,7 @@ impl OrbitVr {
         // The ring comes with VRChat's wheel, at the hold VRChat itself times, with no wait for the eye's picture (batch 1228: on a headset
         // where that picture never shows the wheel, the ring never came). A look able to see the wheel takes it away when it goes.
         // A code's page by itself shows as it does over the camera, with nothing else of the camera's or of a menu's.
-        let menu = if self.web_stand { Some(Around::Camera) } else { menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none()) };
+        let menu = if self.web_stand { Some(Around::Camera) } else if own.is_some() && !standalone { own_menu(open) } else { menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none()) };
         self.hand_players(&mut cx, menu.is_some() || self.last_shown);
         self.play_space_card(&mut cx, menu.is_some() || self.last_shown);
         // VRChat shows its Quick Menu and its camera together, and so do we (batch 1206, Enzo: "vrchat allows displaying both at the same time"):
@@ -1610,8 +1653,11 @@ impl OrbitVr {
             (None, _) => Vec::new(),
         };
         // Here VRChat's wheel can close unseen: the ring has its own close.
-        if menu == Some(Around::Wheel) && !self.panels.sheet_open() {
+        if menu == Some(Around::Wheel) && !self.panels.sheet_open() && own.is_none() {
             places.push(wheel_place(Zone::WheelHide));
+        }
+        if own.is_some() && !standalone {
+            own_places(open, &settings, &mut places);
         }
         if camera_too {
             places.extend(camera_places(self.camera_side == camera_track::Side::Right, tools_on));
@@ -1763,6 +1809,12 @@ impl OrbitVr {
             self.moments.see(cx.steamvr, held.to_string());
             return Turn::default();
         }
+        // Our own Quick Menu is All tools: it opens with it, and goes with it.
+        let own_quick_menu = own.is_some() && !standalone && matches!(open, Open::QuickMenu(_));
+        if own_quick_menu && !self.before.homed {
+            self.panels.open_all_tools(cx.snap);
+        }
+        self.before.homed = own_quick_menu;
         self.panels.follow(cx.snap, cx.backend.library_version());
         self.panels.serve_assistant(cx.snap);
         self.panels.serve_avatar_gun(cx.snap);
@@ -2126,7 +2178,8 @@ impl OrbitVr {
             },
         );
         let (blocked, press_allowed, was) = (routed.blocked, routed.press_allowed, routed.was);
-        cx.actions.set_block(blocked);
+        // The wheel's own hand chooses with its trigger: whatever else is in front gets none of it.
+        cx.actions.set_block(std::array::from_fn(|h| blocked[h] || self.before.wheel.is_some_and(|(hand, _)| hand == h)));
         for h in 0..2 {
             // Keep a drag with the surface where it began, even if its laser leaves.
             if !blocked[h] {
@@ -2195,7 +2248,9 @@ impl OrbitVr {
             self.pointing_since = now;
         }
         let quick_menu = matches!(self.buttons.open(), Open::QuickMenu(_));
-        match idle_step(now.duration_since(self.pointing_since), quick_menu, self.idle_looked.map(|t| now.duration_since(t))) {
+        // (Our own menus are there because they are: nothing of them has to be guessed.)
+        let idle = if own.is_some() { Duration::ZERO } else { now.duration_since(self.pointing_since) };
+        match idle_step(idle, quick_menu, self.idle_looked.map(|t| now.duration_since(t))) {
             IdleStep::Stay => {}
             IdleStep::Look => {
                 self.idle_looked = Some(now);
@@ -2380,6 +2435,9 @@ impl OrbitVr {
             super::super::vr_log::line("standalone menu: its page closed, it closes"); // i18n: not shown (a log's line)
             let after = menu_to_show(open, false, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
             leaves_with_its_page(&mut self.panels, after, cx.snap);
+        }
+        if own_quick_menu && !self.panels.sheet_open() {
+            self.buttons.reset_because("our own Quick Menu's page closed"); // i18n: not shown (a menu mismatch report's line)
         }
         // Pictures, then each overlay where it goes.
         turn.sheet_presented = self.show(&mut cx, &quads, &placing);
@@ -2997,6 +3055,84 @@ impl OrbitVr {
     }
 
     /// Everything down and the trigger free, at once.
+    /// Our own menus: what was pressed on them, what the wheel's thumb and trigger choose, and lining up, which has both hands to itself.
+    fn before_turn(&mut self, cx: &mut Cx<'_, '_>, worn: super::before::Worn, reads: &super::super::actions::MenuReads) {
+        use super::before::{Shown, Wheel};
+        let triggers = cx.actions.orbit_triggers(cx.steamvr, cx.actions.blocked_active());
+        if let Some(line) = self.before.lining_up.as_mut() {
+            let held = reads.levels().unwrap_or(self.buttons.down);
+            self.buttons.down = held;
+            match line.step(triggers, held, worn.calibrating) {
+                Some(asks) => {
+                    self.before.asks.extend(asks);
+                    self.before.lining_up = None;
+                    cx.actions.set_block([false; 2]);
+                }
+                None => cx.actions.set_block([true; 2]),
+            }
+        }
+        let picked = std::mem::take(&mut self.panels.before_picked);
+        for pick in picked {
+            if let Some((_, wheel)) = self.before.wheel.as_mut() {
+                wheel.chose(Some(pick));
+            }
+            self.before_chosen(pick, worn);
+        }
+        match self.buttons.open() {
+            Open::Wheel(hand) if !self.panels.sheet_open() => {
+                if self.before.wheel.is_none_or(|(was, _)| was != hand) {
+                    self.before.wheel = Some((hand, Wheel::opened(triggers[hand])));
+                }
+                let stick = cx.input_read.then(|| *cx.pads.get_or_insert_with(|| cx.actions.sticks(cx.steamvr))).flatten().map(|pads| [pads.sticks[hand].x, pads.sticks[hand].y]);
+                let flick = self.before.flick;
+                if let Some(pick) = stick.and_then(|stick| self.before.wheel.as_mut()?.1.step(&worn, stick, triggers[hand], flick, Instant::now())) {
+                    self.before_chosen(pick, worn);
+                }
+            }
+            _ => self.before.wheel = None,
+        }
+        let (page, lit) = self.before.wheel.map(|(_, w)| (w.page, w.lit)).unwrap_or_default();
+        self.panels.set_before(Some(Shown { worn, page, lit }));
+    }
+
+    fn before_chosen(&mut self, pick: super::before::Pick, worn: super::before::Worn) {
+        use super::before::{Ask, LiningUp, Pick};
+        match pick {
+            Pick::Mirror => self.before.asks.push(Ask::Mirror(!worn.mirror)),
+            Pick::Calibrate if self.before.lining_up.is_none() => {
+                let (line, asks) = LiningUp::begin(&worn, self.buttons.down);
+                self.before.lining_up = Some(line);
+                self.before.asks.extend(asks);
+                // Nothing stands between the person and their avatar.
+                self.buttons.reset_because("the trackers are lined up"); // i18n: not shown (a menu mismatch report's line)
+            }
+            Pick::Calibrate | Pick::Options | Pick::Back => {}
+        }
+    }
+
+    /// Lining up ends with nothing taken: the headset is off, or SteamVR's dashboard is up.
+    fn leave_lining_up(&mut self) {
+        if let Some(line) = self.before.lining_up.take() {
+            self.before.asks.extend(line.leave());
+        }
+    }
+
+    /// VRChat has an instance, or the avatar went: what of our own menus is open goes as any menu closed does, and no button stays taken.
+    fn leave_before(&mut self, cx: &mut Cx<'_, '_>) {
+        self.leave_lining_up();
+        self.before = Before { flick: self.before.flick, asks: std::mem::take(&mut self.before.asks), ..Before::default() };
+        cx.actions.set_block([false; 2]);
+        self.close(cx, true);
+        self.panels.set_before(None);
+        self.panels.before_picked.clear();
+        self.buttons.reset_because("our own menus gave way to VRChat's"); // i18n: not shown (a menu mismatch report's line)
+    }
+
+    /// Lining up has both triggers: they are taken with no part of ours in view.
+    pub fn takes_triggers(&self) -> bool {
+        self.before.lining_up.is_some()
+    }
+
     /// `with_effect`: closed by the person, not gone with the headset, the dashboard or a loading world: its picture may burn, all the rest is
     /// as at once as without.
     fn close(&mut self, cx: &mut Cx<'_, '_>, with_effect: bool) {

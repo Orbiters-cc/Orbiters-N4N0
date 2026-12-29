@@ -55,6 +55,8 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
     let shape = shaped(zone, rect);
     match item.look {
         Look::Blank => {}
+        Look::BeforePlace(pick) => before_draw::place(p, rect, pick, facts, hovered, pressed),
+        Look::BeforeButton(pick) => before_draw::button(p, rect, pick, facts, hovered, pressed),
         Look::FavoriteVeil | Look::FavoriteCard | Look::FavoriteList(_) | Look::FavoriteRemove => paint_favorite(p, item.look, rect, facts, hovered, pressed),
         // Drawn above ([`share_sheet::draw`]).
         Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareSee | Look::ShareMake(_) | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ShareHereClose | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
@@ -74,7 +76,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 corner_badge(p, at, size);
             }
             curved(p, center, ring.outer - 11.5, ring.middle(), label, CELL_WORDS, weight::BOLD, look::label(), true);
-            if zone.blooms().is_some() {
+            if zone.blooms().is_some_and(|group| facts.before.is_none() || group != zones::Group::Pictures) {
                 bloom_mark(p, ring, center);
             }
             if facts.key_caps {
@@ -84,8 +86,11 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::Tile { icon, label, badge: has_badge } => {
             let selected = is_selected(item, facts);
             let hue = tool_tint(item.action);
-            let mut ink = part_ink(item.action);
-            let mut name_ink = look::label();
+            // A tool of VRChat's keeps its place, and waits for it.
+            let waits = facts.before.is_some() && crate::overlay::orbit::before::needs_vrchat(item.action);
+            let hue = if waits { theme::fg_4() } else { hue };
+            let mut ink = if waits { theme::fg_4() } else { part_ink(item.action) };
+            let mut name_ink = if waits { look::muted() } else { look::label() };
             if look::retro() {
                 tile_back(p, rect, hovered, pressed, selected);
             } else {

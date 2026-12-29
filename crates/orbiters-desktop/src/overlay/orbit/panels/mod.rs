@@ -22,6 +22,7 @@ use orbiters_ui::{icons, widgets};
 use orbiters_core::settings::{MenuLook, OrbitLayout, OrbitSettings, VrMotion};
 use std::path::PathBuf;
 
+pub mod before_draw;
 mod booster_sheet;
 pub mod share_sheet;
 pub mod share_here;
@@ -1920,6 +1921,7 @@ pub fn paint_with_items(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, item
         wing_backing(p, zone, panel);
     }
     match zone {
+        Zone::WheelMenu => before_draw::ground(p, size, facts),
         Zone::WheelVeil => {
             // Over VRChat's wheel while the ring is what is pointed at: smoked, and what is pointed at lies in it, right beside where the eyes are.
             let c = panel.center();

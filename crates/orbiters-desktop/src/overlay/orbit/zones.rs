@@ -288,6 +288,10 @@ pub enum Zone {
     WheelVeil,
     /// In VR only: the ring's close, for when VRChat's wheel closed without its button.
     WheelHide,
+    /// Our own wheel where VRChat's would stand, and the row under the page of our own Quick Menu: only while the avatar is worn before
+    /// VRChat has an instance ([`super::before`]), when neither of VRChat's is there.
+    WheelMenu,
+    QmBefore,
     /// The wing docked to the Quick Menu, each tile a part of its own with nothing behind them, so that each can move by itself in VR (Enzo). Its name, its six tiles, what plays.
     WingName,
     WingWorlds,
@@ -404,7 +408,7 @@ impl Zone {
     pub fn menu(self) -> Around {
         if Self::CAMERA.contains(&self) {
             Around::Camera
-        } else if Self::WHEEL.contains(&self) || self == Zone::WheelHide {
+        } else if Self::WHEEL.contains(&self) || matches!(self, Zone::WheelHide | Zone::WheelMenu) {
             Around::Wheel
         } else {
             Around::QuickMenu
@@ -517,6 +521,10 @@ impl Zone {
             // Over the caption, on the ring's axis: the caption's pill centred over the ring's top and this right over it (rounds 14 and 16 to 18: both hung off to the
             // ring's upper right, whatever was tried beside the caption).
             Zone::WheelHide => r(-56.0, -306.0, 56.0, -268.0),
+            // VRChat's wheel, rim and all.
+            Zone::WheelMenu => r(-102.0, -102.0, 102.0, 102.0),
+            // Where VRChat's tabs would be, clear of the page's foot.
+            Zone::QmBefore => r(-170.0, 206.0, 170.0, 242.0),
             // As tall as My Profile and as wide, beside it.
             // As tall as My Profile and as wide, beside it.
             Zone::WingName => r(362.0, -150.0, 524.0, -120.0),

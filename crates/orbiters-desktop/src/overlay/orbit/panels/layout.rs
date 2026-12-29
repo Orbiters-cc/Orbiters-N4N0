@@ -184,6 +184,9 @@ pub enum CalibrationAsk {
 /// What an item is drawn as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
+    /// A thing on our own wheel, and a button under our own Quick Menu ([`before_draw`]).
+    BeforePlace(crate::overlay::orbit::before::Pick),
+    BeforeButton(crate::overlay::orbit::before::Pick),
     /// The headset's camera cluster (batch 1206): a round button, an arc's backing with its name, a chip of an arc.
     CameraOrb(camera_cluster::Orb),
     CameraArc(camera_cluster::Arc),
@@ -618,6 +621,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::QmQuit => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
         Zone::WheelVeil => vec![Item { action: Action::Idle, rect: whole, look: Look::Blank }],
+        Zone::WheelMenu | Zone::QmBefore => before_draw::items(zone, w, h, facts),
         Zone::WheelHide => vec![Item { action: Action::Hide, rect: whole, look: Look::HideWord }],
         // The wing's tiles, each a part of its own.
         Zone::WingName => {
@@ -659,8 +663,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
             let mut out = vec![
                 Item { action: Action::CloseSheet, rect: head.close, look: Look::Close },
                 Item { action: Action::Back, rect: head.back, look: Look::HeadBack },
-                Item { action: Action::Peek, rect: head.peek, look: Look::HeadPeek },
             ];
+            // Before VRChat there is nothing under the page to reach.
+            if facts.before.is_none() {
+                out.push(Item { action: Action::Peek, rect: head.peek, look: Look::HeadPeek });
+            }
             // All tools' corner (batch 1201 C), laid before the head's tabs go into the list.
             let corner = if facts.sheet == Some(Sheet::All) { corner_items(facts, &head) } else { Vec::new() };
             out.extend(head.tabs);
@@ -878,6 +885,9 @@ pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static 
     }
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
     // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
+    if facts.before.is_some() {
+        small.retain(|(action, ..)| !crate::overlay::orbit::before::needs_vrchat(*action));
+    }
     small
 }
 

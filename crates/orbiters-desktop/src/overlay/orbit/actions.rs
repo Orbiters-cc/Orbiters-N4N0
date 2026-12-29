@@ -830,7 +830,14 @@ impl Panels {
     }
 
     pub(super) fn act_on(&mut self, action: Action, snap: &Snapshot, out: &mut Pressed) {
+        if self.facts.before.is_some() && super::before::needs_vrchat(action) {
+            return;
+        }
         match action {
+            Action::Before(pick) => {
+                self.before_picked.push(pick);
+                out.clicked = true;
+            }
             Action::Back => self.go_back(snap, out),
             // By the menu's own press, so it does here what it does on N4N0's page: that says so, and offers Drop once it was copied.
             // Greyed where the avatar cannot drop a card (F3): pointed at, it says why; pressed, it does nothing, and above all does not mark the link copied

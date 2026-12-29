@@ -55,6 +55,8 @@ impl std::fmt::Debug for Mesh {
 #[derive(Clone, Default)]
 pub struct Mesh {
     pub(crate) id: u64,
+    /// Another number for other corners' neighbours: a mesh that only moves keeps it.
+    pub(crate) web: u64,
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     /// One for each vertex, or none.
@@ -116,7 +118,12 @@ impl Mesh {
         let first = it.next().unwrap_or(Vec3::ZERO);
         self.box_ = it.fold([first; 2], |[a, b], p| [a.min(p), b.max(p)]);
         self.id = fresh();
+        self.web = self.id;
         Arc::new(self)
+    }
+    /// Its corners are elsewhere now; it has as many, and the same triangles.
+    pub(crate) fn moved(&mut self) {
+        self.id = fresh();
     }
     /// Lowest and highest corner of what the triangles use.
     pub fn bounds(&self) -> [Vec3; 2] {
@@ -217,6 +224,11 @@ pub struct Bend {
     pub soft: f32,
 }
 
+/// The key of a thing that says its own, apart from the meshes' own.
+pub(crate) fn own_key(key: u64) -> u64 {
+    key | 1 << 63
+}
+
 #[derive(Clone, Debug)]
 pub struct MeshProp {
     pub mesh: Arc<Mesh>,
@@ -255,8 +267,7 @@ impl MeshProp {
         self
     }
     pub fn keyed(mut self, key: u64) -> Self {
-        // Apart from the meshes' own.
-        self.key = key | 1 << 63;
+        self.key = own_key(key);
         self
     }
     pub(crate) fn matrix(&self) -> Mat4 {

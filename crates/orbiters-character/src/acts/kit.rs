@@ -1,5 +1,6 @@
 //! What several of them share, and everything they are written with.
 pub use super::things::*;
+pub use super::way::Way;
 pub use super::{Act, Brings, Still};
 pub use crate::anim::*;
 pub use crate::ctx::Ctx;

@@ -1,8 +1,9 @@
 //! In from the rain, soaked to the skin. Looks at itself, and does what a dog would do. Somebody throws it a towel: it
 //! catches one end, and the rest swings on round its neck.
 use super::cloth::{Cloth, Limb, Threads, sheet};
+use crate::cloth::{Film, Hold, Hung, Sheet};
 use super::kit::*;
-use crate::thing::{Material, MeshProp, Picture};
+use crate::thing::{Material, Mesh, MeshProp, Picture};
 use std::f32::consts::TAU;
 use std::sync::{Arc, LazyLock};
 
@@ -49,7 +50,8 @@ fn drape(s: f32) -> (Vec3, Vec3) {
     let m = vec3(side, 1.0, 1.0);
     (k[i].1.lerp(k[i + 1].1, x) * m, (k[i].2.lerp(k[i + 1].2, x) * m).normalize())
 }
-const CLOTH: Threads = Threads { rows: 36, across: 7, long: 1.20, wide: 0.130 };
+const SHEET: Sheet = Sheet::TOWEL;
+const CLOTH: Threads = Threads { rows: SHEET.rows, across: SHEET.across, long: SHEET.long, wide: SHEET.wide };
 /// The rows in the hands, and how far from the middle those are.
 const HELD: usize = 2;
 const GRIP: f32 = CLOTH.long * (0.5 - HELD as f32 / 35.0);
@@ -77,7 +79,11 @@ fn lying(s: f32) -> (Vec3, Vec3) {
 /// Lying round the neck, `slid` pulled toward the right by so much: gathered at the neck and in the fists.
 fn laid(slid: f32) -> Vec<Vec3> {
     let mut v = Vec::with_capacity(CLOTH.rows * CLOTH.across);
-    for r in 0..CLOTH.rows {
+    (0..CLOTH.rows).for_each(|r| v.extend(laid_row(slid, r)));
+    v
+}
+fn laid_row(slid: f32, r: usize) -> [Vec3; CLOTH.across] {
+    {
         let own = (r as f32 / (CLOTH.rows - 1) as f32 - 0.5) * CLOTH.long;
         let s = own + slid;
         let (at, out) = lying(s);
@@ -87,35 +93,38 @@ fn laid(slid: f32) -> Vec<Vec3> {
         let near = |x: f32, w: f32| (-(x / w) * (x / w)).exp();
         let narrow = 0.94 - 0.44 * near(own.abs() - GRIP, 0.055) - 0.34 * near(s, 0.13) - 0.12 * near(s.abs() - 0.24, 0.10);
         let fold = CLOTH.wide * 0.34 * (1.0 - narrow * narrow).max(0.0).sqrt();
-        for k in 0..CLOTH.across {
+        std::array::from_fn(|k| {
             let x = k as f32 / (CLOTH.across - 1) as f32 - 0.5;
             // Folds that wander a little along it, and an outer edge that hangs lower than the inner.
             let wave = (x * TAU * 1.5 + 2.2 * s + 0.6).cos();
-            v.push(at + side * x * CLOTH.wide * narrow + out * (0.020 + fold * (0.5 + 0.5 * wave) - 0.006 * (2.0 * x).powi(2) * narrow));
-        }
+            at + side * x * CLOTH.wide * narrow + out * (0.020 + fold * (0.5 + 0.5 * wave) - 0.006 * (2.0 * x).powi(2) * narrow)
+        })
     }
-    v
 }
 /// The towel: what it is made of, and the way it comes from `THROWN` to `LIES`, sixty pictures a second, in the upper chest's
 /// axes.
 pub struct Towel {
-    pictures: Vec<Vec<Vec3>>,
-    stuff: Material,
+    film: Arc<Film>,
+    /// Lying there: what stands for it until it is hung ([`crate::cloth`]).
+    lies: Arc<Mesh>,
 }
 impl std::fmt::Debug for Towel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "a towel's flight of {} pictures", self.pictures.len())
+        write!(f, "a towel's flight of {} pictures", self.film.pictures.len())
     }
 }
 impl Towel {
     /// Takes about a tenth of a second.
     pub(crate) fn new() -> Self {
-        Self { pictures: film(), stuff: Material { picture: terry(), color: vec4(0.36, 0.375, 0.36, 1.0), rough: 1.0, plush: 0.8, ..Material::default() } }
+        let stuff = Material { picture: terry(), color: vec4(0.36, 0.375, 0.36, 1.0), rough: 1.0, plush: 0.8, ..Material::default() };
+        let lies = laid(0.0);
+        Self { lies: sheet(&CLOTH, &lies, SHEET.thick, &stuff), film: Arc::new(Film { pictures: film(), rate: 60.0, lies }) }
     }
     fn at(&self, t: f32) -> Vec<Vec3> {
-        let x = ((t - THROWN) * 60.0).clamp(0.0, self.pictures.len() as f32 - 1.0);
+        let film = &self.film.pictures;
+        let x = ((t - THROWN) * 60.0).clamp(0.0, film.len() as f32 - 1.0);
         let (i, k) = (x as usize, x.fract());
-        let (a, b) = (&self.pictures[i], &self.pictures[(i + 1).min(self.pictures.len() - 1)]);
+        let (a, b) = (&film[i], &film[(i + 1).min(film.len() - 1)]);
         a.iter().zip(b).map(|(a, b)| a.lerp(*b, k)).collect()
     }
 }
@@ -251,10 +260,21 @@ fn shoulders(ctx: &Ctx) -> (Vec3, Vec3) {
     let size = vec3(k, k, (b.chest_front / r.chest_front).clamp(0.6 * k, 1.4 * k));
     (size, vec3(0.0, b.shoulders_up - r.shoulders_up * k, b.shoulders_ahead - r.shoulders_ahead * k))
 }
-fn cloth(ctx: &Ctx, points: &[Vec3]) -> MeshProp {
-    let (size, at) = shoulders(ctx);
-    let p = MeshProp::new(&sheet(&CLOTH, points, 0.013, &ctx.ready.towel().stuff), at, Quat::IDENTITY).keyed(71).worn(Part::UpperChest);
-    MeshProp { size, ..p }
+/// It is there from now on: along its film as far as `led`, and in each hand as firmly as that.
+fn hung(ctx: &Ctx, f: &mut Frame, at: f32, led: f32, firm: [f32; 2]) {
+    let (grow, from) = shoulders(ctx);
+    let towel = ctx.ready.towel();
+    let p = MeshProp::new(&towel.lies, from, Quat::IDENTITY).keyed(71).worn(Part::UpperChest);
+    f.meshes.push(MeshProp { size: grow, opacity: firm[0].max(firm[1]), ..p });
+    // As much longer as the way round these shoulders is.
+    let size = (grow.x * 0.35 + grow.y * 0.35 + grow.z * 0.3).max(0.5);
+    let holds = [0, 1].map(|k| {
+        let s = if k == 0 { -1.0 } else { 1.0 };
+        let row = if k == 0 { HELD as f32 } else { (CLOTH.rows - 1 - HELD) as f32 };
+        // Through the fist from the thumb down, before the palm.
+        Some(Hold { on: [Part::HandL, Part::HandR][k], at: vec3(-s * 0.020, -0.012, 0.0), along: vec3(0.0, 0.0, -s), side: vec3(0.0, -1.0, 0.0), row, narrow: 0.5, firm: firm[k] })
+    });
+    f.cloth = Some(Hung { key: 71, sheet: SHEET, size, holds, film: towel.film.clone(), at, led, on: Part::UpperChest, grow, from });
 }
 /// Loops of cotton, and a green band before each end.
 fn terry() -> Option<Arc<Picture>> {
@@ -278,11 +298,11 @@ fn terry() -> Option<Arc<Picture>> {
     Picture::new(w, h, b)
 }
 /// A fist round each end of what lies there.
-fn grips(ctx: &Ctx, points: &[Vec3]) -> [Hand; 2] {
+fn grips(ctx: &Ctx, row: impl Fn(usize) -> Vec3) -> [Hand; 2] {
     let (size, from) = shoulders(ctx);
     [0, 1].map(|k| {
         let s = if k == 0 { -1.0 } else { 1.0 };
-        let at = CLOTH.row(points, if k == 0 { HELD } else { CLOTH.rows - 1 - HELD }) * size + from;
+        let at = row(if k == 0 { HELD } else { CLOTH.rows - 1 - HELD }) * size + from;
         hand_at(ctx, k, Space::Chest, at + vec3(s * 0.012, 0.0, 0.020), vec3(-s * 0.95, 0.22, 0.12), vec3(-s * 0.12, 0.05, -1.0), vec3(s * 0.55, -0.95, -0.1))
     })
 }
@@ -485,8 +505,11 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     });
     // Both hands are where the cloth is: where it will be when they get there, then with it.
     let pull = 0.055 * window(t, LIES, INTRO - 0.1, 0.25) * ((t - LIES) * 1.7 * TAU).sin();
-    let points = towel_at(ctx, t.max(THROWN), pull);
-    let [l, r] = [grips(ctx, &towel_at(ctx, t.max(TOWEL), pull))[0], grips(ctx, &towel_at(ctx, t.max(OTHER), pull))[1]];
+    let at = |t: f32| {
+        let points = towel_at(ctx, t, pull);
+        grips(ctx, |r| CLOTH.row(&points, r))
+    };
+    let [l, r] = [at(t.max(TOWEL))[0], at(t.max(OTHER))[1]];
     let mut up = l;
     // The open hand is behind the cloth, which comes to lie in its palm; the fist then has it in its middle.
     let palm = vec3(-0.45, -0.25, 0.85);
@@ -616,7 +639,9 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         ..Decal::default()
     }));
     if t >= THROWN {
-        f.meshes = vec![cloth(ctx, &points)];
+        // Once it is round the neck it is on its own.
+        let led = 1.0 - smooth((t - OTHER + 0.1) / (LIES - OTHER));
+        hung(ctx, &mut f, t - THROWN, led, [smooth((t - TOWEL) / 0.2), smooth((t - OTHER) / 0.2)]);
     }
     f
 }
@@ -650,8 +675,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     });
     drift(&mut f.pose, t, IDLE, 47, 0.8);
     let slid = 0.075 * saw(t);
-    let points = laid(slid);
-    f.hands = grips(ctx, &points);
+    f.hands = grips(ctx, |r| laid_row(slid, r).iter().sum::<Vec3>() / CLOTH.across as f32);
     f.hand_space = [Space::Chest; 2];
     let (r, c, a) = (rub(t), coming(t), achoo(t));
     f.face = Face { jaw: 0.35 * c + 0.45 * a, nose_snarl: 0.4 * c, ..Face::default() }
@@ -668,7 +692,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     let at = glances(t, IDLE, &[(0.0, y), (6.6, page(ctx)), (8.4, y), (9.4, vec3(0.4, ctx.body.eyes + 1.2, 4.0)), (SNEEZE + 0.9, y)]);
     f.look.head = 0.5 * (1.0 - r) * (1.0 - c) * (1.0 - a);
     toward_pointer(ctx, &mut f, at, 0.0);
-    f.meshes = vec![cloth(ctx, &points)];
+    hung(ctx, &mut f, INTRO, 0.0, [1.0; 2]);
     spray(&mut f, t, SNEEZE + 0.8, 0.4, 14, 0.6, Part::Head, vec3(0.0, 0.06, 0.0));
     f
 }

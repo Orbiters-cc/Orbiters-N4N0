@@ -12,6 +12,7 @@ pub mod chase;
 pub mod check;
 mod bytes;
 pub mod clock;
+pub mod cloth;
 pub mod ctx;
 mod expand;
 pub mod extras;
@@ -21,6 +22,7 @@ pub mod frame;
 pub mod fx;
 pub mod gait;
 pub mod gaze;
+pub mod hat;
 pub mod kept;
 pub mod light;
 pub mod linear;
@@ -77,4 +79,7 @@ pub const ANIMATIONS: &[AnimationInfo] = &[
     AnimationInfo { id: "snow-nose", intro: 4.0, idle: 14.0 },
     AnimationInfo { id: "pond-angler", intro: 3.8, idle: 12.0 },
     AnimationInfo { id: "cloud-nap", intro: 3.6, idle: 14.0 },
+    AnimationInfo { id: "magic-hat", intro: 5.8, idle: 36.0 },
+    AnimationInfo { id: "broom-ride", intro: 4.6, idle: 18.0 },
+    AnimationInfo { id: "fresh-bread", intro: 10.6, idle: 18.0 },
 ];

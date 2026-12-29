@@ -8,7 +8,7 @@
 //!
 //! What cannot turn is a paint callback (glass, 3D views): it is moved along and stays upright.
 
-use crate::anim;
+use crate::{anim, theme};
 use egui::emath::Rot2;
 use egui::epaint::{ClippedShape, Mesh, Shape, TessellationOptions, Tessellator, Vertex};
 use egui::layers::ShapeIdx;
@@ -27,17 +27,24 @@ pub struct Hang {
     pub degrees: f32,
     /// How far it is out of its place, in points.
     pub push: Vec2,
+    /// How much dust lies on it, 0 to 1.
+    pub dust: f32,
+    /// A glint on its way over it, from 0 to 1; none at either end.
+    pub shine: f32,
 }
 
 impl Hang {
-    pub const STRAIGHT: Self = Self { degrees: 0.0, push: Vec2::ZERO };
+    pub const STRAIGHT: Self = Self { degrees: 0.0, push: Vec2::ZERO, dust: 0.0, shine: 0.0 };
 
     fn scaled(self, by: f32) -> Self {
-        Self { degrees: self.degrees * by, push: self.push * by }
+        Self { degrees: self.degrees * by, push: self.push * by, dust: self.dust * by, shine: if by < 1.0 { 0.0 } else { self.shine } }
     }
 
     fn straight(self) -> bool {
         self.degrees.abs() < 0.02 && self.push.length() < 0.05
+    }
+    fn plain(self) -> bool {
+        self.dust < 0.01 && (self.shine <= 0.0 || self.shine >= 1.0)
     }
 }
 
@@ -136,7 +143,7 @@ pub fn hang(ctx: &Context, key: Id, hang: Hang) {
     let pass = ctx.cumulative_pass_nr();
     with(ctx, |w| match w.hung.iter_mut().find(|h| h.key == key) {
         Some(h) => (h.hang, h.asked, h.let_go) = (hang, pass, None),
-        None if hang.straight() => {}
+        None if hang.straight() && hang.plain() => {}
         None => w.hung.push(Hung { key, hang, asked: pass, let_go: None, drawn: None }),
     });
 }
@@ -170,8 +177,8 @@ pub fn pointer(ctx: &Context) -> Option<Pos2> {
     }
 }
 
-/// Draws a card of the page: `draw` as if it hung straight in `rect`, then turned as [`hang`] says.
-pub fn card<R>(ui: &mut Ui, key: Id, rect: Rect, draw: impl FnOnce(&mut Ui) -> R) -> R {
+/// Draws a card of the page: `draw` as if it hung straight in `rect` (its corners those of `radius`), then turned as [`hang`] says.
+pub fn card<R>(ui: &mut Ui, key: Id, rect: Rect, radius: f32, draw: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let pass = ctx.cumulative_pass_nr();
     let seen = Card { key, rect, clip: ui.clip_rect() };
@@ -192,7 +199,7 @@ pub fn card<R>(ui: &mut Ui, key: Id, rect: Rect, draw: impl FnOnce(&mut Ui) -> R
     });
     let Some((hang, going)) = hang else { return draw(ui) };
     // (A theme of cells or of drawn boxes has nothing crooked.)
-    if hang.straight() || crate::retro::on() {
+    if hang.straight() && hang.plain() || crate::retro::on() {
         with(&ctx, |w| w.hung.retain(|h| h.key != key || !going));
         with(&ctx, |w| w.hung.iter_mut().filter(|h| h.key == key).for_each(|h| h.drawn = None));
         return draw(ui);
@@ -207,6 +214,7 @@ pub fn card<R>(ui: &mut Ui, key: Id, rect: Rect, draw: impl FnOnce(&mut Ui) -> R
     with(&ctx, |w| w.due.push(Due { pass, layer, shapes: 0..0, turn, page: seen.clip }));
     let from = next();
     let out = draw(ui);
+    lies_on(ui.painter(), rect, radius, hang);
     let to = next();
     with(&ctx, |w| {
         if let Some(d) = w.due.iter_mut().rev().find(|d| d.shapes.is_empty() && d.turn == turn) {
@@ -215,6 +223,57 @@ pub fn card<R>(ui: &mut Ui, key: Id, rect: Rect, draw: impl FnOnce(&mut Ui) -> R
         w.hung.iter_mut().filter(|h| h.key == key).for_each(|h| h.drawn = Some((pass, layer, seen, turn)));
     });
     out
+}
+
+/// The dust on a card, and the glint that runs over a clean one.
+fn lies_on(p: &egui::Painter, rect: Rect, radius: f32, hang: Hang) {
+    if hang.plain() {
+        return;
+    }
+    let outline = crate::paint::squircle_points(rect, theme::squircle(radius));
+    let ppp = p.ctx().pixels_per_point();
+    let mut mesh = Mesh::default();
+    if hang.dust >= 0.01 {
+        let dust = hang.dust.min(1.0);
+        let grey = |a: f32| theme::alpha(Color32::from_rgb(196, 190, 178), a * dust);
+        // (More of it where it settles, at the top.)
+        mesh = crate::paint::convex_mesh(&outline, |at| grey(0.20 - 0.11 * ((at.y - rect.top()) / rect.height().max(1.0))), 1.0 / ppp);
+        // Specks, always the same ones, never at the very edge.
+        let within = rect.shrink(radius * 0.35 + 2.0);
+        let some = |i: u32| {
+            let i = (i ^ (i >> 15) ^ 0x9e37).wrapping_mul(0x85eb_ca6b);
+            let i = (i ^ (i >> 13)).wrapping_mul(0xc2b2_ae35);
+            ((i ^ (i >> 16)) >> 8) as f32 / 16_777_216.0
+        };
+        for i in 0..(rect.area() / 420.0).clamp(20.0, 150.0) as u32 {
+            let at = within.min + vec2(some(3 * i + 1), some(3 * i + 2).powf(1.3)) * within.size();
+            let r = 0.5 + 0.9 * some(3 * i + 3);
+            let c = grey(0.30 + 0.35 * some(3 * i + 5));
+            let n = mesh.vertices.len() as u32;
+            for (x, y) in [(-1.0, 0.0), (0.0, -1.0), (1.0, 0.0), (0.0, 1.0)] {
+                mesh.colored_vertex(at + vec2(x, y) * r, c);
+            }
+            mesh.add_triangle(n, n + 1, n + 2);
+            mesh.add_triangle(n, n + 2, n + 3);
+        }
+    }
+    if hang.shine > 0.0 && hang.shine < 1.0 {
+        // A slanted band, brightest in its middle.
+        let (slant, wide) = (rect.height() * 0.35, (rect.width() * 0.16).clamp(18.0, 60.0));
+        let x = egui::lerp(rect.left() - wide - slant..=rect.right() + wide, hang.shine);
+        let light = theme::white(0.34 * (std::f32::consts::PI * hang.shine).sin());
+        let mut band = Mesh::default();
+        for (dx, c) in [(-wide, Color32::TRANSPARENT), (0.0, light), (wide, Color32::TRANSPARENT)] {
+            band.colored_vertex(pos2(x + dx + slant, rect.top()), c);
+            band.colored_vertex(pos2(x + dx, rect.bottom()), c);
+        }
+        for i in [0, 2] {
+            band.add_triangle(i, i + 1, i + 2);
+            band.add_triangle(i + 1, i + 2, i + 3);
+        }
+        mesh.append(crate::paint::clip_mesh_to_convex(&band, &outline));
+    }
+    p.add(Shape::mesh(mesh));
 }
 
 /// Something of this pass is still to be turned: who draws it a second time waits for that ([`crate::looks`]).

@@ -2,6 +2,7 @@
 //! remembers the last moments for trails and echoes.
 use crate::acts::{Act, Brings};
 use crate::chase::Chase;
+use crate::cloth::{Live, Skin};
 use crate::ctx::{Ctx, Phase};
 use crate::extras::Ready;
 use crate::format::Character;
@@ -52,6 +53,9 @@ pub struct Player {
     pub touch: Touch,
     /// What a click on its bubble makes it do.
     popped: Option<&'static str>,
+    /// What a cloth lies on, and the cloth there is.
+    body: Option<Arc<Skin>>,
+    cloth: Option<Box<Live>>,
 }
 
 impl Player {
@@ -74,7 +78,7 @@ impl Player {
             .collect();
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None }
+        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
     }
 
     /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
@@ -98,7 +102,10 @@ impl Player {
             started: false,
             skin: self.skin.clone(),
             gaze: Gaze::default(),
-            touch: Touch::default(), popped: None,
+            touch: Touch::default(),
+            popped: None,
+            body: self.body.clone(),
+            cloth: None,
         }
     }
 
@@ -106,6 +113,18 @@ impl Player {
     pub fn take_skin(&mut self, all: &[Vertex]) {
         const KEPT: usize = 512;
         self.skin = (0..KEPT.min(all.len())).map(|i| all[i * all.len() / KEPT.min(all.len())]).collect();
+    }
+
+    /// What cloth lies on ([`Skin::new`], on a worker). Without it a cloth stays as the animation has it.
+    pub fn has_body(&mut self, body: Option<Arc<Skin>>) {
+        self.body = body;
+    }
+    pub fn cloth_mut(&mut self) -> Option<&mut crate::cloth::Live> {
+        self.cloth.as_deref_mut()
+    }
+    /// The cloth it has on at this moment.
+    pub fn cloth(&self) -> Option<&Live> {
+        self.cloth.as_deref()
     }
 
     /// One of those (`which` 0 to 1) some seconds ago, and the way out of it there. Only of an animation that has echoes.
@@ -152,6 +171,7 @@ impl Player {
         self.touch.forget();
         self.ctx.chase = Chase::default();
         self.ctx.burst = None;
+        self.cloth = None;
         self.history.clear();
     }
 
@@ -165,6 +185,9 @@ impl Player {
     /// The stage's origin moved by `by`, metres: what is remembered goes with it. The next frame's root is given in the new place.
     pub fn carry(&mut self, by: Vec3) {
         self.chains.iter_mut().for_each(|c| c.carry(by));
+        if let Some(c) = &mut self.cloth {
+            c.carry(by / self.rig.unit);
+        }
         for m in &mut self.history {
             m.parts.iter_mut().for_each(|p| p.0 += by);
             m.palette.iter_mut().for_each(|p| *p = Mat4::from_translation(by) * *p);
@@ -304,6 +327,7 @@ impl Player {
     pub fn stand(&mut self, dt: f32) {
         self.pose(self.act.frame_at(&self.ctx, self.time), 0.0, dt.max(0.0));
         self.step(dt.max(0.0));
+        self.hang_cloth(dt.max(0.0));
     }
 
     fn back_by(&mut self, secs: f32) {
@@ -314,9 +338,26 @@ impl Player {
     }
     fn after(&mut self, dt: f32) {
         self.step(dt.max(0.0));
+        self.hang_cloth(dt.max(0.0));
         if dt > 0.0 {
             self.remember();
         }
+    }
+
+    /// The body is where it is in this frame, tail and hair too: its cloth lies on that.
+    fn hang_cloth(&mut self, dt: f32) {
+        let Some(mut h) = self.frame.cloth.take() else {
+            self.cloth = None;
+            return;
+        };
+        if self.body.is_none() {
+            h.led = 1.0;
+        }
+        Live::go(&mut self.cloth, &h, &self.rig, &self.skel, self.ctx.rest(), self.body.as_ref(), dt);
+        if let Some(c) = &mut self.cloth {
+            c.hang(&mut self.frame.meshes, h.key);
+        }
+        self.frame.cloth = Some(h);
     }
 
     fn step(&mut self, dt: f32) {

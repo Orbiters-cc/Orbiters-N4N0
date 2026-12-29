@@ -37,7 +37,7 @@ impl Page {
         ui.set_clip_rect(PAGE.shrink(30.0));
         for (i, rect) in [(0, CARD), (1, OTHER)] {
             let rect = rect.translate(vec2(0.0, self.scroll));
-            card(ui, key(i), rect, |ui| {
+            card(ui, key(i), rect, 18.0, |ui| {
                 let p = ui.painter().clone();
                 widgets::card(&p, rect, 18.0);
                 let r = ui.interact(rect, key(i).with("card"), Sense::hover());
@@ -95,7 +95,7 @@ fn there(hang: Hang, p: Pos2) -> Pos2 {
     Turn::of(CARD, hang).there(p)
 }
 
-const CROOKED: Hang = Hang { degrees: 6.0, push: vec2(4.0, 9.0) };
+const CROOKED: Hang = Hang { degrees: 6.0, push: vec2(4.0, 9.0), ..Hang::STRAIGHT };
 
 /// Pressed where it is drawn, and at once; not where it would be if the card hung straight.
 #[test]
@@ -130,7 +130,7 @@ fn a_crooked_card_is_pressed_where_it_is_seen() {
 #[test]
 fn beside_a_crooked_card_is_the_page() {
     let ctx = started();
-    let mut page = Page { turns: vec![(0, Hang { degrees: 6.0, push: Vec2::ZERO })], ..Default::default() };
+    let mut page = Page { turns: vec![(0, Hang { degrees: 6.0, ..Hang::STRAIGHT })], ..Default::default() };
     page.frame(&ctx, 0.0, vec![]);
     let corner = CARD.left_top() + vec2(2.0, 2.0);
     page.frame(&ctx, 0.0, vec![moved(corner)]);
@@ -281,10 +281,11 @@ fn crooked_cards_are_drawn_whole() {
             image
         };
         let straight = shot(vec![], 0.0, "0");
-        let crooked = shot(vec![(0, Hang { degrees: 6.0, push: Vec2::ZERO }), (1, Hang { degrees: -4.0, push: vec2(0.0, 6.0) })], 0.0, "1");
-        shot(vec![(0, Hang { degrees: 6.0, push: Vec2::ZERO }), (1, Hang { degrees: -4.0, push: vec2(0.0, 6.0) })], 240.0, "2-scrolled");
+        let crooked = shot(vec![(0, Hang { degrees: 6.0, ..Hang::STRAIGHT }), (1, Hang { degrees: -4.0, push: vec2(0.0, 6.0), ..Hang::STRAIGHT })], 0.0, "1");
+        shot(vec![(0, Hang { degrees: 6.0, ..Hang::STRAIGHT }), (1, Hang { degrees: -4.0, push: vec2(0.0, 6.0), ..Hang::STRAIGHT })], 240.0, "2-scrolled");
+        shot(vec![(0, Hang { degrees: 6.0, dust: 1.0, ..Hang::STRAIGHT }), (1, Hang { degrees: -4.0, dust: 0.3, shine: 0.45, ..Hang::STRAIGHT })], 0.0, "3-dust");
         // Every place of the straight card is found again where the turn puts it (away from edges, where one pixel is another).
-        let turn = Turn::of(CARD, Hang { degrees: 6.0, push: Vec2::ZERO });
+        let turn = Turn::of(CARD, Hang { degrees: 6.0, ..Hang::STRAIGHT });
         let at = |i: &ColorImage, p: Pos2| i.pixels[p.x.round() as usize + p.y.round() as usize * i.size[0]];
         let near = |a: Color32, b: Color32| a.to_array().iter().zip(b.to_array()).all(|(a, b)| a.abs_diff(b) <= 28);
         let (mut all, mut same) = (0, 0);

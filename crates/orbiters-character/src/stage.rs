@@ -774,6 +774,15 @@ impl Clothes {
 impl Stage {
     /// The avatar's buffers and pictures, and what plays it. Takes a while: on a worker. `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
+        Self::made(d, q, pipes, c, false, stop)
+    }
+
+    /// The same for whoever wears it: its face can be told ([`crate::wear::FaceTold`]).
+    pub fn told(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
+        Self::made(d, q, pipes, c, true, stop)
+    }
+
+    fn made(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, told: bool, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
         use wgpu::BufferUsages as U;
         // What its materials ask for: their pictures and the pipelines are made while its corners are.
         let used = || c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
@@ -787,7 +796,10 @@ impl Stage {
             });
             let pictures = s.spawn(|| sent(d, q, c, stop));
             let _t = takes("  rig and corners");
-            let (rig, skeleton) = Rig::new(c)?;
+            let (mut rig, skeleton) = Rig::new(c)?;
+            if !told {
+                rig.faces = std::mem::take(&mut rig.faces).by_itself();
+            }
             let model = Model::new(c, &skeleton, &rig.faces, rig.floor)?;
             drop(_t);
             Ok::<_, Missing>((rig, skeleton, model, pictures.join().unwrap_or_default()))

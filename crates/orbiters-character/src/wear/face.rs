@@ -13,6 +13,8 @@ pub struct FaceTold {
     pub eyes: Option<[Vec2; 2]>,
     /// The eyelids are told too: it does not blink by itself.
     pub lids: bool,
+    /// How far the mouth is open, 0 to 1, of an avatar that opens it by its jaw's bone; 0 for one that does by its shapes.
+    pub jaw: f32,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -511,7 +511,7 @@ impl Running {
         let (adapter, device, queue) = render::device(luid)?;
         let bare = held(&adapter);
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
-        let Some((stage, player)) = Stage::new(&device, &queue, Arc::new(Pipes::new(&device)), &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
+        let Some((stage, player)) = Stage::told(&device, &queue, Arc::new(Pipes::new(&device)), &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
         if let Some(f) = &mut face {
             f.avatar(&character);
         }
@@ -692,7 +692,9 @@ impl Running {
         let skel = self.wearer.skeleton();
         let unit = self.rig.unit * skel.world[self.rig.hips].x_axis.length() / self.rest.max(1e-6);
         let mut enc = self.device.create_command_encoder(&Default::default());
-        let stance = Stance { palettes: [&self.palettes[0], &self.palettes[1]], shaped: self.wearer.shaped(), hips: skel.world_pos(self.rig.hips), unit };
+        // Its face is in the mirror alone.
+        let glass = self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every());
+        let stance = Stance { palettes: [&self.palettes[0], &self.palettes[1]], shaped: glass.then(|| self.wearer.shaped()), hips: skel.world_pos(self.rig.hips), unit };
         self.worn.pose(&self.queue, &mut enc, &self.device, &stance, &self.light, dt);
         let fine = headset.fine * self.thrift.fine();
         let mut placed: Vec<Placed> = vec![];
@@ -701,7 +703,7 @@ impl Running {
             placed.push(p);
         }
         self.drawn[BODY] = Some(this);
-        if self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every()) {
+        if glass {
             let glass = self.mirror(&mut enc, [eyes[0].0.at, eyes[1].0.at], fine, began)?;
             // (Where there was no picture free for it, the next frame has it.)
             self.drawn[GLASS] = glass.is_some().then_some(this);

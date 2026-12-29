@@ -105,7 +105,8 @@ pub fn sized(part: [f32; 4], whole: [f32; 4], fine: f32, step: u32) -> ([f32; 4]
 pub struct Stance<'a> {
     /// The skin's matrices without the head, and with it, in the order of [`crate::mesh::Model::binds`].
     pub palettes: [&'a [Mat4]; 2],
-    pub shaped: &'a [Shaped],
+    /// None: its face is not seen in this moment's pictures, and may stay as it is.
+    pub shaped: Option<&'a [Shaped]>,
     pub hips: Vec3,
     /// How high its hips are where it stands straight, metres: what the light and its shadows are measured by.
     pub unit: f32,
@@ -134,6 +135,7 @@ pub struct Worn {
     globals: Globals,
     casts: Vec<Option<[Vec3; 2]>>,
     clock: f32,
+    moved: crate::morphed::Moved,
 }
 
 impl Worn {
@@ -151,7 +153,7 @@ impl Worn {
             (b, bind)
         });
         let casts = stage.casts.clone();
-        Self { stage, views, sheet: None, needs: [0; 2], roomy: None, made: std::array::from_fn(|_| OnceLock::new()), globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0 }
+        Self { stage, views, sheet: None, needs: [0; 2], roomy: None, made: std::array::from_fn(|_| OnceLock::new()), globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0, moved: Default::default() }
     }
 
     /// The avatar's meshes that are not shown.
@@ -233,8 +235,10 @@ impl Worn {
         s.palettes.iter().for_each(|p| st.matrices.extend_from_slice(&p[..st.bones.min(p.len())]));
         q.write_buffer(&st.palette, 0, bytemuck::cast_slice(&st.matrices));
         if st.morphs.slots > 0 {
-            st.morphs.fill(s.shaped, &mut st.moved);
-            q.write_buffer(&st.morph, 32, bytemuck::cast_slice(&st.moved));
+            let others = s.shaped.map(|w| self.moved.go(&st.morphs, w)).unwrap_or_default();
+            if !others.is_empty() {
+                q.write_buffer(&st.morph, 32 * (1 + others.start as u64), bytemuck::cast_slice(&self.moved.corners()[others]));
+            }
         }
         let skin = Skin::default();
         let skins = [0, 1].map(|i| SkinU { rim: Vec4::ZERO, fill: Vec4::ZERO, edge: skin.edge.extend(skin.edge_width), how: Vec4::new(0.0, 0.0, 1.0, 0.0), smear: Vec3::ZERO.extend((i * st.bones) as f32) });

@@ -24,7 +24,7 @@ fn mark() -> Root {
 
 fn path(t: f32) -> Root {
     let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.35, 0.9);
-    let from = vec3(-2.0, 0.0, -1.15);
+    let from = vec3(-1.85, 0.0, -1.06);
     // A slightly curved way, and the body turns to the viewer over the last steps.
     let bow = vec3(-0.25, 0.0, 0.3) * (k * std::f32::consts::PI).sin();
     Root { pos: from.lerp(mark().pos, k) + bow, yaw: track(t, &[(0.2, 62.0, Ease::InOut), (1.75, -9.0, Ease::Strong)]), ..Root::default() }

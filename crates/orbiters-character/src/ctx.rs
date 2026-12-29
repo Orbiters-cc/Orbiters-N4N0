@@ -53,6 +53,16 @@ impl Ctx {
         b[2].max(b[3])
     }
 
+    /// Its hip joints above the ground as it was modelled.
+    pub(crate) fn hip_joint(&self) -> f32 {
+        self.rig.hip_joint()
+    }
+
+    /// 1 for paws that tip as a whole, 0 where toes stay on the ground while the heel rises.
+    pub(crate) fn paw(&self) -> f32 {
+        1.0 - self.rig.toes_bend(0)
+    }
+
     /// Feet as modelled under the character, toes slightly out.
     pub fn stand(&self, root: &Root) -> [Foot; 2] {
         self.feet(root, 1.0, 8.0)

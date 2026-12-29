@@ -62,12 +62,12 @@ fn crossed(ctx: &Ctx, hold: f32) -> [Hand; 2] {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
-    let gait = Gait { step: 0.56, width: 0.5, arms: 15.0, ..Gait::SWAGGER };
-    const STEPS: u32 = 4;
-    let start = TOUCH - 0.02 - 4.0 * gait.step;
+    let gait = Gait { step: 0.47, width: 0.5, arms: 15.0, ..Gait::SWAGGER };
+    const STEPS: u32 = 5;
+    let start = TOUCH - 0.02 - 5.0 * gait.step;
     let path = |t: f32| {
         let k = travel(t, start, walk_end(start, STEPS, &gait), 0.6, 0.6);
-        let from = vec3(-0.75, 0.0, -1.9);
+        let from = vec3(-0.7, 0.0, -1.75);
         Root {
             pos: from.lerp(mark().pos, k) + vec3(0.16, 0.0, 0.0) * (k * std::f32::consts::PI).sin(),
             yaw: track(t, &[(0.3, 38.0, Ease::Hold), (1.5, 14.0, Ease::InOut)]),

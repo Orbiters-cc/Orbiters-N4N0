@@ -73,6 +73,8 @@ pub struct Film<'a> {
     glide: Option<(P, P, f32, f32)>,
     /// To and fro: hip heights, times a second, and for how long.
     shake: Option<(P, f32, f32, f32)>,
+    /// Since when it waits to be let out, as the app's window plays that.
+    waits: Option<f32>,
     pub t: f32,
 }
 impl<'a> Film<'a> {
@@ -85,7 +87,7 @@ impl<'a> Film<'a> {
         for _ in 0..200 {
             buddy.tick(&mut figure.player, 1.0 / 60.0);
         }
-        Self { figure, card, buddy, world, cues: read(script), drags: vec![], mouse: None, glide: None, shake: None, t: 0.0 }
+        Self { figure, card, buddy, world, cues: read(script), drags: vec![], mouse: None, glide: None, shake: None, waits: None, t: 0.0 }
     }
     fn cue(&mut self, w: &[String]) {
         let n = |k: usize| w.get(k).and_then(|x| x.parse::<f32>().ok()).unwrap_or(0.0);
@@ -110,6 +112,7 @@ impl<'a> Film<'a> {
                 b.pounce(by, w.iter().any(|k| k == "miss"));
             }
             "shake" => self.shake = self.mouse.map(|m| (m, n(1) * b.size.hip, n(2), n(3))),
+            "waits" => self.waits = Some(self.t),
             "jumps" => (b.jumps, b.calm) = (true, true),
             "down" => b.press(&mut self.figure.player, self.mouse.expect("a mouse")),
             "up" => b.release(&mut self.figure.player),
@@ -154,6 +157,14 @@ impl<'a> Film<'a> {
             }
         }
         self.t += dt;
+        if let Some(from) = self.waits {
+            use orbiters_buddy::moves::{DOWN_AT, eager, far_leap};
+            use orbiters_character::acts::kit::smooth;
+            let t = self.t - from;
+            // Let go after a second and a half.
+            let down = t - 1.5;
+            self.figure.player.advance_with(0.0, |ctx| eager(ctx, t).mix(far_leap(1.0, 1.0).at(ctx, down.clamp(0.0, DOWN_AT)), smooth(down / 0.24)));
+        }
     }
     /// What `view` of the desktop shows, `w` by `h` pixels.
     pub fn picture(&mut self, view: R) -> Vec<u8> {

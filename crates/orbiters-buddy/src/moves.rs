@@ -205,7 +205,7 @@ pub fn far_leap(air: f32, dir: f32) -> Leap {
 /// It has heard that it may go out, and cannot wait: up on its toes and down again, looking where it goes.
 pub fn eager(ctx: &Ctx, t: f32) -> Frame {
     let mut f = Frame::new(ctx);
-    let (x, y) = ((t * 2.1).fract(), 1.0 - (-t * 5.0).exp());
+    let (x, y) = ((t * 2.1).fract(), 1.0 - (-t * 9.0).exp());
     // Down at first, then up and down round a little crouch.
     let up = 0.5 - 0.5 * (x * TAU).cos();
     let low = y * (0.55 - 0.42 * up * smooth((t - 0.2) / 0.5));

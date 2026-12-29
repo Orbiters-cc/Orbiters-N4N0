@@ -360,6 +360,8 @@ fn part(a: &mut App, mouse: Option<P>, from: [i32; 2], [w, h]: [usize; 2]) -> (u
     }
     // What the compositor has is over black: how clear it is comes from the same picture taken once more.
     if let Some((at, [ow, oh], pic)) = print(a.window()) {
+        // (On its way out of a window that one is larger than its picture.)
+        let [cw, ch] = orbiters_buddy::draw::extent(bud(a).drawn()).map(|n| n as usize);
         let clear = a.taken();
         for y in 0..oh as i32 {
             for x in 0..ow as i32 {
@@ -369,7 +371,8 @@ fn part(a: &mut App, mouse: Option<P>, from: [i32; 2], [w, h]: [usize; 2]) -> (u
                 }
                 let q = &pic[(y as usize * ow + x as usize) * 4..][..4];
                 let o = &mut px[(ty as usize * w + tx as usize) * 4..][..4];
-                let solid = clear.as_ref().map_or(255, |c| c.get((y as usize * ow + x as usize) * 4 + 3).copied().unwrap_or(255));
+                let there = (y as usize) < ch && (x as usize) < cw;
+                let solid = clear.as_ref().map_or(255, |c| if there { c[(y as usize * cw + x as usize) * 4 + 3] } else { 0 });
                 for k in 0..3 {
                     o[k] = (u32::from(q[2 - k]) + u32::from(o[k]) * (255 - u32::from(solid)) / 255).min(255) as u8;
                 }

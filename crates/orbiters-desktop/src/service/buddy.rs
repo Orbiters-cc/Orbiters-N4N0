@@ -67,6 +67,32 @@ fn end(ended: Option<Option<i32>>, goes: bool, told: bool, called: Option<Durati
     }
 }
 
+/// Whether the account is still there it went out with.
+#[derive(Debug, PartialEq)]
+enum Account {
+    Same,
+    /// Nobody is signed in: that may be a hiccup.
+    Perhaps,
+    SignedOut,
+}
+
+impl Buddy {
+    fn account(&mut self, user: Option<&str>, on: bool, now: Instant) -> Account {
+        match (user, &self.user) {
+            (Some(user), _) => (self.user, self.nobody) = (Some(user.to_string()), None),
+            (None, Some(_)) if on => {
+                if now.saturating_duration_since(*self.nobody.get_or_insert(now)) < SIGNED_OUT {
+                    return Account::Perhaps;
+                }
+                (self.user, self.nobody) = (None, None);
+                return Account::SignedOut;
+            }
+            (None, _) => (self.user, self.nobody) = (None, None),
+        }
+        Account::Same
+    }
+}
+
 impl Service {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(super) fn keep_buddy(self: &Arc<Self>) -> std::io::Result<()> {
@@ -86,19 +112,15 @@ impl Service {
         let snap = self.ctl.view();
         let mut b = self.buddy.locked();
         // Signed out: the avatar was that account's.
-        let user = snap.vrchat_login.user.as_ref().map(|u| u.id.clone());
-        match (&user, &b.user) {
-            (Some(_), _) => (b.user, b.nobody) = (user, None),
-            (None, Some(_)) if snap.settings.home.on_desktop => {
-                if b.nobody.get_or_insert_with(Instant::now).elapsed() < SIGNED_OUT {
-                    return true;
-                }
-                (b.user, b.nobody) = (None, None);
+        let user = snap.vrchat_login.user.as_ref().map(|u| u.id.as_str());
+        match b.account(user, snap.settings.home.on_desktop, Instant::now()) {
+            Account::Same => {}
+            Account::Perhaps => return true,
+            Account::SignedOut => {
                 drop(b);
                 self.ctl.patch_settings(&serde_json::json!({ "home": { "on_desktop": false } }));
                 return true;
             }
-            (None, _) => (b.user, b.nobody) = (None, None),
         }
         let out = wanted(&snap).is_some();
         b.called = if out { None } else { b.called.or_else(|| b.child.is_some().then(Instant::now)) };
@@ -205,5 +227,22 @@ mod tests {
         assert_eq!(end(Some(Some(1)), false, false, secs(1)), End::Went);
         assert_eq!(end(Some(Some(5)), false, false, None), End::Fell(Fall::Ended(Some(5))));
         assert_eq!(end(Some(Some(0)), true, true, None), End::Fell(Fall::Told));
+    }
+
+    /// Signing out brings it home, once; a hiccup, another account, or one that never signed in here does not.
+    #[test]
+    fn signing_out_brings_it_home() {
+        let (mut b, now) = (Buddy::default(), Instant::now());
+        assert_eq!(b.account(None, true, now), Account::Same);
+        assert_eq!(b.account(Some("a"), true, now), Account::Same);
+        assert_eq!(b.account(None, true, now), Account::Perhaps);
+        assert_eq!(b.account(Some("a"), true, now + SIGNED_OUT), Account::Same);
+        assert_eq!(b.account(Some("b"), true, now + SIGNED_OUT), Account::Same);
+        let gone = now + SIGNED_OUT * 2;
+        assert_eq!(b.account(None, true, gone), Account::Perhaps);
+        assert_eq!(b.account(None, true, gone + SIGNED_OUT), Account::SignedOut);
+        assert_eq!(b.account(None, false, gone + SIGNED_OUT * 2), Account::Same);
+        // At home already: nothing to call.
+        assert_eq!((b.account(Some("a"), false, gone), b.account(None, false, gone)), (Account::Same, Account::Same));
     }
 }

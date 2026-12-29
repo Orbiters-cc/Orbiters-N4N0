@@ -701,7 +701,7 @@ pub enum ToService {
     AvatarInVr {
         worn: bool,
         #[serde(default)]
-        face: crate::overlay::worn::face::FaceFrom,
+        face: crate::worn_face::FaceFrom,
     },
     /// How Fast walk carries the person now.
     WalkPath {

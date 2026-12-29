@@ -2733,8 +2733,8 @@ fn notice_log(ui: &mut Ui, shown: &mut usize) {
 const APP_LOG_COPIED: usize = 60;
 
 /// Who tells what the worn avatar's face does now; while nobody does, what would help with the headset there is. `about`: what the switch is for.
-fn avatar_face_now(from: crate::overlay::worn::face::FaceFrom, about: &str) -> String {
-    use crate::overlay::worn::face::{FaceFrom, FaceHelp};
+fn avatar_face_now(from: crate::worn_face::FaceFrom, about: &str) -> String {
+    use crate::worn_face::{FaceFrom, FaceHelp};
     let app = match from {
         FaceFrom::VirtualDesktop => "Virtual Desktop",
         FaceFrom::SteamLink => "Steam Link",

@@ -11,6 +11,7 @@ mod read;
 mod sight;
 
 use super::Cx;
+pub use crate::worn_face::{FaceFrom, FaceHelp};
 use ear::Listener;
 use orbiters_character::face::Faces;
 use orbiters_character::format::Character;
@@ -22,7 +23,6 @@ use orbiters_character::wear::FaceTold;
 use orbiters_core::locks::*;
 use ports::Ports;
 use read::Seen;
-use serde::{Deserialize, Serialize};
 use sight::Sight;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,65 +37,22 @@ pub trait Teller: Send {
     fn now(&mut self, dt: f32, seen: bool, face: &mut Option<FaceTold>);
 }
 
-/// Who tells what the person's face does, for the settings to say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FaceFrom {
-    /// And what would help, if anything is known to.
-    Nobody(FaceHelp),
-    VirtualDesktop,
-    SteamLink,
-    PicoConnect,
-    Alvr,
-    Beyond,
-    Babble,
-    VrcFaceTracking,
-    /// A program that sends VRChat what VRChat takes from anybody.
-    Another,
-}
-impl Default for FaceFrom {
-    fn default() -> Self {
-        Self::Nobody(FaceHelp::Nothing)
+/// What would help with this headset. `system`: what SteamVR calls its driver.
+fn help_with(system: &str, vrchat: bool, vrcft: bool) -> FaceHelp {
+    if vrchat {
+        // It takes the face from here on, and has it again in its first instance.
+        return FaceHelp::Nothing;
     }
-}
-impl FaceFrom {
-    /// All that tell one.
-    pub const ALL: [Self; 8] =
-        [Self::VirtualDesktop, Self::SteamLink, Self::PicoConnect, Self::Alvr, Self::Beyond, Self::Babble, Self::VrcFaceTracking, Self::Another];
-}
-
-/// Where a face could come from with the headset that is connected, while it does not.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FaceHelp {
-    #[default]
-    Nothing,
-    VirtualDesktop,
-    SteamLink,
-    PicoConnect,
-    Alvr,
-    /// Any other headset: VRCFaceTracking knows most.
-    VrcFaceTracking,
-    /// VRCFaceTracking runs and says nothing.
-    Silent,
-}
-
-impl FaceHelp {
-    /// `system`: what SteamVR calls the headset's driver.
-    fn of(system: &str, vrchat: bool, vrcft: bool) -> Self {
-        if vrchat {
-            // It takes the face from here on, and has it again in its first instance.
-            return Self::Nothing;
-        }
-        let help = match crate::calcheck::driver_code(system) {
-            _ if vrcft => Self::Silent,
-            3 => Self::VirtualDesktop,
-            4 => Self::SteamLink,
-            5 => Self::Alvr,
-            7 => Self::PicoConnect,
-            _ => Self::VrcFaceTracking,
-        };
-        // (The others' advice ends at VRChat's port: while that is left alone, it would help nobody.)
-        if ports::VRCHATS_PORT || matches!(help, Self::VirtualDesktop | Self::Alvr) { help } else { Self::Nothing }
-    }
+    let help = match crate::calcheck::driver_code(system) {
+        _ if vrcft => FaceHelp::Silent,
+        3 => FaceHelp::VirtualDesktop,
+        4 => FaceHelp::SteamLink,
+        5 => FaceHelp::Alvr,
+        7 => FaceHelp::PicoConnect,
+        _ => FaceHelp::VrcFaceTracking,
+    };
+    // (The others' advice ends at VRChat's port: while that is left alone, it would help nobody.)
+    if ports::VRCHATS_PORT || matches!(help, FaceHelp::VirtualDesktop | FaceHelp::Alvr) { help } else { FaceHelp::Nothing }
 }
 
 /// What the person wants of it, and who tells it now: between the overlay's turn and the drawing.
@@ -133,7 +90,7 @@ impl Person {
             return;
         }
         let system = cx.steamvr.string_property(0, orbiters_openvr::prop::TRACKING_SYSTEM_NAME).unwrap_or_default();
-        self.help = FaceHelp::of(&system, vrchat, ports::vrcft_runs());
+        self.help = help_with(&system, vrchat, ports::vrcft_runs());
         // (The one N4N0 opens too: the person's choice, else VRChat's, else the system's.)
         let vrchat = cx.snap.vrchat.world.microphone.as_deref();
         let microphone = crate::audio_devices::voice_microphone(&crate::audio_devices::inputs(), &s.n4n0.mic_device, vrchat);

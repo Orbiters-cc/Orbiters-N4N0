@@ -159,7 +159,7 @@ fn switch_rect(card: Rect) -> Rect {
 
 /// Smoothing's button in the low card there is beside the calibration.
 fn beside_its_words(card: Rect) -> Rect {
-    r(card.right() - PAD - 206.0, card.top() + 66.0, 206.0, HIGH)
+    r(card.right() - PAD - 206.0, card.top() + 70.0, 206.0, HIGH)
 }
 
 /// Rows of buttons over the first one.

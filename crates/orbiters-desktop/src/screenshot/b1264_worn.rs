@@ -9,7 +9,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 120, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
     // Batch 1291: worn now, its face told by nobody and by the headset.
-    use crate::overlay::worn::face::{FaceFrom, FaceHelp};
+    use crate::worn_face::{FaceFrom, FaceHelp};
     for (name, face) in [
         ("settings-avatar-in-vr-face", FaceFrom::default()),
         ("settings-avatar-in-vr-face-told", FaceFrom::VirtualDesktop),

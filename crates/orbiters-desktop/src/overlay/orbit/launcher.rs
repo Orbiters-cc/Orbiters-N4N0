@@ -9,7 +9,7 @@ use super::typing::paste;
 use super::{Panels, Pressed};
 use crate::backend::Ctl;
 use crate::overlay::tab::{Repaint, Tab};
-use crate::pages::home::ForTheMenus;
+use crate::home_ways::ForTheMenus;
 use crate::state::Snapshot;
 use egui::{pos2, vec2, ColorImage, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, TextureHandle, TextureId, TextureOptions, ViewportId, ViewportInfo};
 use orbiters_i18n::mark;

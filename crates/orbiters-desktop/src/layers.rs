@@ -33,6 +33,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "window_up",
         // Batch 1233: VR settings' status, commands, words and pictures (nothing of the app), carried by the state and the messages.
         "vr_space",
+        // Batch 1291: who tells the worn avatar's face, carried by the state and the messages.
+        "worn_face",
         // Batch 1236: where a 3D view is made, read from the state alone, for the service, the window and the menus.
         "made_on",
         // Batch 1235: whether this computer is left alone, asked by the controller (std, the core and `perf`).
@@ -66,6 +68,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "own_sounds"]),
     // What the window and the overlay share.
     ("surface", &[
+        // Batch 1291: where Home leads that the menus have too (an enum), said by the page and gone to by the menus.
+        "home_ways",
         // Batch 1239: how far a download or an upload is, its words and its strip, for the pages and the menus.
         "transfer_view",
         // Batch 1260: the desktop seen behind the window: what the system can do, for the window, its settings and the service.

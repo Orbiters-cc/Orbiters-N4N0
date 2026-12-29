@@ -152,12 +152,7 @@ enum Act {
     Avatars,
 }
 
-/// The pages of Home's that the menus around VRChat have too ([`State::take_for_the_menus`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ForTheMenus {
-    AllTools,
-    VrSettings,
-}
+use crate::home_ways::ForTheMenus;
 
 #[derive(Default)]
 pub struct State {

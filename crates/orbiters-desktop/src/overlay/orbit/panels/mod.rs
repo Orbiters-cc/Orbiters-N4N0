@@ -2134,7 +2134,9 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
     // Home brings its own background with it.
     if let (Sheet::Launcher, Some(picture)) = (sheet, facts.launcher) {
-        p.image(picture, page, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        // (The sheet under it is round there.)
+        let corners = egui::CornerRadius { sw: 16, se: 16, ..egui::CornerRadius::ZERO };
+        p.add(RectShape::filled(page, corners, Color32::WHITE).with_texture(picture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
         return;
     }
     // Best look (batch 1213): All tools lies on dark frosted glass of the background.

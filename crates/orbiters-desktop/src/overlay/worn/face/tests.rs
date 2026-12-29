@@ -125,12 +125,12 @@ fn everyone_who_tells_it_is_said_and_nobody_with_what_helps() {
         assert_eq!(person.from(), from);
     }
     person.shared.tells(None);
-    person.help = FaceHelp::of("alvr_server", false, false);
+    person.help = help_with("alvr_server", false, false);
     assert_eq!(person.from(), FaceFrom::Nobody(FaceHelp::Alvr));
     // Whose face would come by VRChat's own port, which is left alone, is promised nothing.
     let left = |help| if ports::VRCHATS_PORT { help } else { FaceHelp::Nothing };
-    assert_eq!(FaceHelp::of("vrlink", false, false), left(FaceHelp::SteamLink));
-    assert_eq!(FaceHelp::of("vrlink", false, true), left(FaceHelp::Silent));
-    assert_eq!(FaceHelp::of("lighthouse", false, false), left(FaceHelp::VrcFaceTracking));
-    assert_eq!(FaceHelp::of("lighthouse", true, true), FaceHelp::Nothing);
+    assert_eq!(help_with("vrlink", false, false), left(FaceHelp::SteamLink));
+    assert_eq!(help_with("vrlink", false, true), left(FaceHelp::Silent));
+    assert_eq!(help_with("lighthouse", false, false), left(FaceHelp::VrcFaceTracking));
+    assert_eq!(help_with("lighthouse", true, true), FaceHelp::Nothing);
 }

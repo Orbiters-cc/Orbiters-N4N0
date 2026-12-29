@@ -1,0 +1,234 @@
+//! Films without a screen: a made-up desktop with windows drawn in it, a script of what happens there, and the frames side by side.
+use orbiters_buddy::brain::{self, Plan};
+use orbiters_buddy::buddy::Buddy;
+use orbiters_buddy::draw::{Card, Figure, lit, shot};
+use orbiters_buddy::world::*;
+use std::path::Path;
+
+/// `at` seconds: what, with its numbers.
+pub struct Cue {
+    pub at: f32,
+    pub words: Vec<String>,
+}
+pub fn read(script: &str) -> Vec<Cue> {
+    script
+        .split(';')
+        .filter_map(|c| {
+            let mut w = c.split_whitespace();
+            Some(Cue { at: w.next()?.parse().expect("a time"), words: w.map(String::from).collect() })
+        })
+        .collect()
+}
+/// What a cue wants it to do: "walk x", "sit", "sleep", "stand hobby", "go id", "lean|push left|right id pixels". A taskbar is 9.
+pub fn plan(w: &[String], b: &Buddy, world: &World, edge: f32, id: &dyn Fn(f32) -> u64) -> Option<Plan> {
+    let n = |k: usize| w.get(k).and_then(|x| x.parse::<f32>().ok()).unwrap_or(0.0);
+    let secs = 60.0;
+    let at = b.base();
+    Some(match w[0].as_str() {
+        "walk" => Plan::Walk { x: n(1) },
+        "sit" => Plan::Sit { secs },
+        "sleep" => Plan::Sleep { secs },
+        "stand" => Plan::Stand { hobby: brain::HOBBIES.iter().find(|h| Some(**h) == w.get(1).map(|s| s.as_str())).copied(), secs },
+        "go" => {
+            let ledges = world.ledges(b.size);
+            let from = ledges.iter().position(|l| l.holds(at.x) && (l.y - at.y).abs() < 2.0)?;
+            let to = ledges.iter().position(|l| if n(1) == 9.0 { matches!(l.on, On::Bar(_)) } else { l.on == On::Pane(id(n(1))) })?;
+            Plan::Go { jumps: way(&ledges, from, to, at.x, b.size)? }
+        }
+        "lean" | "push" => {
+            let left = w[1] == "left";
+            let mut side = *world.sides(b.size).iter().find(|d| d.pane == id(n(2)) && d.left == left)?;
+            if w[0] == "push" {
+                Plan::Push { side, by: n(3) }
+            } else {
+                side.x += if left { edge } else { -edge } * b.size.hip;
+                Plan::Lean { side, secs }
+            }
+        }
+        _ => return None,
+    })
+}
+struct Drag {
+    pane: u64,
+    v: P,
+    left: f32,
+}
+
+pub fn desktop() -> World {
+    World {
+        screens: vec![Screen { id: 1, all: r(0.0, 0.0, 1600.0, 900.0), scale: 1.0 }],
+        bars: vec![Bar { id: 9, r: r(0.0, 852.0, 1600.0, 900.0) }],
+        panes: vec![Pane { id: 1, r: r(860.0, 470.0, 1290.0, 800.0), moves: true }, Pane { id: 2, r: r(180.0, 330.0, 640.0, 760.0), moves: true }],
+    }
+}
+
+pub struct Film<'a> {
+    pub figure: &'a mut Figure,
+    pub card: &'a Card,
+    pub buddy: Buddy,
+    world: World,
+    cues: Vec<Cue>,
+    drags: Vec<Drag>,
+    mouse: Option<P>,
+    glide: Option<(P, P, f32, f32)>,
+    pub t: f32,
+}
+impl<'a> Film<'a> {
+    pub fn new(card: &'a Card, figure: &'a mut Figure, hip: f32, x: f32, script: &str) -> Self {
+        let z = figure.size(hip);
+        let world = desktop();
+        let mut buddy = Buddy::new(7, z, p(x, 850.0), p(0.0, 0.0));
+        buddy.sees(world.clone());
+        // It stands there already.
+        for _ in 0..200 {
+            buddy.tick(&mut figure.player, 1.0 / 60.0);
+        }
+        Self { figure, card, buddy, world, cues: read(script), drags: vec![], mouse: None, glide: None, t: 0.0 }
+    }
+    fn cue(&mut self, w: &[String]) {
+        let n = |k: usize| w.get(k).and_then(|x| x.parse::<f32>().ok()).unwrap_or(0.0);
+        let b = &mut self.buddy;
+        match w[0].as_str() {
+            "lean" | "push" => {
+                b.pushes = true;
+                b.at_once(plan(w, b, &self.world, self.figure.player.ctx.edge(), &|k| k as u64).expect("that side"));
+            }
+            "walk" | "sit" | "sleep" | "stand" | "go" => b.at_once(plan(w, b, &self.world, 0.0, &|k| k as u64).expect("a way there")),
+            "drag" => self.drags.push(Drag { pane: n(1) as u64, v: p(n(2), n(3)) * (1.0 / n(4)), left: n(4) }),
+            "close" => self.world.panes.retain(|q| q.id != n(1) as u64),
+            // From the place under it, hip heights: right, up.
+            "mouse" => {
+                let to = b.base() + p(n(1), -n(2)) * b.size.hip;
+                self.glide = Some((self.mouse.unwrap_or(to), to, 0.0, n(3).max(1e-3)));
+            }
+            "down" => b.press(&mut self.figure.player, self.mouse.expect("a mouse")),
+            "up" => b.release(&mut self.figure.player),
+            "home" => b.go_home(Some(p(n(1), n(2)))),
+            other => panic!("no cue {other}"),
+        }
+    }
+    pub fn step(&mut self, dt: f32) {
+        while self.cues.first().is_some_and(|c| c.at <= self.t) {
+            let c = self.cues.remove(0);
+            self.cue(&c.words);
+        }
+        for d in &mut self.drags {
+            let k = dt.min(d.left);
+            d.left -= k;
+            if let Some(q) = self.world.panes.iter_mut().find(|q| q.id == d.pane) {
+                q.r = q.r.moved(d.v.x * k, d.v.y * k);
+            }
+        }
+        self.drags.retain(|d| d.left > 0.0);
+        if let Some((a, b, t, secs)) = &mut self.glide {
+            *t += dt;
+            let k = (*t / *secs).min(1.0);
+            self.mouse = Some(*a + (*b - *a) * k);
+        }
+        self.buddy.sees(self.world.clone());
+        self.buddy.pointer(self.mouse, dt);
+        self.buddy.tick(&mut self.figure.player, dt);
+        for m in self.buddy.moved.clone() {
+            if let Some(q) = self.world.panes.iter_mut().find(|q| q.id == m.pane) {
+                q.r = q.r.moved(m.x as f32 - q.r.x0, 0.0);
+            }
+        }
+        self.t += dt;
+    }
+    /// What `view` of the desktop shows, `w` by `h` pixels.
+    pub fn picture(&mut self, view: R) -> Vec<u8> {
+        let (w, h) = (view.w() as usize, view.h() as usize);
+        let mut px = vec![0u8; w * h * 4];
+        let mut fill = |b: R, c: [u8; 3]| {
+            let b = b.moved(-view.x0, -view.y0);
+            for y in b.y0.max(0.0) as usize..(b.y1.max(0.0) as usize).min(h) {
+                for x in b.x0.max(0.0) as usize..(b.x1.max(0.0) as usize).min(w) {
+                    px[(y * w + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+            }
+        };
+        fill(view, [74, 104, 128]);
+        for q in self.world.panes.iter().rev() {
+            let q = q.r;
+            fill(r(q.x0 - 1.0, q.y0 - 1.0, q.x1 + 1.0, q.y1 + 1.0), [60, 62, 68]);
+            fill(q, [236, 238, 242]);
+            fill(r(q.x0, q.y0, q.x1, q.y0 + 32.0), [250, 250, 252]);
+            fill(r(q.x1 - 30.0, q.y0 + 10.0, q.x1 - 18.0, q.y0 + 22.0), [200, 80, 80]);
+            for k in 0..((q.h() - 60.0) / 26.0) as i32 {
+                fill(r(q.x0 + 20.0, q.y0 + 52.0 + 26.0 * k as f32, q.x0 + q.w() * if k % 3 == 2 { 0.5 } else { 0.85 }, q.y0 + 60.0 + 26.0 * k as f32), [205, 208, 216]);
+            }
+        }
+        for b in &self.world.bars {
+            fill(b.r, [32, 34, 40]);
+        }
+        let b = &self.buddy;
+        let (corner, s) = shot(b.size, b.base(), self.figure.player.rig.body.height);
+        let light = lit(&self.figure.light, b.grounded());
+        let c = self.card;
+        let f = &mut *self.figure;
+        if let Some(pic) = f.stage.taken(&c.device, &c.queue, &f.player, &light, &s) {
+            let (pw, ph) = (s.page[0] as i32, s.page[1] as i32);
+            for y in 0..ph {
+                for x in 0..pw {
+                    let (tx, ty) = (corner[0] + x - view.x0 as i32, corner[1] + y - view.y0 as i32);
+                    if tx < 0 || ty < 0 || tx >= w as i32 || ty >= h as i32 {
+                        continue;
+                    }
+                    let q = &pic[((y * pw + x) * 4) as usize..][..4];
+                    let o = &mut px[((ty * w as i32 + tx) * 4) as usize..][..4];
+                    for k in 0..3 {
+                        o[k] = (u32::from(q[k]) + u32::from(o[k]) * (255 - u32::from(q[3])) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        if let Some(m) = self.mouse {
+            for (dx, dy) in (0..12).flat_map(|y| (0..=y * 2 / 3).map(move |x| (x, y))) {
+                let (x, y) = (m.x as i32 + dx - view.x0 as i32, m.y as i32 + dy - view.y0 as i32);
+                if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+                    px[((y * w as i32 + x) * 4) as usize..][..4].copy_from_slice(&[10, 10, 10, 255]);
+                }
+            }
+        }
+        px
+    }
+}
+
+/// Frames from `from` on, `every` seconds, `n` of them in rows of `columns`; each a part of the desktop round the avatar, or `view` of it.
+#[allow(clippy::too_many_arguments)]
+pub fn sheet(f: &mut Film, out: &Path, from: f32, every: f32, n: usize, columns: usize, cell: (usize, usize), view: Option<R>) {
+    let rows = n.div_ceil(columns);
+    let (cw, ch) = view.map_or(cell, |v| (v.w() as usize, v.h() as usize));
+    let mut all = vec![255u8; cw * columns * ch * rows * 4];
+    const DT: f32 = 1.0 / 60.0;
+    for k in 0..n {
+        while f.t + 1e-4 < from + every * k as f32 {
+            f.step(DT.min(from + every * k as f32 - f.t));
+        }
+        let b = f.buddy.base();
+        let v = view.unwrap_or_else(|| {
+            let (x, y) = ((b.x - cw as f32 * 0.5).round(), (b.y - ch as f32 * 0.76).round());
+            r(x, y, x + cw as f32, y + ch as f32)
+        });
+        let pic = f.picture(v);
+        for y in 0..ch {
+            let to = ((k / columns * ch + y) * cw * columns + k % columns * cw) * 4;
+            all[to..to + cw * 4].copy_from_slice(&pic[y * cw * 4..][..cw * 4]);
+            // A line between the pictures.
+            all[to..to + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+        println!("{:>5.2} {:<14} {:>7.1} {:>7.1}", f.t, f.buddy.doing.name(), b.x, b.y);
+    }
+    write_png(out, &all, (cw * columns) as u32, (ch * rows) as u32);
+}
+
+pub fn write_png(p: &Path, rgba: &[u8], w: u32, h: u32) {
+    if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d).expect("folder");
+    }
+    let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(p).expect("a file")), w, h);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    e.set_compression(png::Compression::Fast);
+    e.write_header().and_then(|mut w| w.write_image_data(rgba)).expect("png");
+}

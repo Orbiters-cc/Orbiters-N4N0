@@ -44,6 +44,23 @@ fn main() {
         (24.0, Spot::Chest, Vec3::ZERO, 0.09, "turns-its-back"),
         (32.5, Spot::Back, Vec3::ZERO, 0.09, "dries-its-neck"),
     ];
+    if a.iter().any(|x| x == "--still") {
+        // Every point's jerk from frame to frame while nobody touches it.
+        p.seek(10.0);
+        let get = |p: &Player| p.cloth().unwrap().points().iter().map(|p| Vec3::from(*p)).collect::<Vec<_>>();
+        let (mut x, mut y) = (get(&p), get(&p));
+        for _ in 0..60 {
+            p.advance(1.0 / fps);
+            let z = get(&p);
+            let j: Vec<f32> = (0..z.len()).map(|k| (z[k] - 2.0 * y[k] + x[k]).length()).collect();
+            let k = (0..j.len()).max_by(|a, b| j[*a].total_cmp(&j[*b])).unwrap();
+            if j[k] > 0.004 {
+                println!("{:.2} {:.4} (held {:.4} {:.4}) at {},{} {:.3}; {} over .002; {:.3?}", p.time, j[k], j[3 * 7 + 3], j[32 * 7 + 3], k / 7, k % 7, z[k], j.iter().filter(|j| **j > 0.002).count(), p.cloth().unwrap().on(k).map(|o| (o.0, o.1, o.2 as u8)));
+            }
+            (x, y) = (y, z);
+        }
+        return;
+    }
     let mut t = Instant::now();
     p.advance(0.0);
     println!("first frame {:.1} ms", t.elapsed().as_secs_f32() * 1e3);

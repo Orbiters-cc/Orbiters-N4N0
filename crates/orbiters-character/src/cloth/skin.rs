@@ -404,6 +404,8 @@ pub(super) struct Touching {
     pub level: f32,
     /// How far that place has come since the last pose.
     pub went: Vec3A,
+    /// How far beyond an edge of it.
+    pub beyond: f32,
     pub there: bool,
 }
 
@@ -562,12 +564,14 @@ impl Posed {
         let own_long = self.out[own].length().max(1e-9);
         let high = high / (all * own_long);
         let out = out / long;
+        // Beyond an edge of it (where another kind goes on, or nothing) it curves away.
+        let beyond = ((d - high * high).max(0.0).sqrt() - APART * 0.8).max(0.0);
         Touching {
             out,
-            level: out.dot(x) - high,
+            level: out.dot(x) - high - beyond * beyond / (0.5 * APART),
             went,
-            // Beyond an edge of it there is nothing.
-            there: d - high * high < (2.6 * APART) * (2.6 * APART),
+            beyond,
+            there: beyond < 1.2 * APART,
         }
     }
 }

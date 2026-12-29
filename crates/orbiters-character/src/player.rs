@@ -115,10 +115,10 @@ impl Player {
     pub fn has_body(&mut self, body: Option<Arc<Skin>>) {
         self.body = body;
     }
-    /// The cloth it has on at this moment.
     pub fn cloth_mut(&mut self) -> Option<&mut crate::cloth::Live> {
         self.cloth.as_deref_mut()
     }
+    /// The cloth it has on at this moment.
     pub fn cloth(&self) -> Option<&Live> {
         self.cloth.as_deref()
     }

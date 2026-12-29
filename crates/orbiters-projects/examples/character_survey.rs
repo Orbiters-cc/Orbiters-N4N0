@@ -73,10 +73,15 @@ fn main() -> anyhow::Result<()> {
                 println!("{i} with {} more in {:?}", wearing.on.len(), again.elapsed());
             }
         }
+        let mut hidden = vec![];
         let c = match loaded {
-            Ok(l) => {
-                let is = |p: &character::Part| format!("{}\t{:?}\t{}", if p.worn { "on" } else { "off" }, p.is, p.key);
-                std::fs::write(PathBuf::from(out).join(format!("{i:03}-parts.txt")), l.parts.iter().map(is).collect::<Vec<_>>().join("\n"))?;
+            Ok(mut l) => {
+                let game: Vec<bool> = l.parts.iter().map(|p| p.worn).collect();
+                l.character.start_off(&mut l.parts);
+                let is = |(p, game): (&character::Part, bool)| format!("{}\t{:?}\t{}", if p.worn { "on" } else if game { "starts off" } else { "off" }, p.is, p.key);
+                std::fs::write(PathBuf::from(out).join(format!("{i:03}-parts.txt")), l.parts.iter().zip(game).map(is).collect::<Vec<_>>().join("\n"))?;
+                hidden = vec![false; l.character.meshes.len()];
+                l.parts.iter().filter(|p| !p.worn && !wearing.on.contains(&p.key)).filter_map(character::Part::mesh).for_each(|m| hidden[m] = true);
                 l.character
             }
             Err(e) => {
@@ -87,6 +92,7 @@ fn main() -> anyhow::Result<()> {
         let took = start.elapsed();
         std::fs::write(PathBuf::from(out).join(format!("{i:03}-joints.txt")), joints(&c))?;
         let (mut st, mut p) = Stage::new(&g.d, &g.q, pipes.clone(), &c, &|| false)?.unwrap();
+        st.hidden = hidden;
         let mut sheet = image::RgbaImage::from_pixel(1840, 560, image::Rgba([46, 46, 49, 255]));
         let shots = [
             ("nose-boop", None, 500., 540., 300),

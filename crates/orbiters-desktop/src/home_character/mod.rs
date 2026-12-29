@@ -99,7 +99,8 @@ impl Dressed {
         if !ours.is_empty() {
             Arc::make_mut(&mut character).leave_out(&ours);
         }
-        let parts = parts.map_or_else(|| character.parts(), |p| character.only_seen(p));
+        let mut parts = parts.map_or_else(|| character.parts(), |p| character.only_seen(p));
+        character.start_off(&mut parts);
         Self { character, parts, choice }
     }
 }
@@ -615,7 +616,7 @@ impl Host {
                     }
                     let off = self.parts.iter().filter(|p| !p.worn).count();
                     if off > 0 {
-                        log_info!("home character: {off} parts of the avatar are off in the game", off = off); // i18n: not shown (the log)
+                        log_info!("home character: {off} parts of the avatar are off to begin with", off = off); // i18n: not shown (the log)
                     }
                     self.view.complete(ctx, character);
                     self.comes(answer.avatar, snap, &mut choose);
@@ -885,8 +886,9 @@ impl Host {
         // (One given by hand has no files: what it is made of stands for them.)
         let made_of = |c: &Arc<Character>| c.meshes.iter().map(|m| m.positions.len() as u64).sum::<u64>();
         let files = self.from.as_ref().and_then(|f| f.files).or_else(|| self.given.as_ref().map(made_of)).unwrap_or(0);
-        // (With other clothes it is another picture.)
-        let files = self.choice.marks().into_iter().fold(files, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        // (With other clothes it is another picture, and with others that start off.)
+        let hidden = self.choice.hidden(&self.parts).into_iter().map(u8::from);
+        let files = self.choice.marks().into_iter().chain(hidden).fold(files, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
         let of = stills::Of { avatar, files, look };
         if !self.stills.as_ref().is_some_and(|s| s.is_of(&of, self.view.choice())) {
             let Some(twin) = self.view.twin() else { return };
@@ -1418,6 +1420,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Home with an avatar of a project here, and what is kept in `dir`.
+    fn wears(dir: &Path, dressed: &Arc<Character>, n: u8) -> Host {
+        let ctx = egui::Context::default();
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            own: dir.to_path_buf(),
+            folders: Folders::at(dir.join("link")),
+            copies: Arc::new(Copies::new(dir.to_path_buf())),
+            choices: Arc::new(Kept::new(dir.to_path_buf(), "avatar-parts.json")),
+            game: None,
+            find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
+            files: Arc::new(|_, _| Some(1)),
+            load: {
+                let dressed = dressed.clone();
+                Arc::new(move |_, _, _, _| Ok(character::Loaded { character: dressed.clone(), parts: dressed.parts(), files: Some(1), keep: None }))
+            },
+        };
+        let mut host = Host { reader: Some(reader), ..Host::default() };
+        assert!(own::tests::until(|| {
+            host.follow(&ctx, &wearing(n), |_| {});
+            host.has.as_deref() == Some(id(n).as_str())
+        }));
+        host
+    }
+
     /// What was taken off an avatar stays off it, and on every other; two parts of one name are two.
     #[test]
     fn what_was_taken_off_an_avatar_stays_off() {
@@ -1429,29 +1456,7 @@ mod tests {
         let twin = dressed.meshes.last().unwrap().clone();
         dressed.meshes.push(twin);
         let dressed = Arc::new(dressed);
-        let ctx = egui::Context::default();
-        let wears = |n: u8| {
-            let reader = Reader {
-                projects: dir.join("projects.json"),
-                own: dir.clone(),
-                folders: Folders::at(dir.join("link")),
-                copies: Arc::new(Copies::new(dir.clone())),
-                choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
-                game: None,
-                find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
-                files: Arc::new(|_, _| Some(1)),
-                load: {
-                    let dressed = dressed.clone();
-                    Arc::new(move |_, _, _, _| Ok(character::Loaded { character: dressed.clone(), parts: dressed.parts(), files: Some(1), keep: None }))
-                },
-            };
-            let mut host = Host { reader: Some(reader), ..Host::default() };
-            assert!(own::tests::until(|| {
-                host.follow(&ctx, &wearing(n), |_| {});
-                host.has.as_deref() == Some(id(n).as_str())
-            }));
-            host
-        };
+        let wears = |n: u8| wears(&dir, &dressed, n);
         let mut host = wears(1);
         let parts = host.parts().to_vec();
         let last = parts.last().unwrap().clone();
@@ -1470,6 +1475,36 @@ mod tests {
         assert!(!again.is_on(&last) && again.is_on(&parts[0]));
         assert!(wears(2).parts().iter().all(|p| wears(2).is_on(p)));
         again.switch(None, true);
+        assert!(own::tests::until(|| Kept::<Choice>::new(dir.clone(), "avatar-parts.json").of(&id(1)).is_none()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An intimate part is off whatever the game says, here and as another computer sends it, until somebody puts it on; that stays.
+    #[test]
+    fn an_intimate_part_waits_to_be_put_on() {
+        let dir = own::tests::folder("starts-off");
+        let mut whole = {
+            use orbiters_character::made_up::{character, dressed, Build};
+            dressed(character(Build::HUMAN))
+        };
+        whole.meshes.last_mut().unwrap().name = "Canine_Cock".into();
+        let whole = Arc::new(whole);
+        assert!(whole.parts().iter().all(|p| p.worn), "on in the game");
+        let mut host = wears(&dir, &whole, 1);
+        let part = host.parts().last().unwrap().clone();
+        let hidden = |host: &Host| host.choice.hidden(host.parts());
+        assert!(!host.is_on(&part) && part.mesh().is_some() && !host.is_changed() && hidden(&host)[part.mesh().unwrap()]);
+        assert!(host.parts().iter().rev().skip(1).all(|p| p.worn && host.is_on(p)));
+        let sent = Dressed::new(whole.clone(), None, Choice::default());
+        assert_eq!(sent.choice.hidden(&sent.parts), hidden(&host));
+        host.switch(Some(&part), true);
+        assert!(host.is_on(&part) && hidden(&host).is_empty());
+        assert!(own::tests::until(|| Kept::<Choice>::new(dir.clone(), "avatar-parts.json").of(&id(1)).is_some_and(|c| c.on().contains(&part.key))));
+        // The next time, and on another one.
+        let mut again = wears(&dir, &whole, 1);
+        assert!(again.is_on(&part) && hidden(&again).is_empty() && !wears(&dir, &whole, 2).is_on(&part));
+        again.switch(None, true);
+        assert!(!again.is_on(&part));
         assert!(own::tests::until(|| Kept::<Choice>::new(dir.clone(), "avatar-parts.json").of(&id(1)).is_none()));
         let _ = std::fs::remove_dir_all(&dir);
     }

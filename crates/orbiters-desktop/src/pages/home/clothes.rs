@@ -1,5 +1,5 @@
 //! "Customize" (batch 1260): the avatar's parts, each to switch off and on again, so that one takes off a jacket or an accessory, or
-//! puts on what is off in the game: those come below, and are read when they are switched on.
+//! puts on what is off in the game or starts off (`orbiters_character::starts_off`): those come below, and are read when they are switched on.
 //! A small panel beside the character, under whose feet its button is; what the pointer is over in the list is lit on the avatar.
 //! What is switched is kept for each avatar on this computer (`crate::home_character`), and changes nothing of the avatar itself.
 
@@ -27,7 +27,8 @@ pub const TITLE: &str = mark("What your avatar wears here");
 pub const BUTTON: &str = mark("Customize");
 pub const SAYS: &str = mark("Show or hide parts of your avatar");
 const ALL: &str = mark("Undo my changes");
-const OFF: &str = mark("Not worn in VRChat");
+/// (Off in the game, or off until it is put on here: true of both, whatever is on now.)
+const OFF: &str = mark("More parts");
 const UNREADABLE: &str = mark("Could not be read");
 const UNNAMED: &str = mark("A part without a name");
 

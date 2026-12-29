@@ -32,8 +32,9 @@ pub struct Part<'a> {
     pub open: bool,
     /// A switch, and how it stands.
     pub switch: Option<bool>,
-    /// It can be pressed now.
+    /// It can be pressed now; and what its tip says where it cannot.
     pub on: bool,
+    pub rests: &'a str,
 }
 
 /// A part as it was drawn.
@@ -120,7 +121,7 @@ pub fn show(ui: &mut Ui, at: Pos2, left: f32, most: f32, parts: &[Part]) -> (Rec
         let pressed = part.on && widgets::activated(&resp);
         let mut resp = if part.on { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
         if !part.open {
-            resp = resp.on_hover_text(says);
+            resp = resp.on_hover_text(if can { says } else { part.rests });
         }
         drawn.push(Drawn { rect, resp, pressed });
     }

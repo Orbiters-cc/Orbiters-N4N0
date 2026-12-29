@@ -6,7 +6,6 @@ use super::Service;
 use crate::controller::buddy::{wanted, ROLE};
 use crate::ipc::Role;
 use crate::state::{BuddyStage, BuddyWord};
-use orbiters_core::app_log::Word;
 use orbiters_core::locks::*;
 use orbiters_core::{log_info, log_warn};
 use std::process::{Child, Command, Stdio};
@@ -29,8 +28,8 @@ pub(super) struct Buddy {
     child: Option<Child>,
     /// It said that it goes.
     goes: bool,
-    /// Why it cannot go on, in its own words.
-    why: Option<String>,
+    /// It said that it cannot go on (and why, in the log).
+    told: bool,
     /// Since when it is to be home.
     called: Option<Instant>,
     /// The VRChat account it went out with, and since when nobody is signed in.
@@ -44,17 +43,27 @@ enum End {
     Runs,
     /// It went as it was to.
     Went,
-    Fell(String),
+    Fell(Fall),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fall {
+    /// It said so itself.
+    Told,
+    /// It ended with this.
+    Ended(Option<i32>),
+    /// Called, it did not come.
+    Late,
 }
 
 /// `ended`: with what the process ended, once it did.
-fn end(ended: Option<Option<i32>>, goes: bool, why: Option<String>, called: Option<Duration>) -> End {
-    match (ended, why) {
-        (Some(_), Some(why)) => End::Fell(why),
-        (Some(_), None) if goes || called.is_some() => End::Went,
-        (Some(code), None) => End::Fell(code.map_or("it was ended".into(), |c| format!("it ended with {c:#x}"))), // i18n: not shown (the log)
-        (None, _) if called.is_some_and(|c| c > HOME_BY) => End::Fell("it did not come home".into()), // i18n: not shown (the log)
-        (None, _) => End::Runs,
+fn end(ended: Option<Option<i32>>, goes: bool, told: bool, called: Option<Duration>) -> End {
+    match ended {
+        Some(_) if told => End::Fell(Fall::Told),
+        Some(_) if goes || called.is_some() => End::Went,
+        Some(code) => End::Fell(Fall::Ended(code)),
+        None if called.is_some_and(|c| c > HOME_BY) => End::Fell(Fall::Late),
+        None => End::Runs,
     }
 }
 
@@ -95,8 +104,8 @@ impl Service {
         b.called = if out { None } else { b.called.or_else(|| b.child.is_some().then(Instant::now)) };
         if let Some(child) = b.child.as_mut() {
             let ended = child.try_wait().ok().flatten().map(|s| s.code());
-            let (goes, why, called) = (b.goes, b.why.clone(), b.called.map(|c| c.elapsed()));
-            match end(ended, goes, why, called) {
+            let (goes, told, called) = (b.goes, b.told, b.called.map(|c| c.elapsed()));
+            match end(ended, goes, told, called) {
                 End::Runs => return true,
                 End::Went => {
                     *b = Buddy { user: b.user.take(), ..Buddy::default() };
@@ -105,7 +114,7 @@ impl Service {
                     // (Called out again meanwhile: at once.)
                     return out;
                 }
-                End::Fell(why) => {
+                End::Fell(fall) => {
                     if let Some(child) = b.child.as_mut() {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -113,7 +122,11 @@ impl Service {
                     *b = Buddy { user: b.user.take(), ..Buddy::default() };
                     drop(b);
                     if !self.quitting.load(Ordering::Relaxed) {
-                        log_warn!("the avatar on the desktop came home by itself: {why}", why = why);
+                        match fall {
+                            Fall::Told => log_info!("the avatar on the desktop is home again: its process said why"), // i18n: not shown (the log)
+                            Fall::Ended(code) => log_warn!("the avatar on the desktop is home again: its process ended with {code}", code = code.unwrap_or(-1)),
+                            Fall::Late => log_warn!("the avatar on the desktop is home again: its process did not come when it was called"),
+                        }
                         self.ctl.buddy_fell();
                     }
                     return false;
@@ -167,7 +180,7 @@ impl Service {
                 self.buddy.locked().goes = true;
                 ctl.buddy_stage(BuddyStage::In);
             }
-            (Role::Buddy, BuddyWord::Failed { why }) => self.buddy.locked().why = Some(why),
+            (Role::Buddy, BuddyWord::Failed) => self.buddy.locked().told = true,
             (Role::Window, BuddyWord::Door { at }) => ctl.buddy_door(at),
             (Role::Window, BuddyWord::Leaves) => ctl.buddy_leaves(),
             _ => {}
@@ -183,12 +196,12 @@ mod tests {
     #[test]
     fn what_became_of_its_process() {
         let secs = |s| Some(Duration::from_secs(s));
-        assert_eq!(end(None, false, None, None), End::Runs);
-        assert_eq!(end(None, false, None, secs(3)), End::Runs);
-        assert!(matches!(end(None, false, None, secs(60)), End::Fell(_)));
-        assert_eq!(end(Some(Some(0)), true, None, None), End::Went);
-        assert_eq!(end(Some(Some(1)), false, None, secs(1)), End::Went);
-        assert!(matches!(end(Some(Some(0)), false, None, None), End::Fell(_)));
-        assert_eq!(end(Some(Some(0)), true, Some("no card".into()), None), End::Fell("no card".into()));
+        assert_eq!(end(None, false, false, None), End::Runs);
+        assert_eq!(end(None, false, false, secs(3)), End::Runs);
+        assert_eq!(end(None, false, false, secs(60)), End::Fell(Fall::Late));
+        assert_eq!(end(Some(Some(0)), true, false, None), End::Went);
+        assert_eq!(end(Some(Some(1)), false, false, secs(1)), End::Went);
+        assert_eq!(end(Some(Some(5)), false, false, None), End::Fell(Fall::Ended(Some(5))));
+        assert_eq!(end(Some(Some(0)), true, true, None), End::Fell(Fall::Told));
     }
 }

@@ -277,7 +277,12 @@ impl State {
         let away = self.character.goes_out(&ctx, snap, ctl, room.map(|r| r.lane));
         match room {
             // (Out on the desktop: nothing of it is made here.)
-            _ if away => {}
+            // (Called home, it is read again meanwhile.)
+            _ if away => {
+                if self.character.comes() && room.is_some() {
+                    self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
+                }
+            }
             // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
             Some(at) => {
                 self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
@@ -299,7 +304,7 @@ impl State {
         let worn = crate::parts::public_avatars::worn_now(snap);
         let awaited = self.character.preparing() && worn.is_some_and(seen::stood);
         self.keep_stood(worn, room.is_some());
-        let place = room.filter(|_| self.character.ready() || card.is_some() || awaited || away);
+        let place = room.filter(|_| self.character.ready() || card.is_some() || awaited || away || self.character.is_back());
         self.card = card;
         let moved = figure::moved(&ctx, visit, place.is_some());
         self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));

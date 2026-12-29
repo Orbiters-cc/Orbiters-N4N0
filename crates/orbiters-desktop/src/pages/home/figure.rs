@@ -24,7 +24,9 @@ const DRAWN_AT: f32 = 846.0;
 /// How far under the side menu's right edge the lane begins (the menu's own margin there is free).
 const UNDER_MENU: f32 = 16.0;
 /// From the ground to the window's foot: the bar stands there, and what an animation adds under it.
-const UNDER_FEET: f32 = 90.0;
+const UNDER_FEET: f32 = 98.0;
+/// From where it stands to the bar: its toes come forward, and so lower.
+const TOES: f32 = 17.0;
 const SWITCH_ROW: f32 = 34.0;
 /// The avatar's name stands over its ears, which go this much of its height over the head, and never nearer to the page's top.
 const EARS: f32 = 0.11;
@@ -52,6 +54,8 @@ pub const STILL_HERE: &str = mark("Your avatar stands still because Reduce motio
 pub const RESTS: &str = mark("Resting while VRChat runs");
 pub const WORN: &str = mark("In your headset");
 pub const AWAY: &str = mark("Out on your desktop");
+/// The tip of what waits for it to be home.
+pub const OUT_RESTS: &str = mark("Bring your avatar home to change this.");
 pub const FELL: &str = mark("An error brought your avatar back home.");
 pub const FORCE: &str = mark("Force show");
 pub const FORCE_SAYS: &str = mark("Shows your avatar here while VRChat runs too. It takes a little of your graphics card.");
@@ -226,15 +230,15 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(left, lane.floor), vec2(most, UNDER_FEET))).id_salt("home-figure"));
     ui.multiply_opacity(shown);
     let (out, away) = (cx.snap.settings.home.on_desktop, host.is_out());
-    let mut parts = vec![Part { id: "home-change-animation", glyph: icons::FILM_STRIP, word: tr(ANIMATION), says: tr(CHANGE), open: is_open(&ctx), switch: None, on: !away }];
+    let mut parts = vec![Part { id: "home-change-animation", glyph: icons::FILM_STRIP, word: tr(ANIMATION), says: tr(CHANGE), open: is_open(&ctx), switch: None, on: !away, rests: tr(OUT_RESTS) }];
     if ON_DESKTOP {
-        parts.push(Part { id: "home-on-desktop", glyph: icons::DESKTOP, word: tr(DESKTOP), says: tr(DESKTOP_SAYS), open: false, switch: Some(out), on: true });
+        parts.push(Part { id: "home-on-desktop", glyph: icons::DESKTOP, word: tr(DESKTOP), says: tr(DESKTOP_SAYS), open: false, switch: Some(out), on: true, rests: "" });
     }
     // (Its bar stays as it is while it is away.)
-    if away || clothes::offers(host) {
-        parts.push(Part { id: "home-clothes-button", glyph: icons::T_SHIRT, word: tr(clothes::BUTTON), says: tr(clothes::SAYS), open: wears.is_open(), switch: None, on: !away });
+    if if away { host.could_be_dressed() } else { clothes::offers(host) } {
+        parts.push(Part { id: "home-clothes-button", glyph: icons::T_SHIRT, word: tr(clothes::BUTTON), says: tr(clothes::SAYS), open: wears.is_open(), switch: None, on: !away, rests: tr(OUT_RESTS) });
     }
-    let (whole, drawn) = bar::show(&mut ui, pos2(mid, lane.floor + 8.0), left, most, &parts);
+    let (whole, drawn) = bar::show(&mut ui, pos2(mid, lane.floor + TOES), left, most, &parts);
     let part = |id: &str| parts.iter().zip(&drawn).find(|(part, _)| part.id == id).map(|(_, drawn)| drawn);
     let change = part("home-change-animation").map_or(whole, |d| d.rect);
     if part("home-change-animation").is_some_and(|d| d.pressed) {

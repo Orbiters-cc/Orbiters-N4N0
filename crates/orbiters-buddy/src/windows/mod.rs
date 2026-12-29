@@ -62,7 +62,7 @@ pub enum Ask {
 }
 
 /// What it says.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Says {
     /// Everything of it is there: it can come out.
     Ready,
@@ -72,7 +72,7 @@ pub enum Says {
     /// A right click on it, there.
     Menu { at: [i32; 2], stays: bool, moved: bool },
     /// It cannot go on, and why, for the log.
-    Failed(String),
+    Failed(anyhow::Error),
 }
 
 /// Reads the avatar, on a thread; told to stop by the flag. With which of its meshes are off.
@@ -312,10 +312,10 @@ impl App {
         });
         match begun {
             Ok(_) => self.reading = Some((rx, stop)),
-            Err(e) => self.fails(format!("no thread to read it: {e}")),
+            Err(e) => self.fails(e.into()),
         }
     }
-    fn fails(&mut self, why: String) {
+    fn fails(&mut self, why: anyhow::Error) {
         (self.says)(Says::Failed(why));
         self.quit = true;
     }
@@ -334,7 +334,7 @@ impl App {
                 }
                 self.fit();
             }
-            Err(e) => self.fails(format!("{e:#}")),
+            Err(e) => self.fails(e),
         }
     }
     /// Nothing of it stays on the graphics card.
@@ -515,7 +515,7 @@ impl App {
             self.let_go();
             self.tries += 1;
             if self.tries > TRIES {
-                return self.fails("the graphics card keeps going away".into());
+                return self.fails(anyhow::anyhow!("the graphics card keeps going away"));
             }
         }
         if self.picture.is_none() {

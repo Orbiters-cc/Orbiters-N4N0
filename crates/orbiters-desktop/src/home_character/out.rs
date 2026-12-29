@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 /// Home's place is told again when it moved, this often at most.
 const TOLD_EVERY: Duration = Duration::from_millis(300);
 
+/// How long its place is kept for it once it is home.
+const KEPT_FOR: Duration = Duration::from_secs(8);
+
 /// Between Home and the one out on the desktop.
 #[derive(Default)]
 pub struct Out {
@@ -19,6 +22,12 @@ pub struct Out {
     left: bool,
     /// Nothing of it is on Home.
     away: bool,
+    /// Called home: it is read and made again meanwhile, so that it stands there as it arrives.
+    comes: bool,
+    /// Since when it is home; its place is kept until it stands there.
+    back: Option<Instant>,
+    /// There was something of it to choose from as it went.
+    chosen: Option<bool>,
 }
 
 /// What Home does about it.
@@ -51,6 +60,21 @@ impl Host {
         self.out.away
     }
 
+    /// It is on its way home.
+    pub fn comes(&self) -> bool {
+        self.out.comes
+    }
+
+    /// It is home, and is to stand there in a moment.
+    pub fn is_back(&self) -> bool {
+        self.out.back.is_some_and(|b| b.elapsed() < KEPT_FOR) && !self.ready() && !matches!(self.said(), super::Said::Nowhere | super::Said::Unreadable)
+    }
+
+    /// Whether what it wears could be chosen as it went out; as if, where nobody knows.
+    pub fn could_be_dressed(&self) -> bool {
+        self.out.chosen.unwrap_or(true)
+    }
+
     /// Home is in front, once a frame, `lane` its place there. Whether it is out.
     pub fn goes_out(&mut self, ctx: &egui::Context, snap: &Snapshot, ctl: &Ctl, lane: Option<Lane>) -> bool {
         // (A page looked at without a process of its own never has one out.)
@@ -59,7 +83,8 @@ impl Host {
         if !on && stage == BuddyStage::In {
             self.door(ctl, None);
             self.view.stays();
-            self.out = Out { told: self.out.told, ..Out::default() };
+            let back = if self.out.away { Some(Instant::now()) } else { self.out.back.filter(|_| !self.view.is_drawn()) };
+            self.out = Out { told: self.out.told, back, ..Out::default() };
             return false;
         }
         self.door(ctl, lane.and_then(|l| feet(ctx, l)));
@@ -79,6 +104,11 @@ impl Host {
                 }
             }
             Does::Empty(says) => {
+                // (Sent out again on its way home: what was made of it here goes.)
+                if self.out.comes && on {
+                    self.out.away = false;
+                }
+                self.out.comes = !on;
                 if says {
                     self.goes(ctx, ctl);
                 } else {
@@ -100,7 +130,11 @@ impl Host {
         if std::mem::replace(&mut self.out.away, true) {
             return;
         }
+        if self.has.is_some() || self.given.is_some() {
+            self.out.chosen = Some(self.parts.len() > 1 || self.parts.iter().any(|p| !p.worn));
+        }
         self.let_go(ctx);
+        (self.given, self.looked_for_file) = (None, self.looked_for_file && !self.by_file);
         self.view.stays();
         (self.avatar, self.from, self.working, self.standing, self.since, self.stills) = (None, None, None, None, None, None);
         self.early.stop();

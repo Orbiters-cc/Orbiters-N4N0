@@ -74,8 +74,8 @@ pub enum BuddyWord {
     Out,
     /// It is home, or there is none to be out: its process ends.
     Home,
-    /// It cannot go on, and why, for the log.
-    Failed { why: String },
+    /// It cannot go on; its log says why.
+    Failed,
     Door { at: Option<[i32; 2]> },
     /// It has jumped out of Home's place.
     Leaves,

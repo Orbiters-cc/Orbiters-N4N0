@@ -14,7 +14,8 @@ use crate::state::{BuddyStage, BuddyWord, Snapshot};
 use anyhow::Context as _;
 use orbiters_buddy::windows::{asker, Ask, Asker, How, Says, Set};
 use orbiters_buddy::world::{p, P};
-use orbiters_core::app_log::OrLog as _;
+use orbiters_core::app_log::{OrLog as _, Word};
+use orbiters_core::log_warn;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -50,7 +51,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 Says::Ready => ctl.buddy(BuddyWord::Ready),
                 Says::Out => ctl.buddy(BuddyWord::Out),
                 Says::Home => ctl.buddy(BuddyWord::Home),
-                Says::Failed(why) => ctl.buddy(BuddyWord::Failed { why }),
+                Says::Failed(e) => fell(&ctl, e),
                 Says::Menu { at, stays, moved } => menu::open(at, stays, moved, ctl.clone(), asker.clone()),
             })
         },
@@ -68,13 +69,22 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
     })?;
     if let Err(e) = orbiters_buddy::windows::run(how, asked, None) {
-        ctl.buddy(BuddyWord::Failed { why: format!("{e:#}") });
+        fell(&ctl, e);
     }
     // Nothing here needs taking down one by one: what it moved is back, its window is gone.
     #[cfg(not(test))]
     crate::ipc::leave_now();
     #[cfg(test)]
     Ok(())
+}
+
+/// It cannot go on: why, in the log, and Home has the avatar back.
+fn fell(ctl: &Ctl, e: anyhow::Error) {
+    match e.downcast_ref::<&'static str>().copied() {
+        Some(why) => log_warn!("the avatar on the desktop cannot go on: {why}", why = Word(why)),
+        None => log_warn!("the avatar on the desktop cannot go on: {e}", e = e),
+    }
+    ctl.buddy(BuddyWord::Failed);
 }
 
 fn place(at: [i32; 2]) -> P {

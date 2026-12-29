@@ -23,22 +23,6 @@ pub fn lips(ctx: &Ctx) -> Vec3 {
     vec3(0.0, b.eyes_up - 0.43 * b.head_up, b.head_front)
 }
 
-/// Where a knee is, stage space: the leg bent between its hip and its ankle, forward.
-pub fn knee(ctx: &Ctx, f: &Frame, k: usize) -> Vec3 {
-    let b = &ctx.body;
-    let s = if k == 0 { -1.0 } else { 1.0 };
-    let hip = f.root.point(f.pose.hips + vec3(s * b.hip_half, b.ankle + 0.985 * (b.thigh + b.shin), -0.02));
-    let foot = &f.feet[k];
-    let ankle = foot.pos + Vec3::Y * b.ankle;
-    let way = ankle - hip;
-    let far = way.length().clamp(0.05, 0.999 * (b.thigh + b.shin));
-    let dir = way.normalize_or(-Vec3::Y);
-    let along = (b.thigh * b.thigh - b.shin * b.shin + far * far) / (2.0 * far);
-    let off = (b.thigh * b.thigh - along * along).max(0.0).sqrt();
-    let ahead = Quat::from_rotation_y((foot.yaw + s * foot.knee_out).to_radians()) * Vec3::Z;
-    hip + dir * along + (ahead - dir * dir.dot(ahead)).normalize_or(Vec3::Z) * off
-}
-
 /// Quick up, slow down, 0 before `at`.
 pub fn hit(t: f32, at: f32, up: f32, down: f32) -> f32 {
     if t <= at { 0.0 } else { Ease::Out.over(t, at, at + up) * (1.0 - Ease::InOut.over(t, at + up, at + up + down)) }
@@ -111,13 +95,6 @@ pub fn lathe(rings: &[(f32, f32, Vec3)], frill: (f32, f32), stuff: Material) -> 
 /// Parts, and a mesh, measured from the upper chest.
 pub fn at_chest(place: Place, parts: Vec<Prop>) -> Vec<Prop> {
     worn(place.put(parts), Part::UpperChest)
-}
-pub fn mesh_at_chest(place: Place, mesh: &std::sync::Arc<Mesh>) -> MeshProp {
-    MeshProp::new(mesh, place.at, place.turn).worn(Part::UpperChest)
-}
-/// The same on its feet, without how the trunk leans.
-pub fn from_chest(ctx: &Ctx, root: &Root, hips: Vec3, p: Vec3) -> Vec3 {
-    root.point(p + hips + Vec3::Y * (ctx.body.shoulders - ctx.body.shoulders_up))
 }
 pub fn sprite(on: Anchor, size: f32, color: Vec4, dot: Dot) -> Sprite {
     Sprite { at: on, size, color, add: 0.8, dot, ..Sprite::default() }

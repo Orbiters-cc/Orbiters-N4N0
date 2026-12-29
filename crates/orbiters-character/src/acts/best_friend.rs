@@ -2,6 +2,7 @@
 //! Instead of the shark it may be any model a person brings ([`crate::extras::Extras::plush`]).
 use super::kit::*;
 use super::shark::{ROOT, shark};
+use super::recycled;
 use crate::thing::{Bend, Dent, Fit, Mesh, MeshProp, turn_of};
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -479,6 +480,12 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("holds-on-to-it", &[], Arms::None, 2.6, holds_on),
     Reaction::pulled("sees-if-it-is-all-right", &[], Arms::Busy, 3.0, checks),
     Reaction::pulled("rocks-it", &[], Arms::None, 3.0, rocks).with(loves_it),
+    // Shared ones.
+    recycled::WISHES,
+    recycled::PEEKS,
+    recycled::STRAIGHTER,
+    recycled::AT_ITS_FEET,
+    recycled::SNUGGLES_AFTER,
 ];
 fn it(m: &Moment) -> Vec3 {
     (m.palms[0] + m.palms[1]) * 0.5 + vec3(0.0, 0.16, 0.0)

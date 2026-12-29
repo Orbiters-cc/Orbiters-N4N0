@@ -1,6 +1,7 @@
 //! Moonwalks in from behind the tabs, eyes shut, to music only it hears. Caught, it stops for two beats, then does not
 //! care at all.
 use super::kit::*;
+use super::recycled;
 use std::f32::consts::{PI, TAU};
 
 /// Seconds a beat: 100 a minute.
@@ -340,6 +341,13 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("sets-them-straight", &[], Arms::Both, 2.7, straightens),
     Reaction::pulled("back-on-the-beat", &[], Arms::Any, 2.9, snaps),
     Reaction::pulled("dances-at-you", &[], Arms::Both, 2.8, dances),
+    // Shared ones.
+    recycled::ONE_ROUND,
+    recycled::FOR_YOU,
+    recycled::QUICK_TOES,
+    recycled::CHAMPION,
+    recycled::THE_SPOT,
+    recycled::NO_LEGS,
 ];
 
 fn ear_cup(m: &Moment, k: usize, off: f32) -> Hand {

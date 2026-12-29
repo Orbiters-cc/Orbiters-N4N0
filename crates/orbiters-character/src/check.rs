@@ -289,6 +289,10 @@ pub struct Felt {
 /// Plays an animation to a moment, does something to it there, and compares it with one nobody touches. The second player is
 /// another of the same avatar ([`Player::again`]).
 pub fn touched(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, hands: Hands) -> Felt {
+    touched_for(p, alone, act, at, hands, None)
+}
+/// The same, and what it has to say about it is told.
+pub fn touched_for(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, hands: Hands, wish: Option<&str>) -> Felt {
     const DT: f32 = 1.0 / RATE;
     let u = p.rig.unit;
     for q in [&mut *p, &mut *alone] {
@@ -296,6 +300,9 @@ pub fn touched(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, h
         q.ctx.attention = 0.0;
         q.time = at;
         q.advance(0.0);
+    }
+    if let Some(id) = wish {
+        p.touch.wish(id);
     }
     let mut felt = Felt { back: f32::NAN, ..Felt::default() };
     // (Long arms swing farther with the same turn.)

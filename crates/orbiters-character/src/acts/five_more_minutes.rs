@@ -1,5 +1,6 @@
 //! Floats down asleep in a ball, carried by its own sleep bubble, until that pops. It gets up because it must, and sleeps on standing.
 use super::kit::*;
+use super::recycled;
 
 const IDLE: f32 = 18.0;
 const POP: f32 = 1.25;
@@ -356,6 +357,13 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("nods-off-again", &[], Arms::None, 3.4, nods_off),
     Reaction::pulled("yawns-at-you", &[], Arms::Any, 3.2, yawns),
     Reaction::pulled("grumbles", &[], Arms::None, 2.8, grumbles),
+    // Shared ones.
+    recycled::AWAKE,
+    recycled::TWO_MINUTES,
+    recycled::SNUGGLES,
+    recycled::THE_SPOT,
+    recycled::TWO_MINUTES_AFTER,
+    recycled::AWAKE_AFTER,
 ];
 
 fn grumbles(m: &Moment) -> Does {

@@ -1,6 +1,7 @@
 //! Rides a puffy little cumulus cloud down into the lane and perches high on it with one knee drawn up.
 use crate::linear::Linear as _;
 use super::kit::*;
+use super::recycled;
 
 const INTRO: f32 = 3.6;
 const IDLE: f32 = 14.0;
@@ -402,6 +403,12 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("holds-on-to-the-cloud", &[], Arms::Busy, 2.7, holds_on),
     Reaction::pulled("cloud-sways", &[], Arms::None, 2.8, sways),
     Reaction::pulled("blows-a-little-cloud", &[], Arms::None, 2.7, puffs).with(little_cloud),
+    // Shared ones.
+    recycled::YAWNS,
+    recycled::AWAKE,
+    recycled::HIC,
+    recycled::WISHES,
+    recycled::SNUGGLES_AFTER,
 ];
 fn bounces(m: &Moment) -> Does {
     let t = m.t;

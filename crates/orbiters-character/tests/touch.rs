@@ -3,11 +3,12 @@ use glam::Vec3;
 use orbiters_character::acts::{ACTS, Act, Brings, Still};
 use orbiters_character::ctx::Ctx;
 use orbiters_character::frame::{Frame, Upheld};
-use orbiters_character::check::{Hands, touched};
+use orbiters_character::check::{Hands, touched, touched_for};
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::mesh::Model;
 use orbiters_character::player::Player;
 use orbiters_character::rig::{Part, Rig};
+use orbiters_character::touch::own::Mood;
 use orbiters_character::touch::{Spot, common};
 use std::sync::{Arc, LazyLock};
 
@@ -90,6 +91,63 @@ fn long_arms_and_no_fingers_take_it() {
     all("long arms", Build { arms: 1.35, scale: 1.7, chest: false, fingers: false, ..Build::HUMAN });
 }
 
+/// Each of an animation's own reactions, in several moments of its idle: smooth like the rest, and one that never finds the hand it
+/// needs has no business there.
+fn own(name: &str, build: Build) {
+    let found: Vec<String> = std::thread::scope(|s| {
+        let all: Vec<_> = ACTS
+            .iter()
+            .map(|act| {
+                s.spawn(move || {
+                    let (mut p, mut found) = (player(build), vec![]);
+                    let mut q = p.again();
+                    p.play(act);
+                    p.time = act.intro_len + act.idle_len * 0.4;
+                    p.advance(0.0);
+                    for (n, r) in p.frame.touched.reactions.iter().enumerate() {
+                        // (A bubble of its own has to be there for these.)
+                        if r.nth[0] == u32::MAX {
+                            continue;
+                        }
+                        let mut seen = 0;
+                        for k in 0..5 {
+                            let at = act.intro_len + act.idle_len * ((n * 7 + k * 21) as f32 / 100.0).fract();
+                            let spot = r.spots.first().copied().unwrap_or([Spot::Chest, Spot::ShoulderL, Spot::Head][k % 3]);
+                            let hand = if r.mood == Mood::Pulled { Hands::Pull(Spot::HandR, Vec3::new(0.25, 0.05, 0.15), 0.4) } else { Hands::Click(spot) };
+                            p.touch.seed((n * 100 + k) as u32);
+                            let f = touched_for(&mut p, &mut q, act, at, hand, Some(r.id));
+                            if !f.reactions.contains(&r.id) {
+                                println!("miss {name} {} {} at {at:.2}: {:?}", act.id, r.id, f.reactions);
+                                continue;
+                            }
+                            seen += 1;
+                            println!("own {name} {} {} at {at:.2}: jolt {:.2} {:?} at {:.2}, slides {:.3}", act.id, r.id, f.jolt.0, f.jolt.2, f.jolt.1, f.slides.0);
+                            let most = if SHAKES.contains(&r.id) { SHAKEN } else { JOLT };
+                            if f.jolt.0 > most || f.slides.0 > SLIDE || !f.wrong.is_empty() {
+                                found.push(format!("{name}, {} from {at:.2}, {}: {:?} jolts by {:.2} at {:.2}, slides {:.3} {:?}", act.id, r.id, f.jolt.2, f.jolt.0, f.jolt.1, f.slides.0, f.wrong));
+                            }
+                        }
+                        if seen == 0 {
+                            found.push(format!("{name}, {}, {}: never", act.id, r.id));
+                        }
+                    }
+                    found
+                })
+            })
+            .collect();
+        all.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    assert!(found.is_empty(), "{} found\n{}", found.len(), found.join("\n"));
+}
+#[test]
+fn a_human_has_all_its_own_to_say() {
+    own("human", Build::HUMAN);
+}
+#[test]
+fn one_with_a_tail_has_all_its_own_to_say() {
+    own("digitigrade", Build::DIGITIGRADE);
+}
+
 /// Whatever it has to say to a click, the wall it leans on and the seat it sits on stay where they are under it.
 fn holds(name: &str, build: Build) {
     // (Its shoulder at the wall, and its hips on the seat, hip heights.)
@@ -102,7 +160,12 @@ fn holds(name: &str, build: Build) {
                     let (mut p, mut found) = (player(build), vec![]);
                     let mut q = p.again();
                     let u = p.rig.unit;
-                    for id in common() {
+                    // (What several animations share is written for any seat too.)
+                    p.play(act);
+                    p.time = act.intro_len;
+                    p.advance(0.0);
+                    let shared: Vec<_> = p.frame.touched.reactions.iter().filter(|r| r.shared && r.mood == Mood::Friendly).map(|r| r.id).collect();
+                    for id in common().chain(shared) {
                         for x in [&mut p, &mut q] {
                             x.play(act);
                             x.ctx.attention = 0.0;

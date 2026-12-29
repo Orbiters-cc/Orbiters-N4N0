@@ -1,6 +1,7 @@
 //! Home from the bakery: the loaf has lost its end on the way. A bottle, a cork, a glass; to you; ah. Hic. Pardon.
 use super::common::*;
 use super::kit::*;
+use super::recycled;
 
 mod bakery;
 use bakery::*;
@@ -391,6 +392,11 @@ const TOUCHED: Touched = Touched {
         Reaction::pulled("mind-the-bag", &[], Arms::None, 2.6, mind_the_bag),
         Reaction::pulled("hic-pardon", &[], Arms::None, 2.8, hic_pardon).with(hic_pardon_fx),
         Reaction::pulled("sante", &[], Arms::None, 2.7, sante).with(clink),
+        // Shared ones.
+        recycled::WISHES,
+        recycled::TEETH,
+        recycled::PEEKS,
+        recycled::THE_SPOT,
     ],
 };
 fn hics(mut d: Does, t: f32, at: f32, k: f32) -> Does {

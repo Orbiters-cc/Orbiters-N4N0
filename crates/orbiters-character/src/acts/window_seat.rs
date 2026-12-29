@@ -1,6 +1,7 @@
 //! A card of the interface slides out behind it and nudges it. It pats the thing, hops on, the card sinks and rocks,
 //! and then this is the best seat in the house.
 use super::kit::*;
+use super::recycled;
 
 const IDLE: f32 = 16.0;
 /// The card arrives; the hand pats it; the hop: feet leave, seat meets card.
@@ -306,6 +307,13 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("scoots-back", &[], Arms::None, 2.6, scoots),
     Reaction::pulled("holds-on", &[], Arms::None, 2.5, holds_on),
     Reaction::pulled("looks-down", &[], Arms::None, 2.9, looks_down),
+    // Shared ones.
+    recycled::THERE_IT_IS,
+    recycled::ONE_ROUND,
+    recycled::YOU_TOO,
+    recycled::SNUGGLES,
+    recycled::HIC,
+    recycled::THE_SPOT,
 ];
 
 fn holds_on(m: &Moment) -> Does {
@@ -358,15 +366,15 @@ fn pats_the_seat(m: &Moment) -> Does {
 }
 fn scoots(m: &Moment) -> Does {
     let t = m.t;
-    let a = window(t, 0.15, 0.62, 0.2);
-    let b = window(t, 0.62, 1.09, 0.2);
+    let a = window(t, 0.10, 0.68, 0.28);
+    let b = window(t, 0.68, 1.26, 0.28);
     let done = smooth((t - 1.2) / 0.25);
     let face = Face { pucker: 0.35 * (a + b), squint: 0.2, ..Face::default() }.smile(0.65 * done).blink(0.8 * window(t, 1.3, 1.7, 0.12));
     let mut d = Does::at(m.root.point(vec3(0.0, 0.6, 0.5)).lerp(m.you, done), face)
-        .hips(0.018 * (a - b), 0.016 * (a + b), -0.012 * (a + b))
+        .hips(0.014 * (a - b), 0.012 * (a + b), -0.010 * (a + b))
         .torso(j(5.0 * (a + b), 5.0 * (a - b), 7.0 * (b - a)))
         .shrug(5.0 * (a + b) - 3.0 * window(t, 1.25, 2.2, 0.3));
-    d.add.pelvis.lean += 7.0 * (a - b);
+    d.add.pelvis.lean += 1.2 * (a - b);
     d
 }
 fn looks_down(m: &Moment) -> Does {

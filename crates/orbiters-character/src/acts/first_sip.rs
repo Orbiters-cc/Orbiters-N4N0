@@ -1,5 +1,6 @@
 //! Not awake yet. It shuffles in round a mug, sips too early, learns, blows, and the second sip is what mornings are for.
 use super::kit::*;
+use super::recycled;
 
 const IDLE: f32 = 15.0;
 const INTRO: f32 = 7.2;
@@ -297,6 +298,12 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("saves-its-drink", &[], Arms::None, 2.6, saves).with(slops),
     Reaction::pulled("counts-what-is-left", &[], Arms::Busy, 2.9, counts),
     Reaction::pulled("blows-on-it", &[], Arms::Busy, 2.8, cools),
+    // Shared ones.
+    recycled::HIC,
+    recycled::WISHES,
+    recycled::SNUGGLES,
+    recycled::AT_ITS_FEET,
+    recycled::WHEW_AFTER,
 ];
 
 /// Both hands and the mug at a place of its own.

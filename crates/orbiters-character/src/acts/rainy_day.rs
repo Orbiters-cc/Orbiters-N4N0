@@ -3,6 +3,7 @@
 use super::cloth::{Cloth, Limb, Threads, sheet};
 use crate::cloth::{Film, Hold, Hung, Sheet};
 use super::kit::*;
+use super::recycled;
 use crate::thing::{Material, Mesh, MeshProp, Picture};
 use std::f32::consts::TAU;
 use std::sync::{Arc, LazyLock};
@@ -706,6 +707,12 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("tugs-its-towel-tight", &[], Arms::Busy, 2.5, tightens),
     Reaction::pulled("shakes-the-water-off", &[], Arms::None, 2.3, shakes).with(sprays),
     Reaction::pulled("shivers", &[], Arms::Busy, 2.7, shivers),
+    // Shared ones.
+    recycled::QUICK_TOES,
+    recycled::SNUGGLES,
+    recycled::ACHOO,
+    recycled::PEEKS,
+    recycled::THE_SPOT,
 ];
 fn both(d: Does, by: Vec3) -> Does {
     d.nudge(0, vec3(-by.x, by.y, by.z)).nudge(1, by)

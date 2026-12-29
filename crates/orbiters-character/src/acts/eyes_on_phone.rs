@@ -1,5 +1,6 @@
 //! Walks in with its eyes on the phone and straight into the edge of the page. Says sorry to it. Back to the phone.
 use super::kit::*;
+use super::recycled;
 
 const IDLE: f32 = 15.0;
 const INTRO: f32 = 6.0;
@@ -359,6 +360,12 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("nearly-drops-it", &[], Arms::Right, 2.7, nearly_drops_it),
     Reaction::pulled("wipes-its-screen", &[], Arms::Left, 2.8, wipes_it),
     Reaction::pulled("holds-it-away", &[], Arms::Right, 2.7, away_with_it),
+    // Shared ones.
+    recycled::STAMPS,
+    recycled::THIS_MUCH,
+    recycled::STRAIGHTER,
+    recycled::HIC,
+    recycled::THE_SPOT,
 ];
 
 fn screen(m: &Moment) -> Vec3 {

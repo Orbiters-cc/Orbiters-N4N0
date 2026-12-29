@@ -7,6 +7,7 @@
 //!
 //! Reactions (for live touch): it ducks and winks, sways like on a scooter, hops ahead, pats the handle, holds against a pull.
 use super::kit::*;
+use super::recycled;
 
 mod make;
 mod sky;
@@ -477,6 +478,12 @@ const TOUCHED: Touched = Touched {
         Reaction::pulled("broom-stubborn-tilt", &[Spot::HandL, Spot::HandR, Spot::ArmL, Spot::ArmR], Arms::None, 2.3, rx_stubborn_tilt).with(rx_gold_sparks),
         Reaction::pulled("broom-buck-save", &[Spot::Chest, Spot::Head, Spot::Back], Arms::None, 2.3, rx_lurch_grin).with(rx_gold_sparks),
         Reaction::pulled("broom-tail-spark", &[Spot::Tail, Spot::EarL, Spot::EarR], Arms::None, 2.2, rx_duck_wink).with(rx_gold_sparks),
+        // Shared ones.
+        recycled::HIC,
+        recycled::TEETH,
+        recycled::WHEW,
+        recycled::AWAKE,
+        recycled::THE_SPOT,
     ],
 };
 

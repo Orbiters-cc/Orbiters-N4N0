@@ -61,6 +61,8 @@ pub struct Reaction {
     pub more: Option<fn(&Moment, f32, &mut Frame)>,
     /// Only for the so-many-th touch in a row, from and to.
     pub nth: [u32; 2],
+    /// Listed by an animation as its own, and written for any body and any seat like the common ones.
+    pub shared: bool,
 }
 impl Reaction {
     /// One of an animation's own to a click on one of `spots` (none: anywhere).
@@ -76,6 +78,10 @@ impl Reaction {
     }
     pub const fn nth(self, from: u32, to: u32) -> Self {
         Self { nth: [from, to], ..self }
+    }
+    /// Written for any of the animations: what is under it stays under it.
+    pub const fn shared(self) -> Self {
+        Self { shared: true, ..self }
     }
     /// Only while it stands on its feet.
     pub const fn standing(self) -> Self {
@@ -234,7 +240,7 @@ const ARMS: &[Spot] = &[HandL, HandR, ArmL, ArmR];
 const HANDS: &[Spot] = &[HandL, HandR];
 
 const fn r(id: &'static str, spots: &'static [Spot], mood: Mood, arms: Arms, len: f32, make: fn(&Moment) -> Does) -> Reaction {
-    Reaction { id, spots, mood, arms, stands: false, turns: false, leans: false, len, comes: 0.24, goes: 0.5, make, more: None, nth: [1, u32::MAX] }
+    Reaction { id, spots, mood, arms, stands: false, turns: false, leans: false, len, comes: 0.24, goes: 0.5, make, more: None, nth: [1, u32::MAX], shared: false }
 }
 
 pub const REACTIONS: &[Reaction] = &[

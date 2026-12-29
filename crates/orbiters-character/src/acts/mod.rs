@@ -24,6 +24,7 @@ pub mod kit;
 mod nose_boop;
 mod pond_angler;
 mod rainy_day;
+mod recycled;
 mod red_dot;
 mod shark;
 mod snow_nose;

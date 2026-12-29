@@ -1,5 +1,6 @@
 //! Runs right up to the glass, sniffs at you, bumps its nose on it, is delighted, and wants to play.
 use super::kit::*;
+use super::recycled;
 
 const IDLE: f32 = 12.0;
 const GAIT: Gait = Gait { step: 0.27, width: 0.5, lean: 14.0, arms: 34.0, air: 1.35, ..Gait::RUN };
@@ -281,6 +282,12 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("tugs-back", &[], Arms::None, 2.2, tugs_back),
     Reaction::pulled("shakes-all-over", &[], Arms::None, 2.2, shakes_all_over),
     Reaction::pulled("play-bow", &[Spot::Tail, Spot::Back, Spot::Chest], Arms::None, 2.4, bows),
+    // Shared ones.
+    recycled::HIC,
+    recycled::ACHOO,
+    recycled::QUICK_TOES,
+    recycled::THE_SPOT,
+    recycled::WHEW_AFTER,
 ];
 
 fn wags(t: f32, k: f32) -> Tail {

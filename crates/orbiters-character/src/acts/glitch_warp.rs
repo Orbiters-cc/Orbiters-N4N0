@@ -1,5 +1,6 @@
 //! Tears into the lane through a crackling vertical rift, braces hard, and leans into a cocky rebel stance with limb glitch slips.
 use super::kit::*;
+use super::recycled;
 use crate::measure::Body;
 
 pub const ACT: Act = Act { id: "glitch-warp", intro_len: INTRO, idle_len: IDLE, echo: 0.15, crossfade: 0.7, brings: Brings::Nothing, still: Still { at: 1.06, x: 0.0, low: -0.15, high: 2.3 }, intro, idle };
@@ -431,6 +432,12 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("starts-again", &[], Arms::None, 2.8, reboots).with(dark),
     Reaction::pulled("cracks-its-neck", &[], Arms::None, 2.5, cracks).with(slip),
     Reaction::pulled("rubs-out-the-noise", &[], Arms::Left, 2.6, shakes_hand).with(noise_off),
+    // Shared ones.
+    recycled::ONE_ROUND,
+    recycled::KNUCKLES,
+    recycled::TOO_SLOW,
+    recycled::TEETH,
+    recycled::HIC_AGAIN,
 ];
 fn squares(m: &Moment, w: f32, f: &mut Frame, since: f32, at: Anchor, count: u32) {
     f.fx.push(

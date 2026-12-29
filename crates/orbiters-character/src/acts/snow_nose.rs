@@ -1,6 +1,7 @@
 //! Skips into gentle winter flurries bundled in a crimson scarf, catches a snowflake on its nose, and cups palms catching snow.
 use crate::linear::Linear as _;
 use super::kit::*;
+use super::recycled;
 
 const INTRO: f32 = 4.0;
 const IDLE: f32 = 14.0;
@@ -404,6 +405,12 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("shakes-the-snow-off", &[], Arms::None, 2.3, shakes).with(snow_off),
     Reaction::pulled("warms-its-paws", &[], Arms::Busy, 3.2, warms).with(steam),
     Reaction::pulled("tightens-its-scarf", &[], Arms::Busy, 2.7, tightens),
+    // Shared ones.
+    recycled::QUICK_TOES,
+    recycled::ARMS_WIDE,
+    recycled::ACHOO,
+    recycled::TICKLISH,
+    recycled::NO_LEGS,
 ];
 /// Both palms up side by side, `up` from the chest to the mouth.
 fn cupped(m: &Moment, up: f32, near: f32) -> [Hand; 2] {

@@ -572,7 +572,7 @@ impl Touch {
         let Some(plain) = &self.plain else { return };
         self.free = plain.holds.map(|h| !h);
         let floating = f.light.lamp_color.max_element() + f.props.iter().filter(|p| p.on.is_none()).count() as f32 > 0.01;
-        self.minds = [Part::HandL, Part::HandR].map(|h| floating && f.touched.hangs.iter().any(|x| x.by == h));
+        self.minds = [Part::HandL, Part::HandR].map(|h| floating && f.touched.hangs.iter().any(|x| x.by == h && x.how != hangs::How::Own));
         // On the seat, on the ground, on the wall: with nothing in it, that is what it rests on.
         let at = |p| plain.at(rig, p);
         self.slants = f.root.rot().inverse() * (at(Part::UpperChest) - at(Part::Hips));
@@ -935,7 +935,7 @@ impl Touch {
                         self.lately[0] = what.id;
                         let arm = self.arm_for(what, spot).flatten();
                         let leans = self.wall() != 0.0;
-                        let own = f.touched.reactions.iter().any(|r| r.id == what.id);
+                        let own = !what.shared && f.touched.reactions.iter().any(|r| r.id == what.id);
                         let side = spot.side().or(arm).map_or(if self.seed & 2 == 0 { -1.0 } else { 1.0 }, sign);
                         // (Away from you is toward the wall.)
                         let side = if leans && !own && matches!(what.mood, react::Mood::Looks | react::Mood::Shoos | react::Mood::Enough) { -self.wall() } else { side };

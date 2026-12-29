@@ -2,6 +2,7 @@
 //! more. There. Until one slips again, and a cloud of dust with it. They are the page's own cards where it has some.
 use super::common::*;
 use super::kit::*;
+use super::recycled;
 use crate::ctx::Card;
 use crate::frame::Turned;
 use crate::hangs::Hangs;
@@ -453,7 +454,7 @@ fn motes(now: f32, at: Vec3, room: Vec3, start: f32, secs: f32, count: u32, vel:
 }
 
 const TOUCHED: Touched = Touched {
-    hangs: &[],
+    hangs: &[Hang::empty(Part::HandL), Hang::empty(Part::HandR)],
     temper: Temper::Busy,
     reactions: &[
         Reaction::click("now-i-am-crooked", &[], Arms::None, 2.8, crooked),
@@ -463,6 +464,12 @@ const TOUCHED: Touched = Touched {
         Reaction::pulled("now-i-am-crooked", &[], Arms::None, 2.8, crooked),
         Reaction::pulled("holds-on-to-the-page", &[], Arms::Left, 2.6, holds_it),
         Reaction::pulled("frames-you", &[], Arms::Both, 3.2, frames),
+        // Shared ones.
+        recycled::ACHOO,
+        recycled::INSPECTS,
+        recycled::STRAIGHTER,
+        recycled::KNUCKLES,
+        recycled::ACHOO_AFTER,
     ],
 };
 /// It stays the way it was pushed, all of it out of true; notices; and comes upright bit by bit.

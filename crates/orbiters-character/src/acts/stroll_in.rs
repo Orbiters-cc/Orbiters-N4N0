@@ -1,5 +1,6 @@
 //! The pattern others copy: walks in from the side, stops, settles, stands at ease.
 use super::kit::*;
+use super::recycled;
 
 pub const ACT: Act = Act { id: "stroll-in", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 0.72, x: -0.45, low: -0.08, high: 2.15 }, intro, idle };
 const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: OWN };
@@ -103,6 +104,14 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("after-you", &[], Arms::Any, 2.7, after_you),
     Reaction::pulled("dusts-its-hands", &[], Arms::Both, 2.5, dusts),
     Reaction::pulled("stretches", &[], Arms::Both, 3.1, stretches).eased(0.36, 0.55),
+    // Shared ones.
+    recycled::THERE_IT_IS,
+    recycled::TOO_SLOW,
+    recycled::ONE_ROUND,
+    recycled::TEETH,
+    recycled::FOR_YOU,
+    recycled::TICKLISH,
+    recycled::NO_LEGS,
 ];
 fn salutes(m: &Moment) -> Does {
     let (t, a) = (m.t, m.arm.unwrap_or(1));

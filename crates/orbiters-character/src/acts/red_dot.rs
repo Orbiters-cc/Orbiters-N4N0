@@ -2,6 +2,7 @@
 //! dot is that, and all of it goes by what the pointer does ([`Chase`]).
 use super::common::*;
 use super::kit::*;
+use super::recycled;
 use crate::chase::{BACK, Game, JUMP as LEAP};
 use crate::frame::Light;
 use std::f32::consts::{PI, TAU};
@@ -574,6 +575,11 @@ const TOUCHED: Touched = Touched {
         Reaction::pulled("bats-at-you", &[], Arms::Right, 2.4, bats),
         Reaction::pulled("ssh-it-is-right-there", &[], Arms::Right, 3.0, ssh),
         Reaction::pulled("is-that-you", &[], Arms::None, 3.0, is_that_you),
+        // Shared ones.
+        recycled::HIC,
+        recycled::CHAMPION,
+        recycled::TEETH,
+        recycled::THE_SPOT,
     ],
 };
 /// Slowly: it looks at the floor, at you, at the floor. It narrows its eyes.

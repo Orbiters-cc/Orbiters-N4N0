@@ -9,6 +9,7 @@ use crate::hat::Thing;
 use crate::glam::Mat3;
 use crate::thing::MeshProp;
 use super::kit::*;
+use super::recycled;
 use std::sync::Arc;
 
 mod enter;
@@ -798,6 +799,11 @@ const TOUCHED: Touched = Touched {
         Reaction::pulled("hat-confetti-bow", &[Spot::HandL, Spot::HandR, Spot::ArmL, Spot::ArmR], Arms::None, 2.3, rx_confetti_bow).with(rx_hat_stars),
         Reaction::pulled("hat-magic-save", &[Spot::Chest, Spot::Head, Spot::Back], Arms::None, 2.3, rx_clutch_peek).with(rx_hat_stars),
         Reaction::pulled("hat-tail-star", &[Spot::Tail, Spot::EarL, Spot::EarR], Arms::None, 2.2, rx_hat_tip).with(rx_hat_stars),
+        // Shared ones.
+        recycled::TEETH,
+        recycled::BOWS,
+        recycled::HIC,
+        recycled::WHEW_AFTER,
     ],
 };
 

@@ -1,5 +1,6 @@
 //! Drawn up out of a spinning floor sigil, rising from a crouch and sweeping the magic open into a caster stance.
 use super::kit::*;
+use super::recycled;
 
 pub const ACT: Act = Act { id: "arcane-summon", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.7, brings: Brings::Nothing, still: Still { at: 2.14, x: 0.0, low: -0.15, high: 2.3 }, intro, idle };
 const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::HandR, 0.9)], temper: Temper::Proud, reactions: OWN };
@@ -599,6 +600,11 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("blows-it-back-to-life", &[], Arms::Right, 3.0, revives).with(grows_back),
     Reaction::pulled("flame-goes-round-it", &[], Arms::Right, 2.8, goes_round),
     Reaction::pulled("shields-its-flame", &[Spot::HandR, Spot::ArmR, Spot::HandL], Arms::Left, 2.8, shields),
+    // Shared ones.
+    recycled::WISHES,
+    recycled::BOWS,
+    recycled::ACHOO,
+    recycled::WHEW_AFTER,
 ];
 
 /// Its flame, `by` times as big and bright.

@@ -38,6 +38,10 @@ impl Hang {
     pub const fn line(by: Part) -> Self {
         Self { by, within: 2.5, how: How::Line }
     }
+    /// It touches things, and never has one in it: a card on the wall stays there when the hand is taken away.
+    pub const fn empty(hand: Part) -> Self {
+        Self { by: hand, within: 0.0, how: How::Own }
+    }
     pub const fn own(hand: Part) -> Self {
         Self { by: hand, within: 0.10, how: How::Own }
     }

@@ -1,6 +1,7 @@
 //! There is somebody behind the glass. It knocks, looks in, breathes on the glass, and draws you a face, or what a person has
 //! drawn for it ([`crate::extras::Extras::drawing`]).
 use super::kit::*;
+use super::recycled;
 use crate::extras::Drawing;
 use glam::Vec2;
 use std::f32::consts::{PI, TAU};
@@ -342,6 +343,11 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("wipes-the-glass", &[], Arms::Left, 2.9, wipes),
     Reaction::pulled("looks-where-you-went", &[], Arms::Left, 3.0, peers),
     Reaction::pulled("breathes-on-it", &[], Arms::None, 2.8, hahs).with(nose_fog),
+    // Shared ones.
+    recycled::HUGS_THE_GLASS,
+    recycled::ONE_ROUND,
+    recycled::HIDES,
+    recycled::THAT_STUNG,
 ];
 fn knocks(m: &Moment) -> Does {
     let t = m.t;

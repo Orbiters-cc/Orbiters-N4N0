@@ -1,6 +1,7 @@
 //! Walks into the lane carrying a bamboo fishing rod, casts a bobber into a glowing floor ripple, and fishes.
 use crate::linear::Linear as _;
 use super::kit::*;
+use super::recycled;
 
 const INTRO: f32 = 3.8;
 const IDLE: f32 = 12.0;
@@ -501,6 +502,12 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("holds-its-rod", &[], Arms::None, 2.4, holds_on_to_it),
     Reaction::pulled("looks-for-the-fish", &[], Arms::None, 2.8, looks_for_it).with(rings),
     Reaction::pulled("the-line-jerks", &[], Arms::None, 2.6, jerks).with(rings),
+    // Shared ones.
+    recycled::YAWNS,
+    recycled::HIC,
+    recycled::PEEKS,
+    recycled::THE_SPOT,
+    recycled::WHEW_AFTER,
 ];
 
 fn shushes(m: &Moment) -> Does {

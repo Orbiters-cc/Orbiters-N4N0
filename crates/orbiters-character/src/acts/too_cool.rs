@@ -1,6 +1,7 @@
 //! Comes out from behind the cards looking elsewhere, finds their edge with a shoulder, crosses ankles and arms, and
 //! only then lets its eyes come to you. It chews gum all the while, and blows the biggest bubble there ever was: a click bursts it.
 use super::kit::*;
+use super::recycled;
 use crate::thing::{Material, Mesh, MeshProp};
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
@@ -432,6 +433,11 @@ const OWN: &[Reaction] = &[
     Reaction::pulled("looks-at-its-nails", &[], Arms::Right, 3.2, nails),
     Reaction::pulled("settles-back", &[], Arms::None, 2.8, settles),
     Reaction::pulled("really", &[], Arms::None, 2.8, really),
+    // Shared ones.
+    Reaction { arms: Arms::Right, ..recycled::TOO_SLOW },
+    recycled::TEETH,
+    Reaction { arms: Arms::Right, ..recycled::ONE_ROUND },
+    recycled::THE_SPOT,
 ];
 const LIDS: f32 = 0.34;
 fn cool() -> Face {

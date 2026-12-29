@@ -129,8 +129,15 @@ impl Coming {
         struct Promise<'a>(&'a Coming, PathBuf, Option<Whole>);
         impl Drop for Promise<'_> {
             fn drop(&mut self) {
-                let made = self.2.take().unwrap_or_else(|| Err("could not be read".into()));
-                self.0.here.locked().insert(std::mem::take(&mut self.1), Some(made));
+                let path = std::mem::take(&mut self.1);
+                let mut here = self.0.here.locked();
+                match self.2.take() {
+                    Some(made) => _ = here.insert(path, Some(made)),
+                    None if std::thread::panicking() => _ = here.insert(path, Some(Err("could not be read".into()))),
+                    // Stopped before it was begun: it is no picture that cannot be read, and whoever wants it reads it.
+                    None => _ = here.remove(&path),
+                }
+                drop(here);
                 self.0.came.notify_all();
             }
         }
@@ -332,5 +339,33 @@ impl One {
             }
         });
         (plain, layer, map)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A thread that was told to stop just as it had taken a file up left it as one that could not be read: the avatar was then without
+    /// that picture, and was kept so.
+    #[test]
+    fn a_picture_taken_up_as_the_reading_ahead_stops_is_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255])).save(&file).unwrap();
+        for (stopped, there) in [(false, true), (true, false)] {
+            let coming = Coming {
+                todo: Mutex::new(vec![file.clone()]),
+                here: Mutex::default(),
+                came: Condvar::new(),
+                room: Arc::new(Room(Mutex::new(ROOM), Condvar::new())),
+                stop: AtomicBool::new(stopped),
+            };
+            coming.work(&Limits::default());
+            let ahead = Ahead(Arc::new(coming));
+            let taken = ahead.take(&file);
+            assert_eq!(taken.is_some(), there, "stopped {stopped}");
+            assert!(taken.is_none_or(|t| t.is_ok()));
+        }
     }
 }

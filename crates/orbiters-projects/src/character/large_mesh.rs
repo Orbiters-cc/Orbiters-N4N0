@@ -31,7 +31,7 @@ pub(super) fn read(mut file: File, id: i64, limits: &Limits, keep: impl Fn(usize
     let doc = docs.iter().find(|d| d.class == 43 && d.id == id).context("Missing mesh")?;
     let fields = doc.parse();
     drop(text);
-    let mut model = scene::mesh_asset::parse_selected(&fields, &[], |_, _| false)?;
+    let mut model = scene::mesh_asset::parse_selected(&fields, &|_, _| None, |_, _| false)?;
     let shapes = fields.get("m_Shapes");
     let frames = shapes.get("shapes").items();
     let weights = shapes.get("fullWeights").items();

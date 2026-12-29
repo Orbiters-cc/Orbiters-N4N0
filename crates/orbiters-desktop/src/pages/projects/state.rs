@@ -153,6 +153,7 @@ pub struct State {
     pub(super) visit: u64,
     pub(super) device_gallery: u64,
     pub(super) scan_rx: Option<mpsc::Receiver<ScanEvent>>,
+    pub(super) ahead: super::ahead::Ahead,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) selected: Option<PathBuf>,
     /// The projects of the person's other computers.
@@ -448,6 +449,7 @@ impl Default for State {
             visit: 0,
             device_gallery: 0,
             scan_rx: None,
+            ahead: Default::default(),
             cancel: Arc::new(AtomicBool::new(false)),
             selected: None,
             elsewhere: Default::default(),
@@ -929,6 +931,7 @@ impl State {
             self.ours_checked = None;
         }
         self.cancel.store(true, Ordering::Relaxed);
+        self.ahead.stop();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
         let (tx, rx) = mpsc::channel();

@@ -26,5 +26,7 @@
   "Update N4N0 here to see it.": "Atualize o N4N0 aqui para ver o avatar.",
   "Update N4N0 on {computer} to see it here.": "Atualize o N4N0 em {computer} para ver o avatar aqui.",
   "{computer} couldn't read its Unity project.": "{computer} não conseguiu ler o projeto do Unity dele.",
-  "{computer} has it. It comes when the game there is over.": "{computer} tem ele. Ele vem quando o jogo lá terminar."
+  "{computer} has it. It comes when the game there is over.": "{computer} tem ele. Ele vem quando o jogo lá terminar.",
+  "Force show": "Mostrar mesmo assim",
+  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "Mostra seu avatar aqui também enquanto o VRChat está aberto. Usa um pouco da sua placa de vídeo."
 }

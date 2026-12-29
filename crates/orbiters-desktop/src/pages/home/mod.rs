@@ -269,6 +269,8 @@ impl State {
         }
         let ctx = ui.ctx().clone();
         let room = figure::place(page, self.launcher.shown());
+        // (While a game runs and it is shown all the same, the switch for that stands under its buttons.)
+        let room = if snap.settings.home.force_show && self.character.plays() { room.map(figure::Place::over_switch) } else { room };
         match room {
             // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
             Some(at) => {
@@ -344,8 +346,8 @@ impl State {
     }
 
     /// Releases decoded textures held by Home's sub-caches (skipping friends while Social shares the column unless
-    /// `include_friends` is true).
-    pub fn let_go_of_unseen_cache(&mut self, include_friends: bool) -> bool {
+    /// `include_friends` is true). `seen`: Home shows beside a game, so an avatar wanted there all the same stays.
+    pub fn let_go_of_unseen_cache(&mut self, include_friends: bool, seen: bool) -> bool {
         let mut shed = false;
         if include_friends {
             shed |= self.launcher.release_pictures();
@@ -353,7 +355,9 @@ impl State {
         shed |= self.groups.release_pictures();
         shed |= self.drop_closed_avatars();
         shed |= self.wearing.release_pictures();
-        shed |= self.character.unseen();
+        if !(seen && self.character.plays() && self.character.ready()) {
+            shed |= self.character.unseen();
+        }
         shed |= super::launcher::vr_start::clear_textures();
         shed
     }
@@ -744,15 +748,26 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 _ => None,
             };
             let again = card.as_ref().is_some_and(|c| c.1 == Said::Elsewhere(Line::Not)).then(|| elsewhere_line::again("home-elsewhere-again"));
-            let pressed = figure::waits(ui, at.lane, under, coming.as_deref().unwrap_or(tr(if card.as_ref().is_some_and(|c| c.1 == Said::Reading) { wearing::PREPARING } else { figure::RESTS })), again, moved);
+            let why = match card.as_ref().map(|c| c.1) {
+                Some(Said::Reading) => wearing::PREPARING,
+                _ if cx.snap.steamvr.avatar_worn => figure::WORN,
+                _ => figure::RESTS,
+            };
+            let (pressed, end) = figure::waits(ui, at.lane, under, coming.as_deref().unwrap_or(tr(why)), again, moved);
             if pressed {
                 elsewhere_line::ask_again(cx);
+            }
+            if character.plays() {
+                figure::force(ui, cx, at.lane, end + 8.0, moved);
             }
             figure::open(&ctx, false);
             own.close(character);
             clothes.close(character);
         } else {
             let buttons = figure::controls(ui, cx, character, own, clothes, at.lane, moved);
+            if character.plays() {
+                figure::force(ui, cx, at.lane, buttons.clothes.unwrap_or(buttons.change).bottom() + 6.0, moved);
+            }
             figure::gallery(ui, cx, character, full, at.lane, buttons.change);
             own::panel(ui, cx, character, own, full, at.lane, buttons.own);
             if let Some(button) = buttons.clothes {

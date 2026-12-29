@@ -181,7 +181,13 @@ impl Controller {
             }
         }
         if let Some(cmd) = cmd {
-            self.send_if_running(cmd).or_log("what a worker was asked did not reach it");
+            match self.send_if_running(cmd) {
+                Err(e) if self.worker_alive() && !self.quitting.load(Ordering::Relaxed) && !crate::children::quitting() => {
+                    Err::<(), _>(e).or_log("what a worker was asked did not reach it")
+                }
+                // Gone meanwhile (its own end is told where it is seen), or going with the app.
+                _ => {}
+            }
         }
     }
 
@@ -301,7 +307,9 @@ impl Controller {
                 // The microphones for the settings.
                 let ctl = self.clone();
                 orbiters_core::threads::start("microphones", move || {
-                    ctl.send(&WorkerCommand::ListSources).or_log("what a worker was asked did not reach it");
+                    // Asked by the app itself: a worker gone meanwhile is asked when the next one is ready, and none is started as
+                    // the app quits (59724).
+                    ctl.send_in_background(Some(&WorkerCommand::ListSources));
                 });
             }
             // Spout senders are watched here (`spawn_watchers`); the worker knows the microphones.

@@ -24,7 +24,7 @@ use std::time::UNIX_EPOCH;
 pub struct Assets {
     pub project: PathBuf,
     /// From `Library/SourceAssetDB`, when the project has one.
-    library: HashMap<String, PathBuf>,
+    library: lmdb::Library,
     state: Mutex<State>,
     cache: Option<PathBuf>,
     limits: Limits,
@@ -54,7 +54,7 @@ impl Assets {
     pub fn empty(project: &Path) -> Self {
         Self {
             project: project.to_path_buf(),
-            library: HashMap::new(),
+            library: lmdb::Library::default(),
             state: Mutex::new(State { phase: 2, names: Some(HashMap::new()), ..Default::default() }),
             cache: None,
             limits: Limits::default(),
@@ -73,7 +73,7 @@ impl Assets {
         if let Some(p) = self.library.get(guid) {
             let ok = *s.exists.entry(p.clone()).or_insert_with(|| p.exists());
             if ok {
-                return Some(p.clone());
+                return Some(p);
             }
         } else if self.prefer_imported && self.from_library && !s.scanned.contains_key(guid) {
             s.unindexed = true;
@@ -140,7 +140,7 @@ impl Assets {
 
     #[cfg(test)]
     pub fn insert(&mut self, guid: &str, path: PathBuf) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         if let Some(name) = path.file_name() {
             s.names.get_or_insert_with(HashMap::new).entry(name.to_string_lossy().to_ascii_lowercase()).or_default().push(path.clone());
         }
@@ -205,7 +205,7 @@ fn likely(asset: &str) -> bool {
 /// Indexes `project`'s assets: Unity's database when the project has one, else (and for what it lacks) the `.meta`
 /// files, their GUIDs read before taken from `cache` (a file in the app's cache folder).
 pub fn index(project: &Path, cache: Option<&Path>, limits: &Limits) -> anyhow::Result<Assets> {
-    let library = lmdb::guid_to_path(project).unwrap_or_default();
+    let library = lmdb::library(project).unwrap_or_default();
     let from_library = !library.is_empty();
     Ok(Assets {
         project: project.to_path_buf(),
@@ -346,7 +346,7 @@ pub mod lmdb {
     /// The largest database read (Unity's is tens of megabytes for a large project): it is read whole.
     const MAX_BYTES: u64 = 1 << 30;
 
-    impl Db<'_> {
+    impl<'a> Db<'a> {
         fn u16(&self, at: usize) -> Option<u16> {
             Some(u16::from_le_bytes(self.b.get(at..at + 2)?.try_into().ok()?))
         }
@@ -358,7 +358,7 @@ pub mod lmdb {
         }
 
         /// Every (key, flags, value) of the tree under page `pg`.
-        fn walk(&self, pg: u64, depth: usize, out: &mut Vec<(Vec<u8>, u16, Vec<u8>)>) -> Option<()> {
+        fn walk(&self, pg: u64, depth: usize, out: &mut Vec<(&'a [u8], u16, &'a [u8])>) -> Option<()> {
             if depth > 32 || out.len() > 2_000_000 {
                 return None;
             }
@@ -373,7 +373,7 @@ pub mod lmdb {
             for i in 0..keys {
                 let node = p + self.u16(p + HEADER + 2 * i)? as usize;
                 let (lo, hi, fl, ks) = (self.u16(node)? as u64, self.u16(node + 2)? as u64, self.u16(node + 4)?, self.u16(node + 6)? as usize);
-                let key = self.b.get(node + 8..node + 8 + ks)?.to_vec();
+                let key = self.b.get(node + 8..node + 8 + ks)?;
                 if flags & 0x01 != 0 {
                     self.walk(lo | hi << 16 | (fl as u64) << 32, depth + 1, out)?;
                 } else if flags & 0x02 != 0 {
@@ -382,19 +382,55 @@ pub mod lmdb {
                     let value = if fl & 0x01 != 0 {
                         // On overflow pages.
                         let ov = usize::try_from(self.u64(at)?).ok()?.checked_mul(self.page)? + HEADER;
-                        self.b.get(ov..ov + size)?.to_vec()
+                        self.b.get(ov..ov + size)?
                     } else {
-                        self.b.get(at..at + size)?.to_vec()
+                        self.b.get(at..at + size)?
                     };
                     out.push((key, fl, value));
                 }
             }
             Some(())
         }
+
+        /// The value of `key` in the tree under page `pg`: its keys are in the order of their bytes, and it is small enough to be
+        /// beside its key.
+        fn find(&self, mut pg: u64, key: &[u8]) -> Option<&'a [u8]> {
+            for _ in 0..32 {
+                let p = usize::try_from(pg).ok()?.checked_mul(self.page)?;
+                let (flags, lower) = (self.u16(p + 10)?, self.u16(p + 12)? as usize);
+                let keys = lower.checked_sub(HEADER)? / 2;
+                let node = |i: usize| Some(p + self.u16(p + HEADER + 2 * i)? as usize);
+                let key_of = |i: usize| {
+                    let node = node(i)?;
+                    self.b.get(node + 8..node + 8 + self.u16(node + 6)? as usize)
+                };
+                // The first one past it. (The first key of a branch is not written.)
+                let (mut low, mut high) = (usize::from(flags & 0x01 != 0), keys);
+                while low < high {
+                    let mid = (low + high) / 2;
+                    if key_of(mid)? <= key { low = mid + 1 } else { high = mid }
+                }
+                let at = node(low.checked_sub(1)?)?;
+                let (lo, hi, fl) = (self.u16(at)? as u64, self.u16(at + 2)? as u64, self.u16(at + 4)?);
+                if flags & 0x01 != 0 {
+                    pg = lo | hi << 16 | (fl as u64) << 32;
+                    continue;
+                }
+                if flags & 0x02 == 0 || fl & 0x01 != 0 || key_of(low - 1)? != key {
+                    return None;
+                }
+                let at = at + 8 + key.len();
+                return self.b.get(at..at + (lo | hi << 16) as usize);
+            }
+            None
+        }
     }
 
+    /// Each named table's root, and how many it holds.
+    type Tables = HashMap<Vec<u8>, (u64, u64)>;
+
     /// The named tables' roots.
-    fn tables(b: &[u8]) -> Option<(Db<'_>, HashMap<Vec<u8>, u64>)> {
+    fn tables(b: &[u8]) -> Option<(Db<'_>, Tables)> {
         let page = u32::from_le_bytes(b.get(40..44)?.try_into().ok()?) as usize;
         if !(512..=65536).contains(&page) || !page.is_power_of_two() {
             return None;
@@ -407,37 +443,110 @@ pub mod lmdb {
         let mut out = HashMap::new();
         for (key, fl, value) in main {
             if fl & 0x02 != 0 && value.len() >= 48 {
-                let name = key.strip_suffix(&[0]).unwrap_or(&key).to_vec();
-                out.insert(name, u64::from_le_bytes(value[40..48].try_into().ok()?));
+                let name = key.strip_suffix(&[0]).unwrap_or(key).to_vec();
+                let n = |at: usize| Some(u64::from_le_bytes(value[at..at + 8].try_into().ok()?));
+                out.insert(name, (n(40)?, n(32)?));
             }
         }
         Some((db, out))
     }
 
     /// A GUID as Unity's database keys it (16 bytes, each byte's two hex digits swapped) as `.meta` files write it.
+    #[cfg(test)]
     fn guid_hex(k: &[u8]) -> String {
         k.iter().map(|b| format!("{:x}{:x}", b & 0xf, b >> 4)).collect()
+    }
+
+    /// The other way round: a GUID as `.meta` files write it, as the database keys it.
+    fn guid_key(guid: &str) -> Option<[u8; 16]> {
+        let digit = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        };
+        let guid: &[u8; 32] = guid.as_bytes().try_into().ok()?;
+        let mut key = [0; 16];
+        for (k, two) in key.iter_mut().zip(guid.chunks_exact(2)) {
+            *k = digit(two[0])? | digit(two[1])? << 4;
+        }
+        Some(key)
     }
 
     fn c_string(v: &[u8]) -> String {
         String::from_utf8_lossy(v.split(|&c| c == 0).next().unwrap_or(v)).into_owned()
     }
 
-    /// Every asset Unity knew of in `project`: its GUID and file (packages at the folders Unity found them in).
-    pub fn guid_to_path(project: &Path) -> Option<HashMap<String, PathBuf>> {
+    /// Every asset Unity knew of in a project: its GUID and file (packages at the folders Unity found them in). A project has many
+    /// more of them than are asked for, so a file's path is made when it is.
+    #[derive(Default)]
+    pub struct Library {
+        project: PathBuf,
+        bytes: Vec<u8>,
+        /// The size of a page of it, the root of the table of every file's name, and how many those are.
+        page: usize,
+        names: (u64, u64),
+        roots: Vec<(String, PathBuf)>,
+    }
+
+    impl Library {
+        pub fn get(&self, guid: &str) -> Option<PathBuf> {
+            let db = Db { b: &self.bytes, page: self.page, visits: Default::default() };
+            let rel = c_string(db.find(self.names.0, &guid_key(guid)?)?);
+            let root = self.roots.iter().find(|(l, _)| rel.len() > l.len() && rel.starts_with(l.as_str()) && rel.as_bytes()[l.len()] == b'/');
+            Some(root.map_or_else(|| self.project.join(&rel), |(l, p)| p.join(&rel[l.len() + 1..])))
+        }
+
+        pub fn len(&self) -> usize {
+            self.names.1 as usize
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.names.1 == 0
+        }
+    }
+
+    pub fn library(project: &Path) -> Option<Library> {
         let path = project.join("Library/SourceAssetDB");
         if std::fs::metadata(&path).ok()?.len() > MAX_BYTES {
             return None;
         }
-        let bytes = std::fs::read(path).ok()?;
-        let (db, tables) = tables(&bytes)?;
+        let bytes = used(&path).ok()?;
+        let (page, names, roots) = named(&bytes, project)?;
+        Some(Library { project: project.to_path_buf(), page, names, roots, bytes })
+    }
+
+    /// The file as far as anything is in it: Unity makes it larger than it needs.
+    fn used(path: &Path) -> std::io::Result<Vec<u8>> {
+        use std::io::{Read as _, Seek as _};
+        let mut file = std::fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        let end = |b: &[u8]| {
+            let db = Db { b, page: usize::try_from(Db { b, page: 0, visits: Default::default() }.u32(40)?).ok()?, visits: Default::default() };
+            (0..2).filter_map(|m| db.u64(m * db.page + 136)).max()?.checked_add(1)?.checked_mul(db.page as u64)
+        };
+        let mut head = vec![];
+        file.by_ref().take(128 << 10).read_to_end(&mut head)?;
+        let known = end(&head).unwrap_or(size).min(size);
+        let mut bytes = vec![0; known as usize];
+        file.seek(std::io::SeekFrom::Start(0))?;
+        file.read_exact(&mut bytes)?;
+        // (Unity wrote to it since.)
+        if end(&bytes).is_none_or(|e| e > known) {
+            file.read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn named(bytes: &[u8], project: &Path) -> Option<(usize, (u64, u64), Vec<(String, PathBuf)>)> {
+        let (db, tables) = tables(bytes)?;
         // Where each root folder is (`Packages/com.x` may be in Library/PackageCache under a versioned name).
         let mut roots: Vec<(String, PathBuf)> = Vec::new();
-        if let Some(&r) = tables.get(b"RootFolders".as_slice()) {
+        if let Some(&(r, _)) = tables.get(b"RootFolders".as_slice()) {
             let mut list = Vec::new();
             db.walk(r, 0, &mut list)?;
             for (k, _, v) in list {
-                let logical = c_string(&k);
+                let logical = c_string(k);
                 // The value ends with the folder's absolute path.
                 let physical = v
                     .split(|&c| c == 0)
@@ -450,22 +559,7 @@ pub mod lmdb {
         }
         roots.sort_by_key(|r| std::cmp::Reverse(r.0.len()));
         let &table = tables.get(b"GuidToPath".as_slice())?;
-        let mut list = Vec::new();
-        db.walk(table, 0, &mut list)?;
-        let mut out = HashMap::with_capacity(list.len());
-        for (k, _, v) in list {
-            if k.len() != 16 {
-                continue;
-            }
-            let rel = c_string(&v);
-            let path = roots
-                .iter()
-                .find(|(l, _)| rel.len() > l.len() && rel.starts_with(l.as_str()) && rel.as_bytes()[l.len()] == b'/')
-                .map(|(l, p)| p.join(&rel[l.len() + 1..]))
-                .unwrap_or_else(|| project.join(&rel));
-            out.insert(guid_hex(&k), path);
-        }
-        Some(out)
+        Some((db.page, table, roots))
     }
 
     #[cfg(test)]
@@ -474,8 +568,55 @@ pub mod lmdb {
         fn guids_read_as_meta_files_write_them() {
             let raw = [0x19u8, 0x1b, 0x00, 0xbe, 0xb3, 0x3c, 0x02, 0x48, 0xa3, 0xb1, 0x2a, 0xc0, 0x83, 0xe0, 0x3a, 0x2a];
             assert_eq!(super::guid_hex(&raw), "91b100eb3bc320843a1ba20c380ea3a2");
+            assert_eq!(super::guid_key("91b100eb3bc320843a1ba20c380ea3a2"), Some(raw));
+            assert!(super::guid_key("91b100eb3bc320843a1ba20c380ea3a").is_none() && super::guid_key("X1b100eb3bc320843a1ba20c380ea3a2").is_none());
             assert!(super::tables(&[0u8; 100]).is_none());
             assert!(super::tables(&vec![0xffu8; 70000]).is_none());
+        }
+
+        /// Two pages of names under a branch, whose first key is not written, as Unity's database has them.
+        #[test]
+        fn a_name_is_found_as_reading_all_of_them_finds_it() {
+            let page = 4096usize;
+            let mut b = vec![0u8; page * 5];
+            let put = |b: &mut Vec<u8>, pg: usize, flags: u16, nodes: &[(Vec<u8>, u16, Vec<u8>, u32)]| {
+                let p = pg * page;
+                b[p + 10..p + 12].copy_from_slice(&flags.to_le_bytes());
+                b[p + 12..p + 14].copy_from_slice(&((super::HEADER + 2 * nodes.len()) as u16).to_le_bytes());
+                let mut end = page;
+                for (i, (k, fl, v, n)) in nodes.iter().enumerate() {
+                    end -= (8 + k.len() + v.len()).next_multiple_of(2);
+                    b[p + super::HEADER + 2 * i..][..2].copy_from_slice(&(end as u16).to_le_bytes());
+                    let node = [&n.to_le_bytes()[..], &fl.to_le_bytes(), &(k.len() as u16).to_le_bytes(), k, v].concat();
+                    b[p + end..][..node.len()].copy_from_slice(&node);
+                }
+            };
+            let guid = |i: u8| [&[i.wrapping_mul(7), 0xf0 | i % 16][..], &[i; 14]].concat();
+            let mut all: Vec<(Vec<u8>, Vec<u8>)> = (0..60).map(|i| (guid(i), format!("Assets/{i}.png\0").into_bytes())).collect();
+            all.sort();
+            let leaf = |rows: &[(Vec<u8>, Vec<u8>)]| rows.iter().map(|(k, v)| (k.clone(), 0, v.clone(), v.len() as u32)).collect::<Vec<_>>();
+            put(&mut b, 2, 2, &leaf(&all[..25]));
+            put(&mut b, 3, 2, &leaf(&all[25..]));
+            put(&mut b, 4, 1, &[(vec![], 0, vec![], 2), (all[25].0.clone(), 0, vec![], 3)]);
+            let db = super::Db { b: &b, page, visits: Default::default() };
+            let mut walked = vec![];
+            db.walk(4, 0, &mut walked).unwrap();
+            assert_eq!(walked.len(), 60);
+            assert!(walked.iter().all(|(k, _, v)| db.find(4, k) == Some(*v)));
+            assert!((60..200).all(|i| db.find(4, &guid(i)).is_none()) && db.find(4, &[]).is_none() && db.find(4, &[0xff; 16]).is_none());
+        }
+
+        /// The same of a real project's, whose folder is named: `ORBITERS_TEST_PROJECT`.
+        #[test]
+        #[ignore]
+        fn every_name_of_a_real_project_is_found() {
+            let project = std::path::PathBuf::from(std::env::var_os("ORBITERS_TEST_PROJECT").expect("a project"));
+            let library = super::library(&project).unwrap();
+            let db = super::Db { b: &library.bytes, page: library.page, visits: Default::default() };
+            let mut all = vec![];
+            db.walk(library.names.0, 0, &mut all).unwrap();
+            assert!(all.len() == library.len() && !all.is_empty());
+            assert!(all.iter().all(|(k, _, v)| db.find(library.names.0, k) == Some(*v) && library.get(&super::guid_hex(k)).is_some()));
         }
 
         #[test]

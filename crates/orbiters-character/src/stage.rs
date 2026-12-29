@@ -3,6 +3,7 @@
 //!
 //! Everything of the avatar's is made by [`Stage::new`], on whatever thread; [`Stage::draw`] writes this moment's bones and
 //! records the passes. The picture is in the screen's own values with its transparency multiplied in, as egui takes it.
+use crate::clock::takes;
 use crate::expand::{Corner, Expand, Quad};
 use crate::format::{Alpha, Character, Cull, Material, Shading};
 use crate::frame::{Camera, Skin, Space};
@@ -659,6 +660,9 @@ pub(crate) fn bound(d: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayou
 fn target(d: &wgpu::Device, label: &str, [w, h]: [u32; 2], samples: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
     let read = if samples > 1 && format != DEPTH { wgpu::TextureUsages::empty() } else { wgpu::TextureUsages::TEXTURE_BINDING };
     let copied = if format == PAGE { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+    // The samples' colours are gone when their pass ends: a card that draws in tiles (Apple's) never needs memory for them.
+    let passing = samples > 1 && format != DEPTH && d.adapter_info().transient_saves_memory == Some(true);
+    let passing = if passing { wgpu::TextureUsages::TRANSIENT_ATTACHMENT } else { wgpu::TextureUsages::empty() };
     d.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
@@ -666,7 +670,7 @@ fn target(d: &wgpu::Device, label: &str, [w, h]: [u32; 2], samples: u32, format:
         sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | read | copied,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | read | copied | passing,
         view_formats: &[],
     })
 }
@@ -716,50 +720,85 @@ fn material_uniform(m: &Material, has: [bool; 4]) -> [f32; 28] {
     ]
 }
 
+/// The pictures some material of it shows, on the graphics card.
+fn sent(d: &wgpu::Device, q: &wgpu::Queue, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Vec<Option<wgpu::TextureView>> {
+    let pictures: Vec<Mutex<Option<wgpu::TextureView>>> = c.pictures.iter().map(|_| Mutex::default()).collect();
+    let used = c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
+    let mut wanted: Vec<usize> = used.flat_map(|m| [m.picture, m.normal_picture, m.surface_picture, m.emission_picture]).flatten().filter(|i| *i < c.pictures.len()).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    // The largest first, so that none is waited for at the end.
+    wanted.sort_by_key(|i| std::cmp::Reverse(c.pictures[*i].data.len()));
+    at_once(wanted.len(), |i| {
+        if stop() {
+            return;
+        }
+        let p = &c.pictures[wanted[i]];
+        let format = if p.linear { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
+        let t = takes("  a picture decoded");
+        let pixels = decoded(&p.data);
+        drop(t);
+        let _t = takes("  a picture made smaller and sent");
+        let made = pixels.map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
+        *pictures[wanted[i]].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made;
+    });
+    pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect()
+}
+
+/// An avatar's materials on the graphics card, which [`Stage::wear`] puts in the place of those it has.
+pub struct Clothes {
+    materials: Vec<wgpu::BindGroup>,
+    shines: bool,
+}
+
+impl Clothes {
+    /// Takes a while, as [`Stage::new`] does; `stop` ends it early.
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: &Pipes, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Option<Self> {
+        let pictures = sent(d, q, c, stop);
+        (!stop()).then(|| Self::of(d, q, pipes, c, &pictures))
+    }
+
+    fn of(d: &wgpu::Device, q: &wgpu::Queue, pipes: &Pipes, c: &Character, pictures: &[Option<wgpu::TextureView>]) -> Self {
+        let white = pictures::upload(d, q, "character white", vec![255; 4], (1, 1), wgpu::TextureFormat::Rgba8Unorm);
+        let one = |m: &Material| {
+            let find = |i: Option<usize>| pictures.get(i?)?.as_ref();
+            let all = [m.picture, m.normal_picture, m.surface_picture, m.emission_picture].map(find);
+            let uniform = filled(d, q, "character material", bytemuck::cast_slice(&material_uniform(m, all.map(|x| x.is_some()))), wgpu::BufferUsages::UNIFORM);
+            let [picture, normal, surface, emission] = all.map(|x| wgpu::BindingResource::TextureView(x.unwrap_or(&white)));
+            bound(d, "character material", &pipes.material, &[uniform.as_entire_binding(), picture, wgpu::BindingResource::Sampler(&pipes.repeat), normal, surface, emission])
+        };
+        Self { materials: c.materials.iter().map(one).collect(), shines: c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9)) }
+    }
+}
+
 impl Stage {
     /// The avatar's buffers and pictures, and what plays it. Takes a while: on a worker. `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
         use wgpu::BufferUsages as U;
-        let (rig, skeleton) = Rig::new(c)?;
-        let model = Model::new(c, &skeleton, &rig.faces, rig.floor)?;
-        if stop() {
-            return Ok(None);
-        }
+        // What its materials ask for: their pictures and the pipelines are made while its corners are.
+        let used = || c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
         let mut culls = [false; 3];
-        model.pieces.iter().for_each(|p| culls[cull_at(c.materials[p.material].cull)] = true);
-        // Pictures some material shows, and the pipelines, meanwhile.
-        let pictures: Vec<Mutex<Option<wgpu::TextureView>>> = c.pictures.iter().map(|_| Mutex::default()).collect();
-        let mut wanted: Vec<usize> = model.pieces.iter().map(|p| &c.materials[p.material]).flat_map(|m| [m.picture, m.normal_picture, m.surface_picture, m.emission_picture]).flatten().collect();
-        wanted.sort_unstable();
-        wanted.dedup();
-        std::thread::scope(|s| {
-            s.spawn(|| pipes.ready(d, culls));
-            at_once(wanted.len(), |i| {
-                if stop() {
-                    return;
-                }
-                let p = &c.pictures[wanted[i]];
-                let format = if p.linear { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
-                let made = decoded(&p.data).map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
-                *pictures[wanted[i]].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made;
+        used().for_each(|m| culls[cull_at(m.cull)] = true);
+        let t = takes("stage: corners, pictures and pipelines");
+        let made = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _t = takes("  pipelines");
+                pipes.ready(d, culls)
             });
+            let pictures = s.spawn(|| sent(d, q, c, stop));
+            let _t = takes("  rig and corners");
+            let (rig, skeleton) = Rig::new(c)?;
+            let model = Model::new(c, &skeleton, &rig.faces, rig.floor)?;
+            drop(_t);
+            Ok::<_, Missing>((rig, skeleton, model, pictures.join().unwrap_or_default()))
         });
+        let (rig, skeleton, model, pictures) = made?;
         if stop() {
             return Ok(None);
         }
-        let pictures: Vec<Option<wgpu::TextureView>> = pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect();
-        let white = pictures::upload(d, q, "character white", vec![255; 4], (1, 1), wgpu::TextureFormat::Rgba8Unorm);
-        let materials = c
-            .materials
-            .iter()
-            .map(|m| {
-                let find = |i: Option<usize>| i.and_then(|i| pictures[i].as_ref());
-                let all = [m.picture, m.normal_picture, m.surface_picture, m.emission_picture].map(find);
-                let uniform = filled(d, q, "character material", bytemuck::cast_slice(&material_uniform(m, all.map(|x| x.is_some()))), U::UNIFORM);
-                let [picture, normal, surface, emission] = all.map(|x| wgpu::BindingResource::TextureView(x.unwrap_or(&white)));
-                bound(d, "character material", &pipes.material, &[uniform.as_entire_binding(), picture, wgpu::BindingResource::Sampler(&pipes.repeat), normal, surface, emission])
-            })
-            .collect();
+        drop(t);
+        let t = takes("stage: buffers");
+        let Clothes { materials, shines } = Clothes::of(d, q, &pipes, c, &pictures);
         let bones = model.binds.len();
         let boxes = |least: u16| {
             let mut boxes: Vec<Option<[Vec3; 2]>> = vec![None; bones];
@@ -782,11 +821,19 @@ impl Stage {
             Cut { piece: *p, cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole }
         };
         let pieces = model.pieces.iter().map(cut).collect();
-        let shines = c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9));
         let stage = Self::with(d, q, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
+        drop(t);
+        let _t = takes("stage: player");
         let mut player = Player::new(c, Arc::new(rig), skeleton, model.binds, &crate::acts::ACTS[0]);
         player.take_skin(&model.vertices);
         Ok(Some((stage, player)))
+    }
+
+    /// Its materials are these from now on: of the same avatar, with other pictures.
+    pub fn wear(&mut self, c: Clothes) {
+        if c.materials.len() == self.materials.len() {
+            (self.materials, self.shines) = (c.materials, c.shines);
+        }
     }
 
     /// Another one of the same avatar, for pictures of it beside this one: what it is made of is shared, what a moment needs is its
@@ -1485,4 +1532,56 @@ fn torus(bend: f32) -> Solids {
         i.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
     }
     (v, i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without holes and with nothing of the body gone, a piece is drawn by what never leaves a pixel out; everything else as before.
+    #[test]
+    fn which_pipeline_a_piece_takes() {
+        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, cull: 2, through, whole };
+        let (opaque, holes, clear) = (cut(true, false), cut(false, false), cut(false, true));
+        let all = |kind, entire| [&opaque, &holes, &clear].map(|c| pipe_for(kind, c, entire).0);
+        assert_eq!(all(None, true), [Pipe::SolidWhole, Pipe::Solid, Pipe::Through]);
+        assert_eq!(all(None, false), [Pipe::Solid, Pipe::Solid, Pipe::Through]);
+        assert_eq!(all(Some(Pipe::Shadow), true), [Pipe::ShadowWhole, Pipe::Shadow, Pipe::Shadow]);
+        assert_eq!(all(Some(Pipe::Shadow), false), [Pipe::Shadow; 3]);
+        assert_eq!(all(Some(Pipe::DepthOnly), true), [Pipe::First, Pipe::DepthOnly, Pipe::DepthOnly]);
+        assert_eq!(all(Some(Pipe::Through), true), [Pipe::Through; 3]);
+        assert_eq!((pipe_for(None, &opaque, true).1, pipe_for(Some(Pipe::Shadow), &opaque, true).1), (2, 0));
+    }
+
+    fn sight() -> Sight {
+        let (eye, fwd, right, up, vp) = seen_by(&Camera::default(), 0.9, 0.0);
+        let to_page = Mat4::from_translation(Vec3::new(700.0, 600.0, 0.0)) * Mat4::from_scale(Vec3::new(550.0, -550.0, 1.0));
+        Sight { eye, fwd, right, up, vp: to_page * vp, lens: [700.0, 600.0, 1100.0] }
+    }
+
+    /// The finished picture finds the ground under each of its pixels as the camera sees it.
+    #[test]
+    fn the_ground_under_a_pixel() {
+        let (s, root, area) = (sight(), Vec3::new(0.2, 0.0, -0.1), Area { x: 130, y: 40, width: 1024, height: 1120 });
+        let g = ground_seen(&s.vp, area, root, 0.9, true);
+        for (x, z) in [(0.0, 0.0), (1.2, 0.3), (-0.7, -1.1), (0.4, 1.2)] {
+            let at = s.at(root + Vec3::new(x, 0.0, z) * 0.9).unwrap() - Vec2::new(130.0, 40.0);
+            let p = g[0].truncate() * at.x + g[1].truncate() * at.y + g[2].truncate();
+            assert!(p.z > 0.0 && (p.x / p.z - x).abs() < 1e-3 && (p.y / p.z - z).abs() < 1e-3, "{x} {z}: {p}");
+        }
+    }
+
+    /// It stays as large as it is while that is enough, grows at once, and gets smaller only after a while.
+    #[test]
+    fn sizes_that_last() {
+        let mut roomy = None;
+        let first = Stage::fitting(None, [300, 800], 1.5, &mut roomy, 0.0);
+        assert_eq!(first, [352, 864]);
+        assert_eq!(Stage::fitting(Some(first), [352, 700], 1.5, &mut roomy, 0.1), first);
+        assert_eq!(Stage::fitting(Some(first), [360, 700], 1.5, &mut roomy, 0.2), [416, 928]);
+        let large = [1024, 1120];
+        assert_eq!(Stage::fitting(Some(large), [300, 800], 1.5, &mut roomy, 1.0), large);
+        assert_eq!(Stage::fitting(Some(large), [300, 800], 1.5, &mut roomy, 2.4), large);
+        assert_eq!(Stage::fitting(Some(large), [300, 800], 1.5, &mut roomy, 2.6), [352, 864]);
+    }
 }

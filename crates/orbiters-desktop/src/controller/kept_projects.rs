@@ -8,7 +8,7 @@ use orbiters_core::locks::*;
 use orbiters_i18n::{tr, tr_n};
 use orbiters_projects::keep::{self, Done};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The switches are looked at this often.
@@ -20,19 +20,36 @@ const FIRST: Duration = Duration::from_secs(60);
 /// Projects named in one notification.
 const NAMED: usize = 3;
 
-/// `orbiters-desktop --keep-projects`: one round, then gone. The service says on its input which projects are not this computer's
-/// to update now (kept the same on several computers, and another one keeps them): nothing said, none.
+/// `orbiters-desktop --keep-projects`: one round, then gone. The service says on its input's first line which projects are not this
+/// computer's to update now (kept the same on several computers, and another one keeps them): nothing said, none. That input then
+/// stays open for as long as the round may go on: closed (the app quits, or is gone), the round ends at its next safe point.
 pub fn run() -> anyhow::Result<()> {
     orbiters_projects::discovery::low_priority();
     let mut said = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut said)?;
+    std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut said)?;
+    let stop = keep::Stop::default();
+    let told = stop.clone();
+    std::thread::Builder::new().name("kept-stop".into()).spawn(move || {
+        stopped(&mut std::io::stdin().lock(), &told);
+        orbiters_core::log_info!("kept projects: the app quits, the round ends here"); // i18n: not shown (the log)
+        orbiters_core::app_log::flush(Duration::from_millis(200));
+        // What was just made is noted by the round itself, which then ends by itself: only one still reaching a site is ended.
+        std::thread::sleep(Duration::from_millis(300));
+        std::process::exit(0);
+    })?;
     let not_ours: Vec<PathBuf> = if said.trim().is_empty() { vec![] } else { serde_json::from_str(&said)? };
-    let done = keep::run(&not_ours)?;
+    let done = keep::run(&not_ours, &stop)?;
     if !done.is_empty() {
         let failed = done.iter().filter(|d| d.failed.is_some()).count();
         orbiters_core::log_info!("kept projects: {n} updated, {failed} not", n = done.len() - failed, failed = failed); // i18n: not shown (the log)
     }
     Ok(())
+}
+
+/// Returns once `input` is closed and the round is at a point it may be left at.
+fn stopped(input: &mut impl std::io::Read, stop: &keep::Stop) {
+    let _ = std::io::copy(input, &mut std::io::sink());
+    stop.safe();
 }
 
 /// What a round did, in the person's words: what was updated, then what could not be.
@@ -85,6 +102,7 @@ impl super::Controller {
                 }
                 let done: Vec<Done> = keep::journal().projects.into_values().filter(|d| d.at >= *from).collect();
                 child = None;
+                ctl.stop_kept_projects();
                 ctl.kept_projects_say(&done);
             }
             let now = orbiters_projects::discovery::fingerprint(&keep::choices_file());
@@ -99,7 +117,12 @@ impl super::Controller {
                 last = Some(Instant::now());
                 let from = orbiters_projects::discovery::now();
                 match start(&keep::kept_now().into_iter().filter(|p| !ctl.may_update_packages(p)).collect::<Vec<_>>()) {
-                    Ok(c) => {
+                    Ok((c, input)) => {
+                        *ctl.kept_round.locked() = Some(input);
+                        // Quit came as it started, and found no input to close.
+                        if crate::children::quitting() {
+                            ctl.stop_kept_projects();
+                        }
                         child = Some((c, from));
                         return Step::Wait(Some(RUNNING));
                     }
@@ -108,6 +131,11 @@ impl super::Controller {
             }
             Step::Wait(Some(LOOK))
         });
+    }
+
+    /// Tells the round under way, if one is, to end at its next safe point.
+    pub(crate) fn stop_kept_projects(&self) {
+        drop(self.kept_round.locked().take());
     }
 
     fn kept_projects_say(&self, done: &[Done]) {
@@ -122,7 +150,8 @@ impl super::Controller {
     }
 }
 
-fn start(not_ours: &[PathBuf]) -> anyhow::Result<Child> {
+/// The round's process, and its input: the round goes on while that is held.
+fn start(not_ours: &[PathBuf]) -> anyhow::Result<(Child, ChildStdin)> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("--keep-projects").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -133,13 +162,17 @@ fn start(not_ours: &[PathBuf]) -> anyhow::Result<Child> {
     }
     let mut child = crate::children::start(&mut cmd, "kept projects", crate::children::Tie::Job)?; // i18n: not shown (a process's role, in the log)
     // It waits for the list before anything else; one that cannot be told does nothing.
-    let told = child.stdin.take().map(|mut input| std::io::Write::write_all(&mut input, &serde_json::to_vec(not_ours).unwrap_or_default()));
-    if !matches!(told, Some(Ok(()))) {
+    let told = child.stdin.take().and_then(|mut input| {
+        let mut line = serde_json::to_vec(not_ours).unwrap_or_default();
+        line.push(b'\n');
+        std::io::Write::write_all(&mut input, &line).ok().map(|()| input)
+    });
+    let Some(input) = told else {
         let _ = child.kill();
         let _ = child.wait();
         anyhow::bail!("the round could not be told which projects are its own"); // i18n: not shown (the log)
-    }
-    Ok(child)
+    };
+    Ok((child, input))
 }
 
 #[cfg(test)]

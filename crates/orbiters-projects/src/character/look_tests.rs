@@ -15,12 +15,17 @@ fn load_with(shader: &str, textures: &[(&str, &str)], floats: &str, colors: &str
 
 /// The same with a shader's file that says its version and declares these numbers (`_Name = its default`).
 fn load_by(shader: &str, says: &str, textures: &[(&str, &str)], floats: &str, colors: &str) -> Character {
+    let (_d, s) = project_by(shader, says, textures, floats, colors);
+    Character::clone(&load(&s, &Limits::default()).unwrap())
+}
+
+pub(super) fn project_by(shader: &str, says: &str, textures: &[(&str, &str)], floats: &str, colors: &str) -> (tempfile::TempDir, Source) {
     let maps: String = textures
         .iter()
         .map(|(k, g)| format!("    - {k}:\n        m_Texture: {{fileID: 2800000, guid: {}}}\n        m_Scale: {{x: 1, y: 1}}\n        m_Offset: {{x: 0, y: 0}}\n", g.repeat(32)))
         .collect();
     let lines = |t: &str, sep: char| t.split(sep).filter(|v| !v.trim().is_empty()).map(|v| format!("    - {}\n", v.trim())).collect::<String>();
-    let (_d, s) = material_fixture(shader, &format!("    m_TexEnvs:\n{maps}    m_Floats:\n{}    m_Colors:\n{}", lines(floats, ','), lines(colors, ';')));
+    let (d, s) = material_fixture(shader, &format!("    m_TexEnvs:\n{maps}    m_Floats:\n{}    m_Colors:\n{}", lines(floats, ','), lines(colors, ';')));
     let dir = s.project.join("Assets");
     if let Some((version, numbers)) = says.split_once(':') {
         let numbers: String = numbers.split(',').filter_map(|n| n.split_once('=')).map(|(n, v)| format!("    [ThryToggleUI(true)] {} (\"<size=13><b>A number (0, 1)</b></size>--{{offset:1}}\", Range(0, 1)) = {}\n", n.trim(), v.trim())).collect();
@@ -42,7 +47,7 @@ fn load_by(shader: &str, says: &str, textures: &[(&str, &str)], floats: &str, co
     let film = film.replace("Format: 96", "Format: 109").replace("data: 16", "data: 32").replace("000000000000000045fe000000005050", fine);
     fs::write(dir.join("PA.asset"), film).unwrap();
     fs::write(dir.join("PA.asset.meta"), format!("guid: {}\n", "a".repeat(32))).unwrap();
-    Character::clone(&load(&s, &Limits::default()).unwrap())
+    (d, s)
 }
 
 fn close(a: [u8; 3], b: [u8; 4]) -> bool {
@@ -102,6 +107,34 @@ fn a_glow_takes_the_base_colour_and_its_strength() {
     assert!(c.materials[0].emission[1] < 0.01 && c.materials[0].emission[0] > 0.3, "{:?}", c.materials[0].emission);
     let c = load_with(POIYOMI, &[("_MainTex", "5"), ("_EmissionMap", "8")], "_EnableEmission: 1", white);
     assert_eq!(c.materials[0].emission, [0.; 3]);
+}
+
+/// A mask that cannot be read lets nothing glow and nothing cover: never a body all white.
+#[test]
+fn a_glow_or_a_layer_whose_mask_cannot_be_read_is_left_out() {
+    let white = "_EmissionColor: {r: 1, g: 1, b: 1, a: 1}";
+    let glowing = "_EnableEmission: 1, _EmissionStrength: 5";
+    let gone = [("_MainTex", "5"), ("_EmissionMask", "f")];
+    for more in ["", ", _EmissionMaskInvert: 1", ", _EmissionBaseColorAsMap: 1"] {
+        let c = load_with(POIYOMI, &gone, &format!("{glowing}{more}"), white);
+        assert_eq!(c.materials[0].emission, [0.; 3], "{more}");
+        assert!(close(base(&c, 0.5), RED), "{more}");
+    }
+    for maps in [[("_MainTex", "5"), ("_Matcap", "8"), ("_MatcapMask", "f")], [("_MainTex", "5"), ("_Matcap", "f"), ("_MatcapMask", "7")]] {
+        let c = load_with(POIYOMI, &maps, "_MatcapEnable: 1, _MatcapReplace: 1, _MatcapIntensity: 1", "");
+        assert!(close(base(&c, 0.2), RED) && close(base(&c, 0.8), RED), "{:?}", base(&c, 0.2));
+    }
+}
+
+/// Where another UV lays a glow is not known here: it is faint all over, however strong its few places are.
+#[test]
+fn a_glow_by_another_uv_does_not_light_the_whole_body() {
+    let white = "_EmissionColor: {r: 1, g: 1, b: 1, a: 1}";
+    for (map, floats) in [("_EmissionMap", "_EmissionMapUV: 1"), ("_EmissionMask", "_EmissionMaskUV: 1")] {
+        let c = load_with(POIYOMI, &[("_MainTex", "5"), (map, "6")], &format!("_EnableEmission: 1, _EmissionStrength: 8, {floats}"), white);
+        assert!((0.05..0.3).contains(&glow(&c, 0.5)), "{map} {}", glow(&c, 0.5));
+        assert!(close(base(&c, 0.5), RED));
+    }
 }
 
 /// A matcap that is off is nothing, one that is on is its colour where its mask lets it, never a picture on the UV.

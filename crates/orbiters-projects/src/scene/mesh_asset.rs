@@ -78,12 +78,18 @@ fn half(h: u16) -> f32 {
 }
 
 pub fn parse(m: &Value) -> anyhow::Result<ModelMesh> {
-    parse_selected(m, &[], |_, _| true)
+    let shapes = match m.get("m_Shapes").get("vertices") {
+        Value::Bytes(b) => b.as_slice(),
+        _ => &[],
+    };
+    parse_selected(m, &|at, len| shapes.get(at..at.checked_add(len)?).map(Into::into), |_, _| true)
 }
 
 /// Binary avatar meshes can carry hundreds of MB of face tracking deltas.
 /// Only materialize the channels a figure actually uses, preserving their indices.
-pub(crate) fn parse_selected(m: &Value, borrowed: &[u8], keep: impl Fn(usize, &str) -> bool) -> anyhow::Result<ModelMesh> {
+/// `corners`: so many bytes of the shapes' corners from there on, where they are plain bytes.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_selected<'a>(m: &Value, corners: &dyn Fn(usize, usize) -> Option<std::borrow::Cow<'a, [u8]>>, keep: impl Fn(usize, &str) -> bool) -> anyhow::Result<ModelMesh> {
     let vd = m.get("m_VertexData");
     let count = vd.get("m_VertexCount").as_i64().unwrap_or(0).max(0) as usize;
     ensure!(count <= 4_000_000, "{}", tr!("{count} vertices", count = count));
@@ -196,7 +202,7 @@ pub(crate) fn parse_selected(m: &Value, borrowed: &[u8], keep: impl Fn(usize, &s
     let deltas = |a: usize, k: usize| -> Option<Vec<(u32, [f32; 3])>> {
         let end = a.checked_add(k)?;
         Some(match shapes.get("vertices") {
-            Value::Bytes(b) => (if borrowed.is_empty() { b.as_slice() } else { borrowed }).get(a.checked_mul(40)?..end.checked_mul(40)?)?
+            Value::Bytes(_) => corners(a.checked_mul(40)?, end.checked_mul(40)? - a * 40)?
                 .chunks_exact(40)
                 .filter_map(|r| {
                     let f = |k: usize| f32::from_le_bytes(r[k * 4..k * 4 + 4].try_into().unwrap());

@@ -2,7 +2,7 @@
 //! material never needs a shader variant or extra samplers on Home.
 use super::*;
 use image::ImageEncoder as _;
-use scene::{material::Props, texture};
+use scene::material::Props;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Channel {
@@ -98,62 +98,42 @@ impl Surface {
         }));
     }
 
-    pub(super) fn pictures(loader: &mut Loader, jobs: &[Self], c: &mut Character) -> Result<()> {
-        let mut paths = HashMap::new();
-        for guid in jobs.iter().flat_map(|job| job.0.iter().filter_map(|ch| ch.map.as_ref())) {
-            paths.entry(guid).or_insert_with(|| loader.assets.path(guid));
-        }
-        loader.files.extend(paths.values().flatten().cloned());
-        let limits = loader.limits;
-        let results = build::in_parallel(jobs, limits, |job| -> Result<Picture> {
-            let mut maps = HashMap::new();
-            for guid in job.0.iter().filter_map(|ch| ch.map.as_ref()) {
-                if maps.contains_key(guid) {
-                    continue;
-                }
-                limits.check("reading surface maps")?;
-                let src = texture::decode(paths[guid].as_ref().context("missing surface map")?, limits.max_texture_bytes)?;
-                let (w, h) = src.dimensions();
-                let scale = 1024. / w.max(h) as f32;
-                let small =
-                    if scale >= 1. { src } else { image::imageops::thumbnail(&src, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1)) };
-                maps.insert(guid, small);
-            }
-            let (width, height) = maps.values().map(|img| img.dimensions()).max_by_key(|(w, h)| w * h).unwrap_or((1, 1));
-            let sources = job.0.each_ref().map(|ch| ch.map.as_ref().map(|g| &maps[g]));
-            let rgba = image::RgbaImage::from_fn(width, height, |x, y| {
-                image::Rgba(std::array::from_fn(|i| {
-                    let ch = &job.0[i];
-                    let v = sources[i].map_or(1., |img| img.get_pixel(x * img.width() / width, y * img.height() / height)[ch.component] as f32 / 255.);
-                    (ch.sample(v) * 255.).round() as u8
-                }))
-            });
-            let mut data = vec![];
-            image::codecs::png::PngEncoder::new(&mut data).write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)?;
-            Ok(Picture { width, height, linear: true, data })
-        });
-        let remap: Vec<_> = results
-            .into_iter()
-            .map(|r| match r {
-                Ok(pic) => {
-                    c.pictures.push(pic);
-                    Some(c.pictures.len() - 1)
-                }
-                Err(e) => {
-                    loader.missing.push(format!("Surface map: {e}"));
-                    None
-                }
-            })
-            .collect();
-        for m in &mut c.materials {
-            if let Some(i) = m.surface_picture {
-                m.surface_picture = remap[i];
-                if m.surface_picture.is_none() {
-                    m.metallic = 0.;
-                    m.smoothness = 0.;
-                }
-            }
-        }
-        limits.check("finishing surface maps")
+    /// The files it is made of.
+    pub(super) fn files(&self) -> impl Iterator<Item = &String> {
+        self.0.iter().filter_map(|ch| ch.map.as_ref())
     }
+
+    pub(super) fn paint(&self, maps: &HashMap<String, Result<image::RgbaImage, String>>) -> Result<Picture> {
+        let mut sources = [None; 4];
+        for (source, ch) in sources.iter_mut().zip(&self.0) {
+            let Some(guid) = &ch.map else { continue };
+            *source = match maps.get(guid) {
+                Some(Ok(img)) => Some(img),
+                Some(Err(e)) => anyhow::bail!("{e}"),
+                None => anyhow::bail!("missing surface map"),
+            };
+        }
+        let (width, height) = largest(&sources);
+        let rgba = image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba(std::array::from_fn(|i| {
+                let ch = &self.0[i];
+                let v = sources[i].map_or(1., |img| img.get_pixel(x * img.width() / width, y * img.height() / height)[ch.component] as f32 / 255.);
+                (ch.sample(v) * 255.).round() as u8
+            }))
+        });
+        let mut data = vec![];
+        image::codecs::png::PngEncoder::new(&mut data).write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)?;
+        Ok(Picture { width, height, linear: true, data })
+    }
+}
+
+fn largest(sources: &[Option<&image::RgbaImage>; 4]) -> (u32, u32) {
+    sources.iter().flatten().map(|img| img.dimensions()).max_by_key(|(w, h)| w * h).unwrap_or((1, 1))
+}
+
+/// A map as large as one is painted of.
+pub(super) fn small(src: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = src.dimensions();
+    let scale = 1024. / w.max(h) as f32;
+    if scale >= 1. { src.clone() } else { image::imageops::thumbnail(src, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1)) }
 }

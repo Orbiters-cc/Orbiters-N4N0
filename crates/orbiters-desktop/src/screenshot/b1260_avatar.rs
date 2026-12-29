@@ -23,11 +23,11 @@ const ELSEWHERE: [(&str, Line); 8] = [
     ("b1260-elsewhere-long-not", Line::Not),
 ];
 
-const SCENES: [&str; 11] = ["b1260-resting", "b1260-resting-first", "b1260-reading", "b1260-nowhere", "b1260-which-project", "b1260-which-avatar", "b1260-customize", "b1260-customize-light", "b1260-customize-retro", "b1260-stares", "b1260-cross-eyed"];
+const SCENES: [&str; 12] = ["b1260-forced", "b1260-resting", "b1260-resting-first", "b1260-reading", "b1260-nowhere", "b1260-which-project", "b1260-which-avatar", "b1260-customize", "b1260-customize-light", "b1260-customize-retro", "b1260-stares", "b1260-cross-eyed"];
 
 /// It stands there itself.
 fn stands(name: &str) -> bool {
-    ["b1260-customize", "b1260-stares", "b1260-cross-eyed"].iter().any(|n| name.starts_with(n))
+    ["b1260-customize", "b1260-stares", "b1260-cross-eyed", "b1260-forced"].iter().any(|n| name.starts_with(n))
 }
 
 fn with_mouse(name: &str) -> bool {
@@ -62,6 +62,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     }
     match (name, f) {
         ("b1260-resting", 2..400) if !home.character_mut().ready() => std::thread::sleep(std::time::Duration::from_millis(20)),
+        ("b1260-forced", 0) => home.character_mut().stage_game(true),
         ("b1260-resting", 420) => home.character_mut().stage_game(true),
         ("b1260-resting-first", 0) => home.character_mut().stage_said(Said::Resting),
         ("b1260-reading", 0) => home.character_mut().stage_said(Said::Reading),
@@ -96,6 +97,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         if name.starts_with("b1260-elsewhere") {
             comes_from(&mut snapshot, if name.contains("-long-") { "The very old computer under the stairs that nobody dares to turn off" } else { "Desk upstairs" });
         }
+        snapshot.settings.home.force_show = name == "b1260-forced";
         // (It looks at the mouse only where it moves.)
         snapshot.settings.reduce_motion &= !with_mouse(name);
         snapshot.settings.appearance = b1252_figure::look(&name.replace("b1260-customize", "b1252-figure"), snapshot.settings.appearance.clone());

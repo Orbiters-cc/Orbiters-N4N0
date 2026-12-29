@@ -1919,6 +1919,8 @@ mod tests {
             let mac = std::sync::Arc::new(OnMac { running: running.clone(), account, starts: Default::default() });
             ctl.launcher_machine(mac.clone());
             ctl.update(|s| s.launcher.possible.play = true);
+            // (`mode_again`'s answer on a Mac whose VR is off; it asks the computer it was built for, a PC here.)
+            ctl.update_settings(|s| s.launch.last_mode = orbiters_core::vrchat_launch::LaunchMode::Desktop);
             if several {
                 ctl.update_settings(|s| drop(s.launch.profiles.insert(1, "Sample Alt".into())));
             }

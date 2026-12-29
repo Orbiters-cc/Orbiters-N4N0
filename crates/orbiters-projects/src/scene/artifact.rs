@@ -20,6 +20,7 @@ use super::prefab::{self, Graph, MatSource, MeshSource, Obj};
 use super::serialized::{ObjectInfo, SerializedFile};
 use super::yaml::{Ref, Value};
 use anyhow::{ensure, Context as _};
+use orbiters_character::clock::takes;
 use orbiters_i18n::tr;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -39,7 +40,7 @@ struct Pages {
     file: RefCell<std::fs::File>,
     page: usize,
     pages: u64,
-    cache: RefCell<HashMap<u64, std::rc::Rc<Vec<u8>>>>,
+    cache: RefCell<HashMap<u64, std::sync::Arc<Vec<u8>>>>,
 }
 
 impl Pages {
@@ -55,7 +56,7 @@ impl Pages {
         Some(Self { file: RefCell::new(file), page, pages: size / page as u64, cache: RefCell::new(HashMap::new()) })
     }
 
-    fn get(&self, n: u64) -> Option<std::rc::Rc<Vec<u8>>> {
+    fn get(&self, n: u64) -> Option<std::sync::Arc<Vec<u8>>> {
         if n >= self.pages {
             return None;
         }
@@ -70,7 +71,7 @@ impl Pages {
         let mut f = self.file.borrow_mut();
         f.seek(SeekFrom::Start(n * self.page as u64)).ok()?;
         f.read_exact(&mut b).ok()?;
-        let p = std::rc::Rc::new(b);
+        let p = std::sync::Arc::new(b);
         cache.insert(n, p.clone());
         Some(p)
     }
@@ -237,6 +238,35 @@ impl ArtifactDb {
     }
 }
 
+/// Which files Unity has seen as they are now: its `Library/SourceAssetDB` holds when each was written, as Unity saw it last. A file
+/// that was written again to the same content keeps the artifact it had, so that one's own age says little.
+pub(crate) struct Seen {
+    pages: Pages,
+    project: PathBuf,
+    table: u64,
+}
+
+impl Seen {
+    pub(crate) fn open(project: &Path) -> Option<Self> {
+        let pages = Pages::open(&project.join("Library/SourceAssetDB"))?;
+        let table = *pages.tables()?.get(b"hash".as_slice())?;
+        Some(Self { pages, project: project.to_path_buf(), table })
+    }
+
+    /// Whether it saw this file of the project's own as it is.
+    pub(crate) fn as_it_is(&self, path: &Path) -> bool {
+        let there = || {
+            let written = path.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            // As .NET counts: tenths of a microsecond since the year 1.
+            let written = u64::try_from(written.as_nanos() / 100).ok()? + 621_355_968_000_000_000;
+            let key = path.strip_prefix(&self.project).ok()?.to_str()?.replace('\\', "/").to_lowercase() + "\0";
+            let seen = self.pages.find(self.table, key.as_bytes(), 0)?;
+            Some(u64::from_le_bytes(seen.get(16..24)?.try_into().ok()?) == written)
+        };
+        there() == Some(true)
+    }
+}
+
 /// An imported model's artifact: its objects' list, the objects read as they are needed.
 pub struct Artifact {
     pub path: PathBuf,
@@ -277,22 +307,78 @@ impl Artifact {
         self.read(o)
     }
 
+    /// How many bytes an object is.
+    pub(crate) fn size(&self, id: i64) -> u64 {
+        self.info.objects().iter().find(|o| o.id == id).map_or(0, |o| u64::from(o.size))
+    }
+
     /// Avoid a second copy of native meshes' large blend shape buffers.
     pub(crate) fn character_mesh(&self, id: i64, limits: &super::Limits, keep: impl Fn(usize, &str) -> bool) -> anyhow::Result<ModelMesh> {
         let o = self.info.objects().iter().find(|o| o.id == id && o.class == 43).with_context(|| tr("an object its import did not make"))?;
         let start = self.info.data_offset.checked_add(o.start).context("mesh outside the file")?; // i18n: not shown (character reader log)
         ensure!(o.size as usize <= limits.max_model_memory / 3 && start.checked_add(o.size as u64).is_some_and(|end|self.path.metadata().is_ok_and(|m|end<=m.len())), "mesh outside its size limit"); // i18n: not shown (character reader log)
-        let mut data = vec![0u8; o.size as usize];
-        {
-            let mut f = self.file.locked();
-            f.seek(SeekFrom::Start(start))?;
-            for block in data.chunks_mut(1<<20) {
+        let t = takes("    its bytes read"); // i18n: not shown (the log)
+        let size = o.size as usize;
+        let head = self.bytes(start, size.min(1 << 16))?;
+        // Most of a face's hundreds of megabytes are corners of shapes nobody asks for: only the others are read.
+        let shapes = self.info.shape_corners(o, &head).filter(|r| r.end <= size && r.start >= 4 && r.start <= head.len() && r.len() > 1 << 20);
+        let read = |data: &mut [u8], at: u64| -> anyhow::Result<()> {
+            for (i, block) in data.chunks_mut(1 << 20).enumerate() {
                 limits.check("reading mesh data")?; // i18n: not shown (character reader log)
+                let mut f = self.file.locked();
+                f.seek(SeekFrom::Start(at + ((i as u64) << 20)))?;
                 f.read_exact(block)?;
             }
+            Ok(())
+        };
+        let mut data;
+        if let Some(r) = &shapes {
+            // As a mesh with none of them, whose fields go on after them.
+            data = vec![0u8; r.start + size - r.end];
+            data[..r.start - 4].copy_from_slice(&head[..r.start - 4]);
+            read(&mut data[r.start..], start + r.end as u64)?;
+        } else {
+            data = vec![0u8; size];
+            read(&mut data, start)?;
         }
+        drop(t);
+        let _t = takes("    its corners and shapes"); // i18n: not shown (the log)
         let (fields, vertices) = self.info.mesh_fields(o, &data)?;
-        super::mesh_asset::parse_selected(&fields, vertices, keep)
+        let Some(r) = shapes else { return super::mesh_asset::parse_selected(&fields, &|at, len| vertices.get(at..at.checked_add(len)?).map(Into::into), keep) };
+        let failed = RefCell::new(None);
+        let mesh = super::mesh_asset::parse_selected(
+            &fields,
+            &|at, len| {
+                at.checked_add(len).filter(|end| *end <= r.len())?;
+                let mut some = vec![0; len];
+                match read(&mut some, start + (r.start + at) as u64) {
+                    Ok(()) => Some(some.into()),
+                    Err(e) => {
+                        failed.borrow_mut().get_or_insert(e);
+                        None
+                    }
+                }
+            },
+            keep,
+        );
+        failed.into_inner().map_or(mesh, Err)
+    }
+
+    /// What a picture was imported as: its fields, where in the file its pixels are, and how many bytes they are.
+    pub(crate) fn picture(&self) -> anyhow::Result<(Value, u64, u64)> {
+        let o = self.info.objects().iter().find(|o| o.class == 28).with_context(|| tr("an object its import did not make"))?;
+        let start = self.info.data_offset + o.start;
+        let head = self.bytes(start, (o.size as usize).min(8192))?;
+        let (fields, at, len) = self.info.before_bytes(o, &head)?;
+        Ok((fields, start + at as u64, (len as u64).min(u64::from(o.size))))
+    }
+
+    pub(crate) fn bytes(&self, at: u64, len: usize) -> anyhow::Result<Vec<u8>> {
+        let mut data = vec![0u8; len];
+        let mut f = self.file.locked();
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut data)?;
+        Ok(data)
     }
 
     /// A mesh the import made, by Unity's ID of it.
@@ -367,6 +453,8 @@ pub(crate) mod tests {
         Ptr(&'static str, i32, i64),
         /// `vector<UInt8>`.
         Bytes(&'static str, Vec<u8>),
+        /// `vector<BlendShapeVertex>`, 40 bytes each.
+        Corners(&'static str, Vec<u8>),
         /// `TypelessData`.
         Typeless(&'static str, Vec<u8>),
         Rec(&'static str, Vec<F>),
@@ -414,6 +502,13 @@ pub(crate) mod tests {
                 F::Bytes(n, _) => {
                     self.node(level, 0, "vector", n, -1, 0x4000);
                     self.array(level + 1, "UInt8", 1);
+                }
+                F::Corners(n, _) => {
+                    self.node(level, 0, "vector", n, -1, 0x4000);
+                    self.node(level + 1, 1, "Array", "Array", -1, 0x4000);
+                    self.node(level + 2, 0, "int", "size", 4, 0);
+                    self.node(level + 2, 0, "BlendShapeVertex", "data", 40, 0);
+                    (0..10).for_each(|_| self.node(level + 3, 0, "float", "x", 4, 0));
                 }
                 F::Typeless(n, _) => {
                     self.node(level, 0, "TypelessData", n, -1, 0x4000);
@@ -469,6 +564,10 @@ pub(crate) mod tests {
                 out.extend_from_slice(&(b.len() as i32).to_le_bytes());
                 out.extend_from_slice(b);
                 align(out);
+            }
+            F::Corners(_, b) => {
+                out.extend_from_slice(&(b.len() as i32 / 40).to_le_bytes());
+                out.extend_from_slice(b);
             }
             F::Rec(_, fields) => fields.iter().for_each(|x| data_of(x, out)),
             F::List(_, items) => {
@@ -629,6 +728,21 @@ pub(crate) mod tests {
         )
     }
 
+    /// Has the project's `Library` say that Unity saw these files (by their names in lower case) as they are now.
+    pub(crate) fn saw(project: &Path, files: &[&str]) {
+        let mut rows: Vec<(Vec<u8>, Vec<u8>)> = files
+            .iter()
+            .map(|name| {
+                let written = project.join(name).metadata().unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+                let ticks = (written.as_nanos() / 100) as u64 + 621_355_968_000_000_000;
+                let row = [&[1u8; 16][..], &ticks.to_le_bytes(), &[2; 8]].concat();
+                ((name.to_lowercase() + "\0").into_bytes(), row)
+            })
+            .collect();
+        rows.sort();
+        std::fs::write(project.join("Library/SourceAssetDB"), database(&[("hash", rows)])).unwrap();
+    }
+
     /// Puts `artifact` in `project`'s `Library` as the current import of `guid`, as Unity keeps it.
     pub(crate) fn install(project: &Path, guid: &str, artifact: &[u8]) {
         let id = [7u8; 16];
@@ -662,6 +776,44 @@ pub(crate) mod tests {
         assert_eq!(r.materials[0], MatSource::Asset(Ref { file_id: 2100000, guid: Some("dddd0000000000000000000000000004".into()) }), "a material in another file");
         let Some(Obj::Light(l)) = g.objects.get(&32) else { panic!("the model's sun") };
         assert_eq!((l.kind, l.intensity), (1, 2.0));
+    }
+
+    /// A face's shapes are nearly all of its mesh: those that are wanted come out of the file as reading all of it gives them, and
+    /// what comes after them in it too; a file cut short is said to be.
+    #[test]
+    fn the_shapes_wanted_of_a_large_mesh_are_read_alone() {
+        let corner = |i: u32, x: f32| [x, 0., 1., 0., 0., 0., 0., 0., 0.].iter().flat_map(|v: &f32| v.to_le_bytes()).chain(i.to_le_bytes()).collect::<Vec<u8>>();
+        let mesh = |many: u32| {
+            let corners: Vec<u8> = (0..many).flat_map(|i| corner(i % 3, i as f32)).chain(corner(1, -5.)).chain(corner(2, -6.)).collect();
+            let frame = |first: u32, count: u32| vec![F::Int("firstVertex", first as i32), F::Int("vertexCount", count as i32)];
+            let channel = |name: &'static str, at: i32| vec![F::Text("name", name), F::Int("frameIndex", at), F::Int("frameCount", 1)];
+            let mut fields = mesh_fields("Face");
+            let shapes = vec![
+                F::Corners("vertices", corners),
+                F::List("shapes", vec![frame(0, many), frame(many, 2)]),
+                F::List("channels", vec![channel("Other", 0), channel("Smile", 1)]),
+                F::List("fullWeights", vec![vec![F::Float("w", 100.)], vec![F::Float("w", 100.)]]),
+            ];
+            fields.insert(2, F::Rec("m_Shapes", shapes));
+            serialized(&[(40, 43, fields)], &[])
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("artifact");
+        let limits = super::super::Limits::default();
+        for many in [5_000, 60_000] {
+            let bytes = mesh(many);
+            std::fs::write(&path, &bytes).unwrap();
+            let a = Artifact::open(&path, "", 1 << 30).unwrap();
+            let whole = a.mesh(40).unwrap();
+            assert_eq!(whole.blend_shapes[0].frames[0].1.len(), many as usize);
+            let some = a.character_mesh(40, &limits, |_, n| n == "Smile").unwrap();
+            assert_eq!(some.blend_shapes[1].frames, vec![(100., vec![(1, [-5., 0., 1.]), (2, [-6., 0., 1.])])]);
+            assert!(some.blend_shapes[1].frames == whole.blend_shapes[1].frames && some.blend_shapes[0].frames.is_empty() && some.blend_shapes[0].name == "Other");
+            assert!(some.positions == whole.positions && some.uvs == whole.uvs && some.submeshes == whole.submeshes);
+            assert!(a.character_mesh(40, &limits, |_, _| true).unwrap().blend_shapes[0].frames == whole.blend_shapes[0].frames);
+            std::fs::write(&path, &bytes[..bytes.len() - 200]).unwrap();
+            assert!(a.character_mesh(40, &limits, |_, _| true).is_err());
+        }
     }
 
     /// A model's own material as Unity's import keeps it: pairs of a plain name and a value, unlike any text file. Those

@@ -180,6 +180,8 @@ pub struct Controller {
     #[cfg(test)]
     devices_between: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     vrchat_login: StartsOver<vrchat_login::Runtime>,
+    /// The input of the kept projects' round under way: closed, the round ends at its next safe point.
+    kept_round: Mutex<Option<std::process::ChildStdin>>,
     /// Home's launcher: friends, invites, boops, Play (controller/launcher.rs).
     launcher: Mutex<launcher::Runtime>,
     /// This computer as Home sees it (its VRChat, Steam, profiles): apart from `launcher`, whose lock is held while a
@@ -618,6 +620,7 @@ impl Controller {
             notice_logs_for_tests: Mutex::default(),
             #[cfg(test)]
             devices_between: Mutex::default(),
+            kept_round: Mutex::default(),
             vrchat_login: StartsOver::new("the VRChat sign-in", vrchat_login::Runtime::default(), vrchat_login::Runtime::start_over), // i18n: not shown (the log)
             launcher: Mutex::new(launcher::Runtime::default()),
             launcher_machine: Mutex::new(launcher::real_machine()),
@@ -791,6 +794,7 @@ impl Controller {
     fn start_loops(self: &Shared) {
         // (stages of the start trace: a step that waits is named in the log, `start_trace::SLOW`)
         use orbiters_core::start_trace::stage;
+        self.wears_from_before();
         let ctl_weak = Arc::downgrade(self);
         let account_dir = orbiters_core::account::account_path(orbiters_core::account::Server::current())
             .and_then(|p| p.parent().map(Path::to_path_buf));

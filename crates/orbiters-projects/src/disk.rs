@@ -347,8 +347,11 @@ pub(crate) fn save_png(path: &Path, rgba: &[u8], size: [u32; 2]) -> bool {
     content(path).is_ok() && image::save_buffer_with_format(path, rgba, size[0], size[1], image::ExtendedColorType::Rgba8, image::ImageFormat::Png).is_ok()
 }
 
+/// What the library writes a project's files with: made by [`project_io`] only.
+pub(crate) type ProjectIo = vrc_get_vpm::io::DefaultProjectIo;
+
 /// The project at `path`, for the library that changes its packages.
-pub(crate) fn project_io(path: &Path) -> io::Result<vrc_get_vpm::io::DefaultProjectIo> {
+pub(crate) fn project_io(path: &Path) -> io::Result<ProjectIo> {
     for at in [path.to_path_buf(), path.join("Packages"), path.join("Packages/vpm-manifest.json"), path.join("Packages/manifest.json"), path.join("Assets")] {
         content(&at)?;
     }

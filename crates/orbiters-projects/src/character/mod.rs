@@ -2,12 +2,15 @@
 pub(crate) mod fields;
 use crate::discovery::Project;
 pub use crate::scene::Limits;
+pub use cache::Keep;
 mod bc7;
 mod cache;
 mod components;
 mod frames;
+mod imported;
 mod fx;
 mod expressions;
+mod files;
 pub(crate) mod eyes;
 pub(crate) mod follow;
 mod large_mesh;
@@ -15,6 +18,7 @@ mod mesh;
 pub mod packed;
 pub(crate) mod paint;
 mod pictures;
+mod quick;
 mod rig;
 pub(crate) mod surface;
 use crate::scene::{
@@ -24,6 +28,7 @@ use crate::scene::{
 };
 use anyhow::{ensure, Context, Result};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use orbiters_character::clock::{takes, Takes};
 use orbiters_character::format::*;
 use std::collections::HashMap;
 use std::{path::PathBuf, sync::Arc};
@@ -67,23 +72,76 @@ pub fn files_now(source: &Source) -> Option<u64> {
 
 /// On a dedicated worker. Set limits.cancel to stop an obsolete request.
 pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
-    let limits = Limits { background: true, ..limits.clone() };
-    limits.lower_priority();
-    limits.check("reading the avatar")?;
-    if let Some(c) = cache::read(source, &limits) {
-        limits.check("reading cached avatar")?;
-        return Ok(Arc::new(c));
+    let mut loaded = read(source, &hurried(limits), None)?;
+    if let Some(Err(e)) = loaded.keep.take().map(Keep::write) {
+        Arc::make_mut(&mut loaded.character).left_out.push(format!("Could not cache this avatar: {e}"));
     }
+    limits.check("finishing the avatar")?;
+    Ok(loaded.character)
+}
+
+/// A character to be shown at once, and what is to be written of it after that.
+pub struct Loaded {
+    pub character: Arc<Character>,
+    /// [`files_now`] of the files it was read from.
+    pub files: Option<u64>,
+    pub keep: Option<Keep>,
+}
+
+/// Keeps the avatar for when it is wanted, with little of the computer and without haste; says whether it had to be read.
+pub fn prepare(source: &Source, limits: &Limits) -> Result<bool> {
+    if cache::is_current(source) {
+        return Ok(false);
+    }
+    let limits = Limits { background: true, threads: 2, ..limits.clone() };
+    if let Some(keep) = read(source, &limits, None)?.keep {
+        keep.write()?;
+    }
+    Ok(true)
+}
+
+/// The same, with the writing left to the caller: someone waits for the character. `first` is given it before that, where that is
+/// sooner: the same in all but its pictures, which are smaller.
+pub fn load_first(source: &Source, limits: &Limits, first: &mut dyn FnMut(Arc<Character>)) -> Result<Loaded> {
+    read(source, &hurried(limits), Some(first))
+}
+
+fn hurried(limits: &Limits) -> Limits {
+    Limits { background: true, threads: threads(), ..limits.clone() }
+}
+
+fn read(source: &Source, limits: &Limits, first: Option<&mut dyn FnMut(Arc<Character>)>) -> Result<Loaded> {
+    limits.check("reading the avatar")?;
+    if let Some(c) = cache::read(source, limits) {
+        limits.check("reading cached avatar")?;
+        return Ok(Loaded { character: Arc::new(c.0), files: c.1, keep: None });
+    }
+    // (What is kept is there in a moment. The rest is work, beside which the window and other programs go first.)
+    limits.lower_priority();
     limits.check("reading avatar files")?;
+    // It was kept, and something of it changed: what did not is used again.
+    let mut parts = cache::Parts::before(source, limits);
     let started = std::time::SystemTime::now();
+    let imports = {
+        let (project, limits) = (source.project.clone(), limits.clone());
+        std::thread::Builder::new().name("home-character-imports".into()).spawn(move || {
+            limits.lower_priority();
+            let _t = takes("  Unity's imports found");
+            scene::artifact::ArtifactDb::open(&project)
+        })
+    };
+    let mut t = takes("read: index");
     let dir = scene::cache_dir(&source.project);
-    let mut assets = scene::assets::index(&source.project, Some(&dir.join("guids.txt")), &limits)?;
+    let mut assets = scene::assets::index(&source.project, Some(&dir.join("guids.txt")), limits)?;
     assets.prefer_imported = true;
-    let mut loader = Loader::new(&assets, &limits);
+    t = after(t, "read: scene and prefabs");
+    let mut loader = Loader::new(&assets, limits);
     loader.character = true;
+    loader.artifact_db_coming = imports.ok();
     loader.character_source = Some(source);
     loader.scene = Some(source.scene_or_prefab.clone());
     let mut graph = loader.file(&source.scene_or_prefab)?;
+    t = after(t, "read: hierarchy");
     let (mut c, mut rig) = rig::hierarchy(source, &graph, &loader, false)?;
     let descriptor = graph
         .objects
@@ -97,10 +155,13 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
     ensure!(!descriptor.get("customEyeLookSettings").is_null(), "SDK2 avatars cannot be shown on Home");
 
     let descriptor = descriptor.clone();
+    t = after(t, "read: FX");
     fx::apply(&mut c, &rig, &mut graph, &descriptor, &mut loader)?;
     let notes = std::mem::take(&mut c.left_out);
+    t = after(t, "read: hierarchy again");
     (c, rig) = rig::hierarchy(source, &graph, &loader, true)?;
     c.left_out = notes;
+    t = after(t, "read: body and components");
     let mut components: Vec<Component> = graph
         .objects
         .iter()
@@ -115,7 +176,9 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
     follow::read(&mut c, &mut rig, &components);
     rig::attach(&mut c, &mut rig, &mut components)?;
     components::read(&mut c, &rig, &components, &descriptor);
-    mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader)?;
+    t = after(t, "read: meshes and pictures");
+    mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader, &mut parts, first)?;
+    t = after(t, "read: checked");
     ensure!(!c.meshes.is_empty(), "No visible meshes could be read for this avatar: {}", loader.missing.join(", "));
     if assets.missing_imports() {
         loader.files.push(source.project.join("Library/SourceAssetDB"));
@@ -126,11 +189,20 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
     c.left_out.dedup();
     c.check()?;
     limits.check("finishing the avatar")?;
-    if let Err(e) = cache::save(source, &c, loader.files, started, &limits) {
-        c.left_out.push(format!("Could not cache this avatar: {e}"));
-    }
-    limits.check("finishing the avatar")?;
-    Ok(Arc::new(c))
+    let _t = after(t, "read: kept");
+    let character = Arc::new(c);
+    let keep = cache::keep(source, character.clone(), loader.files, parts, started, limits)?;
+    Ok(Loaded { character, files: keep.files(), keep: Some(keep) })
+}
+
+/// How many threads read one: someone waits for it, and the window and what else runs need some too.
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get() * 3 / 4).clamp(2, 12)
+}
+
+fn after(before: Takes, next: &'static str) -> Takes {
+    drop(before);
+    takes(next)
 }
 
 /// What could not be shown, by kind and with a count: for the log, where the person's own names (of a mesh, a bone, a file)
@@ -199,3 +271,7 @@ fn rotation(q: [f32; 4]) -> Quat {
 mod tests;
 #[cfg(test)]
 mod look_tests;
+#[cfg(test)]
+mod parts_tests;
+#[cfg(test)]
+mod quick_tests;

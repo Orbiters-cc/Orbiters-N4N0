@@ -256,6 +256,7 @@ impl Controller {
                     }
                     true
                 });
+                ctl.wears_kept();
             })
             .ok();
     }

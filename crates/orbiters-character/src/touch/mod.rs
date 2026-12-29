@@ -120,6 +120,8 @@ pub struct Touch {
     /// The next reaction: when, for what.
     next: Option<(f32, Spot, Why, bool)>,
     lately: [&'static str; 5],
+    /// The next one is this, for a look at it.
+    wish: Option<String>,
     turns_own: u32,
     /// How much of it there was lately: a friendly one is 0 to 2, from 9 it has had enough.
     annoyed: f32,
@@ -195,6 +197,10 @@ impl Touch {
     /// Whether anything of a touch is still to be seen.
     pub fn awake(&self) -> bool {
         self.awake
+    }
+    /// The next reaction is the one of that name, if the animation or the common stock has it: to look at one.
+    pub fn wish(&mut self, id: &str) {
+        self.wish = Some(id.into());
     }
     /// The next reactions are others.
     pub fn seed(&mut self, seed: u32) {
@@ -725,6 +731,11 @@ impl Touch {
     }
 
     fn choose(&mut self, spot: Spot, why: Why, turns: bool, touched: &Touched) -> Option<&'static Reaction> {
+        if let Some(id) = self.wish.take()
+            && let Some(r) = touched.reactions.iter().chain(REACTIONS).find(|r| r.id == id)
+        {
+            return Some(r);
+        }
         let mood = match why {
             Why::Pulled => react::Mood::Pulled,
             Why::Staggered => react::Mood::Staggered,

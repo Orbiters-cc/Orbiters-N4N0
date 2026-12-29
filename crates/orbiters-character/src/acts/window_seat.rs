@@ -302,7 +302,7 @@ const OWN: &[Reaction] = &[
     Reaction::click("holds-on", &[], Arms::None, 2.5, holds_on),
     Reaction::click("swings-its-legs", &[], Arms::None, 2.7, swings),
     Reaction::click("bounces-on-it", &[], Arms::None, 2.4, bounces),
-    Reaction::click("theres-room-here", &[], Arms::Left, 3.0, pats_the_seat),
+    Reaction::click("theres-room-here", &[], Arms::Right, 3.0, pats_the_seat),
     Reaction::pulled("scoots-back", &[], Arms::None, 2.6, scoots),
     Reaction::pulled("holds-on", &[], Arms::None, 2.5, holds_on),
     Reaction::pulled("looks-down", &[], Arms::None, 2.9, looks_down),
@@ -349,11 +349,11 @@ fn pats_the_seat(m: &Moment) -> Does {
     let t = m.t;
     let k = window(t, 0.0, 2.4, 0.42);
     let pat = [0.62, 0.95, 1.28].iter().map(|a| window(t, *a, a + 0.3, 0.14)).sum::<f32>();
-    // Its own left, beside its hip.
-    let goal = hand(m.ctx, 0, Space::Hips, vec3(-0.33, -0.10 + 0.05 * pat, 0.08), vec3(-0.35, -0.1, 0.9), vec3(0.0, -1.0, 0.0), vec3(-1.0, 0.1, -0.5));
+    // Its own right, beside its hip.
+    let goal = hand(m.ctx, 1, Space::Hips, vec3(0.29, -0.10 + 0.010 * pat, 0.05), vec3(0.35, -0.1 + 0.6 * pat, 0.9), vec3(0.0, -1.0, 0.55 * pat), vec3(1.0, 0.1, -0.5));
     let face = Face::default().smile(0.75).brows(0.55 * smooth((t - 1.2) / 0.2)).ears(0.0, 0.0, 0.4);
     let asks = smooth((t - 1.2) / 0.22);
-    Does { head: 0.65, ..Does::at(m.palms[0].lerp(m.you, asks), face) }.arm(0, k, fingers(0.08), Space::Hips, goal).torso(j(2.0 * k, -5.0 * k, -5.0 * k)).gaze(j(0.0, 0.0, 9.0 * asks))
+    Does { head: 0.65, ..Does::at(m.palms[1].lerp(m.you, asks), face) }.arm(1, k, fingers(0.08), Space::Hips, goal).torso(j(2.0 * k, 5.0 * k, 5.0 * k)).gaze(j(0.0, 0.0, -9.0 * asks))
 }
 fn scoots(m: &Moment) -> Does {
     let t = m.t;

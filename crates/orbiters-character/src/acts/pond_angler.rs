@@ -497,7 +497,7 @@ const OWN: &[Reaction] = &[
     Reaction::click("shushes-you", &[], Arms::Left, 2.8, shushes),
     Reaction::click("the-line-jerks", &[], Arms::None, 2.6, jerks).with(rings),
     Reaction::click("looks-for-the-fish", &[], Arms::None, 2.8, looks_for_it).with(rings),
-    Reaction::click("this-big", &[], Arms::Left, 3.0, this_big),
+    Reaction::click("there-it-was", &[], Arms::Left, 2.9, there_it_was),
     Reaction::pulled("holds-its-rod", &[], Arms::None, 2.4, holds_on_to_it),
     Reaction::pulled("looks-for-the-fish", &[], Arms::None, 2.8, looks_for_it).with(rings),
     Reaction::pulled("the-line-jerks", &[], Arms::None, 2.6, jerks).with(rings),
@@ -555,15 +555,15 @@ fn looks_for_it(m: &Moment) -> Does {
     let face = Face { squint: 0.45 * k, ..Face::default() }.brows(0.45 * k).ears(0.0, 0.0, 0.5 * k).smile(0.1);
     Does { head: 0.85, ..Does::at(ripple_pos() + vec3(0.22 * to, 0.0, 0.0), face) }.torso(j(17.0 * k, 0.0, 3.0 * to * k)).gaze(j(5.0 * k, 0.0, 9.0 * to * k)).hips(0.0, -0.045 * k, -0.02 * k)
 }
-fn this_big(m: &Moment) -> Does {
+fn there_it_was(m: &Moment) -> Does {
     let t = m.t;
-    let up = window(t, 0.0, 2.5, 0.42);
-    // How long the last one was. It grows as it is told.
-    let long = track(t, &[(0.5, 0.0, Ease::Hold), (0.8, 0.35, Ease::InOut), (1.05, 0.3, Ease::InOut), (1.45, 1.0, Ease::InOut)]);
-    let goal = hand(m.ctx, 0, Space::Chest, vec3(-0.12 - 0.22 * long, 0.02 + 0.04 * long, 0.29), vec3(-0.05, 0.4, 1.0), vec3(1.0, 0.0, 0.05), vec3(-0.8, -0.8, -0.1));
-    let face = Face { wide: 0.45 * long, jaw: 0.25 * long, ..Face::default() }.brows(0.8 * long).grin(0.6 * smooth((t - 1.5) / 0.2)).smile(0.4);
-    let look = m.palms[0].lerp(m.you, 0.35 + 0.65 * smooth((t - 1.4) / 0.2));
-    Does { head: 0.6, ..Does::at(look, face) }.arm(0, up, fingers(0.05), Space::Chest, goal).torso(j(-3.0 * long, -6.0 * long, 0.0)).gaze(j(0.0, 0.0, -6.0 * up))
+    let up = window(t, 0.0, 2.35, 0.42);
+    let jab = window(t, 0.55, 0.85, 0.13) + window(t, 0.95, 1.25, 0.13);
+    let tells = smooth((t - 1.3) / 0.22);
+    // Down at the water, twice, and then to whoever that is: did you see that?
+    let goal = hand(m.ctx, 0, Space::Chest, vec3(-0.20, -0.13 - 0.03 * jab, 0.30 + 0.03 * jab), vec3(0.05, -0.75, 0.65), vec3(0.35, -0.6, -0.7), vec3(-0.9, -0.4, -0.2));
+    let face = Face { wide: 0.5 * up, jaw: 0.22 * (jab + 0.6 * tells * up), ..Face::default() }.brows(0.8 * up).grin(0.5 * tells).smile(0.4).ears(0.0, 0.0, 0.6 * up);
+    Does { head: 0.75, ..Does::at(ripple_pos().lerp(m.you, tells), face) }.arm(0, up, Fingers::POINT, Space::Chest, goal).torso(j(6.0 * up * (1.0 - tells), -5.0 * up, 0.0)).gaze(j(0.0, 0.0, -6.0 * tells * up))
 }
 fn holds_on_to_it(m: &Moment) -> Does {
     let t = m.t;

@@ -293,11 +293,11 @@ fn bows(m: &Moment) -> Does {
     let face = Face { wide: 0.3 * down, pupils: 0.8, jaw: 0.3, ..Face::default() }.grin(0.85).brows(0.5 * down).ears(0.0, 0.0, 0.6);
     let wiggle = (t * 16.0).sin() * down;
     let mut d = Does::at(m.you, face)
-        .hips(0.012 * wiggle, 0.045 * down + 0.03 * hop, -0.055 * down)
-        .torso(j(19.0 * down - 8.0 * hop, 0.0, 2.0 * wiggle))
-        .gaze(j(-23.0 * down + 3.0 * hop, 0.0, 6.0 * m.side * down))
+        .hips(0.012 * wiggle, 0.055 * down + 0.03 * hop, -0.085 * down)
+        .torso(j(27.0 * down - 8.0 * hop, 0.0, 2.0 * wiggle))
+        .gaze(j(-31.0 * down + 3.0 * hop, 0.0, 6.0 * m.side * down))
         .tail(wags(t, 1.0));
-    d.add.pelvis.pitch += 9.0 * down;
+    d.add.pelvis.pitch += 13.0 * down;
     d
 }
 fn nips(m: &Moment) -> Does {

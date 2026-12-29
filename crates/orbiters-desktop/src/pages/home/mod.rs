@@ -434,6 +434,14 @@ impl State {
                 self.said.window(session.window_session);
                 session.to_panel(snap.launcher.desktop_game.filter(|_| snap.n4n0.player && snap.settings.osc.remote.typed.is_none()));
             }
+            #[cfg(windows)]
+            {
+                let game = crate::hand_player::desktop_game(snap);
+                if game.is_some() {
+                    self.said.window(session.window_session);
+                }
+                session.to_panel(game);
+            }
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if !snap.n4n0.player || (cfg!(target_os = "macos") && !crate::hand_player::MAC_TRACKED_PICTURE) {

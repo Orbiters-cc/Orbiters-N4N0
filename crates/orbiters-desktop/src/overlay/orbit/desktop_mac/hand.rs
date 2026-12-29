@@ -70,7 +70,7 @@ pub(super) struct Surface {
 
 impl Surface {
     pub fn follow(&mut self, game: &Game, launcher: u32, video: &str, session: u64, tag: Option<u8>) -> Target {
-        let target = Target { session, window: game.window.id, client: game.client(), tag };
+        let target = Target { session, window: game.window.id, client: game.client(), tag, recording: false };
         if self.reader.as_ref().is_none_or(|r| r.game != launcher || r.video != video || r.session != session) {
             *self = Self::default();
             self.reader = Reader::new(launcher, video, session).ok();

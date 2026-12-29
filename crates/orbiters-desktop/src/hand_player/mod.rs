@@ -12,6 +12,10 @@ pub mod bench;
 pub mod light;
 #[cfg(target_os = "macos")]
 pub mod mac_pipe;
+#[cfg(target_os = "macos")]
+pub use mac_pipe as picture_pipe;
+#[cfg(any(windows, target_os = "macos"))]
+mod picture;
 pub mod place;
 pub mod quad5;
 pub mod quality;
@@ -25,6 +29,10 @@ pub mod still;
 pub mod test_page;
 pub mod tools;
 pub mod view;
+#[cfg(windows)]
+pub mod win_pipe;
+#[cfg(windows)]
+pub use win_pipe as picture_pipe;
 
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
@@ -40,6 +48,15 @@ pub const SUPPORTED: bool = orbiters_video::stream::SUPPORTED;
 /// Keep the Mac game surface, avatar broadcast and room lighting together
 /// until their alignment and visibility have been checked in the game.
 pub const MAC_TRACKED_PICTURE: bool = false;
+
+/// The VRChat over whose window the desktop's panels lay the video, on the avatar's own screen (batch 1292). Kept behind
+/// `player_on_desktop`, which no page offers, until it has been seen in VRChat.
+#[cfg(windows)]
+pub fn desktop_game(snap: &crate::state::Snapshot) -> Option<u32> {
+    let n4n0 = &snap.n4n0;
+    let wanted = snap.settings.n4n0.player_on_desktop && n4n0.desktop_mode && n4n0.player && snap.settings.osc.remote.typed.is_none();
+    snap.vrchat.pid.filter(|_| wanted && snap.vrchat.running && !snap.steamvr.running)
+}
 
 /// The tallest picture asked of YouTube: the hand player's screen is a fraction of the view (a 0.6 m screen at 2 m is
 /// about 220 px wide in a headset), and every picture is read back once.
@@ -198,9 +215,10 @@ pub struct Session {
     shown: bool,
     /// The video's still picture, shown until its first moving one.
     still: still::Fetch,
-    #[cfg(target_os = "macos")]
-    publisher: Option<mac_pipe::Publisher>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
+    publisher: Option<picture_pipe::Publisher>,
+    /// This playing of the video, for the panels: played again, it is another.
+    #[cfg(any(windows, target_os = "macos"))]
     pub window_session: u64,
     failure: Option<Failure>,
     volume: f32,
@@ -325,9 +343,9 @@ impl Session {
             switching: None,
             shown: true,
             still: Default::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             publisher: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             window_session: uuid::Uuid::new_v4().as_u64_pair().0,
             failure: None,
             volume: volume.clamp(0.0, 1.0),
@@ -340,14 +358,15 @@ impl Session {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    /// Gives the pictures to the desktop's panels, which lay them over the avatar's screen in the window of the VRChat `launcher` (none: to nobody).
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn to_panel(&mut self, launcher: Option<u32>) {
         let Some(pid) = launcher.filter(|_| self.failure.is_none() && !self.state().ended) else {
             self.publisher = None;
             return;
         };
         if self.publisher.as_ref().is_none_or(|p| p.game != pid) {
-            self.publisher = mac_pipe::Publisher::new(pid, &self.video_id, self.window_session).ok();
+            self.publisher = picture_pipe::Publisher::new(pid, &self.video_id, self.window_session).ok();
         }
         if let Some(p) = &self.publisher {
             p.put(self.stream.as_ref().map(StreamPlayer::frame_source), self.still.clone());

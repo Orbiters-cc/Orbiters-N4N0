@@ -1422,6 +1422,9 @@ pub struct N4n0Settings {
     pub player_light_strength: u8,
     /// Match the headset picture to the light around the hand player.
     pub player_adapt_light: bool,
+    /// In VRChat's desktop mode on Windows, lay the video over the avatar's own screen in VRChat's window (batch 1292). No page offers it:
+    /// it stays off until it has been seen in VRChat.
+    pub player_on_desktop: bool,
 }
 
 impl N4n0Settings {
@@ -1604,6 +1607,7 @@ impl Default for N4n0Settings {
             player_room_light: false,
             player_light_strength: 100,
             player_adapt_light: true,
+            player_on_desktop: false,
         }
     }
 }

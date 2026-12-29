@@ -121,7 +121,7 @@ fn press_home(p: &mut Person, label: &str) {
 #[test]
 fn our_quick_menu_opens_on_home_with_the_vr_settings_one_press_away() {
     let mut p = on_home();
-    assert!(p.panels.facts.launcher.is_some(), "its picture is on the page");
+    assert!(p.panels.launcher.is_some(), "the page is Home");
     let page = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 576.0));
     for label in ["VR settings", "All tools"] {
         let at = p.panels.launcher.as_ref().and_then(|home| home.control(label)).unwrap_or_else(|| panic!("{label} is on it"));

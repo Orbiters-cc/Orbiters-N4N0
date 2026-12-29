@@ -820,6 +820,7 @@ mod tests {
             wave(&b, t);
             e.tick(t, &b, now(&room(), false, false, &[]));
         }
+        assert_eq!(b.looking.load(Ordering::Relaxed), 1);
         // The marks arrive, then the driver has it.
         let taken = t;
         while t < taken + 0.6 {
@@ -840,8 +841,6 @@ mod tests {
         let miss = |r: Rigid| length(std::array::from_fn(|k| r.apply(p)[k] - truth().apply(p)[k]));
         assert!(miss(b.place_of(5).unwrap()) < 0.01 && b.place_of(4).is_some(), "the base station goes with its trackers");
         assert!(b.place_of(0).is_none() && b.place_of(1).is_none());
-        assert_eq!(b.looking.load(Ordering::Relaxed), 1);
-        e.tick(t + 0.01, &b, now(&room(), false, false, &[]));
         assert_eq!(b.looking.load(Ordering::Relaxed), 0, "measured, the driver is left alone");
 
         // The next session starts with it, at once.
@@ -973,9 +972,9 @@ mod tests {
                 }
             }
             assert!(gaps[0] > 1.0 && given.is_some() && e.live.is_none(), "{ask:?} {given:?} {t}: gone once it was seen");
-            // Halfway seen on its way, not only there and here.
+            // Halfway seen on its way, not only there and here. (A clean shake is sure at once: one way there, half a second long.)
             let between = gaps.iter().filter(|g| (0.2..0.8).contains(&(*g / gaps[0]))).count();
-            assert!(between > 20, "{ask:?}: {between} hundredths of a second on the way");
+            assert!(between > if ask == Ask::Shake { 10 } else { 20 }, "{ask:?}: {between} hundredths of a second on the way");
             let back = gaps.iter().scan(f64::MAX, |m, x| { *m = m.min(*x); Some(x - *m) }).fold(0.0, f64::max);
             assert!(back < 0.25 * gaps[0], "{ask:?}: {back}");
         }

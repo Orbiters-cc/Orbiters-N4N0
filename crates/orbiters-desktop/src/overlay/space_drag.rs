@@ -440,6 +440,10 @@ impl SpaceDrag {
             play.show();
             self.shown.clear();
             self.show_lately(at.standing, now);
+            if self.home.is_none() {
+                // A jump put right on the way: undone from here, the room is SteamVR's own again, without the walk.
+                self.mend.put_back(&at.standing);
+            }
             self.at = Some(at);
             return;
         }

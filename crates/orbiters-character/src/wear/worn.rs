@@ -183,6 +183,7 @@ impl Worn {
         }
         let someone = self.someone(n);
         let still = n.speed < 0.08;
+        self.remember();
         self.line_up(system, &someone, n, still, dt);
         self.look += dt;
         if self.look > 0.1 {
@@ -244,6 +245,18 @@ impl Worn {
         });
         let spaces = self.lines.iter().filter(|l| l.sure()).map(|l| (l.system, l.space().yaw, l.space().shift));
         Some(Kept { eyes: m.eyes, trackers: trackers.collect(), spaces: spaces.collect() }).filter(|k| !k.trackers.is_empty())
+    }
+
+    /// Where the calibrated trackers were in the room, as well as their space has become known since: once the play space is set anew that is all
+    /// there is to go by.
+    fn remember(&mut self) {
+        let Some(m) = self.moment.as_mut().filter(|m| m.done) else { return };
+        for (key, t) in &mut m.own {
+            let Some(o) = self.all.iter().find(|o| o.key == *key) else { continue };
+            if let Some(l) = self.lines.iter().find(|l| l.system == o.system && l.leaps == t.leaps && l.good()) {
+                t.room = l.now.pose().of(t.own);
+            }
+        }
     }
 
     /// Where a tracker was in the room at its moment: by its space as that is known now, or as it was.

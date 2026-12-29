@@ -61,6 +61,8 @@ pub struct Glass {
     was: bool,
     input: Interaction,
     grabs: [bool; 2],
+    /// Each hand's trigger and grip were open while it was on it: only what closes there takes it.
+    open_on: [[bool; 2]; 2],
     /// How far apart the hands were as the second one closed, and its size then.
     apart: Option<(f32, Vec2)>,
     parts: Option<Parts>,
@@ -168,7 +170,7 @@ impl Glass {
         self.grabs = grabs;
         if !may.shown {
             self.input.reset();
-            self.apart = None;
+            (self.apart, self.open_on) = (None, [[false; 2]; 2]);
             return Now::default();
         }
         // (The play space was moved in the game, or they walked away from it.)
@@ -191,14 +193,16 @@ impl Glass {
             let p = space::position(&h.grip);
             face.nearest(p).1 < GRAB_REACH_M || space::length(space::sub(p, middle)) < HANDLE_REACH_M
         };
-        // A hand that is not on it counts as one that holds something already: what it does then is no new pull here.
-        let to_it = std::array::from_fn(|i| {
-            hands[i].map(|h| match held {
-                Some(by) if by == i => h,
-                None if aims(&h) => HandIn { trigger: h.trigger || !may.triggers, ..h },
-                None if near(&h) => HandIn { trigger: true, ..h },
-                _ => HandIn { trigger: true, grab: true, ..h },
-            })
+        // A hand that comes closed holds something already: what it does is no new pull here before it has opened.
+        let to_it: [Option<HandIn>; 2] = std::array::from_fn(|i| {
+            let h = hands[i]?;
+            if held == Some(i) {
+                return Some(h);
+            }
+            let (by_laser, on) = (aims(&h), aims(&h) || near(&h));
+            let open = &mut self.open_on[i];
+            *open = [by_laser && may.triggers && (open[0] || !h.trigger), on && (open[1] || !h.grab)];
+            (held.is_none() && on).then_some(HandIn { trigger: h.trigger && open[0], grab: h.grab && open[1], ..h })
         });
         let mut targets = Targets { bar: Some(handle), handle: Some(([0.0, 0.0, 1.0, 1.0], middle)), ..Targets::default() };
         targets.surfaces[PANEL] = Some(Surface { quad: face, carries: PANEL });
@@ -388,6 +392,8 @@ mod tests {
                 let by = space::scale(shift, k as f32 / 100.0);
                 go(space::add(from, by), space::add(b.handle, by), true);
             }
+            // (Held still for a moment.)
+            (0..50).for_each(|_| _ = go(space::add(from, shift), space::add(b.handle, shift), true));
             assert_eq!(go(space::add(from, shift), space::add(b.handle, shift), false).held, None);
             let (at, size) = b.glass.at().unwrap();
             let was = seen::pose(&b.face.transform).flipped().at;

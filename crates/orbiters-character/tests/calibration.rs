@@ -239,3 +239,59 @@ fn it_goes_with_the_play_space() {
         assert!(a.at.distance(b.0) < was.0 + 0.02, "{q:?}: {}", a.at.distance(b.0));
     }
 }
+
+/// They walk round two circles and a bit, facing about the way they go, and end where they began.
+fn walks_about(p: &mut Person, w: &mut Wearer, t: &mut f32, seconds: f32) {
+    let (begins, until) = (*t, *t + seconds);
+    while *t < until {
+        let mut f = stands(p, *t);
+        let far = ((*t - begins) / seconds).clamp(0.0, 1.0);
+        let way = std::f32::consts::TAU * 2.0 * far;
+        let ahead = 90.0 * (far * 12.0).min((1.0 - far) * 12.0).min(1.0);
+        f.root = orbiters_character::frame::Root::at(Vec3::new(way.sin(), 0.0, way.cos() - 1.0) * 0.8 / (p.rig.unit * p.size), way.to_degrees() + ahead);
+        f.feet = p.ctx.stand(&f.root);
+        p.step(w, &f, DT);
+        *t += DT;
+    }
+}
+
+/// Trackers of base stations on somebody whose headset knows the room by itself: the two know nothing of each other, whichever way round and however
+/// far apart. They calibrate at once, standing; then walk about; the headset's play space is set anew; the next day they only stand there. Left stays
+/// left all along, whatever SteamVR calls the trackers.
+#[test]
+fn trackers_of_base_stations_beside_a_headset_that_tracks_itself() {
+    use Role::*;
+    let parts = [Some(Waist), Some(FootL), Some(FootR)];
+    for (k, turned) in [0.0, 0.8, 1.6, 2.4, std::f32::consts::PI, -2.4, -1.6, -0.8].into_iter().enumerate() {
+        let space = (turned, Vec3::new(1.5 - 0.5 * k as f32, 0.15, 0.7 * k as f32 - 2.0));
+        let (mut p, mut w, mut t) = (dressed(2, space), wearer(Build::HUMAN, how()), 0.0);
+        p.worn.iter_mut().zip([Some(Waist), Some(Other), Some(FootR)]).for_each(|(w, s)| w.said = s);
+        let roles = |w: &Wearer| [10, 11, 12].map(|id| role(w, id));
+        stand(&mut p, &mut w, &mut t, 1.0);
+        calibrate(&mut p, &mut w, &mut t);
+        let (at_once, stood) = (roles(&w), feet_off(&p, &w));
+        assert_eq!(w.calibration().known, Known::Done, "turned {turned}");
+        walks_about(&mut p, &mut w, &mut t, 14.0);
+        stand(&mut p, &mut w, &mut t, 1.0);
+        let walked = feet_off(&p, &w);
+        println!("turned {turned}: at once {at_once:?}, feet off by {:.1} cm and {:.0} degrees; having walked {:?}, {:.1} cm and {:.0} degrees, let go of {}", stood.0 * 100.0, stood.1.to_degrees(), roles(&w), walked.0 * 100.0, walked.1.to_degrees(), w.calibration().ended);
+        assert_eq!((roles(&w), w.calibration().known, w.calibration().ended), (parts, Known::Done, 0), "turned {turned}, having walked");
+        assert!(walked.0 < 0.03, "turned {turned}, having walked: {walked:?}");
+
+        // The next day, both systems where they were: nobody has to walk or calibrate.
+        let mut next = wearer(Build::DIGITIGRADE, how());
+        next.recall(vec![w.kept().expect("calibrated")]);
+        let mut now = 0.0;
+        stand(&mut p, &mut next, &mut now, 1.5);
+        assert_eq!((roles(&next), next.calibration().known), (parts, Known::Done), "turned {turned}, the next day");
+
+        // The headset's play space is set anew: they walk a little, and it is right again.
+        p.worn.iter_mut().for_each(|w| w.space = (turned + 1.9, space.1 + Vec3::new(0.9, 0.0, -1.1)));
+        walks_about(&mut p, &mut w, &mut t, 20.0);
+        stand(&mut p, &mut w, &mut t, 1.0);
+        let anew = feet_off(&p, &w);
+        println!("  the play space set anew: {:?}, {:.1} cm, let go of {}", roles(&w), anew.0 * 100.0, w.calibration().ended);
+        assert_eq!(roles(&w), parts, "turned {turned}, the play space set anew");
+        assert!(anew.0 < 0.03, "turned {turned}, the play space set anew: {anew:?}");
+    }
+}

@@ -338,6 +338,8 @@ pub struct Offers {
     /// It plays in a headset ([`orbiters_core::mac_vr::VR`]), and over Wi-Fi too ([`orbiters_core::mac_vr::VR_LINK`]).
     pub vr: bool,
     pub vr_link: bool,
+    /// What it shows in the headset besides the game, by its own names.
+    pub vr_features: Vec<String>,
     pub repair: obelisk::EngineRepair,
 }
 
@@ -345,9 +347,9 @@ pub struct Offers {
 pub fn host_options(program: &Path) -> Result<Offers, String> {
     let mut options = None;
     run_for(program, &["status"], Duration::from_secs(5), |line| {
-        if let Some(Event::Status { play_options, repair, .. }) = obelisk::event(line) {
+        if let Some(Event::Status { play_options, vr_features, repair, .. }) = obelisk::event(line) {
             let names = |wanted: &str| play_options.iter().any(|option| option == wanted);
-            options = Some(Offers { options: obelisk::host_options(&play_options), vr: names(orbiters_core::mac_vr::VR), vr_link: names(orbiters_core::mac_vr::VR_LINK), repair });
+            options = Some(Offers { options: obelisk::host_options(&play_options), vr: names(orbiters_core::mac_vr::VR), vr_link: names(orbiters_core::mac_vr::VR_LINK), vr_features, repair });
         }
     })?;
     options.ok_or_else(|| tr("What runs VRChat on this Mac stopped without saying why.").to_string())
@@ -1236,7 +1238,7 @@ impl Play {
     /// resolution, for this launch only) when the program takes it; an older program starts the game at its own size.
     /// Started for the Steam account `steam`, or not at all, when one is named: the program checks it against the very session
     /// it starts with. `host`: what it asks of the engine, each an option the program said it takes ([`host_options`]).
-    pub fn start_rendered(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], render_percent: Option<u32>, steam: Option<u64>, host: &[&'static str]) -> Result<u64, Refused> {
+    pub fn start_rendered(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], render_percent: Option<u32>, steam: Option<u64>, host: &[&str]) -> Result<u64, Refused> {
         self.start_full(program, library, args, std::time::SystemTime::now(), None, render_percent.filter(|_| obelisk::takes_render_percent(program)), steam, host, #[cfg(target_os = "macos")] true)
     }
 
@@ -1387,7 +1389,7 @@ impl Play {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start_full(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], now_is: std::time::SystemTime, token: Option<u64>, render_percent: Option<u32>, steam: Option<u64>, host: &[&'static str], #[cfg(target_os = "macos")] home: bool) -> Result<u64, Refused> {
+    fn start_full(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], now_is: std::time::SystemTime, token: Option<u64>, render_percent: Option<u32>, steam: Option<u64>, host: &[&str], #[cfg(target_os = "macos")] home: bool) -> Result<u64, Refused> {
         let mut now = self.now.locked();
         if now.attached {
             return Err(Refused::Busy);
@@ -2271,7 +2273,7 @@ mod tests {
         let library = work.join("library");
         let mut status = None;
         run(&program, &["--library", library.to_str().unwrap(), "status"], &AtomicBool::new(false), |event| status = Some(event.clone())).unwrap();
-        assert!(matches!(&status, Some(Event::Status { account: None, steam_id: None, play_options, repair })
+        assert!(matches!(&status, Some(Event::Status { account: None, steam_id: None, play_options, repair, .. })
             if obelisk::host_options(play_options).is_empty() && repair.pending == Some(true)
                 && repair.play_options_after_repair.as_ref().is_some_and(|options| obelisk::host_options(options).len() == 2)), "{status:?}");
         let failure = run(&program, &["--library", library.to_str().unwrap(), "steam", "play", obelisk::STEAM_APP], &AtomicBool::new(false), |_| {}).unwrap_err();

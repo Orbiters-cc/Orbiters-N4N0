@@ -93,5 +93,11 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "Dans l'appli Meta Horizon de ton téléphone, touche l'icône du casque, puis ton casque en haut.",
   "Open Headset Settings, then Developer Mode, and turn it on.": "Ouvre les paramètres du casque, puis le mode développeur, et active-le.",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "Il est déjà activé ? Dans le casque, ouvre le contrôle rapide, la roue dentée, Développeur, et active « MTP Notification ». Toujours rien : redémarre le casque et rebranche-le.",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "Il est déjà activé ? Ce Mac ne voit aucun casque au bout du câble : essaies-en un autre, car certains ne font que charger. Toujours rien : redémarre le casque et rebranche-le."
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "Il est déjà activé ? Ce Mac ne voit aucun casque au bout du câble : essaies-en un autre, car certains ne font que charger. Toujours rien : redémarre le casque et rebranche-le.",
+  "Connected. Getting ready": "Connecté. Préparation en cours",
+  "Starting Steam": "Lancement de Steam",
+  "VRChat is loading": "VRChat charge",
+  "VRChat is busy. It goes on in a moment": "VRChat est occupé. Ça reprend dans un instant",
+  "VRChat has ended": "VRChat est terminé",
+  "VRChat could not start": "VRChat n’a pas pu démarrer"
 }

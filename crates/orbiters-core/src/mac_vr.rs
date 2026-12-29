@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 pub const VR: &str = "--vr";
 /// The option that says how the picture gets there ([`Link`]). A program whose `status` does not name it knows the cable alone.
 pub const VR_LINK: &str = "--vr-link";
+/// What `status` names in `vr_features` when a start takes [`VR_WORDS`].
+pub const WORDS: &str = "words"; // i18n: not shown (a program's word)
+/// The option with the file of what the headset says before the game's first picture, in the person's language (the fork's `docs/PANEL.md`).
+pub const VR_WORDS: &str = "--vr-words";
 /// Where the address of the headset app's invitation is kept, so that it can change without a new N4N0 or a new program: a small file on the page of the releases both
 /// take their VR parts from. A `format` of 1 and an `address`; none, or an empty one, and Wi-Fi is not offered to who has not paired a headset yet.
 pub const INVITATION: &str = "https://github.com/Orbiters-cc/Obelisk/releases/download/vr-app/invitation.json"; // i18n: not shown (an address)

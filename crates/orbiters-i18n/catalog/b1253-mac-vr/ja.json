@@ -93,5 +93,11 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "スマートフォンのMeta Horizonアプリでヘッドセットのアイコンをタップし、上部の自分のヘッドセットをタップします。",
   "Open Headset Settings, then Developer Mode, and turn it on.": "「ヘッドセットの設定」、「開発者モード」の順に開き、オンにします。",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "すでにオンですか？ヘッドセットでクイックコントロール、歯車、「開発者」を開き、「MTP Notification」をオンにします。それでもだめなら、ヘッドセットを再起動してつなぎ直してください。",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "すでにオンですか？このMacからはケーブルの先にヘッドセットが見えません。充電専用のものもあるので、別のケーブルを試してください。それでもだめなら、ヘッドセットを再起動してつなぎ直してください。"
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "すでにオンですか？このMacからはケーブルの先にヘッドセットが見えません。充電専用のものもあるので、別のケーブルを試してください。それでもだめなら、ヘッドセットを再起動してつなぎ直してください。",
+  "Connected. Getting ready": "接続しました。準備しています",
+  "Starting Steam": "Steamを起動しています",
+  "VRChat is loading": "VRChatを読み込んでいます",
+  "VRChat is busy. It goes on in a moment": "VRChatは処理中です。まもなく再開します",
+  "VRChat has ended": "VRChatが終了しました",
+  "VRChat could not start": "VRChatを起動できませんでした"
 }

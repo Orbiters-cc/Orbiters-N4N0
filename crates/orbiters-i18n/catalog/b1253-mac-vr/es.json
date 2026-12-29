@@ -93,5 +93,11 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "En la app Meta Horizon de tu teléfono, toca el icono del visor y luego tu visor, arriba.",
   "Open Headset Settings, then Developer Mode, and turn it on.": "Abre la configuración del visor, luego el modo desarrollador, y actívalo.",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "¿Ya está activado? En el visor, abre el control rápido, el engranaje, Desarrollador, y activa «MTP Notification». Si sigue sin funcionar, reinicia el visor y vuelve a conectarlo.",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "¿Ya está activado? Este Mac no ve ningún visor en el cable: prueba con otro, porque algunos solo cargan. Si sigue sin funcionar, reinicia el visor y vuelve a conectarlo."
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "¿Ya está activado? Este Mac no ve ningún visor en el cable: prueba con otro, porque algunos solo cargan. Si sigue sin funcionar, reinicia el visor y vuelve a conectarlo.",
+  "Connected. Getting ready": "Conectado. Preparándose",
+  "Starting Steam": "Iniciando Steam",
+  "VRChat is loading": "VRChat se está cargando",
+  "VRChat is busy. It goes on in a moment": "VRChat está ocupado. Sigue en un momento",
+  "VRChat has ended": "VRChat se ha cerrado",
+  "VRChat could not start": "VRChat no ha podido iniciarse"
 }

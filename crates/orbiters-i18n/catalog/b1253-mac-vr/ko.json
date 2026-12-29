@@ -93,5 +93,11 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "휴대폰의 Meta Horizon 앱에서 헤드셋 아이콘을 누른 뒤 위쪽의 내 헤드셋을 누르세요.",
   "Open Headset Settings, then Developer Mode, and turn it on.": "헤드셋 설정, 개발자 모드 순으로 열고 켜세요.",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "이미 켜져 있나요? 헤드셋에서 빠른 제어, 톱니바퀴, 개발자를 열고 'MTP Notification'을 켜세요. 그래도 안 되면 헤드셋을 다시 시작하고 다시 연결하세요.",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "이미 켜져 있나요? 이 Mac에서 케이블에 연결된 헤드셋이 보이지 않아요. 충전만 되는 케이블도 있으니 다른 것을 써 보세요. 그래도 안 되면 헤드셋을 다시 시작하고 다시 연결하세요."
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "이미 켜져 있나요? 이 Mac에서 케이블에 연결된 헤드셋이 보이지 않아요. 충전만 되는 케이블도 있으니 다른 것을 써 보세요. 그래도 안 되면 헤드셋을 다시 시작하고 다시 연결하세요.",
+  "Connected. Getting ready": "연결되었습니다. 준비하는 중",
+  "Starting Steam": "Steam 시작 중",
+  "VRChat is loading": "VRChat 불러오는 중",
+  "VRChat is busy. It goes on in a moment": "VRChat이 작업 중입니다. 잠시 후 계속됩니다",
+  "VRChat has ended": "VRChat이 종료되었습니다",
+  "VRChat could not start": "VRChat을 시작하지 못했습니다"
 }

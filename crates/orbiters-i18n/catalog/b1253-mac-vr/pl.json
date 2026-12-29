@@ -93,5 +93,11 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "W aplikacji Meta Horizon na telefonie stuknij ikonę gogli, a potem swoje gogle u góry.",
   "Open Headset Settings, then Developer Mode, and turn it on.": "Otwórz ustawienia gogli, potem tryb programisty, i włącz go.",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "Jest już włączony? W goglach otwórz szybkie sterowanie, koło zębate, Programista, i włącz „MTP Notification”. Nadal nic: uruchom gogle ponownie i podłącz je jeszcze raz.",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "Jest już włączony? Ten Mac nie widzi gogli na kablu: spróbuj innego, bo niektóre tylko ładują. Nadal nic: uruchom gogle ponownie i podłącz je jeszcze raz."
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "Jest już włączony? Ten Mac nie widzi gogli na kablu: spróbuj innego, bo niektóre tylko ładują. Nadal nic: uruchom gogle ponownie i podłącz je jeszcze raz.",
+  "Connected. Getting ready": "Połączono. Trwa przygotowanie",
+  "Starting Steam": "Uruchamianie Steam",
+  "VRChat is loading": "VRChat się wczytuje",
+  "VRChat is busy. It goes on in a moment": "VRChat jest zajęty. Zaraz ruszy dalej",
+  "VRChat has ended": "VRChat zakończył działanie",
+  "VRChat could not start": "Nie udało się uruchomić VRChat"
 }

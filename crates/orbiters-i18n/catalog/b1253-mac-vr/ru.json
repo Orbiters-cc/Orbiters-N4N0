@@ -93,5 +93,11 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "В приложении Meta Horizon на телефоне нажми значок шлема, затем свой шлем вверху.",
   "Open Headset Settings, then Developer Mode, and turn it on.": "Открой настройки шлема, затем режим разработчика, и включи его.",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "Он уже включён? В шлеме открой быстрое управление, шестерёнку, «Разработчик» и включи «MTP Notification». Всё ещё ничего: перезапусти шлем и подключи его снова.",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "Он уже включён? Этот Mac не видит шлема на кабеле: попробуй другой, ведь некоторые только заряжают. Всё ещё ничего: перезапусти шлем и подключи его снова."
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "Он уже включён? Этот Mac не видит шлема на кабеле: попробуй другой, ведь некоторые только заряжают. Всё ещё ничего: перезапусти шлем и подключи его снова.",
+  "Connected. Getting ready": "Подключено. Идёт подготовка",
+  "Starting Steam": "Запускается Steam",
+  "VRChat is loading": "VRChat загружается",
+  "VRChat is busy. It goes on in a moment": "VRChat занят. Сейчас всё продолжится",
+  "VRChat has ended": "VRChat завершён",
+  "VRChat could not start": "Не удалось запустить VRChat"
 }

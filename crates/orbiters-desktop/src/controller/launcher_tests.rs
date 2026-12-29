@@ -2397,6 +2397,35 @@ fn a_headset_is_paired_over_wifi_and_a_start_keeps_the_way_that_was_chosen() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// An engine that shows words in the headset is given the person's with the start, from the file it is told, each reason in words and none a bare code; one that does not
+/// name them is asked as before (the whole line in `play_in_vr_goes_through_the_engine_s_headset_and_a_desktop_start_after_it_is_whole`).
+#[test]
+#[cfg(target_os = "macos")]
+fn the_headset_has_the_persons_words_from_the_first_second() {
+    let (root, machine, c) = with_a_headset("vr-words", true);
+    std::fs::write(root.join("options"), r#","play_options":["--no-saved-arguments","--vr","--vr-link"],"vr_features":["words"]"#).unwrap();
+    *machine.host_options.lock().unwrap() = None;
+    *machine.vr_link.lock().unwrap() = orbiters_core::mac_vr::Link::Wifi;
+    orbiters_i18n::in_language(orbiters_i18n::Language::Fr, || {
+        machine.start_for(&["-screen-fullscreen".to_string()], &Errand::plain(LaunchMode::Vr, Some(0)), None).unwrap();
+    });
+    eventually(|| machine.play.newest().is_some_and(|l| l.running));
+    let file = root.join("headset-words.json");
+    let asked = std::fs::read_to_string(root.join("asked")).unwrap();
+    assert!(asked.contains(&format!(" --vr --vr-link wifi --vr-words {} -- ", file.display())), "{asked}");
+    let words: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!((words["title"].as_str(), words["loading"].as_str()), (Some("VRChat"), Some("VRChat charge")));
+    assert!(words["updating"].as_str().unwrap().contains("{percent}"), "the program puts the share in");
+    for (code, why) in words["failed_reasons"].as_object().unwrap() {
+        assert!(why.as_str().is_some_and(|why| why.contains(' ') && why != code), "{code}: {why}");
+    }
+    assert!(!words["failed_reasons"]["vr_no_connection"].as_str().unwrap().contains("câble"), "over Wi-Fi there is none");
+    std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
+    eventually(|| machine.play.attached().is_none());
+    drop(c);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The setup's jobs: how far, how it failed in the person's words, and what is there read again before the job is over.
 #[test]
 #[cfg(target_os = "macos")]

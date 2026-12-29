@@ -99,7 +99,10 @@ fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Op
     if let Some(home) = home {
         let top = ((vr::sheet_place(Zone::Takeover).rect.top() - vr::sheet_place(Zone::SheetBack).rect.top()) * K).round() as u32;
         let (back_pixels, _) = sharp_picture(&back, facts, None, K);
-        pixels = vr::compose_sheet(&back_pixels, px, home, page_px(), top);
+        // (Its corners are cut as every page's are.)
+        let (mut home, size) = (home.to_vec(), page_px());
+        panels::cut_page_corners(&mut home, size, [0, 0, size[0], size[1]]);
+        pixels = vr::compose_sheet(&back_pixels, px, &home, size, top);
     }
     let (width, at) = (room.size[0], ((back.rect.min - room.from) * K).to_pos2().round());
     blit(&mut room.image, width, &pixels, px, at);

@@ -38,7 +38,7 @@ fn fired(alpha: f32) -> f32 {
   if (u.fit.w <= 0.0) {
     return 0.0;
   }
-  return clamp(select(alpha, fract(alpha * 16.0) * 1.06 - 0.03, u.fit.z > 1.5), 0.0, 1.0);
+  return clamp(select(alpha, (fract(alpha * 16.0) - 0.1) * 1.25, u.fit.z > 1.5), 0.0, 1.0);
 }
 
 // The background's own opacity, or the fireworks'.

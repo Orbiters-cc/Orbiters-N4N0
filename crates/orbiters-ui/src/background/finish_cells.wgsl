@@ -127,6 +127,7 @@ fn fs_characters(in: Full) -> @location(0) vec4f {
   }
   // (Strokes cover a third of their cell at most: the ink is what is seen brightened for it, never past the brightest.)
   let ink = cell.mean / most * top * mix(0.55, 1.0, smoothstep(0.0, 0.55, t));
-  // Which character it is, and between two of them how much of it is fireworks.
-  return vec4f(ink, (index + select(0.5, clamp(cell.fire, 0.03, 0.97), u.cell.w > 0.5)) / 16.0);
+  // Which character it is, and between two of them how much of it is fireworks: away from both ends, or the picture's 256 steps would tip it
+  // over to the next.
+  return vec4f(ink, (index + select(0.5, mix(0.06, 0.94, clamp(cell.fire, 0.0, 1.0)), u.cell.w > 0.5)) / 16.0);
 }

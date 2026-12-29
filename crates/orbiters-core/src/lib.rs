@@ -121,6 +121,7 @@ pub mod vrchat_pipe;
 pub mod vrchat_source;
 pub mod vrchat_start;
 pub mod vrchat_store;
+pub mod vrchat_through;
 pub mod world_feedback;
 
 use crate::locks::*;

@@ -277,6 +277,8 @@ pub struct Line {
     blind: f32,
     /// How often that has been.
     pub hops: u32,
+    /// How often its trackers were all somewhere else at once: what was seen of them before is in a space that is gone.
+    pub leaps: u32,
 }
 
 /// One tracker of the system, in its own space.
@@ -314,7 +316,21 @@ impl Line {
             before: vec![],
             blind: 0.0,
             hops: 0,
+            leaps: 0,
         }
+    }
+
+    /// Lined up before, and so still as far as is seen: it goes on from there, and movement puts right what is off.
+    pub fn known(system: u64, space: Space) -> Self {
+        Self { now: space, goal: space, told: Told::Swaying, sure: 0.6, settled: true, ..Self::new(system) }
+    }
+
+    pub fn space(&self) -> Space {
+        self.goal
+    }
+    /// Told by how they move.
+    pub fn sure(&self) -> bool {
+        !self.same && self.told > Told::Standing
     }
 
     /// It is the headset's own system: there is nothing to line up.
@@ -362,7 +378,7 @@ impl Line {
         // All of them somewhere else at once: the space was moved under them (a line-up was applied, a room set up anew).
         let leapt = all.iter().filter_map(|o| self.before.iter().find(|b| b.0 == o.id).map(|b| b.1.distance(o.pose.at))).fold(f32::INFINITY, f32::min);
         if !self.home && leapt.is_finite() && leapt > 0.25 + 8.0 * dt {
-            *self = Self { now: self.now, ..Self::new(self.system) };
+            *self = Self { now: self.now, hops: self.hops, leaps: self.leaps + 1, ..Self::new(self.system) };
         }
         self.before = all.iter().map(|o| (o.id, o.pose.at)).collect();
         for o in all {

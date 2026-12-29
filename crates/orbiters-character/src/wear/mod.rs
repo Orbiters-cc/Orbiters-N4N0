@@ -21,6 +21,7 @@ use crate::skeleton::Skeleton;
 use body::{Body, Joints};
 pub use face::FaceTold;
 use glam::{Mat4, Quat, Vec3, Vec4};
+use serde::{Deserialize, Serialize};
 use solve::{ArmMemory, Limb};
 use stand::Stand;
 use std::sync::Arc;
@@ -57,7 +58,7 @@ impl Pose {
 }
 
 /// Which part of the body a tracker is on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Role {
     Waist,
     Chest,
@@ -85,6 +86,8 @@ pub enum What {
 pub struct Seen {
     /// Its own for as long as it is there: SteamVR's device index.
     pub id: u32,
+    /// Its own for good (a hash of its serial number): a calibration is known by it again. 0: not known, and then `id` is all there is.
+    pub key: u64,
     pub what: What,
     /// The tracking system it belongs to: the same number for all of one system (a hash of SteamVR's name of it).
     pub system: u64,
@@ -166,17 +169,88 @@ pub struct Tracked {
     pub id: u32,
     /// None: it is not on the body, or not yet known to be.
     pub role: Option<Role>,
+    /// Then why, while the person calibrates.
+    pub why: Option<Why>,
+    /// It is tracked now.
+    pub seen: bool,
     /// Where it is on the person, its system lined up with the headset's. Unity's space.
     pub at: Pose,
     /// Where the avatar has the part of the body it is taken for, in the same space.
     pub part: Option<Vec3>,
 }
 
+/// Why a tracker is on no part of the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Why {
+    /// It is not tracked: off, asleep, or out of sight.
+    Lost,
+    /// It is farther from the person than any part of theirs.
+    Far,
+    /// No part of a body is there.
+    Nowhere,
+    /// Another tracker is on the part that is there.
+    Taken,
+    /// Its tracking system is not lined up with the headset's yet.
+    Apart,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Calibration {
     pub known: Known,
-    /// Those that are tracked now.
+    /// All there are, those that are not tracked now where they were last.
     pub trackers: Vec<Tracked>,
+    /// And those SteamVR has that were not tracked yet: nobody knows where.
+    pub away: usize,
+    /// The trackers sit elsewhere than when they were calibrated, so that was let go of: how often that has been.
+    pub ended: u32,
+}
+
+/// A calibration by the person, to take up again: by the same avatar or another, today or later ([`Wearer::kept`], [`Wearer::recall`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    /// How high the person's eyes were taken to be, metres.
+    pub eyes: f32,
+    pub trackers: Vec<KeptTracker>,
+    /// The tracking systems that are not the headset's, and how each was turned and shifted against it.
+    pub spaces: Vec<(u64, f32, Vec3)>,
+}
+
+/// One tracker as it was then, and the person round it. Only how the two were to each other counts, not where in the room.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptTracker {
+    pub key: u64,
+    pub role: Role,
+    at: (Vec3, Quat),
+    view: (Vec3, Quat),
+    yaw: f32,
+    elbows: [Vec3; 2],
+}
+
+impl Kept {
+    /// How many of these trackers it knows.
+    pub fn knows(&self, keys: &[u64]) -> usize {
+        self.trackers.iter().filter(|t| keys.contains(&t.key)).count()
+    }
+}
+
+/// Whether a tracked point is taken for a part of the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    Yes,
+    No,
+    /// It is where it was last seen.
+    Lost,
+}
+
+/// A tracked point of the person's. Unity's space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub at: Vec3,
+    /// Where the avatar has the part it is for.
+    pub part: Option<Vec3>,
+    pub how: Taken,
+    /// The headset: nobody sees their own but in a mirror.
+    pub head: bool,
 }
 
 /// The avatar on the person.
@@ -389,6 +463,7 @@ impl Wearer {
         self.write(dt);
         self.begun = true;
         self.calibration.known = self.worn.known();
+        (self.calibration.ended, self.calibration.away) = (self.worn.ended, self.worn.away());
         self.worn.list(&mut self.calibration.trackers);
         for t in &mut self.calibration.trackers {
             t.part = t.role.map(|r| self.joints.at[self.body.part(r)]);
@@ -467,6 +542,30 @@ impl Wearer {
     /// Back to what was there before.
     pub fn cancel_calibrating(&mut self) {
         self.worn.cancel();
+    }
+
+    /// The person's calibration, to be taken up again later; none while there is none.
+    pub fn kept(&self) -> Option<Kept> {
+        self.worn.kept()
+    }
+    /// Those of before, the likeliest first: the one that knows most of the trackers that are there is taken up as soon as one of them is, and holds
+    /// until the person calibrates again, or the trackers turn out to sit elsewhere.
+    pub fn recall(&mut self, kept: Vec<Kept>) {
+        self.worn.recall(kept);
+    }
+
+    /// What is tracked, to be shown as the person calibrates: each point, and the place on the avatar it is for.
+    pub fn points(&self, out: &mut Vec<Point>) {
+        out.clear();
+        out.push(Point { at: self.view.at, part: None, how: Taken::Yes, head: true });
+        for (k, (hand, there)) in self.hands.iter().enumerate().filter(|(_, h)| h.0 != Pose::HERE) {
+            let how = if *there >= 1.0 { Taken::Yes } else { Taken::Lost };
+            out.push(Point { at: hand.at, part: Some(self.joints.at[body::arm(k) + 3]).filter(|_| *there >= 1.0), how, head: false });
+        }
+        out.extend(self.calibration.trackers.iter().map(|t| {
+            let how = if !t.seen { Taken::Lost } else if t.role.is_some() { Taken::Yes } else { Taken::No };
+            Point { at: t.at.at, part: t.part.filter(|_| t.seen), how, head: false }
+        }));
     }
 }
 

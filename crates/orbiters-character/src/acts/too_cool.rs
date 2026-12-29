@@ -8,7 +8,17 @@ const TOUCH: f32 = 1.78;
 const ANKLES: f32 = 2.12;
 const ARMS: f32 = 2.62;
 
-pub const ACT: Act = Act { id: "too-cool", intro_len: 4.9, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: 5.9, x: 0.0, low: 0.75, high: 2.1 }, intro, idle };
+pub const ACT: Act = Act {
+    id: "too-cool",
+    intro_len: 4.9,
+    idle_len: IDLE,
+    echo: 0.0,
+    crossfade: 0.8,
+    brings: Brings::Nothing,
+    still: Still { at: 5.9, x: 0.0, low: 0.75, high: 2.1 },
+    intro,
+    idle,
+};
 
 fn mark() -> Root {
     Root::at(vec3(0.03, 0.0, 0.0), 14.0)
@@ -62,15 +72,15 @@ fn crossed(ctx: &Ctx, hold: f32) -> [Hand; 2] {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
-    let gait = Gait { step: 0.56, width: 0.5, arms: 15.0, ..Gait::SWAGGER };
-    const STEPS: u32 = 4;
-    let start = TOUCH - 0.02 - 4.0 * gait.step;
+    let gait = Gait { step: 0.58, arms: 15.0, ..Gait::SWAGGER };
+    const STEPS: u32 = 5;
+    let start = TOUCH - 0.02 - 5.0 * gait.step;
     let path = |t: f32| {
-        let k = travel(t, start, walk_end(start, STEPS, &gait), 0.6, 0.6);
-        let from = vec3(-0.75, 0.0, -1.9);
+        let k = along(t, start, STEPS, &gait);
+        let from = vec3(-1.05, 0.0, -2.64);
         Root {
             pos: from.lerp(mark().pos, k) + vec3(0.16, 0.0, 0.0) * (k * std::f32::consts::PI).sin(),
-            yaw: track(t, &[(0.3, 38.0, Ease::Hold), (1.5, 14.0, Ease::InOut)]),
+            yaw: track(t, &[(0.55, 26.0, Ease::Hold), (1.55, 14.0, Ease::InOut)]),
             ..Root::default()
         }
     };

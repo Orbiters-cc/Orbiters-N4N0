@@ -265,6 +265,11 @@ fn stand(setup: &mut Setup, data: &LauncherState, launch: &LaunchSettings, makin
         }
         setup.wait = None;
     }
+    // A newer engine is on its way: what it can do decides the steps.
+    if vr.engine.is_some() && vr.pairing.is_none() && vr.job.is_none() {
+        (setup.looks, setup.since) = (vr.looks, Instant::now());
+        return At::Look;
+    }
     // (Whether Wi-Fi is a choice hangs on the invitation, read once in a run.)
     if (vr.looks <= setup.looks || (vr.knows_wifi && !vr.invitation_known)) && setup.since.elapsed() < ANSWER_WITHIN {
         return At::Look;
@@ -558,7 +563,10 @@ fn show(ui: &Ui, setup: &mut Setup, data: &LauncherState, at: At, asked: &mut Op
         Part::Body => {
             match at {
                 At::Close => para(ui, tr("VRChat runs without the headset now, and only one VRChat can run at a time. Close it, and it starts in your headset by itself."), 13.0, theme::fg_2()),
-                At::Look => waiting(ui, tr("Looking for your headset…")),
+                At::Look => match vr.engine {
+                    Some(percent) => waiting(ui, &tr!("Downloading what VR needs: {percent} %", percent = percent)),
+                    None => waiting(ui, tr("Looking for your headset…")),
+                },
                 At::Choose => choose(ui, vr, asked),
                 // (Said before the steps: nobody goes through them to find it out in the headset.)
                 At::Step(_) | At::Again if setup.link == Link::Wifi => {

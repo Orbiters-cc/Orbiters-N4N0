@@ -1278,8 +1278,17 @@ fn the_guide_over_wifi_asks_first_pairs_and_starts() {
     data.invites.clear();
     (data.vr.offered, data.vr.knows_wifi, data.game) = (true, true, Game::NotRunning);
     h.state.launcher_mut().set_data(Arc::new(data.clone()));
+    // A newer engine on its way: the button says so, and the guide waits for it.
+    data.vr.engine = Some(43);
+    h.state.launcher_mut().set_data(Arc::new(data.clone()));
     h.settle();
+    assert!(h.texts().contains("Downloading what VR needs: 43 %"), "{}", h.texts());
     click(&mut h, "Play in VR");
+    data.vr.looks += 1;
+    h.state.launcher_mut().set_data(Arc::new(data.clone()));
+    h.settle();
+    assert!(!h.texts().contains("Looking for your headset…"), "{}", h.texts());
+    data.vr.engine = None;
     let says = |h: &mut Harness, data: &LauncherState, words: &str| {
         h.state.launcher_mut().set_data(Arc::new(data.clone()));
         h.settle();

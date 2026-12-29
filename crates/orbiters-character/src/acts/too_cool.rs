@@ -1,7 +1,9 @@
 //! Comes out from behind the cards looking elsewhere, finds their edge with a shoulder, crosses ankles and arms, and
 //! only then lets its eyes come to you. It chews gum all the while, and blows the biggest bubble there ever was: a click bursts it.
 use super::kit::*;
+use crate::thing::{Material, Mesh, MeshProp};
 use std::f32::consts::TAU;
+use std::sync::OnceLock;
 
 const IDLE: f32 = 16.0;
 /// The shoulder meets the card; the ankles cross; the arms cross.
@@ -117,46 +119,89 @@ fn bang(f: &mut Frame, ctx: &Ctx, x: f32, r: f32) {
         return;
     }
     let l = Anchor::On(Part::Head, lips(ctx) + vec3(0.0, 0.0, 0.8 * r));
-    let ring = span(x, 0.0, 0.24);
+    // A thin line of a ring that is gone before one has seen it.
+    let ring = span(x, 0.0, 0.13);
     if ring < 1.0 {
-        f.fx.push(Fx::Sprite(Sprite { dot: Dot::Ring, ..soft(l, 2.0 * r + 0.10 * Ease::Out.at(ring), PINK.extend(0.6 * (1.0 - ring))) }));
+        let wide = 2.0 * r * (1.0 + 0.40 * Ease::Out.at(ring));
+        let line = Prop { bend: 0.05, opacity: 0.75 * (1.0 - ring), ..part(Solid::Torus, lips(ctx) + vec3(0.0, 0.0, 0.8 * r), vec3(wide, 0.35 * wide, wide), PINK) };
+        f.props.push(line.turned(0.0, 90.0, 0.0).worn(Part::Head));
     }
     let c = PINK.extend(0.95);
     f.fx.push(Fx::Emit(Emitter { now: x, at: l, born: Born::Sphere(0.6 * r), start: 0.0, count: 14, life: [0.3, 0.55], burst: [0.5, 1.1], pull: vec3(0.0, -2.0, 0.0), drag: 2.2, size: [0.026, 0.020, 0.008], color: [c, c, c * vec4(1.0, 1.0, 1.0, 0.0)], add: 0.0, dot: Dot::Soft, stretch: 0.03, seed: 4, ..Emitter::default() }));
 }
-/// All over its nose: `k` how much is still there, `drawn` how far it is pulled out toward the hand.
+/// Rings of the skin from its middle out, corners in each, and how many of the rings are drawn out into the string.
+const RINGS: usize = 24;
+const ROUND: usize = 72;
+const STRING: usize = 12;
+/// How large and how thick the skin is round its middle: thin, with runs, folds and a hem that is nowhere the same.
+fn skin(ring: usize, a: f32) -> Vec3 {
+    let (s, c) = a.sin_cos();
+    let x = ring as f32 / RINGS as f32;
+    // Wider than high, and it wants to go down: two runs, one longer than the other.
+    let run = |at: f32, wide: f32| (-((a - at) / wide).powi(2)).exp();
+    let most = (0.058 * s).hypot(if c > 0.0 { 0.040 * c } else { 0.043 * c });
+    let uneven = 1.0 + 0.10 * (3.0 * a + 0.6).sin() + 0.075 * (5.0 * a - 1.1).sin() + 0.05 * (9.0 * a + 2.0).sin() + 0.42 * run(3.50, 0.13) + 0.24 * run(2.72, 0.10) + 0.22 * run(5.15, 0.13) + 0.20 * run(1.05, 0.11);
+    // (The last ring is the hem, turned in behind it.)
+    let last = ring == RINGS;
+    let r = most * uneven * if last { 0.955 } else { x * (RINGS as f32 / (RINGS - 1) as f32) };
+    let (px, py) = (s * r, c * r);
+    // Over the tip of a nose and what is round it.
+    let lies = -(2.0 * px * px + 2600.0 * px.powi(4)) - if py > 0.0 { 6.0 * py * py } else { 3.0 * py * py + 1500.0 * py.powi(4) };
+    let folds = 0.0016 * ((70.0 * px + 95.0 * py).sin() + (130.0 * px - 60.0 * py + 1.3).sin()) + 0.0022 * (7.0 * a + 40.0 * r).sin() * x;
+    let hem = 0.0030 * (-((x - 0.90) / 0.05).powi(2)).exp();
+    vec3(px, py, lies + folds + hem - if last { 0.016 } else { 0.0 })
+}
+/// All over its nose and mouth: `k` how much is still there, `drawn` how far it is pulled out toward the hand.
 fn on_nose(f: &mut Frame, ctx: &Ctx, k: f32, drawn: f32) {
     if k <= 0.01 {
         return;
     }
-    // A splat over the tip, thicker below, where it wants to go.
-    let n = ctx.nose() + vec3(0.0, 0.010, 0.13 * ctx.body.head_front);
-    const SPLAT: [(Vec3, Vec3); 8] = [
-        (vec3(0.0, 0.002, 0.000), vec3(0.074, 0.054, 0.034)),
-        (vec3(0.034, 0.013, -0.012), vec3(0.046, 0.034, 0.030)),
-        (vec3(-0.037, 0.008, -0.013), vec3(0.050, 0.030, 0.030)),
-        (vec3(0.027, -0.022, -0.006), vec3(0.044, 0.040, 0.032)),
-        (vec3(-0.022, -0.026, -0.005), vec3(0.040, 0.046, 0.032)),
-        (vec3(0.004, -0.038, -0.004), vec3(0.032, 0.040, 0.026)),
-        (vec3(0.012, 0.030, -0.010), vec3(0.036, 0.024, 0.024)),
-        (vec3(-0.016, 0.027, -0.010), vec3(0.028, 0.030, 0.024)),
-    ];
-    for (at, s) in SPLAT {
-        f.props.push(part(Solid::Sphere, n + at * vec3(0.85, 0.85, 1.6) * (0.4 + 0.6 * k), s * (0.25 + 0.75 * k), PINK).metal(0.0, 0.22).worn(Part::Head));
-    }
-    if drawn > 0.0 {
-        // One string of it, thinnest in the middle, that sags.
-        let to = PULLED * drawn;
-        const N: usize = 18;
-        // (Let go of at the nose it goes to the fingers.)
-        for i in 0..=N {
-            let x = 1.0 - k * (1.0 - i as f32 / N as f32);
-            let at = n + to * x - Vec3::Y * 0.07 * drawn * x * (1.0 - x);
-            let r = 0.030 - (0.010 + 0.006 * drawn) * (x * 0.5 * TAU).sin();
-            f.props.push(part(Solid::Sphere, at, Vec3::splat(r), PINK).metal(0.0, 0.22).worn(Part::Head));
+    static M: OnceLock<Mesh> = OnceLock::new();
+    let mut m = M
+        .get_or_init(|| {
+            let mut m = Mesh::default();
+            for ring in 0..=RINGS {
+                for i in 0..ROUND {
+                    let p = skin(ring, i as f32 / ROUND as f32 * TAU);
+                    m.positions.push(p);
+                    // Paler where it is stretched thin.
+                    let thin = 0.5 + 0.5 * (90.0 * p.x + 0.7).sin() * (75.0 * p.y - 0.4).cos();
+                    m.colors.push((PINK * (0.86 + 0.20 * thin)).extend(1.0));
+                    if ring < RINGS {
+                        let (a, b) = ((ring * ROUND + i) as u32, (ring * ROUND + (i + 1) % ROUND) as u32);
+                        m.indices.extend([a, b, a + ROUND as u32, b, b + ROUND as u32, a + ROUND as u32]);
+                    }
+                }
+            }
+            m.materials.push(Material { rough: 0.34, ..Material::default() });
+            m
+        })
+        .clone();
+    // Its middle is drawn out to a string that gets thin; let go of at the nose, all of it goes to the fingers.
+    let to = PULLED * drawn;
+    let side = Vec3::Y.cross(PULLED).normalize();
+    let up = PULLED.cross(side).normalize();
+    let out = smooth(drawn / 0.25);
+    let grown = 0.35 + 0.65 * k;
+    for (n, p) in m.positions.iter_mut().enumerate() {
+        let (ring, a) = (n / ROUND, (n % ROUND) as f32 / ROUND as f32 * TAU);
+        *p = vec3(p.x * grown, p.y * grown, p.z * grown * grown + 0.006 * (1.0 - k));
+        if ring <= STRING && out > 0.0 {
+            let x: f32 = 1.0 - ring as f32 / STRING as f32;
+            let r: f32 = (0.0050 + 0.0075 * (1.0 - x).powi(3) * k + 0.0065 * smooth((x - 0.70) / 0.2)) * (1.0 - smooth((x - 0.90) / 0.10)).sqrt();
+            let round = side * a.sin() + up * a.cos();
+            // (Its end is between the fingers.)
+            let string = (to + vec3(0.022, -0.006, 0.004) * out) * x - Vec3::Y * 0.05 * drawn * x * (1.0 - x) + round * r;
+            let w = out * smooth((1.0 - ring as f32 / STRING as f32) / 0.35);
+            *p = p.lerp(string, w);
         }
+        *p += to * (1.0 - k) * if ring <= STRING { ring as f32 / STRING as f32 } else { 1.0 };
     }
+    let at = ctx.nose() + vec3(0.0, -0.009, ON_IT);
+    f.meshes.push(MeshProp::new(&m.new(), at, Quat::IDENTITY).worn(Part::Head).keyed(81));
 }
+/// How far before the tip of its nose the skin is.
+const ON_IT: f32 = 0.030;
 /// The gum on its face from the bang on, `x` seconds ago, till it is off at `off`.
 fn stuck(f: &mut Frame, ctx: &Ctx, x: f32, off: f32) {
     if x >= 0.0 && x < off + 0.4 {

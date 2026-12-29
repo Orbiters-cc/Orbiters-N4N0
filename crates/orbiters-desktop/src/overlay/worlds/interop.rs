@@ -47,6 +47,13 @@ pub struct Face {
     pub width: u32,
 }
 
+#[cfg(test)]
+impl Face {
+    pub(in crate::overlay) fn handle(&self) -> Option<usize> {
+        self.shared
+    }
+}
+
 /// The render thread's side: where the faces' textures are made.
 pub struct RenderSide {
     d3d12: ID3D12Device,

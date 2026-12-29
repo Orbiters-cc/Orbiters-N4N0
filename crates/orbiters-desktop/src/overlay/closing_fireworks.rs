@@ -54,8 +54,8 @@ pub struct Sent {
 #[derive(Default)]
 struct Ask {
     headset: Option<Headset>,
-    /// A menu closed: which closing it is, and what it was made of.
-    close: Option<(u32, Vec<Sent>)>,
+    /// A menu closed: which closing it is, what it was made of, and the one firework it is to have, if not the next in turn.
+    close: Option<(u32, Vec<Sent>, Option<usize>)>,
     /// A menu is up again: what plays ends.
     stop: bool,
 }
@@ -132,13 +132,13 @@ impl Fireworks {
         self.thread.as_ref().is_none_or(|t| t.is_finished())
     }
 
-    /// A menu made of `parts` closes. `held`: their textures.
-    pub fn close(&mut self, parts: Vec<Sent>, held: Vec<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>) {
+    /// A menu made of `parts` closes. `held`: their textures. `only`: with this firework, not the next in turn.
+    pub fn close(&mut self, parts: Vec<Sent>, only: Option<usize>, held: Vec<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>) {
         self.closing += 1;
         self.held = held;
         {
             let mut ask = self.shared.ask.locked();
-            (ask.close, ask.stop) = (Some((self.closing, parts)), false);
+            (ask.close, ask.stop) = (Some((self.closing, parts, only)), false);
         }
         self.shared.bell.notify_one();
     }
@@ -196,11 +196,8 @@ struct Running {
     device: wgpu::Device,
     queue: wgpu::Queue,
     engine: Engine,
-    /// By their place among [`shown::closings`]: those made so far.
-    shows: Vec<Option<Show>>,
-    /// The one played last, and the one a menu closes with next.
-    last: Option<usize>,
-    next: Option<usize>,
+    /// By their place among [`shown::closings`]: those made so far, or refused by the graphics card.
+    shows: Vec<Option<Option<Show>>>,
     render: RenderSide,
     overlay_side: OverlaySide,
     board: Board,
@@ -226,31 +223,31 @@ fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
     let began = Instant::now();
     let Start { overlays, poses, luid, key, order } = s;
     let link = Link { overlays, poses };
-    let (adapter, device, queue) = render::device(luid)?;
-    let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
-    let engine = Engine::new(&device, &queue, &[(FORMAT, 1)]);
-    let (render, overlay_side) = (RenderSide::new(&device)?, OverlaySide::new(luid)?);
-    let board = link.overlays.with(|o| Board::new(o, &format!("{key}.new-year"), "Orbiters", order)).ok_or_else(|| fault(GONE, None, GONE))??; // i18n: not shown (an overlay's name in SteamVR)
-    let shows = shown::closings().iter().map(|_| None).collect();
-    let mut it = Running {
-        device,
-        queue,
-        engine,
-        shows,
-        last: None,
-        next: None,
-        render,
-        overlay_side,
-        board,
-        targets: Targets::default(),
-        sheet: None,
-        thrift: Thrift::default(),
-        ready: 0.004,
-        poses: Box::new([vr::Pose::default(); vr::MAX_DEVICES]),
-    };
+    let mut it = Running::new(&link, luid, &key, order)?;
     let ended = it.go(&link, shared, began);
     it.end(&link);
     ended
+}
+
+/// The closing that is next in turn: they come one after another in the order of [`shown::closings`], whichever menu closes, and go on where
+/// they stood when the app starts again.
+static TURN: Mutex<Option<usize>> = Mutex::new(None);
+
+fn turn_file() -> std::path::PathBuf {
+    orbiters_core::paths::cache_dir().join("new-year-turn")
+}
+
+fn turn() -> usize {
+    let of = shown::closings().len().max(1);
+    *TURN.locked().get_or_insert_with(|| std::fs::read_to_string(turn_file()).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)) % of
+}
+
+/// Closing `k` was seen: the one after it is next.
+fn had(k: usize) {
+    let next = (k + 1) % shown::closings().len().max(1);
+    *TURN.locked() = Some(next);
+    // (Lost, they begin again with the first.)
+    let _ = orbiters_core::paths::write_cache_file(&turn_file(), next.to_string().as_bytes());
 }
 
 fn chance() -> u32 {
@@ -258,67 +255,86 @@ fn chance() -> u32 {
 }
 
 impl Running {
+    fn new(s: &Link, luid: Option<u64>, key: &str, order: u32) -> anyhow::Result<Self> {
+        let (adapter, device, queue) = render::device(luid)?;
+        let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
+        let engine = Engine::new(&device, &queue, &[(FORMAT, 1)]);
+        let (render, overlay_side) = (RenderSide::new(&device)?, OverlaySide::new(luid)?);
+        let board = s.overlays.with(|o| Board::new(o, &format!("{key}.new-year"), "Orbiters", order)).ok_or_else(|| fault(GONE, None, GONE))??; // i18n: not shown (an overlay's name in SteamVR)
+        let shows = shown::closings().iter().map(|_| None).collect();
+        Ok(Self {
+            device,
+            queue,
+            engine,
+            shows,
+            render,
+            overlay_side,
+            board,
+            targets: Targets::default(),
+            sheet: None,
+            thrift: Thrift::default(),
+            ready: 0.004,
+            poses: Box::new([vr::Pose::default(); vr::MAX_DEVICES]),
+        })
+    }
+
     fn go(&mut self, s: &Link, shared: &Shared, began: Instant) -> anyhow::Result<()> {
         let gone = || shared.drop.load(Ordering::Relaxed);
-        let mut first = true;
+        let of = self.shows.len();
         while !gone() {
-            self.prepare()?;
-            shared.told.locked().ready = true;
-            if std::mem::take(&mut first) {
-                log_info!("fireworks in the headset: ready after {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
-            }
-            let (closing, parts, headset) = {
+            let asked = {
                 let mut ask = shared.ask.locked();
-                loop {
-                    if gone() {
-                        return Ok(());
+                match (ask.headset, ask.close.take()) {
+                    (Some(headset), Some(close)) => Some((close, headset)),
+                    (_, close) => {
+                        ask.close = close;
+                        None
                     }
-                    if let (Some(headset), Some((closing, parts))) = (ask.headset, ask.close.take()) {
-                        break (closing, parts, headset);
-                    }
-                    ask = shared.bell.wait_timeout(ask, Duration::from_millis(500)).map(|(a, _)| a).unwrap_or_else(|e| e.into_inner().0);
                 }
             };
-            let played = self.play(s, shared, closing, &parts, &headset);
-            self.hide(s);
-            shared.told.locked().over = closing;
-            played?;
+            if let Some(((closing, parts, only), headset)) = asked {
+                // (One the graphics card refuses, or that is not made yet, is passed over.)
+                let from = only.unwrap_or_else(turn);
+                let k = (0..of).map(|n| (from + n) % of).find(|k| matches!(self.shows[*k], Some(Some(_))));
+                let played = k.map_or(Ok(false), |k| self.play(s, shared, k, closing, &parts, &headset));
+                self.hide(s);
+                shared.told.locked().over = closing;
+                if let (true, None, Some(k)) = (played?, only, k) {
+                    had(k);
+                }
+                continue;
+            }
+            // Those not made yet, the next in turn first: each takes the graphics card some tenths of a second, once.
+            let next = turn();
+            if let Some(k) = (0..of).map(|n| (next + n) % of).find(|k| self.shows[*k].is_none()) {
+                self.make(k);
+                if matches!(self.shows[k], Some(Some(_))) && !std::mem::replace(&mut shared.told.locked().ready, true) {
+                    log_info!("fireworks in the headset: ready after {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
+                }
+                continue;
+            }
+            anyhow::ensure!(self.shows.iter().any(|s| matches!(s, Some(Some(_)))), "none of them can be drawn here"); // i18n: not shown (the log)
+            let ask = shared.ask.locked();
+            if ask.close.is_none() || ask.headset.is_none() {
+                drop(shared.bell.wait_timeout(ask, Duration::from_millis(500)));
+            }
         }
         Ok(())
     }
 
-    /// The firework the next menu closes with: its programs take some tenths of a second to be made, the first time.
-    fn prepare(&mut self) -> anyhow::Result<()> {
-        let all = shown::closings();
-        // (Those the graphics card refuses are passed over.)
-        for _ in 0..all.len() {
-            let k = *self.next.get_or_insert_with(|| shown::another(self.last, all.len(), chance()));
-            if self.shows[k].is_some() {
-                return Ok(());
-            }
-            match self.engine.make(&all[k]) {
-                Ok(show) => {
-                    self.shows[k] = Some(show);
-                    return Ok(());
-                }
-                Err(e) => {
-                    log_warn!("fireworks in the headset: one is left out: {e}", e = e);
-                    (self.last, self.next) = (Some(k), None);
-                }
-            }
-        }
-        anyhow::bail!("none of them can be drawn here") // i18n: not shown (the log)
+    fn make(&mut self, k: usize) {
+        let made = self.engine.make(&shown::closings()[k]);
+        self.shows[k] = Some(made.map_err(|e| log_warn!("fireworks in the headset: one is left out: {e}", e = e)).ok());
     }
 
-    fn play(&mut self, s: &Link, shared: &Shared, closing: u32, parts: &[Sent], headset: &Headset) -> anyhow::Result<()> {
+    /// Firework `k` of what closed. Whether any of it was seen.
+    fn play(&mut self, s: &Link, shared: &Shared, k: usize, closing: u32, parts: &[Sent], headset: &Headset) -> anyhow::Result<bool> {
         let asked = Instant::now();
-        let Some(k) = self.next.take() else { return Ok(()) };
-        self.last = Some(k);
         if !s.poses.poses_at(0.0, &mut self.poses) {
             return Err(fault(GONE, None, GONE));
         }
-        let Some(head) = self.poses.first().filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute) else { return Ok(()) };
-        let Some(menu) = self.menu(parts, &head)? else { return Ok(()) };
+        let Some(head) = self.poses.first().filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute) else { return Ok(false) };
+        let Some(menu) = self.menu(parts, &head)? else { return Ok(false) };
         let secs = shown::closings()[k].secs;
         let timer = HighResTimer::new();
         let (mut since, mut pictures, mut worst): (Option<Instant>, u32, f64) = (None, 0, 0.0);
@@ -360,7 +376,7 @@ impl Running {
             worst * 1000.0,
             self.thrift.fine(),
         ));
-        Ok(())
+        Ok(since.is_some())
     }
 
     /// One picture for both eyes, `t` seconds after the menu closed. False: there was none free to draw into.
@@ -417,7 +433,7 @@ impl Running {
             let view = texture.create_view(&Default::default());
             self.sheet = Some((texture, view));
         }
-        let (Some((sheet, view)), Some(show)) = (self.sheet.as_ref(), self.shows[k].as_ref()) else { return Ok(false) };
+        let (Some((sheet, view)), Some(show)) = (self.sheet.as_ref(), self.shows[k].as_ref().and_then(Option::as_ref)) else { return Ok(false) };
         let mut enc = self.device.create_command_encoder(&Default::default());
         let moment = Moment { ahead: menu.ahead, ..Moment::plain(t, menu.seed, menu.eye) };
         self.engine.draw(&mut enc, show, &mut self.targets, &moment, &menu.tiles, menu.orbs, Some(&menu.picture), &eyes, view, both);
@@ -597,4 +613,150 @@ fn tiles(parts: &[Sent], places: &[Option<[u32; 2]>], size: [u32; 2]) -> (Vec<Ti
     let count = orbs.len();
     orbs.extend(there().map(|(part, place)| tile(part, place, [0.0, 0.0, 1.0, 1.0], 0.0)).take(MAX_TILES - count));
     (orbs, count as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overlay::floating::screen::stand_in::ONE_TEST;
+    use orbiters_openvr::stand_in;
+
+    #[test]
+    fn a_menu_s_parts_find_room_side_by_side() {
+        let sizes = [[300, 100], [400, 200], [0, 5], [500, 50], [2000, 10]];
+        let (places, all) = shelves(&sizes, 800);
+        assert!(places[2].is_none() && places[4].is_none(), "one that is empty, and one too wide");
+        let there: Vec<_> = (0..5).filter_map(|k| places[k].map(|p| (p, sizes[k]))).collect();
+        assert_eq!(there.len(), 3);
+        for (n, (a, s)) in there.iter().enumerate() {
+            assert!((0..2).all(|k| a[k] + s[k] <= all[k] && all[k] <= 800));
+            for (b, t) in &there[n + 1..] {
+                assert!((0..2).any(|k| a[k] + s[k] <= b[k] || b[k] + t[k] <= a[k]), "{a:?} {s:?} over {b:?} {t:?}");
+            }
+        }
+        // Too high for all of them: what fits is there.
+        let (places, all) = shelves(&[[700, 500], [700, 400]], 800);
+        assert_eq!((places, all), (vec![Some([0, 0]), None], [700, 500]));
+    }
+
+    /// One after another and round again, and from there on when the app was started again. (The test process has a cache folder of its own.)
+    #[test]
+    fn they_come_in_turn_over_a_restart_too() {
+        let _alone = alone();
+        let of = shown::closings().len();
+        *TURN.locked() = Some(0);
+        let mut seen = vec![];
+        for n in 0..2 * of + 1 {
+            seen.push(turn());
+            had(turn());
+            if n % 3 == 1 {
+                *TURN.locked() = None; // The app starts again.
+            }
+        }
+        assert_eq!(seen, (0..2 * of + 1).map(|n| n % of).collect::<Vec<_>>());
+        std::fs::write(turn_file(), "gone wrong").unwrap();
+        *TURN.locked() = None;
+        assert_eq!(turn(), 0);
+    }
+
+    fn part(at: Matrix34, pieces: Vec<[f32; 4]>) -> Sent {
+        Sent { handle: 0, px: [400, 200], at, width_m: 0.8, pieces }
+    }
+
+    #[test]
+    fn a_tile_is_where_the_menu_had_it_and_never_too_many() {
+        let at = Matrix34 { m: [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.5], [0.0, 0.0, 1.0, -0.7]] };
+        let (all, orbs) = tiles(&[part(at, vec![[0.0, 0.0, 0.25, 0.5], [0.5, 0.0, 1.0, 1.0]])], &[Some([0, 0])], [400, 400]);
+        assert_eq!((all.len(), orbs), (3, 2), "its tiles, then what they lay on");
+        let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+        assert!(near(&all[0].at, &[0.3, 1.5, -0.7]) && near(&[all[0].wide, all[0].high], &[0.2, 0.2]), "the larger first: {:?}", all[0]);
+        assert!(near(&all[1].at, &[-0.2, 1.6, -0.7]) && near(&all[1].uv, &[0.0, 0.0, 0.25, 0.25]), "{:?}", all[1]);
+        assert!(near(&all[2].uv, &[0.0, 0.0, 1.0, 0.5]) && all[2].round == 0.0);
+        let many = part(at, (0..60).map(|k| [k as f32 / 60.0, 0.0, (k as f32 + 1.0) / 60.0, 1.0]).collect());
+        let (all, orbs) = tiles(&vec![many; 30], &[Some([0, 0]); 30], [400, 400]);
+        assert!(orbs == MAX_ORBS && all.len() == MAX_TILES);
+    }
+
+    #[test]
+    fn a_tile_has_the_colour_of_what_is_there() {
+        assert_eq!(mean([[200u8, 100, 0, 255], [0, 0, 0, 0], [200, 100, 0, 255]].iter().map(|p| &p[..])), [200.0 / 255.0, 100.0 / 255.0, 0.0]);
+        assert_eq!(mean(std::iter::empty()), [0.5; 3]);
+    }
+
+    /// The stand-in of SteamVR is the process's own: one test at a time.
+    struct Alone {
+        was: [Matrix34; 3],
+        _one: std::sync::MutexGuard<'static, ()>,
+    }
+    fn alone() -> Alone {
+        let one = ONE_TEST.locked();
+        Alone { was: *stand_in::controls().poses.locked(), _one: one }
+    }
+    impl Drop for Alone {
+        fn drop(&mut self) {
+            *stand_in::controls().poses.locked() = self.was;
+        }
+    }
+
+    /// With `ORBITERS_NEW_YEAR_PICTURES` naming a folder, what SteamVR has is kept there to look at.
+    fn keep(name: &str, pixels: &[u8], [w, h]: [u32; 2]) {
+        let Some(folder) = std::env::var_os("ORBITERS_NEW_YEAR_PICTURES").map(std::path::PathBuf::from) else { return };
+        let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        image::save_buffer(folder.join(name), &rgb, w, h, image::ExtendedColorType::Rgb8).unwrap();
+    }
+
+    /// The menu's picture is taken over from the device that drew it, and each eye is shown it where it stood; at the end nothing is left, and
+    /// all of it stays within the length an effect may have.
+    #[test]
+    fn each_eye_sees_the_menu_where_it_stood_become_fireworks() {
+        let _alone = alone();
+        let client = vr::Client::connect_stand_in().unwrap();
+        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
+        *stand_in::controls().poses.locked() = [[0.0, 1.6, 0.0], [-0.2, 1.1, -0.35], [0.2, 1.1, -0.35]].map(|[x, y, z]| Matrix34 { m: [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z]] });
+        let Ok(mut it) = Running::new(&link, None, "test.eyes", 12) else { return };
+        // The menu: two tiles of one colour each, on a texture of the kind SteamVR is handed.
+        let (w, h) = (640u32, 320u32);
+        let (texture, _face) = it.render.fresh_of(&it.device, [w, h]).unwrap();
+        let rgba: Vec<u8> = (0..w * h).flat_map(|k| if k % w < w / 2 { [240, 60, 40, 255] } else { [40, 90, 240, 255] }).collect();
+        it.queue.write_texture(texture.as_image_copy(), &rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) }, texture.size());
+        it.queue.submit([]);
+        it.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let Some(handle) = _face.handle() else { return };
+        let at = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, -0.8]] };
+        let sent = Sent { handle, px: [w, h], at, width_m: 0.6, pieces: vec![[0.0, 0.0, 0.48, 1.0], [0.52, 0.0, 1.0, 1.0]] };
+        let head = stand_in::controls().poses.locked()[0];
+        let menu = it.menu(&[sent], &head).unwrap().expect("a menu");
+        assert_eq!((menu.orbs, menu.tiles.len()), (2, 3));
+        let [red, blue] = [0, 1].map(|k| menu.tiles.iter().take(2).find(|t| (t.at[0] > 0.0) == (k == 1)).unwrap().color);
+        assert!(red[0] > 3.0 * red[2] && blue[2] > 3.0 * blue[0], "{red:?} {blue:?}");
+        let headset = super::super::worn::headset(&client, Some(90.0));
+        for k in 0..shown::closings().len() {
+            it.make(k);
+            assert!(matches!(it.shows[k], Some(Some(_))), "{}: the card refuses it", shown::closings()[k].id);
+            let secs = shown::closings()[k].secs;
+            assert!((1.0..=3.0).contains(&secs));
+            for (n, t) in [0.0, 0.35 * secs, 0.7 * secs, secs].into_iter().enumerate() {
+                let until = Instant::now() + Duration::from_secs(5);
+                while !it.picture(&link, k, &menu, t, &headset).unwrap() {
+                    assert!(Instant::now() < until, "no picture was free");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let (pixels, size) = it.board.read(&it.overlay_side).unwrap();
+                keep(&format!("vr-{}-{n}.png", shown::closings()[k].id), &pixels, size);
+                let eye = |e: u32| {
+                    let half = size[0] / 2;
+                    (0..size[1]).flat_map(move |y| (0..half).map(move |x| ((y * size[0] + e * half + x) * 4) as usize)).map(|o| pixels[o..o + 3].iter().map(|v| u64::from(*v)).sum::<u64>()).sum::<u64>() as f64 / f64::from(half * size[1])
+                };
+                let light = [eye(0), eye(1)];
+                if n == 3 {
+                    assert!(light.iter().all(|l| *l < 0.5), "{} at its end: {light:?}", shown::closings()[k].id);
+                } else {
+                    assert!(light.iter().all(|l| *l > 0.05), "{} at {t:.2} s: {light:?}", shown::closings()[k].id);
+                    assert!((light[0] - light[1]).abs() < 0.35 * light[0].max(light[1]) + 0.1, "both eyes see it: {light:?}");
+                }
+            }
+        }
+        it.end(&link);
+        assert!(!stand_in::controls().overlays().iter().any(|(k, up, _)| k.contains("test.eyes") && *up));
+    }
 }

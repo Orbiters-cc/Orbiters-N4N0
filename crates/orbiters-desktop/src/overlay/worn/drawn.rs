@@ -315,6 +315,12 @@ impl Board {
         &self.slots[k].picture
     }
 
+    /// What SteamVR has of it, both eyes' beside one another, and its size.
+    #[cfg(test)]
+    pub(in crate::overlay) fn read(&self, side: &OverlaySide) -> Option<(Vec<u8>, [u32; 2])> {
+        Some((side.read(&self.slots[self.shown?].face).ok()?, [2 * self.size[0], self.size[1]]))
+    }
+
     pub(in crate::overlay) fn destroy(&self, overlay: &vr::Overlay) {
         let _ = overlay.destroy(self.handle);
     }

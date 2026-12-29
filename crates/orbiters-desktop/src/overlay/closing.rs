@@ -40,12 +40,15 @@ pub struct Look {
     pub color: [u8; 3],
     /// New Year's Day: fireworks, whatever the effect.
     pub new_year: bool,
+    /// And of those this one alone, by its place: an owner tries it.
+    pub only: Option<u8>,
 }
 
 impl Look {
     /// What the settings ask for, or the day; none with "None" on any other day, and never with Reduce motion.
     pub fn of(snap: &Snapshot) -> Option<Self> {
-        Self::on(&snap.settings, cfg!(windows) && snap.new_year().on)
+        let day = snap.new_year();
+        Self::on(&snap.settings, cfg!(windows) && day.on).map(|look| Self { only: day.only, ..look })
     }
 
     fn on(settings: &Settings, new_year: bool) -> Option<Self> {
@@ -53,7 +56,7 @@ impl Look {
         if settings.reduce_motion || (orbit.closing == ClosingEffect::None && !new_year) {
             return None;
         }
-        Some(Self { effect: orbit.closing, color: color_of(orbit), new_year })
+        Some(Self { effect: orbit.closing, color: color_of(orbit), new_year, only: None })
     }
 }
 
@@ -280,7 +283,7 @@ impl Closing {
     }
 
     /// The menu made of `parts` closes on New Year's Day. Whether fireworks come of it.
-    fn light(&mut self, presenter: &mut Presenter, parts: &[Part], now: Instant) -> bool {
+    fn light(&mut self, presenter: &mut Presenter, parts: &[Part], look: Look, now: Instant) -> bool {
         use windows::core::Interface;
         let (Some(fireworks), Some(gpu)) = (self.fireworks.as_mut().filter(|f| f.ready()), presenter.gpu.as_ref()) else { return false };
         if !gpu.uncopied() {
@@ -302,7 +305,7 @@ impl Closing {
         if sent.is_empty() {
             return false;
         }
-        fireworks.close(sent, held);
+        fireworks.close(sent, look.only.map(usize::from), held);
         self.lit = Some((now, false));
         true
     }
@@ -371,7 +374,7 @@ impl Closing {
     /// [`Closing::step`] says ([`Now::HideParts`]); else they go now. `unit_m`: a unit of the menu's, in metres.
     pub(super) fn begin(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, parts: &[Part], unit_m: f32, look: Look, now: Instant) -> bool {
         self.end(overlay, presenter);
-        if look.new_year && self.light(presenter, parts, now) {
+        if look.new_year && self.light(presenter, parts, look, now) {
             return true;
         }
         if look.effect == ClosingEffect::None {
@@ -519,5 +522,114 @@ impl Closing {
             self.end(overlay, presenter);
         }
         Now::Same
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_day_has_its_own_whatever_is_chosen_and_reduce_motion_has_none() {
+        let mut s = Settings::default();
+        assert_eq!(s.orbit.closing, ClosingEffect::None);
+        assert_eq!(Look::on(&s, false), None);
+        assert!(Look::on(&s, true).is_some_and(|l| l.new_year));
+        s.orbit.closing = ClosingEffect::Dust;
+        assert!(Look::on(&s, false).is_some_and(|l| !l.new_year && l.effect == ClosingEffect::Dust));
+        // What is chosen is still there, for a menu whose fireworks do not come.
+        assert!(Look::on(&s, true).is_some_and(|l| l.new_year && l.effect == ClosingEffect::Dust));
+        s.reduce_motion = true;
+        assert_eq!((Look::on(&s, false), Look::on(&s, true)), (None, None));
+    }
+
+    #[test]
+    fn a_menu_is_cut_into_its_tiles() {
+        let size = vec2(400.0, 200.0);
+        let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        // A card with its button, a tile half outside, a hair line, and the page itself.
+        let got = pieces([r(200.0, 0.0, 100.0, 100.0), r(210.0, 10.0, 40.0, 30.0), r(360.0, 100.0, 80.0, 100.0), r(0.0, 0.0, 180.0, 2.0), r(0.0, 0.0, 400.0, 200.0)], size);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.contains(&[0.5, 0.0, 0.75, 0.5]) && got.contains(&[0.9, 0.5, 1.0, 1.0]), "{got:?}");
+        // One without tiles of its own is cut, all of it; and one that has no size is none.
+        let got = pieces([], vec2(800.0, 200.0));
+        assert_eq!(got.len(), 4);
+        assert!(got.iter().flatten().all(|v| (0.0..=1.0).contains(v)));
+        assert_eq!(pieces([], vec2(60.0, 60.0)), [[0.0, 0.0, 1.0, 1.0]]);
+        assert!(pieces([], Vec2::ZERO).is_empty());
+    }
+    /// A menu closes on New Year's Day, with the overlay's own textures and SteamVR's stand-in: its own overlay stays until the fireworks' first
+    /// picture is there, goes then, and they are over by themselves; another menu that opens ends them at once, and what is asked for on any
+    /// other day has none of it.
+    #[cfg(windows)]
+    #[test]
+    fn a_menu_becomes_fireworks_that_end_by_themselves_or_with_the_next_menu() {
+        use orbiters_core::locks::*;
+        use orbiters_openvr::stand_in;
+        let _one = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let client = vr::Client::connect_stand_in().unwrap();
+        let overlay = client.overlay().unwrap();
+        let mut presenter = Presenter::new(&client);
+        if !presenter.gpu.as_ref().is_some_and(|g| g.uncopied()) {
+            return; // (No graphics card here.)
+        }
+        let handle = overlay.create("test.new-year.menu", "test").unwrap();
+        let rgba: Vec<u8> = [200u8, 120, 40, 255].repeat(400 * 200);
+        presenter.show(&overlay, handle, &rgba, 400, 200);
+        overlay.show(handle).unwrap();
+        let at = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, -0.8]] };
+        let part = Part { handle, at, width_m: 0.6, alpha: 1.0, on: None, pieces: pieces([], vec2(400.0, 200.0)) };
+        let look = Look { effect: ClosingEffect::None, color: [255; 3], new_year: true, only: None };
+        let up = |key: &str| stand_in::controls().overlays().iter().any(|(k, up, _)| k.starts_with(key) && *up);
+        let mut closing = Closing::new("test.new-year", 12);
+        closing.prepare(&overlay, &mut presenter, &client, look);
+        // (Not ready yet: the menu disappears as ever.)
+        let until = Instant::now() + Duration::from_secs(30);
+        while !closing.fireworks.as_ref().unwrap().ready() {
+            assert!(Instant::now() < until && !closing.fireworks.as_ref().unwrap().ended(), "never ready");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let turn = |closing: &mut Closing, presenter: &mut Presenter| {
+            std::thread::sleep(Duration::from_millis(4));
+            closing.step(&overlay, presenter, Instant::now())
+        };
+        let mut hid = 0;
+        for ends_with_a_menu in [false, true] {
+            // (The next one's programs may still be being made.)
+            while !closing.fireworks.as_ref().unwrap().ready() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+            let began = Instant::now();
+            assert!(closing.begin(&overlay, &mut presenter, &[part.clone()], 0.001, look, began) && closing.playing());
+            while turn(&mut closing, &mut presenter) == Now::Same {
+                assert!(began.elapsed() < Duration::from_secs(1), "the menu's own never went");
+            }
+            hid += 1;
+            assert!(closing.playing() && up("test.new-year.closing.new-year"), "the fireworks took its place after {:?}", began.elapsed());
+            if ends_with_a_menu {
+                closing.end(&overlay, &mut presenter);
+                assert!(!closing.playing());
+                let asked = Instant::now();
+                while up("test.new-year.closing.new-year") {
+                    assert!(asked.elapsed() < Duration::from_millis(500), "they stay under the menu that opened");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            } else {
+                while closing.playing() {
+                    assert_eq!(turn(&mut closing, &mut presenter), Now::Same);
+                    assert!(began.elapsed() < Duration::from_millis(3600), "they never end");
+                }
+                assert!(began.elapsed() > Duration::from_millis(900) && !up("test.new-year.closing.new-year"));
+            }
+        }
+        assert_eq!(hid, 2);
+        // The day is over: the thread goes with the next menu, and nothing comes of one that closes.
+        let other = Look { new_year: false, ..look };
+        closing.prepare(&overlay, &mut presenter, &client, other);
+        assert!(closing.fireworks.is_none());
+        assert!(!closing.begin(&overlay, &mut presenter, &[part], 0.001, other, Instant::now()) && !closing.playing());
+        closing.destroy(&overlay);
+        let _ = overlay.destroy(handle);
     }
 }

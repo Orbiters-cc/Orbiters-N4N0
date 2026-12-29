@@ -4,8 +4,8 @@ use crate::acts::kit::*;
 use std::f32::consts::{PI, TAU};
 use std::sync::{Arc, OnceLock};
 
-const CRUST: Vec3 = vec3(0.46, 0.185, 0.045);
-const GOLD: Vec3 = vec3(0.68, 0.355, 0.105);
+const CRUST: Vec3 = vec3(0.255, 0.078, 0.013);
+const GOLD: Vec3 = vec3(0.50, 0.205, 0.045);
 const CRUMB: Vec3 = vec3(0.90, 0.76, 0.52);
 const FLOUR: Vec3 = vec3(0.92, 0.86, 0.74);
 
@@ -21,6 +21,11 @@ fn rough(a: f32, y: f32, seed: f32) -> f32 {
 }
 /// Rows round the y axis: where a point is and its color, for how far along and round.
 fn turned(rows: usize, round: usize, stuff: Material, at: impl Fn(f32, f32) -> (Vec3, Vec3)) -> Arc<Mesh> {
+    let mut m = rows_of(rows, round, at);
+    m.materials.push(stuff);
+    m.new()
+}
+fn rows_of(rows: usize, round: usize, at: impl Fn(f32, f32) -> (Vec3, Vec3)) -> Mesh {
     let mut m = Mesh::default();
     for k in 0..=rows {
         for i in 0..=round {
@@ -36,8 +41,7 @@ fn turned(rows: usize, round: usize, stuff: Material, at: impl Fn(f32, f32) -> (
             m.indices.extend([a, a + 1, a + w, a + 1, a + w + 1, a + w]);
         }
     }
-    m.materials.push(stuff);
-    m.new()
+    m
 }
 
 /// A baguette standing on its end: five long cuts that opened in the oven, their lips dark, flour round them.
@@ -59,23 +63,23 @@ fn loaf(bitten: bool, seed: f32) -> Arc<Mesh> {
             let mid = (i as f32 - 2.0) * 0.118;
             // Along the loaf, a little to the side.
             let (dy, dx) = (y - mid, across * 0.034 - 0.004);
-            let (s, k) = 0.30_f32.sin_cos();
-            let (l, q) = ((dy * k + dx * s) / 0.074, (dx * k - dy * s) / 0.0135);
+            let (s, k) = 0.52_f32.sin_cos();
+            let (l, q) = ((dy * k + dx * s) / 0.056, (dx * k - dy * s) / 0.0115);
             let d = (l * l + q * q).sqrt();
             if d < 1.0 {
                 let deep = 1.0 - d * d;
                 // Torn crumb, lighter in its middle; along one lip the crust stands up.
                 r += THICK * (0.10 * deep - 0.10 * (1.0 - (2.0 * d - 1.0).abs()));
-                c = GOLD.lerp(CRUMB, 0.25 + 0.65 * deep + 0.10 * rough(a * 3.0, y * 2.0, seed));
+                c = GOLD.lerp(CRUMB, (0.30 + 0.75 * deep + 0.12 * rough(a * 3.0, y * 2.0, seed)).min(0.95));
             } else if d < 1.55 {
                 let lip = 1.0 - ((d - 1.0) / 0.55);
                 let up = smooth(q / 0.7) * lip;
-                r += THICK * 0.13 * up * (1.0 - l * l).max(0.0);
-                c = c.lerp(CRUST * 0.55, 0.8 * up);
-                flour = flour.max(0.38 * lip * (0.5 + 0.5 * rough(a * 2.0, y * 1.5, seed + 5.0)));
+                r += THICK * 0.17 * up * (1.0 - l * l).max(0.0);
+                c = c.lerp(CRUST * 0.30, 0.9 * up);
+                flour = flour.max(0.55 * (1.0 - up) * lip * (0.5 + 0.5 * rough(a * 2.0, y * 1.5, seed + 5.0)));
             }
         }
-        flour = flour.max(0.30 * smooth((rough(a * 0.7, y * 0.5, seed + 9.0) - 0.25) / 0.5) * a.cos().max(0.0));
+        flour = flour.max(0.62 * smooth((rough(a * 0.7, y * 0.5, seed + 9.0) - 0.10) / 0.6) * smooth(0.6 + 0.4 * rough(a * 9.0, y * 5.0, seed)) * a.cos().max(0.0));
         c = c.lerp(FLOUR, flour);
         let bend = 0.022 * (y / HALF) * (y / HALF);
         let mut p = vec3(a.sin() * r + bend, y, a.cos() * r);
@@ -190,7 +194,8 @@ fn bowl(y: f32) -> f32 {
 fn wine(level: f32, up: Vec3) -> Arc<Mesh> {
     let (rows, round) = (8usize, 28usize);
     let up = vec3(up.x, up.y.max(0.22), up.z);
-    turned(rows + 1, round, Material { rough: 0.55, glow: vec3(0.030, 0.0, 0.003), ..Material::default() }, move |v, a| {
+    let stuff = Material { rough: 0.45, metal: 1.0, glow: vec3(0.030, 0.0, 0.002), ..Material::default() };
+    let mut m = rows_of(rows + 1, round, move |v, a| {
         let k = v * (rows + 1) as f32;
         let (s, c) = a.sin_cos();
         let slope = -(up.x * s + up.z * c) / up.y;
@@ -198,7 +203,7 @@ fn wine(level: f32, up: Vec3) -> Arc<Mesh> {
         for _ in 0..5 {
             top = (level + slope * bowl(top)).clamp(0.0885, RIM - 0.006);
         }
-        let deep = vec3(0.060, 0.001, 0.006);
+        let deep = vec3(0.105, 0.001, 0.007);
         if k > rows as f32 + 0.5 {
             // The middle of its face.
             (vec3(0.0, level, 0.0), deep * 1.5)
@@ -207,7 +212,11 @@ fn wine(level: f32, up: Vec3) -> Arc<Mesh> {
             let r = bowl(y).max(0.001);
             (vec3(s * r, y, c * r), deep * if k > rows as f32 - 0.5 { 2.2 } else { 1.0 })
         }
-    })
+    });
+    // Its face shows no pale sheen from the side: it is as dark as the rest of it.
+    m.normals = m.positions.iter().map(|p| vec3(6.0 * p.x, 0.12, 6.0 * p.z + 0.55).normalize()).collect();
+    m.materials.push(stuff);
+    m.new()
 }
 
 /// A wedge of brie on its side: white bloom outside, soft and yellow where it is cut, and a little on its way out.
@@ -343,7 +352,7 @@ pub fn glass(f: &mut Frame, p: Place, full: f32, slosh: Vec3, k: f32) {
         let up = (p.turn.inverse() * Vec3::Y + slosh).normalize_or(Vec3::Y);
         f.meshes.push(MeshProp { opacity: k, ..MeshProp::new(&wine(0.090 + 0.040 * full, up), p.at, p.turn).worn(Part::UpperChest).keyed(75) });
     }
-    f.meshes.push(MeshProp { opacity: 0.11 * k, ..MeshProp::new(&things().glass, p.at, p.turn).worn(Part::UpperChest).keyed(76) });
+    f.meshes.push(MeshProp { opacity: 0.07 * k, ..MeshProp::new(&things().glass, p.at, p.turn).worn(Part::UpperChest).keyed(76) });
     let rim = Prop { bend: 0.045, ..part(Solid::Torus, Vec3::Y * RIM, Vec3::splat(0.063), Vec3::splat(0.9)).metal(0.0, 0.05).clear(0.40 * k) };
     let stem = part(Solid::Cylinder, Vec3::Y * 0.046, vec3(0.0075, 0.080, 0.0075), Vec3::splat(0.8)).metal(0.0, 0.05).clear(0.45 * k);
     f.props.extend(at_chest(p, vec![rim, stem]));

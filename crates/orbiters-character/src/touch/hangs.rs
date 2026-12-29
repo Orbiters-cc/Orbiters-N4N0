@@ -18,6 +18,8 @@ pub enum How {
     Held,
     /// From a tip: all that is in the air goes with that (the first point of the first ribbon), less and less down to the ground.
     Line,
+    /// What this hand has is its alone, however near it comes to what the other one has: a glass over the bag that arm carries.
+    Own,
 }
 /// One thing to say: what is loose and no farther than `within` (hip heights) from `by` goes with it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +37,9 @@ impl Hang {
     }
     pub const fn line(by: Part) -> Self {
         Self { by, within: 2.5, how: How::Line }
+    }
+    pub const fn own(hand: Part) -> Self {
+        Self { by: hand, within: 0.10, how: How::Own }
     }
 }
 
@@ -125,12 +130,24 @@ impl Plain {
         }));
         let there = |i: usize| f.props.get(i).map_or_else(|| f.meshes[i - f.props.len()].opacity, |p| p.opacity) > 0.02;
         let n = self.boxes.len();
+        // (0 and 1: what only the left and only the right hand has.)
+        let own: Vec<Option<usize>> = self
+            .boxes
+            .iter()
+            .map(|(_, b)| {
+                f.touched.hangs.iter().filter(|h| h.how == How::Own).find_map(|h| {
+                    let k = usize::from(h.by == Part::HandR);
+                    (away(b, palms[k]) < h.within && b.0.distance(palms[k]) < 0.16).then_some(k)
+                })
+            })
+            .collect();
+        let alone = f.touched.hangs.iter().filter(|h| h.how == How::Own).fold([false; 2], |a, h| [a[0] || h.by == Part::HandL, a[1] || h.by == Part::HandR]);
         // What is in one piece: a phone is ten boxes, and what one hand has of any of them it has of all.
         let mut piece: Vec<usize> = (0..n).collect();
         for i in 0..n {
             for k in 0..i {
                 let (a, b) = (&self.boxes[i], &self.boxes[k]);
-                if a.0 == b.0 && loose(a.0) && there(i) && there(k) && (away(&a.1, b.1.0) - b.1.2.max_element()).min(away(&b.1, a.1.0) - a.1.2.max_element()) < 0.015 && gap(&a.1, &b.1) < 0.015 {
+                if a.0 == b.0 && own[i] == own[k] && loose(a.0) && there(i) && there(k) && (away(&a.1, b.1.0) - b.1.2.max_element()).min(away(&b.1, a.1.0) - a.1.2.max_element()) < 0.015 && gap(&a.1, &b.1) < 0.015 {
                     let (from, to) = (piece[i], piece[k]);
                     piece.iter_mut().for_each(|p| if *p == from { *p = to });
                 }
@@ -144,7 +161,12 @@ impl Plain {
             if !loose(*on) || broad || !there(i) || (on.is_none() && b.0.y < low) {
                 continue;
             }
-            let g = palms.map(|p| 1.0 - crate::anim::smooth((away(b, p) - 0.045) / 0.09));
+            let mut g = palms.map(|p| 1.0 - crate::anim::smooth((away(b, p) - 0.045) / 0.09));
+            for h in 0..2 {
+                if alone[h] && own[i] != Some(h) || own[i] == Some(1 - h) {
+                    g[h] = 0.0;
+                }
+            }
             for k in 0..n {
                 if piece[k] == piece[i] {
                     self.grips[k] = [0, 1].map(|h| self.grips[k][h].max(g[h]));
@@ -218,6 +240,7 @@ impl Plain {
         let tip = f.fx.iter().find_map(|x| if let Fx::Ribbon(r) = x { r.points.first().map(|p| p.0) } else { None });
         let ways: Vec<_> = hangs
             .iter()
+            .filter(|h| h.how != How::Own)
             .map(|h| (*h, self.moved(rig, s, h.by), self.floats.iter().find(|x| x.0 == h.by).map_or(Vec3::ZERO, |x| x.1.x)))
             .collect();
         // (The nearest one has it, by how far each of them reaches; from one to the next without a jump.)
@@ -229,6 +252,7 @@ impl Plain {
                 let (w, to, turn) = match h.how {
                     How::Floats => (near, p + *floats, Quat::IDENTITY),
                     How::Held => (near, m.place(p), m.turn),
+                    How::Own => continue,
                     How::Line => {
                         let Some(tip) = tip else { continue };
                         // As much of it as the end of the line is in the air, and all of it at the tip.

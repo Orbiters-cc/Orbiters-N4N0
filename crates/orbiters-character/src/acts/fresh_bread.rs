@@ -149,7 +149,7 @@ fn stream(f: &mut Frame, from: Vec3, to: Vec3, k: f32, end: f32) {
         let (p, q) = (at(a), at(b));
         let way = q - p;
         let lean = way.x.atan2(-way.y).to_degrees();
-        f.props.push(part(Solid::Cylinder, (p + q) * 0.5, vec3(0.0085 - 0.003 * a, way.length() * 1.15, 0.0085 - 0.003 * a), vec3(0.16, 0.006, 0.022)).metal(0.0, 0.08).turned(0.0, 0.0, lean).worn(Part::UpperChest));
+        f.props.push(part(Solid::Cylinder, (p + q) * 0.5, vec3(0.0085 - 0.003 * a, way.length() * 1.5, 0.0085 - 0.003 * a), vec3(0.13, 0.002, 0.010)).metal(0.9, 0.08).turned(0.0, 0.0, lean).worn(Part::UpperChest));
     }
 }
 /// Rocks what is in the glass.
@@ -380,7 +380,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
 }
 
 const TOUCHED: Touched = Touched {
-    hangs: &[],
+    hangs: &[Hang::own(Part::HandR)],
     temper: Temper::Easy,
     reactions: &[
         Reaction::click("sante", &[], Arms::None, 2.7, sante).with(clink),

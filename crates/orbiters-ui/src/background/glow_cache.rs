@@ -353,7 +353,7 @@ impl egui_wgpu::CallbackTrait for CachedGlowCallback {
             queue.write_buffer(&cache.blit_uniforms, 0, bytemuck::bytes_of(&blit));
             cache.last_blit = Some(blit);
         }
-        res.painted(None, self.rect, self.pass);
+        res.painted(super::What::Glow, self.rect, self.pass);
         Vec::new()
     }
 

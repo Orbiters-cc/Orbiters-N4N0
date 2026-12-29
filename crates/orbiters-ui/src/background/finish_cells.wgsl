@@ -16,6 +16,8 @@ struct Cell {
   mean: vec3f,
   // How the light changes across it.
   slope: vec2f,
+  // How much of it is fireworks.
+  fire: f32,
 }
 
 fn read(at: vec2f) -> Cell {
@@ -23,13 +25,28 @@ fn read(at: vec2f) -> Cell {
   var out: Cell;
   out.mean = vec3f(0.0);
   out.slope = vec2f(0.0);
+  out.fire = 0.0;
+  var brightest = vec4f(0.0);
   for (var y = -1; y <= 1; y++) {
     for (var x = -1; x <= 1; x++) {
       let o = vec2f(f32(x), f32(y));
       let c = seen((at + 0.5 + o * 0.34) * step_);
+      if (u.cell.w > 0.5) {
+        let f = fired((at + 0.5 + o * 0.34) * step_);
+        out.fire += f / 9.0;
+        if (f > brightest.a) {
+          brightest = vec4f(c, f);
+        }
+      }
       out.mean += c / 9.0;
       out.slope += o * light(c) / 6.0;
     }
+  }
+  // A spark is smaller than its cell: the cell is as bright as the spark, or it would be lost among the background's.
+  if (u.cell.w > 0.5) {
+    let k = 0.75 * smoothstep(0.08, 0.5, brightest.a);
+    out.mean = mix(out.mean, brightest.rgb, k);
+    out.fire = mix(out.fire, brightest.a, k);
   }
   return out;
 }
@@ -42,13 +59,23 @@ fn apart(a: vec3f, b: vec3f) -> f32 {
 @fragment
 fn fs_pixels(in: Full) -> @location(0) vec4f {
   let at = floor(in.position.xy);
-  let c = read(at).mean;
+  let cell = read(at);
+  let c = cell.mean;
   let threshold = bayer(vec2u(at));
   let count = i32(u.cell.z);
+  // Fireworks keep their own colours, in as few steps: the background's have none of theirs.
+  let fires = u.cell.w > 0.5 && cell.fire > 0.05 + 0.12 * threshold;
+  let kept = select(1.0, select(0.0, cell.fire, fires), u.cell.w > 0.5);
+  if (fires) {
+    // (A cell that holds one bright spark is as clear as the spark.)
+    let steps = u.cover.w;
+    let bright = min(c * (1.0 + 0.5 * cell.fire), vec3f(1.0));
+    return vec4f(min(floor(bright * steps + threshold) / steps, vec3f(1.0)), kept);
+  }
   if (count == 0) {
     // The picture's own colours, in few steps a channel.
     let steps = u.cover.w;
-    return vec4f(min(floor(c * steps + threshold) / steps, vec3f(u.cover.z)), 1.0);
+    return vec4f(min(floor(c * steps + threshold) / steps, vec3f(u.cover.z)), kept);
   }
   // The two of the palette it lies between, and how far.
   var one = 0;
@@ -76,21 +103,23 @@ fn fs_pixels(in: Full) -> @location(0) vec4f {
       to = u.palette[i].rgb;
     }
   }
-  return vec4f(select(lower, to, share > threshold), 1.0);
+  return vec4f(select(lower, to, share > threshold), kept);
 }
 
 @fragment
 fn fs_characters(in: Full) -> @location(0) vec4f {
   let at = floor(in.position.xy);
   let cell = read(at);
-  let top = max(u.cover.z, 0.05);
+  // (Fireworks may be brighter than the background ever is.)
+  let top = mix(max(u.cover.z, 0.05), 1.0, clamp(cell.fire * 1.6, 0.0, 1.0));
   let most = max(max(cell.mean.r, cell.mean.g), max(cell.mean.b, 1e-3));
-  let t = pow(clamp(most / top, 0.0, 1.0), 0.85);
+  // (A spark is a full character, not a thin one on a bright cell.)
+  let t = pow(clamp(most / top, 0.0, 1.0), mix(0.85, 0.4, clamp(cell.fire * 1.6, 0.0, 1.0)));
   let count = u.cover.w;
   var index = floor(clamp(t * (count - 1.0) + bayer(vec2u(at)), 0.0, count - 1.0));
   // Along a clear edge, the stroke that follows it.
   let steep = length(cell.slope);
-  if (steep > 0.13 && t > 0.12) {
+  if (steep > 0.13 && t > 0.12 && cell.fire < 0.2) {
     // (Along the edge, not across it; half a turn is the same stroke.)
     let across = atan2(cell.slope.y, cell.slope.x);
     let quarter = i32(round(across / 0.78539816) + 8.0) % 4;
@@ -98,5 +127,6 @@ fn fs_characters(in: Full) -> @location(0) vec4f {
   }
   // (Strokes cover a third of their cell at most: the ink is what is seen brightened for it, never past the brightest.)
   let ink = cell.mean / most * top * mix(0.55, 1.0, smoothstep(0.0, 0.55, t));
-  return vec4f(ink, (index + 0.5) / 16.0);
+  // Which character it is, and between two of them how much of it is fireworks.
+  return vec4f(ink, (index + select(0.5, clamp(cell.fire, 0.03, 0.97), u.cell.w > 0.5)) / 16.0);
 }

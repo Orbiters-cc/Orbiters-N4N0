@@ -6,12 +6,14 @@
 //! likes over the same picture, and a scene that stands still costs one textured triangle a frame. Its time is the
 //! caller's ([`Time`]), and so is asking for frames.
 
+mod fire;
 mod glow_cache;
 mod made;
 mod scenes;
 mod stage;
 mod touch;
 
+pub use fire::{brightness, colors_of, goes_through, paint_fire, Fire, Night};
 pub use glow_cache::paint_glow;
 pub use touch::{Hand, Touching};
 
@@ -399,10 +401,12 @@ pub struct Laid {
     pub size: Option<Vec2>,
     /// Corner radius.
     pub radius: f32,
+    /// Fireworks that go through the background's finish ([`goes_through`]): they are part of its picture then.
+    pub fire: Option<Fire>,
 }
 
 impl Laid {
-    pub const PAGE: Laid = Laid { fade: 1.0, veil: 0.0, picture: false, size: None, radius: 0.0 };
+    pub const PAGE: Laid = Laid { fade: 1.0, veil: 0.0, picture: false, size: None, radius: 0.0, fire: None };
 }
 
 impl Scene {
@@ -464,8 +468,12 @@ fn lay(painter: &Painter, id: Id, rect: Rect, backdrop: &Backdrop, media: Option
     if let Some(g) = scenes::finish::grid(backdrop.finish, [size.x, size.y], ctx.pixels_per_point()) {
         over.fit = [g.fit[0], g.fit[1], if backdrop.finish.style == Style::Characters { 2.0 } else { 0.0 }, 0.0];
     }
+    if laid.fire.is_some() {
+        // The picture's own share of light is how much of it is fireworks (`composite.wgsl`).
+        over.fit[3] = laid.fade.max(0.01);
+    }
     let opaque = !laid.picture && laid.radius <= 0.5 && laid.fade >= 0.999;
-    let callback = BackgroundCallback { id, backdrop: *backdrop, media: media.cloned(), time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), picture_tile: laid.picture, opaque, over, pass, rect, ctx: ctx.clone() };
+    let callback = BackgroundCallback { id, backdrop: *backdrop, media: media.cloned(), time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), picture_tile: laid.picture, opaque, over, pass, rect, fire: laid.fire, ctx: ctx.clone() };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
@@ -526,6 +534,7 @@ impl egui_wgpu::CallbackTrait for Tidy {
     fn prepare(&self, _: &wgpu::Device, _: &wgpu::Queue, _: &egui_wgpu::ScreenDescriptor, _: &mut wgpu::CommandEncoder, resources: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
         if let Some(res) = resources.get_mut::<BackgroundResources>() {
             res.shown.retain(|_, s| s.pass + FORGET_AFTER > self.pass);
+            res.fires.forget((self.pass + 1).saturating_sub(FORGET_AFTER));
         }
         Vec::new()
     }
@@ -566,13 +575,23 @@ pub struct BackgroundResources {
     glow: Option<glow_cache::GlowCache>,
     /// Scenes drawn since the start (tests, the bench).
     drawn: u64,
-    /// What was painted in the pass `painted_in`, in order (`None`: the glow), and where: what [`again`] draws.
-    painted: Vec<(Option<Id>, Rect)>,
+    /// What was painted in the pass `painted_in`, in order, and where: what [`again`] draws.
+    painted: Vec<(What, Rect)>,
     painted_in: u64,
+    fires: fire::Fires,
+}
+
+/// What lies behind the page.
+#[derive(Clone, Copy, Debug)]
+enum What {
+    Scene(Id),
+    Glow,
+    /// The fireworks over it.
+    Fire(Id),
 }
 
 impl BackgroundResources {
-    fn painted(&mut self, what: Option<Id>, rect: Rect, pass: u64) {
+    fn painted(&mut self, what: What, rect: Rect, pass: u64) {
         if self.painted_in != pass {
             self.painted.clear();
             self.painted_in = pass;
@@ -585,6 +604,7 @@ struct Shown {
     scene: Scenic,
     /// The backdrop and the frame of its time in the texture.
     drawn: Option<(Backdrop, i64)>,
+    fire: Option<Fire>,
     uniforms: wgpu::Buffer,
     last_over: Option<Over>,
     bind: wgpu::BindGroup,
@@ -610,16 +630,21 @@ impl AgainPipelines {
 
 /// A background's picture drawn once more, into a copy of the window ([`crate::backdrop`]): the picture is there already, so
 /// this is one textured triangle.
-pub(crate) struct Again {
-    pipeline: wgpu::RenderPipeline,
-    bind: wgpu::BindGroup,
+pub(crate) enum Again {
+    Picture { pipeline: wgpu::RenderPipeline, bind: wgpu::BindGroup },
+    Fire(fire::Again),
 }
 
 impl Again {
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'static>) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind, &[]);
-        pass.draw(0..3, 0..1);
+        match self {
+            Again::Picture { pipeline, bind } => {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            Again::Fire(fire) => fire.draw(pass),
+        }
     }
 }
 
@@ -637,12 +662,13 @@ pub(crate) fn stamp(resources: &egui_wgpu::CallbackResources, area: Rect, pass: 
     for (what, _) in res.painted.iter().filter(|(_, r)| fills(r, &area)) {
         any = true;
         match what {
-            Some(id) => {
+            What::Fire(id) => (id, res.fires.stamp(*id)).hash(&mut h),
+            What::Scene(id) => {
                 let Some(shown) = res.shown.get(id) else { continue };
-                (id, shown.drawn).hash(&mut h);
+                (id, shown.drawn, shown.fire.map(|f| (f.t.to_bits(), f.share.to_bits()))).hash(&mut h);
                 h.write(bytemuck::bytes_of(&shown.last_over.unwrap_or(bytemuck::Zeroable::zeroed())));
             }
-            None => {
+            What::Glow => {
                 if let Some(glow) = &res.glow {
                     glow.stamp(&mut h);
                 }
@@ -658,7 +684,8 @@ pub(crate) fn again(device: &wgpu::Device, queue: &wgpu::Queue, resources: &mut 
     let mut all = Vec::new();
     for (what, _) in res.painted.iter().filter(|(_, r)| fills(r, &area)) {
         match what {
-            Some(id) => {
+            What::Fire(id) => all.extend(res.fires.again(*id).map(Again::Fire)),
+            What::Scene(id) => {
                 let Some(shown) = res.shown.get_mut(id) else { continue };
                 // The copy holds gamma-encoded colours.
                 let Some(mut over) = shown.last_over else { continue };
@@ -666,11 +693,11 @@ pub(crate) fn again(device: &wgpu::Device, queue: &wgpu::Queue, resources: &mut 
                 let sampler = if shown.scene.in_pixels() { &res.nearest } else { &res.sampler };
                 let (uniforms, bind) = shown.again.get_or_insert_with(|| again_of(device, &pipelines.scene, bytemuck::bytes_of(&over), &shown.scene.output().create_view(&Default::default()), sampler));
                 queue.write_buffer(uniforms, 0, bytemuck::bytes_of(&over));
-                all.push(Again { pipeline: pipelines.scene.clone(), bind: bind.clone() });
+                all.push(Again::Picture { pipeline: pipelines.scene.clone(), bind: bind.clone() });
             }
-            None => {
+            What::Glow => {
                 if let Some(bind) = res.glow.as_mut().and_then(|g| g.again(device, queue, &pipelines.glow, &res.sampler)) {
-                    all.push(Again { pipeline: pipelines.glow.clone(), bind });
+                    all.push(Again::Picture { pipeline: pipelines.glow.clone(), bind });
                 }
             }
         }
@@ -730,7 +757,7 @@ pub fn ahead(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
     let onto = Onto { format, samples: msaa_samples };
     let pipelines = Pipelines::new(onto, false);
-    resources.insert(BackgroundResources { pipelines, onto, refused: Default::default(), verified: Default::default(), sampler: sampler(device), nearest: nearest(device), letters: None, linear_target: format.is_srgb(), shown: HashMap::new(), glow: None, drawn: 0, painted: Vec::new(), painted_in: 0 });
+    resources.insert(BackgroundResources { pipelines, onto, refused: Default::default(), verified: Default::default(), sampler: sampler(device), nearest: nearest(device), letters: None, linear_target: format.is_srgb(), shown: HashMap::new(), glow: None, drawn: 0, painted: Vec::new(), painted_in: 0, fires: Default::default() });
 }
 
 /// Immediately releases every cached background scene render target (keeps compiled pipelines so restoring is instant).
@@ -740,6 +767,7 @@ pub fn shed_all(resources: &mut egui_wgpu::CallbackResources) -> usize {
     let mut n = res.shown.len();
     res.shown.clear();
     res.shown.shrink_to_fit();
+    n += usize::from(res.fires.forget(u64::MAX));
     if let Some(glow) = res.glow.as_mut() {
         if glow.release_target() {
             n += 1;
@@ -754,7 +782,7 @@ pub fn shed_unused(resources: &mut egui_wgpu::CallbackResources, current_pass: u
     let Some(res) = resources.get_mut::<BackgroundResources>() else { return 0 };
     let before = res.shown.len();
     res.shown.retain(|_, s| s.pass >= current_pass);
-    let mut freed = before - res.shown.len();
+    let mut freed = before - res.shown.len() + usize::from(res.fires.forget(current_pass));
     if let Some(glow) = res.glow.as_mut() {
         if glow.pass() < current_pass && glow.release_target() {
             freed += 1;
@@ -791,12 +819,12 @@ impl Alone {
     /// Encodes one picture of it at `css` points; the (RGBA8) texture it is in.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, backdrop: &Backdrop, time: Time, css: [f32; 2], ppp: f32) -> Option<wgpu::Texture> {
-        if self.scene.as_ref().is_none_or(|s| !s.fits(backdrop, None, css, ppp, false)) {
+        if self.scene.as_ref().is_none_or(|s| !s.fits(backdrop, None, css, ppp, false, false)) {
             let made = self.pipelines.of(device, Key::from(backdrop), || {})?;
-            self.scene = Scenic::new(device, queue, made, &self.sampler, backdrop, None, css, ppp, false);
+            self.scene = Scenic::new(device, queue, made, &self.sampler, backdrop, None, css, ppp, false, false);
         }
         let scene = self.scene.as_mut()?;
-        scene.draw(queue, encoder, backdrop, None, time);
+        scene.draw(device, queue, encoder, backdrop, None, time, true, None);
         Some(scene.output().clone())
     }
 }
@@ -814,6 +842,7 @@ struct BackgroundCallback {
     over: Over,
     pass: u64,
     rect: Rect,
+    fire: Option<Fire>,
     ctx: egui::Context,
 }
 
@@ -822,7 +851,7 @@ impl BackgroundCallback {
     fn begin(&self, device: &wgpu::Device, queue: &wgpu::Queue, res: &mut BackgroundResources) -> Option<Shown> {
         let ctx = self.ctx.clone();
         let made = res.pipelines.of(device, Key::from(&self.backdrop), move || ctx.request_repaint())?;
-        let scene = Scenic::new(device, queue, made, &res.sampler, &self.backdrop, self.media.as_ref(), self.css, self.ppp, self.picture_tile)?;
+        let scene = Scenic::new(device, queue, made, &res.sampler, &self.backdrop, self.media.as_ref(), self.css, self.ppp, self.picture_tile, self.fire.is_some())?;
         let uniforms = egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
             contents: bytemuck::bytes_of(&self.over),
@@ -845,7 +874,7 @@ impl BackgroundCallback {
             layout: &scene.composite()?.get_bind_group_layout(0),
             entries: &entries,
         });
-        Some(Shown { scene, drawn: None, uniforms, last_over: None, bind, pass: self.pass, again: None })
+        Some(Shown { scene, drawn: None, fire: None, uniforms, last_over: None, bind, pass: self.pass, again: None })
     }
 }
 
@@ -865,7 +894,7 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
             res.shown.remove(&self.id);
             return Vec::new();
         }
-        let kept = res.shown.remove(&self.id).filter(|s| s.scene.fits(&self.backdrop, self.media.as_ref(), self.css, self.ppp, self.picture_tile));
+        let kept = res.shown.remove(&self.id).filter(|s| s.scene.fits(&self.backdrop, self.media.as_ref(), self.css, self.ppp, self.picture_tile, self.fire.is_some()));
         let mut shown = match kept {
             Some(s) => s,
             None => match self.begin(device, queue, res) {
@@ -875,7 +904,18 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         };
         shown.pass = self.pass;
         let mut drawn = Vec::new();
-        if shown.drawn != Some((self.backdrop, self.frame)) {
+        res.fires.forget((self.pass + 1).saturating_sub(FORGET_AFTER));
+        // The scene moves at its own pace, the fireworks before it at theirs.
+        let anew = shown.drawn != Some((self.backdrop, self.frame));
+        let fires = match (&self.fire, &shown.fire) {
+            (Some(now), Some(before)) => !now.looks_as(before),
+            (now, before) => now.is_some() != before.is_some(),
+        };
+        if anew || fires {
+            let (window, at_once) = ((res.onto.format, res.onto.samples), res.pipelines.at_once);
+            let mut first = Vec::new();
+            let mut sky = fire::Sky { res: &mut res.fires, window, at_once, ctx: &self.ctx, first: &mut first };
+            let fire = self.fire.as_ref().map(|f| (f, &mut sky));
             let guard = cfg!(test) || !res.verified.contains(&key);
             if guard {
                 // First draw (or under test fault injection): in a command buffer of its own, watched: one the GPU refuses
@@ -883,7 +923,7 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("orbiters background") }); // i18n: not shown (names a graphics debugger shows)
                 let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
                 let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-                shown.scene.draw(queue, &mut encoder, &self.backdrop, self.media.as_ref(), self.time);
+                shown.scene.draw(device, queue, &mut encoder, &self.backdrop, self.media.as_ref(), self.time, anew, fire);
                 let commands = encoder.finish();
                 let failed = [crate::offscreen::block_on(internal.pop()), crate::offscreen::block_on(validation.pop())].into_iter().flatten().next();
                 #[cfg(test)]
@@ -894,13 +934,16 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
                     return Vec::new();
                 }
                 res.verified.insert(key);
+                drawn.append(&mut first);
                 drawn.push(commands);
             } else {
                 // Scene already validated on this device: record directly into egui's command encoder with zero error-scope sync.
-                shown.scene.draw(queue, egui_encoder, &self.backdrop, self.media.as_ref(), self.time);
+                shown.scene.draw(device, queue, egui_encoder, &self.backdrop, self.media.as_ref(), self.time, anew, fire);
             }
+            drawn.append(&mut first);
             shown.drawn = Some((self.backdrop, self.frame));
-            res.drawn += 1;
+            shown.fire = self.fire;
+            res.drawn += u64::from(anew);
             if let Some(m) = &self.media {
                 m.drawn.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -913,7 +956,7 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         }
         res.shown.insert(self.id, shown);
         if !self.picture_tile {
-            res.painted(Some(self.id), self.rect, self.pass);
+            res.painted(What::Scene(self.id), self.rect, self.pass);
         }
         drawn
     }

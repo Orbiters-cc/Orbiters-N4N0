@@ -1,4 +1,13 @@
 {
   "Animation": "Moves",
-  "Let your avatar out on your desktop": "Let your sona loose on your desktop"
+  "Let your avatar out on your desktop": "Let your sona loose on your desktop",
+  "Avatar on the desktop": "Sona on the desktop",
+  "Out on your desktop": "Prowling your desktop",
+  "Your avatar came back home because something went wrong on the desktop.": "Your sona trotted back home: something went wrong on the desktop.",
+  "Go home": "Back to the den",
+  "Stay here": "Stay put",
+  "Jump for the pointer": "Pounce on the pointer",
+  "Push windows": "Nudge windows",
+  "Moves your windows a little now and then. They go back when it goes home.": "Shoves your windows a little now and then. They go back when it heads home.",
+  "Put windows back": "Put windows back"
 }

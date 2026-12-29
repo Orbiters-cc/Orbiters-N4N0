@@ -136,6 +136,8 @@ pub enum Role {
     Overlay,
     /// The panels around VRChat's menus in desktop mode (`overlay::orbit::desktop`).
     Orbit,
+    /// The worn avatar out on the desktop (`crate::buddy`).
+    Buddy,
 }
 
 /// Service → client.
@@ -398,6 +400,10 @@ pub enum ToService {
     /// What the panels around VRChat's menus last said of themselves, for Settings.
     Orbit {
         status: crate::state::OrbitStatus,
+    },
+    /// The avatar out on the desktop, or Home's place for it.
+    Buddy {
+        word: crate::state::BuddyWord,
     },
     /// Settings: macOS is asked for what those panels need there.
     OrbitAllow {
@@ -1269,6 +1275,8 @@ const ENDS_BY_ITSELF: Duration = Duration::from_millis(300);
 fn leave_within(role: Role) -> Duration {
     match role {
         Role::Orbit => Duration::from_millis(500),
+        // (Windows it moved go back first.)
+        Role::Buddy => Duration::from_secs(1),
         Role::Window | Role::Overlay => LEAVE_AFTER,
     }
 }

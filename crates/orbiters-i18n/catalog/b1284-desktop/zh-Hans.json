@@ -1,4 +1,13 @@
 {
   "Animation": "动画",
-  "Let your avatar out on your desktop": "让虚拟形象走到桌面上"
+  "Let your avatar out on your desktop": "让虚拟形象走到桌面上",
+  "Avatar on the desktop": "桌面上的虚拟形象",
+  "Out on your desktop": "正在桌面上",
+  "Your avatar came back home because something went wrong on the desktop.": "桌面上出了点问题，虚拟形象已经回来了。",
+  "Go home": "回家",
+  "Stay here": "待在这里",
+  "Jump for the pointer": "跳起来抓指针",
+  "Push windows": "推动窗口",
+  "Moves your windows a little now and then. They go back when it goes home.": "偶尔会稍微移动你的窗口。它回家时，窗口会恢复原位。",
+  "Put windows back": "把窗口放回原处"
 }

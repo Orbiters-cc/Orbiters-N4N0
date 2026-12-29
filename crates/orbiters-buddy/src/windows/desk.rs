@@ -338,3 +338,91 @@ pub fn cursor() -> Option<P> {
     let mut q = POINT { x: 0, y: 0 };
     (unsafe { GetCursorPos(&mut q) } != 0).then(|| p(q.x as f32, q.y as f32))
 }
+
+/// What the person does with the mouse and the keys, as far as the avatar has to know: whether anybody uses them now (never what is
+/// typed or pressed), and how large the arrow is.
+#[derive(Default)]
+pub struct Hand {
+    used: Option<std::time::Instant>,
+    /// Windows' time of the last input of any kind, and where the pointer was then.
+    last: Option<(u32, Option<P>)>,
+    arrow: Option<(HCURSOR, P)>,
+}
+/// Nobody has pressed, typed or scrolled for so long: the pointer only rests there.
+const FREE_AFTER: f32 = 2.5;
+impl Hand {
+    pub fn calm(&mut self, at: Option<P>) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        unsafe { GetLastInputInfo(&mut last) };
+        let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|b| unsafe { GetAsyncKeyState(i32::from(*b)) } < 0);
+        // Something came, and the pointer did not move: a key, a click or the wheel.
+        let other = self.last.is_some_and(|(t, was)| t != last.dwTime && was == at);
+        self.last = Some((last.dwTime, at));
+        if pressed || other {
+            self.used = Some(std::time::Instant::now());
+        }
+        self.used.is_none_or(|u| u.elapsed().as_secs_f32() > FREE_AFTER)
+    }
+    /// From its tip to the arrow's lower right end, as large as it is on the display; none while there is no pointer to see.
+    pub fn arrow(&mut self, scale: f32) -> Option<P> {
+        let mut now = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..unsafe { zeroed() } };
+        if unsafe { GetCursorInfo(&mut now) } == 0 || now.flags != CURSOR_SHOWING {
+            return None;
+        }
+        if self.arrow.is_none_or(|a| a.0 != now.hCursor) {
+            self.arrow = Some((now.hCursor, extent(now.hCursor).unwrap_or(p(12.0 / 32.0, 19.0 / 32.0))));
+        }
+        self.arrow.map(|a| a.1 * (base_size() * scale))
+    }
+}
+/// The size chosen for the pointer in Windows' settings.
+fn base_size() -> f32 {
+    use windows_sys::Win32::System::Registry::*;
+    let (mut n, mut len) = (0u32, 4u32);
+    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, wide("Control Panel\\Cursors").as_ptr(), wide("CursorBaseSize").as_ptr(), RRF_RT_REG_DWORD, null_mut(), (&raw mut n).cast(), &mut len) } == 0;
+    if ok { (n as f32).clamp(32.0, 256.0) } else { 32.0 }
+}
+/// From the hot spot to the end of what is drawn of a cursor, of its picture's height.
+fn extent(c: HCURSOR) -> Option<P> {
+    unsafe {
+        let mut i = zeroed::<ICONINFO>();
+        if GetIconInfo(c, &mut i) == 0 {
+            return None;
+        }
+        let colour = !i.hbmColor.is_null();
+        let map = if colour { i.hbmColor } else { i.hbmMask };
+        let mut b = zeroed::<BITMAP>();
+        let known = GetObjectW(map, size_of::<BITMAP>() as i32, (&raw mut b).cast()) != 0;
+        // One without colours has its two masks under each other.
+        let (w, all) = (b.bmWidth.max(1), b.bmHeight.max(1));
+        let h = if colour { all } else { all / 2 };
+        let mut px = vec![0u32; (w * all) as usize];
+        let mut head = zeroed::<BITMAPINFO>();
+        head.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -all, biPlanes: 1, biBitCount: 32, ..zeroed() };
+        let dc = GetDC(null_mut());
+        let read = known && GetDIBits(dc, map, 0, all as u32, px.as_mut_ptr().cast(), &mut head, DIB_RGB_COLORS) != 0;
+        ReleaseDC(null_mut(), dc);
+        DeleteObject(i.hbmMask);
+        if colour {
+            DeleteObject(i.hbmColor);
+        }
+        if !read {
+            return None;
+        }
+        let seen = |x: i32, y: i32| {
+            let at = |y: i32| px[(y * w + x) as usize];
+            if colour { at(y) >> 24 > 100 } else { at(y) & 0xff_ffff == 0 || at(y + h) & 0xff_ffff != 0 }
+        };
+        let (mut x1, mut y1) = (0, 0);
+        for y in 0..h {
+            for x in 0..w {
+                if seen(x, y) {
+                    (x1, y1) = (x1.max(x + 1), y1.max(y + 1));
+                }
+            }
+        }
+        let end = p((x1 - i.xHotspot as i32).max(4) as f32, (y1 - i.yHotspot as i32).max(6) as f32);
+        (x1 > 0).then(|| end * (1.0 / h as f32))
+    }
+}

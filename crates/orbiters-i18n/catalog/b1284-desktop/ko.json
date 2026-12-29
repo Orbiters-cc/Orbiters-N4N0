@@ -1,4 +1,13 @@
 {
   "Animation": "애니메이션",
-  "Let your avatar out on your desktop": "아바타를 바탕 화면으로 내보냅니다"
+  "Let your avatar out on your desktop": "아바타를 바탕 화면으로 내보냅니다",
+  "Avatar on the desktop": "바탕 화면의 아바타",
+  "Out on your desktop": "바탕 화면에 나가 있어요",
+  "Your avatar came back home because something went wrong on the desktop.": "바탕 화면에서 문제가 생겨 아바타가 돌아왔어요.",
+  "Go home": "집으로 돌아가기",
+  "Stay here": "여기 있기",
+  "Jump for the pointer": "마우스 포인터로 뛰어오르기",
+  "Push windows": "창 밀기",
+  "Moves your windows a little now and then. They go back when it goes home.": "가끔 창을 조금씩 움직여요. 집으로 돌아가면 창도 제자리로 돌아가요.",
+  "Put windows back": "창 되돌리기"
 }

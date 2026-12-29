@@ -10,6 +10,7 @@ use crate::gpu::Handles;
 use crate::screen_rate::Beat;
 use eframe::egui_wgpu::wgpu;
 use egui::{pos2, vec2, Context, CursorIcon, Id, Rect, Sense, TextureId, Ui};
+use orbiters_buddy::moves;
 use orbiters_character::acts::{Act, ACTS};
 use orbiters_character::extras::{Extras, Ready};
 use orbiters_character::format::Character;
@@ -257,6 +258,8 @@ pub struct View {
     /// The avatar's meshes that are switched off, and the one pointed at.
     hidden: Vec<bool>,
     pointed: Option<usize>,
+    /// It jumps out of the page: for so long already.
+    leaving: Option<f32>,
 }
 
 impl Default for View {
@@ -285,6 +288,7 @@ impl Default for View {
             notice: Notice::default(),
             hidden: vec![],
             pointed: None,
+            leaving: None,
         }
     }
 }
@@ -490,6 +494,21 @@ impl View {
         self.came
     }
 
+    /// It jumps off the page (out on the desktop), and is gone after that.
+    pub fn leaves(&mut self) {
+        self.leaving.get_or_insert(0.0);
+    }
+
+    /// It stays, or is there again.
+    pub fn stays(&mut self) {
+        self.leaving = None;
+    }
+
+    /// It is to be seen no more. (Where nothing moves, at once.)
+    pub fn has_left(&self) -> bool {
+        self.leaving.is_some_and(|t| t >= GONE_AFTER || self.made.as_ref().is_none_or(|m| m.posed))
+    }
+
     /// Its picture is on the page.
     pub fn is_drawn(&self) -> bool {
         self.made.as_ref().is_some_and(|m| m.shown.is_some() && m.drawn.is_some())
@@ -662,7 +681,13 @@ impl View {
         }
         if due || made.drawn != Some((shot, light)) {
             if let Some((_, when)) = step {
-                made.player.advance(dt);
+                match &mut self.leaving {
+                    Some(t) => {
+                        *t += dt;
+                        leap(&mut made.player, *t, dt);
+                    }
+                    None => made.player.advance(dt),
+                }
                 made.when = when;
             }
             draw(made, &window.gpu, &light, &shot);
@@ -685,6 +710,29 @@ impl Drop for View {
     fn drop(&mut self) {
         self.let_go();
     }
+}
+
+/// It crouches and is off the ground after [`moves::PREP`], and gone from the page soon after: the desktop has it from there.
+const GONE_AFTER: f32 = moves::PREP + 0.24;
+
+fn leap(player: &mut Player, t: f32, dt: f32) {
+    let was = player.act().frame_at(&player.ctx, player.time);
+    let jump = moves::Leap { air: 0.9, dir: 1.0, high: 0.8 };
+    player.advance_with(dt, |ctx| {
+        let mut now = was.mix(jump.at(ctx, t), smoothed(t / 0.18));
+        let up = ((t - moves::PREP) / (GONE_AFTER - moves::PREP)).clamp(0.0, 1.0);
+        let high = 0.9 * up * (1.4 - 0.4 * up);
+        now.root.pos.y += high;
+        now.feet.iter_mut().for_each(|f| f.pos.y += high);
+        now.root.size -= 0.25 * up;
+        now.skin.opacity *= 1.0 - up * up;
+        now
+    });
+}
+
+fn smoothed(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// Its picture at this moment.

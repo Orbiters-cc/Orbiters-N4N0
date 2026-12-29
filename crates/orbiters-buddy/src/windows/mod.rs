@@ -30,7 +30,7 @@ const ASKED: u32 = WM_APP + 1;
 /// Not to be seen for so long, it gives the graphics card back.
 const KEEPS_FOR: Duration = Duration::from_secs(4);
 /// It comes out by itself where nobody says from where.
-const WAITS_FOR: Duration = Duration::from_millis(1500);
+const WAITS_FOR: Duration = Duration::from_millis(2200);
 /// So often in a row the graphics card may go away under it.
 const TRIES: u32 = 3;
 
@@ -242,6 +242,8 @@ pub struct App {
     from: Option<Option<P>>,
     desk: Desk,
     moves: Moves,
+    /// What the person does with the mouse and the keys; none in a rehearsal.
+    hand: Option<desk::Hand>,
     watch: Option<Box<dyn Watch>>,
     set: Set,
     stays: bool,
@@ -287,7 +289,7 @@ impl App {
         }
         let mut app = Self {
             w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, seen: Seen::default(), buddy: None, waits: None, from: None,
-            desk: Desk::new(), moves: Moves::default(), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
+            desk: Desk::new(), moves: Moves::default(), hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
             rests: how.rests, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
         app.set.size = app.set.size.min(SIZES.len() - 1);
@@ -362,7 +364,7 @@ impl App {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |t| t.as_micros() as u64);
         let mut b = Buddy::new(if self.watch.is_some() { 7 } else { seed }, size, at, v * size.hip);
         b.sees(world);
-        (b.pushes, b.stays) = (self.set.pushes, self.stays);
+        (b.pushes, b.stays, b.jumps) = (self.set.pushes, self.stays, self.set.jumps);
         self.buddy = Some(b);
         (self.from, self.waits, self.last) = (None, None, Instant::now());
         (self.says)(Says::Out);
@@ -459,7 +461,7 @@ impl App {
             Ask::Set(set) => {
                 self.set = Set { size: set.size.min(SIZES.len() - 1), ..set };
                 if let Some(b) = &mut self.buddy {
-                    b.pushes = set.pushes;
+                    (b.pushes, b.jumps) = (set.pushes, set.jumps);
                 }
             }
             Ask::Stay(on) => {
@@ -540,6 +542,15 @@ impl App {
         self.fit();
         let at = self.pointer();
         let (Some(b), Some(q)) = (&mut self.buddy, &mut self.picture) else { return };
+        let mut at = at;
+        if let Some(hand) = self.hand.as_mut().filter(|_| b.jumps) {
+            b.calm = hand.calm(at);
+            match hand.arrow(self.scale) {
+                Some(arrow) => b.arrow = arrow,
+                // (A game or a film took it away: there is nothing to jump at, or to hang from.)
+                None => at = None,
+            }
+        }
         b.pointer(at, dt);
         b.tick(&mut q.figure.player, dt);
         for m in std::mem::take(&mut b.moved) {
@@ -550,7 +561,7 @@ impl App {
             return (self.says)(Says::Home);
         }
         // Clicks are its own only where it is.
-        let through = !(b.holds() || at.is_some_and(|at| b.touches(&q.figure.player, at)));
+        let through = b.hangs() || !(b.holds() || at.is_some_and(|at| b.touches(&q.figure.player, at)));
         let draws = self.seen.differs(&q.figure.player, b.size, b.base(), b.grounded(), b.quiet(), dt);
         if through != self.through {
             self.through = through;

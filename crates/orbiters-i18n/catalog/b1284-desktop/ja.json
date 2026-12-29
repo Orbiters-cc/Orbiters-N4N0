@@ -1,4 +1,13 @@
 {
   "Animation": "アニメ",
-  "Let your avatar out on your desktop": "アバターをデスクトップに出します"
+  "Let your avatar out on your desktop": "アバターをデスクトップに出します",
+  "Avatar on the desktop": "デスクトップのアバター",
+  "Out on your desktop": "デスクトップにお出かけ中",
+  "Your avatar came back home because something went wrong on the desktop.": "デスクトップで問題が起きたため、アバターが戻ってきました。",
+  "Go home": "おうちに帰る",
+  "Stay here": "ここにいる",
+  "Jump for the pointer": "ポインターに飛びつく",
+  "Push windows": "ウィンドウを押す",
+  "Moves your windows a little now and then. They go back when it goes home.": "ときどきウィンドウを少し動かします。帰ると元の位置に戻ります。",
+  "Put windows back": "ウィンドウを元に戻す"
 }

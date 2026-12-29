@@ -71,6 +71,8 @@ pub struct Film<'a> {
     drags: Vec<Drag>,
     mouse: Option<P>,
     glide: Option<(P, P, f32, f32)>,
+    /// To and fro: hip heights, times a second, and for how long.
+    shake: Option<(P, f32, f32, f32)>,
     pub t: f32,
 }
 impl<'a> Film<'a> {
@@ -83,7 +85,7 @@ impl<'a> Film<'a> {
         for _ in 0..200 {
             buddy.tick(&mut figure.player, 1.0 / 60.0);
         }
-        Self { figure, card, buddy, world, cues: read(script), drags: vec![], mouse: None, glide: None, t: 0.0 }
+        Self { figure, card, buddy, world, cues: read(script), drags: vec![], mouse: None, glide: None, shake: None, t: 0.0 }
     }
     fn cue(&mut self, w: &[String]) {
         let n = |k: usize| w.get(k).and_then(|x| x.parse::<f32>().ok()).unwrap_or(0.0);
@@ -101,6 +103,14 @@ impl<'a> Film<'a> {
                 let to = b.base() + p(n(1), -n(2)) * b.size.hip;
                 self.glide = Some((self.mouse.unwrap_or(to), to, 0.0, n(3).max(1e-3)));
             }
+            // At the pointer: "both", "left", "right" or "any"; "miss".
+            "pounce" => {
+                use orbiters_buddy::moves::Held;
+                let by = [("both", Held::Both), ("left", Held::HandL), ("right", Held::HandR)].iter().find(|(k, _)| Some(*k) == w.get(1).map(String::as_str)).map(|q| q.1);
+                b.pounce(by, w.iter().any(|k| k == "miss"));
+            }
+            "shake" => self.shake = self.mouse.map(|m| (m, n(1) * b.size.hip, n(2), n(3))),
+            "jumps" => (b.jumps, b.calm) = (true, true),
             "down" => b.press(&mut self.figure.player, self.mouse.expect("a mouse")),
             "up" => b.release(&mut self.figure.player),
             "home" => b.go_home(Some(p(n(1), n(2)))),
@@ -124,6 +134,13 @@ impl<'a> Film<'a> {
             *t += dt;
             let k = (*t / *secs).min(1.0);
             self.mouse = Some(*a + (*b - *a) * k);
+        }
+        if let Some((at, far, often, left)) = &mut self.shake {
+            *left -= dt;
+            self.mouse = Some(*at + p(*far * (*left * *often * std::f32::consts::TAU).sin(), 0.0));
+            if *left <= 0.0 {
+                self.shake = None;
+            }
         }
         self.buddy.sees(self.world.clone());
         self.buddy.pointer(self.mouse, dt);
@@ -183,10 +200,15 @@ impl<'a> Film<'a> {
             }
         }
         if let Some(m) = self.mouse {
-            for (dx, dy) in (0..12).flat_map(|y| (0..=y * 2 / 3).map(move |x| (x, y))) {
-                let (x, y) = (m.x as i32 + dx - view.x0 as i32, m.y as i32 + dy - view.y0 as i32);
-                if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
-                    px[((y * w as i32 + x) * 4) as usize..][..4].copy_from_slice(&[10, 10, 10, 255]);
+            // Windows' arrow, as large as it is there: white, with a black edge.
+            const ARROW: [&str; 19] = ["#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#", "#.......#", "#........#", "#.........#", "#......#####", "#...#..#", "#..##..#", "#.#  #..#", "##   #..#", "#     #..#", "      #..#", "       ##"];
+            for (dy, line) in ARROW.iter().enumerate() {
+                for (dx, c) in line.bytes().enumerate().filter(|(_, c)| *c != b' ') {
+                    let (x, y) = (m.x as i32 + dx as i32 - view.x0 as i32, m.y as i32 + dy as i32 - view.y0 as i32);
+                    if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+                        let v = if c == b'#' { 10 } else { 250 };
+                        px[((y * w as i32 + x) * 4) as usize..][..4].copy_from_slice(&[v, v, v, 255]);
+                    }
                 }
             }
         }

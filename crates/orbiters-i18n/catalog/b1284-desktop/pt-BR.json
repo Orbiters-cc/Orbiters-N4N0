@@ -1,4 +1,13 @@
 {
   "Animation": "Animação",
-  "Let your avatar out on your desktop": "Deixe seu avatar sair para a área de trabalho"
+  "Let your avatar out on your desktop": "Deixe seu avatar sair para a área de trabalho",
+  "Avatar on the desktop": "Avatar na área de trabalho",
+  "Out on your desktop": "Passeando na sua área de trabalho",
+  "Your avatar came back home because something went wrong on the desktop.": "Seu avatar voltou porque algo deu errado na área de trabalho.",
+  "Go home": "Voltar para casa",
+  "Stay here": "Ficar aqui",
+  "Jump for the pointer": "Pular no ponteiro",
+  "Push windows": "Empurrar janelas",
+  "Moves your windows a little now and then. They go back when it goes home.": "Move um pouco suas janelas de vez em quando. Elas voltam ao lugar quando ele vai para casa.",
+  "Put windows back": "Devolver as janelas ao lugar"
 }

@@ -407,6 +407,7 @@ pub(crate) use watchers::PublishRate;
 use watchers::*;
 
 mod account;
+pub(crate) mod buddy;
 pub mod avatar_gun;
 pub mod assistant;
 mod assistant_history;

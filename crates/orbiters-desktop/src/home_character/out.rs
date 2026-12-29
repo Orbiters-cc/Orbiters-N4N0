@@ -1,0 +1,157 @@
+//! The avatar out on the desktop (batch 1284), as Home sees it: it jumps out of its place there, its place stays empty while it is
+//! away, and it comes in again as any avatar does once it is home. Its process (`crate::buddy`) learns here where Home is.
+
+use super::view::Lane;
+use super::Host;
+use crate::backend::Ctl;
+use crate::state::{BuddyStage, BuddyWord, Snapshot};
+use egui::pos2;
+use std::time::{Duration, Instant};
+
+/// Home's place is told again when it moved, this often at most.
+const TOLD_EVERY: Duration = Duration::from_millis(300);
+
+/// Between Home and the one out on the desktop.
+#[derive(Default)]
+pub struct Out {
+    told: Option<(Option<[i32; 2]>, Instant)>,
+    /// It jumped, and this was said.
+    left: bool,
+    /// Nothing of it is on Home.
+    away: bool,
+}
+
+/// What Home does about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Does {
+    /// It stands there as ever.
+    Stands,
+    /// It is to jump.
+    Leaves,
+    /// Its place is empty; whether it is to be said that it left.
+    Empty(bool),
+}
+
+fn does(on: bool, stage: BuddyStage, left: bool, drawn: bool) -> Does {
+    match (stage, on) {
+        (BuddyStage::Out, _) => Does::Empty(false),
+        (_, false) => Does::Stands,
+        (BuddyStage::Ready, true) if left => Does::Empty(false),
+        (BuddyStage::Ready, true) if drawn => Does::Leaves,
+        (BuddyStage::Ready, true) => Does::Empty(true),
+        // (Its process still reads it: it stands there until then, but none is made for so short a while.)
+        (BuddyStage::In, true) if drawn => Does::Stands,
+        (BuddyStage::In, true) => Does::Empty(false),
+    }
+}
+
+impl Host {
+    /// Its place on Home is empty: it is out on the desktop, or on its way.
+    pub fn is_out(&self) -> bool {
+        self.out.away
+    }
+
+    /// Home is in front, once a frame, `lane` its place there. Whether it is out.
+    pub fn goes_out(&mut self, ctx: &egui::Context, snap: &Snapshot, ctl: &Ctl, lane: Option<Lane>) -> bool {
+        // (A page looked at without a process of its own never has one out.)
+        let on = snap.settings.home.on_desktop && super::wanted(snap).is_some() && self.stand_in.is_none() && self.given.is_none();
+        let stage = snap.buddy.stage;
+        if !on && stage == BuddyStage::In {
+            self.door(ctl, None);
+            self.view.stays();
+            self.out = Out { told: self.out.told, ..Out::default() };
+            return false;
+        }
+        self.door(ctl, lane.and_then(|l| feet(ctx, l)));
+        if stage == BuddyStage::In {
+            self.out.left = false;
+        }
+        match does(on, stage, self.out.left, self.view.is_drawn()) {
+            Does::Stands => {
+                self.view.stays();
+                self.out.away = false;
+            }
+            Does::Leaves => {
+                self.view.leaves();
+                ctx.request_repaint();
+                if self.view.has_left() {
+                    self.goes(ctx, ctl);
+                }
+            }
+            Does::Empty(says) => {
+                if says {
+                    self.goes(ctx, ctl);
+                } else {
+                    self.empty(ctx);
+                }
+            }
+        }
+        self.out.away
+    }
+
+    fn goes(&mut self, ctx: &egui::Context, ctl: &Ctl) {
+        self.out.left = true;
+        ctl.buddy(BuddyWord::Leaves);
+        self.empty(ctx);
+    }
+
+    /// Nothing of it stays here, nor on the graphics card.
+    fn empty(&mut self, ctx: &egui::Context) {
+        if std::mem::replace(&mut self.out.away, true) {
+            return;
+        }
+        self.let_go(ctx);
+        self.view.stays();
+        (self.avatar, self.from, self.working, self.standing, self.since, self.stills) = (None, None, None, None, None, None);
+        self.early.stop();
+        self.asks.none();
+    }
+
+    /// Home is left, or not to be seen: there is no way home through it.
+    pub fn no_door(&mut self, ctl: &Ctl) {
+        self.door(ctl, None);
+    }
+
+    fn door(&mut self, ctl: &Ctl, at: Option<[i32; 2]>) {
+        let news = match self.out.told {
+            None => at.is_some(),
+            Some((was, when)) => was != at && (at.is_none() || was.is_none() || when.elapsed() > TOLD_EVERY),
+        };
+        if news {
+            self.out.told = Some((at, Instant::now()));
+            ctl.buddy(BuddyWord::Door { at });
+        }
+    }
+}
+
+/// Where the feet of the one in `lane` stand, on the desktop.
+fn feet(ctx: &egui::Context, lane: Lane) -> Option<[i32; 2]> {
+    let ppp = ctx.pixels_per_point();
+    ctx.input(|i| {
+        let v = i.viewport();
+        let at = v.inner_rect.filter(|_| v.minimized != Some(true))?.min + pos2((lane.left + lane.right) * 0.5, lane.floor).to_vec2();
+        Some([(at.x * ppp).round() as i32, (at.y * ppp).round() as i32])
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// It stands on Home until its process has it, jumps once, and nothing of it is made there while it is away.
+    #[test]
+    fn it_leaves_once_and_its_place_stays_empty() {
+        use BuddyStage::*;
+        assert_eq!(does(true, In, false, true), Does::Stands);
+        assert_eq!(does(true, Ready, false, true), Does::Leaves);
+        assert_eq!(does(true, Ready, true, false), Does::Empty(false));
+        assert_eq!(does(true, Out, true, false), Does::Empty(false));
+        // N4N0 opened with it out: none is made on Home first, and it comes out of its place there all the same.
+        assert_eq!(does(true, In, false, false), Does::Empty(false));
+        assert_eq!(does(true, Ready, false, false), Does::Empty(true));
+        // On its way home, and there; called back before it was out.
+        assert_eq!(does(false, Out, true, false), Does::Empty(false));
+        assert_eq!(does(false, In, true, false), Does::Stands);
+        assert_eq!(does(false, Ready, false, true), Does::Stands);
+    }
+}

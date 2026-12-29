@@ -42,6 +42,45 @@ impl OrbitNeeds {
     }
 }
 
+/// Where the worn avatar is that may go out on the desktop (`crate::buddy`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuddyStage {
+    /// At home, or not read yet.
+    #[default]
+    In,
+    /// Its process has everything of it: it can come out.
+    Ready,
+    Out,
+}
+
+/// The avatar on the desktop, and Home's place for it, for the one to find the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuddyStatus {
+    pub stage: BuddyStage,
+    /// Where its feet stand on Home, on the desktop; none while Home is not to be seen.
+    pub door: Option<[i32; 2]>,
+    /// It has left Home, and comes out there.
+    pub left: bool,
+    /// It came home by itself, as something of its process went wrong: said on Home until it goes out again.
+    pub fell: bool,
+}
+
+/// What its process and Home say of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuddyWord {
+    Ready,
+    Out,
+    /// It is home, or there is none to be out: its process ends.
+    Home,
+    /// It cannot go on, and why, for the log.
+    Failed { why: String },
+    Door { at: Option<[i32; 2]> },
+    /// It has jumped out of Home's place.
+    Leaves,
+}
+
 /// What the panels around VRChat's menus can do now: for Settings to tell the person.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrbitStatus {
@@ -1061,6 +1100,9 @@ pub struct Snapshot {
     /// What the person allowed the add-on, what it asks them, and what it did with it.
     #[serde(default)]
     pub addon_consent: crate::addon::shown::Consent,
+    /// The avatar out on the desktop.
+    #[serde(default)]
+    pub buddy: BuddyStatus,
     /// What the panels around VRChat's menus last said of themselves.
     #[serde(default)]
     pub orbit: Slice<OrbitStatus>,
@@ -1482,7 +1524,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, feedback, projects_changed, listings_changed, window_rest, avatar_gun, avatar_build, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, feedback, projects_changed, listings_changed, window_rest, avatar_gun, avatar_build, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked, buddy],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, friends_coming, friend_bios, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1585,6 +1627,7 @@ impl Snapshot {
     pub fn with(settings: Slice<Settings>) -> Self {
         Self {
             smoothing_revision: 0,
+            buddy: Default::default(),
             orbit: Default::default(),
             translate: Default::default(),
             booster: Default::default(),

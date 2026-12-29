@@ -31,6 +31,8 @@ pub struct Part<'a> {
     pub open: bool,
     /// A switch, and how it stands.
     pub switch: Option<bool>,
+    /// It can be pressed now.
+    pub on: bool,
 }
 
 /// A part as it was drawn.
@@ -89,9 +91,9 @@ pub fn show(ui: &mut Ui, at: Pos2, left: f32, most: f32, parts: &[Part]) -> (Rec
         let edge = |x: Option<f32>, end: f32| x.map_or(end, |x| cut_at(bar, x, mouse));
         let hit = Rect::from_min_max(pos2(edge(from, bar.left()), bar.top()), pos2(edge(to, bar.right()), bar.bottom()));
         let rect = Rect::from_min_max(pos2(from.unwrap_or(bar.left()), bar.top()), pos2(to.unwrap_or(bar.right()), bar.bottom()));
-        widgets::note_control(&ctx, part.says, rect, true);
-        let resp = ui.interact(hit, Id::unique(part.id), Sense::click());
-        let lit = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered() || resp.has_focus() || part.open, Spring::SNAPPY).clamp(0.0, 1.0);
+        widgets::note_control(&ctx, part.says, rect, part.on);
+        let resp = ui.interact(hit, Id::unique(part.id), if part.on { Sense::click() } else { Sense::hover() });
+        let lit = anim::toggle(&ctx, resp.id.with("hover"), part.on && (resp.hovered() || resp.has_focus()) || part.open, Spring::SNAPPY).clamp(0.0, 1.0);
         let on = anim::toggle(&ctx, resp.id.with("on"), part.switch == Some(true), Spring::SOFT).clamp(0.0, 1.0);
         let down = anim::toggle(&ctx, resp.id.with("down"), resp.is_pointer_button_down_on(), Spring::SNAPPY).clamp(0.0, 1.0);
         let plain = theme::mix(theme::alpha(theme::control(), 0.82), theme::ink_600(), lit);
@@ -99,6 +101,7 @@ pub fn show(ui: &mut Ui, at: Pos2, left: f32, most: f32, parts: &[Part]) -> (Rec
         let fill = theme::mix(theme::mix(plain, bright, on), theme::ink_600(), 0.25 * down * (1.0 - on));
         paint::fill_convex(&p, &piece(bar, &outline, from, to), |_| fill);
         let ink = theme::mix(theme::mix(theme::fg_2(), theme::fg(), lit), theme::on_accent(), on);
+        let ink = if part.on { ink } else { theme::alpha(theme::fg_2(), 0.42) };
         let mid = rect.center();
         let grown = morph::bounce(&ctx, rect);
         if spelled {
@@ -107,13 +110,13 @@ pub fn show(ui: &mut Ui, at: Pos2, left: f32, most: f32, parts: &[Part]) -> (Rec
         } else {
             widgets::icon(&p, mid, part.glyph, 15.0 * grown, ink);
         }
-        let (says, switch) = (part.says, part.switch);
+        let (says, switch, can) = (part.says, part.switch, part.on);
         resp.widget_info(|| match switch {
-            Some(on) => egui::WidgetInfo::selected(egui::Role::Switch, true, on, says),
-            None => egui::WidgetInfo::labeled(egui::Role::Button, true, says),
+            Some(on) => egui::WidgetInfo::selected(egui::Role::Switch, can, on, says),
+            None => egui::WidgetInfo::labeled(egui::Role::Button, can, says),
         });
-        let pressed = widgets::activated(&resp);
-        let mut resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+        let pressed = part.on && widgets::activated(&resp);
+        let mut resp = if part.on { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
         if !part.open {
             resp = resp.on_hover_text(says);
         }

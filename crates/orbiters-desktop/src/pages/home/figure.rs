@@ -51,6 +51,8 @@ pub const STILL_WINDOWS: &str = mark("Your avatar stands still because Windows' 
 pub const STILL_HERE: &str = mark("Your avatar stands still because Reduce motion is on in Settings.");
 pub const RESTS: &str = mark("Resting while VRChat runs");
 pub const WORN: &str = mark("In your headset");
+pub const AWAY: &str = mark("Out on your desktop");
+pub const FELL: &str = mark("Your avatar came back home because something went wrong on the desktop.");
 pub const FORCE: &str = mark("Force show");
 pub const FORCE_SAYS: &str = mark("Shows your avatar here while VRChat runs too. It takes a little of your graphics card.");
 
@@ -216,20 +218,21 @@ pub fn called(ui: &mut Ui, lane: Lane, top: f32, card: bool, name: &str, shown: 
 /// wears; and where the animation shows something a person can make theirs (a drawing, a model), the button for that under it.
 pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wears: &mut clothes::State, lane: Lane, shown: f32) -> Buttons {
     let ctx = ui.ctx().clone();
-    let kind = Kind::of(host.playing(&cx.snap.settings.home));
+    let kind = Kind::of(host.playing(&cx.snap.settings.home)).filter(|_| !host.is_out());
     let mid = (lane.left + lane.right) * 0.5;
     // (The lane begins under the side menu; what stands here does not.)
     let left = lane.left.max(ui.clip_rect().left()) + 4.0;
     let most = lane.right - 4.0 - left;
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(left, lane.floor), vec2(most, UNDER_FEET))).id_salt("home-figure"));
     ui.multiply_opacity(shown);
-    let out = cx.snap.settings.home.on_desktop;
-    let mut parts = vec![Part { id: "home-change-animation", glyph: icons::FILM_STRIP, word: tr(ANIMATION), says: tr(CHANGE), open: is_open(&ctx), switch: None }];
+    let (out, away) = (cx.snap.settings.home.on_desktop, host.is_out());
+    let mut parts = vec![Part { id: "home-change-animation", glyph: icons::FILM_STRIP, word: tr(ANIMATION), says: tr(CHANGE), open: is_open(&ctx), switch: None, on: !away }];
     if ON_DESKTOP {
-        parts.push(Part { id: "home-on-desktop", glyph: icons::DESKTOP, word: tr(DESKTOP), says: tr(DESKTOP_SAYS), open: false, switch: Some(out) });
+        parts.push(Part { id: "home-on-desktop", glyph: icons::DESKTOP, word: tr(DESKTOP), says: tr(DESKTOP_SAYS), open: false, switch: Some(out), on: true });
     }
-    if clothes::offers(host) {
-        parts.push(Part { id: "home-clothes-button", glyph: icons::T_SHIRT, word: tr(clothes::BUTTON), says: tr(clothes::SAYS), open: wears.is_open(), switch: None });
+    // (Its bar stays as it is while it is away.)
+    if away || clothes::offers(host) {
+        parts.push(Part { id: "home-clothes-button", glyph: icons::T_SHIRT, word: tr(clothes::BUTTON), says: tr(clothes::SAYS), open: wears.is_open(), switch: None, on: !away });
     }
     let (whole, drawn) = bar::show(&mut ui, pos2(mid, lane.floor + 8.0), left, most, &parts);
     let part = |id: &str| parts.iter().zip(&drawn).find(|(part, _)| part.id == id).map(|(_, drawn)| drawn);
@@ -268,6 +271,30 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     });
     let bottom = add.map_or(whole, |a| a.1).bottom();
     Buttons { change, own: add, clothes: part("home-clothes-button").map(|d| d.rect), bottom }
+}
+
+/// Its empty place, while it is out on the desktop: who is, and where, over where it stood.
+pub fn away(ui: &mut Ui, lane: Lane, name: &str, words: &str, shown: f32) {
+    let left = lane.left.max(ui.clip_rect().left()) + 4.0;
+    let (mid, most) = ((left + lane.right - 4.0) * 0.5, lane.right - 4.0 - left);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(left, lane.floor - 96.0), pos2(lane.right - 4.0, lane.floor))).id_salt("home-figure-away"));
+    ui.multiply_opacity(shown);
+    let p = ui.painter();
+    let name = Some(name.trim()).filter(|n| !n.is_empty()).map(|n| Txt::new(n, 14.5).weight(weight::SEMIBOLD));
+    let mut job = egui::text::LayoutJob::single_section(words.into(), Txt::new(words, 12.5).weight(weight::MEDIUM).format());
+    job.wrap = egui::text::TextWrapping { max_width: most, max_rows: 2, ..Default::default() };
+    job.halign = egui::Align::Center;
+    let said = p.layout_job(job);
+    let top = lane.floor - 14.0 - said.size().y;
+    if !orbiters_ui::retro::on() {
+        let wide = said.size().x.max(name.as_ref().map_or(0.0, |n| widgets::text_size(&ui, n).x)).min(most);
+        let high = if name.is_some() { 24.0 } else { 0.0 };
+        paint::shadow(p, Rect::from_min_max(pos2(mid - wide * 0.5, top - high + 4.0), pos2(mid + wide * 0.5, top + said.size().y - 2.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
+    }
+    p.galley(pos2(mid, top), said, theme::fg_2());
+    if let Some(name) = name {
+        widgets::text_truncated(p, pos2(mid, top - 13.0), Align2::CENTER_CENTER, &name, most);
+    }
 }
 
 fn portrait_at(lane: Lane) -> Rect {

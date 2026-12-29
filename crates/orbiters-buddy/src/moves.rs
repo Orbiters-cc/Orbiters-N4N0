@@ -500,6 +500,13 @@ pub enum Held {
     Scruff,
     HandL,
     HandR,
+    /// By both hands, which hold on themselves.
+    Both,
+}
+/// 1 where its arms do not reach over its head.
+fn short(ctx: &Ctx) -> f32 {
+    let b = &ctx.body;
+    1.0 - span(b.shoulders + 0.95 * b.arm - b.top, 0.02, 0.16)
 }
 impl Held {
     /// Where on the body, round the hips' middle in the character's axes: it swings about this.
@@ -507,8 +514,22 @@ impl Held {
         let b = &ctx.body;
         match self {
             Held::Scruff => vec3(0.0, b.shoulders + 0.08, -0.07),
-            Held::HandL => vec3(-b.shoulder_half - 0.05, b.shoulders + 0.90 * b.arm, 0.03),
-            Held::HandR => vec3(b.shoulder_half + 0.05, b.shoulders + 0.90 * b.arm, 0.03),
+            Held::HandL => vec3(-b.shoulder_half + 0.02, b.shoulders + 1.2 * b.arm, 0.03),
+            Held::HandR => vec3(b.shoulder_half - 0.02, b.shoulders + 1.2 * b.arm, 0.03),
+            // Over its head; arms too short for that hold on in front of the face.
+            Held::Both => {
+                let (long, face) = (0.95 * b.arm, 0.5 * (b.top - b.shoulders) + 0.10);
+                let z = 0.08 + (face - 0.08) * short(ctx);
+                vec3(0.0, b.shoulders + (long * long - (z - 0.08) * (z - 0.08)).max(0.04 * long).sqrt(), z)
+            }
+        }
+    }
+    /// The slant, degrees, at which it hangs still: with its middle under its hand.
+    pub fn rest(self, ctx: &Ctx) -> f32 {
+        let at = self.at(ctx);
+        match self {
+            Held::HandL | Held::HandR => (-at.x / (at.y - 0.95).max(0.3)).atan().to_degrees(),
+            _ => 0.0,
         }
     }
 }
@@ -544,6 +565,198 @@ pub fn carried(ctx: &Ctx, t: f32, held: Held, tilt: f32, swing: f32) -> Frame {
     f.look = Look { at: you(ctx).lerp(vec3(0.0, 4.0, 2.0), up), eyes: 1.0, head: 0.5, ..Look::default() };
     f.face = Face { wide: 0.7 * window(t, 0.0, 1.2, 0.15), jaw: 0.25 * window(t, 0.0, 0.7, 0.12), ..Face::default() }.smile(0.3 - 0.3 * bored).blink(blinks(t, 9.0, 3, 6)).blink(0.35 * bored).ears(0.2 + 0.3 * bored, 0.0, 0.0).brows(0.4 * (1.0 - bored));
     breathe(&mut f.pose, &mut f.face, breath(t, 8.0, 3), 1.0);
+    f
+}
+
+/// A jump at the pointer: it has seen it, crouches, wiggles, and is about to go. `to`: where that is, seen from the place under it.
+pub const EYES: f32 = 2.3;
+pub fn eyes_it(ctx: &Ctx, t: f32, to: Vec3) -> Frame {
+    let mut f = Frame::new(ctx);
+    f.root = Root::at(Vec3::ZERO, FRONT);
+    f.feet = ctx.feet(&f.root, 1.15, 10.0);
+    let down = Ease::InOut.over(t, 0.55, 1.15);
+    let wiggle = window(t, 1.15, EYES - 0.12, 0.2);
+    f.pose = overlap(t, Lag::default(), |t| {
+        let mut low = easy();
+        low.hips = vec3(0.0, -0.30, -0.14);
+        low = low.torso(j(46.0, 0.0, 0.0)).gaze(j(-34.0, 0.0, 0.0));
+        low = low.arms(Arm { fwd: 8.0, side: 16.0, elbow: 58.0, wrist: -10.0, fingers: Fingers::RELAXED, ..Arm::default() });
+        low.tail = Tail { lift: 42.0, curl: 18.0, ..Tail::default() };
+        track(t, &[(0.0, easy(), Ease::Linear), (0.55, easy(), Ease::Hold), (1.15, low, Ease::InOut)])
+    });
+    // The hips go from side to side, quicker and quicker, the tail behind them.
+    let s = ((t - 1.15).max(0.0).powf(1.25) * 2.7 * TAU).sin() * wiggle;
+    f.pose.hips.x += 0.075 * s;
+    f.pose.pelvis.lean += 9.0 * s;
+    f.pose.pelvis.yaw += 5.0 * s;
+    f.pose.tail.side += 26.0 * s;
+    f.pose.tail.sway *= 1.0 - down;
+    // First only the eyes, then the head, and the ears turn to it.
+    let saw = Ease::Out.over(t, 0.0, 0.18);
+    let head = Ease::InOut.over(t, 0.16, 0.5);
+    f.look = Look { at: you(ctx).lerp(to, saw), eyes: 1.0, head: 0.85 * head, ..Look::default() };
+    f.face = Face { wide: 0.45 * saw, pupils: 0.55 * down, ..Face::default() }.ears(0.0, 0.0, 0.5 * head).smile(0.35 * down).brows(0.3 * saw * (1.0 - down));
+    f
+}
+
+/// Off the ground after so long; the arms reach up for it from there on.
+pub const OFF: f32 = 0.20;
+/// Up at the pointer: `air` seconds from the ground to where its hands have it.
+pub fn pounces(ctx: &Ctx, t: f32, air: f32, dir: f32, to: Vec3) -> Frame {
+    let mut f = Frame::new(ctx);
+    f.root = Root::at(Vec3::ZERO, FRONT - 14.0 * dir * Ease::InOut.over(t, 0.0, OFF));
+    let x = span(t, OFF, OFF + air);
+    let flat = ctx.feet(&f.root, 1.15, 10.0);
+    f.feet = [0, 1].map(|k| {
+        let mut g = flat[k];
+        g.roll = 50.0 * Ease::In.over(t, 0.04, OFF);
+        // In the air the legs hang from the hips.
+        g.hold = 1.0 - smooth(x / 0.18);
+        g
+    });
+    f.pose = overlap(t, Lag::default(), |t| {
+        let x = span(t, OFF, OFF + air);
+        let mut low = easy();
+        low.hips = vec3(0.0, -0.30, -0.14);
+        low = low.torso(j(46.0, 0.0, 0.0)).gaze(j(-34.0, 0.0, 0.0)).arms(Arm { fwd: -34.0, side: 20.0, elbow: 24.0, fingers: Fingers::RELAXED, ..Arm::default() });
+        let mut long = easy();
+        long = long.torso(j(-7.0, 0.0, 0.0)).gaze(j(-22.0, 0.0, 0.0)).arms(Arm { shrug: 22.0, fwd: 150.0, side: 14.0, elbow: 14.0, wrist: -14.0, fingers: Fingers::OPEN, ..Arm::default() });
+        let mut p = low.mix(long, Ease::Out.over(t, 0.03, OFF + 0.45 * air));
+        p.tail = Tail { lift: 20.0 - 46.0 * x, curl: 10.0, ..Tail::default() };
+        p.leg_l = Leg { fwd: -14.0 + 40.0 * x, side: 4.0, out: 4.0, knee: 20.0 + 30.0 * x, foot: -34.0 };
+        p.leg_r = Leg { fwd: 6.0 + 14.0 * x, side: 4.0, out: 4.0, knee: 34.0 - 8.0 * x, foot: -34.0 };
+        p
+    });
+    f.look = Look { at: to, eyes: 1.0, head: 0.7, ..Look::default() };
+    f.face = Face { wide: 0.6, pupils: 0.5, jaw: 0.22 * smooth(x), ..Face::default() }.ears(0.15, 0.0, 0.4).smile(0.4);
+    f
+}
+
+/// Hanging from the pointer by its own hands: `tilt` and `swing` as in [`carried`], `slips` 0 to 1 as it can hold on no longer.
+/// `arrow`: half as wide as what it holds on to, hip heights.
+pub fn hangs(ctx: &Ctx, t: f32, held: Held, tilt: f32, swing: f32, slips: f32, arrow: f32) -> Frame {
+    let mut f = Frame::new(ctx);
+    f.root = Root { lean: tilt, ..Root::at(Vec3::ZERO, FRONT) };
+    f.feet.iter_mut().for_each(|g| g.hold = 0.0);
+    let late = (swing * 0.06).clamp(-22.0, 22.0);
+    // It kicks as it gets there, a little now and then, and hard when its hands slip.
+    let kick = (window(t, -0.2, 1.3, 0.4) + 0.35 * window((t - 2.6).rem_euclid(3.4), 0.0, 1.2, 0.3)).max(slips);
+    let (s, c) = (t * (1.7 + 0.9 * slips) * TAU).sin_cos();
+    f.pose = easy();
+    f.pose.hips = Vec3::ZERO;
+    f.pose = f.pose.torso(j(-5.0, 0.0, -0.35 * late));
+    f.pose.leg_l = Leg { fwd: 8.0 + 30.0 * s * kick, side: 5.0 + 0.7 * late, out: 6.0, knee: 26.0 - 20.0 * c * kick, foot: -30.0 };
+    f.pose.leg_r = Leg { fwd: 14.0 - 30.0 * s * kick, side: 5.0 - 0.7 * late, out: 6.0, knee: 34.0 + 20.0 * c * kick, foot: -30.0 };
+    f.pose.tail = Tail { lift: -8.0, curl: 30.0, sway: 14.0 * (t * 1.3).sin() + 1.4 * late, ..Tail::default() };
+    let at = held.at(ctx);
+    for k in 0..2 {
+        let side = if k == 0 { -1.0 } else { 1.0 };
+        let holds = match held {
+            Held::HandL => k == 0,
+            Held::HandR => k == 1,
+            _ => true,
+        };
+        let arm = if k == 0 { &mut f.pose.arm_l } else { &mut f.pose.arm_r };
+        if !holds {
+            // The other one is held out for balance, and reaches up again now and then.
+            let tries = window(t.rem_euclid(3.0), 0.9, 1.9, 0.3);
+            *arm = Arm { shrug: 4.0, fwd: 26.0, side: 34.0 + 12.0 * s * kick - 0.8 * late * side, elbow: 52.0, wrist: -8.0, fingers: Fingers::RELAXED, ..Arm::default() }
+                .mix(Arm { shrug: 18.0, fwd: 112.0, side: 34.0, elbow: 58.0, fingers: Fingers::OPEN, ..Arm::default() }, tries);
+            continue;
+        }
+        *arm = Arm { shrug: 28.0, fwd: 150.0, side: 20.0, elbow: 12.0, fingers: Fingers::FIST, ..Arm::default() };
+        // One a little over the other, both round it.
+        let two = f32::from(held == Held::Both);
+        let to = at + vec3(two * side * (0.35 * arrow + 0.015), two * side * -0.03 - 0.03 * slips * (t * 11.0 + k as f32 * 2.0).sin().abs(), 0.0);
+        // (From the hips, which lean with it: its hands stay where they hold on, however it swings.)
+        f.hands[k] = hand_at(ctx, k, Space::Hips, to - Vec3::Y, vec3(0.15 * -side, 1.0, 0.1), vec3(-side, 0.0, -0.25), vec3(side, -0.4, 0.2)).held(1.0);
+        f.hand_space[k] = Space::Hips;
+    }
+    // Up at its hands, then at you: look where I am.
+    let up = window(t, -0.2, 0.9, 0.25).max(window(t.rem_euclid(4.2), 2.4, 3.4, 0.3)).max(slips);
+    f.look = Look { at: you(ctx).lerp(vec3(at.x, at.y + 0.6, 1.6), up), eyes: 1.0, head: 0.55, ..Look::default() };
+    f.pose = f.pose.gaze(j(-4.0 - 16.0 * f32::from(held == Held::Both) * short(ctx), 0.0, -0.5 * late));
+    f.face = Face { wide: 0.35 + 0.55 * slips, jaw: 0.25 * window(t, 0.0, 0.8, 0.2) + 0.3 * slips, ..Face::default() }
+        .smile(0.6 * (1.0 - slips))
+        .grin(0.5 * window(t, 0.3, 2.4, 0.3) * (1.0 - slips))
+        .blink(blinks(t.rem_euclid(9.0), 9.0, 3, 6) * (1.0 - slips))
+        .ears(0.25 * slips, 0.0, 0.3)
+        .brows(0.4 + 0.3 * slips);
+    breathe(&mut f.pose, &mut f.face, breath(t.rem_euclid(8.0), 8.0, 3), 1.0);
+    f
+}
+
+/// How it takes what became of that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mood {
+    /// It let go by itself: hands on its hips, chin up.
+    Proud,
+    /// Shaken off: its arms crossed, a look up at you, and away.
+    Huffy,
+    /// Missed: it looks at its hands, then as if nothing had been.
+    Missed,
+}
+pub fn mood_secs(m: Mood) -> f32 {
+    if m == Mood::Missed { 3.0 } else { 3.4 }
+}
+pub fn takes_it(ctx: &Ctx, t: f32, mood: Mood) -> Frame {
+    let mut f = Frame::new(ctx);
+    f.root = Root::at(Vec3::ZERO, FRONT);
+    f.feet = ctx.feet(&f.root, 1.05, 12.0);
+    let len = mood_secs(mood);
+    // (Its hands it looks at only for a moment.)
+    let until = if mood == Mood::Missed { 1.9 } else { len };
+    let on = Ease::InOut.over(t, 0.1, 0.55) * (1.0 - Ease::InOut.over(t, until - 0.5, until));
+    f.pose = easy();
+    breathe(&mut f.pose, &mut f.face, breath(t, 6.0, 2), 1.0);
+    let b = &ctx.body;
+    let both = |f: &mut Frame, at: &dyn Fn(f32) -> [Vec3; 3], fingers: Fingers, bend: Arm| {
+        for k in 0..2 {
+            let s = if k == 0 { -1.0 } else { 1.0 };
+            let [pos, point, palm] = at(s);
+            f.hands[k] = hand_at(ctx, k, Space::Hips, pos, point, palm, vec3(s, -0.1, -0.5)).held(on);
+            f.hand_space[k] = Space::Hips;
+            let arm = if k == 0 { &mut f.pose.arm_l } else { &mut f.pose.arm_r };
+            *arm = arm.mix(Arm { fingers, ..bend }, on);
+        }
+    };
+    match mood {
+        Mood::Proud => {
+            both(&mut f, &|s| [vec3(s * (b.waist_side + 0.05), 0.07, 0.04), vec3(-s * 0.2, -0.5, 0.8), vec3(-s, 0.0, 0.0)], Fingers::RELAXED, Arm { fwd: -10.0, side: 42.0, elbow: 82.0, ..Arm::default() });
+            f.pose = f.pose.torso(j(-7.0 * on, 0.0, 0.0)).gaze(j(-7.0 * on, 6.0 * on, 0.0));
+            f.pose.tail = f.pose.tail.mix(Tail { lift: 46.0, curl: 20.0, sway: 26.0 * (t * 1.6 * TAU).sin(), ..Tail::default() }, on);
+            f.face = f.face.smile(0.75 * on).blink(0.85 * window(t, 0.8, 2.0, 0.2)).ears(0.0, 0.0, 0.5 * on);
+            f.look = Look { at: you(ctx), eyes: 1.0, head: 0.3, ..Look::default() };
+        }
+        Mood::Huffy => {
+            // Up at you first, then away with the nose in the air.
+            let away = Ease::InOut.over(t, 1.2, 1.6) * (1.0 - Ease::InOut.over(t, len - 0.6, len - 0.1));
+            let front = b.chest_front + 0.055;
+            f.pose = f.pose.torso(j(-3.0 * on, 5.0 * away, 0.0)).gaze(j(-8.0 * away, 34.0 * away, 0.0));
+            for k in 0..2 {
+                let s = if k == 0 { -1.0 } else { 1.0 };
+                let pos = vec3(-s * 0.10, -0.10 + 0.045 * s, front + 0.02 * s);
+                f.hands[k] = hand_at(ctx, k, Space::Chest, pos, vec3(-s, 0.12, 0.1), vec3(0.0, 0.1, -1.0), vec3(s, -0.6, 0.2)).held(on);
+                f.hand_space[k] = Space::Chest;
+                let arm = if k == 0 { &mut f.pose.arm_l } else { &mut f.pose.arm_r };
+                *arm = arm.mix(Arm { fwd: 34.0, side: 8.0, twist: 50.0, elbow: 96.0, fingers: Fingers::RELAXED, ..Arm::default() }, on);
+            }
+            let flick = window(t, 1.3, 2.6, 0.15) * (t * 3.0 * TAU).sin();
+            f.pose.tail = f.pose.tail.mix(Tail { lift: 14.0, curl: 10.0, side: 30.0 * flick, ..Tail::default() }, on);
+            f.face = f.face.ears(0.7 * on, 0.0, 0.0).blink(0.35 * on).blink(window(t, 1.35, 2.5, 0.12)).brows(-0.5 * on);
+            f.look = Look { at: you(ctx).lerp(vec3(-3.0, b.eyes + 1.2, 3.0), away), eyes: 1.0 - 0.4 * away, head: 0.5, ..Look::default() };
+        }
+        Mood::Missed => {
+            let looks = window(t, 0.15, 1.5, 0.25);
+            both(&mut f, &|s| [vec3(s * 0.13, 0.30, b.chest_front + 0.24), vec3(-s * 0.35, 0.35, 1.0), vec3(-s * 0.2, 0.9, -0.3)], Fingers::OPEN, Arm { fwd: 40.0, side: 10.0, elbow: 80.0, ..Arm::default() });
+            f.pose = f.pose.torso(j(6.0 * looks, 0.0, 0.0)).gaze(j(16.0 * looks, 0.0, 6.0 * looks));
+            let away = window(t, 1.5, 2.6, 0.2);
+            f.pose = f.pose.gaze(j(-4.0 * away, -24.0 * away, 0.0));
+            f.pose.tail = f.pose.tail.mix(Tail { lift: -14.0, curl: 24.0, ..Tail::default() }, on);
+            f.face = f.face.ears(0.4 * looks, 0.0, 0.0).brows(0.6 * looks).smile(0.35 * away).blink(blinks(t, len, 2, 7));
+            f.look = Look { at: vec3(0.0, b.eyes - 0.6, 0.9).lerp(vec3(3.0, b.eyes + 0.3, 3.0), away), eyes: 1.0, head: 0.6, ..Look::default() };
+        }
+    }
     f
 }
 

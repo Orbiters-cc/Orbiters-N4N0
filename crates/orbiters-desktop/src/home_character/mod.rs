@@ -11,6 +11,7 @@ pub mod copies;
 pub mod ahead;
 mod choice;
 mod early;
+pub mod out;
 pub mod elsewhere;
 pub mod kept;
 pub mod own;
@@ -395,6 +396,8 @@ pub struct Host {
     crowded: Option<Instant>,
     /// The animation it plays, once one was given to it.
     playing: Option<String>,
+    /// Out on the desktop, or not.
+    out: out::Out,
     /// Drawn with shapes in the character's place (the screenshot review).
     stand_in: Option<fn(&egui::Painter, Lane)>,
     wait: wait::Wait,
@@ -446,6 +449,11 @@ pub fn opening(settings: &HomeSettings, chance: u64) -> &'static str {
         false => saved,
     };
     ANIMATIONS[at].id
+}
+
+/// The avatar Home shows, for the process that takes it out on the desktop.
+pub fn on_home(snap: &Snapshot) -> Option<&str> {
+    wanted(snap)
 }
 
 /// The avatar whose character Home shows: the one worn, unless it is switched off or drawn plainly (Optimized).

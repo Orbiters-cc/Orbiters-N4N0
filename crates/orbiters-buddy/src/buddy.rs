@@ -1,7 +1,7 @@
 //! The avatar on the desktop: what it is doing, on what, and how one thing follows another. It is given the desktop as it is now, the
 //! pointer and time; it answers with a frame, the place under it, and windows it would like moved.
 use crate::brain::{ARM, Brain, Plan, Seen, at_hand, beside};
-use crate::moves::{self, Held, Leap};
+use crate::moves::{self, Held, Leap, Mood};
 use crate::world::*;
 use orbiters_character::acts::kit::{Ease, Frame, smooth, toward_pointer, vec3};
 use orbiters_character::ctx::Ctx;
@@ -27,13 +27,21 @@ pub enum Doing {
     /// `start` is where the window's left side was, `edge` where it stands from the window's side on.
     Push { pane: u64, dir: f32, by: f32, start: f32, edge: f32, off: f32 },
     Held { by: Held, tilt: f32, swing: f32, off: P },
+    /// It has seen the pointer over it, and is about to jump at it.
+    Eye,
+    /// On its way up: from where, how long, how fast it leaves the ground, and whether it will miss.
+    Pounce { from: P, air: f32, v: P, aim: P, misses: bool },
+    /// Hanging from it by its own hands, for `secs`. `worn`: how much of its hold has been shaken off, 1 is all of it.
+    Hang { by: Held, tilt: f32, swing: f32, off: P, worn: f32, secs: f32 },
+    Mood(Mood),
     /// Into the window it came from: `to` on the desktop.
     Home { from: P, to: P },
 }
 impl Doing {
     fn on_ground(&self, t: f32) -> bool {
         match self {
-            Doing::Fall { .. } | Doing::Held { .. } | Doing::Home { .. } => false,
+            Doing::Fall { .. } | Doing::Held { .. } | Doing::Hang { .. } | Doing::Home { .. } => false,
+            Doing::Pounce { .. } => t < moves::OFF,
             Doing::Jump { l, .. } => t < moves::PREP || t > moves::PREP + l.air,
             _ => true,
         }
@@ -45,6 +53,14 @@ impl Doing {
         match self {
             Doing::Stand { hobby, .. } => hobby.unwrap_or("stands"),
             Doing::Walk { .. } => "walks",
+            Doing::Eye => "eyes it",
+            Doing::Pounce { .. } => "pounces",
+            Doing::Hang { .. } => "hangs",
+            Doing::Mood(m) => match m {
+                Mood::Proud => "proud",
+                Mood::Huffy => "huffy",
+                Mood::Missed => "missed",
+            },
             Doing::Jump { .. } => "jumps",
             Doing::Fall { .. } => "falls",
             Doing::Land { .. } => "lands",
@@ -126,6 +142,17 @@ pub struct Buddy {
     /// Pointer: how fast, and for how long still.
     flick: P,
     still: f32,
+    /// It may jump at the pointer; nobody presses or types anything now; how large the arrow is; and the seconds until it may again.
+    pub jumps: bool,
+    pub calm: bool,
+    pub arrow: P,
+    rests_for: f32,
+    /// For how long the pointer has been over it, slow.
+    over: f32,
+    /// What it thinks of how that went, once it is down.
+    after: Option<Mood>,
+    /// By which hands, and whether it misses: told by a rehearsal.
+    told: Option<(Option<Held>, bool)>,
     pressed: Option<Pressed>,
     /// Something of a touch is still to be seen.
     feels: bool,
@@ -167,6 +194,13 @@ impl Buddy {
             pointer: None,
             flick: P::default(),
             still: 9.0,
+            jumps: false,
+            calm: true,
+            arrow: p(12.0, 19.0),
+            rests_for: 40.0,
+            over: 0.0,
+            after: None,
+            told: None,
             pressed: None,
             feels: false,
             alone: 0.0,
@@ -322,6 +356,16 @@ impl Buddy {
             }
         }
         self.drop();
+        self.lets_go(None);
+    }
+    /// It hangs from the pointer, or is on its way there: every click is somebody else's.
+    pub fn hangs(&self) -> bool {
+        matches!(self.doing, Doing::Pounce { .. } | Doing::Hang { .. })
+    }
+    /// It is after the pointer, whether anybody would have it now or not (a rehearsal).
+    pub fn pounce(&mut self, by: Option<Held>, misses: bool) {
+        self.told = Some((by, misses));
+        self.begin(Doing::Eye, 0.3);
     }
     fn drop(&mut self) {
         if let Doing::Held { tilt, swing, .. } = self.doing {
@@ -489,6 +533,10 @@ impl Buddy {
             Doing::Lean { left, .. } => moves::leaning(ctx, t, left),
             Doing::Push { dir, off, .. } => moves::pushing(ctx, (t - PUSH_IN).max(0.0), dir, (-off * dir / h).clamp(0.5, 1.0)),
             Doing::Held { by, tilt, swing, .. } => moves::carried(ctx, t, by, tilt, swing),
+            Doing::Eye => moves::eyes_it(ctx, t, self.pointer.map_or(moves::you(ctx), |q| self.stage(q, 0.6))),
+            Doing::Pounce { air, v, .. } => moves::pounces(ctx, t, air, if v.x.abs() < 0.3 * h { 0.0 } else { v.x.signum() }, self.pointer.map_or(moves::you(ctx), |q| self.stage(q, 0.4))),
+            Doing::Hang { by, tilt, swing, worn, .. } => moves::hangs(ctx, t, by, tilt, swing, smooth((worn - 0.35) / 0.65), self.arrow.x * 0.5 / h),
+            Doing::Mood(m) => moves::takes_it(ctx, t, m),
             Doing::Home { .. } => {
                 let l = Leap { air: HOME, dir: 1.0, high: 0.6 };
                 l.at(ctx, (t + moves::PREP * 0.55).min(moves::PREP + HOME * 0.8))
@@ -592,7 +640,84 @@ impl Buddy {
         from + p(x, y) * self.size.hip
     }
 
+    /// A weight on a string: how it hangs from the pointer a moment later.
+    fn swings(&mut self, ctx: &Ctx, by: Held, tilt: f32, swing: f32, dt: f32) -> (f32, f32) {
+        let long = (by.at(ctx).y - 1.1).max(0.25);
+        let was = self.ground;
+        self.ground = self.flick * (1.0 / self.size.hip);
+        let a = ((self.ground.x - was.x) / dt.max(1e-3)).clamp(-30.0, 30.0) * 0.4;
+        let hands = matches!(self.doing, Doing::Hang { .. });
+        let (s, c) = (tilt - if hands { by.rest(ctx) } else { 0.0 }).to_radians().sin_cos();
+        let turn = -(G / long) * s - a / long * c;
+        // It holds itself together: past a slant it swings on less and less.
+        let far = (tilt.abs() - 24.0).max(0.0) * tilt.signum();
+        // (By its own hands it swings for longer than by its scruff.)
+        let brakes = if hands { 1.5 } else { 3.6 };
+        let swing = swing + (turn.to_degrees() - brakes * swing - 90.0 * far) * dt;
+        ((tilt + swing * dt).clamp(-52.0, 52.0), swing)
+    }
+
+    /// Where its hands go on the pointer: the middle of the arrow, under its tip.
+    fn grip(&self) -> Option<P> {
+        self.pointer.map(|q| q + p(0.36 * self.arrow.x, 0.52 * self.arrow.y))
+    }
+    /// The pointer at `q` is over it, where a jump gets it; `more` for one that is after it already.
+    fn within(&self, ctx: &Ctx, q: P, more: f32) -> bool {
+        let to = (q - self.base) * (1.0 / self.size.hip);
+        let reach = Held::Both.at(ctx).y;
+        to.x.abs() < 1.9 * more && (-to.y - reach > 0.35 / more) && (-to.y - reach) < 2.6 * more
+    }
+    /// Now and then, where the pointer rests over it, or goes slowly, and nobody uses it for anything.
+    fn watches(&mut self, ctx: &Ctx, dt: f32) {
+        self.rests_for = (self.rests_for - dt).max(0.0);
+        let free = matches!(self.doing, Doing::Stand { .. } | Doing::Sit { .. }) && self.was.is_none() && self.pressed.is_none() && self.todo.is_empty() && self.sway.0.abs() < 0.05;
+        let there = free && self.jumps && self.calm && self.rests_for <= 0.0 && self.flick.long() < 1.4 * self.size.hip && self.pointer.is_some_and(|q| self.within(ctx, q, 1.0));
+        self.over = if there { self.over + dt } else { 0.0 };
+        if self.over > 1.1 && self.ledge().is_some_and(|i| self.ledges[i].stand) {
+            self.over = 0.0;
+            if self.doing.sits() {
+                self.todo.extend([Next::Do(Doing::GetUp), Next::Do(Doing::Eye)]);
+                self.hurry = true;
+            } else {
+                self.begin(Doing::Eye, 0.3);
+            }
+        }
+    }
+    /// Off the ground, so that its hands are at the pointer as it is at its highest.
+    fn leaps(&mut self, ctx: &Ctx, q: P) {
+        let h = self.size.hip;
+        let q = q + p(0.36 * self.arrow.x, 0.52 * self.arrow.y);
+        let from = self.here();
+        // (A miss is a hand's breadth beside it.)
+        let misses = self.told.map_or_else(|| self.brain.dice().roll() < 0.2, |t| t.1);
+        let beside = if misses { p(0.35 * h * if q.x < from.x { 1.0 } else { -1.0 }, 0.42 * h) } else { P::default() };
+        let to = self.hang(ctx, Held::Both, 0.0, q) + beside;
+        let up = ((from.y - to.y) / h).max(0.2);
+        let air = (2.0 * up / G).sqrt();
+        let v = p((to.x - from.x) / air, -G * h * air);
+        self.todo.clear();
+        self.begin(Doing::Pounce { from, air, v, aim: q, misses }, 0.12);
+    }
+    /// Some minutes until the next time.
+    fn done(&mut self) {
+        self.rests_for = self.brain.dice().between(180.0, 480.0);
+        self.told = None;
+    }
+    fn lets_go(&mut self, mood: Option<Mood>) {
+        let Doing::Hang { tilt, swing, .. } = self.doing else { return };
+        let v = self.flick;
+        let v = v * (9.0 * self.size.hip / v.long().max(9.0 * self.size.hip));
+        let at = self.rel;
+        self.stand_on(None, at);
+        (self.sway, self.ground) = ((0.0, 0.0), P::default());
+        self.todo.clear();
+        self.after = mood;
+        self.done();
+        self.begin(Doing::Fall { v, tilt, spin: swing.clamp(-300.0, 300.0) }, 0.18);
+    }
+
     fn go_on(&mut self, ctx: &Ctx, dt: f32) {
+        self.watches(ctx, dt);
         let h = self.size.hip;
         if self.hurry && matches!(self.doing, Doing::Stand { .. } | Doing::Sit { .. } | Doing::Sleep { .. } | Doing::Lean { .. }) {
             return self.next(ctx);
@@ -673,6 +798,9 @@ impl Buddy {
                         self.todo.clear();
                         let edge = l.near(at.x, TOE * h * 1.2);
                         self.todo.push_back(if l.stand { Next::Walk { x: edge, face: moves::FRONT } } else { Next::Do(Doing::SitDown) });
+                        if let Some(m) = self.after.take().filter(|_| l.stand) {
+                            self.todo.push_back(Next::Do(Doing::Mood(m)));
+                        }
                         self.todo.push_back(Next::Do(if l.stand { Doing::Stand { hobby: None, secs: 2.5 } } else { Doing::Sit { secs: 60.0 } }));
                         return self.begin(Doing::Land { hard }, 0.14);
                     }
@@ -710,19 +838,70 @@ impl Buddy {
             }
             Doing::Held { by, mut tilt, mut swing, mut off } => {
                 let Some(q) = self.pointer else { return self.drop() };
-                let long = (by.at(ctx).y - 1.1).max(0.25);
-                let was = self.ground;
-                self.ground = self.flick * (1.0 / h);
-                let a = ((self.ground.x - was.x) / dt.max(1e-3)).clamp(-30.0, 30.0) * 0.4;
-                let (s, c) = tilt.to_radians().sin_cos();
-                let turn = -(G / long) * s - a / long * c;
-                // It holds itself together: past a slant it swings on less and less.
-                let far = (tilt.abs() - 24.0).max(0.0) * tilt.signum();
-                swing += (turn.to_degrees() - 3.6 * swing - 90.0 * far) * dt;
-                tilt = (tilt + swing * dt).clamp(-52.0, 52.0);
+                (tilt, swing) = self.swings(ctx, by, tilt, swing, dt);
                 off = off * (-dt * 16.0).exp();
                 self.rel = self.hang(ctx, by, tilt, q) + off;
                 self.doing = Doing::Held { by, tilt, swing, off };
+            }
+            Doing::Mood(m) if self.t >= moves::mood_secs(m) => self.next(ctx),
+            Doing::Eye => {
+                let q = self.pointer.filter(|q| self.within(ctx, *q, 1.25));
+                if self.t >= moves::EYES {
+                    match q {
+                        Some(q) => self.leaps(ctx, q),
+                        None => self.begin(Doing::Stand { hobby: None, secs: 4.0 }, 0.6),
+                    }
+                } else if q.is_none() || self.told.is_none() && !(self.calm && self.jumps) {
+                    // Gone, or somebody works with it: it looks after it for a moment.
+                    self.rests_for = self.rests_for.max(20.0);
+                    self.begin(Doing::Stand { hobby: None, secs: 4.0 }, 0.6);
+                }
+            }
+            Doing::Pounce { from, air, v, aim, misses } => {
+                let x = self.t - moves::OFF;
+                if x < 0.0 {
+                    return;
+                }
+                let flies = |x: f32| from + p(v.x * x, v.y * x + 0.5 * G * h * x * x);
+                // It steers a little: as far as somebody can who has left the ground.
+                let moved = self.grip().filter(|_| !misses).map_or(P::default(), |q| q - aim);
+                let moved = moved * (1.2 * h / moved.long().max(1.2 * h));
+                let at = flies(x.min(air)) + moved * smooth(x / air);
+                self.stand_on(None, at);
+                if x < air {
+                    return;
+                }
+                let by = self.told.and_then(|t| t.0).unwrap_or_else(|| {
+                    let roll = self.brain.dice().roll();
+                    if roll < 0.7 { Held::Both } else if v.x > 0.0 { Held::HandL } else { Held::HandR }
+                });
+                let there = self.grip().filter(|_| !misses && self.flick.long() < 7.0 * h).map(|q| at - self.hang(ctx, by, 0.0, q)).filter(|off| off.long() < 0.45 * h);
+                let Some(off) = there else {
+                    self.after = Some(Mood::Missed);
+                    self.done();
+                    return self.falls(p(v.x, 0.0));
+                };
+                let secs = self.brain.dice().between(6.0, 11.0);
+                self.ground = P::default();
+                // Its way there goes on in the swing.
+                self.begin(Doing::Hang { by, tilt: 0.0, swing: (-v.x / h * 38.0).clamp(-160.0, 160.0), off, worn: 0.0, secs }, 0.13);
+            }
+            Doing::Hang { by, tilt, swing, off, mut worn, secs } => {
+                let Some(q) = self.grip() else { return self.lets_go(Some(Mood::Huffy)) };
+                let was = self.flick;
+                let before = self.ground;
+                let (tilt, swing) = self.swings(ctx, by, tilt, swing, dt);
+                // Every jolt costs it some of its hold, and it takes that again in a calm moment.
+                let jolt = (self.ground - before).long();
+                worn = worn * (-dt * 0.9).exp() + jolt * if by == Held::Both { 0.011 } else { 0.017 } + (was.long() / h - 16.0).max(0.0) * 0.6 * dt;
+                let off = off * (-dt * 20.0).exp();
+                self.rel = self.hang(ctx, by, tilt, q) + off;
+                self.doing = Doing::Hang { by, tilt, swing, off, worn, secs };
+                if worn >= 1.0 {
+                    self.lets_go(Some(Mood::Huffy));
+                } else if self.t > secs && tilt.abs() < 14.0 {
+                    self.lets_go(Some(Mood::Proud));
+                }
             }
             Doing::Home { from, to } => {
                 let x = (self.t / HOME).min(1.0);
@@ -776,7 +955,8 @@ impl Buddy {
     /// How plainly it stands on something: its shadow on it.
     pub fn grounded(&self) -> f32 {
         let k = |d: &Doing, t: f32| match d {
-            Doing::Fall { .. } | Doing::Held { .. } | Doing::Home { .. } => 0.0,
+            Doing::Fall { .. } | Doing::Held { .. } | Doing::Hang { .. } | Doing::Home { .. } => 0.0,
+            Doing::Pounce { .. } => 1.0 - smooth((t - moves::OFF) / 0.08),
             Doing::Jump { l, .. } => {
                 let x = t - moves::PREP;
                 1.0 - smooth(x / 0.08) * (1.0 - smooth((x - l.air + 0.06) / 0.06))
@@ -863,6 +1043,104 @@ mod tests {
     fn it_lands_on_what_is_under_it() {
         assert_eq!(Try::at(400.0, 0.0).b.on(), Some(On::Pane(2)));
         assert_eq!(Try::at(750.0, 0.0).b.on(), Some(On::Bar(9)));
+    }
+    /// The pointer so many hip heights over it, and it is let after it.
+    fn after_the_pointer(b: Build, by: Held, misses: bool) -> Try {
+        let mut t = Try::at(750.0, 0.0);
+        t.p = player(b);
+        t.b.resize(Size::new(80.0, t.p.rig.body.top));
+        t.go(0.5);
+        let up = t.p.rig.body.shoulders + t.p.rig.body.arm + 1.1;
+        t.b.pointer = Some(t.b.base() + super::p(40.0, -80.0 * up));
+        t.b.pounce(Some(by), misses);
+        t
+    }
+    /// Its hands, on the desktop.
+    fn hands(t: &Try) -> [P; 2] {
+        use orbiters_character::rig::Part::{HandL, HandR};
+        [HandL, HandR].map(|k| {
+            let v = t.p.rig.part(&t.p.skel, k).0 / t.p.rig.unit;
+            t.b.base() - super::p(v.x, v.y) * t.b.size.hip
+        })
+    }
+    /// Whatever body it has, its hands are where the arrow is, however it swings; and every click is somebody else's meanwhile.
+    #[test]
+    fn its_hands_are_on_the_pointer() {
+        for (b, by) in [(Build::HUMAN, Held::Both), (Build::SMALL, Held::Both), (Build::DIGITIGRADE, Held::Both), (Build::HUMAN, Held::HandL), (Build::HUMAN, Held::HandR)] {
+            let mut t = after_the_pointer(b, by, false);
+            t.go(4.2);
+            assert_eq!(t.b.doing.name(), "hangs");
+            assert!(t.b.hangs());
+            for k in 0..150 {
+                // Slowly to and fro: it swings, and holds on.
+                let q = t.b.pointer.unwrap();
+                t.b.pointer(Some(q + super::p(2.0 * (k as f32 * 0.08).cos(), 0.0)), DT);
+                t.b.tick(&mut t.p, DT);
+                let grip = t.b.grip().unwrap();
+                let far = hands(&t).map(|h| (h - grip).long() / t.b.size.hip);
+                let off = match by {
+                    Held::HandL => far[0],
+                    Held::HandR => far[1],
+                    _ => far[0].max(far[1]),
+                };
+                assert!(off < 0.30, "{by:?}: {off} hip heights beside it at {k}");
+            }
+        }
+    }
+    #[test]
+    fn it_drops_by_itself_and_not_again_soon() {
+        let mut t = after_the_pointer(Build::HUMAN, Held::Both, false);
+        t.go(4.2);
+        assert!(t.b.hangs());
+        t.go(16.0);
+        assert!(!t.b.hangs() && t.b.on().is_some());
+        // The pointer rests there still, and it may jump: not for some minutes.
+        (t.b.jumps, t.b.calm) = (true, true);
+        for _ in 0..(120.0 / DT) as usize {
+            t.step();
+            assert!(!matches!(t.b.doing, Doing::Eye) && !t.b.hangs());
+        }
+    }
+    #[test]
+    fn shaken_it_loses_its_hold() {
+        let mut t = after_the_pointer(Build::HUMAN, Held::Both, false);
+        t.go(4.2);
+        let at = t.b.pointer.unwrap();
+        for k in 0..90 {
+            t.b.pointer(Some(at + super::p(70.0 * (k as f32 * DT * 4.0 * std::f32::consts::TAU).sin(), 0.0)), DT);
+            t.b.tick(&mut t.p, DT);
+        }
+        assert!(!t.b.hangs());
+        t.go(2.5);
+        assert_eq!(t.b.doing.name(), "huffy");
+    }
+    #[test]
+    fn it_misses_now_and_then() {
+        let mut t = after_the_pointer(Build::HUMAN, Held::Both, true);
+        for _ in 0..(4.0 / DT) as usize {
+            t.step();
+            assert_ne!(t.b.doing.name(), "hangs");
+        }
+        t.go(1.0);
+        assert!(t.b.on().is_some());
+    }
+    /// Only where the pointer rests over it, is let, and nobody uses it.
+    #[test]
+    fn it_leaves_a_pointer_that_is_used() {
+        let eyes = |jumps: bool, calm: bool, up: f32| {
+            let mut t = Try::at(750.0, 0.0);
+            (t.b.jumps, t.b.calm, t.b.rests_for) = (jumps, calm, 0.0);
+            t.b.pointer = Some(t.b.base() + super::p(20.0, -80.0 * up));
+            (0..(4.0 / DT) as usize).any(|_| {
+                t.step();
+                matches!(t.b.doing, Doing::Eye)
+            })
+        };
+        assert!(eyes(true, true, 3.6));
+        assert!(!eyes(false, true, 3.6), "switched off");
+        assert!(!eyes(true, false, 3.6), "somebody types");
+        assert!(!eyes(true, true, 1.0), "beside it");
+        assert!(!eyes(true, true, 7.5), "too high");
     }
     #[test]
     fn it_rides_a_window_and_falls_when_that_is_gone() {

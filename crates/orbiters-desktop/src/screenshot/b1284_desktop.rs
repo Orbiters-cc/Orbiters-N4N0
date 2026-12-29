@@ -8,7 +8,7 @@ use egui::{pos2, Rect};
 use orbiters_character::made_up::{character, dressed, Build};
 use std::sync::Arc;
 
-const SCENES: [&str; 7] = ["b1284-bar", "b1284-bar-on", "b1284-bar-hover", "b1284-bar-light", "b1284-bar-on-light", "b1284-bar-retro", "b1284-bar-own"];
+const SCENES: [&str; 9] = ["b1284-bar", "b1284-bar-on", "b1284-bar-hover", "b1284-bar-light", "b1284-bar-on-light", "b1284-bar-retro", "b1284-bar-own", "b1284-bar-on-game", "b1284-bar-fell"];
 
 /// Before frame `f` of a scene.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
@@ -21,7 +21,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
         let worn = crate::home_character::from_file().unwrap_or_else(|| Arc::new(dressed(character(Build { fine: 2, ..Build::HUMAN }))));
         app.home_mut().character_mut().give(ctx, worn, if name.ends_with("own") { "best-friend" } else { orbiters_character::ANIMATIONS[0].id });
     }
-    if (2..400).contains(&f) && !app.home_mut().character_mut().ready() {
+    if (2..400).contains(&f) && !app.home_mut().character_mut().ready() && !app.home_mut().character_mut().is_out() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
@@ -36,7 +36,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let Some(home) = scenarios.iter().find(|s| s.name == "b1252-lane").map(|s| s.snapshot.clone()) else { return };
     for name in SCENES {
         let mut snapshot = home.clone();
-        snapshot.settings.home.on_desktop = name.starts_with("b1284-bar-on");
+        let out = name.starts_with("b1284-bar-on");
+        snapshot.settings.home.on_desktop = out;
+        snapshot.buddy.stage = if out { crate::state::BuddyStage::Out } else { crate::state::BuddyStage::In };
+        snapshot.buddy.fell = name.ends_with("fell");
+        snapshot.vrchat.running = name.ends_with("game");
         let look = if name.ends_with("light") { "b1252-figure-light" } else if name.ends_with("retro") { "b1252-figure-retro" } else { "b1252-figure-glass" };
         snapshot.settings.appearance = b1252_figure::look(look, snapshot.settings.appearance.clone());
         scenarios.push(Scenario { name, page: super::Page::Home, snapshot, frames: 520, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });

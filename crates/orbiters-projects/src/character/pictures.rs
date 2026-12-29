@@ -4,7 +4,8 @@ use cache::{key, Part};
 
 /// How the materials look, read before the meshes are, and their pictures on the way.
 pub(super) struct Looks {
-    read: Vec<(prefab::MatSource, Option<Result<scene::material::Look>>)>,
+    /// None: that one could not be.
+    read: Vec<(prefab::MatSource, Option<scene::material::Look>)>,
     shaders: HashMap<String, String>,
     ahead: files::Ahead,
 }
@@ -26,28 +27,29 @@ impl Looks {
                 look.paint.iter().flat_map(|p| p.files()).for_each(&mut want);
                 look.surface.iter().flat_map(|s| s.files()).for_each(|g| want(g));
             }
-            read.push((slot.clone(), Some(look)));
+            read.push((slot.clone(), look.ok()));
         }
         Ok(Self { read, shaders, ahead: files::Ahead::new(files, loader.limits) })
     }
 
-    /// One that is still wanted after this.
-    fn seen(&self, slot: &prefab::MatSource) -> Result<scene::material::Look> {
-        let look = self.read.iter().find(|(s, _)| s == slot).and_then(|(_, look)| look.as_ref()?.as_ref().ok());
-        look.cloned().context("a material that is not read yet")
-    }
-
-    fn take(&mut self, loader: &mut Loader, slot: &prefab::MatSource) -> Result<scene::material::Look> {
-        match self.read.iter_mut().find(|(s, _)| s == slot).and_then(|(_, look)| look.take()) {
-            Some(look) => look,
-            None => build::resolve_material(loader, slot, &mut self.shaders),
-        }
+    fn of(&self, slot: &prefab::MatSource) -> Option<scene::material::Look> {
+        self.read.iter().find(|(s, _)| s == slot)?.1.clone()
     }
 }
 
-/// `quickly`: of Unity's small pictures alone ([`quick`]); says whether they were all there.
-pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatSource], looks: &mut Looks, parts: &mut cache::Parts, quickly: bool) -> Result<bool> {
+/// Whom the pictures are for.
+pub(super) enum For<'a, 'b> {
+    /// Someone who waits: of Unity's small pictures alone ([`quick`]).
+    Now,
+    /// The character itself. If there is someone who waits, he is shown it with small pictures meanwhile.
+    Good(Option<&'a mut (dyn FnMut(Arc<Character>) + 'b)>),
+}
+
+/// Says whether all were there that it was to be made of.
+pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatSource], looks: &Looks, parts: &mut cache::Parts, whom: For) -> Result<bool> {
+    let quickly = matches!(whom, For::Now);
     let largest = if quickly { quick::SIDE } else { u32::MAX };
+    let mut shaders = looks.shaders.clone();
     let mut surfaces = vec![];
     let mut paints = paint::Jobs::default();
     let mut eyes = vec![];
@@ -56,7 +58,11 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
     let principal = c.meshes.iter().max_by_key(|m| m.positions.len()).and_then(|m| m.submeshes.iter().max_by_key(|s| s.count)).map(|s| s.material);
     for (i, slot) in slots.iter().enumerate() {
         loader.limits.check("reading avatar materials")?;
-        let look = match if quickly { looks.seen(slot) } else { looks.take(loader, slot) } {
+        let look = looks.of(slot).map(Ok).unwrap_or_else(|| {
+            ensure!(!quickly, "a material that is not read yet");
+            build::resolve_material(loader, slot, &mut shaders)
+        });
+        let look = match look {
             Ok(look) => look,
             Err(e) => {
                 loader.missing.push(format!("Material: {e}"));
@@ -195,57 +201,35 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
         (key, kept)
     }).collect();
     loader.files.extend(used);
-    let t = after(t, "    pictures decoded and written");
-    let files::Read { plain: mut read, layers, maps, lost } = if quickly {
-        let Some(read) = files.read_small(loader)? else { return Ok(false) };
-        read
-    } else {
-        files.read(loader, &looks.ahead)?
+    let t = after(t, "    pictures decoded, painted and written");
+    let order = shop::Order {
+        files: if quickly {
+            let Some(files) = files.small(loader) else { return Ok(false) };
+            files
+        } else {
+            files.whole(loader, &looks.ahead)
+        },
+        plain: jobs.len(),
+        paints: paints.0.iter().zip(&painted).map(|(job, (_, kept))| kept.is_none().then_some(&job.0)).collect(),
+        maps: surfaces.iter().zip(&mapped).map(|(job, (_, kept))| kept.is_none().then_some(job)).collect(),
+        eyes: eyes.iter().map(|(at, eye)| (*at, eye)).collect(),
+        meshes: &c.meshes,
     };
-
-    let t = after(t, "    painted, eyes and surfaces");
-    enum Work<'a> {
-        Paint(&'a paint::Job),
-        Eye(usize, &'a eyes::Eye),
-        Map(&'a surface::Surface),
-    }
-    enum Done {
-        Paint(paint::Done),
-        Eye((Picture, [f32; 2], [f32; 2])),
-        Map(Picture),
-    }
-    let mut work: Vec<(u32, usize, Work)> = vec![];
-    work.extend(paints.0.iter().enumerate().filter(|(i, _)| painted[*i].1.is_none()).map(|(i, j)| (j.0.weight(), i, Work::Paint(&j.0))));
-    work.extend(eyes.iter().enumerate().map(|(i, (at, eye))| (512, i, Work::Eye(*at, eye))));
-    work.extend(surfaces.iter().enumerate().filter(|(i, _)| mapped[*i].1.is_none()).map(|(i, j)| (1024, i, Work::Map(j))));
-    work.sort_by_key(|w| std::cmp::Reverse(w.0));
-    let meshes = &c.meshes;
-    let done = build::in_parallel(&work, limits, |(_, _, work)| -> Result<Done> {
-        limits.check("painting avatar materials")?;
-        Ok(match work {
-            Work::Paint(job) => Done::Paint(job.run(&layers, limits)?),
-            Work::Eye(i, eye) => {
-                let uvs = meshes.iter().flat_map(|m| {
-                    let of = m.submeshes.iter().filter(|s| s.material == *i);
-                    of.flat_map(|s| &m.indices[s.first as usize..(s.first + s.count) as usize]).map(|&v| m.uvs[v as usize])
-                });
-                Done::Eye(eye.paint(uvs, limits)?)
-            }
-            Work::Map(job) => Done::Map(job.paint(&maps)?),
-        })
-    });
-    let (mut done_paints, mut done_eyes, mut done_maps) = (HashMap::new(), HashMap::new(), HashMap::new());
-    for ((_, i, work), done) in work.iter().zip(done) {
-        match (work, done) {
-            (Work::Map(_), Ok(Done::Map(p))) => drop(done_maps.insert(*i, Ok(p))),
-            (Work::Map(_), Err(e)) => drop(done_maps.insert(*i, Err(e))),
-            (_, Ok(Done::Paint(d))) => drop(done_paints.insert(*i, d)),
-            (_, Ok(Done::Eye(d))) => drop(done_eyes.insert(*i, d)),
-            (_, Err(e)) => return Err(e),
-            (_, Ok(Done::Map(_))) => {}
-        }
-    }
-    drop((work, maps));
+    let Some(shop::Done { plain: mut read, paints: mut done_paints, maps: mut done_maps, eyes: mut done_eyes, lost, missing }) = (match whom {
+        For::Good(Some(first)) => std::thread::scope(|s| {
+            let made = s.spawn(|| shop::make(&order, limits));
+            quick::show(c, loader, slots, looks, first);
+            made.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        }),
+        // (Someone waits for the first look, and the whole one is made beside it.)
+        For::Now => shop::make(&order, &Limits { background: false, ..limits.clone() }),
+        For::Good(None) => shop::make(&order, limits),
+    })?
+    else {
+        return Ok(false);
+    };
+    drop(order);
+    loader.missing.extend(missing);
     let _t = after(t, "    put together");
     let mut keep = |key: Option<u64>, made: [Option<Picture>; 2], color: Option<[f32; 4]>, emission: [f32; 3]| {
         let pictures = made.map(|p| {
@@ -262,7 +246,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
     for (i, (key, kept)) in plain.into_iter().enumerate() {
         let made = match kept {
             Some((_, [Some(p), _])) => Ok(p),
-            _ => read.remove(&i).unwrap_or_else(|| Err("missing picture".into())),
+            _ => read[i].take().unwrap_or_else(|| Err("missing picture".into())),
         };
         match made {
             Ok(p) => remap.push(keep(key, [Some(p), None], None, [0.; 3])[0]),
@@ -283,7 +267,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
     for (i, (key, kept)) in painted.into_iter().enumerate() {
         let d = match kept {
             Some((part, [base, glow])) => paint::Done { base, glow, color: part.color.map(|c| c.map(f32::from_bits)), emission: part.emission.map(f32::from_bits) },
-            None => done_paints.remove(&i).context("an avatar material was not painted")?,
+            None => done_paints[i].take().context("an avatar material was not painted")?,
         };
         // (One of its files could not be read: it is tried again the next time.)
         let whole = paints.0[i].0.files().iter().all(|f| !lost.contains(f.0));
@@ -297,7 +281,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
         }
     }
     for (i, (at, _)) in eyes.iter().enumerate() {
-        let (picture, tiling, offset) = done_eyes.remove(&i).context("an avatar eye was not painted")?;
+        let (picture, tiling, offset) = done_eyes[i].take().context("an avatar eye was not painted")?;
         let [picture, _] = keep(None, [Some(picture), None], None, [0.; 3]);
         let m = &mut c.materials[*at];
         (m.picture, m.tiling, m.offset) = (picture, tiling, offset);
@@ -306,7 +290,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
     for (i, (key, kept)) in mapped.into_iter().enumerate() {
         let made = match kept {
             Some((_, [Some(p), _])) => Ok(p),
-            _ => done_maps.remove(&i).context("missing surface map").and_then(|r| r),
+            _ => done_maps[i].take().context("missing surface map").and_then(|r| r),
         };
         match made {
             Ok(p) => remap.push(keep(key, [Some(p), None], None, [0.; 3])[0]),

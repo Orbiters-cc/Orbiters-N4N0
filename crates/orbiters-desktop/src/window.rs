@@ -92,6 +92,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         Some(_) => {
             let endpoint = endpoint.clone();
             Link::Coming(std::thread::Builder::new().name("window-link".into()).spawn(move || {
+                crate::pages::home::seen::read();
                 let client = Client::connect(&endpoint, Role::Window);
                 orbiters_core::start_trace::stage("linked");
                 if let Ok(client) = &client {
@@ -101,6 +102,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             })?)
         }
         None => {
+            crate::pages::home::seen::read();
             let client = Client::connect(&endpoint, Role::Window)?;
             orbiters_core::start_trace::stage("linked");
             Link::Made(client)

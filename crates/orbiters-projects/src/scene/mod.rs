@@ -21,10 +21,12 @@
 pub mod artifact;
 pub mod assets;
 pub mod build;
+mod jpeg;
 pub mod material;
 pub mod math;
 pub mod mesh_asset;
 pub mod model;
+pub(crate) mod png;
 pub mod prefab;
 mod primitives;
 pub mod serialized;

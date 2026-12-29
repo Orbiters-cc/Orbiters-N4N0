@@ -29,8 +29,17 @@ fn file() -> PathBuf {
     orbiters_core::paths::cache_dir().join("home-seen.json")
 }
 
+/// Wearing of an account used through another computer, as the service keeps it (sealed, and gone with that computer).
+static THROUGH: Mutex<Option<Seen>> = Mutex::new(None);
+
+pub fn through() -> Option<Seen> {
+    THROUGH.locked().clone()
+}
+
 /// The window begins (off its own thread: a file is read).
 pub fn read() {
+    let through = orbiters_core::vrchat_through::wearing(&orbiters_core::vrchat_through::dir());
+    *THROUGH.locked() = through.map(|w| Seen { account: w.user, worn: w.list, ..Seen::default() });
     let seen = of(&file());
     *SEEN.locked() = Some(seen);
 }

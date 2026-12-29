@@ -2625,6 +2625,7 @@ fn read_everything(d: &Dev, now: &dyn Fn()) {
     }
     assert!(matches!(asked(Request::FeaturedAvatars { page: 0 }), Response::PublicAvatarPage { avatars, .. } if avatars.len() == 1));
     let _ = asked(Request::PublicAvatar { id: MARKED_AVATAR.into() });
+    let _ = asked(Request::Wearing { ids: vec![MARKED_AVATAR.into()], ask: true });
     let _ = asked(Request::PersonPicture { user: MARKED_FRIEND.into() });
     groups(Groups::Discover);
     groups(Groups::Open { group: MARKED_GROUP.into() });
@@ -2651,6 +2652,8 @@ fn read_everything(d: &Dev, now: &dyn Fn()) {
 /// files (so the search finds what there is to find).
 #[test]
 fn no_file_here_holds_what_was_read_through_another_computer() {
+    use crate::controller::vrchat_data::{Request, Response, Scope};
+    use crate::worlds::Picture;
     use orbiters_core::vrchat_store as store;
     let srv = MemServer::default();
     let (mut a, mut b) = linked(&srv);
@@ -2670,6 +2673,27 @@ fn no_file_here_holds_what_was_read_through_another_computer() {
     assert_eq!(files_marked(&root), Vec::<String>::new());
     read_everything(&b, &|| a.ctl.devices_share().unwrap().read_ago_for_tests(Duration::ZERO));
     assert_eq!(files_marked(&root), Vec::<String>::new(), "left here by VRChat through another computer");
+    // What is shown at every opening is here all the same, sealed: the window has each in its first frame, asking nobody.
+    let (dir, now_kept) = (orbiters_core::vrchat_through::dir(), |of: Picture| crate::worlds::at_once::kept(&of, 1.0).is_some());
+    let of = Scope::of(&b.ctl.view());
+    let avatar = || Picture::Avatar { scope: of.clone(), avatar_id: MARKED_AVATAR.into(), url: marked_picture(2) };
+    crate::worlds::at_once::start_again();
+    assert!(now_kept(avatar()) && now_kept(Picture::World { scope: of.clone(), world_id: MARKED_WORLD.into(), url: marked_picture(3) }));
+    assert!(now_kept(Picture::Profile { scope: of.clone(), url: marked_picture(1), user: Some(MARKED_FRIEND.into()) }) && now_kept(Picture::Wide { scope: of.clone(), url: marked_picture(4) }));
+    let known = b.ctl.vrchat_data(of.clone(), Request::Wearing { ids: vec![MARKED_AVATAR.into()], ask: false });
+    assert!(matches!(known, Ok(Response::Wearing(l)) if l.iter().any(|a| a.id == MARKED_AVATAR && a.known && !a.picture.is_empty())), "nor is VRChat asked what it is called again");
+    assert!(orbiters_core::vrchat_through::wearing(&dir).is_some_and(|w| w.user == VRCHAT && !w.list.is_empty()), "for the first picture of Home");
+    let unasked = || -> anyhow::Result<Vec<u8>> { panic!("asked again") };
+    let sent = b.ctl.kept_through_picture(&marked_picture(2), unasked).unwrap();
+    // Over: all of it goes, and what was on its way when it ended is not written after.
+    let late = b.ctl.kept_through_picture(&marked_picture(9), || {
+        b.ctl.kept_through_forget();
+        Ok(sent.clone())
+    });
+    assert_eq!(late.unwrap(), sent, "shown to who asked");
+    assert!(!dir.exists(), "nothing of it is left");
+    crate::worlds::at_once::start_again();
+    assert!(!now_kept(avatar()));
     // Signed in here, the same is kept, as ever.
     a.ctl.kept_at_for_tests(store::root());
     a.ctl.social.locked().quiet = false;

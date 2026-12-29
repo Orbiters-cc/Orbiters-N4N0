@@ -46,6 +46,17 @@ pub fn write<T: Serialize>(path: &Path, value: &T, entropy: &[u8]) -> anyhow::Re
     HERE.write(path, value, entropy)
 }
 
+/// `bytes` sealed, a file's whole content.
+pub fn seal_bytes(bytes: &[u8], entropy: &[u8]) -> anyhow::Result<Vec<u8>> {
+    Ok([HERE.header, &(HERE.crypt)(bytes, entropy, true)?].concat())
+}
+
+/// What [`seal_bytes`] sealed; anything else is refused.
+pub fn open_bytes(file: &[u8], entropy: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let sealed = file.strip_prefix(HERE.header).ok_or_else(|| anyhow::anyhow!("seal"))?;
+    (HERE.crypt)(sealed, entropy, false)
+}
+
 /// `text` sealed, to be kept in a store beside what is no secret; `entropy` tells its use from others'.
 pub fn seal_text(text: &str, entropy: &[u8]) -> anyhow::Result<String> {
     use base64::Engine;

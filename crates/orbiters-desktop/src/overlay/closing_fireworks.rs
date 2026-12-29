@@ -713,6 +713,7 @@ mod tests {
     /// all of it stays within the length an effect may have.
     #[test]
     fn each_eye_sees_the_menu_where_it_stood_become_fireworks() {
+        const DRAWS: [u32; 6] = [11, 2_222, 333_333, 44_444, 5_555_555, 606];
         let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
         let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
@@ -729,7 +730,7 @@ mod tests {
         let at = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, -0.8]] };
         let sent = Sent { handle, px: [w, h], at, width_m: 0.6, pieces: vec![[0.0, 0.0, 0.48, 1.0], [0.52, 0.0, 1.0, 1.0]] };
         let head = stand_in::controls().poses.locked()[0];
-        let menu = it.menu(&[sent], &head).unwrap().expect("a menu");
+        let mut menu = it.menu(&[sent], &head).unwrap().expect("a menu");
         assert_eq!((menu.orbs, menu.tiles.len()), (2, 3));
         let [red, blue] = [0, 1].map(|k| menu.tiles.iter().take(2).find(|t| (t.at[0] > 0.0) == (k == 1)).unwrap().color);
         assert!(red[0] > 3.0 * red[2] && blue[2] > 3.0 * blue[0], "{red:?} {blue:?}");
@@ -740,18 +741,26 @@ mod tests {
             let secs = shown::closings()[k].secs;
             assert!((1.0..=3.0).contains(&secs));
             for (n, t) in [0.0, 0.35 * secs, 0.7 * secs, secs].into_iter().enumerate() {
-                let until = Instant::now() + Duration::from_secs(5);
-                while !it.picture(&link, k, &menu, t, &headset).unwrap() {
-                    assert!(Instant::now() < until, "no picture was free");
-                    std::thread::sleep(Duration::from_millis(2));
+                // (Two orbs fly wherever chance sends them, also past the sides of what an eye sees: some draws, always the same ones, are
+                // looked at together.)
+                let mut light = [0.0; 2];
+                for seed in DRAWS {
+                    menu.seed = seed;
+                    let until = Instant::now() + Duration::from_secs(5);
+                    while !it.picture(&link, k, &menu, t, &headset).unwrap() {
+                        assert!(Instant::now() < until, "no picture was free");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    let (pixels, size) = it.board.read(&it.overlay_side).unwrap();
+                    if seed == DRAWS[0] {
+                        keep(&format!("vr-{}-{n}.png", shown::closings()[k].id), &pixels, size);
+                    }
+                    let eye = |e: u32| {
+                        let half = size[0] / 2;
+                        (0..size[1]).flat_map(move |y| (0..half).map(move |x| ((y * size[0] + e * half + x) * 4) as usize)).map(|o| pixels[o..o + 3].iter().map(|v| u64::from(*v)).sum::<u64>()).sum::<u64>() as f64 / f64::from(half * size[1])
+                    };
+                    (0..2).for_each(|e| light[e] += eye(e as u32));
                 }
-                let (pixels, size) = it.board.read(&it.overlay_side).unwrap();
-                keep(&format!("vr-{}-{n}.png", shown::closings()[k].id), &pixels, size);
-                let eye = |e: u32| {
-                    let half = size[0] / 2;
-                    (0..size[1]).flat_map(move |y| (0..half).map(move |x| ((y * size[0] + e * half + x) * 4) as usize)).map(|o| pixels[o..o + 3].iter().map(|v| u64::from(*v)).sum::<u64>()).sum::<u64>() as f64 / f64::from(half * size[1])
-                };
-                let light = [eye(0), eye(1)];
                 if n == 3 {
                     assert!(light.iter().all(|l| *l < 0.5), "{} at its end: {light:?}", shown::closings()[k].id);
                 } else {

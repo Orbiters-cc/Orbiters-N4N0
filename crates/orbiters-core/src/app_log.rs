@@ -627,9 +627,9 @@ pub fn line(site: &'static Site, level: Level, whole: fmt::Arguments<'_>, values
     if let Some(count) = site.often(hour) {
         let said = site.said(&values());
         // A warning or an error is a diagnostics report too (the lines before it its trail, `Sink::send`), without the count
-        // the log adds (it may span consents, second look H). A full disk is one problem of the computer's: reported once a
-        // run, whatever could not be written.
-        if level == Level::Info || !crate::disk::said_again(&said) {
+        // the log adds (it may span consents, second look H). A full disk is the computer's: the window says it, nothing is
+        // reported.
+        if level == Level::Info || !crate::disk::full_disk(&said) {
             crate::diagnostics::logged(level, site.module, site.file, site.line, &said);
         }
         sink.send(level, &site.placed(&format!("{said}{count}")));
@@ -650,7 +650,7 @@ fn failed(place: &'static std::panic::Location<'static>, what: &'static str, e: 
     let Some(count) = counted(n) else { return };
     let said = redacted(&format!("{} {what}: {reason}{count}", place.plain()));
     let _ = writeln!(std::io::stderr(), "{said}");
-    if !crate::disk::said_again(&reason) {
+    if !crate::disk::full_disk(&reason) {
         crate::diagnostics::or_logged(place.file(), place.line(), &redacted(&format!("{what}: {reason}")));
     }
     if let Some(sink) = SINK.get() {

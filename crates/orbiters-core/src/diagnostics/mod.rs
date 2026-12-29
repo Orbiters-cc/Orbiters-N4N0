@@ -646,6 +646,12 @@ pub fn reported_target(target: &str) -> bool {
         && !target.starts_with("wgpu_hal::gles::egl")
 }
 
+/// Whether a line of theirs is only kept beside a report, and is none itself: the computer had no memory left (E_OUTOFMEMORY,
+/// production 59868), or wgpu's second line, which only says where its makers want to hear of the first.
+fn beside_only(text: &str) -> bool {
+    text.contains("0x8007000E") || text.contains(": Please report it to ") // i18n: not shown (words of wgpu's log)
+}
+
 /// A text formatted up to `max` bytes and no further (a wgpu error can be long: it is cut where it is made).
 struct Capped {
     out: String,
@@ -689,6 +695,9 @@ impl log::Log for Bridge {
         let Some(p) = PROCESS.get() else { return };
         let text = capped(format_args!("{}: {}", record.target(), record.args()), LINE_KEEP);
         p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: Severity::Error, text: text.clone(), offset_ms: None, at_ms: now_ms() }, Instant::now()));
+        if beside_only(&text) {
+            return;
+        }
         p.note(Note::Report(Box::new(raw(Severity::Error, Kind::Log, record.target().to_string(), text, format!("{} · {}", p.role, record.target())))));
     }
 

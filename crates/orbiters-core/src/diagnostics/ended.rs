@@ -182,7 +182,8 @@ pub(crate) struct Record {
     pub module: Module,
     /// Of memory refused: what was asked for and what Windows had.
     pub refused: Option<Refused>,
-    /// Of a crash at an address of no module: the code that called there (a module of the list and the offset in it).
+    /// Of a crash at an address of no module: the code that called there (a module of the list and the offset in it). Of one in
+    /// a library or a driver, or of a full stack: the app's own code nearest on the stack.
     pub caller: Option<(usize, u64)>,
 }
 
@@ -234,7 +235,10 @@ impl Record {
                 let from = self.caller.map(|(i, offset)| format!(", called from {} at +0x{offset:X}", KNOWN_MODULES[i])).unwrap_or_default(); // i18n: not shown (a report)
                 format!("exception 0x{code:08X} in {} at +0x{offset:X}{from}", KNOWN_MODULES[i]) // i18n: not shown (a report)
             }
-            Module::External => format!("exception 0x{code:08X} in a module not of the app's list"), // i18n: not shown (a report)
+            Module::External => {
+                let from = self.caller.map(|(i, offset)| format!(", called from {} at +0x{offset:X}", KNOWN_MODULES[i])).unwrap_or_default(); // i18n: not shown (a report)
+                format!("exception 0x{code:08X} in a module not of the app's list{from}") // i18n: not shown (a report)
+            }
             Module::None => match self.caller {
                 Some((i, offset)) => format!("exception 0x{code:08X} at an address of no module, called from {} at +0x{offset:X}", KNOWN_MODULES[i]), // i18n: not shown (a report)
                 None => format!("exception 0x{code:08X} at an address of no module known to the run"), // i18n: not shown (a report)
@@ -283,7 +287,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Record> {
         free_mb: u32_at(AT_FREE),
     });
     let caller = match u16_at(AT_CALLER) {
-        i if refused.is_none() && nowhere && i > 0 && usize::from(i) <= KNOWN_MODULES.len() && u16_at(AT_CALLER + 2) == 0 => {
+        i if refused.is_none() && i > 0 && usize::from(i) <= KNOWN_MODULES.len() && u16_at(AT_CALLER + 2) == 0 => {
             Some((usize::from(i) - 1, u64_at(AT_CALLED_FROM)))
         }
         _ => None,
@@ -503,7 +507,7 @@ pub(crate) fn retry_cleanup() {}
 pub(crate) mod crash {
     use super::{header, known_module, ABORTED, AT_CALLED_FROM, AT_CALLER, AT_CODE, AT_DONE, AT_FREE, AT_LEFT, AT_LIMIT, AT_MODULE, AT_OFFSET};
     use super::super::big_blocks;
-    use super::{EXTERNAL, NO_MEMORY, NO_MODULE, RECORD_SIZE};
+    use super::{EXTERNAL, KNOWN_MODULES, NO_MEMORY, NO_MODULE, RECORD_SIZE};
     use crate::locks::*;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle as _;
@@ -914,6 +918,16 @@ pub(crate) mod crash {
         (NO_MODULE, 0)
     }
 
+    /// STATUS_STACK_OVERFLOW.
+    const STACK_FULL: u32 = 0xC000_00FD;
+    /// How much of a stack is looked through for the app's own code (places of eight bytes).
+    const LOOKED_AT: usize = 8192;
+
+    /// Whether a module of the table is one of the app's programs.
+    fn of_the_app(module: u16) -> bool {
+        KNOWN_MODULES.get(usize::from(module)).is_some_and(|name| name.starts_with("orbiters-"))
+    }
+
     unsafe fn note(info: *mut ExceptionPointers, view: *mut u8) {
         // SAFETY: the pointers Windows gave, checked for null.
         let (code, address) = unsafe {
@@ -923,10 +937,12 @@ pub(crate) mod crash {
         let place = if address == 0 { (NO_MODULE, 0) } else { module_at(address) };
         // SAFETY: the caller's view.
         unsafe { put(clean(view), code, place) };
-        // An address of no module is mostly a call into a library that is gone: who called is the last thing on the stack. Written after the
-        // record is whole: a stack that cannot be read costs this alone.
+        // An address of no module is mostly a call into a library that is gone: who called is the last thing on the stack. A crash
+        // in a library or a driver, and a full stack (its address is only where the stack is looked after), say nothing of the app's
+        // part either (production 59252, 59699): the nearest code of the app's on the stack is it. Written after the record is
+        // whole: a stack that cannot be read costs this alone.
         #[cfg(target_arch = "x86_64")]
-        if place.0 == NO_MODULE && !info.is_null() {
+        if !info.is_null() {
             /// Where a CONTEXT has its stack pointer (x64).
             const RSP: usize = 0x98;
             // SAFETY: the context Windows gave, checked for null; the top of the stack of the thread that faulted.
@@ -935,7 +951,17 @@ pub(crate) mod crash {
                 if !context.is_null() {
                     let stack = std::ptr::read_volatile(context.cast::<u8>().add(RSP).cast::<*const usize>());
                     if !stack.is_null() && stack.is_aligned() {
-                        let (module, offset) = module_at(std::ptr::read_volatile(stack));
+                        let (module, offset) = if place.0 == NO_MODULE {
+                            module_at(std::ptr::read_volatile(stack))
+                        } else if code == STACK_FULL || !of_the_app(place.0) {
+                            // No further than the thread's stack goes (its base, in the thread's block).
+                            let base: usize;
+                            std::arch::asm!("mov {}, gs:[8]", out(reg) base, options(nostack, pure, readonly));
+                            let slots = (base.saturating_sub(stack as usize) / std::mem::size_of::<usize>()).min(LOOKED_AT);
+                            (0..slots).map(|i| module_at(std::ptr::read_volatile(stack.add(i)))).find(|m| of_the_app(m.0) && *m != place).unwrap_or((NO_MODULE, 0))
+                        } else {
+                            (NO_MODULE, 0)
+                        };
                         if module != NO_MODULE && module != EXTERNAL {
                             std::ptr::write_volatile(view.add(AT_CALLED_FROM).cast::<u64>(), offset.to_le());
                             std::ptr::write_volatile(view.add(AT_CALLER).cast::<u16>(), (module + 1).to_le());
@@ -1252,6 +1278,33 @@ mod tests {
         assert!(record.said().contains("called from kernel32.dll at +0x"), "{}", record.said());
     }
 
+    /// Production 59252, 59699: a full stack and a crash in a graphics driver named nothing of the app's. A record with the
+    /// app's code on the stack is read and says it.
+    #[test]
+    fn a_crash_in_a_library_says_what_of_the_app_was_on_the_stack() {
+        let driver = known_module("nvwgf2umx.dll").unwrap() as u16;
+        for (module, offset) in [(driver, 0x80E926u64), (EXTERNAL, 0)] {
+            let mut bytes = header([7; 16], 3);
+            bytes[AT_CODE..AT_CODE + 4].copy_from_slice(&0xC000_0005u32.to_le_bytes());
+            bytes[AT_MODULE..AT_MODULE + 2].copy_from_slice(&module.to_le_bytes());
+            bytes[AT_OFFSET..AT_OFFSET + 8].copy_from_slice(&offset.to_le_bytes());
+            bytes[AT_DONE..AT_DONE + 4].copy_from_slice(&1u32.to_le_bytes());
+            assert_eq!(parse(&bytes).unwrap().caller, None);
+            bytes[AT_CALLER..AT_CALLER + 2].copy_from_slice(&1u16.to_le_bytes());
+            bytes[AT_CALLED_FROM..AT_CALLED_FROM + 8].copy_from_slice(&0x1234u64.to_le_bytes());
+            let said = parse(&bytes).unwrap().said();
+            assert!(said.ends_with("called from orbiters-desktop.exe at +0x1234"), "{said}");
+        }
+    }
+
+    /// A full stack still leaves its record, looked through with what room is left.
+    #[cfg(windows)]
+    #[test]
+    fn a_full_stack_leaves_a_record() {
+        let (_, record) = crash_in_a_child("stack", "stack", false);
+        assert_eq!(record.expect("the crash record").code, 0xC000_00FD);
+    }
+
     /// Astra 1214 #1: with diagnostics off, a crash leaves nothing.
     #[cfg(windows)]
     #[test]
@@ -1300,6 +1353,14 @@ mod tests {
             if how == "memory" {
                 std::process::abort();
             }
+        }
+        if how == "stack" {
+            #[allow(unconditional_recursion)]
+            fn deeper(n: u64) -> u64 {
+                let held = std::hint::black_box([n; 64]);
+                deeper(n + 1) + std::hint::black_box(held)[3]
+            }
+            std::hint::black_box(deeper(0));
         }
         if how == "nowhere" {
             #[link(name = "kernel32")]

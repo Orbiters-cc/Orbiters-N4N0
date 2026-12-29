@@ -60,6 +60,22 @@ pub enum Kind {
     Cancelled,
 }
 
+impl Kind {
+    /// Its name for the log.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Unloading => "driver still unloading", // i18n: not shown (the log)
+            Self::Restart => "restart needed", // i18n: not shown (the log)
+            Self::AnotherGame => "another game holds it", // i18n: not shown (the log)
+            Self::Connection => "servers not reached", // i18n: not shown (the log)
+            Self::Repair => "repair needed", // i18n: not shown (the log)
+            Self::Refused => "refused", // i18n: not shown (the log)
+            Self::Closed => "launcher ended without VRChat", // i18n: not shown (the log)
+            Self::Cancelled => "cancelled by the person", // i18n: not shown (the log)
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub kind: Kind,

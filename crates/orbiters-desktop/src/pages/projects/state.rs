@@ -1453,7 +1453,12 @@ impl State {
                     ctx.request_repaint_after(*wait);
                 }
                 None => {
-                    orbiters_core::log_warn!("project picture retries exhausted: {stage}, code {code}", stage = stage, code = code);
+                    // A server that is down for a while is a state: said to the person, and a line of the log.
+                    if (500..600).contains(&code) {
+                        orbiters_core::log_info!("project picture retries exhausted: {stage}, code {code}", stage = stage, code = code);
+                    } else {
+                        orbiters_core::log_warn!("project picture retries exhausted: {stage}, code {code}", stage = stage, code = code);
+                    }
                     self.thumb_retry.remove(&id);
                     given_up += 1;
                 }

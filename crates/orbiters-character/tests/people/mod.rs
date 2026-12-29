@@ -18,6 +18,8 @@ pub const EYES: f32 = 0.936;
 #[derive(Clone, Copy, Debug)]
 pub struct Worn {
     pub id: u32,
+    /// Its own whatever number it has: the first it had.
+    pub key: u32,
     pub on: Role,
     /// On the bone, metres and turned any way.
     pub mount: Pose,
@@ -107,7 +109,7 @@ impl Person {
 
     pub fn wear(&mut self, id: u32, on: Role, turned: Quat, system: u64, space: (f32, Vec3)) {
         let k = self.rig.unit * self.size / 0.94;
-        self.worn.push(Worn { id, on, mount: Pose::new(strapped(on) * k, turned), system, space, said: None, lost: false });
+        self.worn.push(Worn { id, key: id, on, mount: Pose::new(strapped(on) * k, turned), system, space, said: None, lost: false });
     }
 
     fn jitter(&mut self) -> Vec3 {
@@ -138,11 +140,11 @@ impl Person {
     pub fn seen(&mut self) -> Vec<Seen> {
         let mut out = vec![];
         let head = Pose::new(self.eyes(), self.part(Part::Head).1);
-        out.push(Seen { id: 0, what: What::Head, system: 1, pose: Some(head.flipped()), said: None });
+        out.push(Seen { id: 0, key: 0, what: What::Head, system: 1, pose: Some(head.flipped()), said: None });
         for (k, (name, part)) in [("Left wrist", Part::HandL), ("Right wrist", Part::HandR)].into_iter().enumerate() {
             let wrist = Pose::new(self.bone(name), self.part(part).1);
             let pose = (!self.hands_lost[k]).then(|| controller(k, wrist, &self.hands[k]).flipped());
-            out.push(Seen { id: 1 + k as u32, what: if k == 0 { What::HandL } else { What::HandR }, system: 1, pose, said: None });
+            out.push(Seen { id: 1 + k as u32, key: 0, what: if k == 0 { What::HandL } else { What::HandR }, system: 1, pose, said: None });
         }
         for i in 0..self.worn.len() {
             let w = self.worn[i];
@@ -151,7 +153,7 @@ impl Person {
             let at = Pose::new(real.at + self.jitter() * 0.001, real.turn);
             let space = Pose::new(w.space.1, Quat::from_rotation_y(w.space.0));
             let told = space.inverse().of(at);
-            out.push(Seen { id: w.id, what: What::Tracker, system: w.system, pose: (!w.lost).then(|| told.flipped()), said: w.said });
+            out.push(Seen { id: w.id, key: 0x5e41 + u64::from(w.key), what: What::Tracker, system: w.system, pose: (!w.lost).then(|| told.flipped()), said: w.said });
         }
         out
     }

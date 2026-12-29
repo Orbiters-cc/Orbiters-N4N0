@@ -104,6 +104,8 @@ pub struct Rig {
     neck: Option<usize>,
     chest: usize,
     eyes: [Option<usize>; 2],
+    /// The jaw's bone, where it has one.
+    jaw: Option<usize>,
     arms: [ArmRig; 2],
     arm_clearance: f32,
     legs: [LegRig; 2],
@@ -225,6 +227,7 @@ impl Rig {
             head: bones.head,
             neck: bones.neck,
             eyes: bones.eyes,
+            jaw: c.bone(crate::format::HumanBone::Jaw).filter(|b| *b != bones.head && s.under(*b, bones.head)),
             arms,
             arm_clearance: m.arm_clearance,
             legs,
@@ -782,6 +785,18 @@ impl Rig {
         }
         if let Some(i) = self.faces.lids[2].filter(|_| pitch < -0.5) {
             out.push((i, (-pitch / down.max(1.0)).min(1.0)));
+        }
+    }
+
+    /// The mouth opened by the jaw's bone, 0 to 1.
+    pub(crate) fn jaw_to(&self, s: &mut Skeleton, open: f32) {
+        const OPEN: f32 = 13.0;
+        let Some(b) = self.jaw else { return };
+        s.local_rot[b] = s.rest_rot[b];
+        s.update_from(b);
+        if open > 0.0 {
+            let across = s.world_rot[self.head] * self.n[self.head].inverse() * Vec3::X;
+            s.set_world_rot(b, Quat::from_axis_angle(across.normalize_or(Vec3::X), deg(OPEN * open.min(1.0))) * s.world_rot[b]);
         }
     }
 

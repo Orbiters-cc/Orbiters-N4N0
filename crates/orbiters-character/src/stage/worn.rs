@@ -5,7 +5,7 @@
 //! drawn straight into the picture's own colours, so that nothing is left to do once the body is there.
 use super::*;
 use crate::rig::Shaped;
-use crate::wear::Pose;
+use crate::wear::{Point, Pose, Taken};
 
 /// What a picture is: light times how much is covered, in the screen's values.
 pub const WORN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -121,6 +121,62 @@ struct Sheet {
     shown: wgpu::TextureView,
 }
 
+/// One corner of a tracked point's ball, or of the line from it to its part.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Mark {
+    /// Where it begins and ends: the same place for a ball. w: how thick, metres; which kind.
+    from: [f32; 4],
+    to: [f32; 4],
+    /// The screen's values.
+    ink: [f32; 4],
+}
+
+/// A ball at a tracked point, and what is drawn round it, metres; a line's thickness.
+const BALL: f32 = 0.022;
+const LINE: f32 = 0.0045;
+/// Their kinds (marks.wgsl): a full ball, a ring, a ring of dashes, a line.
+const FULL: f32 = 0.0;
+const RING: f32 = 1.0;
+const DASHES: f32 = 2.0;
+const STROKE: f32 = 3.0;
+/// More points than anybody wears.
+const MARKS: usize = 64;
+
+/// The marks of these points as `head` (a mirror) sees them, or their own eyes. `ink`: the colour of what is taken, the screen's values.
+fn marks(points: &[Point], ink: Vec3, mirror: bool, much: f32) -> Vec<Mark> {
+    // Not taken is another colour and another shape; what is lost is faint.
+    let (not, lost) = (Vec3::new(1.0, 0.62, 0.20), Vec3::splat(0.72));
+    let mark = |from: Vec3, to: Vec3, r: f32, kind: f32, c: Vec3, a: f32| Mark { from: from.extend(r).to_array(), to: to.extend(kind).to_array(), ink: c.extend(a * much).to_array() };
+    let mut out = vec![];
+    // The lines first: the balls lie over them.
+    for p in points.iter().filter(|p| p.how == Taken::Yes) {
+        if let Some(part) = p.part.filter(|q| q.distance(p.at) > 1.5 * BALL) {
+            out.push(mark(p.at, part, LINE, STROKE, ink, 0.95));
+            out.push(mark(part, part, BALL * 0.75, RING, ink, 0.95));
+        }
+    }
+    for p in points.iter().filter(|p| mirror || !p.head) {
+        out.push(match p.how {
+            Taken::Yes => mark(p.at, p.at, BALL, FULL, ink, 1.0),
+            Taken::No => mark(p.at, p.at, BALL * 1.35, RING, not, 1.0),
+            Taken::Lost => mark(p.at, p.at, BALL * 1.35, DASHES, lost, 0.8),
+        });
+    }
+    out.truncate(MARKS);
+    out
+}
+
+/// What draws them, made as the person calibrates and gone with that.
+struct Marks {
+    pipe: wgpu::RenderPipeline,
+    /// The eyes', the mirror's.
+    all: [wgpu::Buffer; 2],
+    count: [u32; 2],
+    /// Where they are, for how much of a picture they take.
+    at: [Vec<(Vec3, f32)>; 2],
+}
+
 /// The avatar on the card, for whoever wears it.
 pub struct Worn {
     stage: Stage,
@@ -135,6 +191,7 @@ pub struct Worn {
     globals: Globals,
     casts: Vec<Option<[Vec3; 2]>>,
     clock: f32,
+    marks: Option<Marks>,
     moved: crate::morphed::Moved,
 }
 
@@ -153,7 +210,7 @@ impl Worn {
             (b, bind)
         });
         let casts = stage.casts.clone();
-        Self { stage, views, sheet: None, needs: [0; 2], roomy: None, made: std::array::from_fn(|_| OnceLock::new()), globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0, moved: Default::default() }
+        Self { stage, views, sheet: None, needs: [0; 2], roomy: None, made: std::array::from_fn(|_| OnceLock::new()), globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0, marks: None, moved: Default::default() }
     }
 
     /// The avatar's meshes that are not shown.
@@ -281,6 +338,56 @@ impl Worn {
         });
     }
 
+    /// The person's tracked points, over the body in every picture after it; none: nothing of that is left. `much`: 0 to 1, as they come and go.
+    pub fn mark(&mut self, d: &wgpu::Device, q: &wgpu::Queue, points: &[Point], ink: Vec3, much: f32) {
+        if points.is_empty() || much <= 0.0 {
+            self.marks = None;
+            return;
+        }
+        let m = self.marks.get_or_insert_with(|| Marks {
+            pipe: Self::mark_pipe(d, &self.stage.pipes),
+            all: std::array::from_fn(|_| buffer(d, "tracked points", MARKS * size_of::<Mark>(), wgpu::BufferUsages::VERTEX)),
+            count: [0; 2],
+            at: Default::default(),
+        });
+        for k in 0..2 {
+            let all = marks(points, ink, k == 1, much);
+            q.write_buffer(&m.all[k], 0, bytemuck::cast_slice(&all));
+            m.count[k] = all.len() as u32;
+            m.at[k].clear();
+            m.at[k].extend(all.iter().flat_map(|m| [m.from, m.to].map(|p| (Vec3::new(p[0], p[1], p[2]), m.from[3] * 1.3))));
+        }
+    }
+
+    fn mark_pipe(d: &wgpu::Device, p: &Pipes) -> wgpu::RenderPipeline {
+        const EACH: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let text = concat!(include_str!("../shaders/shade.wgsl"), include_str!("../shaders/common.wgsl"), include_str!("../shaders/marks.wgsl"));
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tracked points"), source: wgpu::ShaderSource::Wgsl(text.into()) });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&p.globals)], immediate_size: 0 });
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tracked points"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<Mark>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &EACH })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            // Over the body: a tracker on the belly is seen through the arm before it.
+            depth_stencil: Some(wgpu::DepthStencilState { format: AWAY, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
+            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: WORN, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
     /// What the body takes of what `look` sees, tangents as [`Look::sides`]; none where nothing of it is there. Never too little.
     pub fn seen(&self, look: &Look) -> Option<[f32; 4]> {
         let bones = self.stage.bones;
@@ -310,6 +417,16 @@ impl Worn {
                         take(p.lerp(o, (look.near - p.z) / (o.z - p.z)).with_z(look.near));
                     }
                 }
+            }
+        }
+        // A point is a ball round its place, as wide from here as it is near.
+        for (at, r) in self.marks.iter().flat_map(|m| &m.at[usize::from(look.head)]) {
+            let p = look.view.transform_point3(*at);
+            if p.z > look.near + r {
+                let r = 1.5 * r / p.z;
+                let (x, y) = (p.x / p.z, p.y / p.z);
+                let a = all.get_or_insert([x, x, y, y]);
+                *a = [a[0].min(x - r), a[1].max(x + r), a[2].min(y - r), a[3].max(y + r)];
             }
         }
         let (a, s) = (all?, look.sides);
@@ -361,6 +478,13 @@ impl Worn {
                 pass.set_scissor_rect(0, 0, size[0], rows);
                 pass.set_bind_group(0, &self.views[first + k].1, &[]);
                 self.stage.body(&mut pass, u32::from(look.head), |c| self.pipe(d, Self::pipe_of(c), look.mirrored));
+                if let Some(m) = &self.marks {
+                    let of = usize::from(look.head);
+                    pass.set_pipeline(&m.pipe);
+                    pass.set_bind_group(0, &self.views[first + k].1, &[]);
+                    pass.set_vertex_buffer(0, m.all[of].slice(..));
+                    pass.draw(0..4, 0..m.count[of]);
+                }
                 drop(pass);
                 enc.copy_texture_to_texture(
                     sheet.out.as_image_copy(),

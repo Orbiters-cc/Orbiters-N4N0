@@ -111,7 +111,8 @@ fn a_mouth_speaks_by_what_it_has() {
     assert!(jaw == 0.0 && out.len() == 2 && out.iter().all(|s| (s.1 - 0.5).abs() < 0.01), "{out:?}");
     // One shape for two of them is as far as both.
     c.visemes[OH] = c.visemes[E];
-    assert!(shown(&c).0.iter().map(|s| s.1).eq([1.0]) || (shown(&c).0[0].1 - 1.0).abs() < 0.01);
+    let (out, _, _) = shown(&c);
+    assert!(out.len() == 1 && (out[0].1 - 1.0).abs() < 0.01, "{out:?}");
     c.visemes = (0..15).map(|i| (i >= AA).then_some((0, 3))).collect();
     let (out, _, _) = shown(&c);
     assert!(out.len() == 1 && (out[0].1 - 0.65).abs() < 0.01, "a jaw that goes down: {out:?}");

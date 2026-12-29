@@ -252,8 +252,34 @@ impl Worn {
         line.filter(|l| l.leaps == t.leaps).map_or(t.room, |l| l.now.pose().of(t.own))
     }
 
+    /// Another system is lined up by how its person stood, until they have walked: half a turn wrong at times, and left and right with it. Once that
+    /// is put right, whoever stood left of the other at the calibration is the left one.
+    fn right_way_round(&mut self) {
+        let Some(m) = self.moment.as_ref().filter(|m| m.done) else { return };
+        let side = |r: usize| {
+            let (key, t) = m.own.iter().find(|o| o.1.role == Some(r))?;
+            let o = self.all.iter().find(|o| o.key == *key)?;
+            self.lines.iter().find(|l| l.system == o.system && !l.same && l.leaps == t.leaps)?;
+            let from = self.was(*key, t).at - t.view.at;
+            Some(from.x * t.yaw.cos() - from.z * t.yaw.sin())
+        };
+        let wrong = [FEET, KNEES, ELBOWS].map(|r| match (side(r), side(r + 1)) {
+            (Some(l), Some(r)) => l > r + 0.02,
+            (Some(l), None) => l > 0.04,
+            (None, Some(r)) => r < -0.04,
+            (None, None) => false,
+        });
+        let Some(m) = self.moment.as_mut() else { return };
+        for (pair, _) in [FEET, KNEES, ELBOWS].into_iter().zip(wrong).filter(|(_, wrong)| *wrong) {
+            for r in m.own.iter_mut().filter_map(|o| o.1.role.as_mut()).filter(|r| **r == pair || **r == pair + 1) {
+                *r = 2 * pair + 1 - *r;
+            }
+        }
+    }
+
     /// Each on the part it was calibrated for, and no other on that.
     fn pin(&mut self) {
+        self.right_way_round();
         let Some(m) = self.moment.as_ref().filter(|m| m.done) else { return };
         for o in &mut self.all {
             let mine = m.own.iter().find(|t| t.0 == o.key).and_then(|t| t.1.role);

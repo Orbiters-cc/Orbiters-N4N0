@@ -391,7 +391,8 @@ impl SpaceLive {
             let laid = lay(&live, now + at.elapsed().as_secs_f64(), &raw, &stands, &mut self.last);
             self.show(overlay, presenter, &laid);
         }
-        let was = std::mem::replace(&mut self.alpha, (self.alpha + step / FADE).clamp(0.0, 1.0));
+        let was = self.alpha;
+        self.alpha = (was + step / FADE).clamp(0.0, 1.0);
         if self.alpha != was {
             for h in self.handles() {
                 let _ = overlay.set_alpha(h, self.alpha);

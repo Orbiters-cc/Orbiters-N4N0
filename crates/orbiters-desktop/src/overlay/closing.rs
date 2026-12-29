@@ -480,10 +480,10 @@ impl Closing {
 
     /// The copy all that follows is made of: its owner's picture is neither kept nor read any longer.
     fn copied(&self, given: Given) -> Result<(Given, render::Copied), String> {
-        let renderer = self.renderer.as_ref().ok_or("no device for a copy")?;
+        let renderer = self.renderer.as_ref().ok_or("no device for a copy")?; // i18n: not shown (the log)
         // SAFETY: a plain query of a live texture.
         if unsafe { given.picture.GetDevice() }.ok().as_ref() != Some(renderer.device()) {
-            return Err("a picture of another device".into());
+            return Err("a picture of another device".into()); // i18n: not shown (the log)
         }
         let copy = renderer.copy(&given.picture, given.most)?;
         Ok((given, copy))

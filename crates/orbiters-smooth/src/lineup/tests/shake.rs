@@ -64,10 +64,11 @@ fn the_guess_brings_the_shaken_tracker_nearer_to_its_real_place_all_along() {
         let (mut l, mut dice) = (LineUp::default(), dice(seed));
         assert_eq!(l.guess(&room()), None, "nothing is measured");
         l.start_shakes(0.0, false);
-        // How far the tracker in the hand is shown from where it is; `f64::NAN` once it is taken.
+        // How far the tracker in the hand is shown from where it is, until it is taken. (One seen as well as a real one is: a cleaner one is
+        // taken with the first look at it, and has no way to show.)
         let mut far: Vec<f64> = Vec::new();
         let mut taken = None;
-        let start = shakes(&mut l, 0.0, 5, Play { seconds: 4.0, hz: 90.0, ..Default::default() }, &mut dice, |l, _| {
+        let start = shakes(&mut l, 0.0, 5, Play { seconds: 4.0, hz: 90.0, noise: (0.005, 0.015), ..Default::default() }, &mut dice, |l, _| {
             let guess = l.guess(&room()).unwrap();
             if now_is(l).taken != 0 {
                 taken.get_or_insert(guess.space);
@@ -103,8 +104,9 @@ fn a_shake_that_came_to_nothing_shows_them_where_they_were() {
     let mut l = LineUp::new(Some(old.clone()));
     l.start_shakes(0.0, false);
     assert_eq!(l.guess(&room()).map(|g| (g.space, g.held)), Some((old.space, None)));
+    // It dangles in the hand: nothing sure comes of so little.
     let mut moved = false;
-    shakes(&mut l, 0.0, 5, Play { seconds: 1.8, ..Default::default() }, &mut dice(3), |l, _| moved |= l.guess(&room()).is_some_and(|g| g.space != old.space));
+    shakes(&mut l, 0.0, 5, Play { seconds: 1.8, noise: (0.022, 0.03), ..Default::default() }, &mut dice(3), |l, _| moved |= l.guess(&room()).is_some_and(|g| g.space != old.space));
     assert!(moved);
     l.turn(30.0, &room());
     assert_eq!(now_is(&l).last, Some(Shaken::Lost));

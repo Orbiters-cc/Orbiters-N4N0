@@ -719,7 +719,7 @@ impl Running {
         let c = self.wearer.calibration();
         let each = c.trackers.iter().map(|t| {
             let said = devices.iter().find(|d| d.id == t.id).and_then(|d| d.said);
-            let off = t.part.map_or(String::new(), |p| format!(", {} cm from it", (p.distance(t.at.at) * 100.0).round()));
+            let off = t.part.map_or(String::new(), |p| format!(", {} cm from it", (p.distance(t.at.at) * 100.0).round())); // i18n: not shown (the log)
             match t.role {
                 Some(part) => format!("{}: {part:?}{off} (SteamVR has it as {said:?})", t.id), // i18n: not shown (the log)
                 None => format!("{}: none, {:?} (SteamVR has it as {said:?})", t.id, t.why), // i18n: not shown (the log)

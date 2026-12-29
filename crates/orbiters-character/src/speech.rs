@@ -97,6 +97,9 @@ impl Default for Ear {
     }
 }
 
+/// Under this many decibels there is no room at all.
+const NOTHING: f32 = -90.0;
+
 fn logistic(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
@@ -198,7 +201,10 @@ impl Ear {
 
     fn look(&mut self) {
         let level = db((1..=320).map(|i| self.last[(self.at + LOOK - i) % LOOK].powi(2)).sum::<f32>() / 320.0 + 1e-10);
-        self.floor = if level > self.floor { level.min(self.floor + 0.02) } else { self.floor + (level - self.floor) * 0.3 }.max(-75.0);
+        // (Nothing at all is a microphone that is muted or has not begun, not a quiet room: the hum that comes after it is no voice.)
+        if level > NOTHING {
+            self.floor = if level > self.floor { level.min(self.floor + 0.02) } else { self.floor + (level - self.floor) * 0.3 }.max(-75.0);
+        }
         self.peak = level.max(self.peak - 0.03);
         let gate = ((level - (self.floor + 8.0).max(self.peak - 40.0)) / 8.0).clamp(0.0, 1.0);
         let mut q = [0.0; VISEMES];

@@ -312,9 +312,10 @@ fn calibrations() -> kept::Calibrations {
 /// The avatar selected, one that can be asked for (or a developer's file). `news`: VRChat's log is of the VRChat that runs. Until it is, and until
 /// that has said which avatar it loads, what the game is said to wear is what the last run ended with, however often it was changed since.
 fn wanted(snap: &Snapshot, news: bool) -> Option<&str> {
-    static FILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *FILE.get_or_init(|| std::env::var_os("ORBITERS_SHOW_CHARACTER").is_some()) {
-        return Some("file");
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    if let Some(file) = FILE.get_or_init(|| std::env::var_os("ORBITERS_SHOW_CHARACTER").map(|f| std::path::PathBuf::from(f).with_extension("again"))) {
+        // (A file of that name beside it: another avatar is put on, for a trial of the change.)
+        return Some(if file.exists() { "file again" } else { "file" }); // i18n: not shown (which file)
     }
     let of_this_run = !snap.vrchat.running || (news && snap.vrchat.world.local_avatar_id.is_some());
     let worn = if of_this_run { crate::parts::public_avatars::worn_now(snap) } else { crate::parts::public_avatars::selected(snap) };

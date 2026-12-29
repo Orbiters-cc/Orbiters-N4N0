@@ -79,6 +79,10 @@ pub fn costs_now(p: Vec3, s: &Someone, said: Option<Role>, alive: &Alive) -> [f3
             Some(None) => NOBODY,
         };
         *c += NOBODY * alive.lies(true, true);
+        // (More than a hand's length from the arm it is on nobody's arm: they stand still for this.)
+        if r >= 6 && *c > 4.0 {
+            *c = f32::INFINITY;
+        }
     }
     c
 }

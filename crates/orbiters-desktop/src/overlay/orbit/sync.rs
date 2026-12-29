@@ -675,6 +675,8 @@ impl Panels {
             view_full: self.facts.view_full,
             opened_picture: None,
             opened_view: None,
+            // (Its page's picture is put in as it is painted, as those above.)
+            launcher: None,
             closing: panels::ClosingFacts { still: self.facts.sheet == Some(Sheet::Closing) && snap.settings.reduce_motion, ..Default::default() },
             recent_making: if self.facts.sheet == Some(Sheet::Pictures) && (snap.reconstruction.is_some() || !snap.reconstruct_queue.is_empty() || !elsewhere.is_empty()) {
                 let named = snap.reconstruction.iter().map(|j| &j.session_dir).chain(snap.reconstruct_queue.iter()).chain(&elsewhere);

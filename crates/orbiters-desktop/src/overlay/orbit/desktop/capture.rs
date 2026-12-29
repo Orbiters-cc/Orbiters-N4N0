@@ -3,6 +3,7 @@
 use orbiters_core::locks::*;
 use super::is_vrchat_window;
 use super::super::detect::{self, Part};
+use super::super::find_menu;
 use egui::Vec2;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -229,7 +230,7 @@ impl Capture {
     /// Batches every `CopySubresourceRegion` into a single GPU flush before mapping any staging texture so 9 camera
     /// parts incur 1 GPU sync instead of 9 sequential stalls.
     fn look(&mut self, window: HWND, ask: &Ask, menus: bool, camera: bool) -> Option<Looked> {
-        let Ask { client, quick_menu, shown, open, .. } = *ask;
+        let Ask { client, looks, shown, open, .. } = *ask;
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             newest = Some(frame);
@@ -253,7 +254,7 @@ impl Capture {
         let frame_size = (desc.Width.min(content.Width.max(0) as u32), desc.Height.min(content.Height.max(0) as u32));
         let (dx, dy) = client_in_frame(window);
         // Each part keeps its slot, and so its staging texture, whichever of them a look reads: the menus' two first, the camera's lines after them.
-        let menu_parts = detect::parts(client);
+        let menu_parts = find_menu::parts(client, &looks);
         let camera_parts = detect::camera_parts(client);
         let parts: Vec<Option<egui::Rect>> =
             menu_parts.iter().map(|r| menus.then_some(*r)).chain(camera_parts.iter().map(|r| camera.then_some(*r))).collect();
@@ -301,7 +302,7 @@ impl Capture {
             let (x0, y0, width, height, stride) = read[i]?;
             Some(Part { x0, y0, width, height, stride, bgra: &self.buffers[i] })
         };
-        let menu = if menus { Some(detect::look(&part(0)?, &part(1)?, client, quick_menu)) } else { None };
+        let menu = if menus { Some(find_menu::look(&part(0)?, &part(1)?, client, &looks)) } else { None };
         let camera = if camera {
             let from = menu_parts.len();
             let lines: Option<Vec<Part<'_>>> = (from..parts.len()).map(part).collect();
@@ -358,8 +359,8 @@ pub(super) struct Ask {
     pub(super) client: Vec2,
     pub(super) menus: bool,
     pub(super) menu_every: Duration,
-    /// VRChat's Quick Menu is open: what is left of its icons is looked at too.
-    pub(super) quick_menu: bool,
+    /// Which places its menus are looked for in ([`detect::Watcher::looks_at`]).
+    pub(super) looks: find_menu::Where,
     /// Counted up for a new capture of the same window: its frames stopped ([`detect::Watcher::starved`]).
     pub(super) capture: u32,
     pub(super) camera: bool,

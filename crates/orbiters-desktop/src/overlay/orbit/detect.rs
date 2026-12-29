@@ -16,15 +16,19 @@
 //!   theme or brightness) with what they look like. 4 or more of the 7 at 0.5 or better: on 18 frames of it at 10 window
 //!   sizes and 4 pages, 5 to 7; on every other frame 0. On a Mac by their outlines too: a bright sign behind the row leaves those.
 //!
+//! **Both are looked for everywhere they can be, and ours go round where they are found** ([`super::find_menu`], Windows): a person's field of view moves them, and the checks
+//! above hold within 3% of a radius and 4 units alone. Nothing opens on a menu that still moves ([`STILL_FOR`]).
+//!
 //! **To stay, the Quick Menu needs less than to open** (2026-12-29): its row lets the world through, and over a bright world the icons' shades come and go from one
 //! frame to the next, so any two good frames opened the panels and three bad ones took them away at once, for good. Once open its icons are looked for in each
-//! colour too, by shades or outlines ([`icons_left`]): 6 or 7 on every real frame of it, 0 or 1 on every frame without it.
+//! colour too, by shades or outlines ([`icons_left_at`]): 6 or 7 on every real frame of it, 0 or 1 on every frame without it.
 //!
 //! Once open, looks without it close the panels: two frames in a row just after Esc or R, else three looks in a row, about 180 ms, as a
 //! sub-page's slide lasts that long. And it takes two frames in a row to open: a frame caught mid-animation opens nothing. When frames stop coming (a hitch, a loading screen) a new
 //! capture is asked for, whose first frame is what the window shows now; with none for [`NO_FRAME_AT_MOST`] nothing can be said, and the
 //! panels go: **a wrong "open" is worse than a late one.**
 
+use super::find_menu::{Place, Wheel, Where};
 use super::zones::{self, Around};
 use egui::{pos2, vec2, Rect, Vec2};
 use std::time::{Duration, Instant};
@@ -42,7 +46,7 @@ pub struct Part<'a> {
 
 impl Part<'_> {
     /// The colour at window pixel (x, y), blended between pixels (BGR). Off the part: the nearest.
-    fn at(&self, x: f32, y: f32) -> [f32; 3] {
+    pub(super) fn at(&self, x: f32, y: f32) -> [f32; 3] {
         let fx = (x - self.x0 as f32).clamp(0.0, self.width as f32 - 1.001);
         let fy = (y - self.y0 as f32).clamp(0.0, self.height as f32 - 1.001);
         let (ix, iy) = (fx as usize, fy as usize);
@@ -56,7 +60,6 @@ impl Part<'_> {
     }
 
     /// The colour of the pixel (x, y) is on, unblended (BGR). Off the part: the nearest.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn nearest(&self, x: f32, y: f32) -> [f32; 3] {
         let ix = (x - self.x0 as f32).clamp(0.0, self.width as f32 - 1.0) as usize;
         let iy = (y - self.y0 as f32).clamp(0.0, self.height as f32 - 1.0) as usize;
@@ -70,25 +73,16 @@ impl Part<'_> {
     }
 }
 
-/// What of a frame is looked at: the wheel's box and the icons' row, in window pixels, inside the window.
+/// What of a frame holds the wheel's box and the icons' row in their usual places, in window pixels, inside the window ([`super::find_menu::parts`]).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parts(client: Vec2) -> [Rect; 2] {
-    let window = Rect::from_min_size(pos2(0.0, 0.0), client);
-    let (center, radius) = zones::wheel(client);
-    let wheel = Rect::from_center_size(center, Vec2::splat(radius * 2.0 * WHEEL_OUTSIDE + 4.0)).intersect(window);
-    let (center, unit) = zones::quick_menu(client);
-    let reach = ICON_HALF + SHIFTS.iter().chain(&DOWN).fold(0.0f32, |a, s| a.max(s.abs())) + 1.0;
-    let row = Rect::from_min_max(
-        center + vec2(zones::QM_ICONS_X[0] - reach, zones::QM_ICONS_Y - reach) * unit,
-        center + vec2(zones::QM_ICONS_X[6] + reach, zones::QM_ICONS_Y + reach) * unit,
-    )
-    .intersect(window);
-    [wheel, row]
+    super::find_menu::parts(client, &super::find_menu::Where::default())
 }
 
 const WHEEL_ANGLES: usize = 96;
 /// Where the disc's own ring and the world outside it are sampled, in radii.
 const WHEEL_INSIDE: f32 = 0.955;
-const WHEEL_OUTSIDE: f32 = 1.07;
+pub(super) const WHEEL_OUTSIDE: f32 = 1.07;
 /// Sum of three channels' differences that counts as a different colour.
 const WHEEL_DIFFERENT: f32 = 15.0;
 /// Where the rim's bright line is, in radii, and how much brighter than the disc inside it (one channel's worth).
@@ -110,33 +104,40 @@ pub fn wheel_scores(part: &Part, client: Vec2) -> (f32, f32, f32) {
 
 /// The same of a wheel centred on `center`, of that radius.
 pub fn wheel_scores_at(part: &Part, center: egui::Pos2, radius: f32) -> (f32, f32, f32) {
-    let ring = |r: f32| -> [[f32; 3]; WHEEL_ANGLES] {
+    wheel_scores_with::<WHEEL_ANGLES>(part, center, radius)
+}
+
+/// The same, looked at along `N` angles.
+pub(super) fn wheel_scores_with<const N: usize>(part: &Part, center: egui::Pos2, radius: f32) -> (f32, f32, f32) {
+    let ring = |r: f32| -> [[f32; 3]; N] {
         std::array::from_fn(|i| {
-            let (s, c) = (i as f32 / WHEEL_ANGLES as f32 * std::f32::consts::TAU).sin_cos();
+            let (s, c) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
             part.at(center.x + radius * r * c, center.y + radius * r * s)
         })
     };
     let (inside, outside) = (ring(WHEEL_INSIDE), ring(WHEEL_OUTSIDE));
     let differ = |a: &[f32; 3], b: &[f32; 3]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs();
-    let edge = inside.iter().zip(&outside).filter(|(a, b)| differ(a, b) > WHEEL_DIFFERENT).count() as f32 / WHEEL_ANGLES as f32;
+    let edge = inside.iter().zip(&outside).filter(|(a, b)| differ(a, b) > WHEEL_DIFFERENT).count() as f32 / N as f32;
     let middle: [f32; 3] = std::array::from_fn(|c| {
-        let mut channel: [f32; WHEEL_ANGLES] = std::array::from_fn(|i| inside[i][c]);
+        let mut channel: [f32; N] = std::array::from_fn(|i| inside[i][c]);
         channel.sort_by(f32::total_cmp);
-        channel[WHEEL_ANGLES / 2]
+        channel[N / 2]
     });
-    let uniform = inside.iter().filter(|a| differ(a, &middle) < WHEEL_SAME).count() as f32 / WHEEL_ANGLES as f32;
+    let uniform = inside.iter().filter(|a| differ(a, &middle) < WHEEL_SAME).count() as f32 / N as f32;
     let grey = |c: &[f32; 3]| (c[0] + c[1] + c[2]) / 3.0;
     let (near, on) = (ring(WHEEL_RIM[0]), ring(WHEEL_RIM[1]));
-    let line = (0..WHEEL_ANGLES).filter(|&i| grey(&near[i]).max(grey(&on[i])) - grey(&inside[i]) > WHEEL_BRIGHTER).count() as f32 / WHEEL_ANGLES as f32;
+    let line = (0..N).filter(|&i| grey(&near[i]).max(grey(&on[i])) - grey(&inside[i]) > WHEEL_BRIGHTER).count() as f32 / N as f32;
     (edge, uniform, line)
 }
 
 /// The wheel's rim is in place, whatever is inside it yet. VRChat shows nothing for about 200 ms after R, then the rim is there at about 235 ms and all the rest
 /// at about 300: right after R this is reason enough to start, and the whole of it must follow within [`TO_CONFIRM`].
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn wheel_coming(part: &Part, client: Vec2) -> bool {
     wheel_scores(part, client).0 >= WHEEL_EDGE
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn wheel_seen(part: &Part, client: Vec2) -> bool {
     let (edge, uniform, line) = wheel_scores(part, client);
     edge >= WHEEL_EDGE && uniform >= WHEEL_UNIFORM && line >= WHEEL_LINE
@@ -148,11 +149,11 @@ pub const ICON_PATCH: usize = 24;
 /// Half an icon's box, in the Quick Menu's units.
 pub const ICON_HALF: f32 = 15.0;
 /// Each frame's row is tried at these small shifts too (units): the scale's fit is within 1%, which is a few pixels that far down.
-const SHIFTS: [f32; 3] = [-4.0, 0.0, 4.0];
+pub(super) const SHIFTS: [f32; 3] = [-4.0, 0.0, 4.0];
 /// And these up and down. On a Mac's full screen (1470 x 956) the row lies 7 units lower than its place on every Windows size measured: at 4 the icons were at 0.6
-/// at best, and one bright sign behind them was enough to lose the menu (2026-12-23, `testdata/mac`). Looked for on Windows too: no screen of that shape was measured
-/// there.
-const DOWN: [f32; 4] = [-4.0, 0.0, 4.0, 7.0];
+/// at best, and one bright sign behind them was enough to lose the menu (2026-12-23, `testdata/mac`). On Windows the row is found wherever it is, these round there
+/// ([`super::find_menu`]).
+pub(super) const DOWN: &[f32] = if cfg!(target_os = "macos") { &[-4.0, 0.0, 4.0, 7.0] } else { &[-4.0, 0.0, 4.0] };
 pub const ICON_MATCH: f32 = 0.5;
 /// How much an icon's outline must be the template's ([`outline`]), where outlines are looked at too: on a Mac alone, where they were measured. A bright sign seen
 /// through the row spoils an icon's shades and leaves most of its outline: 4 to 6 icons there. At 215,000 other places of 160 real pictures never more than 1.
@@ -160,15 +161,14 @@ const OUTLINE_MATCH: Option<f32> = if cfg!(target_os = "macos") { Some(0.4) } el
 /// Steps of a patch steeper than this count as this steep: one bright edge does not outweigh an icon.
 const OUTLINE_STEEPEST: f32 = 12.0;
 pub const ICONS_NEEDED: usize = 4;
-/// Of [`icons_left`]: with this many an open Quick Menu is still there, with this few it is gone, and between them a look tells nothing.
+/// Of [`icons_left_at`]: with this many an open Quick Menu is still there, with this few it is gone, and between them a look tells nothing.
 pub const ICONS_TO_STAY: usize = 3;
 pub const ICONS_GONE: usize = 1;
 /// How much an icon's outline must be the template's in one colour, for a menu that is open already.
 const OUTLINE_LEFT: f32 = 0.4;
 
-/// One icon's box from a frame, sampled to the template's size.
-pub fn icon_patch(part: &Part, client: Vec2, icon: usize, dx: f32, dy: f32) -> [f32; ICON_PATCH * ICON_PATCH] {
-    let (center, unit) = zones::quick_menu(client);
+/// One icon's box from a frame, sampled to the template's size, the menu's centre and unit being these.
+fn icon_patch(part: &Part, (center, unit): (egui::Pos2, f32), icon: usize, dx: f32, dy: f32) -> [f32; ICON_PATCH * ICON_PATCH] {
     let at = center + vec2(zones::QM_ICONS_X[icon] + dx, zones::QM_ICONS_Y + dy) * unit;
     std::array::from_fn(|i| {
         let (x, y) = (i % ICON_PATCH, i / ICON_PATCH);
@@ -239,13 +239,20 @@ pub fn icon_correlation(patch: &[f32; ICON_PATCH * ICON_PATCH], icon: usize) -> 
 }
 
 /// How many of the row's icons are there, at the shift that finds most: by their shades, or by their outlines where those are looked at.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub fn icons_found(part: &Part, client: Vec2) -> usize {
+    let (center, unit) = zones::quick_menu(client);
+    icons_found_at(part, center, unit)
+}
+
+/// The same of a Quick Menu whose centre and unit are these.
+pub(super) fn icons_found_at(part: &Part, center: egui::Pos2, unit: f32) -> usize {
     let mut best = 0;
-    for dy in DOWN {
+    for &dy in DOWN {
         for dx in SHIFTS {
             let (mut shades, mut outlines) = (0, 0);
             for i in 0..zones::QM_ICONS_X.len() {
-                let patch = icon_patch(part, client, i, dx, dy);
+                let patch = icon_patch(part, (center, unit), i, dx, dy);
                 shades += usize::from(icon_correlation(&patch, i) >= ICON_MATCH);
                 outlines += usize::from(OUTLINE_MATCH.is_some_and(|enough| outlines_match(&outline(&patch), &icon_outlines()[i]) >= enough));
             }
@@ -258,10 +265,9 @@ pub fn icons_found(part: &Part, client: Vec2) -> usize {
 /// How many of the row's icons are left, for a Quick Menu that is open already: each by its shades or its outline, in the grey or in any one colour. VRChat blends the
 /// row with the world in linear light, 9% of it through the glass and 6% through an icon (measured on `qm-audio-row`): over a white wall an icon is as grey as what is
 /// behind it, and still has its own colour. On every fixture with the menu 6 or 7, on every one without it 0 or 1.
-pub fn icons_left(part: &Part, client: Vec2) -> usize {
-    let (center, unit) = zones::quick_menu(client);
+pub(super) fn icons_left_at(part: &Part, center: egui::Pos2, unit: f32) -> usize {
     let mut best = 0;
-    for dy in DOWN {
+    for &dy in DOWN {
         for dx in SHIFTS {
             let left = (0..zones::QM_ICONS_X.len())
                 .filter(|&i| {
@@ -278,31 +284,24 @@ pub fn icons_left(part: &Part, client: Vec2) -> usize {
     best
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn quick_menu_seen(part: &Part, client: Vec2) -> bool {
     icons_found(part, client) >= ICONS_NEEDED
 }
 
-/// What a look at a frame found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a look at a frame found ([`super::find_menu::look`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MenuSight {
     pub menu: Option<Around>,
+    /// Where; `None` where it was only looked for in one place.
+    pub place: Option<Place>,
     /// The wheel's rim is in place ([`wheel_coming`]).
     pub coming: bool,
-    /// With no menu found: how many of the Quick Menu's icons are left ([`icons_left`]), where that was asked.
+    /// With no menu found: how many of the Quick Menu's icons are left ([`icons_left_at`]), where that was asked.
     pub left: Option<usize>,
-}
-
-/// A look at a frame; `quick_menu`: the Quick Menu is open, and what is left of it is asked too.
-pub fn look(wheel: &Part, row: &Part, client: Vec2, quick_menu: bool) -> MenuSight {
-    // The wheel first: it is cheaper, and the Quick Menu's row is not under it when it shows.
-    let menu = if wheel_seen(wheel, client) {
-        Some(Around::Wheel)
-    } else if quick_menu_seen(row, client) {
-        Some(Around::QuickMenu)
-    } else {
-        None
-    };
-    MenuSight { menu, coming: wheel_coming(wheel, client), left: (quick_menu && menu.is_none()).then(|| icons_left(row, client)) }
+    /// What came nearest to each menu, where they were looked for everywhere: for the log.
+    pub wheel_near: Option<(Place, Wheel)>,
+    pub row_near: Option<(Place, usize)>,
 }
 
 // --------------------------------------------------------------------------------------------- VRChat's camera panel on the desktop
@@ -851,6 +850,18 @@ pub const STILL_GOING: Duration = Duration::from_millis(350);
 /// How long a wheel opened on its rim alone has to be seen whole.
 pub const TO_CONFIRM: Duration = Duration::from_millis(400);
 
+/// How long a menu must stand still where it is found before ours open round it: they slide and grow for 100 to 200 ms as they open and as they close (2026-12-29: that
+/// flashed ours at a person whose Quick Menu passes its usual place only then). A menu found where it was the last time needs its two looks alone, any other
+/// [`LOOKS_AT_REST`]: at 15 pictures a second two of them can be either side of where the slide turns back.
+pub const STILL_FOR: Duration = Duration::from_millis(60);
+const LOOKS_AT_REST: u32 = 3;
+/// And how long an open one must in a new place, whose looks are further apart: longer than its closing takes.
+const STILL_ELSEWHERE_FOR: Duration = Duration::from_millis(200);
+/// A menu there this soon after a key was open before it, and that key closes it: VRChat's take 200 ms to show.
+const TOO_SOON: Duration = Duration::from_millis(100);
+/// How long an open menu may be found in other places than its own before those looks count as without it.
+const MOVES_AT_MOST: Duration = Duration::from_millis(300);
+
 /// The keys that open and close VRChat's menus on the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKey {
@@ -901,15 +912,47 @@ impl std::fmt::Display for Went {
     }
 }
 
+/// A key after which no menu was found: what came nearest to one, for the log.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Missed {
+    pub key: MenuKey,
+    pub looks: u32,
+    pub wheel: Option<(Place, Wheel)>,
+    pub row: Option<(Place, usize)>,
+}
+
+impl std::fmt::Display for Missed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.key, self.wheel, self.row) {
+            (_, _, _) if self.looks == 0 => f.write_str("no picture of VRChat's window came"), // i18n: not shown (the log)
+            (MenuKey::R, Some((place, wheel)), _) => write!(f, "{} looks, the nearest to a wheel: {wheel}; {place}", self.looks), // i18n: not shown (the log)
+            (MenuKey::R, None, _) => write!(f, "{} looks, no round edge anywhere it can be", self.looks), // i18n: not shown (the log)
+            (MenuKey::Esc, _, Some((place, icons))) => write!(f, "{} looks, the nearest to its row of icons: {icons} of 7; {place}", self.looks), // i18n: not shown (the log)
+            (MenuKey::Esc, _, None) => write!(f, "{} looks, none of its icons", self.looks), // i18n: not shown (the log)
+        }
+    }
+}
+
 /// From keys and frames to what shows (tested without any window). `key`, `frame` and `reset` are told as they happen.
 #[derive(Debug)]
 pub struct Watcher {
     seen: Seen,
     until: Option<Instant>,
     candidate: Option<Around>,
+    /// Where the candidate stands, and since when.
+    standing: Option<(Place, Instant)>,
     hits: u32,
     misses: u32,
     last_frame: Option<Instant>,
+    /// Where the open menu is, and where each was the last time: the wheel, the Quick Menu.
+    place: Option<Place>,
+    known: [Option<Place>; 2],
+    /// When a key was pressed with nothing looked for.
+    fresh: Option<Instant>,
+    /// What the looks since the last key came nearest to, and, once, that they found no menu.
+    tried: Option<Missed>,
+    missed: Option<Missed>,
     /// The menu a key just closed, and until when frames of it are its closing.
     going: Option<(Around, Instant)>,
     /// R was just pressed with nothing showing: the wheel's rim alone is enough to start.
@@ -927,7 +970,7 @@ pub struct Watcher {
 
 impl Default for Watcher {
     fn default() -> Self {
-        Self { seen: Seen::Resting, until: None, candidate: None, hits: 0, misses: 0, last_frame: None, going: None, early: false, confirm_by: None, opened: None, there: None, anew: None, went: None }
+        Self { seen: Seen::Resting, until: None, candidate: None, standing: None, place: None, known: [None; 2], fresh: None, tried: None, missed: None, hits: 0, misses: 0, last_frame: None, going: None, early: false, confirm_by: None, opened: None, there: None, anew: None, went: None }
     }
 }
 
@@ -956,6 +999,56 @@ impl Watcher {
         self.went.take()
     }
 
+    /// A key after which no menu was found, once: R always, Esc (which closes other things too) where some of the Quick Menu's icons were there.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn take_missed(&mut self) -> Option<Missed> {
+        self.missed.take()
+    }
+
+    fn known(&self, menu: Around) -> Option<Place> {
+        self.known[usize::from(menu != Around::Wheel)]
+    }
+
+    /// Where `menu` is: where it is open, else where it was the last time, else its usual place.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn place_of(&self, menu: Around) -> Place {
+        self.place.filter(|p| p.menu == menu).or_else(|| self.known(menu)).unwrap_or_else(|| Place::usual(menu))
+    }
+
+    /// What the next look looks for and where: everywhere after a key, and while an open menu is not where it was.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn looks_at(&self, now: Instant) -> Where {
+        let open = matches!(self.seen, Seen::Open(_));
+        Where {
+            wheel: self.place_of(Around::Wheel),
+            quick_menu: self.place_of(Around::QuickMenu),
+            wide: !open || self.misses > 0 || self.standing.is_some() || self.confirm_by.is_some() || self.until.is_some_and(|u| now < u),
+            rim: self.known(Around::Wheel).is_some(),
+            open: self.seen == Seen::Open(Around::QuickMenu),
+        }
+    }
+
+    /// `place` is where the menu found stands, from `now` on or since it was first found there: for how long.
+    fn stands(&mut self, place: Place, now: Instant) -> Duration {
+        let since = match self.standing {
+            Some((at, since)) if at.same(&place) => since,
+            _ => {
+                self.standing = Some((place, now));
+                now
+            }
+        };
+        now.saturating_duration_since(since)
+    }
+
+    /// The open menu is at `place`.
+    fn settles(&mut self, place: Option<Place>) {
+        self.place = place;
+        self.standing = None;
+        if let Some(place) = place {
+            self.known[usize::from(place.menu != Around::Wheel)] = Some(place);
+        }
+    }
+
     /// The open menu goes, for `why`.
     fn goes(&mut self, why: Went, now: Instant) {
         if let Seen::Open(menu) = self.seen {
@@ -966,7 +1059,7 @@ impl Watcher {
     /// [`Watcher::reset`], for `why`.
     fn rest(&mut self, why: Went, now: Instant) {
         self.goes(why, now);
-        *self = Self { went: self.went.take(), ..Self::default() };
+        *self = Self { went: self.went.take(), missed: self.missed.take(), known: self.known, ..Self::default() };
     }
 
     /// VRChat's log says a room was left or joined: its menus closed for the load, whatever its last frames show.
@@ -1003,6 +1096,8 @@ impl Watcher {
     /// A key pressed with the game in front, and what it does. Esc closes whichever shows, R the wheel: the panels go at that very moment rather than after
     /// VRChat's own closing. R over the Quick Menu closes nothing.
     pub fn pressed(&mut self, key: MenuKey, now: Instant) {
+        self.fresh = (self.seen == Seen::Resting).then_some(now);
+        self.tried = (!matches!(self.seen, Seen::Open(_))).then_some(Missed { key, looks: 0, wheel: None, row: None });
         self.key(now);
         self.going = None;
         self.early = key == MenuKey::R;
@@ -1013,6 +1108,8 @@ impl Watcher {
                 self.going = Some((menu, now + STILL_GOING));
                 self.seen = Seen::Looking;
                 self.candidate = None;
+                self.standing = None;
+                self.place = None;
                 self.hits = 0;
                 self.confirm_by = None;
             }
@@ -1044,26 +1141,55 @@ impl Watcher {
 
     /// A new frame's look, with whether the wheel's rim is in place ([`wheel_coming`]).
     pub fn frame_coming(&mut self, found: Option<Around>, coming: bool, now: Instant) -> Seen {
-        self.looked(MenuSight { menu: found, coming, left: Some(0) }, now)
+        self.looked(MenuSight { menu: found, coming, left: Some(0), ..MenuSight::default() }, now)
     }
 
-    /// A new frame's look, whole ([`look`]).
+    /// A new frame's look, whole ([`super::find_menu::look`]).
     pub fn looked(&mut self, look: MenuSight, now: Instant) -> Seen {
-        let MenuSight { menu: found, coming, left } = look;
+        let MenuSight { menu: found, place, coming, left, wheel_near, row_near } = look;
         self.last_frame = Some(now);
+        if let Some(tried) = self.tried.as_mut() {
+            tried.looks += 1;
+            if let Some(near) = wheel_near.filter(|n| tried.wheel.is_none_or(|w| n.1.of() > w.1.of())) {
+                tried.wheel = Some(near);
+            }
+            if let Some(near) = row_near.filter(|n| tried.row.is_none_or(|r| n.1 > r.1)) {
+                tried.row = Some(near);
+            }
+        }
         match self.seen {
             Seen::Resting => {}
             Seen::Looking => {
+                if let (Some(menu), Some(at), Some(_)) = (found, self.fresh, place) {
+                    if now.saturating_duration_since(at) < TOO_SOON {
+                        self.going = Some((menu, at + STILL_GOING));
+                        self.tried = None;
+                    }
+                    self.fresh = None;
+                }
                 let found = found.filter(|f| !self.going.is_some_and(|(menu, until)| menu == *f && now < until));
                 let on_rim = found.is_none() && coming && self.early;
                 let found = if on_rim { Some(Around::Wheel) } else { found };
-                if found.is_some() && found == self.candidate {
+                let place = if on_rim { self.known(Around::Wheel) } else { place.filter(|_| found.is_some()) };
+                let stood = match place {
+                    Some(at) => self.stands(at, now),
+                    None => {
+                        self.standing = None;
+                        Duration::ZERO
+                    }
+                };
+                if found.is_some() && found == self.candidate && (place.is_none() || !stood.is_zero()) {
                     self.hits += 1;
                 } else {
                     self.candidate = found;
                     self.hits = u32::from(found.is_some());
                 }
-                if self.hits >= LOOKS_TO_OPEN {
+                let there = place.is_none_or(|at| self.known(at.menu) == Some(at) || self.hits >= LOOKS_AT_REST && stood >= STILL_FOR);
+                if self.hits >= LOOKS_TO_OPEN && there {
+                    self.settles(place);
+                    if !on_rim {
+                        self.tried = None;
+                    }
                     self.seen = Seen::Open(found.expect("hits count a found menu"));
                     self.misses = 0;
                     self.until = None;
@@ -1077,14 +1203,26 @@ impl Watcher {
             Seen::Open(menu) => {
                 let row = found.is_none() && menu == Around::QuickMenu;
                 let unclear_for = self.there.map_or(Duration::MAX, |t| now.saturating_duration_since(t));
-                if found == Some(menu) || row && left.is_some_and(|n| n >= ICONS_TO_STAY) {
+                let place = place.filter(|_| found == Some(menu));
+                // It slides: closing, or to a new place, where it is again once it stands still.
+                let moved = place.is_some_and(|p| self.place.is_some_and(|was| !was.same(&p)));
+                let sliding = moved && place.is_some_and(|p| self.stands(p, now) < STILL_ELSEWHERE_FOR);
+                let there = !sliding && (found == Some(menu) || row && left.is_some_and(|n| n >= ICONS_TO_STAY));
+                // (`None` left: a frame from before it opened, whose icons nobody asked for)
+                let unclear = sliding && unclear_for < MOVES_AT_MOST || row && left.is_none_or(|n| n > ICONS_GONE) && unclear_for < UNCLEAR_AT_MOST;
+                if there {
+                    if place.is_some() {
+                        self.settles(if moved { place } else { self.place.or(place) });
+                        self.tried = None;
+                    }
                     self.misses = 0;
                     self.confirm_by = None;
                     self.there = Some(now);
-                } else if row && left.is_none_or(|n| n > ICONS_GONE) && unclear_for < UNCLEAR_AT_MOST {
-                    // (`None`: a frame from before it opened, whose icons nobody asked for)
-                } else if self.confirm_by.is_none() {
+                } else if !unclear && self.confirm_by.is_none() {
                     self.misses += 1;
+                    if !sliding {
+                        self.standing = None;
+                    }
                     let asked = self.until.is_some_and(|u| now < u);
                     if self.misses >= if asked { LOOKS_TO_CLOSE } else { LOOKS_TO_CLOSE_UNASKED } {
                         // Gone, or become the other one. After a key it goes on looking for what is left of that key's time: if the menu was still
@@ -1110,6 +1248,7 @@ impl Watcher {
             Seen::Resting => {}
             Seen::Looking => {
                 if self.until.is_none_or(|u| now >= u) {
+                    self.missed = self.tried.take().filter(|t| t.key == MenuKey::R || t.row.is_some_and(|(_, icons)| icons >= ICONS_TO_STAY));
                     self.reset();
                 }
             }
@@ -1117,6 +1256,7 @@ impl Watcher {
                 if self.last_frame.is_none_or(|f| now.saturating_duration_since(f) >= NO_FRAME_AT_MOST) {
                     self.rest(Went::NoFrame, now);
                 } else if self.confirm_by.is_some_and(|by| now >= by) {
+                    self.missed = self.tried.take();
                     self.rest(Went::RimOnly, now);
                 }
             }
@@ -1769,7 +1909,14 @@ mod tests {
         assert_eq!(w.take_went().map(|(menu, why, _)| (menu, why)), Some((Around::Wheel, Went::NoFrame)));
     }
 
-    /// The real row of icons over crops of real pictures of worlds, blended as VRChat does ([`icons_left`]), `bright` times as bright, with a theme's icons at `ink` of
+    /// [`icons_left_at`] with the menu in its usual place, or on a Mac's full screen, 7 units lower.
+    fn icons_left(part: &Part, client: Vec2) -> usize {
+        let (center, unit) = zones::quick_menu(client);
+        let lower = if client.x / client.y == 1470.0 / 956.0 { 7.0 } else { 0.0 };
+        icons_left_at(part, center + vec2(0.0, lower * unit), unit)
+    }
+
+    /// The real row of icons over crops of real pictures of worlds, blended as VRChat does ([`icons_left_at`]), `bright` times as bright, with a theme's icons at `ink` of
     /// the default's light; `None`: that part of the world with no menu.
     fn over_a_world(row: &image::RgbaImage, world: &image::RgbaImage, at: (u32, u32), bright: f32, ink: Option<f32>) -> Vec<u8> {
         let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
@@ -1808,7 +1955,7 @@ mod tests {
         // A look at the row as `look` does it, there being no wheel.
         let looked = |bgra: &[u8]| {
             let menu = quick_menu_seen(&part(&row, bgra), client).then_some(Around::QuickMenu);
-            MenuSight { menu, coming: false, left: menu.is_none().then(|| icons_left(&part(&row, bgra), client)) }
+            MenuSight { menu, coming: false, left: menu.is_none().then(|| icons_left(&part(&row, bgra), client)), ..MenuSight::default() }
         };
         let t0 = Instant::now();
         let opened = || {
@@ -1859,7 +2006,7 @@ mod tests {
         w.pressed(MenuKey::Esc, t0);
         w.frame(Some(Around::QuickMenu), at(t0, 0));
         w.frame(Some(Around::QuickMenu), at(t0, 16));
-        let look = |left| MenuSight { menu: None, coming: false, left };
+        let look = |left| MenuSight { left, ..MenuSight::default() };
         // Frames read before it opened say nothing of its icons.
         for ms in [20, 24, 28, 32] {
             assert_eq!(w.looked(look(None), at(t0, ms)), Seen::Open(Around::QuickMenu));

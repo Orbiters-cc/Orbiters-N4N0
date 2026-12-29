@@ -2,7 +2,6 @@
 
 use super::window::{cursor, stack, PanelWindow, WHEEL};
 use super::super::detect::MenuKey;
-use super::super::zones;
 use egui::{pos2, vec2, Pos2, Vec2};
 use orbiters_core::locks::*;
 use std::time::Duration;
@@ -506,15 +505,16 @@ pub mod pointer {
             self.at
         }
 
-        pub fn follow(&mut self, wanted: bool, origin: Pos2, client: Vec2, game: HWND, keep: bool) {
+        /// `wheel`: VRChat's wheel's centre and its unit in the window, over whose top it starts.
+        #[allow(clippy::too_many_arguments)]
+        pub fn follow(&mut self, wanted: bool, origin: Pos2, client: Vec2, wheel: (Pos2, f32), game: HWND, keep: bool) {
             if !wanted {
                 self.stop();
                 return;
             }
             let _ = keep;
             if self.thread.is_none() {
-                let (center, radius) = zones::wheel(client);
-                let start = self.at.unwrap_or(origin + center.to_vec2() + START * radius / 100.0);
+                let start = self.at.unwrap_or(origin + wheel.0.to_vec2() + START * wheel.1);
                 self.at = Some(start);
                 self.taken = (0, 0);
                 GAME.store(game.0 as isize as i64, Ordering::Relaxed);

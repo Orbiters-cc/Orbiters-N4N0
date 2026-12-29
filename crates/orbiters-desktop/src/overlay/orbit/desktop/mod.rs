@@ -86,6 +86,8 @@ const DEEP_REST: Duration = Duration::from_millis(150);
 use super::desk_shared::IDLE_EVICT;
 /// With something showing: the pointer follows at about 120 a second, each panel at most once a frame.
 pub(in crate::overlay::orbit) const TURN: Duration = Duration::from_millis(8);
+/// A key that brought no menu is said in the log at most this often: R is a letter too, and VRChat's chat box takes it.
+const MISSED_EVERY: Duration = Duration::from_secs(30);
 /// VRChat's main window's class.
 const UNITY_CLASS: &str = "UnityWndClass";
 
@@ -122,6 +124,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // Which capture of VRChat's window is asked for, and up to which of its log's room changes the menus were followed.
     let mut capture_number = 0_u32;
     let mut rooms_followed: Option<u64> = None;
+    // Said in the log: where each menu was found (the Quick Menu, the wheel), and when a key last brought none.
+    let mut found_said = [None::<super::find_menu::Place>; 2];
+    let mut missed_said: Option<Instant> = None;
     // The capture and its looks, off this thread: nothing here waits for the GPU.
     let looker = Looker::start();
     let mut camera_log = CameraLog::default();
@@ -439,7 +444,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             client: size,
             menus: watcher.wants_frames(),
             menu_every: watcher.look_every(turn),
-            quick_menu: watcher.seen() == Seen::Open(Around::QuickMenu),
+            looks: watcher.looks_at(turn),
             capture: capture_number,
             camera: camera_frames,
             shown: camera.shown(),
@@ -450,6 +455,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if let Some((menu, why, open_for)) = watcher.take_went() {
             crate::mismatch::menu_event(&format!("desktop: VRChat's {menu:?} taken as closed after {} ms: {why} (VRChat in front {keyboard}, window {} x {})", open_for.as_millis(), size.x, size.y)); // i18n: not shown (the log)
         }
+        if let Some(missed) = watcher.take_missed().filter(|_| missed_said.is_none_or(|at: Instant| turn.duration_since(at) >= MISSED_EVERY)) {
+            missed_said = Some(turn);
+            crate::mismatch::menu_event(&format!("desktop: {:?} was pressed and no menu of VRChat's was recognised: {missed}. Window {} x {}, VRChat's {}", missed.key, size.x, size.y, super::vr::menus_on_screen_settings())); // i18n: not shown (the log)
+        }
+        // Where VRChat's menus are, as they were last found: ours lie round there.
+        let menus_at = [Around::QuickMenu, Around::Wheel].map(|menu| watcher.place_of(menu));
+        if let Seen::Open(menu @ (Around::QuickMenu | Around::Wheel)) = seen {
+            let (i, place) = (usize::from(menu == Around::Wheel), watcher.place_of(menu));
+            if found_said[i].is_none_or(|said| !said.same(&place)) {
+                found_said[i] = Some(place);
+                crate::mismatch::menu_event(&format!("desktop: VRChat's {menu:?} found {place}. Window {} x {}, VRChat's {}", size.x, size.y, super::vr::menus_on_screen_settings())); // i18n: not shown (the log)
+            }
+        }
+        let [quick_menu_at, wheel_at] = menus_at.map(|place| place.frame(size));
         if noted.seen != Some(seen) {
             crate::mismatch::note("decide: seen", || format!("{:?} -> {seen:?} ({})", noted.seen, watcher.why())); // i18n: not shown (a menu mismatch report's line)
             noted.seen = Some(seen);
@@ -576,12 +595,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let camera_shown = panel.filter(|_| open == Some(Around::Camera));
         let places = match (open, panel) {
             (Some(Around::Camera), Some(panel)) => zones::camera_on_screen(panel, size),
-            (Some(menu), _) => zones::layout_as(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip),
+            (Some(menu), _) => zones::layout_at(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip, if menu == Around::Wheel { wheel_at } else { quick_menu_at }),
             (None, _) => Vec::new(),
         };
-        (panels.takeover_place, panels.back_place) = zones::sheet_places(size, snap.settings.orbit.page_size(true));
-        panels.hint_place = zones::place(Zone::SheetHint, size);
+        (panels.takeover_place, panels.back_place) = zones::sheet_places_at(size, quick_menu_at, snap.settings.orbit.page_size(true));
+        panels.hint_place = zones::place_in(Zone::SheetHint, size, quick_menu_at);
         panels.set_peek_client(Some(size));
+        panels.set_peek_menus([quick_menu_at, wheel_at]);
         if panels.open_menu() != open {
             crate::mismatch::menu_event(&format!("desktop menu {:?} -> {open:?} capture {seen:?} swapped {} {}", panels.open_menu(), swapped.is_some(), watcher.why())); // i18n: not shown (diagnostics)
         }
@@ -650,8 +670,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if any_card_active {
                 let mut parts: Vec<egui::Rect> = panels.all().filter(|p| p.shown).map(|p| p.placed.rect).collect();
                 match seen {
-                    Seen::Open(Around::QuickMenu) => parts.push(super::desk_notice::quick_menu_rect(size)),
-                    Seen::Open(Around::Wheel) => parts.push(super::desk_notice::wheel_rect(size)),
+                    Seen::Open(Around::QuickMenu) => parts.push(super::desk_notice::menu_rect(Around::QuickMenu, quick_menu_at)),
+                    Seen::Open(Around::Wheel) => parts.push(super::desk_notice::menu_rect(Around::Wheel, wheel_at)),
                     _ => {}
                 }
                 parts.extend(corner.shown_at());
@@ -786,7 +806,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             alt_front_said = false;
         }
         pointer::hold(alt_pointer.holds());
-        pointer.follow(wanted, origin, size, window, sheet_on_wheel);
+        pointer.follow(wanted, origin, size, wheel_at, window, sheet_on_wheel);
         scroller.follow(SCROLL_TO_PICK && keyboard && open == Some(Around::Wheel) && !pointer.active() && !panels.sheet_open());
         let scrolled = scroller.lit();
         let _ = scrolled;

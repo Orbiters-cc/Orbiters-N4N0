@@ -613,7 +613,7 @@ fn the_camera_column_at_rest_costs_a_turn_nothing_and_a_change_only_its_parts() 
 #[test]
 fn asking_for_looks_never_waits_for_the_capture() {
     let looker = Looker::start();
-    let ask = Ask { window: 0x7fff_fff0, pid: 0, client: vec2(2560.0, 1440.0), menus: true, menu_every: Duration::ZERO, quick_menu: false, capture: 0, camera: true, shown: None, open: true };
+    let ask = Ask { window: 0x7fff_fff0, pid: 0, client: vec2(2560.0, 1440.0), menus: true, menu_every: Duration::ZERO, looks: super::super::find_menu::Where::default(), capture: 0, camera: true, shown: None, open: true };
     let mut took: Vec<Duration> = (0..15).map(|_| {
         let t = Instant::now();
         looker.ask(Some(ask));

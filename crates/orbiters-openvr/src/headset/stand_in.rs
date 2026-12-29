@@ -1,6 +1,6 @@
 //! The other end of the memory, as `vrhost` has it: for tests, and for pictures of what the headset gets.
 
-use super::file::{Event, Frame, Hand, Map, Quad, Sample, CONNECTED, EVENTS, FRAMES, NO_QUAD, SAMPLES, SHOWN, WORN};
+use super::file::{Event, Frame, Hand, Map, Place, Quad, Sample, CONNECTED, EVENTS, FRAMES, NO_QUAD, SAMPLES, SHOWN, WORN};
 use super::file::{now_ns, DOWN, UP};
 use std::cell::Cell;
 use std::io;
@@ -19,6 +19,13 @@ impl Host {
         shared.reading.iter().chain(&shared.refused).for_each(|r| r.store(0, Ordering::SeqCst));
         shared.seen_seq.store(0, Ordering::SeqCst);
         shared.step_ns.store(1_000_000_000 / 72, Ordering::Relaxed);
+        // SAFETY: the host's own fields, inside the mapping. (A Quest's, about: 32 mm to each side, and each eye's left, right, up and down in radians.)
+        unsafe {
+            let at = host.map.at();
+            (&raw mut (*at).eye_px).write_volatile([2064, 2208]);
+            (&raw mut (*at).eye).write_volatile([-0.032, 0.032].map(|x| Place { p: [x, 0.0, 0.0], ..Default::default() }));
+            (&raw mut (*at).fov).write_volatile([[-0.94, 0.7, 0.77, -0.96], [-0.7, 0.94, 0.77, -0.96]]);
+        }
         shared.headset.store(CONNECTED | WORN, Ordering::Release);
         host.beat();
         host.hand(0, |_| {});

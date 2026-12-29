@@ -120,7 +120,7 @@ What became different from the first proposal:
 
 | On Windows | On a Mac |
 | --- | --- |
-| **SteamVR's dashboard**, with N4N0's tab in it | there is none. The tab stands by itself before the wearer: Home, the same page |
+| **SteamVR's dashboard**, with N4N0's tab in it | there is none. The tab stands by itself before the wearer: Home, the same page, with Play first, then Where, then Wearing |
 | SteamVR's button opens the dashboard | Meta's button is never seen by us. The **left controller's menu button** opens and closes Home: SteamVR takes that one for its dashboard on Touch controllers, so VRChat does not need it. N4N0 keeps it from the game while the overlay lives; one constant undoes that |
 | SteamVR's keyboard in Home's fields | none. N4N0's own keyboard serves the menus' pages; for Home it comes later |
 | The Quick Menu check in the eye's picture | at first by the button alone: a menu VRChat closes by itself can leave our tiles up until the next press, their close button or the time limit |
@@ -146,7 +146,7 @@ What became different from the first proposal:
 
 **4. The rest**, each when wanted: 3D views over Metal, keyboard for Home, moving the space, the computer's screen.
 
-**Checked without a headset**: it against a stand-in vrhost in the same process, for what a real mistake would break (a press lost or given twice, a
+**Checked without a headset**: the overlay's own process from its start to its end, `orbiters-desktop --headset-overlay-run --out <folder>` (under a minute; no engine, game or window); it against a stand-in vrhost in the same process, for what a real mistake would break (a press lost or given twice, a
 hold that stays, a place reused too early, a wrong hand); the overlay's idle bench on it; `check_panel.py` with several quads. Places on the
 hand, sharpness and delay can only be judged in the headset.
 

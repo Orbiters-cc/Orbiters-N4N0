@@ -96,6 +96,8 @@ mod mixer_inbox;
 mod overlay_soak;
 #[cfg(windows)]
 mod vr_idle_bench;
+#[cfg(target_os = "macos")]
+mod headset_run;
 mod osc_off;
 mod osc_routes_view;
 mod senses_view;
@@ -355,6 +357,8 @@ pub fn main() -> anyhow::Result<()> {
         Some("--overlay-soak") => overlay_soak::run(&args[1..]),
         #[cfg(windows)]
         Some("--vr-idle-bench") => vr_idle_bench::run(&args[1..]),
+        #[cfg(target_os = "macos")]
+        Some("--headset-overlay-run") => headset_run::run(&args[1..]),
         Some("--hand-player-test") => hand_player::test_page::run(&args[1..], app::window_icon()),
         #[cfg(target_os = "macos")]
         Some("--apply-update") => mac_update::run(&args[1..]),

@@ -136,6 +136,7 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
                         days.only = k;
                         changed = true;
                     }
+                    ui.add_space(12.0);
                     widgets::separator(ui);
                 }
             }

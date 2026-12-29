@@ -10,6 +10,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let mut snapshot = scenarios[0].snapshot.clone();
         snapshot.new_year_trial = true;
         snapshot.settings.new_year.trial = trial;
+        rests(&mut snapshot);
         change(&mut snapshot.settings);
         let page = if name.starts_with("new-year-settings") { Page::Settings } else { Page::Home };
         scenarios.push(Scenario { name, page, snapshot, frames: 260, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
@@ -32,7 +33,14 @@ pub(super) fn over_any(scenarios: &mut [Scenario]) {
     for s in scenarios {
         s.snapshot.new_year_trial = true;
         s.snapshot.settings.new_year.trial = true;
+        rests(&mut s.snapshot);
     }
+}
+
+/// No game runs beside the window: backgrounds stand still for one, and fireworks end.
+fn rests(snapshot: &mut crate::state::Snapshot) {
+    snapshot.vrchat.running = false;
+    snapshot.steamvr.running = false;
 }
 
 /// The settings open on the day's card.

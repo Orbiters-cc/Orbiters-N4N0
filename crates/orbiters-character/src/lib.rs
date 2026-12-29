@@ -18,6 +18,7 @@ pub mod face;
 pub mod format;
 pub mod frame;
 pub mod fx;
+pub mod gait;
 pub mod gaze;
 pub mod kept;
 pub mod light;

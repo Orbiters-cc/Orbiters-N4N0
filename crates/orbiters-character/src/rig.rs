@@ -363,6 +363,10 @@ impl Rig {
     pub(crate) fn leg_ways(&self, k: usize) -> [Vec3; 2] {
         [self.legs[k].d_thigh, self.legs[k].d_shin]
     }
+    /// The hip joints above the soles at rest, hip heights.
+    pub(crate) fn hip_joint(&self) -> f32 {
+        self.rest_world[self.legs[0].b.thigh].y / self.unit
+    }
     /// 1 where the toes stay on the ground while the heel rises, 0 for a paw.
     pub(crate) fn toes_bend(&self, k: usize) -> f32 {
         self.legs[k].toes_bend
@@ -740,6 +744,7 @@ impl Rig {
         let fk = bones.map(|b| b.map(|b| s.local_rot[b]));
         // A longer foot tips further at the ankle for the same heel: it stops where an ankle does.
         let mut f = *f;
+        f.roll += self.heel_up(s, k, &f);
         for _ in 0..4 {
             self.stand_on(s, k, &f, pelvis);
             let part = |b: usize| s.world_rot[b] * self.n[b].inverse();
@@ -757,6 +762,35 @@ impl Rig {
             }
             s.update_from(r.b.thigh);
         }
+    }
+
+    /// How much more the heel must rise for the leg to reach a foot that stands: a knee is never pulled straight.
+    fn heel_up(&self, s: &Skeleton, k: usize, f: &Foot) -> f32 {
+        let on_ground = 1.0 - crate::anim::smooth((f.pos.y - 0.004) / 0.02);
+        if on_ground <= 0.0 || f.roll < 0.0 {
+            return 0.0;
+        }
+        let (b, r, u) = (&self.body, &self.legs[k], self.unit);
+        let p0 = s.world_pos(r.b.thigh);
+        let leg = (s.world_pos(r.b.shin) - p0).length() + (s.world_pos(r.b.foot) - s.world_pos(r.b.shin)).length();
+        let yaw = Quat::from_rotation_y(deg(f.yaw));
+        let reach = |roll: f32| {
+            let pivot = Vec3::Z * b.ball;
+            (f.pos * u + yaw * ((pivot + Quat::from_rotation_x(deg(roll)) * (Vec3::Y * b.ankle - pivot)) * u) - p0).length() / leg
+        };
+        const EASY: f32 = 0.984;
+        const GIVES: f32 = 0.013;
+        let is = reach(f.roll);
+        if is <= EASY {
+            return 0.0;
+        }
+        let want = EASY + GIVES * (1.0 - (-(is - EASY) / GIVES).exp());
+        let (mut low, mut high) = (0.0, (62.0 - f.roll).max(0.0));
+        for _ in 0..12 {
+            let mid = (low + high) * 0.5;
+            if reach(f.roll + mid) > want { low = mid } else { high = mid }
+        }
+        high * on_ground
     }
 
     /// The leg so that its foot is where the goal says.

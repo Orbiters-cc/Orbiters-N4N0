@@ -77,7 +77,8 @@ fn an_avatar_made_with_its_legs_apart_stands_with_its_feet_under_it() {
         for (a, b) in hand(&mut p).into_iter().zip(hand(&mut other)) {
             assert!((a - b).abs() < 0.04, "a hand {a} from the middle, not {b}");
         }
-        let found: Vec<String> = ACTS.iter().flat_map(|a| look(&mut p, a).into_iter().map(move |f| format!("{}: {} {:.3} at {:.2} s", a.id, f.what, f.worst, f.at))).collect();
+        let found: Vec<String> =
+            ACTS.iter().flat_map(|a| look(&mut p, a).into_iter().map(move |f| format!("{}: {} {:.3} at {:.2} s", a.id, f.what, f.worst, f.at))).collect();
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 }
@@ -112,7 +113,24 @@ fn how_it_moves() {
         for a in ACTS {
             let m = orbiters_character::check::motion(&mut p, a);
             let of = |x: orbiters_character::check::Most| format!("{:5.0}/s {:6.0}/s2 at {:5.2}", x.speed, x.push, x.at);
-            println!("{name:>12} {:>18}: head {} | chest {} | arms {} | hands {:4.1}/s {:5.0}/s2 at {:5.2} | twist {:4.0} at {:.1} | high {:4.0} at {:.1} | beside {:.2} at {:.1} | inside {:.3} at {:.1}", a.id, of(m.head), of(m.chest), of(m.upper_arms), m.hands.speed, m.hands.push, m.hands.at, m.twist.0, m.twist.1, m.high.0, m.high.1, m.beside.0, m.beside.1, m.inside.0, m.inside.1);
+            println!(
+                "{name:>12} {:>18}: head {} | chest {} | arms {} | hands {:4.1}/s {:5.0}/s2 at {:5.2} | twist {:4.0} at {:.1} | high {:4.0} at {:.1} | beside {:.2} at {:.1} | inside {:.3} at {:.1}",
+                a.id,
+                of(m.head),
+                of(m.chest),
+                of(m.upper_arms),
+                m.hands.speed,
+                m.hands.push,
+                m.hands.at,
+                m.twist.0,
+                m.twist.1,
+                m.high.0,
+                m.high.1,
+                m.beside.0,
+                m.beside.1,
+                m.inside.0,
+                m.inside.1
+            );
         }
     }
 }
@@ -191,4 +209,47 @@ fn an_hour_of_standing_there_keeps_its_clock_small() {
         p.advance(0.2);
     }
     assert!(p.time < 40.0);
+}
+
+/// Told where to go from moment to moment, on every build: it gets there and stands as asked, no foot moves while it stands on the
+/// ground, and neither the body nor the feet jump, whatever the goal does.
+#[test]
+fn a_live_walk_arrives_and_its_feet_hold() {
+    use orbiters_character::anim::{Goal, Walker};
+    use orbiters_character::ctx::Ctx;
+    use orbiters_character::frame::Root;
+    use orbiters_character::glam::{Vec3, vec3};
+    for b in [Build::HUMAN, Build::SMALL, Build::DIGITIGRADE] {
+        let p = player(&character(b)).unwrap();
+        let ctx = &Ctx::new(p.rig.clone(), Arc::new(p.skel.clone()));
+        let mut w = Walker::new(ctx, Root::default());
+        let dt = 1.0 / 60.0;
+        let mut was = w.go(ctx, dt, &Goal::stand(&Root::default()));
+        for i in 0..1500 {
+            let t = i as f32 * dt;
+            // There, back halfway, aside, round, a push from the side, and home.
+            let goal = match t {
+                t if t < 1.3 => Goal::to(vec3(0.0, 0.0, 3.0)),
+                t if t < 6.0 => Goal::to(vec3(1.4, 0.0, 0.5)).speed(2.6).facing(0.0),
+                t if t < 9.0 => Goal::to(vec3(0.7, 0.0, 0.5)).keeping(0.0),
+                t if t < 14.0 => Goal::to(vec3(0.7, 0.0, 0.5)).facing(170.0),
+                _ => Goal::to(Vec3::ZERO).facing(-20.0),
+            };
+            if i == 780 {
+                w.knock(vec3(0.8, 0.0, 0.3));
+            }
+            let now = w.go(ctx, dt, &goal);
+            assert!((now.root.pos - was.root.pos).length() < 3.2 * dt, "the body jumps at {t:.2}");
+            for k in 0..2 {
+                let (a, b) = (was.feet[k], now.feet[k]);
+                let far = (b.pos - a.pos).length();
+                assert!(far < 9.0 * dt, "foot {k} jumps by {far:.3} at {t:.2}");
+                if a.pos.y < 1e-4 && b.pos.y < 1e-4 {
+                    assert!(far < 0.004, "foot {k} slides by {far:.4} at {t:.2}");
+                }
+            }
+            was = now;
+        }
+        assert!(w.stands_still() && w.root().pos.length() < 0.06 && (w.root().yaw + 20.0).abs() < 4.0, "{:?}", w.root());
+    }
 }

@@ -4,6 +4,7 @@
 //! [`when`] decides when it is worn; [`seen`] is what SteamVR tracks, as the body takes it; [`drawn`] is the thread that has the avatar and
 //! draws it; [`view`] where its pictures belong. While it is not worn there is none of it: no thread, no avatar, nothing on the graphics
 //! card. The body itself is `orbiters_character::wear`'s.
+pub mod face;
 pub mod lining_up;
 pub mod seen;
 pub mod view;
@@ -197,6 +198,7 @@ impl WornHost {
                 luid: cx.steamvr.dxgi_adapter_index().and_then(super::worlds::interop::luid_of_index),
                 load: Box::new(crate::home_character::for_vr(cx.snap, avatar)),
                 how: how(),
+                face: face::teller(cx),
                 key: super::KEY.to_string(),
             }));
             self.devices_read = None;

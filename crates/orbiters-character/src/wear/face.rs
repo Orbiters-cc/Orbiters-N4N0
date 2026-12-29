@@ -1,6 +1,19 @@
 //! What the face does by itself, as VRChat's does: it blinks, and its eyes never rest long on one point.
 use crate::pose::Face;
+use crate::rig::Shaped;
 use glam::Vec2;
+
+/// A face told from outside (the person's own: what a headset sees of it, what they say), for as long as it is told
+/// ([`super::Wearer::face_told`]). Without it the avatar only blinks and looks about.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FaceTold {
+    /// Blend shapes, and how far each: 0 to 1, over what the avatar wears all the time.
+    pub shaped: Vec<Shaped>,
+    /// Where the left and the right eye look from straight ahead, degrees (right, up); none: they look about by themselves.
+    pub eyes: Option<[Vec2; 2]>,
+    /// The eyelids are told too: it does not blink by itself.
+    pub lids: bool,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Living {

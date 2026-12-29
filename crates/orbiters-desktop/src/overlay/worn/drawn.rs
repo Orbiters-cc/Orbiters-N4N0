@@ -1,6 +1,7 @@
 //! The avatar worn, drawn for the headset: a thread of its own with the avatar on a device of its own, made when it is to be seen and gone,
 //! with all it holds, once it is not. A frame: where everything will be when the picture is seen, one pose of the body, each eye's part of
 //! it, and the mirror's every second time.
+use super::face::Teller;
 use super::seen::{self, Device};
 use super::view::{self, Eye, Pane, Thrift};
 use super::when::FADE;
@@ -29,8 +30,6 @@ const MIRROR_ORDER: u32 = 1;
 /// Which board is whose.
 const BODY: usize = 0;
 const GLASS: usize = 1;
-/// The mirror is drawn again after this many of SteamVR's frames.
-const GLASS_EVERY: u32 = 2;
 /// A board that shows nothing keeps its pictures for this long.
 const EMPTY_FOR: Duration = Duration::from_secs(2);
 /// The mirror, metres, and how far before the person it stands.
@@ -45,11 +44,16 @@ const SHEET_AHEAD: f32 = 0.7;
 /// The body's picture reaches this much farther than the eye sees, tangents: while the head turns fast it is seen from a little beside where it
 /// was drawn for, and an arm would end before the view does.
 const BEYOND: f32 = 0.05;
-/// A picture SteamVR has shown another in place of is drawn into again after this many of its frames, or this long where it counts none.
+/// A picture SteamVR has shown another in place of is drawn into again after this many of the headset's frames, or this long where nobody counts them.
+/// (SteamVR opens a texture in the frame it makes next, not as it is given it.)
 const FRAMES_KEPT: u32 = 3;
+/// After two of them where that is this long: a headset of 72 Hz needs one picture less, 68 MB at its largest.
+const LONG_ENOUGH: Duration = Duration::from_millis(25);
 pub(in crate::overlay) const KEPT_FOR: Duration = Duration::from_millis(80);
 /// SteamVR's count of its frames says nothing once it has not moved for this long: it does not count, or shows none.
 const STANDS_STILL: Duration = Duration::from_millis(250);
+/// Nobody's head goes farther than this between two pictures, metres.
+const STEP_MOST: f32 = 0.25;
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +114,7 @@ pub struct Start {
     pub luid: Option<u64>,
     pub load: Load,
     pub how: How,
+    pub face: Option<Box<dyn Teller>>,
     /// SteamVR's keys for its overlays begin with this.
     pub key: String,
 }
@@ -174,17 +179,20 @@ impl Drop for Drawn {
 pub(in crate::overlay) struct Slot {
     picture: wgpu::Texture,
     face: Face,
-    /// When another was shown in its place: SteamVR's frame, and the time.
+    /// When another was shown in its place: the frame, and the time.
     left: Option<(Option<u32>, Instant)>,
 }
 
 impl Slot {
-    /// SteamVR reads it no more.
-    fn done(&self, frame: Option<u32>, now: Instant) -> bool {
+    /// SteamVR reads it no more. `quick`: nothing holds the card up.
+    fn done(&self, frame: Option<u32>, now: Instant, quick: bool) -> bool {
         match (self.left, frame) {
             (None, _) => true,
             // (It may count none: the time says it then.)
-            (Some((Some(then), at)), Some(frame)) => frame.wrapping_sub(then) >= FRAMES_KEPT || now.duration_since(at) > STANDS_STILL,
+            (Some((Some(then), at)), Some(frame)) => {
+                let (frames, long) = (frame.wrapping_sub(then), now.duration_since(at));
+                frames >= FRAMES_KEPT || (quick && frames >= 2 && long >= LONG_ENOUGH) || long > STANDS_STILL
+            }
             (Some((_, at)), _) => now.duration_since(at) > KEPT_FOR,
         }
     }
@@ -207,6 +215,8 @@ pub(in crate::overlay) struct Board {
     alpha: f32,
     /// As SteamVR has it, metres.
     wide: f32,
+    /// Its pictures are drawn into again as soon as they may be.
+    quick: bool,
 }
 
 impl Board {
@@ -216,7 +226,7 @@ impl Board {
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, order);
         let _ = overlay.set_alpha(handle, 0.0);
-        Ok(Self { handle, slots: vec![], shown: None, last: None, old: vec![], size: [0; 2], roomy: None, up: false, alpha: 0.0, wide: 0.0 })
+        Ok(Self { handle, slots: vec![], shown: None, last: None, old: vec![], size: [0; 2], roomy: None, up: false, alpha: 0.0, wide: 0.0, quick: false })
     }
 
     /// How large each eye's picture is made, for one that needs `need`: as it was while that does, so that nothing is made anew with every breath.
@@ -258,7 +268,7 @@ impl Board {
 
     /// One SteamVR is done with. None while it reads them all: it stands still, and so does what it shows.
     pub(in crate::overlay) fn free(&mut self, device: &wgpu::Device, side: &RenderSide, frame: Option<u32>, now: Instant) -> anyhow::Result<Option<usize>> {
-        let done = |s: &Slot| s.done(frame, now);
+        let done = |s: &Slot| s.done(frame, now, self.quick);
         if let Some(k) = (0..self.slots.len()).find(|k| self.shown != Some(*k) && done(&self.slots[*k])) {
             return Ok(Some(k));
         }
@@ -274,7 +284,8 @@ impl Board {
     /// while (the mirror is closed, nothing of the body is in view).
     pub(in crate::overlay) fn tidy(&mut self, frame: Option<u32>, now: Instant) -> bool {
         let had = self.slots.len() + self.old.len();
-        self.old.retain(|s| !s.done(frame, now));
+        let quick = self.quick;
+        self.old.retain(|s| !s.done(frame, now, quick));
         if !self.shows() && self.slots.iter().all(|s| s.left.is_none_or(|(_, at)| now.duration_since(at) > EMPTY_FOR)) {
             self.slots.clear();
             self.size = [0; 2];
@@ -342,7 +353,16 @@ impl Board {
 #[derive(Default)]
 struct Cost {
     frames: u32,
+    /// The headset's frames with something of it in view that had no new picture: on purpose, for want of one to draw into, and those the thread was
+    /// too late for.
     skipped: u32,
+    waited: u32,
+    late: u32,
+    /// Seconds: how old its poses were as SteamVR was given a picture, and how far ahead of that it was seen.
+    age: f64,
+    ahead: f64,
+    /// The farthest its sheet was put right by since its poses, metres.
+    righted: f32,
     /// Seconds: the pose; asking the card; until the card had it.
     pose: f64,
     record: f64,
@@ -362,13 +382,25 @@ struct Held {
 }
 
 impl Cost {
-    fn log(&self, fine: f32) {
+    /// How many of the headset's frames with something of it in view had a new picture, 0 to 1.
+    fn share(&self) -> f64 {
+        f64::from(self.frames) / f64::from((self.frames + self.skipped + self.waited + self.late).max(1))
+    }
+
+    fn log(&self, fine: f32, hz: f32) {
         let hundredths = |v: f64| (v * 100.0).round() / 100.0;
         let ms = |s: f64| hundredths(s * 1000.0 / f64::from(self.frames.max(1)));
         log_info!(
-            "worn avatar: {pictures} pictures, {over} passed over, {pose} ms pose, {record} ms recording, {card} ms until the card had it, {worst} ms at worst, an eye at most {w} x {h}, fineness {fine}, {dropped} of SteamVR's frames dropped; graphics memory at most {all} MB in this process, {shared} MB of them pictures SteamVR reads, {sheet} MB what they are drawn in", // i18n: not shown (the log)
+            "worn avatar: {pictures} pictures, a new one in {share} % of the headset's frames at {hz} Hz ({over} passed over, {waited} without a free one, {late} too late), its pose {age} ms old when handed over and {ahead} ms before it was seen, put right by {righted} mm at most, {pose} ms pose, {record} ms recording, {card} ms until the card had it, {worst} ms at worst, an eye at most {w} x {h}, fineness {fine}, {dropped} of SteamVR's frames dropped; graphics memory at most {all} MB in this process, {shared} MB of them pictures SteamVR reads, {sheet} MB what they are drawn in", // i18n: not shown (the log)
             pictures = self.frames,
+            share = hundredths(self.share() * 100.0),
+            hz = f64::from(hz).round(),
             over = self.skipped,
+            waited = self.waited,
+            late = self.late,
+            age = ms(self.age),
+            ahead = ms(self.ahead),
+            righted = hundredths(f64::from(self.righted) * 1000.0),
             pose = ms(self.pose),
             record = ms(self.record),
             card = ms(self.card),
@@ -385,11 +417,11 @@ impl Cost {
 }
 
 fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
-    let Start { overlays, poses, luid, load, how, key } = s;
+    let Start { overlays, poses, luid, load, how, face, key } = s;
     let s = Link { overlays, poses };
-    let Some(mut it) = Running::new(&s, luid, load, how, &key, shared)? else { return Ok(()) };
+    let Some(mut it) = Running::new(&s, luid, load, how, face, &key, shared)? else { return Ok(()) };
     let ended = it.go(&s, shared);
-    it.cost.log(it.thrift.fine());
+    it.cost.log(it.thrift.fine(), it.hz);
     it.end(&s);
     ended
 }
@@ -401,6 +433,10 @@ fn held(adapter: &wgpu::Adapter) -> u64 {
     // SAFETY: a read-only query of the adapter's DXGI object, into a valid out parameter.
     unsafe { adapter.as_hal::<wgpu::hal::api::Dx12>().and_then(|a| a.as_raw().QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).ok()) };
     info.CurrentUsage
+}
+
+fn moved(at: Pose, by: Vec3) -> Pose {
+    Pose { at: at.at + by, ..at }
 }
 
 /// SteamVR, for the thread.
@@ -415,6 +451,7 @@ struct Running {
     queue: wgpu::Queue,
     worn: Worn,
     wearer: Wearer,
+    face: Option<Box<dyn Teller>>,
     rig: Arc<Rig>,
     /// How large its hips' bone is where it was not made as large as the person.
     rest: f32,
@@ -429,15 +466,22 @@ struct Running {
     ready: f64,
     alpha: f32,
     glass_alpha: f32,
+    /// The thread turns once a frame of the headset, and each has its picture. (Not by [`vr::OverlaySource::frame_timing`]: that counts the frames of
+    /// whatever has the scene. SteamVR's own empty room makes every second one, a game that loads none for a while, and the avatar went at that
+    /// pace: 36 pictures a second in a headset of 72, 2026-12-29.)
     turn: u32,
-    /// The frame each board was drawn for last: by SteamVR's count, or by the turns of this where it counts none.
+    /// The turn each board was drawn in last.
     drawn: [Option<u32>; 2],
+    /// Where the body's sheet stands as it was drawn, how wide it is, and where the head was then.
+    sheet: Option<(Pose, f32, Vec3)>,
+    /// There was no picture free to draw into.
+    waits: bool,
+    hz: f32,
     /// When the memory was looked at.
     weighed: Instant,
     last: Option<Instant>,
-    /// SteamVR's last frame, and since when.
-    frame: Option<u32>,
-    frame_at: Instant,
+    /// The scene's last frame.
+    scene: Option<u32>,
     poses: Box<[vr::Pose; vr::MAX_DEVICES]>,
     seen: Vec<Seen>,
     palettes: [Vec<orbiters_character::glam::Mat4>; 2],
@@ -455,7 +499,7 @@ struct Placed {
 
 impl Running {
     /// Reads the avatar and makes all it needs. None: not wanted any more.
-    fn new(s: &Link, luid: Option<u64>, load: Load, how: How, key: &str, shared: &Shared) -> anyhow::Result<Option<Self>> {
+    fn new(s: &Link, luid: Option<u64>, load: Load, how: How, mut face: Option<Box<dyn Teller>>, key: &str, shared: &Shared) -> anyhow::Result<Option<Self>> {
         let began = Instant::now();
         let gone = || shared.drop.load(Ordering::Relaxed) || shared.ask.locked().end;
         // (The projects' reader has its own word for stopping.)
@@ -468,6 +512,9 @@ impl Running {
         let bare = held(&adapter);
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
         let Some((stage, player)) = Stage::new(&device, &queue, Arc::new(Pipes::new(&device)), &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
+        if let Some(f) = &mut face {
+            f.avatar(&character);
+        }
         drop(character);
         let (rig, skel, chains, binds) = player.into_parts();
         let mut worn = Worn::new(&device, stage);
@@ -489,6 +536,7 @@ impl Running {
         Ok(Some(Self {
             rest: skel.world[rig.hips].x_axis.length(),
             wearer: Wearer::new(rig.clone(), skel, chains, binds, how),
+            face,
             adapter,
             device,
             queue,
@@ -504,10 +552,12 @@ impl Running {
             glass_alpha: 0.0,
             turn: 0,
             drawn: [None; 2],
+            sheet: None,
+            waits: false,
+            hz: 90.0,
             weighed: began,
             last: None,
-            frame: None,
-            frame_at: began,
+            scene: None,
             poses: Box::new([vr::Pose::default(); vr::MAX_DEVICES]),
             seen: vec![],
             palettes: Default::default(),
@@ -574,17 +624,19 @@ impl Running {
     fn picture(&mut self, s: &Link, devices: &[Device], hands: [HandInput; 2], headset: &Headset, shows: bool, mirror: bool) -> anyhow::Result<()> {
         let began = Instant::now();
         let dt = self.last.replace(began).map_or(1.0 / headset.hz, |l| began.duration_since(l).as_secs_f32().min(0.25));
-        // SteamVR's compositor stands still (it does while a game loads): so does what it shows.
+        // Frames of the headset that passed without a turn of this.
+        let missed = (dt * headset.hz).round().clamp(1.0, 1000.0) as u32 - 1;
+        self.hz = headset.hz;
         let timing = s.overlays.frame_timing();
-        let frame = timing.map(|t| t.frame_index);
-        let same = frame.is_some() && frame == self.frame;
-        if !same {
-            (self.frame, self.frame_at) = (frame, began);
-        }
-        let still = same && began.duration_since(self.frame_at) < STANDS_STILL;
-        let dropped = timing.map_or(0, |t| if same { 0 } else { t.num_dropped_frames });
+        let anew = timing.map(|t| t.frame_index) != self.scene;
+        self.scene = timing.map(|t| t.frame_index);
+        let dropped = timing.filter(|_| anew).map_or(0, |t| t.num_dropped_frames);
         self.cost.dropped += dropped;
         self.turn = self.turn.wrapping_add(1);
+        let this = self.turn;
+        let frame = Some(this);
+        self.waits = false;
+        self.boards.iter_mut().for_each(|b| b.quick = self.thrift.easy());
         let step = dt / FADE.as_secs_f32();
         let toward = |a: f32, on: bool| if on { (a + step).min(1.0) } else { (a - step).max(0.0) };
 
@@ -601,6 +653,9 @@ impl Running {
             return Ok(());
         };
         self.alpha = toward(self.alpha, shows);
+        if let Some(f) = &mut self.face {
+            f.now(dt, self.glass_alpha > 0.0 || mirror, self.wearer.face_told());
+        }
         self.wearer.step(&Input { seen: &self.seen, hands, dt });
         if mirror && self.glass.is_none() {
             self.glass = Some(view::before(head.flipped(), MIRROR.y, MIRROR_AHEAD));
@@ -623,13 +678,12 @@ impl Running {
             h.sheet = h.sheet.max(self.worn.sheet_bytes());
         }
         let posed = began.elapsed().as_secs_f64();
-        // By SteamVR's frames, not by the turns of this: there are several turns a frame at times, and only the first of them draws.
-        let this = frame.unwrap_or(self.turn);
-        let glass_due = view::due(self.drawn[GLASS], this, GLASS_EVERY);
-        if still || (self.thrift.halves() && !view::due(self.drawn[BODY], this, 2)) {
-            self.cost.skipped += 1;
-            self.fade(s);
-            return Ok(());
+        if self.thrift.halves() && !view::due(self.drawn[BODY], this, 2) {
+            if self.sheet.is_some() {
+                self.cost.skipped += 1;
+                self.cost.late += missed;
+            }
+            return self.go_with(s, head.flipped().at);
         }
 
         for (k, p) in self.palettes.iter_mut().enumerate() {
@@ -647,7 +701,7 @@ impl Running {
             placed.push(p);
         }
         self.drawn[BODY] = Some(this);
-        if glass_due && self.glass_alpha > 0.0 {
+        if self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every()) {
             let glass = self.mirror(&mut enc, [eyes[0].0.at, eyes[1].0.at], fine, began)?;
             // (Where there was no picture free for it, the next frame has it.)
             self.drawn[GLASS] = glass.is_some().then_some(this);
@@ -657,21 +711,37 @@ impl Running {
             // (What was written for it is let go of with nothing.)
             drop(enc);
             self.queue.submit([]);
-            self.fade(s);
-            return Ok(());
+            if self.waits {
+                self.cost.waited += 1;
+                self.cost.late += missed;
+            }
+            return self.go_with(s, head.flipped().at);
         }
         self.queue.submit([enc.finish()]);
         let recorded = began.elapsed().as_secs_f64();
         self.device.poll(wgpu::PollType::wait_indefinitely()).context("the card")?; // i18n: not shown (the log)
         let all = began.elapsed().as_secs_f64();
+        // The head once more, for the moment the picture is seen: it was foreseen from before all this, and a step begun or ended since then would
+        // show the body beside the person until the next picture.
+        let since = s.poses.time_since_vsync().unwrap_or(0.0);
+        let left = prediction(0.0, 0.0, headset.hz, since, headset.photons, 0.0);
+        let now = s.poses.poses_at(left, &mut self.poses).then_some(&self.poses[0]).filter(|p| p.pose_is_valid);
+        let step = now.map_or(Vec3::ZERO, |p| seen::pose(&p.device_to_absolute).flipped().at - head.flipped().at);
+        // (Farther is no step: the play space was moved, and the next picture is where that is.)
+        let step = if step.length() < STEP_MOST { step } else { Vec3::ZERO };
         let shown = s.overlays.with(|o| -> Result<(), i32> {
             for p in &placed {
                 let b = &mut self.boards[p.board];
                 b.show(o, p.slot, &mut self.overlay_side, frame, began)?;
-                b.place(o, p.at, p.wide)?;
+                b.place(o, if p.board == BODY { moved(p.at, step) } else { p.at }, p.wide)?;
             }
             Ok(())
         });
+        match placed.iter().find(|p| p.board == BODY) {
+            Some(p) => self.sheet = Some((p.at, p.wide, head.flipped().at)),
+            // (The mirror had a picture free, the body none.)
+            None => self.go_with(s, head.flipped().at + step)?,
+        }
         match shown {
             None => return Err(fault(GONE, None, GONE)),
             Some(Ok(())) => {}
@@ -682,11 +752,28 @@ impl Running {
         self.thrift.took(all, 1.0 / f64::from(headset.hz.max(1.0)), dropped > 0, began);
         let c = &mut self.cost;
         c.frames += 1;
+        c.late += if c.frames > 1 { missed } else { 0 };
+        c.age += began.elapsed().as_secs_f64();
+        c.ahead += f64::from(left);
+        c.righted = c.righted.max(step.length());
         c.pose += posed;
         c.record += recorded - posed;
         c.card += all - recorded;
         c.worst = c.worst.max(all);
         c.most = [c.most[0].max(self.boards[BODY].size[0]), c.most[1].max(self.boards[BODY].size[1])];
+        Ok(())
+    }
+
+    /// A frame without a new picture: the body goes with the head all the same, as far as a picture of a moment ago can. (Its turn is SteamVR's to put
+    /// right: the sheet stands in the room.)
+    fn go_with(&mut self, s: &Link, head: Vec3) -> anyhow::Result<()> {
+        if let Some((at, wide, was)) = self.sheet.filter(|_| self.boards[BODY].shows()) {
+            let step = head - was;
+            if step.length() < STEP_MOST {
+                let _ = s.overlays.with(|o| self.boards[BODY].place(o, moved(at, step), wide));
+            }
+        }
+        self.fade(s);
         Ok(())
     }
 
@@ -724,13 +811,19 @@ impl Running {
 
     /// Nothing of it is in view: what its board showed is not seen again. (Not so where only every picture is SteamVR's still: the last one stays.)
     fn unseen(&mut self, board: usize, now: Instant) -> Option<Placed> {
-        self.boards[board].leave(self.frame, now);
+        self.boards[board].leave(Some(self.turn), now);
+        if board == BODY {
+            self.sheet = None;
+        }
         None
     }
 
     #[allow(clippy::too_many_arguments)]
     fn draw(&mut self, enc: &mut wgpu::CommandEncoder, board: usize, first: usize, looks: &[Look; 2], size: [u32; 2], (at, wide): (Pose, f32), now: Instant) -> anyhow::Result<Option<Placed>> {
-        let Some(slot) = self.boards[board].free(&self.device, &self.render, self.frame, now)? else { return Ok(None) };
+        let Some(slot) = self.boards[board].free(&self.device, &self.render, Some(self.turn), now)? else {
+            self.waits = true;
+            return Ok(None);
+        };
         self.worn.draw(&self.device, &self.queue, enc, first, looks, size, &self.boards[board].slots[slot].picture);
         Ok(Some(Placed { board, slot, at, wide }))
     }
@@ -830,7 +923,7 @@ mod tests {
         let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
         let shared = Shared::default();
         stand(65.0);
-        let Ok(it) = Running::new(&link, None, made_up(), How::default(), "test.one", &shared) else { return };
+        let Ok(it) = Running::new(&link, None, made_up(), How::default(), None, "test.one", &shared) else { return };
         let mut it = it.unwrap();
         let (devices, headset) = (seen::devices(&client), headset(&client));
         assert_eq!(devices.len(), 3);
@@ -868,9 +961,62 @@ mod tests {
         }
         assert!(!up("one.worn-body") && !up("one.worn-mirror") && it.glass.is_none());
         assert!(it.boards.iter().all(|b| b.slots.len() + b.old.len() <= FRAMES_KEPT as usize + 2));
-        it.cost.log(it.thrift.fine());
+        it.cost.log(it.thrift.fine(), it.hz);
         it.end(&link);
         assert!(!stand_in::controls().overlays().iter().any(|(k, up, _)| k.contains("test.one") && *up));
+    }
+
+    /// SteamVR's own room makes every second of the headset's frames, and a game that loads makes none: the avatar and its mirror have a new picture
+    /// in every one all the same. (They had one for each of the scene's: 36 a second in a headset of 72 Hz, and a step sideways was choppy.)
+    #[test]
+    fn every_frame_of_the_headset_has_its_picture_whatever_the_scene_does() {
+        let _alone = alone();
+        let client = vr::Client::connect_stand_in().unwrap();
+        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
+        stand(65.0);
+        let Ok(it) = Running::new(&link, None, made_up(), How::default(), None, "test.four", &Shared::default()) else { return };
+        let mut it = it.unwrap();
+        let (devices, headset) = (seen::devices(&client), headset(&client));
+        for scene in [45, 5] {
+            stand_in::controls().game_hz.store(scene, Ordering::Relaxed);
+            it.cost = Cost::default();
+            let mut gone = 0;
+            for _ in 0..90 {
+                let since = Instant::now();
+                it.picture(&link, &devices, Default::default(), &headset, true, true).unwrap();
+                gone += u32::from(it.drawn != [Some(it.turn); 2]);
+                std::thread::sleep(Duration::from_secs_f32(1.0 / 90.0).saturating_sub(since.elapsed()));
+            }
+            // (The first ones wait for the mirror to open. A loaded computer may hold one up, and give the mirror every second one for a while.)
+            assert!(it.cost.frames >= 86 && it.cost.skipped == 0, "a scene at {scene} Hz: {} pictures of 90, {} waited", it.cost.frames, it.cost.waited);
+            println!("a scene at {scene} Hz: {} pictures of 90, {gone} without the mirror's", it.cost.frames);
+        }
+        it.end(&link);
+    }
+
+    /// Without a new picture the body goes with the head's step, and does not stay behind in the room; as far as nobody steps, it stays.
+    #[test]
+    fn a_frame_without_a_picture_takes_the_body_along() {
+        let _alone = alone();
+        let client = vr::Client::connect_stand_in().unwrap();
+        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
+        stand(65.0);
+        let Ok(it) = Running::new(&link, None, made_up(), How::default(), None, "test.five", &Shared::default()) else { return };
+        let mut it = it.unwrap();
+        let (devices, headset) = (seen::devices(&client), headset(&client));
+        for _ in 0..3 {
+            it.picture(&link, &devices, Default::default(), &headset, true, false).unwrap();
+        }
+        let sheet = || stand_in::controls().overlays().iter().find(|(k, ..)| k.ends_with("five.worn-body")).and_then(|o| o.2).map(|(_, m)| seen::pose(&m).at).unwrap();
+        let (was, head) = (sheet(), it.sheet.unwrap().2);
+        it.go_with(&link, head + Vec3::new(0.04, 0.0, 0.01)).unwrap();
+        assert!((sheet() - was - Vec3::new(0.04, 0.0, -0.01)).length() < 1e-4, "{was:?} {:?}", sheet());
+        // From the picture's own place each time, not from the last step.
+        it.go_with(&link, head + Vec3::new(0.05, 0.0, 0.0)).unwrap();
+        assert!((sheet() - was - Vec3::new(0.05, 0.0, 0.0)).length() < 1e-4);
+        it.go_with(&link, head + Vec3::X).unwrap();
+        assert!((sheet() - was - Vec3::new(0.05, 0.0, 0.0)).length() < 1e-4, "no step is that long");
+        it.end(&link);
     }
 
     /// A headset as fine as today's, and a person who looks about before a mirror: pictures of every size come and go, and what it holds stays
@@ -881,7 +1027,7 @@ mod tests {
         let client = vr::Client::connect_stand_in().unwrap();
         let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
         stand(65.0);
-        let Ok(it) = Running::new(&link, None, made_up(), How::default(), "test.three", &Shared::default()) else { return };
+        let Ok(it) = Running::new(&link, None, made_up(), How::default(), None, "test.three", &Shared::default()) else { return };
         let mut it = it.unwrap();
         let (devices, headset) = (seen::devices(&client), Headset { fine: 900.0, ..headset(&client) });
         // (SteamVR counts its frames: slower than these pictures come, so that several fall on one.)
@@ -905,7 +1051,7 @@ mod tests {
         look(&mut it, -60.0, 5.0, false);
         stand_in::controls().game_hz.store(0, Ordering::Relaxed);
         assert_eq!((it.worn.sheet_bytes(), it.boards.iter().map(Board::bytes).sum::<u64>()), (0, 0));
-        it.cost.log(it.thrift.fine());
+        it.cost.log(it.thrift.fine(), it.hz);
         // They look down again, and it ends with its pictures as large as they get: nothing of them stays.
         look(&mut it, 65.0, 0.5, true);
         let adapter = it.adapter.clone();
@@ -921,7 +1067,7 @@ mod tests {
         let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
         stand(65.0);
-        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load: made_up(), how: How::default(), key: "test.two".into() });
+        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load: made_up(), how: How::default(), face: None, key: "test.two".into() });
         let (devices, headset) = (seen::devices(&client), headset(&client));
         d.ask(|a| (a.devices, a.headset, a.shows) = (devices, Some(headset), true));
         let wait = |what: &str, is: &dyn Fn() -> bool| {

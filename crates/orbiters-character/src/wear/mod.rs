@@ -19,6 +19,7 @@ use crate::pose::Fingers;
 use crate::rig::{Rig, Shaped};
 use crate::skeleton::Skeleton;
 use body::{Body, Joints};
+pub use face::FaceTold;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use solve::{ArmMemory, Limb};
 use stand::Stand;
@@ -204,6 +205,7 @@ pub struct Wearer {
     /// Finish at the next step.
     asked: bool,
     living: face::Living,
+    told: Option<FaceTold>,
     calibration: Calibration,
     shaped: Vec<Shaped>,
 }
@@ -279,6 +281,7 @@ impl Wearer {
             armed: false,
             asked: false,
             living: face::Living::default(),
+            told: None,
             calibration: Calibration::default(),
             shaped: vec![],
         }
@@ -399,12 +402,19 @@ impl Wearer {
         for k in 0..2 {
             self.rig.close_hand(&mut self.skel, k, &self.fingers[k], j.turn[body::arm(k) + 3]);
         }
-        let (face, eyes) = self.living.step(dt);
+        let (mut face, by_itself) = self.living.step(dt);
+        let told = self.told.as_ref();
         let [up, down, left, right] = self.rig.eyes_reach();
-        let (x, y) = (eyes.x.clamp(-left * 0.7, right * 0.7), eyes.y.clamp(-down * 0.7, up * 0.7));
+        let eyes = told.and_then(|t| t.eyes).unwrap_or([by_itself; 2]);
+        let x = eyes.map(|e| e.x.clamp(-left * 0.7, right * 0.7));
+        let y = ((eyes[0].y + eyes[1].y) * 0.5).clamp(-down * 0.7, up * 0.7);
         self.shaped.clear();
-        self.rig.eyes_to(&mut self.skel, [x; 2], y, &mut self.shaped);
+        self.rig.eyes_to(&mut self.skel, x, y, &mut self.shaped);
+        if told.is_some_and(|t| t.lids) {
+            (face.blink_l, face.blink_r) = (0.0, 0.0);
+        }
         self.rig.faces.weights(&face, &mut self.shaped);
+        self.shaped.extend(told.into_iter().flat_map(|t| &t.shaped));
         if !self.begun {
             self.chains.iter_mut().for_each(|c| c.reset(&self.skel));
         }
@@ -433,6 +443,12 @@ impl Wearer {
     /// The face's blend shapes now (it blinks): for the mirror.
     pub fn shaped(&self) -> &[Shaped] {
         &self.shaped
+    }
+
+    /// The person's own face, to write into: it holds from the next step on; none: the avatar's by itself. Only shapes the model kept move
+    /// ([`crate::face::Faces::used`]).
+    pub fn face_told(&mut self) -> &mut Option<FaceTold> {
+        &mut self.told
     }
 
     pub fn calibration(&self) -> &Calibration {

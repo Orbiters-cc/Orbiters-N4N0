@@ -317,7 +317,7 @@ impl Artifact {
         let o = self.info.objects().iter().find(|o| o.id == id && o.class == 43).with_context(|| tr("an object its import did not make"))?;
         let start = self.info.data_offset.checked_add(o.start).context("mesh outside the file")?; // i18n: not shown (character reader log)
         ensure!(o.size as usize <= limits.max_model_memory / 3 && start.checked_add(o.size as u64).is_some_and(|end|self.path.metadata().is_ok_and(|m|end<=m.len())), "mesh outside its size limit"); // i18n: not shown (character reader log)
-        let t = takes("    its bytes read");
+        let t = takes("    its bytes read"); // i18n: not shown (the log)
         let size = o.size as usize;
         let head = self.bytes(start, size.min(1 << 16))?;
         // Most of a face's hundreds of megabytes are corners of shapes nobody asks for: only the others are read.
@@ -342,7 +342,7 @@ impl Artifact {
             read(&mut data, start)?;
         }
         drop(t);
-        let _t = takes("    its corners and shapes");
+        let _t = takes("    its corners and shapes"); // i18n: not shown (the log)
         let (fields, vertices) = self.info.mesh_fields(o, &data)?;
         let Some(r) = shapes else { return super::mesh_asset::parse_selected(&fields, &|at, len| vertices.get(at..at.checked_add(len)?).map(Into::into), keep) };
         let failed = RefCell::new(None);

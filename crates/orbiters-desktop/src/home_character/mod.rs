@@ -275,7 +275,7 @@ impl Reader {
                 }
             }
         }
-        let t = takes("looked for");
+        let t = takes("looked for"); // i18n: not shown (the log)
         let source = if known_nowhere { None } else { self.copies.of(avatar).or_else(|| (self.find)(avatar)) };
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
         let files = source.as_ref().and_then(|s| (self.files)(s));

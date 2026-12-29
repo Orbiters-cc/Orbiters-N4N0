@@ -157,7 +157,7 @@ impl std::fmt::Display for Reason<'_> {
             let said: Vec<&str> = line.split(|c: char| !c.is_ascii_alphanumeric()).collect();
             MESSAGE_WORDS.iter().filter(|w| said.contains(w)).try_for_each(|w| write!(f, " {w}"))?;
         }
-        for before in ["http error ", "errno ", "exit code "] {
+        for before in ["http error ", "errno ", "exit code "] { // i18n: not shown (words looked for in what yt-dlp says)
             let number = line.split_once(before).map(|(_, after)| after.chars().take_while(char::is_ascii_digit).take(5).collect::<String>());
             if let Some(number) = number.filter(|n| !n.is_empty()) {
                 write!(f, ", {before}{number}")?;

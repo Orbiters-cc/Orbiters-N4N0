@@ -515,7 +515,7 @@ impl View {
         self.pipes = Some(pipes.clone());
         let (device, act) = (w.gpu.device.clone(), self.act);
         orbiters_core::threads::start("home-character-pipes", move || {
-            let _t = orbiters_character::clock::takes("pipelines ahead");
+            let _t = orbiters_character::clock::takes("pipelines ahead"); // i18n: not shown (the log)
             pipes.ready(&device, [true; 3]);
             pipes.ready_for(&device, act);
         });

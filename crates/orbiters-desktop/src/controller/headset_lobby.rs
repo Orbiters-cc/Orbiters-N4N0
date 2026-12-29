@@ -26,6 +26,8 @@ pub struct Plan {
     /// A game plays in the headset, or is about to: the lobby it is in stays as it is, and none is made beside it.
     pub game: bool,
     pub shape: Shape,
+    /// The memory of N4N0's whole overlay, for an engine that shows it: the panel's file is not made then.
+    pub memory: Option<String>,
 }
 
 /// Where it is, and in the person's words why the last one ended by itself.
@@ -127,9 +129,15 @@ impl Lobby {
     }
 
     fn start(self: &Arc<Self>, now: &mut Now, plan: &Plan, tell: &Tell) -> std::io::Result<()> {
-        headset_panel::make(&self.file, plan.shape)?;
+        let panel = match &plan.memory {
+            Some(memory) => memory.into(),
+            None => {
+                headset_panel::make(&self.file, plan.shape)?;
+                self.file.clone()
+            }
+        };
         let mut command = Command::new(&plan.program);
-        command.args(["vr", "lobby", "--panel"]).arg(&self.file).args(["--link", "wifi"]); // i18n: not shown (a program's options)
+        command.args(["vr", "lobby", "--panel"]).arg(panel).args(["--link", "wifi"]); // i18n: not shown (a program's options)
         if let Some(words) = &plan.words {
             command.args(["--words", words]); // i18n: not shown (a program's option)
         }
@@ -215,7 +223,9 @@ impl Lobby {
             Self::failed(&mut now);
         }
         // (Made anew for the next one; who still draws or shows this one has it until they let go.)
-        std::fs::remove_file(&self.file).or_log("the headset's panel was not removed"); // i18n: not shown (the log)
+        if self.file.exists() {
+            std::fs::remove_file(&self.file).or_log("the headset's panel was not removed"); // i18n: not shown (the log)
+        }
         drop(now);
         tell((None, why.filter(|_| !by_us)));
         self.over.notify_all();

@@ -13,6 +13,10 @@ pub const VR_QUALITY: &str = "--vr-quality";
 pub const WORDS: &str = "words"; // i18n: not shown (a program's word)
 /// What it names there when it shows a panel of ours in the headset without a game (`vr lobby --panel`).
 pub const PANEL: &str = "panel"; // i18n: not shown (a program's word)
+/// What it names there when it shows N4N0's whole overlay in the headset, with a game and without one (its `common/vr_overlay.h`): a start and the lobby both take [`VR_PANEL`].
+pub const OVERLAY: &str = "overlay"; // i18n: not shown (a program's word)
+/// The option with the memory shared with that overlay, or with the one panel's file.
+pub const VR_PANEL: &str = "--panel";
 /// The option with the file of what the headset says before the game's first picture, in the person's language (the fork's `docs/PANEL.md`).
 pub const VR_WORDS: &str = "--vr-words";
 /// Where the address of the headset app's invitation is kept, so that it can change without a new N4N0 or a new program: a small file on the page of the releases both
@@ -385,6 +389,8 @@ pub struct MacVr {
     pub knows_quality: bool,
     /// It shows Home in the headset without a game ([`PANEL`]).
     pub knows_panel: bool,
+    /// It shows N4N0's whole overlay there ([`OVERLAY`]).
+    pub knows_overlay: bool,
     /// That runs now, and in the page's language why the last one ended by itself.
     pub lobby: Option<Lobby>,
     pub lobby_failed: Option<String>,
@@ -467,6 +473,14 @@ impl MacVr {
             && self.pairing.is_none()
             && self.forgetting.is_none()
             && self.engine.is_none()
+    }
+
+    /// Whether N4N0's overlay belongs in the headset now, as SteamVR's does while SteamVR runs: from a start in the headset to the game's end, and while a headset is there
+    /// without a game. (`game`: as Home has it; `overlay`: the person's switch, which the headset without a game has one of its own beside.)
+    pub fn wants_overlay(&self, game: &crate::launcher::Game, overlay: bool) -> bool {
+        use crate::launcher::{Game, LaunchMode};
+        let plays = matches!(game, Game::Starting(LaunchMode::Vr) | Game::Running(LaunchMode::Vr));
+        self.knows_overlay && ((plays && overlay) || (!plays && self.lobby == Some(Lobby::Connected)))
     }
 
     /// Whether the person is asked how to connect before anything else: never chosen where there is a choice, or Wi-Fi chosen where it is none (any more). A start never

@@ -356,6 +356,11 @@ pub fn make(name: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether memory of this layout is there by that name.
+pub fn is_there(name: &str) -> bool {
+    Map::open(name).is_ok()
+}
+
 /// The pool's free parts, in order: where each begins and how long it is.
 #[derive(Debug)]
 pub(super) struct Pool(pub(super) Vec<(u64, u64)>);

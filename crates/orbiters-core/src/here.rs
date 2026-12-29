@@ -3,8 +3,8 @@
 //! stream of the Linux port turns its own on in [`Here::LINUX`] when it lands, and nothing else asks about it.
 //!
 //! A capability is about this build on this system, never about this moment: whether SteamVR runs, VRChat is installed
-//! or a device is there is asked elsewhere. One is not: on a Mac VRChat's stream camera is given by the engine that runs
-//! VRChat there, from a release of it on ([`camera_frames`]).
+//! or a device is there is asked elsewhere. Two are not: on a Mac VRChat's stream camera and N4N0's overlay in the headset are
+//! given by the engine that runs VRChat there, from a release of it on ([`camera_frames`], [`vr_overlay`]).
 
 /// What the build for one system can do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub struct Here {
     pub link_pipe: bool,
     /// SteamVR is talked with (`orbiters_openvr::Client`): poses, its chaperone (fast walk through the play space), its timing.
     pub steam_vr: bool,
-    /// N4N0's panels and the 3D worlds show in the headset.
+    /// N4N0's panels and the 3D worlds show in the headset. By the build alone: ask [`vr_overlay`], which knows of a Mac's engine too.
     pub vr_overlay: bool,
     /// The SteamVR driver (tracking smoothing, fast walk through it) can be installed.
     pub driver: bool,
@@ -197,6 +197,19 @@ pub fn camera_frames() -> bool {
 /// What the service says of it, in each of the app's processes ([`crate::launcher::LauncherState::camera`]). Nothing but a Mac asks an engine.
 pub fn engine_gives_camera(gives: bool) {
     ENGINE_GIVES_CAMERA.store(gives, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// On a Mac: the engine that runs VRChat shows N4N0's overlay in the headset.
+static ENGINE_SHOWS_OVERLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether N4N0's overlay can be in the headset here: what every page and setting of it asks.
+pub fn vr_overlay() -> bool {
+    HERE.vr_overlay || (cfg!(target_os = "macos") && ENGINE_SHOWS_OVERLAY.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// What the service says of it, in each of the app's processes ([`crate::mac_vr::MacVr::knows_overlay`]).
+pub fn engine_shows_overlay(shows: bool) {
+    ENGINE_SHOWS_OVERLAY.store(shows, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether this build is Linux's (the phone's Android is not). For the words and looks that are a third kind beside Windows'

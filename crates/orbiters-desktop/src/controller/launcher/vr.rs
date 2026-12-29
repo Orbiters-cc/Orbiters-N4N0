@@ -336,7 +336,8 @@ impl Controller {
         }
     }
 
-    /// Keeps the headset without a game as the person's switch says, looked at every few seconds: whether it is to be looked after, and its panel's file while a headset is there.
+    /// Keeps the headset without a game as the person's switch says, looked at every few seconds: whether it is to be looked after, and its panel's file while a headset is there
+    /// whose program shows no more than that.
     #[cfg(unix)]
     pub(crate) fn keep_headset_lobby(self: &Shared) -> (bool, Option<std::path::PathBuf>) {
         let machine = self.launcher_machine_now();
@@ -365,12 +366,13 @@ impl Controller {
             program,
             game: matches!(view.launcher.game, Game::Starting(LaunchMode::Vr) | Game::Running(LaunchMode::Vr)),
             shape: orbiters_core::headset_panel::HOME,
+            memory: vr.knows_overlay.then(super::super::headset_memory::panel).flatten(),
         });
         mac.lobby.keep(plan, &tell);
         if !wanted && vr.lobby_failed.is_some() && !mac.lobby.runs() {
             self.publish_machine(|m| m.vr.lobby_failed = None);
         }
-        (wanted || mac.lobby.runs(), (vr.lobby == Some(mac_vr::Lobby::Connected)).then(|| mac.lobby.file().to_path_buf()))
+        (wanted || mac.lobby.runs(), (vr.lobby == Some(mac_vr::Lobby::Connected) && !vr.knows_overlay).then(|| mac.lobby.file().to_path_buf()))
     }
 
     /// N4N0 quits: the headset without a game ends with it.

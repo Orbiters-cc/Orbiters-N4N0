@@ -2467,6 +2467,80 @@ fn the_picture_chosen_goes_with_a_start_in_the_headset() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// N4N0's overlay in the headset: an engine that shows it is given its memory with a start in VR and with the headset without a game, an older one hears nothing of it, a
+/// desktop start neither. A service that starts again beside the game still has the overlay.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_overlay_s_memory_goes_to_an_engine_that_shows_it() {
+    use crate::controller::headset_memory;
+    use orbiters_core::mac_vr::{Link, Lobby};
+    let _one = headset_memory::ONE_TEST.locked();
+    headset_memory::over();
+    let (root, machine, c) = with_a_headset("vr-overlay", true);
+    let asked = |what: &str| std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with(what)).unwrap().to_owned();
+    let engine = |features: &str| {
+        std::fs::write(root.join("options"), format!(r#","play_options":["--no-saved-arguments","--vr","--vr-link"],"vr_features":[{features}]"#)).unwrap();
+        *machine.host_options.lock().unwrap() = None;
+        c.launcher_game(machine.as_ref());
+    };
+    let mut session = 0;
+    let mut start = |mode, beside: &dyn Fn()| {
+        assert!(matches!(c.launcher_play(Errand::plain(mode, Some(0))), Notice::Sent { .. }));
+        eventually(|| machine.play.newest().is_some_and(|l| l.running));
+        c.launcher_game(machine.as_ref());
+        beside();
+        session += 1;
+        let stop = root.join(format!("stop-5e551011-0000-4000-8000-00000000000{session}"));
+        std::fs::write(&stop, "").unwrap();
+        eventually(|| machine.play.attached().is_none() && !stop.exists());
+        c.launcher_game(machine.as_ref());
+        asked("steam play")
+    };
+    let wants = |c: &Shared, on: bool| c.view().launcher.vr.wants_overlay(&c.view().launcher.game, on);
+
+    engine(r#""words","panel""#);
+    let line = start(LaunchMode::Vr, &|| assert!(!wants(&c, true)));
+    assert!(!line.contains("--panel") && !headset_memory::left(), "{line}");
+
+    engine(r#""overlay""#);
+    let line = start(LaunchMode::Desktop, &|| assert!(!wants(&c, true)));
+    assert!(!line.contains("--panel"), "{line}");
+    let line = start(LaunchMode::Vr, &|| {
+        assert!(wants(&c, true) && !wants(&c, false), "the person's switch");
+        let mut settings = Settings::default();
+        settings.launch.mac_vr = true;
+        let again = Controller::new(settings);
+        again.launcher_machine(machine.clone());
+        again.launcher_game(machine.as_ref());
+        assert!(wants(&again, true), "a service that started again");
+    });
+    let memory = headset_memory::panel().unwrap();
+    assert!(memory.starts_with("shm:/n4n0-") && line.contains(&format!(" --panel {memory} ")), "{line}");
+    assert!(!wants(&c, true), "the game is over");
+
+    // Without a game: the same memory, and no file of the one panel's.
+    std::fs::write(root.join("vr-parts"), "").unwrap();
+    std::fs::write(root.join("vr-paired"), r#"{"id":"h1","name":"Quest Pro"}"#).unwrap();
+    std::fs::write(root.join("lobby-headset"), "").unwrap();
+    c.update(|s| {
+        s.settings.launch.mac_vr_link = Some(Link::Wifi);
+        s.settings.launch.mac_vr_lobby = true;
+    });
+    engine(r#""panel","overlay""#);
+    c.launcher_look_vr();
+    eventually(|| {
+        c.keep_headset_lobby();
+        c.view().launcher.vr.lobby == Some(Lobby::Connected)
+    });
+    assert!(asked("vr lobby").starts_with(&format!("vr lobby --panel {memory} ")));
+    assert_eq!((c.keep_headset_lobby(), machine.lobby.file().exists(), wants(&c, false)), ((true, None), false, true));
+    c.launcher_end_lobby();
+    eventually(|| !machine.lobby.runs());
+    headset_memory::over();
+    drop(c);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The headset without a game opens a port of this Mac: it is there only by the person's own switch, on an engine that does it, for a paired headset; and it goes with the
 /// switch, before what it runs on is changed, and as N4N0 quits. Play in VR goes to the one that runs, and one that fails is not asked again and again.
 #[test]

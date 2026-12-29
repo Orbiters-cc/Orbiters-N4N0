@@ -462,6 +462,7 @@ mod obelisk_cli;
 mod headset_words;
 #[cfg(unix)]
 mod headset_lobby;
+pub(crate) mod headset_memory;
 mod identity;
 mod incident;
 mod picture;
@@ -1127,6 +1128,10 @@ impl Controller {
         self.quitting.store(true, Ordering::Relaxed);
         downloads::stop_all();
         self.launcher_end_lobby();
+        #[cfg(target_os = "macos")]
+        if !matches!(self.view().launcher.game, orbiters_core::launcher::Game::Starting(orbiters_core::launcher::LaunchMode::Vr) | orbiters_core::launcher::Game::Running(orbiters_core::launcher::LaunchMode::Vr)) {
+            headset_memory::over();
+        }
         // Stopped by us, as for a capture: left to end by itself, it was ended with the last processes and reported twice as
         // a failure (production 12-18 and 12-19). How far it got is kept.
         crate::upload_prep::pause();

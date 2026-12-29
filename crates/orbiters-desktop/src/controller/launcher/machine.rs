@@ -102,6 +102,8 @@ pub struct VrOffered {
     pub(super) quality: bool,
     /// Home there without a game.
     pub(super) panel: bool,
+    /// N4N0's whole overlay there.
+    pub(super) overlay: bool,
 }
 
 #[derive(Clone)]
@@ -419,7 +421,7 @@ impl MacMachine {
         };
         #[cfg(unix)]
         let _held;
-        let words;
+        let (words, panel);
         let mut options: Vec<&str> = if self.mouse_and_camera.load(Ordering::Relaxed) { status.options.clone() } else { Vec::new() };
         if let Some(link) = vr {
             if !status.vr {
@@ -447,6 +449,11 @@ impl MacMachine {
             if status.shows(orbiters_core::mac_vr::WORDS) {
                 words = self.write_words(link);
                 options.extend(words.as_deref().into_iter().flat_map(|file| [orbiters_core::mac_vr::VR_WORDS, file]));
+            }
+            // (Whatever the person's switch says: turned on during the game, the overlay finds its place.)
+            if status.shows(orbiters_core::mac_vr::OVERLAY) {
+                panel = super::super::headset_memory::panel();
+                options.extend(panel.as_deref().into_iter().flat_map(|panel| [orbiters_core::mac_vr::VR_PANEL, panel]));
             }
         }
         // (Said, not left out: without it the engine takes the percent kept for the installation. Half on each side for the window beside the headset, which
@@ -597,6 +604,7 @@ impl MacMachine {
             plays: status.vr || repaired(orbiters_core::mac_vr::VR),
             wifi: status.vr_link || repaired(orbiters_core::mac_vr::VR_LINK),
             panel: status.shows(orbiters_core::mac_vr::PANEL),
+            overlay: status.shows(orbiters_core::mac_vr::OVERLAY),
             quality: status.vr_quality || repaired(orbiters_core::mac_vr::VR_QUALITY),
         })
     }

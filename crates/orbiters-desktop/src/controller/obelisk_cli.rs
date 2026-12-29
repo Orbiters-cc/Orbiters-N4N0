@@ -77,6 +77,7 @@ pub fn words(code: &str, message: &str) -> String {
         "vr_busy" => tr("VR is still in use or being set up. Wait a moment and try again.").into(),
         "vr_unavailable" => tr("As VRChat is set up on this Mac, it cannot play in a headset. Play it on the desktop instead.").into(),
         "vr_no_connection" => tr("The headset did not connect in time, and VRChat was not started. Check the cable, wake the headset and try again.").into(),
+        "not_paired" => tr("This Mac and your headset are not paired any more.").into(),
         "vr_failed" if message.is_empty() => tr("That did not work. Try again.").into(),
         "vr_failed" => tr!("That did not work: {why} Try again.", why = format!("{}.", message.trim_end_matches('.'))),
         "no_space" => tr("The headset has no room left for the app: free some space on it and try again.").into(),
@@ -84,6 +85,11 @@ pub fn words(code: &str, message: &str) -> String {
         _ if message.is_empty() => code.to_string(),
         _ => message.to_string(),
     }
+}
+
+/// The same for a start over Wi-Fi, where no cable is there to check.
+pub fn words_over_wifi(code: &str) -> Option<String> {
+    (code == "vr_no_connection").then(|| tr("The headset did not connect in time, and VRChat was not started. Check that the headset and this Mac are on the same Wi-Fi, open Orbiters VR and try again.").into())
 }
 
 /// Runs the program with `args` until it ends; `each` hears every event. Ended early when `stop` is set.
@@ -235,28 +241,124 @@ pub fn vr_job(program: &Path, job: orbiters_core::mac_vr::VrJob, stop: &AtomicBo
     done.map_err(|failure| match failure.code.as_str() {
         // (Steam's words are not this download's.)
         "network" => tr("The download did not finish. Check the connection and try again.").into(),
-        "no_space" if job == orbiters_core::mac_vr::VrJob::Install => tr("This Mac has no room left for the download: free some space and try again.").into(),
+        "no_space" if job.downloads() => tr("This Mac has no room left for the download: free some space and try again.").into(),
         "damaged_download" => tr("The download arrived damaged and was not used. Try again.").into(),
         "game_running" | "busy" => tr("VRChat is running: quit it and try again.").into(),
         _ => failure.words,
     })
 }
 
-/// What the program takes of [`obelisk::host_options`], and whether it plays in a headset ([`orbiters_core::mac_vr::VR`]), by its own word (`status`); an error is no
-/// answer, not a "nothing".
-pub fn host_options(program: &Path) -> Result<(Vec<&'static str>, bool, obelisk::EngineRepair), String> {
+/// Pairs a headset over Wi-Fi: `said` hears where that is, `codes` gives the digits as the person types them. Ended when `stop` is set, and with this N4N0 whatever
+/// happens to it (the program ends once nobody can give it digits any more).
+#[cfg(unix)]
+pub fn vr_pair(program: &Path, stop: &AtomicBool, codes: &std::sync::mpsc::Receiver<orbiters_core::mac_vr::PairCode>, said: &dyn Fn(orbiters_core::mac_vr::Pairing)) -> Result<(), Failure> {
+    use std::io::Write as _;
+    const ARGS: [&str; 3] = ["vr", "wifi", "pair"]; // i18n: not shown (a program's command)
+    let mut child = spawn_with(program, &ARGS, Stdio::piped()).map_err(|e| Failure::new("spawn", e.to_string()))?;
+    let (out, mut digits) = (child.stdout.take().expect("piped"), child.stdin.take());
+    let reading = Arc::new(AtomicBool::new(false));
+    let (send, lines) = std::sync::mpsc::channel::<String>();
+    let until = reading.clone();
+    if !orbiters_core::threads::start("obelisk-pair-out", move || read_lines_until(out, &until, |line| send.send(line).is_ok())) {
+        let _ = child.kill();
+    }
+    let (mut failed, mut asked_to_end) = (None, None::<std::time::Instant>);
+    loop {
+        match lines.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => match obelisk::event(&line) {
+                Some(Event::VrPairing(pairing)) if asked_to_end.is_none() => said(pairing),
+                Some(Event::Error { code, .. }) => {
+                    // (Its own sentence stays out of the log: it may name the headset.)
+                    note(&ARGS, &code, "");
+                    let words = if code == "vr_no_connection" { tr("No headset was found.").into() } else { words(&code, "") };
+                    failed = Some(Failure::new(&code, words));
+                }
+                _ => {}
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        while let Ok(code) = codes.try_recv() {
+            if let Some(to) = digits.as_mut() {
+                let _ = to.write_all(format!("{}\n", code.0).as_bytes()).and_then(|()| to.flush());
+            }
+        }
+        match asked_to_end {
+            None if stop.load(Ordering::Relaxed) => {
+                asked_to_end = Some(std::time::Instant::now());
+                digits = None;
+                if let Ok(pid) = i32::try_from(child.id()) {
+                    // SAFETY: a signal to a child of ours that was not waited for yet.
+                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                }
+            }
+            Some(at) if at.elapsed() >= Duration::from_secs(5) => {
+                let _ = child.kill();
+                break;
+            }
+            _ => {}
+        }
+    }
+    reading.store(true, Ordering::Relaxed);
+    drop(digits);
+    let status = child.wait().map_err(|e| Failure::new("wait", e.to_string()))?;
+    match failed {
+        _ if stop.load(Ordering::Relaxed) => Err(Failure::new("cancelled", tr("Stopped."))),
+        Some(failure) => Err(failure),
+        None if status.success() => Ok(()),
+        None => Err(Failure::new("internal", tr("What runs VRChat on this Mac stopped without saying why."))),
+    }
+}
+
+/// A paired headset, by its id, is let in no more.
+pub fn vr_forget(program: &Path, id: &str) -> Result<(), String> {
+    let mut why = None;
+    let ran = run_for(program, &["vr", "wifi", "forget", id], Duration::from_secs(10), |line| {
+        if let Some(Event::Error { code, .. }) = obelisk::event(line) {
+            why = Some(words(&code, ""));
+        }
+    });
+    match why {
+        Some(why) => Err(why),
+        None => ran,
+    }
+}
+
+/// What [`orbiters_core::mac_vr::INVITATION`] says now: Meta's page, or that there is none (any more). An error when there is no such file or it could not be asked:
+/// what was known before stands then (a file being replaced is away for a moment).
+pub fn invitation() -> anyhow::Result<Option<String>> {
+    let agent = orbiters_core::http_agent(Some(Duration::from_secs(5)), Some(Duration::from_secs(10)));
+    Ok(orbiters_core::mac_vr::invitation(&text(&agent, orbiters_core::mac_vr::INVITATION, orbiters_core::mac_vr::INVITATION_BYTES)?))
+}
+
+/// What the program's `status` says it can do.
+pub struct Offers {
+    /// What it takes of [`obelisk::host_options`].
+    pub options: Vec<&'static str>,
+    /// It plays in a headset ([`orbiters_core::mac_vr::VR`]), and over Wi-Fi too ([`orbiters_core::mac_vr::VR_LINK`]).
+    pub vr: bool,
+    pub vr_link: bool,
+    pub repair: obelisk::EngineRepair,
+}
+
+/// What the program can do, by its own word (`status`); an error is no answer, not a "nothing".
+pub fn host_options(program: &Path) -> Result<Offers, String> {
     let mut options = None;
     run_for(program, &["status"], Duration::from_secs(5), |line| {
         if let Some(Event::Status { play_options, repair, .. }) = obelisk::event(line) {
-            let vr = play_options.iter().any(|option| option == orbiters_core::mac_vr::VR);
-            options = Some((obelisk::host_options(&play_options), vr, repair));
+            let names = |wanted: &str| play_options.iter().any(|option| option == wanted);
+            options = Some(Offers { options: obelisk::host_options(&play_options), vr: names(orbiters_core::mac_vr::VR), vr_link: names(orbiters_core::mac_vr::VR_LINK), repair });
         }
     })?;
     options.ok_or_else(|| tr("What runs VRChat on this Mac stopped without saying why.").to_string())
 }
 
 fn spawn(program: &Path, args: &[&str]) -> std::io::Result<Child> {
-    Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+    spawn_with(program, args, Stdio::null())
+}
+
+fn spawn_with(program: &Path, args: &[&str], stdin: Stdio) -> std::io::Result<Child> {
+    Command::new(program).args(args).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
 }
 
 /// Everything between the press and a VRChat ready to start: the program (when `tools` has none), the Steam sign-in
@@ -515,6 +617,7 @@ pub struct Launch {
     pub host_features: obelisk::HostFeatures,
     /// Started in the headset, and where that is.
     pub vr: bool,
+    pub vr_link: orbiters_core::mac_vr::Link,
     pub vr_run: Option<orbiters_core::mac_vr::VrRun>,
     /// The VRChat profile it was made on (0: the default, no `--profile`).
     pub profile: u32,
@@ -1362,6 +1465,7 @@ impl Play {
         now.launches.push(Launch {
             id, profile: orbiters_core::vrchat_launch::profile_of(args),
             vr: host.contains(&orbiters_core::mac_vr::VR),
+            vr_link: if host.contains(&orbiters_core::mac_vr::VR_LINK) { orbiters_core::mac_vr::Link::Wifi } else { Default::default() },
             #[cfg(target_os = "macos")]
             home,
             ..Default::default()
@@ -1629,7 +1733,10 @@ impl Play {
                 }
                 let ran = now.launch(id).is_some_and(|l| l.running || l.ended.is_some());
                 if !ran {
-                    let failure = Failure::said(&code, &message, engine.as_ref());
+                    let mut failure = Failure::said(&code, &message, engine.as_ref());
+                    if now.launch(id).is_some_and(|l| l.vr_link == orbiters_core::mac_vr::Link::Wifi) {
+                        failure.words = words_over_wifi(&code).unwrap_or(failure.words);
+                    }
                     if engine.is_some() {
                         now.engine = engine;
                     }

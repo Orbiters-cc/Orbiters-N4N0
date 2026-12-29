@@ -1289,6 +1289,9 @@ impl Controller {
             let there = destination.as_ref().filter(|_| way == Way::Direct).map(|p| (p.world_id.as_str(), p.instance_id.as_str()));
             let asked = orbiters_core::vrchat_launch::arguments_on(mode, &settings, Vec::new(), profile, there);
             machine.set_render_percent(settings.mac_render_percent);
+            if let Some(mac) = machine.as_mac() {
+                *mac.vr_link.locked() = settings.mac_vr_link.unwrap_or_default();
+            }
             match mode {
                 LaunchMode::Vr => orbiters_core::mac_vr::game_arguments(asked),
                 LaunchMode::Desktop => orbiters_core::obelisk::game_arguments_after(asked, machine.saved_window(), machine.as_mac().and_then(MacMachine::whole_screen)),

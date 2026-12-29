@@ -545,7 +545,7 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
             // A Mac's VRChat on the desktop does not hold Play in VR: the guide says that it closes first.
             let to_vr = mode == LaunchMode::Vr && !VR_HERE && state.data.game == Game::Running(LaunchMode::Desktop);
             let (play, held) = if to_vr { (PlayState::Ready, None) } else { (play, state.places.held()) };
-            if play_button(ui, r, mode, two, play, true, whose.as_deref(), held, in_game, repair.as_deref()) {
+            if play_button(ui, r, mode, two, play, true, whose.as_deref(), held, in_game, repair.as_deref(), vr_way(cx.snap)) {
                 // The choice stays on the profile just started, so the buttons say it starts, then runs.
                 state.chosen_profile = Some(next);
                 // Into the place chosen above (Where), or VRChat's own start.
@@ -613,16 +613,31 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
     (play, index + 1)
 }
 
+/// What Play in VR goes through: SteamVR on a PC; on a Mac the way of the start under way, or else the one chosen (none yet: the guide asks).
+fn vr_way(snap: &crate::state::Snapshot) -> &'static str {
+    use orbiters_core::mac_vr::Link;
+    if VR_HERE {
+        return tr("With your headset, through SteamVR");
+    }
+    let (vr, launch) = (&snap.launcher.vr, &snap.settings.launch);
+    if vr.run.is_none() && vr.asks_link(launch) {
+        return tr("With your Quest");
+    }
+    match if vr.run.is_some() { vr.run_link } else { launch.mac_vr_link.unwrap_or_default() } {
+        Link::Wifi => tr("With your Quest, over Wi-Fi"),
+        Link::Cable => tr("With your Quest, over a USB cable"),
+    }
+}
+
 /// A big Play button: VR in Orbiters green, desktop in grey, an icon, a name and what it uses. While it starts, a
 /// turning ring and "Starting…"; the other one waits. Returns whether it was pressed.
 /// `held`: why it starts nothing now (the place chosen is closed, or nobody can be asked about it): greyed, with that.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, two: bool, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>, repair: Option<&str>) -> bool {
+fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, two: bool, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>, repair: Option<&str>, vr_way: &str) -> bool {
     let ctx = ui.ctx().clone();
     let (label, sub, glyph) = match mode {
-        LaunchMode::Vr if !VR_HERE => (tr("Play in VR"), tr("With your Quest, over a USB cable"), icons::VIRTUAL_REALITY),
-        LaunchMode::Vr => (tr("Play in VR"), tr("With your headset, through SteamVR"), icons::VIRTUAL_REALITY),
+        LaunchMode::Vr => (tr("Play in VR"), vr_way, icons::VIRTUAL_REALITY),
         LaunchMode::Desktop if !two => (tr("Play VRChat"), tr("On this Mac, with Obelisk's engine"), icons::DESKTOP),
         LaunchMode::Desktop => (tr("Play in Desktop"), tr("Keyboard and mouse, no headset"), icons::DESKTOP),
     };
@@ -820,7 +835,7 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
                 let two = cx.snap.launcher.vr.plays(&cx.snap.settings.launch);
                 for (i, mode) in [LaunchMode::Vr, LaunchMode::Desktop].into_iter().filter(|mode| two || *mode == LaunchMode::Desktop).enumerate() {
                     let at = Rect::from_min_size(pos2(x + (bw + gap) * i as f32, by), vec2(bw, bh));
-                    if !play_button(ui, at, mode, two, play, false, None, None, None, None) {
+                    if !play_button(ui, at, mode, two, play, false, None, None, None, None, vr_way(cx.snap)) {
                         continue;
                     }
                     let profile = states::next_here(&states::profiles(&state.data, state.added_profile), state.chosen_profile);
@@ -834,10 +849,10 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
             } else {
             let vr = Rect::from_min_size(pos2(x, by), vec2(bw, bh));
             let desk = Rect::from_min_size(pos2(vr.right() + gap, by), vec2(bw, bh));
-            if play_button(ui, vr, LaunchMode::Vr, true, play, false, None, None, None, None) {
+            if play_button(ui, vr, LaunchMode::Vr, true, play, false, None, None, None, None, vr_way(cx.snap)) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Vr });
             }
-            if play_button(ui, desk, LaunchMode::Desktop, true, play, false, None, None, None, None) {
+            if play_button(ui, desk, LaunchMode::Desktop, true, play, false, None, None, None, None, vr_way(cx.snap)) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Desktop });
             }
             }

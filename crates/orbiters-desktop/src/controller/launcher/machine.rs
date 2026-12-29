@@ -1,4 +1,5 @@
 use super::*;
+use orbiters_core::mac_vr::Link;
 use orbiters_core::{log_info, log_warn};
 
 /// How VRChat is started on this computer: through Steam only when Steam's library really holds it; else through the
@@ -84,6 +85,8 @@ pub struct MacMachine {
     pub(super) restarting: std::sync::Mutex<Option<String>>,
     pub(super) repairing: AtomicBool,
     /// Starts in the headset the program refused because something lacks.
+    /// How the next start in the headset gets its picture there, as the person chose.
+    pub(super) vr_link: Mutex<Link>,
     pub(super) vr_stops: Mutex<(u64, Option<orbiters_core::mac_vr::VrStop>)>,
 }
 
@@ -94,6 +97,8 @@ pub struct EngineStatus {
     pub(super) options: Vec<&'static str>,
     /// It starts VRChat in a headset.
     pub(super) vr: bool,
+    /// Over Wi-Fi too.
+    pub(super) vr_link: bool,
     pub(super) repair: orbiters_core::obelisk::EngineRepair,
 }
 
@@ -110,8 +115,8 @@ pub struct HomeLaunch {
     /// The place it was asked for, whether it rode with it (its link is among `args`) or comes after it: a start of it again is
     /// made from this, as the profiles are by then.
     pub(super) destination: Option<Place>,
-    /// In the headset.
-    pub(super) vr: bool,
+    /// In the headset, and how its picture gets there.
+    pub(super) vr: Option<Link>,
 }
 
 impl HomeLaunch {
@@ -157,6 +162,7 @@ impl MacMachine {
             host_options: std::sync::Mutex::new(None),
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
+            vr_link: Mutex::default(),
             vr_stops: Mutex::default(),
         }
     }
@@ -184,6 +190,7 @@ impl MacMachine {
             host_options: std::sync::Mutex::new(None),
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
+            vr_link: Mutex::default(),
             vr_stops: Mutex::default(),
         }
     }
@@ -365,7 +372,8 @@ impl MacMachine {
     /// 25 to 100 % of the display's drawing resolution, the panel's pixels at most): its launch id, or why not. The
     /// add-on's starts (`start_launch_reserved`) keep the engine's own size, which its coordinates are measured in.
     /// For the Steam account `steam` or not at all, when one is named. In the headset (`vr`) the picture detail is no part of it: the eyes' size is the headset's.
-    pub(super) fn start_launch(&self, args: &[String], vr: bool, steam: Option<u64>, ready: Option<EngineStatus>) -> Result<u64, super::super::obelisk_cli::Refused> {
+    /// Over Wi-Fi only where the engine does that: such a start is refused, never made over the cable.
+    pub(super) fn start_launch(&self, args: &[String], vr: Option<Link>, steam: Option<u64>, ready: Option<EngineStatus>) -> Result<u64, super::super::obelisk_cli::Refused> {
         let program = self.program_to_start()?;
         let render = self.render.load(Ordering::Relaxed);
         #[cfg(target_os = "macos")]
@@ -378,14 +386,17 @@ impl MacMachine {
             None => self.prepare_engine(&program, &|_| {}, &AtomicBool::new(false)).map_err(super::super::obelisk_cli::Refused::Failed)?,
         };
         let mut options = if self.mouse_and_camera.load(Ordering::Relaxed) { status.options } else { Vec::new() };
-        if vr {
+        if let Some(link) = vr {
             if !status.vr {
                 return Err(super::super::obelisk_cli::Refused::Failed(tr("What runs VRChat on this Mac cannot start it in a headset yet.").into()));
             }
-            options.push(orbiters_core::mac_vr::VR);
+            if link == Link::Wifi && !status.vr_link {
+                return Err(super::super::obelisk_cli::Refused::Failed(tr("What runs VRChat on this Mac cannot reach a headset over Wi-Fi yet.").into()));
+            }
+            options.extend(link.options());
         }
         // (Said, not left out: without it the engine takes the percent kept for the installation.)
-        let percent = if vr { Some(100) } else { percent };
+        let percent = if vr.is_some() { Some(100) } else { percent };
         self.play.start_rendered(&program, &self.library, args, percent, steam, &options)
     }
 
@@ -394,7 +405,7 @@ impl MacMachine {
         if let Some(status) = said.as_ref().filter(|status| !fresh && status.program == program && status.at.elapsed() < STATUS_FOR) {
             return Ok(status.clone());
         }
-        let (options, vr, repair) = match super::super::obelisk_cli::host_options(program) {
+        let super::super::obelisk_cli::Offers { options, vr, vr_link, repair } = match super::super::obelisk_cli::host_options(program) {
             Ok(answer) => answer,
             // No answer is no news: what the same program said before stands, and it is asked again in a while.
             Err(why) => {
@@ -407,7 +418,7 @@ impl MacMachine {
                 return if fresh { Err(why) } else { Ok(status.clone()) };
             }
         };
-        let status = EngineStatus { program: program.to_path_buf(), at: Instant::now(), options, vr, repair };
+        let status = EngineStatus { program: program.to_path_buf(), at: Instant::now(), options, vr, vr_link, repair };
         *said = Some(status.clone());
         Ok(status)
     }
@@ -418,7 +429,7 @@ impl MacMachine {
         }
         // (Without an answer now, by the last one.)
         let status = self.status(program, true).or_else(|why| self.host_options.locked().clone().filter(|status| status.program == program).ok_or(why)).unwrap_or_else(|_| EngineStatus {
-            program: program.to_path_buf(), at: Instant::now(), options: Vec::new(), vr: false, repair: Default::default(),
+            program: program.to_path_buf(), at: Instant::now(), options: Vec::new(), vr: false, vr_link: false, repair: Default::default(),
         });
         let Some(problem) = status.repair.problem() else { return Ok(status) };
         self.repair(program, Some(problem), repair, stop)
@@ -475,10 +486,10 @@ const STATUS_AGAIN: Duration = Duration::from_secs(15);
 /// A code of the engine for the log: those it is known to say, never a text of its own.
 fn code_word(code: &str) -> &'static str {
     // i18n: not shown (a program's codes)
-    const KNOWN: [&str; 21] = [
+    const KNOWN: [&str; 22] = [
         "vr_not_installed", "vr_update_needed", "no_headset", "headset_offline", "unauthorized", "several_headsets", "unsupported_headset", "headset_app_missing", "vr_busy",
         "vr_unavailable", "vr_no_connection", "vr_failed", "game_running", "already_running", "another_game_running", "busy", "engine_files", "not_signed_in", "sign_in_expired",
-        "other_account", "network",
+        "other_account", "network", "not_paired",
     ];
     if code.is_empty() { "before the engine was asked" } else { KNOWN.into_iter().find(|known| *known == code).unwrap_or("another reason") } // i18n: not shown (the log)
 }
@@ -511,10 +522,11 @@ impl MacMachine {
         self.play.newest().is_some_and(|l| l.vr)
     }
 
-    /// Whether the engine starts VRChat in a headset, or would once repaired (which a start does first); `None` while it never answered.
-    pub(super) fn vr_offered(&self) -> Option<bool> {
+    /// Whether the engine starts VRChat in a headset, or would once repaired (which a start does first), and whether over Wi-Fi too; `None` while it never answered.
+    pub(super) fn vr_offered(&self) -> Option<(bool, bool)> {
         let status = self.status(&self.program()?, false).ok()?;
-        Some(status.vr || status.repair.play_options_after_repair.is_some_and(|options| options.iter().any(|option| option == orbiters_core::mac_vr::VR)))
+        let repaired = |wanted: &str| status.repair.play_options_after_repair.as_ref().is_some_and(|options| options.iter().any(|option| option == wanted));
+        Some((status.vr || repaired(orbiters_core::mac_vr::VR), status.vr_link || repaired(orbiters_core::mac_vr::VR_LINK)))
     }
 
     /// A start in the headset came to nothing.
@@ -666,8 +678,8 @@ impl Machine for MacMachine {
     }
 
     fn start_for(&self, args: &[String], errand: &Errand, ready: Option<EngineStatus>) -> Result<(), String> {
-        let launch = HomeLaunch { id: 0, args: args.to_vec(), account: errand.owner().map(str::to_owned), bound: errand.bound, destination: errand.destination.clone(), vr: errand.mode == LaunchMode::Vr };
-        let vr = launch.vr;
+        let launch = HomeLaunch { id: 0, args: args.to_vec(), account: errand.owner().map(str::to_owned), bound: errand.bound, destination: errand.destination.clone(), vr: (errand.mode == LaunchMode::Vr).then(|| *self.vr_link.locked()) };
+        let vr = launch.vr.is_some();
         self.start_home(launch, None, ready).map_err(|refused| {
             use super::super::obelisk_cli::Refused;
             let words = refused.words();
@@ -698,7 +710,7 @@ impl Machine for MacMachine {
     fn start_failure(&self) -> Option<String> {
         let launches = self.home_launch.locked().clone();
         let (home, failure) = launches.into_iter().find_map(|home| self.play.take_failure(home.id).map(|f| (home, f)))?;
-        let (id, vr) = (home.id, home.vr);
+        let (id, vr) = (home.id, home.vr.is_some());
         self.home_launch.locked().retain(|home| home.id != id);
         // Given up by the person: over, with nothing to say.
         if vr && failure.code == "cancelled" {

@@ -509,12 +509,9 @@ impl Controller {
         orbiters_core::here::engine_gives_camera(camera);
         // (Not asked anew beside a game that runs.)
         let mac = machine.as_mac().filter(|_| here);
-        let vr_offered = mac.is_some_and(|mac| if running.is_empty() {
-            // Not said yet: the switch is only there on a Mac whose engine did say it.
-            mac.vr_offered().unwrap_or(view.launcher.vr.offered || view.settings.launch.mac_vr)
-        } else {
-            view.launcher.vr.offered || view.settings.launch.mac_vr
-        });
+        // Not said yet: the switch is only there on a Mac whose engine did say it.
+        let (vr_offered, vr_knows_wifi) = mac.map_or((false, false), |mac| running.is_empty().then(|| mac.vr_offered()).flatten()
+            .unwrap_or((view.launcher.vr.offered || view.settings.launch.mac_vr, view.launcher.vr.knows_wifi)));
         let repairing = self.launcher.locked().repairing;
         let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
         // A start that failed after it was asked for (the game's own start, far from the press): said, and over.
@@ -616,8 +613,9 @@ impl Controller {
             m.desktop_game = desktop_game;
             m.camera = camera;
             m.home_features = home_features;
-            m.vr.offered = vr_offered;
+            (m.vr.offered, m.vr.knows_wifi) = (vr_offered, vr_knows_wifi);
             (m.vr.refused, m.vr.stopped) = vr_stops;
+            m.vr.run_link = vr_run.as_ref().map(|launch| launch.vr_link).unwrap_or_default();
             m.vr.run = vr_run.and_then(|launch| launch.vr_run);
             m.vr.waits = vr_waits;
             m.engine_trouble = engine_trouble;

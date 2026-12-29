@@ -1263,6 +1263,63 @@ fn home_shows_an_update_and_a_repair_before_play_on_a_mac() {
     }
 }
 
+/// The same over Wi-Fi: how to connect is asked first, the app and the pairing stand in the place of the cable's steps, the digits typed go to the engine, and the start
+/// is made by itself. Where Wi-Fi is gone since it was chosen that is said, and the cable is never taken in its place.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_guide_over_wifi_asks_first_pairs_and_starts() {
+    use orbiters_core::launcher::{Action, Game, LaunchMode, LauncherState};
+    use orbiters_core::mac_vr::{Link, PairState, Paired, Pairing, VrStatus};
+    orbiters_ui::widgets::watch_controls();
+    let mut h = where_signed_in(Vec::new());
+    h.snap.settings.launch.mac_vr = true;
+    h.snap.launcher.vr.offered = true;
+    let mut data = (*h.state.launcher_mut().data_for_tests()).clone();
+    data.invites.clear();
+    (data.vr.offered, data.vr.knows_wifi, data.game) = (true, true, Game::NotRunning);
+    h.state.launcher_mut().set_data(Arc::new(data.clone()));
+    h.settle();
+    click(&mut h, "Play in VR");
+    let says = |h: &mut Harness, data: &LauncherState, words: &str| {
+        h.state.launcher_mut().set_data(Arc::new(data.clone()));
+        h.settle();
+        let texts = h.texts();
+        assert!(texts.contains(words), "{words}: {texts}");
+    };
+    let asked = |h: &Harness| h.recorder.launcher.lock().unwrap().iter().map(|a| match a { Action::As { action, .. } => (**action).clone(), other => other.clone() }).collect::<Vec<_>>();
+    let mut status = VrStatus::default();
+    status.pack.installed = true;
+    (data.vr.looks, data.vr.status) = (data.vr.looks + 1, Some(status.clone()));
+    says(&mut h, &data, "Looking for your headset…");
+    (data.vr.invitation, data.vr.invitation_known) = (Some("https://www.meta.com/s/a".into()), true);
+    says(&mut h, &data, "the sound stays on this Mac");
+    click(&mut h, "Use Wi-Fi");
+    says(&mut h, &data, "Open the invitation");
+    assert!(h.texts().contains("The sound stays on this Mac"), "before the steps too");
+    click(&mut h, "It is installed");
+    says(&mut h, &data, "It shows six digits, which you type here.");
+    assert!(!asked(&h).contains(&Action::PairVr), "macOS' question waits for the press");
+    click(&mut h, "Pair the headset");
+    assert!(asked(&h).contains(&Action::PairVr));
+    data.vr.pairing = Some(Pairing { state: PairState::EnterCode, headset: Some("Quest Pro".into()), answers: 2 });
+    says(&mut h, &data, "Quest Pro shows six digits.");
+    assert!(!asked(&h).iter().any(|a| matches!(a, Action::PlayOn { .. })));
+    status.wifi.paired.push(Paired { id: "a".into(), name: "Quest Pro".into() });
+    (data.vr.looks, data.vr.status, data.vr.pairing) = (data.vr.looks + 1, Some(status.clone()), None);
+    says(&mut h, &data, "Starting VRChat…");
+    assert_eq!(asked(&h).iter().filter(|a| matches!(a, Action::PlayOn { mode: LaunchMode::Vr, .. })).count(), 1);
+
+    let mut h = where_signed_in(Vec::new());
+    (h.snap.settings.launch.mac_vr, h.snap.settings.launch.mac_vr_link, h.snap.launcher.vr.offered) = (true, Some(Link::Wifi), true);
+    status.wifi.paired.clear();
+    (data.vr.looks, data.vr.status, data.vr.invitation) = (1, Some(status), None);
+    h.state.launcher_mut().set_data(Arc::new(data.clone()));
+    h.settle();
+    click(&mut h, "Play in VR");
+    data.vr.looks = 2;
+    says(&mut h, &data, "cannot be set up over Wi-Fi right now");
+}
+
 /// Play in VR on a Mac, from the press to the picture in the headset: the guide is there before any answer, each step goes on when the engine sees it done, the start
 /// is made once and by itself, one that failed leads back to what lacks, and a VRChat on the desktop is closed first, with the pause after it waited for.
 #[cfg(target_os = "macos")]

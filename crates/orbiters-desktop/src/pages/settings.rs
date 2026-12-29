@@ -547,7 +547,7 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         mac_vr: {
             let vr = &snap.launcher.vr;
             let has = |f: fn(&orbiters_core::mac_vr::VrStatus) -> bool| vr.offered && vr.status.as_ref().is_some_and(f);
-            [vr.offered, has(|s| s.pack.installed || s.tools.installed), has(|s| s.app.as_ref().is_some_and(|app| app.installed)), vr.offers_wifi() && snap.settings.launch.mac_vr, vr.knows_wifi && has(|s| !s.wifi.paired.is_empty()), vr.offers_quality(&snap.settings.launch)]
+            [vr.offered, has(|s| s.pack.installed || s.tools.installed), has(|s| s.app.as_ref().is_some_and(|app| app.installed)), vr.offers_wifi() && snap.settings.launch.mac_vr, vr.knows_wifi && has(|s| !s.wifi.paired.is_empty()), vr.offers_quality(&snap.settings.launch), crate::pages::launcher::mac_vr::offers_lobby(vr, &snap.settings.launch)]
         },
     }
 }

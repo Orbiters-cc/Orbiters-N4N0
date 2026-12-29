@@ -6,13 +6,15 @@ use super::{Page, Scenario};
 use orbiters_core::launcher::{Game, GameProfile, LaunchMode};
 use orbiters_core::mac_vr::{Link, MacVr, Pack, PairState, Paired, Pairing, Quality, Stage, VrJob, VrRun, VrStatus, Wifi};
 
-const NAMES: [&str; 28] = [
+const NAMES: [&str; 31] = [
     "mac-b1268-wifi-choose", "mac-b1268-wifi-gone", "mac-b1268-wifi-parts", "mac-b1268-wifi-downloading", "mac-b1268-wifi-app", "mac-b1268-wifi-pair", "mac-b1268-wifi-pair-failed",
     "mac-b1268-wifi-waiting", "mac-b1268-wifi-waiting-long", "mac-b1268-wifi-network", "mac-b1268-wifi-code", "mac-b1268-wifi-wrong", "mac-b1268-wifi-paired", "mac-b1268-wifi-connecting",
     "mac-b1268-wifi-open", "mac-b1268-wifi-allow", "mac-b1268-wifi-connected", "mac-b1268-wifi-drawing", "mac-b1268-wifi-lost", "mac-b1268-wifi-failed", "mac-b1268-wifi-cable",
     "mac-b1268-run-open", "mac-b1268-run-lost", "mac-b1268-settings", "mac-b1268-settings-cable",
     // The headset's picture, in Settings and in Home's launch options.
     "mac-b1268-settings-smooth", "mac-b1268-settings-sharp", "mac-b1268-options-picture",
+    // The headset without a game: off, on, and why it ended.
+    "mac-b1268-settings-home-off", "mac-b1268-settings-home-on", "mac-b1268-settings-home-failed",
 ];
 
 fn part(name: &str) -> &str {
@@ -59,6 +61,8 @@ fn vr(part: &str) -> MacVr {
         pair_failed: (part == "wifi-pair-failed").then(|| orbiters_i18n::tr("No headset was found.").into()),
         run,
         run_link: Link::Wifi,
+        knows_panel: part.starts_with("settings-home"),
+        lobby_failed: (part == "settings-home-failed").then(|| crate::controller::engine_words("vr_busy")),
         waits: matches!(part, "wifi-connecting" | "wifi-open" | "wifi-allow" | "run-open"),
         ..Default::default()
     }
@@ -80,6 +84,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             "settings-sharp" => Quality::Sharp,
             _ => Quality::Balanced,
         };
+        snapshot.settings.launch.mac_vr_lobby = matches!(part, "settings-home-on" | "settings-home-failed");
         snapshot.settings.launch.mac_vr_link = match part {
             "wifi-choose" => None,
             "wifi-cable" | "settings-cable" => Some(Link::Cable),
@@ -115,6 +120,6 @@ pub(super) fn stage(app: &mut crate::app::App, name: &str, f: u32, now: f64) {
         app.home_mut().launcher_mut().stand_in_options(None);
     }
     if part(name).starts_with("settings") {
-        app.open_settings("vrchat.mac-vr-link", now);
+        app.open_settings(if part(name).starts_with("settings-home") { "vrchat.mac-vr-lobby" } else { "vrchat.mac-vr-link" }, now);
     }
 }

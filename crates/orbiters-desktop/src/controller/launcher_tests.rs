@@ -2149,6 +2149,15 @@ case "$1 $2" in
 "vr status")
     is() { [ -e "$root/$1" ] && echo true || echo false; }
     echo "{\"event\":\"vr_status\",\"pack\":{\"installed\":$(is vr-parts),\"update\":$(is vr-old),\"bytes\":60000000},\"tools\":{\"installed\":$(is vr-parts)},\"headset\":{\"state\":\"ready\",\"model\":\"Quest Pro\"},\"app\":{\"installed\":$(is vr-app)},\"links\":[\"cable\",\"wifi\"],\"wifi\":{\"paired\":[$(cat "$root/vr-paired" 2>/dev/null)]},\"running\":false}" ;;
+"vr lobby")
+    if [ -e "$root/lobby-fails" ]; then echo '{"event":"error","code":"vr_busy","message":"m"}'; exit 1; fi
+    trap 'echo "{\"event\":\"vr\",\"state\":\"ended\"}"; touch "$root/lobby-ended"; exit 0' TERM
+    echo '{"event":"vr","state":"starting"}'; echo '{"event":"vr","state":"open_the_app"}'
+    while [ ! -e "$root/lobby-headset" ]; do sleep 0.02; done
+    echo '{"event":"vr","state":"connected"}'
+    while [ -e "$root/lobby-headset" ]; do sleep 0.02; done
+    echo '{"event":"vr","state":"lost"}'
+    while :; do sleep 0.02; done ;;
 "vr install")
     echo '{"event":"progress","phase":"vr","done":30,"total":60}'
     while [ -e "$root/pause-vr" ]; do sleep 0.02; done
@@ -2226,6 +2235,7 @@ esac
         vr_link: Default::default(),
         vr_quality: Default::default(),
         vr_stops: Default::default(),
+        lobby: Arc::new(crate::controller::headset_lobby::Lobby::beside(&root.join("tools"))),
     }
 }
 
@@ -2454,6 +2464,115 @@ fn the_picture_chosen_goes_with_a_start_in_the_headset() {
     assert!(line.contains(" --vr --vr-quality sharp -- "), "{line}");
     let line = start(LaunchMode::Desktop);
     assert!(!line.contains("--vr"), "{line}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The headset without a game opens a port of this Mac: it is there only by the person's own switch, on an engine that does it, for a paired headset; and it goes with the
+/// switch, before what it runs on is changed, and as N4N0 quits. Play in VR goes to the one that runs, and one that fails is not asked again and again.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_headset_without_a_game_is_there_only_by_the_person_s_switch() {
+    use orbiters_core::mac_vr::{Link, Lobby, Quality};
+    let (root, machine, c) = with_a_headset("vr-lobby", true);
+    let put = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    let engine = |features: &str| {
+        put("options", &format!(r#","play_options":["--no-saved-arguments","--vr","--vr-link","--vr-quality"],"vr_features":[{features}]"#));
+        *machine.host_options.lock().unwrap() = None;
+        c.launcher_game(machine.as_ref());
+    };
+    let made = || std::fs::read_to_string(root.join("asked")).unwrap().lines().filter(|l| l.starts_with("vr lobby")).count();
+    let lobby = || c.view().launcher.vr.lobby;
+    let switch = |on: bool| drop(c.update(|s| s.settings.launch.mac_vr_lobby = on));
+    // Looked at over and over, as the service does.
+    let comes = |done: &dyn Fn() -> bool| eventually(|| { c.keep_headset_lobby(); done() });
+    let never = || {
+        for _ in 0..20 {
+            assert_eq!(c.keep_headset_lobby(), (false, None));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!((made(), machine.lobby.runs()), (0, false));
+    };
+    put("vr-parts", "");
+    c.update(|s| s.settings.launch.mac_vr_link = Some(Link::Wifi));
+    // Everything but the switch; the switch without an engine that does it; and both without a headset that is paired.
+    put("vr-paired", r#"{"id":"h1","name":"Quest Pro"}"#);
+    engine(r#""words","panel""#);
+    c.launcher_look_vr();
+    eventually(|| c.view().launcher.vr.status.as_ref().is_some_and(|s| !s.wifi.paired.is_empty()));
+    assert!(c.view().launcher.vr.knows_panel);
+    never();
+    switch(true);
+    engine(r#""words""#);
+    never();
+    engine(r#""words","panel""#);
+    c.update(|s| s.settings.launch.mac_vr_link = Some(Link::Cable));
+    never();
+    c.update(|s| {
+        s.settings.launch.mac_vr_link = Some(Link::Wifi);
+        s.launcher.vr.status.as_mut().unwrap().wifi.paired.clear();
+    });
+    never();
+
+    // All of it: one, with the words and a panel nobody else reads; a headset comes and goes.
+    c.launcher_look_vr();
+    comes(&|| lobby() == Some(Lobby::Waiting));
+    let file = root.join("headset/panel");
+    let line = std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with("vr lobby")).unwrap().to_owned();
+    assert_eq!(line, format!("vr lobby --panel {} --link wifi --words {} --quality balanced", file.display(), root.join("headset-words.json").display()));
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+    put("lobby-headset", "");
+    comes(&|| lobby() == Some(Lobby::Connected));
+    assert_eq!(c.keep_headset_lobby(), (true, Some(file.clone())));
+
+    // Play in VR goes to it, with its picture and not one chosen meanwhile: the same one is there before, during and after the game.
+    c.update(|s| s.settings.launch.mac_vr_quality = Quality::Sharp);
+    c.launcher_game(machine.as_ref());
+    assert!(matches!(c.launcher_play(Errand::plain(LaunchMode::Vr, Some(0))), Notice::Sent { .. }));
+    comes(&|| machine.play.newest().is_some_and(|l| l.running));
+    c.launcher_game(machine.as_ref());
+    c.keep_headset_lobby();
+    assert!(std::fs::read_to_string(root.join("asked")).unwrap().contains(" --vr --vr-link wifi --vr-quality balanced "));
+    put("stop-5e551011-0000-4000-8000-000000000001", "");
+    comes(&|| machine.play.attached().is_none());
+    assert_eq!((made(), lobby(), root.join("lobby-ended").exists()), (1, Some(Lobby::Connected), false));
+    // After the game the other picture is there, in a lobby made with it.
+    c.launcher_game(machine.as_ref());
+    comes(&|| made() == 2 && lobby() == Some(Lobby::Connected));
+    assert!(std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with("vr lobby")).unwrap().ends_with(" --quality sharp"));
+    std::fs::remove_file(root.join("lobby-ended")).unwrap();
+
+    // Held: it has ended once `hold` is back, and none comes until that is let go.
+    let held = machine.lobby.hold();
+    assert!(root.join("lobby-ended").exists() && !machine.lobby.runs());
+    c.keep_headset_lobby();
+    assert_eq!(made(), 2);
+    drop(held);
+    comes(&|| lobby() == Some(Lobby::Connected));
+    assert_eq!(made(), 3);
+    switch(false);
+    comes(&|| lobby().is_none());
+    assert!(!machine.lobby.runs() && !file.exists());
+
+    // One that ends by itself: said, and left alone for a while; not said any more once the switch is off.
+    put("lobby-fails", "");
+    switch(true);
+    comes(&|| c.view().launcher.vr.lobby_failed.is_some());
+    for _ in 0..50 {
+        c.keep_headset_lobby();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(made(), 4);
+    switch(false);
+    comes(&|| c.view().launcher.vr.lobby_failed.is_none());
+    std::fs::remove_file(root.join("lobby-fails")).unwrap();
+
+    // N4N0 quits: it ends, and none comes after it.
+    switch(true);
+    comes(&|| lobby() == Some(Lobby::Connected));
+    c.launcher_end_lobby();
+    comes(&|| !machine.lobby.runs() && lobby().is_none());
+    assert_eq!(made(), 5);
+    drop(c);
     let _ = std::fs::remove_dir_all(&root);
 }
 

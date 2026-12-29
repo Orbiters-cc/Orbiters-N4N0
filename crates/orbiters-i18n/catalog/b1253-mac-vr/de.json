@@ -110,5 +110,9 @@
   "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR Headset Quest Mac Bild Qualität Auflösung flüssig ausgewogen scharf",
   "Looking for a newer engine…": "Suche nach einer neueren Engine …",
   "New engine ready: {version}": "Neue Engine bereit: {version}",
-  "Engine {version} ready": "Engine {version} bereit"
+  "Engine {version} ready": "Engine {version} bereit",
+  "Home in the headset without VRChat": "Startseite im Headset ohne VRChat",
+  "Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets.": "Öffne Orbiters VR in deinem Headset, während N4N0 läuft: Dort ist die Startseite, und „In VR spielen“ startet VRChat von dort. Solange das an ist, hält dieser Mac einen Netzwerkport (UDP 9950) für gekoppelte Headsets offen.",
+  "VR headset Quest Mac Home menu start network port": "VR Headset Quest Mac Startseite Menü starten Netzwerkport",
+  "Opened on your Mac's screen": "Auf dem Bildschirm deines Macs geöffnet"
 }

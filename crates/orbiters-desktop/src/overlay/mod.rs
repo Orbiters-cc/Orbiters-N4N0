@@ -41,6 +41,9 @@ pub mod list_scroll;
 pub mod offer_card;
 pub mod orbit;
 pub mod tab;
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod headset;
 pub mod translate;
 pub(crate) mod calcheck_guide;
 pub(crate) mod camera_shift;
@@ -1738,21 +1741,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // Home scrolls: the laser's thumbstick or touchpad is its wheel.
     let _ = overlay.set_flag(main, vr::overlay_flag::SEND_VR_SMOOTH_SCROLL_EVENTS, true);
 
-    /// Lazily allocated dashboard tab rendering surface (egui context + CPU Software framebuffer), created only
-    /// when the user opens the Orbiters dashboard tab and dropped after `TAB_EVICT_AFTER` hidden.
-    struct TabSurface {
-        ctx: egui::Context,
-        repaint: Arc<tab::Repaint>,
-        painter: Software,
-    }
-    impl TabSurface {
-        fn new() -> Self {
-            let ctx = egui::Context::default();
-            orbiters_ui::install(&ctx);
-            let repaint = tab::Repaint::of(&ctx);
-            Self { ctx, repaint, painter: painter() }
-        }
-    }
+    // The tab's surface: made when the person opens the tab, dropped after `TAB_EVICT_AFTER` hidden.
+    use tab::Surface as TabSurface;
     const TAB_EVICT_AFTER: Duration = Duration::from_secs(20);
     let mut tab_surface: Option<TabSurface> = None;
     let mut tab_hidden_since: Option<Instant> = None;
@@ -2516,15 +2506,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             last_frame = Some(Instant::now());
             let s = tab_surface.get_or_insert_with(TabSurface::new);
             orbiters_ui::anim::set_live(&s.ctx, !snap.settings.reduce_motion);
-            let mut input = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), tab::SIZE)),
-                time: Some(started.elapsed().as_secs_f64()),
-                events: std::mem::take(&mut events),
-                ..Default::default()
-            };
-            input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(tab::PPP), focused: Some(true), ..Default::default() });
-            orbiters_ui::follow(&s.ctx);
-            let mut full = s.ctx.run_ui(input, |ui| t.tab.show(ui, &snap, &backend));
+            let mut full = s.run(&mut t.tab, &snap, &backend, std::mem::take(&mut events), started.elapsed().as_secs_f64());
             if std::mem::take(&mut remind_on_tab) {
                 if let Some(unavailable) = bindings.warning {
                     use crate::controller::{Notice, NoticeKind};
@@ -2544,16 +2526,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 Some(tab::KeyboardCall::Hide) => overlay.hide_keyboard(),
                 None => {}
             }
-            s.painter.set_textures(&mut full.textures_delta);
-            let primitives = s.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
             // Only what changed is painted, and only that part sent; a frame like the last one costs no upload.
-            s.painter.paint(&primitives, full.pixels_per_point, orbiters_ui::theme::ink_950());
+            s.paint(&mut full);
             let damage = s.painter.damage();
             tab_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(&overlay, main, s.painter.pixels(), WIDTH, HEIGHT, r));
-            s.painter.free_textures(&mut full.textures_delta);
-            // egui says when the next frame is due (animations, springs; `Duration::MAX`: nothing to repaint); the background's
-            // picture being made brings one when it is there.
-            let delay = full.viewport_output.get(&ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(Duration::MAX);
+            // The next frame is due when egui says; the background's picture being made brings one when it is there.
+            let delay = TabSurface::delay(&full);
             next_frame = if delay < Duration::from_secs(3600) {
                 Some(Instant::now() + delay.max(min_frame))
             } else if t.tab.backdrop_coming() {

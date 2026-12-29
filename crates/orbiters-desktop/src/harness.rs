@@ -22,7 +22,7 @@ pub const REAL_DATA: &str = "--real-data";
 
 /// Production subprocesses/control commands, not developer harnesses. They must retain normal installed behavior.
 const RUNTIME: &[&str] = &[
-    "--window", "--overlay", "--orbit-desktop", "--prepare-upload", "--keep-projects", "--pack-avatar", "--apply-update",
+    "--window", "--overlay", "--orbit-desktop", "--headset-panel", "--prepare-upload", "--keep-projects", "--pack-avatar", "--apply-update",
     "--quit", "--show", "--hidden",
     // The window's background painted for the menus beside VRChat (ground_helper).
     "--paint-ground",

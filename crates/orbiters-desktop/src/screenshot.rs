@@ -122,6 +122,8 @@ mod mac_b1221_ui2;
 mod mac_b1222;
 mod mac_b1253_vr;
 mod mac_b1268_vr_wifi;
+#[cfg(target_os = "macos")]
+mod mac_headset_panel;
 mod b1227_guide;
 mod b1218_link;
 mod capture_3d_window;
@@ -3827,6 +3829,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // The SteamVR dashboard's tab, the window's Home: its scenes beside the window's (batch 1130 P).
     if let (Some("dashboard"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         return dashboard::shots(gpu, &out, &scenarios, scale);
+    }
+    // Home as the headset of a Mac gets it, through the panel's own file.
+    #[cfg(target_os = "macos")]
+    if only.as_deref() == Some("mac-headset") {
+        return mac_headset_panel::shots(&out, &scenarios);
     }
     if let (Some("b1237-morphs"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         let list = scenarios.iter().find(|s| s.name == "b1237-automation-list").context("the list's scene")?.snapshot.clone();

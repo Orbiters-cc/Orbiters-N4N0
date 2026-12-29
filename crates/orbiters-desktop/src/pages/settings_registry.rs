@@ -171,6 +171,8 @@ pub enum Gate {
     MacVrPaired,
     /// The same, whose picture is a choice.
     MacVrQuality,
+    /// The same, whose engine shows Home there without a game.
+    MacVrLobby,
     Windows,
     /// The add-on, for an account the server offers it to (on a Mac too).
     Bridge,
@@ -217,7 +219,7 @@ pub struct Open {
     pub other_tools: [bool; 4],
     pub tool_backup: bool,
     /// VR on a Mac: offered, its parts are there, its app is on the headset plugged in, Wi-Fi is a choice, a headset is paired.
-    pub mac_vr: [bool; 6],
+    pub mac_vr: [bool; 7],
 }
 
 impl Open {
@@ -253,6 +255,7 @@ impl Open {
             Gate::MacVrLink => self.mac_vr[3],
             Gate::MacVrPaired => self.mac_vr[4],
             Gate::MacVrQuality => self.mac_vr[5],
+            Gate::MacVrLobby => self.mac_vr[6],
             Gate::Windows => cfg!(windows),
             Gate::Bridge => self.bridge,
             Gate::BridgeAbsent => self.bridge_absent,
@@ -267,7 +270,7 @@ impl Open {
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { mac_vr: [cfg!(target_os = "macos"); 6], video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
+    pub const ALL: Open = Open { mac_vr: [cfg!(target_os = "macos"); 7], video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 }
 
 /// One setting.
@@ -715,6 +718,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vrchat.mac-vr", Vrchat, mark("Play VRChat"), mark("VR on this Mac (experimental)"), mark("Play VRChat in a Meta Quest over a USB cable, from a second Play button on Home. It is early and can be slow, and VRChat supports neither Macs nor VR this way."), mark("VR headset Quest Mac play cable experimental")).gate(Gate::MacVr).controls(&["launch-mac-vr"]),
     e("vrchat.mac-vr-link", Vrchat, mark("Play VRChat"), mark("Connection to the headset"), mark("Wi-Fi needs no cable and no Developer Mode. A USB cable gives a steadier picture. Applies at the next start."), mark("VR headset Quest Mac Wi-Fi wireless USB cable")).gate(Gate::MacVrLink).controls(&["launch-mac-vr-link"]),
     e("vrchat.mac-vr-quality", Vrchat, mark("Play VRChat"), mark("Picture in the headset"), mark("For most worlds. Applies at the next start."), mark("VR headset Quest Mac picture quality resolution smooth balanced sharp")).gate(Gate::MacVrQuality).controls(&["launch-mac-vr-quality"]),
+    e("vrchat.mac-vr-lobby", Vrchat, mark("Play VRChat"), mark("Home in the headset without VRChat"), mark("Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets."), mark("VR headset Quest Mac Home menu start network port")).gate(Gate::MacVrLobby).controls(&["launch-mac-vr-lobby"]),
     e("vrchat.mac-vr-paired", Vrchat, mark("Play VRChat"), mark("Paired headset"), mark("Forgotten here, a headset cannot connect to this Mac over Wi-Fi any more."), mark("VR headset Quest Mac Wi-Fi pair forget")).gate(Gate::MacVrPaired).controls(&["launch-mac-vr-forget"]),
     e("vrchat.mac-vr-remove", Vrchat, mark("Play VRChat"), mark("VR parts on this Mac"), mark("Deletes what was downloaded for the headset from this Mac. VRChat and its settings stay."), mark("VR headset remove uninstall delete Mac")).gate(Gate::MacVrRemove).controls(&["launch-mac-vr-remove"]),
     e("vrchat.mac-vr-remove-app", Vrchat, mark("Play VRChat"), mark("Streaming app on the headset"), mark("Removes OXRSys from the headset that is plugged in."), mark("VR headset Quest remove uninstall app OXRSys")).gate(Gate::MacVrRemoveApp).controls(&["launch-mac-vr-remove-app"]),

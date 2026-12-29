@@ -122,7 +122,7 @@ pub struct Event {
 pub fn surface(role: Role) -> &'static str {
     match role {
         Role::Window => "app",
-        Role::Overlay => "vr",
+        Role::Overlay | Role::Headset => "vr",
         Role::Orbit => "vrchat-desktop",
     }
 }

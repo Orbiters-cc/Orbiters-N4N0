@@ -59,6 +59,8 @@ pub mod mac_ports;
 pub mod mac_process;
 pub mod mac_sight;
 pub mod mac_vr;
+#[cfg(unix)]
+pub mod headset_panel;
 pub mod mac_windows;
 
 pub mod maps;

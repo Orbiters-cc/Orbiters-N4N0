@@ -5523,6 +5523,7 @@ dependencies = [
  "log",
  "mdns-sd",
  "memchr",
+ "memmap2",
  "native-tls",
  "orbiters-booster",
  "orbiters-contracts",

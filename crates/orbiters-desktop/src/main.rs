@@ -329,6 +329,8 @@ pub fn main() -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         Some("--orbit-desktop") => overlay::orbit::desktop_mac::run(&args[1..]),
         #[cfg(target_os = "macos")]
+        Some(overlay::headset::ARGUMENT) => overlay::headset::run(&args[1..]),
+        #[cfg(target_os = "macos")]
         Some("--orbit-lab") => overlay::orbit::desktop_mac::lab::run(&args[1..]),
         #[cfg(windows)]
         Some("--orbit-bench") => overlay::orbit::desktop::bench(&args[1..]),

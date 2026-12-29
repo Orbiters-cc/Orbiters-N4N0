@@ -460,6 +460,8 @@ pub mod dismissals;
 pub mod launcher;
 mod obelisk_cli;
 mod headset_words;
+#[cfg(unix)]
+mod headset_lobby;
 mod identity;
 mod incident;
 mod picture;
@@ -1124,6 +1126,7 @@ impl Controller {
         crate::quit_times::step("the capture"); // i18n: not shown (the log)
         self.quitting.store(true, Ordering::Relaxed);
         downloads::stop_all();
+        self.launcher_end_lobby();
         // Stopped by us, as for a capture: left to end by itself, it was ended with the last processes and reported twice as
         // a failure (production 12-18 and 12-19). How far it got is kept.
         crate::upload_prep::pause();

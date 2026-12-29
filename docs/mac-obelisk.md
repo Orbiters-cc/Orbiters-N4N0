@@ -84,6 +84,16 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   (`PairCode`, `Paired`). Every test runs with `OBELISK_VR_LINK=loopback` and a stand-in engine. Pictures: `--only mac-b1268`.
   **The headset's picture** (`LaunchSettings::mac_vr_quality`; obelisk-cli 0.1.20 or later, whose `play_options` name `--vr-quality`) is chosen in Settings and in Home's launch options, and
   goes with every start in VR. An older engine: no choice shows and nothing is said to it.
+  **What the headset says before the game's picture** (the engine's `docs/PANEL.md`; only what its `status` names in `vr_features`): with `words`, each start writes
+  `headset-words.json` beside the tools (`controller/headset_words.rs`: the person's language, N4N0's own reasons for the codes it knows) and passes `--vr-words`.
+  **Home in the headset without VRChat** (`panel`; `LaunchSettings::mac_vr_lobby`, off by default, offered once a headset is paired over Wi-Fi): the service keeps
+  `obelisk-cli vr lobby --panel <file>` (`controller/headset_lobby.rs`), which opens a UDP port for paired headsets. Nothing else may start it: `MacVr::wants_lobby` is the only
+  yes. It ends with the switch, as N4N0 quits, and before the engine, its parts or the pairing change (`Lobby::hold`); one that fails is made again after 5, 20, 60, then 300 s.
+  While a headset is there a process of its own (`overlay/headset.rs`, `--headset-panel`) draws the page of SteamVR's dashboard tab (`overlay/tab.rs`) into the panel's file
+  (`orbiters_core::headset_panel`, the other side's `common/vr_panel.h`) and turns the hands into egui's pointer. It hides for as long as the game has the headset. Play in VR, there or
+  in the window, is the same `steam play --vr`: the engine sends it to the lobby that runs, with that lobby's picture quality
+  (another chosen meanwhile makes the lobby anew once no game is in it). Fields cannot be typed into there. Tests and pictures use `headset_panel::stand_in`,
+  never a real lobby. Pictures: `--only mac-headset` (what the headset gets) and `mac-b1268-settings-home-*`.
 - **A game starts on one complete released set of engine files or not at all, and they never change under it** (obelisk-cli
   0.1.11, its `docs/CLI.md`, Keyboard layout): the exact digests of every file (the manifest's `generations`) proven on every path
   that lets a launch go on, and every other file a start needs looked at (there, a file, its size, can be run). One lock for the

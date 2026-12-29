@@ -110,5 +110,9 @@
   "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR шлем Quest Mac изображение качество разрешение плавное сбалансированное чёткое",
   "Looking for a newer engine…": "Поиск более нового движка…",
   "New engine ready: {version}": "Новый движок готов: {version}",
-  "Engine {version} ready": "Движок {version} готов"
+  "Engine {version} ready": "Движок {version} готов",
+  "Home in the headset without VRChat": "Главная в шлеме без VRChat",
+  "Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets.": "Открой Orbiters VR в шлеме, пока работает N4N0: там будет Главная, и кнопка «Играть в VR» запустит VRChat прямо оттуда. Пока это включено, этот Mac держит открытым сетевой порт (UDP 9950) для сопряжённых шлемов.",
+  "VR headset Quest Mac Home menu start network port": "VR шлем Quest Mac Главная меню запуск сетевой порт",
+  "Opened on your Mac's screen": "Открыто на экране Mac"
 }

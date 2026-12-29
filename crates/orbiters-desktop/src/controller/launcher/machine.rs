@@ -89,6 +89,9 @@ pub struct MacMachine {
     pub(super) vr_link: Mutex<Link>,
     pub(super) vr_quality: Mutex<orbiters_core::mac_vr::Quality>,
     pub(super) vr_stops: Mutex<(u64, Option<orbiters_core::mac_vr::VrStop>)>,
+    /// The headset without a game.
+    #[cfg(unix)]
+    pub(super) lobby: Arc<super::super::headset_lobby::Lobby>,
 }
 
 /// What the program can do in a headset, now or once its engine is repaired.
@@ -97,6 +100,8 @@ pub struct VrOffered {
     pub(super) plays: bool,
     pub(super) wifi: bool,
     pub(super) quality: bool,
+    /// Home there without a game.
+    pub(super) panel: bool,
 }
 
 #[derive(Clone)]
@@ -113,6 +118,13 @@ pub struct EngineStatus {
     /// What it shows in the headset besides the game, by its own names.
     pub(super) vr_features: Vec<String>,
     pub(super) repair: orbiters_core::obelisk::EngineRepair,
+}
+
+impl EngineStatus {
+    /// Whether it shows `feature` in the headset, by its own name for it.
+    pub(super) fn shows(&self, feature: &str) -> bool {
+        self.vr_features.iter().any(|known| known == feature)
+    }
 }
 
 /// One of Home's own starts.
@@ -169,6 +181,8 @@ impl MacMachine {
             vr_link: Mutex::default(),
             vr_quality: Mutex::default(),
             vr_stops: Mutex::default(),
+            #[cfg(unix)]
+            lobby: Arc::new(super::super::headset_lobby::Lobby::beside(&orbiters_core::obelisk::tools(&orbiters_core::paths::config_dir()))),
         }
     }
 }
@@ -198,6 +212,8 @@ impl MacMachine {
             vr_link: Mutex::default(),
             vr_quality: Mutex::default(),
             vr_stops: Mutex::default(),
+            #[cfg(unix)]
+            lobby: Arc::new(super::super::headset_lobby::Lobby::beside(&root.join("tools"))),
         }
     }
 }
@@ -250,6 +266,11 @@ impl MacMachine {
         let drop_old = mine.len().saturating_sub(HOME_LAUNCHES);
         mine.drain(..drop_old);
         Ok(())
+    }
+
+    /// The headset's words as they are now: their file.
+    pub(super) fn write_words(&self, link: Link) -> Option<String> {
+        super::super::headset_words::write(&self.tools.with_file_name("headset-words.json"), link) // i18n: not shown (a file)
     }
 
     /// Where the programs are kept.
@@ -396,8 +417,10 @@ impl MacMachine {
             Some(status) => status,
             None => self.prepare_engine(&program, &|_| {}, &AtomicBool::new(false)).map_err(super::super::obelisk_cli::Refused::Failed)?,
         };
+        #[cfg(unix)]
+        let _held;
         let words;
-        let mut options: Vec<&str> = if self.mouse_and_camera.load(Ordering::Relaxed) { status.options } else { Vec::new() };
+        let mut options: Vec<&str> = if self.mouse_and_camera.load(Ordering::Relaxed) { status.options.clone() } else { Vec::new() };
         if let Some(link) = vr {
             if !status.vr {
                 return Err(super::super::obelisk_cli::Refused::Failed(tr("What runs VRChat on this Mac cannot start it in a headset yet.").into()));
@@ -405,13 +428,24 @@ impl MacMachine {
             if link == Link::Wifi && !status.vr_link {
                 return Err(super::super::obelisk_cli::Refused::Failed(tr("What runs VRChat on this Mac cannot reach a headset over Wi-Fi yet.").into()));
             }
+            #[cfg(unix)]
+            let (lobbys, held) = self.lobby.before_start(link);
+            #[cfg(unix)]
+            {
+                _held = held;
+            }
             options.extend(link.options());
             if status.vr_quality {
-                options.extend([orbiters_core::mac_vr::VR_QUALITY, self.vr_quality.locked().word()]);
+                // (The lobby's own while one runs, which is where this start goes: another would be refused.)
+                #[cfg(unix)]
+                let quality = lobbys.unwrap_or(*self.vr_quality.locked());
+                #[cfg(not(unix))]
+                let quality = *self.vr_quality.locked();
+                options.extend([orbiters_core::mac_vr::VR_QUALITY, quality.word()]);
             }
             // (An engine that takes none of ours says its own.)
-            if status.vr_features.iter().any(|feature| feature == orbiters_core::mac_vr::WORDS) {
-                words = super::super::headset_words::write(&self.tools.with_file_name("headset-words.json"), link); // i18n: not shown (a file)
+            if status.shows(orbiters_core::mac_vr::WORDS) {
+                words = self.write_words(link);
                 options.extend(words.as_deref().into_iter().flat_map(|file| [orbiters_core::mac_vr::VR_WORDS, file]));
             }
         }
@@ -466,6 +500,9 @@ impl MacMachine {
         if self.repairing.swap(true, Ordering::AcqRel) {
             return Err(tr("It is being repaired already.").into());
         }
+        // (Its files are replaced only while nothing runs on them.)
+        #[cfg(unix)]
+        let _held = self.lobby.hold();
         if let Some(problem) = problem {
             self.play.needs_repair(problem);
             progress(Some(None));
@@ -514,7 +551,7 @@ const STATUS_LIMIT: Duration = Duration::from_secs(5);
 const STATUS_TO_START: Duration = Duration::from_secs(30);
 
 /// A code of the engine for the log: those it is known to say, never a text of its own.
-fn code_word(code: &str) -> &'static str {
+pub(in crate::controller) fn code_word(code: &str) -> &'static str {
     // i18n: not shown (a program's codes)
     const KNOWN: [&str; 22] = [
         "vr_not_installed", "vr_update_needed", "no_headset", "headset_offline", "unauthorized", "several_headsets", "unsupported_headset", "headset_app_missing", "vr_busy",
@@ -559,6 +596,7 @@ impl MacMachine {
         Some(VrOffered {
             plays: status.vr || repaired(orbiters_core::mac_vr::VR),
             wifi: status.vr_link || repaired(orbiters_core::mac_vr::VR_LINK),
+            panel: status.shows(orbiters_core::mac_vr::PANEL),
             quality: status.vr_quality || repaired(orbiters_core::mac_vr::VR_QUALITY),
         })
     }

@@ -105,7 +105,7 @@ const ORIGIN_ID: &str = "launcher-options";
 /// options of its own. Opens the dialog.
 pub(super) fn button(ui: &mut Ui, cx: &Cx, state: &mut State, left: f32, y: f32) {
     let profile = chosen(state);
-    let changed = cx.snap.settings.launch.chosen(profile).changed();
+    let changed = !cfg!(target_os = "macos") && cx.snap.settings.launch.chosen(profile).changed();
     let b = widgets::Button::new(tr_ctx("launch", "Options")).icon(icons::SLIDERS_HORIZONTAL).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt(ORIGIN_ID);
     let w = b.desired_width(ui);
     let at = Rect::from_min_size(pos2(left, y - 16.0), vec2(w, 32.0));
@@ -172,7 +172,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let subtitle = tr("How Play starts VRChat on the profile chosen. Applies at its next start.");
     let response = Dialog::new(did, open.origin, tr("Launch options")).glyph(icons::SLIDERS_HORIZONTAL).subtitle(subtitle).width(720.0).footer(true).show(&ctx, |ui, part| match part {
         Part::Body => {
-            if offered.len() > 1 {
+            if offered.len() > 1 && !cfg!(target_os = "macos") {
                 profiles(ui, &offered, &mut profile);
             }
             if cx.snap.launcher.vr.offers_quality(saved) {
@@ -182,6 +182,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     open.quality = Some(quality);
                 }
             }
+            // (The rest is said to Steam, and a Mac's VRChat is not started by it.)
+            if cfg!(target_os = "macos") {
+                return;
+            }
             let draft = open.drafts.entry(profile).or_insert_with(|| Draft::of(saved.chosen(profile)));
             body(ui, saved, profile, draft);
             draft.read();
@@ -190,7 +194,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             preview(ui, &with, profile, draft.said());
         }
         Part::Footer => {
-            let any_problem = open.drafts.values().any(|d| d.said().is_some());
+            let any_problem = !cfg!(target_os = "macos") && open.drafts.values().any(|d| d.said().is_some());
             let mut b = widgets::Button::new(tr("Save")).variant(widgets::Variant::Primary).enabled(!any_problem).id_salt("launch-options-save");
             if any_problem {
                 b = b.hint(tr("Correct what is marked in red first"));
@@ -202,7 +206,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 cancel = true;
             }
             // Why Save waits, in sight whatever the body is scrolled to: this profile's first, else another's.
-            let said = open.drafts.get(&profile).and_then(Draft::said).or_else(|| open.drafts.values().find_map(Draft::said));
+            let said = open.drafts.get(&profile).and_then(Draft::said).or_else(|| open.drafts.values().find_map(Draft::said)).filter(|_| any_problem);
             match said {
                 Some(said) => {
                     ui.add_space(12.0);
@@ -224,7 +228,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let Some(open) = state.options.as_mut() else { return };
     if save {
         let mut new = cx.snap.settings.clone();
-        for (p, d) in &open.drafts {
+        for (p, d) in open.drafts.iter().filter(|_| !cfg!(target_os = "macos")) {
             new.launch.choose(*p, d.options.clone());
         }
         new.launch.mac_vr_quality = open.quality.unwrap_or(new.launch.mac_vr_quality);

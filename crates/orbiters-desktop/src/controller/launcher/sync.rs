@@ -514,7 +514,7 @@ impl Controller {
         // Not said yet: the switch is only there on a Mac whose engine did say it.
         let vr_can = mac.map_or(VrOffered::default(), |mac| running.is_empty().then(|| mac.vr_offered()).flatten().unwrap_or_else(|| {
             let vr = &view.launcher.vr;
-            VrOffered { plays: vr.offered || view.settings.launch.mac_vr, wifi: vr.knows_wifi, quality: vr.knows_quality }
+            VrOffered { plays: vr.offered || view.settings.launch.mac_vr, wifi: vr.knows_wifi, quality: vr.knows_quality, panel: vr.knows_panel }
         }));
         let repairing = self.launcher.locked().repairing;
         let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
@@ -617,7 +617,7 @@ impl Controller {
             m.desktop_game = desktop_game;
             m.camera = camera;
             m.home_features = home_features;
-            (m.vr.offered, m.vr.knows_wifi, m.vr.knows_quality) = (vr_can.plays, vr_can.wifi, vr_can.quality);
+            (m.vr.offered, m.vr.knows_wifi, m.vr.knows_quality, m.vr.knows_panel) = (vr_can.plays, vr_can.wifi, vr_can.quality, vr_can.panel);
             (m.vr.refused, m.vr.stopped) = vr_stops;
             m.vr.run_link = vr_run.as_ref().map(|launch| launch.vr_link).unwrap_or_default();
             m.vr.run = vr_run.and_then(|launch| launch.vr_run);

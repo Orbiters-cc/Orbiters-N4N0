@@ -10,6 +10,11 @@
 //! a moment. Messages with a cause of their own keep arriving; a circle falls silent, and starts anew when the value goes at last. Three times in a row, and
 //! the route is stopped ([`Engine::circled`]). A value that changes is not what was just sent, so it is not tried; one that changes during a
 //! try goes at once.
+//!
+//! **Routes that are never stopped** ([`Route::stops_itself`]): one the person keeps on, and one that takes what the avatar says. A program
+//! that writes back to VRChat what it was told does so without us too, and VRChat's frames are the pace of it. Nothing of theirs is tried.
+//! What repeats what was just sent, [`ECHOES`] times in a row and still the same value, goes only every [`REPEATS`] from then on: a circle
+//! that turns as fast as two programs answer costs next to nothing, and a value that changes goes at once.
 
 use super::{lights, midi, wire, As, Change, From, Glob, How, Place, Route, To};
 use orbiters_core::osc::PARAMETERS_PREFIX;
@@ -38,6 +43,8 @@ const ECHO: u64 = 1_000;
 /// So many in a row are tried; more of them when they are not all one value, which is then late by the time of the try.
 const ECHOES: u32 = 30;
 const ECHOES_THAT_CHANGE: u32 = 150;
+/// In a route that is never stopped, what repeats itself so goes no sooner than this after the last, ms.
+pub const REPEATS: u64 = 100;
 /// How long a try keeps an address back: at least, at most, and in times between two messages; what is on its way when it begins says nothing.
 const TRY: [u64; 2] = [250, 1_500];
 const TRY_TIMES: u64 = 6;
@@ -328,9 +335,16 @@ struct Gate {
     left: Left,
     /// Sent last, and when; to VRChat, or said by it.
     last: Option<(Vec<OscType>, u64)>,
-    /// Waits, for the route of this number.
-    waits: Option<(Vec<OscType>, u64)>,
+    waits: Option<Waits>,
     used: u64,
+}
+
+struct Waits {
+    args: Vec<OscType>,
+    /// The route it is of.
+    id: u64,
+    /// It goes no sooner.
+    from: u64,
 }
 
 struct Try {
@@ -428,7 +442,7 @@ impl Engine {
         }
         for key in std::mem::take(&mut self.waiting) {
             if let Some(g) = self.gates.get_mut(&key) {
-                g.waits.take_if(|(_, id)| !as_it_was.contains(id));
+                g.waits.take_if(|w| !as_it_was.contains(&w.id));
                 if g.waits.is_some() {
                     self.waiting.insert(key);
                 }
@@ -503,6 +517,7 @@ impl Engine {
             l.heard.retain(|_, h| now.saturating_sub(h.at) < FORGOTTEN || h.trying.is_some());
         }
         let first = l.count;
+        let mut repeats = false;
         if l.heard.len() < FOLLOWED || l.heard.contains_key(&m.addr) {
             let h = l.heard.entry(m.addr.clone()).or_insert_with(|| Heard {
                 first,
@@ -537,7 +552,7 @@ impl Engine {
             }
             let lately = |at: u64| now.saturating_sub(at) < ECHO;
             if h.of.and_then(|of| self.said.get(&of)).is_some_and(|(v, at)| *v == value && lately(*at)) {
-                h.echoes += 1;
+                h.echoes = h.echoes.saturating_add(1);
                 h.one &= !another;
             } else {
                 h.of = self.sent.get(&value).filter(|(_, at)| lately(*at)).map(|(of, _)| *of);
@@ -546,9 +561,11 @@ impl Engine {
                     (h.silent, h.proofs) = (None, 0);
                 }
             }
+            let stops = l.route.stops_itself();
+            repeats = !stops && h.one && h.echoes >= ECHOES;
             // Falls silent when kept back and is there again as soon as it goes: tried again at once.
             let anew = h.silent.is_some_and(|at| now.saturating_sub(at) < ANEW) && h.echoes >= 5;
-            if !l.route.muted && (anew || (h.echoes >= if h.one { ECHOES } else { ECHOES_THAT_CHANGE } && now >= h.next)) {
+            if stops && !l.route.muted && (anew || (h.echoes >= if h.one { ECHOES } else { ECHOES_THAT_CHANGE } && now >= h.next)) {
                 let between = now.saturating_sub(h.since) / u64::from(h.echoes.max(2) - 1);
                 let long = ON_ITS_WAY + (between * TRY_TIMES).clamp(TRY[0], TRY[1]);
                 h.trying = Some(Try { began: now, until: now + long, kept: Some(m.clone()), one: h.one });
@@ -558,11 +575,11 @@ impl Engine {
             }
         }
         let stars: Vec<String> = stars.into_iter().map(str::to_string).collect();
-        self.send(i, &stars, m, now, out);
+        self.send(i, &stars, m, repeats, now, out);
     }
 
-    /// Sends `m` where route `i` says.
-    fn send(&mut self, i: usize, stars: &[String], m: &OscMessage, now: u64, out: &mut Vec<Out>) {
+    /// Sends `m` where route `i` says; `repeats`: it says what was just sent, again and again.
+    fn send(&mut self, i: usize, stars: &[String], m: &OscMessage, repeats: bool, now: u64, out: &mut Vec<Out>) {
         let stars: Vec<&str> = stars.iter().map(String::as_str).collect();
         for n in 0..self.lines[i].to.len() {
             let l = &mut self.lines[i];
@@ -618,12 +635,13 @@ impl Engine {
                 continue;
             }
             let id = l.id;
-            self.gate(i, id, key, args, now, out);
+            self.gate(i, id, key, args, repeats, now, out);
         }
     }
 
     /// Sends now, or keeps the newest for later.
-    fn gate(&mut self, i: usize, id: u64, key: (Place, String), args: Vec<OscType>, now: u64, out: &mut Vec<Out>) {
+    #[allow(clippy::too_many_arguments)]
+    fn gate(&mut self, i: usize, id: u64, key: (Place, String), args: Vec<OscType>, repeats: bool, now: u64, out: &mut Vec<Out>) {
         if self.gates.len() >= PLACES && !self.gates.contains_key(&key) {
             self.gates.retain(|_, g| g.waits.is_some() || now.saturating_sub(g.used) < FORGOTTEN);
             if self.gates.len() >= PLACES {
@@ -633,13 +651,16 @@ impl Engine {
         let pace = pace(&key.0);
         let g = self.gates.entry(key.clone()).or_insert_with(|| Gate { left: Left::full(pace, now), last: None, waits: None, used: now });
         g.used = now;
-        let same = key.0 == Place::Avatar && key.1.starts_with(PARAMETERS_PREFIX) && matches!(&g.last, Some((last, at)) if *last == args && now.saturating_sub(*at) < AGAIN);
+        let parameter = key.0 == Place::Avatar && key.1.starts_with(PARAMETERS_PREFIX);
+        let again = if parameter { AGAIN } else if repeats { REPEATS } else { 0 };
+        let same = matches!(&g.last, Some((last, at)) if *last == args && now.saturating_sub(*at) < again);
         if same || !self.lines[i].left.take(ROUTE, now) || !g.left.take(pace, now) {
-            g.waits = Some((args, id));
             let at = match &g.last {
-                Some((_, at)) if same => at + AGAIN,
+                Some((_, at)) if same => at + again,
                 _ => now + wait_for(pace),
             };
+            // (What a parameter has may change meanwhile: `late` looks again.)
+            g.waits = Some(Waits { args, id, from: if same && !parameter { at } else { 0 } });
             self.waiting.insert(key);
             self.by(at);
             return;
@@ -684,13 +705,17 @@ impl Engine {
                 self.waiting.remove(&key);
                 continue;
             };
-            let Some((args, id)) = &g.waits else {
+            let Some(Waits { args, id, from }) = &g.waits else {
                 self.waiting.remove(&key);
                 continue;
             };
             let same = key.0 == Place::Avatar && key.1.starts_with(PARAMETERS_PREFIX);
             if let Some((_, at)) = g.last.as_ref().filter(|(last, at)| same && last == args && now.saturating_sub(*at) < AGAIN) {
                 soon(AGAIN - (now - at));
+                continue;
+            }
+            if now < *from {
+                soon(from - now);
                 continue;
             }
             let Some(line) = self.lines.iter_mut().find(|l| l.id == *id && !l.circled && !l.route.muted) else {
@@ -702,7 +727,7 @@ impl Engine {
                 soon(wait_for(pace));
                 continue;
             }
-            let args = g.waits.take().map(|w| w.0).unwrap_or_default();
+            let args = g.waits.take().map(|w| w.args).unwrap_or_default();
             self.waiting.remove(&key);
             self.goes(key, args, now, out);
         }
@@ -721,7 +746,16 @@ impl Engine {
     fn tries(&mut self, now: u64, out: &mut Vec<Out>) {
         let mut go: Vec<(usize, OscMessage)> = Vec::new();
         for (i, l) in self.lines.iter_mut().enumerate() {
+            let stops = l.route.stops_itself();
             for h in l.heard.values_mut() {
+                // The person keeps the route on since: what was kept back goes, and proves nothing.
+                if !stops {
+                    if let Some(m) = h.trying.take().and_then(|t| t.kept) {
+                        go.push((i, m));
+                    }
+                    (h.proofs, h.silent) = (0, None);
+                    continue;
+                }
                 let Some(t) = h.trying.take_if(|t| now >= t.until) else { continue };
                 h.echoes = 0;
                 h.proofs += 1;
@@ -735,7 +769,7 @@ impl Engine {
         for (i, m) in go {
             let stars: Option<Vec<String>> = self.lines[i].glob.takes(&m.addr).map(|s| s.into_iter().map(str::to_string).collect());
             if let Some(stars) = stars {
-                self.send(i, &stars, &m, now, out);
+                self.send(i, &stars, &m, false, now, out);
             }
         }
         self.count_tries();

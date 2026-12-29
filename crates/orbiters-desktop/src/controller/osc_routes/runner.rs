@@ -199,7 +199,10 @@ impl Shared {
         s.light(now);
         let next = next.into_iter().chain(s.lights.map(|at| at.saturating_sub(now).max(1))).min();
         self.sleeps.store(next.map_or(u64::MAX, |ms| now + ms), Ordering::Release);
-        let new: Vec<u64> = s.engine.circled().into_iter().filter(|id| !stopped.contains(id)).collect();
+        let circled = s.engine.circled();
+        // One turned on again may stop again: that is news.
+        stopped.retain(|id| circled.contains(id));
+        let new: Vec<u64> = circled.into_iter().filter(|id| !stopped.contains(id)).collect();
         stopped.extend(&new);
         (next, new)
     }

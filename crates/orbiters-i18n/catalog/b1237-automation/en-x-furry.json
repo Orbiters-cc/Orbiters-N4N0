@@ -1,1 +1,6 @@
-{}
+{
+  "osc route\u0004Keep it on": "Keep it lit",
+  "You can keep it on in Automation, under OSC.": "You can keep it lit in Automation, under OSC.",
+  "Stops if it goes in a circle": "Stops if it chases its tail",
+  "When another program sends its messages straight back": "When another program flings its messages straight back"
+}

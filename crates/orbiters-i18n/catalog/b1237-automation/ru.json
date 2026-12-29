@@ -1227,5 +1227,9 @@
   "When I press a MIDI pad": "Когда я нажимаю MIDI-пэд",
   "When I let go of a MIDI pad": "Когда я отпускаю MIDI-пэд",
   "Automations are set on {device}": "Автоматизации настраиваются на {device}",
-  "{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.": "На {device} выполнен вход в VRChat, поэтому автоматизации настраиваются и работают там. Чтобы они работали и на этом компьютере, войди в VRChat и здесь."
+  "{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.": "На {device} выполнен вход в VRChat, поэтому автоматизации настраиваются и работают там. Чтобы они работали и на этом компьютере, войди в VRChat и здесь.",
+  "osc route\u0004Keep it on": "Оставить включённым",
+  "You can keep it on in Automation, under OSC.": "Его можно оставить включённым в разделе «Автоматика», на вкладке OSC.",
+  "Stops if it goes in a circle": "Останавливается, если пошёл по кругу",
+  "When another program sends its messages straight back": "Когда другая программа сразу возвращает его сообщения"
 }

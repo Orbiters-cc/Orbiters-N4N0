@@ -1,7 +1,8 @@
 use super::engine::{changed, Engine, Out, Source, Template};
 use super::*;
 use rosc::{OscMessage, OscType};
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
 
 fn port(port: u16) -> From {
     From::Port { port, others: false, only: None }
@@ -288,6 +289,73 @@ fn a_circle_through_other_programs_is_found_and_stopped() {
     }
 }
 
+/// A program told what the avatar says that writes it back, as one connected straight to VRChat does: VRChat takes it at its next frame
+/// and says it again. The route goes on, nothing of it is kept back for long, and it is no more than VRChat says.
+#[test]
+fn a_program_that_writes_back_to_the_avatar_is_left_alone() {
+    const PARAMETERS: usize = 20;
+    for fps in [17, 38, 90] {
+        // It writes what it was told, or another value every time.
+        for switches in [false, true] {
+            let what = format!("{fps} fps, switches: {switches}");
+            let written: RefCell<BTreeMap<String, OscType>> = RefCell::default();
+            let mut w = World::new(&[route(1, From::Avatar, "", to(9010), "")], 1, |o, _| {
+                let value = match o.message.args[0] {
+                    OscType::Float(f) if switches => OscType::Float(1.0 - f),
+                    ref v => v.clone(),
+                };
+                written.borrow_mut().insert(o.message.addr.clone(), value);
+            });
+            w.runs(20_000, |now| {
+                if now == 1 {
+                    return (0..PARAMETERS).map(|n| (Source::Avatar, says(&format!("/avatar/parameters/{n}"), 0.25f32))).collect();
+                }
+                if now * fps / 1_000 == (now - 1) * fps / 1_000 {
+                    return vec![];
+                }
+                std::mem::take(&mut *written.borrow_mut()).into_iter().map(|(addr, v)| (Source::Avatar, OscMessage { addr, args: vec![v] })).collect()
+            });
+            assert!(w.engine.circled().is_empty(), "{what}");
+            let most = (1..20).map(|s| w.sent_between(s * 1_000, s * 1_000 + 1_000)).max().unwrap();
+            assert!(most <= PARAMETERS * (fps as usize + 1), "{what}: {most} in a second");
+            let one: Vec<u64> = w.sent.iter().filter(|(_, o)| o.message.addr.ends_with("/7")).map(|(at, _)| *at).chain([w.now]).collect();
+            let silence = one.windows(2).map(|p| p[1] - p[0]).max().unwrap();
+            assert!(silence <= 1_000 / fps + 2 + if switches { 0 } else { engine::REPEATS }, "{what}: {silence} ms of silence");
+            // What the person does goes at once.
+            w.runs(1, |_| vec![(Source::Avatar, says("/avatar/parameters/7", 0.9f32))]);
+            assert!(w.sent.iter().any(|(at, o)| *at == w.now && o.message.args == [OscType::Float(0.9)]), "{what}");
+        }
+    }
+}
+
+/// Kept on by the person: a circle as fast as its programs answer goes on, a few messages a second of it, and what is new goes at once.
+#[test]
+fn a_route_kept_on_is_neither_stopped_nor_tried() {
+    let r = route(1, port(9020), "", to(9010), "");
+    let kept = Route { stays_on: true, ..r.clone() };
+    let first = |now: u64| -> Vec<(Source, OscMessage)> { if now == 1 { (0..32).map(|n| (Source::Port(9020), says(&format!("/x/{n}"), 0.5f32))).collect() } else { vec![] } };
+    for delay in [1, 16, 90] {
+        let mut w = World::new(&[kept.clone()], delay, |o, back| back.push((Source::Port(9020), o.message.clone())));
+        w.runs(20_000, first);
+        assert!(w.engine.circled().is_empty(), "{delay} ms");
+        for s in 10..20 {
+            let a_second = w.sent_between(s * 1_000, s * 1_000 + 1_000);
+            assert!((9 * 32..=11 * 32).contains(&a_second), "{delay} ms: {a_second} in a second");
+        }
+        w.runs(1, |_| vec![(Source::Port(9020), says("/x/7", 0.6f32))]);
+        assert!(w.sent.iter().any(|(at, o)| *at == w.now && o.message.args == [OscType::Float(0.6)]), "{delay} ms");
+    }
+    // Kept on in the middle of a try: what was held back goes, and it is not stopped later either.
+    let mut w = World::new(&[r], 16, |o, back| back.push((Source::Port(9020), o.message.clone())));
+    w.runs(700, first);
+    assert_eq!(w.sent_between(650, 701), 0, "it is being tried");
+    w.engine.run(&[kept], &Here::new(), w.now);
+    w.runs(1, |_| vec![]);
+    assert_eq!(w.sent_between(701, 702), 32);
+    w.runs(20_000, |_| vec![]);
+    assert!(w.engine.circled().is_empty() && w.sent_between(w.now - 1_000, w.now) >= 9 * 32);
+}
+
 /// A program that changes what it sends back every time cannot be told from a real one; it is bounded.
 #[test]
 fn what_cannot_be_told_from_a_circle_is_bounded() {
@@ -429,10 +497,12 @@ fn what_is_shown_is_what_goes_and_only_while_someone_looks() {
 fn a_route_reads_back_as_it_was_and_an_older_one_too() {
     let mut r = route(3, From::Port { port: 9020, others: true, only: Some(Ipv4Addr::new(10, 0, 0, 7)) }, "/a/*", Place::Avatar, "B");
     r.change = Change { scale: Some(Scale { from: [0.0, 1.0], to: [0.0, 2.0] }), least: Some(0.0), most: None, changed: true, send_as: As::Whole };
+    r.stays_on = true;
     assert_eq!(serde_json::from_str::<Route>(&serde_json::to_string(&r).unwrap()).unwrap(), r);
     let bare = r#"{"id":1,"on":true,"from":"Avatar","to":[{"place":{"Port":{"port":9010}}}]}"#;
     let r: Route = serde_json::from_str(bare).unwrap();
     assert_eq!((r.pattern().as_str(), r.title().as_str()), ("/avatar/*", "My avatar to port 9010"));
+    assert!(!r.stays_on && Route { from: port(1), ..r }.stops_itself(), "as before it could be kept on");
 }
 
 /// Made up, in the shape OSCRouter saves.

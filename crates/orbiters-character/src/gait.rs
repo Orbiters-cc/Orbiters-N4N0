@@ -4,11 +4,11 @@
 //!
 //! [`walk`] goes along a path known beforehand, as a pure function of time. [`Walker`] goes where it is told from moment to moment,
 //! turns on the spot, steps aside, and catches itself when it is pushed.
-use crate::anim::{Ease, clamp01, smooth, span, wobble};
+use crate::anim::{Ease, clamp01, noise, smooth, span, wobble};
 use crate::ctx::Ctx;
 use crate::frame::{Foot, Root};
 use crate::linear;
-use crate::pose::{Arm, Pose, fingers, j};
+use crate::pose::{Arm, Pose, Tail, fingers, j};
 use glam::{Quat, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -41,6 +41,8 @@ linear! {
         pub vary: f32,
         /// How much lower than standing the pose it goes on top of carries the hips already: legs bent like that need less of a dip.
         pub crouch: f32,
+        /// How it carries itself: 1 bowed, shoulders and head hanging, -1 upright, chest out.
+        pub droop: f32,
     }
 }
 
@@ -51,16 +53,17 @@ impl Gait {
         low: 0.006,
         bounce: 0.016,
         sway: 0.028,
-        twist: 6.5,
-        drop: 4.0,
-        arms: 17.0,
-        lean: 2.5,
+        twist: 7.0,
+        drop: 4.5,
+        arms: 20.0,
+        lean: 4.0,
         heel: 53.0,
         toes: 17.0,
         width: 0.6,
         air: 0.77,
         vary: 1.0,
         crouch: 0.0,
+        droop: 0.0,
     };
     /// Nowhere to be: long moments on both feet, the weight going well over each.
     pub const STROLL: Self = Self {
@@ -68,10 +71,10 @@ impl Gait {
         lift: 0.055,
         bounce: 0.012,
         sway: 0.036,
-        twist: 5.0,
-        drop: 4.0,
-        arms: 11.0,
-        lean: 1.0,
+        twist: 5.5,
+        drop: 4.5,
+        arms: 13.0,
+        lean: 1.5,
         heel: 44.0,
         toes: 12.0,
         width: 0.72,
@@ -80,21 +83,22 @@ impl Gait {
     };
     /// Late for something.
     pub const BRISK: Self = Self {
-        step: 0.46,
+        step: 0.43,
         lift: 0.09,
         low: 0.012,
         bounce: 0.02,
         sway: 0.02,
         twist: 9.0,
         drop: 4.0,
-        arms: 25.0,
-        lean: 5.0,
+        arms: 29.0,
+        lean: 7.0,
         heel: 57.0,
         toes: 20.0,
         width: 0.48,
         air: 0.84,
         vary: 0.8,
         crouch: 0.0,
+        droop: 0.0,
     };
     /// Slow, weighty, sure of itself.
     pub const SWAGGER: Self = Self {
@@ -113,6 +117,7 @@ impl Gait {
         air: 0.74,
         vary: 1.0,
         crouch: 0.0,
+        droop: 0.0,
     };
     pub const SNEAK: Self = Self {
         step: 0.72,
@@ -130,9 +135,29 @@ impl Gait {
         air: 0.7,
         vary: 1.0,
         crouch: 0.0,
+        droop: 0.0,
+    };
+    /// Legs walk no faster than this: the slowest run.
+    pub const JOG: Self = Self {
+        step: 0.31,
+        lift: 0.13,
+        low: 0.04,
+        bounce: 0.03,
+        sway: 0.013,
+        twist: 10.0,
+        drop: 3.0,
+        arms: 33.0,
+        lean: 9.0,
+        heel: 60.0,
+        toes: 10.0,
+        width: 0.4,
+        air: 1.18,
+        vary: 0.7,
+        crouch: 0.0,
+        droop: 0.0,
     };
     pub const RUN: Self = Self {
-        step: 0.29,
+        step: 0.28,
         lift: 0.17,
         low: 0.045,
         bounce: 0.036,
@@ -144,9 +169,10 @@ impl Gait {
         heel: 62.0,
         toes: 9.0,
         width: 0.35,
-        air: 1.22,
+        air: 1.34,
         vary: 0.7,
         crouch: 0.0,
+        droop: 0.0,
     };
     pub const HAPPY: Self = Self {
         step: 0.4,
@@ -164,14 +190,81 @@ impl Gait {
         air: 0.84,
         vary: 1.0,
         crouch: 0.0,
+        droop: 0.0,
     };
 
-    /// The everyday way to go at this speed, hip heights a second: 0.4 a stroll, 1.1 a walk, 1.8 brisk, from about 2.6 a run.
+    /// The everyday way to go at this speed, hip heights a second: 0.4 a stroll, 1.1 a walk, 1.8 brisk, from about 2.2 a run.
     pub fn at(speed: f32) -> Self {
-        const WAYS: [(f32, Gait); 4] = [(0.45, Gait::STROLL), (1.1, Gait::WALK), (1.8, Gait::BRISK), (3.0, Gait::RUN)];
-        let i = WAYS.iter().rposition(|w| w.0 <= speed).unwrap_or(0).min(2);
+        const WAYS: [(f32, Gait); 5] = [(0.45, Gait::STROLL), (1.1, Gait::WALK), (1.75, Gait::BRISK), (2.2, Gait::JOG), (3.0, Gait::RUN)];
+        let i = WAYS.iter().rposition(|w| w.0 <= speed).unwrap_or(0).min(3);
         let (a, b) = (WAYS[i], WAYS[i + 1]);
         a.1.mix(b.1, smooth(span(speed, a.0, b.0)))
+    }
+
+    /// The ways to go, each at any speed: for [`Walker::way`], or one of them for [`walk`].
+    ///
+    /// Nothing to prove: loose arms, the weight well over each leg, no two steps alike.
+    pub fn relaxed(speed: f32) -> Self {
+        let g = Self::at(speed);
+        Self { step: g.step * 1.07, sway: g.sway * 1.35, arms: g.arms * 1.1, lean: g.lean - 2.0, drop: g.drop * 1.15, droop: 0.25, vary: 1.5, ..g }
+    }
+    /// Glad about something: springs off each foot, arms high.
+    pub fn bouncy(speed: f32) -> Self {
+        let g = Self::at(speed);
+        Self {
+            step: g.step * 0.9,
+            lift: g.lift * 1.5,
+            bounce: g.bounce + 0.022,
+            arms: g.arms * 1.5,
+            twist: g.twist * 1.2,
+            heel: g.heel * 1.12,
+            lean: g.lean - 1.5,
+            droop: -0.45,
+            ..g
+        }
+    }
+    /// Not to be heard: low, bent forward, high careful feet, arms held in.
+    pub fn sneaky(speed: f32) -> Self {
+        let g = Self::at(speed);
+        Self { step: g.step * 1.12, ..Self::SNEAK.mix(g, smooth((speed - 1.2) / 1.6)) }
+    }
+    /// Chest out, chin up, long steps, shoulders that take room.
+    pub fn proud(speed: f32) -> Self {
+        let g = Self::at(speed);
+        Self {
+            step: g.step * 1.08,
+            arms: g.arms * 1.25,
+            twist: g.twist * 1.35,
+            drop: g.drop * 1.2,
+            lean: g.lean - 3.5,
+            toes: g.toes * 1.15,
+            droop: -1.0,
+            vary: 0.6,
+            ..g
+        }
+    }
+    /// A long day: feet hardly lifted, head and arms hanging, swaying from one to the other.
+    pub fn tired(speed: f32) -> Self {
+        let g = Self::at(speed);
+        Self {
+            step: g.step * 1.15,
+            lift: g.lift * 0.5,
+            low: g.low + 0.02,
+            sway: g.sway * 1.4,
+            twist: g.twist * 0.55,
+            arms: g.arms * 0.6,
+            lean: g.lean + 4.0,
+            heel: g.heel * 0.65,
+            toes: g.toes * 0.35,
+            droop: 1.0,
+            vary: 1.7,
+            ..g
+        }
+    }
+
+    /// When after its landing the body is over the foot, in steps.
+    fn middle(&self) -> f32 {
+        (1.0 - 0.5 * self.air).clamp(0.2, 0.5)
     }
 
     /// 0 walking, 1 running: both feet are off the ground between two steps.
@@ -328,7 +421,8 @@ impl Row {
         // In the air. Its ankle draws one line, from the heel's rise into the heel's landing.
         let long = s.down - s.up;
         let x = (t - s.up) / long;
-        let mut f = s.from.mix(s.to, Ease::InOut.at(x));
+        // (Running it is still on its way as it lands, or it would hang far ahead of the body.)
+        let mut f = s.from.mix(s.to, Ease::InOut.at(x) + 0.3 * g.runs() * (x * x * x - x * x));
         f.roll = foot.roll;
         let way = s.to.pos - s.from.pos;
         let far = way.length() + (s.to.yaw - s.from.yaw).abs() * 0.002;
@@ -343,7 +437,7 @@ impl Row {
         let ankle = line + high * bow * bow;
         let clear = ankle - risen(f.roll, ctx);
         // Never lower than a hand's breadth of nothing above the ground.
-        let least = 0.012 * smooth(x / 0.2) * smooth((1.0 - x) / 0.2);
+        let least = (0.012 + 0.018 * g.runs()) * smooth(x / 0.2) * smooth((1.0 - x) / (0.2 - 0.03 * g.runs()));
         f.pos.y += least + (clear - least) * smooth((clear - least + 0.02) / 0.04);
         // Broad feet go round the one that stands.
         if let Some(other) = self.all().filter(|o| o.foot != k && o.up <= s.up).last().map(|o| o.to).or(Some(self.feet[1 - k])) {
@@ -403,11 +497,11 @@ impl Row {
         let deep = a + (b - a) * smooth(if over_yet { x - 1.0 } else { x });
         let dip = {
             let u = (x - 0.09) * TAU;
-            0.32 + 0.68 * (0.9 + u.cos() + 0.1 * (2.0 * u).cos()) * 0.5
+            0.22 + 0.78 * (0.9 + u.cos() + 0.1 * (2.0 * u).cos()) * 0.5
         };
         let ring = if over_yet { (-(x - 1.0).powi(2) * 1.6).exp() } else { begins };
         let flight = ((x - (1.5 - 0.5 * g.air.clamp(1.0, 1.4))) * TAU).cos();
-        let (walks, hops) = (-deep * dip.max(0.0) * ring, g.bounce * flight * k.min(1.0));
+        let (walks, hops) = (-deep * dip.max(0.0) * ring + g.bounce * 0.75 * -((x - 0.09) * TAU).cos() * ring * k.min(1.0), g.bounce * flight * k.min(1.0));
         p.hips.y = walks + (hops - walks) * runs - g.low * k.min(1.0);
 
         // Over the standing foot, as far as that is from under it.
@@ -423,35 +517,65 @@ impl Row {
         p.hips.z = 0.012 * (x * TAU).sin() * k * clamp01(d.speed.length());
 
         let (twist, sink) = (g.twist * k, g.drop * k);
-        p.pelvis = j(g.lean * 0.4 * k - 1.3 * ((x - 0.1) * TAU).cos() * k, twist * reach(0.03), -sink * over(0.14));
-        p = p.torso(j(g.lean * 0.6 * k + 1.5 * ((x - 0.22) * TAU).cos() * k, -twist * 1.65 * reach(-0.05), sink * (1.12 * over(0.09) + 0.1 * over(-0.1))));
-        // The head keeps still over all that.
-        p = p.gaze(j(-g.lean * 0.45 * k - 1.1 * ((x - 0.25) * TAU).cos() * k, twist * 0.22 * reach(-0.08), -sink * 0.14 * over(0.02)));
+        // The turn runs up the spine: the pelvis goes with the leg, the shoulders against it, and what is between them comes between
+        // them in time as well, one joint after the other. The same with the bend over the standing leg.
+        let nod = |late: f32| ((x - late) * TAU).cos() * k;
+        let shoulders = twist * 1.22;
+        let yaw = [twist * reach(0.03), 0.42 * twist * reach(-0.42), 0.62 * shoulders * reach(-0.78), -shoulders * reach(-0.06)];
+        let bend = [-sink * over(0.14), 0.1 * sink * over(-0.12), 0.55 * sink * over(-0.04), 0.86 * sink * over(-0.1)];
+        let heavy = 1.0 + 0.5 * runs;
+        let pitch = [
+            g.lean * 0.35 * k - 1.4 * nod(0.1),
+            g.lean * 0.6 * k + 0.3 * nod(0.16),
+            g.lean * 0.85 * k + 1.5 * nod(0.2) * heavy,
+            g.lean * k + 2.5 * nod(0.24) * heavy,
+        ];
+        // Bowed or upright, all along.
+        let bow = g.droop * k;
+        p.pelvis = j(pitch[0], yaw[0], bend[0]);
+        p.spine = j(pitch[1] - pitch[0] + 2.5 * bow, yaw[1] - yaw[0], bend[1] - bend[0]);
+        p.chest = j(pitch[2] - pitch[1] + 4.0 * bow, yaw[2] - yaw[1], bend[2] - bend[1]);
+        p.upper_chest = j(pitch[3] - pitch[2] + 2.5 * bow, yaw[3] - yaw[2], bend[3] - bend[2]);
+        // The head stays level by working against all that, a moment late, and gives a little at each landing.
+        let rest = j(
+            g.lean * 0.45 * k + 1.5 * nod(0.36) * heavy + if bow > 0.0 { 15.0 } else { 6.0 } * bow,
+            0.17 * shoulders * -reach(-0.24),
+            0.2 * sink * over(-0.26),
+        );
+        let late = j(g.lean * k + 2.5 * nod(0.30) * heavy, -shoulders * reach(-0.11), 0.86 * sink * over(-0.16));
+        p = p.gaze(rest - late);
 
-        // Arms hang from their shoulders: the elbow follows, then the hand; one of them always does a little more.
+        // Arms hang from their shoulders: the elbow follows and opens and closes with the swing, then the hand, then the fingers. One
+        // of them always does more than the other, and a little later.
         let pumps = runs * clamp01(g.arms / 25.0);
-        let arm = |side: f32, more: f32| {
-            let f = |late: f32| -side * reach(-late);
+        let arm = |side: f32, more: f32, behind: f32| {
+            let f = |late: f32| -side * reach(-late - behind);
             let a = g.arms * k * more;
+            // Ahead it bends, behind it hangs nearly straight.
+            let open = 0.5 + 0.5 * f(0.24);
             Arm {
-                reach: 0.24 * a * f(0.05),
-                fwd: a * f(0.10) + 0.06 * a,
-                side: 0.05 * a * (1.0 - f(0.10)) + 1.0 * k,
-                twist: 0.22 * a * f(0.14),
-                elbow: a * (0.42 + 0.44 * f(0.24)) + pumps * 40.0 * k,
-                forearm: 0.2 * a * f(0.2),
-                wrist: 0.32 * a * over(-0.24) * side,
-                fingers: fingers(0.05 * k * f(0.3) + 0.25 * pumps * k),
+                shrug: 1.6 * (over(0.02) * side).max(0.0) * k - 3.0 * bow,
+                reach: 0.26 * a * f(0.03) + 5.0 * bow,
+                fwd: a * f(0.09) + 0.07 * a + 5.0 * bow.max(0.0),
+                side: 0.10 * a * (0.5 - 0.5 * f(0.09)) + 1.5 * k - 3.0 * bow,
+                twist: 0.12 * a * f(0.14),
+                elbow: a * (0.10 + 1.05 * open.powf(1.4)) * (1.0 - 0.6 * pumps) + pumps * 40.0 * k,
+                forearm: 0.35 * a * f(0.22),
+                wrist: 0.75 * a * f(0.62) * (1.0 - 0.7 * pumps),
+                fingers: fingers(0.09 * k * f(0.45) * clamp01(g.arms / 10.0) + 0.25 * pumps * k),
                 ..Arm::default()
             }
         };
-        let own = 0.1 * g.vary;
-        (p.arm_l, p.arm_r) = (arm(1.0, 1.0 + own), arm(-1.0, 1.0 - own));
+        let own = 0.17 * g.vary;
+        (p.arm_l, p.arm_r) = (arm(1.0, 1.0 + own, 0.0), arm(-1.0, 1.0 - own, 0.05 * g.vary));
 
-        // The tail is its counterweight.
-        p.tail.side = 6.0 * -over(-0.05) * k;
-        p.tail.sway = 21.0 * -over(-0.34) * k;
-        p.tail.curl = 5.0 * ((x - 0.35) * TAU).cos() * k;
+        // The tail is the counterweight: its root goes against the hips, and that runs out to the tip, across and up and down.
+        let stride = (x + if s.foot == 0 { 0.0 } else { 1.0 }) * 0.5;
+        // (More than is seen of it: the PhysBone comes after, and the way ahead draws it straight.)
+        p.tail = Tail::wave(0.0, 13.0 * k, 0.40 + stride, 0.7) + Tail::wave(9.0 * k, 0.0, x + 0.1, 0.75);
+        p.tail.side = 20.0 * -over(-0.05) * k;
+        p.tail.lift = 6.0 * nod(0.3) - 17.0 * k - 8.0 * bow;
+        p.tail.curl = 34.0 * k;
 
         // Into where it speeds up and round a bend, against where it brakes; the chest and the head turn first.
         let g_here = 10.9;
@@ -480,19 +604,21 @@ impl Row {
         let feet = [0, 1].map(|k| self.foot(ctx, k, t, g));
         let b = &ctx.body;
         let own = root.rot().inverse();
-        let yaw = Quat::from_rotation_y(pose.pelvis.yaw.to_radians());
+        let p = &pose.pelvis;
+        let turned = Quat::from_rotation_y(p.yaw.to_radians()) * Quat::from_rotation_x(p.pitch.to_radians()) * Quat::from_rotation_z(-p.lean.to_radians());
+        let (hips, joint) = ctx.hips_and_joint();
         let mut over = f32::MIN;
         for (k, f) in feet.iter().enumerate() {
             let side = if k == 0 { -1.0 } else { 1.0 };
             let turn = Quat::from_rotation_x(f.roll.to_radians());
             let pivot = Vec3::Z * if f.roll >= 0.0 { b.ball } else { -b.heel };
             let ankle = own * (f.pos - root.pos) + Quat::from_rotation_y((f.yaw - root.yaw).to_radians()) * (pivot + turn * (Vec3::Y * b.ankle - pivot));
-            let hip = pose.hips + yaw * (Vec3::X * side * b.hip_half) + Vec3::Y * (ctx.hip_joint() - 0.02 - g.crouch);
+            let hip = pose.hips + hips + turned * ((joint - hips) * Vec3::new(side, 1.0, 1.0)) - Vec3::Y * (0.02 + g.crouch);
             let flat = (ankle - hip) * Vec3::new(1.0, 0.0, 1.0);
             let high = ankle.y + ((0.988 * (b.thigh + b.shin)).powi(2) - flat.length_squared()).max(0.04).sqrt();
             over = over.max(hip.y - high);
         }
-        const SOFT: f32 = 0.006;
+        const SOFT: f32 = 0.01;
         let is = over / SOFT;
         let down = SOFT * if is > 20.0 { is } else { is.exp().ln_1p() };
         // (Standing on straight legs is no fault.)
@@ -504,7 +630,7 @@ impl Row {
 /// How far down the hips must be for a leg to reach where it lands.
 fn needs_to_land(ctx: &Ctx, s: &Step, g: &Gait) -> f32 {
     let b = &ctx.body;
-    let ahead = (0.5 * s.long + 0.01 - b.hip_half * g.twist.to_radians().sin()).max(0.0);
+    let ahead = (0.5 * s.long + 0.01 - ctx.hips_and_joint().1.z - b.hip_half * g.twist.to_radians().sin()).max(0.0);
     let leg = 0.985 * (b.thigh + b.shin);
     let low = b.ankle + (leg * leg - ahead * ahead).max(0.04).sqrt();
     // (Whoever walks stands at ease, a little below the height it was made at.)
@@ -515,7 +641,7 @@ fn needs_to_land(ctx: &Ctx, s: &Step, g: &Gait) -> f32 {
 fn needs_to_leave(ctx: &Ctx, s: &Step, g: &Gait) -> f32 {
     let b = &ctx.body;
     let (sin, cos) = Rolls::of(s, g, ctx.paw()).heel.to_radians().sin_cos();
-    let behind = (s.behind - (b.ankle * sin + b.ball * (1.0 - cos)) - 0.8 * b.hip_half * (g.twist.to_radians().sin())).max(0.0);
+    let behind = (s.behind + ctx.hips_and_joint().1.z - (b.ankle * sin + b.ball * (1.0 - cos)) - 0.8 * b.hip_half * (g.twist.to_radians().sin())).max(0.0);
     let leg = 0.98 * (b.thigh + b.shin);
     let high = b.ankle * cos + b.ball * sin + (leg * leg - behind * behind).max(0.04).sqrt();
     (ctx.hip_joint() - 0.018 - g.low - g.crouch - high).clamp(0.0, 0.08)
@@ -567,7 +693,7 @@ pub fn walk(ctx: &Ctx, t: f32, start: f32, steps: u32, left: bool, gait: &Gait, 
         if i + 2 >= steps {
             return close[k];
         }
-        let mut f = ctx.feet(&path(strike(i) + g.step * (1.0 - 0.5 * g.air).min(0.5)), g.width, 7.0)[k];
+        let mut f = ctx.feet(&path(strike(i) + g.step * g.middle()), g.width, 7.0)[k];
         let own = |n: u32| (crate::fx::hash(i, n, steps) - 0.5) * g.vary;
         f = f.moved(0.022 * own(1), 0.012 * own(2), 3.0 * own(3));
         f
@@ -654,6 +780,8 @@ struct Body {
     push: Vec3,
     yaw: f32,
     turn: f32,
+    /// 0 it stands, 1 it has set off.
+    off: f32,
 }
 
 /// Goes on foot where it is told, from moment to moment.
@@ -771,6 +899,8 @@ impl Walker {
         let (sin, cos) = (way - b.yaw).to_radians().sin_cos();
         let able = if goal.keeps_facing { 0.55 + 0.25 * (-cos).max(0.0) + 3.0 * (cos - 0.7).max(0.0) / 0.3 - 0.05 * sin.abs() } else { f32::MAX };
         let mut v = goal.speed.min(able).min((2.0 * brake * 0.62 * far).sqrt()).min(far * 3.0);
+        // Pushed hard it first comes to a stop where the push takes it, on a foot put out there, and only then goes back.
+        v *= 1.0 - smooth((reels - 0.35) / 0.25);
         if turns > 0.0 {
             // Not until it looks about there.
             let open = 1.0 - smooth((wrap(way - b.yaw).abs() - 25.0) / 65.0);
@@ -779,7 +909,10 @@ impl Walker {
         let heading = Vec3::new(b.yaw.to_radians().sin(), 0.0, b.yaw.to_radians().cos());
         let along = dir.lerp(heading, turns * smooth((far - 0.7) / 0.6));
         // The first two steps bring it to its speed.
-        let most = (1.1 + 0.85 * goal.speed) * (1.0 - 0.35 * reels) + 2.2 * reels;
+        // The weight goes first, slowly, while the foot is still on its way up.
+        b.off = (b.off + dt / 0.4).min(1.0);
+        let set_off = 0.25 + 0.75 * smooth(b.off.max(reels * 2.0).min(1.0));
+        let most = set_off * (1.1 + 0.85 * goal.speed) * (1.0 - 0.35 * reels) + 2.2 * reels;
         let push = ((along * v - b.speed) * 6.0).clamp_length_max(most);
         b.push += (push - b.push) * (1.0 - (-dt * 14.0).exp());
         b.speed += b.push * dt;
@@ -858,6 +991,7 @@ impl Walker {
             b.speed += b.push * dt;
             b.pos += b.speed * dt;
             b.turn *= (-dt * 9.0).exp();
+            b.off = 0.0;
         }
         let before = self.count;
         let was = Row { steps: self.steps, feet: self.feet };
@@ -882,6 +1016,9 @@ impl Walker {
             self.since = 0.0;
         }
         pose += self.left * keeps(self.since);
+        // Now and then it looks about while it goes; not when it runs.
+        let about = noise(t, 97.0, 41, 3);
+        pose = pose.gaze(j(0.0, 13.0 * about * about * about.signum(), 0.0) * (going * (1.0 - smooth((self.body.speed.length() - 1.4) / 0.8))));
         row.whole(ctx, t, &self.gait, root, pose, going)
     }
 
@@ -890,8 +1027,7 @@ impl Walker {
         let t = self.time;
         for i in 0..self.steps.len() {
             let Some(s) = self.steps[i].filter(|s| s.down > t) else { continue };
-            let stand = s.beat * 0.5;
-            let b = self.foreseen(goal, s.down + stand - t);
+            let b = self.foreseen(goal, s.down + s.beat * self.gait.middle() - t);
             let g = (self.way)(b.speed.length());
             // Later the less: what is about to land lands.
             let x = clamp01((t - s.up) / (s.down - s.up).max(1e-3));
@@ -923,13 +1059,14 @@ impl Walker {
             let down = match &live {
                 Some(l) => (l.down + beat).max(t + beat * g.air + 0.02),
                 None if falls > 1.0 => t + 0.03 + beat * g.air.min(0.9),
-                None => t + 0.16 + beat * g.air,
+                // (The heel comes up well before the foot does.)
+                None => t + (0.46 * beat).min(0.3) + beat * g.air,
             };
             let up = down - beat * g.air;
             if live.is_some() && up - 0.55 * beat > t + 0.02 {
                 return;
             }
-            let b = self.foreseen(goal, (down + 0.5 * beat - t).max(0.05));
+            let b = self.foreseen(goal, (down + g.middle() * beat - t).max(0.05));
             let errs = [0, 1].map(|k| self.wrong(ctx, k, &b));
             let foot = match &live {
                 Some(l) => 1 - l.foot,

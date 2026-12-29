@@ -5850,6 +5850,7 @@ dependencies = [
  "orbiters-update",
  "plist",
  "pollster 1.0.1",
+ "postcard",
  "reqwest",
  "resvg",
  "ring",

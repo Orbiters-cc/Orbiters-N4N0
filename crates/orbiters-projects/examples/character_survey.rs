@@ -1,4 +1,6 @@
-//! Draw the avatars of Unity projects as Home has them, each beside its own thumbnail: to find what is read wrong.
+//! Draw the avatars of Unity projects as Home has them, each beside its own thumbnail: to find what is read wrong. With what the
+//! game says of each, by the file it wrote last, where ORBITERS_SURVEY_GAME is VRChat's folder of them (LocalAvatarData; read, never
+//! written: an example does not look for it by itself).
 //! character_survey <out folder> <part> <of parts> <seconds> <project>...
 //! Reads the projects and writes nothing there. Set ORBITERS_PREVIEW_CACHE to a scratch folder.
 #[allow(dead_code)]
@@ -61,8 +63,13 @@ fn main() -> anyhow::Result<()> {
             continue;
         }
         let start = Instant::now();
-        let c = match character::load(s, &Default::default()) {
-            Ok(c) => c,
+        let wearing = character::Wearing::at(std::env::var_os("ORBITERS_SURVEY_GAME").map(PathBuf::from), &s.avatar_id, None, Default::default());
+        let c = match character::load_as(s, &wearing, &Default::default()) {
+            Ok(l) => {
+                let is = |p: &character::Part| format!("{}\t{:?}\t{}", if p.worn { "on" } else { "off" }, p.is, p.key);
+                std::fs::write(PathBuf::from(out).join(format!("{i:03}-parts.txt")), l.parts.iter().map(is).collect::<Vec<_>>().join("\n"))?;
+                l.character
+            }
             Err(e) => {
                 println!("{i} not read: {e:#}");
                 continue;

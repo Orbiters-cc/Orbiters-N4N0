@@ -37,6 +37,13 @@ pub fn worn_now(s: &crate::state::Snapshot) -> Option<&str> {
     theirs.then_some(w.avatar.as_str())
 }
 
+/// The account that wears it: the one the game that runs is signed in with, else the one signed in here. None: not known.
+pub fn wearer(s: &crate::state::Snapshot) -> Option<String> {
+    let playing = s.vrchat.runs.iter().filter_map(|r| r.account_id.clone()).next().filter(|_| s.vrchat.runs.len() == 1);
+    let wore = || s.public_avatars.wears.as_ref().and_then(|w| w.user.clone());
+    playing.or_else(|| s.vrchat_login.user.as_ref().map(|u| u.id.clone())).or_else(wore)
+}
+
 /// The VRChat account's avatar favourites as every surface shows them: read once (kept five minutes, read again by the
 /// person's Refresh), never a request per card.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

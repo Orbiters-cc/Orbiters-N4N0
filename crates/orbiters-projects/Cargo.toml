@@ -27,6 +27,7 @@ wgpu = { version = "30", default-features = false, features = ["std", "dx12", "v
 pollster = { workspace = true, optional = true }
 orbiters-character.workspace = true
 glam = "0.33"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 orbiters-i18n = { workspace = true }
 anyhow.workspace = true
 serde.workspace = true

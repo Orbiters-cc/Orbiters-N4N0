@@ -627,6 +627,7 @@ impl Panels {
             panels::footprint_sheet::watch(&*self.backend);
         }
         Facts {
+            before: self.facts.before,
             corner: panels::Corner {
                 service: snap.vrchat_service.health,
                 incident: snap.vrchat_service.incidents.first().cloned(),
@@ -646,6 +647,11 @@ impl Panels {
                     seconds: snap.video_rec.seconds,
                     mic: snap.video_rec.microphone(snap.settings.video.microphone),
                 }),
+            },
+            update: {
+                let asked = self.update_asked.as_ref().filter(|asked| asked.holds(&snap.update));
+                let armed = self.armed.is_some_and(|(a, at)| a == panels::Action::Update && at.elapsed() < ARM_FOR);
+                crate::update_offer::in_the_menus(snap, asked, armed)
             },
             recording,
             rec_starting: live && snap.capture.state == CaptureState::Starting,

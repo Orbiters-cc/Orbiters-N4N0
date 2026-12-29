@@ -27,7 +27,7 @@ fn id() -> Id {
     Id::unique("orbiters-update-pending")
 }
 
-fn set(ctx: &Context, pending: PendingUpdate) {
+pub fn set(ctx: &Context, pending: PendingUpdate) {
     ctx.data_mut(|d| d.insert_temp(id(), pending));
     ctx.request_repaint();
 }
@@ -52,48 +52,39 @@ pub fn begin_install_stable(ctx: &Context) {
     set(ctx, PendingUpdate::InstallingStable { since: Instant::now() });
 }
 
-/// Reconciles any locally pending update action against the latest service `status`.
-/// Clears itself as soon as the service confirms the transition (so server rollback works cleanly),
-/// rejects it, changes to a different state, or exceeds its safety timeout.
+impl PendingUpdate {
+    /// Whether the service has yet to answer it, by its latest `status`: false once it confirms the transition (so its rollback
+    /// works cleanly), rejects it, changes to a different state, or the safety timeout is over.
+    pub fn holds(&self, status: &UpdateStatus) -> bool {
+        !self.left().is_zero()
+            && match self {
+                PendingUpdate::Restarting { version, .. } => !status.restart_when_idle && matches!(&status.state, UpdateState::Ready { version: v, blocked: false, .. } if v == version),
+                PendingUpdate::Deferring { version, .. } => !status.restart_when_idle && matches!(&status.state, UpdateState::Ready { version: v, .. } if v == version),
+                PendingUpdate::Checking { checked_before, .. } => status.checked == *checked_before && matches!(status.state, UpdateState::Idle | UpdateState::Failed { .. }),
+                PendingUpdate::InstallingStable { .. } => {
+                    status.stable_refused.is_none() && matches!(status.state, UpdateState::Idle | UpdateState::Failed { .. } | UpdateState::Ready { older: false, .. })
+                }
+            }
+    }
+
+    /// Until its safety timeout.
+    fn left(&self) -> Duration {
+        let (since, timeout) = match self {
+            PendingUpdate::Restarting { since, .. } => (since, RESTART_TIMEOUT),
+            PendingUpdate::Deferring { since, .. } | PendingUpdate::Checking { since, .. } | PendingUpdate::InstallingStable { since } => (since, QUICK_TIMEOUT),
+        };
+        timeout.saturating_sub(since.elapsed())
+    }
+}
+
+/// The locally pending update action while the service has yet to answer it ([`PendingUpdate::holds`]); cleared once it has.
 pub fn effective(ctx: &Context, status: &UpdateStatus) -> Option<PendingUpdate> {
     let pending = ctx.data(|d| d.get_temp::<PendingUpdate>(id()))?;
-    let still_pending = match &pending {
-        PendingUpdate::Restarting { version, since } => {
-            since.elapsed() < RESTART_TIMEOUT
-                && !status.restart_when_idle
-                && matches!(&status.state, UpdateState::Ready { version: v, blocked: false, .. } if v == version)
-        }
-        PendingUpdate::Deferring { version, since } => {
-            since.elapsed() < QUICK_TIMEOUT
-                && !status.restart_when_idle
-                && matches!(&status.state, UpdateState::Ready { version: v, .. } if v == version)
-        }
-        PendingUpdate::Checking { since, checked_before } => {
-            since.elapsed() < QUICK_TIMEOUT
-                && status.checked == *checked_before
-                && matches!(status.state, UpdateState::Idle | UpdateState::Failed { .. })
-        }
-        PendingUpdate::InstallingStable { since } => {
-            since.elapsed() < QUICK_TIMEOUT
-                && status.stable_refused.is_none()
-                && matches!(status.state, UpdateState::Idle | UpdateState::Failed { .. } | UpdateState::Ready { older: false, .. })
-        }
-    };
-    if !still_pending {
+    if !pending.holds(status) {
         clear(ctx);
         return None;
     }
-    let timeout = match &pending {
-        PendingUpdate::Restarting { .. } => RESTART_TIMEOUT,
-        _ => QUICK_TIMEOUT,
-    };
-    let since = match &pending {
-        PendingUpdate::Restarting { since, .. }
-        | PendingUpdate::Deferring { since, .. }
-        | PendingUpdate::Checking { since, .. }
-        | PendingUpdate::InstallingStable { since } => *since,
-    };
-    ctx.request_repaint_after(timeout.saturating_sub(since.elapsed()));
+    ctx.request_repaint_after(pending.left());
     Some(pending)
 }
 

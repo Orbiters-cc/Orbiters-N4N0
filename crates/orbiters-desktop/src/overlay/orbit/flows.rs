@@ -2748,6 +2748,8 @@ struct Heard {
     demo: std::sync::atomic::AtomicUsize,
     /// The videos asked for and stopped, in order.
     videos: std::sync::Mutex<Vec<String>>,
+    /// What was asked of the updates.
+    updates: std::sync::Mutex<Vec<crate::ipc::UpdateAction>>,
 }
 
 impl Heard {
@@ -2859,7 +2861,9 @@ impl crate::backend::Backend for Heard {
     fn headset(&self, _in_use: bool) {}
     fn walk_boost(&self, _strength: f32) {}
     fn osc_reconnect(&self) {}
-    fn updates(&self, _action: crate::ipc::UpdateAction) {}
+    fn updates(&self, action: crate::ipc::UpdateAction) {
+        self.updates.lock().unwrap().push(action);
+    }
     fn quit(&self) {}
 }
 
@@ -5190,7 +5194,7 @@ fn the_status_pills_float_over_every_page_clear_of_the_tabs_and_side_tiles() {
     use super::panels::{Corner, Facts};
     let mut failures = Vec::new();
     let sheets = [Sheet::All, Sheet::Pictures, Sheet::Instances, Sheet::Settings, Sheet::Social, Sheet::Footprint, Sheet::Worlds, Sheet::Menu];
-    let beside = |z: Zone| Zone::WING.contains(&z) || matches!(z, Zone::QmCaption | Zone::QmStrip | Zone::QmStop | Zone::QmShare | Zone::WingName);
+    let beside = |z: Zone| Zone::WING.contains(&z) || matches!(z, Zone::QmCaption | Zone::QmStrip | Zone::QmStop | Zone::QmShare | Zone::QmUpdate | Zone::WingName);
     let check = |failures: &mut Vec<String>, what: String, corner: egui::Rect, back: egui::Rect, parts: &[Placed]| {
         if corner.bottom() > back.top() + 0.01 || corner.left() < back.left() - 0.01 || corner.right() > back.right() + 0.01 {
             failures.push(format!("{what}: {corner:?} not over the head {back:?}"));
@@ -5210,7 +5214,8 @@ fn the_status_pills_float_over_every_page_clear_of_the_tabs_and_side_tiles() {
                 let corner = super::corner_placed(&facts, back).expect("floats on every page");
                 let (back, corner) = (super::vr::clear_of_sheet_at(back, true, size), super::vr::clear_of_sheet_at(corner, true, size));
                 for (layout, places) in [("right hand", super::vr::quick_menu_places(0)), ("left hand", super::vr::quick_menu_places(1)), ("strip", super::vr::strip_places())] {
-                    let laid: Vec<Placed> = places.into_iter().map(|p| super::vr::clear_of_sheet_at(p, true, size)).collect();
+                    let mut laid: Vec<Placed> = places.into_iter().map(|p| super::vr::clear_of_sheet_at(p, true, size)).collect();
+                    super::panels::over_the_update(&mut laid, &facts);
                     check(&mut failures, format!("headset {sheet:?} {size} {layout} usage {cpu:?}"), corner.rect, back.rect, &laid);
                 }
             }
@@ -5224,7 +5229,8 @@ fn the_status_pills_float_over_every_page_clear_of_the_tabs_and_side_tiles() {
                         failures.push(format!("desktop {sheet:?} {client:?} {size}: {:?} out of VRChat's window", corner.rect));
                     }
                     for strip in [false, true] {
-                        let laid = zones::layout_as(Around::QuickMenu, client, strip);
+                        let mut laid = zones::layout_as(Around::QuickMenu, client, strip);
+                        super::panels::over_the_update(&mut laid, &facts);
                         check(&mut failures, format!("desktop {sheet:?} {client:?} {size} strip {strip} usage {cpu:?}"), corner.rect, back.rect, &laid);
                     }
                 }
@@ -6398,6 +6404,7 @@ fn a_capture_that_never_comes_is_not_waited_for_on_another_page() {
 }
 
 mod backspace_apart;
+mod before;
 mod backspace_held;
 mod keyboard;
 #[cfg(windows)]
@@ -6405,6 +6412,7 @@ mod first_person_video;
 mod problem_report;
 #[cfg(windows)]
 mod pictures_alive;
+mod update_button;
 
 #[cfg(target_os = "macos")]
 #[test]

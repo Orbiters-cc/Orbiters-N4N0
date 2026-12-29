@@ -323,9 +323,14 @@ fn ramp(x: f32, from: f32, to: f32) -> f32 {
 /// about the laser towards the eyes, so that it is never seen edge on.
 pub fn beam(tip: &Matrix34, length: f32, eyes: V3) -> Matrix34 {
     let (o, d) = ray(tip);
+    along(o, d, length, eyes)
+}
+
+/// What is `length` long from `o` along `d` (one long), as an overlay turned about that line to the eyes ([`beam`]).
+pub fn along(o: V3, d: V3, length: f32, eyes: V3) -> Matrix34 {
     let middle = add(o, scale(d, length / 2.0));
     let to_eyes = sub(eyes, middle);
-    let z = unit(sub(to_eyes, scale(d, dot(to_eyes, d)))).or_else(|| unit(axis(tip, 1))).unwrap_or([0.0, 1.0, 0.0]);
+    let z = unit(sub(to_eyes, scale(d, dot(to_eyes, d)))).or_else(|| unit(cross([1.0, 0.0, 0.0], d))).unwrap_or([0.0, 1.0, 0.0]);
     from_axes(cross(d, z), d, z, middle)
 }
 

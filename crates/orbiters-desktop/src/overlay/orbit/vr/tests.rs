@@ -2716,6 +2716,8 @@ fn the_quick_menu_and_the_camera_together_fit_in_steamvr_s_slots() {
     up.extend(camera.iter().chain(&hand).copied());
     up.sort_by_key(|z| format!("{z:?}"));
     up.dedup();
+    // Never up with Stop, whose place it takes ([`panels::needed`]).
+    up.retain(|zone| *zone != Zone::QmShare);
     // Every part a slot at most (the cluster takes one per button); a third of SteamVR's slots at most, so the 3D view, VRChat's and
     // other programs' overlays keep room.
     assert!(up.len() <= 48, "{} parts: {up:?}", up.len());
@@ -2942,6 +2944,7 @@ fn the_screens_words_reach_it_with_the_menus_down_and_up() {
             pads: &mut None,
             dashboard: false,
             in_game: true,
+            before: None,
             frame: 1.0 / 90.0,
             game_frame: None,
             world_status: Default::default(),
@@ -2974,6 +2977,57 @@ fn the_screens_words_reach_it_with_the_menus_down_and_up() {
     }
     assert_eq!(say(&mut orbit, "screen left button"), Some((0, false)), "a menu up");
     assert!(orbit.last_shown, "it was still up");
+}
+
+/// A part whose first picture comes while its menu is on a controller, or whose overlay is made anew then, is told on that controller from the first: never in
+/// the room for a turn, beside a menu that goes with the hand.
+#[test]
+fn a_part_that_comes_while_its_menu_is_held_is_on_the_controller_from_the_first() {
+    use super::{tell_part, Sent, Tell, Wanted, Zone};
+    use std::cell::RefCell;
+    #[derive(Default)]
+    struct Recorder(RefCell<Vec<(u64, Option<u32>)>>);
+    impl Tell for Recorder {
+        fn show(&self, _: u64) -> Result<(), i32> {
+            Ok(())
+        }
+        fn hide(&self, _: u64) -> Result<(), i32> {
+            Ok(())
+        }
+        fn width(&self, _: u64, _: f32) -> Result<(), i32> {
+            Ok(())
+        }
+        fn alpha(&self, _: u64, _: f32) -> Result<(), i32> {
+            Ok(())
+        }
+        fn transform(&self, h: u64, _: &super::Matrix34) -> Result<(), i32> {
+            self.0.borrow_mut().push((h, None));
+            Ok(())
+        }
+        fn transform_on(&self, h: u64, device: u32, _: &super::Matrix34) -> Result<(), i32> {
+            self.0.borrow_mut().push((h, Some(device)));
+            Ok(())
+        }
+    }
+    let (tell, mut sent) = (Recorder::default(), Sent::default());
+    let wanted = Wanted::Shown { width: 0.1, transform: super::Matrix34::IDENTITY, alpha: 1.0 };
+    let both = [Zone::WingWorlds, Zone::WingYouTube];
+    let held = |_| Some((2, super::Matrix34::IDENTITY));
+    let told = |sent: &mut Sent, zone, handle| {
+        tell_part(&tell, sent, zone, handle, wanted);
+        std::mem::take(&mut *tell.0.borrow_mut())
+    };
+    sent.carry(&both, |_| None);
+    assert_eq!(told(&mut sent, Zone::WingWorlds, 1), [(1, None)], "in the room");
+    sent.carry(&both, held);
+    assert_eq!(told(&mut sent, Zone::WingWorlds, 1), [(1, Some(2))], "taken by the hand");
+    assert_eq!(told(&mut sent, Zone::WingYouTube, 2), [(2, Some(2))], "its first picture comes now");
+    sent.forget(2);
+    assert_eq!(told(&mut sent, Zone::WingYouTube, 3), [(3, Some(2))], "its overlay made anew");
+    sent.carry(&both, |_| None);
+    assert_eq!(told(&mut sent, Zone::WingYouTube, 3), [(3, None)], "let go");
+    sent.forget(3);
+    assert_eq!(told(&mut sent, Zone::WingYouTube, 4), [(4, None)], "and nothing is left of the hand");
 }
 
 /// Held by a grip, every part of the standalone menu is told on that controller, so SteamVR moves it with the hand at the headset's own rate; let go it is
@@ -3009,6 +3063,7 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
             pads: &mut None,
             dashboard: false,
             in_game: true,
+            before: None,
             frame: 1.0 / 90.0,
             game_frame: game.get(),
             world_status: Default::default(),
@@ -3034,12 +3089,24 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
     orbit.standalone.grip([false, true], [false, true], [Some(was[1]), Some(was[2])], &was[0]);
     assert_eq!(orbit.standalone.held(), Some(1));
     orbit.grip_was = [false, true];
-    for i in 0..12 {
-        controls.poses.locked()[2].m[0][3] += 0.01 * i as f32 / 12.0;
+    // Taken while its parts still come up, one after the other: at every turn all that shows is on the controller, a part just come too. Then at rest, so
+    // that what moves from here on is the hand's doing and no tile on its way to its place.
+    let at_rest = |orbit: &OrbitVr| orbit.panels.all().filter(|p| p.shown).all(|p| p.painted && p.appear.settled());
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut turns = 0;
+    while turns < 12 || !at_rest(&orbit) {
+        assert!(Instant::now() < until, "the menu never came to rest");
+        if turns < 12 {
+            controls.poses.locked()[2].m[0][3] += 0.01 * turns as f32 / 12.0;
+        }
         turn(&mut orbit);
+        let held = parts();
+        assert!(!held.is_empty() && held.iter().all(|(_, on, _)| *on == Some(2)), "on the right controller, turn {turns}: {held:?}");
+        turns += 1;
+        std::thread::sleep(Duration::from_millis(5));
     }
+    turn(&mut orbit);
     let held = parts();
-    assert!(!held.is_empty() && held.iter().all(|(_, on, _)| *on == Some(2)), "on the right controller: {held:?}");
     // Closed in the hand, what is left of it stays on that controller, in its place in the hand, while the hand goes on.
     let gone: Vec<Zone> = orbit.panels.all().map(|p| p.zone).collect();
     let mut leaves = (orbit.riding.of(&gone), gone);
@@ -3084,9 +3151,13 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
         turn(&mut orbit);
         std::thread::sleep(Duration::from_millis(5));
     }
-    for _ in 0..200 {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !at_rest(&orbit) {
+        assert!(Instant::now() < until, "the page never came to rest");
         turn(&mut orbit);
+        std::thread::sleep(Duration::from_millis(5));
     }
+    turn(&mut orbit);
     let all_on = |device: Option<u32>| {
         let up = parts();
         assert!(!up.is_empty() && up.iter().all(|(_, on, _)| *on == device), "{device:?}: {up:?}");
@@ -3162,6 +3233,7 @@ fn a_page_closing_with_an_effect_and_the_tiles_left_open_do_not_move_each_other(
             pads: &mut None,
             dashboard: false,
             in_game: true,
+            before: None,
             frame: 1.0 / 90.0,
             game_frame: Some(1.0 / 36.0),
             world_status: Default::default(),
@@ -3191,12 +3263,18 @@ fn a_page_closing_with_an_effect_and_the_tiles_left_open_do_not_move_each_other(
     // The hand goes to the right and says so.
     controls.speeds.locked()[2] = [SPEED, 0.0, 0.0];
     let start = Instant::now();
-    // For `ms`: the open menu's turns (`menu`) and those of what closes. How far the tiles, and the closing page, are from the hand at the end.
+    let constant = snap.settings.orbit.vr_smoothing_quick_menu_ms / 1000.0;
+    // For `ms`: the open menu's turns (`menu`) and those of what closes. How far the tiles, and the closing page, are at the end from where the smoothing
+    // alone has them, stepped here at the same moments: how far that is behind the hand hangs on how long the turns take, so on how busy the computer is.
     let mut go = |orbit: &mut OrbitVr, ms: u64, menu: bool, mut going: Option<Riding>| -> (f32, f32) {
         let (since, mut last) = (Instant::now(), Vec::new());
+        let (mut smooth, mut stepped) = (None, since);
         while since.elapsed() < Duration::from_millis(ms) {
-            let x = was[2].m[0][3] + SPEED * start.elapsed().as_secs_f32();
+            let now = Instant::now();
+            let x = was[2].m[0][3] + SPEED * now.duration_since(start).as_secs_f32();
             controls.poses.locked()[2].m[0][3] = x;
+            let hand = controls.poses.locked()[2];
+            let x = smooth.get_or_insert(Smooth::at(&hand)).step(&hand, constant, now.duration_since(std::mem::replace(&mut stepped, now)).as_secs_f32()).m[0][3];
             let mut closing = f32::NAN;
             if let Some(ride) = going.take() {
                 orbit.going = ride;
@@ -3224,6 +3302,143 @@ fn a_page_closing_with_an_effect_and_the_tiles_left_open_do_not_move_each_other(
     let (tiles, page) = go(&mut orbit, 500, true, Some(page));
     controls.speeds.locked()[2] = [0.0; 3];
     *controls.poses.locked() = was;
-    assert!((tiles - tiles_alone).abs() < 0.008, "the tiles: {tiles} m from the hand, {tiles_alone} with nothing closing");
-    assert!((page - page_alone).abs() < 0.008, "what closes: {page} m from the hand, {page_alone} by itself");
+    assert!((tiles - tiles_alone).abs() < 0.008, "the tiles: {tiles} m from where the smoothing has them, {tiles_alone} with nothing closing");
+    assert!((page - page_alone).abs() < 0.008, "what closes: {page} m from where the smoothing has it, {page_alone} by itself");
+}
+
+/// Batch 1264: before VRChat has an instance our own menus open by its rule for these controllers, on the hand that pressed.
+#[test]
+fn our_own_menus_open_by_vrchats_rule() {
+    let t0 = Instant::now();
+    // Each switch as the controllers' own setting has it: a hold opens the wheel, or it does not.
+    for (holds, held) in [(true, Around::Wheel), (false, Around::QuickMenu)] {
+        for hand in 0..2 {
+            let mut b = fresh(t0);
+            b.set_rule(HOLD, holds, false);
+            assert_eq!(own_menu(b.open()), None);
+            assert_eq!(own_menu(run(&mut b, t0, &[(hand, 100, 200)], 300)), Some(Around::QuickMenu), "a tap");
+            assert_eq!(own_menu(run(&mut b, t0, &[(hand, 400, 500)], 600)), None, "and closed by another");
+            let open = run(&mut b, t0, &[(hand, 1000, 1700)], 1800);
+            assert_eq!(own_menu(open), Some(held), "held, on hand {hand}, a hold opens the wheel: {holds}");
+            assert!(matches!(open, Open::Wheel(h) | Open::QuickMenu(h) if h == hand));
+        }
+    }
+}
+
+/// The avatar worn and no instance joined: our wheel stands where the menu button calls it, and our Quick Menu with All tools in it at once. The person
+/// arrives in an instance, and neither they nor any button of theirs is left with us. (VRChat's loading room, its scene in front, is no instance.)
+#[cfg(windows)]
+#[test]
+fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
+    use super::super::before::{Ask, Pick, Worn};
+    use crate::overlay::floating::screen::stand_in;
+    use orbiters_core::locks::Locked;
+    const KEY: &str = "cc.orbiters.test.before";
+    let _one = stand_in::ONE_TEST.locked();
+    let steamvr = vr::Client::connect_stand_in().unwrap();
+    let overlay = steamvr.overlay().unwrap();
+    let backend: Ctl = Arc::new(crate::screenshot::Still);
+    let mut orbit = OrbitVr::new(&overlay, KEY, backend.clone()).unwrap();
+    let mut presenter = Presenter { gpu: None, adapter: None, retry: None, refusals: 0 };
+    let mut actions = Actions::unavailable_for_tests();
+    let mut snap = crate::screenshot::idle_snapshot(&Default::default(), &[]);
+    (snap.steamvr.running, snap.steamvr.overlay, snap.vrchat.running) = (true, true, false);
+    snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::None;
+    let alone = Arc::new(snap.clone());
+    snap.vrchat.running = true;
+    let loading = Arc::new(snap.clone());
+    snap.vrchat.world.in_world = true;
+    let arrived = Arc::new(snap);
+    let worn = Worn { mirror: false, trackers: true, calibrating: false };
+    let mut turn = |orbit: &mut OrbitVr, snap: &Arc<Snapshot>, before: Option<Worn>, in_game: bool| {
+        orbit.update(Cx {
+            overlay: &overlay,
+            steamvr: &steamvr,
+            presenter: &mut presenter,
+            snap,
+            backend: &backend,
+            actions: &mut actions,
+            input_read: false,
+            pads: &mut None,
+            dashboard: false,
+            in_game,
+            before,
+            frame: 1.0 / 90.0,
+            game_frame: None,
+            world_status: Default::default(),
+            prediction: 0.0,
+            vsync: None,
+        })
+    };
+    let controls = vr::stand_in::controls();
+    let up = || -> Vec<String> { controls.overlays().into_iter().filter(|(key, shown, _)| *shown && key.starts_with(KEY)).map(|(key, ..)| key).collect() };
+    turn(&mut orbit, &alone, Some(worn), false);
+    // The Quick Menu again and again, no wheel between, whatever page it was left on: each time it comes with All tools and stays.
+    for (time, (snap, in_game)) in [(&alone, false), (&alone, false), (&loading, true), (&loading, true), (&alone, false)].into_iter().enumerate() {
+        orbit.buttons.open = Open::QuickMenu(time % 2);
+        let until = Instant::now() + Duration::from_secs(20);
+        while !up().iter().any(|k| k.contains("QmBefore")) || !up().iter().any(|k| k.contains("SheetBack")) {
+            assert_eq!(orbit.buttons.open(), Open::QuickMenu(time % 2), "opening {time}: it closed itself");
+            assert!(Instant::now() < until, "opening {time}: never up: {:?}", up());
+            turn(&mut orbit, snap, Some(worn), in_game);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (0..20).for_each(|_| drop(turn(&mut orbit, snap, Some(worn), in_game)));
+        assert!(orbit.buttons.open() == Open::QuickMenu(time % 2) && orbit.panels.facts.sheet == Some(super::super::panels::Sheet::All), "opening {time}");
+        orbit.panels.open_sheet(super::super::panels::Sheet::Pictures, "Media", snap);
+        turn(&mut orbit, snap, Some(worn), in_game);
+        orbit.buttons.open = Open::Closed;
+        let until = Instant::now() + Duration::from_secs(3);
+        while !up().is_empty() {
+            assert!(Instant::now() < until, "opening {time}: left once closed: {:?}", up());
+            turn(&mut orbit, snap, Some(worn), in_game);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    for (open, snap, in_game, part) in [(Open::Wheel(1), &alone, false, Zone::WheelMenu), (Open::QuickMenu(0), &alone, false, Zone::QmBefore), (Open::Wheel(0), &loading, true, Zone::WheelMenu), (Open::QuickMenu(1), &loading, true, Zone::QmBefore)] {
+        orbit.buttons.open = open;
+        let until = Instant::now() + Duration::from_secs(20);
+        while !up().iter().any(|k| k.contains(&format!("{part:?}"))) {
+            assert!(Instant::now() < until, "{open:?}: {part:?} never came up: {:?}", up());
+            turn(&mut orbit, snap, Some(worn), in_game);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(orbit.panels.sheet_open(), matches!(open, Open::QuickMenu(_)), "All tools is there with the Quick Menu");
+        // The mirror is asked for once, and the menu it was asked from stays.
+        orbit.panels.before_picked.push(Pick::Mirror);
+        assert_eq!(turn(&mut orbit, snap, Some(worn), in_game).asks, [Ask::Mirror(true)]);
+        assert_eq!(turn(&mut orbit, snap, Some(Worn { mirror: true, ..worn }), in_game).asks, []);
+        assert!(orbit.buttons.open() == open && up().iter().any(|k| k.contains(&format!("{part:?}"))), "{open:?} went with the mirror");
+        // The trackers are lined up as they arrive: the buttons are the person's again.
+        orbit.panels.before_picked.push(Pick::Calibrate);
+        assert_eq!(turn(&mut orbit, snap, Some(worn), in_game).asks, [Ask::Calibrate, Ask::Mirror(true)]);
+        assert!(orbit.takes_triggers() && orbit.buttons.open() == Open::Closed, "nothing stands before the avatar");
+        // And nothing of the menus stays before it while the trackers are lined up, a foot is not under the wheel.
+        let lining = Worn { calibrating: true, mirror: true, ..worn };
+        let until = Instant::now() + Duration::from_secs(3);
+        while !up().is_empty() {
+            assert!(Instant::now() < until, "{open:?}: left while lining up: {:?}", up());
+            assert_eq!(turn(&mut orbit, snap, Some(lining), in_game).asks, []);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..40 {
+            assert_eq!(turn(&mut orbit, snap, Some(lining), in_game).asks, []);
+            assert!(up().is_empty() && !orbit.panels.sheet_open(), "{open:?}: back while lining up: {:?}", up());
+        }
+        assert_eq!(turn(&mut orbit, &arrived, None, true).asks, [Ask::Leave, Ask::Mirror(false)]);
+        assert!(!orbit.takes_triggers() && orbit.block.blocked() == [false; 2]);
+        let until = Instant::now() + Duration::from_secs(3);
+        while !up().is_empty() {
+            assert!(Instant::now() < until, "{open:?}: left at the arrival: {:?}", up());
+            turn(&mut orbit, &arrived, None, true);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!orbit.panels.sheet_open());
+        // And the same button there is VRChat's: nothing of ours in the middle.
+        orbit.buttons.open = open;
+        (0..20).for_each(|_| drop(turn(&mut orbit, &arrived, None, true)));
+        assert!(up().iter().all(|k| !k.contains("WheelMenu") && !k.contains("QmBefore")), "{:?}", up());
+        orbit.buttons.reset_because("the next");
+        (0..20).for_each(|_| drop(turn(&mut orbit, snap, Some(worn), in_game)));
+    }
 }

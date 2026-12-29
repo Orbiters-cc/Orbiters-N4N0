@@ -155,7 +155,7 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         // YouTube's results' toolbar (batch 1214): Copy link, Play on hand player (YouTube's videos), Drop in world (none on an avatar
         // known without N4N0).
         let play = facts.offers_hand_player() && row.youtube && video_history::youtube_id(&row.url).is_some();
-        let [copy, play, drop] = toolbar(rect, play, facts.drop_why.visible());
+        let [copy, play, drop] = toolbar(rect, play, facts.drop_why.visible() && facts.before.is_none());
         out.extend(copy.map(|rect| Item { action: Action::HistoryCopy(row.index), rect, look: Look::HistoryCopy(row.index) }));
         out.extend(play.map(|rect| Item { action: Action::HistoryPlay(row.index), rect, look: Look::HistoryPlay(row.index) }));
         out.extend(drop.map(|rect| Item { action: Action::HistoryDrop(row.index), rect, look: Look::HistoryDrop(row.index) }));

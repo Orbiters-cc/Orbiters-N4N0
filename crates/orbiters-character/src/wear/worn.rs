@@ -428,7 +428,7 @@ impl Worn {
 
     pub fn list(&self, out: &mut Vec<Tracked>) {
         out.clear();
-        out.extend(self.all.iter().filter(|o| o.seen).map(|o| Tracked { id: o.id, role: o.role.map(|r| who::ROLES[r]), at: self.space(o.system).pose().of(o.own) }));
+        out.extend(self.all.iter().filter(|o| o.seen).map(|o| Tracked { id: o.id, role: o.role.map(|r| who::ROLES[r]), at: self.space(o.system).pose().of(o.own), part: None }));
     }
 
     pub fn calibrating(&self) -> bool {

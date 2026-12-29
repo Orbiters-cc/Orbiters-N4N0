@@ -301,6 +301,9 @@ fn calibrated_by_the_person() {
             }
             if (0.6..1.2).contains(&t) {
                 assert_eq!(w.calibration().known, Known::Calibrating);
+                // Each is shown with the part it is taken for: near it, where they stand with a straight back.
+                assert!(w.calibration().trackers.iter().all(|t| t.role.is_none() == t.part.is_none()));
+                assert!(space.0 != 0.0 || w.calibration().trackers.iter().filter_map(|t| Some((t.part? - t.at.at).length())).all(|off| off < 0.3), "{:?}", w.calibration());
             }
         });
         let name = format!("calibrated, {} points, {height}", 3 + n);

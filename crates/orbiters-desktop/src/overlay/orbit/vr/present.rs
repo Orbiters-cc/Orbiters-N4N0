@@ -373,9 +373,10 @@ pub(super) struct Sent1 {
 }
 
 /// What each part's overlay was last told, by part. An overlay made anew (a new handle for the part, or one given back and made
-/// again, `forget`) starts with nothing told, so everything is told to it.
+/// again, `forget`) starts with nothing told, so everything is told to it. Beside them, what carries each part of this turn ([`Sent::carry`]): a part
+/// told for the first time is on its carrier at once, not in the room for a turn while the rest of its menu goes with the hand.
 #[derive(Default)]
-pub(super) struct Sent(pub(super) HashMap<Zone, Sent1>);
+pub(super) struct Sent(pub(super) HashMap<Zone, Sent1>, HashMap<Zone, (u32, Matrix34)>);
 
 impl Sent {
     /// The page is part of its back's texture, never an overlay of its own.
@@ -388,13 +389,16 @@ impl Sent {
     pub(super) fn to(&mut self, zone: Zone, handle: vr::OverlayHandle) -> &mut Sent1 {
         let told = self.0.entry(zone).or_default();
         if told.handle != handle {
-            *told = Sent1 { handle, ..Sent1::default() };
+            *told = Sent1 { handle, carrier: self.1.get(&zone).copied(), ..Sent1::default() };
         }
         told
     }
 
-    /// Which parts ride a controller this turn (batch 1227 B): `carrier(zone)` for each part told before.
-    pub(super) fn carry(&mut self, carrier: impl Fn(Zone) -> Option<(u32, Matrix34)>) {
+    /// Which parts ride a controller this turn (batch 1227 B): `carrier(zone)` for each part told before, and for each of `up`, some of which may be
+    /// told for the first time in it.
+    pub(super) fn carry(&mut self, up: &[Zone], carrier: impl Fn(Zone) -> Option<(u32, Matrix34)>) {
+        self.1.clear();
+        self.1.extend(up.iter().filter_map(|zone| Some((*zone, carrier(*zone)?))));
         for (zone, told) in &mut self.0 {
             told.carrier = carrier(*zone);
         }

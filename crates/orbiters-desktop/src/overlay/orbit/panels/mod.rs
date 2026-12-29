@@ -22,6 +22,7 @@ use orbiters_ui::{icons, widgets};
 use orbiters_core::settings::{MenuLook, OrbitLayout, OrbitSettings, VrMotion};
 use std::path::PathBuf;
 
+pub mod before_draw;
 mod booster_sheet;
 pub mod share_sheet;
 pub mod share_here;
@@ -1157,6 +1158,7 @@ fn tool_tint(action: Action) -> Color32 {
         // The accessories have colours of their own too (batch 1208: All tools' small tiles were grey beside its cards).
         Action::PublicAvatars => theme::PURPLE,
         Action::Translate => theme::CYAN,
+        Action::Before(pick) => before_draw::tint(pick),
         Action::CameraVideo | Action::CameraFirstPerson => theme::REC,
         _ => theme::mark(),
     }
@@ -1920,6 +1922,7 @@ pub fn paint_with_items(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, item
         wing_backing(p, zone, panel);
     }
     match zone {
+        Zone::WheelMenu => before_draw::ground(p, size, facts),
         Zone::WheelVeil => {
             // Over VRChat's wheel while the ring is what is pointed at: smoked, and what is pointed at lies in it, right beside where the eyes are.
             let c = panel.center();
@@ -1950,8 +1953,17 @@ pub fn paint_with_items(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, item
             top_light(p, panel);
             // The mark over the beta's chip, in the strip's first column.
             widgets::icon(p, pos2(24.0, size.y / 2.0 - 9.0), icons::N4N0_MARK, 18.0, look::label());
-            let chip = beta_chip_width(p, BETA_SIZE - 2.0);
-            beta_chip(p, pos2(24.0 - chip / 2.0, size.y / 2.0 + 12.0), BETA_SIZE - 2.0);
+            // (The update button is there while there is one: [`strip`].)
+            if facts.update.is_none() {
+                let chip = beta_chip_width(p, BETA_SIZE - 2.0);
+                beta_chip(p, pos2(24.0 - chip / 2.0, size.y / 2.0 + 12.0), BETA_SIZE - 2.0);
+            }
+        }
+        // Beside the button on a screen, N4N0's mark where the wing's name has it.
+        Zone::QmUpdate if on_a_screen(facts) && update_shown(facts) => {
+            let ground = Rect::from_min_size(Pos2::ZERO, Vec2::splat(size.y));
+            p.tile_filled(ground, look::radius(12.0), look::panel());
+            widgets::icon(p, ground.center() + vec2(2.0, 0.0), icons::N4N0_MARK, 16.0, look::label());
         }
         Zone::SheetHint => {
             // Over VRChat's tooltip for what the sheet hides, where one appears.

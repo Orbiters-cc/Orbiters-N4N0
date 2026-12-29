@@ -1,0 +1,13 @@
+{
+  "Calibrate trackers": "トラッカーを調整",
+  "Find a video and copy its link": "動画を探してリンクをコピー",
+  "Mirror": "ミラー",
+  "Stand straight, line up with your avatar, then pull both triggers.": "まっすぐ立ってアバターに体を合わせ、両方のトリガーを引いてください。",
+  "Update blocked": "更新ブロック",
+  "Update now?": "今すぐ更新？",
+  "Version {version} installs once {work} ends": "バージョン{version}は、{work}が終わるとインストールされます",
+  "Version {version} was not downloaded: see Settings, About": "バージョン{version}をダウンロードできませんでした。設定 > 概要を見てください",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "バージョン{version}: N4N0は一度閉じて、数秒でここに戻ります",
+  "Windows blocked version {version}: see Settings, About": "Windowsがバージョン{version}をブロックしました。設定 > 概要を見てください",
+  "update button\u0004Update failed": "更新失敗"
+}

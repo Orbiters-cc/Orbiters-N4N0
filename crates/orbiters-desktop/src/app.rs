@@ -8,7 +8,7 @@ use crate::pages::{self, Page, TITLE_H};
 use crate::state::{AccountState, CaptureState, Snapshot, UpdateState};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, ResizeDirection, Sense, Ui, Vec2, ViewportCommand};
 use orbiters_core::app_log::OrLog as _;
-use orbiters_i18n::{mark, tr, tr_n};
+use orbiters_i18n::{tr, tr_n};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::glow::Mood;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -1638,39 +1638,15 @@ impl App {
     /// job would be cut short, what it waits for). Up to date, a part of the app Windows blocks is said there in the same
     /// place (production 12-14, os 4551), and it opens Settings, About. Nothing otherwise.
     fn update_button(&mut self, ui: &mut Ui, snap: &Snapshot, right_center: egui::Pos2, name_end: f32, id: Id) {
-        use crate::update_pending::{self, PendingUpdate};
+        use crate::update_offer::{self, Kind};
+        use crate::update_pending;
         let ctx = ui.ctx().clone();
-        let u = &snap.update;
-        let pending = update_pending::effective(&ctx, u);
-        let (label, tip, fraction, spinner, live) = match (&u.state, &pending) {
-            (UpdateState::Restarting { version, .. }, _) | (_, Some(PendingUpdate::Restarting { version, .. })) => {
-                (tr("Updating…"), tr!("Starting update {version}…", version = version), None, true, false)
-            }
-            (UpdateState::Downloading { version, fraction }, _) => {
-                (tr("Update"), tr!("Downloading version {version}: {percent} %", version = version, percent = format!("{:.0}", fraction * 100.0)), Some(*fraction), false, false)
-            }
-            (UpdateState::Ready { version, .. }, _) if u.restart_when_idle => {
-                let work = tr(snap.busy_with().unwrap_or(mark("the running work")));
-                (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false, false)
-            }
-            (_, Some(PendingUpdate::Deferring { version, .. })) => {
-                let work = tr(snap.busy_with().unwrap_or(mark("the running work")));
-                (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false, false)
-            }
-            (UpdateState::Ready { version, blocked: true, .. }, _) => (tr("Update"), tr!("Windows blocked the setup of version {version}: Settings, About says what can be done", version = version), None, false, true),
-            (UpdateState::Ready { version, notes, .. }, _) => {
-                let first = notes.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
-                let tip = match snap.busy_with() {
-                    Some(work) => tr!("Version {version} is ready: it installs once {work} ends{first}", version = version, work = tr(work), first = first),
-                    None => tr!("Version {version} is ready: Orbiters - N4N0 restarts to install it{first}", version = version, first = first),
-                };
-                (tr("Update"), tip, None, false, true)
-            }
-            _ if !u.blocked_parts.is_empty() => (tr("Blocked"), blocked_tip(&u.blocked_parts), None, false, true),
-            _ => return,
-        };
+        let pending = update_pending::effective(&ctx, &snap.update);
+        let Some(offer) = update_offer::in_the_window(snap, pending.as_ref()) else { return };
+        let update_offer::Offer { kind, label, ref tip, fraction } = offer;
+        let (spinner, live) = (kind == Kind::Restarting, matches!(kind, Kind::Ready | Kind::SetupBlocked | Kind::PartBlocked));
         // Windows blocking a part: the warning's tone, its own icon, and it leads to what can be done.
-        let warn = !spinner && matches!(u.state, UpdateState::Idle | UpdateState::Checking | UpdateState::Failed { .. });
+        let warn = offer.warns();
         let (tone, tone_hover, on_tone) = if warn { (theme::WARN, theme::WARN, theme::ink_950()) } else { (theme::accent(), theme::accent_hover(), theme::on_accent()) };
         let words = |size: f32| Txt::new(label, size).weight(weight::SEMIBOLD).color(if warn { tone } else if live { on_tone } else { tone });
         // Beside the name, in the room it leaves: a longer word ("Mettre à jour") first gives up the icon (a download keeps its ring, and starting keeps its spinner), then a little size.
@@ -1716,12 +1692,8 @@ impl App {
             if warn {
                 self.open_settings("app.updates", anim::time(&ctx));
             } else {
-                if let UpdateState::Ready { version, .. } = &u.state {
-                    if snap.busy_with().is_some() {
-                        update_pending::begin_defer(&ctx, version);
-                    } else {
-                        update_pending::begin_restart(&ctx, version);
-                    }
+                if let UpdateState::Ready { version, .. } = &snap.update.state {
+                    update_pending::set(&ctx, update_offer::pressed(snap, version));
                 }
                 self.ctl.updates(UpdateAction::Restart { now: false });
             }
@@ -2047,12 +2019,6 @@ fn discord_link(ui: &mut Ui, right_center: egui::Pos2, id: Id) -> Rect {
 
 /// Discord's own colour, for its mark.
 const DISCORD_BLURPLE: egui::Color32 = egui::Color32::from_rgb(0x58, 0x65, 0xF2);
-
-/// The tip of the button that says Windows blocks parts of the app: which, and where what can be done is said.
-fn blocked_tip(parts: &[crate::state::BlockedPart]) -> String {
-    let lines: Vec<String> = parts.iter().map(|p| p.means()).collect();
-    tr!("Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.", parts = lines.join("\n"))
-}
 
 /// What that chip says.
 fn dev_words() -> Txt {

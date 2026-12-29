@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 #[allow(unused_imports)]
+use crate::overlay::orbit::before::Pick as Own;
 use crate::overlay::orbit::zones::{self, Ring, Zone};
 #[allow(unused_imports)]
 use super::look::Tiles as _;
@@ -40,6 +41,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
         // In a headset, on Windows (batch 1214): what Quit everything closes is SteamVR's and VRChat's there.
         Zone::QmQuit => quit_shown(facts),
+        Zone::QmUpdate => update_shown(facts),
         // Where Stop is: never while a recording runs (the capture being made is not one to share yet).
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
         Zone::CameraAct => line_up_shown(facts),
@@ -184,6 +186,9 @@ pub enum CalibrationAsk {
 /// What an item is drawn as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
+    /// A thing on our own wheel, and a button under our own Quick Menu ([`before_draw`]).
+    BeforePlace(crate::overlay::orbit::before::Pick),
+    BeforeButton(crate::overlay::orbit::before::Pick),
     /// The headset's camera cluster (batch 1206): a round button, an arc's backing with its name, a chip of an arc.
     CameraOrb(camera_cluster::Orb),
     CameraArc(camera_cluster::Arc),
@@ -498,6 +503,8 @@ pub enum Look {
     PlayingChip,
     /// All tools' corner: VRChat's servers, Orbiters' memory, Quit everything.
     QuitPill,
+    /// The update button; its icon alone in the strip's first column.
+    Update,
     /// Quit everything pressed once ([`quit_expand`]): its confirm, on the round button's spot, Cancel, and each stage of what closes.
     QuitConfirm,
     QuitCancel,
@@ -616,8 +623,12 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::QmQuit if quit_shown(facts) && quit_expand::expanded(facts) && quit_expand::is_grown(size) => quit_expand::items(w, h, facts),
         Zone::QmQuit if quit_shown(facts) => vec![Item { action: Action::QuitAll, rect: whole, look: Look::QuitPill }],
         Zone::QmQuit => Vec::new(),
+        // On a screen N4N0's mark keeps its place at the start of the row, and presses it too.
+        Zone::QmUpdate if update_shown(facts) => vec![Item { action: Action::Update, rect: whole, look: Look::Update }],
+        Zone::QmUpdate => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
         Zone::WheelVeil => vec![Item { action: Action::Idle, rect: whole, look: Look::Blank }],
+        Zone::WheelMenu | Zone::QmBefore => before_draw::items(zone, w, h, facts),
         Zone::WheelHide => vec![Item { action: Action::Hide, rect: whole, look: Look::HideWord }],
         // The wing's tiles, each a part of its own.
         Zone::WingName => {
@@ -636,6 +647,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false),
         // In a headset, Fast walk (Enzo, 2026-12-01: "replace the 'Assistant' tile by a 'fast walk' tile"; Ask N4N0 stays on the head's tabs and in All tools).
         // On the desktop, where Fast walk cannot work, Ask N4N0 as before.
+        // (Before VRChat there is nobody to walk: the mirror.)
+        Zone::WingTalk if facts.before.is_some() => tile(Action::Before(Own::Mirror), before_draw::icon(Own::Mirror), before_draw::name(Own::Mirror), false),
         Zone::WingTalk if !facts.desktop => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
         Zone::WingTalk => with_assistant_switch(vec![Item { action: Action::Talk, rect: whole, look: Look::Talk }], facts),
         Zone::WingAll => tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false),
@@ -659,8 +672,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
             let mut out = vec![
                 Item { action: Action::CloseSheet, rect: head.close, look: Look::Close },
                 Item { action: Action::Back, rect: head.back, look: Look::HeadBack },
-                Item { action: Action::Peek, rect: head.peek, look: Look::HeadPeek },
             ];
+            // Before VRChat there is nothing under the page to reach.
+            if facts.before.is_none() {
+                out.push(Item { action: Action::Peek, rect: head.peek, look: Look::HeadPeek });
+            }
             // All tools' corner (batch 1201 C), laid before the head's tabs go into the list.
             let corner = if facts.sheet == Some(Sheet::All) { corner_items(facts, &head) } else { Vec::new() };
             out.extend(head.tabs);
@@ -695,6 +711,42 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
 /// Whether Quit everything shows over the wing's caption ([`Zone::QmQuit`]): in a headset on Windows, the tiles not hidden.
 pub fn quit_shown(facts: &Facts) -> bool {
     !facts.desktop && cfg!(windows) && !facts.hidden
+}
+
+/// The wing's name and what is said over it are a screen's ([`draw_caption`]), not a headset's.
+pub(super) fn on_a_screen(facts: &Facts) -> bool {
+    facts.desktop && !facts.vr_close
+}
+
+/// Whether the update button shows over the wing ([`Zone::QmUpdate`]): while there is an update to tell of, the tiles not hidden, and Quit
+/// everything's grown card not lying there.
+pub fn update_shown(facts: &Facts) -> bool {
+    facts.update.is_some() && !facts.hidden && !(quit_shown(facts) && quit_expand::expanded(facts))
+}
+
+/// N4N0's mark beside the update button on a screen: where the button starts.
+pub(super) const UPDATE_MARK: f32 = 38.0;
+
+/// How much higher than any other's the button's own words may be: what happens to N4N0 is said whole, in every language and look.
+const UPDATE_WORDS_MORE: f32 = 74.0;
+
+/// How much of the wing's caption the update button's row takes at its foot, in the menu's units.
+pub fn update_row(facts: &Facts) -> f32 {
+    use crate::overlay::orbit::zones::{QM_QUIT, QM_UPDATE, QM_UPDATE_GAP};
+    // In a headset it stands clear of Quit everything, which is a little taller than the beta's row.
+    QM_UPDATE + QM_UPDATE_GAP + if on_a_screen(facts) { 0.0 } else { QM_UPDATE_GAP + (QM_QUIT - BETA_ROW) / 2.0 }
+}
+
+/// With the update button among the Quick Menu's `places`, the wing's caption has its row under its words: as much higher, its foot where
+/// it was. On a screen never past the window's top (its words then give up lines, [`words_left_layout`]).
+pub fn over_the_update(places: &mut [zones::Placed], facts: &Facts) {
+    if !places.iter().any(|p| p.zone == Zone::QmUpdate) {
+        return;
+    }
+    for p in places.iter_mut().filter(|p| p.zone == Zone::QmCaption) {
+        let top = p.rect.top() - (update_row(facts) + UPDATE_WORDS_MORE) * p.unit;
+        p.rect.min.y = if on_a_screen(facts) { top.max(p.rect.top().min(0.0)) } else { top };
+    }
 }
 
 /// All tools' corner pills, laid from the head's end leftwards: Orbiters' memory last, VRChat's servers before it.
@@ -878,6 +930,9 @@ pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static 
     }
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
     // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
+    if facts.before.is_some() {
+        small.retain(|(action, ..)| !crate::overlay::orbit::before::needs_vrchat(*action));
+    }
     small
 }
 
@@ -1229,11 +1284,15 @@ pub(super) fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false, at(2.0)),
         tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false, at(3.0)),
         // The wing's fifth tile: Fast walk in a headset, Ask N4N0 on the desktop ([`items`], `Zone::WingTalk`).
-        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
+        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else if facts.before.is_some() { tile(Action::Before(Own::Mirror), before_draw::icon(Own::Mirror), before_draw::name(Own::Mirror), false, at(4.0)) } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
         tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false, at(5.0)),
     ];
     if facts.music.is_some() {
         items.push(Item { action: Action::PlayPause, rect: r(at(6.0).left(), PAD, width * 1.7, h - PAD * 2.0), look: Look::PlayingSmall });
+    }
+    // Under the mark, where the beta's chip is; the mark presses it too.
+    if facts.update.is_some() {
+        items.push(Item { action: Action::Update, rect: r(2.0, PAD, MARK - 2.0, h - PAD * 2.0), look: Look::Update });
     }
     if hide {
         items.push(Item { action: Action::Hide, rect: r(w - PAD - HIDE_TILES, PAD, HIDE_TILES, h - PAD * 2.0), look: Look::HideWord });
@@ -1362,7 +1421,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             let row2 = y0 + first_h + gap;
             let mut out = vec![
                 hero(Action::Worlds, r(x0, y0, first_w, first_h), icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), tr("Search any world. See the ones captured in 3D."), true),
-                hero(Action::Page(Target::YouTube), r(x0 + first_w + gap, y0, tube_w, first_h), icons::YOUTUBE_LOGO, "YouTube", tr("Find a video for this world's player"), false),
+                hero(Action::Page(Target::YouTube), r(x0 + first_w + gap, y0, tube_w, first_h), icons::YOUTUBE_LOGO, "YouTube", if facts.before.is_some() { tr(before_draw::FIND_A_VIDEO) } else { tr("Find a video for this world's player") }, false),
                 hero(Action::Page(Target::Instances), r(x0 + first_w + gap * 2.0 + tube_w, y0, rest_w, first_h), icons::CLOCK, tr("Instances"), tr("Where you were lately: go back"), false),
             ];
             let playing = r(x0, row2, first_w + gap + tube_w, second_h);
@@ -1395,7 +1454,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 let rect = r(24.0 + c * (width + 12.0), y, width, height);
                 out.push(Item { action: Action::Video(i), rect, look: Look::Video(i) });
                 // The row's toolbar: Copy link, then Play on hand player (disabled when avatar lacks N4N0) and Drop in world (hidden completely without N4N0).
-                let [copy, play, drop] = toolbar(rect, facts.offers_hand_player(), facts.drop_why.visible());
+                let [copy, play, drop] = toolbar(rect, facts.offers_hand_player(), facts.drop_why.visible() && facts.before.is_none());
                 out.extend(copy.map(|rect| Item { action: Action::Video(i), rect, look: Look::VideoCopy(i) }));
                 out.extend(play.map(|rect| Item { action: Action::VideoPlay(i), rect, look: Look::VideoPlay(i) }));
                 out.extend(drop.map(|rect| Item { action: Action::VideoDrop(i), rect, look: Look::VideoDrop }));

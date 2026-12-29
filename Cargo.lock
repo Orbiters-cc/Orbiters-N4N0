@@ -5381,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-addon"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5399,7 +5399,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-audio"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "orbiters-core",
@@ -5411,7 +5411,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-avatar-link"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5428,7 +5428,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-booster"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "orbiters-home",
  "orbiters-version",
@@ -5440,7 +5440,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-call"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5463,7 +5463,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-capture"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -5482,7 +5482,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-character"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5511,7 +5511,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-core"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5553,7 +5553,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-desktop"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "arboard",
@@ -5641,7 +5641,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-device-reconstruct"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5660,7 +5660,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-devices-peer"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "blake3",
@@ -5678,7 +5678,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-fireworks"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "bytemuck",
  "wgpu",
@@ -5686,14 +5686,14 @@ dependencies = [
 
 [[package]]
 name = "orbiters-home"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "dirs 6.0.0",
 ]
 
 [[package]]
 name = "orbiters-i18n"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "flate2",
  "serde_json",
@@ -5701,7 +5701,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-link"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "blake3",
  "bytes",
@@ -5725,7 +5725,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-n4n0"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "orbiters-contracts",
@@ -5742,7 +5742,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-n4n0-core"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "orbiters-contracts",
@@ -5761,7 +5761,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-n4n0-mobile"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "orbiters-core",
@@ -5775,7 +5775,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-openvr"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "orbiters-contracts",
  "orbiters-core",
@@ -5786,7 +5786,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-pictures"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "blake3",
  "bytes",
@@ -5811,7 +5811,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-project-sync"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5834,7 +5834,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-projects"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5884,7 +5884,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-qr"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "png",
  "qrcode",
@@ -5894,7 +5894,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-reconstruct"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "ash",
@@ -5924,7 +5924,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-records"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5939,7 +5939,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-setup"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "eframe",
@@ -5964,7 +5964,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-smooth"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "orbiters-i18n",
@@ -5973,7 +5973,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-smooth-driver"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "orbiters-smooth",
  "winresource",
@@ -5981,7 +5981,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-sound"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -5992,7 +5992,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-spout"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "libc",
  "orbiters-contracts",
@@ -6003,7 +6003,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-sync"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6023,11 +6023,11 @@ dependencies = [
 
 [[package]]
 name = "orbiters-test-disk"
-version = "0.3.12"
+version = "0.3.18"
 
 [[package]]
 name = "orbiters-translate"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "egui",
@@ -6048,7 +6048,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-ui"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6071,7 +6071,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-update"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6091,11 +6091,11 @@ dependencies = [
 
 [[package]]
 name = "orbiters-version"
-version = "0.3.12"
+version = "0.3.18"
 
 [[package]]
 name = "orbiters-video"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -6119,7 +6119,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-voice"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "bzip2 0.4.4",
@@ -6139,7 +6139,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-web"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6156,7 +6156,7 @@ dependencies = [
 
 [[package]]
 name = "orbiters-world-map"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "orbiters-contracts",
 ]
@@ -10806,7 +10806,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.12"
+version = "0.3.18"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

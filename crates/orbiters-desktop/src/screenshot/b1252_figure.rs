@@ -30,6 +30,10 @@ const SCENES: [&str; 19] = [
     "b1252-figure-own-model",
     "b1252-figure-own-model-retro",
     "b1252-figure-own-blank",
+    // What comes out of its hat: its own things, and two models.
+    "b1252-figure-own-hat-none",
+    "b1252-figure-own-hat",
+    "b1252-figure-own-hat-retro",
     // The gallery where nothing moves, and says why.
     "b1252-figure-gallery-still",
 ];
@@ -87,13 +91,23 @@ pub(super) fn own(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     use crate::pages::home::own::Kind;
     let Some(which) = name.strip_prefix("b1252-figure-own-") else { return };
     let (state, host) = app.home_mut().own_mut();
-    if host.own().coming().is_some() {
+    use crate::home_character::own::Whose;
+    let whose = [Whose::Friend, Whose::Hat(0), Whose::Hat(1), Whose::Hat(2)];
+    if whose.iter().any(|w| host.own().coming(*w).is_some()) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     match (f, which.starts_with("model")) {
+        (400, _) if which.starts_with("hat") => {
+            state.open(Kind::Hat, host);
+            if which != "hat-none" {
+                host.bring(ctx, Whose::Hat(0), bear());
+                host.bring(ctx, Whose::Hat(1), bear());
+            }
+        }
+        (430, _) if which.starts_with("hat") => {}
         (400, true) => {
             state.open(Kind::Friend, host);
-            host.bring(ctx, bear());
+            host.bring(ctx, Whose::Friend, bear());
         }
         (400, false) => state.open(Kind::Drawing, host),
         (430, false) if which != "blank" => state.drawn(cat()),
@@ -130,7 +144,7 @@ fn room(u: f32, v: f32) -> [f32; 3] {
 
 pub(super) fn look(name: &str, usual: AppearanceSettings) -> AppearanceSettings {
     let own = |picture: Option<String>| AppearanceSettings { background: Background::Picture, picture: picture.unwrap_or_default(), ..usual.clone() };
-    match name.replace("-gallery", "").replace("-own-draw", "").replace("-own-model", "").as_str() {
+    match name.replace("-gallery", "").replace("-own-draw", "").replace("-own-model", "").replace("-own-hat", "").as_str() {
         "b1252-figure-light" => own(picture("day.png", day)),
         "b1252-figure-warm" => own(picture("room.png", room)),
         "b1252-figure-accent" => AppearanceSettings { background: Background::None, accent: [255, 40, 160], ..usual },
@@ -162,6 +176,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
     let animation = std::env::var("ORBITERS_SHOT_ANIMATION").ok();
     let animation = animation.as_deref().unwrap_or(match name {
         n if n.contains("-own-model") => "best-friend",
+        n if n.contains("-own-hat") => "magic-hat",
         n if n.contains("-own-") => "hello-in-there",
         _ => orbiters_character::ANIMATIONS[0].id,
     });

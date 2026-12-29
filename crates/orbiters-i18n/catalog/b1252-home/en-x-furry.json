@@ -67,5 +67,18 @@
   "That model is too detailed: {count} triangles at most.": "That model is too detailed: {count} triangles at most.",
   "That model is compressed in a way that can't be read here. Export it again without compression.": "That model is squished in a way that can't be read here. Export it again without compression.",
   "There is nothing to see in that file.": "There is nothing to see in that file, not even fluff.",
-  "That file could not be read. It may be damaged.": "That file could not be read. It may be chewed up."
+  "That file could not be read. It may be damaged.": "That file could not be read. It may be chewed up.",
+  "Magic hat": "Magic hat, no bunny",
+  "Broom ride": "Broom zoomies",
+  "Fresh bread": "Fresh bread, sniff sniff",
+  "Red dot": "The red dot!",
+  "Bit crooked": "Bit crooked, needs a paw",
+  "home\u0004Models": "Models",
+  "Choose what comes out of the hat": "Choose what hops out of the hat",
+  "What comes out of the hat": "What hops out of the hat",
+  "Add a 3D model": "Add a 3D model",
+  "Take it out of the hat": "Paw it out of the hat",
+  "The hat is full": "The hat is stuffed",
+  "Stars, a bow and a heart": "Stars, a bow and a heart",
+  "Up to {count}, which come out in turn.": "Up to {count}, which hop out in turn."
 }

@@ -9,6 +9,7 @@
 
 pub mod copies;
 pub mod ahead;
+pub mod beside;
 mod choice;
 mod early;
 pub mod elsewhere;
@@ -843,7 +844,7 @@ impl Host {
         self.view.play(id);
     }
 
-    /// What the person drew for it and who it holds.
+    /// What the person drew for it, who it holds, and what comes out of its hat.
     pub fn own(&self) -> &own::Own {
         &self.own
     }
@@ -854,9 +855,9 @@ impl Host {
         self.show_own();
     }
 
-    /// It holds the model of this file, as soon as that is read.
-    pub fn bring(&mut self, ctx: &egui::Context, path: PathBuf) {
-        self.own.bring(ctx, path);
+    /// It has the model of this file there, as soon as that is read.
+    pub fn bring(&mut self, ctx: &egui::Context, whose: own::Whose, path: PathBuf) {
+        self.own.bring(ctx, whose, path);
     }
 
     /// What was brought is there, once a frame.
@@ -866,9 +867,9 @@ impl Host {
         }
     }
 
-    /// It holds the shark again.
-    pub fn shark(&mut self) {
-        self.own.shark();
+    /// It has there again what it has by itself.
+    pub fn take_out(&mut self, whose: own::Whose) {
+        self.own.take_out(whose);
         self.show_own();
     }
 
@@ -946,6 +947,11 @@ impl Host {
         if let Some(s) = self.standing.as_ref().filter(|_| !self.view.is_drawn()) {
             s.paint(ui.painter(), page, lane);
         }
+    }
+
+    /// After the page's content: it once more in front, while its hand lies on one of the page's cards.
+    pub fn over(&mut self, ui: &egui::Ui) {
+        self.view.over(ui);
     }
 
     /// The window has no room for it, once a frame: nothing is read, and after a while the graphics card has it back.

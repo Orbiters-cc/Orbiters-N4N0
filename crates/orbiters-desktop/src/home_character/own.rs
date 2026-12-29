@@ -1,11 +1,13 @@
-//! What the person made theirs in two of the animations: the drawing it draws on the glass ("Hello in there") and the model it
-//! holds ("Best friend"). Both are kept in a folder of their own on this computer (`orbiters_core::paths::home_dir`), never among
+//! What the person made theirs in three of the animations: the drawing it draws on the glass ("Hello in there"), the model it
+//! holds ("Best friend") and those that come out of its hat ("Magic hat"). All are kept in a folder of their own on this computer (`orbiters_core::paths::home_dir`), never among
 //! the settings, which may follow the person to another one. Files are read and written on workers.
 
 use orbiters_character::acts::Plush;
-use orbiters_character::extras::{Drawing, Extras, Friend};
+use orbiters_character::extras::{Drawing, Extras, Model};
+use orbiters_character::hat::{self, Thing, PLACES};
 use orbiters_character::kept::{self, About};
 use orbiters_character::model_file::{self, Unreadable};
+use orbiters_character::thing::Mesh;
 use orbiters_core::locks::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,18 +19,29 @@ pub type Strokes = Vec<Vec<[f32; 2]>>;
 
 const DRAWING: &str = "drawing.json";
 const FRIEND: &str = "friend.model";
+const THINGS: [&str; PLACES] = ["hat-1.model", "hat-2.model", "hat-3.model"];
+
+/// Whose place it is a model of the person's own takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Whose {
+    /// Who it holds.
+    Friend,
+    /// What comes out of the hat, from 0.
+    Hat(usize),
+}
 
 /// What the folder holds.
 #[derive(Default)]
 pub struct Found {
     strokes: Strokes,
     friend: Option<About>,
+    things: [Option<About>; PLACES],
 }
 
 /// Reads it, on the worker that reads the avatar. A file that is not what it should be is as none.
 pub fn read(folder: &Path) -> Found {
     let strokes = std::fs::read(folder.join(DRAWING)).ok().and_then(|b| serde_json::from_slice::<Strokes>(&b).ok()).unwrap_or_default();
-    Found { strokes: if Drawing::new(&strokes).is_some() { strokes } else { vec![] }, friend: kept::about(&folder.join(FRIEND)) }
+    Found { strokes: if Drawing::new(&strokes).is_some() { strokes } else { vec![] }, friend: kept::about(&folder.join(FRIEND)), things: THINGS.map(|f| kept::about(&folder.join(f))) }
 }
 
 /// Writes to one file one after another, on workers; what was asked for last is what stays.
@@ -80,31 +93,55 @@ fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     orbiters_core::write_atomic(path, bytes)
 }
 
-/// A model a worker read.
-type Brought = Result<(About, Friend), Unreadable>;
+/// What one of the animations makes of a model.
+trait Made: Sized + Send + Sync + 'static {
+    fn made(mesh: &Mesh) -> Option<Self>;
+    fn mark(&self) -> u64;
+    /// What is kept of it, where that is less than all.
+    fn less(_: &Mesh) -> Option<Arc<Mesh>> {
+        None
+    }
+}
+impl Made for Plush {
+    fn made(mesh: &Mesh) -> Option<Self> {
+        Some(Self::new(mesh))
+    }
+    fn mark(&self) -> u64 {
+        Plush::mark(self)
+    }
+}
+impl Made for Thing {
+    fn made(mesh: &Mesh) -> Option<Self> {
+        Self::new(mesh)
+    }
+    fn mark(&self) -> u64 {
+        self.key
+    }
+    fn less(mesh: &Mesh) -> Option<Arc<Mesh>> {
+        hat::light(mesh)
+    }
+}
 
-#[derive(Default)]
-pub struct Own {
-    /// Where it is kept. None: it is only for now (the screenshot review, a developer's character).
-    folder: Option<PathBuf>,
-    /// The folder was looked into.
-    pub known: bool,
-    strokes: Strokes,
-    friend: Option<(About, Friend)>,
-    drawings: Keeper,
-    friends: Keeper,
+/// A model a worker read.
+type Brought<T> = Result<(About, Model<T>), Unreadable>;
+
+/// The place for one model of the person's own.
+struct Slot<T> {
+    file: &'static str,
+    is: Option<(About, Model<T>)>,
+    keeper: Keeper,
     /// On its way: the file's name, and what the worker says.
-    coming: Option<(String, Receiver<Brought>)>,
-    /// Why the last one chosen is not held.
+    coming: Option<(String, Receiver<Brought<T>>)>,
+    /// Why the last one chosen is not there.
     why_not: Option<Unreadable>,
 }
 
-/// The friend that is kept there, read when it is to be seen.
-fn kept_friend(path: PathBuf, about: &About) -> Friend {
+/// The one that is kept there, read when it is to be seen.
+fn kept_one<T: Made>(path: PathBuf, about: &About) -> Model<T> {
     let mark = about.mark;
-    Friend::new(mark, move || match kept::read(&path) {
+    Model::new(mark, move || match kept::read(&path) {
         // (Another one may have taken its place since.)
-        Ok((is, mesh)) => (is.mark == mark).then(|| Arc::new(Plush::new(&mesh))),
+        Ok((is, mesh)) => T::made(&mesh).filter(|_| is.mark == mark).map(Arc::new),
         Err(e) => {
             log_info!("home character: the person's own model was not read again: {why}", why = format!("{e:#}")); // i18n: not shown (the log)
             None
@@ -112,18 +149,118 @@ fn kept_friend(path: PathBuf, about: &About) -> Friend {
     })
 }
 
+impl<T: Made> Slot<T>
+where
+    Model<T>: From<Arc<T>>,
+{
+    fn new(file: &'static str) -> Self {
+        Self { file, is: None, keeper: Keeper::default(), coming: None, why_not: None }
+    }
+    fn found(&mut self, folder: &Path, about: Option<About>) {
+        self.is = about.map(|about| {
+            let model = kept_one(folder.join(self.file), &about);
+            (about, model)
+        });
+    }
+    fn model(&self) -> Option<Model<T>> {
+        self.is.as_ref().map(|i| i.1.clone())
+    }
+
+    fn bring(&mut self, ctx: &egui::Context, folder: Option<&Path>, path: PathBuf) {
+        self.why_not = None;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (tx, rx) = channel();
+        let (ctx, of, keeper, turn) = (ctx.clone(), name.clone(), self.keeper.clone(), self.keeper.turn());
+        let to = folder.map(|f| f.join(self.file));
+        let began = orbiters_core::threads::start("home-character-model", move || {
+            // (Whatever is in the file, the answer is one of these; a fault in what reads it is no reason to go down.)
+            let brought = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let mesh = model_file::read(&path)?;
+                let mesh = T::less(&mesh).unwrap_or(mesh);
+                let made = Arc::new(T::made(&mesh).ok_or(Unreadable::Empty)?);
+                let about = About { name: of, mark: made.mark() };
+                let kept = to.filter(|to| {
+                    keeper.write(turn, || put(to, &kept::write(&mesh, &about).map_err(std::io::Error::other)?))
+                });
+                let model = kept.map_or_else(|| made.into(), |at| kept_one(at, &about));
+                Ok((about, model))
+            }));
+            let _ = tx.send(brought.unwrap_or(Err(Unreadable::Broken)));
+            ctx.request_repaint();
+        });
+        if began {
+            self.coming = Some((name, rx));
+        }
+    }
+
+    fn take(&mut self) -> bool {
+        let Some((_, rx)) = &self.coming else { return false };
+        let brought = match rx.try_recv() {
+            Ok(brought) => brought,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err(Unreadable::Broken),
+        };
+        self.coming = None;
+        match brought {
+            Ok(model) => self.is = Some(model),
+            Err(why) => self.why_not = Some(why),
+        }
+        self.why_not.is_none()
+    }
+
+    fn drop_it(&mut self, folder: Option<&Path>) {
+        (self.is, self.coming, self.why_not) = (None, None, None);
+        if let Some(path) = folder.map(|f| f.join(self.file)) {
+            self.keeper.later(move || gone(&path));
+        }
+    }
+}
+
+pub struct Own {
+    /// Where it is kept. None: it is only for now (the screenshot review, a developer's character).
+    folder: Option<PathBuf>,
+    /// The folder was looked into.
+    pub known: bool,
+    strokes: Strokes,
+    drawings: Keeper,
+    friend: Slot<Plush>,
+    things: [Slot<Thing>; PLACES],
+}
+
+impl Default for Own {
+    fn default() -> Self {
+        Self { folder: None, known: false, strokes: vec![], drawings: Keeper::default(), friend: Slot::new(FRIEND), things: THINGS.map(Slot::new) }
+    }
+}
+
+/// The same of whichever place it is.
+macro_rules! slot {
+    ($own:expr, $whose:expr, $s:ident => $do:expr) => {
+        match $whose {
+            Whose::Friend => {
+                let $s = &$own.friend;
+                $do
+            }
+            Whose::Hat(i) => {
+                let $s = &$own.things[i.min(PLACES - 1)];
+                $do
+            }
+        }
+    };
+}
+
 impl Own {
     /// What was found in the folder it is kept in.
     pub fn found(&mut self, folder: PathBuf, found: Found) {
-        self.friend = found.friend.map(|about| {
-            let friend = kept_friend(folder.join(FRIEND), &about);
-            (about, friend)
-        });
+        self.friend.found(&folder, found.friend);
+        for (slot, about) in self.things.iter_mut().zip(found.things) {
+            slot.found(&folder, about);
+        }
         (self.strokes, self.folder, self.known) = (found.strokes, Some(folder), true);
     }
 
     pub fn extras(&self) -> Extras {
-        Extras { drawing: Drawing::new(&self.strokes).map(Arc::new), plush: self.friend.as_ref().map(|f| f.1.clone()) }
+        Extras { drawing: Drawing::new(&self.strokes).map(Arc::new), plush: self.friend.model(), things: std::array::from_fn(|i| self.things[i].model()) }
     }
 
     /// What it draws; nothing: its own drawings.
@@ -131,26 +268,26 @@ impl Own {
         &self.strokes
     }
 
-    /// The file whose model it holds; none: the shark.
-    pub fn friend(&self) -> Option<&str> {
-        self.friend.as_ref().map(|f| f.0.name.as_str())
+    /// The file whose model is there; none: what it has by itself.
+    pub fn name(&self, whose: Whose) -> Option<&str> {
+        slot!(self, whose, s => s.is.as_ref().map(|i| i.0.name.as_str()))
     }
 
     /// The file being read now.
-    pub fn coming(&self) -> Option<&str> {
-        self.coming.as_ref().map(|c| c.0.as_str())
+    pub fn coming(&self, whose: Whose) -> Option<&str> {
+        slot!(self, whose, s => s.coming.as_ref().map(|c| c.0.as_str()))
     }
 
-    pub fn why_not(&self) -> Option<Unreadable> {
-        self.why_not
+    pub fn why_not(&self, whose: Whose) -> Option<Unreadable> {
+        slot!(self, whose, s => s.why_not)
     }
 
     /// What was drawn, or chosen, is not on the disk: it is gone once N4N0 closes.
     pub fn drawing_unsaved(&self) -> bool {
         self.drawings.failed.load(Ordering::Acquire)
     }
-    pub fn friend_unsaved(&self) -> bool {
-        self.friends.failed.load(Ordering::Acquire)
+    pub fn unsaved(&self, whose: Whose) -> bool {
+        slot!(self, whose, s => s.keeper.failed.load(Ordering::Acquire))
     }
 
     /// It draws this from now on; nothing: what it draws by itself.
@@ -169,54 +306,24 @@ impl Own {
     }
 
     /// Reads the model at `path` on a worker, and keeps a copy of what is seen of it: the person's file may go. Until it is there, and
-    /// if it cannot be read, who it holds stays.
-    pub fn bring(&mut self, ctx: &egui::Context, path: PathBuf) {
-        self.why_not = None;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let (tx, rx) = channel();
-        let (ctx, of, keeper, turn) = (ctx.clone(), name.clone(), self.friends.clone(), self.friends.turn());
-        let to = self.folder.as_ref().map(|f| f.join(FRIEND));
-        let began = orbiters_core::threads::start("home-character-model", move || {
-            // (Whatever is in the file, the answer is one of these; a fault in what reads it is no reason to go down.)
-            let brought = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                let mesh = model_file::read(&path)?;
-                let plush = Arc::new(Plush::new(&mesh));
-                let about = About { name: of, mark: plush.mark() };
-                let kept = to.filter(|to| {
-                    keeper.write(turn, || put(to, &kept::write(&mesh, &about).map_err(std::io::Error::other)?))
-                });
-                let friend = kept.map_or_else(|| plush.into(), |at| kept_friend(at, &about));
-                Ok((about, friend))
-            }));
-            let _ = tx.send(brought.unwrap_or(Err(Unreadable::Broken)));
-            ctx.request_repaint();
-        });
-        if began {
-            self.coming = Some((name, rx));
+    /// if it cannot be read, what was there stays.
+    pub fn bring(&mut self, ctx: &egui::Context, whose: Whose, path: PathBuf) {
+        match whose {
+            Whose::Friend => self.friend.bring(ctx, self.folder.as_deref(), path),
+            Whose::Hat(i) => self.things[i.min(PLACES - 1)].bring(ctx, self.folder.as_deref(), path),
         }
     }
 
-    /// What the worker brought, once a frame. True: it holds another one now.
+    /// What the workers brought, once a frame. True: there is another one now.
     pub fn take(&mut self) -> bool {
-        let Some((_, rx)) = &self.coming else { return false };
-        let brought = match rx.try_recv() {
-            Ok(brought) => brought,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Err(Unreadable::Broken),
-        };
-        self.coming = None;
-        match brought {
-            Ok(friend) => self.friend = Some(friend),
-            Err(why) => self.why_not = Some(why),
-        }
-        self.why_not.is_none()
+        self.things.iter_mut().fold(self.friend.take(), |new, s| s.take() | new)
     }
 
-    /// The shark again. The copy goes, never the person's file.
-    pub fn shark(&mut self) {
-        (self.friend, self.coming, self.why_not) = (None, None, None);
-        if let Some(path) = self.folder.as_ref().map(|f| f.join(FRIEND)) {
-            self.friends.later(move || gone(&path));
+    /// What it has by itself again. The copy goes, never the person's file.
+    pub fn take_out(&mut self, whose: Whose) {
+        match whose {
+            Whose::Friend => self.friend.drop_it(self.folder.as_deref()),
+            Whose::Hat(i) => self.things[i.min(PLACES - 1)].drop_it(self.folder.as_deref()),
         }
     }
 }
@@ -224,6 +331,7 @@ impl Own {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use super::Whose::Friend as F;
     use orbiters_character::acts::act;
     use std::time::Duration;
 
@@ -284,22 +392,22 @@ pub mod tests {
         let ctx = egui::Context::default();
         let mut own = again(&dir);
         let mark = |o: &Own| o.extras().mark(act("best-friend").unwrap());
-        assert_eq!((own.friend(), mark(&own)), (None, 0));
-        own.bring(&ctx, theirs.clone());
-        assert_eq!(own.coming(), Some("Teddy.obj"));
+        assert_eq!((own.name(F), mark(&own)), (None, 0));
+        own.bring(&ctx, F, theirs.clone());
+        assert_eq!(own.coming(F), Some("Teddy.obj"));
         assert!(until(|| own.take()));
-        assert_eq!((own.friend(), own.coming(), own.why_not(), own.friend_unsaved()), (Some("Teddy.obj"), None, None, false));
+        assert_eq!((own.name(F), own.coming(F), own.why_not(F), own.unsaved(F)), (Some("Teddy.obj"), None, None, false));
         std::fs::remove_file(&theirs).unwrap();
         let next = again(&dir);
-        assert!(next.friend() == Some("Teddy.obj") && mark(&next) == mark(&own) && mark(&own) != 0);
+        assert!(next.name(F) == Some("Teddy.obj") && mark(&next) == mark(&own) && mark(&own) != 0);
         assert!(kept::read(&dir.join(FRIEND)).is_ok());
         for (path, why) in [(theirs, Unreadable::Gone), (dir.join(FRIEND), Unreadable::Kind)] {
-            own.bring(&ctx, path);
-            assert!(until(|| own.take() || own.coming().is_none()));
-            assert_eq!((own.why_not(), own.friend()), (Some(why), Some("Teddy.obj")));
+            own.bring(&ctx, F, path);
+            assert!(until(|| own.take() || own.coming(F).is_none()));
+            assert_eq!((own.why_not(F), own.name(F)), (Some(why), Some("Teddy.obj")));
         }
-        own.shark();
-        assert_eq!((own.friend(), own.why_not(), mark(&own)), (None, None, 0));
+        own.take_out(F);
+        assert_eq!((own.name(F), own.why_not(F), mark(&own)), (None, None, 0));
         assert!(until(|| !dir.join(FRIEND).exists()));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -315,9 +423,35 @@ pub mod tests {
         own.found(dir.join("taken").join("home"), Found::default());
         own.draw(vec![vec![[0.1, 0.1], [0.9, 0.9]]]);
         assert!(until(|| own.drawing_unsaved()) && own.extras().drawing.is_some());
-        own.bring(&egui::Context::default(), theirs);
+        own.bring(&egui::Context::default(), F, theirs);
         assert!(until(|| own.take()));
-        assert!(own.friend_unsaved() && own.friend() == Some("Teddy.obj"));
+        assert!(own.unsaved(F) && own.name(F) == Some("Teddy.obj"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Three places of the hat, each its own: what is in one stays whatever becomes of the others, and is there the next time.
+    #[test]
+    fn the_hat_keeps_each_of_its_models() {
+        let dir = folder("hat");
+        let theirs = model(&dir.join("theirs"));
+        let ctx = egui::Context::default();
+        let mut own = again(&dir);
+        let mark = |o: &Own| o.extras().mark(act("magic-hat").unwrap());
+        assert_eq!(mark(&own), 0);
+        for i in [0, 2] {
+            own.bring(&ctx, Whose::Hat(i), theirs.clone());
+        }
+        assert!(until(|| {
+            own.take();
+            [0, 2].iter().all(|i| own.coming(Whose::Hat(*i)).is_none())
+        }));
+        let names = |o: &Own| [0, 1, 2].map(|i| o.name(Whose::Hat(i)).is_some());
+        assert_eq!((names(&own), own.name(F)), ([true, false, true], None));
+        let next = again(&dir);
+        assert!(names(&next) == [true, false, true] && mark(&next) == mark(&own) && mark(&own) != 0);
+        own.take_out(Whose::Hat(0));
+        assert!(until(|| !dir.join(THINGS[0]).exists()) && dir.join(THINGS[2]).exists());
+        assert_eq!(names(&own), [false, false, true]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

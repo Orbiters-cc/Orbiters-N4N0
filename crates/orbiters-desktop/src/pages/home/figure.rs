@@ -65,6 +65,11 @@ pub fn name(id: &str) -> &'static str {
         "snow-nose" => tr("Snow on the nose"),
         "pond-angler" => tr("Gone fishing"),
         "cloud-nap" => tr("Cloud nap"),
+        "magic-hat" => tr("Magic hat"),
+        "broom-ride" => tr("Broom ride"),
+        "fresh-bread" => tr("Fresh bread"),
+        "red-dot" => tr("Red dot"),
+        "bit-crooked" => tr("Bit crooked"),
         _ => tr("Headphones on"),
     }
 }
@@ -86,6 +91,11 @@ fn glyph(id: &str) -> &'static str {
         "snow-nose" => icons::SNOWFLAKE,
         "pond-angler" => icons::FISH,
         "cloud-nap" => icons::CLOUD,
+        "magic-hat" => icons::RABBIT,
+        "broom-ride" => icons::BROOM,
+        "fresh-bread" => icons::BREAD,
+        "red-dot" => icons::RECORD,
+        "bit-crooked" => icons::RULER,
         _ => icons::HEADPHONES,
     }
 }
@@ -416,8 +426,8 @@ fn cards(width: f32, height: f32, lines: impl Fn(f32) -> usize) -> Cards {
     let wide = |cols: usize| ((width - 2.0 * PAD + CARD_GAP) / cols as f32 - CARD_GAP).min(CARD_MAX_W);
     let lines = |wide: f32| lines(wide - 14.0).clamp(1, 2);
     let most = (2..=8).take_while(|c| wide(*c) >= CARD_MIN_W).last().unwrap_or(2);
-    // (Five side by side would leave one alone in the last row. Of two as wide the one with fewer beside each other.)
-    let all_at_once = [8, 6, 4].into_iter().filter(|c| *c <= most).filter_map(|cols| {
+    // (Never one alone in the last row. Of two as wide the one with fewer beside each other.)
+    let all_at_once = (4..=most).rev().filter(|c| ANIMATIONS.len() % c != 1).filter_map(|cols| {
         let rows = ANIMATIONS.len().div_ceil(cols) as f32;
         let tall = ((room - CARD_GAP * (rows - 1.0)) / rows).floor();
         let fits = |lines: usize| wide(cols).min((tall - NAME - lines as f32 * LINE_H) / TALLER);
@@ -754,13 +764,12 @@ mod tests {
     /// through all of them.
     #[test]
     fn the_gallery_fits_and_the_arrows_go_through_it() {
-        for (w, h, cols, whole) in [(430.0, 480.0, 3, false), (604.0, 660.0, 4, false), (816.0, 780.0, 6, true), (1300.0, 1000.0, 6, true), (1300.0, 1300.0, 4, true)] {
+        for (w, h, cols, whole) in [(430.0, 480.0, 3, false), (604.0, 660.0, 4, false), (816.0, 780.0, 6, false), (1300.0, 1000.0, 7, true), (1300.0, 1300.0, 6, true)] {
             for lines in 1..=2 {
-                // (Names of two lines leave four rows less room than three have: six side by side are larger then.)
-                let cols = if h == 1300.0 && lines == 2 { 6 } else { cols };
                 let grid = cards(w, h, |_| lines);
                 assert_eq!((grid.cols, grid.shows == grid.all), (cols, whole), "{w}x{h}: {grid:?}");
                 assert!(grid.card.x >= CARD_MIN_W && grid.height() <= h && grid.width() <= w, "{w}x{h}: {grid:?}");
+                assert_ne!(whole && ANIMATIONS.len() % grid.cols == 1, true, "one alone in the last row");
                 // More than a row shows, and that there is more below.
                 assert!(grid.shows > 1.2 * grid.card.y, "{w}x{h}: {grid:?}");
             }

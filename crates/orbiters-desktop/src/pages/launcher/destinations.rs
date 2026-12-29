@@ -1253,11 +1253,11 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
                 break;
             }
             let r = Rect::from_min_size(pos2(rect.left() + slot as f32 * (card_w + CARD_GAP), top), vec2(card_w, card_h));
-            match shown_cards.get(i) {
+            orbiters_ui::turn::card(ui, Id::unique(("where-hangs", slot, state.places.page)), r, RADIUS, |ui| match shown_cards.get(i) {
                 Some(card) => card_ui(ui, cx, state, r, pic_h, card, can_create, clock),
                 None if loading => stand_in_card(ui, r, pic_h),
                 None => empty_card(ui, r),
-            }
+            });
         }
         if let Some((text, tone)) = &hint {
             let y = top + card_h + 4.0 + HINT_H * 0.5;

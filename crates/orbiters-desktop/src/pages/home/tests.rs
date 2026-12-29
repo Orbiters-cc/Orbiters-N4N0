@@ -2996,7 +2996,7 @@ fn once_sent_it_says_so_and_the_next_starts_anew() {
 /// rests, with undo, clear and its own drawing again; and a model from a file, or the shark. All of it with the keyboard too.
 #[test]
 fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
-    use crate::home_character::own::tests as files;
+    use crate::home_character::own::{tests as files, Whose};
     widgets::watch_controls();
     let mut h = Harness::new();
     let there = |h: &Harness, label: &str| widgets::control(&h.ctx, label);
@@ -3051,14 +3051,29 @@ fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
     let dir = files::folder("page");
     let ctx = h.ctx.clone();
     for (path, holds) in [(dir.join("none.glb"), None), (files::model(&dir), Some("Teddy.obj"))] {
-        h.state.character.bring(&ctx, path);
-        frames_until(&mut h, "the file is read", |h| h.state.character.own().coming().is_none());
+        h.state.character.bring(&ctx, Whose::Friend, path);
+        frames_until(&mut h, "the file is read", |h| h.state.character.own().coming(Whose::Friend).is_none());
         h.settle();
-        assert_eq!((h.state.character.own().friend(), h.state.character.own().why_not().is_some()), (holds, holds.is_none()));
+        assert_eq!((h.state.character.own().name(Whose::Friend), h.state.character.own().why_not(Whose::Friend).is_some()), (holds, holds.is_none()));
         assert_eq!(h.texts().contains("could not be opened"), holds.is_none());
     }
     press_on(&mut h, own::SHARK);
-    assert_eq!(h.state.character.own().friend(), None);
+    assert_eq!(h.state.character.own().name(Whose::Friend), None);
+    // The hat: three files dropped on the window go into it, one of them no model; it is taken out again.
+    h.state.character.stand_in(|_, _| {}, "magic-hat");
+    h.settle();
+    press_on(&mut h, own::HAT);
+    assert!(h.texts().contains("Stars, a bow and a heart") && there(&h, own::TAKE_OUT).is_none());
+    let hat = |h: &Harness| [0, 1, 2].map(|i| h.state.character.own().name(Whose::Hat(i)).is_some());
+    for path in [files::model(&dir), dir.join("none.glb"), files::model(&dir)] {
+        let at = hat(&h).iter().position(|p| !p).unwrap();
+        h.state.character.bring(&ctx, Whose::Hat(at), path);
+        frames_until(&mut h, "the file is read", |h| h.state.character.own().coming(Whose::Hat(at)).is_none());
+        h.settle();
+    }
+    assert_eq!(hat(&h), [true, true, false]);
+    press_on(&mut h, own::TAKE_OUT);
+    assert_eq!(hat(&h).iter().filter(|p| **p).count(), 1);
     h.state.character.stand_in(|_, _| {}, "first-sip");
     h.settle();
     assert!(!h.state.own.is_open() && there(&h, own::YOURS).is_none());

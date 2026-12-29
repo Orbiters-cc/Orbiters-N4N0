@@ -67,5 +67,18 @@
   "That model is too detailed: {count} triangles at most.": "Ese modelo es demasiado detallado: {count} triángulos como máximo.",
   "That model is compressed in a way that can't be read here. Export it again without compression.": "Ese modelo está comprimido de una forma que no se puede leer aquí. Expórtalo de nuevo sin compresión.",
   "There is nothing to see in that file.": "No hay nada que ver en ese archivo.",
-  "That file could not be read. It may be damaged.": "Ese archivo no se pudo leer. Puede que esté dañado."
+  "That file could not be read. It may be damaged.": "Ese archivo no se pudo leer. Puede que esté dañado.",
+  "Magic hat": "Sombrero mágico",
+  "Broom ride": "Paseo en escoba",
+  "Fresh bread": "Pan recién hecho",
+  "Red dot": "Punto rojo",
+  "Bit crooked": "Un poco torcido",
+  "home\u0004Models": "Modelos",
+  "Choose what comes out of the hat": "Elige qué sale del sombrero",
+  "What comes out of the hat": "Lo que sale del sombrero",
+  "Add a 3D model": "Añadir un modelo 3D",
+  "Take it out of the hat": "Sacarlo del sombrero",
+  "The hat is full": "El sombrero está lleno",
+  "Stars, a bow and a heart": "Estrellas, un lazo y un corazón",
+  "Up to {count}, which come out in turn.": "Hasta {count}, que salen por turnos."
 }

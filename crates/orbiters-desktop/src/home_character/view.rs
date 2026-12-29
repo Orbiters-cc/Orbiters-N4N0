@@ -6,6 +6,7 @@
 //! whichever is nearest above [`RATE`] a second, and at half of that where the window is not in use or runs on a battery
 //! ([`pace`], [`turn`]). A frame between two of those shows the picture there is.
 
+use super::beside::{self, Beside};
 use crate::gpu::Handles;
 use crate::screen_rate::Beat;
 use eframe::egui_wgpu::wgpu;
@@ -20,6 +21,7 @@ use orbiters_character::measure::Missing;
 use orbiters_character::player::Player;
 use orbiters_character::rig::Part;
 use orbiters_character::stage::{Area, Clothes, Pipes, Shot, Sight, Stage};
+use orbiters_character::touch::Hit;
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use orbiters_ui::{anim, surroundings};
@@ -214,14 +216,6 @@ pub struct Parts {
     pub extras: Extras,
 }
 
-/// The bone of a PhysBone the pointer is over or holds: which chain, which of its bones, and how far from the eye.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Hold {
-    chain: usize,
-    bone: usize,
-    depth: f32,
-}
-
 /// The character of one window.
 pub struct View {
     /// What the avatar is made of, until it is on the graphics card: it is large.
@@ -250,10 +244,13 @@ pub struct View {
     stood: bool,
     light: Option<Light>,
     waits: Option<f64>,
-    held: Option<Hold>,
+    /// Where the person has a hand on it.
+    held: Option<Hit>,
     pointer: Option<(egui::Pos2, f32)>,
     /// The mouse near its face.
     notice: Notice,
+    /// What it does on the page round it.
+    beside: Beside,
     /// The avatar's meshes that are switched off, and the one pointed at.
     hidden: Vec<bool>,
     pointed: Option<usize>,
@@ -283,6 +280,7 @@ impl Default for View {
             held: None,
             pointer: None,
             notice: Notice::default(),
+            beside: Beside::default(),
             hidden: vec![],
             pointed: None,
         }
@@ -589,8 +587,8 @@ impl View {
         self.came = self.came.wrapping_add(1);
     }
 
-    /// Draws the character into `page`, behind what is painted after it. Takes the pointer only over ears, a tail and other
-    /// PhysBones one may grab, in its own lane; everything on the page above it wins.
+    /// Draws the character into `page`, behind what is painted after it. Pressed, it is bumped there and has something to say about
+    /// it; held, it is pulled along: only in its own lane, and everything on the page above it wins.
     pub fn show(&mut self, ui: &mut Ui, page: Rect, lane: Lane, _ground: &Ground) {
         let ctx = ui.ctx().clone();
         let Some(window) = told(&ctx) else { return };
@@ -620,7 +618,10 @@ impl View {
             s.light([across(lane.left), across(lane.right)], down(lane.floor - lane.height), down(lane.floor))
         });
         let (now, focused) = ctx.input(|i| (i.time, i.viewport().focused.unwrap_or(true)));
-        let every = pace(&window, focused, !anim::is_resting(&ctx) || self.held.is_some());
+        let moves = pace(&window, focused, !anim::is_resting(&ctx) || self.held.is_some());
+        // Where it stands still a touch is a small thing, and as soon as that is over nothing moves again.
+        let stands = window.still && !window.paused;
+        let every = moves.or_else(|| (stands && made.player.touch.awake()).then_some(RATE));
         let beat = crate::screen_rate::beat(&ctx);
         let step = every.and_then(|rate| turn(made.when, now, rate, beat));
         let (due, dt) = (step.is_some(), step.map_or(0.0, |s| s.0 as f32));
@@ -631,8 +632,12 @@ impl View {
             }
             (self.again, self.held, made.posed) = (false, None, false);
         }
-        if every.is_some() {
-            touch(ui, made, &shot, origin, lane, page, &mut self.held, &mut self.pointer, &mut self.notice, if due { dt } else { 0.0 });
+        if moves.is_some() || stands {
+            touch(ui, made, &shot, origin, lane, page, &mut self.held, &mut self.pointer, &mut self.notice, if due { dt } else { 0.0 }, stands);
+        } else if self.held.take().is_some() {
+            made.player.let_go();
+        }
+        if moves.is_some() {
             made.posed = false;
         } else if !made.posed && (window.still || made.player.time < made.player.act().intro_len) {
             // Standing as it does after its intro, not halfway through it; what the person drew for it, or gave it, is to be seen.
@@ -642,7 +647,7 @@ impl View {
             made.drawn = None;
         }
         match (&mut self.light, to) {
-            (Some(l), Some(to)) if every.is_some() => {
+            (Some(l), Some(to)) if moves.is_some() => {
                 if due {
                     l.follow(to, dt);
                 }
@@ -660,9 +665,14 @@ impl View {
         if made.stage.hidden != self.hidden || made.stage.pointed != self.pointed {
             (made.stage.hidden, made.stage.pointed, made.drawn) = (self.hidden.clone(), self.pointed, None);
         }
+        if moves.is_some() {
+            let sight = Sight::new(&made.player, &shot);
+            let at = beside::Where { sight: &sight, origin, ppp, unit: made.player.rig.unit };
+            self.beside.look(&ctx, &mut made.player, lane, &at, now);
+        }
         if due || made.drawn != Some((shot, light)) {
             if let Some((_, when)) = step {
-                made.player.advance(dt);
+                if stands { made.player.stand(dt) } else { made.player.advance(dt) }
                 made.when = when;
             }
             draw(made, &window.gpu, &light, &shot);
@@ -671,13 +681,28 @@ impl View {
         if let (Some((id, texture)), Some(at)) = (&made.shown, made.at) {
             let rect = Rect::from_min_size(origin + vec2(at.x as f32, at.y as f32) / ppp, vec2(at.width as f32, at.height as f32) / ppp);
             let uv = Rect::from_min_max(egui::Pos2::ZERO, pos2(at.width as f32 / texture.width() as f32, at.height as f32 / texture.height() as f32));
-            ui.painter().with_clip_rect(page.intersect(ui.clip_rect())).image(*id, rect, uv, egui::Color32::WHITE);
+            self.beside.paint(ui, beside::Shown { id: *id, rect, uv, clip: page.intersect(ui.clip_rect()) }, &made.player.frame);
+        }
+        if moves.is_some() {
+            let sight = Sight::new(&made.player, &shot);
+            let at = beside::Where { sight: &sight, origin, ppp, unit: made.player.rig.unit };
+            self.beside.hang(&ctx, &made.player.frame, &at, now);
+            beside::dot(&ctx, &made.player.frame, &at);
+        } else if window.still {
+            self.beside.straighten(&ctx);
         }
         if let Some(rate) = every {
             // (From this moment: making the frame took a while already.)
             let wait = wakes(made.when, rate, beat) - crate::screen_rate::clock(&ctx);
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.0, 1.0)));
         }
+    }
+}
+
+impl View {
+    /// After the page: itself once more in front, where it has its hand on one of the page's cards.
+    pub fn over(&mut self, ui: &Ui) {
+        self.beside.over(ui);
     }
 }
 
@@ -706,47 +731,6 @@ fn draw(made: &mut Made, gpu: &Handles, light: &Light, shot: &Shot) {
     }
 }
 
-/// Whether the trunk or the head is before what lies this far along the ray: a tail is not taken through the back.
-fn hidden(player: &Player, eye: Vec3, dir: Vec3, depth: f32) -> bool {
-    let (rig, u) = (&player.rig, player.rig.unit);
-    let at = |p| rig.part(&player.skel, p).0;
-    let [hips, chest, head] = [Part::Hips, Part::Chest, Part::Head].map(at);
-    [(hips, chest, rig.body.waist_side), (chest, head, rig.body.head_side)].into_iter().any(|(a, b, wide)| {
-        (0..=6).map(|i| a.lerp(b, i as f32 / 6.0)).any(|p| {
-            let d = (p - eye).dot(dir);
-            d + 0.12 * u < depth && (eye + dir * d).distance(p) < wide * u
-        })
-    })
-}
-
-/// The nearest end of a bone one may take, under this ray.
-fn reach(player: &Player, eye: Vec3, dir: Vec3) -> Option<Hold> {
-    let u = player.rig.unit;
-    let mut best: (f32, Option<Hold>) = (1.0, None);
-    for (chain, c) in player.chains().iter().enumerate().filter(|(_, c)| c.grabbable()) {
-        for (bone, _, from, to) in c.bones(&player.skel) {
-            let depth = (to - eye).dot(dir);
-            // Long bones carry thick fur: they are caught from farther. 1 is the edge of what counts.
-            let off = (eye + dir * depth).distance(to) / (0.05 * u + from.distance(to) * 0.6);
-            if depth > 0.0 && off < best.0 && !hidden(player, eye, dir, depth) {
-                best = (off, Some(Hold { chain, bone, depth }));
-            }
-        }
-    }
-    let mut hold = best.1?;
-    // The solver turns only the bone that is held and lets the rest trail: one two nearer the root is held, so that a good part
-    // of an ear or a tail comes along. Never the first one, which hardly bends.
-    let c = &player.chains()[hold.chain];
-    let above = |b: usize| c.bones(&player.skel).find(|l| l.0 == b).and_then(|l| l.1);
-    for _ in 0..2 {
-        match above(hold.bone) {
-            Some(up) if above(up).is_some() => hold.bone = up,
-            _ => break,
-        }
-    }
-    Some(hold)
-}
-
 /// The middle between its eyes, and how far apart they are, in metres.
 fn between(p: &Player) -> (Vec3, f32) {
     let [l, r] = [Part::EyeL, Part::EyeR].map(|e| p.rig.part(&p.skel, e).0);
@@ -762,9 +746,9 @@ fn face_of(p: &Player, sight: &Sight) -> Option<(Vec2, f32, f32)> {
     Some((at, half, apart / wide.max(1e-4) * half))
 }
 
-/// The pointer: the eyes may follow it, and it takes hold of what one may grab.
+/// The pointer: the eyes may follow it, and it is a hand on the character. `small`: less motion is wanted.
 #[allow(clippy::too_many_arguments)]
-fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: Lane, page: Rect, held: &mut Option<Hold>, pointer: &mut Option<(egui::Pos2, f32)>, notice: &mut Notice, dt: f32) {
+fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: Lane, page: Rect, held: &mut Option<Hit>, pointer: &mut Option<(egui::Pos2, f32)>, notice: &mut Notice, dt: f32, small: bool) {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let at = ctx.input(|i| i.pointer.latest_pos()).filter(|p| held.is_some() || page.contains(*p));
@@ -784,32 +768,12 @@ fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: La
         let face = Face { at: mid, eyes, half };
         notice.step(face, at.filter(|_| held.is_none()).map(on_page), still <= dt, dt);
     }
-    // Its lane alone: what lies beside it on the page is the page's.
-    let over = match (at, ray, &held) {
-        (_, _, Some(_)) => *held,
-        (Some(p), Some((eye, dir)), None) if (lane.left..=lane.right).contains(&p.x) && !ctx.input(|i| i.pointer.any_down() && !i.pointer.any_pressed()) => reach(&made.player, eye, dir),
-        _ => None,
-    };
-    if let (Some(hold), Some(p)) = (over, at) {
-        let r = ui.interact(Rect::from_center_size(p, vec2(24.0, 24.0)), Id::unique("home-character-grab"), Sense::drag());
-        let down = r.is_pointer_button_down_on() || r.dragged();
-        if r.hovered() || down {
-            ctx.set_cursor_icon(if down { CursorIcon::Grabbing } else { CursorIcon::Grab });
-        }
-        *held = down.then_some(hold);
-    } else {
-        *held = None;
-    }
-    let taken = held.map(|h| h.chain);
-    for (i, c) in made.player.chains_mut().iter_mut().enumerate() {
-        let to = match (taken, *held, ray) {
-            (Some(t), Some(h), Some((eye, dir))) if t == i => Some((h.bone, eye + dir * h.depth)),
-            _ => None,
-        };
-        c.grab(to);
+    hand(ui, made, shot, origin, lane, page, held, small);
+    if small {
+        return;
     }
     (made.player.ctx.stare, made.player.ctx.cross) = (notice.stare(), notice.cross());
-    let near = f32::from(at.is_some() && still < LOOKED_AT);
+    let near = f32::from(at.is_some() && (still < LOOKED_AT || held.is_some()));
     let a = &mut made.player.ctx.attention;
     *a += (near - *a) * (1.0 - (-dt * 5.0).exp());
     if let Some((eye, dir)) = ray.filter(|(_, d)| d.z < -1e-3) {
@@ -823,11 +787,54 @@ fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: La
     }
 }
 
+/// The hand of the person on it: a press bumps it where it lands, and from there it may be pulled. Its lane alone: what lies beside it
+/// on the page is the page's, and what the page draws over it is pressed first.
+#[allow(clippy::too_many_arguments)]
+fn hand(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: Lane, page: Rect, held: &mut Option<Hit>, small: bool) {
+    let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
+    let Some(seen) = made.at else { return };
+    let seen = Rect::from_min_size(origin + vec2(seen.x as f32, seen.y as f32) / ppp, vec2(seen.width as f32, seen.height as f32) / ppp);
+    let there = seen.intersect(page).intersect(Rect::everything_right_of(lane.left)).intersect(Rect::everything_left_of(lane.right));
+    if !there.is_positive() && held.is_none() {
+        return;
+    }
+    // (All of where it is seen, not only what the pointer is over: a press that comes with the move that brought it there counts.)
+    let r = ui.interact(there, Id::unique("home-character-hand"), Sense::click_and_drag());
+    let (at, down, pressed, origin_of) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.pointer.primary_pressed(), i.pointer.press_origin()));
+    let sight = Sight::new(&made.player, shot);
+    let ray = |p: egui::Pos2| sight.ray(Vec2::new(p.x - origin.x, p.y - origin.y) * ppp);
+    if pressed && held.is_none() && (r.is_pointer_button_down_on() || r.clicked()) {
+        if let Some((eye, dir)) = origin_of.or(at).map(ray) {
+            made.player.touch.small(small);
+            if let Some(hit) = made.player.hit(eye, dir) {
+                made.player.press(hit);
+                *held = Some(hit);
+                ctx.request_repaint();
+            }
+        }
+    }
+    if let (Some(hit), Some((eye, dir))) = (*held, at.map(ray)) {
+        made.player.drag(eye + dir * hit.depth);
+    }
+    if held.is_some() && !down {
+        *held = None;
+        made.player.let_go();
+        ctx.request_repaint();
+    }
+    if held.is_some() {
+        ctx.set_cursor_icon(CursorIcon::Grabbing);
+    } else if r.hovered() && !down && at.map(ray).is_some_and(|(eye, dir)| made.player.hit(eye, dir).is_some()) {
+        ctx.set_cursor_icon(if small { CursorIcon::PointingHand } else { CursorIcon::Grab });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Color32, Event, PointerButton, RawInput};
     use orbiters_character::made_up::{character, Build};
+    use orbiters_character::touch::Spot;
     use orbiters_ui::offscreen::Offscreen;
 
     const SIZE: egui::Vec2 = vec2(480.0, 600.0);
@@ -840,13 +847,16 @@ mod tests {
         t: f64,
         still: bool,
         paused: bool,
+        /// A button of the page over it, and how often it was pressed.
+        over: Option<Rect>,
+        pressed: usize,
     }
 
     impl Page {
         fn on(gpu: Offscreen) -> Self {
             let ctx = Context::default();
             orbiters_ui::install(&ctx);
-            Self { gpu, ctx, view: View::default(), t: 0.0, still: false, paused: false }
+            Self { gpu, ctx, view: View::default(), t: 0.0, still: false, paused: false, over: None, pressed: 0 }
         }
 
         fn frame(&mut self, events: Vec<Event>) -> egui::ColorImage {
@@ -855,13 +865,16 @@ mod tests {
             let mut input = RawInput { screen_rect: Some(screen), time: Some(self.t), events, ..Default::default() };
             input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
             let window = Window { gpu: Handles::of_offscreen(&self.gpu), still: self.still, paused: self.paused, sparing: false };
-            let view = &mut self.view;
+            let (view, over, pressed) = (&mut self.view, self.over, &mut self.pressed);
             let draw = |ui: &mut Ui| {
                 ui.painter().rect_filled(screen, 0.0, Color32::from_rgb(14, 16, 22));
                 surroundings::mark(ui.painter(), screen);
                 tell(ui.ctx(), window.clone());
                 view.prepare(ui.ctx());
                 view.show(ui, screen, LANE, &Ground::default());
+                if let Some(over) = over {
+                    *pressed += usize::from(ui.interact(over, Id::unique("over"), Sense::click()).clicked());
+                }
             };
             self.gpu.frame(&self.ctx, input, draw, true).expect("a frame").expect("its picture")
         }
@@ -1008,15 +1021,30 @@ mod tests {
         assert!(looks(&page).0 < 0.05 && looks(&page).1 < 0.05, "{:?}", looks(&page));
     }
 
-    /// A press on the tail takes it along and lets it go; a press elsewhere takes nothing, and nothing turns it.
-    #[test]
-    fn a_tail_is_taken_by_the_pointer_and_nothing_else_is() {
-        let Ok(gpu) = Offscreen::new() else { return };
-        let mut page = Page::on(gpu);
+    fn button(pos: egui::Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    /// Where a place of it is seen on the page.
+    fn seen(p: &Page, spot: Spot) -> egui::Pos2 {
+        let m = p.view.made.as_ref().unwrap();
+        let at = Sight::new(&m.player, &m.drawn.unwrap().0).at(m.player.aim(spot).at).unwrap();
+        pos2(at.x, at.y)
+    }
+
+    fn standing(build: Build) -> Option<Page> {
+        let mut page = Page::on(Offscreen::new().ok()?);
         page.frame(vec![]);
-        page.view.set_character(&page.ctx.clone(), Some(Arc::new(character(Build::DIGITIGRADE))));
+        page.view.set_character(&page.ctx.clone(), Some(Arc::new(character(build))));
         page.view.play("too-cool");
         (0..420).for_each(|_| drop(page.frame(vec![])));
+        Some(page)
+    }
+
+    /// A press on the tail takes it along and lets it go; the chest is held too, and pulled it comes along and goes home again.
+    #[test]
+    fn it_is_held_and_pulled_by_the_pointer() {
+        let Some(mut page) = standing(Build::DIGITIGRADE) else { return };
         // Where on the page the bones one may take end.
         let ends = |p: &Page| -> Vec<Vec<egui::Pos2>> {
             let m = p.view.made.as_ref().unwrap();
@@ -1024,11 +1052,9 @@ mod tests {
             let sight = Sight::new(&m.player, &shot);
             m.player.chains().iter().filter(|c| c.grabbable()).map(|c| c.bones(&m.player.skel).filter_map(|b| sight.at(b.3)).map(|p| pos2(p.x, p.y)).collect()).collect()
         };
-        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
         let at = ends(&page).into_iter().max_by_key(Vec::len).unwrap()[3];
         assert!((LANE.left..LANE.right).contains(&at.x), "{at}");
         page.frame(vec![Event::PointerMoved(at)]);
-        page.frame(vec![]);
         page.frame(vec![button(at, true)]);
         page.frame(vec![]);
         assert!(page.view.held.is_some());
@@ -1040,12 +1066,69 @@ mod tests {
         page.frame(vec![button(far, false)]);
         page.frame(vec![]);
         assert!(page.view.held.is_none());
-        // Its chest: nothing is held.
-        let chest = pos2(240.0, 300.0);
+        (0..600).for_each(|_| drop(page.frame(vec![])));
+        let hips = |p: &Page| {
+            let m = p.view.made.as_ref().unwrap();
+            m.player.rig.part(&m.player.skel, Part::Hips).0 / m.player.rig.unit
+        };
+        let (was, chest) = (hips(&page), seen(&page, Spot::Chest));
         page.frame(vec![Event::PointerMoved(chest)]);
         page.frame(vec![button(chest, true)]);
+        for i in 1..=60 {
+            page.frame(vec![Event::PointerMoved(chest + vec2(3.0 * i as f32, 0.0))]);
+        }
+        let taken = hips(&page).x - was.x;
+        assert!(page.view.held.is_some() && taken > 0.05, "{taken}");
+        page.frame(vec![button(chest + vec2(180.0, 0.0), false)]);
+        (0..700).for_each(|_| drop(page.frame(vec![])));
+        assert!(page.view.held.is_none() && (hips(&page).x - was.x).abs() < 0.06, "{} {}", hips(&page), was);
+    }
+
+    /// A click of one frame, with the move that brought it there, is a click; beside its body and on what the page draws over it, it is none.
+    #[test]
+    fn a_click_bumps_it_and_the_page_goes_first() {
+        let Some(mut page) = standing(Build::HUMAN) else { return };
+        let awake = |p: &Page| p.view.made.as_ref().unwrap().player.touch.awake();
+        let beside = pos2(LANE.left + 2.0, LANE.floor - LANE.height + 4.0);
+        page.frame(vec![Event::PointerMoved(beside), button(beside, true), button(beside, false)]);
         page.frame(vec![]);
-        assert!(page.view.held.is_none());
+        assert!(!awake(&page), "nothing of it is there");
+        let head = seen(&page, Spot::Head);
+        page.over = Some(Rect::from_center_size(head, vec2(40.0, 40.0)));
+        page.frame(vec![]);
+        page.frame(vec![Event::PointerMoved(head), button(head, true), button(head, false)]);
+        page.frame(vec![]);
+        assert!(!awake(&page) && page.pressed == 1, "the page's button had it");
+        page.over = None;
+        page.frame(vec![Event::PointerMoved(beside)]);
+        page.frame(vec![Event::PointerMoved(head), button(head, true), button(head, false)]);
+        let mut said = false;
+        for _ in 0..90 {
+            page.frame(vec![]);
+            said |= !page.view.made.as_ref().unwrap().player.touch.shown().reaction.is_empty();
+        }
+        assert!(said && page.view.held.is_none());
+    }
+
+    /// Where less motion is wanted it stands still and costs nothing; a click makes it do a small thing, and then it stands as before.
+    #[test]
+    fn standing_still_a_click_is_a_small_thing() {
+        let Some(mut page) = standing(Build::HUMAN) else { return };
+        page.still = true;
+        (0..3).for_each(|_| drop(page.frame(vec![])));
+        let when = |p: &Page| p.view.made.as_ref().unwrap().when;
+        let time = page.view.made.as_ref().unwrap().player.time;
+        let (stood, chest) = (when(&page), seen(&page, Spot::Chest));
+        page.frame(vec![Event::PointerMoved(chest)]);
+        (0..20).for_each(|_| drop(page.frame(vec![])));
+        assert_eq!(when(&page), stood, "the pointer alone moves nothing");
+        page.frame(vec![button(chest, true), button(chest, false)]);
+        (0..30).for_each(|_| drop(page.frame(vec![])));
+        assert!(when(&page) > stood);
+        (0..400).for_each(|_| drop(page.frame(vec![])));
+        let over = when(&page);
+        (0..30).for_each(|_| drop(page.frame(vec![])));
+        assert!(when(&page) == over && page.view.made.as_ref().unwrap().player.time == time, "over, and nothing is drawn any more");
     }
 
     /// On every kind of screen each of its pictures is there for the same number of the screen's, it moves on by exactly that time,

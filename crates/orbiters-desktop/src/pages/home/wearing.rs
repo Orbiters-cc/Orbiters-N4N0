@@ -578,7 +578,9 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
             let x = anim::value(&ctx, Id::unique(("wearing-x", state.page, &a.id)), (i - first) as f32, Spring::SNAPPY);
             let r = slot(0).translate(vec2(x * (card_w + CARD_GAP), 0.0));
             let picture = state.picture(cx.ctl, &scope, a, &ctx);
-            if let Some(press) = card(ui, r, pic_h, a, *pinned, worn.as_deref() == Some(a.id.as_str()), picture) {
+            let worn = worn.as_deref() == Some(a.id.as_str());
+            let press = orbiters_ui::turn::card(ui, Id::unique(("wearing-hangs", &a.id)), r, RADIUS, |ui| card(ui, r, pic_h, a, *pinned, worn, picture));
+            if let Some(press) = press {
                 asked = Some(match press {
                     Row::Pin(on) => Asked::Pin(i, on),
                     Row::Copy => Asked::Copy(i, r),

@@ -517,7 +517,8 @@ mod tests {
     #[test]
     fn an_owner_sees_them_before_their_date() {
         let (mut host, now) = (ThanksHost::default(), Instant::now());
-        let mut snap = Snapshot { new_year_trial: true, ..Default::default() };
+        let mut snap = Snapshot::new(Default::default());
+        snap.new_year_trial = true;
         assert!(!host.wish(&snap, HERE, now).1);
         snap.settings.new_year.thanks_asked += 1;
         assert_eq!(host.wish(&snap, Now { menu: true, ..HERE }, now), (Say::Nothing, true), "once the menu it was asked in is closed");

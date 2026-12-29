@@ -2490,7 +2490,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             in_world: vrchat_scene,
             menu: dashboard || (menus_up && !camera_only) || t.menu.host.menu.open || t.menu.worlds.small_showing() || t.menu.closing.playing(),
             camera: camera_only,
-            calls: snap.quit_all.state.under_way() || snap.n4n0.call.as_ref().is_some_and(|c| matches!(c.phase, crate::state::CallPhase::Calling | crate::state::CallPhase::Ringing)),
+            calls: snap.quit_all.state.under_way() || snap.n4n0.calls.call.as_ref().is_some_and(|c| matches!(c.phase, crate::state::CallPhase::Calling | crate::state::CallPhase::Ringing)),
             button: button || (input_read && actions.orbit_menu_buttons(&steamvr).iter().any(|(held, _)| *held)),
         };
         t.thanks.update(&new_year_thanks::Cx { steamvr: &steamvr, snap: &snap, key: KEY, hz: refresh_hz, now: thanks_now }, Instant::now());

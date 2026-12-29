@@ -377,8 +377,8 @@ pub(crate) fn unknown_shader(look: &mut Look, p: &Props, declared: &Declared) {
 pub(crate) fn is_lil_toon(shader: &str, p: &Props) -> bool {
     // Shaders built on lilToon under a name of their own are told by the version alone.
     const OTHERS: [&str; 13] = [
-        "poiyomi", "standard", "unlit/", "legacy shaders/", "vrchat/", "universal render pipeline/", "particles/", "autodesk", "mobile/", "sprites/", "mtoon", "unitychantoonshader", "silent",
-    ]; // i18n: not shown (names of shaders)
+        "poiyomi", "standard", "unlit/", "legacy shaders/", "vrchat/", "universal render pipeline/", "particles/", "autodesk", "mobile/", "sprites/", "mtoon", "unitychantoonshader", "silent", // i18n: not shown (names of shaders)
+    ];
     shader.contains("liltoon") || (p.has("_lilToonVersion") && !OTHERS.iter().any(|o| shader.contains(o)) && !(shader.is_empty() && was_poiyomi(p)))
 }
 

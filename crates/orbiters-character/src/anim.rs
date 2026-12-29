@@ -1,8 +1,8 @@
 //! Motion as pure functions of time.
 use crate::frame::Frame;
+pub use crate::gait::{Gait, Goal, Walked, Walker, along, bend, lands, travel, walk, walk_end};
 use crate::linear::Linear;
 use crate::pose::{Arm, Face, Fingers, Pose, j};
-pub use crate::gait::{Gait, Goal, Walked, Walker, lands, travel, walk, walk_end};
 use glam::Vec3;
 use std::f32::consts::TAU;
 

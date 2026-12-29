@@ -1,12 +1,13 @@
 //! A hand on it: whatever it does and wherever it is taken, no foot slides, nothing jumps, and it goes back to what it did.
 use glam::Vec3;
 use orbiters_character::acts::ACTS;
+use orbiters_character::frame::Upheld;
 use orbiters_character::check::{Hands, touched};
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::mesh::Model;
 use orbiters_character::player::Player;
-use orbiters_character::rig::Rig;
-use orbiters_character::touch::Spot;
+use orbiters_character::rig::{Part, Rig};
+use orbiters_character::touch::{Spot, common};
 use std::sync::Arc;
 
 fn player(b: Build) -> Player {
@@ -16,9 +17,13 @@ fn player(b: Build) -> Player {
     Player::new(&c, Arc::new(rig), skel, model.binds, &ACTS[0])
 }
 
-/// The most a joint's speed changes in one frame of 1/60 s, hip heights a second, and how far a foot may slide.
-const JOLT: f32 = 0.75;
+/// The most a joint's speed changes in one frame of 1/60 s, hip heights a second, and how far a foot may slide. A friendly bump
+/// alone gives 0.6; a hand that is thrown up for a high five 1.3.
+const JOLT: f32 = 1.5;
 const SLIDE: f32 = 0.02;
+/// What shakes itself does so several times a second, and a line that jerks jerks: that is as quick as it is meant.
+const SHAKES: [&str; 3] = ["shakes-the-water-off", "foot-thumps", "the-line-jerks"];
+const SHAKEN: f32 = 2.8;
 
 fn all(name: &str, build: Build) {
     let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
@@ -52,7 +57,7 @@ fn all(name: &str, build: Build) {
                         if f.slides.0 > SLIDE {
                             wrong.push(format!("a foot slides {:.3} at {:.2}", f.slides.0, f.slides.1));
                         }
-                        if f.jolt.0 > JOLT {
+                        if f.jolt.0 > if f.reactions.iter().any(|r| SHAKES.contains(r)) { SHAKEN } else { JOLT } {
                             wrong.push(format!("{:?} jolts by {:.2} at {:.2}", f.jolt.2, f.jolt.0, f.jolt.1));
                         }
                         println!("{} from {at:.2} {h:?}: jolt {:.2} {:?} at {:.2}, far {:.2}, back {:.1}, {:?}", act.id, f.jolt.0, f.jolt.2, f.jolt.1, f.far, f.back, f.reactions);
@@ -82,4 +87,68 @@ fn a_small_one_with_a_big_head_takes_it() {
 #[test]
 fn long_arms_and_no_fingers_take_it() {
     all("long arms", Build { arms: 1.35, scale: 1.7, chest: false, fingers: false, ..Build::HUMAN });
+}
+
+/// Whatever it has to say to a click, the wall it leans on and the seat it sits on stay where they are under it.
+fn holds(name: &str, build: Build) {
+    // (Its shoulder at the wall, and its hips on the seat, hip heights.)
+    const STAYS: f32 = 0.03;
+    let found: Vec<String> = std::thread::scope(|s| {
+        let all: Vec<_> = ACTS
+            .iter()
+            .map(|act| {
+                s.spawn(move || {
+                    let (mut p, mut found) = (player(build), vec![]);
+                    let mut q = p.again();
+                    let u = p.rig.unit;
+                    for id in common() {
+                        for x in [&mut p, &mut q] {
+                            x.play(act);
+                            x.ctx.attention = 0.0;
+                            x.time = act.intro_len + act.idle_len * 0.4;
+                            x.advance(0.0);
+                        }
+                        let on = match p.frame.held {
+                            Upheld::Leans(0) => Part::UpperArmL,
+                            Upheld::Leans(_) => Part::UpperArmR,
+                            _ if p.frame.feet.iter().any(|f| f.hold < 0.5) || p.frame.root.pos.y > 0.1 || p.frame.pose.hips.y < -0.25 => Part::Hips,
+                            _ => return found,
+                        };
+                        p.touch.wish(id);
+                        let h = p.aim(Spot::Chest);
+                        p.press(h);
+                        let mut worst = (0.0f32, 0.0);
+                        for k in 0..300 {
+                            if k == 5 {
+                                p.let_go();
+                            }
+                            p.advance(1.0 / 60.0);
+                            q.advance(1.0 / 60.0);
+                            if p.touch.shown().off > 0.02 {
+                                break;
+                            }
+                            // (The bump itself may push it.)
+                            let d = (p.rig.part(&p.skel, on).0 - q.rig.part(&q.skel, on).0) / u;
+                            let d = if on == Part::Hips { d.length() } else { d.x.abs() };
+                            if k > 40 && d > worst.0 {
+                                worst = (d, k as f32 / 60.0);
+                            }
+                        }
+                        println!("holds {name} {} {id}: {:.3} at {:.2}", act.id, worst.0, worst.1);
+                        if worst.0 > STAYS {
+                            found.push(format!("{name}, {}, {id}: {on:?} {:.3} away at {:.2}", act.id, worst.0, worst.1));
+                        }
+                    }
+                    found
+                })
+            })
+            .collect();
+        all.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    assert!(found.is_empty(), "{} found\n{}", found.len(), found.join("\n"));
+}
+#[test]
+fn what_holds_it_stays_under_it() {
+    holds("human", Build::HUMAN);
+    holds("digitigrade", Build::DIGITIGRADE);
 }

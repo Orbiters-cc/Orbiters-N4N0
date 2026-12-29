@@ -214,6 +214,11 @@ fn above(x: f32) -> f32 {
     0.5 * (x + (x * x + 1e-4).sqrt())
 }
 
+/// The names of the reactions any animation can have, for a look at each ([`Touch::wish`]).
+pub fn common() -> impl Iterator<Item = &'static str> {
+    REACTIONS.iter().map(|r| r.id)
+}
+
 impl Touch {
     /// Nothing has touched it.
     pub fn forget(&mut self) {

@@ -710,9 +710,15 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, two: bool, play: PlayS
             false => (label, sub),
         };
         let getting = getting.filter(|_| !starting && !running);
-        let progress = getting.map(|percent| match percent {
-            Some(percent) => tr!("Downloading what VR needs: {percent} %", percent = percent),
-            None => tr("Downloading what VR needs…").to_string(),
+        let room = r.right() - x - 14.0;
+        // Always said: beside the avatar the button is narrow, and the bar alone says nothing.
+        let progress = getting.map(|percent| {
+            let said = match percent {
+                Some(percent) => vec![tr!("Downloading what VR needs: {percent} %", percent = percent), tr!("Downloading: {percent} %", percent = percent), format!("{percent} %")],
+                None => vec![tr("Downloading what VR needs…").to_string(), tr("Downloading…").to_string()],
+            };
+            let last = said.last().cloned().unwrap_or_default();
+            said.into_iter().find(|s| widgets::text_size(ui, &Txt::new(s, 12.5)).x <= room).unwrap_or(last)
         });
         if let Some(percent) = getting.flatten() {
             let track = Rect::from_min_max(pos2(x, r.bottom() - 11.0), pos2(r.right() - 18.0, r.bottom() - 8.0));
@@ -725,7 +731,6 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, two: bool, play: PlayS
             (Some(w), false, false) if !matches!(play, PlayState::OtherStarting | PlayState::OtherRunning) => w,
             _ => sub,
         };
-        let room = r.right() - x - 14.0;
         // What it uses, when it fits whole; the name alone otherwise.
         let sub = Txt::new(sub, 12.5).color(fg2);
         let fits = widgets::text_size(ui, &sub).x <= room;

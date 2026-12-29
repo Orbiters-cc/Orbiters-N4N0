@@ -1,4 +1,6 @@
 # Batch 1291: the person's face and voice on the avatar worn in SteamVR. Its switches live in pages/settings.rs and pages/settings_registry.rs, which the settings' own folder covers.
 crates/orbiters-desktop/src/overlay/worn/face.rs
 crates/orbiters-desktop/src/overlay/worn/face/ear.rs
+crates/orbiters-desktop/src/overlay/worn/face/ports.rs
+crates/orbiters-desktop/src/overlay/worn/face/read.rs
 crates/orbiters-desktop/src/overlay/worn/face/sight.rs

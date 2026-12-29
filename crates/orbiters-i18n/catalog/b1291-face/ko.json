@@ -3,9 +3,16 @@
   "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "거울 속 아바타의 입이 내 목소리를 따라 움직입니다. N4N0가 쓰는 마이크를 사용합니다. 녹음하거나 보내지 않습니다. 음소거 중에는 입을 다물고 있습니다.",
   "Your face on your avatar": "내 얼굴을 아바타에",
   "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "눈과 얼굴을 인식하는 헤드셋이면 거울 속 아바타가 그 표정을 보여줍니다. VRChat의 페이스 트래킹은 그대로 유지됩니다.",
-  "From Virtual Desktop.": "Virtual Desktop에서 받는 중입니다.",
+  "From {app}.": "{app}에서 받는 중입니다.",
+  "From a program that sends to VRChat.": "VRChat으로 보내는 프로그램에서 받는 중입니다.",
   "Nothing sends it now.": "지금은 보내는 곳이 없습니다.",
+  "If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset.": "얼굴을 인식하는 헤드셋이라면 헤드셋의 Virtual Desktop에서 얼굴 및 눈 트래킹을 켜세요.",
+  "If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both.": "눈이나 얼굴을 인식하는 헤드셋이라면 SteamVR 설정의 Steam Link에서 OSC와 눈·얼굴 공유를 켜세요.",
+  "If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking.": "얼굴을 인식하는 헤드셋이라면 PICO Connect에서 페이스 트래킹을 켜거나 VRCFaceTracking을 실행하세요.",
+  "If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking.": "얼굴을 인식하는 헤드셋이라면 ALVR에서 페이스 트래킹을 켜고 VRCFaceTracking으로 보내도록 설정하세요.",
+  "If your headset or a tracker sees your face, start VRCFaceTracking.": "헤드셋이나 트래커가 얼굴을 인식한다면 VRCFaceTracking을 실행하세요.",
+  "VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it.": "VRCFaceTracking이 열려 있지만 아무것도 보내지 않습니다. 헤드셋이 인식되는지 확인한 뒤 다시 시작하세요.",
   "avatar voice microphone mouth lips visemes talk": "아바타 목소리 마이크 입 입술 립싱크 말하기",
-  "avatar face eye tracking blink look Quest Pro VRCFaceTracking": "아바타 얼굴 눈 트래킹 깜박임 시선 Quest Pro VRCFaceTracking",
+  "avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking": "아바타 얼굴 눈 트래킹 깜박임 시선 Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking",
   "Shown when Your avatar in SteamVR is on": "‘SteamVR에서 내 아바타’가 켜져 있을 때 표시"
 }

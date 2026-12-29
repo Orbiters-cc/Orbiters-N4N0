@@ -1,152 +1,28 @@
-//! What a headset sees of the person's face, read where Virtual Desktop leaves it for every program of this computer: a piece of memory with a
-//! name. It is only ever looked at. The signal beside it (`VirtualDesktop.BodyStateEvent`) is VRCFaceTracking's to wait for: whoever waits for
-//! it takes it from the others, so this never does. The layout is that of Virtual Desktop's own module for VRCFaceTracking
-//! (github.com/guygodin/VirtualDesktop.VRCFaceTracking, MIT), and what each number means is taken as that module and VRCFaceTracking take it.
-use orbiters_character::glam::{Quat, Vec2};
-use orbiters_character::tracked::{Key, Told};
+//! What a headset sees of the person's face where its program leaves it for every other of this computer: a piece of memory with a name. It is
+//! only ever looked at, so that it takes nothing from anybody, VRChat and VRCFaceTracking included.
+//!
+//! Virtual Desktop has eyes and face there. The signal beside it (`VirtualDesktop.BodyStateEvent`) is VRCFaceTracking's to wait for: whoever waits
+//! for it takes it from the others, so this never does. The layout is that of Virtual Desktop's own module for VRCFaceTracking
+//! (github.com/guygodin/VirtualDesktop.VRCFaceTracking, MIT). The Bigscreen Beyond's program has its eyes there.
+use super::read::{self, both, float, meta, turned, weights, Seen};
 
 /// `FaceState`: four bytes of what is there, 70 weights, two confidences, both eyes' validity, poses and confidences.
-pub const BYTES: usize = 360;
+const BYTES: usize = 360;
+/// The longest of them; a shorter one ends in nothing.
 pub type Raw = [u8; BYTES];
-const WEIGHTS: usize = 70;
 const EYES: usize = 292;
 const POSES: [usize; 2] = [296, 324];
 
-/// A face at one moment.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Seen {
-    pub told: Told,
-    /// The lower half is in `told`.
-    pub mouth: bool,
-    /// The brows and lids are, and how far each eye is closed (left, right).
-    pub lids: bool,
-    pub closed: [f32; 2],
-    /// Where both look from straight ahead, degrees (right, up).
-    pub gaze: Option<[Vec2; 2]>,
-}
-
-impl Seen {
-    pub fn anything(&self) -> bool {
-        self.mouth || self.lids || self.gaze.is_some()
-    }
-}
-
 /// None: this is not that layout (another version's), or nothing at all is seen.
-pub fn read(raw: &Raw) -> Option<Seen> {
-    use Key::*;
-    let float = |at: usize| f32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
+fn virtual_desktop(raw: &Raw) -> Option<Seen> {
     let said = |at: usize| (raw[at] <= 1).then_some(raw[at] == 1);
     let (flags, lids, left, right) = (raw[0], said(1)?, said(EYES)?, said(EYES + 1)?);
-    let mut w = [0.0f32; WEIGHTS];
-    for (i, w) in w.iter_mut().enumerate() {
-        let v = float(4 + 4 * i);
-        if !(-0.05..=2.0).contains(&v) {
-            return None;
-        }
-        *w = v.clamp(0.0, 1.0);
-    }
-    let mut out = Seen { mouth: flags & 1 != 0, lids, ..Seen::default() };
-    let t = &mut out.told;
-    if lids {
-        out.closed = [12, 13].map(|i| (w[i] + w[i] * w[i + 16]).min(1.0));
-        for (k, i) in [
-            (EyeWideLeft, 59),
-            (EyeWideRight, 60),
-            (EyeSquintLeft, 28),
-            (EyeSquintRight, 29),
-            (BrowInnerUpLeft, 22),
-            (BrowInnerUpRight, 23),
-            (BrowOuterUpLeft, 57),
-            (BrowOuterUpRight, 58),
-            (BrowPinchLeft, 0),
-            (BrowLowererLeft, 0),
-            (BrowPinchRight, 1),
-            (BrowLowererRight, 1),
-        ] {
-            t[k] = w[i];
-        }
-        // (A closed eye is no narrow one: its lids would go through each other.)
-        t[EyeSquintLeft] *= 1.0 - out.closed[0];
-        t[EyeSquintRight] *= 1.0 - out.closed[1];
-    }
-    if out.mouth {
-        for (k, i) in [
-            (JawOpen, 24),
-            (JawLeft, 25),
-            (JawRight, 26),
-            (JawForward, 27),
-            (MouthUpperLeft, 53),
-            (MouthLowerLeft, 53),
-            (MouthUpperRight, 54),
-            (MouthLowerRight, 54),
-            (MouthCornerPullLeft, 32),
-            (MouthCornerSlantLeft, 32),
-            (MouthCornerPullRight, 33),
-            (MouthCornerSlantRight, 33),
-            (MouthFrownLeft, 30),
-            (MouthFrownRight, 31),
-            (MouthLowerDownLeft, 51),
-            (MouthLowerDownRight, 52),
-            (MouthRaiserUpper, 9),
-            (MouthRaiserLower, 8),
-            (MouthDimpleLeft, 10),
-            (MouthDimpleRight, 11),
-            (MouthTightenerLeft, 48),
-            (MouthTightenerRight, 49),
-            (MouthPressLeft, 38),
-            (MouthPressRight, 39),
-            (MouthStretchLeft, 42),
-            (MouthStretchRight, 43),
-            (LipPuckerUpperLeft, 40),
-            (LipPuckerLowerLeft, 40),
-            (LipPuckerUpperRight, 41),
-            (LipPuckerLowerRight, 41),
-            (LipFunnelLowerLeft, 34),
-            (LipFunnelUpperLeft, 35),
-            (LipFunnelLowerRight, 36),
-            (LipFunnelUpperRight, 37),
-            (CheekPuffLeft, 2),
-            (CheekPuffRight, 3),
-            (CheekSuckLeft, 6),
-            (CheekSuckRight, 7),
-            (CheekSquintLeft, 4),
-            (CheekSquintRight, 5),
-            (NoseSneerLeft, 55),
-            (NoseSneerRight, 56),
-        ] {
-            t[k] = w[i];
-        }
-        // Lips together are only that while the jaw is open.
-        t[MouthClosed] = w[50].min(w[24]);
-        for (up, deep, suck, sucked, down, lower, raised, wrinkled, below) in [
-            (MouthUpperUpLeft, MouthUpperDeepenLeft, LipSuckUpperLeft, 45, MouthLowerDownLeft, LipSuckLowerLeft, 61, 55, 44),
-            (MouthUpperUpRight, MouthUpperDeepenRight, LipSuckUpperRight, 47, MouthLowerDownRight, LipSuckLowerRight, 62, 56, 46),
-        ] {
-            // A wrinkled nose is taken for a raised lip too.
-            let lip = (w[raised] - w[wrinkled]).max(0.0);
-            (t[up], t[deep]) = (lip, lip);
-            t[suck] = (1.0 - w[raised].powf(1.0 / 6.0)).min(w[sucked]) * (1.0 - lip);
-            t[lower] = w[below] * (1.0 - t[down]);
-        }
-        if flags & 2 != 0 {
-            (t[TongueOut], t[TongueLeft], t[TongueRight], t[TongueUp], t[TongueDown]) = (w[63], w[64], w[65], w[66], w[67]);
-        } else {
-            (t[TongueOut], t[TongueCurlUp]) = (w[68], w[64]);
-        }
-    }
+    let mut out = meta(&weights(&raw[4..])?, flags & 1 != 0, lids, flags & 2 != 0);
     let look = |valid: bool, at: usize| {
-        let q = Quat::from_xyzw(float(at), float(at + 4), float(at + 8), float(at + 12));
-        // (+X right, +Y up and -Z ahead: a turn to the left and one up count up.)
-        (valid && (0.8..1.2).contains(&q.length_squared())).then(|| {
-            let q = q.normalize();
-            let right = (2.0 * (q.x * q.z - q.w * q.y)).clamp(-1.0, 1.0).asin();
-            let up = (2.0 * (q.y * q.z + q.w * q.x)).atan2(q.w * q.w - q.x * q.x - q.y * q.y + q.z * q.z);
-            Vec2::new(right.to_degrees(), up.to_degrees())
-        })
+        let q = [float(raw, at)?, float(raw, at + 4)?, float(raw, at + 8)?, float(raw, at + 12)?];
+        turned(q).filter(|_| valid)
     };
-    let eyes = [look(left, POSES[0]), look(right, POSES[1])];
-    // One that is not seen goes with the other.
-    out.gaze = eyes[0].or(eyes[1]).map(|e| [eyes[0].unwrap_or(e), eyes[1].unwrap_or(e)]).filter(|g| g.iter().all(|g| g.is_finite()));
+    out.gaze = both([look(left, POSES[0]), look(right, POSES[1])]);
     out.anything().then_some(out)
 }
 
@@ -155,6 +31,9 @@ pub struct Sight {
     #[cfg(windows)]
     memory: Option<memory::Memory>,
     name: &'static str,
+    /// How much of it there is, and what it says.
+    long: usize,
+    says: fn(&Raw) -> Option<Seen>,
     last: Option<Box<Raw>>,
     /// Seconds since what is there last changed, and until it is looked for again.
     still: f32,
@@ -169,14 +48,23 @@ impl Sight {
     const LEFT: f32 = 2.0;
     const AGAIN: f32 = 1.0;
 
-    pub fn new() -> Self {
+    pub fn virtual_desktop() -> Self {
         Self::named("VirtualDesktop.BodyState")
     }
+    pub fn beyond() -> Self {
+        Self::of("VRCFTMemmapData", read::BEYOND, |raw| read::beyond(raw))
+    }
+    /// Virtual Desktop's, by another name.
     pub(super) fn named(name: &'static str) -> Self {
+        Self::of(name, BYTES, virtual_desktop)
+    }
+    fn of(name: &'static str, long: usize, says: fn(&Raw) -> Option<Seen>) -> Self {
         Self {
             #[cfg(windows)]
             memory: None,
             name,
+            long,
+            says,
             last: None,
             still: 0.0,
             wait: 0.0,
@@ -198,7 +86,7 @@ impl Sight {
                 }
                 if news {
                     self.still = 0.0;
-                    self.seen = read(&raw);
+                    self.seen = (self.says)(&raw);
                 }
             }
             Some(_) if self.still > Self::LEFT => self.let_go(),
@@ -226,13 +114,13 @@ impl Sight {
         if self.memory.is_none() && self.wait <= 0.0 {
             self.wait = Self::AGAIN;
             self.still = 0.0;
-            self.memory = memory::Memory::open(self.name);
+            self.memory = memory::Memory::open(self.name, self.long);
         }
         self.memory.as_ref().map(memory::Memory::copy)
     }
     #[cfg(not(windows))]
     fn raw(&mut self) -> Option<Raw> {
-        let _ = (self.name, self.wait);
+        let _ = (self.name, self.long, self.wait);
         None
     }
 }
@@ -248,12 +136,13 @@ mod memory {
     pub struct Memory {
         handle: HANDLE,
         at: *const u64,
+        words: usize,
     }
     // SAFETY: a view of shared memory that is only read, by whichever thread has this.
     unsafe impl Send for Memory {}
 
     impl Memory {
-        pub fn open(name: &str) -> Option<Self> {
+        pub fn open(name: &str, long: usize) -> Option<Self> {
             // SAFETY: a NUL-terminated name; read access alone is asked for, and what is refused answers zero.
             let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide(name).as_ptr()) };
             if handle == 0 {
@@ -261,18 +150,18 @@ mod memory {
             }
             // SAFETY: the handle is a file mapping's; zero bytes is all of it.
             let at = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0) };
-            let memory = Self { handle, at: at as *const u64 };
+            let memory = Self { handle, at: at as *const u64, words: long.min(BYTES) / 8 };
             let mut about = MEMORY_BASIC_INFORMATION::zeroed();
             // SAFETY: an address to be asked about, and room for the answer.
             let known = !at.is_null() && unsafe { VirtualQuery(at, &mut about, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0;
-            (known && about.RegionSize >= BYTES).then_some(memory)
+            (known && about.RegionSize >= long).then_some(memory)
         }
 
         /// As it is now. It is written while it is read: whole once two looks in a row are one.
         pub fn copy(&self) -> Raw {
             let once = || {
                 // SAFETY: the view is at least so long and begins a page; the writer is another program, hence volatile.
-                let words: [u64; BYTES / 8] = std::array::from_fn(|i| unsafe { self.at.add(i).read_volatile() });
+                let words: [u64; BYTES / 8] = std::array::from_fn(|i| if i < self.words { unsafe { self.at.add(i).read_volatile() } } else { 0 });
                 words
             };
             let mut last = once();
@@ -349,6 +238,8 @@ pub(super) mod pretend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_character::glam::{Quat, Vec2};
+    use orbiters_character::tracked::Key;
 
     fn raw(weights: &[(usize, f32)], flags: u8, lids: u8) -> Raw {
         let mut raw = [0; BYTES];
@@ -360,13 +251,13 @@ mod tests {
     #[test]
     fn each_part_of_a_face_is_told_only_where_it_is_seen() {
         let all = [(24, 0.6), (50, 0.9), (32, 0.4), (12, 0.5), (28, 0.5), (59, 0.3), (61, 0.7), (55, 0.2), (63, 0.8), (68, 0.1)];
-        let s = read(&raw(&all, 1, 0)).unwrap();
+        let s = virtual_desktop(&raw(&all, 1, 0)).unwrap();
         assert!(s.mouth && !s.lids && s.gaze.is_none() && s.closed == [0.0; 2]);
         let t = s.told;
         assert_eq!((t[Key::JawOpen], t[Key::MouthClosed], t[Key::MouthCornerSlantLeft], t[Key::EyeWideLeft]), (0.6, 0.6, 0.4, 0.0));
         assert!((t[Key::MouthUpperUpLeft] - 0.5).abs() < 1e-6, "less the wrinkled nose");
         assert_eq!((t[Key::TongueOut], t[Key::TongueLeft]), (0.1, 0.0));
-        let s = read(&raw(&all, 3, 1)).unwrap();
+        let s = virtual_desktop(&raw(&all, 3, 1)).unwrap();
         assert_eq!((s.told[Key::TongueOut], s.told[Key::EyeWideLeft]), (0.8, 0.3));
         assert!((s.closed[0] - 0.75).abs() < 1e-6 && (s.told[Key::EyeSquintLeft] - 0.125).abs() < 1e-6);
     }
@@ -374,27 +265,27 @@ mod tests {
     #[test]
     fn eyes_look_where_they_are_turned() {
         let mut r = raw(&[], 0, 0);
-        assert_eq!(read(&r), None, "nothing is seen");
+        assert_eq!(virtual_desktop(&r), None, "nothing is seen");
         // The left one ten degrees to the right and none up, the right one unseen.
         let q = Quat::from_rotation_y(-10f32.to_radians());
         r[EYES] = 1;
         for (i, v) in q.to_array().into_iter().enumerate() {
             r[POSES[0] + 4 * i..POSES[0] + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
         }
-        let g = read(&r).unwrap().gaze.unwrap();
+        let g = virtual_desktop(&r).unwrap().gaze.unwrap();
         assert!(g[0].abs_diff_eq(Vec2::new(10.0, 0.0), 1e-3) && g[1] == g[0], "{g:?}");
         let q = Quat::from_rotation_x(15f32.to_radians());
         for (i, v) in q.to_array().into_iter().enumerate() {
             r[POSES[0] + 4 * i..POSES[0] + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
         }
-        assert!(read(&r).unwrap().gaze.unwrap()[0].abs_diff_eq(Vec2::new(0.0, 15.0), 1e-3));
+        assert!(virtual_desktop(&r).unwrap().gaze.unwrap()[0].abs_diff_eq(Vec2::new(0.0, 15.0), 1e-3));
     }
 
     #[test]
     fn what_is_of_another_layout_is_left_alone() {
-        assert_eq!(read(&raw(&[(3, f32::NAN)], 1, 1)), None);
-        assert_eq!(read(&raw(&[(3, 40.0)], 1, 1)), None);
-        assert_eq!(read(&raw(&[], 1, 7)), None);
+        assert_eq!(virtual_desktop(&raw(&[(3, f32::NAN)], 1, 1)), None);
+        assert_eq!(virtual_desktop(&raw(&[(3, 40.0)], 1, 1)), None);
+        assert_eq!(virtual_desktop(&raw(&[], 1, 7)), None);
     }
 
     #[cfg(windows)]

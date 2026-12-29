@@ -3,9 +3,16 @@
   "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "鏡の中で、アバターの口があなたの声に合わせて動きます。使うのはN4N0のマイクです。録音も送信もしません。ミュート中は閉じたままです。",
   "Your face on your avatar": "自分の表情をアバターに",
   "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "目と顔を読み取れるヘッドセットなら、鏡の中のアバターに表情が出ます。VRChatのフェイストラッキングはそのままです。",
-  "From Virtual Desktop.": "Virtual Desktopから受信中です。",
+  "From {app}.": "{app}から受信中です。",
+  "From a program that sends to VRChat.": "VRChatへ送信しているアプリから受信中です。",
   "Nothing sends it now.": "今は何も送られていません。",
+  "If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset.": "顔を読み取れるヘッドセットなら、ヘッドセットのVirtual Desktopでフェイスとアイのトラッキングをオンにしてください。",
+  "If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both.": "目や顔を読み取れるヘッドセットなら、SteamVRの設定のSteam Linkで、OSCと目・顔の共有をオンにしてください。",
+  "If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking.": "顔を読み取れるヘッドセットなら、PICO Connectでフェイストラッキングをオンにするか、VRCFaceTrackingを起動してください。",
+  "If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking.": "顔を読み取れるヘッドセットなら、ALVRでフェイストラッキングをオンにし、VRCFaceTrackingへ送る設定にしてください。",
+  "If your headset or a tracker sees your face, start VRCFaceTracking.": "ヘッドセットやトラッカーが顔を読み取れるなら、VRCFaceTrackingを起動してください。",
+  "VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it.": "VRCFaceTrackingは起動していますが、何も送っていません。ヘッドセットが認識されているか確認してから、再起動してください。",
   "avatar voice microphone mouth lips visemes talk": "アバター 声 マイク 口 唇 リップシンク 話す",
-  "avatar face eye tracking blink look Quest Pro VRCFaceTracking": "アバター 顔 目 トラッキング まばたき 視線 Quest Pro VRCFaceTracking",
+  "avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking": "アバター 顔 目 トラッキング まばたき 視線 Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking",
   "Shown when Your avatar in SteamVR is on": "「SteamVRでのアバター」がオンのときに表示"
 }

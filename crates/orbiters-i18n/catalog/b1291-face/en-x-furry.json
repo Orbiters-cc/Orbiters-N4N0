@@ -3,9 +3,16 @@
   "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "Your fursona's muzzle follows your voice in the mirror, from the mic N4N0 uses. Nothing is recorded or sent. While you are muted it stays shut.",
   "Your face on your avatar": "Your face on your fursona",
   "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "With a headset that sees your eyes and snoot, your fursona shows them in the mirror. Face tracking in VRChat stays as it is.",
-  "From Virtual Desktop.": "From Virtual Desktop.",
+  "From {app}.": "From {app}.",
+  "From a program that sends to VRChat.": "From a program that sends to VRChat.",
   "Nothing sends it now.": "Nothing is sniffing it out right now.",
+  "If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset.": "If your headset sees your snoot, turn on face and eye tracking in Virtual Desktop on the headset.",
+  "If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both.": "If your headset sees your eyes or snoot, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both.",
+  "If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking.": "If your headset sees your snoot, turn on face tracking in PICO Connect, or start VRCFaceTracking.",
+  "If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking.": "If your headset sees your snoot, turn on face tracking in ALVR and have it sent to VRCFaceTracking.",
+  "If your headset or a tracker sees your face, start VRCFaceTracking.": "If your headset or a tracker sees your snoot, start VRCFaceTracking.",
+  "VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it.": "VRCFaceTracking is open but sends nothing. Check there that it sniffs out your headset, then restart it.",
   "avatar voice microphone mouth lips visemes talk": "avatar voice mic muzzle snoot visemes bark talk",
-  "avatar face eye tracking blink look Quest Pro VRCFaceTracking": "avatar face eye tracking blink look snoot Quest Pro VRCFaceTracking",
+  "avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking": "avatar face eye tracking blink look snoot Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking",
   "Shown when Your avatar in SteamVR is on": "Shown when Your fursona in SteamVR is on"
 }

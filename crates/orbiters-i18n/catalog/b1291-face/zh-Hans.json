@@ -3,9 +3,16 @@
   "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "在镜子里，虚拟形象的嘴会跟着你的声音动，使用 N4N0 所用的麦克风。不会录音，也不会发送。静音时嘴保持闭合。",
   "Your face on your avatar": "把你的表情带到虚拟形象上",
   "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "如果头显能识别你的眼睛和面部，虚拟形象会在镜子里显示出来。VRChat 的面部追踪保持不变。",
-  "From Virtual Desktop.": "来自 Virtual Desktop。",
+  "From {app}.": "来自 {app}。",
+  "From a program that sends to VRChat.": "来自一个向 VRChat 发送数据的程序。",
   "Nothing sends it now.": "目前没有任何来源。",
+  "If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset.": "如果头显能识别你的面部，请在头显上的 Virtual Desktop 中开启面部和眼动追踪。",
+  "If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both.": "如果头显能识别你的眼睛或面部，请打开 SteamVR 设置中的 Steam Link，开启 OSC 以及两者的共享。",
+  "If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking.": "如果头显能识别你的面部，请在 PICO Connect 中开启面部追踪，或启动 VRCFaceTracking。",
+  "If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking.": "如果头显能识别你的面部，请在 ALVR 中开启面部追踪，并让它发送到 VRCFaceTracking。",
+  "If your headset or a tracker sees your face, start VRCFaceTracking.": "如果头显或追踪器能识别你的面部，请启动 VRCFaceTracking。",
+  "VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it.": "VRCFaceTracking 已打开，但没有发送任何数据。请在其中确认它能识别你的头显，然后重新启动它。",
   "avatar voice microphone mouth lips visemes talk": "虚拟形象 声音 麦克风 嘴 嘴唇 口型 说话",
-  "avatar face eye tracking blink look Quest Pro VRCFaceTracking": "虚拟形象 面部 眼睛 追踪 眨眼 视线 Quest Pro VRCFaceTracking",
+  "avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking": "虚拟形象 面部 眼睛 追踪 眨眼 视线 Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking",
   "Shown when Your avatar in SteamVR is on": "开启“SteamVR 中的虚拟形象”后显示"
 }

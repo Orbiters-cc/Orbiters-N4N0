@@ -260,7 +260,7 @@ fn trackers_in_another_space() {
         let name = format!("{} points, {height}, turned {turned}, shifted {shift}", 3 + n);
         assert!(right_roles(&p, &t), "{name}: {:?}", t.roles);
         let feet = |o: Off| if n == 1 { Off { feet: 1e3, feet_turn: 1e3, knees: 1e3, ..o } } else { o };
-        within(&name, &t, &FIRST, feet(NOT_YET));
+        within(&name, &t, &FIRST, feet(Off { feet: 5.5, knees: 7.5, ..NOT_YET }));
         within(&name, &t, &LATER, feet(APART));
         assert!(t.jump < 0.5, "{name}: {}", t.jump);
     }
@@ -671,5 +671,77 @@ fn a_waist_that_rests_is_still_worn() {
             w.step(&orbiters_character::wear::Input { seen: &seen, hands: p.hands, dt: DT });
         }
         assert!(w.calibration().trackers.iter().all(|t| t.id != 10 || t.role.is_none()), "{name}: left behind and still worn");
+    }
+}
+
+/// Trackers of another system than the headset's, nobody having walked yet: the feet are under the body, not a step beside it, from
+/// the first moment on; and nobody sees them go to where they are measured to be.
+#[test]
+fn feet_are_under_the_body_before_the_systems_are_lined_up() {
+    // Somebody stands and sways a little, a foot up as it begins or not, their feet as people have them; shifts from one foot to the
+    // other; then walks a few steps and turns.
+    fn person(p: &Person, t: f32, apart: [Vec3; 2], begins: f32) -> Frame {
+        let u = p.rig.unit * p.size;
+        let mut f = p.frame();
+        let walked = 1.2 * ramp(t, 9.0, 12.0, 14.0, 17.0);
+        f.root = Root::at(Vec3::new(0.0, 0.0, walked) / u, 100.0 * ramp(t, 11.0, 13.0, 15.0, 17.0));
+        f.feet = p.ctx.stand(&f.root);
+        f.root.pos += Vec3::new(0.011 * (1.9 * t).sin(), 0.0, 0.012 * (1.3 * t + 0.4).cos()) / u;
+        let steps = (std::f32::consts::TAU * 0.9 * t).sin() * (ramp(t, 5.0, 5.5, 8.0, 8.5) + ramp(t, 9.0, 9.5, 16.5, 17.0));
+        for (i, foot) in f.feet.iter_mut().enumerate() {
+            let up = (if i == 0 { steps } else { -steps }).max(0.0);
+            foot.pos += Quat::from_rotation_y(f.root.yaw.to_radians()) * apart[i] + Vec3::Y * 0.07 * up;
+        }
+        f.feet[0].pos += Vec3::new(0.0, 0.28, 0.25) * begins * ramp(t, -1.0, -0.5, 0.6, 1.0);
+        f.pose = orbiters_character::anim::stand::relaxed();
+        f
+    }
+    let beside = [Vec3::ZERO; 2];
+    let wide = [Vec3::new(-0.10, 0.0, 0.0), Vec3::new(0.08, 0.0, 0.0)];
+    let before = [Vec3::new(-0.02, 0.0, 0.09), Vec3::new(0.02, 0.0, -0.07)];
+    let ahead = [Vec3::new(0.0, 0.0, 0.05); 2];
+    for (name, build) in [("human", Build::HUMAN), ("digitigrade", Build::DIGITIGRADE)] {
+        for (stands, apart, begins, height, turned, shift) in [
+            ("beside each other", beside, 0.0, 1.75, 1.2, Vec3::new(1.5, 0.06, -2.0)),
+            ("a foot up at first", beside, 1.0, 1.6, 1.2, Vec3::new(1.5, 0.06, -2.0)),
+            ("wide", wide, 0.0, 1.9, -2.4, Vec3::new(-0.4, -1.0, 0.9)),
+            ("one before the other", before, 0.0, 1.55, 3.0, Vec3::new(3.0, 0.9, 1.0)),
+            ("ahead", ahead, 0.0, 1.75, 0.5, Vec3::new(0.2, 0.0, 0.3)),
+        ] {
+            let mut p = dressed(height, 3, (turned, shift));
+            let mut w = wearer(build, How { height: Some(height), ..How::default() });
+            let mut alone = wearer(build, How { height: Some(height), ..How::default() });
+            // Standing, going from foot to foot, walking and turning, after; and the farthest a foot went in a frame beyond their own.
+            let (mut worst, mut jump) = ([0.0f32; 4], 0.0f32);
+            let mut was: Option<[(Vec3, Vec3); 2]> = None;
+            let mut t = 0.0;
+            while t < 20.0 {
+                let f = person(&p, t, apart, begins);
+                p.step(&mut w, &f, DT);
+                let seen = p.seen();
+                alone.step(&orbiters_character::wear::Input { seen: &seen[..3], hands: p.hands, dt: DT });
+                let at = |w: &Wearer, n: &str| w.skeleton().world_pos(w.skeleton().find(n).unwrap());
+                let now = ["Left ankle", "Right ankle"].map(|n| (p.bone(n), at(&w, n)));
+                let part = if t < 5.0 { 0 } else if t < 9.0 { 1 } else if t < 17.0 { 2 } else { 3 };
+                if t > 1.0 {
+                    for (n, (real, drawn)) in ["Left ankle", "Right ankle"].into_iter().zip(now) {
+                        // From where theirs is; at first, from how the avatar stands of itself, or on its way from there.
+                        let ground = |v: Vec3| v.with_y(0.0) * 100.0;
+                        let (to, off) = (ground(at(&alone, n) - real), ground(drawn - real));
+                        let on = if part == 0 { (off.dot(to) / to.length_squared().max(1e-6)).clamp(0.0, 1.0) } else { 0.0 };
+                        worst[part] = worst[part].max((off - to * on).length());
+                    }
+                    if let Some(was) = was {
+                        for (a, b) in now.iter().zip(was) {
+                            jump = jump.max(((a.1 - b.1).length() - (a.0 - b.0).length()) * 100.0);
+                        }
+                    }
+                }
+                was = Some(now);
+                t += DT;
+            }
+            println!("{name}, {stands}: feet off by {:.1} cm standing, {:.1} going from foot to foot, {:.1} walking and turning, {:.1} after; {jump:.1} cm a frame", worst[0], worst[1], worst[2], worst[3]);
+            assert!(worst[0] < 4.0 && worst[1] < 7.5 && worst[2] < 10.0 && worst[3] < 3.0 && jump < 4.2, "{name}, {stands}: {worst:?} {jump}");
+        }
     }
 }

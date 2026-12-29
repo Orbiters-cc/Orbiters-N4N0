@@ -31,7 +31,7 @@ impl Game {
     pub fn len(self) -> f32 {
         match self {
             Self::Watches => f32::MAX,
-            Self::Pats(_) => 0.66,
+            Self::Pats(_) => 0.90,
             Self::Pounces => 2.9,
             Self::Slaps => 2.5,
             Self::Dizzy => 3.2,
@@ -48,16 +48,23 @@ pub const BACK: [f32; 2] = [0.30, 0.62];
 /// Seconds of the animation at which it can go over to this: between two of its own jumps, and after them.
 const TAKES: [f32; 2] = [2.06, 2.60];
 const AFTER: f32 = 3.90;
+/// The eye the stage is seen from.
+const VIEWER: Vec3 = Vec3::new(0.0, 1.34, 5.9);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Chase {
     /// The light, a moment behind the pointer: stage space. How fast it goes, and how much of it is to be seen.
     pub at: Vec3,
+    /// The same as a body can follow it, later and without a jerk.
+    pub slow: Vec3,
     pub speed: Vec3,
     pub glow: f32,
     /// How much of what it does is this, 0 to 1.
     pub live: f32,
     pub game: Game,
+    /// What it did before and how far that had got (it goes on), and how much of the way from there to this is done.
+    pub was: (Game, f32),
+    pub over: f32,
     /// Seconds since that began, and since it all did.
     pub t: f32,
     pub time: f32,
@@ -81,6 +88,7 @@ pub struct Chase {
     round: f32,
     turned: f32,
     sink: f32,
+    drift: Vec3,
 }
 
 impl Chase {
@@ -107,6 +115,7 @@ impl Chase {
     }
 
     fn begin(&mut self, game: Game) {
+        (self.was, self.over) = ((self.game, self.t), 0.0);
         (self.game, self.t, self.from) = (game, 0.0, self.to);
         self.aim = self.at;
     }
@@ -140,9 +149,13 @@ impl Chase {
                 return;
             }
             let here = Vec2::new(0.0, if begins { 0.0 } else { 1.0 });
-            *self = Self { at: self.at, speed: self.speed, glow: self.glow, seen: true, low: 1.0, from: here, to: here, since: 1.0, patted: 0.0, asked: 4.0, ..Self::default() };
+            *self = Self { at: self.at, slow: self.at, speed: self.speed, glow: self.glow, seen: true, low: 1.0, from: here, to: here, since: 1.0, patted: 0.0, asked: 4.0, turned: -9.0, over: 1.0, ..Self::default() };
         }
+        let w = 9.0;
+        self.drift += ((self.at - self.slow) * w * w - self.drift * 2.0 * w) * dt;
+        self.slow += self.drift * dt;
         (self.time, self.t) = (self.time + dt, self.t + dt);
+        (self.was.1, self.over) = (self.was.1 + dt, (self.over + dt / 0.30).min(1.0));
         (self.since, self.patted, self.asked) = (self.since + dt, self.patted + dt, self.asked + dt);
         let leaves = self.game == Game::Returns && self.t > Game::Returns.len() && t >= AFTER;
         self.live = (self.live + if leaves { -dt / 0.7 } else { dt / 0.45 }).clamp(0.0, 1.0);
@@ -168,9 +181,11 @@ impl Chase {
         if self.game == Game::Pounces && self.t < JUMP[0] {
             // (To the last moment.)
             self.aim = self.at;
-            self.to = Vec2::new((self.at.x * 0.55).clamp(-0.12, 0.13), 1.0);
+            // On the floor it is as far back as it looks from where the person is: no further than that.
+            let back = if self.at.y < 0.10 { (self.at.z + (VIEWER.z - self.at.z) * -self.at.y / (VIEWER.y - self.at.y)) / 0.36 } else { 1.0 };
+            self.to = Vec2::new((self.at.x * 0.55).clamp(-0.12, 0.13), back.clamp(0.0, 1.0));
         }
-        self.plays(near, fast, dt);
+        self.plays(near, fast);
     }
 
     /// How far it has gone round lately, one way or the other.
@@ -188,8 +203,10 @@ impl Chase {
         self.round *= (-dt / 2.2).exp();
     }
 
-    fn plays(&mut self, near: bool, fast: f32, dt: f32) {
-        let _ = dt;
+    fn plays(&mut self, near: bool, fast: f32) {
+        if self.over < 1.0 {
+            return;
+        }
         let over = self.t > self.game.len();
         match self.game {
             Game::Watches => {
@@ -213,10 +230,7 @@ impl Chase {
                     }
                 } else if near && (0.10..2.6).contains(&fast) && self.patted > 0.75 && self.time > 0.6 {
                     self.patted = -Game::Pats(0).len();
-                    let aim = self.aim;
                     self.begin(Game::Pats(usize::from(self.at.x > self.to.x)));
-                    // (What a pat goes for is not what it jumped at.)
-                    let _ = aim;
                 }
             }
             Game::Pounces if self.t > 1.45 && self.t < 1.6 && self.there() => self.begin(Game::Slaps),

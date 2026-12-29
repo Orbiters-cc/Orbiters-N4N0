@@ -31,6 +31,7 @@ use std::time::Duration;
 
 
 pub(crate) mod feedback;
+mod bar;
 pub mod clothes;
 pub mod copies;
 mod elsewhere_line;
@@ -781,7 +782,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         } else {
             let buttons = figure::controls(ui, cx, character, own, clothes, at.lane, moved);
             if character.plays() {
-                figure::force(ui, cx, at.lane, buttons.clothes.unwrap_or(buttons.change).bottom() + 6.0, moved);
+                figure::force(ui, cx, at.lane, buttons.bottom + 6.0, moved);
             }
             figure::gallery(ui, cx, character, full, at.lane, buttons.change);
             own::panel(ui, cx, character, own, full, at.lane, buttons.own);

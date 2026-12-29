@@ -509,8 +509,9 @@ pub fn convex_mesh(points: &[Pos2], color_at: impl Fn(Pos2) -> Color32, f: f32) 
     mesh
 }
 
-/// Splits a convex polygon where the gradient crosses its stops, so every piece is exactly affine in colour.
-pub(crate) fn clip_half(points: &[Pos2], keep: impl Fn(Pos2) -> f32) -> Vec<Pos2> {
+/// The part of a convex polygon where `keep` is not negative (of a gradient: every piece between two of its stops, exactly affine
+/// in colour). `keep` must be linear.
+pub fn clip_half(points: &[Pos2], keep: impl Fn(Pos2) -> f32) -> Vec<Pos2> {
     let mut out = Vec::with_capacity(points.len() + 2);
     for i in 0..points.len() {
         let a = points[i];

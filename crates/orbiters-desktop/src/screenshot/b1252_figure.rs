@@ -147,7 +147,7 @@ pub(super) fn painted(name: &str) -> u32 {
         // (Until it stands there, and its picture after it.)
         "b1260-resting" => 120,
         n if n.contains("-gallery") => 60,
-        n if n.starts_with("b1252-figure") || n.starts_with("b1252-real") => 8,
+        n if n.starts_with("b1252-figure") || n.starts_with("b1252-real") || n.starts_with("b1284-bar") => 8,
         _ => 0,
     }
 }

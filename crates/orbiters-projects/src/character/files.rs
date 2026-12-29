@@ -36,13 +36,44 @@ impl One {
 #[derive(Default)]
 pub(super) struct Files(Vec<One>);
 
-/// How many bytes of whole pictures are there at a time: a few very large ones wait for each other.
+/// How many bytes there may be at a time of whole pictures and of what reading them takes ([`texture::needs`]), at the most: a few very
+/// large ones wait for each other.
 const ROOM: u64 = 512 << 20;
-pub(super) struct Room(Mutex<u64>, Condvar);
+/// The same of a computer that has so many left: a quarter of them. What is larger than all of it is read by itself.
+fn room_of(left: Option<u64>) -> u64 {
+    left.map_or(ROOM, |left| (left / 4).clamp(32 << 20, ROOM))
+}
+
+/// The memory no program uses; in Windows also no more than programs may still ask for.
+fn memory_left() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: the structure with its length set, as the call asks.
+        unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+        Some(m.ullAvailPhys.min(m.ullAvailPageFile))
+    }
+    #[cfg(target_os = "macos")]
+    return orbiters_core::mac_memory::available_memory();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        Some(system.available_memory()).filter(|m| *m > 0)
+    }
+}
+
+/// What of it is free, and all of it.
+pub(super) struct Room(Mutex<u64>, Condvar, u64);
 struct Taken(Arc<Room>, u64);
 impl Room {
+    fn new(all: u64) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(all), Condvar::new(), all))
+    }
+
     fn take(self: &Arc<Self>, bytes: u64) -> Taken {
-        let bytes = bytes.min(ROOM);
+        let bytes = bytes.min(self.2);
         let mut free = self.0.locked();
         while *free < bytes {
             free = self.1.wait_locked(free);
@@ -53,7 +84,7 @@ impl Room {
 
     /// The same without waiting.
     fn take_now(self: &Arc<Self>, bytes: u64) -> Option<Taken> {
-        let bytes = bytes.min(ROOM);
+        let bytes = bytes.min(self.2);
         let mut free = self.0.locked();
         *free = free.checked_sub(bytes)?;
         Some(Taken(self.clone(), bytes))
@@ -116,7 +147,7 @@ impl Ahead {
         let threads = limits.threads.max(1);
         let now = Now { todo: files, here: HashMap::new(), free: threads };
         let waiting = threads.min(now.todo.len());
-        let coming = Arc::new(Coming { now: Mutex::new(now), came: Condvar::new(), room: Arc::new(Room(Mutex::new(ROOM), Condvar::new())), stop: AtomicBool::new(false) });
+        let coming = Arc::new(Coming { now: Mutex::new(now), came: Condvar::new(), room: Room::new(room_of(memory_left())), stop: AtomicBool::new(false) });
         let language = orbiters_i18n::language();
         for _ in 0..waiting {
             let (c, limits) = (coming.clone(), limits.clone());
@@ -181,11 +212,11 @@ impl Coming {
             let (mut promise, room) = loop {
                 let Some(path) = now.todo.last().cloned() else { return };
                 if now.free > 0 {
-                    let weight = weighs(&path);
+                    let (weight, pixels) = texture::needs(&path);
                     if let Some(room) = self.room.take_now(weight) {
                         now.todo.pop();
                         now.here.insert(path.clone(), None);
-                        let threads = scene::png::threads_for(path.metadata().map_or(0, |m| m.len()), weight / 4).min(now.free);
+                        let threads = scene::png::threads_for(path.metadata().map_or(0, |m| m.len()), pixels).min(now.free);
                         now.free -= threads;
                         break (Promise(self, path, None, Cell::new(threads)), room);
                     }
@@ -215,11 +246,6 @@ fn whole(path: &Path, limits: &Limits, mut room: Taken, threads: usize, alone: &
     let sizes = Sizes(large, small);
     room.shrink(sizes.bytes());
     Ok((sizes, room))
-}
-
-/// Of the size its head says; a Photoshop file's is not looked for.
-fn weighs(path: &Path) -> u64 {
-    image::image_dimensions(path).map_or(64 << 20, |(w, h)| u64::from(w) * u64::from(h) * 4)
 }
 
 /// Where a file is read from.
@@ -296,7 +322,7 @@ const LITTLE: u64 = 512 << 10;
 impl Files {
     /// The same of Unity's small copies; none when one of the files is not there soon.
     pub(super) fn small<'a>(self, loader: &mut Loader) -> Option<Vec<(One, From<'a>)>> {
-        let room = Arc::new(Room(Mutex::new(ROOM), Condvar::new()));
+        let room = Room::new(ROOM);
         let side = |s: u32| s.min(quick::SIDE);
         self.0.into_iter().map(|one| {
             let path = loader.assets.path(&one.guid);
@@ -343,7 +369,7 @@ impl One {
             (From::Soon(_, Soon::Own, _), _) => Err("not a picture".into()),
             (From::Whole(..), _) if native && !self.map && self.plain.is_empty() => Err(String::new()),
             (From::Whole(_, ahead, ..), Some(path)) => ahead.take(path).unwrap_or_else(|| {
-                let room = ahead.0.room.take(weighs(path));
+                let room = ahead.0.room.take(texture::needs(path).0);
                 limits.check("reading avatar pictures").map_err(|e| e.to_string())?;
                 self::whole(path, limits, room, limits.threads.min(4), &|| ())
             }),
@@ -390,7 +416,7 @@ mod tests {
             let coming = Coming {
                 now: Mutex::new(Now { todo: vec![file.clone()], here: HashMap::new(), free: 1 }),
                 came: Condvar::new(),
-                room: Arc::new(Room(Mutex::new(ROOM), Condvar::new())),
+                room: Room::new(ROOM),
                 stop: AtomicBool::new(stopped),
             };
             coming.work(&Limits::default());
@@ -400,6 +426,74 @@ mod tests {
             assert_eq!(taken.is_some(), there, "stopped {stopped}");
             assert!(taken.is_none_or(|t| t.is_ok()));
         }
+    }
+
+    /// However many ask at once, no more is given than there is; what is larger than all of it gets all of it, when nobody else has any.
+    #[test]
+    fn no_more_room_is_taken_than_there_is() {
+        let room = Room::new(1000);
+        let held = Mutex::new((0, 0));
+        std::thread::scope(|s| {
+            for t in 0..8u64 {
+                let (room, held) = (&room, &held);
+                s.spawn(move || {
+                    for i in 0..200u64 {
+                        let bytes = (t * 131 + i * 77) % 900 + if (t + i) % 9 == 0 { 5000 } else { 1 };
+                        let mut taken = if i % 3 == 0 {
+                            let Some(taken) = room.take_now(bytes) else { continue };
+                            taken
+                        } else {
+                            room.take(bytes)
+                        };
+                        assert_eq!(taken.1, bytes.min(1000));
+                        let mut now = held.locked();
+                        *now = (now.0 + taken.1, now.1.max(now.0 + taken.1));
+                        assert!(now.0 <= 1000);
+                        now.0 -= taken.1 - taken.1.min(300);
+                        drop(now);
+                        taken.shrink(300);
+                        held.locked().0 -= taken.1;
+                        drop(taken);
+                    }
+                });
+            }
+        });
+        assert_eq!((*room.0.locked(), held.locked().1), (1000, 1000));
+    }
+
+    #[test]
+    fn a_file_larger_than_all_the_room_is_read_all_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = ["a.png", "b.png", "c.png"].map(|n| dir.path().join(n));
+        let img = image::RgbaImage::from_fn(300, 200, |x, y| image::Rgba([x as u8, y as u8, (x * y) as u8, 255]));
+        files.iter().for_each(|f| img.save(f).unwrap());
+        let room = Room::new(1000);
+        assert!(texture::needs(&files[0]).0 > 300 * 200 * 4);
+        let now = Now { todo: files.to_vec(), here: HashMap::new(), free: 4 };
+        let ahead = Ahead(Arc::new(Coming { now: Mutex::new(now), came: Condvar::new(), room: room.clone(), stop: AtomicBool::new(false) }));
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| ahead.0.work(&Limits::default()));
+            }
+            while !ahead.0.now.locked().here.values().any(Option::is_some) {
+                std::thread::yield_now();
+            }
+            ahead.stop();
+        });
+        // Those that hold room come first, as in the shop.
+        files.sort_by_key(|f| !ahead.has(f));
+        assert_eq!(files.iter().filter(|f| ahead.has(f)).count(), 1);
+        for f in &files {
+            let whole = ahead.take(f).unwrap_or_else(|| self::whole(f, &Limits::default(), room.take(texture::needs(f).0), 1, &|| ()));
+            assert!(whole.is_ok_and(|w| w.0 .0 == img && w.1 .1 == 1000));
+        }
+        assert_eq!(*room.0.locked(), 1000);
+    }
+
+    #[test]
+    fn the_room_follows_the_memory_that_is_left() {
+        assert_eq!([None, Some(30 << 30), Some(1 << 30), Some(64 << 20), Some(0)].map(room_of), [512 << 20, 512 << 20, 256 << 20, 32 << 20, 32 << 20]);
+        assert!(memory_left().is_some_and(|m| m > 0));
     }
 
     #[test]

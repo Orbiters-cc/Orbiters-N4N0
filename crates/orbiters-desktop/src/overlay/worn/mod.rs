@@ -4,6 +4,7 @@
 //! [`when`] decides when it is worn; [`seen`] is what SteamVR tracks, as the body takes it; [`drawn`] is the thread that has the avatar and
 //! draws it; [`view`] where its pictures belong. While it is not worn there is none of it: no thread, no avatar, nothing on the graphics
 //! card. The body itself is `orbiters_character::wear`'s.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub mod face;
 pub mod lining_up;
 pub mod seen;

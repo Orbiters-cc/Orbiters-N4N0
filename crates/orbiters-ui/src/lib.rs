@@ -50,6 +50,7 @@ pub mod text_audit;
 pub mod theme;
 pub mod toast;
 pub mod trail;
+pub mod turn;
 pub mod viewer;
 pub mod widgets;
 

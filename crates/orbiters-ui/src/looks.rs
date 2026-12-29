@@ -265,7 +265,7 @@ fn waiting(ctx: &Context) -> Waiting {
 /// Runs `f`, which draws what is drawn by now a second time (blurred, under a bar), once that has the look it is seen in: at once, or
 /// when this pass ends.
 pub(crate) fn once_drawn(ctx: &Context, f: impl FnOnce(&Context) + Send + 'static) {
-    if later() {
+    if later() || crate::turn::pending(ctx) {
         waiting(ctx).lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(f));
     } else {
         f(ctx);
@@ -274,6 +274,7 @@ pub(crate) fn once_drawn(ctx: &Context, f: impl FnOnce(&Context) + Send + 'stati
 
 fn finish(ctx: &Context) {
     dress(ctx);
+    crate::turn::finish(ctx);
     let all = std::mem::take(&mut *waiting(ctx).lock().unwrap_or_else(|e| e.into_inner()));
     all.into_iter().for_each(|f| f(ctx));
 }

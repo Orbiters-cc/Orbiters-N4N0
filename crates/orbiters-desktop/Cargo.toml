@@ -29,6 +29,7 @@ ram-study = []
 parking_lot = "0.12"
 orbiters-home = { workspace = true }
 orbiters-character = { workspace = true }
+orbiters-fireworks = { workspace = true }
 orbiters-avatar-link = { workspace = true }
 # Draws the Steam sign-in's QR code on a Mac (Home), and the codes the scanner's tests read.
 qrcode = { version = "0.14", default-features = false }

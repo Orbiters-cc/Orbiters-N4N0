@@ -2226,6 +2226,8 @@ pub(crate) mod tests {
             s.osc_routes = Status { routes: vec![Shown { route, state: State::Runs { beside: Some("Mixer.exe".into()) } }, pads], devices, newer: vec![(4, "Pads".into())], saved: Some(Saved { token: 1, id: 3 }), ..Default::default() };
             s.osc_routes_live = vec![Live { id: 3, count: 9, rate: 2, values: vec![Value { address: "/knob".into(), came: "0.5".into(), ..Default::default() }], more: 1, waits: false }];
         }
+        s.new_year_trial = true;
+        s.buddy = crate::state::BuddyStatus { left: true, waited: Some(0.5), ahead: true, ..Default::default() };
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
         s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();
         s

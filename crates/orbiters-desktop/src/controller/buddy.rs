@@ -34,7 +34,9 @@ impl super::Controller {
 
     pub(crate) fn buddy_stage(self: &Shared, stage: BuddyStage) {
         self.buddy(|b| {
-            (b.stage, b.left, b.fell) = (stage, b.left && stage == BuddyStage::Ready, b.fell && stage == BuddyStage::In);
+            // (That it came home by itself is said until it goes out again: one made ready ahead has not.)
+            let home = stage == BuddyStage::In || stage == BuddyStage::Ready && b.ahead;
+            (b.stage, b.left, b.fell) = (stage, b.left && stage == BuddyStage::Ready, b.fell && home);
             (b.waited, b.taken) = (b.waited.filter(|_| b.left), b.taken && stage == BuddyStage::Landed);
         });
     }

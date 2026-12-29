@@ -1,0 +1,53 @@
+//! The fireworks the app shows on New Year's Day: the ones chosen, a file each in `shown/`. To choose another, put its file there and its
+//! line here. Menus take the closings in turn, in this order; over the window's background there is one show, an evening of many parts.
+use crate::{Kind, Variant};
+use std::sync::LazyLock;
+
+macro_rules! files {
+    ($folder:literal, $($id:literal),+ $(,)?) => { &[$(($id, include_str!(concat!("../shown/", $folder, "/", $id, ".wgsl")))),+] };
+}
+
+const CLOSINGS: &[(&str, &str)] = files!("closing", "fireworks-in-bubbles", "paper-planes", "peony", "crackle-eggs");
+const BACKGROUNDS: &[(&str, &str)] = files!("background", "new-year-evening");
+
+fn read(kind: Kind, files: &[(&str, &str)]) -> Vec<Variant> {
+    // (One that cannot be read is left out: a test reads them all.)
+    files.iter().filter_map(|(id, text)| Variant::read(id, "", kind, text).ok()).collect()
+}
+
+/// What a menu in the headset closes with.
+pub fn closings() -> &'static [Variant] {
+    static ALL: LazyLock<Vec<Variant>> = LazyLock::new(|| read(Kind::Closing, CLOSINGS));
+    &ALL
+}
+
+/// What rises over the window's background.
+pub fn backgrounds() -> &'static [Variant] {
+    static ALL: LazyLock<Vec<Variant>> = LazyLock::new(|| read(Kind::Background, BACKGROUNDS));
+    &ALL
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_one_of_them_can_be_read() {
+        assert_eq!((closings().len(), backgrounds().len()), (CLOSINGS.len(), BACKGROUNDS.len()));
+        assert!(closings().iter().all(|v| v.secs <= crate::LONGEST));
+        for (kind, files) in [(Kind::Closing, CLOSINGS), (Kind::Background, BACKGROUNDS)] {
+            for (id, text) in files {
+                if let Err(e) = Variant::read(id, "", kind, text) {
+                    panic!("{e}");
+                }
+            }
+        }
+    }
+
+    /// The owner's choice of 29 December 2026, in its order.
+    #[test]
+    fn the_chosen_ones_in_their_order() {
+        assert_eq!(closings().iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["fireworks-in-bubbles", "paper-planes", "peony", "crackle-eggs"]);
+        assert_eq!(backgrounds().iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["new-year-evening"]);
+    }
+}

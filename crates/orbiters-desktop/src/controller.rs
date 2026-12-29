@@ -169,6 +169,7 @@ pub struct Controller {
     account_runtime: StartsOver<account::AccountRuntime>,
     /// Whether the member has what the assistant does from an account (controller/assistant_access.rs).
     assistant_access: Mutex<assistant_access::AssistantAccess>,
+    new_year_access: Mutex<new_year::NewYearAccess>,
     /// `account_runtime`'s generation, readable under the snapshot's lock (controller/account.rs, C-7).
     account_generation: AtomicU64,
     /// The Orbiters identity's epoch, as `account_runtime` has it (controller/identity.rs): moved under its lock.
@@ -412,6 +413,7 @@ pub mod avatar_gun;
 pub mod assistant;
 mod assistant_history;
 mod assistant_access;
+mod new_year;
 mod around;
 mod booster;
 pub(crate) use booster::{dev_build as booster_dev_build, restore_at_sign_in as booster_restore_at_sign_in, store as booster_store};
@@ -460,6 +462,7 @@ mod linux_vrchat;
 pub mod dismissals;
 pub mod launcher;
 mod obelisk_cli;
+mod headset_words;
 mod identity;
 mod incident;
 mod picture;
@@ -619,6 +622,7 @@ impl Controller {
                 })
             },
             assistant_access: Mutex::default(),
+            new_year_access: Mutex::default(),
             account_generation: AtomicU64::new(0),
             identity_epoch: AtomicU64::new(orbiters_n4n0::FIRST_EPOCH),
             devices_said: Mutex::default(),

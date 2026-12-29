@@ -16,6 +16,8 @@ pub(crate) use crate::vr_log;
 pub mod slots;
 mod booster;
 pub mod closing;
+#[cfg(windows)]
+mod closing_fireworks;
 pub mod coverage;
 pub mod quit_veil;
 pub mod ear_mark;

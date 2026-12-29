@@ -61,6 +61,7 @@ fn source(name: &str) -> String {
         "dots" => full(&[alive::HASH, alive::COMMON, include_str!("dots.wgsl")]),
         "rain-mist" => full(&[finish::COMMON, include_str!("rain_mist.wgsl")]),
         "rain-glass" => full(&[alive::HASH, finish::COMMON, include_str!("rain_glass.wgsl")]),
+        "before-finish" => full(&[finish::COMMON, include_str!("before_finish.wgsl")]),
         "finish-cells" => full(&[finish::COMMON, include_str!("finish_cells.wgsl")]),
         "neon-scene" => full(&[include_str!("neon_scene.wgsl")]),
         "neon-down" => [NEON_POST, include_str!("neon_down.wgsl")].concat(),
@@ -75,7 +76,7 @@ fn source(name: &str) -> String {
 pub(super) fn sources() -> Vec<(&'static str, String)> {
     [
         "composite", "grainient", "waves", "leaf", "pattern-field", "pattern-mark", "ascii-field", "ascii-halo", "ascii-composite", "aero1-shards", "aero1-bloom", "aero-blur",
-        "aero1-finish", "neon-scene", "neon-down", "neon-accum", "neon-finish", "moon", "hill", "giant", "koi", "street", "dots", "rain-mist", "rain-glass", "finish-cells",
+        "aero1-finish", "neon-scene", "neon-down", "neon-accum", "neon-finish", "moon", "hill", "giant", "koi", "street", "dots", "rain-mist", "rain-glass", "finish-cells", "before-finish",
     ]
         .into_iter()
         .map(|n| (n, source(n)))
@@ -442,6 +443,8 @@ pub(super) struct Scenic {
     /// The size of the person's own picture it is of.
     media: Option<[usize; 2]>,
     chain: finish::Chain,
+    /// The picture with fireworks before it, which the finish is made of then.
+    lit: Option<finish::Lit>,
     css: [f32; 2],
     ppp: f32,
     picture_tile: bool,
@@ -617,8 +620,8 @@ fn blur_steps(device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) -> (wg
 }
 
 impl Scenic {
-    pub(super) fn fits(&self, backdrop: &Backdrop, media: Option<&Media>, css: [f32; 2], ppp: f32, picture_tile: bool) -> bool {
-        self.scene == backdrop.scene && self.finish == backdrop.finish && self.media == media.map(|m| m.image.size) && self.css == css && self.ppp == ppp && self.picture_tile == picture_tile
+    pub(super) fn fits(&self, backdrop: &Backdrop, media: Option<&Media>, css: [f32; 2], ppp: f32, picture_tile: bool, lit: bool) -> bool {
+        self.lit.is_some() == lit && self.scene == backdrop.scene && self.finish == backdrop.finish && self.media == media.map(|m| m.image.size) && self.css == css && self.ppp == ppp && self.picture_tile == picture_tile
     }
 
     pub(super) fn output(&self) -> &wgpu::Texture {
@@ -638,8 +641,9 @@ impl Scenic {
         self.finish.style == Style::Characters
     }
 
-    /// `None` when the pipelines are not there after all.
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, made: Arc<OnceLock<Made>>, sampler: &wgpu::Sampler, backdrop: &Backdrop, media: Option<&Media>, css: [f32; 2], ppp: f32, picture_tile: bool) -> Option<Self> {
+    /// `None` when the pipelines are not there after all. `lit`: it may have fireworks before its finish.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, made: Arc<OnceLock<Made>>, sampler: &wgpu::Sampler, backdrop: &Backdrop, media: Option<&Media>, css: [f32; 2], ppp: f32, picture_tile: bool, lit: bool) -> Option<Self> {
         let (scene, finish) = (backdrop.scene, backdrop.finish);
         let pipelines = made.get()?;
         let dpr = density(scene, css, ppp, picture_tile).min(finish::most_density(finish));
@@ -661,8 +665,10 @@ impl Scenic {
         };
         let output = target(device, size, OUT);
         let from = if let Kind::Media(picture, _) = &kind { picture } else { &output };
+        let lit = lit.then(|| finish::Lit::new(device, sampler, finish, css, ppp, from));
+        let from = lit.as_ref().map_or(from, |l| &l.picture);
         let chain = finish::Chain::new(device, pipelines, sampler, Key::from(backdrop), finish, css, ppp, picture_tile, from);
-        Some(Self { scene, finish, media: media.map(|m| m.image.size), chain, css, ppp, picture_tile, size, out: view(&output), output, kind, made })
+        Some(Self { scene, finish, media: media.map(|m| m.image.size), chain, lit, css, ppp, picture_tile, size, out: view(&output), output, kind, made })
     }
 
     /// The pipeline that lays it onto the window (blended, or fast opaque when covering the window).
@@ -674,9 +680,22 @@ impl Scenic {
         self.made.get().map(|m| m.get("composite-opaque"))
     }
 
-    /// Encodes the picture of `backdrop` (or of `media`) at `time`.
-    pub(super) fn draw(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, backdrop: &Backdrop, media: Option<&Media>, time: Time) {
-        let Some(pipelines) = self.made.get() else { return };
+    /// Encodes the picture of `backdrop` (or of `media`) at `time`; only what is before it when it is not `anew`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, backdrop: &Backdrop, media: Option<&Media>, time: Time, anew: bool, fire: Option<(&super::Fire, &mut super::fire::Sky)>) {
+        let made = self.made.clone();
+        let Some(pipelines) = made.get() else { return };
+        if anew {
+            self.draw_scene(queue, encoder, pipelines, backdrop, media, time);
+        }
+        if let Some(lit) = self.lit.as_mut() {
+            lit.draw(device, queue, encoder, backdrop, fire);
+        }
+        let moved = if time.still { 8.0 } else { time.moved };
+        self.chain.draw(queue, encoder, pipelines, backdrop, moved, &time.hand, self.lit.is_some());
+    }
+
+    fn draw_scene(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, pipelines: &Made, backdrop: &Backdrop, media: Option<&Media>, time: Time) {
         let out = &self.out;
         let size = self.size.map(|v| v as f32);
         // Scenes the website has no still frame of stand where they show themselves.
@@ -702,7 +721,6 @@ impl Scenic {
                 }
             }
         }
-        self.chain.draw(queue, encoder, pipelines, backdrop, moved, &time.hand);
     }
 }
 

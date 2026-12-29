@@ -124,7 +124,7 @@ impl Chain {
         self.cells.as_ref().map(|c| &c.out).or(self.rain.as_ref().map(|r| &r.glass))
     }
 
-    pub(super) fn draw(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, pipelines: &Made, backdrop: &Backdrop, moved: f64, hand: &Hand) {
+    pub(super) fn draw(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, pipelines: &Made, backdrop: &Backdrop, moved: f64, hand: &Hand, lit: bool) {
         let [a, b, c] = backdrop.colors.map(rgba);
         let own = backdrop.scene == Scene::Media;
         let peak = backdrop.peak();
@@ -134,7 +134,7 @@ impl Chain {
             let count = if backdrop.finish.style == Style::Characters { letters().ramp as f32 } else { STEPS };
             out[0] = [size[0] as f32, size[1] as f32, self.aspect, moved as f32];
             out[1] = [share[0], share[1], top, count];
-            out[2] = [0.0, 0.0, if own { 0.0 } else { PALETTE as f32 }, 0.0];
+            out[2] = [0.0, 0.0, if own { 0.0 } else { PALETTE as f32 }, if lit { 1.0 } else { 0.0 }];
             (out[3], out[4], out[5]) = (a, b, c);
             if backdrop.finish.style == Style::Characters {
                 out[6] = letters().edges;
@@ -159,6 +159,55 @@ impl Chain {
         if let Some(c) = &self.cells {
             queue.write_buffer(&c.params, 0, bytemuck::cast_slice(&params([c.out.width(), c.out.height()], share)));
             pass(encoder, &[&c.view], clear, pipelines.get("cells"), &c.group, ONCE);
+        }
+    }
+}
+
+/// A background's picture with fireworks before it, in the window's shape: what its finish is made of on such a day. Its alpha is how
+/// much of each pixel is fireworks.
+pub(in crate::background) struct Lit {
+    pub(super) picture: wgpu::Texture,
+    out: wgpu::TextureView,
+    params: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    behind: wgpu::RenderPipeline,
+    how: crate::background::fire::Drawn,
+    share: [f32; 2],
+    within: crate::background::fire::Within,
+}
+
+impl Lit {
+    pub(super) fn new(device: &wgpu::Device, sampler: &wgpu::Sampler, finish: Finish, css: [f32; 2], ppp: f32, picture: &wgpu::Texture) -> Self {
+        let limit = device.limits().max_texture_dimension_2d.max(1);
+        let dpr = if finish.style == Style::Normal { ppp.min(1.1).min((RAIN_PIXELS / (css[0] * css[1]).max(1.0)).sqrt()) } else { ppp.min(most_density(finish)) };
+        let own = target(device, css.map(|v| ((v * dpr).round() as u32).clamp(8, limit)), OUT);
+        let behind = pipeline(device, &source("before-finish"), "vs_full", &[plain(OUT)], 1);
+        let params = uniforms(device, FLOATS);
+        let group = bind(device, &behind, &[(0, Bound::Uniforms(&params)), (1, Bound::Texture(picture)), (2, Bound::Sampler(sampler))]);
+        let share = cover([picture.width() as f32, picture.height() as f32], css);
+        Self { out: view(&own), picture: own, params, group, behind, how: if finish.style == Style::Normal { crate::background::fire::Drawn::Behind } else { crate::background::fire::Drawn::Cells }, share, within: Default::default() }
+    }
+
+    pub(super) fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, backdrop: &Backdrop, fire: Option<(&crate::background::Fire, &mut crate::background::fire::Sky)>) {
+        let size = [self.picture.width(), self.picture.height()];
+        let lays = fire.filter(|(f, _)| f.share > 0.0).and_then(|(f, sky)| sky.ready(device, queue, encoder, &mut self.within, f, self.how, size));
+        let mut params = [[0.0f32; 4]; FLOATS / 4];
+        params[0] = [size[0] as f32, size[1] as f32, 1.0, 0.0];
+        params[1] = [self.share[0], self.share[1], 1.0, 0.0];
+        let [a, b, c] = backdrop.colors.map(rgba);
+        (params[3], params[4], params[5]) = (a, b, c);
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
+        let ops = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
+        let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.out, depth_slice: None, resolve_target: None, ops })],
+            ..Default::default()
+        });
+        p.set_pipeline(&self.behind);
+        p.set_bind_group(0, &self.group, &[]);
+        p.draw(0..3, 0..1);
+        if let Some(lays) = lays {
+            lays.draw(&mut p);
         }
     }
 }

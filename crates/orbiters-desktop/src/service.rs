@@ -1082,8 +1082,8 @@ impl Service {
         // headset, gets every one it can read.
         let pace = match role {
             Role::Window => Some(WINDOW_PACE),
-            Role::Buddy => Some(buddy::PACE),
-            Role::Overlay | Role::Orbit => None,
+            // (What is new to it is rare, and it hears that at once; it sleeps through the rest.)
+            Role::Buddy | Role::Overlay | Role::Orbit => None,
         };
         #[cfg(test)]
         let writes = Arc::new(AtomicU64::new(0));
@@ -1093,12 +1093,14 @@ impl Service {
             // The state this link last wrote: the next one goes as what changed since (`ipc::write_state`), whatever
             // states the mailbox replaced in between. None yet, or the client lost step: the whole state.
             let mut sent: Option<Arc<crate::state::Snapshot>> = None;
+            let mut last = Instant::now();
             while let Some((messages, snapshot)) = out.take() {
+                let snapshot = snapshot.filter(|s| role != Role::Buddy || sent.as_ref().is_none_or(|was| last.elapsed() > buddy::AT_LEAST || buddy::is_news(was, s)));
                 let paced = pace.filter(|_| snapshot.is_some());
                 let written = snapshot
                     .map_or(Ok(()), |s| {
                         let written = ipc::write_state(&mut writer, sent.as_ref(), &s);
-                        sent = Some(s);
+                        (sent, last) = (Some(s), Instant::now());
                         written
                     })
                     .and_then(|_| messages.iter().try_for_each(|m| ipc::write_line(&mut writer, m)));

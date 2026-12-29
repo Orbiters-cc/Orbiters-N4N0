@@ -242,7 +242,8 @@ impl Buddy {
     pub fn remembers(player: &mut Player, waited: f32) {
         const DT: f32 = 1.0 / 60.0;
         let from = waited - waited.min(1.5);
-        let down = moves::DOWN_AT + STAYS_DOWN;
+        // (Until its first picture here: by then the window has shown it down for a moment.)
+        let down = moves::DOWN_AT + STAYS_DOWN - FADES;
         for k in 1..=((waited - from + down) / DT) as usize {
             let t = from + k as f32 * DT;
             player.advance_with(DT, |ctx| if t < waited { moves::eager(ctx, t) } else { moves::lets_go(ctx, waited, t - waited) });

@@ -3,9 +3,9 @@
 //! again and says so, and the log has why.
 
 use super::Service;
-use crate::controller::buddy::{may_be_ahead, wanted, ROLE};
+use crate::controller::buddy::{may_be_ahead, rests, wanted, ROLE};
 use crate::ipc::Role;
-use crate::state::{BuddyStage, BuddyWord};
+use crate::state::{BuddyStage, BuddyWord, Snapshot};
 use orbiters_core::locks::*;
 use orbiters_core::{log_info, log_warn};
 use std::process::{Child, Command, Stdio};
@@ -13,8 +13,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// It is told what is new this often at most: nothing it does hangs on the state's every step.
-pub(super) const PACE: Duration = Duration::from_millis(250);
+/// What it does not act on ([`is_news`]) goes along with a state this long after the last one it was told.
+pub(super) const AT_LEAST: Duration = Duration::from_secs(5);
 /// The keeper looks after the process this often while there is one.
 const LOOKS: Duration = Duration::from_secs(1);
 /// Called home, it is there by then.
@@ -23,6 +23,11 @@ const HOME_BY: Duration = Duration::from_secs(12);
 const WAITS_AHEAD: Duration = Duration::from_secs(15);
 /// Signed out this long, it was no hiccup.
 const SIGNED_OUT: Duration = Duration::from_secs(3);
+
+/// Whether its process does anything about what changed from `was` to `is`: it is not woken by anything else.
+pub(super) fn is_news(was: &Snapshot, is: &Snapshot) -> bool {
+    was.buddy != is.buddy || rests(was) != rests(is) || wanted(was) != wanted(is) || was.settings != is.settings
+}
 
 /// Its process, and what was heard of it.
 #[derive(Default)]
@@ -268,6 +273,21 @@ mod tests {
         assert_eq!(end(Some(Some(1)), false, false, secs(1)), End::Went);
         assert_eq!(end(Some(Some(5)), false, false, None), End::Fell(Fall::Ended(Some(5))));
         assert_eq!(end(Some(Some(0)), true, true, None), End::Fell(Fall::Told));
+    }
+
+    /// It is told at once what it acts on, and sleeps through the rest.
+    #[test]
+    fn what_wakes_its_process() {
+        let was = Snapshot::new(orbiters_core::settings::Settings::default());
+        let news = |change: fn(&mut Snapshot)| {
+            let mut is = was.clone();
+            change(&mut is);
+            is_news(&was, &is)
+        };
+        assert!(!news(|s| s.version = "9.9.9".into()));
+        assert!(news(|s| s.buddy.left = true));
+        assert!(news(|s| s.vrchat.running = true));
+        assert!(news(|s| s.settings.home.on_desktop = true));
     }
 
     /// Its process gone, the account and the mouse are still known; one made ready in vain is not made ready again.

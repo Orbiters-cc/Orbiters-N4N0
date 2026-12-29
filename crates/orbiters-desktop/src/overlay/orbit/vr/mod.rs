@@ -207,6 +207,8 @@ pub struct OrbitVr {
     camera_tools_were: Option<orbiters_core::settings::CameraToolsOn>,
     /// The picture of a menu that closed, going (batch 1235); the parts whose overlays stay up until it is there, and all it is of.
     closing: crate::overlay::closing::Closing,
+    /// New Year's Day: the tiles of the parts that are up.
+    pieces: HashMap<Zone, Vec<[f32; 4]>>,
     leaving: Vec<Zone>,
     left: Vec<Zone>,
     /// The menu open at the closing effect's last turn.
@@ -546,6 +548,7 @@ impl OrbitVr {
             camera_plane_now: None,
             camera_tools_were: None,
             closing: crate::overlay::closing::Closing::new(&format!("{key}.orbit"), SORT_ORDER + 2),
+            pieces: HashMap::new(),
             leaving: Vec::new(),
             left: Vec::new(),
             effect_open: Open::Closed,
@@ -1955,7 +1958,7 @@ impl OrbitVr {
             })
             .collect();
         // What rides the hand rides it on as it closes with an effect.
-        if crate::overlay::closing::Look::of(&cx.snap.settings).is_some() {
+        if crate::overlay::closing::Look::of(cx.snap).is_some() {
             if let (Some((_, device)), Some((_, smooth)), Some((frame, unit))) = (hand_now, self.smooth.as_ref(), on_this_hand) {
                 let ms = if menu == Some(Around::Wheel) { settings.vr_smoothing_wheel_ms } else { settings.vr_smoothing_quick_menu_ms };
                 self.riding.turn(device, *smooth, ms.max(0.0) / 1000.0, now);
@@ -2865,7 +2868,7 @@ impl OrbitVr {
         });
         let parts: Vec<_> = parts.collect();
         // "None" asks for none of it.
-        if self.closing.playing() || crate::overlay::closing::Look::of(&cx.snap.settings).is_some() {
+        if self.closing.playing() || crate::overlay::closing::Look::of(cx.snap).is_some() {
             let showing: Vec<Zone> = parts.iter().filter(|(_, w)| matches!(w, Wanted::Shown { .. })).map(|(z, _)| *z).collect();
             self.leave_with_effect(cx, &showing);
         }
@@ -2901,19 +2904,23 @@ impl OrbitVr {
             self.leaving.clear();
             self.left.clear();
         }
-        let Some(look) = crate::overlay::closing::Look::of(&cx.snap.settings) else { return };
+        let Some(look) = crate::overlay::closing::Look::of(cx.snap) else { return };
         let mut gone: Vec<Zone> = leaving(&self.sent, up).into_iter().filter(|z| !self.leaving.contains(z)).collect();
         // Each with where SteamVR shows it.
         let part = |z: &Zone| {
             let told = self.sent.0.get(z)?;
             let on = self.riding.device().filter(|_| self.riding.rides(*z));
-            Some(crate::overlay::closing::Part { handle: told.handle, at: told.transform.0?, width_m: told.width.0?, alpha: told.alpha.0?, on })
+            Some(crate::overlay::closing::Part { handle: told.handle, at: told.transform.0?, width_m: told.width.0?, alpha: told.alpha.0?, on, pieces: self.pieces.get(z).cloned().unwrap_or_default() })
         };
         gone.retain(|z| part(z).is_some());
         let parts: Vec<_> = gone.iter().filter_map(part).collect();
         if gone.is_empty() {
+            self.pieces.clear();
+            if look.new_year {
+                self.pieces.extend(self.panels.all().filter(|p| up.contains(&p.zone)).map(|p| (p.zone, crate::overlay::closing::pieces(p.items.iter().map(|i| i.rect), p.logical))));
+            }
             if up.iter().any(|z| !Zone::CAMERA.contains(z)) {
-                self.closing.prepare(cx.overlay, cx.presenter);
+                self.closing.prepare(cx.overlay, cx.presenter, cx.steamvr, look);
             }
             return;
         }

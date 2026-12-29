@@ -8,7 +8,6 @@ use orbiters_character::glam::Vec3;
 use orbiters_character::wear::{Calibration, Known, Tracked};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34, OverlayHandle};
 use orbiters_i18n::tr;
-use orbiters_ui::theme;
 
 /// Over the avatar and its mirror, under what a hand points with.
 const ORDER: u32 = 20;

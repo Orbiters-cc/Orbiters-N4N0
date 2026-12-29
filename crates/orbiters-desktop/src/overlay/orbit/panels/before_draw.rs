@@ -1,6 +1,5 @@
 //! Our own wheel, where VRChat's would stand, and the row under the page of our own Quick Menu ([`crate::overlay::orbit::before`]).
 
-use super::look::Tiles as _;
 use super::*;
 use crate::overlay::orbit::before::{Page, Pick, Shown};
 use crate::overlay::orbit::zones::{self, Zone};

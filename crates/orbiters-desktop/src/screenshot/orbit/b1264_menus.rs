@@ -149,7 +149,7 @@ fn lining_up(out: &Path, tag: &str) -> anyhow::Result<()> {
                 let size = wide * (eye.pixel(space::add(at, [0.0, 1.0, 0.0])) - eye.pixel(at)).length();
                 let ink = Color32::from_rgb(150, 160, 172);
                 p.line_segment([there(*a), there(*b)], egui::Stroke::new(size, ink));
-                [a, b].map(|c| p.circle_filled(there(*c), size / 2.0, ink));
+                for c in [a, b] { p.circle_filled(there(*c), size / 2.0, ink); }
             }
             p.circle_filled(there(v(0.0, 1.68, 0.03)), 0.12 * (eye.pixel(space::add(at, [0.0, 1.0, 0.0])) - eye.pixel(at)).length(), Color32::from_rgb(150, 160, 172));
         });

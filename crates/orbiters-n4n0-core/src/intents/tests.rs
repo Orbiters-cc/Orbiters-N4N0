@@ -796,3 +796,22 @@ fn a_friend_alert_is_kept_at_once_and_read_from_the_model_s_words() {
     assert_eq!(gate(&Intent::WhereAmI, &closed, false), Gate::Run);
     assert_eq!(gate(&Intent::LastSession, &closed, false), Gate::Run);
 }
+
+/// Every tool of every turn is one the server takes: it refuses the whole turn for one name, description or schema over its limits.
+#[test]
+fn every_tool_is_within_the_servers_limits() {
+    use route::ToolGroup;
+    let all: std::collections::BTreeSet<ToolGroup> = ToolGroup::ALL.into_iter().collect();
+    for (bare, actions) in [(false, false), (false, true), (true, false), (true, true)] {
+        for groups in [Default::default(), all.clone()] {
+            let sent = tools::specs_for(bare, &groups, actions);
+            assert!(sent.len() <= 32, "{}", sent.len());
+            for t in tools::specs(bare, actions).iter().chain(&sent) {
+                let name = t["name"].as_str().unwrap();
+                assert!(!name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)), "{name}");
+                let (says, schema) = (t["description"].as_str().unwrap().encode_utf16().count(), t["input_schema"].to_string().encode_utf16().count());
+                assert!(says <= 8000 && schema <= 16_000, "{name}: {says} {schema}");
+            }
+        }
+    }
+}

@@ -1,4 +1,6 @@
 {
+  "Downloading what VR needs: {percent} %": "Descargando lo necesario para la RV: {percent} %",
+  "Downloading what VR needs…": "Descargando lo necesario para la RV…",
   "Download the parts for the headset": "Descargar los componentes para el visor",
   "Plug the headset in": "Conectar el visor",
   "Turn on Developer Mode": "Activar el modo desarrollador",
@@ -91,5 +93,19 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "En la app Meta Horizon de tu teléfono, toca el icono del visor y luego tu visor, arriba.",
   "Open Headset Settings, then Developer Mode, and turn it on.": "Abre la configuración del visor, luego el modo desarrollador, y actívalo.",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "¿Ya está activado? En el visor, abre el control rápido, el engranaje, Desarrollador, y activa «MTP Notification». Si sigue sin funcionar, reinicia el visor y vuelve a conectarlo.",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "¿Ya está activado? Este Mac no ve ningún visor en el cable: prueba con otro, porque algunos solo cargan. Si sigue sin funcionar, reinicia el visor y vuelve a conectarlo."
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "¿Ya está activado? Este Mac no ve ningún visor en el cable: prueba con otro, porque algunos solo cargan. Si sigue sin funcionar, reinicia el visor y vuelve a conectarlo.",
+  "Connected. Getting ready": "Conectado. Preparándose",
+  "Starting Steam": "Iniciando Steam",
+  "VRChat is loading": "VRChat se está cargando",
+  "VRChat is busy. It goes on in a moment": "VRChat está ocupado. Sigue en un momento",
+  "VRChat has ended": "VRChat se ha cerrado",
+  "VRChat could not start": "VRChat no ha podido iniciarse",
+  "Picture in the headset": "Imagen en el visor",
+  "headset picture\u0004Smooth": "Fluida",
+  "headset picture\u0004Balanced": "Equilibrada",
+  "headset picture\u0004Sharp": "Nítida",
+  "The steadiest, with a softer picture. Applies at the next start.": "La más estable, con una imagen más suave. Se aplica en el próximo inicio.",
+  "For most worlds. Applies at the next start.": "Para la mayoría de los mundos. Se aplica en el próximo inicio.",
+  "The clearest, for light worlds. Applies at the next start.": "La más nítida, para mundos ligeros. Se aplica en el próximo inicio.",
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR visor Quest Mac imagen calidad resolución fluida equilibrada nítida"
 }

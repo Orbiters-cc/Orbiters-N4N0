@@ -1,4 +1,6 @@
 {
+  "Downloading what VR needs: {percent} %": "VR에 필요한 항목 다운로드 중: {percent}%",
+  "Downloading what VR needs…": "VR에 필요한 항목 다운로드 중…",
   "Download the parts for the headset": "헤드셋용 구성 요소 다운로드",
   "Plug the headset in": "헤드셋 연결",
   "Turn on Developer Mode": "개발자 모드 켜기",
@@ -91,5 +93,19 @@
   "In the Meta Horizon app on your phone, tap the headset icon, then your headset at the top.": "휴대폰의 Meta Horizon 앱에서 헤드셋 아이콘을 누른 뒤 위쪽의 내 헤드셋을 누르세요.",
   "Open Headset Settings, then Developer Mode, and turn it on.": "헤드셋 설정, 개발자 모드 순으로 열고 켜세요.",
   "It is on already? In the headset, open Quick Control, the gear, Developer, and turn on MTP Notification. Still nothing: restart the headset and plug it in again.": "이미 켜져 있나요? 헤드셋에서 빠른 제어, 톱니바퀴, 개발자를 열고 'MTP Notification'을 켜세요. 그래도 안 되면 헤드셋을 다시 시작하고 다시 연결하세요.",
-  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "이미 켜져 있나요? 이 Mac에서 케이블에 연결된 헤드셋이 보이지 않아요. 충전만 되는 케이블도 있으니 다른 것을 써 보세요. 그래도 안 되면 헤드셋을 다시 시작하고 다시 연결하세요."
+  "It is on already? This Mac sees no headset on the cable: try another one, as some only charge. Still nothing: restart the headset and plug it in again.": "이미 켜져 있나요? 이 Mac에서 케이블에 연결된 헤드셋이 보이지 않아요. 충전만 되는 케이블도 있으니 다른 것을 써 보세요. 그래도 안 되면 헤드셋을 다시 시작하고 다시 연결하세요.",
+  "Connected. Getting ready": "연결되었습니다. 준비하는 중",
+  "Starting Steam": "Steam 시작 중",
+  "VRChat is loading": "VRChat 불러오는 중",
+  "VRChat is busy. It goes on in a moment": "VRChat이 작업 중입니다. 잠시 후 계속됩니다",
+  "VRChat has ended": "VRChat이 종료되었습니다",
+  "VRChat could not start": "VRChat을 시작하지 못했습니다",
+  "Picture in the headset": "헤드셋 화면",
+  "headset picture\u0004Smooth": "부드럽게",
+  "headset picture\u0004Balanced": "균형",
+  "headset picture\u0004Sharp": "선명하게",
+  "The steadiest, with a softer picture. Applies at the next start.": "가장 안정적이지만 화면이 조금 흐립니다. 다음 시작부터 적용됩니다.",
+  "For most worlds. Applies at the next start.": "대부분의 월드에 적합합니다. 다음 시작부터 적용됩니다.",
+  "The clearest, for light worlds. Applies at the next start.": "가장 선명하며 가벼운 월드에 적합합니다. 다음 시작부터 적용됩니다.",
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR 헤드셋 Quest Mac 화면 화질 해상도 부드럽게 균형 선명하게"
 }

@@ -8,9 +8,9 @@ use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
 use orbiters_core::app_log::Word;
 use orbiters_core::launcher::{Action, EngineSetup, Game, LaunchMode, LauncherState};
 use orbiters_core::log_info;
-use orbiters_core::mac_vr::{Headset, Link, MacVr, Need, PairCode, PairState, Stage, VrJob, VrRun, VrStatus, VrStop, TOOLS_TERMS};
+use orbiters_core::mac_vr::{Headset, Link, MacVr, Need, PairCode, PairState, Quality, Stage, VrJob, VrRun, VrStatus, VrStop, TOOLS_TERMS};
 use orbiters_core::vrchat_launch::LaunchSettings;
-use orbiters_i18n::{mark, tr};
+use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::anim;
 use orbiters_ui::dialog::{self, Dialog, Part};
 use orbiters_ui::icons;
@@ -264,6 +264,11 @@ fn stand(setup: &mut Setup, data: &LauncherState, launch: &LaunchSettings, makin
             return At::Wait(left.as_secs() + 1);
         }
         setup.wait = None;
+    }
+    // A newer engine is on its way: what it can do decides the steps.
+    if vr.engine.is_some() && vr.pairing.is_none() && vr.job.is_none() {
+        (setup.looks, setup.since) = (vr.looks, Instant::now());
+        return At::Look;
     }
     // (Whether Wi-Fi is a choice hangs on the invitation, read once in a run.)
     if (vr.looks <= setup.looks || (vr.knows_wifi && !vr.invitation_known)) && setup.since.elapsed() < ANSWER_WITHIN {
@@ -558,7 +563,10 @@ fn show(ui: &Ui, setup: &mut Setup, data: &LauncherState, at: At, asked: &mut Op
         Part::Body => {
             match at {
                 At::Close => para(ui, tr("VRChat runs without the headset now, and only one VRChat can run at a time. Close it, and it starts in your headset by itself."), 13.0, theme::fg_2()),
-                At::Look => waiting(ui, tr("Looking for your headset…")),
+                At::Look => match vr.engine {
+                    Some(percent) => waiting(ui, &tr!("Downloading what VR needs: {percent} %", percent = percent)),
+                    None => waiting(ui, tr("Looking for your headset…")),
+                },
                 At::Choose => choose(ui, vr, asked),
                 // (Said before the steps: nobody goes through them to find it out in the headset.)
                 At::Step(_) | At::Again if setup.link == Link::Wifi => {
@@ -1115,6 +1123,24 @@ pub(super) fn line(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) ->
     true
 }
 
+/// How clear the headset's picture is, with what the one chosen means: in Settings, and in Home's launch options. Whether it changed.
+pub fn quality(ui: &mut Ui, salt: &str, quality: &mut Quality) -> bool {
+    let about = match quality {
+        Quality::Smooth => tr("The steadiest, with a softer picture. Applies at the next start."),
+        Quality::Balanced => tr("For most worlds. Applies at the next start."),
+        Quality::Sharp => tr("The clearest, for light worlds. Applies at the next start."),
+    };
+    let all = [
+        SegOption::new(Quality::Smooth, tr_ctx("headset picture", "Smooth")),
+        SegOption::new(Quality::Balanced, tr_ctx("headset picture", "Balanced")),
+        SegOption::new(Quality::Sharp, tr_ctx("headset picture", "Sharp")),
+    ];
+    let w = widgets::segmented_width(ui, &all, true);
+    let mut changed = false;
+    widgets::field(ui, tr("Picture in the headset"), Some(about), w, |ui| changed = widgets::segmented(ui, salt, quality, &all, true));
+    changed
+}
+
 /// Settings, Play VRChat, on a Mac whose engine offers it: the switch, and what takes VR's parts off again. Whether `on` changed.
 pub fn settings(ui: &mut Ui, cx: &Cx, launch: &mut orbiters_core::vrchat_launch::LaunchSettings) -> bool {
     let vr = &cx.snap.launcher.vr;
@@ -1151,6 +1177,10 @@ pub fn settings(ui: &mut Ui, cx: &Cx, launch: &mut orbiters_core::vrchat_launch:
                 changed = true;
             }
         });
+    }
+    if vr.offers_quality(launch) {
+        widgets::separator(ui);
+        changed |= quality(ui, "launch-mac-vr-quality", &mut launch.mac_vr_quality);
     }
     // What there is to remove is known once asked; asked again now and then while it shows.
     let id = Id::unique("mac-vr-settings-look");

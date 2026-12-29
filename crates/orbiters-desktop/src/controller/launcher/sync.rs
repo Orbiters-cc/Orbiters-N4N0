@@ -121,6 +121,16 @@ impl Controller {
         };
         #[cfg(not(target_os = "macos"))]
         let sessions_watched = false;
+        // A newer release of the Mac's program (the engine's fixes come with it) is looked for a little after the start.
+        if !cfg!(test) && self.launcher_machine_now().as_mac().is_some() {
+            let weak = Arc::downgrade(self);
+            orbiters_core::threads::start("obelisk-update-later", move || {
+                std::thread::sleep(Duration::from_secs(15));
+                if let Some(ctl) = weak.upgrade() {
+                    ctl.launcher_newer_engine();
+                }
+            });
+        }
         // A VRChat account just signed in wakes it: its list is read at once, not at the next look (r21).
         self.schedule(
             super::super::scheduler::Lane::Io,
@@ -510,8 +520,10 @@ impl Controller {
         // (Not asked anew beside a game that runs.)
         let mac = machine.as_mac().filter(|_| here);
         // Not said yet: the switch is only there on a Mac whose engine did say it.
-        let (vr_offered, vr_knows_wifi) = mac.map_or((false, false), |mac| running.is_empty().then(|| mac.vr_offered()).flatten()
-            .unwrap_or((view.launcher.vr.offered || view.settings.launch.mac_vr, view.launcher.vr.knows_wifi)));
+        let vr_can = mac.map_or(VrOffered::default(), |mac| running.is_empty().then(|| mac.vr_offered()).flatten().unwrap_or_else(|| {
+            let vr = &view.launcher.vr;
+            VrOffered { plays: vr.offered || view.settings.launch.mac_vr, wifi: vr.knows_wifi, quality: vr.knows_quality }
+        }));
         let repairing = self.launcher.locked().repairing;
         let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
         // A start that failed after it was asked for (the game's own start, far from the press): said, and over.
@@ -613,7 +625,7 @@ impl Controller {
             m.desktop_game = desktop_game;
             m.camera = camera;
             m.home_features = home_features;
-            (m.vr.offered, m.vr.knows_wifi) = (vr_offered, vr_knows_wifi);
+            (m.vr.offered, m.vr.knows_wifi, m.vr.knows_quality) = (vr_can.plays, vr_can.wifi, vr_can.quality);
             (m.vr.refused, m.vr.stopped) = vr_stops;
             m.vr.run_link = vr_run.as_ref().map(|launch| launch.vr_link).unwrap_or_default();
             m.vr.run = vr_run.and_then(|launch| launch.vr_run);

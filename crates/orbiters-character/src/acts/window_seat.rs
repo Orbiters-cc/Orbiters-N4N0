@@ -13,11 +13,21 @@ const GIVES: f32 = 0.075;
 const TURN: f32 = -42.0;
 /// Where it stands before it sits, and the card's middle.
 const FRONT: f32 = 0.20;
-const GAIT: Gait = Gait { step: 0.44, width: 0.6, arms: 19.0, ..Gait::HAPPY };
+const GAIT: Gait = Gait { step: 0.51, arms: 21.0, ..Gait::HAPPY };
 const STEPS: u32 = 4;
-const START: f32 = -0.62;
+const START: f32 = -0.86;
 
-pub const ACT: Act = Act { id: "window-seat", intro_len: 5.7, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 6.7, x: 0.05, low: 0.15, high: 2.0 }, intro, idle };
+pub const ACT: Act = Act {
+    id: "window-seat",
+    intro_len: 5.7,
+    idle_len: IDLE,
+    echo: 0.0,
+    crossfade: 0.9,
+    brings: Brings::Nothing,
+    still: Still { at: 6.7, x: 0.05, low: 0.15, high: 2.0 },
+    intro,
+    idle,
+};
 
 fn stand_at() -> Root {
     Root::at(vec3(0.05, 0.0, FRONT), -8.0)
@@ -113,8 +123,8 @@ fn swing(p: &mut Pose, x: f32, k: f32) {
 const SWINGS: f32 = 14.0;
 
 fn path(t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.1, 0.5);
-    Root { pos: vec3(-0.12, 0.0, -1.75).lerp(stand_at().pos, k), ..stand_at() }
+    let k = along(t, START, STEPS, &GAIT);
+    Root { pos: vec3(-0.14, 0.0, -2.15).lerp(stand_at().pos, k), ..stand_at() }
 }
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {

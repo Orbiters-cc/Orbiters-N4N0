@@ -595,11 +595,11 @@ mod tests {
         };
         let mut hid = 0;
         for ends_with_a_menu in [false, true] {
-            // (The next one's programs may still be being made.)
-            while !closing.fireworks.as_ref().unwrap().ready() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
             std::thread::sleep(Duration::from_millis(1500));
+            // (The others' programs may still be being made: it says so, and no menu waits for them.)
+            while !closing.fireworks.as_ref().unwrap().ready() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             let began = Instant::now();
             assert!(closing.begin(&overlay, &mut presenter, &[part.clone()], 0.001, look, began) && closing.playing());
             while turn(&mut closing, &mut presenter) == Now::Same {

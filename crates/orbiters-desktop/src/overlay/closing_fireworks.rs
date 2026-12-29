@@ -63,7 +63,7 @@ struct Ask {
 /// What it says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Told {
-    /// It has all it needs for a closing.
+    /// It has all it needs for a closing, and is not busy making another firework.
     ready: bool,
     /// The closing whose first picture is there, and the one that is over.
     shows: u32,
@@ -307,8 +307,12 @@ impl Running {
             // Those not made yet, the next in turn first: each takes the graphics card some tenths of a second, once.
             let next = turn();
             if let Some(k) = (0..of).map(|n| (next + n) % of).find(|k| self.shows[*k].is_none()) {
+                // (Not ready meanwhile: a menu that closes then disappears at once, instead of waiting for fireworks that come too late.)
+                shared.told.locked().ready = false;
                 self.make(k);
-                if matches!(self.shows[k], Some(Some(_))) && !std::mem::replace(&mut shared.told.locked().ready, true) {
+                let some = self.shows.iter().any(|s| matches!(s, Some(Some(_))));
+                shared.told.locked().ready = some;
+                if some && self.shows.iter().all(Option::is_some) {
                     log_info!("fireworks in the headset: ready after {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
                 }
                 continue;

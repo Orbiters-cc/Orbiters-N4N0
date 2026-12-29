@@ -17,6 +17,10 @@ fn main() -> anyhow::Result<()> {
     let value = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let num = |k: &str, or: f32| value(k).and_then(|v| v.parse().ok()).unwrap_or(or);
     let body = value("--body");
+    // One of its toys as a file, for `ORBITERS_SHOW_CHARACTER`.
+    if let Some(to) = value("--character") {
+        return Ok(std::fs::write(to, character(body.as_deref())?.write()?)?);
+    }
     if let Some(script) = value("--film") {
         let card = draw::Card::new(draw::Card::instance(), None)?;
         let mut figure = draw::Figure::new(&card, &character(body.as_deref())?)?;

@@ -461,6 +461,11 @@ fn wanted(snap: &Snapshot) -> Option<&str> {
     if !snap.settings.home.character || snap.settings.orbit.rendering.is_optimized() {
         return None;
     }
+    // (The one of [`from_file`] is worn by nobody, and goes out on the desktop all the same.)
+    static BY_FILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *BY_FILE.get_or_init(|| orbiters_home::developer_switches() && std::env::var_os("ORBITERS_SHOW_CHARACTER").is_some()) {
+        return Some("avtr_00000000-0000-0000-0000-000000000000");
+    }
     crate::parts::public_avatars::worn_now(snap).filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id))
 }
 

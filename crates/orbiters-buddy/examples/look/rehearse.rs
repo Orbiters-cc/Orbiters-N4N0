@@ -263,6 +263,7 @@ impl Rehearsal {
             "stays" => bud(a).stays = n(1) > 0.0,
             "size" => a.does(Ask::Set(Set { size: n(1) as usize, ..Set::default() })),
             "back" => a.does(Ask::PutBack),
+            "pounce" => bud(a).pounce(Some(orbiters_buddy::moves::Held::Both), false),
             "home" => a.does(Ask::Home),
             "rest" => a.does(Ask::Rest(n(1) > 0.0)),
             "out" => a.does(Ask::Out((w.len() > 1).then(|| p(n(1), n(2))))),

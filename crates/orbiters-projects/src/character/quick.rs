@@ -6,13 +6,15 @@ use super::*;
 /// The longest side of its pictures.
 pub(super) const SIDE: u32 = 512;
 
-pub(super) fn show(c: &Character, loader: &mut Loader, slots: &[prefab::MatSource], looks: &pictures::Looks, first: &mut dyn FnMut(Arc<Character>)) {
+pub(super) fn show(c: &Character, loader: &mut Loader, slots: &[prefab::MatSource], looks: &pictures::Looks, owners: &[i64], first: &mut dyn FnMut(Arc<Character>, &[i64])) {
     let _t = takes("  first look");
     // (What the whole one says of itself is said once.)
     let said = (loader.files.len(), loader.missing.len());
     let mut quick = c.clone();
     quick.materials.clear();
-    let made = pictures::read(&mut quick, loader, slots, looks, &mut cache::Parts::default(), pictures::For::Now);
+    let mut parts = cache::Parts::default();
+    parts.owners = owners.to_vec();
+    let made = pictures::read(&mut quick, loader, slots, looks, &mut parts, pictures::For::Now);
     loader.files.truncate(said.0);
     loader.missing.truncate(said.1);
     if !matches!(made, Ok(true)) || quick.meshes.is_empty() {
@@ -20,6 +22,6 @@ pub(super) fn show(c: &Character, loader: &mut Loader, slots: &[prefab::MatSourc
     }
     mesh::bumps(&mut quick, loader.limits);
     if quick.check().is_ok() && loader.limits.check("").is_ok() {
-        first(Arc::new(quick));
+        first(Arc::new(quick), &parts.owners);
     }
 }

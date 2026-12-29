@@ -4,7 +4,7 @@
 use crate::children::{self, Tie};
 use orbiters_avatar_link::{Found, Shelf};
 use orbiters_core::locks::*;
-use orbiters_projects::character::{self, packed::{self, Folders, State}, Source};
+use orbiters_projects::character::{self, packed::{self, Folders, State}, Source, Wearing};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -27,6 +27,8 @@ const MOST: usize = 16;
 struct Job {
     avatar: String,
     source: Source,
+    /// As it is worn in the game here.
+    wearing: Wearing,
     chosen: bool,
     folder: PathBuf,
 }
@@ -37,7 +39,7 @@ pub fn run() -> anyhow::Result<()> {
     let job: Job = serde_json::from_reader(std::io::stdin().lock())?;
     let began = std::time::Instant::now();
     let limits = character::Limits::new(READS_FOR);
-    let list = packed::make(&Folders::at(job.folder), &job.avatar, &job.source, job.chosen, &limits)?;
+    let list = packed::make(&Folders::at(job.folder), &job.avatar, &job.source, &job.wearing, job.chosen, &limits)?;
     let (kb, ms) = (list.total() / 1000, began.elapsed().as_millis());
     orbiters_core::log_info!("avatar for the other computers: read and packed in {ms} ms, {kb} KB", ms = ms, kb = kb); // i18n: not shown (the log)
     Ok(())
@@ -98,6 +100,8 @@ struct Inner {
     /// Where the copies chosen by hand are kept.
     home: PathBuf,
     playing: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Which VRChat account wears them, once that is known.
+    wearer: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     projects: fn() -> Vec<orbiters_projects::discovery::Project>,
     start: Box<dyn Fn(&Job) -> std::io::Result<Box<dyn Running>> + Send + Sync>,
     work: Mutex<Work>,
@@ -105,11 +109,12 @@ struct Inner {
 
 impl Packs {
     /// `playing`: a game runs here.
-    pub fn new(playing: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    pub fn new(playing: impl Fn() -> bool + Send + Sync + 'static, wearer: Arc<dyn Fn() -> Option<String> + Send + Sync>) -> Self {
         Self(Arc::new(Inner {
             folders: Folders::default(),
             home: orbiters_core::paths::home_dir(),
             playing: Box::new(playing),
+            wearer,
             projects: || orbiters_projects::discovery::cached().projects.to_vec(),
             start: Box::new(start),
             work: Mutex::default(),
@@ -130,6 +135,11 @@ impl Inner {
         chosen.or_else(|| character::find(avatar, &(self.projects)()).map(|s| (s, false)))
     }
 
+    /// (What was switched on or off on this computer's Home alone is not theirs.)
+    fn wearing(&self, avatar: &str) -> Wearing {
+        Wearing::new(avatar, (self.wearer)(), Default::default())
+    }
+
     fn work(&self) {
         loop {
             let avatar = {
@@ -140,8 +150,9 @@ impl Inner {
                 avatar
             };
             let Some((source, chosen)) = self.source(&avatar) else { continue };
-            let before = State::of(&source);
-            let job = Job { avatar: avatar.clone(), source, chosen, folder: self.folders.root().into() };
+            let wearing = self.wearing(&avatar);
+            let before = State::of(&source, &wearing);
+            let job = Job { avatar: avatar.clone(), source, wearing, chosen, folder: self.folders.root().into() };
             let good = match (self.start)(&job) {
                 Ok(mut child) => loop {
                     if let Some(good) = child.ended() {
@@ -162,7 +173,7 @@ impl Inner {
                     false
                 }
             };
-            let after = State::of(&job.source);
+            let after = State::of(&job.source, &job.wearing);
             if !good && after.scene == before.scene && !children::quitting() {
                 orbiters_core::log_info!("avatar for the other computers: it could not be read or packed; not tried again as it is"); // i18n: not shown (the log)
                 let mut work = self.work.locked();
@@ -186,7 +197,7 @@ impl Shelf for Packs {
             };
         }
         let (source, chosen) = self.0.source(avatar)?;
-        let state = State::of(&source);
+        let state = State::of(&source, &self.0.wearing(avatar));
         let current = kept.as_ref().is_some_and(|(_, note)| note.is_of(&state));
         let packed = kept.map(|k| k.0);
         packed.iter().for_each(|p| packed::used(p));
@@ -195,7 +206,7 @@ impl Shelf for Packs {
 
     fn make(&self, avatar: &str) -> bool {
         let Some((source, _)) = self.0.source(avatar) else { return false };
-        let state = State::of(&source);
+        let state = State::of(&source, &self.0.wearing(avatar));
         let mut work = self.0.work.locked();
         if work.failed.get(avatar) == Some(&state) {
             return false;
@@ -264,6 +275,7 @@ mod tests {
             folders: Folders::at(dir.join("kept")),
             home: dir.join("home"),
             playing: Box::new(move || g.load(SeqCst)),
+            wearer: Arc::new(|| None),
             projects: Vec::<Project>::new,
             start: Box::new(move |job| {
                 assert!(job.source == h && job.chosen && job.avatar == AVATAR);

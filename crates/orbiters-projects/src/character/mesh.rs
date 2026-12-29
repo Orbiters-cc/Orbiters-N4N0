@@ -1,10 +1,12 @@
-use super::expressions::{Binding, binding};
+use super::cache::{Binds, One};
+use super::expressions::{binding, Binding};
+use super::listed::Listed;
 use super::*;
 use prefab::{MatSource, MeshSource, Renderer};
 use scene::model::ModelMesh;
 use std::collections::HashSet;
 
-pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &mut Loader, parts: &mut cache::Parts, first: Option<&mut dyn FnMut(Arc<Character>)>) -> Result<()> {
+pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &mut Loader, parts: &mut cache::Parts, listed: &[Listed], first: Option<First>) -> Result<Vec<Part>> {
     let mut lower = HashSet::new();
     let mut filters = HashMap::new();
     let mut renderers = vec![];
@@ -40,19 +42,21 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     let visemes = d.get("VisemeBlendShapes").items();
     c.visemes.resize(visemes.len().max(15), None);
     let mut inferred = [None; 15];
-    let key = key(c, rig, &renderers, &filters, &lower, d);
-    let kept = key.and_then(|key| parts.meshes(key));
-    let (said, missed) = (c.left_out.len(), loader.missing.len());
-    let again = kept.is_some();
-    if let Some((of, meshes, (eyelids, visemes))) = kept {
-        slots = of.slots.iter().map(|s| s.map_or(MatSource::None, |(r, m)| renderers[r].2.materials[m].clone())).collect();
-        (c.meshes, c.eyelids, c.visemes) = (meshes, eyelids, visemes);
-        c.meshes.iter_mut().for_each(|m| m.tangents = vec![]);
-        c.left_out.extend(of.left_out.iter().cloned());
-        loader.missing.extend(of.missing.iter().cloned());
-        loader.files.extend(of.files.iter().map(|f| f.0.clone()));
-        parts.meshes = Some(of);
+    let keys = Keys::new(&renderers, &filters, &lower, d, loader.scene.as_deref());
+    // What of the meshes kept before is read by the same.
+    let (before, mut kept) = parts.meshes().unwrap_or_default();
+    let mut again: HashMap<i64, usize> = HashMap::new();
+    for (_, k, r) in renderers.iter().filter(|(_, k, _)| !lower.contains(k)) {
+        let key = keys.of(*k, r);
+        let at = (0..kept.len()).find(|i| key.is_some() && before.each[*i].key == key && !again.values().any(|x| x == i));
+        again.extend(at.map(|at| (*k, at)));
     }
+    if !again.is_empty() {
+        loader.files.extend(before.files.iter().map(|f| f.0.clone()));
+    }
+    let mut now = cache::Meshes::default();
+    let mut unreadable = HashSet::new();
+    let mut fresh = vec![];
     let wanted = |k: i64, r: &Renderer, i: usize, n: &str| {
         r.blend_weights.get(i).is_some_and(|&w| w != 0.)
             || binding(n) != Binding::Other
@@ -61,10 +65,13 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     };
     // Those Unity keeps in files of its own are read side by side.
     let mut natives = vec![];
-    for &(_, k, r) in renderers.iter().filter(|(_, k, _)| !again && !lower.contains(k)) {
+    let mut said = HashMap::new();
+    for &(_, k, r) in renderers.iter().filter(|(_, k, _)| !again.contains_key(k) && !lower.contains(k)) {
         let source = if r.skinned { Some(&r.mesh) } else { filters.get(&r.game_object).copied() };
         if let Some(MeshSource::Asset(reference)) = source {
+            let from = loader.missing.len();
             natives.extend(native(loader, reference).map(|n| (k, r, reference.file_id, n)));
+            said.insert(k, loader.missing[from..].to_vec());
         }
     }
     let mut room = loader.limits.max_model_memory as u64 / 4;
@@ -81,10 +88,30 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         file.character_mesh(*id, limits, |i, n| wanted(*k, r, i, n)).map(Arc::new)
     });
     let mut natives: HashMap<i64, _> = natives.into_iter().zip(read).filter(|((_, _, _, n), read)| n.1 || read.is_ok()).map(|(n, read)| (n.0, read)).collect();
-    for &(o, k, r) in renderers.iter().filter(|_| !again) {
+    for &(o, k, r) in &renderers {
         if lower.contains(&k) {
             continue;
         }
+        if let Some((at, mut m)) = again.get(&k).and_then(|&at| Some((at, kept[at].take()?))) {
+            total += m.indices.len() / 3;
+            ensure!(total <= loader.limits.max_loaded_triangles, "Too many triangles in this avatar");
+            (m.name, m.tangents) = (c.skeleton.names[o].clone(), vec![]);
+            for (i, part) in m.submeshes.iter_mut().enumerate() {
+                part.material = slot_of(&mut slots, r, i);
+            }
+            let (one, binds) = (before.each[at].clone(), before.binds[at].clone());
+            hang(c, rig, r, o, &binds, &mut m);
+            loader.missing.extend(one.missing.iter().cloned());
+            for (slot, s) in inferred.iter_mut().zip(one.inferred) {
+                *slot = slot.or(s.map(|s| (c.meshes.len(), s)));
+            }
+            c.meshes.push(m);
+            now.each.push(one);
+            now.binds.push(binds);
+            parts.owners.push(k);
+            continue;
+        }
+        let from = loader.missing.len();
         loader.limits.check("reading avatar meshes")?;
         let source = if r.skinned { &r.mesh } else { filters.get(&r.game_object).copied().unwrap_or(&MeshSource::None) };
         if matches!(source, MeshSource::None) {
@@ -125,7 +152,8 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                 if k == id(d.get("VisemeSkinnedMesh")) || k == id(eye.get("eyelidsSkinnedMesh")) {
                     return Err(e).context("Could not read the avatar's face mesh");
                 }
-                loader.missing.push(format!("{}: {e:#}", c.skeleton.names[o]));
+                loader.missing.push(format!("Mesh of {}: {e:#}", c.skeleton.names[o]));
+                unreadable.insert(k);
                 continue;
             }
         };
@@ -143,13 +171,10 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         };
         m.normals.resize(m.positions.len(), Vec3::Y);
         m.uvs.resize(m.positions.len(), Vec2::ZERO);
-        skin(c, rig, r, o, &model, &mut m)?;
+        let binds = weigh(r, &model, &mut m);
+        hang(c, rig, r, o, &binds, &mut m);
         for (i, indices) in model.submeshes.iter().enumerate() {
-            let slot = r.materials.get(i).or_else(|| r.materials.last()).unwrap_or(&MatSource::None);
-            let material = slots.iter().position(|s| s == slot).unwrap_or_else(|| {
-                slots.push(slot.clone());
-                slots.len() - 1
-            });
+            let material = slot_of(&mut slots, r, i);
             m.submeshes.push(Submesh { first: m.indices.len() as u32, count: indices.len() as u32, material });
             m.indices.extend(indices);
         }
@@ -160,6 +185,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         let lid_mesh = k == id(eye.get("eyelidsSkinnedMesh"));
         let mouth = k == id(d.get("VisemeSkinnedMesh"));
         let bindings: Vec<_> = model.blend_shapes.iter().map(|shape| binding(&shape.name)).collect();
+        let mut one = One { key: keys.of(k, r), visemes: vec![None; visemes.len()], ..One::default() };
         let mut selected = HashMap::new();
         // Prefer a tracking channel over a hand-made preset for the same
         // motion. Never stack a combined channel on top of its right half.
@@ -185,7 +211,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         }
         for (i, shape) in model.blend_shapes.iter().enumerate() {
             let weight = r.blend_weights.get(i).copied().unwrap_or(shape.default_weight) / 100.;
-            let at = Some((c.meshes.len(), m.shapes.len()));
+            let at = Some(m.shapes.len());
             let mut keep = weight != 0.;
             let mut name = shape.name.as_str();
             match bindings[i] {
@@ -194,7 +220,8 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                     keep = true;
                 }
                 Binding::Viseme(j) if (mouth || id(d.get("VisemeSkinnedMesh")) == 0) && inferred[j].is_none() => {
-                    inferred[j] = at;
+                    inferred[j] = Some((c.meshes.len(), m.shapes.len()));
+                    one.inferred[j] = at;
                     keep = true;
                 }
                 _ => {}
@@ -202,7 +229,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             if lid_mesh {
                 for (j, &idx) in lid_indices.iter().enumerate() {
                     if idx == Some(i) {
-                        c.eyelids[j] = at;
+                        one.eyelids[j] = at;
                         keep = true;
                     }
                 }
@@ -210,7 +237,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             if mouth {
                 for (j, name) in visemes.iter().enumerate() {
                     if name.as_str() == Some(shape.name.as_str()) {
-                        c.visemes[j] = at;
+                        one.visemes[j] = at;
                         keep = true;
                     }
                 }
@@ -222,30 +249,45 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             let offsets = offsets(shape, weight, &m);
             m.shapes.push(Shape { name: name.to_owned(), weight, offsets });
         }
+        one.missing = said.remove(&k).unwrap_or_default();
+        one.missing.extend_from_slice(&loader.missing[from..]);
+        fresh.push(c.meshes.len());
         c.meshes.push(m);
+        now.each.push(one);
+        now.binds.push(binds);
+        parts.owners.push(k);
     }
-    if !again {
-        let _t = takes("  expression normals");
-        shape_normals(&mut c.meshes, loader.limits)?;
-        for (slot, fallback) in c.visemes.iter_mut().zip(inferred) {
-            *slot = slot.or(fallback);
-        }
-        let met = |slot: &MatSource| renderers.iter().enumerate().find_map(|(i, (_, _, r))| Some((i, r.materials.iter().position(|m| m == slot)?)));
-        parts.meshes = key.map(|key| cache::Meshes {
-            key,
-            files: cache::Meshes::files(&loader.files, loader.scene.as_deref().unwrap_or(std::path::Path::new(""))),
-            slots: slots.iter().map(met).collect(),
-            left_out: c.left_out[said..].to_vec(),
-            missing: loader.missing[missed..].to_vec(),
-        });
+    drop(kept);
+    let _t = takes("  expression normals");
+    shape_normals(&mut c.meshes, &fresh, loader.limits)?;
+    drop(_t);
+    for (i, one) in now.each.iter().enumerate() {
+        let on = |shape: Option<usize>| shape.map(|s| (i, s));
+        c.eyelids.iter_mut().zip(one.eyelids).for_each(|(slot, s)| *slot = on(s).or(*slot));
+        c.visemes.iter_mut().zip(&one.visemes).for_each(|(slot, s)| *slot = on(*s).or(*slot));
     }
+    for (slot, fallback) in c.visemes.iter_mut().zip(inferred) {
+        *slot = slot.or(fallback);
+    }
+    now.files = cache::Meshes::files(&loader.files, loader.scene.as_deref().unwrap_or(std::path::Path::new("")));
+    parts.meshes = Some(now);
     let t = takes("  materials and pictures");
     // (Most of its pictures were kept: it is there soon as it is.)
-    let first = first.filter(|_| !parts.had_some);
+    let mut first = first.filter(|_| !parts.had_some).map(|first| |c: Arc<Character>, owners: &[i64]| first(c, listed::read(listed, owners, &unreadable)));
+    let first = first.as_mut().map(|f| f as &mut dyn FnMut(Arc<Character>, &[i64]));
     pictures::read(c, loader, &slots, &looks, parts, pictures::For::Good(first))?;
     drop(t);
     bumps(c, loader.limits);
-    Ok(())
+    Ok(listed::read(listed, &parts.owners, &unreadable))
+}
+
+/// Where the material of a mesh's part `i` is among all of them.
+fn slot_of(slots: &mut Vec<MatSource>, r: &Renderer, i: usize) -> usize {
+    let slot = r.materials.get(i).or_else(|| r.materials.last()).unwrap_or(&MatSource::None);
+    slots.iter().position(|s| s == slot).unwrap_or_else(|| {
+        slots.push(slot.clone());
+        slots.len() - 1
+    })
 }
 
 /// Which way the bumps of a mesh go, where it has any.
@@ -281,72 +323,45 @@ fn native(loader: &mut Loader, reference: &scene::yaml::Ref) -> Option<(Arc<scen
     Some((asset, false))
 }
 
-/// All that the meshes are made by, but for the files they are read from ([`cache::Meshes`]). None: one of them is in the scene's own
-/// file, which was saved, or it is not known where one is.
-fn key(c: &Character, rig: &Rig, renderers: &[(usize, i64, &Renderer)], filters: &HashMap<i64, &MeshSource>, lower: &HashSet<i64>, d: &Value) -> Option<u64> {
-    let mut all = vec![];
-    for (o, k, r) in renderers {
-        let source = if r.skinned { &r.mesh } else { filters.get(&r.game_object).copied().unwrap_or(&MeshSource::None) };
-        if matches!(source, MeshSource::Asset(r) if r.guid.is_none()) {
-            return None;
-        }
-        all.push((o, k, r, source, lower.contains(k)));
-    }
-    let sorted = |m: &HashMap<i64, usize>| {
-        let mut all: Vec<_> = m.iter().map(|(k, v)| (*k, *v)).collect();
-        all.sort_unstable();
-        all
-    };
-    let mut hung: Vec<_> = rig.hung.iter().collect();
-    hung.sort_unstable();
-    let face = ["customEyeLookSettings", "VisemeSkinnedMesh", "VisemeBlendShapes"].map(|k| d.get(k));
-    let bones = serde_json::to_vec(&(&c.skeleton, &c.humanoid, c.view_position)).ok()?;
-    let rest = format!("{all:?} {:?} {:?} {:?} {:?} {hung:?} {face:?}", sorted(&rig.transforms), sorted(&rig.objects), rig.active, rig.target);
-    Some(scene::model::xxh64(rest.as_bytes(), scene::model::xxh64(&bones, 0)))
+/// What each mesh is read by, but for the files ([`cache::Meshes`]) and the bones it hangs from, which are looked for again.
+struct Keys<'a> {
+    filters: &'a HashMap<i64, &'a MeshSource>,
+    d: &'a Value,
+    /// What all of them are read by.
+    all: String,
+    /// The scene's own file as it is, for a mesh that is in it.
+    scene: String,
 }
 
-fn skin(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, model: &ModelMesh, m: &mut Mesh) -> Result<()> {
-    let s = &c.skeleton;
-    let bind = |i: usize, pose: Mat4| {
-        let dest = rig.target[i];
-        if dest == i { pose } else { s.world[dest].inverse() * s.world[i] * pose }
-    };
+impl<'a> Keys<'a> {
+    fn new(renderers: &[(usize, i64, &Renderer)], filters: &'a HashMap<i64, &'a MeshSource>, lower: &HashSet<i64>, d: &'a Value, scene: Option<&std::path::Path>) -> Self {
+        let mut all = format!("{:?} {:?}", d.at(&["customEyeLookSettings", "eyelidsBlendshapes"]), d.get("VisemeBlendShapes"));
+        // (Without a face of its own, a viseme is of the first mesh that has it: which there are counts.)
+        if id(d.get("VisemeSkinnedMesh")) == 0 {
+            let sources = renderers.iter().filter(|(_, k, _)| !lower.contains(k)).map(|(_, _, r)| (r.skinned, if r.skinned { Some(&r.mesh) } else { filters.get(&r.game_object).copied() }));
+            all += &format!(" {:?}", sources.collect::<Vec<_>>());
+        }
+        let scene = scene.map(|p| format!("{p:?} {:?}", p.metadata().ok().and_then(|m| Some((m.len(), m.modified().ok()?))))).unwrap_or_default();
+        Self { filters, d, all, scene }
+    }
+
+    fn of(&self, k: i64, r: &Renderer) -> Option<u64> {
+        let source = if r.skinned { &r.mesh } else { *self.filters.get(&r.game_object)? };
+        let scene = if matches!(source, MeshSource::Asset(a) if a.guid.is_none()) { self.scene.as_str() } else { "" };
+        let is = |of: &Value| k == id(of);
+        let (lids, mouth) = (is(self.d.at(&["customEyeLookSettings", "eyelidsSkinnedMesh"])), is(self.d.get("VisemeSkinnedMesh")));
+        let what = format!("{source:?} {scene} {} {:?} {lids} {mouth} {}", r.skinned, r.blend_weights, self.all);
+        Some(scene::model::xxh64(what.as_bytes(), 0))
+    }
+}
+
+/// How its corners share its bones, and what it says of those.
+fn weigh(r: &Renderer, model: &ModelMesh, m: &mut Mesh) -> Binds {
     let Some(skin) = model.skin.as_ref().filter(|x| r.skinned && !x.bind_poses.is_empty()) else {
-        m.skin_bones.push(rig.target[o]);
-        m.bind_poses.push(bind(o, Mat4::IDENTITY));
         m.joints.resize(m.positions.len(), [0; 4]);
         m.weights.resize(m.positions.len(), [1., 0., 0., 0.]);
-        hold(c, rig.target[o], &HashSet::new(), model, m);
-        return Ok(());
+        return Binds::default();
     };
-    let mut named = HashMap::new();
-    for t in &r.bones {
-        if let Some(&b) = rig.transforms.get(t) {
-            named.insert(&s.names[b], b);
-        }
-    }
-    let mut missing = HashSet::new();
-    for (j, pose) in skin.bind_poses.iter().enumerate() {
-        let index = r.bones.get(j).and_then(|t| rig.transforms.get(t)).copied();
-        let bone = if let Some(n) = skin.names.get(j) {
-            index
-                .filter(|&b| &s.names[b] == n)
-                .or_else(|| named.get(n).copied())
-                .or_else(|| s.find(n))
-                .or_else(|| index.filter(|_| skin.names.len() == r.bones.len()))
-        } else {
-            index
-        };
-        if let Some(b) = bone {
-            m.skin_bones.push(rig.target[b]);
-            m.bind_poses.push(bind(b, Mat4::from_cols_array(pose)));
-        } else {
-            missing.insert(j);
-            m.skin_bones.push(rig.target[o]);
-            m.bind_poses.push(bind(o, Mat4::IDENTITY));
-        }
-    }
-    let mut lost = false;
     for i in 0..m.positions.len() {
         let mut w = skin.weights.get(i).copied().unwrap_or_default();
         let sum: f32 = w.iter().map(|x| x.1).sum();
@@ -359,22 +374,66 @@ fn skin(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, model: &ModelMesh,
                     continue;
                 }
                 *v /= sum;
-                lost |= missing.contains(&(*j as usize));
             }
         }
         m.joints.push(w.map(|x| x.0));
         m.weights.push(w.map(|x| x.1));
     }
+    Binds { names: skin.names.clone(), poses: skin.bind_poses.clone() }
+}
+
+/// Hangs it from the bones of this skeleton.
+fn hang(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, binds: &Binds, m: &mut Mesh) {
+    let s = &c.skeleton;
+    let bind = |i: usize, pose: Mat4| {
+        let dest = rig.target[i];
+        if dest == i { pose } else { s.world[dest].inverse() * s.world[i] * pose }
+    };
+    m.skin_bones.clear();
+    m.bind_poses.clear();
+    if binds.poses.is_empty() {
+        m.skin_bones.push(rig.target[o]);
+        m.bind_poses.push(bind(o, Mat4::IDENTITY));
+        hold(c, rig.target[o], &HashSet::new(), binds, m);
+        return;
+    }
+    let mut named = HashMap::new();
+    for t in &r.bones {
+        if let Some(&b) = rig.transforms.get(t) {
+            named.insert(&s.names[b], b);
+        }
+    }
+    let mut missing = HashSet::new();
+    for (j, pose) in binds.poses.iter().enumerate() {
+        let index = r.bones.get(j).and_then(|t| rig.transforms.get(t)).copied();
+        let bone = if let Some(n) = binds.names.get(j) {
+            index
+                .filter(|&b| &s.names[b] == n)
+                .or_else(|| named.get(n).copied())
+                .or_else(|| s.find(n))
+                .or_else(|| index.filter(|_| binds.names.len() == r.bones.len()))
+        } else {
+            index
+        };
+        if let Some(b) = bone {
+            m.skin_bones.push(rig.target[b]);
+            m.bind_poses.push(bind(b, Mat4::from_cols_array(pose)));
+        } else {
+            missing.insert(j);
+            m.skin_bones.push(rig.target[o]);
+            m.bind_poses.push(bind(o, Mat4::IDENTITY));
+        }
+    }
+    let lost = !missing.is_empty() && m.joints.iter().flatten().zip(m.weights.iter().flatten()).any(|(j, w)| *w != 0. && missing.contains(&(*j as usize)));
     if lost {
         c.left_out.push(format!("{} has weights on missing bones", m.name));
     }
-    hold(c, rig.target[o], &missing, model, m);
-    Ok(())
+    hold(c, rig.target[o], &missing, binds, m);
 }
 
 /// What lies in the head, or on a bone that is not there, and hangs from nothing of the body goes with the head, or with the
 /// nearest part of the body: an eye held by something this cannot read must not stay in the air when the head moves.
-fn hold(c: &mut Character, object: usize, missing: &HashSet<usize>, model: &ModelMesh, m: &mut Mesh) {
+fn hold(c: &mut Character, object: usize, missing: &HashSet<usize>, binds: &Binds, m: &mut Mesh) {
     let s = &c.skeleton;
     let human: HashSet<usize> = c.humanoid.iter().map(|h| h.1).collect();
     let Some(head) = c.bone(HumanBone::Head) else { return };
@@ -397,7 +456,7 @@ fn hold(c: &mut Character, object: usize, missing: &HashSet<usize>, model: &Mode
         }
         let rest = s.world[b] * m.bind_poses[j];
         let to = if missing.contains(&j) {
-            let pose = model.skin.as_ref().map_or(Mat4::IDENTITY, |k| Mat4::from_cols_array(&k.bind_poses[j]));
+            let pose = binds.poses.get(j).map_or(Mat4::IDENTITY, Mat4::from_cols_array);
             let at = (s.world[object] * pose.inverse()).w_axis.truncate();
             let near = human.iter().map(|&h| (h, s.world_pos(h).distance(at))).min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
             near.filter(|n| n.1 < tall * 0.15).map(|n| n.0)
@@ -453,7 +512,7 @@ fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -> Vec<(u32,
 
 // Accumulate face areas across UV seams. A vertex can turn even if it
 // does not move, when the other corners of its triangle move.
-fn shape_normals(meshes: &mut [Mesh], limits: &Limits) -> Result<()> {
+fn shape_normals(meshes: &mut [Mesh], of: &[usize], limits: &Limits) -> Result<()> {
     /// The corners of one place, whichever triangle they are of, and how each place stands at rest.
     struct Places {
         group: Vec<usize>,
@@ -474,7 +533,8 @@ fn shape_normals(meshes: &mut [Mesh], limits: &Limits) -> Result<()> {
         }
         sums
     }
-    let places = build::in_parallel(meshes, limits, |m| {
+    let places = build::in_parallel(of, limits, |&i| {
+        let m = &meshes[i];
         if m.shapes.is_empty() {
             return None;
         }
@@ -491,10 +551,13 @@ fn shape_normals(meshes: &mut [Mesh], limits: &Limits) -> Result<()> {
         let base = normals(m, &group, count, &m.positions);
         Some(Places { group, count, base })
     });
-    let shapes: Vec<(usize, usize)> = meshes.iter().enumerate().flat_map(|(i, m)| (0..m.shapes.len()).filter(|&j| !m.shapes[j].offsets.is_empty()).map(move |j| (i, j))).collect();
+    let mut shapes = vec![];
+    for (at, &i) in of.iter().enumerate() {
+        shapes.extend((0..meshes[i].shapes.len()).filter(|&j| !meshes[i].shapes[j].offsets.is_empty()).map(|j| (at, j)));
+    }
     let made = build::in_parallel(&shapes, limits, |&(i, j)| -> Result<Vec<(u32, Vec3, Vec3)>> {
         limits.check("reading expression normals")?;
-        let (m, Some(Places { group, count, base })) = (&meshes[i], &places[i]) else { return Ok(vec![]) };
+        let (m, Some(Places { group, count, base })) = (&meshes[of[i]], &places[i]) else { return Ok(vec![]) };
         let shape = &m.shapes[j];
         let mut moved = m.positions.clone();
         for &(i, d, _) in &shape.offsets {
@@ -514,7 +577,7 @@ fn shape_normals(meshes: &mut [Mesh], limits: &Limits) -> Result<()> {
         Ok(changed)
     });
     for ((i, j), changed) in shapes.into_iter().zip(made) {
-        meshes[i].shapes[j].offsets = changed?;
+        meshes[of[i]].shapes[j].offsets = changed?;
     }
     Ok(())
 }

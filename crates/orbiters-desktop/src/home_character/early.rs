@@ -61,7 +61,7 @@ pub fn work(reader: Reader, user: Option<String>, worn: String) -> impl FnOnce(&
         let mut lately = orbiters_core::avatar_history::worn_by(user.as_deref());
         lately.retain(|a| !a.gone && a.at > 0 && a.id != worn);
         lately.sort_by_key(|a| std::cmp::Reverse(a.at));
-        let read = lately.iter().take(MOST).filter(|a| one(&reader, &a.id, vain, &stop)).count();
+        let read = lately.iter().take(MOST).filter(|a| one(&reader, &a.id, user.as_deref(), vain, &stop)).count();
         if read > 0 {
             log_info!("home character: {count} avatars worn lately were made ready in {ms} ms", count = read, ms = began.elapsed().as_millis()); // i18n: not shown (the log)
         }
@@ -69,7 +69,7 @@ pub fn work(reader: Reader, user: Option<String>, worn: String) -> impl FnOnce(&
 }
 
 /// Says whether it had to be read.
-fn one(reader: &Reader, avatar: &str, vain: &Vain, stop: &Arc<AtomicBool>) -> bool {
+fn one(reader: &Reader, avatar: &str, user: Option<&str>, vain: &Vain, stop: &Arc<AtomicBool>) -> bool {
     if stop.load(Ordering::Relaxed) {
         return false;
     }
@@ -79,7 +79,7 @@ fn one(reader: &Reader, avatar: &str, vain: &Vain, stop: &Arc<AtomicBool>) -> bo
         return false;
     }
     let limits = character::Limits { cancel: Some(stop.clone()), ..character::Limits::new(READS_FOR) };
-    let read = character::prepare(&source, &limits);
+    let read = character::prepare(&source, &reader.wearing(avatar, user, &reader.choices.of(avatar).unwrap_or_default()), &limits);
     if stop.load(Ordering::Relaxed) {
         return false;
     }

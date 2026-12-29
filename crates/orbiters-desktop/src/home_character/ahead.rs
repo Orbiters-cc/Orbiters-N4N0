@@ -2,6 +2,7 @@
 //! card still gets ready. Home takes over what is under way.
 use super::elsewhere::{self, Parts};
 use super::{channel, wanted, Errand, Link, Reader, Stop, Wake};
+use crate::parts::public_avatars::wearer;
 use crate::state::Snapshot;
 use orbiters_character::clock;
 use orbiters_core::locks::*;
@@ -55,6 +56,8 @@ pub(super) fn made(snap: &Snapshot, reader: Reader) -> Option<(Soon, Errand)> {
         avatar: avatar.clone(),
         before: None,
         heard: heard.clone(),
+        user: wearer(snap),
+        choice: None,
         known: false,
         chosen: None,
         cancel: cancel.clone(),

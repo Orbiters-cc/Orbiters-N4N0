@@ -113,10 +113,10 @@ pub struct Over {
     pub hand: usize,
     /// 0 not at all, 1 all the way.
     pub hold: f32,
-    pub goal: Goal,
+    pub goal: Reach,
 }
 #[derive(Clone, Copy, Debug)]
-pub enum Goal {
+pub enum Reach {
     To(Space, Hand),
     /// An arm by its angles; its fingers are left as they are.
     Like(crate::pose::Arm),

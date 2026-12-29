@@ -15,7 +15,7 @@ pub use hit::{Hit, SPOTS, Spot, hit};
 
 use crate::anim::smooth;
 use crate::ctx::Ctx;
-use crate::frame::{Frame, Goal, Hand, Over, Root, Space};
+use crate::frame::{Frame, Hand, Over, Reach, Root, Space};
 use crate::gaze::soft_limit;
 use crate::physbone::PhysBoneChain;
 use crate::pose::{Arm, Face, j};
@@ -89,6 +89,8 @@ pub struct Touch {
     /// How far it is pulled, stage axes, hip heights: what the hand wants, and what the body has of it.
     pull: Vec3,
     strain: Spring<Vec3>,
+    /// The speed it is let go with, on its way into that.
+    flung: Option<Push<Vec3>>,
     /// Which part was pulled last: the strain goes back out of the same parts it came in by.
     pulled: Option<Spot>,
     /// A held hand's goal, and how far it has it.
@@ -98,8 +100,9 @@ pub struct Touch {
     /// Shoulders, upper arms, forearms and hands, and whether any is still behind.
     arms: [[Heavy; 4]; 2],
     behind: bool,
-    /// Thrown off its feet a moment ago: seconds left of that.
+    /// Thrown off its feet a moment ago: seconds left of that, and what is still to be told to them.
     stagger: f32,
+    thrown: Option<Vec3>,
     since_grip: f32,
     playing: Vec<Playing>,
     /// The next reaction: when, for what.
@@ -237,12 +240,12 @@ impl Touch {
         }
         // What it was thrown with stays in it.
         let throw = g.speed.clamp_length_max(5.0);
-        self.strain.v += throw * 0.35;
+        self.flung = Some(Push::new(0.0, 0.10, throw * 0.35));
         let far = self.strain.x + throw * 0.075;
         let flat = far * Vec3::new(1.0, 0.0, 1.0);
         let staggers = self.stands && flat.length() > 0.21 && throw.length() > 1.3;
         if staggers {
-            self.steps.goal = (self.steps.stands() + flat.normalize_or_zero() * (flat.length() * 0.85).clamp(0.16, 0.34)).clamp_length_max(LEAD);
+            self.thrown = Some(flat.normalize_or_zero() * (flat.length() * 2.4).clamp(0.55, 1.1));
             self.stagger = 0.62;
             self.annoyed += 0.6;
         }
@@ -251,7 +254,7 @@ impl Touch {
     }
 
     fn push(&mut self, part: usize, by: Vec3, wait: f32) {
-        self.pushes.push((part, Push::new(wait, 0.075, by * kick(part))));
+        self.pushes.push((part, Push::new(wait, 0.10, by * kick(part))));
     }
 
     /// `v`: which way it is pushed, `r`: where, from the hips; both in its own axes. What is hit goes first, the rest of the body a
@@ -323,9 +326,10 @@ impl Touch {
         if !self.stands {
             (self.steps.goal, self.steps.turned) = (Vec3::ZERO, 0.0);
         }
-        let held = self.pulls() || self.stagger > 0.0;
-        self.steps.hurry = if self.stagger > 0.0 { 1.0 } else if self.pulls() { 0.7 } else { 0.35 };
-        let going = self.steps.step(&f.root, &mut f.feet, self.firm, held, dt);
+        if let Some(by) = self.thrown.take().filter(|_| self.stands) {
+            self.steps.knock(ctx, &f.root, by);
+        }
+        let going = self.steps.step(ctx, &f.root, &mut f.feet, self.firm, if self.pulls() { 0.95 } else { 0.75 }, dt);
         f.root.pos += going.off;
         f.root.yaw += going.turn;
         let left = 1.0 - smooth((going.off.length() - 0.08) / 0.2).max(smooth((going.turn.abs() - 20.0) / 40.0));
@@ -343,10 +347,16 @@ impl Touch {
         let of = |k: usize| self.parts[k].x;
         let as_j = |v: Vec3| j(v.x, v.y, v.z);
         let had = f.pose;
+        let mut walks = going.pose;
+        for (a, free) in [&mut walks.arm_l, &mut walks.arm_r].into_iter().zip(self.free) {
+            // What it carries is not swung about.
+            *a = *a * if free { 0.8 } else { 0.2 };
+        }
         let p = &mut f.pose;
-        p.hips += soft(of(HIPS), 0.075) * (0.35 + 0.65 * self.on_feet.x.clamp(0.0, 1.0)) + Vec3::new(going.over * 0.034, going.up * -0.010, 0.0);
-        p.pelvis += as_j(soft(of(PELVIS), 12.0)) + j(0.0, 0.0, going.over * -1.5);
-        *p = p.torso(as_j(soft(of(TORSO), 19.0)) + j(going.up * 1.0, 0.0, going.over * 2.0)).gaze(as_j(soft(of(HEAD), 22.0)));
+        *p += walks;
+        p.hips += soft(of(HIPS), 0.075) * (0.35 + 0.65 * self.on_feet.x.clamp(0.0, 1.0));
+        p.pelvis += as_j(soft(of(PELVIS), 12.0));
+        *p = p.torso(as_j(soft(of(TORSO), 19.0))).gaze(as_j(soft(of(HEAD), 22.0)));
         for (k, a) in [&mut p.arm_l, &mut p.arm_r].into_iter().enumerate() {
             let v = soft(of(ARM + k), 34.0);
             (a.fwd, a.side, a.elbow) = (a.fwd + v.x, a.side + v.y, (a.elbow + v.z).max(a.elbow.min(0.0)));
@@ -373,7 +383,7 @@ impl Touch {
         for k in 0..2 {
             let (hold, at) = (self.reach[k].0.x, self.reach[k].1.x);
             if hold > 1e-3 {
-                f.over.push(Over { hand: k, hold: hold.min(1.0), goal: Goal::To(Space::Stage, Hand { hold: 1.0, pos: at, ..Hand::default() }) });
+                f.over.push(Over { hand: k, hold: hold.min(1.0), goal: Reach::To(Space::Stage, Hand { hold: 1.0, pos: at, ..Hand::default() }) });
                 let a = if k == 0 { &mut f.pose.arm_l } else { &mut f.pose.arm_r };
                 a.fingers = a.fingers.mix(crate::pose::Fingers::RELAXED, hold.min(1.0));
             }
@@ -385,6 +395,7 @@ impl Touch {
             && self.next.is_none()
             && self.playing.is_empty()
             && self.pushes.is_empty()
+            && self.flung.is_none()
             && self.annoyed <= 0.0
             && self.steps.still()
             && self.strain.still(1e-4)
@@ -407,7 +418,7 @@ impl Touch {
         self.behind = false;
         for (joints, bones) in self.arms.iter_mut().zip(rig.arm_bones()) {
             let mut first = None;
-            for ((joint, bone), most) in joints.iter_mut().zip(bones).zip([40.0, 60.0, 85.0, 130.0]) {
+            for ((joint, bone), most) in joints.iter_mut().zip(bones).zip([32.0, 48.0, 68.0, 105.0]) {
                 let Some(b) = bone else { continue };
                 let (q, off) = joint.follow(s.local_rot[b], most * k, dt);
                 if off > 0.0 {
@@ -425,7 +436,8 @@ impl Touch {
     /// How much too far the hips are from the feet that stand, for legs as long as these.
     fn lack(&self, f: &Frame, rig: &Rig) -> f32 {
         let b = &rig.body;
-        let leg = (b.thigh + b.shin) * 0.990;
+        // (From 0.984 on a heel rises to help, which is for the animations to say.)
+        let leg = (b.thigh + b.shin) * 0.974;
         let q = axes(&f.root);
         (0..2)
             .filter(|&k| self.firm[k])
@@ -514,14 +526,14 @@ impl Touch {
             g.most = g.most.max(self.pull.length());
             // Past its balance it goes along.
             let flat = self.pull * Vec3::new(1.0, 0.0, 1.0);
-            if self.stands && flat.length() > BALANCE && !self.steps.swings() && self.steps.rest > 0.05 {
+            if self.stands && flat.length() > BALANCE {
                 let to = self.steps.stands() + flat.normalize_or_zero() * (flat.length() * 0.8).min(0.30);
                 self.steps.goal = to.clamp_length_max(LEAD);
             }
         } else {
             self.pull = Vec3::ZERO;
             // Its place has it back when it has found its feet.
-            if self.stagger <= 0.0 && self.since_grip > 0.45 && self.steps.goal != Vec3::ZERO && !self.steps.swings() {
+            if self.since_grip > 0.45 {
                 self.steps.goal = Vec3::ZERO;
             }
         }
@@ -532,6 +544,12 @@ impl Touch {
             }
         }
         let pulls = self.pulls();
+        if let Some(p) = &mut self.flung {
+            match p.step(dt) {
+                Some(v) => self.strain.v += v,
+                None => self.flung = None,
+            }
+        }
         if pulls { self.strain.toward(self.pull, 15.0, 0.92, dt) } else { self.strain.toward(Vec3::ZERO, 8.5, 0.42, dt) }
         self.held.toward(f32::from(pulls), 9.0, 0.95, dt);
         for (r, on) in self.reach.iter_mut().zip(reach) {
@@ -802,7 +820,7 @@ fn put(f: &mut Frame, d: &Does, w: f32, firm: [bool; 2]) {
         if share > 0.0 {
             let a: &mut Arm = if k == 0 { &mut f.pose.arm_l } else { &mut f.pose.arm_r };
             a.fingers = a.fingers.mix(d.arms[k].fingers, share);
-            f.over.push(Over { hand: k, hold: share, goal: d.hands[k].map_or(Goal::Like(d.arms[k]), |(space, h)| Goal::To(space, h)) });
+            f.over.push(Over { hand: k, hold: share, goal: d.hands[k].map_or(Reach::Like(d.arms[k]), |(space, h)| Reach::To(space, h)) });
         }
         if firm[k] && d.toes[k] != 0.0 {
             f.feet[k].roll += d.toes[k] * w;

@@ -1,7 +1,7 @@
 //! From a pose by meaning to this avatar's bones: roles, neutral stand, two-bone IK, look-at, face.
 use crate::face::Faces;
 use crate::format::{Character, EyeLook, ShapeAt};
-use crate::frame::{Foot, Frame, Goal, Hand, Over, Root, Space};
+use crate::frame::{Foot, Frame, Hand, Over, Reach, Root, Space};
 use crate::gaze::{Turn, Want, soft_limit};
 use crate::measure::{ArmBones, Body, Bones, LegBones, Missing, close_legs, measure, toes_bend, upright};
 use crate::pose::{Arm, Fingers, J, Leg};
@@ -653,16 +653,16 @@ impl Rig {
         let carried = r.b.shoulder.map(|b| s.local_rot[b]);
         let was = told(s, from.0, from.1);
         let mut to = match &o.goal {
-            Goal::Like(arm) => {
+            Reach::Like(arm) => {
                 let (up, _, hand) = self.arm_by(s, k, arm, 1.0, chest);
                 told(s, up, hand)
             }
-            Goal::To(space, h) => {
+            Reach::To(space, h) => {
                 let (up, _, hand) = self.reach_for(s, k, a, h, *space, from.1, held);
                 told(s, up, hand)
             }
         };
-        if matches!(&o.goal, Goal::To(_, h) if h.turn <= 0.0) {
+        if matches!(&o.goal, Reach::To(_, h) if h.turn <= 0.0) {
             // Taken by the wrist: the hand hangs on the forearm as the arm's angles say.
             to.3 = -sg * deg(a.forearm);
             to.4 = Quat::from_rotation_z(-sg * deg(a.wrist)) * Quat::from_rotation_x(-deg(a.wrist_side));
@@ -784,13 +784,15 @@ impl Rig {
         if is <= EASY {
             return 0.0;
         }
+        // (Where the hips are on the heel's side of it, or beside it, that brings the leg nothing.)
+        let helps = crate::anim::smooth((is - reach(f.roll + 12.0)) / 0.012);
         let want = EASY + GIVES * (1.0 - (-(is - EASY) / GIVES).exp());
         let (mut low, mut high) = (0.0, (62.0 - f.roll).max(0.0));
         for _ in 0..12 {
             let mid = (low + high) * 0.5;
             if reach(f.roll + mid) > want { low = mid } else { high = mid }
         }
-        high * on_ground
+        high * on_ground * helps
     }
 
     /// The leg so that its foot is where the goal says.

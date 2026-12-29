@@ -1,50 +1,50 @@
-//! Its feet when it is pulled off its place, or turns its back: they go one after the other, and stand where they stand. An
-//! animation's own feet stay as they are, moved by what is said here.
-use super::spring::Spring;
-use crate::anim::{Ease, smooth, window};
+//! Its feet when it is pulled off its place, pushed, or turns its back: it goes there and home on foot, as it walks anywhere
+//! ([`Walker`]). It walks beside the animation: the animation's own feet stay as they are, moved by what is said here.
+use super::spring::{Drawn, Push, Spring};
+use crate::anim::{Ease, smooth};
+use crate::ctx::Ctx;
 use crate::frame::{Foot, Root};
+use crate::gait::{Goal, Walker};
+use crate::pose::Pose;
 use glam::{Quat, Vec3};
 
-/// Beyond this from where it should be a foot is moved, while it is held and once it is not.
-const HELD: f32 = 0.09;
-const FREE: f32 = 0.05;
-/// (Going home it goes all the way.)
-const HOME: f32 = 0.003;
-/// The longest step.
-const LONG: f32 = 0.34;
-/// How far one foot is turned against the other at most: outward and inward.
-const OPEN: f32 = 62.0;
-const SHUT: f32 = 30.0;
+/// Pose left over when a walk ends early fades within this.
+const FADES: f32 = 0.35;
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Swing {
-    foot: usize,
-    time: f32,
-    secs: f32,
-    from: (Vec3, f32),
-    to: (Vec3, f32),
+/// A walk, from where the animation stood when it began.
+#[derive(Clone, Debug)]
+struct Walk {
+    walker: Walker,
+    /// The way the animation stood.
+    turn: Quat,
+    /// Where the feet are when it stands in its place.
+    rest: [Foot; 2],
+    /// Beside where the walker has each foot: a step that ends near its place ends in it.
+    by: [(Vec3, f32); 2],
+    /// The step a foot is on, where that began and ends, and how much it is one home.
+    on: [Option<(u32, (Vec3, f32), (Vec3, f32), f32)>; 2],
+    /// Feet have weight: where each is beside its place, and how it is turned (heel, yaw).
+    drawn: [[Drawn; 2]; 2],
+    pose: Pose,
 }
 
-/// Where the feet are beside the animation's: along the ground, and turned.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Steps {
-    off: [Vec3; 2],
-    yaw: [f32; 2],
-    /// How long the animation has it in the air.
+    /// Where the feet are beside the animation's: along the ground, and turned.
+    off: [(Vec3, f32); 2],
+    /// How long the animation has each in the air.
     air: [f32; 2],
-    swing: Option<Swing>,
-    /// Where it would stand, and how it would be turned.
+    /// Where it would stand, stage axes, and how it would be turned.
     pub goal: Vec3,
     pub turned: f32,
+    walk: Option<Box<Walk>>,
+    /// The body beside where the walk has it.
     body: Spring<Vec3>,
     turn: Spring<f32>,
-    /// Since a foot came down.
-    pub rest: f32,
-    /// How many it has taken since it stood in its place.
-    pub taken: u32,
-    last: usize,
-    /// How soon the next foot goes: 1 as it comes, 0 at leisure.
-    pub hurry: f32,
+    /// What it was thrown with and has not got yet.
+    push: Option<(Vec3, Push<f32>)>,
+    left: Option<(Pose, f32)>,
+    at: Vec3,
 }
 
 /// What the steps do to the body at this moment.
@@ -53,118 +53,124 @@ pub struct Going {
     /// The body beside the animation's place, and turned.
     pub off: Vec3,
     pub turn: f32,
-    /// Over the standing foot: -1 the left one, 1 the right one.
-    pub over: f32,
-    /// A foot on its way: 0 to 1 and back.
-    pub up: f32,
+    pub pose: Pose,
 }
 
+const FLAT: Vec3 = Vec3::new(1.0, 0.0, 1.0);
+
 impl Steps {
-    pub fn at_home(&self) -> bool {
-        self.swing.is_none() && self.off.iter().all(|o| o.length() < 1e-4) && self.yaw.iter().all(|y| y.abs() < 1e-2)
-    }
     pub fn still(&self) -> bool {
-        self.at_home() && self.body.still(1e-4) && self.turn.still(1e-2)
+        self.walk.is_none() && self.left.is_none() && self.home() && self.body.still(1e-4) && self.turn.still(1e-2)
     }
-    pub fn swings(&self) -> bool {
-        self.swing.is_some()
+    fn home(&self) -> bool {
+        self.off.iter().all(|o| o.0.length() < 1e-3 && o.1.abs() < 0.1)
     }
-    /// Where it stands now, by its feet.
+    /// Where it is now beside its place.
     pub fn stands(&self) -> Vec3 {
-        (self.off[0] + self.off[1]) * 0.5
+        self.at
     }
 
-    /// Goes on by `dt`; `held`: something pulls at it. `firm`: which of the animation's feet stand on the ground now.
-    pub fn step(&mut self, root: &Root, feet: &mut [Foot; 2], firm: [bool; 2], held: bool, dt: f32) -> Going {
-        for k in 0..2 {
-            // In the air by the animation it comes back unseen.
-            if !firm[k] && self.swing.is_none_or(|s| s.foot != k) {
-                self.air[k] += dt;
-                let left = (-dt * 9.0 * smooth(self.air[k] / 0.25)).exp();
-                self.off[k] *= left;
-                self.yaw[k] *= left;
-            } else {
-                self.air[k] = 0.0;
-            }
+    fn begins(&mut self, ctx: &Ctx, root: &Root) -> &mut Walk {
+        self.walk.get_or_insert_with(|| {
+            let at = Root::default();
+            Box::new(Walk {
+                walker: Walker::new(ctx, at),
+                turn: Quat::from_rotation_y(root.yaw.to_radians()),
+                rest: ctx.feet(&at, 1.0, 8.0),
+                by: [(Vec3::ZERO, 0.0); 2],
+                on: [None; 2],
+                drawn: Default::default(),
+                pose: Pose::default(),
+            })
+        })
+    }
+
+    /// Thrown that way, hip heights a second, stage axes: it catches itself and comes back.
+    pub fn knock(&mut self, ctx: &Ctx, root: &Root, speed: Vec3) {
+        let turn = self.begins(ctx, root).turn;
+        self.push = Some((turn.inverse() * speed, Push::new(0.0, 0.12, 1.0)));
+    }
+
+    /// Goes on by `dt`, `speed` at most. `firm`: which of the animation's feet stand on the ground now.
+    pub fn step(&mut self, ctx: &Ctx, root: &Root, feet: &mut [Foot; 2], firm: [bool; 2], speed: f32, dt: f32) -> Going {
+        if self.goal.length() > 0.02 || self.turned.abs() > 1.0 {
+            self.begins(ctx, root);
         }
-        self.rest += dt;
-        // Where a foot belongs when the body is turned by `turn` at the goal.
-        let place = |k: usize, turn: f32| {
-            let from = (feet[k].pos - root.pos) * Vec3::new(1.0, 0.0, 1.0);
-            self.goal + Quat::from_rotation_y(turn.to_radians()) * from - from
-        };
-        if self.swing.is_none() && firm[0] && firm[1] {
-            let limit = if held { HELD } else if self.goal == Vec3::ZERO && self.turned == 0.0 { HOME } else { FREE };
-            let turning = (self.turned - (self.yaw[0] + self.yaw[1]) * 0.5).abs() > 4.0;
-            // How each foot can be turned now, against the other.
-            let to = [0, 1].map(|k| {
-                let (sg, other) = (if k == 0 { -1.0 } else { 1.0 }, self.yaw[1 - k]);
-                let by = (self.turned - other) * sg;
-                other + sg * by.clamp(-SHUT, OPEN)
-            });
-            let miss = [0, 1].map(|k| (place(k, to[k]) - self.off[k]).length() + (to[k] - self.yaw[k]).abs() * 0.004);
-            if miss[0].max(miss[1]) > limit {
-                let way = Quat::from_rotation_y(-(root.yaw + self.turn.x).to_radians()) * (place(0, to[0]) + place(1, to[1]) - self.off[0] - self.off[1]);
-                let lead = if turning { self.turned - (self.yaw[0] + self.yaw[1]) * 0.5 } else { way.x };
-                let mut k = if (miss[0] - miss[1]).abs() > limit * 0.8 {
-                    usize::from(miss[1] > miss[0])
-                } else if lead.abs() > 0.03 {
-                    // To a side the foot on that side goes first.
-                    usize::from(lead > 0.0)
+        let comes_home = self.goal == Vec3::ZERO && self.turned == 0.0;
+        let (mut off, mut turn, mut pose) = (Vec3::ZERO, 0.0, Pose::default());
+        let mut lands = false;
+        if let Some(w) = &mut self.walk {
+            let back = w.turn.inverse();
+            if let Some((by, p)) = &mut self.push {
+                match p.step(dt) {
+                    Some(share) => w.walker.pushed(*by, share),
+                    None => self.push = None,
+                }
+            }
+            let walked = w.walker.go(ctx, dt, &Goal::to(back * self.goal).speed(speed).keeping(self.turned));
+            for k in 0..2 {
+                let (is, rest) = (&walked.feet[k], &w.rest[k]);
+                let d = ((is.pos - rest.pos) * FLAT, is.yaw - rest.yaw);
+                let step = w.walker.on_its_way(k);
+                if let Some((count, to, x)) = step {
+                    let by = w.by[k];
+                    let began = w.on[k].filter(|o| o.0 == count).map_or(by, |o| o.1);
+                    let miss = ((rest.pos - to.pos) * FLAT, rest.yaw - to.yaw);
+                    let near = if comes_home { 1.0 - smooth(miss.0.length() / 0.055 + miss.1.abs() / 17.0 - 2.0) } else { 0.0 };
+                    let had = w.on[k].filter(|o| o.0 == count).map_or(near, |o| o.3);
+                    let near = had + (near - had) * (1.0 - (-dt * 14.0).exp());
+                    let ends = (miss.0 * near, miss.1 * near);
+                    w.on[k] = Some((count, began, ends, near));
+                    let x = smooth(x);
+                    w.by[k] = (began.0.lerp(ends.0, x), began.1 + (ends.1 - began.1) * x);
+                    lands = true;
+                } else if let Some((_, _, ends, _)) = w.on[k].take() {
+                    w.by[k] = ends;
+                }
+                if firm[k] || step.is_some() {
+                    self.air[k] = 0.0;
                 } else {
-                    1 - self.last
-                };
-                if miss[k] <= limit * 0.5 {
-                    k = 1 - k;
+                    // In the air by the animation it comes back unseen.
+                    self.air[k] += dt;
+                    let kept = (-dt * 9.0 * smooth(self.air[k] / 0.25)).exp();
+                    w.by[k] = ((d.0 + w.by[k].0) * kept - d.0, (d.1 + w.by[k].1) * kept - d.1);
                 }
-                let pause = if held { 0.02 } else { 0.05 + 0.12 * (1.0 - self.hurry) };
-                if self.rest > pause {
-                    let mut go = place(k, to[k]) - self.off[k];
-                    go = go.clamp_length_max(LONG);
-                    let far = go.length() + (to[k] - self.yaw[k]).abs() * 0.004;
-                    let secs = (0.26 + 0.42 * far).min(0.44) * (1.18 - 0.30 * self.hurry);
-                    self.swing = Some(Swing { foot: k, time: 0.0, secs, from: (self.off[k], self.yaw[k]), to: (self.off[k] + go, to[k]) });
-                    self.taken += 1;
-                }
+                let [at, turned] = &mut w.drawn[k];
+                let at = at.follow(w.turn * (d.0 + w.by[k].0) + Vec3::Y * is.pos.y, 42.0, dt);
+                let turned = turned.follow(Vec3::new(is.roll, d.1 + w.by[k].1, 0.0), 7000.0, dt);
+                self.off[k] = (at * FLAT, turned.y);
+                let f = &mut feet[k];
+                f.pos += at;
+                f.yaw += turned.y;
+                f.roll += if turned.x > 0.0 { turned.x * (1.0 - smooth(f.roll / 40.0)) } else { turned.x };
+                f.bank += is.bank;
+            }
+            off = w.turn * (walked.root.pos * FLAT + (w.by[0].0 + w.by[1].0) * 0.5);
+            turn = walked.root.yaw + (w.by[0].1 + w.by[1].1) * 0.5;
+            pose = walked.pose;
+            w.pose = pose;
+        }
+        // Its feet are home: so is it, soon.
+        let home = comes_home && !lands && self.push.is_none() && self.home();
+        let to = if home { (off * -1.0, -turn) } else { (Vec3::ZERO, 0.0) };
+        self.body.toward(to.0, 6.5, 0.95, dt);
+        self.turn.toward(to.1, 6.5, 0.95, dt);
+        if home && self.walk.as_ref().is_some_and(|w| w.walker.is_idle() || w.walker.speed().length() < 0.02 && w.pose == Pose::default()) {
+            self.body.x += off;
+            self.turn.x += turn;
+            self.left = self.walk.take().map(|w| (w.pose, 0.0));
+            self.off = Default::default();
+            (off, turn) = (Vec3::ZERO, 0.0);
+            pose = Pose::default();
+        }
+        if let Some((p, time)) = &mut self.left {
+            pose += *p * (1.0 - Ease::InOut.at(*time / FADES));
+            *time += dt;
+            if *time > FADES {
+                self.left = None;
             }
         }
-        let mut going = Going::default();
-        if let Some(s) = &mut self.swing {
-            s.time += dt;
-            let x = (s.time / s.secs).min(1.0);
-            let k = Ease::InOut.at(x);
-            self.off[s.foot] = s.from.0.lerp(s.to.0, k);
-            self.yaw[s.foot] = s.from.1 + (s.to.1 - s.from.1) * k;
-            let up = 16.0 * x * x * (1.0 - x) * (1.0 - x);
-            let far = (s.to.0 - s.from.0).length() + (s.to.1 - s.from.1).abs() * 0.0025;
-            let f = &mut feet[s.foot];
-            f.pos.y += (0.028 + 0.10 * far.min(0.4)) * up;
-            // Heel first off the ground, heel first on it where it goes ahead.
-            let ahead = (Quat::from_rotation_y(-(f.yaw + self.yaw[s.foot]).to_radians()) * (s.to.0 - s.from.0)).z;
-            f.roll += 20.0 * window(x, 0.0, 0.62, 0.3) * (1.0 - smooth(f.roll / 40.0)) - (40.0 * ahead).clamp(-4.0, 9.0) * window(x, 0.55, 1.0, 0.22);
-            going.up = up;
-            going.over = if s.foot == 0 { 1.0 } else { -1.0 } * smooth(x / 0.35) * smooth((1.0 - x) / 0.35);
-            if x >= 1.0 {
-                (self.off[s.foot], self.yaw[s.foot]) = s.to;
-                self.last = s.foot;
-                self.swing = None;
-                self.rest = 0.0;
-            }
-        }
-        if self.at_home() && self.goal == Vec3::ZERO && self.turned == 0.0 {
-            (self.off, self.yaw, self.taken) = ([Vec3::ZERO; 2], [0.0; 2], 0);
-        }
-        // The body goes with its feet, a little before the one on its way comes down.
-        let to = |a: usize| self.swing.filter(|s| s.foot == a).map_or((self.off[a], self.yaw[a]), |s| (self.off[a].lerp(s.to.0, 0.55), self.yaw[a] + (s.to.1 - self.yaw[a]) * 0.55));
-        let (l, r) = (to(0), to(1));
-        self.body.toward((l.0 + r.0) * 0.5, 10.5, 0.95, dt);
-        self.turn.toward((l.1 + r.1) * 0.5, 8.5, 0.95, dt);
-        for k in 0..2 {
-            feet[k].pos += self.off[k];
-            feet[k].yaw += self.yaw[k];
-        }
-        going.off = self.body.x;
-        going.turn = self.turn.x;
-        going
+        self.at = off + self.body.x;
+        Going { off: self.at, turn: turn + self.turn.x, pose }
     }
 }

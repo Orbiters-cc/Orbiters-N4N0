@@ -69,15 +69,15 @@ impl<T: Linear> Push<T> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Heavy {
     now: Option<Quat>,
-    /// Radians a second, about its parent's axes: its own and that of where it is wanted.
-    speed: Vec3,
+    /// Radians a second, about its parent's axes: its own (none: not known yet) and that of where it is wanted.
+    speed: Option<Vec3>,
     wanted: (Quat, Vec3),
 }
 impl Heavy {
     /// `most`: how fast its speed may change, radians a second each second. Answers where it is and how far that is from `to`.
     pub fn follow(&mut self, to: Quat, most: f32, dt: f32) -> (Quat, f32) {
         let Some(now) = self.now else {
-            *self = Self { now: Some(to), speed: Vec3::ZERO, wanted: (to, Vec3::ZERO) };
+            *self = Self { now: Some(to), speed: None, wanted: (to, Vec3::ZERO) };
             return (to, 0.0);
         };
         let way = |a: Quat, b: Quat| {
@@ -88,23 +88,55 @@ impl Heavy {
         if dt <= 0.0 {
             return (now, e.length());
         }
+        let Some(mut speed) = self.speed else {
+            *self = Self { now: Some(to), speed: Some(e / dt), wanted: (to, e / dt) };
+            return (to, 0.0);
+        };
         // Half a turn away both ways are as long: it goes on the way it goes.
-        if e.length() > 2.8 && e.dot(self.speed) < 0.0 {
+        if e.length() > 2.8 && e.dot(speed) < 0.0 {
             e -= e.normalize() * std::f32::consts::TAU;
         }
         let most = most * dt;
         let goes = way(self.wanted.0, to) / dt;
         self.wanted = (to, self.wanted.1 + (goes - self.wanted.1).clamp_length_max(most * 2.0));
         let there = e / dt;
-        if (there - self.speed).length() <= most {
-            (self.now, self.speed) = (Some(to), there);
+        if (there - speed).length() <= most {
+            (self.now, self.speed) = (Some(to), Some(there));
             return (to, 0.0);
         }
         let want = self.wanted.1 + e.normalize_or_zero() * (1.2 * most / dt * e.length()).sqrt();
-        self.speed += (want - self.speed).clamp_length_max(most);
-        let next = (Quat::from_scaled_axis(self.speed * dt) * now).normalize();
-        self.now = Some(next);
+        speed += (want - speed).clamp_length_max(most);
+        let next = (Quat::from_scaled_axis(speed * dt) * now).normalize();
+        (self.now, self.speed) = (Some(next), Some(speed));
         (next, way(next, to).length())
+    }
+}
+
+/// The same for a place, or anything along a line.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drawn {
+    now: Vec3,
+    speed: Vec3,
+    wanted: (Vec3, Vec3),
+}
+impl Drawn {
+    pub fn follow(&mut self, to: Vec3, most: f32, dt: f32) -> Vec3 {
+        if dt <= 0.0 {
+            return self.now;
+        }
+        let most = most * dt;
+        let goes = (to - self.wanted.0) / dt;
+        self.wanted = (to, self.wanted.1 + (goes - self.wanted.1).clamp_length_max(most * 2.0));
+        let there = (to - self.now) / dt;
+        if (there - self.speed).length() <= most {
+            (self.now, self.speed) = (to, there);
+            return to;
+        }
+        let e = to - self.now;
+        let want = self.wanted.1 + e.normalize_or_zero() * (1.2 * most / dt * e.length()).sqrt();
+        self.speed += (want - self.speed).clamp_length_max(most);
+        self.now += self.speed * dt;
+        self.now
     }
 }
 

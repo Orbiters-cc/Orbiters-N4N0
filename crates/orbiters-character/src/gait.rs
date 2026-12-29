@@ -722,10 +722,24 @@ impl Walker {
         self.steps.iter().flatten().all(|s| s.down + 0.35 < self.time) && self.body.speed.length() < 0.03
     }
 
+    /// No step going on, about to, or ringing out: the pose it adds is none.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.steps.iter().all(Option::is_none)
+    }
+    /// The step a foot is in the air on: which one, where it will land, and how much of it is done.
+    pub(crate) fn on_its_way(&self, k: usize) -> Option<(u32, Foot, f32)> {
+        let s = self.steps.iter().flatten().find(|s| s.foot == k && s.up <= self.time && self.time < s.down)?;
+        Some((s.count, s.to, (self.time - s.up) / (s.down - s.up).max(1e-3)))
+    }
+
     /// Pushed or pulled: so much speed at once, stage space, hip heights a second. 0.2 it sways, 0.5 takes a step, 1.2 two or three.
     pub fn knock(&mut self, speed: Vec3) {
+        self.pushed(speed, 1.0);
+    }
+    /// A share of that: over some frames it is a push and no blow.
+    pub(crate) fn pushed(&mut self, speed: Vec3, share: f32) {
         let v = Vec3::new(speed.x, 0.0, speed.z);
-        self.body.speed += v;
+        self.body.speed += v * share;
         self.reels = self.reels.max(clamp01(v.length() / 0.35));
     }
     /// Carried along with what it stands on.

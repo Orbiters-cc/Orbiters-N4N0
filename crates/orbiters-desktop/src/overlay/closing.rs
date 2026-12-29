@@ -7,15 +7,21 @@
 //! milliseconds), so nothing blinks between the two; one that is not there in time is not waited for, and the menu disappears.
 //! A menu that opens again takes its place back at once ([`Closing::end`]).
 //!
+//! On New Year's Day a menu closes into fireworks instead ([`super::closing_fireworks`]), whatever is chosen, and as long as those are ready.
+//!
 //! What rode a hand rides it on: its owner says each turn where each part would be were it still open ([`Closing::follow`]), the picture goes
 //! there, and what flies off it is drawn against that movement ([`moves`]).
 
 #[cfg(windows)]
 use crate::closing_look::render;
 use crate::closing_look::{color_of, layout, length, moves};
+#[cfg(windows)]
+use super::closing_fireworks::{Fireworks, Sent, Stage};
 use super::Presenter;
 #[cfg(windows)]
 use crate::space;
+use crate::state::Snapshot;
+use egui::{pos2, vec2, Pos2, Rect, Vec2};
 use orbiters_core::settings::{ClosingEffect, Settings};
 use orbiters_openvr::{self as vr, Matrix34};
 use std::time::{Duration, Instant};
@@ -24,27 +30,35 @@ use std::time::{Duration, Instant};
 const FIRST_WITHIN: Duration = Duration::from_millis(70);
 /// A picture that takes this long says the card has no time for it: the effect ends there.
 const LATE: Duration = Duration::from_millis(150);
+/// And for New Year's Day's fireworks, which first take over what the menu shows.
+pub(super) const FIRST_FIREWORK_WITHIN: Duration = Duration::from_millis(180);
 
 /// The effect chosen, in its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub effect: ClosingEffect,
     pub color: [u8; 3],
+    /// New Year's Day: fireworks, whatever the effect.
+    pub new_year: bool,
 }
 
 impl Look {
-    /// What the settings ask for; none with "None" and with Reduce motion.
-    pub fn of(settings: &Settings) -> Option<Self> {
+    /// What the settings ask for, or the day; none with "None" on any other day, and never with Reduce motion.
+    pub fn of(snap: &Snapshot) -> Option<Self> {
+        Self::on(&snap.settings, cfg!(windows) && snap.new_year().on)
+    }
+
+    fn on(settings: &Settings, new_year: bool) -> Option<Self> {
         let orbit = &settings.orbit;
-        if settings.reduce_motion || orbit.closing == ClosingEffect::None {
+        if settings.reduce_motion || (orbit.closing == ClosingEffect::None && !new_year) {
             return None;
         }
-        Some(Self { effect: orbit.closing, color: color_of(orbit) })
+        Some(Self { effect: orbit.closing, color: color_of(orbit), new_year })
     }
 }
 
 /// A part of the menu as SteamVR shows it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Part {
     pub handle: vr::OverlayHandle,
     pub at: Matrix34,
@@ -52,7 +66,42 @@ pub struct Part {
     pub alpha: f32,
     /// The controller it rides.
     pub on: Option<u32>,
+    /// Its tiles ([`pieces`]), on New Year's Day.
+    pub pieces: Vec<[f32; 4]>,
 }
+
+/// The tiles of a part `size` large whose buttons, cards and rows are `rects`: left, top, right and bottom in it, 0 to 1. What lies in another is
+/// one with it; a part with none of its own is one, or is cut into some.
+pub fn pieces(rects: impl IntoIterator<Item = Rect>, size: Vec2) -> Vec<[f32; 4]> {
+    let whole = Rect::from_min_size(Pos2::ZERO, size);
+    let area = |r: &Rect| r.width() * r.height();
+    if area(&whole) <= 0.0 {
+        return Vec::new();
+    }
+    let mut all: Vec<Rect> = rects.into_iter().map(|r| r.intersect(whole)).filter(|r| r.width().min(r.height()) >= LEAST_PIECE && area(r) < 0.75 * area(&whole)).collect();
+    all.sort_by(|a, b| area(b).total_cmp(&area(a)));
+    let mut kept: Vec<Rect> = Vec::new();
+    for r in all {
+        let over = |k: &Rect| {
+            let both = k.intersect(r);
+            both.is_positive() && area(&both) > 0.3 * area(&r)
+        };
+        if !kept.iter().any(over) {
+            kept.push(r);
+        }
+    }
+    if kept.is_empty() {
+        let cut = |v: f32| ((v / CUT_AT).round() as usize).clamp(1, 4);
+        let (across, down) = (cut(size.x), cut(size.y));
+        let step = vec2(size.x / across as f32, size.y / down as f32);
+        kept = (0..across * down).map(|k| Rect::from_min_size(pos2((k % across) as f32 * step.x, (k / across) as f32 * step.y), step).shrink(if across * down > 1 { 3.0 } else { 0.0 })).collect();
+    }
+    kept.iter().map(|r| [r.left() / size.x, r.top() / size.y, r.right() / size.x, r.bottom() / size.y]).collect()
+}
+
+/// Smaller than this, in the menu's units, is part of what it lies on; and a part without tiles is cut into pieces about this large.
+const LEAST_PIECE: f32 = 26.0;
+const CUT_AT: f32 = 190.0;
 
 /// What the menu's owner does after a turn of [`Closing::step`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +141,11 @@ pub struct Closing {
     renderer: Option<render::Renderer>,
     #[cfg(windows)]
     playing: Option<Playing>,
+    /// New Year's Day's, while menus are used that day; when a menu's fireworks were asked for, and whether they show yet.
+    #[cfg(windows)]
+    fireworks: Option<Fireworks>,
+    #[cfg(windows)]
+    lit: Option<(Instant, bool)>,
     /// The device refused the shaders, or SteamVR an overlay: not asked again until the menus were away for long ([`Closing::rest`]).
     failed: bool,
 }
@@ -107,6 +161,10 @@ impl Closing {
             renderer: None,
             #[cfg(windows)]
             playing: None,
+            #[cfg(windows)]
+            fireworks: None,
+            #[cfg(windows)]
+            lit: None,
             failed: false,
         }
     }
@@ -114,12 +172,16 @@ impl Closing {
     /// Something of it shows, or is about to.
     pub(super) fn playing(&self) -> bool {
         #[cfg(windows)]
-        return self.playing.is_some();
+        return self.playing.is_some() || self.lit.is_some();
         #[cfg(not(windows))]
         false
     }
 
     pub(super) fn destroy(&mut self, overlay: &vr::Overlay) {
+        #[cfg(windows)]
+        {
+            (self.fireworks, self.lit) = (None, None);
+        }
         for handle in self.handles.drain(..) {
             let _ = overlay.destroy(handle);
         }
@@ -138,11 +200,18 @@ impl Closing {
         #[cfg(windows)]
         {
             self.renderer = None;
+            self.fireworks = None;
         }
     }
 
     /// Lets go of its picture at once: the menu is back, or everything goes.
     pub(super) fn end(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter) {
+        #[cfg(windows)]
+        if self.lit.take().is_some() {
+            if let Some(f) = self.fireworks.as_mut() {
+                f.stop();
+            }
+        }
         #[cfg(windows)]
         if let Some(playing) = self.playing.take() {
             // One line for each effect: whether it was seen, how soon and how long (less than its length: another menu took its place).
@@ -170,7 +239,7 @@ impl Closing {
 
 #[cfg(not(windows))]
 impl Closing {
-    pub(super) fn prepare(&mut self, _: &vr::Overlay, _: &mut Presenter) {}
+    pub(super) fn prepare(&mut self, _: &vr::Overlay, _: &mut Presenter, _: &vr::Client, _: Look) {}
 
     pub(super) fn begin(&mut self, _: &vr::Overlay, _: &mut Presenter, _: &[Part], _: f32, _: Look, _: Instant) -> bool {
         false
@@ -185,8 +254,80 @@ impl Closing {
 
 #[cfg(windows)]
 impl Closing {
-    /// A menu is up and an effect is chosen: what it needs is made now, not as the menu closes.
-    pub(super) fn prepare(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter) {
+    /// A menu is up and an effect is chosen, or it is New Year's Day: what it needs is made now, not as the menu closes.
+    pub(super) fn prepare(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, steamvr: &vr::Client, look: Look) {
+        if look.effect != ClosingEffect::None {
+            self.prepare_effect(overlay, presenter);
+        }
+        if !look.new_year {
+            if self.lit.is_none() {
+                self.fireworks = None;
+            }
+            return;
+        }
+        if self.fireworks.is_none() {
+            let Some(overlays) = steamvr.overlay_source() else { return };
+            let f = Fireworks::start(super::closing_fireworks::Start {
+                overlays,
+                poses: steamvr.head_pose_source(),
+                luid: steamvr.dxgi_adapter_index().and_then(super::worlds::interop::luid_of_index),
+                key: self.key.clone(),
+                order: self.order,
+            });
+            f.headset(super::worn::headset(steamvr, steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY)));
+            self.fireworks = Some(f);
+        }
+    }
+
+    /// The menu made of `parts` closes on New Year's Day. Whether fireworks come of it.
+    fn light(&mut self, presenter: &mut Presenter, parts: &[Part], now: Instant) -> bool {
+        use windows::core::Interface;
+        let (Some(fireworks), Some(gpu)) = (self.fireworks.as_mut().filter(|f| f.ready()), presenter.gpu.as_ref()) else { return false };
+        if !gpu.uncopied() {
+            return false;
+        }
+        let (mut sent, mut held) = (Vec::with_capacity(parts.len()), Vec::with_capacity(parts.len()));
+        for part in parts {
+            let Some(texture) = gpu.shown(part.handle).0 else { continue };
+            let mut desc = windows::Win32::Graphics::Direct3D11::D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: plain queries of a live texture, made to be shared.
+            let handle = unsafe {
+                texture.GetDesc(&mut desc);
+                texture.cast::<windows::Win32::Graphics::Dxgi::IDXGIResource>().and_then(|r| r.GetSharedHandle())
+            };
+            let Ok(handle) = handle else { continue };
+            sent.push(Sent { handle: handle.0 as usize, px: [desc.Width, desc.Height], at: part.at, width_m: part.width_m, pieces: part.pieces.clone() });
+            held.push(texture.clone());
+        }
+        if sent.is_empty() {
+            return false;
+        }
+        fireworks.close(sent, held);
+        self.lit = Some((now, false));
+        true
+    }
+
+    /// A turn of the fireworks.
+    fn lit_step(&mut self, presenter: &mut Presenter, now: Instant) -> Option<Now> {
+        let (asked, shown) = self.lit?;
+        let stage = self.fireworks.as_mut().map_or(Stage::Over, Fireworks::stage);
+        match stage {
+            Stage::Coming if now.saturating_duration_since(asked) < FIRST_FIREWORK_WITHIN => return Some(Now::Same),
+            Stage::Shows if shown => return Some(Now::Same),
+            Stage::Shows => self.lit = Some((asked, true)),
+            Stage::Coming | Stage::Over => {
+                self.lit = None;
+                if let Some(f) = self.fireworks.as_mut().filter(|_| stage == Stage::Coming) {
+                    f.stop();
+                }
+            }
+        }
+        // (The menu's textures were let go of with that.)
+        presenter.released();
+        Some(if shown { Now::Same } else { Now::HideParts })
+    }
+
+    fn prepare_effect(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter) {
         if self.failed {
             return;
         }
@@ -230,7 +371,13 @@ impl Closing {
     /// [`Closing::step`] says ([`Now::HideParts`]); else they go now. `unit_m`: a unit of the menu's, in metres.
     pub(super) fn begin(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, parts: &[Part], unit_m: f32, look: Look, now: Instant) -> bool {
         self.end(overlay, presenter);
-        self.prepare(overlay, presenter);
+        if look.new_year && self.light(presenter, parts, now) {
+            return true;
+        }
+        if look.effect == ClosingEffect::None {
+            return false;
+        }
+        self.prepare_effect(overlay, presenter);
         match self.try_begin(overlay, presenter, parts, unit_m, look, now) {
             Ok(begun) => begun,
             Err(e) => {
@@ -328,6 +475,9 @@ impl Closing {
 
     /// A turn of the overlay's loop.
     pub(super) fn step(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, now: Instant) -> Now {
+        if let Some(now) = self.lit_step(presenter, now) {
+            return now;
+        }
         let Some(playing) = self.playing.as_ref() else { return Now::Same };
         presenter.settle(overlay);
         let count = playing.planes.len();

@@ -108,6 +108,38 @@ impl RenderSide {
         Ok((texture, face))
     }
 
+    /// A texture of another Direct3D 11 device of this adapter, by its handle of the older kind of sharing, to copy from: as large as `size`, and
+    /// written no more.
+    pub fn open(&self, device: &wgpu::Device, handle: usize, size: [u32; 2]) -> anyhow::Result<wgpu::Texture> {
+        let mut resource: Option<ID3D12Resource> = None;
+        // SAFETY: the handle of a texture its owner keeps meanwhile, which the opened resource then keeps.
+        unsafe { self.d3d12.OpenSharedHandle(windows::Win32::Foundation::HANDLE(handle as *mut _), &mut resource) }.map_err(|e| anyhow!("OpenSharedHandle: {e}"))?;
+        let resource = resource.context("no shared texture")?; // i18n: not shown (the log)
+        // SAFETY: a plain query of a live resource.
+        let desc = unsafe { resource.GetDesc() };
+        let fits = desc.Width == u64::from(size[0]) && desc.Height == size[1] && desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM && desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS);
+        anyhow::ensure!(fits, "a shared texture of another kind ({} x {}, {:?}, {:?})", desc.Width, desc.Height, desc.Format, desc.Flags); // i18n: not shown (the log)
+        let size = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
+        // SAFETY: as in [`Self::fresh_of`], but only ever copied from.
+        unsafe {
+            let hal = wgpu::hal::dx12::Device::texture_from_raw(resource, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureDimension::D2, size, 1, 1);
+            Ok(device.create_texture_from_hal::<wgpu::hal::api::Dx12>(
+                hal,
+                &wgpu::TextureDescriptor {
+                    label: Some("shared with us"), // i18n: not shown (a GPU debug label)
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                },
+                wgpu::TextureUses::COPY_SRC,
+            ))
+        }
+    }
+
     /// A texture of the older kind of sharing, as both devices have it.
     fn plain(&self, [width, height]: [u32; 2]) -> anyhow::Result<(ID3D12Resource, Face)> {
         let desc = D3D11_TEXTURE2D_DESC {

@@ -79,6 +79,8 @@ pub struct MenuOverlay {
     behind: bool,
     /// Its picture going, once it closed (batch 1235); `leaving`: its own overlay stays up until that picture is there.
     pub closing: super::closing::Closing,
+    /// New Year's Day: the tiles of the page that shows.
+    pieces: Vec<[f32; 4]>,
     leaving: bool,
     /// Where it was last let go of, relative to the eyes' level frame then ([`level`]): it opens there again.
     kept: Option<Matrix34>,
@@ -188,6 +190,7 @@ impl MenuOverlay {
             reported: None,
             closed_at: None,
             closing: super::closing::Closing::new(key, 11),
+            pieces: Vec::new(),
             leaving: false,
             standalone: false,
             standalone_asked: None,
@@ -318,9 +321,9 @@ impl MenuOverlay {
         self.host.effects(effects, snap, backend);
         self.worlds.open = false;
         // Its picture may burn or fall to dust from here: the menu itself is closed, and its overlay goes once that picture is there.
-        let parts = self.placed.filter(|_| self.shown && !self.behind).map(|at| super::closing::Part { handle: self.handle, at, width_m: WIDTH_M, alpha: 1.0, on: self.on.map(|(device, _)| device) });
+        let parts = self.placed.filter(|_| self.shown && !self.behind).map(|at| super::closing::Part { handle: self.handle, at, width_m: WIDTH_M, alpha: 1.0, on: self.on.map(|(device, _)| device), pieces: self.pieces.clone() });
         self.leaves_on = self.on.zip(self.placed).map(|((device, hand), at)| (device, space::compose(&space::inverse(&hand), &at)));
-        self.leaving = match (parts, super::closing::Look::of(&snap.settings)) {
+        self.leaving = match (parts, super::closing::Look::of(snap)) {
             (Some(part), Some(look)) => self.closing.begin(overlay, presenter, &[part], WIDTH_M / 704.0, look, Instant::now()),
             _ => false,
         };
@@ -579,8 +582,12 @@ impl MenuOverlay {
                 presenter.forget(self.handle);
             }
         }
-        if super::closing::Look::of(&snap.settings).is_some() {
-            self.closing.prepare(overlay, presenter);
+        if let Some(look) = super::closing::Look::of(snap) {
+            self.closing.prepare(overlay, presenter, steamvr, look);
+            if look.new_year {
+                let rects = layout::shown(&self.host.menu).elements.iter().map(|e| egui::Rect::from_min_size(egui::pos2(e.rect.x.into(), e.rect.y.into()), egui::vec2(e.rect.w.into(), e.rect.h.into())));
+                self.pieces = super::closing::pieces(rects, egui::vec2(WIDTH as f32, HEIGHT as f32));
+            }
         }
         // A look switched in Orbiters - N4N0: the whole picture again.
         let retro_now = snap.settings.n4n0.menu.look == MenuLook::Retro;

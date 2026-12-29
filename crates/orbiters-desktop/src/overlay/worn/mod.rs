@@ -10,7 +10,7 @@ pub mod view;
 pub mod when;
 
 #[cfg(windows)]
-mod drawn;
+pub(in crate::overlay) mod drawn;
 
 use crate::backend::Ctl;
 use crate::state::Snapshot;
@@ -205,7 +205,7 @@ impl WornHost {
         let Some(d) = &self.drawn else { return };
         let read = self.devices_read.is_none_or(|r| now.saturating_duration_since(r) >= Duration::from_secs(1)).then(|| {
             self.devices_read = Some(now);
-            (seen::devices(cx.steamvr), headset(cx))
+            (seen::devices(cx.steamvr), headset(cx.steamvr, cx.hz))
         });
         let hands = self.hands_read.is_none_or(|r| now.saturating_duration_since(r) >= HANDS_EVERY).then(|| {
             self.hands_read = Some(now);
@@ -292,18 +292,18 @@ fn how() -> orbiters_character::wear::How {
 
 /// How the headset sees, as its own settings have it now.
 #[cfg(windows)]
-fn headset(cx: &Cx) -> drawn::Headset {
+pub(in crate::overlay) fn headset(steamvr: &vr::Client, hz: Option<f32>) -> drawn::Headset {
     use orbiters_openvr::compositor::Eye;
     let eyes = [Eye::Left, Eye::Right].map(|e| {
-        let [l, r, a, b] = cx.steamvr.projection_raw(e);
-        view::Eye { at: seen::pose(&cx.steamvr.eye_to_head(e)), sides: [l, r, a.min(b), a.max(b)] }
+        let [l, r, a, b] = steamvr.projection_raw(e);
+        view::Eye { at: seen::pose(&steamvr.eye_to_head(e)), sides: [l, r, a.min(b), a.max(b)] }
     });
     let [l, r, ..] = eyes[0].sides;
-    let across = cx.steamvr.eye_size()[0] as f32 / (r - l).max(0.5);
+    let across = steamvr.eye_size()[0] as f32 / (r - l).max(0.5);
     drawn::Headset {
         eyes,
-        hz: cx.hz.unwrap_or(90.0),
-        photons: cx.steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| (0.0..0.1).contains(s)).unwrap_or(0.011),
+        hz: hz.unwrap_or(90.0),
+        photons: steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| (0.0..0.1).contains(s)).unwrap_or(0.011),
         fine: if across > 1.0 { across.clamp(500.0, FINEST) } else { 900.0 },
     }
 }

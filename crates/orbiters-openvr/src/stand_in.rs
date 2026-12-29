@@ -252,6 +252,7 @@ fn tables() -> &'static Tables {
         input[6] = analog as *const () as usize;
         input[7] = pose_action as *const () as usize;
         let mut compositor = blank();
+        compositor[10] = frame_timing as *const () as usize;
         compositor[11] = frame_timings as *const () as usize;
         compositor[24] = scene_focus as *const () as usize;
         compositor[35] = no_mirror as *const () as usize;
@@ -500,6 +501,12 @@ unsafe extern "system" fn pose_action(action: u64, _: i32, seconds: f32, data: *
     // SAFETY: a valid out-parameter, from `Input::pose`.
     unsafe { *data = answer };
     0
+}
+
+/// The newest frame's, as SteamVR has it; none while no game's frames are counted.
+unsafe extern "system" fn frame_timing(out: *mut crate::compositor::FrameTiming, _: u32) -> bool {
+    // SAFETY: one entry, from `Compositor::frame_timing`.
+    unsafe { frame_timings(out, 1) == 1 }
 }
 
 unsafe extern "system" fn frame_timings(out: *mut crate::compositor::FrameTiming, count: u32) -> u32 {

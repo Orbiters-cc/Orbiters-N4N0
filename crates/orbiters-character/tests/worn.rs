@@ -4,7 +4,7 @@ use orbiters_character::glam::{Quat, Vec2, Vec3};
 use orbiters_character::light::Light;
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::rig::Part;
-use orbiters_character::stage::worn::{Look, Stance, Which, Worn, sized};
+use orbiters_character::stage::worn::{Look, Stance, WORN, Worn, sized};
 use orbiters_character::stage::{Pipes, Stage};
 use orbiters_character::wear::{How, Pose, Wearer};
 use std::sync::Arc;
@@ -53,7 +53,7 @@ impl Room {
     }
 
     /// The pixels of what these see, rows from the top, and how large each is.
-    fn draw(&mut self, which: Which, looks: &[Look]) -> Option<(Vec<u8>, [u32; 2])> {
+    fn draw(&mut self, looks: &[Look]) -> Option<(Vec<u8>, [u32; 2])> {
         let mut palettes = [vec![], vec![]];
         palettes.iter_mut().enumerate().for_each(|(head, p)| self.wearer.palette(head == 1, p));
         let mut enc = self.d.create_command_encoder(&Default::default());
@@ -66,7 +66,18 @@ impl Room {
         let each: Vec<_> = looks.iter().zip(parts).map(|(l, p)| sized(p, l.sides, FINE, 32)).collect();
         let size = each.iter().fold([0; 2], |a: [u32; 2], (_, s)| [a[0].max(s[0]), a[1].max(s[1])]);
         let looks: Vec<Look> = looks.iter().zip(&each).map(|(l, (s, _))| l.within([s[0], s[0] + size[0] as f32 / FINE, s[2], s[2] + size[1] as f32 / FINE])).collect();
-        let (texture, [w, h]) = self.worn.draw(&self.d, &self.q, &mut enc, which, 0, &looks, size);
+        let [w, h] = [size[0] * looks.len() as u32, size[1]];
+        let texture = self.d.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: WORN,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.worn.draw(&self.d, &self.q, &mut enc, 0, &looks, size, &texture);
         let row = (w * 4).next_multiple_of(256);
         let b = self.d.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * h), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         enc.copy_texture_to_buffer(
@@ -108,19 +119,19 @@ fn what_its_wearer_sees_of_it() {
     let mut room = Room::new(d, q, Build::DIGITIGRADE);
     let at = room.eyes;
     for (name, down) in [("down", 62.0), ("ahead", 15.0)] {
-        if let Some(p) = room.draw(Which::Eyes, &eyes(at, down, 0.0)) {
+        if let Some(p) = room.draw(&eyes(at, down, 0.0)) {
             keep(&format!("worn-{name}.png"), &p);
             assert!(down < 60.0 || covered(&p) > 5000, "{name}: {}", covered(&p));
         }
     }
     // The eyes stand in the head: with it, they would see little else.
     let with_head = eyes(at, 62.0, 0.0).map(|l| l.with_head(true));
-    let seen = room.draw(Which::Eyes, &with_head).unwrap();
+    let seen = room.draw(&with_head).unwrap();
     keep("worn-down-with-head.png", &seen);
 
     // From behind the eyes, back to back with nothing: where the head was there is nothing.
     let from_ahead = |head| [Look::eye(Pose::new(at + Vec3::Z * 0.9, Quat::from_rotation_y(180f32.to_radians())), [-0.3, 0.3, -0.1, 0.4]).with_head(head)];
-    let (without, with) = (room.draw(Which::Eyes, &from_ahead(false)), room.draw(Which::Eyes, &from_ahead(true)).unwrap());
+    let (without, with) = (room.draw(&from_ahead(false)), room.draw(&from_ahead(true)).unwrap());
     keep("worn-face.png", &with);
     let gone = without.as_ref().map_or(0, covered);
     if let Some(p) = &without {
@@ -130,7 +141,7 @@ fn what_its_wearer_sees_of_it() {
 
     let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
     let looks = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.4, 1.6)).unwrap());
-    let p = room.draw(Which::Mirror, &looks).unwrap();
+    let p = room.draw(&looks).unwrap();
     keep("worn-mirror.png", &p);
     assert!(covered(&p) > 5000);
 }
@@ -141,7 +152,7 @@ fn nothing_of_the_body_is_cut_off() {
     let Some((d, q)) = card() else { return };
     let mut room = Room::new(d, q, Build::DIGITIGRADE);
     let away = Look::eye(Pose::new(room.hips + Vec3::new(0.0, 0.2, 3.0), Quat::from_rotation_y(180f32.to_radians())), EYE).with_head(true);
-    let part = room.draw(Which::Eyes, &[away]).unwrap();
+    let part = room.draw(&[away]).unwrap();
     let n = covered(&part);
     let [w, h] = part.1;
     let at = |x: u32, y: u32| part.0[((y * w + x) * 4 + 3) as usize];

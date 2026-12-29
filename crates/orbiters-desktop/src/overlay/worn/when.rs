@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 pub const FADE: Duration = Duration::from_millis(350);
 /// The headset lifted for a moment: what is there stays made, and is let go of after this.
 pub const LIFTED_FOR: Duration = Duration::from_secs(60);
+/// VRChat has opened a log of its own by then: whichever is read is this run's.
+const OLD_FOR: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Facts<'a> {
@@ -41,6 +43,8 @@ pub struct When {
     been_in: bool,
     /// The log of the run before: for a moment after VRChat starts, it is still the one that is read, and its person was in an instance.
     old_log: Option<PathBuf>,
+    /// Since when this run is there.
+    runs: Option<Instant>,
     lifted: Option<Instant>,
     was: bool,
 }
@@ -50,7 +54,10 @@ impl When {
         if !f.vrchat && self.old_log.as_deref() != f.log {
             self.old_log = f.log.map(Path::to_path_buf);
         }
-        let arriving = f.arriving && (f.log.is_none() || f.log != self.old_log.as_deref());
+        self.runs = f.vrchat.then(|| self.runs.unwrap_or(now));
+        // (Not for long: this avatar over VRChat's own would be worse than one that goes too soon.)
+        let news = f.log.is_none() || f.log != self.old_log.as_deref() || self.runs.is_some_and(|r| now.saturating_duration_since(r) >= OLD_FOR);
+        let arriving = f.arriving && news;
         self.been_in = f.vrchat && (self.been_in || arriving);
         if !f.on || f.avatar.is_none() || self.been_in || f.other_scene {
             (self.was, self.lifted) = (false, None);
@@ -107,6 +114,14 @@ mod tests {
         assert_eq!(w.step(&Facts { arriving: true, log: old, ..runs }, t), Say::Shows);
         assert_eq!(w.step(&Facts { log: new, ..runs }, t), Say::Shows);
         assert_eq!(w.step(&Facts { arriving: true, log: new, ..runs }, t), Say::Nothing);
+
+        // No other log ever comes: it is this run's after all, and the avatar does not stay over VRChat's own.
+        let mut w = When::default();
+        assert_eq!(w.step(&Facts { log: old, ..READY }, t), Say::Shows);
+        let there = Facts { arriving: true, log: old, ..runs };
+        assert_eq!(w.step(&there, t), Say::Shows);
+        assert_eq!(w.step(&there, t + OLD_FOR / 2), Say::Shows);
+        assert_eq!(w.step(&there, t + OLD_FOR), Say::Nothing);
     }
 
     #[test]

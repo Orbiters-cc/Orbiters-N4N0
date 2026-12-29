@@ -15,6 +15,9 @@ const AWAY: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const NEAR: f32 = 0.02;
 /// Most pictures of one pose: two eyes, and two eyes in the mirror.
 pub const LOOKS: usize = 4;
+/// Most rows of a picture drawn at once. A larger one is drawn part by part in the same sheet, which has four samples a pixel and their depth
+/// (36 bytes): an eye's whole, both eyes' at once, took a quarter of a gigabyte.
+const ROWS: u32 = 704;
 
 /// Where a picture is seen from, and what of it.
 #[derive(Clone, Copy, Debug)]
@@ -108,36 +111,29 @@ pub struct Stance<'a> {
     pub unit: f32,
 }
 
-/// What pictures are drawn in.
+/// What pictures are drawn in, one after another.
 struct Sheet {
     size: [u32; 2],
     msaa: wgpu::TextureView,
     depth: wgpu::TextureView,
     out: wgpu::Texture,
     shown: wgpu::TextureView,
-    /// Since when it is much larger than needed.
-    roomy: Option<f32>,
 }
 
 /// The avatar on the card, for whoever wears it.
 pub struct Worn {
     stage: Stage,
     views: [(wgpu::Buffer, wgpu::BindGroup); LOOKS],
-    /// For the picture in the eyes and the one in the mirror.
-    sheets: [Option<Sheet>; 2],
+    sheet: Option<Sheet>,
+    /// What the last pose's pictures needed of it, and since when that is much less than there is.
+    needs: [u32; 2],
+    roomy: Option<f32>,
     /// By [`Cut`]'s ways: whole, with holes, clear; by culling; and the same seen in a mirror.
     made: [OnceLock<wgpu::RenderPipeline>; 18],
     /// The pose's, for each picture's own.
     globals: Globals,
     casts: Vec<Option<[Vec3; 2]>>,
     clock: f32,
-}
-
-/// Which of the pictures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Which {
-    Eyes,
-    Mirror,
 }
 
 impl Worn {
@@ -155,7 +151,7 @@ impl Worn {
             (b, bind)
         });
         let casts = stage.casts.clone();
-        Self { stage, views, sheets: [None, None], made: std::array::from_fn(|_| OnceLock::new()), globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0 }
+        Self { stage, views, sheet: None, needs: [0; 2], roomy: None, made: std::array::from_fn(|_| OnceLock::new()), globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0 }
     }
 
     /// The avatar's meshes that are not shown.
@@ -222,6 +218,15 @@ impl Worn {
     /// Goes on to this moment: every picture after it is of it. `dt` seconds since the last.
     pub fn pose(&mut self, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, d: &wgpu::Device, s: &Stance, light: &Light, dt: f32) {
         self.clock += dt;
+        let area = |s: [u32; 2]| u64::from(s[0]) * u64::from(s[1]);
+        if self.sheet.as_ref().is_some_and(|s| 2 * area(s.size) > 3 * area(self.needs)) {
+            if self.clock - *self.roomy.get_or_insert(self.clock) > 1.5 {
+                (self.sheet, self.roomy) = (None, None);
+            }
+        } else {
+            self.roomy = None;
+        }
+        self.needs = [0; 2];
         let st = &mut self.stage;
         let u = s.unit.max(0.05);
         st.matrices.clear();
@@ -308,27 +313,25 @@ impl Worn {
         (cut[1] > cut[0] && cut[3] > cut[2]).then_some(cut)
     }
 
-    /// Draws the pose as each of `looks` sees it, beside one another, each `size` pixels, and says in which picture and where they begin.
-    /// `first` is how many of this pose were drawn before.
-    pub fn draw(&mut self, d: &wgpu::Device, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, which: Which, first: usize, looks: &[Look], size: [u32; 2]) -> (&wgpu::Texture, [u32; 2]) {
-        let n = looks.len().min(LOOKS - first);
-        let need = [size[0] * n as u32, size[1]];
-        let sheet = &mut self.sheets[which as usize];
-        let (mut roomy, has) = sheet.as_ref().map_or((None, None), |s| (s.roomy, Some(s.size)));
-        let fit = Stage::fitting(has, need, 1.5, &mut roomy, self.clock);
-        if has != Some(fit) {
+    /// Draws the pose as each of `looks` sees it, each `size` pixels, beside one another into `onto`, from its corner on. `first` is how many
+    /// of this pose were drawn before.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, d: &wgpu::Device, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, first: usize, looks: &[Look], size: [u32; 2], onto: &wgpu::Texture) {
+        let need = [size[0], size[1].min(ROWS)];
+        self.needs = [self.needs[0].max(need[0]), self.needs[1].max(need[1])];
+        let has = self.sheet.as_ref().map(|s| s.size);
+        if has.is_none_or(|s| s[0] < need[0] || s[1] < need[1]) {
             // (The old one's memory first.)
-            *sheet = None;
-            *sheet = Some(Sheet::new(d, fit));
+            self.sheet = None;
+            self.sheet = Some(Sheet::new(d, has.map_or(need, |s| [s[0].max(need[0]), s[1].max(need[1])])));
         }
-        for (k, look) in looks.iter().take(n).enumerate() {
-            let vp = look.vp();
+        let sheet = self.sheet.as_ref().expect("just made");
+        for (k, look) in looks.iter().take(LOOKS.saturating_sub(first)).enumerate() {
             let whole = Vec4::new(0.0, 0.0, size[0] as f32, size[1] as f32);
-            let right = look.view.inverse().transform_vector3(Vec3::X);
             let g = Globals {
-                vp,
+                vp: look.vp(),
                 cam: look.from.extend(self.clock),
-                right: right.extend(0.0),
+                right: look.view.inverse().transform_vector3(Vec3::X).extend(0.0),
                 up: look.view.inverse().transform_vector3(Vec3::Y).extend(0.0),
                 size: Vec4::new(whole.z, whole.w, 1.0 / whole.z, 1.0 / whole.w),
                 part: whole,
@@ -336,36 +339,37 @@ impl Worn {
                 ..self.globals
             };
             q.write_buffer(&self.views[first + k].0, 0, bytemuck::bytes_of(&g));
+            for top in (0..size[1]).step_by(ROWS as usize) {
+                let rows = (size[1] - top).min(ROWS);
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("worn avatar"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &sheet.msaa,
+                        depth_slice: None,
+                        resolve_target: Some(&sheet.shown),
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Discard },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &sheet.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+                    ..Default::default()
+                });
+                // The whole picture's, moved up: each part has the very pixels it would have in one piece.
+                pass.set_viewport(0.0, -(top as f32), size[0] as f32, size[1] as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, size[0], rows);
+                pass.set_bind_group(0, &self.views[first + k].1, &[]);
+                self.stage.body(&mut pass, u32::from(look.head), |c| self.pipe(d, Self::pipe_of(c), look.mirrored));
+                drop(pass);
+                enc.copy_texture_to_texture(
+                    sheet.out.as_image_copy(),
+                    wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: k as u32 * size[0], y: top, z: 0 }, ..onto.as_image_copy() },
+                    wgpu::Extent3d { width: size[0], height: rows, depth_or_array_layers: 1 },
+                );
+            }
         }
-        if let Some(s) = &mut self.sheets[which as usize] {
-            s.roomy = roomy;
-        }
-        let sheet = self.sheets[which as usize].as_ref().expect("just made");
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("worn avatar"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &sheet.msaa,
-                depth_slice: None,
-                resolve_target: Some(&sheet.shown),
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Discard },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &sheet.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
-            ..Default::default()
-        });
-        for (k, look) in looks.iter().take(n).enumerate() {
-            let x = k as u32 * size[0];
-            pass.set_viewport(x as f32, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
-            pass.set_scissor_rect(x, 0, size[0], size[1]);
-            pass.set_bind_group(0, &self.views[first + k].1, &[]);
-            self.stage.body(&mut pass, u32::from(look.head), |c| self.pipe(d, Self::pipe_of(c), look.mirrored));
-        }
-        drop(pass);
-        (&sheet.out, need)
     }
 
-    /// The mirror is closed: what it was drawn in goes.
-    pub fn forget(&mut self, which: Which) {
-        self.sheets[which as usize] = None;
+    /// What it draws in takes this much of the card's memory: samples, their depth, and the picture.
+    pub fn sheet_bytes(&self) -> u64 {
+        self.sheet.as_ref().map_or(0, |s| u64::from(s.size[0]) * u64::from(s.size[1]) * u64::from(8 * SAMPLES + 4))
     }
 }
 
@@ -386,7 +390,7 @@ impl Sheet {
         };
         let out = make("worn avatar", 1, WORN, wgpu::TextureUsages::COPY_SRC);
         let none = wgpu::TextureUsages::empty();
-        Self { size, msaa: view(&make("worn avatar samples", SAMPLES, WORN, none)), depth: view(&make("worn avatar depth", SAMPLES, AWAY, none)), shown: view(&out), out, roomy: None }
+        Self { size, msaa: view(&make("worn avatar samples", SAMPLES, WORN, none)), depth: view(&make("worn avatar depth", SAMPLES, AWAY, none)), shown: view(&out), out }
     }
 }
 

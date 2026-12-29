@@ -70,6 +70,11 @@ pub fn before(head: Pose, tall: f32, ahead: f32) -> Pose {
     Pose::new((head.at + turn * Vec3::Z * ahead).with_y(middle), turn)
 }
 
+/// Whether what was drawn for SteamVR's frame `last` is drawn again for this one: `every` so many of them.
+pub fn due(last: Option<u32>, this: u32, every: u32) -> bool {
+    last.is_none_or(|l| this.wrapping_sub(l) >= every)
+}
+
 pub fn eased(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
@@ -164,6 +169,22 @@ mod tests {
             let ahead = Quat::from_rotation_y(0.9) * Vec3::Z;
             assert!((glass.at.with_y(0.0) - (head.at.with_y(0.0) + ahead * 1.1)).length() < 1e-3, "{down}: {glass:?}");
             assert!((glass.turn * Vec3::Y - Vec3::Y).length() < 1e-5 && glass.at.y > 0.85);
+        }
+    }
+
+    /// However the turns of the overlay's thread fall on SteamVR's frames: every second one has a new mirror. (Counted by turns, two of them a
+    /// frame, it had none at all: the frame's first turn, the one that draws, was always the odd one.)
+    #[test]
+    fn the_mirror_is_drawn_every_second_frame_however_often_the_thread_turns() {
+        for turns in 1..=3 {
+            let (mut last, mut drawn, mut before) = (None, 0, None);
+            for turn in 0..60 * turns {
+                let frame = (u32::MAX - 20).wrapping_add(turn / turns);
+                if before.replace(frame) != Some(frame) && due(last, frame, 2) {
+                    (last, drawn) = (Some(frame), drawn + 1);
+                }
+            }
+            assert_eq!(drawn, 30, "{turns} turns a frame");
         }
     }
 

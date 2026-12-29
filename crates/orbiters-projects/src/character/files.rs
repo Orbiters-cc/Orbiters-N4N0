@@ -38,7 +38,7 @@ pub(super) struct Files(Vec<One>);
 
 /// How many bytes there may be at a time of whole pictures and of what reading them takes ([`texture::needs`]), at the most: a few very
 /// large ones wait for each other.
-const ROOM: u64 = 512 << 20;
+const ROOM: u64 = 640 << 20;
 /// The same of a computer that has so many left: a quarter of them. What is larger than all of it is read by itself.
 fn room_of(left: Option<u64>) -> u64 {
     left.map_or(ROOM, |left| (left / 4).clamp(32 << 20, ROOM))
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn the_room_follows_the_memory_that_is_left() {
-        assert_eq!([None, Some(30 << 30), Some(1 << 30), Some(64 << 20), Some(0)].map(room_of), [512 << 20, 512 << 20, 256 << 20, 32 << 20, 32 << 20]);
+        assert_eq!([None, Some(30 << 30), Some(1 << 30), Some(64 << 20), Some(0)].map(room_of), [ROOM, ROOM, 256 << 20, 32 << 20, 32 << 20]);
         assert!(memory_left().is_some_and(|m| m > 0));
     }
 

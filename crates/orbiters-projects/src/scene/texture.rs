@@ -43,11 +43,9 @@ pub fn decode(path: &Path, max_bytes: u64) -> anyhow::Result<RgbaImage> {
 /// The same by up to so many threads, where it is a file that can be ([`super::png`]). Of a very large one the two smaller sizes
 /// ([`halves`]) instead of itself. `alone`: when one thread goes on without the others.
 pub(crate) fn decode_in_parts(path: &Path, limits: &super::Limits, threads: usize, alone: &dyn Fn()) -> anyhow::Result<(RgbaImage, Option<RgbaImage>)> {
-    // A small one is read at once by one.
-    const LARGE: u64 = 64 << 10;
     let size = std::fs::metadata(path)?.len();
-    if (LARGE..=limits.max_texture_bytes).contains(&size) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
-        if let Some(sizes) = super::png::read(&std::fs::read(path)?, limits, threads, true, alone) {
+    if size <= limits.max_texture_bytes && is_for_parts(path, size) {
+        if let Some(sizes) = super::png::read(std::fs::read(path)?, limits, threads, true, alone) {
             return Ok(sizes);
         }
     }
@@ -57,6 +55,35 @@ pub(crate) fn decode_in_parts(path: &Path, limits: &super::Limits, threads: usiz
         Some((two, one)) => (two, Some(one)),
         None => (image, None),
     })
+}
+
+/// A small one is read at once by one.
+fn is_for_parts(path: &Path, size: u64) -> bool {
+    size >= 64 << 10 && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))
+}
+
+/// What [`decode_in_parts`] holds in memory at the most while it reads this file, in bytes, and how many pixels the file has: by what its
+/// head says. Of a file that says nothing, a guess.
+pub(crate) fn needs(path: &Path) -> (u64, u64) {
+    const GUESS: (u64, u64) = (128 << 20, 16 << 20);
+    let Ok(mut file) = std::fs::File::open(path) else { return GUESS };
+    let size = file.metadata().map_or(0, |m| m.len());
+    let mut head = [0; 26];
+    if std::io::Read::read_exact(&mut file, &mut head).is_ok() && head.starts_with(b"8BPS") {
+        // Its planes, and the picture they make.
+        let [.., _, channels, a, b, c, d, e, f, g, h, _, depth, _, _] = head;
+        let pixels = u64::from(u32::from_be_bytes([a, b, c, d])) * u64::from(u32::from_be_bytes([e, f, g, h]));
+        return (size.saturating_add(pixels.saturating_mul(u64::from(channels.min(4)) * u64::from(depth / 8) + 4)), pixels);
+    }
+    let Ok((w, h)) = image::image_dimensions(path) else { return GUESS };
+    let pixels = u64::from(w) * u64::from(h);
+    let own = is_for_parts(path, size).then(|| std::io::Seek::rewind(&mut file).ok().and_then(|()| super::png::needs(&mut file, size))).flatten();
+    let made = match halves(w, h).map(u64::from) {
+        Some(times) => pixels * 5 / (times * times),
+        None => pixels * 4,
+    };
+    // (Read by the `image` crate it is there once as it is told, and once more with its four colours.)
+    (own.map_or_else(|| size + pixels * 8, |own| own + made), pixels)
 }
 
 /// How many times smaller a very large picture is made to be 2048 wide or high: nobody asks for a larger one, and half of that is the other

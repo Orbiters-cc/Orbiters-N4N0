@@ -24,12 +24,14 @@ pub(crate) fn threads_for(bytes: u64, pixels: u64) -> usize {
 /// The picture; none when the `image` crate is to read it. `sizes`: of a very large one only the two smaller ones that are asked for
 /// ([`texture::two_smaller`]), which are made as its lines come: all of it at once is a hundred megabytes nobody looks at.
 /// `alone` is called when one thread goes on without the others.
-pub(crate) fn read(file: &[u8], limits: &Limits, threads: usize, sizes: bool, alone: &dyn Fn()) -> Option<(RgbaImage, Option<RgbaImage>)> {
+pub(crate) fn read(file: Vec<u8>, limits: &Limits, threads: usize, sizes: bool, alone: &dyn Fn()) -> Option<(RgbaImage, Option<RgbaImage>)> {
     read_in_parts(file, limits, threads, PART / 2, sizes, alone)
 }
 
-fn read_in_parts(file: &[u8], limits: &Limits, threads: usize, part: usize, sizes: bool, alone: &dyn Fn()) -> Option<(RgbaImage, Option<RgbaImage>)> {
-    let png = Png::of(file)?;
+fn read_in_parts(file: impl AsRef<[u8]>, limits: &Limits, threads: usize, part: usize, sizes: bool, alone: &dyn Fn()) -> Option<(RgbaImage, Option<RgbaImage>)> {
+    let png = Png::of(file.as_ref())?;
+    // (Its stream is all that is needed of it.)
+    drop(file);
     let size = png.line() * png.height as usize;
     let parts = threads.min(png.stream.len() / part.max(1)).max(1);
     let raw = {
@@ -41,6 +43,28 @@ fn read_in_parts(file: &[u8], limits: &Limits, threads: usize, part: usize, size
     let _t = takes("        its lines"); // i18n: not shown (a measurement)
     let times = if sizes { texture::halves(png.width, png.height) } else { None };
     lines(&raw, &png, times, threads, limits, alone)
+}
+
+/// The bytes that are held at once at the most while a file of so many bytes is read here, beside the picture that comes of it; none where
+/// the `image` crate is to read it. Of what stands before its lines.
+pub(crate) fn needs(file: &mut (impl std::io::Read + std::io::Seek), bytes: u64) -> Option<u64> {
+    let mut head = [0; 33];
+    file.read_exact(&mut head).ok()?;
+    let &[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', _, _, _, _, b'I', b'H', b'D', b'R', a, b, c, d, e, f, g, h, bits, kind, 0, 0, 0, ..] = &head else { return None };
+    let (w, h) = (u32::from_be_bytes([a, b, c, d]), u32::from_be_bytes([e, f, g, h]));
+    let lines = (Pixels::of(kind, bits)?.bytes() as u64 * u64::from(w) + 1) * u64::from(h);
+    loop {
+        let mut next = [0; 8];
+        file.read_exact(&mut next).ok()?;
+        let [a, b, c, d, kind @ ..] = next;
+        match &kind {
+            b"IDAT" => break,
+            b"tRNS" | b"acTL" | b"IEND" => return None,
+            _ => file.seek_relative(i64::from(u32::from_be_bytes([a, b, c, d])) + 4).ok()?,
+        }
+    }
+    // (The parts of the stream have a quarter more than they are thought to need.)
+    Some(2 * bytes + lines + lines / 4)
 }
 
 /// What a pixel is, in bytes: they are what the filters of a PNG go by.
@@ -167,7 +191,7 @@ impl Png {
 
 /// The pictures of all lines, by several threads where there is a line that does not depend on the one above it, as there nearly always
 /// is.
-fn lines(raw: &[u8], png: &Png, times: Option<u32>, threads: usize, limits: &Limits, alone: &dyn Fn()) -> Option<(RgbaImage, Option<RgbaImage>)> {
+fn lines(raw: &Raw, png: &Png, times: Option<u32>, threads: usize, limits: &Limits, alone: &dyn Fn()) -> Option<(RgbaImage, Option<RgbaImage>)> {
     let (w, h) = (png.width as usize, png.height as usize);
     let line = png.line();
     // So many lines are made to pixels at a time: what one line of the smallest picture is made of.
@@ -179,7 +203,7 @@ fn lines(raw: &[u8], png: &Png, times: Option<u32>, threads: usize, limits: &Lim
     let mut cuts = vec![0];
     for k in 1..threads {
         let first = (h * k / threads).max(cuts[cuts.len() - 1] + 2 * group);
-        cuts.extend((first..h * (k + 1) / threads).find(|&y| raw[y * line] < 2));
+        cuts.extend((first..h * (k + 1) / threads).find(|&y| raw.at(y * line) < 2));
     }
     if cuts.len() == 1 {
         alone();
@@ -203,11 +227,12 @@ fn lines(raw: &[u8], png: &Png, times: Option<u32>, threads: usize, limits: &Lim
         let mut now = vec![0u8; wide * (group + 1)];
         // And the last two as they are told, where that is another kind of pixel.
         let (mut told, mut before) = (vec![0u8; line - 1], vec![0u8; line - 1]);
+        let mut crossing = vec![];
         let mut write = two.chunks_exact_mut((group / small * (w / small) * 4).max(1)).zip(one.chunks_exact_mut((w / group * 4).max(1)).map(Some).chain(std::iter::repeat_with(|| None)));
         for y in cut..groups.end * group {
             let at = y % group;
             let (above, own) = now.split_at_mut(wide * (at + 1));
-            png.pixels.line(&raw[y * line..][..line], (&before, &mut told), &above[wide * at..], &mut own[..wide])?;
+            png.pixels.line(raw.get(y * line, line, &mut crossing), (&before, &mut told), &above[wide * at..], &mut own[..wide])?;
             std::mem::swap(&mut told, &mut before);
             if at + 1 == group {
                 if y / group >= groups.start {
@@ -320,8 +345,46 @@ fn row<const N: usize>(from: &[u8], above: &[u8], to: &mut [u8], guess: impl Fn(
     }
 }
 
+/// The lines of a picture as they are told, in the pieces they were read in: all of them once more in one would be twice the memory.
+struct Raw(Vec<Piece>);
+struct Piece {
+    /// Where it begins in the whole.
+    at: usize,
+    bytes: Vec<u8>,
+    /// So many of `bytes` are not of it: the window before it.
+    skip: usize,
+}
+impl Raw {
+    fn piece(&self, at: usize) -> (usize, &[u8]) {
+        let i = self.0.partition_point(|p| p.at <= at) - 1;
+        let p = &self.0[i];
+        (i, &p.bytes[p.skip + at - p.at..])
+    }
+
+    fn at(&self, at: usize) -> u8 {
+        self.piece(at).1[0]
+    }
+
+    /// So many bytes from there on. `crossing` holds them where they are of several pieces.
+    fn get<'a>(&'a self, at: usize, long: usize, crossing: &'a mut Vec<u8>) -> &'a [u8] {
+        let (mut i, piece) = self.piece(at);
+        if let Some(all) = piece.get(..long) {
+            return all;
+        }
+        crossing.clear();
+        crossing.extend_from_slice(piece);
+        while crossing.len() < long {
+            i += 1;
+            let p = &self.0[i];
+            let next = &p.bytes[p.skip..];
+            crossing.extend_from_slice(&next[..next.len().min(long - crossing.len())]);
+        }
+        crossing
+    }
+}
+
 /// The stream of a PNG, which is `size` bytes long when it is whole.
-fn inflate(stream: &[u8], size: usize, limits: &Limits, parts: usize) -> Option<Vec<u8>> {
+fn inflate(stream: &[u8], size: usize, limits: &Limits, parts: usize) -> Option<Raw> {
     let (&[method, flags], data) = stream.split_first_chunk::<2>()?;
     if method & 15 != 8 || flags & 32 != 0 || u16::from_be_bytes([method, flags]) % 31 != 0 {
         return None;
@@ -332,7 +395,10 @@ fn inflate(stream: &[u8], size: usize, limits: &Limits, parts: usize) -> Option<
     let mut starts: Vec<usize> = side_by_side(&near, limits, |&at| begins(data, at, (at + bits / parts).min(bits))).into_iter().flatten().collect();
     starts.dedup();
     let spans: Vec<(usize, Option<usize>)> = std::iter::once(0).chain(starts.iter().copied()).zip(starts.iter().copied().map(Some).chain([None])).collect();
-    let made = side_by_side(&spans, limits, |&(from, until)| Part::read(data, from, until, size));
+    let made = side_by_side(&spans, limits, |&(from, until)| {
+        let share = (until.unwrap_or(bits) - from) as u64 * size as u64 / bits.max(1) as u64;
+        Part::read(data, from, until, size, (share + share / 4) as usize)
+    });
     let made: Vec<Part> = made.into_iter().collect::<Option<_>>()?;
     if made.iter().map(Part::len).sum::<usize>() != size {
         return None;
@@ -343,26 +409,31 @@ fn inflate(stream: &[u8], size: usize, limits: &Limits, parts: usize) -> Option<
         let next = part.window(windows.last()?);
         windows.push(next);
     }
-    let mut out = vec![0u8; size];
-    let (mut rest, mut to) = (&mut out[..], vec![]);
-    for (part, window) in made.iter().zip(&windows) {
-        let (own, after) = rest.split_at_mut(part.len());
-        to.push(std::sync::Mutex::new(Some((part, window, own))));
-        rest = after;
-    }
-    let sums = side_by_side(&to, limits, |job| {
-        let (part, window, own) = job.locked().take()?;
-        part.write(window, own);
-        Some((sum(own), own.len()))
+    let mut at = 0;
+    let end = made.last()?.end.div_ceil(8);
+    let jobs: Vec<_> = made.into_iter().zip(&windows).map(|(part, window)| {
+        let from = at;
+        at += part.len();
+        std::sync::Mutex::new(Some((from, part, window)))
+    }).collect();
+    let done = side_by_side(&jobs, limits, |job| {
+        let (from, part, window) = job.locked().take()?;
+        let pieces = part.pieces(from, window);
+        let sums = pieces.each_ref().map(|p| (sum(&p.bytes[p.skip..]), p.bytes.len() - p.skip));
+        Some((pieces, sums))
     });
+    let (mut pieces, mut sums) = (vec![], vec![]);
+    for part in done {
+        let (own, own_sums) = part?;
+        pieces.extend(own.into_iter().filter(|p| p.bytes.len() > p.skip));
+        sums.extend(own_sums);
+    }
     let mut all = (1u32, 0u32);
-    for own in sums {
-        let ((a, b), long) = own?;
+    for ((a, b), long) in sums {
         const BASE: u64 = 65521;
         all = (((u64::from(all.0) + u64::from(a) + BASE - 1) % BASE) as u32, ((u64::from(all.1) + u64::from(b) + long as u64 % BASE * (u64::from(all.0) + BASE - 1)) % BASE) as u32);
     }
-    let end = made.last()?.end.div_ceil(8);
-    (data.get(end..end + 4)? == (all.1 << 16 | all.0).to_be_bytes()).then_some(out)
+    (data.get(end..end + 4)? == (all.1 << 16 | all.0).to_be_bytes()).then_some(Raw(pieces))
 }
 
 /// Its two halves.
@@ -403,10 +474,11 @@ struct Part {
 }
 
 impl Part {
-    fn read(data: &[u8], from: usize, until: Option<usize>, most: usize) -> Option<Self> {
+    fn read(data: &[u8], from: usize, until: Option<usize>, most: usize, room: usize) -> Option<Self> {
         let mut bits = Bits::at(data, from);
         let mut part = Self::default();
-        let room = most / 4 + WINDOW + 1024;
+        // (What is not written to is not taken from the computer either.)
+        let room = room.min(most) + ROOM;
         if from == 0 {
             part.plain = vec![0; WINDOW + room];
         } else {
@@ -419,8 +491,8 @@ impl Part {
                 part.end = bits.position();
                 return Some(part);
             }
-            part.plain = part.noted[at - WINDOW..].iter().map(|v| *v as u8).collect();
-            part.plain.resize(WINDOW + room, 0);
+            part.plain = vec![0; WINDOW + room];
+            part.plain.iter_mut().zip(&part.noted[at - WINDOW..]).for_each(|(to, v)| *to = *v as u8);
         }
         let mut at = WINDOW;
         blocks(&mut bits, &mut part.plain, &mut at, WINDOW + most, until, |_| false)?;
@@ -449,10 +521,11 @@ impl Part {
         self.noted[self.noted.len() - WINDOW..].iter().map(|v| resolved(*v, before)).collect()
     }
 
-    fn write(&self, before: &[u8], to: &mut [u8]) {
-        let (noted, plain) = to.split_at_mut(self.noted().len());
-        noted.iter_mut().zip(self.noted()).for_each(|(to, v)| *to = resolved(*v, before));
-        plain.copy_from_slice(self.plain());
+    /// Its bytes, which begin there in the whole: those that were noted, and the others.
+    fn pieces(self, at: usize, before: &[u8]) -> [Piece; 2] {
+        let noted = Piece { at, bytes: self.noted().iter().map(|v| resolved(*v, before)).collect(), skip: 0 };
+        let plain = Piece { at: at + noted.bytes.len(), skip: WINDOW.min(self.plain.len()), bytes: self.plain };
+        [noted, plain]
     }
 }
 
@@ -689,7 +762,7 @@ fn blocks<T: Copy + Default + From<u8>>(bits: &mut Bits, out: &mut Vec<T>, at: &
                     return None;
                 }
                 if out.len() < *at + long {
-                    out.resize((*at + long).max(out.len() * 2).min(most + ROOM), T::default());
+                    out.resize((*at + long).max(out.len() + out.len() / 2).min(most + ROOM), T::default());
                 }
                 out[*at..*at + long].iter_mut().zip(bytes).for_each(|(to, b)| *to = T::from(*b));
                 *at += long;
@@ -718,7 +791,7 @@ fn block<T: Copy + Default + From<u8>>(bits: &mut Bits, codes: &Codes, out: &mut
             if to > most || bits.position() > bits.data.len() * 8 {
                 return None;
             }
-            out.resize((out.len() * 2).clamp(to + ROOM, most.max(to) + ROOM), T::default());
+            out.resize((out.len() + out.len() / 2).clamp(to + ROOM, most.max(to) + ROOM), T::default());
         }
         bits.fill();
         let mut e = look_up(&codes.long, bits.held);
@@ -835,7 +908,8 @@ mod tests {
                 for parts in [1, 4] {
                     let read = inflate(&stream, bytes.len(), &limits(), parts).or_else(|| inflate(&stream, bytes.len(), &limits(), 1));
                     let read = read.unwrap_or_else(|| panic!("nothing: kind {kind}, level {level}, {parts} parts"));
-                    let at = read.iter().zip(&bytes).position(|(a, b)| a != b);
+                    let read: Vec<u8> = read.0.iter().flat_map(|p| p.bytes[p.skip..].iter().copied()).collect();
+                    let at = read.iter().zip(&bytes).position(|(a, b)| a != b).or((read.len() != bytes.len()).then_some(read.len()));
                     assert_eq!(at, None, "kind {kind}, level {level}, {parts} parts");
                 }
             }
@@ -930,5 +1004,33 @@ mod tests {
             }
         }
         assert_eq!(kinds, 36);
+    }
+
+    #[test]
+    fn what_a_file_needs_is_known_from_its_head() {
+        let needs = |file: &[u8]| super::needs(&mut std::io::Cursor::new(file), file.len() as u64);
+        for (n, color) in [(1, ExtendedColorType::L8), (3, ExtendedColorType::Rgb8), (8, ExtendedColorType::Rgba16)] {
+            let mut file = vec![];
+            PngEncoder::new(&mut file).write_image(&vec![9; 40 * 30 * n], 40, 30, color).unwrap();
+            let lines = (40 * n as u64 + 1) * 30;
+            assert_eq!(needs(&file), Some(2 * file.len() as u64 + lines + lines / 4));
+            // Another chunk before the stream is stepped over; one that leaves the file to the `image` crate is seen.
+            let with = |kind: &[u8; 4]| [&file[..33], &6u32.to_be_bytes(), kind, &[0; 10], &file[33..]].concat();
+            assert!(needs(&with(b"iTXt")).is_some());
+            assert_eq!((needs(&with(b"tRNS")), needs(&file[..40]), needs(&file[..20])), (None, None, None));
+        }
+    }
+
+    #[test]
+    fn lines_are_the_same_where_they_go_from_one_piece_to_the_next() {
+        let piece = |at: usize, skip: usize, bytes: &[u8]| Piece { at, skip, bytes: [&vec![255; skip], bytes].concat() };
+        let raw = Raw(vec![piece(0, 3, &[0, 1, 2]), piece(3, 0, &[3]), piece(4, 5, &[4, 5, 6, 7])]);
+        for at in 0..8u8 {
+            assert_eq!(raw.at(at.into()), at);
+            for to in at..=8 {
+                let long = usize::from(to - at);
+                assert_eq!(raw.get(at.into(), long, &mut vec![1, 2, 3]), (at..to).collect::<Vec<_>>());
+            }
+        }
     }
 }

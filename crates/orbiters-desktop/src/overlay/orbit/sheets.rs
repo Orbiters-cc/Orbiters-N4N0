@@ -291,7 +291,7 @@ impl Panels {
 
     /// What opens a screen of the sheet, for the way back. What brought them there is what brings them back: everything else about it is kept by [`Panels::keep_screen`].
     pub(super) fn opens_a_screen(action: Action) -> bool {
-        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::SocialWorld(..) | Action::VideoHistory | Action::AvatarGun | Action::PublicAvatars | Action::Social | Action::SocialOpen(_))
+        matches!(action, Action::Worlds | Action::Launcher | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::SocialWorld(..) | Action::VideoHistory | Action::AvatarGun | Action::PublicAvatars | Action::Social | Action::SocialOpen(_))
     }
 
     /// Before leaving a screen, or showing another of the same name: what it has.
@@ -821,6 +821,11 @@ impl Panels {
             Some(Sheet::Worlds) => {
                 if let Some(worlds) = self.stage.worlds.as_mut() {
                     worlds.scroll_by(-pace * UNITS_PER_S * seconds);
+                }
+            }
+            Some(Sheet::Launcher) => {
+                if let Some(page) = self.launcher.as_mut() {
+                    page.scroll(pace * UNITS_PER_S * seconds);
                 }
             }
             // N4N0's pages turn by whole pages, as they do on the avatar's screen.

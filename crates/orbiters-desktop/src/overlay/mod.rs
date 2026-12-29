@@ -2521,6 +2521,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     next_frame = Some(Instant::now());
                 }
             }
+        } else if let Some(orbit) = t.orbit.as_mut() {
+            orbit.notices(notices);
         }
         // At most 45 pictures a second, whatever asks for them (the laser moving, the service's news), or 30 while the FPS
         // booster paces them.

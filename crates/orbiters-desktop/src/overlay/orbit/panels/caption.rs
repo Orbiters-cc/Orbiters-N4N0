@@ -112,6 +112,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Pictures if facts.no_camera() => (tr(MEDIA).into(), tr("Your pictures and 3D captures.").into()),
         Action::Pictures => (tr(MEDIA).into(), tr("Take a 3D picture, record a scene, see your captures.").into()),
         Action::All => (tr("All tools").into(), tr("Everything Orbiters can do from here.").into()),
+        Action::Launcher => (tr("Home").into(), tr("Start VRChat, see your friends, and set up your headset.").into()),
         Action::PictureTimer => timer_words(facts.timer),
         Action::PictureLength => (
             tr!("3D pictures of {seconds} s", seconds = length_seconds(facts.length)),

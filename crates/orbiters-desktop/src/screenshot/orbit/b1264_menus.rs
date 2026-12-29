@@ -58,6 +58,32 @@ fn wheel(out: &Path, name: &str, facts: &Facts, ring: bool, hover: Option<Pick>)
 }
 
 fn quick_menu(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>) -> anyhow::Result<()> {
+    quick_menu_with(out, name, facts, hand, hover, None)
+}
+
+/// The size of a sheet's page here, in pixels.
+pub fn page_px() -> [u32; 2] {
+    let page = vr::sheet_place(Zone::Takeover).rect;
+    [(page.width() * K).round() as u32, (page.height() * K).round() as u32]
+}
+
+/// Our own Quick Menu as it opens: Home on its page (`home`: its picture, of [`page_px`]).
+pub fn on_home(out: &Path, name: &str, worn: Worn, hand: usize, home: &[u8]) -> anyhow::Result<()> {
+    let facts = Facts {
+        before: Some(Shown { worn, page: Page::First, lit: None }),
+        recent: recent(),
+        n4n0: true,
+        vr_close: true,
+        can_states: true,
+        wing_on_the_left: hand == 1,
+        sheet: Some(panels::Sheet::Launcher),
+        sheet_title: "Home".into(),
+        ..Default::default()
+    };
+    quick_menu_with(out, name, &facts, hand, None, Some(home))
+}
+
+fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>, home: Option<&[u8]>) -> anyhow::Result<()> {
     let mut parts = vr::quick_menu_places(hand);
     vr::own_places(Open::QuickMenu(hand), &OrbitSettings::default(), &mut parts);
     parts.retain(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts));
@@ -69,7 +95,12 @@ fn quick_menu(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<
         room.lay(p, facts, hover.filter(|_| p.zone == Zone::QmBefore));
     }
     let plane = vr::Plane { frame: crate::overlay::floating::space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]), unit: 1.0 };
-    let (_, pixels, px) = vr_sheet(facts, panels::Sheet::All, &plane);
+    let (_, mut pixels, px) = vr_sheet(facts, facts.sheet.unwrap_or(panels::Sheet::All), &plane);
+    if let Some(home) = home {
+        let top = ((vr::sheet_place(Zone::Takeover).rect.top() - vr::sheet_place(Zone::SheetBack).rect.top()) * K).round() as u32;
+        let (back_pixels, _) = sharp_picture(&back, facts, None, K);
+        pixels = vr::compose_sheet(&back_pixels, px, home, page_px(), top);
+    }
     let (width, at) = (room.size[0], ((back.rect.min - room.from) * K).to_pos2().round());
     blit(&mut room.image, width, &pixels, px, at);
     room.save(out, name)

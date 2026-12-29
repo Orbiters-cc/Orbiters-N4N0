@@ -29,9 +29,11 @@ pub enum Which {
     SocialSearch,
     SocialMessage,
     Problem,
+    /// A field of Home's, on our own Quick Menu's first page.
+    Launcher,
 }
 
-fn paste() -> Option<String> {
+pub(super) fn paste() -> Option<String> {
     crate::device::WindowsClipboard.paste()
 }
 
@@ -76,14 +78,15 @@ impl Panels {
             Sheet::Social => self.social.typing.then_some(if self.social.finding { Which::SocialSearch } else { Which::SocialMessage }),
             Sheet::PublicAvatars => self.avatars_typing.then_some(Which::PublicAvatars),
             Sheet::Problem => self.problem.typing.then_some(Which::Problem),
+            Sheet::Launcher => self.launcher.as_ref().is_some_and(|page| page.typing()).then_some(Which::Launcher),
             _ => None,
         }
     }
 
     /// The field the headset's keyboard comes up for: none on a screen, which has the computer's, and none while the menus are on the hand that holds
-    /// them, where the page has its keys.
+    /// them, where the page has its keys (Home has none of its own: it comes up for it wherever the menus are).
     pub fn keyboard_for(&self) -> Option<Field> {
-        let which = self.typed_in().filter(|_| self.facts.keys_apart && self.takeover.is_some())?;
+        let which = self.typed_in().filter(|which| (self.facts.keys_apart || *which == Which::Launcher && !self.facts.desktop) && self.takeover.is_some())?;
         let enter = match which {
             Which::Menu(Page::Search) | Which::World(WorldPage::Typing) | Which::PublicAvatars => Enter::Search,
             Which::SocialMessage => Enter::Send,
@@ -106,6 +109,7 @@ impl Panels {
             Some(Which::SocialSearch) => self.social.search_cursor.can_erase(&self.social.search),
             Some(Which::SocialMessage) => self.social.draft_cursor.can_erase(&self.social.draft),
             Some(Which::Problem) => self.problem.cursor.can_erase(&self.problem.words),
+            Some(Which::Launcher) => true,
             None => false,
         }
     }
@@ -132,6 +136,11 @@ impl Panels {
             Some(Which::SocialSearch) if *key == KeyInput::Enter => self.stop_typing(),
             Some(Which::SocialSearch | Which::SocialMessage) => self.social_key(key, snap),
             Some(Which::Problem) => self.problem_key(key),
+            Some(Which::Launcher) => {
+                if let Some(page) = self.launcher.as_mut() {
+                    page.key(key);
+                }
+            }
             None => {}
         }
         self.report_menu();
@@ -155,6 +164,11 @@ impl Panels {
                 self.social.finding = false;
             }
             Some(Which::Problem) => self.problem.typing = false,
+            Some(Which::Launcher) => {
+                if let Some(page) = self.launcher.as_mut() {
+                    page.stop_typing();
+                }
+            }
             None => return,
         }
         self.report_menu();

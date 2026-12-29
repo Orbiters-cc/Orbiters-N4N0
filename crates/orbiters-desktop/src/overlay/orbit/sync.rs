@@ -648,6 +648,11 @@ impl Panels {
                     mic: snap.video_rec.microphone(snap.settings.video.microphone),
                 }),
             },
+            update: {
+                let asked = self.update_asked.as_ref().filter(|asked| asked.holds(&snap.update));
+                let armed = self.armed.is_some_and(|(a, at)| a == panels::Action::Update && at.elapsed() < ARM_FOR);
+                crate::update_offer::in_the_menus(snap, asked, armed)
+            },
             recording,
             rec_starting: live && snap.capture.state == CaptureState::Starting,
             rec_stopping: live && (snap.capture.state == CaptureState::Stopping || (self.stop_asked.is_some_and(|at| at.elapsed() < STOP_SAID_FOR) && snap.capture.state != CaptureState::Idle)),

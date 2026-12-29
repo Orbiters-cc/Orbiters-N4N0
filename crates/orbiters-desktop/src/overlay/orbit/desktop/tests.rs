@@ -722,6 +722,8 @@ fn camera_rim(client: Vec2) -> egui::Rect {
 enum Up {
     /// The Quick Menu with its side tiles alone.
     Tiles,
+    /// The same with the update button over them.
+    Update,
     /// The Quick Menu with this page open beside its tiles.
     Page(Sheet),
     /// The 3D worlds' page, its list scrolled down: Enzo's picture (`logs7/fullscreen-resize.png`).
@@ -776,6 +778,9 @@ impl Rig {
             Up::Camera => Around::Camera,
             _ => Around::QuickMenu,
         };
+        if up == Up::Update {
+            snap.update.state = crate::state::UpdateState::Ready { version: "0.4.0".into(), notes: String::new(), older: false, blocked: false };
+        }
         if up == Up::Camera {
             snap.steamvr.running = false;
             snap.camera_open_said = Some(true);
@@ -924,7 +929,11 @@ impl Rig {
     /// part, a part up with no window.
     fn wrong(&self, when: &str) -> Vec<String> {
         let (client, origin) = (self.client(), self.origin());
-        let mut wants: HashMap<Zone, Placed> = self.places(client).into_iter().map(|p| (p.zone, p)).collect();
+        let mut places = self.places(client);
+        // The caption's words stand over the update button while there is one.
+        places.retain(|p| p.zone != Zone::QmUpdate || crate::overlay::orbit::panels::needed(p.zone, &self.panels.facts));
+        crate::overlay::orbit::panels::over_the_update(&mut places, &self.panels.facts);
+        let mut wants: HashMap<Zone, Placed> = places.into_iter().map(|p| (p.zone, p)).collect();
         for zone in [Zone::Takeover, Zone::SheetBack, Zone::SheetHint] {
             if let Some(place) = zones::place(zone, client) {
                 wants.insert(zone, place);
@@ -1163,6 +1172,7 @@ fn every_part_follows_every_change_of_vrchat_s_window() {
     let _alone = windows_alone();
     let ups = [
         Up::Tiles,
+        Up::Update,
         Up::WorldsList,
         Up::WorldChosen,
         Up::Page(Sheet::All),

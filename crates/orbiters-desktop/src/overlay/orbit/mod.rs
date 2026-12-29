@@ -371,6 +371,8 @@ pub struct Panels {
     invited: Option<(String, Instant)>,
     /// All tools' Clean VRChat cache or Quit everything pressed once, and when: a second press within [`ARM_FOR`] does it (batch 1201 C).
     armed: Option<(Action, Instant)>,
+    /// What the update button's second press asked of the service, shown until it answers.
+    update_asked: Option<crate::update_pending::PendingUpdate>,
     quit_selection: crate::parts::quit_all::Selection,
     deleting_state: Option<(String, String, Instant)>,
     /// The last press of Fast walk's tile ([`FAST_WALK_AGAIN`]).
@@ -829,6 +831,7 @@ impl Panels {
             trace_scrolls: false,
             invited: None,
             armed: None,
+            update_asked: None,
             quit_selection: Default::default(),
             deleting_state: None,
             fast_walk_pressed: None,
@@ -1581,6 +1584,8 @@ impl Panels {
                 p.rect = panels::quit_expand::grown(p.rect, p.unit, snap.virtual_desktop_active);
             }
         }
+        // The caption's words stand over the update button while there is one.
+        panels::over_the_update(&mut places, &self.facts);
         let live = !snap.settings.reduce_motion;
         // OWNER DECISION, DO NOT REMOVE: the Quick Menu's side tiles (the wing, or the strip in that layout, its caption and Stop) STAY while a page is open, on either
         // hand, to see and to point at. Enzo asked for this repeatedly (2026-11-09; again 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay

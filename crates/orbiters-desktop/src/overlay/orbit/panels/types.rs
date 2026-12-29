@@ -208,6 +208,8 @@ pub enum Action {
     QuitAll,
     QuitStage(crate::parts::quit_all::Stage),
     QuitCancel,
+    /// The update button: the first press asks, the second installs it ([`crate::update_offer`]).
+    Update,
     /// The link of what plays: to the clipboard, and into the world as a card. N4N0's menu's own, `Target::CopyPlaying` and `Target::DropPlaying`.
     PlayingLink(Target),
     /// What the computer plays.
@@ -819,6 +821,8 @@ pub struct Facts {
     pub before: Option<crate::overlay::orbit::before::Shown>,
     /// All tools' corner and its two tiles of batch 1201 C.
     pub corner: Corner,
+    /// The update button, while there is an update to tell of.
+    pub update: Option<crate::update_offer::Offer>,
     /// VRChat's status, while its sheet shows (round 5).
     pub status: crate::parts::vrchat_service::Status,
     /// Orbiters' footprint, while its sheet shows (round 5).

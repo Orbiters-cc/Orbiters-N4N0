@@ -269,6 +269,11 @@ pub enum Zone {
     /// second press; pointed at, the caption under it says what it does, and while it runs the view darkens with what goes on
     /// (`overlay::quit_veil`). Never on a screen (nothing of SteamVR's to close there).
     QmQuit,
+    /// The update button (batch 1264, the owner's words: "a button like the one we have at the top left of the desktop window when an
+    /// update is available"), only while there is one: over the wing's tiles. On a screen in the row of the wing's name, beside N4N0's
+    /// mark; in a headset a row of its own right over the beta's chip and Quit everything. The caption stands over it. The strip has it in
+    /// its first column instead.
+    QmUpdate,
     /// Straight up, where the eyes go first: 3D world search.
     WheelWorlds,
     WheelYouTube,
@@ -327,6 +332,10 @@ pub const QM_QUIT: f32 = 26.0;
 /// How far above its place the wing's caption lies in a headset, where the wing's name pill (with Hide tiles) is under it.
 pub const QM_CAPTION_OVER_THE_NAME: f32 = 34.0;
 
+/// The update button's row ([`Zone::QmUpdate`]), and the gap from it to what stands over or under it.
+pub const QM_UPDATE: f32 = 32.0;
+pub const QM_UPDATE_GAP: f32 = 5.0;
+
 impl Zone {
     pub const WHEEL: [Zone; 13] = [
         Zone::WheelVeil,
@@ -344,7 +353,7 @@ impl Zone {
         Zone::WheelStop,
     ];
     pub const WING: [Zone; 9] = [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying];
-    pub const QUICK_MENU: [Zone; 13] = [
+    pub const QUICK_MENU: [Zone; 14] = [
         Zone::WingName,
         Zone::WingWorlds,
         Zone::WingYouTube,
@@ -358,6 +367,7 @@ impl Zone {
         Zone::QmStop,
         Zone::QmShare,
         Zone::QmQuit,
+        Zone::QmUpdate,
     ];
 
     /// The zones around a menu.
@@ -464,7 +474,7 @@ impl Zone {
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::QmQuit | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraGuide | Zone::CameraFramingPicker | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser | Zone::CameraLinkList)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::QmQuit | Zone::QmUpdate | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraGuide | Zone::CameraFramingPicker | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser | Zone::CameraLinkList)
             // The headset's cluster over the camera (batch 1206): each part steps away while a page stands where it is, and Record is the desktop's.
             || self.in_camera_cluster()
             || self == Zone::CameraRecord
@@ -626,6 +636,8 @@ impl Zone {
                 let middle = -120.0 - super::panels::BETA_ROW / 2.0;
                 r(524.0 - QM_QUIT, middle - QM_QUIT / 2.0, 524.0, middle + QM_QUIT / 2.0)
             }
+            // Where the wing's name is on a screen; lifted over the beta's row in a headset ([`super::vr::quick_menu_places`]).
+            Zone::QmUpdate => r(362.0, -120.0 - QM_UPDATE, 524.0, -120.0),
             // N4N0's pages' own shape, 704 wide.
             Zone::Takeover => r(-352.0, -196.0, 352.0, 200.0),
             _ => unreachable!("the rings' cells return above"),
@@ -1102,7 +1114,7 @@ pub fn layout(around: Around, client: Vec2) -> Vec<Placed> {
     let mut out: Vec<Placed> = Zone::around(around).iter().filter_map(|z| place(*z, client)).collect();
     // No room for the wing, all of it or none: a strip that covers none of VRChat's panels.
     if around == Around::QuickMenu && !Zone::WING.iter().all(|z| out.iter().any(|p| p.zone == *z)) {
-        out.retain(|p| !Zone::WING.contains(&p.zone));
+        out.retain(|p| !Zone::WING.contains(&p.zone) && p.zone != Zone::QmUpdate);
         out.extend(place(Zone::QmStrip, client));
     }
     out

@@ -108,6 +108,28 @@ fn the_quick_menu_opens_as_all_tools_with_the_side_tiles_and_the_mirror() {
     assert_eq!(p.panels.before_picked, [Pick::Calibrate]);
 }
 
+/// The laser on Media's card of All tools: the page turns, and stays turned while the menu does.
+#[test]
+fn a_card_of_all_tools_turns_the_page_of_our_own_menu() {
+    let mut p = headset();
+    for _ in 0..3 {
+        own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+    }
+    assert_eq!(p.panels.facts.sheet, Some(Sheet::All));
+    let card = p.panels.takeover.as_ref().and_then(|t| t.items.iter().find(|i| i.action == Action::Pictures)).map(|i| i.rect.center()).expect("Media is a card of All tools");
+    let snap = p.snap.clone();
+    // (The side tile does the same: this is the page's own.)
+    let page = p.panels.all().count() - 1;
+    p.panels.hover(Some((page, card)));
+    assert!(p.panels.press(&snap).clicked);
+    p.panels.release();
+    p.panels.run_pending(&snap);
+    for _ in 0..5 {
+        own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+        assert_eq!(p.panels.facts.sheet, Some(Sheet::Pictures));
+    }
+}
+
 #[test]
 fn nothing_of_them_is_left_once_vrchat_has_its_own() {
     for open in [Open::Wheel(0), Open::QuickMenu(1)] {

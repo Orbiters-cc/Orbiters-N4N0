@@ -211,3 +211,98 @@ pub fn shots(out: &Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// `--only b1264-update`: the update button over the Quick Menu's tiles in each of its states, in a headset on either hand and around
+/// VRChat's window, in English, French and German; then in the retro look and in the strip.
+pub fn update_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::state::{CaptureState, Snapshot, UpdateState};
+    use crate::update_offer::in_the_menus;
+    use orbiters_core::settings::{MenuLook, OrbitLayout, OrbitSettings};
+    let hd = vec2(1280.0, 720.0);
+    let snap = |state: UpdateState| {
+        let mut snap = Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.update.state = state;
+        snap
+    };
+    let version = || "0.3.19".to_string();
+    let ready = |blocked| UpdateState::Ready { version: version(), notes: String::new(), older: false, blocked };
+    let mut waiting = snap(ready(false));
+    waiting.capture.state = CaptureState::Recording;
+    waiting.update.restart_when_idle = true;
+    let mut failed = snap(UpdateState::Failed { message: String::new() });
+    failed.update.download_failed = Some(version());
+    let states = [
+        ("ready", snap(ready(false)), false),
+        ("asked", snap(ready(false)), true),
+        ("downloading", snap(UpdateState::Downloading { version: version(), fraction: 0.45 }), false),
+        ("waiting", waiting, false),
+        ("restarting", snap(UpdateState::Restarting { version: version(), notes: String::new(), older: false }), false),
+        ("blocked", snap(ready(true)), false),
+        ("failed", failed, false),
+    ];
+    let facts = |snap: &Snapshot, armed: bool, pointed: bool, desktop: bool, orbit: OrbitSettings| {
+        let recording = snap.capture.state == CaptureState::Recording;
+        let mut facts = Facts {
+            recent: recent(),
+            n4n0: true,
+            can_states: true,
+            desktop,
+            vr_close: !desktop,
+            recording,
+            recording_seconds: recording.then_some(83),
+            capture_busy: recording,
+            music: Some(("Morning Tide".into(), true)),
+            update: in_the_menus(snap, None, armed),
+            pointed: pointed.then_some(panels::Action::Update),
+            orbit,
+            ..Default::default()
+        };
+        facts.corner.armed = armed.then_some(panels::Action::Update);
+        facts
+    };
+    let hover = |facts: &Facts, zone: Zone, size: egui::Vec2| facts.pointed.and_then(|a| panels::items(zone, size, facts).iter().position(|i| i.action == a));
+    let headset = |name: &str, hand: usize, facts: &Facts| {
+        let facts = Facts { wing_on_the_left: hand == 1, ..facts.clone() };
+        vr_wing_flat_on(hand, name, out, &facts, |zone, size| hover(&facts, zone, size))
+    };
+    let screen = |name: &str, facts: &Facts| -> anyhow::Result<()> {
+        let (w, h) = (hd.x as u32, hd.y as u32);
+        let mut ground = Canvas::new(w, h);
+        stand_in_menu(Around::QuickMenu, hd, &mut ground);
+        let mut image = ground.pixels().to_vec();
+        let mut places = zones::layout_as(Around::QuickMenu, hd, facts.orbit.layout == OrbitLayout::Strip);
+        places.retain(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts));
+        panels::over_the_update(&mut places, facts);
+        for placed in places {
+            let (pixels, px) = picture(&placed, facts, hover(facts, placed.zone, placed.logical()), None);
+            blit(&mut image, w, &pixels, px, placed.rect.min);
+        }
+        let path = out.join(format!("{name}.png"));
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+    let plain = OrbitSettings::default();
+    for language in [orbiters_i18n::Language::En, orbiters_i18n::Language::Fr, orbiters_i18n::Language::De] {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let tag = language.tag();
+            for (state, snap, armed) in &states {
+                headset(&format!("b1264-update-vr-{state}-{tag}"), 0, &facts(snap, *armed, true, false, plain))?;
+                screen(&format!("b1264-update-desk-{state}-{tag}"), &facts(snap, *armed, true, true, plain))?;
+            }
+            let calm = facts(&states[0].1, false, false, false, plain);
+            headset(&format!("b1264-update-vr-calm-{tag}"), 0, &calm)?;
+            headset(&format!("b1264-update-vr-right-{tag}"), 1, &calm)?;
+            screen(&format!("b1264-update-desk-calm-{tag}"), &facts(&states[0].1, false, false, true, plain))?;
+            Ok(())
+        })?;
+    }
+    let retro = OrbitSettings { theme: MenuLook::Retro, ..plain };
+    panels::set_style(&retro);
+    headset("b1264-update-vr-retro", 0, &facts(&states[0].1, false, true, false, retro))?;
+    screen("b1264-update-desk-retro", &facts(&states[1].1, true, true, true, retro))?;
+    panels::set_style(&plain);
+    let strip = OrbitSettings { layout: OrbitLayout::Strip, ..plain };
+    screen("b1264-update-desk-strip", &Facts { strip_caption: true, ..facts(&states[0].1, false, true, true, strip) })?;
+    Ok(())
+}

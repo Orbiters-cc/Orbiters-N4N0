@@ -1,6 +1,10 @@
 {
-  "Mirror": "镜子",
   "Calibrate trackers": "校准追踪器",
   "Find a video and copy its link": "查找视频并复制链接",
-  "Stand straight, line up with your avatar, then pull both triggers.": "站直，与你的虚拟形象对齐，然后同时扣下两个扳机。"
+  "Mirror": "镜子",
+  "Stand straight, line up with your avatar, then pull both triggers.": "站直，与你的虚拟形象对齐，然后同时扣下两个扳机。",
+  "Update blocked": "更新被阻止",
+  "Update now?": "现在更新？",
+  "Version {version} could not be downloaded: Settings, About in the window looks again": "版本 {version} 下载失败：窗口中的设置 › 关于可重新检查",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "版本 {version}：N4N0 会关闭，几秒后回到这里"
 }

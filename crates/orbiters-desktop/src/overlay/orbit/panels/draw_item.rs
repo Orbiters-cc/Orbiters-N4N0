@@ -1403,6 +1403,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::QuitConfirm => quit_expand::draw_confirm(p, rect, facts, hovered, pressed),
         Look::QuitCancel => quit_expand::draw_cancel(p, rect, hovered, pressed),
         Look::QuitStage(stage) => quit_expand::draw_stage(p, rect, stage, facts, hovered, pressed),
+        Look::Update => draw_update(p, rect, facts, hovered, pressed),
         Look::QuitPill => {
             let armed = facts.corner.armed == Some(Action::QuitAll);
             let radius = look::radius(rect.height() / 2.0);
@@ -1654,8 +1655,6 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 (false, false) => tr("Hide tiles"),
                 (_, true) => tr("Show Orbiters"),
             };
-            let font = look::font(13.0, weight::SEMIBOLD);
-            let wide = p.layout_no_wrap(words.to_string(), font.clone(), look::label()).size().x;
             // The wing's whole name pill: its mark at its start, what it does in the rest.
             let mut rect = rect;
             if zone == Zone::WingName && rect.width() > HIDE_TILES + 1.0 {
@@ -1663,6 +1662,8 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 p.line_segment([pos2(rect.left() + 36.0, rect.top() + 8.0), pos2(rect.left() + 36.0, rect.bottom() - 8.0)], Stroke::new(1.0, Color32::from_white_alpha(40)));
                 rect.min.x += 36.0;
             }
+            let (words, font) = super::fitted(p, words, 13.0, weight::SEMIBOLD, rect.width() - 22.0 - 16.0, 9.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x;
             let left = rect.center().x - (wide + 22.0) / 2.0;
             widgets::icon(p, pos2(left + 8.0, rect.center().y), if facts.hidden { icons::EYE } else { icons::EYE_SLASH }, 16.0, look::label());
             p.text(pos2(left + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());

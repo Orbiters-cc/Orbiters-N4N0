@@ -1,6 +1,11 @@
 {
-  "Mirror": "Miroir",
   "Calibrate trackers": "Calibrer les trackers",
   "Find a video and copy its link": "Trouve une vidéo et copie son lien",
-  "Stand straight, line up with your avatar, then pull both triggers.": "Tiens-toi droit, aligne-toi sur ton avatar, puis appuie sur les deux gâchettes."
+  "Mirror": "Miroir",
+  "Stand straight, line up with your avatar, then pull both triggers.": "Tiens-toi droit, aligne-toi sur ton avatar, puis appuie sur les deux gâchettes.",
+  "Update blocked": "MAJ bloquée",
+  "Update now?": "Mettre à jour ?",
+  "Version {version} could not be downloaded: Settings, About in the window looks again": "La version {version} n’a pas été téléchargée : Paramètres, À propos dans la fenêtre relance la recherche",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "Version {version} : N4N0 se ferme et revient ici en quelques secondes",
+  "update button\u0004Update failed": "MAJ échouée"
 }

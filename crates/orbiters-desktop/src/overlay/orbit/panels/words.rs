@@ -87,6 +87,10 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
         }
         rect.max.y -= BETA_ROW;
     }
+    // The update button between them, on a screen in the name's own row.
+    if zone == Zone::QmCaption && !facts.strip_caption && update_shown(facts) {
+        rect.max.y -= update_row(facts);
+    }
     // Under the camera's tiles: its own words ([`camera_words`]), on the tiles' side.
     if zone == Zone::CameraCaption {
         if let Some((first, second)) = camera_words(facts) {
@@ -111,7 +115,9 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
     let words = if on_the_wheel { words.or_else(|| Some(("Orbiters".to_string(), String::new()))) } else { words };
     // On a screen nothing else says whose the wing is while nothing is pointed at: its name and the chip alone.
     if words.is_none() && zone == Zone::QmCaption && facts.desktop && !facts.vr_close && !facts.strip_caption && !facts.hidden {
-        draw_wing_name(p, rect);
+        if !update_shown(facts) {
+            draw_wing_name(p, rect);
+        }
         return;
     }
     let Some((first, second)) = words else { return };
@@ -122,11 +128,15 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
         return;
     }
     if on_the_wing {
-        draw_words_left(p, rect, &first, &second, facts.desktop && !facts.vr_close);
+        draw_words_left(p, rect, &first, &second, facts.desktop && !facts.vr_close, if pointed == Some(Action::Update) { UPDATE_ROWS } else { 3 });
         return;
     }
     // Under the strip of a narrow window, one line: two were squeezed against the window's foot (round 13's judges).
     if zone == Zone::QmCaption && facts.strip_caption && !second.is_empty() {
+        if pointed == Some(Action::Update) {
+            draw_update_words(p, rect, &first, &second);
+            return;
+        }
         draw_words_marked(p, rect, &format!("{first}: {second}"), "", false);
         return;
     }
@@ -254,9 +264,9 @@ pub const WING_WORDS_HIGH: f32 = 142.0;
 /// The name's row over a named caption (mark, "Orbiters", the beta's chip and the line under them).
 pub(super) const WING_NAME_ROW: f32 = 26.0;
 
-/// The wing's caption laid out `room` wide: what it is (up to two lines), what it says (up to three) and the card's height. Where the card would be higher than
+/// The wing's caption laid out `room` wide: what it is (up to two lines), what it says (up to `rows`) and the card's height. Where the card would be higher than
 /// `high` (a panel smaller than its zone), what it says gives up lines first, then what it is: the card stays whole, its rounded top and padding inside its panel.
-pub(super) fn words_left_layout(p: &Painter, room: f32, high: f32, first: &str, second: &str, named: bool) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>, f32) {
+pub fn words_left_layout(p: &Painter, room: f32, high: f32, first: &str, second: &str, named: bool, rows: usize) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>, f32) {
     let lines = |words: &str, font: FontId, ink: Color32, rows: usize| {
         let mut job = egui::text::LayoutJob::simple(words.to_string(), font, ink, room);
         job.wrap.max_rows = rows;
@@ -264,7 +274,7 @@ pub(super) fn words_left_layout(p: &Painter, room: f32, high: f32, first: &str, 
         p.layout_job(job)
     };
     let head = if named { WING_NAME_ROW } else { 0.0 };
-    let (mut big_rows, mut small_rows) = (2, 3);
+    let (mut big_rows, mut small_rows) = (2, rows);
     loop {
         // At 13 px and more on a 1280 x 720 screen (round 15's judges found it smaller).
         let (big, small) = (lines(first, look::font(15.0, weight::BOLD), look::label(), big_rows), lines(second, look::font(13.5, weight::MEDIUM), look::muted(), small_rows));
@@ -282,8 +292,8 @@ pub(super) fn words_left_layout(p: &Painter, room: f32, high: f32, first: &str, 
 
 /// Its words on the wing: as wide as the wing is, right over its name, as high as they take.
 /// `named`: the wing's own name over what it says, in one box (on a screen, where no pill of its own is under it).
-pub(super) fn draw_words_left(p: &Painter, rect: Rect, first: &str, second: &str, named: bool) {
-    let (big, small, high) = words_left_layout(p, rect.width() - 20.0, rect.height(), first, second, named);
+pub(super) fn draw_words_left(p: &Painter, rect: Rect, first: &str, second: &str, named: bool, rows: usize) {
+    let (big, small, high) = words_left_layout(p, rect.width() - 20.0, rect.height(), first, second, named, rows);
     let head = if named { WING_NAME_ROW } else { 0.0 };
     let pill = Rect::from_min_max(pos2(rect.left(), rect.bottom() - high), rect.max);
     p.tile_filled(pill, look::radius(12.0), look::panel());
@@ -310,6 +320,98 @@ pub(super) fn draw_wing_name(p: &Painter, rect: Rect) {
     widgets::icon(p, pos2(pill.left() + 18.0, pill.center().y), icons::N4N0_MARK, 16.0, look::label());
     let name = p.text(pos2(pill.left() + 32.0, pill.center().y), Align2::LEFT_CENTER, "Orbiters", font, look::label());
     beta_chip(p, pos2(name.right() + 8.0, pill.center().y), BETA_SIZE);
+}
+
+/// The update button ([`crate::update_offer`]), as the window's beside its name: green and filled once it can be pressed, a tint of it with
+/// its ring while it downloads and with its icon while it waits or restarts; a warning in the warning's tone. Nothing of it moves by itself.
+pub(super) fn draw_update(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool) {
+    use crate::update_offer::Kind;
+    let Some(offer) = facts.update.as_ref() else { return };
+    let live = offer.kind == Kind::Ready;
+    let warns = offer.warns() || offer.kind == Kind::SetupBlocked;
+    let (tone, on_tone) = if warns { (theme::WARN, theme::ink_950()) } else if look::retro() { (look::accent(), look::on_accent()) } else { (theme::accent(), theme::on_accent()) };
+    // In the strip's first column, under N4N0's mark.
+    let narrow = rect.width() < 60.0;
+    let pill = if narrow { Rect::from_center_size(pos2(rect.center().x + 1.0, rect.bottom() - 9.0), vec2(34.0, 19.0)) } else { update_pill(rect, facts) };
+    let armed = facts.corner.armed == Some(Action::Update);
+    let fill = if live {
+        theme::mix(tone, if pressed { Color32::BLACK } else { Color32::WHITE }, if pressed { 0.15 } else if hovered { 0.18 } else { 0.0 })
+    } else {
+        theme::mix(look::opaque(), tone, if hovered { 0.22 } else { 0.14 })
+    };
+    let radius = look::radius(pill.height() / 2.0);
+    p.tile_filled(pill, radius, fill);
+    if warns || armed {
+        p.tile_stroke(pill.shrink(0.75), radius, Stroke::new(1.5, if armed { look::label() } else { theme::mix(look::opaque(), tone, 0.75) }), egui::StrokeKind::Inside);
+    }
+    let ink = if live { on_tone } else { tone };
+    let icon = |at: Pos2, size: f32| match offer.kind {
+        Kind::Downloading => {
+            orbiters_ui::paint::ring(p, at, size * 0.42, 2.0, theme::mix(look::opaque(), tone, 0.4));
+            orbiters_ui::paint::arc(p, at, size * 0.42, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * offer.fraction.unwrap_or(0.0), 2.0, tone);
+        }
+        Kind::Restarting => widgets::icon(p, at, icons::CIRCLE_NOTCH, size, ink),
+        Kind::Waiting => widgets::icon(p, at, icons::CLOCK, size, ink),
+        Kind::Ready => widgets::icon(p, at, icons::DOWNLOAD_SIMPLE, size, ink),
+        Kind::SetupBlocked | Kind::PartBlocked | Kind::DownloadFailed => widgets::icon(p, at, icons::WARNING, size, ink),
+    };
+    if narrow {
+        icon(pill.center(), 14.0);
+        return;
+    }
+    // Its icon and its word together in the middle; a word too long for the row beside its icon gives up a little size first.
+    let (words, font) = update_words(p, pill, offer);
+    const LEAD: f32 = UPDATE_LEAD;
+    let said = p.layout_no_wrap(words, font, ink);
+    let left = pill.center().x - (LEAD + said.size().x) / 2.0;
+    icon(pos2(left + 8.0, pill.center().y), 16.0);
+    p.galley(pos2(left + LEAD, pill.center().y - said.size().y / 2.0), said, ink);
+}
+
+/// How many lines the button's words may take on the wing ([`super::UPDATE_WORDS_MORE`]).
+pub const UPDATE_ROWS: usize = 7;
+
+/// The strip's words for the button, on as many lines as their place holds: what a press does is said whole.
+fn draw_update_words(p: &Painter, rect: Rect, first: &str, second: &str) {
+    let said = update_words_in_strip(p, rect.size(), first, second);
+    let pill = Rect::from_center_size(rect.center(), said.size() + vec2(24.0, 8.0));
+    p.tile_filled(pill, look::radius(12.0), look::panel());
+    p.galley(pill.min + vec2(12.0, 4.0), said, look::label());
+}
+
+pub fn update_words_in_strip(p: &Painter, size: Vec2, first: &str, second: &str) -> std::sync::Arc<egui::Galley> {
+    let between = if first.ends_with(['?', '？']) { " " } else { ": " };
+    let mut at = 13.0;
+    loop {
+        let font = look::font(at, weight::SEMIBOLD);
+        let row = p.layout_no_wrap("N".into(), font.clone(), look::label()).size().y; // i18n: not shown (a line's height)
+        let mut job = egui::text::LayoutJob::simple(format!("{first}{between}{second}"), font, look::label(), size.x - 24.0);
+        job.wrap.max_rows = (((size.y - 8.0) / row).floor() as usize).max(1);
+        job.wrap.overflow_character = Some('\u{2026}');
+        let said = p.layout_job(job);
+        if !said.elided || at <= 10.0 {
+            return said;
+        }
+        at -= 0.5;
+    }
+}
+
+/// From the start of the button's icon to its word.
+const UPDATE_LEAD: f32 = 21.0;
+
+/// The button itself on its row.
+pub fn update_pill(row: Rect, facts: &Facts) -> Rect {
+    // (A hair inside its part: its rounded edge is soft, and would be cut at the part's own.)
+    Rect::from_min_max(pos2(row.left() + if on_a_screen(facts) { UPDATE_MARK } else { 0.0 }, row.top()), row.max).shrink(1.0)
+}
+
+fn update_words(p: &Painter, pill: Rect, offer: &crate::update_offer::Offer) -> (String, FontId) {
+    fitted(p, offer.label, 14.0, weight::SEMIBOLD, pill.width() - UPDATE_LEAD - 18.0, 9.0)
+}
+
+#[cfg(test)]
+pub fn update_words_cut(p: &Painter, pill: Rect, offer: &crate::update_offer::Offer) -> bool {
+    update_words(p, pill, offer).0 != offer.label
 }
 
 /// The same, with what plays's picture at its start.

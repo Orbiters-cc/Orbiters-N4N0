@@ -41,6 +41,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
         // In a headset, on Windows (batch 1214): what Quit everything closes is SteamVR's and VRChat's there.
         Zone::QmQuit => quit_shown(facts),
+        Zone::QmUpdate => update_shown(facts),
         // Where Stop is: never while a recording runs (the capture being made is not one to share yet).
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
         Zone::CameraAct => line_up_shown(facts),
@@ -502,6 +503,8 @@ pub enum Look {
     PlayingChip,
     /// All tools' corner: VRChat's servers, Orbiters' memory, Quit everything.
     QuitPill,
+    /// The update button; its icon alone in the strip's first column.
+    Update,
     /// Quit everything pressed once ([`quit_expand`]): its confirm, on the round button's spot, Cancel, and each stage of what closes.
     QuitConfirm,
     QuitCancel,
@@ -620,6 +623,9 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::QmQuit if quit_shown(facts) && quit_expand::expanded(facts) && quit_expand::is_grown(size) => quit_expand::items(w, h, facts),
         Zone::QmQuit if quit_shown(facts) => vec![Item { action: Action::QuitAll, rect: whole, look: Look::QuitPill }],
         Zone::QmQuit => Vec::new(),
+        // On a screen N4N0's mark keeps its place at the start of the row, and presses it too.
+        Zone::QmUpdate if update_shown(facts) => vec![Item { action: Action::Update, rect: whole, look: Look::Update }],
+        Zone::QmUpdate => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
         Zone::WheelVeil => vec![Item { action: Action::Idle, rect: whole, look: Look::Blank }],
         Zone::WheelMenu | Zone::QmBefore => before_draw::items(zone, w, h, facts),
@@ -705,6 +711,42 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
 /// Whether Quit everything shows over the wing's caption ([`Zone::QmQuit`]): in a headset on Windows, the tiles not hidden.
 pub fn quit_shown(facts: &Facts) -> bool {
     !facts.desktop && cfg!(windows) && !facts.hidden
+}
+
+/// The wing's name and what is said over it are a screen's ([`draw_caption`]), not a headset's.
+pub(super) fn on_a_screen(facts: &Facts) -> bool {
+    facts.desktop && !facts.vr_close
+}
+
+/// Whether the update button shows over the wing ([`Zone::QmUpdate`]): while there is an update to tell of, the tiles not hidden, and Quit
+/// everything's grown card not lying there.
+pub fn update_shown(facts: &Facts) -> bool {
+    facts.update.is_some() && !facts.hidden && !(quit_shown(facts) && quit_expand::expanded(facts))
+}
+
+/// N4N0's mark beside the update button on a screen: where the button starts.
+pub(super) const UPDATE_MARK: f32 = 38.0;
+
+/// How much higher than any other's the button's own words may be: what happens to N4N0 is said whole, in every language and look.
+const UPDATE_WORDS_MORE: f32 = 74.0;
+
+/// How much of the wing's caption the update button's row takes at its foot, in the menu's units.
+pub fn update_row(facts: &Facts) -> f32 {
+    use crate::overlay::orbit::zones::{QM_QUIT, QM_UPDATE, QM_UPDATE_GAP};
+    // In a headset it stands clear of Quit everything, which is a little taller than the beta's row.
+    QM_UPDATE + QM_UPDATE_GAP + if on_a_screen(facts) { 0.0 } else { QM_UPDATE_GAP + (QM_QUIT - BETA_ROW) / 2.0 }
+}
+
+/// With the update button among the Quick Menu's `places`, the wing's caption has its row under its words: as much higher, its foot where
+/// it was. On a screen never past the window's top (its words then give up lines, [`words_left_layout`]).
+pub fn over_the_update(places: &mut [zones::Placed], facts: &Facts) {
+    if !places.iter().any(|p| p.zone == Zone::QmUpdate) {
+        return;
+    }
+    for p in places.iter_mut().filter(|p| p.zone == Zone::QmCaption) {
+        let top = p.rect.top() - (update_row(facts) + UPDATE_WORDS_MORE) * p.unit;
+        p.rect.min.y = if on_a_screen(facts) { top.max(p.rect.top().min(0.0)) } else { top };
+    }
 }
 
 /// All tools' corner pills, laid from the head's end leftwards: Orbiters' memory last, VRChat's servers before it.
@@ -1247,6 +1289,10 @@ pub(super) fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     ];
     if facts.music.is_some() {
         items.push(Item { action: Action::PlayPause, rect: r(at(6.0).left(), PAD, width * 1.7, h - PAD * 2.0), look: Look::PlayingSmall });
+    }
+    // Under the mark, where the beta's chip is; the mark presses it too.
+    if facts.update.is_some() {
+        items.push(Item { action: Action::Update, rect: r(2.0, PAD, MARK - 2.0, h - PAD * 2.0), look: Look::Update });
     }
     if hide {
         items.push(Item { action: Action::Hide, rect: r(w - PAD - HIDE_TILES, PAD, HIDE_TILES, h - PAD * 2.0), look: Look::HideWord });

@@ -2716,6 +2716,8 @@ fn the_quick_menu_and_the_camera_together_fit_in_steamvr_s_slots() {
     up.extend(camera.iter().chain(&hand).copied());
     up.sort_by_key(|z| format!("{z:?}"));
     up.dedup();
+    // Never up with Stop, whose place it takes ([`panels::needed`]).
+    up.retain(|zone| *zone != Zone::QmShare);
     // Every part a slot at most (the cluster takes one per button); a third of SteamVR's slots at most, so the 3D view, VRChat's and
     // other programs' overlays keep room.
     assert!(up.len() <= 48, "{} parts: {up:?}", up.len());
@@ -3307,10 +3309,27 @@ fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(orbit.panels.sheet_open(), matches!(open, Open::QuickMenu(_)), "All tools is there with the Quick Menu");
+        // The mirror is asked for once, and the menu it was asked from stays.
+        orbit.panels.before_picked.push(Pick::Mirror);
+        assert_eq!(turn(&mut orbit, snap, Some(worn), in_game).asks, [Ask::Mirror(true)]);
+        assert_eq!(turn(&mut orbit, snap, Some(Worn { mirror: true, ..worn }), in_game).asks, []);
+        assert!(orbit.buttons.open() == open && up().iter().any(|k| k.contains(&format!("{part:?}"))), "{open:?} went with the mirror");
         // The trackers are lined up as they arrive: the buttons are the person's again.
         orbit.panels.before_picked.push(Pick::Calibrate);
         assert_eq!(turn(&mut orbit, snap, Some(worn), in_game).asks, [Ask::Calibrate, Ask::Mirror(true)]);
         assert!(orbit.takes_triggers() && orbit.buttons.open() == Open::Closed, "nothing stands before the avatar");
+        // And nothing of the menus stays before it while the trackers are lined up, a foot is not under the wheel.
+        let lining = Worn { calibrating: true, mirror: true, ..worn };
+        let until = Instant::now() + Duration::from_secs(3);
+        while !up().is_empty() {
+            assert!(Instant::now() < until, "{open:?}: left while lining up: {:?}", up());
+            assert_eq!(turn(&mut orbit, snap, Some(lining), in_game).asks, []);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..40 {
+            assert_eq!(turn(&mut orbit, snap, Some(lining), in_game).asks, []);
+            assert!(up().is_empty() && !orbit.panels.sheet_open(), "{open:?}: back while lining up: {:?}", up());
+        }
         assert_eq!(turn(&mut orbit, &arrived, None, true).asks, [Ask::Leave, Ask::Mirror(false)]);
         assert!(!orbit.takes_triggers() && orbit.block.blocked() == [false; 2]);
         let until = Instant::now() + Duration::from_secs(3);

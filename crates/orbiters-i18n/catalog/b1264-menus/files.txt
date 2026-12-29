@@ -1,3 +1,5 @@
 # Batch 1264, part C: our own wheel and Quick Menu while the avatar is worn before VRChat has an instance, and lining the trackers up.
 crates/orbiters-desktop/src/overlay/orbit/before.rs
 crates/orbiters-desktop/src/overlay/orbit/panels/before_draw.rs
+# The update button of the window and of the Quick Menu.
+crates/orbiters-desktop/src/update_offer.rs

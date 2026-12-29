@@ -389,6 +389,10 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::FreeSpaceMovePick(_)
         | Action::FreeSpaceMoveGo => return free_space_sheet::caption(action, facts),
         Action::QuitCancel => return None,
+        Action::Update => {
+            let offer = facts.update.as_ref()?;
+            (offer.label.into(), offer.tip.clone())
+        }
         Action::QuitStage(stage) => quit_expand::stage_caption(stage, facts),
         Action::QuitAll if quit_expand::expanded(facts) && facts.corner.quit_selection.any() => {
             (tr_ctx("tile", "Press again").into(), quit_expand::armed_line(facts))

@@ -1,6 +1,11 @@
 {
-  "Mirror": "Espejo",
   "Calibrate trackers": "Calibrar trackers",
   "Find a video and copy its link": "Busca un vídeo y copia su enlace",
-  "Stand straight, line up with your avatar, then pull both triggers.": "Ponte recto, alinéate con tu avatar y aprieta los dos gatillos."
+  "Mirror": "Espejo",
+  "Stand straight, line up with your avatar, then pull both triggers.": "Ponte recto, alinéate con tu avatar y aprieta los dos gatillos.",
+  "Update blocked": "Bloqueada",
+  "Update now?": "¿Actualizar ya?",
+  "Version {version} could not be downloaded: Settings, About in the window looks again": "No se pudo descargar la versión {version}: Configuración, Acerca de en la ventana busca de nuevo",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "Versión {version}: N4N0 se cierra y vuelve aquí en unos segundos",
+  "update button\u0004Update failed": "No descargada"
 }

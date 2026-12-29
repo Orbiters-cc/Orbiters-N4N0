@@ -93,7 +93,9 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1252: the avatar worn, standing on Home: which one, its reading, and its picture in the window.
         "home_character",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).
-        "update_pending"]),
+        "update_pending",
+        // Batch 1264: what the update button says, for the window's and the Quick Menu's.
+        "update_offer"]),
     ("overlay", &["calcheck", "coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.

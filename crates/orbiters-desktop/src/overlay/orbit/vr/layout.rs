@@ -261,7 +261,7 @@ pub fn lies_now(at_rest: Placed, appear: &crate::overlay::orbit::Appear, outward
 
 /// [`clear_of_sheet`] with the page at its size chosen: a larger page pushes the side tiles out as far as it grows, so they stay beside it.
 pub fn clear_of_sheet_at(mut placed: Placed, sheet_up: bool, page: f32) -> Placed {
-    if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare | Zone::QmQuit) {
+    if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare | Zone::QmQuit | Zone::QmUpdate) {
         let side = if placed.rect.center().x < 0.0 { -1.0 } else { 1.0 };
         let grown = if sheet_up { (page - 1.0).max(0.0) * 352.0 * VR_SHEET_SCALE } else { 0.0 };
         placed.rect = placed.rect.translate(egui::vec2(side * (if sheet_up { WING_OFF_A_SHEET } else { WING_OFF_ITS_PANEL } + grown), 0.0));
@@ -435,6 +435,11 @@ pub fn quick_menu_places(hand: usize) -> Vec<Placed> {
             if *zone == Zone::QmQuit {
                 placed.rect = placed.rect.translate(egui::vec2(0.0, -zones::QM_CAPTION_OVER_THE_NAME));
             }
+            // The update button over that row, clear of Quit everything, a little taller than it.
+            if *zone == Zone::QmUpdate {
+                let row = zones::in_units(Zone::QmQuit).rect.top();
+                placed.rect = placed.rect.translate(egui::vec2(0.0, row - zones::QM_CAPTION_OVER_THE_NAME - zones::QM_UPDATE_GAP - placed.rect.bottom()));
+            }
             if hand == 1 {
                 let rect = placed.rect;
                 // The wing as a whole, its tiles in the same order; the caption over it, and Quit everything at its outer end.
@@ -531,7 +536,7 @@ impl Plane {
         let (x, y) = (c.x - way.x * back, c.y - way.y * back);
         // The wing turns towards who looks about its inner edge, as VRChat's own side panels do (round 10's judges: flat beside an angled My Profile, it read as
         // pasted in front rather than a neighbour).
-        if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare | Zone::QmQuit) {
+        if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare | Zone::QmQuit | Zone::QmUpdate) {
             let side = if x < 0.0 { -1.0 } else { 1.0 };
             let hinge = side * WING_HINGE;
             let out = x - hinge;

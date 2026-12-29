@@ -1,6 +1,11 @@
 {
-  "Mirror": "Lustro",
   "Calibrate trackers": "Skalibruj trackery",
   "Find a video and copy its link": "Znajdź film i skopiuj link",
-  "Stand straight, line up with your avatar, then pull both triggers.": "Stań prosto, ustaw się równo z awatarem i naciśnij oba spusty."
+  "Mirror": "Lustro",
+  "Stand straight, line up with your avatar, then pull both triggers.": "Stań prosto, ustaw się równo z awatarem i naciśnij oba spusty.",
+  "Update blocked": "Zablokowana",
+  "Update now?": "Aktualizować?",
+  "Version {version} could not be downloaded: Settings, About in the window looks again": "Nie udało się pobrać wersji {version}: Ustawienia, „O programie” w oknie szuka ponownie",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "Wersja {version}: N4N0 zamknie się i wróci tu za kilka sekund",
+  "update button\u0004Update failed": "Nie pobrano"
 }

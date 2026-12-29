@@ -1,6 +1,12 @@
 {
-  "Mirror": "Spiegel",
   "Calibrate trackers": "Tracker kalibrieren",
   "Find a video and copy its link": "Finde ein Video und kopier seinen Link",
-  "Stand straight, line up with your avatar, then pull both triggers.": "Stell dich gerade hin, deckungsgleich mit deinem Avatar, und drück dann beide Trigger."
+  "Mirror": "Spiegel",
+  "Stand straight, line up with your avatar, then pull both triggers.": "Stell dich gerade hin, deckungsgleich mit deinem Avatar, und drück dann beide Trigger.",
+  "Update blocked": "Update blockiert",
+  "Update now?": "Jetzt updaten?",
+  "Version {version} could not be downloaded: Settings, About in the window looks again": "Version {version} konnte nicht heruntergeladen werden: Einstellungen, Info im Fenster sucht erneut",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "Version {version}: N4N0 schließt sich und ist in ein paar Sekunden wieder hier",
+  "update button\u0004Update failed": "Update-Fehler",
+  "update button\u0004Updating…": "Update läuft…"
 }

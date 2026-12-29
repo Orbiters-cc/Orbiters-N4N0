@@ -1,6 +1,11 @@
 {
-  "Mirror": "Зеркало",
   "Calibrate trackers": "Калибровка трекеров",
   "Find a video and copy its link": "Найди видео и скопируй ссылку",
-  "Stand straight, line up with your avatar, then pull both triggers.": "Встань прямо, совместись с аватаром и нажми оба курка."
+  "Mirror": "Зеркало",
+  "Stand straight, line up with your avatar, then pull both triggers.": "Встань прямо, совместись с аватаром и нажми оба курка.",
+  "Update blocked": "Заблокировано",
+  "Update now?": "Обновить?",
+  "Version {version} could not be downloaded: Settings, About in the window looks again": "Не удалось скачать версию {version}: Настройки, Информация в окне ищет снова",
+  "Version {version}: N4N0 closes and is back here in a few seconds": "Версия {version}: N4N0 закроется и вернётся сюда через несколько секунд",
+  "update button\u0004Update failed": "Не скачано"
 }

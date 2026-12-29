@@ -93,7 +93,7 @@ impl Dissolve {
         const MIDDLE: Vec3 = Vec3::new(0., 0.8, 0.);
         let (from, turn) = (Vec3::new(self.at[0], self.at[1], self.at[2]), self.at[3]);
         let measure = match (self.mode, self.line) {
-            (1, _) => self.map.as_ref().map_or(1., |m| pics.at(m, uv)[0]),
+            (1, _) => self.map.as_ref().map_or(1., |m| pics.one(m, uv, 0)),
             (2, true) => (uv.x - 0.5) * turn.cos() - (uv.y - 0.5) * turn.sin() + 0.5,
             (2, false) => uv.distance(from.truncate()),
             (_, true) => MIDDLE.dot(from.normalize_or_zero()),
@@ -241,7 +241,7 @@ struct Holes {
 
 impl Holes {
     fn at(&self, pics: &Pictures, uv: Vec2, alpha: f32) -> f32 {
-        let v = (pics.at(&self.map, uv)[0] * self.scale + self.add).clamp(0., 1.);
+        let v = (pics.one(&self.map, uv, 0) * self.scale + self.add).clamp(0., 1.);
         let v = if self.invert { 1. - v } else { v };
         (match self.how {
             1 => v,
@@ -838,7 +838,7 @@ impl Mask {
         if self.dissolve.as_ref().is_some_and(|d| !d.there(pics, uv)) {
             return 0.;
         }
-        let of = |m: &Map, channel: usize| pics.at(m, uv)[channel.min(3)];
+        let of = |m: &Map, channel: usize| pics.one(m, uv, channel.min(3));
         let v = self.map.as_ref().map_or(1., |m| of(m, self.channel));
         let v = (if self.invert { 1. - v } else { v } + self.plus).clamp(0., 1.);
         let Some((m, channel, how)) = &self.more else { return v };
@@ -859,19 +859,47 @@ impl Mask {
 
 /// One material's pictures, decoded.
 #[derive(Default)]
-pub(super) struct Pictures(Vec<(u128, u32, Decoded)>);
+pub(super) struct Pictures<'a>(Vec<(u128, u32, &'a Decoded)>);
 pub(super) struct Decoded {
     image: image::RgbaImage,
-    /// Unity reads its colours as sRGB.
-    srgb: bool,
+    /// What a byte of its colours is: linear, whether Unity reads them as sRGB or not.
+    colors: &'static [f32; 256],
     /// Linear, of all of it, and of the disc in its middle.
     mean: [[f32; 4]; 2],
 }
 
-fn to_linear(v: u8) -> f32 {
-    static TABLE: OnceLock<[f32; 256]> = OnceLock::new();
-    TABLE.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.)))[v as usize]
+/// Of a byte that is sRGB, and of one that is not.
+fn linear(srgb: bool) -> &'static [f32; 256] {
+    static TABLES: OnceLock<[[f32; 256]; 2]> = OnceLock::new();
+    &TABLES.get_or_init(|| [std::array::from_fn(|i| i as f32 / 255.), std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.))])[usize::from(srgb)]
 }
+
+/// `f32::round` and `f32::floor` as they are, without a call of the system's library for each: they are asked of every pixel.
+#[inline(always)]
+fn round(v: f32) -> f32 {
+    // From there on there is nothing behind the point.
+    if v.abs() < 8388608. {
+        let whole = v as i32 as f32;
+        if (v - whole).abs() >= 0.5 { whole + 1f32.copysign(v) } else { whole }
+    } else {
+        v
+    }
+}
+#[inline(always)]
+fn floor(v: f32) -> f32 {
+    if v.abs() < 8388608. {
+        let whole = v as i32 as f32;
+        if whole > v { whole - 1. } else { whole }
+    } else {
+        v
+    }
+}
+/// `x.rem_euclid(n)`: most of them are inside already.
+#[inline(always)]
+fn inside(x: i32, n: i32) -> u32 {
+    if x >= 0 && x < n { x as u32 } else { x.rem_euclid(n) as u32 }
+}
+
 pub(super) fn to_srgb(v: f32) -> u8 {
     // Fine enough that no 8 bit value is missed at the dark end, where the curve is steepest.
     static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
@@ -879,7 +907,7 @@ pub(super) fn to_srgb(v: f32) -> u8 {
         let curve = |v: f32| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
         (0..=16384).map(|i| (curve(i as f32 / 16384.) * 255.).round() as u8).collect()
     });
-    table[(v.clamp(0., 1.) * 16384.).round() as usize]
+    table[round(v.clamp(0., 1.) * 16384.) as usize]
 }
 
 impl Decoded {
@@ -893,10 +921,10 @@ impl Decoded {
     pub(super) fn of(image: &image::RgbaImage, srgb: bool, path: &std::path::Path, side: u32) -> Self {
         let (w, h) = image.dimensions();
         let scale = side as f32 / w.max(h) as f32;
-        let image = if scale >= 1. { image.clone() } else { image::imageops::thumbnail(image, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1)) };
+        let image = if scale >= 1. { image.clone() } else { texture::thumbnail(image, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1)) };
         // Its import's own word; Unity's default is a colour picture.
         let srgb = srgb && std::fs::read_to_string(prefab::meta_path(path)).map_or(true, |t| !t.contains("sRGBTexture: 0"));
-        let mut d = Self { image, srgb, mean: [[0.; 4]; 2] };
+        let mut d = Self { image, colors: linear(srgb), mean: [[0.; 4]; 2] };
         let (w, h) = d.image.dimensions();
         let (mut sums, mut counts) = ([[0f64; 4]; 2], [0f64; 2]);
         let step = (w.max(h) / 128).max(1);
@@ -916,42 +944,61 @@ impl Decoded {
 
     fn texel(&self, x: u32, y: u32) -> [f32; 4] {
         let p = self.image.get_pixel(x, y).0;
-        let c = |v: u8| if self.srgb { to_linear(v) } else { f32::from(v) / 255. };
-        [c(p[0]), c(p[1]), c(p[2]), f32::from(p[3]) / 255.]
+        [self.colors[usize::from(p[0])], self.colors[usize::from(p[1])], self.colors[usize::from(p[2])], linear(false)[usize::from(p[3])]]
     }
 
     /// As Unity's sampler reads it: repeated, and smooth between the pixels; v goes up.
+    #[inline]
     fn sample(&self, uv: Vec2) -> [f32; 4] {
+        self.read(uv, self.mean[0], |x, y| self.texel(x, y))
+    }
+
+    /// One of the four alone.
+    #[inline]
+    fn sample_one(&self, uv: Vec2, k: usize) -> f32 {
+        let table = if k < 3 { self.colors } else { linear(false) };
+        self.read(uv, [self.mean[0][k]], |x, y| [table[usize::from(self.image.get_pixel(x, y).0[k])]])[0]
+    }
+
+    #[inline(always)]
+    fn read<const N: usize>(&self, uv: Vec2, mean: [f32; N], texel: impl Fn(u32, u32) -> [f32; N]) -> [f32; N] {
         let (w, h) = (self.image.width() as i32, self.image.height() as i32);
         let p = Vec2::new(uv.x * w as f32, (1. - uv.y) * h as f32) - 0.5;
         if !p.is_finite() {
-            return self.mean[0];
+            return mean;
         }
         // Painted as large as it is, as most are: a pixel is a pixel.
-        let near = p.round();
+        let near = Vec2::new(round(p.x), round(p.y));
         if (p - near).abs().max_element() < 0.01 {
-            return self.texel((near.x as i32).rem_euclid(w) as u32, (near.y as i32).rem_euclid(h) as u32);
+            return texel(inside(near.x as i32, w), inside(near.y as i32, h));
         }
-        let (f, i) = (p - p.floor(), p.floor());
-        let at = |x: i32, y: i32| self.texel((i.x as i32 + x).rem_euclid(w) as u32, (i.y as i32 + y).rem_euclid(h) as u32);
+        let i = Vec2::new(floor(p.x), floor(p.y));
+        let f = p - i;
+        let at = |x: i32, y: i32| texel(inside(i.x as i32 + x, w), inside(i.y as i32 + y, h));
         let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
         std::array::from_fn(|k| (a[k] * (1. - f.x) + b[k] * f.x) * (1. - f.y) + (c[k] * (1. - f.x) + d[k] * f.x) * f.y)
     }
 }
 
-impl Pictures {
-    pub(super) fn add(&mut self, guid: &str, frame: u32, d: Decoded) {
+impl<'a> Pictures<'a> {
+    pub(super) fn add(&mut self, guid: &str, frame: u32, d: &'a Decoded) {
         self.0.push((short(guid), frame, d));
     }
 
-    fn of(&self, m: &Map) -> Option<&Decoded> {
-        self.0.iter().find(|p| p.0 == m.short && p.1 == m.frame).map(|p| &p.2)
+    fn of(&self, m: &Map) -> Option<&'a Decoded> {
+        self.0.iter().find(|p| p.0 == m.short && p.1 == m.frame).map(|p| p.2)
     }
 
     /// The colour at the mesh's own UV; what cannot be read is Unity's white.
     fn at(&self, m: &Map, uv: Vec2) -> [f32; 4] {
         let Some(d) = self.of(m) else { return [1.; 4] };
         if m.mesh { d.sample(uv * Vec2::from(m.scale) + Vec2::from(m.offset)) } else { d.mean[usize::from(m.disc)] }
+    }
+
+    /// One channel of it.
+    fn one(&self, m: &Map, uv: Vec2, k: usize) -> f32 {
+        let Some(d) = self.of(m) else { return 1. };
+        if m.mesh { d.sample_one(uv * Vec2::from(m.scale) + Vec2::from(m.offset), k) } else { d.mean[usize::from(m.disc)][k] }
     }
 
     /// Each channel looked up along a gradient, by and as the values the eye knows.
@@ -1008,10 +1055,17 @@ impl Glow {
 
     /// Its light there, and how far it covers what is under it.
     fn at(&self, pics: &Pictures, uv: Vec2, base: Vec3) -> (Vec3, f32) {
+        let mask = self.mask.at(pics, uv);
+        if mask == 0. {
+            return (Vec3::ZERO, 0.);
+        }
         let c = pics.layer(&self.map, &self.place, false, uv);
+        if c[3] == 0. {
+            return (Vec3::ZERO, 0.);
+        }
         let light = Vec3::new(c[0], c[1], c[2]) * Vec3::from(self.color) * Vec3::ONE.lerp(base, self.of_base.clamp(0., 1.));
         let light = self.hue.map_or(light, |h| h.on(light));
-        let cover = self.strength * c[3] * self.mask.at(pics, uv);
+        let cover = self.strength * c[3] * mask;
         ((light * cover).max(Vec3::ZERO), cover)
     }
 }
@@ -1114,24 +1168,23 @@ impl Job {
         self.side * (1 + self.paint.maps().len() as u32)
     }
 
-    /// The base colour at the mesh's UV, linear, and how much of it is there.
-    fn base(&self, pics: &Pictures, uv: Vec2) -> (Vec3, f32) {
-        let c = self.main.as_ref().map_or([1.; 4], |m| pics.at(m, uv));
-        let base = Self::laid(&self.paint.first, pics, uv, Vec3::new(c[0], c[1], c[2]));
-        let base = Self::laid(&self.paint.base, pics, uv, base * Vec3::from_array(std::array::from_fn(|i| srgb_to_linear(self.color[i]))));
-        let alpha = self.paint.holes.as_ref().map_or(c[3], |h| h.at(pics, uv, c[3]));
-        (base.max(Vec3::ZERO), alpha)
-    }
-
     /// `base` with each of these done to it in turn.
     fn laid(steps: &[Step], pics: &Pictures, uv: Vec2, mut base: Vec3) -> Vec3 {
         for s in steps {
             match s {
                 Step::Hue { mask, hue, less } => {
                     let m = mask.at(pics, uv);
+                    if m == 0. && !*less {
+                        continue;
+                    }
                     base = if *less { Hue { by: (hue.by - (1. - m)).rem_euclid(1.), ..*hue }.on(base) } else { base.lerp(hue.on(base), m) };
                 }
-                Step::Ramp { map, strength, mask } => base = base.lerp(pics.ramp(map, base), strength * mask.at(pics, uv)),
+                Step::Ramp { map, strength, mask } => {
+                    let there = strength * mask.at(pics, uv);
+                    if there != 0. {
+                        base = base.lerp(pics.ramp(map, base), there);
+                    }
+                }
                 Step::Adjust { gamma, saturation, brightness, adds } => {
                     if gamma.0 != 1. {
                         base = base.lerp(base.abs().powf(gamma.0), gamma.1.at(pics, uv));
@@ -1146,54 +1199,47 @@ impl Job {
                     base = base.clamp(Vec3::ZERO, Vec3::ONE);
                 }
                 Step::Detail { map, tint, amount, mask } => {
+                    let there = amount * mask.at(pics, uv);
+                    if there == 0. {
+                        continue;
+                    }
                     let c = map.as_ref().map_or([1.; 4], |m| pics.at(m, uv));
-                    base *= Vec3::ONE.lerp(Vec3::new(c[0], c[1], c[2]) * Vec3::from(*tint), amount * mask.at(pics, uv));
+                    base *= Vec3::ONE.lerp(Vec3::new(c[0], c[1], c[2]) * Vec3::from(*tint), there);
                 }
                 Step::Dye { mask, colors, adds } => {
                     let (grey, m) = (base.dot(LUMA), pics.at(mask, uv));
-                    for (c, m) in colors.iter().zip(m) {
+                    for (c, m) in colors.iter().zip(m).filter(|(c, m)| m * c[3] != 0.) {
                         let own = Vec3::new(c[0], c[1], c[2]);
                         base = base.lerp(if *adds { own + grey } else { own * grey }, m * c[3]);
                     }
                 }
                 Step::Tone { mask, hsvg } => {
-                    let m = mask.as_ref().map_or(1., |m| pics.at(m, uv)[0]);
+                    let m = mask.as_ref().map_or(1., |m| pics.one(m, uv, 0));
+                    if m == 0. {
+                        continue;
+                    }
                     let v = hsv(base.abs().powf(hsvg[3]));
                     let to = from_hsv(Vec3::new(v.x + hsvg[0], (v.y * hsvg[1]).clamp(0., 1.), (v.z * hsvg[2]).clamp(0., 1.)));
                     base = base.lerp(to, m);
                 }
                 Step::Layer { map, place, clip, color, amount, plus, hue, mask, blend: how, of_base } => {
+                    // (Most layers are nowhere but in one place.)
+                    let mask = mask.at(pics, uv);
+                    if amount * mask == 0. {
+                        continue;
+                    }
                     let c = pics.layer(map, place, *clip, uv);
+                    let there = ((c[3] * color[3] + plus).max(0.) * amount * mask).clamp(0., 1.);
+                    if there == 0. {
+                        continue;
+                    }
                     let laid = Vec3::new(c[0] * color[0], c[1] * color[1], c[2] * color[2]) * Vec3::ONE.lerp(base, of_base.clamp(0., 1.));
                     let laid = hue.map_or(laid, |h| h.on(laid));
-                    let there = ((c[3] * color[3] + plus).max(0.) * amount * mask.at(pics, uv)).clamp(0., 1.);
                     base = base.lerp(blend(base, laid, *how), there);
                 }
             }
         }
         base
-    }
-
-    /// What glows there, and the base colour that is left under it.
-    fn lit(&self, pics: &Pictures, uv: Vec2) -> (Vec3, Vec3, f32) {
-        let (mut base, alpha) = self.base(pics, uv);
-        let (mut glow, mut left, mut laid) = (Vec3::ZERO, 1f32, Vec3::ZERO);
-        for g in &self.paint.glow {
-            let (light, cover) = g.at(pics, uv, base);
-            glow += light;
-            match g.over {
-                Over::Nothing => {}
-                Over::Bright => laid += light,
-                Over::Cover => left *= 1. - cover.clamp(0., 1.),
-            }
-        }
-        let bright = laid.max_element().min(1.);
-        glow += laid.min(Vec3::ONE) * bright;
-        base *= left * (1. - bright);
-        if let Some(p) = &self.paint.post {
-            (glow, base) = (p.on(pics, uv, glow, true), p.on(pics, uv, base, false));
-        }
-        (glow, base, alpha)
     }
 
     /// How large a picture `maps` ask for, none when no picture of them is laid by the mesh.
@@ -1203,83 +1249,167 @@ impl Job {
         (w > 0).then_some((w.min(side), h.min(side)))
     }
 
-    fn uv(&self, x: u32, y: u32, (w, h): (u32, u32)) -> Vec2 {
-        let t = Vec2::new((x as f32 + 0.5) / w as f32, 1. - (y as f32 + 0.5) / h as f32);
-        let st = Vec2::from(self.tiling);
-        (t - Vec2::from(self.offset)) / Vec2::new(if st.x == 0. { 1. } else { st.x }, if st.y == 0. { 1. } else { st.y })
-    }
-
-    fn render<T: Send + Copy>(&self, size: (u32, u32), limits: &Limits, f: impl Fn(Vec2) -> T + Sync) -> Result<Vec<T>> {
-        let bands: Vec<u32> = (0..size.1).step_by(32).collect();
-        let rows = build::in_parallel(&bands, limits, |&from| -> Result<Vec<T>> {
-            limits.check("painting avatar materials")?;
-            Ok((from..(from + 32).min(size.1)).flat_map(|y| (0..size.0).map(move |x| (x, y))).map(|(x, y)| f(self.uv(x, y, size))).collect())
-        });
-        Ok(rows.into_iter().collect::<Result<Vec<_>>>()?.concat())
-    }
-
-    pub(super) fn run(&self, pics: &Pictures, limits: &Limits) -> Result<Done> {
-        limits.check("painting avatar materials")?;
+    /// What it is to be painted, now that its files are there.
+    pub(super) fn begin<'a>(&self, pics: Pictures<'a>) -> Painting<'a> {
         // A picture that cannot be read lays nothing on: never a white body.
         let mut job = self.clone();
         let lost = |m: &Option<Map>| m.as_ref().is_some_and(|m| pics.of(m).is_none());
         for steps in [&mut job.paint.first, &mut job.paint.base] {
             steps.retain(|s| match s {
-                Step::Layer { map, mask, .. } | Step::Detail { map, mask, .. } => !lost(map) && !mask.lost(pics),
+                Step::Layer { map, mask, .. } | Step::Detail { map, mask, .. } => !lost(map) && !mask.lost(&pics),
                 Step::Dye { mask, .. } => pics.of(mask).is_some(),
                 _ => true,
             });
         }
-        job.paint.glow.retain(|g| !lost(&g.map) && !g.mask.lost(pics));
-        job.paint.glow.iter_mut().for_each(|g| g.strength = g.strength.min(g.most(pics)));
+        job.paint.glow.retain(|g| !lost(&g.map) && !g.mask.lost(&pics));
+        job.paint.glow.iter_mut().for_each(|g| g.strength = g.strength.min(g.most(&pics)));
         if job.paint.holes.as_ref().is_some_and(|h| pics.of(&h.map).is_none()) {
             job.paint.holes = None;
         }
-        let mut done = Done { base: None, color: None, glow: None, emission: [0.; 3] };
         // (Asked of what the material has, not of what is left: its own picture was given up for this one, [`Jobs::add`].)
-        if self.paint.covers() {
+        let base = self.paint.covers().then(|| {
             let mut base = Paint { glow: vec![], ..job.paint.clone() };
             base.glow.extend(job.paint.glow.iter().filter(|g| g.over != Over::Nothing).cloned());
-            let size = Self::size(pics, job.main.iter().chain(base.maps()), self.side);
-            if let Some(size) = size {
-                let t = takes("      a material painted");
-                let pixels = job.render(size, limits, |uv| {
-                    let (_, c, a) = job.lit(pics, uv);
-                    [to_srgb(c.x), to_srgb(c.y), to_srgb(c.z), (a.clamp(0., 1.) * 255.).round() as u8]
-                })?;
-                let img = image::RgbaImage::from_raw(size.0, size.1, pixels.concat()).context("a painted picture")?;
-                drop(t);
-                let _t = takes("      a painting written");
-                done.color = Some([1., 1., 1., self.color[3]]);
-                done.base = Some(encoded(&img, self.side)?);
-            } else {
-                let (_, c, a) = job.lit(pics, Vec2::splat(0.5));
-                let c = [c.x, c.y, c.z].map(|v| f32::from(to_srgb(v)) / 255.);
-                done.color = Some([c[0], c[1], c[2], self.color[3] * a]);
-            }
-        }
-        if !job.paint.glow.is_empty() {
-            let of_base = job.paint.glow.iter().any(|g| g.of_base > 0.);
+            Self::size(&pics, job.main.iter().chain(base.maps()), self.side)
+        });
+        let of_base = job.paint.glow.iter().any(|g| g.of_base > 0.);
+        let glow = (!job.paint.glow.is_empty()).then(|| {
             let glowing = Paint { glow: job.paint.glow.clone(), post: job.paint.post.clone(), ..Paint::default() };
             let maps = glowing.maps().into_iter().chain(job.main.iter().filter(|_| of_base));
-            let size = Self::size(pics, maps, 1024).unwrap_or((1, 1));
-            let t = takes("      a glow painted");
-            let light = job.render(size, limits, |uv| job.lit(pics, uv).0)?;
-            drop(t);
-            let peak = light.iter().fold(0f32, |a, v| a.max(v.max_element()));
-            let low = light.iter().fold(Vec3::splat(f32::MAX), |a, v| a.min(*v));
-            let high = light.iter().fold(Vec3::ZERO, |a, v| a.max(*v));
-            if peak > 0.004 {
-                if (high - low).max_element() < 0.004 {
-                    done.emission = high.to_array();
-                } else {
-                    done.emission = [peak; 3];
-                    let pixels: Vec<u8> = light.iter().flat_map(|v| [to_srgb(v.x / peak), to_srgb(v.y / peak), to_srgb(v.z / peak), 255]).collect();
-                    done.glow = Some(encoded(&image::RgbaImage::from_raw(size.0, size.1, pixels).context("a painted picture")?, 1024)?);
-                }
+            Self::size(&pics, maps, 1024).unwrap_or((1, 1))
+        });
+        let color = Vec3::from_array(std::array::from_fn(|i| srgb_to_linear(self.color[i])));
+        Painting { job, pics, color, base, glow, of_base }
+    }
+}
+
+/// How many lines are painted at a time.
+const BAND: u32 = 32;
+
+/// A material being painted: its base picture and its glow, each in bands that depend on nothing else.
+pub(super) struct Painting<'a> {
+    job: Job,
+    pics: Pictures<'a>,
+    /// The job's, linear.
+    color: Vec3,
+    /// None: it has no base picture of its own. None in there: it is one colour.
+    base: Option<Option<(u32, u32)>>,
+    glow: Option<(u32, u32)>,
+    /// Some of what glows is in the colour of what is under it.
+    of_base: bool,
+}
+
+impl Painting<'_> {
+    pub(super) fn base_bands(&self) -> u32 {
+        self.base.flatten().map_or(0, |s| s.1.div_ceil(BAND))
+    }
+
+    pub(super) fn glow_bands(&self) -> u32 {
+        self.glow.map_or(0, |s| s.1.div_ceil(BAND))
+    }
+
+    /// The base colour at the mesh's UV, linear, and how much of it is there.
+    fn base(&self, uv: Vec2) -> (Vec3, f32) {
+        let (job, pics) = (&self.job, &self.pics);
+        let c = job.main.as_ref().map_or([1.; 4], |m| pics.at(m, uv));
+        let base = Job::laid(&job.paint.first, pics, uv, Vec3::new(c[0], c[1], c[2]));
+        let base = Job::laid(&job.paint.base, pics, uv, base * self.color);
+        let alpha = job.paint.holes.as_ref().map_or(c[3], |h| h.at(pics, uv, c[3]));
+        (base.max(Vec3::ZERO), alpha)
+    }
+
+    /// The base colour there that is left under what glows, and how much of it is there.
+    fn left(&self, uv: Vec2) -> (Vec3, f32) {
+        let (mut base, alpha) = self.base(uv);
+        let (mut left, mut laid) = (1f32, Vec3::ZERO);
+        for g in self.job.paint.glow.iter().filter(|g| g.over != Over::Nothing) {
+            let (light, cover) = g.at(&self.pics, uv, base);
+            match g.over {
+                Over::Nothing => {}
+                Over::Bright => laid += light,
+                Over::Cover => left *= 1. - cover.clamp(0., 1.),
             }
         }
-        Ok(done)
+        base *= left * (1. - laid.max_element().min(1.));
+        (self.job.paint.post.as_ref().map_or(base, |p| p.on(&self.pics, uv, base, false)), alpha)
+    }
+
+    /// What glows there.
+    fn light(&self, uv: Vec2) -> Vec3 {
+        let base = if self.of_base { self.base(uv).0 } else { Vec3::ZERO };
+        let (mut glow, mut laid) = (Vec3::ZERO, Vec3::ZERO);
+        for g in &self.job.paint.glow {
+            let light = g.at(&self.pics, uv, base).0;
+            glow += light;
+            if g.over == Over::Bright {
+                laid += light;
+            }
+        }
+        glow += laid.min(Vec3::ONE) * laid.max_element().min(1.);
+        self.job.paint.post.as_ref().map_or(glow, |p| p.on(&self.pics, uv, glow, true))
+    }
+
+    /// `f` at every pixel of a band of a picture so large, line by line.
+    fn band(&self, (w, h): (u32, u32), band: u32, mut f: impl FnMut(Vec2)) {
+        let st = Vec2::from(self.job.tiling);
+        let st = Vec2::new(if st.x == 0. { 1. } else { st.x }, if st.y == 0. { 1. } else { st.y });
+        let across: Vec<f32> = (0..w).map(|x| ((x as f32 + 0.5) / w as f32 - self.job.offset[0]) / st.x).collect();
+        for y in band * BAND..(band * BAND + BAND).min(h) {
+            let v = (1. - (y as f32 + 0.5) / h as f32 - self.job.offset[1]) / st.y;
+            across.iter().for_each(|&u| f(Vec2::new(u, v)));
+        }
+    }
+
+    pub(super) fn base_band(&self, band: u32) -> Vec<u8> {
+        let _t = takes("      a band of a base picture");
+        let size = self.base.flatten().unwrap_or_default();
+        let mut out = Vec::with_capacity((size.0 * BAND * 4) as usize);
+        self.band(size, band, |uv| {
+            let (c, a) = self.left(uv);
+            out.extend_from_slice(&[to_srgb(c.x), to_srgb(c.y), to_srgb(c.z), round(a.clamp(0., 1.) * 255.) as u8]);
+        });
+        out
+    }
+
+    /// The base picture of its bands, and the colour the material has with it.
+    pub(super) fn base_done(&self, bands: Vec<Vec<u8>>) -> Result<(Option<Picture>, Option<[f32; 4]>)> {
+        let alpha = self.job.color[3];
+        Ok(match self.base {
+            None => (None, None),
+            Some(None) => {
+                let (c, a) = self.left(Vec2::splat(0.5));
+                let c = [c.x, c.y, c.z].map(|v| f32::from(to_srgb(v)) / 255.);
+                (None, Some([c[0], c[1], c[2], alpha * a]))
+            }
+            Some(Some((w, h))) => {
+                let _t = takes("      a painting written");
+                let img = image::RgbaImage::from_raw(w, h, bands.concat()).context("a painted picture")?;
+                (Some(encoded(&img, self.job.side)?), Some([1., 1., 1., alpha]))
+            }
+        })
+    }
+
+    pub(super) fn glow_band(&self, band: u32) -> Vec<Vec3> {
+        let _t = takes("      a band of a glow");
+        let size = self.glow.unwrap_or_default();
+        let mut out = Vec::with_capacity((size.0 * BAND) as usize);
+        self.band(size, band, |uv| out.push(self.light(uv)));
+        out
+    }
+
+    /// The glow of its bands, and how strong it is.
+    pub(super) fn glow_done(&self, bands: Vec<Vec<Vec3>>) -> Result<(Option<Picture>, [f32; 3])> {
+        let light = || bands.iter().flatten();
+        let peak = light().fold(0f32, |a, v| a.max(v.max_element()));
+        let low = light().fold(Vec3::splat(f32::MAX), |a, v| a.min(*v));
+        let high = light().fold(Vec3::ZERO, |a, v| a.max(*v));
+        let Some((w, h)) = self.glow.filter(|_| peak > 0.004) else { return Ok((None, [0.; 3])) };
+        if (high - low).max_element() < 0.004 {
+            return Ok((None, high.to_array()));
+        }
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        light().for_each(|v| pixels.extend_from_slice(&[to_srgb(v.x / peak), to_srgb(v.y / peak), to_srgb(v.z / peak), 255]));
+        Ok((Some(encoded(&image::RgbaImage::from_raw(w, h, pixels).context("a painted picture")?, 1024)?), [peak; 3]))
     }
 }
 

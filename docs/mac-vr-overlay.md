@@ -38,21 +38,21 @@ player, translations and 3D views come on top. SteamVR has 128 for all programs.
 overlay process (unchanged pages, menus, lasers, hit tests)
    -> orbiters-openvr: Client, Overlay, Input, Compositor        unchanged
         -> tables of functions
-             Windows: SteamVR's            Mac: ours, new: orbiters-openvr/src/headset.rs
+             Windows: SteamVR's            Mac: ours, new: orbiters-openvr/src/headset/
                                                   <-> one shared file <-> vrhost -> the headset
 ```
 
-**`headset.rs` answers the tables:**
+**`headset/` answers the tables:**
 
 - **Overlays**: a slot of the list each; "no room" is error 13, as SteamVR says it. A picture is copied once into that quad's ring.
-- **Poses**: the newest sample of the file, carried on by its speeds to the time asked for; older times from the ring of samples.
+- **Poses**: the newest sample of the memory, carried on by its speeds to the time asked for; older times from the ring of samples.
 - **Actions**: it reads the overlay's own binding file for Touch controllers, so what is bound where stays written in one place (`actions.rs`).
-- **Kept from the game**: a set active at overlay priority becomes bits per hand and control in the file; vrhost clears those controls before the game sees them. `orbit::block`'s rules stay the overlay's.
+- **Kept from the game**: a set active at overlay priority becomes bits per hand and control in the memory; vrhost clears those controls before the game sees them. `orbit::block`'s rules stay the overlay's.
 - **Controllers' poses**: OpenVR's pose of a Touch controller is not OpenXR's grip. Ours must be the one VRChat is given by the OpenVR layer (OpenComposite), or every place kept on a hand is off. The numbers are Valve's, from its controller model files; the layer is GPL-3.0, so nothing is copied from its source.
 
 **What does change in the overlay**, small and by name:
 
-- `connect_steamvr` and `Server` connect to the file on a Mac;
+- `connect_steamvr` and `Server` connect to the memory on a Mac;
 - `Here::vr_overlay` is a constant today. It becomes a question that also asks the engine, as `camera_frames()` does;
 - the service starts the overlay by "a headset is connected" instead of "SteamVR runs";
 - start-up steps that write to SteamVR's settings and applications are skipped (`steam_vr` stays false on a Mac);
@@ -80,134 +80,41 @@ graphics card. What it does to a heavy world and to the Wi-Fi has to be measured
 
 **Beside VRChat's own menu the opposite is wanted.** That menu moves in the game's steps; tiles at 72 would swim against it. The overlay knows
 this and moves those parts in the game's rhythm by a forecast tuned on SteamVR. Here vrhost knows exactly which hand pose the shown picture was
-drawn with, so a quad can be anchored to **the hand as the game saw it** (`VRP_Q_AS_GAME`). That should sit closer than on Windows. It needs
+drawn with, so a quad can be anchored to **the hand as the game saw it** (`VRO_Q_AS_GAME`). That should sit closer than on Windows. It needs
 one small change in `present.rs`; the first version uses the forecast as it is.
 
-## 3. `vr_panel.h`, version 2, as a proposal
+## 3. The shared memory: `common/vr_overlay.h` of the engine's fork
 
-vrhost takes version 1 and 2 by the `version` field. The engine names it as `"overlay"` in `vr_features`. The same file has to be accepted by a **game's
-start**, not only the lobby: `steam play … --vr --panel <file>`.
+Agreed with the engine's side and written there (`vro_…`, version 2; `docs/OVERLAY.md` beside it); N4N0's half is `orbiters-openvr/src/headset/file.rs`, whose
+tests hold the sizes and places to that header. The engine names it as `"overlay"` in `vr_features`, and takes it as `--panel shm:/<name>` in a **game's start**
+(`steam play … --vr`) and in the lobby (`vr lobby`). To an engine that does not name it N4N0 says nothing.
 
-```c
-#define VRP_MAGIC 0x4c505256u /* 'VRPL' */
-#define VRP_VERSION 2u
-#define VRP_HEADER 65536u     /* the pictures' pool begins here */
-#define VRP_QUADS 96u
-#define VRP_BUFFERS 3u
-#define VRP_EVENTS 64u
-#define VRP_SAMPLES 128u      /* one every 4 ms: half a second */
-#define VRP_FRAMES 32u
+What became different from the first proposal:
 
-enum { /* vrp_quad.flags */
-	VRP_Q_SHOWN = 1u << 0,
-	VRP_Q_SIDE_BY_SIDE = 1u << 1, /* left half for the left eye, right half for the right */
-	VRP_Q_AS_GAME = 1u << 2,      /* on a hand: where the hand was in the game's picture that is shown, not where it is */
-	VRP_Q_POINTER = 1u << 3,      /* as the one panel of version 1: vrhost draws beams and dots on it and tells ENTER, LEAVE, DOWN, UP with u, v */
-};
-enum { VRP_ROOM = 0, VRP_HEAD = 1, VRP_LEFT = 2, VRP_RIGHT = 3, /* the hands: their OpenXR grip */
-	VRP_FRONT = 4 };              /* put before the wearer as version 1 does; q is not used, p is right, up, back from the eyes */
-
-enum { /* controls: bits of `held`, `touched` and `take`, and vrp_event.button */
-	VRP_TRIGGER = 0, VRP_GRIP = 1, VRP_PRIMARY = 2, VRP_SECONDARY = 3, VRP_STICK = 4 /* its click */, VRP_MENU = 5, VRP_STICK_MOVE = 6 };
-enum { VRP_ENTER = 1, VRP_LEAVE = 2, VRP_DOWN = 3, VRP_UP = 4, VRP_RECENTER = 5 };
-enum { VRP_CONNECTED = 1u << 0, VRP_WORN = 1u << 1, VRP_GAME = 1u << 2 };
-
-typedef struct vrp_pose { float q[4], p[3], pad; } vrp_pose;
-
-typedef struct vrp_picture {
-	uint64_t offset;          /* from the file's start; a multiple of 256 */
-	uint32_t width, height;   /* at most 4096 each */
-	uint32_t stride;          /* a multiple of 256 */
-	uint32_t format;          /* 0 BGRA, 1 RGBA; 8 bits, sRGB coded, premultiplied */
-} vrp_picture;
-
-typedef struct vrp_quad {
-	uint32_t flags, anchor;
-	vrp_pose pose;            /* its middle, in the anchor's space; it faces +z */
-	float width_m, height_m;
-	float curvature;          /* 0 flat, to 1 a whole cylinder, as OpenVR */
-	float alpha, tint[3];
-	uint32_t order;           /* higher is drawn later; equal ones from far to near */
-	float uv[4];              /* left, top, right, bottom of the picture */
-	uint64_t latest;          /* count << 8 | buffer; 0: no picture yet */
-	vrp_picture picture[VRP_BUFFERS];
-} vrp_quad;
-
-typedef struct vrp_sample {   /* in the room */
-	int64_t at_ns;
-	uint32_t valid, pad;      /* 1 head, 2 left, 4 right; 16, 32, 64: that one's speeds */
-	vrp_pose head, grip[2], aim[2];
-	float linear[3][3], angular[3][3]; /* head, left, right: m/s, rad/s */
-} vrp_sample;
-
-typedef struct vrp_hand {     /* what it truly does, also where the game is not told */
-	uint32_t active, held, touched, pad;
-	float trigger, grip, stick_x, stick_y;
-} vrp_hand;
-
-typedef struct vrp_event {
-	int64_t at_ns;
-	uint32_t kind, hand, button, quad; /* quad: of a VRP_Q_POINTER one, else 0xffffffff */
-	float u, v;
-} vrp_event;
-
-typedef struct vrp_frame {    /* a picture of the game that was shown */
-	uint64_t number;
-	int64_t sampled_ns, shown_ns; /* the poses it was drawn with; when it was first sent */
-	float cpu_ms, gpu_ms;     /* negative: not known */
-} vrp_frame;
-
-typedef struct vrp_shared {
-	uint32_t magic, version;
-	uint64_t file_size;       /* header and pool; as the file was made */
-
-	/* the drawer's */
-	uint64_t drawer_ns;       /* atomic: it lives. Older than 500 ms: `take` counts as 0; older than 2 s: nothing is shown */
-	uint32_t take[2];         /* atomic, per hand: 1 << control the game does not get */
-	uint32_t dim;             /* atomic: the game behind is darker, in thousandths */
-	uint32_t recenter;        /* atomic: VRP_FRONT is put there again whenever this changes */
-	uint64_t haptic_seq;      /* atomic, as in version 1 */
-	uint32_t haptic_hand;
-	float haptic_strength, haptic_seconds;
-	uint32_t pad;
-	uint64_t quads_seq;       /* atomic: odd while the list is written */
-	vrp_quad quad[VRP_QUADS];
-
-	/* vrhost's */
-	uint64_t seen_seq;        /* atomic: the newest quads_seq it draws by */
-	uint32_t reading[VRP_QUADS]; /* atomic: 1 << buffer that may still be read */
-	uint64_t beat_ns;         /* atomic */
-	uint32_t headset, pad2;   /* atomic: VRP_CONNECTED, ... */
-	uint32_t eye_width, eye_height;
-	vrp_pose eye[2];          /* in the head's space */
-	float fov[2][4];          /* left, right, up, down, radians */
-	int64_t step_ns, period_ns, grid_ns, photon_ns; /* atomic, as in vr_link.h */
-	uint64_t samples;         /* atomic: how many; number n is sample[n % VRP_SAMPLES] */
-	vrp_sample sample[VRP_SAMPLES];
-	uint64_t hands_seq;       /* atomic: odd while written */
-	vrp_hand hand[2];
-	uint64_t events;          /* atomic */
-	vrp_event event[VRP_EVENTS];
-	uint64_t frames;          /* atomic */
-	vrp_frame frame[VRP_FRAMES];
-} vrp_shared;
-```
+- **POSIX shared memory**, not a file on the disk, whose changing pages could be written out all the time. `size` stands where the file's size stood: a multiple of
+  16384, at most 1 GiB. N4N0 makes 256 MiB, mostly empty: only touched pages take memory.
+- **`refused`**: for each quad why the headset leaves it out, 1 its numbers, 2 its picture's place or size. The overlay's log says it once.
+- **A hand is 40 bytes**: it also tells which pointer quad it is on, and where (`on`, `u`, `v`), which go on outside the quad until everything pressed on it is let go.
+- **Counts begin at 1**: number n stands at `[n % SIZE]`.
+- **`VRO_Q_POINTER`** goes with `VRO_FRONT` alone, one at a time. vrhost draws its beams, moves it by the grip and keeps from the game what a hand on it does. It is seen
+  from the front only; every other quad from behind too, mirrored.
+- `uv` may have left greater than right, which turns the picture over.
 
 **Rules**
 
-- **Every press and release is an event**, wherever the hand points: the overlay times short and long presses by them.
-- **`take` is obeyed as it stands**, at the next look at the hands. Which press belongs to whom is decided by the overlay, which takes a control on hover, before any press. A drawer that hangs loses its hold after 500 ms.
-- **Reading the list**: copy it, set the bits in `reading`, look at `quads_seq` once more, begin again if it moved, then write `seen_seq`.
-- **Reusing memory**: a picture's place, or a quad's slot, may be written again once the list no longer names it, `seen_seq` has reached that list, and its bit in `reading` is clear. Without a beat of vrhost's: at once.
-- **The pool** is given out by the drawer. The file can be 256 MiB and mostly empty: only touched pages take memory.
-- **The service makes the file**, not the overlay's process: a restarted overlay goes on in the same file and first clears the list.
+- **Every press and release is an event**, wherever the hand points and whoever has it: the overlay times short and long presses by them. A controller that falls asleep
+  lets go. The hands' state is written before the events.
+- **`take` is obeyed as it stands**, at the next look at the hands, for the press and the stick, not the touch. Which press belongs to whom is decided by the overlay, which
+  takes a control on hover, before any press. A drawer that hangs loses its hold after 500 ms, and nothing of it is shown after 2 s.
+- **Reading the list**: copy it, set the bits in `reading`, look at `quads_seq` once more, begin again if it moved, then write `seen_seq`, which goes on as long as `beat_ns`
+  does.
+- **Reusing memory**: a picture's place, or a quad's slot, may be written again once the list no longer names it, `seen_seq` has reached that list, and its bit in
+  `reading` is clear. Without a beat of vrhost's: at once.
+- **The service makes the memory**, not the overlay's process: a restarted overlay goes on in it and first clears the list. A service that starts again beside a game takes
+  the memory that game has. It goes as N4N0 quits, unless a game in the headset still has it.
+- A new vrhost in the same memory clears `reading`, `refused`, `seen_seq` and `headset`; its counts go on.
+- The samples are of the moment they were asked for, rising, one about every 4 ms, 10 ms without a headset.
 - Every offset, size and number is checked by vrhost before use; a wrong quad is left out, not the whole list.
-
-**Questions to the VR builder**
-
-1. Is a picture for every frame of the headset affordable (section 2)?
-2. Does OXRSys tell the hands' speeds? If not, the valid bits stay clear and N4N0 takes them from the samples.
-3. May it be POSIX shared memory instead of a file on the disk? Pages of a mapped file that change all the time may be written out to the disk.
 
 ## 4. What cannot be the same
 
@@ -229,23 +136,23 @@ typedef struct vrp_shared {
 **1. The first version to try**
 
 - vrhost: the list, anchors, order, alpha, `take`, events, samples; `--panel` with a game.
-- N4N0: `headset.rs`, the service starting the overlay with a headset, the pages' switches.
+- N4N0: `orbiters-openvr/src/headset`, the service starting the overlay with a headset, the pages' switches.
 - What the owner gets: **Y or B opens the tiles around VRChat's Quick Menu, held it opens those around the wheel**, on that hand, as on Windows; the other hand's laser points and presses, and VRChat does not feel that press; the watch opens the standalone menu, its page can be taken with the grip; notifications and chips; Home before the wearer when no game runs.
 - Left out by name: 3D views, translation in view, camera tools, codes, computer's screen, avatar before VRChat, fast walk and space.
 
-**2. Fit**: `VRP_Q_AS_GAME` beside VRChat's menu, places on the hand checked with a Quest Pro, Home over the game, cost of painting measured.
+**2. Fit**: `VRO_Q_AS_GAME` beside VRChat's menu, places on the hand checked with a Quest Pro, Home over the game, cost of painting measured.
 
 **3. What needs the eyes**: a part of the eye's picture from vrhost; then the Quick Menu check, translation, codes, camera tools.
 
 **4. The rest**, each when wanted: 3D views over Metal, keyboard for Home, moving the space, the computer's screen.
 
-**Checked without a headset**: `headset.rs` against a stand-in vrhost in the same process, for what a real mistake would break (a press lost or given twice, a
+**Checked without a headset**: it against a stand-in vrhost in the same process, for what a real mistake would break (a press lost or given twice, a
 hold that stays, a place reused too early, a wrong hand); the overlay's idle bench on it; `check_panel.py` with several quads. Places on the
 hand, sharpness and delay can only be judged in the headset.
 
 ## 6. What becomes of the lobby and its panel
 
-It is the same overlay without a game: no scene, so the Home tab stands before the wearer, in the same process, through the same file, and stays there or goes as the game comes.
+It is the same overlay without a game: no scene, so the Home tab stands before the wearer, in the same process, through the same memory, and stays there or goes as the game comes.
 
 | Part 2 as written | Later |
 | --- | --- |

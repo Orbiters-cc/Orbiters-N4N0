@@ -219,7 +219,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     let end_root = mark();
     let walk_start = 0.16;
     let walk_steps = 3;
-    let gait = Gait { step: 0.42, bounce: 0.028, arms: 20.0, ..Gait::HAPPY };
+    let gait = Gait { step: 0.42, bounce: 0.028, arms: 20.0, crouch: 0.06, ..Gait::HAPPY };
     let walk_done = walk_end(walk_start, walk_steps, &gait);
 
     let path = |u: f32| -> Root {

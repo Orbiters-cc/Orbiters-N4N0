@@ -1,16 +1,26 @@
 //! The pattern others copy: walks in from the side, stops, settles, stands at ease.
 use super::kit::*;
 
-pub const ACT: Act = Act { id: "stroll-in", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 0.72, x: -0.45, low: -0.08, high: 2.15 }, intro, idle };
+pub const ACT: Act = Act {
+    id: "stroll-in",
+    intro_len: INTRO,
+    idle_len: IDLE,
+    echo: 0.0,
+    crossfade: 0.9,
+    brings: Brings::Nothing,
+    still: Still { at: 0.72, x: -0.45, low: -0.08, high: 2.15 },
+    intro,
+    idle,
+};
 
 const INTRO: f32 = 3.4;
 const IDLE: f32 = 12.0;
-const GAIT: Gait = Gait { step: 0.52, ..Gait::WALK };
+const GAIT: Gait = Gait { step: 0.57, ..Gait::WALK };
 const STEPS: u32 = 5;
 /// Weight over the idle: mostly on the right leg, once onto the left and back.
 const SIDE: &[(f32, f32)] = &[(0.0, 0.9), (4.2, 0.98), (5.7, -0.5), (9.4, -0.6), (10.9, 0.86)];
 /// Before 0: it is already walking when the picture opens.
-const START: f32 = -0.95;
+const START: f32 = -1.21;
 /// The feet it ends on and keeps: the left one, free of weight, a little ahead and turned out.
 fn stance(ctx: &Ctx) -> [Foot; 2] {
     let [l, r] = ctx.feet(&mark(), 1.1, 8.0);
@@ -23,11 +33,10 @@ fn mark() -> Root {
 }
 
 fn path(t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.35, 0.9);
-    let from = vec3(-2.0, 0.0, -1.15);
-    // A slightly curved way, and the body turns to the viewer over the last steps.
-    let bow = vec3(-0.25, 0.0, 0.3) * (k * std::f32::consts::PI).sin();
-    Root { pos: from.lerp(mark().pos, k) + bow, yaw: track(t, &[(0.2, 62.0, Ease::InOut), (1.75, -9.0, Ease::Strong)]), ..Root::default() }
+    let k = along(t, START, STEPS, &GAIT);
+    // Out from beside the page, and round towards the viewer; the last turn of the body comes with the last foot.
+    let (pos, yaw) = bend(vec3(-2.16, 0.0, -1.75), vec3(-0.45, 0.0, -1.00), mark().pos, k);
+    Root { pos, yaw: yaw + (mark().yaw - yaw) * smooth((k - 0.72) / 0.28), ..Root::default() }
 }
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {

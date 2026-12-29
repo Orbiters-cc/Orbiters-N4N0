@@ -8,9 +8,9 @@ use std::sync::LazyLock;
 
 const IDLE: f32 = 16.0;
 const INTRO: f32 = 8.0;
-const GAIT: Gait = Gait { step: 0.44, arms: 13.0, ..Gait::WALK };
+const GAIT: Gait = Gait { step: 0.56, arms: 15.0, ..Gait::WALK };
 const STEPS: u32 = 4;
-const START: f32 = -0.42;
+const START: f32 = -0.86;
 const KNOCK: f32 = 1.72;
 const PEER: f32 = 2.35;
 const HAA: f32 = 3.75;
@@ -18,7 +18,17 @@ const DRAW: f32 = 4.75;
 /// The second time, its mouth just open: it stands there already ([`crate::extras::shows_at`]).
 pub(crate) const SHOWS: f32 = INTRO + 3.3;
 
-pub const ACT: Act = Act { id: "hello-in-there", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: INTRO + 8.6, x: 0.0, low: 0.92, high: 2.1 }, intro, idle };
+pub const ACT: Act = Act {
+    id: "hello-in-there",
+    intro_len: INTRO,
+    idle_len: IDLE,
+    echo: 0.0,
+    crossfade: 0.8,
+    brings: Brings::Nothing,
+    still: Still { at: INTRO + 8.6, x: 0.0, low: 0.92, high: 2.1 },
+    intro,
+    idle,
+};
 
 /// The glass, and where on it the breath goes.
 const GLASS: f32 = 0.50;
@@ -180,8 +190,8 @@ fn breathing_on(p: Pose, k: f32) -> Pose {
 }
 
 fn path(t: f32) -> Root {
-    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.1, 0.4);
-    Root { pos: vec3(0.12, 0.0, -1.5).lerp(mark().pos, k), ..mark() }
+    let k = along(t, START, STEPS, &GAIT);
+    Root { pos: vec3(0.12, 0.0, -2.15).lerp(mark().pos, k), ..mark() }
 }
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {

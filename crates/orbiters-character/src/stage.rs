@@ -804,14 +804,17 @@ impl Stage {
         let t = takes("stage: buffers");
         let Clothes { materials, shines } = Clothes::of(d, q, &pipes, c, &pictures);
         let bones = model.binds.len();
+        // (Ears that a face puts up are taller than they were made.)
+        let moved = model.morphs.farthest();
         let boxes = |least: u16| {
             let mut boxes: Vec<Option<[Vec3; 2]>> = vec![None; bones];
             for v in &model.vertices {
                 for (j, w) in v.joints.iter().zip(v.weights) {
                     if w > least {
                         let p = Vec3::from(v.pos);
+                        let [low, high] = (v.slot as usize).checked_sub(1).map_or([p, p], |k| [p + moved[k][0], p + moved[k][1]]);
                         let r = boxes[*j as usize].get_or_insert([p, p]);
-                        *r = [r[0].min(p), r[1].max(p)];
+                        *r = [r[0].min(low), r[1].max(high)];
                     }
                 }
             }

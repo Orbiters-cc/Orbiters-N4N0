@@ -56,6 +56,15 @@ pub struct Morphs {
 }
 
 impl Morphs {
+    /// How far the shapes, each alone and in full, move each corner of the list: the least and the most.
+    pub fn farthest(&self) -> Vec<[Vec3; 2]> {
+        let mut out = vec![[Vec3::ZERO; 2]; self.slots];
+        for (slot, p, _) in self.shapes.values().flatten() {
+            let o = &mut out[*slot as usize];
+            *o = [o[0].min(*p), o[1].max(*p)];
+        }
+        out
+    }
     /// Offsets of place and normal for every corner that moves, as four floats each.
     pub fn fill(&self, shaped: &[Shaped], out: &mut Vec<[[f32; 4]; 2]>) {
         out.clear();

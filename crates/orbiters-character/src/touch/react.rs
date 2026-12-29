@@ -176,6 +176,12 @@ impl Does {
         self.add.arm_r.shrug += by;
         self
     }
+    /// One shoulder and the other.
+    pub fn add_shrugs(mut self, left: f32, right: f32) -> Self {
+        self.add.arm_l.shrug += left;
+        self.add.arm_r.shrug += right;
+        self
+    }
     pub fn tail(mut self, t: Tail) -> Self {
         self.add.tail += t;
         self
@@ -256,6 +262,16 @@ pub const REACTIONS: &[Reaction] = &[
     r("tail-away", &[Tail], Mood::Friendly, Arms::None, 2.2, tail_away),
     r("winks", &[Chest, HandL, HandR, ShoulderL, ShoulderR], Mood::Friendly, Arms::None, 1.7, winks),
     r("wonders", &[Head, Chest, Back, HandL, HandR, Tail], Mood::Friendly, Arms::None, 2.0, wonders),
+    r("leans-into-it", HEADS, Mood::Friendly, Arms::None, 3.0, leans_into_it),
+    r("looks-the-wrong-way", &[Back, ShoulderL, ShoulderR, Tail], Mood::Friendly, Arms::None, 2.9, looks_the_wrong_way),
+    r("chin-up", &[Nose, Chest], Mood::Friendly, Arms::None, 2.5, chin_up),
+    r("bounces", &[Chest, Back, HandL, HandR], Mood::Friendly, Arms::None, 2.1, bounces),
+    r("shivers", &[Back, Tail, EarL, EarR], Mood::Friendly, Arms::None, 2.0, shivers),
+    r("thinks", &[Head, Chest], Mood::Friendly, Arms::Any, 3.0, thinks),
+    r("salutes", &[Head, ShoulderL, ShoulderR, HandL, HandR], Mood::Friendly, Arms::Any, 2.5, salutes),
+    r("rolls-its-eyes", &[], Mood::Looks, Arms::None, 2.4, rolls_its_eyes),
+    Reaction { stands: true, ..r("taps-its-foot", &[], Mood::Looks, Arms::None, 3.0, taps_its_foot) },
+    r("covers-its-ears", HEADS, Mood::Shoos, Arms::Both, 2.8, covers_its_ears),
     Reaction { comes: 0.36, goes: 0.55, ..r("hands-on-hips", &[], Mood::Looks, Arms::Both, 3.4, hands_on_hips) },
     Reaction { comes: 0.34, goes: 0.55, ..r("a-hand-on-its-hip", &[], Mood::Looks, Arms::Any, 3.0, a_hand_on_its_hip) },
     r("wags-a-finger", &[], Mood::Looks, Arms::Any, 2.5, wags_a_finger),
@@ -277,11 +293,177 @@ pub const REACTIONS: &[Reaction] = &[
     r("sees-to-its-tail", &[Tail], Mood::Pulled, Arms::None, 2.4, looks_behind),
     r("tail-is-its-own", &[Tail], Mood::Pulled, Arms::None, 2.2, tail_away),
     r("smooths-itself", &[Chest, Back, ShoulderL, ShoulderR], Mood::Pulled, Arms::Any, 2.4, smooths_itself),
+    r("stretches-its-neck", &[], Mood::Pulled, Arms::None, 2.8, stretches_its_neck),
     r("laughs-at-it", &[], Mood::Pulled, Arms::None, 2.2, giggles),
     r("wipes-its-brow", &[], Mood::Staggered, Arms::Any, 2.6, wipes_its_brow),
     r("is-dizzy", &[], Mood::Staggered, Arms::None, 2.6, is_dizzy),
     r("found-its-feet", &[], Mood::Staggered, Arms::None, 2.2, found_its_feet),
+    r("meant-to-do-that", &[], Mood::Staggered, Arms::Both, 2.6, meant_to_do_that),
 ];
+
+/// The head goes along with the hand, eyes shut. The hand is gone: one eye opens. More?
+fn leans_into_it(m: &Moment) -> Does {
+    let t = m.t;
+    let k = on(t, 0.05, 1.75, 0.45);
+    let asks = on(t, 1.6, 2.7, 0.25);
+    let mut face = Face::default().smile(0.75 * k + 0.35 * asks).ears(0.0, 0.6 * k, 0.5 * asks).brows(0.5 * k + 0.5 * asks);
+    let (near, far) = (0.95 * on(t, 0.15, 2.0, 0.2), 0.95 * on(t, 0.15, 1.5, 0.16));
+    if m.side < 0.0 { (face.blink_l, face.blink_r) = (near, far) } else { (face.blink_r, face.blink_l) = (near, far) }
+    Does::at(m.you, face)
+        .gaze(j(-4.0 * k, 0.0, m.side * 17.0 * k - m.side * 6.0 * asks))
+        .torso(j(0.0, 0.0, m.side * 6.0 * k))
+        .hips(-m.side * 0.012 * k, 0.0, 0.0)
+        .tail(wag(t, 0.7 * k + 0.5 * asks))
+}
+
+/// Somebody there? Over the one shoulder: nobody. Over the other: oh, you.
+fn looks_the_wrong_way(m: &Moment) -> Does {
+    let t = m.t;
+    let (wrong, right) = (on(t, 0.0, 1.15, 0.28), on(t, 1.0, 2.0, 0.28));
+    let there = |s: f32| own(m, vec3(s * 1.6, m.ctx.body.eyes - 0.1, -0.35));
+    let at = m.you.lerp(there(-m.side), wrong).lerp(there(m.side), right);
+    let oh = on(t, 1.9, 2.75, 0.2);
+    let face = Face { wide: 0.35 * right, ..Face::default() }.brows(0.5 * wrong + 0.7 * oh).smile(0.8 * oh).grin(0.4 * oh).ears(0.0, 0.0, 0.7 * wrong.max(right)).blink(blink_at(t, 0.98).max(blink_at(t, 1.92)));
+    Does { head: 0.8, ..Does::at(at, face) }.torso(j(0.0, m.side * (13.0 * wrong - 13.0 * right), 0.0)).gaze(j(0.0, 0.0, m.side * 5.0 * (right - wrong))).shrug(4.0 * oh)
+}
+
+/// The nose goes up, eyes shut: very fine indeed. One eye checks who saw it.
+fn chin_up(m: &Moment) -> Does {
+    let t = m.t;
+    let k = on(t, 0.05, 2.1, 0.32);
+    let peeks = on(t, 1.05, 1.95, 0.14);
+    let mut face = Face::default().smile(0.55 * k).brows(0.6 * k).ears(0.0, 0.0, 0.45 * k);
+    face.blink_l = 0.95 * k * if m.side < 0.0 { 1.0 - peeks } else { 1.0 };
+    face.blink_r = 0.95 * k * if m.side < 0.0 { 1.0 } else { 1.0 - peeks };
+    Does { head: 0.45, ..Does::at(m.you, face) }.gaze(j(-15.0 * k + 4.0 * peeks, m.side * 7.0 * k, -m.side * 4.0 * k)).torso(j(-6.0 * k, 0.0, 0.0)).hips(0.0, 0.004 * k, 0.0).tail(Tail { lift: 18.0 * k, curl: 12.0 * k, sway: 14.0 * sin(t * 1.2) * k, ..Tail::default() })
+}
+
+/// On its knees, up and down twice: again!
+fn bounces(m: &Moment) -> Does {
+    let t = m.t;
+    let k = on(t, 0.05, 1.75, 0.22);
+    let b = sin(t * 2.4 - 0.25) * k;
+    let late = sin(t * 2.4 - 0.40) * k;
+    let face = Face { jaw: 0.25 * k, ..Face::default() }.grin(0.75 * k).smile(0.5 * k).brows(0.6 * k).ears(0.0, 0.0, 0.7 * k);
+    let mut d = Does::at(m.you, face).shrug(7.0 * k + 4.0 * late).gaze(j(-3.0 * late, 0.0, m.side * 5.0 * k)).tail(wag(t, k));
+    if m.stands {
+        d.add.hips.y += -0.030 * k + 0.028 * b;
+        d.toes = [6.0 * (0.5 + 0.5 * b) * k; 2];
+    } else {
+        d = d.torso(j(-2.0 * k - 2.5 * b, 0.0, 0.0));
+    }
+    for a in [&mut d.add.arm_l, &mut d.add.arm_r] {
+        (a.elbow, a.side) = (14.0 * k + 7.0 * late, 5.0 * k + 3.0 * late);
+    }
+    d
+}
+
+/// That tickles: it runs up its back and out at the ears.
+fn shivers(m: &Moment) -> Does {
+    let t = m.t;
+    let up = |a: f32| on(t, 0.05 + a, 1.05 + a, 0.22);
+    let s = |a: f32| sin(t * 6.0 - a * 5.0) * up(a);
+    let face = Face { squint: 0.7 * up(0.1), ..Face::default() }.grin(0.55 * up(0.1)).smile(0.6 * smooth((t - 1.0) / 0.3)).brows(0.5 * up(0.1)).ears(0.5 * up(0.3), 0.0, 0.5 * smooth((t - 1.3) / 0.2)).blink(0.9 * on(t, 0.3, 1.0, 0.12));
+    Does::at(m.you, face)
+        .torso(j(-4.0 * up(0.1), 2.0 * s(0.1), 1.6 * s(0.0)))
+        .gaze(j(-3.0 * up(0.2), 3.5 * s(0.25), 2.5 * s(0.2)))
+        .shrug(11.0 * up(0.15))
+        .hips(0.004 * s(0.0), 0.0, 0.012 * up(0.0))
+        .tail(Tail { sway: 16.0 * s(0.0), lift: 16.0 * up(0.0), curl: 10.0 * up(0.0), ..Tail::default() })
+}
+
+/// A finger on its chin: what was that for? Ah.
+fn thinks(m: &Moment) -> Does {
+    let (t, a) = (m.t, m.arm.unwrap_or(1));
+    let s = sg(a);
+    let up = on(t, 0.0, 2.6, 0.42);
+    let ponders = on(t, 0.4, 1.75, 0.25);
+    let ah = on(t, 1.75, 2.75, 0.2);
+    let b = m.ctx.body;
+    let tap = 0.010 * on(t, 0.6, 1.7, 0.2) * sin(t * 2.2);
+    let goal = hand(m.ctx, a, Space::Head, vec3(s * 0.04, 0.0, 0.2), vec3(-s * 0.75, 0.75, 0.05), vec3(-s * 0.3, 0.35, -0.9), vec3(s * 0.6, -1.0, 0.25));
+    let goal = Hand { pos: vec3(s * 0.62 * b.head_side, b.eyes_up - 1.12 * b.head_up + tap, b.head_front * 0.62 + 0.035), ..goal };
+    let there = own(m, vec3(-m.side * 1.1, b.height + 0.55, 1.7));
+    let mut face = Face { pucker: 0.25 * ponders, ..Face::default() }.smile(0.7 * ah).brows(0.8 * ah).ears(0.0, 0.0, 0.6 * ah).blink(blink_at(t, 1.72));
+    if m.side < 0.0 { (face.brow_up_l, face.brow_down_r) = (0.8 * ponders, 0.4 * ponders) } else { (face.brow_up_r, face.brow_down_l) = (0.8 * ponders, 0.4 * ponders) }
+    Does { head: 0.5, ..Does::at(m.you.lerp(there, ponders), face) }.arm(a, up, Fingers { thumb: 0.3, index: 0.05, middle: 0.75, ring: 0.9, little: 0.95, spread: 0.0 }, Space::Head, goal).gaze(j(3.0 * ponders - 3.0 * ah, 0.0, s * 7.0 * ponders)).torso(j(2.0 * ponders, 0.0, 0.0))
+}
+
+/// Two fingers at the brow, and away: at your service.
+fn salutes(m: &Moment) -> Does {
+    let (t, a) = (m.t, m.arm.unwrap_or(1));
+    let s = sg(a);
+    let up = on(t, 0.0, 2.15, 0.52);
+    let off = Ease::InOut.over(t, 1.05, 1.45);
+    let b = m.ctx.body;
+    let goal = hand(m.ctx, a, Space::Head, vec3(s * 0.2, 0.2, 0.12), vec3(-s * (0.75 - 0.75 * off), 0.75 + 0.3 * off, 0.05 + 0.3 * off), vec3(-s * 0.25, -0.35 * (1.0 - off), 0.95), vec3(s, -0.35, 0.1));
+    let goal = Hand { pos: vec3(s * (b.head_side * 1.12 + 0.10 * off), b.eyes_up + 0.24 * b.head_up + 0.03 * off, b.head_front * 0.35 + 0.02 + 0.13 * off), ..goal };
+    let gone = on(t, 1.1, 2.0, 0.2);
+    let mut face = Face::default().smile(0.7).brows(0.4 * up).ears(0.0, 0.0, 0.5 * up);
+    if a == 0 { face.blink_l = on(t, 0.95, 1.35, 0.1) } else { face.blink_r = on(t, 0.95, 1.35, 0.1) }
+    Does::at(m.you, face).arm(a, up, Fingers { thumb: 0.6, index: 0.0, middle: 0.0, ring: 0.85, little: 0.95, spread: -0.1 }, Space::Head, goal).torso(j(-4.0 * up, 0.0, 0.0)).gaze(j(-2.0 * up + 5.0 * gone, 0.0, s * 5.0 * up))
+}
+
+/// Up, over and down again. Really.
+fn rolls_its_eyes(m: &Moment) -> Does {
+    let t = m.t;
+    let k = on(t, 0.15, 1.45, 0.24);
+    let x = m.side * (1.0 - 2.0 * Ease::InOut.over(t, 0.35, 1.2));
+    let round = own(m, vec3(1.5 * x, m.ctx.body.eyes + 1.35 * (1.0 - 0.6 * x * x), 1.6));
+    let sigh = on(t, 1.2, 2.1, 0.25);
+    let face = Face { jaw: 0.10 * sigh, breath: sigh, blink_l: 0.22 * k, blink_r: 0.22 * k, ..Face::default() }.brows(0.5 * k).ears(0.35 * k, 0.25 * sigh, 0.0).blink(on(t, 1.25, 1.6, 0.12)).smile(0.3 * sigh);
+    Does { head: 0.22, ..Does::at(m.you.lerp(round, k), face) }.gaze(j(-4.0 * k + 5.0 * sigh, 0.0, 7.0 * x * k)).torso(j(1.5 * sigh, 0.0, 0.0)).shrug(5.0 * k - 5.0 * sigh)
+}
+
+/// The toes of the foot that carries less go up and down: finished?
+fn taps_its_foot(m: &Moment) -> Does {
+    let t = m.t;
+    let k = on(t, 0.05, 2.6, 0.32);
+    let foot = usize::from(m.side < 0.0);
+    let taps = on(t, 0.45, 2.3, 0.15) * (0.5 - 0.5 * (t * 2.6 * TAU).cos());
+    let face = Face { squint: 0.25 * k, ..Face::default() }.brows(-0.35 * k + 0.8 * on(t, 1.5, 2.4, 0.2)).smile(0.25 * k).ears(0.35 * k, 0.0, 0.0).blink(blink_at(t, 1.45));
+    let s = sg(foot);
+    let mut d = Does::at(m.you, face).hips(-s * 0.020 * k, -0.004 * k, 0.0).torso(j(-2.0 * k, 0.0, s * 3.0 * k)).gaze(j(3.0 * k, 0.0, -s * 6.0 * k)).tail(Tail { sway: 20.0 * sin(t * 1.3) * k, ..Tail::default() });
+    d.toes[foot] = -15.0 * taps;
+    d
+}
+
+/// Both hands over its ears: la la la, nobody here.
+fn covers_its_ears(m: &Moment) -> Does {
+    let t = m.t;
+    let b = m.ctx.body;
+    let k = on(t, 0.0, 2.3, 0.4);
+    let la = on(t, 0.45, 1.8, 0.2);
+    let peek = on(t, 1.75, 2.4, 0.16);
+    let face = Face { squint: 0.3 * la, jaw: 0.22 * la * (0.5 + 0.5 * sin(t * 2.6)), ..Face::default() }.blink((0.95 * on(t, 0.3, 1.8, 0.14)).max(0.0)).smile(0.6 * k).brows(0.5 * k).ears(0.2 * k, 0.6 * k, 0.0);
+    let mut d = Does::at(m.you, face);
+    for a in 0..2 {
+        let s = sg(a);
+        let g = hand(m.ctx, a, Space::Head, vec3(s * 0.2, 0.2, 0.0), vec3(-s * 0.15, 0.95, -0.25), vec3(-s, 0.0, 0.05), vec3(s, -0.45, 0.2));
+        let g = Hand { pos: vec3(s * (b.head_side * 0.95 + 0.012), b.eyes_up + 0.10 * b.head_up, -0.02), ..g };
+        d = d.arm(a, on(t, 0.03 * a as f32, 2.3, 0.4), fingers(0.10), Space::Head, g);
+    }
+    d.gaze(j(5.0 * k - 5.0 * peek, 0.0, 9.0 * sin(t * 1.3) * la)).torso(j(3.0 * k, 0.0, 3.0 * sin(t * 1.3 - 0.1) * la)).shrug(5.0 * k)
+}
+
+/// To the one side, to the other: all still there.
+fn stretches_its_neck(m: &Moment) -> Does {
+    let t = m.t;
+    let (a, b) = (on(t, 0.05, 1.25, 0.38), on(t, 1.15, 2.4, 0.38));
+    let (k, x) = (a.max(b), m.side * (a - b));
+    let face = Face { squint: 0.2 * k, ..Face::default() }.blink(0.95 * on(t, 0.25, 2.1, 0.2)).smile(0.5 * smooth((t - 2.0) / 0.3)).brows(0.3 * k).ears(0.0, 0.35 * k, 0.4 * smooth((t - 2.1) / 0.2));
+    Does { head: 0.4, ..Does::at(m.you, face) }.gaze(j(2.0 * k, 0.0, 19.0 * x)).torso(j(0.0, 0.0, 2.5 * x)).add_shrugs(-7.0 * x, 7.0 * x)
+}
+
+/// Arms out, one knee soft: ta-da. All of it on purpose.
+fn meant_to_do_that(m: &Moment) -> Does {
+    let t = m.t;
+    let k = on(t, 0.1, 2.0, 0.40);
+    let arm = Arm { shrug: 5.0, fwd: 22.0, side: 58.0, twist: -30.0, elbow: 36.0, forearm: -52.0, wrist: -10.0, fingers: Fingers { spread: 0.5, ..fingers(0.05) }, ..Arm::default() };
+    let bow = on(t, 0.75, 1.7, 0.3);
+    let face = Face { jaw: 0.2 * k, ..Face::default() }.grin(0.8 * k).smile(0.4 * k).brows(0.7 * k).ears(0.0, 0.0, 0.6 * k).blink(on(t, 0.95, 1.45, 0.12));
+    Does::at(m.you, face).loose(0, k, arm).loose(1, on(t, 0.14, 2.05, 0.40), arm).torso(j(-6.0 * k + 13.0 * bow, 0.0, 0.0)).gaze(j(3.0 * k - 3.0 * bow, 0.0, m.side * 6.0 * k)).hips(0.0, -0.018 * bow, -0.012 * bow).tail(wag(t, 0.8 * k))
+}
 
 fn nuzzles(m: &Moment) -> Does {
     let t = m.t;

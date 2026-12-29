@@ -136,7 +136,9 @@ impl Steps {
                 let step = w.walker.on_its_way(k);
                 // From the animation's stance to a plain one.
                 let had = back * ((feet[k].pos - root.pos) * FLAT);
-                let plain = ((rest.pos - had) * FLAT, rest.yaw - (feet[k].yaw - root.yaw));
+                // (Once round is the way it stood.)
+                let toes = (feet[k].yaw - root.yaw + 180.0).rem_euclid(360.0) - 180.0;
+                let plain = ((rest.pos - had) * FLAT, rest.yaw - toes);
                 if let Some((count, to, x)) = step {
                     let by = w.by[k];
                     let began = w.on[k].filter(|o| o.0 == count).map_or((by.0, by.1, w.plain[k]), |o| o.1);

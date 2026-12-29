@@ -900,6 +900,8 @@ pub struct Walker {
     leans: Spring<Vec3>,
     /// How much its legs lower the hips.
     lowered: f32,
+    /// The foot to set off with, where the other one cannot: they are crossed.
+    pub(crate) rather: Option<usize>,
 }
 
 /// How far the body may be from over its feet and still come back without a step: ahead, behind, aside.
@@ -926,6 +928,7 @@ impl Walker {
             since: 1.0,
             leans: Spring::default(),
             lowered: 0.0,
+            rather: None,
         }
     }
 
@@ -1204,6 +1207,7 @@ impl Walker {
             let errs = [0, 1].map(|k| self.wrong(ctx, k, &b));
             let foot = match &live {
                 Some(l) => 1 - l.foot,
+                None if self.rather.is_some_and(|k| falls > 1.0 || errs[k].max(errs[1 - k]) >= 1.0) => self.rather.unwrap_or(0),
                 None => {
                     // Pushed or going aside, the foot on that side; else the one that is more wrong, a turn's own side first.
                     let own = self.root().rot().inverse() * if falls > 1.0 { self.body.speed } else { b.pos - self.body.pos };
@@ -1211,7 +1215,7 @@ impl Walker {
                 }
             };
             let need = if steps_on { 0.55 } else { 1.0 };
-            if errs[foot] < need && !(live.is_none() && falls > 1.0) {
+            if errs[foot] < need && !(live.is_none() && (falls > 1.0 || self.rather.is_some())) {
                 // (The other one may still be behind.)
                 if live.is_none() || errs[1 - foot] < 1.0 {
                     return;
@@ -1223,6 +1227,7 @@ impl Walker {
             leaves(ctx, &mut step, &g, live.map_or(f32::MIN, |l| l.down).max(t - 0.05 * beat + 0.02), |at| self.foreseen(goal, (at - t).max(0.01)).pos);
             let Some(slot) = self.steps.iter().position(Option::is_none) else { return };
             self.steps[slot] = Some(step);
+            self.rather = None;
             self.count += 1;
         }
     }

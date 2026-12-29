@@ -118,6 +118,10 @@ impl Steps {
         let mut own = 0.0;
         if let Some(w) = &mut self.walk {
             let back = w.turn.inverse();
+            // Crossed, the one in front has to go first.
+            let at = [0, 1].map(|k| back * (feet[k].pos - root.pos));
+            let crossed = w.walker.is_idle() && firm[0] && firm[1] && at[1].x - at[0].x < 0.4 * (w.rest[1].pos.x - w.rest[0].pos.x);
+            w.walker.rather = crossed.then(|| usize::from(at[1].z > at[0].z));
             if let Some((by, p)) = &mut self.push {
                 match p.step(dt) {
                     Some(share) => w.walker.pushed(*by, share),

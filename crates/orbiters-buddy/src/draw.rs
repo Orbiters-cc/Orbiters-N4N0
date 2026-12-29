@@ -49,6 +49,10 @@ impl Figure {
         stage.rich = Rich { hollows: false, flares: false };
         Ok(Self { stage, player, light: daylight() })
     }
+    /// In every movement as rich as in the app's window, or as plain as it is out here, small.
+    pub fn as_at_home(&mut self, on: bool) {
+        self.stage.rich = if on { Rich::default() } else { Rich { hollows: false, flares: false } };
+    }
     pub fn size(&self, hip: f32) -> Size {
         Size::new(hip, self.player.rig.body.top)
     }
@@ -139,7 +143,7 @@ pub fn shot(z: Size, base: P, height: f32) -> ([i32; 2], Shot) {
     ([corner.x as i32, corner.y as i32], s)
 }
 /// On somebody's desktop, whatever is behind it: plain and a little from the front.
-fn daylight() -> Light {
+pub fn daylight() -> Light {
     use orbiters_character::glam::Vec3;
     let l = Light::default();
     Light { above: Vec3::new(0.62, 0.63, 0.65), rim_l: Vec3::splat(1.5), rim_r: Vec3::splat(1.2), ..l }

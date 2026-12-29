@@ -279,7 +279,7 @@ impl State {
             // (Out on the desktop: nothing of it is made here.)
             // (Called home, it is read again meanwhile.)
             _ if away => {
-                if self.character.comes() && room.is_some() {
+                if self.character.comes_home() && room.is_some() {
                     self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
                 }
             }

@@ -3,7 +3,7 @@
 use crate::film::{Cue, plan, read, write_png};
 use orbiters_buddy::buddy::Buddy;
 use orbiters_buddy::windows::desk::{self, wide};
-use orbiters_buddy::windows::{App, Ask, Set, Watch};
+use orbiters_buddy::windows::{App, Ask, Door, Set, Watch};
 use orbiters_buddy::world::{P, R, p, r};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -266,7 +266,8 @@ impl Rehearsal {
             "pounce" => bud(a).pounce(Some(orbiters_buddy::moves::Held::Both), false),
             "home" => a.does(Ask::Home),
             "rest" => a.does(Ask::Rest(n(1) > 0.0)),
-            "out" => a.does(Ask::Out((w.len() > 1).then(|| p(n(1), n(2))))),
+            "out" => a.does(Ask::Out { from: (w.len() > 1).then(|| door(&[n(1), n(2), n(3)])), seen: true }),
+            "taken" => a.does(Ask::Taken),
             "another" => a.does(Ask::Another),
             "shot" => {
                 let (w1, h1, px) = whole(a, self.mouse);
@@ -384,4 +385,9 @@ fn part(a: &mut App, mouse: Option<P>, from: [i32; 2], [w, h]: [usize; 2]) -> (u
         }
     }
     (w as u32, h as u32, px)
+}
+
+/// Its place in a window that is not there: x, y, and how tall it is in it.
+pub fn door(n: &[f32]) -> Door {
+    Door { at: p(n[0], n[1]), tall: n.get(2).copied().filter(|t| *t > 0.0).unwrap_or(600.0), process: 0 }
 }

@@ -52,16 +52,32 @@ pub enum BuddyStage {
     /// Its process has everything of it: it can come out.
     Ready,
     Out,
+    /// It stands in Home's place, still in its own window: Home can have it.
+    Landed,
+}
+
+/// Home's place for it, on the desktop, in its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuddyDoor {
+    /// Under its feet.
+    pub at: [f32; 2],
+    /// How tall it stands there, to the top of its head.
+    pub tall: f32,
+    /// The process whose window that is.
+    pub process: u32,
 }
 
 /// The avatar on the desktop, and Home's place for it, for the one to find the other.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BuddyStatus {
     pub stage: BuddyStage,
-    /// Where its feet stand on Home, on the desktop; none while Home is not to be seen.
-    pub door: Option<[i32; 2]>,
-    /// It has left Home, and comes out there.
+    /// None while Home is not to be seen.
+    pub door: Option<BuddyDoor>,
+    /// Home lets it go; and shows it down in its crouch until it is to be seen out there.
     pub left: bool,
+    pub seen: bool,
+    /// Home shows it again: its own window goes.
+    pub taken: bool,
     /// It came home by itself, as something of its process went wrong: said on Home until it goes out again.
     pub fell: bool,
 }
@@ -72,13 +88,16 @@ pub struct BuddyStatus {
 pub enum BuddyWord {
     Ready,
     Out,
+    Landed,
     /// It is home, or there is none to be out: its process ends.
     Home,
     /// It cannot go on; its log says why.
     Failed,
-    Door { at: Option<[i32; 2]> },
-    /// It has jumped out of Home's place.
-    Leaves,
+    Door { at: Option<BuddyDoor> },
+    /// Home lets it go: `seen`, it stands there, down in its crouch.
+    Leaves { seen: bool },
+    /// Home shows it again.
+    Taken,
 }
 
 /// What the panels around VRChat's menus can do now: for Settings to tell the person.

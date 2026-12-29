@@ -10,10 +10,10 @@ use crate::backend::Ctl;
 use crate::controller::buddy::wanted;
 use crate::ipc::{Client, Endpoint, Role};
 use crate::overlay_bell::BELL;
-use crate::state::{BuddyStage, BuddyWord, Snapshot};
+use crate::state::{BuddyDoor, BuddyStage, BuddyWord, Snapshot};
 use anyhow::Context as _;
-use orbiters_buddy::windows::{asker, Ask, Asker, How, Says, Set};
-use orbiters_buddy::world::{p, P};
+use orbiters_buddy::windows::{asker, Ask, Door, How, Says, Set};
+use orbiters_buddy::world::p;
 use orbiters_core::app_log::{OrLog as _, Word};
 use orbiters_core::log_warn;
 use std::sync::Arc;
@@ -50,6 +50,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             Box::new(move |s| match s {
                 Says::Ready => ctl.buddy(BuddyWord::Ready),
                 Says::Out => ctl.buddy(BuddyWord::Out),
+                Says::Landed => ctl.buddy(BuddyWord::Landed),
                 Says::Home => ctl.buddy(BuddyWord::Home),
                 Says::Failed(e) => fell(&ctl, e),
                 Says::Menu { at, stays, moved } => menu::open(at, stays, moved, ctl.clone(), asker.clone()),
@@ -87,8 +88,8 @@ fn fell(ctl: &Ctl, e: anyhow::Error) {
     ctl.buddy(BuddyWord::Failed);
 }
 
-fn place(at: [i32; 2]) -> P {
-    p(at[0] as f32, at[1] as f32)
+fn place(d: BuddyDoor) -> Door {
+    Door { at: p(d.at[0], d.at[1]), tall: d.tall, process: d.process }
 }
 
 /// What the state means for it.
@@ -99,6 +100,8 @@ struct Hears {
     /// Told where to come out, or to come out by itself.
     out: bool,
     home: bool,
+    /// Home has it again, or it is to go out once more: its window goes.
+    taken: bool,
     nobody: Option<Instant>,
 }
 
@@ -115,12 +118,16 @@ fn set(s: &Snapshot) -> Set {
 
 impl Hears {
     fn new(s: &Snapshot) -> Self {
-        Self { avatar: wanted(s).map(str::to_string), set: set(s), rests: rests(s), out: false, home: false, nobody: None }
+        Self { avatar: wanted(s).map(str::to_string), set: set(s), rests: rests(s), out: false, home: false, taken: false, nobody: None }
     }
 
     fn news(&mut self, s: &Snapshot, now: Instant) -> Vec<Ask> {
         let mut asks = vec![];
         if self.home {
+            if !self.taken && s.buddy.stage == BuddyStage::Landed && (s.buddy.taken || s.settings.home.on_desktop) {
+                self.taken = true;
+                asks.push(Ask::Taken);
+            }
             return asks;
         }
         let worn = wanted(s);
@@ -143,7 +150,7 @@ impl Hears {
         let b = s.buddy;
         if !self.out && b.stage == BuddyStage::Ready && (b.left || b.door.is_none()) {
             self.out = true;
-            asks.push(Ask::Out(b.door.map(place)));
+            asks.push(Ask::Out { from: b.door.map(place), seen: b.seen });
         }
         asks
     }
@@ -173,11 +180,12 @@ mod tests {
         let mut s = worn();
         let mut h = Hears::new(&s);
         assert_eq!(h.news(&s, now), vec![]);
+        let door = BuddyDoor { at: [700.0, 900.0], tall: 620.0, process: 7 };
         // Everything of it is there, and Home has yet to let it go.
-        (s.buddy.stage, s.buddy.door) = (BuddyStage::Ready, Some([700, 900]));
+        (s.buddy.stage, s.buddy.door) = (BuddyStage::Ready, Some(door));
         assert_eq!(h.news(&s, now), vec![]);
-        s.buddy.left = true;
-        assert_eq!(h.news(&s, now), vec![Ask::Out(Some(p(700.0, 900.0)))]);
+        (s.buddy.left, s.buddy.seen) = (true, true);
+        assert_eq!(h.news(&s, now), vec![Ask::Out { from: Some(place(door)), seen: true }]);
         assert_eq!(h.news(&s, now), vec![]);
         s.buddy.stage = BuddyStage::Out;
         s.vrchat.running = true;
@@ -188,6 +196,12 @@ mod tests {
         s.settings.home.on_desktop = false;
         assert_eq!(h.news(&s, now), vec![Ask::Home]);
         assert_eq!(h.news(&s, now), vec![]);
+        // It stands in Home's place, until Home shows it.
+        s.buddy.stage = BuddyStage::Landed;
+        assert_eq!(h.news(&s, now), vec![]);
+        s.buddy.taken = true;
+        assert_eq!(h.news(&s, now), vec![Ask::Taken]);
+        assert_eq!(h.news(&s, now), vec![]);
     }
 
     /// Where Home is not to be seen it comes from above; with nothing worn it goes home after a moment.
@@ -197,7 +211,7 @@ mod tests {
         let mut s = worn();
         let mut h = Hears::new(&s);
         s.buddy.stage = BuddyStage::Ready;
-        assert_eq!(h.news(&s, now), vec![Ask::Out(None)]);
+        assert_eq!(h.news(&s, now), vec![Ask::Out { from: None, seen: false }]);
         s.public_avatars.wears = None;
         assert_eq!(h.news(&s, now), vec![]);
         assert_eq!(h.news(&s, now + NOBODY), vec![Ask::Home]);

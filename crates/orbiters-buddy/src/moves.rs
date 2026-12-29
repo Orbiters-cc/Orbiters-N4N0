@@ -195,6 +195,47 @@ impl Leap {
     }
 }
 
+/// Deep down before a jump out of the app's window: there the window hands it to the desktop. The one who draws it does not matter then,
+/// as nothing of it moves.
+pub const DOWN_AT: f32 = 0.32;
+/// The jump out of the window, and the one back into it.
+pub fn far_leap(air: f32, dir: f32) -> Leap {
+    Leap { air, dir, high: 0.8 }
+}
+/// It has heard that it may go out, and cannot wait: up on its toes and down again, looking where it goes.
+pub fn eager(ctx: &Ctx, t: f32) -> Frame {
+    let mut f = Frame::new(ctx);
+    let (x, y) = ((t * 2.1).fract(), 1.0 - (-t * 5.0).exp());
+    // Down at first, then up and down round a little crouch.
+    let up = 0.5 - 0.5 * (x * TAU).cos();
+    let low = y * (0.55 - 0.42 * up * smooth((t - 0.2) / 0.5));
+    f.root = Root::at(Vec3::ZERO, FRONT - 14.0 * y);
+    f.feet = ctx.feet(&f.root, 1.0, 8.0);
+    f.pose = easy();
+    f.pose = f.pose + (Leap::crouch() - f.pose) * low;
+    f.pose = f.pose.gaze(j(-16.0 * y, -6.0 * y, 4.0 * y));
+    f.pose.tail = Tail { lift: 26.0, sway: 26.0 * (t * TAU * 1.7).sin(), curl: 10.0, ..Tail::default() };
+    f.look = Look { at: you(ctx).lerp(vec3(-2.4, ctx.body.eyes + 1.2, 2.6), y), eyes: 1.0, head: 0.6, ..Look::default() };
+    f.face = Face { wide: 0.35 * y, ..Face::default() }.smile(0.3 + 0.5 * y).brows(0.5 * y).ears(0.4 * y, 0.0, 0.0).blink(blink_at(t.rem_euclid(3.0), 1.7));
+    f
+}
+/// Home again, in the app's window: as it comes to rest there. `clock` is the same for the one who brought it and the window that takes
+/// it over ([`clock`]), so that both draw the same.
+pub fn at_home(ctx: &Ctx, clock: f32) -> Frame {
+    let leap = far_leap(1.0, 1.0);
+    let mut f = leap.at(ctx, leap.secs());
+    let t = clock.rem_euclid(60.0);
+    f.pose.tail.sway *= (t * TAU / 2.0).sin();
+    f.face = f.face.blink(blinks(t, 60.0, 14, 4));
+    breathe(&mut f.pose, &mut f.face, breath(t, 60.0, 20), 0.8);
+    f
+}
+/// Seconds that go on alike in every process, for [`at_home`].
+pub fn clock() -> f32 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    (now.as_millis() % 60_000) as f32 / 1000.0
+}
+
 /// In the air without having wanted to: `v` hip heights a second (+ to the picture's right, + down), `tilt` degrees to the picture's left.
 pub fn falling(ctx: &Ctx, t: f32, v: (f32, f32), tilt: f32) -> Frame {
     let mut f = Frame::new(ctx);

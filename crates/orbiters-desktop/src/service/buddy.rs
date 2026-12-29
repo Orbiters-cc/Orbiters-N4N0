@@ -176,13 +176,15 @@ impl Service {
         match (role, word) {
             (Role::Buddy, BuddyWord::Ready) => ctl.buddy_stage(BuddyStage::Ready),
             (Role::Buddy, BuddyWord::Out) => ctl.buddy_stage(BuddyStage::Out),
+            (Role::Buddy, BuddyWord::Landed) => ctl.buddy_stage(BuddyStage::Landed),
             (Role::Buddy, BuddyWord::Home) => {
                 self.buddy.locked().goes = true;
                 ctl.buddy_stage(BuddyStage::In);
             }
             (Role::Buddy, BuddyWord::Failed) => self.buddy.locked().told = true,
             (Role::Window, BuddyWord::Door { at }) => ctl.buddy_door(at),
-            (Role::Window, BuddyWord::Leaves) => ctl.buddy_leaves(),
+            (Role::Window, BuddyWord::Leaves { seen }) => ctl.buddy_leaves(seen),
+            (Role::Window, BuddyWord::Taken) => ctl.buddy_taken(),
             _ => {}
         }
     }

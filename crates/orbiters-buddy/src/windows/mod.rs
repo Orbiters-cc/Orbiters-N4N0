@@ -5,7 +5,7 @@ pub mod desk;
 use crate::SIZES;
 use crate::buddy::Buddy;
 use crate::draw::{Blit, Card, Figure, LONGEST, Seen, extent, lit, shot};
-use crate::world::{P, Size, p};
+use crate::world::{P, Place, Size, p};
 use desk::{Desk, Full, Moves, wide};
 use orbiters_character::format::Character;
 use std::cell::RefCell;
@@ -31,8 +31,20 @@ const ASKED: u32 = WM_APP + 1;
 const KEEPS_FOR: Duration = Duration::from_secs(4);
 /// It comes out by itself where nobody says from where.
 const WAITS_FOR: Duration = Duration::from_millis(2200);
+/// The window took it over: so many pictures more it is shown here too, and at the latest it goes after so long.
+const STAYS: u32 = 2;
+const TAKEN_BY: Duration = Duration::from_secs(4);
 /// So often in a row the graphics card may go away under it.
 const TRIES: u32 = 3;
+
+/// Its place in the app's window: its feet on the desktop, how tall it is there, both in pixels, and whose window that is (0: not to
+/// be looked at).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Door {
+    pub at: P,
+    pub tall: f32,
+    pub process: u32,
+}
 
 /// What the person chose for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,10 +58,13 @@ pub struct Set {
 /// What it is told.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
-    /// Out of the app's window, its feet at this place of the desktop; nowhere: from above.
-    Out(Option<P>),
+    /// Out of its place in the app's window; nowhere: from above. `seen`: the window shows it there, down in its crouch
+    /// ([`crate::moves::DOWN_AT`]), until this one does ([`Says::Out`]).
+    Out { from: Option<Door>, seen: bool },
     /// Back into it.
     Home,
+    /// The window shows it in its place again ([`Says::Landed`]).
+    Taken,
     /// Away at once: the app goes.
     Leave,
     /// Something runs that wants the computer for itself, or no more.
@@ -66,8 +81,11 @@ pub enum Ask {
 pub enum Says {
     /// Everything of it is there: it can come out.
     Ready,
+    /// It is to be seen out here.
     Out,
-    /// It is home.
+    /// It stands in its place in the window ([`crate::moves::at_home`]), which may show it from here on.
+    Landed,
+    /// It is home: this one is no more to be seen.
     Home,
     /// A right click on it, there.
     Menu { at: [i32; 2], stays: bool, moved: bool },
@@ -83,8 +101,8 @@ pub struct How {
     pub load: Load,
     pub set: Set,
     pub rests: bool,
-    /// Where the app's window is, for the way home: the place its feet go to.
-    pub door: Box<dyn Fn() -> Option<P>>,
+    /// Its place in the app's window, for the way home.
+    pub door: Box<dyn Fn() -> Option<Door>>,
     pub says: Box<dyn FnMut(Says)>,
 }
 
@@ -231,15 +249,20 @@ pub struct App {
     load: Load,
     /// Being read, and how to stop that.
     reading: Option<(Receiver<Read>, Arc<AtomicBool>)>,
-    door: Box<dyn Fn() -> Option<P>>,
+    door: Box<dyn Fn() -> Option<Door>>,
     says: Box<dyn FnMut(Says)>,
+    /// It has yet to be seen out here, and that is to be said.
+    comes: bool,
+    /// Since when it stands in the window; and how many pictures more it is shown there after the window took it.
+    landed: Option<Instant>,
+    taken: Option<u32>,
     seen: Seen,
     /// Once it came out.
     pub buddy: Option<Buddy>,
     /// Ready, and since when nobody has said from where it is to come.
     waits: Option<Instant>,
     /// Where it is to come out, as soon as it can.
-    from: Option<Option<P>>,
+    from: Option<(Option<Door>, bool)>,
     desk: Desk,
     moves: Moves,
     /// What the person does with the mouse and the keys; none in a rehearsal.
@@ -288,7 +311,7 @@ impl App {
             RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let mut app = Self {
-            w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, seen: Seen::default(), buddy: None, waits: None, from: None,
+            w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, comes: false, landed: None, taken: None, seen: Seen::default(), buddy: None, waits: None, from: None,
             desk: Desk::new(), moves: Moves::default(), hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
             rests: how.rests, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
@@ -351,25 +374,35 @@ impl App {
         let from = match (self.from, self.waits) {
             _ if self.buddy.is_some() || self.picture.is_none() || self.hidden() => return,
             (Some(from), _) => from,
-            (None, Some(since)) if since.elapsed() > WAITS_FOR => None,
+            (None, Some(since)) if since.elapsed() > WAITS_FOR => (None, false),
             _ => return,
         };
         desk::dirty();
         let world = self.desk.read().unwrap_or_default();
         let first = world.screens.iter().find(|s| s.all.has(p(1.0, 1.0))).or(world.screens.first()).copied();
         let top = first.map_or(p(300.0, 0.0), |s| p(s.all.x0 + s.all.w() * 0.62, s.all.y0));
-        let (at, v) = from.map_or((top, P::default()), |at| (at, p(2.2, -10.0)));
-        self.scale = world.screen(at).map_or(1.0, |s| s.scale);
+        let (from, seen) = from;
+        self.scale = world.screen(from.map_or(top, |d| d.at)).map_or(1.0, |s| s.scale);
         let Some(size) = self.size() else { return };
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |t| t.as_micros() as u64);
-        let mut b = Buddy::new(if self.watch.is_some() { 7 } else { seed }, size, at, v * size.hip);
-        b.sees(world);
+        let seed = if self.watch.is_some() { 7 } else { seed };
+        let mut b = match from.and_then(|d| self.place(d)) {
+            Some(home) => Buddy::from_home(seed, size, world, home, seen),
+            None => {
+                let mut b = Buddy::new(seed, size, top, P::default());
+                b.sees(world);
+                b
+            }
+        };
         (b.pushes, b.stays, b.jumps) = (self.set.pushes, self.stays, self.set.jumps);
         self.buddy = Some(b);
-        (self.from, self.waits, self.last) = (None, None, Instant::now());
-        (self.says)(Says::Out);
+        (self.from, self.waits, self.last, self.comes) = (None, None, Instant::now(), true);
     }
 
+    fn place(&self, d: Door) -> Option<Place> {
+        let tall = self.picture.as_ref()?.figure.player.rig.body.height;
+        Some(Place { at: d.at, hip: d.tall / tall.max(0.1) })
+    }
     fn size(&self) -> Option<Size> {
         Some(self.picture.as_ref()?.figure.size(SIZES[self.set.size] * self.scale))
     }
@@ -378,8 +411,19 @@ impl App {
         if let Some(b) = self.buddy.as_mut().filter(|b| b.size != z) {
             b.resize(z);
         }
-        let [w, h] = extent(z);
+        let b = self.buddy.as_ref();
+        let [mut w, mut h] = extent(b.map_or(z, |b| b.drawn()));
         let Some(p) = &mut self.picture else { return };
+        let big = b.is_some_and(|b| b.is_big());
+        if big {
+            // Only ever larger on its way: its left upper corner is where a small one's is, so that nothing jumps when it is cut to
+            // size at the end. (On the way in it grows as large as it will be at once.)
+            let most = b.map_or([0, 0], |b| extent(b.largest()));
+            (w, h) = (w.max(most[0]).max(p.config.width), h.max(most[1]).max(p.config.height));
+            let most = p.card.device.limits().max_texture_dimension_2d;
+            (w, h) = (w.min(most), h.min(most));
+        }
+        p.figure.as_at_home(big);
         if (w, h) != (p.config.width, p.config.height) {
             (p.config.width, p.config.height) = (w, h);
             p.surface.configure(&p.card.device, &p.config);
@@ -438,13 +482,18 @@ impl App {
     }
     fn asked(&mut self, a: Ask) {
         match a {
-            Ask::Out(from) => self.from = Some(from),
+            Ask::Out { from, seen } => self.from = Some((from, seen)),
+            Ask::Taken => self.taken = Some(self.taken.unwrap_or(STAYS)),
             Ask::Home => {
                 self.moves.back();
-                let to = (self.door)();
+                // (Behind another window there is nothing to be seen of its place.)
+                let to = (self.door)().and_then(|d| Some((d, self.place(d)?))).filter(|(d, home)| d.process == 0 || desk::shows(home.at - p(0.0, 1.2 * home.hip), d.process));
                 match &mut self.buddy {
                     // (Nobody sees it go: it is there.)
-                    Some(b) if self.picture.is_some() && self.shown => b.go_home(to),
+                    Some(b) if self.picture.is_some() && self.shown => match to {
+                        Some((_, home)) => b.return_home(home),
+                        None => b.go_home(None),
+                    },
                     _ => {
                         (self.says)(Says::Home);
                         self.quit = true;
@@ -552,17 +601,28 @@ impl App {
             }
         }
         b.pointer(at, dt);
+        let home = b.is_big().then(|| (self.door)()).flatten();
+        if let Some(d) = home {
+            b.home_moved(Place { at: d.at, hip: d.tall / q.figure.player.rig.body.height.max(0.1) });
+        }
         b.tick(&mut q.figure.player, dt);
         for m in std::mem::take(&mut b.moved) {
             self.moves.go(m.pane, m.x);
         }
-        if b.gone {
+        if b.is_home() && self.landed.is_none() {
+            self.landed = Some(Instant::now());
+            (self.says)(Says::Landed);
+        }
+        // Its place in the window went while it was on its way, nobody takes it there, or it is there.
+        let left = self.taken == Some(0) || self.landed.is_some_and(|l| home.is_none() || l.elapsed() > TAKEN_BY);
+        self.taken = self.taken.map(|n| n.saturating_sub(1));
+        if b.gone || left {
             self.quit = true;
             return (self.says)(Says::Home);
         }
         // Clicks are its own only where it is.
         let through = b.hangs() || !(b.holds() || at.is_some_and(|at| b.touches(&q.figure.player, at)));
-        let draws = self.seen.differs(&q.figure.player, b.size, b.base(), b.grounded(), b.quiet(), dt);
+        let draws = self.seen.differs(&q.figure.player, b.drawn(), b.base(), b.grounded(), b.quiet(), dt);
         if through != self.through {
             self.through = through;
             let ex = unsafe { GetWindowLongW(self.w, GWL_EXSTYLE) } as u32;
@@ -575,7 +635,7 @@ impl App {
 
     fn draw(&mut self) {
         let (Some(b), Some(q)) = (&self.buddy, &mut self.picture) else { return };
-        let (corner, s) = shot(b.size, b.base(), q.figure.player.rig.body.height);
+        let (corner, s) = shot(b.drawn(), b.base(), q.figure.player.rig.body.height);
         let light = lit(&q.figure.light, b.grounded());
         use wgpu::CurrentSurfaceTexture as Got;
         let pic = match q.surface.get_current_texture() {
@@ -598,6 +658,9 @@ impl App {
         }
         c.queue.present(pic);
         self.frames += 1;
+        if std::mem::take(&mut self.comes) {
+            (self.says)(Says::Out);
+        }
         // (It has been well for a minute or so.)
         if self.frames % 2000 == 0 {
             self.tries = 0;
@@ -635,7 +698,7 @@ impl App {
     /// The picture of this moment with its clearness, for a rehearsal.
     pub fn taken(&mut self) -> Option<Vec<u8>> {
         let (b, q) = (self.buddy.as_ref()?, self.picture.as_mut()?);
-        let (_, s) = shot(b.size, b.base(), q.figure.player.rig.body.height);
+        let (_, s) = shot(b.drawn(), b.base(), q.figure.player.rig.body.height);
         let light = lit(&q.figure.light, b.grounded());
         let f = &mut q.figure;
         f.stage.taken(&q.card.device, &q.card.queue, &f.player, &light, &s)

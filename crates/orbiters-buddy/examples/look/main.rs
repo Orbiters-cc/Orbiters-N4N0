@@ -39,7 +39,7 @@ fn main() -> anyhow::Result<()> {
     }
     let Some(script) = value("--rehearse") else { anyhow::bail!("--film <script> or --rehearse <script>") };
     let watch = rehearse::Rehearsal::begin(&script, &value("--out").unwrap_or("renders".into()), &value("--with").unwrap_or_default());
-    let at = value("--door").and_then(|v| v.split_once(',').map(|(x, y)| world::p(x.parse().unwrap(), y.parse().unwrap())));
+    let at = value("--door").map(|v| rehearse::door(&v.split(',').map(|n| n.parse().expect("a number")).collect::<Vec<f32>>()));
     let how = How {
         load: Arc::new(move |_| Ok((Arc::new(character(body.as_deref())?), vec![]))),
         set: Set { size: num("--size", 1.0) as usize, pushes: false, jumps: true },

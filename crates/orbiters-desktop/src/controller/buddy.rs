@@ -2,7 +2,7 @@
 //! `service::buddy` keeps the process.
 
 use super::Shared;
-use crate::state::{BuddyStage, BuddyStatus, Snapshot};
+use crate::state::{BuddyDoor, BuddyStage, BuddyStatus, Snapshot};
 
 /// Its process, as `children::start` and the footprint name it.
 pub const ROLE: &str = "desktop-avatar"; // i18n: not shown (a process's role)
@@ -22,22 +22,30 @@ impl super::Controller {
     }
 
     pub(crate) fn buddy_stage(self: &Shared, stage: BuddyStage) {
-        self.buddy(|b| (b.stage, b.left, b.fell) = (stage, b.left && stage == BuddyStage::Ready, b.fell && stage == BuddyStage::In));
+        self.buddy(|b| {
+            (b.stage, b.left, b.fell) = (stage, b.left && stage == BuddyStage::Ready, b.fell && stage == BuddyStage::In);
+            (b.seen, b.taken) = (b.seen && b.left, b.taken && stage == BuddyStage::Landed);
+        });
     }
 
     /// Where Home has its place for it; nowhere while Home is not to be seen.
-    pub(crate) fn buddy_door(self: &Shared, at: Option<[i32; 2]>) {
+    pub(crate) fn buddy_door(self: &Shared, at: Option<BuddyDoor>) {
         self.buddy(|b| b.door = at);
     }
 
-    /// It jumped out of Home's place, and is to come out of it.
-    pub(crate) fn buddy_leaves(self: &Shared) {
-        self.buddy(|b| b.left = b.stage == BuddyStage::Ready);
+    /// Home lets it go, and it is to come out there; `seen`: Home shows it until then.
+    pub(crate) fn buddy_leaves(self: &Shared, seen: bool) {
+        self.buddy(|b| (b.left, b.seen) = (b.stage == BuddyStage::Ready, seen && b.stage == BuddyStage::Ready));
+    }
+
+    /// Home shows it again.
+    pub(crate) fn buddy_taken(self: &Shared) {
+        self.buddy(|b| b.taken = b.stage == BuddyStage::Landed);
     }
 
     /// Its process could not go on: the avatar is back on Home, which says so until it goes out again.
     pub(crate) fn buddy_fell(self: &Shared) {
-        self.buddy(|b| (b.stage, b.left, b.fell) = (BuddyStage::In, false, true));
+        self.buddy(|b| *b = BuddyStatus { door: b.door, fell: true, ..BuddyStatus::default() });
         self.patch_settings(&serde_json::json!({ "home": { "on_desktop": false } }));
     }
 }

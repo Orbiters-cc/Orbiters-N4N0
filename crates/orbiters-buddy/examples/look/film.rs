@@ -113,7 +113,10 @@ impl<'a> Film<'a> {
             "jumps" => (b.jumps, b.calm) = (true, true),
             "down" => b.press(&mut self.figure.player, self.mouse.expect("a mouse")),
             "up" => b.release(&mut self.figure.player),
-            "home" => b.go_home(Some(p(n(1), n(2)))),
+            // Its place in the app's window: x, y, and pixels to its hips there.
+            "home" if w.len() < 4 => b.go_home(Some(p(n(1), n(2)))),
+            "home" => b.return_home(Place { at: p(n(1), n(2)), hip: n(3) }),
+            "out" => *b = Buddy::from_home(7, b.size, self.world.clone(), Place { at: p(n(1), n(2)), hip: n(3) }, true),
             other => panic!("no cue {other}"),
         }
     }
@@ -179,7 +182,7 @@ impl<'a> Film<'a> {
             fill(b.r, [32, 34, 40]);
         }
         let b = &self.buddy;
-        let (corner, s) = shot(b.size, b.base(), self.figure.player.rig.body.height);
+        let (corner, s) = shot(b.drawn(), b.base(), self.figure.player.rig.body.height);
         let light = lit(&self.figure.light, b.grounded());
         let c = self.card;
         let f = &mut *self.figure;

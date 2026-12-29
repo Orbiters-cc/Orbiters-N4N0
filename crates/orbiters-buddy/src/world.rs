@@ -141,6 +141,23 @@ impl Size {
     }
 }
 
+/// Its place in the app's window, on the desktop: under its feet, and how large it is there, pixels to its hips.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub at: P,
+    pub hip: f32,
+}
+
+/// One leap from `a` to `b`, `over` pixels over the higher of the two: where it is, `x` 0 to 1 of the way there.
+pub fn arc(a: P, b: P, over: f32, x: f32) -> P {
+    let top = a.y.min(b.y) - over.max(1.0);
+    let (up, down) = ((a.y - top).sqrt(), (b.y - top).sqrt());
+    // Of the way, where it is highest: it falls as it rose.
+    let mid = up / (up + down);
+    let far = (x - mid) * (up + down);
+    p(a.x + (b.x - a.x) * x, top + far * far)
+}
+
 /// Pixels a second a second, for each pixel of hip height: brisk, as in a cartoon.
 pub const G: f32 = 21.0;
 /// How high it leaps at most, how far sideways, hip heights.

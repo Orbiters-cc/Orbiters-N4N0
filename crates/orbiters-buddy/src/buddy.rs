@@ -36,11 +36,16 @@ pub enum Doing {
     Mood(Mood),
     /// Into the window it came from: `to` on the desktop.
     Home { from: P, to: P },
+    /// Out of the app's window in one leap: from its size there to its own. What it comes down on, and where that is from its corner.
+    Comes { from: Place, to: P, on: On, rel: P, l: Leap },
+    /// The same back into it, and then it stands there until the window has it.
+    Returns { from: P, to: Place, l: Leap },
 }
 impl Doing {
     fn on_ground(&self, t: f32) -> bool {
         match self {
-            Doing::Fall { .. } | Doing::Held { .. } | Doing::Hang { .. } | Doing::Home { .. } => false,
+            Doing::Fall { .. } | Doing::Held { .. } | Doing::Hang { .. } | Doing::Home { .. } | Doing::Returns { .. } => false,
+            Doing::Comes { l, .. } => t > came(l.air),
             Doing::Pounce { .. } => t < moves::OFF,
             Doing::Jump { l, .. } => t < moves::PREP || t > moves::PREP + l.air,
             _ => true,
@@ -72,6 +77,8 @@ impl Doing {
             Doing::Push { .. } => "pushes",
             Doing::Held { .. } => "is held",
             Doing::Home { .. } => "goes home",
+            Doing::Comes { .. } => "comes out",
+            Doing::Returns { .. } => "returns",
         }
     }
 }
@@ -161,6 +168,8 @@ pub struct Buddy {
     base: P,
     pub shown: f32,
     pub gone: bool,
+    /// How many times its own size it is, on its way out of the app's window or back into it.
+    big: f32,
     pub moved: Vec<Moved>,
 }
 
@@ -208,8 +217,56 @@ impl Buddy {
             base: at,
             shown: 0.0,
             gone: false,
+            big: 1.0,
             moved: vec![],
         }
+    }
+    /// Out of its place in the app's window, where it stands `seen` as somebody has already drawn it there, or comes up now.
+    pub fn from_home(seed: u64, size: Size, world: World, home: Place, seen: bool) -> Self {
+        let mut b = Self::new(seed, size, home.at, P::default());
+        b.sees(world);
+        b.shown = f32::from(seen);
+        b.big = home.hip / size.hip;
+        let h = size.hip;
+        let Some((l, to)) = b.lands(home.at) else {
+            // Nothing to stand on far and wide: it drops from there.
+            b.doing = Doing::Fall { v: p(2.2, -10.0) * h, tilt: 0.0, spin: 0.0 };
+            return b;
+        };
+        let far = (to - home.at).long() / h;
+        let leap = moves::far_leap((0.62 + 0.035 * far).clamp(0.75, 1.1), if to.x < home.at.x { -1.0 } else { 1.0 });
+        b.doing = Doing::Comes { from: home, to, on: l.on, rel: to - b.corner(l.on).unwrap_or_default(), l: leap };
+        b
+    }
+    /// Where a leap out of the window at `from` ends: a few steps to the right (that is where it looks as the window lets it go; to the
+    /// left where there is nothing), as near to its height as there is something.
+    fn lands(&self, from: P) -> Option<(Ledge, P)> {
+        let h = self.size.hip;
+        let screen = self.world.screen(from)?.all;
+        let far = |to: P| ((to.x - from.x).abs() / h - 4.5).abs() + 0.45 * (to.y - from.y).abs() / h - if to.x > from.x + h { 5.0 } else { 0.0 };
+        let on = self.ledges.iter().filter(|l| l.stand && screen.has(p(l.x0.max(screen.x0) + 1.0, l.y - 2.0)));
+        on.flat_map(|l| [4.5, -4.5].map(|x| (*l, p(l.near(from.x + x * h, TOE * h * 1.4), l.y)))).min_by(|a, b| far(a.1).total_cmp(&far(b.1)))
+    }
+    /// How large it is now: its own size, or on its way from and to the window's.
+    pub fn drawn(&self) -> Size {
+        let (z, k) = (self.size, self.big);
+        Size { hip: z.hip * k, stand: z.stand * k, sit: z.sit * k }
+    }
+    /// The most of that on its way.
+    pub fn largest(&self) -> Size {
+        let k = match self.doing {
+            Doing::Comes { from: home, .. } | Doing::Returns { to: home, .. } => (home.hip / self.size.hip).max(1.0),
+            _ => 1.0,
+        };
+        Size { hip: self.size.hip * k, stand: self.size.stand * k, sit: self.size.sit * k }
+    }
+    /// On its way out of the window or back, larger than its own size.
+    pub fn is_big(&self) -> bool {
+        matches!(self.doing, Doing::Comes { .. } | Doing::Returns { .. })
+    }
+    /// It stands in its place in the window, which may draw it from here on.
+    pub fn is_home(&self) -> bool {
+        matches!(self.doing, Doing::Returns { l, .. } if self.t >= l.secs())
     }
     /// The place under it, on the desktop.
     pub fn base(&self) -> P {
@@ -237,7 +294,7 @@ impl Buddy {
         self.look_round();
         self.todo.clear();
         match self.doing {
-            Doing::Held { .. } | Doing::Fall { .. } | Doing::Home { .. } | Doing::Stand { .. } | Doing::Sit { .. } | Doing::Sleep { .. } => {}
+            Doing::Held { .. } | Doing::Fall { .. } | Doing::Home { .. } | Doing::Comes { .. } | Doing::Returns { .. } | Doing::Stand { .. } | Doing::Sit { .. } | Doing::Sleep { .. } => {}
             _ => self.begin(Doing::Stand { hobby: None, secs: 1.0 }, 0.25),
         }
     }
@@ -279,6 +336,9 @@ impl Buddy {
     fn begin(&mut self, d: Doing, blend: f32) {
         self.was = (blend > 0.0).then_some(Was { doing: self.doing, t: self.t, blend: 0.0, len: blend });
         (self.doing, self.t) = (d, 0.0);
+        if !self.is_big() {
+            self.big = 1.0;
+        }
     }
     fn ledge(&self) -> Option<usize> {
         let (on, at) = (self.on?, self.here());
@@ -288,11 +348,15 @@ impl Buddy {
 
     /// This place of the desktop in its own space, hip heights.
     fn stage(&self, q: P, z: f32) -> Vec3 {
-        vec3((self.base.x - q.x) / self.size.hip, (self.base.y - q.y) / self.size.hip, z)
+        let h = self.size.hip * self.big;
+        vec3((self.base.x - q.x) / h, (self.base.y - q.y) / h, z)
     }
 
     /// Whether this place of the desktop is on its body: hips to head, legs, and what sticks out.
     pub fn touches(&self, player: &Player, at: P) -> bool {
+        if self.is_big() {
+            return false;
+        }
         use orbiters_character::rig::Part::*;
         let u = player.rig.unit;
         let place = |q| {
@@ -377,9 +441,29 @@ impl Buddy {
             self.begin(Doing::Fall { v, tilt, spin: swing.clamp(-400.0, 400.0) }, 0.18);
         }
     }
-    /// Into a window, and away.
+    /// Back into its place in the app's window, in one leap.
+    pub fn return_home(&mut self, to: Place) {
+        let from = self.here();
+        let far = (to.at - from).long() / self.size.hip;
+        let l = moves::far_leap((0.62 + 0.035 * far).clamp(0.75, 1.1), if to.at.x < from.x { -1.0 } else { 1.0 });
+        let crouches = self.doing.on_ground(self.t);
+        self.pressed = None;
+        self.todo.clear();
+        (self.sway, self.ground) = ((0.0, 0.0), P::default());
+        self.stand_on(None, from);
+        self.begin(Doing::Returns { from, to, l }, 0.16);
+        // (In the air already, it has nothing to push off from.)
+        self.t = if crouches { moves::PREP * 0.3 } else { moves::PREP * 0.85 };
+    }
+    /// Its place in the window is there now.
+    pub fn home_moved(&mut self, now: Place) {
+        if let Doing::Returns { to, .. } = &mut self.doing {
+            *to = now;
+        }
+    }
+    /// Away, where the app's window is not to be seen.
     pub fn go_home(&mut self, to: Option<P>) {
-        if matches!(self.doing, Doing::Home { .. }) {
+        if matches!(self.doing, Doing::Home { .. } | Doing::Returns { .. }) {
             return;
         }
         let from = self.here();
@@ -537,6 +621,16 @@ impl Buddy {
             Doing::Pounce { air, v, .. } => moves::pounces(ctx, t, air, if v.x.abs() < 0.3 * h { 0.0 } else { v.x.signum() }, self.pointer.map_or(moves::you(ctx), |q| self.stage(q, 0.4))),
             Doing::Hang { by, tilt, swing, worn, .. } => moves::hangs(ctx, t, by, tilt, swing, smooth((worn - 0.35) / 0.65), self.arrow.x * 0.5 / h),
             Doing::Mood(m) => moves::takes_it(ctx, t, m),
+            Doing::Comes { l, .. } => {
+                let (at, f) = (came_at(t), l.at(ctx, came_at(t)));
+                // (It looked to the right as the window let it go.)
+                if l.dir > 0.0 || at > moves::PREP { f } else { moves::far_leap(l.air, 1.0).at(ctx, at).mix(f, smooth((at - moves::DOWN_AT) / (moves::PREP - moves::DOWN_AT))) }
+            }
+            Doing::Returns { l, .. } => {
+                let end = l.secs();
+                let f = l.at(ctx, t.min(end));
+                if t < end - AT_REST { f } else { f.mix(moves::at_home(ctx, moves::clock()), smooth((t - end) / AT_REST + 1.0)) }
+            }
             Doing::Home { .. } => {
                 let l = Leap { air: HOME, dir: 1.0, high: 0.6 };
                 l.at(ctx, (t + moves::PREP * 0.55).min(moves::PREP + HOME * 0.8))
@@ -903,6 +997,32 @@ impl Buddy {
                     self.lets_go(Some(Mood::Proud));
                 }
             }
+            Doing::Comes { from, to, on, rel, l } => {
+                let x = ((came_at(self.t) - moves::PREP) / l.air).clamp(0.0, 1.0);
+                self.big = (from.hip / h).powf(1.0 - smooth(x / 0.94));
+                let corner = self.corner(on);
+                if self.on.is_none() && x > 0.0 {
+                    // It comes down where that is then.
+                    let to = corner.map_or(to, |c| to + (c + rel - to) * smooth(x));
+                    self.rel = arc(from.at, to, OVER * h, x);
+                }
+                if x >= 1.0 && self.on.is_none() {
+                    let Some(corner) = corner else { return self.falls(p((to.x - from.at.x) / l.air * 0.5, 0.0)) };
+                    self.stand_on(Some(on), corner + rel);
+                    if self.ledge().is_none() {
+                        return self.falls(p((to.x - from.at.x) / l.air * 0.5, 0.0));
+                    }
+                }
+                if self.t >= came(l.air) + moves::LAND {
+                    self.todo.push_back(Next::Do(Doing::Stand { hobby: None, secs: 2.5 }));
+                    self.next(ctx);
+                }
+            }
+            Doing::Returns { from, to, l } => {
+                let x = ((self.t - moves::PREP) / l.air).clamp(0.0, 1.0);
+                self.big = (to.hip / h).powf(smooth((x - 0.04) / 0.96));
+                self.rel = if x > 0.0 { arc(from, to.at, OVER * h, x) } else { from };
+            }
             Doing::Home { from, to } => {
                 let x = (self.t / HOME).min(1.0);
                 self.rel = from + (to - from) * Ease::InOut.at(x) + p(0.0, -4.0 * x * (1.0 - x) * 0.9 * h);
@@ -919,7 +1039,7 @@ impl Buddy {
         // Its own space goes with it: tail and ears feel the way it goes. (Put somewhere else at once, they do not.)
         let gone = base - self.base;
         if gone.long() < 2.0 * h {
-            player.carry(vec3(gone.x, gone.y, 0.0) * (player.rig.unit / h));
+            player.carry(vec3(gone.x, gone.y, 0.0) * (player.rig.unit / (h * self.big)));
         }
         self.base = base;
         // The pointer, for whoever looks at it.
@@ -956,6 +1076,11 @@ impl Buddy {
     pub fn grounded(&self) -> f32 {
         let k = |d: &Doing, t: f32| match d {
             Doing::Fall { .. } | Doing::Held { .. } | Doing::Hang { .. } | Doing::Home { .. } => 0.0,
+            // (As plain as in the window it comes from or goes to.)
+            Doing::Comes { l, .. } | Doing::Returns { l, .. } => {
+                let x = if matches!(d, Doing::Comes { .. }) { came_at(t) } else { t } - moves::PREP;
+                1.0 - smooth(x / 0.08) * (1.0 - smooth((x - l.air + 0.06) / 0.06))
+            }
             Doing::Pounce { .. } => 1.0 - smooth((t - moves::OFF) / 0.08),
             Doing::Jump { l, .. } => {
                 let x = t - moves::PREP;
@@ -973,6 +1098,19 @@ const PULL: f32 = 0.42;
 /// Seconds until its hands are on the window; and for the way home.
 const PUSH_IN: f32 = 0.55;
 const HOME: f32 = 0.75;
+/// So long it stays down in its crouch as it comes out: the window has let go of it by then.
+const STAYS_DOWN: f32 = 0.09;
+/// How high a leap out of the window or into it goes over both its ends, hip heights.
+const OVER: f32 = 1.5;
+/// Down in the window it comes to rest in so many seconds.
+const AT_REST: f32 = 0.3;
+/// The leap's own time as it comes out, `t` seconds after it was drawn first; and when it is down.
+fn came_at(t: f32) -> f32 {
+    moves::DOWN_AT + (t - STAYS_DOWN).max(0.0)
+}
+fn came(air: f32) -> f32 {
+    STAYS_DOWN + moves::PREP - moves::DOWN_AT + air
+}
 
 #[cfg(test)]
 mod tests {
@@ -1258,6 +1396,51 @@ mod tests {
             let b = t.b.base();
             assert!(t.b.on().is_some() && b.x >= 0.0 && b.x <= 1600.0 && b.y >= 0.0 && b.y <= 900.0, "{x} {y}: {b:?} {:?}", t.b.doing);
         }
+    }
+    /// One leap: where the window let it go, as large as it was there, then smaller and smaller until it stands somewhere at its own
+    /// size; and all that backwards, until the window has it.
+    #[test]
+    fn it_leaves_the_window_and_comes_back_in_one_leap() {
+        for (build, at) in [(Build::HUMAN, super::p(330.0, 740.0)), (Build::SMALL, super::p(1500.0, 300.0)), (Build::DIGITIGRADE, super::p(20.0, 860.0))] {
+            let p = player(build);
+            let (z, home) = (Size::new(80.0, p.rig.body.top), Place { at, hip: 300.0 });
+            let mut t = Try { b: Buddy::from_home(3, z, desk(), home, true), p, w: desk() };
+            t.b.stays = true;
+            assert_eq!((t.b.shown, t.b.base(), t.b.drawn().hip), (1.0, at, 300.0));
+            // Nothing leaps from one picture to the next: no farther than a leap goes, no more than so much smaller.
+            let steps = |t: &mut Try, until: &dyn Fn(&Buddy) -> bool, grows: bool| {
+                for _ in 0..240 {
+                    let (was, size) = (t.b.base(), t.b.drawn().hip);
+                    t.step();
+                    let (now, new) = (t.b.base(), t.b.drawn().hip);
+                    assert!((now - was).long() < 0.35 * new.max(size) + 12.0, "{build:?} {:?}: {was:?} to {now:?} at {new}", t.b.doing);
+                    assert!(if grows { new >= size - 0.01 && new < size * 1.12 } else { new <= size + 0.01 && new > size * 0.88 }, "{build:?}: {size} to {new}");
+                    if until(&t.b) {
+                        return;
+                    }
+                }
+                panic!("{build:?} is still {:?}", t.b.doing);
+            };
+            steps(&mut t, &|b| !b.is_big(), false);
+            assert!(t.b.on().is_some() && t.b.drawn() == z, "{:?}", t.b.doing);
+            t.go(1.0);
+            assert!(t.b.on().is_some());
+            t.b.return_home(home);
+            assert!(!t.b.is_home());
+            steps(&mut t, &|b| b.is_home(), true);
+            assert!((t.b.base() - at).long() < 0.5 && (t.b.drawn().hip - 300.0).abs() < 0.5);
+            assert!(!t.b.gone, "until the window has it");
+        }
+    }
+    /// The window goes elsewhere while it is on its way.
+    #[test]
+    fn it_finds_a_window_that_moves() {
+        let mut t = Try::at(750.0, 0.0);
+        t.b.return_home(Place { at: super::p(300.0, 700.0), hip: 200.0 });
+        t.go(0.6);
+        t.b.home_moved(Place { at: super::p(700.0, 600.0), hip: 240.0 });
+        t.go(2.0);
+        assert!(t.b.is_home() && (t.b.base() - super::p(700.0, 600.0)).long() < 0.5 && (t.b.drawn().hip - 240.0).abs() < 0.5);
     }
     #[test]
     fn it_goes_home_from_anything() {

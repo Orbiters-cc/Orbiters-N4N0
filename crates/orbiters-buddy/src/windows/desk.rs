@@ -334,6 +334,18 @@ fn held() -> bool {
     [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(*k)) } < 0)
 }
 /// Where the mouse is; none on a desktop that is not the one shown.
+/// Whether what is seen there is this process's, or ours.
+pub fn shows(at: P, process: u32) -> bool {
+    let mut of = 0;
+    unsafe {
+        let w = WindowFromPoint(POINT { x: at.x as i32, y: at.y as i32 });
+        if w.is_null() {
+            return false;
+        }
+        GetWindowThreadProcessId(w, &mut of);
+        of == process || of == GetCurrentProcessId()
+    }
+}
 pub fn cursor() -> Option<P> {
     let mut q = POINT { x: 0, y: 0 };
     (unsafe { GetCursorPos(&mut q) } != 0).then(|| p(q.x as f32, q.y as f32))

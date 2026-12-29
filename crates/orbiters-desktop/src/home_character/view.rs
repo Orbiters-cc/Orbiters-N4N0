@@ -10,6 +10,7 @@ use crate::gpu::Handles;
 use crate::screen_rate::Beat;
 use eframe::egui_wgpu::wgpu;
 use egui::{pos2, vec2, Context, CursorIcon, Id, Rect, Sense, TextureId, Ui};
+use orbiters_buddy::draw::{daylight, lit};
 use orbiters_buddy::moves;
 use orbiters_character::acts::{Act, ACTS};
 use orbiters_character::extras::{Extras, Ready};
@@ -258,8 +259,8 @@ pub struct View {
     /// The avatar's meshes that are switched off, and the one pointed at.
     hidden: Vec<bool>,
     pointed: Option<usize>,
-    /// It jumps out of the page: for so long already.
-    leaving: Option<f32>,
+    /// It is told what to do, on its way out of the page or back.
+    told: Option<Told>,
 }
 
 impl Default for View {
@@ -288,7 +289,7 @@ impl Default for View {
             notice: Notice::default(),
             hidden: vec![],
             pointed: None,
-            leaving: None,
+            told: None,
         }
     }
 }
@@ -494,19 +495,46 @@ impl View {
         self.came
     }
 
-    /// It jumps off the page (out on the desktop), and is gone after that.
+    /// It may go out, and that takes a moment yet: it shows at once that it heard.
+    pub fn gets_ready(&mut self) {
+        self.tell(What::Waits);
+    }
+
+    /// Down in its crouch for the jump out of the page: the desktop has it from there.
     pub fn leaves(&mut self) {
-        self.leaving.get_or_insert(0.0);
+        self.tell(What::Crouches);
     }
 
-    /// It stays, or is there again.
+    /// It is down, and waits there. (Where nothing moves, at once.)
+    pub fn is_down(&self) -> bool {
+        self.made.as_ref().is_none_or(|m| m.posed) || self.told.as_ref().is_some_and(|t| t.what == What::Crouches && t.t >= moves::DOWN_AT - 0.04)
+    }
+
+    /// It is back: it stands as it does out there, in the same light, until that one is gone.
+    pub fn arrives(&mut self) {
+        if self.told.as_ref().is_none_or(|t| t.what != What::Arrives) {
+            self.told = Some(Told { what: What::Arrives, t: 0.0, waited: 0.0, most: 1.0, lit: 1.0 });
+        }
+    }
+
+    /// It does as it likes on the page, from wherever it was.
     pub fn stays(&mut self) {
-        self.leaving = None;
+        if let Some(t) = &mut self.told {
+            t.what = t.what.done();
+        }
     }
 
-    /// It is to be seen no more. (Where nothing moves, at once.)
-    pub fn has_left(&self) -> bool {
-        self.leaving.is_some_and(|t| t >= GONE_AFTER || self.made.as_ref().is_none_or(|m| m.posed))
+    /// Nothing of its way out is left: it is gone.
+    pub fn went(&mut self) {
+        self.told = None;
+    }
+
+    fn tell(&mut self, what: What) {
+        let t = self.told.get_or_insert(Told { what, t: 0.0, waited: 0.0, most: 0.0, lit: 0.0 });
+        if t.what != what {
+            (t.waited, t.t) = (if t.what == What::Waits { t.t } else { 0.0 }, 0.0);
+            t.what = what;
+        }
     }
 
     /// Its picture is on the page.
@@ -645,6 +673,10 @@ impl View {
         let (due, dt) = (step.is_some(), step.map_or(0.0, |s| s.0 as f32));
         if let Some(ready) = next {
             made.player.play_ready(self.act, ready);
+            if self.told.as_ref().is_some_and(|t| t.what == What::Arrives) {
+                // It is here: its animation does not bring it in.
+                self.from = self.from.max(self.act.intro_len + self.act.crossfade);
+            }
             if self.from > 0.0 {
                 made.player.seek(std::mem::take(&mut self.from));
             }
@@ -675,17 +707,16 @@ impl View {
             }
             (None, None) => {}
         }
-        let light = self.light.unwrap_or_default();
+        let own = self.light.unwrap_or_default();
+        self.told.take_if(|t| t.is_over());
+        let light = self.told.as_ref().map_or(own, |t| own.mix(lit(&daylight(), 1.0), smoothed(t.lit)));
         if made.stage.hidden != self.hidden || made.stage.pointed != self.pointed {
             (made.stage.hidden, made.stage.pointed, made.drawn) = (self.hidden.clone(), self.pointed, None);
         }
         if due || made.drawn != Some((shot, light)) {
             if let Some((_, when)) = step {
-                match &mut self.leaving {
-                    Some(t) => {
-                        *t += dt;
-                        leap(&mut made.player, *t, dt);
-                    }
+                match &mut self.told {
+                    Some(t) => t.plays(&mut made.player, dt),
                     None => made.player.advance(dt),
                 }
                 made.when = when;
@@ -712,22 +743,62 @@ impl Drop for View {
     }
 }
 
-/// It crouches and is off the ground after [`moves::PREP`], and gone from the page soon after: the desktop has it from there.
-const GONE_AFTER: f32 = moves::PREP + 0.24;
+/// What it is told to do instead of its animation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum What {
+    /// It cannot wait to go out.
+    Waits,
+    Crouches,
+    /// It came back, and stands as it does in its own window.
+    Arrives,
+    /// The same once nobody tells it any more: its animation has it again by and by.
+    Waited,
+    Crouched,
+    Arrived,
+}
+impl What {
+    fn done(self) -> Self {
+        match self {
+            What::Waits => What::Waited,
+            What::Crouches => What::Crouched,
+            What::Arrives => What::Arrived,
+            done => done,
+        }
+    }
+}
 
-fn leap(player: &mut Player, t: f32, dt: f32) {
-    let was = player.act().frame_at(&player.ctx, player.time);
-    let jump = moves::Leap { air: 0.9, dir: 1.0, high: 0.8 };
-    player.advance_with(dt, |ctx| {
-        let mut now = was.mix(jump.at(ctx, t), smoothed(t / 0.18));
-        let up = ((t - moves::PREP) / (GONE_AFTER - moves::PREP)).clamp(0.0, 1.0);
-        let high = 0.9 * up * (1.4 - 0.4 * up);
-        now.root.pos.y += high;
-        now.feet.iter_mut().for_each(|f| f.pos.y += high);
-        now.root.size -= 0.25 * up;
-        now.skin.opacity *= 1.0 - up * up;
-        now
-    });
+struct Told {
+    what: What,
+    /// Seconds of it, and how long it waited before.
+    t: f32,
+    waited: f32,
+    /// How much of what it does this is, 0 its animation to 1; and how much of its light is the desktop's.
+    most: f32,
+    lit: f32,
+}
+impl Told {
+    fn is_over(&self) -> bool {
+        self.what == self.what.done() && self.most <= 0.0 && self.lit <= 0.0
+    }
+    fn plays(&mut self, player: &mut Player, dt: f32) {
+        let goes = self.what != self.what.done();
+        self.t += dt;
+        // (Down in its crouch it waits.)
+        let (up, down) = if goes { (dt / 0.15, dt / 0.3) } else { (-dt / 0.6, -dt / 0.6) };
+        (self.most, self.lit) = ((self.most + up).clamp(0.0, 1.0), (self.lit + down).clamp(0.0, 1.0));
+        let was = player.act().frame_at(&player.ctx, player.time);
+        player.advance_with(dt, |ctx| {
+            let told = match self.what {
+                What::Waits | What::Waited => moves::eager(ctx, self.t),
+                What::Crouches | What::Crouched => {
+                    let down = moves::far_leap(1.0, 1.0).at(ctx, self.t.min(moves::DOWN_AT));
+                    moves::eager(ctx, self.waited + self.t).mix(down, smoothed(self.t / 0.24))
+                }
+                What::Arrives | What::Arrived => moves::at_home(ctx, moves::clock()),
+            };
+            was.mix(told, smoothed(self.most))
+        });
+    }
 }
 
 fn smoothed(x: f32) -> f32 {

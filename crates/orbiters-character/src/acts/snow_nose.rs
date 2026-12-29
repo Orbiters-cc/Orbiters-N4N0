@@ -6,7 +6,7 @@ const INTRO: f32 = 4.0;
 const IDLE: f32 = 14.0;
 
 pub const ACT: Act = Act { id: "snow-nose", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Nothing, still: Still { at: INTRO + 4.4, x: 0.0, low: 1.0, high: 2.1 }, intro, idle };
-const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Playful, reactions: &[] };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Playful, reactions: OWN };
 
 const CUP_FINGERS: Fingers = Fingers { thumb: 0.16, index: 0.26, middle: 0.30, ring: 0.34, little: 0.38, spread: 0.14 };
 
@@ -392,4 +392,173 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     let default_look = base_look.lerp(nose_look, nose_freeze).lerp(hands_look, cup_together);
     toward_pointer(ctx, &mut f, default_look, 0.55 * (1.0 - 0.55 * nose_freeze));
     f
+}
+
+// Touched.
+use std::f32::consts::TAU;
+const OWN: &[Reaction] = &[
+    Reaction::click("blows-snow-at-you", &[], Arms::Both, 2.8, blows).with(flurry),
+    Reaction::click("makes-a-snowball", &[], Arms::Both, 3.5, kneads).with(ball),
+    Reaction::click("one-on-its-tongue", &[], Arms::None, 2.9, tastes).with(falls_on),
+    Reaction::click("into-its-scarf", &[], Arms::None, 2.6, snuggles),
+    Reaction::pulled("shakes-the-snow-off", &[], Arms::None, 2.3, shakes).with(snow_off),
+    Reaction::pulled("warms-its-paws", &[], Arms::Both, 3.2, warms).with(steam),
+    Reaction::pulled("tightens-its-scarf", &[], Arms::Both, 2.7, tightens),
+];
+/// Both palms up side by side, `up` from the chest to the mouth.
+fn cupped(m: &Moment, up: f32, near: f32) -> [Hand; 2] {
+    [-1.0f32, 1.0].map(|s| {
+        let k = usize::from(s > 0.0);
+        hand(m.ctx, k, Space::Chest, vec3(s * (0.052 - 0.02 * near), 0.02 + 0.13 * up, 0.27), vec3(-s * 0.45, 0.18, 0.95), vec3(-s * 0.40, 0.92, -0.18), vec3(s * 0.65, -0.9, 0.1))
+    })
+}
+fn mid(m: &Moment) -> Vec3 {
+    (m.palms[0] + m.palms[1]) * 0.5
+}
+fn blows(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.1, 0.45);
+    let lifts = smooth((t - 0.3) / 0.5);
+    let fills = window(t, 0.35, 1.0, 0.25);
+    let blow = window(t, 0.98, 1.65, 0.12);
+    let [l, r] = cupped(m, lifts, 0.0);
+    let face = Face { cheek_puff: 0.75 * fills + 0.45 * blow, pucker: 0.9 * blow, ..Face::default() }.blink(0.3 * fills).brows(0.35 * fills).smile(0.8 * smooth((t - 1.65) / 0.25)).ears(0.0, 0.0, 0.5 * up);
+    Does { head: 0.6, ..Does::at(m.you, face) }.arm(0, up, CUP_FINGERS, Space::Chest, l).arm(1, up, CUP_FINGERS, Space::Chest, r).gaze(j(-5.0 * fills + 5.0 * blow, 0.0, 0.0)).torso(j(-4.0 * fills + 5.0 * blow, 0.0, 0.0)).shrug(5.0 * fills)
+}
+fn flakes(m: &Moment, w: f32, f: &mut Frame, since: f32, at: Anchor, vel: Vec3, count: u32) {
+    f.fx.push(
+        Fx::Emit(Emitter {
+            now: since,
+            at,
+            born: Born::Sphere(0.05),
+            secs: 0.3,
+            count,
+            life: [0.6, 1.2],
+            vel,
+            burst: [0.08, 0.32],
+            random: 0.08,
+            drag: 1.3,
+            pull: vec3(0.0, -0.45, 0.0),
+            sway: 0.05,
+            spin: 70.0,
+            size: [0.016, 0.024, 0.008],
+            vary: 0.5,
+            color: [vec4(0.90, 0.98, 1.0, 0.0), vec4(0.88, 0.96, 1.0, 0.95), vec4(0.75, 0.90, 1.0, 0.0)],
+            add: 0.35,
+            dot: Dot::Snow,
+            seed: 101 + m.nth,
+            ..Emitter::default()
+        })
+        .faded(w),
+    );
+}
+fn flurry(m: &Moment, w: f32, f: &mut Frame) {
+    flakes(m, w, f, m.t - 1.0, Anchor::At(mid(m) + vec3(0.0, 0.05, 0.03)), vec3(0.0, 0.28, 0.75), 34);
+}
+fn kneads(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.95, 0.42);
+    let press = (0.5 - 0.5 * ((t - 0.45) * 1.9 * TAU).cos()) * window(t, 0.45, 1.6, 0.15);
+    let shows = window(t, 1.75, 2.75, 0.3);
+    let b = |s: f32| {
+        // One over the other while it is made, both under it when it is shown.
+        let roll = 1.0 - shows;
+        let over = s * roll;
+        let k = usize::from(s > 0.0);
+        hand(m.ctx, k, Space::Chest, vec3(s * 0.045, 0.05 + 0.10 * shows + over * (0.062 - 0.018 * press), 0.27 + 0.05 * shows), vec3(-s * 0.55, 0.15, 0.85), vec3(-s * 0.3 * shows - s * 0.25, 0.92 * (shows - over), -0.18), vec3(s * 0.75, -0.8, 0.1))
+    };
+    let face = Face { tongue_out: 0.3 * window(t, 0.4, 1.6, 0.2), squint: 0.25 * (1.0 - shows), ..Face::default() }.smile(0.6 + 0.3 * shows).grin(0.6 * shows).brows(0.6 * shows).ears(0.0, 0.0, 0.7 * shows);
+    let at = m.you.lerp(mid(m), 1.0 - smooth((t - 1.75) / 0.2));
+    Does { head: 0.7, ..Does::at(at, face) }.arm(0, up, CUP_FINGERS, Space::Chest, b(-1.0)).arm(1, up, CUP_FINGERS, Space::Chest, b(1.0)).torso(j(5.0 * (1.0 - shows) * up, 0.0, 2.0 * press)).gaze(j(0.0, 0.0, 8.0 * shows)).tail(wag(t, 0.8 * shows))
+}
+fn ball(m: &Moment, w: f32, f: &mut Frame) {
+    let t = m.t;
+    let big = smooth((t - 0.45) / 1.1) * (1.0 - smooth((t - 2.62) / 0.14)) * smooth(w * 1.6 - 0.3);
+    let at = mid(m) + vec3(0.0, 0.045 * window(t, 1.75, 3.2, 0.3), 0.055);
+    if big > 0.03 {
+        f.props.push(Prop::new(Solid::Sphere, at, Vec3::splat(0.052 * big)).color(vec3(0.42, 0.48, 0.56)).metal(0.0, 0.88).glowing(vec3(0.04, 0.07, 0.12)));
+    }
+    // Pressed a little too hard.
+    flakes(m, w, f, t - 2.62, Anchor::At(at), vec3(0.0, 0.25, 0.05), 26);
+}
+fn tastes(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 1.45, 0.35);
+    let got = window(t, 1.18, 1.5, 0.1);
+    let mm = smooth((t - 1.55) / 0.25);
+    let above = own(m, vec3(0.08, m.ctx.body.height + 0.8, 0.9));
+    let out = window(t, 0.35, 1.3, 0.16);
+    let face = Face { tongue_out: 0.95 * out, jaw: 0.42 * out, squint: 0.3 * out, ..Face::default() }.blink((0.9 * got).max(0.95 * window(t, 1.6, 2.2, 0.16))).smile(0.4 + 0.5 * mm).ears(0.0, 0.3 * up, 0.5 * got);
+    Does { head: 0.75, ..Does::at(m.you.lerp(above, up), face) }.gaze(j(-7.0 * up + 3.0 * mm, 0.0, 5.0 * (t * 1.2 * TAU).sin() * window(t, 0.5, 1.2, 0.2) + 7.0 * mm)).torso(j(-6.0 * up, 0.0, 0.0)).shrug(6.0 * window(t, 1.5, 2.3, 0.2)).tail(wag(t, 0.6 * mm))
+}
+fn falls_on(m: &Moment, w: f32, f: &mut Frame) {
+    let x = (m.t / 1.2).min(1.0);
+    let a = (1.0 - smooth((m.t - 1.2) / 0.08)) * smooth(m.t / 0.2) * w;
+    let nose = m.ctx.nose();
+    let at = nose + vec3(0.07 * (m.t * 5.0).sin() * (1.0 - x), -0.045 + 0.42 * (1.0 - x), 0.01);
+    f.fx.push(Fx::Sprite(Sprite { at: Anchor::On(Part::Head, at), size: 0.05, angle: m.t * 60.0, color: vec4(0.95, 1.08, 1.28, 0.95 * a), add: 0.5, dot: Dot::Snow, ..Sprite::default() }));
+}
+fn snuggles(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.1, 0.4);
+    let rub = (t * 1.3 * TAU).sin() * window(t, 0.4, 1.8, 0.25);
+    let face = Face { cheek_puff: 0.3 * k, ..Face::default() }.blink(0.95 * window(t, 0.3, 1.55, 0.2)).smile(0.85).ears(0.0, 0.5 * k, 0.0);
+    Does { head: 0.4, ..Does::at(m.you, face) }.gaze(j(13.0 * k, 7.0 * rub, 3.0 * rub)).torso(j(4.0 * k, 0.0, 0.0)).shrug(15.0 * k).hips(0.0, -0.014 * k, 0.0).tail(wag(t, 0.4 * k))
+}
+fn shakes(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.15, 1.25, 0.2);
+    let w = |late: f32| ((t - late) * 3.6 * TAU).sin() * window(t - late, 0.15, 1.2, 0.2);
+    let after = window(t, 1.3, 2.1, 0.2);
+    let face = Face { wide: 0.3 * after, ..Face::default() }.blink(window(t, 0.05, 1.25, 0.12)).smile(0.8 * after).ears(0.5 * k, 0.0, 0.6 * after);
+    Does::at(m.you, face).gaze(j(5.0 * k, 19.0 * w(0.0), 9.0 * w(0.0))).torso(j(2.0 * k, 9.0 * w(0.08), 0.0)).shrug(5.0 * k).hips(0.0, -0.012 * k, 0.0).tail(Tail { sway: 22.0 * w(0.2), ..Tail::default() })
+}
+fn snow_off(m: &Moment, w: f32, f: &mut Frame) {
+    flakes(m, w, f, m.t - 0.35, Anchor::On(Part::Head, vec3(0.0, 0.14, 0.02)), vec3(0.0, 0.35, 0.10), 30);
+    flakes(m, w, f, m.t - 0.5, Anchor::On(Part::UpperChest, vec3(0.0, 0.10, 0.05)), vec3(0.0, 0.2, 0.12), 20);
+}
+fn warms(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.65, 0.45);
+    let rub = (t * 3.0 * TAU).sin() * (window(t, 0.45, 1.15, 0.15) + window(t, 1.85, 2.4, 0.15));
+    let blow = window(t, 1.2, 1.8, 0.14);
+    let g = |s: f32| {
+        let k = usize::from(s > 0.0);
+        hand(m.ctx, k, Space::Chest, vec3(s * 0.026, 0.12 + 0.02 * blow, 0.25 + s * 0.026 * rub), vec3(-s * 0.08, 0.72, 0.65), vec3(-s, 0.0, 0.0), vec3(s * 0.8, -0.8, 0.0))
+    };
+    let face = Face { pucker: 0.75 * blow, jaw: 0.10 * blow, squint: 0.25 * up, ..Face::default() }.blink(0.5 * blow).smile(0.65).ears(0.0, 0.45 * up, 0.0);
+    Does { head: 0.55, ..Does::at(m.you.lerp(mid(m), 0.8 * window(t, 0.3, 1.9, 0.2)), face) }.arm(0, up, fingers(0.10), Space::Chest, g(-1.0)).arm(1, up, fingers(0.10), Space::Chest, g(1.0)).shrug(9.0 * up).torso(j(5.0 * up, 0.0, 0.0)).hips(0.0, -0.012 * up, 0.0)
+}
+fn steam(m: &Moment, w: f32, f: &mut Frame) {
+    f.fx.push(
+        Fx::Emit(Emitter {
+            now: m.t - 1.2,
+            at: Anchor::At(mid(m) + vec3(0.0, 0.10, 0.02)),
+            born: Born::Sphere(0.02),
+            secs: 0.5,
+            count: 9,
+            life: [0.6, 1.0],
+            vel: vec3(0.0, 0.20, 0.10),
+            random: 0.05,
+            size: [0.03, 0.075, 0.06],
+            color: [vec4(0.80, 0.86, 0.96, 0.0), vec4(0.78, 0.85, 0.95, 0.26), vec4(0.70, 0.80, 0.92, 0.0)],
+            add: 0.1,
+            dot: Dot::Smoke,
+            seed: 107,
+            ..Emitter::default()
+        })
+        .faded(w),
+    );
+}
+fn tightens(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.15, 0.45);
+    let pull = track(t, &[(0.6, 0.0, Ease::Hold), (0.85, 1.0, Ease::InOut), (1.1, 0.5, Ease::InOut), (1.35, 1.0, Ease::InOut), (1.8, 0.8, Ease::InOut)]);
+    let g = |s: f32| {
+        let k = usize::from(s > 0.0);
+        hand(m.ctx, k, Space::Chest, vec3(s * (0.075 + 0.03 * pull), 0.085 - 0.035 * pull, 0.21), vec3(-s * 0.9, 0.30, 0.1), vec3(-s * 0.1, 0.0, -1.0), vec3(s * 0.75, -0.75, 0.0))
+    };
+    let k = smooth((t - 1.1) / 0.25);
+    let face = Face { squint: 0.2 * up, ..Face::default() }.smile(0.45 + 0.35 * k).brows(0.4 * k).ears(0.0, 0.0, 0.5 * k).blink(blink_at(t, 1.15));
+    Does { head: 0.65, ..Does::at(m.you, face) }.arm(0, up, Fingers { thumb: 0.5, ..fingers(0.7) }, Space::Chest, g(-1.0)).arm(1, up, Fingers { thumb: 0.5, ..fingers(0.7) }, Space::Chest, g(1.0)).gaze(j(-6.0 * up, 0.0, 3.0 * pull)).torso(j(-3.0 * up, 0.0, 0.0)).shrug(-3.0 * pull)
 }

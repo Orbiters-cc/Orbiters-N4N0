@@ -105,6 +105,8 @@ pub struct Touch {
     reach: [(Spring<f32>, Spring<Vec3>); 2],
     /// How the animation has each hand turned (fingers, palm, stage axes) where it has something in it.
     turned: [Option<[Vec3; 2]>; 2],
+    /// How much a held hand has its fingers open: nothing in it, or it has just let go of that.
+    loose: [Spring<f32>; 2],
     /// How far what it has in its hands is from where the animation has it.
     carried: Spring<Vec3>,
     held: Spring<f32>,
@@ -416,17 +418,19 @@ impl Touch {
         self.react(f, ctx, dt);
         for k in 0..2 {
             let (hold, at) = (self.reach[k].0.x, self.reach[k].1.x);
+            let loose = f32::from(self.turned[k].is_none());
             if hold > 1e-3 {
+                self.loose[k].toward(loose, 11.0, 1.0, dt);
                 let mut goal = Hand { hold: 1.0, pos: at, ..Hand::default() };
                 if let Some([fingers, palm]) = self.turned[k] {
                     // What is in it stays the way it was, and in it.
                     (goal.turn, goal.fingers, goal.palm) = (0.9, fingers, palm);
                 }
                 f.over.push(Over { hand: k, hold: hold.min(1.0), goal: Reach::To(Space::Stage, goal) });
-                if self.turned[k].is_none() {
-                    let a = if k == 0 { &mut f.pose.arm_l } else { &mut f.pose.arm_r };
-                    a.fingers = a.fingers.mix(crate::pose::Fingers::RELAXED, hold.min(1.0));
-                }
+                let a = if k == 0 { &mut f.pose.arm_l } else { &mut f.pose.arm_r };
+                a.fingers = a.fingers.mix(crate::pose::Fingers::RELAXED, hold.min(1.0) * self.loose[k].x.clamp(0.0, 1.0));
+            } else {
+                self.loose[k] = Spring { x: loose, v: 0.0 };
             }
         }
         // Hips off to a side of standing feet are lower.
@@ -459,7 +463,7 @@ impl Touch {
         self.behind = false;
         for (joints, bones) in self.arms.iter_mut().zip(rig.arm_bones()) {
             let mut first = None;
-            for ((joint, bone), most) in joints.iter_mut().zip(bones).zip([32.0, 48.0, 68.0, 105.0]) {
+            for ((joint, bone), most) in joints.iter_mut().zip(bones).zip([26.0, 38.0, 54.0, 84.0]) {
                 let Some(b) = bone else { continue };
                 let (q, off) = joint.follow(s.local_rot[b], most * k, dt);
                 if off > 0.0 {
@@ -470,6 +474,19 @@ impl Touch {
             }
             if let Some(b) = first {
                 s.update_from(b);
+            }
+            // Each joint behind by its own, an elbow would fold up for a moment: it comes to a soft stop.
+            if let [_, Some(upper), Some(fore), Some(hand)] = bones {
+                let (a, b, c) = (s.world_pos(upper), s.world_pos(fore), s.world_pos(hand));
+                let bent = (b - a).angle_between(c - b).to_degrees();
+                let over = (bent - 148.0).max(0.0);
+                let back = over - 6.0 * (1.0 - (-over / 6.0).exp());
+                let axis = (c - b).cross(b - a);
+                if back > 0.01 && axis.length_squared() > 0.0 {
+                    let q = Quat::from_axis_angle(axis.normalize(), back.to_radians()) * s.world_rot[fore];
+                    s.set_world_rot(fore, q);
+                    s.update_from(fore);
+                }
             }
         }
     }

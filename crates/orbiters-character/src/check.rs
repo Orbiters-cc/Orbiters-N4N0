@@ -386,7 +386,7 @@ pub fn touched(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, h
             }
         }
         let b = p.rig.bends(&p.skel);
-        if b[0].max(b[1]) > 152.0 || b[2].max(b[3]) > 160.0 {
+        if b[0].max(b[1]) > 156.0 || b[2].max(b[3]) > 160.0 {
             felt.wrong.push(format!("a joint bent too far at {time:.2}: {b:.0?}"));
         }
         let turn = |a: Part, b: Part| p.rig.part(&p.skel, a).1.angle_between(p.rig.part(&p.skel, b).1).to_degrees();

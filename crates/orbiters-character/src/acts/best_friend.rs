@@ -18,7 +18,7 @@ const CATCH: f32 = 3.80;
 pub(crate) const SHOWS: f32 = BOP - 0.7;
 
 pub const ACT: Act = Act { id: "best-friend", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Friend, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.92, high: 2.1 }, intro, idle };
-const TOUCHED: Touched = Touched { hangs: &[Hang::held(Part::UpperChest, 0.9)], temper: Temper::Gentle, reactions: &[] };
+const TOUCHED: Touched = Touched { hangs: &[Hang::held(Part::UpperChest, 0.9)], temper: Temper::Gentle, reactions: OWN };
 
 fn mark() -> Root {
     Root::at(vec3(-0.008, 0.0, 0.0), -8.0)
@@ -466,4 +466,85 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.meshes = w.put(ctx, s, fin, hug(t)).into_iter().map(|m| m.worn(Part::UpperChest)).collect();
     hearts(ctx, &mut f, t, 9.9, 0.8);
     f
+}
+
+// Touched.
+use crate::touch::Spot as On;
+const OWN: &[Reaction] = &[
+    Reaction::click("asks-its-friend", &[], Arms::Busy, 3.0, asks_it),
+    Reaction::click("hides-behind-its-friend", &[], Arms::Busy, 2.9, hides),
+    Reaction::click("its-friend-nips-you", &[], Arms::Busy, 2.3, nips),
+    Reaction::click("hugs-it-tighter", &[On::Chest, On::Back, On::ShoulderL, On::ShoulderR, On::Head], Arms::None, 2.7, hugs).with(loves_it),
+    Reaction::pulled("holds-on-to-it", &[], Arms::None, 2.6, holds_on),
+    Reaction::pulled("sees-if-it-is-all-right", &[], Arms::Busy, 3.0, checks),
+    Reaction::pulled("rocks-it", &[], Arms::None, 3.0, rocks).with(loves_it),
+];
+fn it(m: &Moment) -> Vec3 {
+    (m.palms[0] + m.palms[1]) * 0.5 + vec3(0.0, 0.16, 0.0)
+}
+fn both(d: Does, by: Vec3) -> Does {
+    d.nudge(0, by).nudge(1, by)
+}
+/// Its ear at the plush: what do you say? Then it passes that on.
+fn asks_it(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 1.75, 0.35);
+    let hears = window(t, 0.3, 1.6, 0.22);
+    let nods = window(t, 1.75, 2.6, 0.2) * (0.5 - 0.5 * ((t - 1.75) * 2.4 * TAU).cos());
+    let y = 1.0 - smooth((t - 1.55) / 0.2);
+    let face = Face { squint: 0.3 * hears, brow_up_l: 0.5 * hears, ..Face::default() }.smile(0.35 + 0.45 * (1.0 - y)).ears(0.0, 0.0, 0.6 * hears).blink(blink_at(t, 1.62));
+    let d = Does { head: 0.35 + 0.3 * (1.0 - y), ..Does::at(m.you.lerp(it(m), 0.7 * y), face) };
+    both(d, vec3(0.0, 0.055, 0.0) * up).gaze(j(6.0 * hears + 9.0 * nods, -5.0 * hears, 13.0 * hears)).shrug(5.0 * up)
+}
+fn hides(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.35, 0.4);
+    let peeps = window(t, 0.95, 2.1, 0.22);
+    let face = Face { wide: 0.45 * peeps, ..Face::default() }.blink(0.85 * window(t, 0.25, 1.0, 0.16)).smile(0.6 * peeps).ears(0.0, 0.6 * up * (1.0 - peeps), 0.4 * peeps);
+    let d = Does { head: 0.5, ..Does::at(m.you, face) };
+    both(d, vec3(-0.02 * m.side, 0.13, 0.03) * up).gaze(j(9.0 * up, 0.0, m.side * (4.0 * up + 9.0 * peeps))).torso(j(4.0 * up, 0.0, m.side * 4.0 * peeps)).shrug(8.0 * up).hips(0.0, -0.015 * up, 0.0)
+}
+/// Twice, with a sound one can nearly hear.
+fn nips(m: &Moment) -> Does {
+    let t = m.t;
+    let out = window(t, 0.35, 0.72, 0.17) + 0.8 * window(t, 0.86, 1.2, 0.16);
+    let k = window(t, 0.0, 1.7, 0.3);
+    let face = Face { jaw: 0.35 * out, squint: 0.35 * k, ..Face::default() }.smile(0.5).grin(0.8 * k).brows(0.35 * k).ears(0.0, 0.0, 0.5 * k);
+    both(Does::at(m.you, face), vec3(0.0, 0.05 * k, 0.03 * k + 0.085 * out)).torso(j(-3.0 * k + 8.0 * out, 0.0, 0.0)).gaze(j(2.0 * k, 0.0, m.side * 6.0 * k)).tail(wag(t, 0.7 * k))
+}
+fn hugs(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.2, 0.4);
+    let sways = (t * 0.9 * TAU).sin() * k;
+    let face = Face::default().blink(window(t, 0.25, 2.0, 0.2)).smile(0.9).ears(0.0, 0.35 * k, 0.0);
+    both(Does::at(m.you, face), vec3(0.0, 0.03, -0.02) * k).torso(j(4.0 * k, 5.0 * sways, 3.0 * sways)).gaze(j(7.0 * k, 0.0, 9.0 * k)).shrug(8.0 * k).tail(wag(t, 0.5 * k))
+}
+fn loves_it(m: &Moment, w: f32, f: &mut Frame) {
+    hearts(m.ctx, f, m.t, 0.7, w);
+}
+/// Nobody takes that away.
+fn holds_on(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 1.6, 0.25);
+    let phew = window(t, 1.55, 2.4, 0.22);
+    let face = Face { wide: 0.7 * k, sad: 0.45 * k, pucker: 0.5 * phew, ..Face::default() }.brows(0.6 * k).ears(0.3 * k, 0.4 * k, 0.0).blink(0.9 * window(t, 1.6, 2.05, 0.14)).smile(0.6 * phew);
+    let d = Does { head: 0.6, ..Does::at(m.you, face) };
+    both(d, vec3(-0.03 * m.side, 0.035, -0.02) * k).torso(j(7.0 * k, -m.side * 16.0 * k, 0.0)).gaze(j(3.0 * k, m.side * 9.0 * k, 0.0)).shrug(9.0 * k - 4.0 * phew).hips(0.0, -0.018 * k, 0.0)
+}
+fn checks(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 1.95, 0.36);
+    let sees = 1.0 - smooth((t - 1.75) / 0.2);
+    let turns = (t * 1.1 * TAU).sin() * window(t, 0.45, 1.6, 0.25);
+    let face = Face { sad: 0.4 * k, wide: 0.25 * k, ..Face::default() }.brows(0.5 * k).smile(0.8 * (1.0 - sees)).blink(blink_at(t, 1.78));
+    let mut d = Does { head: 0.55, ..Does::at(m.you.lerp(it(m), sees), face) };
+    d = d.nudge(0, vec3(0.0, 0.03 + 0.028 * turns, 0.045) * k).nudge(1, vec3(0.0, 0.03 - 0.028 * turns, 0.045) * k);
+    d.gaze(j(9.0 * k, 0.0, 7.0 * turns)).torso(j(3.0 * k, 0.0, 0.0))
+}
+fn rocks(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.5, 0.42);
+    let to = ((t - 0.1) * 0.85 * TAU).sin() * k;
+    let face = Face { pucker: 0.35 * window(t, 0.7, 1.5, 0.2), ..Face::default() }.blink(0.95 * window(t, 0.4, 2.1, 0.25)).smile(0.6).ears(0.0, 0.3 * k, 0.0);
+    both(Does { head: 0.4, ..Does::at(m.you, face) }, vec3(0.02 * to, 0.02 * k, 0.0)).hips(0.022 * to, 0.0, 0.0).torso(j(3.0 * k, 0.0, 5.0 * to)).gaze(j(8.0 * k, 0.0, 6.0 * k - 3.0 * to)).shrug(4.0 * k)
 }

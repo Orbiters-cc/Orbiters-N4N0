@@ -20,7 +20,7 @@ const OTHER: f32 = TOWEL + 0.92;
 const LIES: f32 = TOWEL + 1.50;
 
 pub const ACT: Act = Act { id: "rainy-day", intro_len: INTRO, idle_len: IDLE, echo: 0.6, crossfade: 0.8, brings: Brings::Towel, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.95, high: 2.1 }, intro, idle };
-const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: &[] };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Easy, reactions: OWN };
 
 fn mark() -> Root {
     Root::at(vec3(0.0, 0.0, 0.0), 12.0)
@@ -671,6 +671,110 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.meshes = vec![cloth(ctx, &points)];
     spray(&mut f, t, SNEEZE + 0.8, 0.4, 14, 0.6, Part::Head, vec3(0.0, 0.06, 0.0));
     f
+}
+
+// Touched.
+const OWN: &[Reaction] = &[
+    Reaction::click("shakes-the-water-off", &[], Arms::None, 2.3, shakes).with(sprays),
+    Reaction::click("hides-in-its-towel", &[], Arms::Busy, 2.9, hides),
+    Reaction::click("dries-its-neck", &[Spot::Back, Spot::ShoulderL, Spot::ShoulderR, Spot::Head, Spot::Chest, Spot::HandL, Spot::HandR], Arms::Busy, 2.6, dries),
+    Reaction::click("a-drop-on-its-nose", &[], Arms::None, 2.8, drop_on).with(a_drop),
+    Reaction::pulled("tugs-its-towel-tight", &[], Arms::Busy, 2.5, tightens),
+    Reaction::pulled("shakes-the-water-off", &[], Arms::None, 2.3, shakes).with(sprays),
+    Reaction::pulled("shivers", &[], Arms::Busy, 2.7, shivers),
+];
+fn both(d: Does, by: Vec3) -> Does {
+    d.nudge(0, vec3(-by.x, by.y, by.z)).nudge(1, by)
+}
+fn shakes(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.2, 1.3, 0.2);
+    let after = window(t, 1.35, 2.1, 0.2);
+    let face = Face { wide: 0.35 * after, ..Face::default() }.blink(window(t, 0.12, 1.3, 0.12)).smile(0.8 * after).ears(0.5 * k, 0.0, 0.6 * after);
+    let mut d = Does::at(m.you, face);
+    d.add = shaking(Pose::default(), t - 0.22, 1.15, 0.62);
+    (d.add.arm_l.fwd, d.add.arm_r.fwd) = (0.0, 0.0);
+    d.shrug(5.0 * k).hips(0.0, -0.014 * k, 0.0)
+}
+fn sprays(m: &Moment, w: f32, f: &mut Frame) {
+    let n = f.fx.len();
+    spray(f, m.t, 0.35, 0.75, 34, 0.75, Part::Head, vec3(0.0, 0.08, 0.0));
+    spray(f, m.t, 0.45, 0.70, 22, 0.6, Part::Chest, Vec3::ZERO);
+    f.fx[n..].iter_mut().for_each(|x| x.fade(w));
+}
+fn hides(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.35, 0.4);
+    let peeps = window(t, 1.0, 2.1, 0.2);
+    let face = Face { squint: 0.4 * up * (1.0 - peeps), wide: 0.4 * peeps, ..Face::default() }.blink(0.9 * window(t, 0.3, 1.05, 0.16)).smile(0.7).ears(0.0, 0.7 * up * (1.0 - peeps), 0.4 * peeps);
+    both(Does { head: 0.6, ..Does::at(m.you, face) }, vec3(-0.015, 0.085, 0.03) * up).gaze(j(10.0 * up - 4.0 * peeps, 0.0, m.side * 7.0 * peeps)).shrug(10.0 * up).torso(j(4.0 * up, 0.0, 0.0)).hips(0.0, -0.012 * up, 0.0)
+}
+fn dries(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.05, 0.35);
+    let to = ((t - 0.1) * 1.6 * TAU).sin() * window(t, 0.2, 1.95, 0.3);
+    let face = Face { tongue_out: 0.2 * k, ..Face::default() }.blink(0.9 * window(t, 0.25, 1.8, 0.2)).smile(0.8).ears(0.0, 0.4 * k, 0.0);
+    Does { head: 0.5, ..Does::at(m.you, face) }
+        .nudge(0, vec3(-0.012, 0.045 * to, 0.0))
+        .nudge(1, vec3(0.012, -0.045 * to, 0.0))
+        .torso(j(5.0 * k, -5.0 * to, 0.0))
+        .gaze(j(8.0 * k, 4.0 * to, 6.0 * to))
+        .shrug(4.0 * k)
+}
+/// One more came down.
+fn drop_on(m: &Moment) -> Does {
+    let t = m.t;
+    let up = 1.0 - smooth((t - 0.62) / 0.12);
+    let hit = window(t, 0.66, 1.15, 0.08);
+    let cross = window(t, 0.95, 1.7, 0.18);
+    let shakes = (t * 4.6 * TAU).sin() * window(t, 1.65, 2.25, 0.15);
+    let above = own(m, vec3(0.0, m.ctx.body.height + 0.7, 0.8));
+    let face = Face { nose_snarl: 0.6 * hit, wide: 0.3 * cross, ..Face::default() }.blink(hit).brows(0.4 * up).smile(0.65 * smooth((t - 2.1) / 0.25)).ears(0.4 * hit, 0.0, 0.3 * up);
+    Does { head: 0.6, cross: 0.8 * cross, ..Does::at(m.you.lerp(above, up * smooth(t / 0.2)), face) }.gaze(j(-4.0 * up + 6.0 * hit, 12.0 * shakes, 5.0 * shakes)).torso(j(-2.0 * up + 3.0 * hit, 0.0, 0.0)).shrug(6.0 * hit)
+}
+fn a_drop(m: &Moment, w: f32, f: &mut Frame) {
+    let nose = m.ctx.nose();
+    let c = vec4(0.62, 0.80, 0.95, 0.0);
+    let x = m.t / 0.66;
+    if x < 1.0 {
+        let y = 0.75 * (1.0 - x * x);
+        f.fx.push(Fx::Sprite(Sprite { at: Anchor::On(Part::Head, nose + vec3(0.0, y, 0.0)), size: 0.026, color: c + Vec4::W * 0.95 * w, add: 0.4, ..Sprite::default() }));
+    }
+    f.fx.push(
+        Fx::Emit(Emitter {
+            now: m.t - 0.66,
+            at: Anchor::On(Part::Head, nose),
+            born: Born::Point,
+            count: 9,
+            life: [0.25, 0.45],
+            vel: vec3(0.0, 0.5, 0.25),
+            burst: [0.15, 0.4],
+            pull: vec3(0.0, -3.6, 0.0),
+            size: [0.012, 0.012, 0.006],
+            color: [c + Vec4::W * 0.95, c + Vec4::W * 0.8, c],
+            add: 0.4,
+            dot: Dot::Soft,
+            stretch: 0.03,
+            seed: 41,
+            ..Emitter::default()
+        })
+        .faded(w),
+    );
+}
+/// Down with both ends, chin up: ready.
+fn tightens(m: &Moment) -> Does {
+    let t = m.t;
+    let pull = track(t, &[(0.1, 0.0, Ease::Hold), (0.45, -0.5, Ease::InOut), (0.68, 1.0, Ease::InOut), (0.95, 0.75, Ease::InOut), (1.7, 0.75, Ease::Hold), (2.1, 0.0, Ease::InOut)]);
+    let k = window(t, 0.5, 1.9, 0.2);
+    let face = Face { squint: 0.4 * k, brow_down_l: 0.4 * k, brow_down_r: 0.4 * k, breath: 0.8 * k, ..Face::default() }.smile(0.35 * k).grin(0.4 * k).ears(0.0, 0.0, 0.5 * k);
+    both(Does::at(m.you, face), vec3(0.006, -0.055, 0.03) * pull).torso(j(-5.0 * k, 0.0, 0.0)).gaze(j(-5.0 * k, 0.0, m.side * 4.0 * k)).shrug(-4.0 * pull)
+}
+fn shivers(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 1.75, 0.3);
+    let brr = (t * 9.0 * TAU).sin() * window(t, 0.25, 1.5, 0.25);
+    let face = Face { squint: 0.4 * k, sad: 0.35 * k, jaw: 0.07 + 0.06 * brr, ..Face::default() }.blink(0.5 * k).grin(0.5 * k).smile(0.7 * smooth((t - 1.7) / 0.3)).ears(0.0, 0.8 * k, 0.0);
+    both(Does::at(m.you, face), vec3(-0.018, 0.035, -0.005) * k).torso(j(8.0 * k, 1.1 * brr, 0.0)).gaze(j(2.0 * k, 1.4 * brr, 0.0)).shrug(13.0 * k + 0.8 * brr).hips(0.0, -0.022 * k, 0.0)
 }
 
 #[cfg(test)]

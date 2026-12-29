@@ -85,6 +85,17 @@ impl ReconstructHandle {
         self.child.id()
     }
 
+    /// How it ended, once its output did: asked for a moment, since a process goes just after its pipes.
+    pub fn ended(&mut self) -> Option<i32> {
+        for _ in 0..20 {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return status.code();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
+    }
+
     pub fn cancel(&mut self) {
         let _ = self.child.kill();
     }

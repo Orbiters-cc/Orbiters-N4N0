@@ -21,6 +21,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod window_watch;
+
 struct Link {
     id: u64,
     role: Role,
@@ -49,6 +51,12 @@ pub struct Service {
     window: Mutex<Option<(Child, Instant)>>,
     /// A page asked for while no window was there: the window starting now gets it once it is linked.
     page_for_window: Mutex<Option<String>>,
+    /// The window the person asked for, until it is up (service/window_watch.rs).
+    asked: Mutex<window_watch::Asked>,
+    /// This very service, for the threads it starts.
+    me: std::sync::Weak<Service>,
+    /// The app was opened again while it quit: it starts again once it has.
+    opened_while_quitting: AtomicBool,
     /// When a window that lost its GPU device was last opened again ([`Service::reopen_window_after_loss`]).
     reopened: Mutex<Option<Instant>>,
     /// The overlay process we started, when, and for which SteamVR (PID and creation time), consecutive failures, and
@@ -100,7 +108,10 @@ impl Service {
     /// A service around `ctl`, which clients find at `endpoint` and which starts its processes from `exe`: as [`run`]
     /// makes it. `--link-smoke` and the tests make one around a controller that is never started.
     pub(crate) fn around(ctl: controller::Shared, endpoint: Endpoint, exe: PathBuf) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            asked: Mutex::default(),
+            opened_while_quitting: AtomicBool::new(false),
             ctl,
             endpoint,
             exe,
@@ -228,7 +239,8 @@ impl Service {
         match linked {
             Some((pid, mailbox)) => {
                 allow_foreground(pid);
-                mailbox.post(ToClient::ShowPage { page });
+                mailbox.post(ToClient::ShowPage { page: page.clone() });
+                self.see_to_the_window(Some(page));
             }
             None => {
                 *self.page_for_window.locked() = Some(page);
@@ -264,32 +276,33 @@ impl Service {
         let svc = self.clone();
         std::thread::Builder::new().name("window-reopen".into()).spawn(move || {
             let started = Instant::now();
-            while svc.links.locked().iter().any(|l| l.id == link) && started.elapsed() < Duration::from_secs(10) {
+            let there = || svc.links.locked().iter().find(|l| l.id == link).map(|l| l.pid);
+            while there().is_some() && started.elapsed() < Duration::from_secs(5) {
                 std::thread::sleep(Duration::from_millis(100));
+            }
+            // Its own end does not come: it is ended (asked to come to the front, it never would).
+            if let Some(pid) = there() {
+                log_info!("the window that was to open again had not left: ended"); // i18n: not shown (the log)
+                svc.forget_window(link);
+                crate::children::end(pid);
             }
             svc.show_window();
         }).or_log("a thread could not be started");
     }
 
-    /// Brings the window to the front, starting a window process when there is none.
+    /// Brings the window to the front, starting a window process when there is none, and sees to it that it comes up (service/window_watch.rs).
     pub fn show_window(&self) {
         if self.quitting.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(link) = self.links.locked().iter().find(|l| l.role == Role::Window) {
-            allow_foreground(link.pid);
-            link.mailbox.post(ToClient::Show);
-            return;
+        let link = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.pid, l.mailbox.clone()));
+        if let Some((pid, mailbox)) = link {
+            allow_foreground(pid);
+            mailbox.post(ToClient::Show);
+        } else {
+            self.start_window_if_none(false);
         }
-        let mut window = self.window.locked();
-        if let Some((child, started)) = window.as_mut() {
-            if matches!(child.try_wait(), Ok(None)) && started.elapsed() < Duration::from_secs(15) {
-                return; // Still starting.
-            }
-        }
-        if let Some(child) = start_window(&self.exe, &self.endpoint, &self.ctl.view().settings) {
-            *window = Some((child, Instant::now()));
-        }
+        self.see_to_the_window(None);
     }
 
     /// The window process started by [`run`] before this service was made (batch 1230: as soon as the service knows it is the
@@ -567,12 +580,26 @@ impl Service {
         }
     }
 
+    /// The app was opened while it quit: it starts again once this process has gone, or the person has nothing. Not when an update's setup
+    /// does that, nor while Windows ends.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn open_again_after_quit(&self) {
+        let setup = self.at_quit.found.load(Ordering::SeqCst);
+        if !self.opened_while_quitting.load(Ordering::SeqCst) || setup || self.windows_ends() || crate::children::sandboxed_service().is_some() {
+            return;
+        }
+        log_info!("the app was opened while it quit: it starts again"); // i18n: not shown (the log)
+        crate::relaunch::start_detached(&self.exe, &crate::relaunch::Relaunch::default().relauncher_args()).or_log("the app could not start again"); // i18n: not shown (the log)
+    }
+
     /// The app was started again while it runs: its window shows. While it quits to install an update, that is said on screen,
     /// and the new version opens after it.
     pub(crate) fn started_again(&self) {
         #[cfg(any(windows, target_os = "macos"))]
         if self.quitting.load(Ordering::SeqCst) {
             self.at_quit.started_again();
+            // (its end is under way: nothing of it can open a window any more)
+            self.opened_while_quitting.store(true, Ordering::SeqCst);
             return;
         }
         if crate::automation_open::waiting() {
@@ -646,6 +673,7 @@ impl Service {
             if install {
                 self.install_at_quit();
             }
+            self.open_again_after_quit();
         }
         #[cfg(not(windows))]
         let _ = install;
@@ -1017,7 +1045,8 @@ impl Service {
             ToService::Quit => self.quit_by_person(),
             ToService::Restart { page } => self.restart(page),
             // Only a window's own link reopens it (`serve`): from anything else, nothing.
-            ToService::ReopenWindow | ToService::RemakeWindow => {}
+            ToService::WindowStands { stands } if role == Role::Window => self.window_stands(link, stands),
+            ToService::WindowStands { .. } | ToService::ReopenWindow | ToService::RemakeWindow => {}
         }
         self.settle_edit(link, edit);
     }
@@ -1157,7 +1186,13 @@ impl Service {
         mailbox.close();
         self.usage.collecting(self.ctl.usage_stamp());
         self.usage.unlinked(id, self.ctl.view().settings.usage.enabled);
-        self.links.locked().retain(|l| l.id != id);
+        // (a window that hung is no longer listed: another one is there or on its way)
+        let listed = {
+            let mut links = self.links.locked();
+            let before = links.len();
+            links.retain(|l| l.id != id);
+            links.len() < before
+        };
         if role == Role::Window {
             self.ctl.groups_link_closed(id);
         }
@@ -1197,7 +1232,7 @@ impl Service {
         }
         drop(talk);
         // Without a tray (Linux for now) nothing would bring the window back: closing it quits.
-        if role == Role::Window && !orbiters_core::here::HERE.tray {
+        if role == Role::Window && listed && !orbiters_core::here::HERE.tray {
             self.quit();
         }
     }
@@ -1709,12 +1744,15 @@ fn left_to_the_setup(hidden: bool) -> bool {
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 struct AtQuit {
+    found: AtomicBool,
     asked: AtomicBool,
 }
 
 #[cfg(target_os = "macos")]
 impl AtQuit {
-    fn found(&self) {}
+    fn found(&self) {
+        self.found.store(true, Ordering::SeqCst);
+    }
 
     fn started_again(&self) {
         self.asked.store(true, Ordering::SeqCst);
@@ -1807,8 +1845,19 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let pending_quit = Arc::new(AtomicBool::new(false));
     let requests = slot.clone();
     let early_quit = pending_quit.clone();
+    // Opened while a hidden start goes on (Windows' sign-in, a slow computer): its window opens as soon as there is a service to do it.
+    let opened_early = Arc::new(AtomicBool::new(false));
+    let early_show = opened_early.clone();
     let _instance = match single::acquire(!hidden, move |request| {
-        let Some(svc) = requests.locked().clone() else {
+        let svc = {
+            // (noted while the slot is held: whoever fills it looks at the note after)
+            let slot = requests.locked();
+            if slot.is_none() && request == single::Request::Show {
+                early_show.store(true, Ordering::Release);
+            }
+            slot.clone()
+        };
+        let Some(svc) = svc else {
             if request == single::Request::Quit {
                 early_quit.store(true, Ordering::Release);
                 orbiters_core::diagnostics::closing();
@@ -1975,7 +2024,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // process queued goes to Orbiters while the setting is on and once the person was told.
     let consent = service.ctl.view().settings.diagnostics;
     orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
-    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir());
+    let usage = service.usage.clone();
+    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir(), move |how| usage.counted("The run before", how)); // i18n: not shown (a name of the statistics)
     if pending_quit.load(Ordering::Acquire) {
         log_info!("quit arrived during startup; closing cleanly"); // i18n: not shown (the log)
         service.quit();
@@ -2002,8 +2052,10 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     drop(starting);
     door.open()?;
     orbiters_core::start_trace::stage("listening");
-    // The window started above could not be: once more, as a second launch would.
-    if !hidden && !window_started {
+    // The window started above is seen to until it is up; one that could not be started is started once more, as a second launch would.
+    if window_started {
+        service.see_to_the_window(None);
+    } else if !hidden || opened_early.load(Ordering::Acquire) {
         service.show_window();
     }
     orbiters_core::start_trace::done("service", "ready"); // i18n: not shown (the start trace)
@@ -2979,7 +3031,11 @@ pub(crate) mod tests {
                 assert!(in_step(&service, &window) && in_step(&service, &overlay), "round {round}");
             }
         }
-        assert!(in_step(&service, &window) && in_step(&service, &overlay));
+        // A state seen only here, and back: "in step" must not be an earlier A with a B still on its way.
+        for frames in [201, 200] {
+            ctl.update(|s| s.capture.stats.get_or_insert_with(Default::default).frames = frames);
+            assert!(in_step(&service, &window) && in_step(&service, &overlay));
+        }
         assert_eq!(whole(&window.snapshot()), whole(&a), "back on A, whole");
         assert_ne!(window.snapshot().settings.walk_boost.strength, 0.9);
     }

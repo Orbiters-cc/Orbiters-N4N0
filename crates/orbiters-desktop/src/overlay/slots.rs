@@ -46,6 +46,11 @@ pub fn failed(what: &'static str, code: i32) -> anyhow::Error {
     orbiters_core::app_log::fault(what, Some(i64::from(code)), format!("{what} {code}"))
 }
 
+/// Whether `e` ([`failed`]) says every slot is taken: other programs hold most of them, so it is no fault to report.
+pub fn all_taken(e: &anyhow::Error) -> bool {
+    orbiters_core::app_log::fault_of(e).and_then(|f| f.code) == Some(i64::from(LIMIT_EXCEEDED))
+}
+
 /// `key`'s overlay, made. One this process left under that key is let go first and made anew; one of another process's is not
 /// touched (SteamVR does not let it go), and its `KEY_IN_USE` is the answer.
 pub fn create(slots: &dyn Slots, key: &str, name: &str) -> Result<vr::OverlayHandle, i32> {

@@ -33,8 +33,9 @@ pub struct CachedScene {
     pub avatars: Vec<Avatar>,
     pub dependencies: Vec<(PathBuf, u64)>,
 }
-/// One more whenever more is found in the same files: every scene is read once more then. (1: an upload whose component is a prefab's prefab's.)
-pub const READING: u32 = 1;
+/// One more whenever more is found in the same files: every scene is read once more then. (1: an upload whose component is a prefab's prefab's. 2: one
+/// that stands inside a prefab, and one the scene says of a component its prefab does not hold itself.)
+pub const READING: u32 = 2;
 pub type SceneCache = HashMap<PathBuf, CachedScene>;
 
 /// One document of a scene or a prefab: of the kinds read here, with the lines read of it ([`Wanted`]).
@@ -619,11 +620,11 @@ fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, whi
             });
             let above = value(d, "m_TransformParent").map(|s| fileid(&s)).and_then(|t| model.transforms.get(&t)).map(|t| model.path(&t.0));
             // One whose component is not in the prefab it is placed from, but in what that is a variant of: it stands at the instance's root.
-            let mut inherited = |id: String, stem: &str| {
+            let inherited = |id: String, stem: &str| {
                 let named = overrides(d, "m_Name");
                 let name = named.values().filter(|n| n.contains(stem)).min().or_else(|| named.values().filter(|n| !n.is_empty()).min()).cloned().unwrap_or_else(|| stem.into());
                 let path = above.as_ref().map_or_else(|| name.clone(), |a| format!("{a}/{name}"));
-                avatars.push(Avatar { id, name, scene: scene.clone(), path, ..Default::default() });
+                Avatar { id, name, scene: scene.clone(), path, ..Default::default() }
             };
             // (A package's prefabs are looked for only for what was uploaded; one that is nowhere shows nothing in Unity either.)
             let packaged = || upload_of(d).flatten().and_then(|_| packages.get_or_init(|| packaged_prefabs(project)).get(&g));
@@ -659,6 +660,11 @@ fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, whi
                     said = Some(Some(id));
                     break;
                 }
+                // An avatar placed inside the prefab, which says its upload there.
+                if let Some(id) = here.docs.iter().filter(|d| d.kind == 1001).find_map(|d| upload_of(d).flatten()) {
+                    said = Some(Some(id));
+                    break;
+                }
                 let Some(base) = here.base() else { break };
                 said = upload_of(base);
                 let Some(next) = value(base, "m_SourcePrefab").and_then(|s| guid(&s)).and_then(|g| prefabs.get(&g)) else { break };
@@ -667,11 +673,12 @@ fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, whi
             }
             if !own {
                 if let Some(id) = said.flatten() {
-                    inherited(id, &stem);
+                    avatars.push(inherited(id, &stem));
                 }
                 continue;
             }
             let Some(Some(Some(prefab))) = prefab_models.get(source) else { continue };
+            let mut taken = false;
             let mut names = prefab.names.clone();
             let mut ids: HashMap<String, String> = HashMap::new();
             let mut target = String::new();
@@ -704,6 +711,11 @@ fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, whi
                     hierarchy = format!("{}/{}", model.path(&parent.0), hierarchy);
                 }
                 avatars.push(Avatar { id, name, scene: scene.clone(), path: hierarchy, ..Default::default() });
+                taken = true;
+            }
+            // The scene's own word is on a component further in (the prefab's own one is another, never uploaded).
+            if let Some(id) = said.flatten().filter(|_| !taken) {
+                avatars.push(inherited(id, &stem));
             }
         }
         for a in avatars.iter_mut().filter(|a| a.is_world()) {
@@ -1066,6 +1078,14 @@ mod read_completeness_tests {
         assert_eq!(found(&instance(3, &[])), one(AVATAR, "Pup Uploaded"), "the variant says it");
         assert_eq!(found(&instance(2, &[])), one(creators, "Pup Custom"), "nobody does but the prefab it comes from");
         assert_eq!(found(&instance(4, &[])), vec![], "detached from its upload");
+        // Production 59846: the avatar stands inside a prefab, which says its upload; and the scene's own word is on a component
+        // further in than the prefab's own, which was never uploaded.
+        let inside = instance(1, &[("blueprintId", AVATAR)]).replace("m_TransformParent: {fileID: 0}", "m_TransformParent: {fileID: 4}");
+        prefab("Pup Stand", 5, &format!("{inside}--- !u!4 &4\nTransform:\n  m_GameObject: {{fileID: 1}}\n--- !u!1 &1\nGameObject:\n  m_Name: Pup Stand\n"));
+        assert_eq!(found(&instance(5, &[])), one(AVATAR, "Pup Stand"), "the avatar in the prefab says it");
+        prefab("Pup Never", 6, &scene_with("Pup Never", ""));
+        assert_eq!(found(&instance(6, &[("blueprintId", AVATAR)])), one(AVATAR, "Pup Never"), "the scene says it of another component");
+        assert_eq!(found(&instance(6, &[])), vec![], "never uploaded");
         let packed = instance(9, &[("m_Name", "Packed"), ("blueprintId", AVATAR)]);
         assert_eq!(found(&packed), vec![], "of a prefab that is nowhere: Unity shows none either");
         let package = dir.path().join("Packages/com.example.pup");

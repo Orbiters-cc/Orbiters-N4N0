@@ -39,6 +39,9 @@ const PAGE_MIN_H: f32 = 540.0;
 pub const CHANGE: &str = mark("Change animation");
 pub const EACH_TIME: &str = mark("A different one each time N4N0 opens");
 pub const TITLE: &str = mark("How your avatar shows up");
+/// Why it does not move, where that is wanted so: said where one chooses how it moves.
+pub const STILL_WINDOWS: &str = mark("Your avatar stands still because Windows' animation effects are off.");
+pub const STILL_HERE: &str = mark("Your avatar stands still because Reduce motion is on in Settings.");
 pub const RESTS: &str = mark("Resting while VRChat runs");
 pub const WORN: &str = mark("In your headset");
 pub const FORCE: &str = mark("Force show");
@@ -471,6 +474,19 @@ fn behind(ctx: &egui::Context, lane: Lane) -> Option<egui::TextureHandle> {
     Some(texture)
 }
 
+/// Why the avatar stands still, in a line. `ours`: by the app's own switch; `system`: Windows asks for it.
+fn still(ours: bool, system: bool) -> Option<&'static str> {
+    ours.then_some(STILL_HERE).or(system.then_some(STILL_WINDOWS)).map(tr)
+}
+
+/// That line under the gallery's title, folded where it has to be.
+fn why_still(p: &egui::Painter, words: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    let txt = Txt::new(words, 13.0).color(theme::fg_2());
+    let mut job = egui::text::LayoutJob::single_section(txt.text.clone(), txt.format());
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 3, ..Default::default() };
+    p.layout_job(job)
+}
+
 /// The card the arrow keys go to from `at`, `cols` side by side.
 fn step(at: usize, cols: usize, key: Key) -> usize {
     let n = ANIMATIONS.len();
@@ -492,8 +508,16 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
     let area = Rect::from_min_max(pos2(lane.right, page.top() + cx.top), page.max);
     // (Its names are laid out for its height only while it shows.)
     let up = on || ctx.data(|d| d.get_temp::<bool>(id.with("up"))).unwrap_or(false);
-    let grid = cards(area.width() - 16.0, area.height() - 24.0, |w| if !up { 1 } else { ANIMATIONS.iter().map(|a| folded(ui.painter(), name(a.id), w).rows.len()).max().unwrap_or(1) });
-    let (cols, width, height) = (grid.cols, grid.width(), grid.height());
+    let grid = |under: f32| cards(area.width() - 16.0, area.height() - 24.0 - under, |w| if !up { 1 } else { ANIMATIONS.iter().map(|a| folded(ui.painter(), name(a.id), w).rows.len()).max().unwrap_or(1) });
+    let why = still(cx.snap.settings.reduce_motion, crate::appearance::system_reduces_motion()).filter(|_| up);
+    // (How high its line is hangs from how wide the cards are, and they from the height left to them.)
+    let (mut under, mut fits) = (0.0, grid(0.0));
+    for why in why.iter().cycle().take(if why.is_some() { 2 } else { 0 }) {
+        under = why_still(ui.painter(), why, fits.width() - 2.0 * PAD - 4.0).size().y + 10.0;
+        fits = grid(under);
+    }
+    let grid = fits;
+    let (cols, width, height) = (grid.cols, grid.width(), grid.height() + under);
     let base = Rect::from_min_size(pos2(area.left(), (area.center().y - height * 0.5).max(area.top() + 8.0).round()), vec2(width, height));
     let pop = orbiters_ui::popup::popover(&ctx, id, anchor, base, on);
     let gone = !on && (pop.gone || pop.opacity < 0.02);
@@ -545,7 +569,11 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
         if widgets::activated(&widgets::IconButton::new(icons::X, mark("Close")).size(30.0, 13.0).id_salt("home-animations-close").show_at(ui, Rect::from_center_size(pos2(inner.right() - 13.0, inner.top() + 12.0), vec2(30.0, 30.0)))) {
             close = true;
         }
-        let top = inner.top() + HEAD;
+        if let Some(why) = why {
+            let line = why_still(&p, why, inner.width() - 4.0);
+            p.galley(pos2(inner.left() + 2.0, inner.top() + HEAD - 6.0), line, theme::fg_2());
+        }
+        let top = inner.top() + HEAD + under;
         // A little room round them: the chosen one's ring lies outside its card.
         let list = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), grid.shows)).expand(4.0);
         // What plays is seen when the gallery opens and when the arrow keys go to another.

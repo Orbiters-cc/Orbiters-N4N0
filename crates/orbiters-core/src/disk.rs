@@ -14,10 +14,14 @@ fn says_full(line: &str) -> bool {
     line.contains("StorageFull") || line.contains("SQLite: DiskFull") || line.contains("(os 112)") || (cfg!(windows) && line.contains("(os 39)")) || (cfg!(not(windows)) && line.contains("(os 28)")) // i18n: not shown
 }
 
-/// Counts a line that says a disk was full; true when this process had said so before. Production 12-18..12-22: one full
-/// disk sent a report for each file it kept from being written, 13 from three people.
-pub(crate) fn said_again(line: &str) -> bool {
-    says_full(line) && FULL.fetch_add(1, Ordering::Relaxed) > 0
+/// Whether a line says a disk was full, counted ([`times_full`]: the person is told by the window). It stays in the log and
+/// is no report: the disk is theirs to clear. Production 12-18..12-28: 14 reports from four people, nothing to fix in any.
+pub(crate) fn full_disk(line: &str) -> bool {
+    let full = says_full(line);
+    if full {
+        FULL.fetch_add(1, Ordering::Relaxed);
+    }
+    full
 }
 
 /// A disk has no room for what is about to be written, found before anything failed.
@@ -189,19 +193,19 @@ mod tests {
         assert_eq!(super::seeks(&here.join("orbiters-no-such-folder")), None);
     }
 
-    /// Production 12-18..12-22: a full disk was reported for every file it kept from being written. Once a run now.
+    /// Production 12-18..12-28: a full disk was reported. It is counted for the window to say, never reported.
     #[test]
-    fn a_full_disk_is_reported_once_a_run() {
+    fn a_full_disk_is_counted_and_not_reported() {
         use crate::app_log::Plain as _;
         let full = std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 }).plain();
         let line = format!("social: <settings>/….json could not be written ({full})");
-        assert!(!super::said_again("social: <settings>/….json could not be written (PermissionDenied (os 5))"));
+        assert!(!super::full_disk("social: <settings>/….json could not be written (PermissionDenied (os 5))"));
         let before = super::times_full();
-        assert!(!super::said_again(&line), "the first is said");
-        assert!(super::said_again(&line) && super::said_again(&format!("a file could not be written: {full}")));
-        assert!(super::said_again("videos: the history could not be written (SQLite: DiskFull)"), "a database's words for it are another writer's");
+        assert!(super::full_disk(&line), "from the first");
+        assert!(super::full_disk(&line) && super::full_disk(&format!("a file could not be written: {full}")));
+        assert!(super::full_disk("videos: the history could not be written (SQLite: DiskFull)"), "a database's words for it are another writer's");
         assert_eq!(super::times_full(), before + 4);
-        assert!(!super::said_again("a file could not be written: PermissionDenied (os 5)"));
+        assert!(!super::full_disk("a file could not be written: PermissionDenied (os 5)"));
     }
 
     #[test]

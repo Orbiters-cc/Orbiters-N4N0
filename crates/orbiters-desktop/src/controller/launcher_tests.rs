@@ -1481,6 +1481,21 @@ fn a_picture_not_among_the_accounts_own_files_is_never_sent() {
     assert_eq!(calls, ["GET /files?tag=icon&n=100", "GET /files?tag=gallery&n=100", "PUT /profile/usr_test"], "no PUT for the foreign picture");
 }
 
+#[test]
+fn an_icon_without_vrc_plus_is_refused_in_plain_words() {
+    use orbiters_core::launcher::{ProfileEdit, ProfilePart, Saving};
+    let c = controller(Arc::new(Pretend::default()));
+    let icon = "https://api.vrchat.cloud/api/1/file/file_mine/1/file";
+    c.test_vrchat(vec![
+        (200, json!([{"id": "file_mine", "versions": [{"version": 1, "file": {"url": icon}}]}])),
+        (400, json!({"error": {"message": "Cannot use that icon unless you have VRC+", "status_code": 400}})),
+    ]);
+    me_signed_in(&c);
+    c.launcher_do(mine(Action::EditProfile(ProfileEdit::Picture(icon.into()))));
+    let Some(Saving::Failed(ProfilePart::Picture, why)) = saving(&c) else { panic!("{:?}", saving(&c)) };
+    assert!(why.starts_with("Your own icons are a VRC+ feature") && !why.contains("400"), "{why}");
+}
+
 // --- REQUEST15 fix SF-refresh: a scheduled read keeps the own profile and VRChat's profiles; a list failure is no change ---
 
 #[test]

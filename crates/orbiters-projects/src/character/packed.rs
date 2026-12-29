@@ -159,9 +159,9 @@ pub struct State {
 }
 
 impl State {
-    pub fn of(source: &Source) -> Self {
+    pub fn of(source: &Source, wearing: &Wearing) -> Self {
         let scene = source.scene_or_prefab.metadata().ok().and_then(|m| Some((m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64, m.len())));
-        Self { source: source.clone(), scene, files: files_now(source) }
+        Self { source: source.clone(), scene, files: files_now(source, wearing) }
     }
     /// When it was saved, in seconds since 1970.
     pub fn saved(&self) -> u64 {
@@ -195,15 +195,15 @@ pub fn kept(folders: &Folders, avatar: &str) -> Option<(PathBuf, Note)> {
 }
 
 /// Reads the avatar from its project and packs it. In a process of its own: a large project's takes hundreds of megabytes.
-pub fn make(folders: &Folders, avatar: &str, source: &Source, chosen: bool, limits: &Limits) -> Result<List> {
+pub fn make(folders: &Folders, avatar: &str, source: &Source, wearing: &Wearing, chosen: bool, limits: &Limits) -> Result<List> {
     let path = file(&folders.packed(), avatar).context("not an avatar")?;
-    let mut c = load(source, limits)?;
-    let mut state = State::of(source);
-    if !cache::is_current(source) {
+    let mut c = load_as(source, wearing, limits)?.character;
+    let mut state = State::of(source, wearing);
+    if !cache::is_current(source, wearing) {
         // Something of it was saved while it was read. (Or it cannot be kept, and is read twice for nothing.)
-        c = load(source, limits)?;
-        state = State::of(source);
-        if !cache::is_current(source) {
+        c = load_as(source, wearing, limits)?.character;
+        state = State::of(source, wearing);
+        if !cache::is_current(source, wearing) {
             state.files = None;
         }
     }
@@ -228,24 +228,25 @@ mod tests {
         let red = "    m_Colors:\n    - _Color: {r: 1, g: 0, b: 0, a: 1}";
         let (dir, source) = super::super::tests::material_fixture("Standard", red);
         let folders = Folders::at(dir.path().join("kept"));
+        let wearing = Wearing::default();
         let (avatar, limits) = ("avtr_00000000-0000-4000-8000-000000000001", Limits::default());
         assert!(kept(&folders, avatar).is_none());
         // (Files saved in the same moment as the reading are not trusted.)
         std::thread::sleep(Duration::from_millis(20));
-        let first = make(&folders, avatar, &source, true, &limits).unwrap();
+        let first = make(&folders, avatar, &source, &wearing, true, &limits).unwrap();
         let (path, note) = kept(&folders, avatar).unwrap();
-        assert!(note.is_of(&State::of(&source)) && note.chosen);
+        assert!(note.is_of(&State::of(&source, &wearing)) && note.chosen);
         assert_eq!(List::of_file(&mut File::open(&path).unwrap()).unwrap(), first);
         assert_eq!(first.avatar, avatar, "the one asked for, whatever its copy says");
 
         let surface = source.project.join("Assets/Surface.asset");
         fs::write(&surface, fs::read_to_string(&surface).unwrap().replace("{r: 1, g: 0", "{r: 0, g: 0.5")).unwrap();
-        assert!(!note.is_of(&State::of(&source)), "seen without reading it");
+        assert!(!note.is_of(&State::of(&source, &wearing)), "seen without reading it");
         assert_eq!(List::of_file(&mut File::open(&path).unwrap()).unwrap(), first);
         std::thread::sleep(Duration::from_millis(20));
-        let second = make(&folders, avatar, &source, false, &limits).unwrap();
+        let second = make(&folders, avatar, &source, &wearing, false, &limits).unwrap();
         assert_ne!(second.version(), first.version());
-        assert!(kept(&folders, avatar).unwrap().1.is_of(&State::of(&source)));
+        assert!(kept(&folders, avatar).unwrap().1.is_of(&State::of(&source, &wearing)));
         assert_eq!(fs::read_dir(folders.packed()).unwrap().count(), 2, "the file and its note, nothing half written");
     }
 

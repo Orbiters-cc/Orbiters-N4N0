@@ -24,7 +24,27 @@ struct Trace {
     stages: Vec<(&'static str, Duration)>,
     /// What the process had worked by the last stage, on all its threads.
     worked: Option<Duration>,
+    /// The thread that marked the last stage, and what it had worked by then.
+    own: Option<(std::thread::ThreadId, Duration)>,
+    /// How often Windows had read from the disk for the process's memory, when that was last asked.
+    reads: u64,
+    /// The steps that took [`SLOW`] or longer: judged when the start is over ([`Slow::ours`]).
+    slow: Vec<Slow>,
     over: bool,
+}
+
+/// A step of a start that took [`SLOW`] or longer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slow {
+    stage: &'static str,
+    after: &'static str,
+    took: Duration,
+    /// What the thread that marked both ends of it worked meanwhile; of a step another thread began, the whole process.
+    worked: Option<Duration>,
+    /// How often Windows read from the disk for the process's memory: its own program's pages, on a computer that had put them away.
+    reads: u64,
+    /// How long the computer had been on.
+    on: Option<Duration>,
 }
 
 static TRACE: Mutex<Option<Trace>> = Mutex::new(None);
@@ -64,9 +84,18 @@ pub fn stage(stage: &'static str) {
         return;
     }
     let now = SystemTime::now();
+    let (own, me) = (own_work(), std::thread::current().id());
     let slow = {
         let mut trace = TRACE.locked();
-        let trace = trace.get_or_insert_with(|| Trace { born: process_born().unwrap_or(now), stages: Vec::with_capacity(24), worked: None, over: false });
+        let trace = trace.get_or_insert_with(|| Trace {
+            born: process_born().unwrap_or(now),
+            stages: Vec::with_capacity(24),
+            worked: None,
+            own: None,
+            reads: 0,
+            slow: Vec::new(),
+            over: false,
+        });
         if trace.over {
             return;
         }
@@ -74,22 +103,39 @@ pub fn stage(stage: &'static str) {
         let before = trace.stages.last().copied();
         trace.stages.push((stage, at));
         let now = worked();
-        let of_it = now.zip(trace.worked).map(|(now, before)| now.saturating_sub(before));
+        let all = now.zip(trace.worked).map(|(now, before)| now.saturating_sub(before));
         trace.worked = now;
-        slow_step(before, at).map(|(after, seconds)| (after, seconds, of_it))
+        let mine = own.zip(trace.own).filter(|(_, (thread, _))| *thread == me).map(|(now, (_, before))| now.saturating_sub(before));
+        trace.own = own.map(|own| (me, own));
+        let took = at.saturating_sub(before.map_or(Duration::ZERO, |b| b.1));
+        crate::read_ahead::after_a_step(took, mine.or(all));
+        slow_step(before, at).map(|after| (Slow { stage, after, took, worked: mine.or(all), reads: 0, on: None }, all))
     };
-    if let Some((after, seconds, of_it)) = slow {
-        // What it was doing meanwhile: waiting (a disk, a driver, SteamVR) or working, and whether the computer has only just
-        // started. A slow step's report said its name alone (production 12-24..12-25: three reports, no cause to be found).
-        let ms = of_it.map(|d| d.as_millis() as u64);
-        let on = crate::diagnostics::uptime();
-        let up = on.map(|d| d.as_secs() / 60);
-        log_info!("start: the process worked {ms:?} ms of those {seconds} s; the computer is on for {up:?} min", ms = ms, seconds = seconds, up = up); // i18n: not shown (the log)
-        if ours(stage, seconds, on) {
-            log_warn!("start: {stage} came {seconds} s after {after}", stage = Word(stage), seconds = seconds, after = Word(after)); // i18n: not shown (the log)
-        } else {
-            log_info!("start: {stage} came {seconds} s after {after}", stage = Word(stage), seconds = seconds, after = Word(after)); // i18n: not shown (the log)
+    let Some((mut slow, all)) = slow else { return };
+    // What it was doing meanwhile: waiting (a disk, a driver, SteamVR) or working, and whether the computer has only just
+    // started. A slow step's report said its name alone (production 12-24..12-25: three reports, no cause to be found).
+    slow.on = crate::diagnostics::uptime();
+    if let Some(reads) = disk_reads() {
+        if let Some(trace) = TRACE.locked().as_mut() {
+            slow.reads = reads.saturating_sub(std::mem::replace(&mut trace.reads, reads));
         }
+    }
+    let seconds = slow.took.as_secs();
+    let ms = all.map(|d| d.as_millis() as u64);
+    let own = slow.worked.map(|d| d.as_millis() as u64);
+    let up = slow.on.map(|d| d.as_secs() / 60);
+    // i18n: not shown (the log)
+    log_info!(
+        "start: the process worked {ms:?} ms of those {seconds} s, its thread {own:?} ms, with {reads} reads of its memory from the disk; the computer is on for {up:?} min",
+        ms = ms, seconds = seconds, own = own, reads = slow.reads, up = up
+    );
+    if slow.took >= NEVER_THE_COMPUTERS {
+        slow.warn();
+        return;
+    }
+    log_info!("start: {stage} came {seconds} s after {after}", stage = Word(stage), seconds = seconds, after = Word(slow.after)); // i18n: not shown (the log)
+    if let Some(trace) = TRACE.locked().as_mut() {
+        trace.slow.push(slow);
     }
 }
 
@@ -111,17 +157,111 @@ const DRIVER_SLOW_S: u64 = 15;
 const JUST_ON: Duration = Duration::from_secs(5 * 60);
 const JUST_ON_SLOW_S: u64 = 15;
 
-/// Whether a slow step is worth a report: any step of the app's own, SteamVR's from [`STEAMVR_SLOW_S`] on and the graphics
-/// driver's from [`DRIVER_SLOW_S`] on; of a computer `on` for less than [`JUST_ON`], none before [`JUST_ON_SLOW_S`].
-fn ours(stage: &str, seconds: u64, on: Option<Duration>) -> bool {
-    if on.is_some_and(|on| on < JUST_ON) && seconds < JUST_ON_SLOW_S {
-        return false;
+/// A step this slow is reported at once, whatever it waited for: the start may never be over.
+const NEVER_THE_COMPUTERS: Duration = Duration::from_secs(60);
+/// Another step this slow says that all of the computer is.
+const SLOW_TOO: Duration = Duration::from_millis(600);
+/// What one read from a disk that turns takes, about: a step whose reads come to a quarter of it waited for the disk.
+const A_READ: Duration = Duration::from_millis(5);
+
+impl Slow {
+    /// Whether it is worth a report, once the start is over: `others` are the times of its other steps. What the app itself worked for is
+    /// its own. What it waited for is the computer's where the disk was read for the program's own memory, or where other steps were slow
+    /// as well (production 2026-12-29: 21 reports, all of a process that had worked 30 to 700 ms of 2 to 17 s, on computers where every
+    /// step waited). A single wait in an otherwise fast start is looked into. SteamVR's from [`STEAMVR_SLOW_S`] on and the graphics driver's
+    /// from [`DRIVER_SLOW_S`] on; of a computer on for less than [`JUST_ON`], none before [`JUST_ON_SLOW_S`].
+    fn ours(&self, others: impl IntoIterator<Item = Duration>) -> bool {
+        let seconds = self.took.as_secs();
+        if self.on.is_some_and(|on| on < JUST_ON) && seconds < JUST_ON_SLOW_S {
+            return false;
+        }
+        match self.stage {
+            s if STEAMVR_ANSWERS.contains(&s) => return seconds >= STEAMVR_SLOW_S,
+            s if DRIVER_LOADED.contains(&s) && seconds < DRIVER_SLOW_S => return false,
+            _ => {}
+        }
+        if self.worked.is_some_and(|worked| worked * 2 >= self.took) {
+            return true;
+        }
+        let from_disk = A_READ * u32::try_from(self.reads).unwrap_or(u32::MAX) * 4 >= self.took;
+        !from_disk && !others.into_iter().any(|other| other >= SLOW_TOO)
     }
-    match stage {
-        s if STEAMVR_ANSWERS.contains(&s) => seconds >= STEAMVR_SLOW_S,
-        s if DRIVER_LOADED.contains(&s) => seconds >= DRIVER_SLOW_S,
-        _ => true,
+
+    fn warn(&self) {
+        log_warn!("start: {stage} came {seconds} s after {after}", stage = Word(self.stage), seconds = self.took.as_secs(), after = Word(self.after)); // i18n: not shown (the log)
     }
+}
+
+/// The slow steps of a start that are reported, of all its `stages`.
+fn reported(slow: &[Slow], stages: &[(&'static str, Duration)]) -> Vec<Slow> {
+    let mut before = Duration::ZERO;
+    let steps: Vec<(&str, Duration)> = stages.iter().map(|(s, at)| (*s, at.saturating_sub(std::mem::replace(&mut before, *at)))).collect();
+    let others = |of: &Slow| steps.iter().filter(|(s, took)| (*s, *took) != (of.stage, of.took)).map(|(_, took)| *took).collect::<Vec<_>>();
+    slow.iter().filter(|s| s.ours(others(s))).copied().collect()
+}
+
+/// What this thread has worked so far.
+#[cfg(windows)]
+fn own_work() -> Option<Duration> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let (mut made, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: the pseudo handle of this thread, and four FILETIMEs of this frame.
+    unsafe { GetThreadTimes(GetCurrentThread(), &mut made, &mut exited, &mut kernel, &mut user) }.ok()?;
+    let of = |t: FILETIME| Duration::from_nanos(((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)).saturating_mul(100));
+    Some(of(kernel) + of(user))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn own_work() -> Option<Duration> {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a timespec of ours for the clock to fill.
+    (unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0).then(|| Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn own_work() -> Option<Duration> {
+    None
+}
+
+/// How often Windows has read from the disk for this process's memory so far (its hard faults), from the call Task Manager makes too: some
+/// milliseconds, so only after a slow step.
+#[cfg(windows)]
+fn disk_reads() -> Option<u64> {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQuerySystemInformation(class: i32, out: *mut core::ffi::c_void, size: u32, needed: *mut u32) -> i32;
+    }
+    const PROCESSES: i32 = 5;
+    let mut buffer = vec![0u64; 128 * 1024];
+    for _ in 0..4 {
+        let mut needed = 0u32;
+        // SAFETY: the buffer is as large as said, and aligned for the system's own structures.
+        let status = unsafe { NtQuerySystemInformation(PROCESSES, buffer.as_mut_ptr().cast(), (buffer.len() * 8) as u32, &mut needed) };
+        if status < 0 {
+            buffer = vec![0u64; (needed as usize / 8).max(buffer.len()) + 16 * 1024];
+            continue;
+        }
+        // SYSTEM_PROCESS_INFORMATION: the next one's offset at 0, the hard faults at 16, the process's number at 80; each begins on 8 bytes.
+        let mut at = 0;
+        while at + 11 <= buffer.len() {
+            if buffer[at + 10] as u32 == std::process::id() {
+                return Some(buffer[at + 2] & 0xFFFF_FFFF);
+            }
+            let next = (buffer[at] & 0xFFFF_FFFF) as usize / 8;
+            if next == 0 {
+                return None;
+            }
+            at += next;
+        }
+        return None;
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn disk_reads() -> Option<u64> {
+    None
 }
 
 /// How long this process has worked so far, on all its threads.
@@ -149,11 +289,10 @@ fn worked() -> Option<Duration> {
     None
 }
 
-/// The stage before and the whole seconds since it, when this one took [`SLOW`] or longer to come.
-fn slow_step(before: Option<(&'static str, Duration)>, at: Duration) -> Option<(&'static str, u64)> {
+/// The stage before this one, when it took [`SLOW`] or longer to come.
+fn slow_step(before: Option<(&'static str, Duration)>, at: Duration) -> Option<&'static str> {
     let (after, then) = before.unwrap_or(("the process", Duration::ZERO)); // i18n: not shown (the log)
-    let took = at.saturating_sub(then);
-    (took >= SLOW).then_some((after, took.as_secs()))
+    (at.saturating_sub(then) >= SLOW).then_some(after)
 }
 
 /// The last stage reached.
@@ -177,7 +316,7 @@ pub fn at(stage: &str) -> Option<f64> {
 /// Later calls do nothing.
 pub fn done(role: &'static str, last: &'static str) {
     stage(last);
-    let (line, born, stages) = {
+    let (line, born, stages, slow) = {
         let mut trace = TRACE.locked();
         let Some(trace) = trace.as_mut() else { return };
         if trace.over {
@@ -185,7 +324,7 @@ pub fn done(role: &'static str, last: &'static str) {
         }
         trace.over = true;
         OVER.store(true, Ordering::Relaxed);
-        (said(&trace.stages), trace.born, trace.stages.clone())
+        (said(&trace.stages), trace.born, trace.stages.clone(), std::mem::take(&mut trace.slow))
     };
     // Stage by stage: a line made while running is kept out of the log, the source's own words and numbers are not.
     let lines = stages.chunks_exact(STAGES_A_LINE);
@@ -202,6 +341,9 @@ pub fn done(role: &'static str, last: &'static str) {
     }
     for (stage, at) in rest {
         log_info!("start, ms: {stage} {ms}", stage = Word(*stage), ms = at.as_millis() as u64); // i18n: not shown (the log)
+    }
+    for step in reported(&slow, &stages) {
+        step.warn();
     }
     if let Some(file) = std::env::var_os("ORBITERS_START_TRACE").filter(|f| !f.is_empty()) {
         use std::io::Write as _;
@@ -226,9 +368,13 @@ fn said(stages: &[(&'static str, Duration)]) -> String {
 mod tests {
     use super::*;
 
+    fn slow(stage: &'static str, seconds: u64, worked_ms: u64, reads: u64) -> Slow {
+        Slow { stage, after: "log", took: Duration::from_secs(seconds), worked: Some(Duration::from_millis(worked_ms)), reads, on: Some(Duration::from_secs(3600)) }
+    }
+
     #[test]
     fn steamvrs_own_start_is_not_reported() {
-        let ours = |stage, seconds| super::ours(stage, seconds, Some(Duration::from_secs(3600)));
+        let ours = |stage, seconds| slow(stage, seconds, 60, 0).ours([]);
         assert!(!ours("steamvr", 6) && !ours("dashboard", 2));
         assert!(ours("steamvr", 30) && ours("drawn", 2) && ours("menus", 2) && ours("linked", 2));
         assert!(!ours("adapters", 5) && !ours("instance", 3) && ours("adapters", 15), "the graphics driver's own loading");
@@ -237,10 +383,35 @@ mod tests {
     /// 59481, 59548, 59562, 59563: a computer that has just been switched on is slow for everybody, for a while and up to a point.
     #[test]
     fn a_step_right_after_the_computer_was_switched_on_has_longer() {
-        let after = |minutes: u64, stage, seconds| super::ours(stage, seconds, Some(Duration::from_secs(minutes * 60)));
+        let after = |minutes: u64, stage, seconds| Slow { on: Some(Duration::from_secs(minutes * 60)), ..slow(stage, seconds, 60, 0) }.ours([]);
         assert!(!after(1, "linked", 14) && after(1, "linked", 15) && after(5, "linked", 2));
         assert!(!after(1, "steamvr", 20), "SteamVR keeps its own, longer time");
-        assert!(super::ours("linked", 2, None), "not known: as ever");
+        assert!(Slow { on: None, ..slow("linked", 2, 60, 0) }.ours([]), "not known: as ever");
+    }
+
+    /// Batch 1277: the starts of production's 2026-12-29, where every step waited and nothing worked.
+    #[test]
+    fn a_wait_on_a_computer_where_everything_waits_is_not_reported() {
+        let ms = Duration::from_millis;
+        // 59766 to 59772: ground 4 s, device 5 s, pipelines 3 s, drawn 12 s.
+        let stages = [("ground", ms(4100)), ("device", ms(9200)), ("pipelines", ms(12_300)), ("drawn", ms(24_600))];
+        let steps = [slow("ground", 4, 93, 0), slow("device", 5, 140, 0), slow("pipelines", 3, 93, 0), slow("drawn", 12, 109, 0)];
+        assert_eq!(reported(&steps, &stages), []);
+        // 59791, 59798: one wait in a fast start is looked into, unless it was for the program's own pages on the disk.
+        let one = Slow { took: ms(2100), ..slow("ground", 2, 78, 3) };
+        let fast = [("linked", ms(60)), ("ground", ms(2160)), ("device", ms(2300))];
+        assert_eq!(reported(&[one], &fast), [one]);
+        assert_eq!(reported(&[Slow { reads: 300, ..one }], &fast), []);
+        // Work of the app's own is reported wherever it is.
+        let work = slow("ground", 4, 2500, 5000);
+        assert_eq!(reported(&[work], &stages), [work]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_read_for_the_process_is_known() {
+        assert!(disk_reads().is_some());
+        assert!(own_work().unwrap() <= worked().unwrap() + Duration::from_millis(50));
     }
 
     /// Work is told from a wait: what a slow step's line says.
@@ -266,8 +437,8 @@ mod tests {
     fn a_step_of_two_seconds_is_said_with_the_stage_before_it() {
         let ms = Duration::from_millis;
         assert_eq!(slow_step(Some(("linked", ms(100))), ms(2099)), None);
-        assert_eq!(slow_step(Some(("linked", ms(100))), ms(282_100)), Some(("linked", 282)));
-        assert_eq!(slow_step(None, ms(2500)), Some(("the process", 2)));
+        assert_eq!(slow_step(Some(("linked", ms(100))), ms(282_100)), Some("linked"));
+        assert_eq!(slow_step(None, ms(2500)), Some("the process"));
     }
 
     #[cfg(any(windows, target_os = "macos"))]

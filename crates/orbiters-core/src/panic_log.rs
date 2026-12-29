@@ -37,7 +37,9 @@ pub fn install_in(dir: PathBuf) {
         // words only when they are a text of the source; a message made while running may hold anything.
         let static_message = info.payload().downcast_ref::<&'static str>().copied();
         let refused = crate::threads::refused(message);
-        crate::diagnostics::panicked(consent, thread.name().unwrap_or("unnamed"), static_message.or(refused.as_deref()), &location, &backtrace_text);
+        if !started_again(thread.name(), &location) {
+            crate::diagnostics::panicked(consent, thread.name().unwrap_or("unnamed"), static_message.or(refused.as_deref()), &location, &backtrace_text);
+        }
         crate::app_log::panicked(info.location());
         ring(thread.name().unwrap_or("unnamed"));
         let who = match &role {
@@ -50,6 +52,13 @@ pub fn install_in(dir: PathBuf) {
         }
         previous(info);
     }));
+}
+
+/// Whether nobody loses anything by this panic, noted here and reported nowhere: mio's poll, after a socket Windows refused once,
+/// ends the network browser's thread at its next turn (production 59903), and both of its owners start a new one
+/// ([`crate::osc::OscService::keep_discovery`], [`crate::lan::LanBrowser`]).
+fn started_again(thread: Option<&str>, location: &str) -> bool {
+    thread == Some("mDNS_daemon") && location.replace('\\', "/").contains("/sys/windows/selector.rs") // i18n: not shown (a thread and a file)
 }
 
 /// Rung each time a thread of one name panics ([`bell`]).
@@ -132,6 +141,14 @@ fn append(dir: &Path, process: &str, note: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_network_browsers_own_end_is_no_report() {
+        let mio = r"C:\x\mio-1.2.4\src\sys\windows\selector.rs:454:9";
+        assert!(started_again(Some("mDNS_daemon"), mio) && started_again(Some("mDNS_daemon"), &mio.replace('\\', "/")));
+        assert!(!started_again(Some("osc-receive"), mio) && !started_again(None, mio));
+        assert!(!started_again(Some("mDNS_daemon"), "src/service_daemon.rs:10:1"));
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("orbiters-panics-{name}-{}", std::process::id()));

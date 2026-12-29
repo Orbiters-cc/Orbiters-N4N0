@@ -27,7 +27,10 @@ pub fn keep(file: &Path) -> Result<Person, String> {
         return Err(tr("That file is too large").into());
     }
     let frames = sound_file::read(file, LONGEST).map_err(|e| {
-        orbiters_core::log_warn!("own sounds: {kind} was not read: {e}", kind = file.extension().unwrap_or_default().to_string_lossy(), e = format!("{e:#}")); // i18n: not shown (the log)
+        // The file is the person's and they are told: a line of the log, with what it was and what Windows said of it.
+        let ending = file.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        let kind = orbiters_core::app_log::Word(KINDS.iter().find(|k| **k == ending).copied().unwrap_or("another kind")); // i18n: not shown (the log)
+        orbiters_core::log_info!("own sounds: {kind} was not read: {e}", kind = kind, e = e); // i18n: not shown (the log)
         tr("This computer could not read a sound in that file. Try it as MP3 or WAV.").to_string()
     })?;
     let wav = sound_file::write_wav(&frames);

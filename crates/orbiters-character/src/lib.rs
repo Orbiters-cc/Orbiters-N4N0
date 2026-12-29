@@ -27,7 +27,7 @@ pub mod measure;
 pub mod mesh;
 pub mod model_file;
 pub mod packed;
-mod parts;
+pub mod parts;
 pub mod physbone;
 pub mod physdata;
 pub mod pictures;

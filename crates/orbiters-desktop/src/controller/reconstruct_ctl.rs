@@ -859,12 +859,14 @@ impl Controller {
     pub(super) fn on_reconstruct_exit(self: &Shared) {
         let ended = self.reconstruction.locked().take();
         let mut keep_on_show = false;
-        if let Some(r) = ended {
+        if let Some(mut r) = ended {
             if r.improve && (r.stopped || !r.told) {
-                log_warn!("more training of a capture was stopped (by hand: {}): it is not tried again for this result", r.stopped); // i18n: not shown (a log's line)
+                let code = r.handle.ended().unwrap_or(-1);
+                log_warn!("more training of a capture was stopped (by hand: {}, exit code {code}): it is not tried again for this result", r.stopped, code = code); // i18n: not shown (a log's line)
                 self.not_improved(&r.dir);
             } else if !r.told {
-                orbiters_core::diagnostics::event("reconstruction: the worker stopped unexpectedly", &[]); // i18n: not shown (a diagnostics event)
+                let code = f64::from(r.handle.ended().unwrap_or(-1));
+                orbiters_core::diagnostics::event("reconstruction: the worker stopped unexpectedly", &[orbiters_core::diagnostics::Fact::number("exit code", code)]); // i18n: not shown (a diagnostics event)
                 self.say_of(&r.dir, NoticeKind::Error, tr("The reconstruction worker stopped unexpectedly."));
             }
             // Stopped, or crashed (what it would go on from may be why): the next run starts over.

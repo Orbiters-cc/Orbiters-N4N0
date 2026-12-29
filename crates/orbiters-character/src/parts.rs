@@ -1,21 +1,92 @@
 //! Which of an avatar's meshes are shown.
 use crate::format::{Character, Mesh};
+use serde::{Deserialize, Serialize};
+
+/// One of the avatar's meshes, as a person can switch it on and off.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    pub name: String,
+    /// What it is remembered by: its name, and which of those of the same name it is.
+    pub key: String,
+    /// It is on in the game, as far as is known.
+    pub worn: bool,
+    pub is: Is,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Is {
+    /// Read: this mesh of the character.
+    Read(usize),
+    /// Only known by name: it is off, and is read when somebody wants it.
+    Named,
+    /// Its mesh could not be read.
+    Unreadable,
+}
+
+impl Part {
+    pub fn mesh(&self) -> Option<usize> {
+        match self.is {
+            Is::Read(mesh) => Some(mesh),
+            _ => None,
+        }
+    }
+}
+
+/// The key of a part of this name, after `same` others of it.
+pub fn key(name: &str, same: usize) -> String {
+    if same == 0 { name.into() } else { format!("{name}#{}", same + 1) }
+}
+
+/// One can see something of it.
+fn is_seen(m: &Mesh) -> bool {
+    m.submeshes.iter().any(|s| s.count >= 3)
+}
+
+fn plain(name: &str) -> String {
+    name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// A bone or a material N4N0 itself put on an avatar.
+pub fn is_named_ours(name: &str) -> bool {
+    let name = plain(name);
+    ["n4n0", "orbitersn4n0", "orbiterscapture", "orbitersorb", "orbbridge"].iter().any(|own| name.starts_with(own))
+}
 
 impl Character {
-    /// The meshes that are N4N0's own on this avatar (its small screen, its orb, what a 3D capture needs): in the game they are where
-    /// N4N0 wants them, here they would float beside the wearer.
-    pub fn n4n0_parts(&self) -> Vec<usize> {
+    /// Its parts, of a character that comes without a list of them: all that can be seen.
+    pub fn parts(&self) -> Vec<Part> {
+        let mut parts: Vec<Part> = vec![];
+        for (mesh, m) in self.meshes.iter().enumerate().filter(|(_, m)| is_seen(m)) {
+            let same = parts.iter().filter(|p| p.name == m.name).count();
+            parts.push(Part { name: m.name.clone(), key: key(&m.name, same), worn: true, is: Is::Read(mesh) });
+        }
+        parts
+    }
+
+    /// Without those of which nothing is left to see.
+    pub fn only_seen(&self, mut parts: Vec<Part>) -> Vec<Part> {
+        parts.retain(|p| p.mesh().is_none_or(|m| self.meshes.get(m).is_some_and(is_seen)));
+        parts
+    }
+
+    /// The bones N4N0 itself put on this avatar, and all below them.
+    pub fn n4n0_bones(&self) -> Vec<bool> {
         let s = &self.skeleton;
-        let plain = |name: &str| name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
-        let named = |name: &str| ["n4n0", "orbitersn4n0", "orbiterscapture", "orbitersorb", "orbbridge"].iter().any(|own| plain(name).starts_with(own));
         // (Bone 0 is the avatar itself, whatever it is called.)
-        let mut ours: Vec<bool> = (0..s.len()).map(|b| b > 0 && named(&s.names[b])).collect();
+        let mut ours: Vec<bool> = (0..s.len()).map(|b| b > 0 && is_named_ours(&s.names[b])).collect();
         // Its orb has been called just that; so may be somebody's crystal ball.
         let has_ours = ours.contains(&true);
         for b in 1..s.len() {
             ours[b] = ours[b] || s.parent(b).is_some_and(|p| ours[p]) || (has_ours && plain(&s.names[b]) == "orb");
         }
-        let painted = |m: &Mesh| !m.submeshes.is_empty() && m.submeshes.iter().all(|p| self.materials.get(p.material).is_some_and(|m| named(&m.name)));
+        ours
+    }
+
+    /// The meshes that are N4N0's own on this avatar (its small screen, its orb, what a 3D capture needs): in the game they are where
+    /// N4N0 wants them, here they would float beside the wearer.
+    pub fn n4n0_parts(&self) -> Vec<usize> {
+        let ours = self.n4n0_bones();
+        let painted = |m: &Mesh| !m.submeshes.is_empty() && m.submeshes.iter().all(|p| self.materials.get(p.material).is_some_and(|m| is_named_ours(&m.name)));
         let all_ours = |m: &Mesh| !m.positions.is_empty() && !m.skin_bones.is_empty() && (m.skin_bones.iter().all(|b| ours[*b]) || painted(m));
         (0..self.meshes.len()).filter(|k| all_ours(&self.meshes[*k])).collect()
     }

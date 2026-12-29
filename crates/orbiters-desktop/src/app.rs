@@ -56,6 +56,8 @@ pub struct App {
     gpu: Option<crate::gpu::Handles>,
     /// Whether the window's GPU device was lost (batch 1209): the window then starts again on its page.
     gpu_loss: Option<crate::gpu::Loss>,
+    /// The page last said to [`crate::window_up`].
+    page_said: Option<(Page, pages::settings_registry::Group)>,
     page: Page,
     page_since: f64,
     /// Unified off-page dwell and background/in-VR cache shedding (`pages::lifecycle`).
@@ -183,6 +185,10 @@ impl App {
         let mut app = Self::offline(ctl);
         app.windowed = true;
         app.hwnd = win32_hwnd(cc);
+        crate::window_up::is(app.hwnd);
+        if crate::window_up::test_word("start") {
+            crate::children::hang_here();
+        }
         // Where the person left it, before it first shows (batch 1228 N5); the first start ever opens as it always did.
         #[cfg(windows)]
         {
@@ -235,6 +241,7 @@ impl App {
             reopening: Default::default(),
             gpu: None,
             gpu_loss: None,
+            page_said: None,
             page: Page::Home,
             page_since: 0.0,
             cache_tracker: pages::lifecycle::CacheTracker::default(),
@@ -1240,7 +1247,7 @@ impl App {
         crate::window_rest::resume::save(&self.page_to_come_back_on(&self.ctl.view().settings));
         self.ctl.reopen_window();
         orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
-        std::process::exit(0)
+        crate::ipc::end_here(0)
     }
 
     /// The system's side of a see-through window; an opaque one that is to be one opens again by itself on its page, once the line that
@@ -1269,7 +1276,7 @@ impl App {
             self.ctl.remake_window();
             // (At once, as after the loss of the GPU: a window that closes first would show its old self on the way out.)
             orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
-            std::process::exit(0)
+            crate::ipc::end_here(0)
         }
     }
 
@@ -2236,6 +2243,7 @@ impl eframe::App for App {
         crate::screen_rate::begin(ctx);
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
+        self.say_where_it_stands();
         if let Some(why) = self.gpu_loss.as_ref().and_then(crate::gpu::Loss::lost) {
             self.start_again_after_gpu_loss(why);
         }
@@ -2387,9 +2395,16 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         self.drain_notices(ctx);
+        if self.windowed {
+            // (no frame follows of a window that is not seen)
+            crate::window_up::at(crate::window_up::Place::Rest);
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if self.windowed {
+            crate::window_up::at(crate::window_up::Place::Page);
+        }
         crate::screen_rate::follow(ui.ctx(), frame);
         self.follow_see_through(ui.ctx(), frame);
         if std::mem::take(&mut self.first_page_waits) {
@@ -2428,6 +2443,9 @@ impl eframe::App for App {
         if let Some(turns) = self.live_meter.take("window", now, || true) {
             self.ctl.perf_live(turns);
         }
+        if self.windowed {
+            crate::window_up::at(crate::window_up::Place::Shapes);
+        }
     }
 
     /// A drag out of the window asked for in the last frame (Photos & captures' cards) runs here, once that frame is on
@@ -2443,11 +2461,20 @@ impl eframe::App for App {
     /// The window closes with Talk held: let go of it, or VRChat would stay muted and N4N0 go on listening.
     fn on_exit(&mut self) {
         // Closed (to the tray, or quit): its place as it was left, for the next window.
+        if self.windowed {
+            crate::window_up::at(crate::window_up::Place::Leaving);
+            // Whatever holds what follows (a page, the graphics driver), the process is gone soon: held, it kept its link to the
+            // service, and the app opened again asked a window that was no more.
+            crate::ipc::leave_from_now();
+        }
         self.write_place(true);
         self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
         crate::ipc::leaving_at(crate::ipc::At::Pages);
+        if self.windowed && crate::window_up::test_word("leave") {
+            crate::children::hang_here();
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -2456,6 +2483,22 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// A turn begins: said for whoever waits for the window ([`crate::window_up`]), with what it would come back on.
+    fn say_where_it_stands(&mut self) {
+        if !self.windowed {
+            return;
+        }
+        crate::window_up::turn();
+        let at = (self.page, self.settings.group());
+        if self.page_said.replace(at) != Some(at) {
+            crate::window_up::page(self.page_to_come_back_on(&self.ctl.view().settings));
+        }
+        crate::window_up::unsaved(self.projects.studio_unsaved() || self.sessions.editing() || self.chat.holds());
+        if crate::window_up::test_word("turn") {
+            crate::children::hang_here();
+        }
+    }
+
     /// Follows where the window is (`window_place`): what the person leaves is written at most once a second while it moves,
     /// and when it closes.
     fn follow_place(&mut self, ctx: &egui::Context, closing: bool) {

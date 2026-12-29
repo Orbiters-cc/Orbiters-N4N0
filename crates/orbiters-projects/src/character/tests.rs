@@ -167,14 +167,14 @@ fn another_version_is_rebuilt_and_cancellation_also_stops_a_hit() {
     let (_d, s) = fixture();
     let limits = Limits::default();
     let c = load(&s, &limits).unwrap();
-    let path = cache::path(&s);
+    let path = cache::path(&s, &Wearing::default());
     let mut bytes = fs::read(&path).unwrap();
     let offset = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize + 4;
     bytes[offset + 8] ^= 1;
     fs::write(&path, bytes).unwrap();
-    assert!(cache::read(&s, &limits).is_none());
+    assert!(cache::read(&s, &Wearing::default(), &limits).is_none());
     assert_eq!(load(&s, &limits).unwrap().name, c.name);
-    assert!(cache::read(&s, &limits).is_some());
+    assert!(cache::read(&s, &Wearing::default(), &limits).is_some());
     let strict = Limits { max_loaded_triangles: 0, ..limits.clone() };
     assert!(load(&s, &strict).is_err());
     fs::write(&path, [0xff; 8]).unwrap();

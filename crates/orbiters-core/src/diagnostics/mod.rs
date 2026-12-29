@@ -646,6 +646,12 @@ pub fn reported_target(target: &str) -> bool {
         && !target.starts_with("wgpu_hal::gles::egl")
 }
 
+/// Whether a line of theirs is only kept beside a report, and is none itself: the computer had no memory left (E_OUTOFMEMORY,
+/// production 59868), or wgpu's second line, which only says where its makers want to hear of the first.
+fn beside_only(text: &str) -> bool {
+    text.contains("0x8007000E") || text.contains(": Please report it to ") // i18n: not shown (words of wgpu's log)
+}
+
 /// A text formatted up to `max` bytes and no further (a wgpu error can be long: it is cut where it is made).
 struct Capped {
     out: String,
@@ -689,6 +695,9 @@ impl log::Log for Bridge {
         let Some(p) = PROCESS.get() else { return };
         let text = capped(format_args!("{}: {}", record.target(), record.args()), LINE_KEEP);
         p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: Severity::Error, text: text.clone(), offset_ms: None, at_ms: now_ms() }, Instant::now()));
+        if beside_only(&text) {
+            return;
+        }
         p.note(Note::Report(Box::new(raw(Severity::Error, Kind::Log, record.target().to_string(), text, format!("{} · {}", p.role, record.target())))));
     }
 
@@ -1086,9 +1095,13 @@ pub(crate) struct Run {
 }
 
 const RUNNING: &str = "service-running.json";
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod around;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
+mod unseen;
+#[cfg(any(windows, target_os = "macos", test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod crash_log;
 #[cfg(target_os = "macos")]
 mod mac_crash;
@@ -1280,8 +1293,9 @@ pub(crate) fn with_mac_crash(mut raw: Raw, known: bool, crash: Option<String>) -
 /// The service is the app's (the single instance): a run of before that left its mark ended without quitting (a crash, an
 /// error, ended from outside) in this very start and sign-in of the computer, and is reported now if diagnostics were on for
 /// it and still are, with the last lines of the app's log from that run. This run leaves its own mark while diagnostics are
-/// on, until [`closing`].
-pub fn service_started(logs: &Path) {
+/// on, until [`closing`]. An end that points at nothing of the app is no report: `counted` gets its name, for the usage statistics
+/// ([`unseen`]).
+pub fn service_started(logs: &Path, counted: impl Fn(&'static str) + Send + 'static) {
     let Some(p) = PROCESS.get().filter(|p| p.role == "service") else { return };
     let path = p.dir.join(RUNNING);
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -1295,7 +1309,7 @@ pub fn service_started(logs: &Path) {
             let lines = trail_after_marker(&crate::app_log::all_lines(logs), &before, &p.session, TRAIL_MAX);
             let panic = ended::panic_of(&p.dir, &before.session, before.generation);
             #[cfg(windows)]
-            let witnessed = witness::read(&p.dir, &before);
+            let (witnessed, gone) = (witness::read(&p.dir, &before), witness::seen_at(&p.dir));
             #[cfg(windows)]
             // Windows' logs are asked beside the start: they may take their time, and the report waits for nobody.
             let _ = std::thread::Builder::new().name("unclean-exit".into()).spawn(move || {
@@ -1313,12 +1327,23 @@ pub fn service_started(logs: &Path) {
                     crate::log_info!("the run before ended with Windows ({how}): not reported", how = crate::app_log::Word(how)); // i18n: not shown (the log)
                     return;
                 }
+                // Nothing of its own says why it ended: what is around it does, or it is a number.
+                let unseen = (quiet && logged.entry.is_none())
+                    .then(|| unseen::of(&before, witnessed, gone.filter(|_| witnessed.is_some()), &lines, &around, now, crate::app_version()));
+                if let Some(unseen::Unseen::Counted(how)) = unseen {
+                    crate::log_info!("the run before ended from outside ({how}): counted, not reported", how = crate::app_log::Word(how)); // i18n: not shown (the log)
+                    counted(how);
+                    return;
+                }
                 let mut said = around.said(&before);
                 if before.version != crate::app_version() {
                     said.push(format!("found by a start of version {}", crate::app_version())); // i18n: not shown (a report)
                 }
                 if let Some(raw) = unclean_report(before, state, record, panic, lines, now) {
                     let mut raw = witness::annotate(raw, witnessed, &logged);
+                    if let Some(unseen::Unseen::Cause(cause)) = unseen {
+                        raw.message = cause;
+                    }
                     for fact in lived_through.into_iter().chain(said) {
                         raw.stack.push_str(&format!(" · {fact}"));
                     }
@@ -1329,9 +1354,22 @@ pub fn service_started(logs: &Path) {
             #[cfg(target_os = "macos")]
             let _ = std::thread::Builder::new().name("unclean-exit".into()).spawn(move || {
                 let (pid, started, known) = (before.pid, before.started, before.error.is_some() || panic.as_ref().is_some_and(|p| p.2));
+                let crash = mac_crash::of(pid, started);
+                let unseen = (!known && record.is_none() && crash.is_none()).then(|| unseen::of(&before, None, None, &lines, &around::Around::default(), now, crate::app_version()));
+                if let Some(unseen::Unseen::Counted(how)) = unseen {
+                    crate::log_info!("the run before ended from outside ({how}): counted, not reported", how = crate::app_log::Word(how)); // i18n: not shown (the log)
+                    counted(how);
+                    return;
+                }
                 let Some(raw) = unclean_report(before, state, record, panic, lines, now) else { return };
-                p.note(Note::Report(Box::new(with_mac_crash(raw, known, mac_crash::of(pid, started)))));
+                let mut raw = with_mac_crash(raw, known, crash);
+                if let Some(unseen::Unseen::Cause(cause)) = unseen {
+                    raw.message = cause;
+                }
+                p.note(Note::Report(Box::new(raw)));
             });
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let _ = &counted;
             #[cfg(not(any(windows, target_os = "macos")))]
             if let Some(raw) = unclean_report(before, state, record, panic, lines, now) {
                 p.note(Note::Report(Box::new(raw)));
@@ -1411,6 +1449,9 @@ pub fn ended_on_error(e: &anyhow::Error) {
     }
 }
 
+/// The words of a trail's line for another start that found the run there.
+const OPENED_AGAIN: &str = "service the app was started again"; // i18n: not shown (a report)
+
 /// The trail of `before`'s unclean end in `lines` (the app's log, the oldest first): the service's lines after the last marker
 /// of its consent and run ([`consent_marker`]), in the order of the file whatever their times, up to the start of the run that
 /// reports it, `now` ([`run_marker`]), the newest `most` of them. No marker: nothing (second look C).
@@ -1436,7 +1477,7 @@ pub(crate) fn trail_after_marker(lines: &[String], before: &Running, now: &str, 
         }
         if w.starts_with("diagnostics: run ") && w.ends_with(" starts") {
             if let Some(mut line) = trail_line(line) {
-                line.text = "service the app was started again".into(); // i18n: not shown (a report)
+                line.text = OPENED_AGAIN.into();
                 out.push(line);
             }
             continue;

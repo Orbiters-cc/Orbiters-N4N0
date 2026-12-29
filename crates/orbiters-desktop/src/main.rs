@@ -158,6 +158,7 @@ mod window_place;
 mod win_cover;
 mod worlds;
 mod window;
+mod window_up;
 mod words;
 mod worker;
 #[cfg(test)]
@@ -258,6 +259,8 @@ pub fn main() -> anyhow::Result<()> {
     hold_the_mta();
     sandbox_switches();
     let private_roots = harness::prepare(&args)?;
+    #[cfg(windows)]
+    gpu::room_for_nvidias_shaders();
     orbiters_core::start_trace::stage("prepared"); // i18n: not shown (the start trace)
     automation_open::leave(&automations);
     if !cfg!(debug_assertions) && orbiters_core::osc::no_network_listening()

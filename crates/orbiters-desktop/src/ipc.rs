@@ -177,6 +177,8 @@ pub enum ToClient {
     },
     /// Come to the front.
     Show,
+    /// Say whether you are up ([`crate::window_up`]).
+    AreYouUp,
     /// Come to the front on this page of the app's (`"projects"`, where My Avatar is), as the menus around VRChat ask.
     ShowPage {
         page: String,
@@ -266,6 +268,10 @@ impl<'de> Deserialize<'de> for ToClient {
                     "show" => {
                         while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
                         ToClient::Show
+                    }
+                    "are_you_up" => {
+                        while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
+                        ToClient::AreYouUp
                     }
                     "show_page" => ToClient::ShowPage { page: field!("page") },
                     "close" => {
@@ -734,6 +740,10 @@ pub enum ToService {
     },
     /// The window's GPU device was lost (batch 1209): its process ends, and the service opens a new window once it is gone.
     ReopenWindow,
+    /// The answer to [`ToClient::AreYouUp`], again and again until it is.
+    WindowStands {
+        stands: crate::window_up::Stands,
+    },
     /// The window ends to be made anew, as the person's settings ask ([`crate::see_through`]): the same.
     RemakeWindow,
 }
@@ -1152,16 +1162,34 @@ fn leave_soon(role: Role, #[cfg(test)] left: Arc<AtomicBool>) {
             let at = AT.load(Ordering::Acquire);
             log_info!("told to leave {after} ms ago and still here: {at}", after = told.elapsed().as_millis() as u64, at = orbiters_core::app_log::Word(HELD[at as usize].1)); // i18n: not shown (the log)
             orbiters_core::app_log::flush(Duration::from_millis(100));
-            std::process::exit(HELD_CODE + i32::from(at))
+            end_here(HELD_CODE + i32::from(at))
         }
     });
+}
+
+/// The window closes because the person closed it: the same limit as when the service asks it to.
+pub(crate) fn leave_from_now() {
+    #[cfg(not(test))]
+    leave_soon(Role::Window);
+}
+
+/// Ends this process at once with `code`. On Windows no library of it is told: a graphics driver that has lost its card can hold that
+/// for good, and a window held there kept its link to the service (production 59387).
+pub(crate) fn end_here(code: i32) -> ! {
+    #[cfg(windows)]
+    // SAFETY: ends this very process.
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), code as u32);
+    }
+    std::process::exit(code)
 }
 
 /// Ends this process where it stands: what it still holds (windows, threads, the graphics card) Windows takes back by itself, at once.
 #[cfg(not(test))]
 pub(crate) fn leave_now() -> ! {
     orbiters_core::app_log::flush(Duration::from_millis(100));
-    std::process::exit(0)
+    end_here(0)
 }
 
 /// How far a process that leaves is: what holds it when it has to be ended.
@@ -1330,7 +1358,7 @@ impl Client {
                         break;
                     }
                 };
-                let urgent = matches!(msg, ToClient::Show | ToClient::ShowPage { .. } | ToClient::Close | ToClient::Notice { .. });
+                let urgent = matches!(msg, ToClient::Show | ToClient::AreYouUp | ToClient::ShowPage { .. } | ToClient::Close | ToClient::Notice { .. });
                 match msg {
                     ToClient::SmoothingAck { id, revision } => {
                         let mut held = c.state.locked();
@@ -1391,7 +1419,14 @@ impl Client {
                         // Nothing to draw for it.
                         continue;
                     }
-                    ToClient::Show => c.show.store(true, Ordering::Relaxed),
+                    ToClient::Show => {
+                        crate::window_up::wanted();
+                        c.show.store(true, Ordering::Relaxed);
+                    }
+                    ToClient::AreYouUp => {
+                        let c = c.clone();
+                        crate::window_up::asked(move |stands| c.send(&ToService::WindowStands { stands }));
+                    }
                     ToClient::ShowPage { page } => {
                         *c.show_page.locked() = Some(page);
                         c.show.store(true, Ordering::Relaxed);

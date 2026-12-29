@@ -94,6 +94,19 @@ pub fn fit(saved: &Placement, screens: &[Screen]) -> Option<Placement> {
     Some(Placement { rect: Px::new(left, top, left + w, top + h), scale: screen.scale, maximized: saved.maximized })
 }
 
+/// Whether so little of the title bar of a window at `rect` is on a screen that the person cannot take hold of it (its screen was taken
+/// away under it). A window dragged partly off by the person is not.
+pub fn lost(rect: &Px, scale: f32, screens: &[Screen]) -> bool {
+    let pt = |v: i32| (v as f32 * scale).round() as i32;
+    let bar = Px::new(rect.left, rect.top, rect.right, rect.top + pt(TITLE_PT));
+    let held = |s: &Screen| {
+        let wide = bar.right.min(s.work.right) - bar.left.max(s.work.left);
+        let high = bar.bottom.min(s.work.bottom) - bar.top.max(s.work.top);
+        wide >= pt(120).min(rect.width()) && high >= pt(TITLE_PT) / 2
+    };
+    !screens.is_empty() && !screens.iter().any(held)
+}
+
 /// Whether all of `bar` is on the screens' free areas (one screen or several side by side).
 fn reachable(bar: &Px, screens: &[Screen]) -> bool {
     let on = |x: i32, y: i32| screens.iter().any(|s| x >= s.work.left && x < s.work.right && y >= s.work.top && y < s.work.bottom);
@@ -342,6 +355,16 @@ mod tests {
         assert!(one[0].work.contains(&back.rect), "{back:?}");
         assert_eq!((back.rect.width(), back.rect.height()), (1500, 950));
         assert!(back.maximized, "maximised on the screen there is");
+    }
+
+    /// Batch 1277: opened again, a window whose screen went away under it is put back; one the person dragged partly off stays.
+    #[test]
+    fn a_window_away_from_every_screen_is_told_from_one_dragged_off() {
+        let one = [screen(0, 0, 1920, 1040, 1.0, true)];
+        let is = |l, t| lost(&Px::new(l, t, l + 1400, t + 900), 1.0, &one);
+        assert!(is(2100, 60) && is(-1390, 60) && is(300, -500) && is(300, 1035) && is(-32000, -32000));
+        assert!(!is(300, 100) && !is(1500, 100) && !is(-1000, 100) && !is(300, 1000));
+        assert!(!lost(&Px::new(5000, 0, 6400, 900), 1.0, &[]), "no screen at all: nothing to put it on");
     }
 
     #[test]

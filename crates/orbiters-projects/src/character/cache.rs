@@ -1,16 +1,19 @@
 //! A single atomic file per avatar. The dependencies precede the character so
 //! a changed project costs only a header read. A cache miss is always recoverable.
+use super::game::Asked;
 use super::*;
 use crate::disk;
 use orbiters_character::format::{MOST_BYTES, VERSION};
+use orbiters_character::parts::Part as Listed;
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{Read, Write},
     path::Path,
     time::SystemTime,
 };
 
-const READER: u32 = 9;
+const READER: u32 = 10;
 const BUDGET: u64 = 768 << 20;
 const HEADER: usize = 4 << 20;
 
@@ -30,6 +33,13 @@ struct Header {
     parts: Vec<Part>,
     #[serde(default)]
     meshes: Option<Meshes>,
+    /// What was asked of the values of the game.
+    asked: Vec<Asked>,
+    /// The parts that were read though they are off.
+    on: BTreeSet<String>,
+    listed: Vec<Listed>,
+    /// How many bytes of [`Binds`] follow the character.
+    binds: usize,
 }
 
 /// One thing made of a few of the files alone, by what it is and the files' stamps ([`key`]): as long as those are as they were, it is
@@ -44,17 +54,34 @@ pub(super) struct Part {
     pub emission: [u32; 3],
 }
 
-/// The meshes, all or none of them: they are used again when the body, its bones, its renderers and what the descriptor says of its face
-/// are the same (`key`), and the files they were read from are as they were.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+/// The meshes: each is used again where what it is read by is the same ([`One::key`]) and the files they were read from are as they
+/// were, whatever else of the avatar is on or off now.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Meshes {
-    pub key: u64,
     pub files: Vec<(PathBuf, Option<Stamp>)>,
-    /// Each material slot by where it was met first: the renderer, by its place among them, and which of its materials.
-    pub slots: Vec<Option<(usize, usize)>>,
-    /// What was said of them.
-    pub left_out: Vec<String>,
+    /// As the character's.
+    pub each: Vec<One>,
+    #[serde(skip)]
+    pub binds: Vec<Binds>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct One {
+    /// None: it is read again.
+    pub key: Option<u64>,
+    /// Its shapes for the eyelids, for the visemes the avatar names, and for those its shapes' own names say.
+    pub eyelids: [Option<usize>; 3],
+    pub visemes: Vec<Option<usize>>,
+    pub inferred: [Option<usize>; 15],
+    /// What was said of it.
     pub missing: Vec<String>,
+}
+
+/// What a mesh says of the bones it hangs from: with these it is hung on a skeleton that is another now. None: it hangs from its object.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Binds {
+    pub names: Vec<String>,
+    pub poses: Vec<[f32; 16]>,
 }
 
 impl Meshes {
@@ -80,6 +107,8 @@ pub(super) struct Parts {
     pub had_some: bool,
     pub made: Vec<Part>,
     pub meshes: Option<Meshes>,
+    /// Which renderer each mesh of the character is of.
+    pub owners: Vec<i64>,
     got: Option<Before>,
 }
 
@@ -87,23 +116,38 @@ pub(super) struct Parts {
 pub(super) struct Before {
     parts: HashMap<u64, Part>,
     pictures: Vec<Picture>,
-    meshes: Option<(Meshes, Vec<Mesh>, Faces)>,
+    meshes: Option<(Meshes, Vec<Option<Mesh>>)>,
 }
-
-/// The eyelids' and the visemes' shapes.
-type Faces = ([Option<(usize, usize)>; 3], Vec<Option<(usize, usize)>>);
 
 impl Parts {
     /// Has the character kept before read, whatever became of its project, while the caller goes on.
-    pub(super) fn before(s: &Source, limits: &Limits) -> Self {
-        let Some((mut f, h, size)) = open(s).filter(|(_, h, _)| !h.parts.is_empty()) else { return Self::default() };
+    pub(super) fn before(s: &Source, wearing: &Wearing, limits: &Limits) -> Self {
+        let kept = open(s, wearing).or_else(|| open(s, &Wearing::default()));
+        let Some(Kept { mut file, head, size }) = kept.filter(|k| !k.head.parts.is_empty()) else { return Self::default() };
         let limits = limits.clone();
         let read = move || {
             limits.lower_priority();
-            let c = character(&mut f, size, &limits)?;
-            Some(Before { parts: h.parts.into_iter().map(|p| (p.key, p)).collect(), pictures: c.pictures, meshes: h.meshes.map(|m| (m, c.meshes, (c.eyelids, c.visemes))) })
+            let c = character(&mut file, size, &limits)?;
+            let mut binds = vec![0; head.binds];
+            let binds: Option<Vec<Binds>> = file.read_exact(&mut binds).ok().and_then(|_| postcard::from_bytes(&binds).ok());
+            let meshes = head.meshes.zip(binds).filter(|(m, b)| m.each.len() == c.meshes.len() && b.len() == c.meshes.len());
+            let meshes = meshes.map(|(m, binds)| (Meshes { binds, ..m }, c.meshes.into_iter().map(Some).collect()));
+            Some(Before { parts: head.parts.into_iter().map(|p| (p.key, p)).collect(), pictures: c.pictures, meshes })
         };
         Self { before: std::thread::Builder::new().name("home-character-kept".into()).spawn(read).ok(), had_some: true, ..Self::default() }
+    }
+
+    /// Some meshes of the character went, by their places.
+    pub(super) fn keep_only(&mut self, kept: &[bool]) {
+        fn only<T>(all: &mut Vec<T>, kept: &[bool]) {
+            let mut kept = kept.iter();
+            all.retain(|_| kept.next().copied().unwrap_or(true));
+        }
+        only(&mut self.owners, kept);
+        if let Some(m) = &mut self.meshes {
+            only(&mut m.each, kept);
+            only(&mut m.binds, kept);
+        }
     }
 
     fn before_now(&mut self) -> &mut Before {
@@ -116,9 +160,9 @@ impl Parts {
         self.got.take().unwrap_or_default()
     }
 
-    /// The meshes kept before, when they are those of `key`.
-    pub(super) fn meshes(&mut self, key: u64) -> Option<(Meshes, Vec<Mesh>, Faces)> {
-        let kept = self.before_now().meshes.take_if(|(m, _, _)| m.key == key)?;
+    /// The meshes kept before, when the files they are of are as they were.
+    pub(super) fn meshes(&mut self) -> Option<(Meshes, Vec<Option<Mesh>>)> {
+        let kept = self.before_now().meshes.take()?;
         kept.0.files.iter().all(|(p, t)| stamp(p) == *t).then_some(kept)
     }
 }
@@ -157,91 +201,126 @@ fn character(f: &mut File, size: usize, limits: &Limits) -> Option<Character> {
     Character::read(&bytes).ok()
 }
 
-pub(super) fn path(s: &Source) -> PathBuf {
+/// (With parts that are off it is another file: what is read without them stays.)
+pub(super) fn path(s: &Source, wearing: &Wearing) -> PathBuf {
     let key = crate::scene::model::xxh64(&serde_json::to_vec(s).unwrap_or_default(), 0);
-    crate::scene::cache_root().join("characters").join("files").join(format!("{key:016x}.orb"))
+    let more = if wearing.on.is_empty() { "" } else { "-more" };
+    crate::scene::cache_root().join("characters").join("files").join(format!("{key:016x}{more}.orb"))
 }
 
-/// The kept file of `s`, read up to its character, what it was read from, and how many bytes the character takes.
-fn open(s: &Source) -> Option<(File, Header, usize)> {
-    let mut f = File::open(path(s)).ok()?;
-    let size = usize::try_from(f.metadata().ok()?.len()).ok()?;
+/// A kept file read up to its character, and how many bytes that takes.
+struct Kept {
+    file: File,
+    head: Header,
+    size: usize,
+}
+
+fn open(s: &Source, wearing: &Wearing) -> Option<Kept> {
+    let mut file = File::open(path(s, wearing)).ok()?;
+    let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
     let mut len = [0; 4];
-    f.read_exact(&mut len).ok()?;
+    file.read_exact(&mut len).ok()?;
     let n = u32::from_le_bytes(len) as usize;
     if n > HEADER || size.checked_sub(n + 4)? > MOST_BYTES {
         return None;
     }
     let mut header = vec![0; n];
-    f.read_exact(&mut header).ok()?;
-    let h: Header = serde_json::from_slice(&header).ok()?;
-    (h.reader == READER && h.version == VERSION && &h.source == s && !h.files.is_empty()).then_some((f, h, size - n - 4))
+    file.read_exact(&mut header).ok()?;
+    let head: Header = serde_json::from_slice(&header).ok()?;
+    let size = (size - n - 4).checked_sub(head.binds)?;
+    (head.reader == READER && head.version == VERSION && &head.source == s && !head.files.is_empty()).then_some(Kept { file, head, size })
 }
 
-/// The files the kept character was read from, as they are now, in one number: another one, and it is read again.
-pub(super) fn files_now(s: &Source) -> Option<u64> {
-    let (_, h, _) = open(s)?;
-    let now: Vec<_> = h.files.into_iter().map(|(p, _)| (stamp(&p), p)).collect();
-    Some(crate::scene::model::xxh64(&serde_json::to_vec(&now).ok()?, 0))
+/// The files and the game's answers, in one number.
+fn number(files: &[(Option<Stamp>, &PathBuf)], answers: &[bool]) -> Option<u64> {
+    Some(crate::scene::model::xxh64(&serde_json::to_vec(&(files, answers)).ok()?, 0))
 }
 
-/// The kept character is of the files as they are.
-pub(super) fn is_current(s: &Source) -> bool {
-    open(s).is_some_and(|(_, h, _)| h.files.iter().all(|(p, t)| stamp(p) == *t))
+fn answers(asked: &[Asked], wearing: &Wearing) -> Vec<bool> {
+    let values = if asked.is_empty() { Default::default() } else { wearing.values() };
+    asked.iter().map(|a| a.now(&values)).collect()
 }
 
-/// The character kept, when nothing it was read from changed since, and [`files_now`].
-pub(super) fn read(s: &Source, limits: &Limits) -> Option<(Character, Option<u64>)> {
+/// The files the kept character was read from and what the game says of it, as they are now, in one number: another one, and it is
+/// read again.
+pub(super) fn files_now(s: &Source, wearing: &Wearing) -> Option<u64> {
+    let head = open(s, wearing)?.head;
+    let now: Vec<_> = head.files.iter().map(|(p, _)| (stamp(p), p)).collect();
+    number(&now, &answers(&head.asked, wearing))
+}
+
+impl Header {
+    /// It is of the parts that are wanted, and of the game as it is.
+    fn is_worn(&self, wearing: &Wearing) -> bool {
+        self.on == wearing.on && answers(&self.asked, wearing).iter().zip(&self.asked).all(|(now, a)| *now == a.yes)
+    }
+}
+
+/// The kept character is of the files and the game as they are.
+pub(super) fn is_current(s: &Source, wearing: &Wearing) -> bool {
+    open(s, wearing).is_some_and(|k| k.head.is_worn(wearing) && k.head.files.iter().all(|(p, t)| stamp(p) == *t))
+}
+
+/// The character kept, when nothing it was read from changed since, with [`files_now`] and its parts.
+pub(super) fn read(s: &Source, wearing: &Wearing, limits: &Limits) -> Option<(Character, Option<u64>, Vec<Listed>)> {
     let t = takes("kept: head");
-    let (mut f, h, size) = open(s)?;
+    let Kept { mut file, head, size } = open(s, wearing)?;
     let t = after(t, "kept: files looked at");
-    if h.files.len() > limits.max_files {
+    if head.files.len() > limits.max_files || !head.is_worn(wearing) {
         return None;
     }
-    for (p, t) in &h.files {
+    for (p, t) in &head.files {
         limits.check("checking avatar files").ok()?;
         if stamp(p) != *t {
             return None;
         }
     }
-    let files: Vec<_> = h.files.iter().map(|(p, t)| (t, p)).collect();
-    let files = serde_json::to_vec(&files).ok().map(|b| crate::scene::model::xxh64(&b, 0));
+    let files: Vec<_> = head.files.iter().map(|(p, t)| (*t, p)).collect();
+    let files = number(&files, &head.asked.iter().map(|a| a.yes).collect::<Vec<_>>());
     let _t = after(t, "kept: read and unpacked");
-    let c = character(&mut f, size, limits)?;
+    let c = character(&mut file, size, limits)?;
     if c.skeleton.len() > limits.max_nodes
         || c.meshes.iter().any(|m| m.indices.len() / 3 > limits.max_model_triangles || m.positions.len() > limits.max_model_memory / 80)
         || c.meshes.iter().map(|m| m.indices.len() / 3).sum::<usize>() > limits.max_loaded_triangles
     {
         return None;
     }
-    let _ = disk::open(File::options().write(true), path(s)).and_then(|f| f.set_modified(SystemTime::now()));
-    Some((c, files))
+    let _ = disk::open(File::options().write(true), path(s, wearing)).and_then(|f| f.set_modified(SystemTime::now()));
+    Some((c, files, head.listed))
 }
 
 /// What is written of a character once it is shown.
 pub struct Keep {
-    source: Source,
     character: Arc<Character>,
     /// None: something of it was saved while it was read, and it is read again.
     files: Option<Vec<(PathBuf, Option<Stamp>)>>,
     parts: Parts,
+    of: Of,
+}
+
+/// What a character was read as.
+pub(super) struct Of {
+    pub source: Source,
+    pub wearing: Wearing,
+    pub asked: Vec<Asked>,
+    pub listed: Vec<Listed>,
 }
 
 impl Keep {
     /// [`files_now`] of what it was read from.
     pub fn files(&self) -> Option<u64> {
-        let now: Vec<_> = self.files.as_ref()?.iter().map(|(p, t)| (t, p)).collect();
-        Some(crate::scene::model::xxh64(&serde_json::to_vec(&now).ok()?, 0))
+        let now: Vec<_> = self.files.as_ref()?.iter().map(|(p, t)| (*t, p)).collect();
+        number(&now, &self.of.asked.iter().map(|a| a.yes).collect::<Vec<_>>())
     }
 
     pub fn write(self) -> anyhow::Result<()> {
         let Some(files) = self.files else { return Ok(()) };
-        write(&self.source, &self.character, files, self.parts)
+        write(self.of, &self.character, files, self.parts)
     }
 }
 
-pub(super) fn keep(s: &Source, character: Arc<Character>, mut files: Vec<PathBuf>, parts: Parts, started: SystemTime, limits: &Limits) -> anyhow::Result<Keep> {
-    let library = s.project.join("Library");
+pub(super) fn keep(of: Of, character: Arc<Character>, mut files: Vec<PathBuf>, parts: Parts, started: SystemTime, limits: &Limits) -> anyhow::Result<Keep> {
+    let library = of.source.project.join("Library");
     let metas: Vec<_> = files
         .iter()
         .filter(|p| !p.starts_with(&library) && !p.extension().is_some_and(|e| e == "meta"))
@@ -260,21 +339,33 @@ pub(super) fn keep(s: &Source, character: Arc<Character>, mut files: Vec<PathBuf
         limits.check("saving avatar")?;
         let t = stamp(&p);
         if t.is_some_and(|(_, time)| time > started) {
-            return Ok(Keep { source: s.clone(), character, files: None, parts });
+            return Ok(Keep { character, files: None, parts, of });
         }
         deps.push((p, t));
     }
-    Ok(Keep { source: s.clone(), character, files: Some(deps), parts })
+    Ok(Keep { character, files: Some(deps), parts, of })
 }
 
-fn write(s: &Source, c: &Character, deps: Vec<(PathBuf, Option<Stamp>)>, parts: Parts) -> anyhow::Result<()> {
-    let header = serde_json::to_vec(&Header { reader: READER, version: VERSION, source: s.clone(), files: deps, parts: parts.made, meshes: parts.meshes })?;
+fn write(of: Of, c: &Character, deps: Vec<(PathBuf, Option<Stamp>)>, parts: Parts) -> anyhow::Result<()> {
+    let file = path(&of.source, &of.wearing);
+    let binds = parts.meshes.as_ref().map(|m| postcard::to_stdvec(&m.binds)).transpose()?.unwrap_or_default();
+    let header = serde_json::to_vec(&Header {
+        reader: READER,
+        version: VERSION,
+        source: of.source,
+        files: deps,
+        parts: parts.made,
+        meshes: parts.meshes,
+        asked: of.asked,
+        on: of.wearing.on,
+        listed: of.listed,
+        binds: binds.len(),
+    })?;
     anyhow::ensure!(header.len() <= HEADER, "too many avatar dependencies");
     let t = takes("  kept: packed");
     let bytes = c.write()?;
     drop(t);
-    anyhow::ensure!(bytes.len() <= MOST_BYTES, "avatar too large to cache");
-    let file = path(s);
+    anyhow::ensure!(bytes.len() + binds.len() <= MOST_BYTES, "avatar too large to cache");
     let dir = file.parent().unwrap();
     disk::create_dir_all(dir)?;
     let tmp = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -283,6 +374,7 @@ fn write(s: &Source, c: &Character, deps: Vec<(PathBuf, Option<Stamp>)>, parts: 
         f.write_all(&(header.len() as u32).to_le_bytes())?;
         f.write_all(&header)?;
         f.write_all(&bytes)?;
+        f.write_all(&binds)?;
         drop(f);
         disk::rename(&tmp, &file)?;
         Ok(())
@@ -317,16 +409,16 @@ fn trim(dir: &Path, budget: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The meshes are kept with it.
+/// How many of its meshes are kept to be used again.
 #[cfg(test)]
-pub(super) fn has_meshes(s: &Source) -> bool {
-    open(s).unwrap().1.meshes.is_some()
+pub(super) fn has_meshes(s: &Source, wearing: &Wearing) -> usize {
+    open(s, wearing).unwrap().head.meshes.unwrap().each.iter().filter(|m| m.key.is_some()).count()
 }
 
 /// What the kept file knows of its parts.
 #[cfg(test)]
 pub(super) fn parts(s: &Source) -> Vec<u64> {
-    let mut keys: Vec<u64> = open(s).unwrap().1.parts.iter().map(|p| p.key).collect();
+    let mut keys: Vec<u64> = open(s, &Wearing::default()).unwrap().head.parts.iter().map(|p| p.key).collect();
     keys.sort_unstable();
     keys
 }
@@ -342,17 +434,19 @@ mod tests {
         fs::write(&scene, "scene").unwrap();
         fs::write(&material, "red").unwrap();
         let s = Source { project: dir.path().into(), scene_or_prefab: scene.clone(), object: "Fox".into(), avatar_id: format!("avtr_{}", uuid::Uuid::new_v4()) };
-        assert_eq!(files_now(&s), None);
+        let wearing = Wearing::default();
+        assert_eq!(files_now(&s, &wearing), None);
         let started = SystemTime::now() + std::time::Duration::from_secs(60);
-        let keep = keep(&s, Arc::default(), vec![scene, material.clone()], Parts::default(), started, &Limits::default()).unwrap();
+        let of = Of { source: s.clone(), wearing: wearing.clone(), asked: vec![], listed: vec![] };
+        let keep = keep(of, Arc::default(), vec![scene, material.clone()], Parts::default(), started, &Limits::default()).unwrap();
         let said = keep.files();
         keep.write().unwrap();
-        let kept = files_now(&s).unwrap();
+        let kept = files_now(&s, &wearing).unwrap();
         assert_eq!(said, Some(kept));
-        assert_eq!(files_now(&s), Some(kept));
+        assert_eq!(files_now(&s, &wearing), Some(kept));
         fs::write(&material, "bright red").unwrap();
-        assert_ne!(files_now(&s), Some(kept));
-        fs::remove_file(path(&s)).unwrap();
+        assert_ne!(files_now(&s, &wearing), Some(kept));
+        fs::remove_file(path(&s, &wearing)).unwrap();
     }
     #[test]
     fn least_recently_used_files_go_first() {

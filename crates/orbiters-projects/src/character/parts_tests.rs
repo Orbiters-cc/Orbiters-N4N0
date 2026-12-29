@@ -39,7 +39,7 @@ pub(super) fn picture(color: [u8; 4]) -> Vec<u8> {
 fn both(s: &Source) -> Vec<u8> {
     let with = load(s, &Limits::default()).unwrap().write().unwrap();
     let parts = cache::parts(s);
-    fs::remove_file(cache::path(s)).unwrap();
+    fs::remove_file(cache::path(s, &Wearing::default())).unwrap();
     let without = load(s, &Limits::default()).unwrap().write().unwrap();
     assert!(with == without, "what was kept is not what it is now");
     assert_eq!(parts, cache::parts(s));
@@ -59,7 +59,7 @@ fn a_project_saved_again_is_the_same_as_read_anew() {
     saved(&s.scene_or_prefab, (fs::read_to_string(&s.scene_or_prefab).unwrap() + "\n").as_bytes());
     assert!(both(&s) == first);
     assert_eq!(cache::parts(&s), parts);
-    assert!(cache::has_meshes(&s));
+    assert_eq!(cache::has_meshes(&s, &Wearing::default()), 1);
 
     // The base picture, the glow's mask, the surface's map: each is seen, and the others stay.
     let mut before = first;
@@ -100,7 +100,7 @@ fn a_picture_that_is_gone_is_not_shown() {
 fn a_damaged_file_and_one_told_to_stop() {
     let (_d, s) = project();
     let first = both(&s);
-    let path = cache::path(&s);
+    let path = cache::path(&s, &Wearing::default());
     let whole = fs::read(&path).unwrap();
     for bytes in [&whole[..whole.len() / 2], &whole[..3], b"nothing of it"] {
         fs::write(&path, bytes).unwrap();

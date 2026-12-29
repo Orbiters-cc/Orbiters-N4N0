@@ -112,6 +112,23 @@ fn a_link_is_a_session_from_its_first_step_to_its_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Batch 1277: what the service counts by itself (how the run before ended) goes with the window's session, and makes none of its own.
+#[test]
+fn what_the_service_counts_goes_with_the_window_s_session() {
+    let spool = Spool::default();
+    spool.linked(1, Role::Overlay);
+    spool.linked(2, Role::Window);
+    spool.counted("The run before", "the computer slept");
+    assert!(spool.waiting().is_empty(), "no session of its own");
+    spool.steps(1, vec![step(Kind::Enter, "qm", None, None)], true);
+    spool.steps(2, vec![step(Kind::Enter, "Home", None, None)], true);
+    spool.steps(2, vec![step(Kind::Enter, "Social", Some("Home"), None)], true);
+    let events = spool.waiting();
+    let counted: Vec<_> = events.iter().filter(|e| e.control.as_deref() == Some("the computer slept")).collect();
+    assert_eq!((counted.len(), counted[0].surface.as_str(), counted[0].screen.as_deref()), (1, "app", Some("The run before")));
+    assert_eq!(events.iter().filter(|e| e.kind == "start").count(), 2);
+}
+
 #[test]
 fn nothing_is_kept_while_off_and_the_disk_stays_bounded() {
     let dir = temp_dir("bounded");

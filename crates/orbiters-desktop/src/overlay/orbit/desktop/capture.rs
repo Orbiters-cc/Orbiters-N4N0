@@ -88,6 +88,13 @@ impl NotMade {
     }
 }
 
+impl NotMade {
+    /// This Windows cannot give a window's picture at all (Windows 10 before 1903, production 12-28): nothing to try again.
+    fn never(&self) -> bool {
+        self.step == "capture item" && self.code == windows::Win32::Foundation::E_NOINTERFACE.0 // i18n: not shown (a step's name)
+    }
+}
+
 impl std::fmt::Display for NotMade {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} ({:#010X}) {}", self.step, self.code, self.words)
@@ -395,6 +402,7 @@ impl Looker {
                 }
                 let mut gpu: Option<Gpu> = None;
                 let mut capture: Option<(isize, Capture)> = None;
+                let mut never = false;
                 let (mut last_menu, mut last_camera) = (None::<Instant>, None::<Instant>);
                 loop {
                     let ask = {
@@ -404,7 +412,7 @@ impl Looker {
                             if guard.stop {
                                 return;
                             }
-                            if let Some(a) = guard.ask {
+                            if let Some(a) = guard.ask.filter(|_| !never) {
                                 break a;
                             }
                             // Nothing to look for: tear down WGC immediately and trim DXGI before sleeping.
@@ -426,7 +434,14 @@ impl Looker {
                         capture = gpu
                             .as_ref()
                             .filter(|_| is_vrchat_window(window, ask.pid))
-                            .and_then(|g| Capture::new(window, g).map_err(|e| log_warn!("capture: {e}", e = e)).ok())
+                            .and_then(|g| {
+                                Capture::new(window, g)
+                                    .map_err(|e| {
+                                        never = e.never();
+                                        if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else { log_warn!("capture: {e}", e = e) } // i18n: not shown (the log)
+                                    })
+                                    .ok()
+                            })
                             .map(|c| (ask.window, c));
                         // A device lost (a driver's update, say) is made again next time.
                         if capture.is_none() {

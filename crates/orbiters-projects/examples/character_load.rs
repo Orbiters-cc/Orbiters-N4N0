@@ -85,7 +85,7 @@ fn main() -> anyhow::Result<()> {
                 draw(&mut stage, &player);
                 Some((stage, player, read, began.elapsed()))
             });
-            let loaded = character::load_first(&source, &Default::default(), &mut |c| drop(tx.send(c)));
+            let loaded = character::load_first(&source, &Default::default(), &Default::default(), &mut |c, _| drop(tx.send(c)));
             drop(tx);
             (loaded, quick.join().ok().flatten())
         });

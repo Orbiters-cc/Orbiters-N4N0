@@ -313,12 +313,13 @@ mod tests {
                 own: self.dir.clone(),
                 folders: Folders::at(self.dir.join("link")),
                 copies: Arc::new(Copies::new(self.dir.clone())),
-                off: Arc::new(Kept::new(self.dir.clone(), "avatar-parts.json")),
+                choices: Arc::new(Kept::new(self.dir.clone(), "avatar-parts.json")),
+                game: None,
                 find: Arc::new(move |a| here.load(Ordering::Relaxed).then(|| Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
-                files: Arc::new(|_| Some(1)),
-                load: Arc::new(move |_, _, _| {
+                files: Arc::new(|_, _| Some(1)),
+                load: Arc::new(move |_, _, _, _| {
                     loads.fetch_add(1, Ordering::Relaxed);
-                    Ok(orbiters_projects::character::Loaded { character: Arc::default(), files: Some(1), keep: None })
+                    Ok(orbiters_projects::character::Loaded { character: Arc::default(), parts: vec![], files: Some(1), keep: None })
                 }),
             };
             Host { reader: Some(reader), ..Host::default() }

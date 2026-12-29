@@ -52,17 +52,26 @@ fn status(process: &OwnedHandle, wait_ms: u32) -> Option<u32> {
 
 impl Witness {
     pub fn finished(self) {
+        // A quit removes the mark before it lets go of its worker: nothing to see then, and no quit waits here for it.
+        let marked = || std::fs::read(self.dir.join(RUNNING)).ok().and_then(|b| serde_json::from_slice::<Running>(&b).ok());
+        if marked().is_none_or(|mark| mark.session != self.session) { return; }
         let Some(code) = status(&self.process, 250) else { return };
         let Some(_held) = spool::hold(&self.dir, std::time::Duration::from_secs(1)) else { return };
         let consent = spool::state(&self.dir);
         if !consent.on || consent.generation == 0 { return; }
-        let Some(mark) = std::fs::read(self.dir.join(RUNNING)).ok().and_then(|b| serde_json::from_slice::<Running>(&b).ok()) else { return };
+        let Some(mark) = marked() else { return };
         // A normal quit, including an update, removed the mark before closing stdin.
         if mark.session != self.session || mark.generation != consent.generation { return; }
         if let Ok(bytes) = serde_json::to_vec(&(self.session, mark.generation, code)) {
             let _ = crate::write_atomic(&self.dir.join(FILE), &bytes);
         }
     }
+}
+
+/// When the worker saw run `mark` end (seconds since 1970): when it wrote so.
+pub(super) fn seen_at(dir: &Path) -> Option<i64> {
+    let written = std::fs::metadata(dir.join(FILE)).ok()?.modified().ok()?;
+    Some(written.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
 pub(super) fn read(dir: &Path, mark: &Running) -> Option<u32> {

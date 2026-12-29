@@ -150,6 +150,8 @@ struct Inner {
     windows: super::perf::Windows,
     /// The add-on drives now.
     agent: bool,
+    /// What the service counted by itself, until a window's session takes it along.
+    counted: Vec<Step>,
 }
 
 /// What a request did with a batch.
@@ -185,6 +187,12 @@ impl Spool {
         self.lock().sessions.insert(link, Session { id, surface: surface(role), started: false, last: None });
     }
 
+    /// The service counts `what` of `screen` once, as if it had been pressed there: it goes with the next steps of a window's session (a
+    /// session of its own would be one more in the statistics). Lost when no window opens in this run.
+    pub fn counted(&self, screen: &str, what: &str) {
+        self.lock().counted.push(Step { at: super::now_ms(), kind: Kind::Press, screen: screen.into(), from: None, control: Some(what.into()) });
+    }
+
     /// What link `link` noted. Nothing is kept while the statistics are off.
     pub fn steps(&self, link: u64, steps: Vec<Step>, enabled: bool) {
         if !enabled || steps.is_empty() {
@@ -195,6 +203,10 @@ impl Spool {
         let lang = orbiters_i18n::language().plain().tag().to_string();
         let inner_agent = inner.agent;
         let who = inner.who.clone().unwrap_or_default();
+        let mut steps = steps;
+        if inner.sessions.get(&link).is_some_and(|s| s.surface == surface(Role::Window)) {
+            steps.append(&mut inner.counted);
+        }
         let Some(session) = inner.sessions.get_mut(&link) else { return };
         let mut events = Vec::with_capacity(steps.len() + 1);
         let event = |session: &Session, at: u64, kind: &str| Event {

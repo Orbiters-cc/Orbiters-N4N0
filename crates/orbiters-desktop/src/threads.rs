@@ -23,6 +23,8 @@ pub(crate) struct Thread {
     pub(crate) name: String,
     pub(crate) switches: u64,
     pub(crate) cpu: u64,
+    /// What it waits for now (Windows' `KWAIT_REASON`), when it waits.
+    pub(crate) waits: Option<u32>,
 }
 
 #[cfg(windows)]
@@ -38,6 +40,8 @@ pub(crate) fn threads() -> BTreeMap<u32, Thread> {
     // SYSTEM_PROCESS_INFORMATION's fixed part is 256 bytes on 64-bit Windows; its SYSTEM_THREAD_INFORMATIONs follow, 80 bytes each.
     const PROCESS: usize = 256;
     const THREAD: usize = 80;
+    /// `KTHREAD_STATE`.
+    const WAITING: u32 = 5;
     let mut buffer = vec![0u64; 512 * 1024];
     for _ in 0..4 {
         let mut needed = 0u32;
@@ -58,7 +62,7 @@ pub(crate) fn threads() -> BTreeMap<u32, Thread> {
                     .map(|i| {
                         let t = at + PROCESS + i * THREAD;
                         let id = u64_at(t + 48) as u32;
-                        (id, Thread { name: name_of(id), switches: u32_at(t + 64) as u64, cpu: u64_at(t) + u64_at(t + 8) })
+                        (id, Thread { name: name_of(id), switches: u32_at(t + 64) as u64, cpu: u64_at(t) + u64_at(t + 8), waits: (u32_at(t + 68) == WAITING).then(|| u32_at(t + 72)) })
                     })
                     .collect();
             }
@@ -105,7 +109,7 @@ pub(crate) fn threads() -> BTreeMap<u32, Thread> {
         let name = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default().trim().to_string();
         let status = std::fs::read_to_string(entry.path().join("status")).unwrap_or_default();
         let switches = status.lines().filter_map(|l| l.strip_prefix("voluntary_ctxt_switches:")).find_map(|n| n.trim().parse().ok()).unwrap_or(0);
-        out.insert(id, Thread { name, switches, cpu: 0 });
+        out.insert(id, Thread { name, switches, cpu: 0, waits: None });
     }
     out
 }

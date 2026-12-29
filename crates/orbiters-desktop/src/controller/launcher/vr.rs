@@ -9,6 +9,8 @@ use orbiters_core::mac_vr::{self, PairCode, PairState, Pairing, VrJob};
 /// How long an answer about the invitation holds, and how soon it is asked again without one.
 const INVITED_FOR: Duration = Duration::from_secs(3 * 60 * 60);
 const INVITED_AGAIN: Duration = Duration::from_secs(5 * 60);
+/// How soon a newer release of the program is looked for again, while the guide is open.
+const NEWER_AGAIN: Duration = Duration::from_secs(10 * 60);
 
 /// Where the invitation's address is remembered, as its file said it.
 fn invitation_file() -> std::path::PathBuf {
@@ -33,6 +35,7 @@ impl Controller {
             });
             return;
         };
+        self.launcher_newer_engine();
         self.launcher_look_for_invitation();
         if self.view().launcher.vr.job.is_some() || std::mem::replace(&mut self.launcher.locked().looking_vr, true) {
             return;
@@ -45,6 +48,41 @@ impl Controller {
         if spawned.is_err() {
             self.launcher.locked().looking_vr = false;
         }
+    }
+
+    /// Gets a newer release of the program, when there is one: a little after the start, and as Play in VR is pressed. Its folder is watched, so what it can do shows at once.
+    pub(super) fn launcher_newer_engine(self: &Shared) {
+        let Some(tools) = self.launcher_machine_now().as_mac().map(|mac| mac.tools().to_path_buf()) else { return };
+        {
+            let mut launcher = self.launcher.locked();
+            if launcher.newer_engine.is_some_and(|again| Instant::now() < again) {
+                return;
+            }
+            launcher.newer_engine = Some(Instant::now() + NEWER_AGAIN);
+        }
+        // (No test asks the network.)
+        if cfg!(test) {
+            return;
+        }
+        let ctl = self.clone();
+        orbiters_core::threads::start("obelisk-update", move || {
+            super::super::obelisk_cli::update(&tools, &AtomicBool::new(false), &|step| {
+                let percent = match step {
+                    EngineSetup::Downloading { percent } => percent,
+                    _ => 100,
+                };
+                ctl.publish_machine(|m| m.vr.engine = Some(percent));
+            });
+            if ctl.view().launcher.vr.engine.is_some() {
+                // What the new one can do is known before the guide goes on.
+                let machine = ctl.launcher_machine_now();
+                if let Some(mac) = machine.as_mac() {
+                    *mac.host_options.locked() = None;
+                }
+                ctl.launcher_game(machine.as_ref());
+                ctl.publish_machine(|m| m.vr.engine = None);
+            }
+        });
     }
 
     /// Where the headset's app is got from, for a Mac whose VR is on and whose engine knows Wi-Fi: what an earlier run was told at once, then our releases page's word

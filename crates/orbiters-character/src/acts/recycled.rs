@@ -64,7 +64,7 @@ fn too_slow(m: &Moment) -> Does {
     let mut face = Face { squint: 0.4 * smug, ..Face::default() }.grin(0.5 * (1.0 - off) + 0.3 * smug).smile(0.6).brows(0.5 * (1.0 - off)).ears(0.0, 0.0, 0.4);
     if a == 0 { face.brow_up_l = 0.8 * smug } else { face.brow_up_r = 0.8 * smug }
     Does { head: 0.6, ..Does::at(m.you, face) }
-        .arm(a, window(t, 0.0, 2.75, 0.40), fingers(0.08), Space::Chest, offer.mix(hair, off))
+        .arm(a, smooth(t / 0.40) * smooth((2.80 - t) / 0.55), fingers(0.08), Space::Chest, offer.mix(hair, off))
         .torso(j(3.0 * (1.0 - off) - 5.0 * smug, 0.0, s * 5.0 * smug))
         .gaze(j(-4.0 * smug, 0.0, s * 8.0 * smug))
 }
@@ -87,7 +87,7 @@ fn one_round(m: &Moment) -> Does {
 pub const FOR_YOU: Reaction = Reaction::click("this-one-is-for-you", &[], Arms::Any, 2.8, for_you).with(for_you_fx).shared();
 fn for_you(m: &Moment) -> Does {
     let ((a, s), t) = (mine(m), m.t);
-    let k = window(t, 0.05, 2.4, 0.38);
+    let k = window(t, 0.05, 2.6, 0.55);
     let w = window(t, 0.95, 1.4, 0.12);
     let goal = before(m, a, vec3(0.20, 0.03, 0.42), vec3(-0.12, 0.15, 1.0), vec3(-0.7, -0.6, 0.1), vec3(0.8, -1.0, 0.0));
     let mut face = Face { squint: 0.2 * w, ..Face::default() }.grin(0.8 * k).brows(0.6 * k).ears(0.0, 0.0, 0.6 * k);

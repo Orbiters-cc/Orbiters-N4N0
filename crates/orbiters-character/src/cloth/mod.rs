@@ -185,6 +185,8 @@ pub struct Live {
     /// Where it is against the body is not known: all of it looks.
     lost: bool,
     shown: Vec<Vec3A>,
+    /// Where each came out before it was calmed, and how far that was from the picture before.
+    raw: Vec<(Vec3A, Vec3A)>,
     weave: Weave,
 }
 
@@ -244,6 +246,7 @@ impl Live {
             turn: 0,
             still: 0.0,
             lost: true,
+            raw: z.iter().map(|p| (*p, Vec3A::ZERO)).collect(),
             shown: z,
             weave: Weave::new(&sheet),
         }
@@ -396,7 +399,7 @@ impl Live {
         if h.led < 1.0 {
             self.settle(1.2);
         }
-        self.show(h.led);
+        self.show(h.led, false);
     }
     fn settle(&mut self, secs: f32) {
         let (frame, fists) = (self.frame, self.fists);
@@ -434,7 +437,7 @@ impl Live {
             if h.led < 1.0 {
                 self.settle(0.5);
             }
-            self.show(h.led);
+            self.show(h.led, false);
             return;
         }
         let moved = went.max((frame.matrix3.x_axis - self.frame.matrix3.x_axis).length()).max((frame.matrix3.y_axis - self.frame.matrix3.y_axis).length());
@@ -456,7 +459,7 @@ impl Live {
         }
         (self.frame, self.fists) = (frame, fists);
         self.still = if far < 1.2e-5 { self.still + dt } else { 0.0 };
-        self.show(h.led);
+        self.show(h.led, true);
     }
 
     /// Some steps while the body goes from `a` to `b` of the way from its last pose to this one. `calm`: of its speed, how much is lost.
@@ -700,8 +703,9 @@ impl Live {
         }
     }
 
-    /// What is seen of it now: where it will have come since its last step, off the body as that is posed, and in the fists.
-    fn show(&mut self, led: f32) {
+    /// What is seen of it now: where it will have come since its last step, off the body as that is posed, and in the fists. `on`:
+    /// it goes on from the picture before.
+    fn show(&mut self, led: f32, on: bool) {
         let x = if led >= 1.0 { 0.0 } else { self.behind / STEP };
         let off = self.off();
         for i in 0..self.now.len() {
@@ -712,7 +716,12 @@ impl Live {
                     p += t.out * in_;
                 }
             }
-            self.shown[i] = p;
+            // Between two threads and the skin a point may go to and fro with every step: it is seen in the middle of that.
+            let (last, went) = self.raw[i];
+            let goes = p - last;
+            let back = -goes.dot(went) / (goes.length() * went.length()).max(1e-9);
+            self.raw[i] = (p, goes);
+            self.shown[i] = if on && led <= 0.0 { p - goes * (0.5 * back.clamp(0.0, 1.0)) } else { p };
         }
         std::mem::swap(&mut self.now, &mut self.shown);
         self.hold(&self.fists.clone());
@@ -735,6 +744,7 @@ impl Live {
         for p in [&mut self.now, &mut self.before, &mut self.led, &mut self.led_was, &mut self.shown] {
             p.iter_mut().for_each(|p| *p += by);
         }
+        self.raw.iter_mut().for_each(|p| p.0 += by);
         self.frame.translation += by;
         self.fists.iter_mut().for_each(|f| f.at += by);
         if let Some(b) = &mut self.body {

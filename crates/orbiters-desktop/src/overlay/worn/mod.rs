@@ -43,6 +43,8 @@ pub struct Cx<'a> {
     pub hz: Option<f32>,
     /// Something of ours or SteamVR's is open that a laser is for.
     pub covered: bool,
+    /// Which trackers the driver has lined up with the headset.
+    pub lined: super::space_lines::LinedUp,
 }
 
 /// It, for the overlay's loop.
@@ -257,6 +259,7 @@ impl WornHost {
                 how: how(),
                 recall: self.calibrations.get_or_insert_with(calibrations).all(),
                 face: self.face.teller(),
+                lined: cx.lined.clone(),
                 key: super::KEY.to_string(),
             }));
             self.devices_read = None;

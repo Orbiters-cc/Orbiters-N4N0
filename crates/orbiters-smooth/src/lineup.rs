@@ -152,17 +152,20 @@ const SHAKE_LOST: f64 = 3.0;
 const SHAKE_PARTED: f64 = 1.2;
 /// A tracker further than this from the controller is in no hand with it.
 const IN_HAND: f64 = 0.35;
-/// The two move on each other by more than this, whatever the delay: no hand that holds them does.
+/// The two move on each other by more than this, whatever the delay: no hand that holds them does. It lines nothing up, however long it
+/// goes on: after this long it is said, so that they are held tighter.
 const GIVES: (f64, f64) = (0.016, 0.14);
 const GIVES_LONG: f64 = 8.0;
+/// A shake cut short is asked for no less than one of this long.
+const WHOLE: f64 = 4.0;
 /// Two trackers that say the room lies this far apart, beyond what each leaves open: one of them is wrong.
 const DISAGREE: f64 = 0.08;
 
-/// How sure of the room a shake of so many seconds has to be (metres): good at first, then what the usual ways reach, then
-/// anything that holds. A further tracker makes it better, and shaking on for long does not.
+/// How sure of the room a shake of so many seconds has to be (metres): good at first, then what the usual ways reach, then what a
+/// streamed headset that struggles does. A further tracker makes it better, and shaking on for long does not.
 fn enough(seconds: f64) -> f64 {
     let line = |from: (f64, f64), to: (f64, f64)| from.1 + (to.1 - from.1) * ((seconds - from.0) / (to.0 - from.0)).clamp(0.0, 1.0);
-    if seconds < 4.0 { line((2.0, 0.014), (4.0, 0.022)) } else { line((4.0, 0.022), (9.0, 0.05)) }
+    if seconds < 4.0 { line((2.0, 0.014), (4.0, 0.022)) } else { line((4.0, 0.022), (9.0, 0.035)) }
 }
 /// How sure a line-up is that was just carried over a jump: radians, metres.
 const AFTER_JUMP: (f64, f64) = (0.07, 0.08);
@@ -614,14 +617,17 @@ impl LineUp {
             }
         }
         let Some((shake, shook)) = s.shook.as_ref() else { return over };
-        let lasted = shake.seconds();
+        let lasted = shake.seen();
         let gives = shook.noise.first().is_some_and(|n| n.place > GIVES.0 || n.turn > GIVES.1);
-        // Two that slide on each other say it less well than the sums know: only a long shake is taken then.
-        let sane = !leans(&shook.space) && shook.halves.is_some() && length(shook.mounts[0].t) < IN_HAND && (!gives || lasted > GIVES_LONG);
-        let limit = if over.is_some() { enough(f64::MAX) } else { enough(lasted) };
+        // Two that slide on each other say it less well than the sums know: no such shake is taken.
+        let sane = !leans(&shook.space) && shook.halves.is_some() && length(shook.mounts[0].t) < IN_HAND && !gives;
+        let limit = if over.is_some() { enough(lasted.max(WHOLE)) } else { enough(lasted) };
         if sane && lasted >= SHAKE_LEAST && shook.room <= limit {
             let (shake, shook) = (shake.clone(), shook.clone());
             return Some(self.took(devices, s, found, shake, &shook));
+        }
+        if over.is_none() && gives && lasted > GIVES_LONG {
+            return Some(Shaken::Loose);
         }
         s.is.loose = gives && lasted > 2.0;
         s.is.so_far = Some(shook.within()).filter(|_| !leans(&shook.space));

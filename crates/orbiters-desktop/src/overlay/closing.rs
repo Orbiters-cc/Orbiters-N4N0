@@ -73,6 +73,19 @@ pub struct Part {
     pub pieces: Vec<[f32; 4]>,
 }
 
+/// What one of the parts shows, where its overlay's texture is not the presenter's (this computer's screen, whose pictures SteamVR is given another
+/// way): its owner hands it over. It may be large: it is copied first, `most` pixels long at most.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) struct Given {
+    /// Which of the parts.
+    pub part: usize,
+    /// How much of a full turn its width goes round: 0, flat.
+    pub bend: f32,
+    pub most: u32,
+    #[cfg(windows)]
+    pub picture: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+}
+
 /// The tiles of a part `size` large whose buttons, cards and rows are `rects`: left, top, right and bottom in it, 0 to 1. What lies in another is
 /// one with it; a part with none of its own is one, or is cut into some.
 pub fn pieces(rects: impl IntoIterator<Item = Rect>, size: Vec2) -> Vec<[f32; 4]> {
@@ -115,6 +128,15 @@ pub enum Now {
     HideParts,
 }
 
+/// Fireworks whose menu's picture is still being copied: another device reads it, and only once it is made.
+#[cfg(windows)]
+struct Copying {
+    made: render::Copied,
+    sent: Vec<Sent>,
+    held: Vec<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
+    only: Option<usize>,
+}
+
 #[cfg(windows)]
 struct Playing {
     look: Look,
@@ -149,6 +171,11 @@ pub struct Closing {
     fireworks: Option<Fireworks>,
     #[cfg(windows)]
     lit: Option<(Instant, bool)>,
+    #[cfg(windows)]
+    copying: Option<Copying>,
+    /// One of its overlays was bent the last time.
+    #[cfg(windows)]
+    bent: bool,
     /// The device refused the shaders, or SteamVR an overlay: not asked again until the menus were away for long ([`Closing::rest`]).
     failed: bool,
 }
@@ -168,6 +195,10 @@ impl Closing {
             fireworks: None,
             #[cfg(windows)]
             lit: None,
+            #[cfg(windows)]
+            copying: None,
+            #[cfg(windows)]
+            bent: false,
             failed: false,
         }
     }
@@ -183,7 +214,7 @@ impl Closing {
     pub(super) fn destroy(&mut self, overlay: &vr::Overlay) {
         #[cfg(windows)]
         {
-            (self.fireworks, self.lit) = (None, None);
+            (self.fireworks, self.lit, self.copying) = (None, None, None);
         }
         for handle in self.handles.drain(..) {
             let _ = overlay.destroy(handle);
@@ -204,6 +235,7 @@ impl Closing {
         {
             self.renderer = None;
             self.fireworks = None;
+            self.bent = false;
         }
     }
 
@@ -211,6 +243,7 @@ impl Closing {
     pub(super) fn end(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter) {
         #[cfg(windows)]
         if self.lit.take().is_some() {
+            self.copying = None;
             if let Some(f) = self.fireworks.as_mut() {
                 f.stop();
             }
@@ -244,7 +277,13 @@ impl Closing {
 impl Closing {
     pub(super) fn prepare(&mut self, _: &vr::Overlay, _: &mut Presenter, _: &vr::Client, _: Look) {}
 
+    pub(super) fn prepare_given(&mut self, _: &vr::Overlay, _: &mut Presenter, _: &vr::Client, _: Look) {}
+
     pub(super) fn begin(&mut self, _: &vr::Overlay, _: &mut Presenter, _: &[Part], _: f32, _: Look, _: Instant) -> bool {
+        false
+    }
+
+    pub(super) fn begin_given(&mut self, _: &vr::Overlay, _: &mut Presenter, _: &[Part], _: Option<Given>, _: f32, _: Look, _: Instant) -> bool {
         false
     }
 
@@ -282,16 +321,28 @@ impl Closing {
         }
     }
 
-    /// The menu made of `parts` closes on New Year's Day. Whether fireworks come of it.
-    fn light(&mut self, presenter: &mut Presenter, parts: &[Part], look: Look, now: Instant) -> bool {
+    #[cfg(test)]
+    pub(super) fn fireworks_ready(&self) -> bool {
+        self.fireworks.as_ref().is_some_and(Fireworks::ready)
+    }
+
+    /// [`Closing::prepare`], for what will close with a picture of its owner's ([`Closing::begin_given`]): it is copied on New Year's Day too.
+    pub(super) fn prepare_given(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, steamvr: &vr::Client, look: Look) {
+        self.prepare(overlay, presenter, steamvr, look);
+        self.prepare_effect(overlay, presenter);
+    }
+
+    /// The menu made of `parts` closes on New Year's Day, one of them showing `given`'s copy. Whether fireworks come of it.
+    fn light(&mut self, presenter: &mut Presenter, parts: &[Part], given: &mut Option<(Given, render::Copied)>, look: Look, now: Instant) -> bool {
         use windows::core::Interface;
         let (Some(fireworks), Some(gpu)) = (self.fireworks.as_mut().filter(|f| f.ready()), presenter.gpu.as_ref()) else { return false };
         if !gpu.uncopied() {
             return false;
         }
         let (mut sent, mut held) = (Vec::with_capacity(parts.len()), Vec::with_capacity(parts.len()));
-        for part in parts {
-            let Some(texture) = gpu.shown(part.handle).0 else { continue };
+        for (n, part) in parts.iter().enumerate() {
+            let own = given.as_ref().filter(|(g, _)| g.part == n);
+            let Some(texture) = own.map(|(_, copy)| &copy.texture).or_else(|| gpu.shown(part.handle).0) else { continue };
             let mut desc = windows::Win32::Graphics::Direct3D11::D3D11_TEXTURE2D_DESC::default();
             // SAFETY: plain queries of a live texture, made to be shared.
             let handle = unsafe {
@@ -299,13 +350,18 @@ impl Closing {
                 texture.cast::<windows::Win32::Graphics::Dxgi::IDXGIResource>().and_then(|r| r.GetSharedHandle())
             };
             let Ok(handle) = handle else { continue };
-            sent.push(Sent { handle: handle.0 as usize, px: [desc.Width, desc.Height], at: part.at, width_m: part.width_m, pieces: part.pieces.clone() });
+            sent.push(Sent { handle: handle.0 as usize, px: [desc.Width, desc.Height], at: part.at, width_m: part.width_m, bend: own.map_or(0.0, |(g, _)| g.bend), pieces: part.pieces.clone() });
             held.push(texture.clone());
         }
         if sent.is_empty() {
             return false;
         }
-        fireworks.close(sent, look.only.map(usize::from), held);
+        let only = look.only.map(usize::from);
+        match given.take() {
+            // (Its own parts stay up meanwhile: a turn or two.)
+            Some((_, made)) => self.copying = Some(Copying { made, sent, held, only }),
+            None => fireworks.close(sent, only, held),
+        }
         self.lit = Some((now, false));
         true
     }
@@ -313,6 +369,18 @@ impl Closing {
     /// A turn of the fireworks.
     fn lit_step(&mut self, presenter: &mut Presenter, now: Instant) -> Option<Now> {
         let (asked, shown) = self.lit?;
+        if let Some(copying) = self.copying.take_if(|c| c.made.there()) {
+            if let Some(f) = self.fireworks.as_mut() {
+                f.close(copying.sent, copying.only, copying.held);
+            }
+        } else if self.copying.is_some() {
+            if now.saturating_duration_since(asked) < FIRST_FIREWORK_WITHIN {
+                return Some(Now::Same);
+            }
+            (self.copying, self.lit) = (None, None);
+            presenter.released();
+            return Some(Now::HideParts);
+        }
         let stage = self.fireworks.as_mut().map_or(Stage::Over, Fireworks::stage);
         match stage {
             Stage::Coming if now.saturating_duration_since(asked) < FIRST_FIREWORK_WITHIN => return Some(Now::Same),
@@ -373,15 +441,35 @@ impl Closing {
     /// The menu made of `parts` closes: its picture is asked for. Whether an effect begins: then the parts' overlays stay as they are until
     /// [`Closing::step`] says ([`Now::HideParts`]); else they go now. `unit_m`: a unit of the menu's, in metres.
     pub(super) fn begin(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, parts: &[Part], unit_m: f32, look: Look, now: Instant) -> bool {
+        self.begin_given(overlay, presenter, parts, None, unit_m, look, now)
+    }
+
+    /// [`Closing::begin`], the picture of one of `parts` being `given`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn begin_given(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, parts: &[Part], given: Option<Given>, unit_m: f32, look: Look, now: Instant) -> bool {
         self.end(overlay, presenter);
-        if look.new_year && self.light(presenter, parts, look, now) {
+        let fireworks = look.new_year && self.fireworks.as_ref().is_some_and(Fireworks::ready);
+        if !fireworks && look.effect == ClosingEffect::None {
+            return false;
+        }
+        if given.is_some() || !fireworks {
+            self.prepare_effect(overlay, presenter);
+        }
+        let mut given = match given.map(|given| self.copied(given)).transpose() {
+            Ok(given) => given,
+            Err(e) => {
+                self.fail(&e);
+                return false;
+            }
+        };
+        if fireworks && self.light(presenter, parts, &mut given, look, now) {
             return true;
         }
         if look.effect == ClosingEffect::None {
             return false;
         }
         self.prepare_effect(overlay, presenter);
-        match self.try_begin(overlay, presenter, parts, unit_m, look, now) {
+        match self.try_begin(overlay, presenter, parts, given.as_ref(), unit_m, look, now) {
             Ok(begun) => begun,
             Err(e) => {
                 self.fail(&e);
@@ -390,7 +478,19 @@ impl Closing {
         }
     }
 
-    fn try_begin(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, parts: &[Part], unit_m: f32, look: Look, now: Instant) -> Result<bool, String> {
+    /// The copy all that follows is made of: its owner's picture is neither kept nor read any longer.
+    fn copied(&self, given: Given) -> Result<(Given, render::Copied), String> {
+        let renderer = self.renderer.as_ref().ok_or("no device for a copy")?; // i18n: not shown (the log)
+        // SAFETY: a plain query of a live texture.
+        if unsafe { given.picture.GetDevice() }.ok().as_ref() != Some(renderer.device()) {
+            return Err("a picture of another device".into()); // i18n: not shown (the log)
+        }
+        let copy = renderer.copy(&given.picture, given.most)?;
+        Ok((given, copy))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_begin(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, parts: &[Part], own: Option<&(Given, render::Copied)>, unit_m: f32, look: Look, now: Instant) -> Result<bool, String> {
         let (Some(renderer), Some(gpu)) = (self.renderer.as_ref(), presenter.gpu.as_ref()) else { return Ok(false) };
         if !gpu.uncopied() || unit_m <= 0.0 {
             return Ok(false);
@@ -400,7 +500,8 @@ impl Closing {
         // Which of `parts` each is.
         let mut given = Vec::with_capacity(parts.len());
         for (n, part) in parts.iter().enumerate() {
-            let Some(texture) = gpu.shown(part.handle).0 else { continue };
+            let own = own.filter(|(g, _)| g.part == n).map(|(_, copy)| &copy.texture);
+            let Some(texture) = own.or_else(|| gpu.shown(part.handle).0) else { continue };
             let picture = render::Picture::of(renderer.device(), texture)?;
             given.push(n);
             shown.push(layout::Shown { at: part.at, width_m: part.width_m, px: picture.size(), device: part.on });
@@ -411,10 +512,19 @@ impl Closing {
             return Ok(false);
         }
         let mut planes = planes;
+        let mut bends = Vec::with_capacity(planes.len());
         let rides = planes
             .iter_mut()
             .map(|plane| {
                 plane.lead = given[plane.lead];
+                let lead = &parts[plane.lead];
+                let bend = own.filter(|(g, _)| g.part == plane.lead).map_or(0.0, |(g, _)| g.bend);
+                if bend > 0.0 {
+                    // Round the same middle as it was, with the room round it.
+                    let to = space::compose(&space::inverse(&lead.at), &Matrix34 { m: plane.at }).m;
+                    plane.at = space::compose(&lead.at, &layout::on_face(to[0][3], to[1][3], lead.width_m, bend)).m;
+                }
+                bends.push(bend * plane.width_m / lead.width_m);
                 plane.device.map(|_| (space::compose(&space::inverse(&parts[plane.lead].at), &Matrix34 { m: plane.at }), moves::Moves::default()))
             })
             .collect();
@@ -428,6 +538,12 @@ impl Closing {
             let _ = overlay.set_width_in_meters(*handle, plane.width_m);
             let _ = overlay.set_alpha(*handle, 1.0);
             let _ = overlay.set_transform_absolute(*handle, &Matrix34 { m: plane.at });
+        }
+        let bent = bends.iter().any(|b| *b > 0.0);
+        if std::mem::replace(&mut self.bent, bent) || bent {
+            for (bend, handle) in bends.iter().zip(&self.handles) {
+                let _ = overlay.set_curvature(*handle, *bend);
+            }
         }
         let seed = orbiters_core::clock::now_ns() as u32 % 4096;
         self.playing = Some(Playing { look, planes, rides, unit_m, menu, seed: seed as f32, asked: now, since: None, drawn: now, pictures: 0 });

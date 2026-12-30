@@ -129,21 +129,34 @@ pub fn place(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool, 
     p.galley(pos2(rect.center().x, top + glyph + 3.0), galley, words);
 }
 
-/// What to do, on its own ground, in one line or two.
-pub fn sentence(p: &Painter, size: Vec2, text: &str) {
+/// Free words before the eyes, on a ground as large as they are: the first line large, the others smaller under it.
+pub fn sentences(p: &Painter, size: Vec2, lines: &[String]) {
     let rect = Rect::from_min_size(Pos2::ZERO, size);
-    let words = look::label();
-    let job = |font: f32| {
-        let mut job = egui::text::LayoutJob::simple(text.to_string(), look::font(font, weight::SEMIBOLD), words, size.x - 48.0);
+    let job = |text: &str, font: f32, ink: Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), look::font(font, weight::SEMIBOLD), ink, size.x - 48.0);
         job.halign = egui::Align::Center;
         p.layout_job(job)
     };
-    let galley = [21.0, 19.0, 17.0].map(job).into_iter().reduce(|a, b| if a.rows.len() <= 2 { a } else { b });
-    let Some(galley) = galley else { return };
-    // The ground is as large as the words are.
-    let ground = Rect::from_center_size(rect.center(), (galley.size() + vec2(48.0, 26.0)).min(size));
+    // Each in two rows at most, as large as that lets it be.
+    let laid = |(i, text): (usize, &String)| {
+        let (fonts, ink) = if i == 0 { ([21.0, 19.0, 17.0], look::label()) } else { ([17.0, 16.0, 15.0], theme::mix(look::label(), look::opaque(), 0.18)) };
+        fonts.map(|f| job(text, f, ink)).into_iter().reduce(|a, b| if a.rows.len() <= 2 { a } else { b }).map(|g| (g, ink))
+    };
+    let all: Vec<_> = lines.iter().enumerate().filter_map(laid).collect();
+    const GAP: f32 = 5.0;
+    let tall = all.iter().map(|(g, _)| g.size().y).sum::<f32>() + GAP * all.len().saturating_sub(1) as f32;
+    let wide = all.iter().map(|(g, _)| g.size().x).fold(0.0, f32::max);
+    if all.is_empty() {
+        return;
+    }
+    let ground = Rect::from_center_size(rect.center(), (vec2(wide, tall) + vec2(48.0, 26.0)).min(size));
     p.tile_filled(ground, look::radius(20.0), look::opaque());
-    p.galley(pos2(rect.center().x, rect.center().y - galley.size().y / 2.0), galley, words);
+    let mut y = rect.center().y - tall / 2.0;
+    for (galley, ink) in all {
+        let high = galley.size().y;
+        p.galley(pos2(rect.center().x, y), galley, ink);
+        y += high + GAP;
+    }
 }
 
 /// A button of the row under the page.

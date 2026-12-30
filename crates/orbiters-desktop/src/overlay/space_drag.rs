@@ -12,6 +12,10 @@
 //! Another application that shows a play space of its own meanwhile (OVR Advanced Settings' drag, a recenter) wins: the grab
 //! is let go. A room that does not follow the hands is said so ([`Stuck`]): a gesture that does nothing without a word is not
 //! told from a wrong one. Fast walk, for which a drag is such an application, waits and goes on from where the drag left the room.
+//!
+//! **Walking** before VRChat has an instance (batch 1291, [`super::home_walk`]) is the same preview with the same owner: everyone sees one play
+//! space, and two hands on it would each undo the other's. It is counted apart ([`SpaceDrag::walk`]), so that arriving in an instance takes the
+//! walking back alone ([`SpaceDrag::walk_back`]) and leaves the room where the hands put it.
 
 use super::floating::space::{compose, inverse};
 use super::orbit::vr::ButtonRead;
@@ -34,6 +38,10 @@ const BEGINS_AT: f32 = 0.03;
 const TURNS_AT: f32 = 0.05;
 /// The room goes no further than this from where it was: past it something is wrong, or the person is lost.
 const FURTHEST: f32 = 30.0;
+/// Nor walks anyone further than this: SteamVR's own places are smaller, and in an empty one there is nothing to walk to.
+const WALKS_AT_MOST: f32 = 200.0;
+/// A preview shown this long after another was hidden is seen.
+const SHOWN_AGAIN: Duration = Duration::from_millis(100);
 /// Hands closer than this, seen from above, say nothing of which way they turn.
 const HANDS_APART: f32 = 0.12;
 /// What was shown may be what everyone sees this late.
@@ -164,11 +172,25 @@ pub struct SpaceDrag {
     pull: Option<Pull>,
     /// The last pull moved nothing, and since when that is said.
     stuck: Option<(Stuck, Instant)>,
+    /// How far the room everyone sees was moved by walking, in the raw tracking space: part of `home` and `at` alike.
+    walked: Option<[f32; 3]>,
+    /// To be shown again, and since when.
+    again: Option<(Instant, Setup)>,
+}
+
+/// What a step of walking came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Walked {
+    Went,
+    /// Nothing moved: the headset is not tracked, a hand holds the room, or it goes no further.
+    Stood,
+    /// Another application shows a play space of its own: nothing of ours is left, and none of it is to be shown for a moment.
+    Taken,
 }
 
 impl Default for SpaceDrag {
     fn default() -> Self {
-        Self { grab: None, let_go: false, mend: SpaceMend::default(), home: None, own: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None }
+        Self { grab: None, let_go: false, mend: SpaceMend::default(), home: None, own: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None, walked: None, again: None }
     }
 }
 
@@ -317,10 +339,7 @@ impl SpaceDrag {
         }
         play.write(&next);
         play.show();
-        self.shown.push_back((now, next.standing));
-        while self.shown.len() > 2 && self.shown.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > SHOWN_LATE) {
-            self.shown.pop_front();
-        }
+        self.show_lately(next.standing, now);
         self.at = Some(next);
         self.measure(m.head);
         true
@@ -345,19 +364,118 @@ impl SpaceDrag {
     }
 
     fn begin(&mut self, play: &mut dyn PlaySpace, how: How, m: &Moment, live: &Matrix34, now: Instant) -> Option<Grab> {
+        let from = self.as_seen(play, live, now)?;
+        let back = inverse(&from.standing);
+        self.shown.clear();
+        self.shown.push_back((now, from.standing));
+        Some(Grab { how, hands: m.hands.map(|h| h.map(|h| compose(&back, &h))), head: apply(&back, at(&m.head?)), from, moving: false })
+    }
+
+    /// The play space as everyone sees it now, a preview of whoever's included; what was just shown here, where that is a frame late.
+    fn as_seen(&self, play: &mut dyn PlaySpace, live: &Matrix34, now: Instant) -> Option<Setup> {
         play.revert();
         // Without a room set up for this headset SteamVR has no setup to give: the one everyone sees now does as well.
         let from = play.read().filter(Setup::valid).unwrap_or_else(|| Setup { standing: *live, seated: None, bounds: Vec::new() });
         if !from.valid() {
             return None;
         }
-        // As everyone sees it now, a preview of whoever's included; what was just shown here, where that is a frame late.
         let last = self.shown.back().filter(|(t, _)| now.saturating_duration_since(*t) <= SHOWN_LATE && self.near_shown(live)).map(|(_, s)| *s);
-        let from = from.at_live(&last.unwrap_or(*live));
-        let back = inverse(&from.standing);
-        self.shown.clear();
-        self.shown.push_back((now, from.standing));
-        Some(Grab { how, hands: m.hands.map(|h| h.map(|h| compose(&back, &h))), head: apply(&back, at(&m.head?)), from, moving: false })
+        Some(from.at_live(&last.unwrap_or(*live)))
+    }
+
+    /// The person walks by `by` (metres, raw tracking space): the play space goes the other way under them, the walls staying on the room's.
+    pub fn walk(&mut self, play: &mut dyn PlaySpace, by: [f32; 3], now: Instant) -> Walked {
+        let far = self.walked.unwrap_or_default();
+        let next: [f32; 3] = std::array::from_fn(|i| far[i] - by[i]);
+        if self.grab.is_some() || self.again.is_some() || !by.iter().all(|x| x.is_finite()) || apart(next, [0.0; 3]) > WALKS_AT_MOST {
+            return Walked::Stood;
+        }
+        let Some(live) = play.live_standing() else { return Walked::Stood };
+        let known = !self.shown.is_empty() && self.at.is_some();
+        if known && self.near_shown(&live) {
+            // (Where it was before anything of ours says nothing of whether it follows.)
+            self.follows |= self.own.is_some_and(|own| !same_place(&own, &live));
+        } else if known && self.follows {
+            self.forget();
+            return Walked::Taken;
+        }
+        let from = match self.at.as_ref().filter(|_| known) {
+            Some(at) => at.clone(),
+            None => {
+                let Some(from) = self.as_seen(play, &live, now) else { return Walked::Stood };
+                self.shown.clear();
+                self.shown.push_back((now, from.standing));
+                from
+            }
+        };
+        self.own.get_or_insert(from.standing);
+        let step = by.map(|x| -x);
+        let to = from.walked(step);
+        // Where the drag is to put the room back to goes along: that is the drag's alone.
+        self.home = self.home.take().map(|home| home.walked(step));
+        play.write(&to);
+        play.show();
+        self.show_lately(to.standing, now);
+        self.at = Some(to);
+        self.walked = Some(next);
+        Walked::Went
+    }
+
+    /// The room where it would be had nobody walked, at once: a drag and a jump put right stay.
+    pub fn walk_back(&mut self, play: &mut dyn PlaySpace, now: Instant) {
+        let Some(walked) = self.walked.take() else { return };
+        self.drop_grab();
+        self.pull = None;
+        // Someone else's play space is there by now: it lacks the walk as it is.
+        if self.follows && !self.shown.is_empty() && play.live_standing().is_some_and(|live| !self.near_shown(&live)) {
+            self.forget();
+            return;
+        }
+        let back = walked.map(|x| -x);
+        self.home = self.home.take().map(|home| home.walked(back));
+        let Some(at) = self.at.take().map(|at| at.walked(back)) else { return };
+        // Something else of ours is under it: SteamVR goes from the one preview to the other.
+        if self.home.is_some() || self.own.is_some_and(|own| !same_place(&own, &at.standing)) {
+            play.write(&at);
+            play.show();
+            self.shown.clear();
+            self.show_lately(at.standing, now);
+            self.at = Some(at);
+            return;
+        }
+        self.forget();
+        // SteamVR's own setup, as nothing here was ever saved; and what another application showed over it, if that is what was there.
+        play.hide();
+        play.revert();
+        if play.read().is_some_and(|saved| !same_place(&saved.standing, &at.standing)) {
+            self.again = Some((now, at));
+        }
+    }
+
+    /// What another application had shown before anyone walked, shown again a moment after ours was hidden: at once, SteamVR shows neither.
+    pub fn show_again(&mut self, play: &mut dyn PlaySpace, now: Instant) {
+        if self.again.as_ref().is_none_or(|(t, _)| now.saturating_duration_since(*t) < SHOWN_AGAIN) {
+            return;
+        }
+        let Some((_, theirs)) = self.again.take() else { return };
+        play.revert();
+        // (Not over what it has shown by itself since.)
+        if play.read().zip(play.live_standing()).is_some_and(|(saved, live)| same_place(&saved.standing, &live)) && !self.active() {
+            play.write(&theirs);
+            play.show();
+        }
+    }
+
+    /// The room is moved by walking, or is about to be as it was.
+    pub fn walks(&self) -> bool {
+        self.walked.is_some() || self.again.is_some()
+    }
+
+    fn show_lately(&mut self, standing: Matrix34, now: Instant) {
+        self.shown.push_back((now, standing));
+        while self.shown.len() > 2 && self.shown.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > SHOWN_LATE) {
+            self.shown.pop_front();
+        }
     }
 
     /// Whether the room goes along with hands that pull.
@@ -447,7 +565,7 @@ impl SpaceDrag {
             // Not read (the headset is asleep), or someone else's by now.
             None => return,
         }
-        if self.home.is_none() && !self.mend.shows() {
+        if self.home.is_none() && !self.mend.shows() && self.walked.is_none() {
             self.own = None;
         }
     }
@@ -459,6 +577,8 @@ impl SpaceDrag {
             setup.standing = compose(by, &setup.standing);
             setup.seated = setup.seated.map(|seated| compose(by, &seated));
         }
+        // The way walked turns with the space it was walked in.
+        self.walked = self.walked.map(|w| apply(&Matrix34 { m: by.m.map(|r| [r[0], r[1], r[2], 0.0]) }, w));
     }
 
     /// The room where it was before any drag, at once.
@@ -467,9 +587,18 @@ impl SpaceDrag {
         self.pull = None;
         self.stuck = None;
         let Some(home) = self.home.take() else { return };
-        let own = self.own;
+        let (own, walked) = (self.own, self.walked);
         self.forget();
         self.mend.put_back(&home.standing);
+        // The hands' part alone goes: whoever walked stays where they walked to.
+        if walked.is_some() {
+            (self.own, self.walked) = (own, walked);
+            play.write(&home);
+            play.show();
+            self.show_lately(home.standing, Instant::now());
+            self.at = Some(home);
+            return;
+        }
         // With a jump put right under it that stays shown: SteamVR keeps a preview hidden that is shown again in the same moment
         // (sandbox turn of 2026-12-23), so it goes from one to the other.
         if own.is_some_and(|own| !same_place(&own, &home.standing)) {
@@ -493,6 +622,7 @@ impl SpaceDrag {
         self.own = None;
         self.at = None;
         self.moved = None;
+        self.walked = None;
         self.shown.clear();
     }
 
@@ -518,6 +648,7 @@ impl SpaceDrag {
 
     /// The overlay goes: nothing of the drag stays.
     pub fn end(&mut self, play: &mut dyn PlaySpace) {
+        self.walk_back(play, Instant::now());
         self.put_back(play);
         if self.mend.active() || self.own.take().is_some() {
             self.mend.forget();
@@ -542,7 +673,7 @@ impl SpaceDrag {
 
     /// Something of it is in effect, or was asked for.
     pub fn active(&self) -> bool {
-        self.home.is_some() || self.grab.is_some() || self.stuck.is_some()
+        self.home.is_some() || self.grab.is_some() || self.stuck.is_some() || self.walked.is_some()
     }
 }
 
@@ -908,6 +1039,141 @@ mod tests {
             p.pull(0, [0.4, 0.0, 0.0]);
             assert_eq!(p.drag.stuck(), None);
         }
+    }
+
+    impl Person {
+        /// So many steps of walking, `by` each (raw), a frame apart.
+        fn walk(&mut self, by: [f32; 3], steps: usize) -> Walked {
+            (0..steps).fold(Walked::Stood, |_, _| {
+                self.turn();
+                self.drag.walk(&mut self.room, by, self.now)
+            })
+        }
+        fn walked_back(&mut self) {
+            self.turn();
+            self.room.hid = false;
+            self.drag.walk_back(&mut self.room, self.now);
+        }
+        /// Where the headset is in the world everyone sees.
+        fn head(&self) -> [f32; 3] {
+            apply(&inverse(&self.room.live().standing), at(&self.m.head.unwrap()))
+        }
+    }
+
+    /// Batch 1291: walked through SteamVR's space, the walls stay on the room's and nothing is saved; arriving, the room is exactly SteamVR's own.
+    #[test]
+    fn who_walked_is_back_where_they_were_and_nothing_is_saved() {
+        for end in [false, true] {
+            let mut p = Person::new();
+            let (head, wall) = (p.head(), p.room.wall());
+            assert_eq!(p.walk([0.05, 0.0, 0.0], 60), Walked::Went);
+            assert!((apart(head, p.head()) - 3.0).abs() < 1e-2, "{head:?} {:?}", p.head());
+            assert!(apart(wall, p.room.wall()) < 1e-2, "the walls stay in the room");
+            assert_eq!(p.room.saved, Room::new().saved, "nothing is ever saved");
+            assert_eq!(p.drag.moved_changed(), Some(None), "a walk is no drag to put back");
+            // Stopped for a while, then on from there.
+            p.turns(300);
+            assert_eq!(p.walk([0.0, 0.0, -0.05], 20), Walked::Went);
+            assert!((apart(head, p.head()) - 10f32.sqrt()).abs() < 1e-2);
+            if end { p.drag.end(&mut p.room) } else { p.walked_back() }
+            assert_eq!(*p.room.live(), p.room.saved);
+            assert!(p.room.preview.is_none() && !p.drag.walks() && !p.drag.active());
+        }
+    }
+
+    /// Dragged before, between and after walking: arriving takes the walking alone, "Put my space back" the dragging alone, in either order.
+    #[test]
+    fn a_walk_and_a_drag_are_put_back_each_on_its_own() {
+        for walk_first in [false, true] {
+            let mut p = Person::new();
+            let head = p.head();
+            let drag = |p: &mut Person| {
+                p.twice(0);
+                p.pull(0, [0.5, 0.0, 0.0]);
+                p.grips = [false; 2];
+                p.turns(40);
+            };
+            if !walk_first {
+                drag(&mut p);
+            }
+            let dragged = p.head();
+            p.walk([0.0, 0.0, -0.05], 40);
+            let walked = p.head();
+            if walk_first {
+                drag(&mut p);
+                p.drag.put_back(&mut p.room);
+                assert!(apart(walked, p.head()) < 0.01, "still where they walked to: {walked:?} {:?}", p.head());
+                p.walked_back();
+            } else {
+                p.walked_back();
+                assert!(apart(dragged, p.head()) < 0.01, "the drag stays: {dragged:?} {:?}", p.head());
+                assert!(matches!(p.drag.moved_changed(), Some(Some(_))), "and can be put back");
+                p.turn();
+                p.drag.put_back(&mut p.room);
+            }
+            assert!(apart(head, p.head()) < 1e-3 && p.room.preview.is_none(), "{:?}", p.head());
+        }
+    }
+
+    /// The headset's space jumps after a walk: arriving still ends where the person belongs, and the jump stays put right.
+    #[test]
+    fn a_walk_through_a_jump_is_put_back_all_the_same() {
+        let mut p = Person::new();
+        let own = p.head();
+        p.walk([0.05, 0.0, 0.0], 40);
+        for _ in 0..200 {
+            p.turn();
+            p.drag.mend.look(&mut p.room, p.now);
+        }
+        let by = Rigid { q: orbiters_smooth::calibrate::exp([0.0, 0.9, 0.0]), t: [1.0, 0.0, -0.4] };
+        p.m.head = p.m.head.map(|head| compose(&super::super::space_mend::matrix(&by), &head));
+        assert!(p.drag.jumped(&mut p.room, &by, p.now));
+        p.walked_back();
+        assert!(apart(own, p.head()) < 0.01, "{own:?} {:?}", p.head());
+        p.turn();
+        p.drag.undo_jump(&mut p.room);
+        assert!(p.room.preview.is_none(), "and nothing of ours is left");
+    }
+
+    /// OVR Advanced Settings shows its own play space while one walks: it is theirs from then on, and arriving leaves it alone.
+    #[test]
+    fn another_applications_space_ends_the_walk_and_is_left_alone() {
+        let mut p = Person::new();
+        p.walk([0.05, 0.0, 0.0], 60);
+        let theirs = Setup { standing: level(0.0, [0.0; 3], [4.0, 0.0, 4.0]), ..p.room.saved.clone() };
+        p.room.preview = Some(theirs.clone());
+        assert_eq!(p.walk([0.05, 0.0, 0.0], 1), Walked::Taken);
+        assert_eq!(*p.room.live(), theirs);
+        assert!(!p.drag.walks());
+        p.walked_back();
+        assert_eq!(*p.room.live(), theirs);
+        // Walked on from there, it is theirs that comes back.
+        assert_eq!(p.walk([0.05, 0.0, 0.0], 30), Walked::Went);
+        p.walked_back();
+        p.turns(20);
+        p.drag.show_again(&mut p.room, p.now);
+        assert!(same_place(&p.room.live().standing, &theirs.standing) && !p.drag.walks());
+        // Shown while nobody pushes the stick: not seen until arriving, and left alone then too.
+        let mut p = Person::new();
+        p.walk([0.05, 0.0, 0.0], 60);
+        p.room.preview = Some(theirs.clone());
+        p.walked_back();
+        assert_eq!(*p.room.live(), theirs);
+    }
+
+    #[test]
+    fn a_hand_that_holds_the_room_and_a_lost_headset_stop_the_walk() {
+        let mut p = Person::new();
+        p.twice(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        assert_eq!(p.drag.walk(&mut p.room, [0.05, 0.0, 0.0], p.now), Walked::Stood);
+        let mut p = Person::new();
+        p.walk([0.05, 0.0, 0.0], 10);
+        p.room.lost = true;
+        let live = p.room.live().clone();
+        assert_eq!(p.drag.walk(&mut p.room, [0.05, 0.0, 0.0], p.now), Walked::Stood);
+        assert_eq!(*p.room.live(), live);
+        assert_eq!(p.drag.walk(&mut p.room, [f32::NAN, 0.0, 0.0], p.now), Walked::Stood);
     }
 
     /// A jump while the room is dragged: the drag stays, and putting it back still ends where the person belongs.

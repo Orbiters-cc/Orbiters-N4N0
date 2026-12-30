@@ -282,6 +282,20 @@ impl Setup {
         }
     }
 
+    /// This setup with its universes' origins moved by `by` (raw tracking space), the walls staying where they are in the room.
+    pub(super) fn walked(&self, by: [f32; 3]) -> Setup {
+        let along = |m: &Matrix34| {
+            let mut m = *m;
+            m.m.iter_mut().zip(by).for_each(|(row, d)| row[3] += d);
+            m
+        };
+        // The walls' corners are in the standing universe: the other way, turned into it.
+        let r = &self.standing.m;
+        let back = [0, 1, 2].map(|c| (0..3).map(|k| r[k][c] * by[k]).sum::<f32>());
+        let bounds = self.bounds.iter().map(|q| Quad { corners: q.corners.map(|c| [c[0] - back[0], c[1] - back[1], c[2] - back[2]]) }).collect();
+        Setup { standing: along(&self.standing), seated: self.seated.as_ref().map(along), bounds }
+    }
+
     /// The same play space, to a millimetre (the tests' measure).
     #[cfg(test)]
     pub fn close_to(&self, other: &Setup) -> bool {

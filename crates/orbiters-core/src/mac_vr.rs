@@ -378,6 +378,10 @@ pub struct MacVr {
     pub invitation_known: bool,
     /// A newer release of the program is being got: how far.
     pub engine: Option<u8>,
+    /// Whether there is one is being asked, for the first time in this run.
+    pub engine_asked: bool,
+    /// The release got in this run, until a start in the headset ran with it.
+    pub engine_new: Option<String>,
     pub status: Option<VrStatus>,
     /// How many looks (`vr status`) were answered: the page tells an answer to its own from an earlier one.
     pub looks: u64,
@@ -415,6 +419,12 @@ impl MacVr {
     /// What is being downloaded for VR now, and how far when that is known.
     pub fn downloading(&self) -> Option<Option<u8>> {
         self.engine.map(Some).or_else(|| self.job.filter(|job| job.downloads()).map(|_| self.percent))
+    }
+
+    /// The release that was just got and is whole, its parts for the headset too: a start runs it from now on.
+    pub fn ready(&self) -> Option<&str> {
+        let parts_wait = self.status.as_ref().is_some_and(|status| status.pack.installed && status.pack.update) || matches!(self.failed, Some((job, _)) if job.downloads());
+        self.engine_new.as_deref().filter(|_| self.downloading().is_none() && !self.engine_asked && !parts_wait)
     }
 
     /// Whether Wi-Fi is a choice here: the program does it, and the headset's app can be got or is on a headset already.

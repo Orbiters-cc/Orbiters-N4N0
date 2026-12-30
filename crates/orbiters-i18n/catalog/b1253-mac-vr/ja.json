@@ -107,5 +107,8 @@
   "The steadiest, with a softer picture. Applies at the next start.": "最も安定しますが、映像は少しぼやけます。次回の起動から適用されます。",
   "For most worlds. Applies at the next start.": "ほとんどのワールド向け。次回の起動から適用されます。",
   "The clearest, for light worlds. Applies at the next start.": "最も鮮明。軽いワールド向け。次回の起動から適用されます。",
-  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR ヘッドセット Quest Mac 映像 画質 解像度 なめらか バランス くっきり"
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR ヘッドセット Quest Mac 映像 画質 解像度 なめらか バランス くっきり",
+  "Looking for a newer engine…": "新しいエンジンを確認中…",
+  "New engine ready: {version}": "新しいエンジンの準備完了: {version}",
+  "Engine {version} ready": "エンジン {version} 準備完了"
 }

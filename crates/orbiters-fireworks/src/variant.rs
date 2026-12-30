@@ -6,6 +6,8 @@ pub enum Kind {
     Closing,
     /// What lies behind the window: endless.
     Background,
+    /// A thanks message: fireworks whose sparks become a word, then the lines.
+    Thanks,
 }
 
 /// How a tile turns into light.
@@ -38,6 +40,11 @@ pub struct Variant {
     pub trail: u32,
     pub dust: u32,
     pub morph: Morph,
+    /// Of a thanks message: sparks besides those the text is made of.
+    pub extra: u32,
+    /// From when until when its word can be read, and its lines: seconds.
+    pub word: [f32; 2],
+    pub lines: [f32; 2],
     /// How far light spills round what is bright.
     pub spill: f32,
     /// Sparks keep their order: for things that hide each other.
@@ -63,7 +70,10 @@ impl Variant {
             trail: if kind == Kind::Closing { 40 } else { 60 },
             dust: 60,
             morph: Morph::Melt,
-            spill: 0.42,
+            extra: 0,
+            word: [0.0; 2],
+            lines: [0.0; 2],
+            spill: if kind == Kind::Thanks { 0.15 } else { 0.42 },
             solid: false,
             text: text.into(),
         };
@@ -71,6 +81,10 @@ impl Variant {
             let line = line.trim_start_matches("//!").trim();
             let (key, value) = line.split_once(':').unwrap_or((line, ""));
             let value = value.trim();
+            let two = || {
+                let all: Vec<f32> = value.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                <[f32; 2]>::try_from(all).map_err(|_| format!("{id}: `{key}` is two times in seconds, not `{value}`"))
+            };
             let number = || value.parse::<f32>().map_err(|_| format!("{id}: `{key}` is a number, not `{value}`"));
             match key {
                 "" => {}
@@ -84,6 +98,9 @@ impl Variant {
                 "puffs" => v.puffs = number()? as u32,
                 "trail" => v.trail = number()? as u32,
                 "dust" => v.dust = number()? as u32,
+                "extra" => v.extra = number()? as u32,
+                "word" => v.word = two()?,
+                "lines" => v.lines = two()?,
                 "spill" => v.spill = number()?,
                 "solid" => v.solid = true,
                 "morph" => {
@@ -108,6 +125,18 @@ impl Variant {
             if let Some(own) = ["sky", "front"].into_iter().find(|f| has(text, f)) {
                 return Err(format!("{id}: a background is fireworks alone, without `{own}` of its own"));
             }
+            v.dust = 0;
+        }
+        if kind == Kind::Thanks {
+            if v.secs < crate::MESSAGE[0] || v.secs > crate::MESSAGE[1] {
+                return Err(format!("{id}: a message takes {} to {} seconds, not {}", crate::MESSAGE[0], crate::MESSAGE[1], v.secs));
+            }
+            if v.word[1] <= v.word[0] || v.lines[0] < v.word[1] || v.lines[1] <= v.lines[0] || v.secs < v.lines[1] {
+                return Err(format!("{id}: `word: from until` and then `lines: from until` say when they can be read, inside its `secs`"));
+            }
+            // Every spark has its place in both texts.
+            v.sparks = crate::PLACES as u32;
+            v.pace = 1.0;
             v.dust = 0;
         }
         v.orbs = v.orbs.clamp(1, crate::MAX_ORBS);

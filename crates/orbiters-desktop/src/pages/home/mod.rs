@@ -101,7 +101,8 @@ fn features() -> impl Iterator<Item = (Target, Icon, Text, Tint)> {
 const HOME_ONLY: [Target; 3] = [Target::Call, Target::Suggest, Target::Tracking];
 
 fn home_tiles() -> impl Iterator<Item = (Target, Icon, Text, Tint)> {
-    HOME_ONLY.into_iter().filter_map(|target| features().find(|t| t.0 == target))
+    // (In a headset VR settings lead the page, over all this: `tiles::home`.)
+    HOME_ONLY.into_iter().filter(|target| *target != Target::Tracking || !super::in_dashboard()).filter_map(|target| features().find(|t| t.0 == target))
 }
 
 /// Whether a feature can work here: fast walk moves SteamVR's play space, Tracking smooths SteamVR's devices through its
@@ -149,6 +150,13 @@ enum Act {
     ClosePlayer,
     /// Public Avatars opened (batch 1201 E).
     Avatars,
+}
+
+/// The pages of Home's that the menus around VRChat have too ([`State::take_for_the_menus`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForTheMenus {
+    AllTools,
+    VrSettings,
 }
 
 #[derive(Default)]
@@ -243,6 +251,20 @@ impl State {
         if let Some(host) = self.host.as_mut() {
             self.pending.extend(go_home(host));
         }
+    }
+
+    /// What was pressed on Home that the menus around VRChat have a page of their own for: taken from it, and Home stays Home. Asked between
+    /// two frames, so nothing of Home's own page of it shows.
+    pub fn take_for_the_menus(&mut self) -> Option<ForTheMenus> {
+        let asked = if std::mem::take(&mut self.all_tools) {
+            ForTheMenus::AllTools
+        } else if self.host.as_ref().is_some_and(|host| host.menu.page == Page::Tracking) {
+            ForTheMenus::VrSettings
+        } else {
+            return None;
+        };
+        self.back_home();
+        Some(asked)
     }
 
     /// Key identifying which Home sub-view is currently active (Home, a menu feature page, Public Avatars,

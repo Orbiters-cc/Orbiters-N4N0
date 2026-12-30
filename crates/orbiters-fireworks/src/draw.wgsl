@@ -38,7 +38,9 @@ struct SparkOut {
   @location(2) @interpolate(flat) color: vec4f,
   @location(3) @interpolate(flat) shape: u32,
   @location(4) @interpolate(flat) extra: vec2f,
+  //PIECE//
 };
+//INK//
 @vertex fn vs_spark(@builtin(vertex_index) corner: u32, @builtin(instance_index) i: u32) -> SparkOut {
   T = S.t;
   var out: SparkOut;
@@ -52,6 +54,7 @@ struct SparkOut {
   var b = seen(p + tail);
   if (b.z < 0.1 * M) { b = mix(a, b, (a.z - 0.1 * M) / max(a.z - b.z, 1e-4)); }
   let shape = s.m & 255u;
+  //CORNER//
   var r = s.a.w * E.per / a.z;
   // Smaller than a pixel it would come and go as it moves: it is as large as one then, and darker.
   let least = 0.8;
@@ -87,6 +90,7 @@ struct SparkOut {
 fn over(rgb: vec3f, a: f32) -> vec4f { return vec4f(rgb * a, a); }
 @fragment fn fs_spark(v: SparkOut) -> @location(0) vec4f {
   T = S.t;
+  //LETTER//
   let r = v.line.y;
   let c = v.color.rgb;
   let q = v.q / r;

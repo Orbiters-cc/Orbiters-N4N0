@@ -7,6 +7,7 @@
 
 use crate::vr_space::shaking::{Shaken, Shaking};
 use super::space_aside::{Aside, Both};
+use super::space_live::{self, Live};
 use crate::vr_space::{Advice, Ask, Calibration, Follow, Other, SpaceStatus};
 use orbiters_core::locks::*;
 use orbiters_openvr as vr;
@@ -150,6 +151,22 @@ struct Engine {
     trying: Option<Trying>,
     /// Another calibrator had the trackers since this began: what it left is measured before ours goes on.
     had: bool,
+    /// Where the trackers are thought to be while something is measured, for the eyes.
+    live: Option<Live>,
+}
+
+/// A shake as the log may keep it: numbers only.
+struct Numbers(lineup::Report);
+
+impl std::fmt::Display for Numbers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl orbiters_core::app_log::Plain for Numbers {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
 }
 
 /// N4N0's line-up tried while another calibrator runs: not written down, and what there was before comes back.
@@ -179,7 +196,7 @@ fn two_systems(devices: &[Device]) -> bool {
 impl Engine {
     fn new(path: Option<PathBuf>, now: f64) -> Self {
         let kept = path.as_deref().and_then(read);
-        Self { line: LineUp::new(kept.clone()), path, began: now, given: None, kept, written: now, follow_told: false, watch: Watch::default(), watched: f64::MIN, jumps: Vec::new(), other: Other::None, aside: Aside::default(), nothing: None, trying: None, had: false }
+        Self { line: LineUp::new(kept.clone()), path, began: now, given: None, kept, written: now, follow_told: false, watch: Watch::default(), watched: f64::MIN, jumps: Vec::new(), other: Other::None, aside: Aside::default(), nothing: None, trying: None, had: false, live: None }
     }
 
     /// One tick; how soon it wants the next.
@@ -210,6 +227,7 @@ impl Engine {
         if on && self.trying.is_none() {
             // Two would add up: it has the trackers, and this holds nothing.
             self.line.cancel();
+            self.live = None;
             self.give(now, block, None);
             block.looking.store(0, std::sync::atomic::Ordering::Release);
             return Duration::from_millis(500);
@@ -241,10 +259,19 @@ impl Engine {
         if theirs {
             self.look_at_theirs(now, block, devices, shown);
         }
-        let place = self.place(devices);
+        self.look_live(now, devices);
+        let mut place = self.place(devices);
+        // Not before the eyes have it there: the marks arrive first.
+        if let Some(live) = self.live.as_mut() {
+            if place == self.given {
+                live.nothing_waits();
+            } else if !live.arrived(now) {
+                place = self.given;
+            }
+        }
         self.give(now, block, place);
         self.keep(now, false);
-        Duration::from_millis(if poses { 10 } else if watching || theirs { 20 } else { 250 })
+        Duration::from_millis(if poses { 10 } else if watching || theirs || self.live.is_some() { 20 } else { 250 })
     }
 
     /// Every reading since the last tick, as [`Reader`] has them: the block holds each device's last only.
@@ -255,11 +282,11 @@ impl Engine {
     /// Each shake that ended: a line in the log, and its poses in a small file beside the line-up, to play again where one goes
     /// wrong. It never leaves this computer.
     fn keep_shakes(&mut self) {
-        let shakes = self.line.reports();
+        let shakes: Vec<Numbers> = self.line.reports().into_iter().map(Numbers).collect();
         for shake in &shakes {
             log_info!("a tracker shaken: {shake}", shake = shake); // i18n: not shown (the log)
         }
-        let shakes: Vec<_> = shakes.into_iter().filter(lineup::kept::worth).collect();
+        let shakes: Vec<_> = shakes.into_iter().map(|s| s.0).filter(lineup::kept::worth).collect();
         let Some(path) = self.path.as_ref().filter(|_| !shakes.is_empty()).map(|p| p.with_file_name("vr-shakes.json")) else { return };
         let file = std::fs::read_to_string(&path).unwrap_or_default();
         if let Err(e) = orbiters_core::write_atomic(&path, lineup::kept::with(&file, &shakes).as_bytes()) {
@@ -360,6 +387,45 @@ impl Engine {
         }
     }
 
+    /// What is left of another calibrator's under ours, where that is known.
+    fn under(&self) -> Option<Rigid> {
+        match self.other {
+            Other::None | Other::Waits => Some(Rigid::IDENTITY),
+            Other::Off => self.aside.is().copied().or((!self.had).then_some(Rigid::IDENTITY)),
+            Other::On | Other::Refused => None,
+        }
+    }
+
+    /// Where the marks go: from where the trackers are shown to where the measure has them, and a moment longer once it is over. Beside another
+    /// calibrator there are none: where that one has the trackers is not known until the end.
+    fn look_live(&mut self, now: f64, devices: &[Device]) {
+        let Some(under) = self.under() else { return self.live = None };
+        let guess = self.line.guess(devices);
+        if guess.is_none() && self.live.is_none() {
+            return;
+        }
+        let place = |given: Option<(u64, Rigid)>| under.then(&given.map_or(Rigid::IDENTITY, |g| g.1));
+        let is = place(self.given);
+        let live = self.live.get_or_insert_with(|| Live::new(is, is, now));
+        let home = devices.iter().find(|d| d.kind == Kind::Head).map(|d| d.system.as_str());
+        live.trackers = devices.iter().filter(|d| d.kind == Kind::Tracker && Some(d.system.as_str()) != home && d.index < 64).fold(0, |m, d| m | 1 << d.index);
+        match guess {
+            Some(guess) => {
+                live.goes(guess.space, guess.about, now);
+                (live.held, live.done, live.ended) = (guess.held, guess.done, None);
+            }
+            None => {
+                let to = self.line.moves(devices).map_or(Rigid::IDENTITY, |m| m.1);
+                live.goes(to, live.way.about, now);
+                live.held = None;
+                live.ended.get_or_insert(now);
+            }
+        }
+        if live.over(now) {
+            self.live = None;
+        }
+    }
+
     fn look_for_a_jump(&mut self, now: f64, block: &SpaceBlock, devices: &[Device]) {
         let used = self.given.is_some();
         let space = self.line.kept().filter(|_| used).map(|k| k.space);
@@ -392,6 +458,9 @@ impl Engine {
             let (devices, place) = moves.unwrap_or((0, Rigid::IDENTITY));
             block.put(devices, &place);
             self.given = moves;
+            if let Some((under, live)) = self.under().zip(self.live.as_mut()) {
+                live.gave(under.then(&place), now);
+            }
         }
     }
 
@@ -450,6 +519,7 @@ impl Engine {
                     loose: s.loose,
                     trackers: devices.iter().filter(moves).map(|d| (role(d.index), s.taken & 1 << d.index != 0)).collect(),
                     within_mm: s.within.map(mm),
+                    so_far_mm: s.so_far.map(mm),
                     last: s.last.map(|last| match last {
                         lineup::Shaken::Good => Shaken::Good,
                         lineup::Shaken::WasRight => Shaken::WasRight,
@@ -485,6 +555,8 @@ struct Shared {
     jumps: Mutex<(Vec<Jump>, bool)>,
     /// What SteamVR shows is asked for.
     wants_shown: std::sync::atomic::AtomicBool,
+    /// The marks, while there are any.
+    live: Mutex<Option<space_live::Told>>,
 }
 
 /// The overlay's hold on it. Dropped: every device is back where its own system has it before this returns.
@@ -546,6 +618,16 @@ impl SpaceLines {
     /// Jumps are looked for now: where the room is is to be remembered.
     pub fn watching(&self) -> bool {
         self.shared.jumps.locked().1
+    }
+
+    /// Something is being measured, a shake included: nothing may move the space meanwhile.
+    pub fn measuring(&self) -> bool {
+        matches!(self.shared.said.locked().0, Calibration::Measuring { .. } | Calibration::Shaking(_))
+    }
+
+    /// Where the trackers are thought to be, while that is measured and a moment after.
+    pub fn live(&self) -> Option<space_live::Told> {
+        self.shared.live.locked().clone().filter(|t| t.at.elapsed() < space_live::BELIEVED)
     }
 
     /// Fills its part of what the surfaces show.
@@ -689,6 +771,7 @@ fn run(shared: &Shared) {
                 jumps.0.append(&mut engine.jumps);
                 jumps.1 = mend && !other.on() && link.driver() && two_systems(&devices);
             }
+            *shared.live.locked() = engine.live.clone().map(|live| space_live::Told { live, now: now(), at: Instant::now() });
             *shared.said.locked() = (said, engine.can_undo());
         }
         engine.keep(now(), true);
@@ -735,6 +818,12 @@ mod tests {
         while t < 25.0 && !matches!(e.line.step(), Step::Lined { .. }) {
             t += 0.01;
             wave(&b, t);
+            e.tick(t, &b, now(&room(), false, false, &[]));
+        }
+        // The marks arrive, then the driver has it.
+        let taken = t;
+        while t < taken + 0.6 {
+            t += 0.01;
             e.tick(t, &b, now(&room(), false, false, &[]));
         }
         (e, b, t)
@@ -822,6 +911,12 @@ mod tests {
             say(&mut e, t, shake(t), false, &[]);
         }
         assert!(matches!(e.line.step(), Step::Lined { .. }) && t < 4.0, "the only tracker: done by itself, {t}");
+        assert!(b.place_of(5).is_none(), "shown first: the marks are on their way");
+        let taken = t;
+        while t < taken + 0.6 {
+            t += 0.01;
+            say(&mut e, t, shake(t), false, &[]);
+        }
         // How far the tracker is from the controller it is in, as SteamVR shows them.
         let miss = |t: f64, jumped: bool| {
             let there = b.place_of(5).unwrap().then(&truth().inverse().then(&still(t)));
@@ -842,6 +937,62 @@ mod tests {
         let still_hand = Rigid { t: [0.2, 1.2, -0.4], ..Rigid::IDENTITY };
         say(&mut e, t + 0.02, still_hand, true, &[Ask::UndoJump]);
         assert!(miss(t, true) > 0.5);
+    }
+
+    /// The owner: "live the trackers getting closer to their real location (and to the controllers we're shaking)", and no jump at the end.
+    #[test]
+    fn a_calibration_is_seen_live_and_the_driver_gets_it_once_the_marks_are_there() {
+        for ask in [Ask::Calibrate, Ask::Shake] {
+            let (mut e, b) = (Engine::new(None, 0.0), block());
+            let mut t = 1.0;
+            assert!(e.live.is_none());
+            e.tick(t, &b, now(&room(), false, false, &[ask]));
+            assert!(e.live.is_some(), "from the start on, where their own system has them");
+            let (mut gaps, mut given, mut last): (Vec<f64>, Option<f64>, Option<[f64; 3]>) = Default::default();
+            while t < 30.0 && e.live.is_some() {
+                t += 0.01;
+                // Shaken: three times as fast.
+                let turn = if ask == Ask::Shake { t * 3.0 } else { t };
+                wave(&b, turn);
+                let (hand, raw) = (b.seen(1).unwrap().pose, b.seen(5).unwrap().pose);
+                b.saw(1, Some(&hand), (t * 1e6) as u64);
+                b.saw(5, Some(&raw), (t * 1e6) as u64);
+                e.tick(t, &b, now(&room(), false, false, &[]));
+                let Some(live) = &e.live else { break };
+                let place = b.place_of(5);
+                if place.is_some() && given.is_none() {
+                    given = Some(t);
+                }
+                let is = place.map_or(raw, |p| p.then(&raw));
+                let at = live.thought(&is, last, t);
+                last = Some(at.t);
+                gaps.push(length(std::array::from_fn(|k| at.t[k] - hand.t[k])));
+                assert_eq!(live.trackers, 1 << 5);
+                if given.is_some() {
+                    assert!(gaps[gaps.len() - 1] < 0.09, "{ask:?}: as the driver has it, it was there already: {}", gaps[gaps.len() - 1]);
+                }
+            }
+            assert!(gaps[0] > 1.0 && given.is_some() && e.live.is_none(), "{ask:?} {given:?} {t}: gone once it was seen");
+            // Halfway seen on its way, not only there and here.
+            let between = gaps.iter().filter(|g| (0.2..0.8).contains(&(*g / gaps[0]))).count();
+            assert!(between > 20, "{ask:?}: {between} hundredths of a second on the way");
+            let back = gaps.iter().scan(f64::MAX, |m, x| { *m = m.min(*x); Some(x - *m) }).fold(0.0, f64::max);
+            assert!(back < 0.25 * gaps[0], "{ask:?}: {back}");
+        }
+        // Left on the way: back where they were, and nothing was moved.
+        let (mut e, b) = (Engine::new(None, 0.0), block());
+        e.tick(1.0, &b, now(&room(), false, false, &[Ask::Calibrate]));
+        e.tick(1.1, &b, now(&room(), false, false, &[Ask::Cancel]));
+        (0..200).for_each(|i| _ = e.tick(1.1 + f64::from(i) * 0.02, &b, now(&room(), false, false, &[])));
+        assert!(e.live.is_none() && !b.moves_any());
+    }
+
+    /// Its numbers were left out of the log as nobody's to keep: "a tracker shaken: …" said nothing of what went wrong.
+    #[test]
+    fn a_shake_is_told_in_the_log_by_its_numbers() {
+        use orbiters_core::app_log::Plain;
+        let report = lineup::Report { end: lineup::Shaken::Loose, seconds: 4.2, shook: None, hand: Vec::new(), tracker: Vec::new() };
+        assert!(Numbers(report).plain().contains("Loose after 4.2 s"));
     }
 
     /// Another calibrator's driver goes on moving the tracker after ours: tried, ours is what is shown; undone, theirs is as it was;

@@ -24,6 +24,7 @@ pub mod glass;
 pub mod glow;
 pub mod icons;
 pub mod layout;
+pub mod letters;
 pub mod logo;
 pub mod look;
 pub mod looks;

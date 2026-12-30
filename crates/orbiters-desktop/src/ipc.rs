@@ -697,9 +697,11 @@ pub enum ToService {
     },
     /// Persistent missing bindings or a runtime that is refusing input.
     ControllerWarning { unavailable: bool },
-    /// The avatar is worn in the headset, or no more.
+    /// The avatar is worn in the headset, or no more, and who tells what its face does.
     AvatarInVr {
         worn: bool,
+        #[serde(default)]
+        face: crate::overlay::worn::face::FaceFrom,
     },
     /// How Fast walk carries the person now.
     WalkPath {

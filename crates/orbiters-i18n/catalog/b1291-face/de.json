@@ -1,0 +1,18 @@
+{
+  "Mouth moves as you speak": "Mund bewegt sich beim Sprechen",
+  "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "Im Spiegel folgt der Mund deines Avatars deiner Stimme, über das Mikrofon, das N4N0 benutzt. Nichts wird aufgenommen oder gesendet. Bist du stummgeschaltet, bleibt er zu.",
+  "Your face on your avatar": "Dein Gesicht auf deinem Avatar",
+  "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "Mit einem Headset, das deine Augen und dein Gesicht sieht, zeigt dein Avatar sie im Spiegel. Das Face-Tracking in VRChat bleibt, wie es ist.",
+  "From {app}.": "Von {app}.",
+  "From a program that sends to VRChat.": "Von einem Programm, das an VRChat sendet.",
+  "Nothing sends it now.": "Gerade sendet es nichts.",
+  "If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset.": "Wenn dein Headset dein Gesicht sieht, schalte in Virtual Desktop auf dem Headset das Gesichts- und Augen-Tracking ein.",
+  "If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both.": "Wenn dein Headset deine Augen oder dein Gesicht sieht, öffne in den SteamVR-Einstellungen Steam Link und schalte OSC und die Freigabe von beidem ein.",
+  "If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking.": "Wenn dein Headset dein Gesicht sieht, schalte in PICO Connect das Face-Tracking ein oder starte VRCFaceTracking.",
+  "If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking.": "Wenn dein Headset dein Gesicht sieht, schalte in ALVR das Face-Tracking ein und lass es an VRCFaceTracking senden.",
+  "If your headset or a tracker sees your face, start VRCFaceTracking.": "Wenn dein Headset oder ein Tracker dein Gesicht sieht, starte VRCFaceTracking.",
+  "VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it.": "VRCFaceTracking ist offen, sendet aber nichts. Prüfe dort, ob es dein Headset sieht, und starte es dann neu.",
+  "avatar voice microphone mouth lips visemes talk": "Avatar Stimme Mikrofon Mund Lippen Viseme sprechen",
+  "avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking": "Avatar Gesicht Augen Tracking blinzeln Blick Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking",
+  "Shown when Your avatar in SteamVR is on": "Sichtbar, wenn „Dein Avatar in SteamVR“ an ist"
+}

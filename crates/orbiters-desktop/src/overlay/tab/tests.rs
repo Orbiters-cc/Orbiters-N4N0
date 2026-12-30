@@ -241,7 +241,7 @@ fn steamvr_s_keyboard_events_are_keys() {
 #[test]
 fn a_background_that_could_not_be_made_is_asked_for_again_later() {
     let snap = crate::screenshot::idle_snapshot(&Settings::default(), &[]);
-    let mut backdrop = Backdrop::default();
+    let mut backdrop = Backdrop::of(PX, PPP);
     backdrop.want(&snap, Instant::now());
     assert!(backdrop.coming.is_some(), "asked for");
     let began = Instant::now();

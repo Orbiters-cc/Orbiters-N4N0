@@ -1,0 +1,11 @@
+{
+  "Calibrated. Trackers in place: {taken} of {all}": "校准完成。已就位的追踪器：{taken}/{all}",
+  "Dashed ring: SteamVR has lost this tracker. Wake it up, or bring it where it can be seen.": "虚线圆环：SteamVR 丢失了这个追踪器。请唤醒它，或把它放到能被看到的地方。",
+  "Orange ring: another tracker is on that part of your body already.": "橙色圆环：身体的这个部位已经有另一个追踪器。",
+  "Orange ring: no part of your body is where this tracker is.": "橙色圆环：这个追踪器所在的位置没有身体部位。",
+  "Orange ring: this tracker is not lined up with your headset yet. Walk a few steps.": "橙色圆环：这个追踪器还没有与你的头显对齐。请走几步。",
+  "Orange ring: this tracker is too far from you.": "橙色圆环：这个追踪器离你太远。",
+  "Switched on, but not found by SteamVR yet: {count}": "已开机，但 SteamVR 还没有找到：{count}",
+  "Trackers in place: {taken} of {all}": "已就位的追踪器：{taken}/{all}",
+  "Your trackers sit elsewhere than before. Calibrate them again when you are ready.": "你的追踪器位置和之前不同了。准备好后请重新校准。"
+}

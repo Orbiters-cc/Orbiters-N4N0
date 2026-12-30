@@ -1,0 +1,11 @@
+{
+  "Calibrated. Trackers in place: {taken} of {all}": "Calibré. Trackers en place : {taken} sur {all}",
+  "Dashed ring: SteamVR has lost this tracker. Wake it up, or bring it where it can be seen.": "Anneau en pointillés : SteamVR a perdu ce tracker. Réveille-le ou mets-le là où il peut être vu.",
+  "Orange ring: another tracker is on that part of your body already.": "Anneau orange : un autre tracker est déjà sur cette partie de ton corps.",
+  "Orange ring: no part of your body is where this tracker is.": "Anneau orange : aucune partie de ton corps n'est là où se trouve ce tracker.",
+  "Orange ring: this tracker is not lined up with your headset yet. Walk a few steps.": "Anneau orange : ce tracker n'est pas encore aligné avec ton casque. Fais quelques pas.",
+  "Orange ring: this tracker is too far from you.": "Anneau orange : ce tracker est trop loin de toi.",
+  "Switched on, but not found by SteamVR yet: {count}": "Allumés, mais pas encore trouvés par SteamVR : {count}",
+  "Trackers in place: {taken} of {all}": "Trackers en place : {taken} sur {all}",
+  "Your trackers sit elsewhere than before. Calibrate them again when you are ready.": "Tes trackers ne sont plus au même endroit qu'avant. Calibre-les à nouveau quand tu veux."
+}

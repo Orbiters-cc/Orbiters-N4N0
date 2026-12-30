@@ -932,6 +932,10 @@ pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static 
     // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
     if facts.before.is_some() {
         small.retain(|(action, ..)| !crate::overlay::orbit::before::needs_vrchat(*action));
+        // What one comes for with the avatar worn and no game: the first of them (batch 1291).
+        if let Some(at) = small.iter().position(|(action, ..)| *action == Action::Page(Target::Tracking)) {
+            small[..=at].rotate_right(1);
+        }
     }
     small
 }
@@ -1209,7 +1213,8 @@ pub fn tab_lit(facts: &Facts, action: Action) -> bool {
     if tool_is_open(facts, action) {
         return true;
     }
-    if matches!(facts.sheet, Some(Sheet::FreeSpace | Sheet::Problem)) {
+    // (Home is no tool: All tools is one of what it leads to.)
+    if matches!(facts.sheet, Some(Sheet::FreeSpace | Sheet::Problem | Sheet::Launcher)) {
         return false;
     }
     let a_tools_page = facts.sheet.is_some() && !HEAD_TOOLS.iter().any(|t| tool_is_open(facts, t.0));
@@ -1601,6 +1606,8 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::Mics => mic_items(facts),
         Sheet::Booster => booster_items(facts),
         Sheet::Closing => closing_sheet::items(facts),
+        // Home's own controls are its own ([`super::super::launcher`]).
+        Sheet::Launcher => Vec::new(),
         Sheet::Translate => translate_items(facts),
         Sheet::VideoHistory => history_sheet::items(facts),
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),

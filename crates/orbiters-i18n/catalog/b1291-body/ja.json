@@ -1,0 +1,11 @@
+{
+  "Calibrated. Trackers in place: {taken} of {all}": "調整しました。認識したトラッカー: {all} 個中 {taken} 個",
+  "Dashed ring: SteamVR has lost this tracker. Wake it up, or bring it where it can be seen.": "点線の輪: SteamVR がこのトラッカーを見失っています。起動させるか、見える場所に移してください。",
+  "Orange ring: another tracker is on that part of your body already.": "オレンジの輪: 体のその部位には、すでに別のトラッカーがあります。",
+  "Orange ring: no part of your body is where this tracker is.": "オレンジの輪: このトラッカーの位置には体の部位がありません。",
+  "Orange ring: this tracker is not lined up with your headset yet. Walk a few steps.": "オレンジの輪: このトラッカーはまだヘッドセットと位置が合っていません。数歩歩いてください。",
+  "Orange ring: this tracker is too far from you.": "オレンジの輪: このトラッカーは体から離れすぎています。",
+  "Switched on, but not found by SteamVR yet: {count}": "電源は入っていますが、SteamVR がまだ見つけていません: {count}",
+  "Trackers in place: {taken} of {all}": "認識したトラッカー: {all} 個中 {taken} 個",
+  "Your trackers sit elsewhere than before. Calibrate them again when you are ready.": "トラッカーの位置が前と違います。準備ができたら、もう一度調整してください。"
+}

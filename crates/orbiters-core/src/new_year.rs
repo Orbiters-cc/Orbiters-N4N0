@@ -20,6 +20,8 @@ pub struct NewYearSettings {
     pub trial: bool,
     /// The one of the closings an owner who has it now wants every menu to close with, from 1; 0 is all of them in turn, as everybody has them.
     pub only: u8,
+    /// How often an owner asked to see the thanks (`crate::new_year_thanks`) at once: the headset shows them when this changes.
+    pub thanks_asked: u32,
 }
 
 impl NewYearSettings {

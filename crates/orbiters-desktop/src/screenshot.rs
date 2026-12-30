@@ -78,6 +78,7 @@ mod b1260_wear;
 mod b1261_logo;
 mod b1264_worn;
 mod b1282_new_year;
+mod b1291_menus;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -3830,6 +3831,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // The SteamVR dashboard's tab, the window's Home: its scenes beside the window's (batch 1130 P).
     if let (Some("dashboard"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         return dashboard::shots(gpu, &out, &scenarios, scale);
+    }
+    // The same Home as the first page of our own Quick Menu, before VRChat has an instance (batch 1291).
+    if only.as_deref() == Some("b1291-menus") {
+        return b1291_menus::shots(&out, &scenarios);
     }
     if let (Some("b1237-morphs"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         let list = scenarios.iter().find(|s| s.name == "b1237-automation-list").context("the list's scene")?.snapshot.clone();

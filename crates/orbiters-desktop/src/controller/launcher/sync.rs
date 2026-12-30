@@ -121,16 +121,8 @@ impl Controller {
         };
         #[cfg(not(target_os = "macos"))]
         let sessions_watched = false;
-        // A newer release of the Mac's program (the engine's fixes come with it) is looked for a little after the start.
-        if !cfg!(test) && self.launcher_machine_now().as_mac().is_some() {
-            let weak = Arc::downgrade(self);
-            orbiters_core::threads::start("obelisk-update-later", move || {
-                std::thread::sleep(Duration::from_secs(15));
-                if let Some(ctl) = weak.upgrade() {
-                    ctl.launcher_newer_engine();
-                }
-            });
-        }
+        // A newer release of the Mac's program (the engine's fixes come with it) is looked for at once.
+        self.launcher_watch_newer_engine();
         // A VRChat account just signed in wakes it: its list is read at once, not at the next look (r21).
         self.schedule(
             super::super::scheduler::Lane::Io,
@@ -629,6 +621,9 @@ impl Controller {
             (m.vr.refused, m.vr.stopped) = vr_stops;
             m.vr.run_link = vr_run.as_ref().map(|launch| launch.vr_link).unwrap_or_default();
             m.vr.run = vr_run.and_then(|launch| launch.vr_run);
+            if m.vr.run.is_some() {
+                m.vr.engine_new = None;
+            }
             m.vr.waits = vr_waits;
             m.engine_trouble = engine_trouble;
             m.unresolved = unresolved;

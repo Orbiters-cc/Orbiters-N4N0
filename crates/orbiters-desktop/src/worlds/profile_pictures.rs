@@ -136,12 +136,20 @@ impl Store {
 
     /// The picture at `url` for `user` (a `usr_…` id, or none), as kept.
     pub fn get(&self, user: Option<&str>, url: &str, size: Size) -> Kept<RgbaImage> {
-        self.pictures.small_copy(user, url, size, decode)
+        match self.pictures.small_copy(user, url, size, decode) {
+            Kept::Exact(image) => Kept::Exact(image),
+            other => Self::through(url, size).map_or(other, Kept::Exact),
+        }
+    }
+
+    /// The same, where VRChat is used through another of the member's computers: made of what VRChat sent.
+    fn through(url: &str, size: Size) -> Option<RgbaImage> {
+        smaller(&super::kept_through(url)?, size)
     }
 
     /// Whether exactly that picture is kept.
     pub fn has(&self, url: &str, size: Size) -> bool {
-        self.pictures.has(url, size)
+        self.pictures.has(url, size) || orbiters_core::vrchat_through::has_picture(&orbiters_core::vrchat_through::dir(), url)
     }
 
     /// Keeps `image` as the picture at `url` for `user`, and what VRChat sent.

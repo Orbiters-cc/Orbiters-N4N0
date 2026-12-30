@@ -1,0 +1,18 @@
+{
+  "Mouth moves as you speak": "A boca se move quando você fala",
+  "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "No espelho, a boca do seu avatar acompanha a sua voz, pelo microfone que o N4N0 usa. Nada é gravado nem enviado. Com o microfone mudo, ela fica fechada.",
+  "Your face on your avatar": "Seu rosto no seu avatar",
+  "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "Com um headset que vê seus olhos e seu rosto, seu avatar os mostra no espelho. O rastreamento facial do VRChat continua como está.",
+  "From {app}.": "Do {app}.",
+  "From a program that sends to VRChat.": "De um programa que envia ao VRChat.",
+  "Nothing sends it now.": "Nada está enviando agora.",
+  "If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset.": "Se o seu headset vê seu rosto, ative o rastreamento facial e ocular no Virtual Desktop, no headset.",
+  "If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both.": "Se o seu headset vê seus olhos ou seu rosto, abra as configurações do SteamVR, Steam Link, e ative o OSC e o compartilhamento dos dois.",
+  "If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking.": "Se o seu headset vê seu rosto, ative o rastreamento facial no PICO Connect ou abra o VRCFaceTracking.",
+  "If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking.": "Se o seu headset vê seu rosto, ative o rastreamento facial no ALVR e faça com que seja enviado ao VRCFaceTracking.",
+  "If your headset or a tracker sees your face, start VRCFaceTracking.": "Se o seu headset ou um sensor vê seu rosto, abra o VRCFaceTracking.",
+  "VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it.": "O VRCFaceTracking está aberto, mas não envia nada. Confira nele se o seu headset é visto e depois reinicie-o.",
+  "avatar voice microphone mouth lips visemes talk": "avatar voz microfone boca lábios visemas falar",
+  "avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking": "avatar rosto olhos rastreamento piscar olhar Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking",
+  "Shown when Your avatar in SteamVR is on": "Aparece quando “Seu avatar no SteamVR” está ligado"
+}

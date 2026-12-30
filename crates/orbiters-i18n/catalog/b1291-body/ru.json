@@ -1,0 +1,11 @@
+{
+  "Calibrated. Trackers in place: {taken} of {all}": "Откалибровано. Трекеры на месте: {taken} из {all}",
+  "Dashed ring: SteamVR has lost this tracker. Wake it up, or bring it where it can be seen.": "Пунктирное кольцо: SteamVR потерял этот трекер. Разбуди его или помести туда, где его видно.",
+  "Orange ring: another tracker is on that part of your body already.": "Оранжевое кольцо: на этой части тела уже есть другой трекер.",
+  "Orange ring: no part of your body is where this tracker is.": "Оранжевое кольцо: там, где этот трекер, нет ни одной части твоего тела.",
+  "Orange ring: this tracker is not lined up with your headset yet. Walk a few steps.": "Оранжевое кольцо: этот трекер ещё не совмещён со шлемом. Сделай несколько шагов.",
+  "Orange ring: this tracker is too far from you.": "Оранжевое кольцо: этот трекер слишком далеко от тебя.",
+  "Switched on, but not found by SteamVR yet: {count}": "Включены, но SteamVR их ещё не нашёл: {count}",
+  "Trackers in place: {taken} of {all}": "Трекеры на месте: {taken} из {all}",
+  "Your trackers sit elsewhere than before. Calibrate them again when you are ready.": "Трекеры теперь сидят не там, где раньше. Откалибруй их снова, когда будет удобно."
+}

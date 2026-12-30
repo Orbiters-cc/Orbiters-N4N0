@@ -106,6 +106,16 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, scenarios: &[Scenario], sca
 /// The tab after its scenario's frames, as the overlay paints it: premultiplied RGBA, and whether SteamVR's keyboard was
 /// asked for.
 fn paint(sc: &Scenario, extra: Extra) -> anyhow::Result<(Vec<u8>, bool)> {
+    paint_on(tab::PX, tab::PPP, sc, extra)
+}
+
+/// Home as our own Quick Menu's first page has it, on `px` pixels, `laser` on the control of that name.
+pub(super) fn launcher_page(sc: &Scenario, px: [u32; 2], laser: Option<&'static str>) -> anyhow::Result<Vec<u8>> {
+    orbiters_ui::widgets::watch_controls();
+    Ok(paint_on(px, px[0] as f32 / 1024.0, sc, laser.map_or(Extra::None, Extra::Laser))?.0)
+}
+
+fn paint_on(px: [u32; 2], ppp: f32, sc: &Scenario, extra: Extra) -> anyhow::Result<(Vec<u8>, bool)> {
     let ctx = egui::Context::default();
     orbiters_ui::install(&ctx);
     let ctl = Controller::new(sc.snapshot.settings.clone());
@@ -113,8 +123,8 @@ fn paint(sc: &Scenario, extra: Extra) -> anyhow::Result<(Vec<u8>, bool)> {
     ctl.set_snapshot(sc.snapshot.clone());
     let backend: Ctl = std::sync::Arc::new(Local::new(ctl.clone()));
     let snap = backend.view();
-    let mut tab = Tab::default();
-    let mut sw = crate::overlay::painter();
+    let mut tab = Tab::of(px, ppp);
+    let mut sw = orbiters_ui::software::Software::new(px[0], px[1]);
     // The background's picture, made by the tab as in the headset (on its thread), waited for here.
     let waited = Instant::now();
     loop {
@@ -158,8 +168,8 @@ fn paint(sc: &Scenario, extra: Extra) -> anyhow::Result<(Vec<u8>, bool)> {
                 tab.keyboard_mut().event(&orbiters_openvr::Event::keyboard_event(orbiters_openvr::event::KEYBOARD_CHAR_INPUT, typed), &mut events);
             }
         }
-        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, tab::SIZE)), time: Some(t), events, ..Default::default() };
-        input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(tab::PPP), focused: Some(true), ..Default::default() });
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(px[0] as f32, px[1] as f32) / ppp)), time: Some(t), events, ..Default::default() };
+        input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(ppp), focused: Some(true), ..Default::default() });
         let mut full = ctx.run_ui(input, |ui| tab.show(ui, &snap, &backend));
         keyboard |= tab.keyboard_after(&ctx) == Some(tab::KeyboardCall::Show);
         // Home made its menu on the first frame.

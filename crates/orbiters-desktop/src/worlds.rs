@@ -1797,8 +1797,13 @@ fn decode_fresh(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> 
     }
 }
 
+/// The picture at `url` as VRChat sent it, where VRChat is used through another of the member's computers.
+fn kept_through(url: &str) -> Option<Vec<u8>> {
+    orbiters_core::vrchat_through::picture(&orbiters_core::vrchat_through::dir(), url)
+}
+
 fn kept_world(world_id: &str, url: &str) -> Option<ColorImage> {
-    let (w, h, rgba) = decode_image(&std::fs::read(cache_dir().join("worlds").join(remote_file_name(world_id, url, false))).ok()?)?;
+    let (w, h, rgba) = decode_image(&std::fs::read(cache_dir().join("worlds").join(remote_file_name(world_id, url, false))).ok().or_else(|| kept_through(url))?)?;
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
 }
 
@@ -1852,7 +1857,7 @@ fn kept_avatar(avatar_id: &str, url: &str) -> Option<ColorImage> {
     if !orbiters_contracts::avatar_gun::is_avatar_id(avatar_id) {
         return None;
     }
-    let (w, h, rgba) = decode_avatar(&std::fs::read(avatar_file(avatar_id, url)).ok()?)?;
+    let (w, h, rgba) = decode_avatar(&std::fs::read(avatar_file(avatar_id, url)).ok().or_else(|| kept_through(url))?)?;
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
 }
 
@@ -1881,6 +1886,13 @@ fn trim_avatars_now_and_then() {
     static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     if WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64 == 0 {
         trim_folder(&cache_dir().join("avatars"), AVATAR_FILES_KEPT, AVATAR_BYTES_KEPT);
+    }
+}
+
+/// Has an avatar's picture kept before a page shows it (on a worker; one kept is not asked for).
+pub(crate) fn keep_avatar_ahead(backend: &crate::backend::Ctl, scope: &crate::controller::vrchat_data::Scope, avatar_id: &str, url: &str) {
+    if !avatar_file(avatar_id, url).is_file() && !orbiters_core::vrchat_through::has_picture(&orbiters_core::vrchat_through::dir(), url) {
+        avatar_picture(Some(backend), scope, avatar_id, url);
     }
 }
 

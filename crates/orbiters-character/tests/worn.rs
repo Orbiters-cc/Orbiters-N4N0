@@ -6,7 +6,7 @@ use orbiters_character::made_up::{Build, character};
 use orbiters_character::rig::Part;
 use orbiters_character::stage::worn::{Look, Stance, WORN, Worn, sized};
 use orbiters_character::stage::{Pipes, Stage};
-use orbiters_character::wear::{How, Pose, Wearer};
+use orbiters_character::wear::{How, Point, Pose, Taken, Wearer};
 use std::sync::Arc;
 
 const EYE: [f32; 4] = [-1.0, 1.0, -1.1, 1.0];
@@ -57,7 +57,7 @@ impl Room {
         let mut palettes = [vec![], vec![]];
         palettes.iter_mut().enumerate().for_each(|(head, p)| self.wearer.palette(head == 1, p));
         let mut enc = self.d.create_command_encoder(&Default::default());
-        let stance = Stance { palettes: [&palettes[0], &palettes[1]], shaped: self.wearer.shaped(), hips: self.hips, unit: self.unit };
+        let stance = Stance { palettes: [&palettes[0], &palettes[1]], shaped: Some(self.wearer.shaped()), hips: self.hips, unit: self.unit };
         self.worn.pose(&self.q, &mut enc, &self.d, &stance, &Light::default(), 0.011);
         let parts: Vec<[f32; 4]> = looks.iter().filter_map(|l| self.worn.seen(l)).collect();
         if parts.len() < looks.len() {
@@ -144,6 +144,41 @@ fn what_its_wearer_sees_of_it() {
     let p = room.draw(&looks).unwrap();
     keep("worn-mirror.png", &p);
     assert!(covered(&p) > 5000);
+}
+
+/// While they calibrate, a person's tracked points lie over the body, in the room and in the mirror; their own headset's in the mirror alone;
+/// and nothing of them is left after.
+#[test]
+fn the_tracked_points_are_in_the_room_and_in_the_mirror() {
+    let Some((d, q)) = card() else { return };
+    let mut room = Room::new(d, q, Build::HUMAN);
+    let at = room.eyes;
+    let ink = Vec3::ONE;
+    // Before the chest and beside the body, each with where its part is.
+    let points = [(Taken::Yes, 0.0), (Taken::No, 0.2), (Taken::Lost, -0.2)].map(|(how, x)| Point {
+        at: at + Vec3::new(x, -0.5, 0.35),
+        part: (how == Taken::Yes).then_some(at + Vec3::new(0.0, -0.7, 0.1)),
+        how,
+        head: false,
+    });
+    let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
+    let mirror = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.4, 1.6)).unwrap());
+    let differ = |a: &(Vec<u8>, [u32; 2]), b: &(Vec<u8>, [u32; 2])| a.1 != b.1 || a.0.chunks_exact(4).zip(b.0.chunks_exact(4)).filter(|(a, b)| a != b).count() > 60;
+    for (name, looks) in [("room", eyes(at, 50.0, 0.0)), ("glass", mirror)] {
+        let without = room.draw(&looks).unwrap();
+        room.worn.mark(&room.d, &room.q, &points, ink, 1.0);
+        let with = room.draw(&looks).unwrap();
+        keep(&format!("points-{name}.png"), &with);
+        assert!(differ(&with, &without), "{name}: the points are there");
+
+        let own = [Point { at, part: None, how: Taken::Yes, head: true }];
+        room.worn.mark(&room.d, &room.q, &own, ink, 1.0);
+        let own = room.draw(&looks).unwrap();
+        assert_eq!(differ(&own, &without), name == "glass", "{name}: the person's own headset");
+
+        room.worn.mark(&room.d, &room.q, &[], ink, 0.0);
+        assert!(!differ(&room.draw(&looks).unwrap(), &without), "{name}: nothing of them is left");
+    }
 }
 
 /// What it says the body takes has all of it.

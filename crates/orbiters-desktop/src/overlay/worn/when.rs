@@ -1,5 +1,6 @@
-//! When the avatar is worn in the headset: from SteamVR's start until the person stands in an instance of VRChat's, and again once VRChat has
-//! ended. Decided from what the overlay knows, without a clock but the caller's.
+//! When the avatar is worn in the headset: whenever the person does not stand in an instance of VRChat's. From SteamVR's start until the first one
+//! puts its players there, while VRChat loads the next one, and once it has ended. Decided from what the overlay knows, without a clock but the
+//! caller's.
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,9 @@ pub const FADE: Duration = Duration::from_millis(350);
 pub const LIFTED_FOR: Duration = Duration::from_secs(60);
 /// VRChat has opened a log of its own by then: whichever is read is this run's.
 const OLD_FOR: Duration = Duration::from_secs(15);
+/// VRChat says that the person has left an instance, and shows it for this much longer, with its own avatar in it (2 s on 2026-12-29). Ours is made
+/// meanwhile.
+const LEAVES: Duration = Duration::from_millis(1800);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Facts<'a> {
@@ -31,16 +35,16 @@ pub struct Facts<'a> {
 pub enum Say {
     /// Nothing of it is to be here.
     Nothing,
-    /// Made and not seen: the headset is off for a moment.
+    /// Made and not seen: the headset is off for a moment, or VRChat shows the instance the person leaves still.
     Kept,
     Shows,
 }
 
 #[derive(Debug, Default)]
 pub struct When {
-    /// This run of VRChat's has had the person in an instance: VRChat's own avatar is theirs until it ends. (Between two worlds it shows its
-    /// loading room again; a body that came and went at every door would be in the way.)
+    /// The person was in an instance of this run's, and when they left it: until then, and a little longer, VRChat's own avatar is theirs.
     been_in: bool,
+    left: Option<Instant>,
     /// The log of the run before: for a moment after VRChat starts, it is still the one that is read, and its person was in an instance.
     old_log: Option<PathBuf>,
     /// Since when this run is there.
@@ -50,18 +54,31 @@ pub struct When {
 }
 
 impl When {
-    pub fn step(&mut self, f: &Facts, now: Instant) -> Say {
-        if !f.vrchat && self.old_log.as_deref() != f.log {
-            self.old_log = f.log.map(Path::to_path_buf);
+    /// Whether what VRChat's log says is of the VRChat that runs. Asked before anything of that log is believed, each turn.
+    pub fn hears(&mut self, vrchat: bool, log: Option<&Path>, now: Instant) -> bool {
+        if !vrchat && self.old_log.as_deref() != log {
+            self.old_log = log.map(Path::to_path_buf);
         }
-        self.runs = f.vrchat.then(|| self.runs.unwrap_or(now));
+        self.runs = vrchat.then(|| self.runs.unwrap_or(now));
         // (Not for long: this avatar over VRChat's own would be worse than one that goes too soon.)
-        let news = f.log.is_none() || f.log != self.old_log.as_deref() || self.runs.is_some_and(|r| now.saturating_duration_since(r) >= OLD_FOR);
-        let arriving = f.arriving && news;
-        self.been_in = f.vrchat && (self.been_in || arriving);
-        if !f.on || f.avatar.is_none() || self.been_in || f.other_scene {
-            (self.was, self.lifted) = (false, None);
+        log.is_none() || log != self.old_log.as_deref() || self.runs.is_some_and(|r| now.saturating_duration_since(r) >= OLD_FOR)
+    }
+
+    pub fn step(&mut self, f: &Facts, now: Instant) -> Say {
+        let arriving = self.hears(f.vrchat, f.log, now) && f.arriving && f.vrchat;
+        if !f.on || f.avatar.is_none() || arriving || f.other_scene {
+            (self.was, self.lifted, self.left) = (false, None, None);
+            self.been_in = arriving;
             return Say::Nothing;
+        }
+        if std::mem::take(&mut self.been_in) && f.vrchat {
+            self.left = Some(now);
+        }
+        // (VRChat that ends is gone at once.)
+        self.left = self.left.filter(|l| f.vrchat && now.saturating_duration_since(*l) < LEAVES);
+        if f.worn && self.left.is_some() {
+            (self.was, self.lifted) = (true, None);
+            return Say::Kept;
         }
         if f.worn {
             (self.was, self.lifted) = (true, None);
@@ -89,16 +106,24 @@ mod tests {
     const READY: Facts = Facts { on: true, worn: true, avatar: Some("avtr_1"), vrchat: false, arriving: false, log: None, other_scene: false };
 
     #[test]
-    fn it_is_worn_until_the_person_is_in_an_instance_and_again_after_vrchat() {
+    fn it_is_worn_while_the_person_is_in_no_instance() {
         let (mut w, t) = (When::default(), Instant::now());
-        let mut step = |f: Facts| w.step(&f, t);
-        assert_eq!(step(READY), Say::Shows);
+        let mut step = |f: Facts, s: f32| w.step(&f, t + Duration::from_secs_f32(s));
+        let (loads, there) = (Facts { vrchat: true, ..READY }, Facts { vrchat: true, arriving: true, ..READY });
+        assert_eq!(step(READY, 0.0), Say::Shows);
         // VRChat starts and loads.
-        assert_eq!(step(Facts { vrchat: true, ..READY }), Say::Shows);
-        assert_eq!(step(Facts { vrchat: true, arriving: true, ..READY }), Say::Nothing);
-        // From one world to the next: VRChat's own from then on.
-        assert_eq!(step(Facts { vrchat: true, ..READY }), Say::Nothing);
-        assert_eq!(step(READY), Say::Shows);
+        assert_eq!(step(loads, 10.0), Say::Shows);
+        assert_eq!(step(there, 20.0), Say::Nothing);
+        // From one world to the next: VRChat's own until it has let go of the old one, made meanwhile, then this one while it loads, and gone as
+        // the new one puts its players there.
+        assert_eq!(step(there, 60.0), Say::Nothing);
+        assert_eq!(step(loads, 60.1), Say::Kept);
+        assert_eq!(step(loads, 61.0), Say::Kept);
+        assert_eq!(step(loads, 62.0), Say::Shows);
+        assert_eq!(step(loads, 70.0), Say::Shows);
+        assert_eq!(step(there, 71.0), Say::Nothing);
+        // VRChat ends: at once.
+        assert_eq!(step(READY, 90.0), Say::Shows);
         // N4N0 starts while the person is in an instance.
         let mut late = When::default();
         assert_eq!(late.step(&Facts { vrchat: true, arriving: true, ..READY }, t), Say::Nothing);
@@ -112,6 +137,8 @@ mod tests {
         assert_eq!(w.step(&Facts { log: old, ..READY }, t), Say::Shows);
         let runs = Facts { vrchat: true, ..READY };
         assert_eq!(w.step(&Facts { arriving: true, log: old, ..runs }, t), Say::Shows);
+        // (Nor which avatar they wear.)
+        assert!(!w.hears(true, old, t) && w.hears(true, new, t));
         assert_eq!(w.step(&Facts { log: new, ..runs }, t), Say::Shows);
         assert_eq!(w.step(&Facts { arriving: true, log: new, ..runs }, t), Say::Nothing);
 

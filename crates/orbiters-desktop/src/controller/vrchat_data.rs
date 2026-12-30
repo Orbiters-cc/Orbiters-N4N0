@@ -642,7 +642,8 @@ impl Controller {
                     let (open, age) = source.instance_seen(&world, &instance, std::time::Duration::from_millis(max_age_ms))?;
                     Response::InstanceSeen { open, age_ms: age.as_millis() as u64 }
                 }
-                Request::Image { url } => Response::Image(source.image(&url)?),
+                Request::Image { url } if scope.keeps() => Response::Image(source.image(&url)?),
+                Request::Image { url } => Response::Image(self.kept_through_picture(&url, || source.image(&url))?),
                 Request::PersonPicture { user } => {
                     anyhow::ensure!(orbiters_core::vrchat_accounts::is_user_id(&user), "not a person's id"); // i18n: not shown (the log)
                     Response::PersonPicture(source.person_picture(&user)?)

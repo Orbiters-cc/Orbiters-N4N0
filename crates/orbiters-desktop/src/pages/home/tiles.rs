@@ -30,6 +30,13 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
         cx.go = Some(super::super::Go::Settings("appearance"));
     }
 
+    // In a headset, VR settings first of all (batch 1291, the owner: "make the VR settings menu easier to access"): under the rest of Home
+    // they were below what shows, and lining the trackers up is what one comes for there.
+    if let Some(tile) = features().find(|t| t.0 == Target::Tracking).filter(|_| super::super::in_dashboard()) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_H), Sense::hover());
+        feature_compact(ui, cx, HOME_ONLY.len(), tile, rect, menu, copied, acts);
+    }
+
     // The avatars worn lately, and which one now (batch 1252).
     super::wearing::section(ui, cx, wearing, 1, said);
 

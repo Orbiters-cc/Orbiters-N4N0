@@ -229,9 +229,8 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
     };
     m.shading = Shading::Lit;
     m.smoothness = 0.2;
-    let lil = p.has("_lilToonVersion") || shader.contains("liltoon");
-    let poi = shader.contains("poiyomi") || (shader.is_empty() && p.has("_LightingMode") && p.has("_LightingShadowColor"));
-    if lil {
+    let poi = is_poiyomi(shader, p);
+    if is_lil_toon(shader, p) {
         lil_toon(&mut m, &mut look, p);
     } else if poi {
         if let Some(c) = crate::character::paint::theme_color(p, "_ColorThemeIndex") {
@@ -371,6 +370,26 @@ pub(crate) fn unknown_shader(look: &mut Look, p: &Props, declared: &Declared) {
         _ => "plain white, nothing of it is known", // i18n: not shown (the log)
     };
     look.note = Some(format!("Shader {} is not known, shown by {by}", public_name(&shader))); // i18n: not shown (the log)
+}
+
+/// Whether lilToon draws it. A material keeps the values of every shader it once had, lilToon's version among them: one that
+/// has since moved to another shader is that shader's, and lilToon's old switches (its glow above all) say nothing of it.
+pub(crate) fn is_lil_toon(shader: &str, p: &Props) -> bool {
+    // Shaders built on lilToon under a name of their own are told by the version alone.
+    const OTHERS: [&str; 13] = [
+        "poiyomi", "standard", "unlit/", "legacy shaders/", "vrchat/", "universal render pipeline/", "particles/", "autodesk", "mobile/", "sprites/", "mtoon", "unitychantoonshader", "silent", // i18n: not shown (names of shaders)
+    ];
+    shader.contains("liltoon") || (p.has("_lilToonVersion") && !OTHERS.iter().any(|o| shader.contains(o)) && !(shader.is_empty() && was_poiyomi(p)))
+}
+
+/// Whether Poiyomi draws it; with its shader's file gone, by what the material has.
+pub(crate) fn is_poiyomi(shader: &str, p: &Props) -> bool {
+    shader.contains("poiyomi") || (shader.is_empty() && (was_poiyomi(p) || (p.has("_LightingMode") && p.has("_LightingShadowColor"))))
+}
+
+/// A locked material names the shader it was locked from.
+fn was_poiyomi(p: &Props) -> bool {
+    p.tags.get("OriginalShader").is_some_and(|s| s.to_ascii_lowercase().contains("poiyomi"))
 }
 
 /// One of the shaders [`look`] has rules for (lower case).
@@ -627,6 +646,25 @@ mod tests {
         assert_eq!(l.material.emission, [2.0, 0.0, 0.0]);
         assert_eq!(l.emission_texture.as_deref(), Some("88880000000000000000000000000000"));
         assert_eq!(l.material.alpha, Alpha::Cutout);
+    }
+
+    #[test]
+    fn what_liltoon_left_behind_says_nothing_once_another_shader_draws() {
+        // Poiyomi's own glow is off; the one lilToon had is still written as on, without a picture.
+        let text = mat(
+            "    - _lilToonVersion: 43\n    - _UseEmission: 1\n    - _EnableEmission: 0\n    - _EmissionStrength: 2\n    - _LightingMode: 6\n",
+            "    - _Color: {r: 1, g: 1, b: 1, a: 1}\n    - _EmissionColor: {r: 1, g: 1, b: 1, a: 1}\n    - _LightingShadowColor: {r: 1, g: 1, b: 1, a: 1}\n",
+        );
+        let (name, _, p) = props(&text).unwrap();
+        for shader in ["hidden/locked/.poiyomi/poiyomi toon/123", "standard", "unlit/texture"] {
+            assert_eq!(look(&name, shader, &p).material.emission, [0.0; 3], "{shader}");
+        }
+        assert_eq!(look(&name, "hidden/liltoonoutline", &p).material.emission, [1.0; 3]);
+        assert_eq!(look(&name, "a shop/its own cloth", &p).material.emission, [1.0; 3], "built on lilToon under its own name");
+        // Its locked shader's file is gone: the material still says where it came from.
+        assert_eq!(look(&name, "", &p).material.emission, [1.0; 3]);
+        let (name, _, p) = props(&text.replace("  m_SavedProperties:", "  stringTagMap:\n    OriginalShader: .poiyomi/Poiyomi Toon\n  m_SavedProperties:")).unwrap();
+        assert_eq!(look(&name, "", &p).material.emission, [0.0; 3]);
     }
 
     #[test]

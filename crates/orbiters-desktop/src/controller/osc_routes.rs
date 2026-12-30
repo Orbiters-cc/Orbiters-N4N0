@@ -546,6 +546,7 @@ impl Controller {
                 r.on = on;
                 r.circled &= !on;
             }),
+            Command::KeepOn(id) => self.osc_routes_change(id, |r| (r.on, r.circled, r.stays_on) = (true, false, true)),
             Command::Mute { id, muted } => self.osc_routes_change(id, |r| r.muted = muted),
             Command::MuteAll(muted) => {
                 self.osc_routes.rt.locked().all_muted = muted;
@@ -679,7 +680,7 @@ impl Controller {
         {
             let mut rt = self.osc_routes.rt.locked();
             for &id in ids {
-                if let Some(r) = rt.route(id).filter(|r| r.on) {
+                if let Some(r) = rt.route(id).filter(|r| r.on && r.stops_itself()) {
                     (r.on, r.circled) = (false, true);
                     names.push(r.title());
                 }
@@ -690,7 +691,8 @@ impl Controller {
         }
         self.osc_routes_keep();
         for name in names {
-            self.notify(NoticeKind::Warning, tr!("“{name}” was turned off: another program sends its messages straight back, in a circle.", name = name));
+            let why = tr!("“{name}” was turned off: another program sends its messages straight back, in a circle.", name = name);
+            self.notify(NoticeKind::Warning, format!("{why} {}", tr("You can keep it on in Automation, under OSC.")));
         }
     }
 

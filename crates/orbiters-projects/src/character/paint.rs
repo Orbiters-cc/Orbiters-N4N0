@@ -321,9 +321,9 @@ fn poiyomi_version(shader: &str, p: &Props) -> [u32; 2] {
 impl Paint {
     /// What `shader` (lower case) lays on; `None` when that is only the base picture and what the look already says.
     pub(crate) fn read(shader: &str, p: &Props) -> Option<Self> {
-        let paint = if p.has("_lilToonVersion") || shader.contains("liltoon") {
+        let paint = if crate::scene::material::is_lil_toon(shader, p) {
             Self::lil_toon(p)
-        } else if shader.contains("poiyomi") || (shader.is_empty() && p.has("_LightingMode") && p.has("_LightingShadowColor")) {
+        } else if crate::scene::material::is_poiyomi(shader, p) {
             Self::poiyomi(p, poiyomi_version(shader, p))
         } else if p.has("_1st_ShadeColor") {
             Self::unity_toon(p)

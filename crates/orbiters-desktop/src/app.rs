@@ -855,7 +855,9 @@ impl App {
             self.projects.stop_looking_for_worn();
         }
         {
-            self.sidebar(ui, &snap, Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height())));
+            let side = Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height()));
+            orbiters_ui::background::words_at(&ctx, orbiters_ui::background::Words::SideMenu, side);
+            self.sidebar(ui, &snap, side);
             // From the top of the window: the content scrolls on under the title bar (see `pages::under_top`).
             let page_rect = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
             self.page(ui, &snap, page_rect);

@@ -21,6 +21,8 @@ pub mod panel_spot;
 pub mod tools_drag;
 pub mod vrchat_grip;
 pub mod detect;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod find_menu;
 pub mod faces;
 pub mod ground;
 // (Everywhere: the picture set and the menus' tests draw its panels too. Nothing shows them over VRChat on Linux yet.)
@@ -62,6 +64,7 @@ mod page_painter;
 pub mod retro;
 pub mod sheet_view;
 mod closing_page;
+mod launcher;
 #[cfg(target_os = "macos")]
 pub mod live_layer;
 mod clip;
@@ -321,6 +324,8 @@ pub struct Panels {
     view_texture: Option<TextureHandle>,
     /// The closing effects' page, while it is open.
     closing_page: Option<closing_page::ClosingPage>,
+    /// Home as our own Quick Menu's first page, kept a while after it closed.
+    launcher: Option<launcher::LauncherPage>,
     view_plate: Vec<[f32; 2]>,
     turning: Option<Pos2>,
     /// A colour being chosen along the bar: seen at once, saved when let go, and when it last showed.
@@ -626,6 +631,8 @@ pub struct Panels {
     hidden_from_snap: Option<HiddenMenus>,
     /// Desktop window client size when placing `Zone::SheetPeek` on screen (`None` in VR).
     peek_client: Option<egui::Vec2>,
+    /// VRChat's Quick Menu's and its wheel's centre and unit in that window, where they were found (`find_menu`); their usual ones without.
+    peek_menus: Option<[(egui::Pos2, f32); 2]>,
     /// The footprint sheet's tab, and the five minutes its graphs show.
     footprint_view: Option<crate::live_graph::LiveView>,
     footprint_minutes: panels::footprint_sheet::Minutes,
@@ -802,6 +809,7 @@ impl Panels {
             view_state: None,
             view_texture: None,
             closing_page: None,
+            launcher: None,
             view_plate: Vec::new(),
             turning: None,
             hue_held: None,
@@ -939,6 +947,7 @@ impl Panels {
             opened_in_browser: Vec::new(),
             hidden_from_snap: None,
             peek_client: None,
+            peek_menus: None,
             footprint_view: None,
             footprint_minutes: Default::default(),
             free_space_tab: panels::FreeSpaceTab::Clean,
@@ -1205,6 +1214,17 @@ impl Panels {
         self.peek_client = client;
     }
 
+    /// Where VRChat's Quick Menu and its wheel are in that window: their centres and units.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn set_peek_menus(&mut self, menus: [(egui::Pos2, f32); 2]) {
+        self.peek_menus = Some(menus);
+    }
+
+    /// The wheel's Show where the wheel is.
+    fn wheel_show(&self) -> Option<Placed> {
+        zones::wheel_show_at(self.peek_client.map(|client| (client, self.peek_menus.map_or_else(|| zones::frame(Around::Wheel, client), |menus| menus[1]))))
+    }
+
     /// The menus are our own until VRChat has an instance, or VRChat's own again.
     pub fn set_before(&mut self, before: Option<before::Shown>) {
         let was = std::mem::replace(&mut self.facts.before, before);
@@ -1252,7 +1272,7 @@ impl Panels {
     fn peek_placed(&self) -> Option<Placed> {
         let size = panels::show_pill_size(&self.facts);
         match self.peek_client {
-            Some(client) => zones::show_pill_on_screen(client, size.x, size.y),
+            Some(client) => zones::show_pill_at(client, self.peek_menus.map_or_else(|| zones::quick_menu(client), |menus| menus[0]), size.x, size.y),
             None => Some(Placed { zone: Zone::SheetPeek, rect: zones::show_pill_units(size.x, size.y), center: egui::pos2(0.0, 0.0), unit: 1.0 }),
         }
     }
@@ -1325,7 +1345,7 @@ impl Panels {
         match menu {
             Some(Around::Wheel) if self.takeover.is_none() => {
                 places.clear();
-                places.extend(zones::wheel_show(self.peek_client));
+                places.extend(self.wheel_show());
             }
             Some(Around::QuickMenu) if self.takeover.is_none() => {
                 places.clear();
@@ -1411,6 +1431,7 @@ impl Panels {
         }
         self.gun_pictures = None;
         self.avatar_pictures = None;
+        self.launcher = None;
         if self.stage.worlds.is_none() {
             // Their textures went with it.
             self.visit_pictures.clear();
@@ -1546,6 +1567,9 @@ impl Panels {
             // its splats and its threads (280 MB of graphics memory) until the next menu opened (batch 1233).
             self.stop_sheet_view();
             self.closing_page = None;
+            if let Some(page) = self.launcher.as_mut() {
+                page.hidden(&self.backend);
+            }
             self.facts.sheet = None;
             // The menu went: nothing of Worlds' page turns or loads behind it (the desktop's loop no longer calls `follow` with no menu up).
             if let Some(worlds) = self.stage.worlds.as_mut() {
@@ -1604,7 +1628,7 @@ impl Panels {
                     // Only its Show, bent along the top of VRChat's wheel (batch 1213).
                     places.retain(|p| p.zone == Zone::WheelHide && zones::is_wheel_show(p));
                     if places.is_empty() {
-                        places.extend(zones::wheel_show(self.peek_client));
+                        places.extend(self.wheel_show());
                     }
                 }
                 _ => {}

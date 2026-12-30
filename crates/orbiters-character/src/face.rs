@@ -11,6 +11,8 @@ pub struct Faces {
     shapes: Vec<(FaceField, ShapeAt, f32)>,
     /// The descriptor's eyelids: blink, looking up, looking down.
     pub lids: [Option<ShapeAt>; 3],
+    /// What only a person's own face moves, while the avatar is worn: the visemes and what a headset sees ([`Faces::told`]).
+    told: Vec<ShapeAt>,
 }
 
 /// The names one shape goes by; the first an avatar has wins. A field may have several rows: each adds its shape.
@@ -116,7 +118,16 @@ impl Faces {
         if !has(&shapes, FaceField::Jaw) {
             shapes.extend(viseme(10).map(|s| (FaceField::Jaw, s, 0.8)));
         }
-        Self { shapes, lids: c.eyelids }
+        let mut told: Vec<ShapeAt> = c.visemes.iter().flatten().copied().chain(crate::tracked::Tracked::find(c).shapes()).collect();
+        told.sort_unstable();
+        told.dedup();
+        Self { shapes, lids: c.eyelids, told }
+    }
+
+    /// Without what only a person's own face moves: nobody tells the avatar on Home one, and every shape kept takes memory.
+    pub fn by_itself(mut self) -> Self {
+        self.told.clear();
+        self
     }
 
     /// Blend shape weights of a face.
@@ -131,7 +142,7 @@ impl Faces {
 
     /// Every shape a face may move; no other needs keeping.
     pub fn used(&self) -> impl Iterator<Item = ShapeAt> + '_ {
-        self.shapes.iter().map(|s| s.1).chain(self.lids.into_iter().skip(1).flatten())
+        self.shapes.iter().map(|s| s.1).chain(self.lids.into_iter().skip(1).flatten()).chain(self.told.iter().copied())
     }
 
     /// The blend shapes the engine ever moves: a face's, and those the avatar wears all the time. Of the others only the name matters:

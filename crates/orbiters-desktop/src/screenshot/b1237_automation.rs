@@ -170,7 +170,7 @@ fn vrcnext(s: &crate::state::Snapshot, name: &str) -> crate::state::Snapshot {
     s
 }
 
-const OSC: [&str; 15] = ["b1237-osc-more", "b1237-route-knob", "b1237-route-lights", "b1237-route-network", "b1237-route-universe", "b1237-route-wire", "b1237-route-note", "b1237-osc", "b1237-osc-first", "b1237-osc-wrong", "b1237-osc-brought", "b1237-route-from", "b1237-route-devices", "b1237-route-change", "b1237-route-to"];
+const OSC: [&str; 17] = ["b1237-osc-more", "b1237-route-knob", "b1237-route-lights", "b1237-route-network", "b1237-route-universe", "b1237-route-wire", "b1237-route-note", "b1237-osc", "b1237-osc-first", "b1237-osc-wrong", "b1237-osc-brought", "b1237-route-from", "b1237-route-devices", "b1237-route-change", "b1237-route-to", "b1237-osc-kept", "b1237-route-stops"];
 
 const PADS: &str = "Launch Pads";
 
@@ -228,6 +228,13 @@ fn osc(list: &Snapshot, name: &str) -> Snapshot {
                 shown(Route { on: false, circled: true, ..route(6, "Synth", port(9030), "", vec![(Place::Port { port: 9031 }, "")]) }, State::Off),
                 shown(Route { muted: true, ..route(7, "Two lamps", port(9040), "/dim", vec![(Place::Port { port: 9041 }, "/a/dim"), (Place::Device { ip: std::net::Ipv4Addr::new(192, 168, 1, 40), port: 7000 }, "/b/dim")]) }, runs.clone()),
             ]
+        }
+        // Kept on by the person, before and after.
+        "b1237-osc-kept" | "b1237-route-stops" => {
+            let synth = route(6, "Synth", port(9030), "", vec![(Place::Port { port: 9031 }, "")]);
+            s.osc_routes_live.push(Live { id: 6, count: 700, rate: 10, values: Vec::new(), more: 0, waits: false });
+            let stopped = Route { id: 8, name: "Mixer".into(), on: false, circled: true, ..synth.clone() };
+            vec![shown(Route { stays_on: true, ..synth }, runs.clone()), shown(stopped, State::Off), shown(music, runs.clone())]
         }
         "b1237-route-to" => {
             lights.to.push(To { place: Place::Device { ip: std::net::Ipv4Addr::new(192, 168, 1, 40), port: 7000 }, path: "/show/*".into() });
@@ -454,6 +461,11 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
     }
     if f == 45 && OSC.contains(&sc.name) {
         use crate::pages::automation::osc::Block;
+        if sc.name == "b1237-route-stops" {
+            let at = Rect::from_center_size(pos2(700.0, 260.0), vec2(600.0, 72.0));
+            app.automation_mut().show_osc().stage_editor(at, Some(sc.snapshot.osc_routes.routes[0].route.clone())).stage_mine(Vec::new());
+            return;
+        }
         let block = match sc.name {
             "b1237-route-from" | "b1237-route-devices" => Block::From,
             "b1237-route-change" => Block::Change,

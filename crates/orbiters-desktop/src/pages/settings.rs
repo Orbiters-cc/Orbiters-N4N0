@@ -482,8 +482,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let picked = if side {
         let r = Rect::from_min_size(pos2(head.left(), content_top), vec2(side_w, page.bottom() - content_top));
+        let list = Rect::from_min_size(r.min, vec2(r.width(), groups.len() as f32 * (SIDE_ITEM + 4.0)));
+        orbiters_ui::background::words_at(ui.ctx(), orbiters_ui::background::Words::List, list);
         side_list(ui, r, groups, state.group, searching, counts)
     } else {
+        orbiters_ui::background::words_at(ui.ctx(), orbiters_ui::background::Words::List, tabs_r);
         tab_row(ui, tabs_r, groups, state.group, searching, counts)
     };
     if let Some(group) = picked {
@@ -1427,6 +1430,21 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
         widgets::field(ui, tr(registry::AVATAR_IN_VR), Some(tr(registry::AVATAR_IN_VR_ABOUT)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "avatar-in-vr", &mut draft.avatar_in_vr);
         });
+        if draft.avatar_in_vr {
+            widgets::separator(ui);
+            widgets::field(ui, tr(registry::AVATAR_SPEAKS), Some(tr(registry::AVATAR_SPEAKS_ABOUT)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "avatar-in-vr-speaks", &mut draft.avatar_in_vr_speaks);
+            });
+            widgets::separator(ui);
+            // While it is worn: who tells its face now, or what would.
+            let mut about = tr(registry::AVATAR_FACE_ABOUT).to_string();
+            if vr.avatar_worn && draft.avatar_in_vr_face {
+                about = avatar_face_now(vr.avatar_face, &about);
+            }
+            widgets::field(ui, tr(registry::AVATAR_FACE), Some(&about), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "avatar-in-vr-face", &mut draft.avatar_in_vr_face);
+            });
+        }
         widgets::separator(ui);
         let hands = [SegOption::new(CoverageOverlay::Off, tr("Off")), SegOption::new(CoverageOverlay::LeftHand, tr("Left hand")), SegOption::new(CoverageOverlay::RightHand, tr("Right hand"))];
         widgets::field(
@@ -2713,6 +2731,34 @@ fn notice_log(ui: &mut Ui, shown: &mut usize) {
 
 /// How many errors of the app's own log are copied.
 const APP_LOG_COPIED: usize = 60;
+
+/// Who tells what the worn avatar's face does now; while nobody does, what would help with the headset there is. `about`: what the switch is for.
+fn avatar_face_now(from: crate::overlay::worn::face::FaceFrom, about: &str) -> String {
+    use crate::overlay::worn::face::{FaceFrom, FaceHelp};
+    let app = match from {
+        FaceFrom::VirtualDesktop => "Virtual Desktop",
+        FaceFrom::SteamLink => "Steam Link",
+        FaceFrom::PicoConnect => "PICO Connect",
+        FaceFrom::Alvr => "ALVR",
+        FaceFrom::Beyond => "Bigscreen Beyond",
+        FaceFrom::Babble => "Project Babble",
+        FaceFrom::VrcFaceTracking => "VRCFaceTracking",
+        FaceFrom::Another => return format!("{} {about}", tr("From a program that sends to VRChat.")),
+        FaceFrom::Nobody(help) => {
+            let help = match help {
+                FaceHelp::Nothing => about,
+                FaceHelp::VirtualDesktop => tr("If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset."),
+                FaceHelp::SteamLink => tr("If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both."),
+                FaceHelp::PicoConnect => tr("If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking."),
+                FaceHelp::Alvr => tr("If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking."),
+                FaceHelp::VrcFaceTracking => tr("If your headset or a tracker sees your face, start VRCFaceTracking."),
+                FaceHelp::Silent => tr("VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it."),
+            };
+            return format!("{} {help}", tr("Nothing sends it now."));
+        }
+    };
+    format!("{} {about}", tr!("From {app}.", app = app))
+}
 
 /// The app's own log (`orbiters_core::app_log`), for who helps to find out what went wrong: a row of the card like any
 /// other, its folder and its last errors at its right.

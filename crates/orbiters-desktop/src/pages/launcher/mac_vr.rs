@@ -1,5 +1,5 @@
-//! Play in VR on a Mac (`orbiters_core::mac_vr`): a press opens the guide at once. It asks what there is (`vr status`), leads through what lacks a step at a
-//! time, starts VRChat by itself when nothing does, and stays until VRChat draws in the headset. Under the Play buttons, where the headset is meanwhile.
+//! Play in VR on a Mac (`orbiters_core::mac_vr`): a press starts VRChat, as on a PC. Only where something lacks (`vr status`), or a start came to nothing, the
+//! guide shows: it leads through that a step at a time and then goes on by itself. Under the Play buttons, where the headset is meanwhile.
 
 use super::super::auto_accept::para;
 use super::super::block;
@@ -39,6 +39,10 @@ pub(super) enum Go {
 
 struct Setup {
     go: Go,
+    /// Nothing is asked of the person, so nothing is shown but the button's and the line's own words.
+    quiet: bool,
+    /// Newer parts for the headset were asked for by this press.
+    updating: bool,
     from: Rect,
     serial: u64,
     /// The answer waited for is one after this many.
@@ -99,7 +103,20 @@ pub struct Guide {
 
 impl Guide {
     pub(super) fn is_up(&self) -> bool {
-        self.setup.is_some()
+        self.setup.as_ref().is_some_and(|setup| !setup.quiet)
+    }
+
+    /// A press is being carried out without the guide: the button says that it starts.
+    pub(super) fn starts(&self) -> bool {
+        self.setup.as_ref().is_some_and(|setup| setup.quiet)
+    }
+
+    /// The seconds until a start without the guide goes on, after a VRChat that has just ended.
+    fn waits(&self) -> Option<u64> {
+        self.setup.as_ref().filter(|setup| setup.quiet).and_then(|setup| match setup.said {
+            Some(At::Wait(seconds)) => Some(seconds),
+            _ => None,
+        })
     }
 
     fn open(&mut self, go: Go, from: Rect, looks: u64) -> &mut Setup {
@@ -107,7 +124,7 @@ impl Guide {
         let now = Instant::now();
         let asked = now.checked_sub(AGAIN).unwrap_or(now);
         self.setup.insert(Setup {
-            go, from, serial: self.serial, looks, since: now, asked, plugged: false, usb: None, looking: None, usb_at: None, going: None, failed: None, wait: None, drew: None, said: None,
+            go, quiet: false, updating: false, from, serial: self.serial, looks, since: now, asked, plugged: false, usb: None, looking: None, usb_at: None, going: None, failed: None, wait: None, drew: None, said: None,
             link: Link::Cable, chosen: None, undecided: false, has_app: self.has_app, pair_again: false, pairing: None, code: String::new(), sent: None, still: false,
         })
     }
@@ -138,12 +155,25 @@ fn now_before(ago: Duration) -> Option<Instant> {
     Instant::now().checked_sub(ago)
 }
 
-/// Play in VR, pressed on the button at `from`: the guide is there at once, and goes straight on when nothing lacks.
+/// Play in VR, pressed on the button at `from`: VRChat starts, and the guide comes only for what lacks.
 pub(super) fn press(state: &mut State, go: Go, from: Rect) {
+    if state.vr.starts() {
+        return;
+    }
     let what = match go { Go::Home(_) => "Play", Go::Do(_) => "a place's own button" }; // i18n: not shown (the log)
     log_info!("Play in VR: pressed on {what}, VRChat {game}", what = Word(what), game = Word(game_word(&state.data.game))); // i18n: not shown (the log)
     let looks = state.data.vr.looks;
-    state.vr.open(go, from, looks);
+    state.vr.open(go, from, looks).quiet = true;
+}
+
+/// Whether the guide has something to ask or to explain at `at`.
+fn speaks(at: At, vr: &MacVr, updating: bool) -> bool {
+    match at {
+        At::Look | At::Going | At::Drawing | At::Wait(_) | At::Aside => false,
+        // (Newer parts are got without a question.)
+        At::Step(0) => !(vr.job.is_some() || updating),
+        At::Choose | At::Close | At::Step(_) | At::Again => true,
+    }
 }
 
 fn game_word(game: &Game) -> &'static str {
@@ -266,9 +296,13 @@ fn stand(setup: &mut Setup, data: &LauncherState, launch: &LaunchSettings, makin
         setup.wait = None;
     }
     // A newer engine is on its way: what it can do decides the steps.
-    if vr.engine.is_some() && vr.pairing.is_none() && vr.job.is_none() {
+    if (vr.engine.is_some() || vr.engine_asked) && vr.pairing.is_none() && vr.job.is_none() {
         (setup.looks, setup.since) = (vr.looks, Instant::now());
         return At::Look;
+    }
+    // What was whole when last looked at is over Wi-Fi: the start itself says if that is over. (A cable is looked at first: it may be out.)
+    if setup.quiet && launch.mac_vr_link == Some(Link::Wifi) && setup.failed.is_none() && vr.job.is_none() && vr.pairing.is_none() && vr.status.as_ref().is_some_and(|status| status.lacks(Link::Wifi).is_none()) {
+        return At::Going;
     }
     // (Whether Wi-Fi is a choice hangs on the invitation, read once in a run.)
     if (vr.looks <= setup.looks || (vr.knows_wifi && !vr.invitation_known)) && setup.since.elapsed() < ANSWER_WITHIN {
@@ -309,7 +343,7 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let vr = &data.vr;
     let clock = anim::time(ui.ctx());
     let new = state.vr.refused.replace(vr.refused).is_some_and(|before| vr.refused > before);
-    if new && !state.vr.is_up() && vr.plays(&cx.snap.settings.launch) && vr.stopped.as_ref().is_some_and(VrStop::of_vr) {
+    if new && state.vr.setup.is_none() && vr.plays(&cx.snap.settings.launch) && vr.stopped.as_ref().is_some_and(VrStop::of_vr) {
         let go = Go::Home(super::states::next_here(&super::states::profiles(&data, state.added_profile), state.chosen_profile));
         let from = Rect::from_min_size(ui.cursor().min, vec2(200.0, 84.0));
         state.vr.open(go, from, vr.looks).failed = Some(vr.stopped.as_ref().map(|stop| stop.why.clone()));
@@ -321,9 +355,24 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         return;
     }
     let same = |said: At| said == at || matches!((said, at), (At::Wait(_), At::Wait(_)));
-    if !setup.said.is_some_and(same) && !setup.still {
+    if !setup.still {
+        if !setup.said.is_some_and(same) {
+            log_info!("Play in VR: {at}", at = Word(at.word(setup.link))); // i18n: not shown (the log)
+        }
         setup.said = Some(at);
-        log_info!("Play in VR: {at}", at = Word(at.word(setup.link))); // i18n: not shown (the log)
+    }
+    if setup.quiet {
+        // It is in the headset, or the person gave it up or quit VRChat: there is nothing more to do.
+        if at == At::Drawing || setup.failed == Some(None) {
+            return;
+        }
+        if at == At::Step(0) && vr.job.is_none() && !setup.updating && vr.failed.is_none() && vr.status.as_ref().is_some_and(VrStatus::outdated) {
+            setup.updating = true;
+            state.act(cx, clock, Action::VrJob(VrJob::install(setup.link)));
+        } else if setup.updating && vr.failed.is_some() {
+            setup.updating = false;
+        }
+        setup.quiet = !speaks(at, vr, setup.updating);
     }
     if at == At::Going && setup.going.is_none() && !setup.still {
         match state.places.held().filter(|_| matches!(setup.go, Go::Home(_))) {
@@ -343,6 +392,10 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
     }
     look_at_usb(&mut setup, at);
+    if setup.quiet {
+        state.vr.setup = Some(setup);
+        return;
+    }
     let mut asked = None;
     let closed = show(ui, &mut setup, &data, at, &mut asked);
     match asked {
@@ -565,6 +618,7 @@ fn show(ui: &Ui, setup: &mut Setup, data: &LauncherState, at: At, asked: &mut Op
                 At::Close => para(ui, tr("VRChat runs without the headset now, and only one VRChat can run at a time. Close it, and it starts in your headset by itself."), 13.0, theme::fg_2()),
                 At::Look => match vr.engine {
                     Some(percent) => waiting(ui, &tr!("Downloading what VR needs: {percent} %", percent = percent)),
+                    None if vr.engine_asked => waiting(ui, tr("Looking for a newer engine…")),
                     None => waiting(ui, tr("Looking for your headset…")),
                 },
                 At::Choose => choose(ui, vr, asked),
@@ -1090,13 +1144,21 @@ fn run_words(run: Option<VrRun>, starting: bool, link: Link) -> Option<(String, 
 
 /// The line under the Play buttons for a VRChat in the headset; whether there is one.
 pub(super) fn line(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> bool {
+    let pause = state.vr.waits();
     let starting = match state.data.game {
         Game::Starting(LaunchMode::Vr) => true,
         Game::Running(LaunchMode::Vr) => false,
+        _ if pause.is_some() => true,
         _ => return false,
     };
-    let Some((words, act)) = run_words(state.data.vr.run, starting, state.data.vr.run_link) else { return false };
-    let stop = (starting && state.data.vr.waits).then(|| Button::new(tr("Stop")).icon(icons::X).variant(Variant::Secondary).size(widgets::Size::Sm).id_salt("mac-vr-stop-start"));
+    let said = match pause {
+        Some(seconds) => Some((tr!("VRChat closed a moment ago and needs a short pause. It starts by itself in {seconds} s.", seconds = seconds), false)),
+        None => run_words(state.data.vr.run, starting, state.data.vr.run_link),
+    };
+    let Some((words, act)) = said else { return false };
+    // The headset waits for something: the guide has the rest, such as pairing it again.
+    let help = act && state.vr.starts();
+    let stop = (help || pause.is_some() || (starting && state.data.vr.waits)).then(|| if help { Button::new(tr("Show me how")) } else { Button::new(tr("Stop")).icon(icons::X) }.variant(Variant::Secondary).size(widgets::Size::Sm).id_salt("mac-vr-stop-start"));
     let bw = stop.as_ref().map_or(0.0, |b| b.desired_width(ui) + 12.0);
     let room = (ui.available_width() - 46.0 - 14.0 - bw).max(80.0);
     let galley = ui.painter().layout_job(Txt::new(words, 13.0).color(theme::fg_2()).line_height(19.0).job(room));
@@ -1116,7 +1178,11 @@ pub(super) fn line(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) ->
         if let Some(stop) = stop {
             let at = Rect::from_min_size(pos2(rect.right() - 12.0 - (bw - 12.0), rect.center().y - 16.0), vec2(bw - 12.0, 32.0));
             if stop.show_at(ui, at).clicked() {
-                state.act(cx, anim::time(ui.ctx()), Action::StopVrStart);
+                match state.vr.setup.as_mut() {
+                    Some(setup) if help => setup.quiet = false,
+                    _ if pause.is_some() => state.vr.setup = None,
+                    _ => state.act(cx, anim::time(ui.ctx()), Action::StopVrStart),
+                }
             }
         }
     });

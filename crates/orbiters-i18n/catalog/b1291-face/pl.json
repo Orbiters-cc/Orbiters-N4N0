@@ -1,0 +1,18 @@
+{
+  "Mouth moves as you speak": "Usta poruszają się, gdy mówisz",
+  "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "W lustrze usta awatara podążają za twoim głosem, z mikrofonu, którego używa N4N0. Nic nie jest nagrywane ani wysyłane. Gdy mikrofon jest wyciszony, pozostają zamknięte.",
+  "Your face on your avatar": "Twoja twarz na awatarze",
+  "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "Z goglami, które widzą oczy i twarz, awatar pokazuje je w lustrze. Śledzenie twarzy w VRChat pozostaje bez zmian.",
+  "From {app}.": "Z {app}.",
+  "From a program that sends to VRChat.": "Z programu, który wysyła do VRChat.",
+  "Nothing sends it now.": "Teraz nic tego nie wysyła.",
+  "If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset.": "Jeśli twoje gogle widzą twarz, włącz śledzenie twarzy i oczu w Virtual Desktop na goglach.",
+  "If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both.": "Jeśli twoje gogle widzą oczy lub twarz, otwórz ustawienia SteamVR, Steam Link, i włącz OSC oraz udostępnianie obu.",
+  "If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking.": "Jeśli twoje gogle widzą twarz, włącz śledzenie twarzy w PICO Connect albo uruchom VRCFaceTracking.",
+  "If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking.": "Jeśli twoje gogle widzą twarz, włącz śledzenie twarzy w ALVR i wysyłanie go do VRCFaceTracking.",
+  "If your headset or a tracker sees your face, start VRCFaceTracking.": "Jeśli twoje gogle lub czujnik widzą twarz, uruchom VRCFaceTracking.",
+  "VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it.": "VRCFaceTracking jest otwarte, ale nic nie wysyła. Sprawdź w nim, czy widzi twoje gogle, a potem uruchom je ponownie.",
+  "avatar voice microphone mouth lips visemes talk": "awatar głos mikrofon usta wargi wizemy mówienie",
+  "avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking": "awatar twarz oczy śledzenie mruganie wzrok Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking",
+  "Shown when Your avatar in SteamVR is on": "Widoczne, gdy „Twój awatar w SteamVR” jest włączony"
+}

@@ -3,6 +3,8 @@
 //! held, the stick pushes, pulls and sizes it. Let go, it stays there, and opens there the next time. Its buttons also choose the monitor or
 //! the window ([`source`]), open a keyboard ([`keys`]), bend it round the person and hang it on a hand.
 //!
+//! It closes with the closing effect of the menus ([`leaving`]), its buttons with it.
+//!
 //! It costs nothing while it is closed: no overlay, no texture, no capture. While nobody looks at it (behind the person, under a menu, the
 //! headset taken off) no picture is taken, and after two seconds the capture ends; the last picture waits ([`capture`]).
 //!
@@ -15,6 +17,7 @@ pub mod bar;
 mod capture;
 pub mod desk;
 pub mod keys;
+pub mod leaving;
 pub mod mouse;
 pub mod source;
 pub mod stand_in;
@@ -57,7 +60,7 @@ const SORT_ORDER: u32 = 5;
 const SAID_EVERY: Duration = Duration::from_secs(30);
 
 /// Whether it may show this turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum May {
     Show,
     /// Something it must not cover is up (a menu of VRChat's or ours, SteamVR's dashboard): it fades until that goes.
@@ -193,6 +196,8 @@ pub struct Screen {
     published: Option<Quad>,
     held: bool,
     closing: bool,
+    /// Closed, it stands as it was until its closing effect's first picture is there ([`leaving`]).
+    leaving: bool,
     /// Its buttons show until then.
     bar_until: Option<Instant>,
     greeted: bool,
@@ -255,6 +260,7 @@ impl Screen {
             published: None,
             held: false,
             closing: false,
+            leaving: false,
             bar_until: None,
             greeted: false,
             hover: [None; 2],
@@ -273,7 +279,53 @@ impl Screen {
 
     /// Pressed again while it fades: it stays.
     pub fn stay(&mut self) {
-        self.closing = false;
+        (self.closing, self.leaving) = (false, false);
+    }
+
+    /// Its closing effect begins: it waits for its first picture as it stands.
+    fn leave(&mut self) {
+        self.leaving = true;
+    }
+
+    fn leaving(&self) -> bool {
+        self.leaving
+    }
+
+    /// Its effect does not come: it fades as ever.
+    fn fades(&mut self) {
+        self.leaving = false;
+    }
+
+    /// Its closing effect is there in its place: nothing of it shows any more.
+    fn went(&mut self, overlay: &vr::Overlay) {
+        let _ = overlay.hide(self.handle);
+        (self.fade, self.alpha, self.visible, self.leaving) = (Follow::at(0.0), 0.0, false, false);
+        self.bar.went(overlay);
+        self.publish(None);
+    }
+
+    /// What of it closes, as it shows now: none while it does not.
+    #[cfg(windows)]
+    fn leaves(&self) -> Option<leaving::Leaves> {
+        let quad = self.quad(self.at.filter(|_| self.visible && self.alpha >= 0.5)?);
+        let on = self.held_on.map_or(self.on_hand, |(h, _)| Some(h)).and_then(|h| Some((h, self.grips[h]?)));
+        let device = on.map(|(_, (device, _))| device);
+        // (Cut into eight tiles where it is as wide as most: those of a page.)
+        let pieces = crate::overlay::closing::pieces([], egui::vec2(760.0, 760.0 * self.tall));
+        let screen = crate::overlay::closing::Part { handle: self.handle, at: quad.transform, width_m: quad.width, alpha: self.alpha, on: device, pieces };
+        let given = crate::overlay::closing::Given { part: 0, bend: self.bent, most: leaving::sizes(quad.width).0, picture: self.feed.last()?.clone() };
+        let parts = std::iter::once(screen).chain(self.bar.leaves(&quad, self.far, device)).collect();
+        Some(leaving::Leaves { parts, given, quad, on: on.map(|(h, (_, grip))| (h, grip)) })
+    }
+
+    #[cfg(not(windows))]
+    fn leaves(&self) -> Option<leaving::Leaves> {
+        None
+    }
+
+    #[cfg(all(test, windows))]
+    fn lend(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, px: [u32; 2]) {
+        self.feed.lend(overlay, presenter, self.handle, px);
     }
 
     pub fn closing(&self) -> bool {
@@ -316,6 +368,10 @@ impl Screen {
     /// One turn, the eyes at `head`, the controllers at `grips` (left, right), `worn` the headset on the face: its newest picture, where it is, how much of it shows.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::overlay) fn place(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, head: Option<&Matrix34>, grips: [Option<(u32, Matrix34)>; 2], may: May, worn: bool, dt: f32, live: bool, now: Instant) -> Placed {
+        if self.leaving {
+            // (On a hand SteamVR moves it.)
+            return Placed::default();
+        }
         self.grips = grips;
         self.head = head.copied();
         // Held, it is on the hand that holds it: SteamVR moves it with that controller at the headset's own rate.
@@ -468,6 +524,9 @@ impl Screen {
     }
 
     pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>) {
+        if self.leaving {
+            return;
+        }
         let look = bar::Look { hover: self.hover, held: self.held, bend: self.bend, on_hand: self.on_hand.is_some(), under: self.under.clone(), language: orbiters_i18n::language() };
         self.bar.paint(overlay, presenter, shared, look);
     }
@@ -677,6 +736,11 @@ impl Screen {
 /// How far the stick pushes what a hand holds away this turn (metres, nearer negative).
 pub fn pushed(stick: [f32; 2], dt: f32) -> f32 {
     resting(stick)[1] * PUSH * dt.min(0.1)
+}
+
+/// How much larger the stick makes what a hand holds this turn (1: as it is).
+pub fn sized(stick: [f32; 2], dt: f32) -> f32 {
+    (resting(stick)[0] * GROW * dt.min(0.1)).exp()
 }
 
 /// The stick past its rest, along the way it is pushed more: pushing the screen away does not size it too.

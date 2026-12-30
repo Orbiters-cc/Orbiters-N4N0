@@ -365,6 +365,11 @@ pub fn grip_words() -> &'static str {
     tr("Let go of what you're holding first: grip also grabs in VRChat.")
 }
 
+/// Walking in SteamVR before VRChat has an instance ([`crate::overlay`]'s `home_walk`).
+pub fn walk_words() -> (&'static str, &'static str) {
+    (tr("Walk outside VRChat"), tr("The stick you walk with in VRChat also walks you around SteamVR, until you're in a world."))
+}
+
 pub fn drag_words() -> (&'static str, &'static str) {
     (tr("Space drag and turn"), tr("Move your place in the world with your hands"))
 }

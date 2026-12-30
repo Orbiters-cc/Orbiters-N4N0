@@ -64,6 +64,29 @@ pub fn costs(p: Vec3, s: &Someone) -> [f32; N] {
     out
 }
 
+/// The same as the person calibrates: they stand as the avatar does, and where a tracker is decides. What SteamVR's roles say of it is a hint, no more
+/// (two trackers with one role between them, or yesterday's roles, left a foot without its own); and what it stayed behind of is not on them.
+pub fn costs_now(p: Vec3, s: &Someone, said: Option<Role>, alive: &Alive) -> [f32; N] {
+    let mut c = costs(p, s);
+    let hint = said.map(index);
+    for (r, c) in c.iter_mut().enumerate() {
+        *c += match hint {
+            None => 0.0,
+            Some(Some(said)) if said == r => -0.6,
+            Some(Some(_)) => 0.6,
+            // (A camera, a keyboard: still a foot's where one is, and held before a belly it is nobody's.)
+            Some(None) if (2..6).contains(&r) => 1.5,
+            Some(None) => NOBODY,
+        };
+        *c += NOBODY * alive.lies(true, true);
+        // (More than a hand's length from the arm it is on nobody's arm: they stand still for this.)
+        if r >= 6 && *c > 4.0 {
+            *c = f32::INFINITY;
+        }
+    }
+    c
+}
+
 /// The cheapest way to say who is who, every part once: for each tracker its part, and what all of it costs. A tracker on nobody
 /// costs [`NOBODY`].
 pub fn assign(c: &[[f32; N]]) -> (Vec<Option<usize>>, f32) {

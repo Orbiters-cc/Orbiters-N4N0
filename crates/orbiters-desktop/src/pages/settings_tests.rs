@@ -983,7 +983,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 62] = [
+const DEPENDENT: [&str; 63] = [
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -1035,6 +1035,7 @@ const DEPENDENT: [&str; 62] = [
     "vr.walk-driver",
     "vr.avatar-speaks",
     "vr.avatar-face",
+    "privacy.steamvr-microphone",
     "capture.voice-mic",
     "vrchat.priority",
     "vrchat.main-thread",

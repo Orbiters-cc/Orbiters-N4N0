@@ -346,15 +346,9 @@ fn every_nightly_unmet(s: &crate::state::Snapshot) -> Option<&'static str> {
     }
 }
 
-/// The avatar worn before VRChat runs (overlay/worn), on by default (batch 1311).
-pub const AVATAR_IN_VR: &str = mark("Your avatar in SteamVR");
-pub const AVATAR_IN_VR_ABOUT: &str = mark("Wear the avatar you have selected as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile. If its Unity project is on none of your computers, a plain figure stands in for it.");
-/// Its mouth and its face, shown with that one on (batch 1291).
-pub const AVATAR_SPEAKS: &str = mark("Mouth moves as you speak");
-pub const AVATAR_SPEAKS_ABOUT: &str = mark("Your avatar's mouth follows your voice in the mirror. Your microphone is open only while the mirror is. Nothing is recorded or sent.");
-/// The same switch in Privacy, with all that the avatar in SteamVR listens to and looks at.
-pub const MICROPHONE: &str = mark("Your microphone moves your avatar's mouth");
-pub const MICROPHONE_ABOUT: &str = mark("In SteamVR, until VRChat takes over, and only while a mirror shows your avatar. If your microphone stays silent, N4N0 tries your others. The avatar also takes the colour of its light from a few rows of SteamVR's picture. All of it stays in memory: nothing is recorded or sent.");
+// The avatar in SteamVR's own words are said in the headset too (overlay/orbit/panels/avatar_sheet.rs).
+pub use crate::vr_space::{AVATAR_IN_VR, AVATAR_IN_VR_ABOUT, AVATAR_SPEAKS, AVATAR_SPEAKS_ABOUT, MICROPHONE, MICROPHONE_ABOUT};
+/// Its face, shown with that one on (batch 1291).
 pub const AVATAR_FACE: &str = mark("Your face on your avatar");
 pub const AVATAR_FACE_ABOUT: &str = mark("With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.");
 fn needs_avatar_in_vr(s: &crate::state::Snapshot) -> Option<&'static str> {

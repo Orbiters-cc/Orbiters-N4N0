@@ -1,9 +1,9 @@
 //! VR settings' page for what is seen in the headset before VRChat is there (batch 1311): the avatar worn in SteamVR, its mouth, and the launch screen, each
-//! a row with its words and its switch. Their words are the window's own (`crate::pages::settings_registry`, `crate::launching`).
+//! a row with its words and its switch. Their words are the window's own (`crate::vr_space`, `crate::launching`).
 
 use super::space_sheet::{draw_card_title, in_room, pick, LEFT, PAD, RIGHT};
 use super::*;
-use crate::pages::settings_registry as registry;
+use crate::vr_space as said;
 
 /// What the page and the way to it are called.
 pub(super) const TITLE: &str = mark("Avatar & launch screen");
@@ -28,9 +28,9 @@ fn switch(card: Rect) -> Rect {
 fn rows(facts: &Facts) -> Vec<(&'static str, &'static str, bool, SpacePick)> {
     let [avatar, speaks] = facts.space.avatar;
     let launching = facts.space.settings.launching;
-    let mouth = avatar.then(|| (tr(registry::AVATAR_SPEAKS), tr(registry::AVATAR_SPEAKS_ABOUT), speaks, SpacePick::AvatarSpeaks(!speaks)));
+    let mouth = avatar.then(|| (tr(said::AVATAR_SPEAKS), tr(said::AVATAR_SPEAKS_ABOUT), speaks, SpacePick::AvatarSpeaks(!speaks)));
     let (name, _, what) = crate::launching::switch_words();
-    [Some((tr(registry::AVATAR_IN_VR), tr(registry::AVATAR_IN_VR_ABOUT), avatar, SpacePick::Avatar(!avatar))), mouth, Some((name, what, launching, SpacePick::Launching(!launching)))]
+    [Some((tr(said::AVATAR_IN_VR), tr(said::AVATAR_IN_VR_ABOUT), avatar, SpacePick::Avatar(!avatar))), mouth, Some((name, what, launching, SpacePick::Launching(!launching)))]
         .into_iter()
         .flatten()
         .collect()
@@ -38,7 +38,7 @@ fn rows(facts: &Facts) -> Vec<(&'static str, &'static str, bool, SpacePick)> {
 
 pub(super) fn items(facts: &Facts) -> Vec<Item> {
     let mut out: Vec<Item> = rows(facts).into_iter().enumerate().map(|(i, (_, _, on, action))| Item { action: pick(action), rect: switch(row(i)), look: Look::SpaceSwitch(on) }).collect();
-    out.push(Item { action: pick(SpacePick::Page(SpacePage::Cards)), rect: BACK, look: Look::SpaceButton { icon: icons::ARROW_LEFT, label: tr(crate::vr_space::TITLE), main: false } });
+    out.push(Item { action: pick(SpacePick::Page(SpacePage::Cards)), rect: BACK, look: Look::SpaceButton { icon: icons::ARROW_LEFT, label: tr(said::TITLE), main: false } });
     out
 }
 
@@ -54,8 +54,8 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
 pub(super) fn caption(pick: SpacePick) -> Option<(&'static str, &'static str)> {
     Some(match pick {
         SpacePick::Page(SpacePage::Avatar) => (tr(TITLE), tr(WHY)),
-        SpacePick::Avatar(_) => (tr(registry::AVATAR_IN_VR), tr(WHY)),
-        SpacePick::AvatarSpeaks(_) => (tr(registry::AVATAR_SPEAKS), tr(registry::MICROPHONE)),
+        SpacePick::Avatar(_) => (tr(said::AVATAR_IN_VR), tr(WHY)),
+        SpacePick::AvatarSpeaks(_) => (tr(said::AVATAR_SPEAKS), tr(said::MICROPHONE)),
         _ => return None,
     })
 }

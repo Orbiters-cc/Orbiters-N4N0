@@ -13,6 +13,16 @@ pub mod shaking;
 /// The tile, the page and the sheet's name.
 pub const TITLE: &str = orbiters_i18n::mark("VR settings");
 
+/// The avatar worn before VRChat runs (overlay/worn), on by default (batch 1311).
+pub const AVATAR_IN_VR: &str = orbiters_i18n::mark("Your avatar in SteamVR");
+pub const AVATAR_IN_VR_ABOUT: &str = orbiters_i18n::mark("Wear the avatar you have selected as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile. If its Unity project is on none of your computers, a plain figure stands in for it.");
+/// Its mouth, shown with that one on (batch 1291).
+pub const AVATAR_SPEAKS: &str = orbiters_i18n::mark("Mouth moves as you speak");
+pub const AVATAR_SPEAKS_ABOUT: &str = orbiters_i18n::mark("Your avatar's mouth follows your voice in the mirror. Your microphone is open only while the mirror is. Nothing is recorded or sent.");
+/// The same switch in Privacy, with all that the avatar in SteamVR listens to and looks at.
+pub const MICROPHONE: &str = orbiters_i18n::mark("Your microphone moves your avatar's mouth");
+pub const MICROPHONE_ABOUT: &str = orbiters_i18n::mark("In SteamVR, until VRChat takes over, and only while a mirror shows your avatar. If your microphone stays silent, N4N0 tries your others. The avatar also takes the colour of its light from a few rows of SteamVR's picture. All of it stays in memory: nothing is recorded or sent.");
+
 /// Where lining the trackers up with the headset is.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

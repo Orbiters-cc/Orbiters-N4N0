@@ -965,7 +965,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 55] = [
+const DEPENDENT: [&str; 57] = [
     "appearance.new-year-only",
     "appearance.palette",
     "appearance.accent",
@@ -1008,6 +1008,8 @@ const DEPENDENT: [&str; 55] = [
     "vr.camera-grab-reposition",
     "vr.camera-line-up",
     "vr.watch-hand",
+    "vr.avatar-speaks",
+    "vr.avatar-face",
     "vr.walk-strength",
     "vr.walk-driver",
     "capture.voice-mic",
@@ -1086,6 +1088,13 @@ fn under_calls() -> Vec<DepState> {
         // Not open to this account: Calls is on and greyed, nothing to turn on.
         ("not open to the account, Calls on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = true; }, Some("Coming soon: calls aren't open for your account yet")),
         ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
+    ]
+}
+
+fn under_avatar_in_vr() -> Vec<DepState> {
+    vec![
+        ("avatar on", |h| h.snap.settings.avatar_in_vr = true, None),
+        ("avatar off", |h| h.snap.settings.avatar_in_vr = false, Some("Shown when Your avatar in SteamVR is on")),
     ]
 }
 
@@ -1237,6 +1246,8 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("vr.frame-clock", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-line-up", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| { h.snap.settings.floating.watch = false; h.snap.settings.floating.screen.button = false; }, Some("Shown when Orbiters watch is on"))]),
+        ("vr.avatar-speaks", under_avatar_in_vr()),
+        ("vr.avatar-face", under_avatar_in_vr()),
         ("vr.walk-strength", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("vr.walk-driver", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("capture.voice-mic", vec![("voice on", |h| h.snap.settings.performance.record_mic = true, None), ("voice off", |h| h.snap.settings.performance.record_mic = false, Some("Shown when Your voice is on"))]),

@@ -7,6 +7,7 @@ use crate::ctx::{Ctx, Phase};
 use crate::extras::Ready;
 use crate::format::Character;
 use crate::frame::Frame;
+use crate::fx::Fx;
 use crate::gaze::Gaze;
 use crate::mesh::Vertex;
 use crate::physbone::PhysBoneChain;
@@ -299,6 +300,15 @@ impl Player {
         self.shaped = self.rig.apply_with(&mut self.skel, &self.frame, |want| gaze.step(want, dt));
         self.touch.weigh(&self.rig, &mut self.skel, dt);
         self.touch.hang(&mut self.frame, &self.ctx, &self.rig, &self.skel, dt);
+        for x in &mut self.frame.fx {
+            if let Fx::Line(r, on, at) = x
+                && let Some(first) = r.points.first().map(|p| p.0)
+            {
+                let (o, q) = self.rig.part(&self.skel, *on);
+                let (by, n) = (o / self.rig.unit + q * *at - first, r.points.len().max(2) - 1);
+                r.points.iter_mut().enumerate().for_each(|(i, p)| p.0 += by * (1.0 - i as f32 / n as f32));
+            }
+        }
         let shut = gaze.blink();
         if shut > 0.0 {
             let face = &mut self.frame.face;

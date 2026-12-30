@@ -1,12 +1,15 @@
 //! No arm goes through what it holds: from the elbow over the wrist to the knuckles nothing passes the wall of a bag, a hat, a cup.
 //! `CHARACTERS=<file>;<file>` looks at those too, `ONLY=<id>` at one animation.
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use orbiters_character::acts::{ACTS, Act};
 use orbiters_character::format::Character;
+use orbiters_character::fx::Fx;
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::mesh::Model;
 use orbiters_character::player::Player;
+use orbiters_character::props::Solid;
 use orbiters_character::rig::{Part, Rig};
+use orbiters_character::touch::Spot;
 use std::sync::Arc;
 
 /// Seconds an arm may be through something, all told: a hand that lets go or takes hold brushes past.
@@ -118,4 +121,40 @@ fn no_arm_goes_through_what_it_holds() {
         found.extend(all(f, &Character::read(&std::fs::read(f).unwrap()[..]).unwrap()));
     }
     assert!(found.is_empty(), "{} found\n{}", found.len(), found.join("\n"));
+}
+
+/// The line hangs on the end of the rod as that is drawn, bent or not, also while its hand is pulled away.
+#[test]
+fn the_fishing_line_hangs_on_the_tip_of_the_rod() {
+    let act = ACTS.iter().find(|a| a.id == "pond-angler").unwrap();
+    for (name, b) in [("human", Build::HUMAN), ("small", Build::SMALL), ("digitigrade", Build::DIGITIGRADE)] {
+        let mut p = player(&character(b));
+        p.play(act);
+        let (mut seen, mut worst) = (0, (0.0f32, 0.0));
+        for n in 0..((act.intro_len + act.idle_len) * 60.0) as u32 {
+            p.advance(1.0 / 60.0);
+            let at = n as f32 / 60.0;
+            match n {
+                600 => {
+                    let h = p.aim(Spot::HandR);
+                    p.press(h);
+                }
+                601..=660 => p.drag(p.rig.part(&p.skel, Part::Chest).0 + Vec3::new(-0.6, 0.5, 0.3) * p.rig.unit),
+                661 => p.let_go(),
+                _ => {}
+            }
+            let Some(line) = p.frame.fx.iter().find_map(|x| if let Fx::Ribbon(r) | Fx::Line(r, ..) = x { Some(r.points[0].0) } else { None }) else { continue };
+            let (o, q) = p.rig.part(&p.skel, Part::HandR);
+            let tip = p.frame.props.iter().filter(|x| x.on == Some(Part::HandR) && x.solid == Solid::Cylinder)
+                .map(|x| x.pos + Quat::from_rotation_y(x.turn.x.to_radians()) * Quat::from_rotation_x(x.turn.y.to_radians()) * Vec3::Y * x.size.y * 0.5)
+                .max_by(|a, b| a.length().total_cmp(&b.length()))
+                .unwrap();
+            let off = (o + q * tip * p.rig.unit).distance(line * p.rig.unit);
+            seen += 1;
+            if off > worst.0 {
+                worst = (off, at);
+            }
+        }
+        assert!(seen > 1000 && worst.0 < 0.01, "{name}: {:.3} m off at {:.2} s, {seen} pictures with a line", worst.0, worst.1);
+    }
 }

@@ -382,7 +382,7 @@ fn a_stand_in_is_one_clear_body_with_words_to_read() {
         });
         let much: Vec<u8> = whole.map(|i| p.0[4 * i + 3]).collect();
         let (least, most) = (much.iter().min().unwrap(), much.iter().max().unwrap());
-        let usual = much.iter().filter(|a| (180..=188).contains(*a)).count();
+        let usual = much.iter().filter(|a| (149..=157).contains(*a)).count();
         assert!(much.len() > 5000 && *most <= 188 && usual * 100 > much.len() * 97, "{name}: {least} to {most}, {usual} of {}", much.len());
     }
     let mut lights = vec![("studio", Light::default(), rooms()[0].1)];

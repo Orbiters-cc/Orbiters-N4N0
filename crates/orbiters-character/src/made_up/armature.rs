@@ -18,7 +18,7 @@ const OVER: f32 = 0.0022;
 /// Its picture's height by its width.
 pub const SIGN_SHAPE: f32 = 0.74;
 /// How much of what is behind it shows through the body. (The words on it are whole.)
-const CLEAR: f32 = 0.28;
+const CLEAR: f32 = 0.40;
 
 pub fn is(c: &Character) -> bool {
     c.avatar_id == ID

@@ -10,6 +10,7 @@ crates/orbiters-desktop/src/idle_service.rs
 crates/orbiters-desktop/src/controller/publish_cost.rs
 crates/orbiters-desktop/src/controller/picture_repair.rs
 crates/orbiters-desktop/src/link_smoke.rs
+crates/orbiters-desktop/src/headset_run.rs
 crates/orbiters-desktop/src/link_between.rs
 # The link between a member's own devices (sync 1130 L): its error texts go to logs; a page that tells a person about a
 # transfer or a device words each case itself in the catalog.

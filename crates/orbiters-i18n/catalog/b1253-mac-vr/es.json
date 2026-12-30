@@ -110,5 +110,14 @@
   "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR visor Quest Mac imagen calidad resolución fluida equilibrada nítida",
   "Looking for a newer engine…": "Buscando un motor más nuevo…",
   "New engine ready: {version}": "Motor nuevo listo: {version}",
-  "Engine {version} ready": "Motor {version} listo"
+  "Engine {version} ready": "Motor {version} listo",
+  "Home in the headset without VRChat": "Inicio en el visor sin VRChat",
+  "Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets.": "Abre Orbiters VR en tu visor mientras N4N0 está en marcha: ahí está Inicio, y Jugar en VR inicia VRChat desde él. Mientras esté activado, este Mac mantiene abierto un puerto de red (UDP 9950) para los visores vinculados.",
+  "VR headset Quest Mac Home menu start network port": "VR visor Quest Mac Inicio menú iniciar puerto de red",
+  "Opened on your Mac's screen": "Abierto en la pantalla de tu Mac",
+  "Orbiters in your headset": "Orbiters en tu visor",
+  "While you play in VR: the tiles around VRChat's menus, the watch on your wrist, notices, and Home on the left controller's menu button.": "Mientras juegas en RV: las fichas alrededor de los menús de VRChat, el reloj de tu muñeca, los avisos e Inicio con el botón de menú del mando izquierdo.",
+  "N4N0's own menu, opened by the watch on your wrist, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "El menú propio de N4N0, que se abre con el reloj de tu muñeca, se muestra en la pantalla de N4N0 de tu avatar si la tiene, y flota frente a ti si no.",
+  "N4N0's own menu, opened by the watch on your wrist, floats before you, even with an avatar that has N4N0's screen.": "El menú propio de N4N0, que se abre con el reloj de tu muñeca, flota frente a ti, incluso con un avatar que tenga la pantalla de N4N0.",
+  "Opens in your headset, in front of you": "Se abre en tu visor, frente a ti"
 }

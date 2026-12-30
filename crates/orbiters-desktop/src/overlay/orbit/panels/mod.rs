@@ -1001,6 +1001,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         // On: lit, and it says how to turn it off (batch 1203: a friend could not tell it was on, nor how to stop it).
         Action::FastWalk if facts.fast_walk => tr("On: press to turn it off"),
         Action::FastWalk => tr("Walk faster than VRChat lets you."),
+        Action::Page(Target::Tracking) if facts.mac_headset => tr("Around the wheel, the Quick Menu, or on your wrist"),
         Action::Page(Target::Tracking) => tr("Steadier tracking, your space"),
         Action::Page(Target::Call) if facts.calls_soon => tr(orbiters_n4n0_core::menu::CALLS_SOON),
         Action::Page(Target::Call) => tr("Talk with a friend, anywhere"),

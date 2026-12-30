@@ -271,6 +271,8 @@ pub(super) use machine::real_machine;
 pub use pages::read_signed_in;
 
 use errand::*;
+#[cfg(unix)]
+pub(super) use machine::code_word;
 use machine::*;
 
 /// What the launcher keeps besides the published state.

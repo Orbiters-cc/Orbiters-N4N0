@@ -436,6 +436,9 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     // overlay, sound devices or start choice for it (steamvr_start::sandbox_runs).
                     let steamvr_pid = steamvr_pid.filter(|_| !crate::steamvr_start::sandbox_runs() || crate::steamvr_start::sandbox_test_app());
                     let steamvr = steamvr_pid.is_some();
+                    // A Mac has no SteamVR: the headset is in use while N4N0's overlay belongs in it.
+                    #[cfg(target_os = "macos")]
+                    let steamvr = steamvr || ctl.view().launcher.vr.wants_overlay(&ctl.view().launcher.game, true);
                     let was = running;
                     // A VRChat on the network counts as running, for N4N0 and the interface; `remote` says it costs
                     // this computer nothing.

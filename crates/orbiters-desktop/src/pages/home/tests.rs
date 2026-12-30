@@ -1533,6 +1533,46 @@ fn play_in_vr_starts_at_once_when_the_headset_is_ready() {
     assert_eq!(starts(&h), 1);
 }
 
+/// Home in the headset is not drawn from the moment the game has the headset, and the window's not on another page: a start seen from there no more is over with the press, and
+/// after the game nothing claims that VRChat did not start. One that failed meanwhile still brings the guide with its reason.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_press_of_play_in_vr_ends_with_the_page_that_is_left() {
+    use orbiters_core::launcher::Game;
+    use orbiters_core::mac_vr::{Link, Paired, VrStatus, VrStop};
+    orbiters_ui::widgets::watch_controls();
+    let guide = "Start VRChat in the headset";
+    for fails in [false, true] {
+        let mut h = where_signed_in(Vec::new());
+        (h.snap.settings.launch.mac_vr, h.snap.settings.launch.mac_vr_link, h.snap.launcher.vr.offered) = (true, Some(Link::Wifi), true);
+        let mut data = (*h.state.launcher_mut().data_for_tests()).clone();
+        data.invites.clear();
+        let mut status = VrStatus::default();
+        status.pack.installed = true;
+        status.wifi.paired.push(Paired { id: "a".into(), name: "Quest Pro".into() });
+        (data.vr.offered, data.vr.knows_wifi, data.vr.status, data.vr.run_link, data.game, data.vr.invitation_known) = (true, true, Some(status), Link::Wifi, Game::NotRunning, true);
+        h.state.launcher_mut().set_data(Arc::new(data.clone()));
+        h.settle();
+        click(&mut h, "Play in VR");
+        h.settle();
+        assert!(h.texts().contains("Starting VRChat…"), "{}", h.texts());
+        let ctl = h.ctl.clone();
+        h.state.left(&ctl);
+        if fails {
+            (data.vr.refused, data.vr.stopped) = (1, Some(VrStop { code: "vr_no_connection".into(), why: "Not in time.".into(), wait: None }));
+        }
+        // (The reason is said with what the headset lacks, once that is looked at again.)
+        for _ in 0..2 {
+            data.vr.looks += 1;
+            h.state.launcher_mut().set_data(Arc::new(data.clone()));
+            h.settle();
+        }
+        let texts = h.texts();
+        assert!(!texts.contains("Starting VRChat…"), "{texts}");
+        assert_eq!((texts.contains("Not in time."), texts.contains(guide)), (fails, fails), "{texts}");
+    }
+}
+
 /// A Mac: the profile choice of Windows' Home under its one Play button, for one VRChat at a time. Play starts the profile
 /// chosen; while one runs or starts, no other does, and nothing is sent.
 #[cfg(target_os = "macos")]

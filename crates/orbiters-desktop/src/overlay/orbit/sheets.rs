@@ -454,7 +454,8 @@ impl Panels {
             self.mic_meters.get_or_insert_with(crate::audio_devices::Meters::start);
             return;
         } else if target == Target::Tracking {
-            self.space_page = Default::default();
+            // (Of the VR settings only where N4N0 shows does something in a Mac's headset.)
+            self.space_page = if self.mac_headset { panels::SpacePage::Shows } else { Default::default() };
             self.open_sheet(Sheet::Tracking, title, snap);
         } else {
             self.open_sheet(Sheet::Menu, title, snap);

@@ -785,7 +785,7 @@ impl View {
             None
         };
         let Some(luid) = found else {
-            self.error = Some(tr("SteamVR did not say which graphics card the headset uses.").into());
+            self.error = Some(if cfg!(target_os = "macos") { tr("3D captures do not show in the headset on a Mac yet.") } else { tr("SteamVR did not say which graphics card the headset uses.") }.into());
             return;
         };
         #[cfg(windows)]

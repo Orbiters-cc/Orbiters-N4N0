@@ -525,6 +525,8 @@ pub struct Panels {
     sharp: f32,
     /// On a Mac's screen ([`Panels::on_a_mac`]).
     mac: bool,
+    /// In a Mac's headset ([`Panels::in_a_macs_headset`]).
+    mac_headset: bool,
     /// World search is the platform's in VR (where its 3D view lives), here on the desktop.
     worlds_here: bool,
     /// In a headset: the menu stands before the person by itself ([`standalone`]), for the service to know that it is up.
@@ -890,6 +892,7 @@ impl Panels {
             facts: Facts::default(),
             sharp,
             mac: false,
+            mac_headset: false,
             worlds_here,
             stands_alone: false,
             hidden: false,
@@ -972,6 +975,12 @@ impl Panels {
     pub fn in_windows(mut self) -> Self {
         self.tab_cut = true;
         self
+    }
+
+    /// These parts are in a Mac's headset: what needs SteamVR's play space or the eyes' picture is not there.
+    pub fn in_a_macs_headset(&mut self) {
+        self.mac_headset = true;
+        self.facts.mac_headset = true;
     }
 
     /// These parts are on a Mac's screen: nothing of a headset is offered, and a 3D picture only where its engine gives VRChat's stream camera (`LauncherState::camera`).

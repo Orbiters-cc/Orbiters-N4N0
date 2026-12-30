@@ -505,17 +505,16 @@ impl Source {
             let Some(_one) = ONE.try_locked() else { return };
             let lights = super::light::Lights(&disk);
             lights.keep_only(&listed);
-            lights.catch_up(&listed, &|| false);
+            lights.catch_up(&listed, &|| super::light::SHOWING.load(std::sync::atomic::Ordering::Relaxed) > 0);
         }).or_log("a thread could not be started");
     }
 
-    /// Whether pictures kept on this computer have no light copy yet, though there is room for more: the list says which may have one.
-    pub fn light_copies_due(&self) -> bool {
+    /// Whether there is something about the light copies the list has to say: which of those made everyone may still see, and which of the
+    /// pictures kept from before may have one.
+    pub fn light_copies_wait(&self) -> bool {
         let Some(disk) = &self.disk else { return false };
         let names = disk.names();
-        let count = |part: &str| names.iter().filter(|n| n.ends_with(part)).count();
-        let lights = count("-light");
-        lights < super::light::KEPT && names.iter().filter_map(|n| n.strip_suffix("-pc")).any(|n| !names.contains(&format!("{n}-light")))
+        names.iter().any(|n| n.ends_with("-light") || n.ends_with("-pc"))
     }
 
     fn forget(&self, name: &str) {

@@ -4895,6 +4895,11 @@ fn a_start_easy_anti_cheat_stopped_is_over_and_made_once_more_when_it_can_be() {
     let seen = held().unwrap();
     assert_eq!(seen.why.as_ref().map(|w| (w.kind, w.code)), Some((Kind::Unloading, Some(30005))));
     assert!(seen.starts_at.is_some(), "it starts again by itself");
+    // What the launching show goes by: that start, and why it is over.
+    let last = || c.view().launcher.last_start.clone().unwrap();
+    assert!(soon(|| last().failed.is_some_and(|why| !why.is_empty())), "{:?}", last());
+    let first = last().at_ms;
+    assert_eq!(last().mode, LaunchMode::Desktop);
     assert!(!matches!(c.view().launcher.game, Game::Starting(_)), "not starting any more: {:?}", c.view().launcher.game);
     assert!(!c.launcher_claimed(0));
     assert_eq!(machine.started.lock().unwrap().len(), 1, "nothing while the driver is there");
@@ -4910,6 +4915,7 @@ fn a_start_easy_anti_cheat_stopped_is_over_and_made_once_more_when_it_can_be() {
     c.launcher_do(Action::StartAgain);
     assert_eq!(machine.started.lock().unwrap().len(), 3);
     assert_eq!(held(), None);
+    assert!(last().failed.is_none() && last().at_ms > first, "a start of its own: {:?}", last());
 }
 
 /// Before a start: the driver a VRChat just left is waited for, and Cancel ends the wait. Another game's driver is not waited for.

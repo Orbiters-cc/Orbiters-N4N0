@@ -135,6 +135,7 @@ mod b1233_tools;
 pub(crate) mod b1233_groups_3d;
 pub(crate) mod b1260_graph;
 mod b1299_morph;
+mod b1308_launching;
 mod b1233_rows;
 mod b1234_rows;
 mod b1292_small;
@@ -448,6 +449,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return orbit::b1213_social_media_shots(&out);
     }
     // Batch 1218: the VRChat link question over the game, headset and desktop overlay, every language.
+    if only.as_deref() == Some("b1308-cards") {
+        return b1308_launching::cards(&out);
+    }
     if only.as_deref() == Some("vrchat-link") {
         return b1218_link::shots(&out);
     }
@@ -3868,6 +3872,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if let (Some("b1237-morphs"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         let list = scenarios.iter().find(|s| s.name == "b1237-automation-list").context("the list's scene")?.snapshot.clone();
         return b1237_automation::morphs(gpu, &out, &settings, scale, vec2(width, height), list);
+    }
+    if only.as_deref() == Some("b1308-launching") {
+        return b1308_launching::window(&mut capture_3d_window::offscreen()?, &out, &settings, scale, vec2(width, height), &scenarios);
     }
     if let (Some("b1239-live"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         return b1239_play::live(gpu, &out, &settings, scale, vec2(width, height), &scenarios);

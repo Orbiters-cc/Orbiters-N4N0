@@ -26,6 +26,8 @@ pub const KEPT: usize = 12;
 /// The sky maps' width.
 pub const SKY: usize = 512;
 const PART: &str = "light";
+/// Shows that run now: no copy is made beside one, as VRChat is starting.
+pub static SHOWING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const MAGIC: &[u8; 8] = b"N4LIGHT1";
 
 /// A light copy.
@@ -62,11 +64,9 @@ pub fn cut(tree: &Tree, eye: [f32; 3], most: usize) -> Gaussians {
         }
         angle = coarse;
     }
-    let mut at = 0;
-    tree.select(|_| {
-        at += 1;
-        picked(at - 1, angle)
-    })
+    // (Asked box by box, in their order.)
+    let at = std::cell::Cell::new(0);
+    tree.select(|_| picked(at.replace(at.get() + 1), angle))
 }
 
 /// `sky` [`SKY`] across: each texel the mean of what it covers.

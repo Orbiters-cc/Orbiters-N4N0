@@ -76,21 +76,15 @@ impl LaunchingWindow {
     pub fn show(&mut self, ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &Snapshot, gpu: Option<&Handles>, rect: Rect, home: bool) {
         let now = Instant::now();
         let there = self.vrchat_is_there(snap, now);
-        let facts = |shows: bool| Facts {
-            start: snap.launcher.last_start.as_ref(),
-            press: launching::last_press(),
-            game: &snap.launcher.game,
-            shows,
-            quitting: snap.quit_all.state.under_way(),
-            now,
-            now_ms: crate::controller::unix_ms(),
-        };
         // (The headset has a start in VR as soon as the overlay is in it; it says there what comes of it.)
-        let desktop = self.desktop.step(&facts(there));
-        let vr = self.vr.step(&facts(there || snap.steamvr.overlay));
+        let desktop = self.desktop.step(&Facts::of(snap, there, now));
+        let vr = self.vr.step(&Facts::of(snap, there || snap.steamvr.overlay, now));
         let (frame, in_vr) = if desktop.ground > 0.0 || desktop.says.is_some() { (desktop, false) } else { (vr, true) };
         if !home || frame.ground <= 0.0 && frame.says.is_none() {
-            self.stage = None;
+            // (Back on Home while it still starts, the pictures come again.)
+            if self.stage.take().is_some() && !home {
+                self.pictured = None;
+            }
             return;
         }
         let still = snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
@@ -105,7 +99,8 @@ impl LaunchingWindow {
         let card = frame.says.clone().map(|says| Card { id: frame.id, says, world: self.stage.as_ref().and_then(|s| s.world()).map(str::to_owned) });
         let pressed = self.draw(ctx, rect, frame.ground, card.as_ref(), still);
         if let Some(part) = pressed {
-            if in_vr { &mut self.vr } else { &mut self.desktop }.hide(now);
+            let show = if in_vr { &mut self.vr } else { &mut self.desktop };
+            show.hide(now);
             if part == Part::Again {
                 ctl.launcher(Action::StartAgain);
             }
@@ -293,7 +288,10 @@ impl Stage {
 
     fn whole(&mut self, now: Instant) -> Step {
         self.any = true;
-        self.queue.get_next();
+        // (With reduced motion, one night does not fade to dark for another.)
+        if !(self.calm && self.queue.only_nights()) {
+            self.queue.get_next();
+        }
         Step::Stays(now)
     }
 }

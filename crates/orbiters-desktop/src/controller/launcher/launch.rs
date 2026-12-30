@@ -864,7 +864,7 @@ impl Controller {
     /// Says at once that VRChat is being started, before it is: the start itself takes a second or more, and what the person sees
     /// after their press waits for this. Safe under the start lock: nothing that follows the state takes it.
     pub(super) fn launcher_start_begins(&self, mode: LaunchMode, profile: u32) {
-        let at_ms = crate::controller::unix_ms();
+        let at_ms = crate::controller::unix_ms() as i64;
         self.publish_machine(|m| m.last_start = Some(orbiters_core::launcher::LastStart { at_ms, mode, profile, failed: None }));
     }
 
@@ -1391,6 +1391,10 @@ impl Controller {
         if !given {
             return nobodys();
         }
+        // (Where the person starts it by hand in another app, that app is what they look at.)
+        if direct {
+            self.launcher_start_begins(mode, profile);
+        }
         // A destination is of the account it was asked on: a start of it again is too.
         match machine.start_for(&args, &errand, ready) {
             Ok(()) => {
@@ -1414,7 +1418,12 @@ impl Controller {
                 self.publish_machine(|m| if direct { starting_on(m, profile, mode) } else { m.game = Game::Starting(LaunchMode::Desktop) });
                 Notice::Sent { to: destination.map(|p| p.world_id).unwrap_or_default(), action: SentKind::Launch }
             }
-            Err(words) => Notice::Error(tr!("VRChat could not be started: {reason}", reason = words)),
+            Err(words) => {
+                if direct {
+                    self.launcher_start_fails(&words);
+                }
+                Notice::Error(tr!("VRChat could not be started: {reason}", reason = words))
+            }
         }
     }
 

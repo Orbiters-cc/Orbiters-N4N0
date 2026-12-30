@@ -18,6 +18,7 @@ use orbiters_openvr as vr;
 use orbiters_reconstruct::gaussians::Gaussians;
 use orbiters_reconstruct::sky::SkyMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,12 +29,12 @@ const STAYS: Duration = Duration::from_millis(5000);
 /// And the first night, before the first picture grows out of it.
 const NIGHT_STAYS: Duration = Duration::from_millis(250);
 
-/// The pictures kept on this computer before they had light copies get theirs, on a thread of its own: the list is read for it, once, as
-/// it alone says which of them everyone may see. With none due nothing is read.
+/// The light copies follow the list, on a thread of its own: it alone says which pictures everyone may see, so it is read once where there are
+/// copies (one whose picture is no longer for everyone goes) or pictures kept from before there were any. With neither, nothing is read.
 pub fn light_copies_from_before() {
     std::thread::Builder::new().name("3d-worlds-lights-due".into()).spawn(|| {
         let source = super::catalog::Source::current();
-        if source.light_copies_due() {
+        if source.light_copies_wait() {
             source.listing().or_log("the list for the light copies was not read");
         }
     }).or_log("a thread could not be started");
@@ -129,6 +130,7 @@ impl Queue {
     }
 
     fn of(calm: bool, disk: Arc<Disk>) -> Self {
+        light::SHOWING.fetch_add(1, Ordering::Relaxed);
         let names = Lights(&disk).names();
         let mut queue = Self { order: Order { names, at: 0 }, now: Arc::new(night(1)), coming: None, ready: None, calm, disk, nights: 1 };
         queue.get_next();
@@ -178,6 +180,11 @@ impl Queue {
         Some(ready.both)
     }
 
+    /// Nothing but nights are left to show.
+    pub fn only_nights(&self) -> bool {
+        self.order.names.is_empty() && self.now.world.is_empty()
+    }
+
     /// Whether the next one is ready.
     pub fn is_ready(&self) -> bool {
         self.ready.is_some()
@@ -191,6 +198,12 @@ impl Queue {
     /// Nothing more is got ready.
     pub fn stop(&mut self) {
         (self.coming, self.ready) = (None, None);
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        light::SHOWING.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -303,7 +316,10 @@ impl Show {
         self.shown += 1;
         self.first.get_or_insert(now.saturating_duration_since(self.began));
         self.stage = Stage::Stays { since: None, long: STAYS };
-        self.queue.get_next();
+        // (With reduced motion, one night does not fade to dark for another.)
+        if !(self.calm && self.queue.only_nights()) {
+            self.queue.get_next();
+        }
     }
 
     pub fn publish(&mut self, overlay: &vr::Overlay) {

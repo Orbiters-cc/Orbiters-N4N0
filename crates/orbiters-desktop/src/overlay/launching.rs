@@ -11,7 +11,7 @@
 use super::worlds::show::Show as Pictures;
 use super::{Presenter, KEY};
 use crate::launching::{self, Card, Facts, Part, Show};
-use orbiters_core::launcher::LaunchMode;
+use orbiters_core::launcher::{Game, LaunchMode};
 use orbiters_openvr::{self as vr, Matrix34};
 use std::time::Instant;
 
@@ -129,19 +129,13 @@ impl LaunchingHost {
     /// One turn. `shows`: VRChat has SteamVR's scene and shows its own picture in it. `taken`: a 3D picture somebody opened is up: it stays,
     /// and the show has none of its own.
     pub(super) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, snap: &crate::state::Snapshot, shows: bool, taken: bool, now: Instant) {
-        if !self.looked && now.saturating_duration_since(self.since) >= LOOKS_AFTER && self.show.idle(now) {
+        // (Never beside VRChat: it is minutes of a processor's core.)
+        let alone = !snap.vrchat.running && !matches!(snap.launcher.game, Game::Starting(_) | Game::Running(_));
+        if !self.looked && alone && now.saturating_duration_since(self.since) >= LOOKS_AFTER && self.show.idle(now) {
             self.looked = true;
             super::worlds::show::light_copies_from_before();
         }
-        let frame = self.show.step(&Facts {
-            start: snap.launcher.last_start.as_ref(),
-            press: launching::last_press(),
-            game: &snap.launcher.game,
-            shows,
-            quitting: snap.quit_all.state.under_way(),
-            now,
-            now_ms: crate::controller::unix_ms(),
-        });
+        let frame = self.show.step(&Facts::of(snap, shows, now));
         self.card = frame.says.map(|says| Card { id: frame.id, says, world: self.pictures.as_ref().and_then(|p| p.world()).map(str::to_owned) });
         if let Some(pictures) = self.pictures.as_mut() {
             if !frame.pictures || taken {
@@ -162,7 +156,7 @@ impl LaunchingHost {
         }
         if frame.pictures && self.timed.is_none_or(|(id, _)| id != frame.id) {
             self.timed = Some((frame.id, now));
-            log_info!("launching show: begins {ms} ms after the press", ms = crate::controller::unix_ms() - frame.id as i64); // i18n: not shown (the log)
+            log_info!("launching show: begins {ms} ms after the press", ms = crate::controller::unix_ms().saturating_sub(frame.id)); // i18n: not shown (the log)
         }
         if self.made.is_none() {
             if self.refused == Some(frame.id) {
@@ -178,8 +172,8 @@ impl LaunchingHost {
             }
         }
         let Some(made) = self.made.as_mut() else { return };
-        // (At once at the first look: never a turn with nothing to see.)
-        let alpha = frame.ground.max(if made.alpha == 0.0 && frame.pictures { 0.12 } else { 0.0 });
+        // (At once at the first look: never a turn with nothing to see. And only darker from there until it goes.)
+        let alpha = if frame.pictures { frame.ground.max(made.alpha).max(0.12) } else { frame.ground };
         if (alpha - made.alpha).abs() > 0.004 || (alpha == 1.0) != (made.alpha == 1.0) {
             for handle in [Some(made.veil), made.glow].into_iter().flatten() {
                 let _ = overlay.set_alpha(handle, alpha);

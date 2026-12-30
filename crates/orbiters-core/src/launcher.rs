@@ -1220,6 +1220,7 @@ pub fn sample() -> LauncherState {
         camera: false,
         home_features: None,
         vr: Default::default(),
+        last_start: None,
         log_trouble: None,
         mine: Some(MyProfile {
             loaded: true,

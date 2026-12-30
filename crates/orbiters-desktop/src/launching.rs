@@ -10,7 +10,7 @@
 //! - when the start was given up, everything is being closed, or after [`HARD`]: nobody is kept in it by a state that never ends.
 
 use egui::{pos2, vec2, Align2, Painter, Pos2, Rect, Vec2};
-use orbiters_core::launcher::{Game, LastStart, LaunchMode};
+use orbiters_core::launcher::{Game, LauncherState, LaunchMode, Notice, StartHeld};
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, widgets};
@@ -28,7 +28,10 @@ pub const COMES: Duration = Duration::from_millis(220);
 pub const GOES: Duration = Duration::from_millis(600);
 /// VRChat's picture has to stay this long: its first frames come with gaps.
 const STEADY: Duration = Duration::from_millis(400);
-/// A press the service said nothing of within this was no start (it said why in its own place).
+/// The service's word of a start that ended may follow what is seen of the game by this much: until then no reason of our own is said, and one
+/// that was given up says none.
+const REASON_WAITS: Duration = Duration::from_secs(2);
+/// A press the service said nothing of within this was no start.
 const PRESS_WAITS: Duration = Duration::from_secs(5);
 /// A start older than this when it is first seen is not this moment's (the overlay came up beside a VRChat that waits).
 const FRESH_MS: i64 = 90_000;
@@ -41,6 +44,10 @@ const SAID_FOR: Duration = Duration::from_secs(30);
 static PRESSED: AtomicI64 = AtomicI64::new(0);
 static PRESSED_MODE: AtomicU8 = AtomicU8::new(0);
 
+fn now_ms() -> i64 {
+    crate::controller::unix_ms() as i64
+}
+
 /// Play was pressed here: what is seen of it does not wait for the service.
 pub fn pressed(action: &orbiters_core::launcher::Action) {
     use orbiters_core::launcher::Action;
@@ -49,7 +56,7 @@ pub fn pressed(action: &orbiters_core::launcher::Action) {
         _ => return,
     };
     PRESSED_MODE.store(u8::from(mode == LaunchMode::Vr), Ordering::Relaxed);
-    PRESSED.store(crate::controller::unix_ms(), Ordering::Release);
+    PRESSED.store(now_ms(), Ordering::Release);
 }
 
 /// The last press made here.
@@ -61,15 +68,42 @@ pub fn last_press() -> Option<(i64, LaunchMode)> {
 /// What a look goes by.
 #[derive(Clone, Debug)]
 pub struct Facts<'a> {
-    pub start: Option<&'a LastStart>,
+    /// What the service says: the start it made last, the game, and why a press starts nothing.
+    pub launcher: &'a LauncherState,
     pub press: Option<(i64, LaunchMode)>,
-    pub game: &'a Game,
     /// VRChat shows its own picture where this one is.
     pub shows: bool,
     /// Everything is being closed.
     pub quitting: bool,
     pub now: Instant,
     pub now_ms: i64,
+}
+
+impl<'a> Facts<'a> {
+    /// As it is now. `shows`: VRChat shows its own picture where this one is.
+    pub fn of(snap: &'a crate::state::Snapshot, shows: bool, now: Instant) -> Self {
+        Self { launcher: &snap.launcher, press: last_press(), shows, quitting: snap.quit_all.state.under_way(), now, now_ms: now_ms() }
+    }
+}
+
+/// What the service says to a press that starts nothing, or not yet: why not, a wait (Easy Anti-Cheat's), or something to be set up first.
+/// Each has its own place on the page, which the show must not cover.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Instead {
+    why: Option<Notice>,
+    held: Option<StartHeld>,
+    setup: bool,
+}
+
+impl Instead {
+    fn of(l: &LauncherState) -> Self {
+        Self { why: l.notice.clone().filter(|n| matches!(n, Notice::Error(_))), held: l.start_held.clone(), setup: l.engine_setup.is_some() }
+    }
+
+    /// Whether `self` says something `before` did not.
+    fn since(&self, before: &Self) -> bool {
+        self.why.is_some() && self.why != before.why || self.held.is_some() && self.held != before.held || self.setup && !before.setup
+    }
 }
 
 /// What is said while it is up.
@@ -105,6 +139,8 @@ pub struct Show {
     phase: Phase,
     /// The press or the start it is of: what says "this one was already seen".
     of: i64,
+    /// The last press looked at.
+    press: i64,
     /// What its card goes by: it stays where it came when the service's word follows the press.
     card: i64,
     began: Option<Instant>,
@@ -113,6 +149,12 @@ pub struct Show {
     /// VRChat itself was seen running for it.
     ran: bool,
     started: bool,
+    /// It is gone without having shown its picture: since when.
+    gone: Option<Instant>,
+    /// What stood on the page when it was pressed.
+    before: Instead,
+    /// Hidden before the service said the start: its word of it brings nothing back.
+    put_by: bool,
     shows_since: Option<Instant>,
     says: Option<Says>,
     ground: (f32, f32, Option<Instant>),
@@ -121,7 +163,7 @@ pub struct Show {
 impl Show {
     /// The show of one place: a headset's ([`LaunchMode::Vr`]) or the window's.
     pub fn new(place: LaunchMode) -> Self {
-        Self { place, phase: Phase::Off, of: 0, card: 0, began: None, known: false, ran: false, started: false, shows_since: None, says: None, ground: (0.0, 0.0, None) }
+        Self { place, phase: Phase::Off, of: 0, press: 0, card: 0, began: None, known: false, ran: false, started: false, gone: None, before: Instead::default(), put_by: false, shows_since: None, says: None, ground: (0.0, 0.0, None) }
     }
 
     fn ground_at(&self, now: Instant) -> f32 {
@@ -137,8 +179,9 @@ impl Show {
         }
     }
 
-    fn begin(&mut self, of: i64, known: bool, now: Instant) {
-        *self = Self { phase: Phase::On, of, card: of, began: Some(now), known, says: Some(Says::Starting), ground: self.ground, ..Self::new(self.place) };
+    fn begin(&mut self, of: i64, known: bool, f: &Facts) {
+        let now = f.now;
+        *self = Self { phase: Phase::On, of, press: self.press, card: of, began: Some(now), known, before: Instead::of(f.launcher), says: Some(Says::Starting), ground: self.ground, ..Self::new(self.place) };
         self.ground_to(1.0, now);
     }
 
@@ -157,28 +200,27 @@ impl Show {
     /// One look.
     pub fn step(&mut self, f: &Facts) -> Frame {
         let now = f.now;
-        let idle = !matches!(f.game, Game::Running(_));
+        let idle = !matches!(f.launcher.game, Game::Running(_));
         // A start of the service's, never seen here; the press made here a moment ago is the same one.
-        if let Some(start) = f.start.filter(|s| s.mode == self.place && s.at_ms > self.of && f.now_ms - s.at_ms < FRESH_MS && (s.failed.is_none() || self.phase == Phase::On && !self.known)) {
+        if let Some(start) = f.launcher.last_start.as_ref().filter(|s| s.mode == self.place && s.at_ms > self.of && f.now_ms - s.at_ms < FRESH_MS && (s.failed.is_none() || self.phase == Phase::On && !self.known)) {
             if self.phase == Phase::On && !self.known {
                 (self.of, self.known) = (start.at_ms, true);
-            } else if !f.shows {
-                self.begin(start.at_ms, true, now);
+            } else if f.shows || self.put_by && start.at_ms - self.of < PRESS_WAITS.as_millis() as i64 {
+                (self.of, self.put_by) = (start.at_ms, false);
             } else {
-                self.of = start.at_ms;
+                self.begin(start.at_ms, true, f);
             }
-        } else if let Some((at, _)) = f.press.filter(|(at, mode)| *mode == self.place && *at > self.of && f.now_ms - at < 2_000) {
-            // (While VRChat runs a press goes into that game.)
+        } else if let Some((at, _)) = f.press.filter(|(at, mode)| *mode == self.place && *at > self.of.max(self.press) && f.now_ms - at < 2_000) {
+            self.press = at;
+            // (While VRChat runs a press goes into that game, and one more while it starts changes nothing.)
             if idle && !f.shows && self.phase != Phase::On {
-                self.begin(at, false, now);
-            } else {
-                self.of = at;
+                self.begin(at, false, f);
             }
         }
         match self.phase {
             Phase::Off => {}
             Phase::Failed { until } => {
-                if now >= until || f.quitting || f.shows || matches!(f.game, Game::Running(_)) {
+                if now >= until || f.quitting || f.shows || !idle {
                     self.leave(now);
                 }
             }
@@ -192,27 +234,31 @@ impl Show {
         let now = f.now;
         let age = self.began.map_or(Duration::ZERO, |b| now.saturating_duration_since(b));
         self.shows_since = f.shows.then(|| self.shows_since.unwrap_or(now));
-        if self.shows_since.is_some_and(|s| now.saturating_duration_since(s) >= STEADY) || f.quitting || age >= HARD || (!self.known && age >= PRESS_WAITS) {
+        if self.shows_since.is_some_and(|s| now.saturating_duration_since(s) >= STEADY) || f.quitting || age >= HARD || !self.known && (age >= PRESS_WAITS || Instead::of(f.launcher).since(&self.before)) {
             return self.leave(now);
         }
-        let failed = f.start.filter(|s| self.known && s.at_ms == self.of).and_then(|s| s.failed.clone());
+        let failed = f.launcher.last_start.as_ref().filter(|s| self.known && s.at_ms == self.of).and_then(|s| s.failed.clone());
         if let Some(why) = failed {
             return if why.is_empty() { self.leave(now) } else { self.fail(why, now) };
         }
-        match f.game {
+        match f.launcher.game {
             Game::Running(_) => {
-                self.ran = true;
+                (self.ran, self.gone) = (true, None);
                 self.says = Some(Says::Loading);
             }
-            Game::Starting(_) => self.started = true,
-            _ if self.ran => self.fail(tr(CLOSED_EARLY).to_string(), now),
-            _ if self.started => self.fail(tr(NEVER_CAME).to_string(), now),
+            Game::Starting(_) => (self.started, self.gone) = (true, None),
+            _ if self.ran || self.started => {
+                if now.saturating_duration_since(*self.gone.get_or_insert(now)) >= REASON_WAITS {
+                    self.fail(tr(if self.ran { CLOSED_EARLY } else { NEVER_CAME }).to_string(), now);
+                }
+            }
             _ => {}
         }
     }
 
     /// Hidden by the person, or the failure read: not shown again for this start.
     pub fn hide(&mut self, now: Instant) {
+        self.put_by = self.phase == Phase::On && !self.known;
         self.leave(now);
     }
 
@@ -337,15 +383,15 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Card, hover: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_core::launcher::LastStart;
 
     const T0: i64 = 1_800_000_000_000;
 
     struct World {
         t: Instant,
         ms: i64,
-        start: Option<LastStart>,
+        launcher: LauncherState,
         press: Option<(i64, LaunchMode)>,
-        game: Game,
         shows: bool,
         quitting: bool,
         show: Show,
@@ -353,17 +399,21 @@ mod tests {
 
     impl World {
         fn new() -> Self {
-            Self { t: Instant::now(), ms: T0, start: None, press: None, game: Game::NotRunning, shows: false, quitting: false, show: Show::new(LaunchMode::Vr) }
+            Self { t: Instant::now(), ms: T0, launcher: LauncherState::default(), press: None, shows: false, quitting: false, show: Show::new(LaunchMode::Vr) }
         }
 
         fn look(&mut self, after_ms: u64) -> Frame {
             self.t += Duration::from_millis(after_ms);
             self.ms += after_ms as i64;
-            self.show.step(&Facts { start: self.start.as_ref(), press: self.press, game: &self.game, shows: self.shows, quitting: self.quitting, now: self.t, now_ms: self.ms })
+            self.show.step(&Facts { launcher: &self.launcher, press: self.press, shows: self.shows, quitting: self.quitting, now: self.t, now_ms: self.ms })
         }
 
         fn asked(&mut self, mode: LaunchMode) {
-            self.start = Some(LastStart { at_ms: self.ms, mode, profile: 0, failed: None });
+            self.launcher.last_start = Some(LastStart { at_ms: self.ms, mode, profile: 0, failed: None });
+        }
+
+        fn fails(&mut self, why: &str) {
+            self.launcher.last_start.as_mut().unwrap().failed = Some(why.into());
         }
     }
 
@@ -379,11 +429,11 @@ mod tests {
         assert!(f.ground > 0.05 && f.says == Some(Says::Starting), "{f:?}");
         assert_eq!(w.look(200).ground, 1.0);
         w.asked(LaunchMode::Vr);
-        w.game = Game::Starting(LaunchMode::Vr);
+        w.launcher.game = Game::Starting(LaunchMode::Vr);
         let f = w.look(10);
         assert!(f.ground == 1.0 && f.pictures, "goes on: {f:?}");
         assert!(w.look(6_000).pictures, "a press the service answered does not run out");
-        w.game = Game::Running(LaunchMode::Vr);
+        w.launcher.game = Game::Running(LaunchMode::Vr);
         assert_eq!(w.look(10).says, Some(Says::Loading));
         // VRChat's picture, first with a gap.
         w.shows = true;
@@ -408,7 +458,7 @@ mod tests {
         let mut w = World::new();
         w.press = Some((w.ms, LaunchMode::Vr));
         w.look(10);
-        w.start = Some(LastStart { at_ms: w.ms, mode: LaunchMode::Vr, profile: 0, failed: Some("Made-up reason".into()) });
+        w.launcher.last_start = Some(LastStart { at_ms: w.ms, mode: LaunchMode::Vr, profile: 0, failed: Some("Made-up reason".into()) });
         assert_eq!(w.look(10).says, Some(Says::Failed("Made-up reason".into())));
     }
 
@@ -436,7 +486,7 @@ mod tests {
         assert!(w.look(10).pictures && w.look(4_900).pictures);
         assert!(!w.look(100).pictures);
         let mut w = World::new();
-        w.game = Game::Running(LaunchMode::Vr);
+        w.launcher.game = Game::Running(LaunchMode::Vr);
         w.press = Some((w.ms, LaunchMode::Vr));
         assert!(!w.look(10).pictures);
     }
@@ -446,7 +496,7 @@ mod tests {
         let mut w = World::new();
         w.asked(LaunchMode::Vr);
         w.look(300);
-        w.start.as_mut().unwrap().failed = Some("Made-up reason".into());
+        w.fails("Made-up reason");
         let f = w.look(10);
         assert_eq!((f.pictures, f.says), (false, Some(Says::Failed("Made-up reason".into()))));
         assert_eq!(w.look(700).ground, 0.0);
@@ -455,7 +505,7 @@ mod tests {
         // Tried again: a new start, a new show.
         w.asked(LaunchMode::Vr);
         assert!(w.look(10).pictures);
-        w.start.as_mut().unwrap().failed = Some(String::new());
+        w.fails("");
         let f = w.look(10);
         assert!(!f.pictures && f.says.is_none());
     }
@@ -466,11 +516,81 @@ mod tests {
             let mut w = World::new();
             w.asked(LaunchMode::Vr);
             assert!(w.look(10).pictures, "not running yet is no failure");
-            w.game = seen;
+            w.launcher.game = seen;
             w.look(1_000);
-            w.game = Game::NotRunning;
-            assert_eq!(w.look(10).says, Some(Says::Failed(tr(why).to_string())));
+            w.launcher.game = Game::NotRunning;
+            assert!(w.look(10).pictures && w.look(1_900).pictures, "the service may have its reason to say");
+            assert_eq!(w.look(200).says, Some(Says::Failed(tr(why).to_string())));
         }
+    }
+
+    /// The game is seen to be gone a moment before the service says why: its own words are said, and one given up says nothing.
+    #[test]
+    fn the_service_s_reason_is_the_one_said_though_the_game_is_seen_gone_first() {
+        for (why, says) in [("Made-up reason", Some(Says::Failed("Made-up reason".into()))), ("", None)] {
+            let mut w = World::new();
+            w.asked(LaunchMode::Vr);
+            w.launcher.game = Game::Starting(LaunchMode::Vr);
+            w.look(1_000);
+            w.launcher.game = Game::NotRunning;
+            w.look(300);
+            w.fails(why);
+            let f = w.look(100);
+            assert_eq!((f.pictures, f.says), (false, says));
+        }
+        // And VRChat missing from one look is not gone.
+        let mut w = World::new();
+        w.asked(LaunchMode::Vr);
+        for game in [Game::Running(LaunchMode::Vr), Game::NotRunning, Game::Running(LaunchMode::Vr), Game::NotRunning] {
+            w.launcher.game = game;
+            assert!(w.look(1_500).pictures);
+        }
+    }
+
+    /// A press that starts nothing, or not yet: what the page says of it (a reason, Easy Anti-Cheat's wait) is not covered. What stood there from before
+    /// says nothing of this press.
+    #[test]
+    fn what_the_page_says_instead_of_a_start_is_not_covered() {
+        let wait = |at| Some(StartHeld { why: None, starts_at: Some(at) });
+        let mut w = World::new();
+        (w.launcher.notice, w.launcher.start_held) = (Some(Notice::Error("Made-up, from before".into())), wait(1));
+        w.press = Some((w.ms, LaunchMode::Vr));
+        assert!(w.look(10).pictures && w.look(300).pictures);
+        w.launcher.start_held = wait(2);
+        let f = w.look(10);
+        assert!(!f.pictures && f.says.is_none());
+        // Made by itself after the wait: a start as any other.
+        w.look(30_000);
+        w.launcher.start_held = None;
+        w.asked(LaunchMode::Vr);
+        assert!(w.look(10).pictures);
+        let mut w = World::new();
+        w.press = Some((w.ms, LaunchMode::Vr));
+        w.look(10);
+        w.launcher.notice = Some(Notice::Error("Made-up".into()));
+        assert!(!w.look(10).pictures);
+    }
+
+    /// Hidden so soon that the service had not said the start: its word of it brings nothing back. A second press while it starts takes nothing from it.
+    #[test]
+    fn hidden_before_the_service_s_word_it_stays_hidden_and_a_second_press_changes_nothing() {
+        let mut w = World::new();
+        w.press = Some((w.ms, LaunchMode::Vr));
+        w.look(50);
+        let t = w.t;
+        w.show.hide(t);
+        w.look(700);
+        w.asked(LaunchMode::Vr);
+        assert!(!w.look(10).pictures && !w.look(5_000).pictures);
+        // The next one is one again.
+        w.asked(LaunchMode::Vr);
+        assert!(w.look(10).pictures);
+        w.ms += 1;
+        w.press = Some((w.ms, LaunchMode::Vr));
+        let id = w.look(10).id;
+        assert_eq!(w.look(10).id, id);
+        w.fails("Made-up reason");
+        assert_eq!(w.look(10).says, Some(Says::Failed("Made-up reason".into())));
     }
 
     #[test]
@@ -488,7 +608,7 @@ mod tests {
         assert!(!w.look(10).pictures);
         let mut w = World::new();
         w.asked(LaunchMode::Vr);
-        w.game = Game::Running(LaunchMode::Vr);
+        w.launcher.game = Game::Running(LaunchMode::Vr);
         w.look(10);
         assert!(w.look(HARD.as_millis() as u64 - 1).pictures);
         assert!(!w.look(1).pictures);

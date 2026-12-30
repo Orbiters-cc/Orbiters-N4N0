@@ -63,6 +63,9 @@ bugs | Diagnostics
 
 maps/performance | Frame rate per world
 
+# {instance} is a plain SHA-256 made by the app (crates/orbiters-core/src/vrchat_log.rs, instance_hash). Orbiters does not hash it again,
+# as it does the codes of world sharing and of friends in messages and calls: it stays in the server's memory as long as they run (a drop's
+# card 10 minutes) and is never stored.
 n4n0/drops | Players, drops and avatars around you
 n4n0/drops/latest?instance={instance} | Players, drops and avatars around you
 n4n0/players | Players, drops and avatars around you

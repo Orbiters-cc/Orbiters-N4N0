@@ -88,9 +88,8 @@ fn bear() -> std::path::PathBuf {
 
 /// Before frame `f` of a scene with one of the two panels: opened, drawn on or given a model.
 pub(super) fn own(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
-    use crate::pages::home::own::Kind;
     let Some(which) = name.strip_prefix("b1252-figure-own-") else { return };
-    let (state, host) = app.home_mut().own_mut();
+    let (state, host) = app.home_mut().clothes_mut();
     use crate::home_character::own::Whose;
     let whose = [Whose::Friend, Whose::Hat(0), Whose::Hat(1), Whose::Hat(2)];
     if whose.iter().any(|w| host.own().coming(*w).is_some()) {
@@ -98,7 +97,7 @@ pub(super) fn own(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     }
     match (f, which.starts_with("model")) {
         (400, _) if which.starts_with("hat") => {
-            state.open(Kind::Hat, host);
+            state.open();
             if which != "hat-none" {
                 host.bring(ctx, Whose::Hat(0), bear());
                 host.bring(ctx, Whose::Hat(1), bear());
@@ -106,11 +105,11 @@ pub(super) fn own(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
         }
         (430, _) if which.starts_with("hat") => {}
         (400, true) => {
-            state.open(Kind::Friend, host);
+            state.open();
             host.bring(ctx, Whose::Friend, bear());
         }
-        (400, false) => state.open(Kind::Drawing, host),
-        (430, false) if which != "blank" => state.drawn(cat()),
+        (400, false) => state.open(),
+        (430, false) if which != "blank" => state.own.drawn(cat()),
         _ => {}
     }
 }

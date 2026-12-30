@@ -602,11 +602,16 @@ unsafe impl Send for HeadPoseSource {}
 
 impl HeadPoseSource {
     pub fn current(&self) -> Option<Matrix34> {
+        self.head_at(0.0)
+    }
+
+    /// The headset `seconds` from now, standing universe.
+    pub fn head_at(&self, seconds: f32) -> Option<Matrix34> {
         let _inside = self.connected.enter(For::Poses).filter(|_| !self.system.is_null())?;
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         let mut head = Pose::default();
         // SAFETY: IVRSystem_026 entry 12, device zero is the HMD. The guard keeps the table alive.
-        unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, 0.0, &mut head, 1) };
+        unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, seconds, &mut head, 1) };
         head.pose_is_valid.then_some(head.device_to_absolute)
     }
 

@@ -605,6 +605,12 @@ fn gone_on(at: Pose, was: Vec3, head: Vec3, then: Option<Matrix34>, now: Option<
     (at, step.length())
 }
 
+/// Where the head is when what SteamVR is given now is seen (Unity's space), and how far off that is, seconds.
+fn head_next(s: &Link, headset: &Headset) -> (f32, Option<Vec3>) {
+    let left = prediction(0.0, 0.0, headset.hz, s.poses.time_since_vsync().unwrap_or(0.0), headset.photons, 0.0);
+    (left, s.poses.head_at(left).map(|h| seen::pose(&h).flipped().at))
+}
+
 /// SteamVR, for the thread.
 struct Link {
     overlays: vr::OverlaySource,
@@ -1116,10 +1122,9 @@ impl Running {
         let all = began.elapsed().as_secs_f64();
         // The head once more, for the moment the picture is seen: it was foreseen from before all this, and a step begun or ended since then would
         // show the body beside the person until the next picture.
-        let since = s.poses.time_since_vsync().unwrap_or(0.0);
-        let left = prediction(0.0, 0.0, headset.hz, since, headset.photons, 0.0);
         let was = head.flipped().at;
-        let now = s.poses.poses_at(left, &mut self.poses).then_some(&self.poses[0]).filter(|p| p.pose_is_valid).map_or(was, |p| seen::pose(&p.device_to_absolute).flipped().at);
+        let (left, now) = head_next(s, headset);
+        let now = now.unwrap_or(was);
         let (stood, stands) = (self.stood, home_walk::stands(&s.poses));
         let mut righted = 0.0;
         let shown = s.overlays.with(|o| -> Result<(), i32> {

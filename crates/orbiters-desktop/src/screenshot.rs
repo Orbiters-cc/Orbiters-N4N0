@@ -4211,7 +4211,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1260_graph::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         input.events.extend(b1260_graph::act(sc.name, f, size));
         b1299_morph::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
-        input.events.extend(b1299_morph::act(&ctx, sc.name, f));
+        input.events.extend(b1299_morph::act(&ctx, &mut app, sc.name, f));
         b1214_events::stage(&mut app, sc.name, f);
         b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
@@ -4260,7 +4260,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         // Batch 1260: a "Sign in" or the Explorer points pressed where they were drawn.
-        if let Some(p) = b1260_people::press(&ctx, sc.name, f).or_else(|| b1261_logo::press(&ctx, sc.name, f)).or_else(|| b1299_morph::press(&ctx, sc.name, f)) {
+        if let Some(p) = b1260_people::press(&ctx, sc.name, f).or_else(|| b1261_logo::press(&ctx, sc.name, f)).or_else(|| b1299_morph::press(&ctx, &mut app, sc.name, f)) {
             input.events.push(Event::PointerMoved(p));
             input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
             release = Some(p);
@@ -4376,6 +4376,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             gallery_layouts::stage(&ctx, gallery, sc.name, f);
             gallery_layouts::hand(&ctx, sc.name, f, &mut input);
             b1215_misc::stage_gallery(gallery, sc.name, f);
+            b1299_morph::gallery(gallery, sc.name, f);
             // The other devices' pictures (stream P), on made-up devices.
             device_pictures::stage(&ctx, gallery, sc.name, f);
             b1239_download::stage(&ctx, gallery, sc.name, f);

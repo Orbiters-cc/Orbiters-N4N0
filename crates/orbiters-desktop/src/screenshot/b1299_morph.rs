@@ -20,6 +20,8 @@ const PRESS: u32 = 90;
 const BACK: u32 = 190;
 const FRAMES: u32 = 280;
 const NEXT: u32 = 10;
+/// How many frames before that press the pointer is there, as a hand's is: a press is for what lay under the pointer in the frame before it.
+const AHEAD: u32 = 4;
 
 /// How much later all of it comes: the graph is there first.
 fn later(name: &str) -> u32 {
@@ -67,7 +69,7 @@ fn next(ctx: &egui::Context, app: &mut App, name: &str) -> Option<Pos2> {
     }
     // (The lowest row in view: the window has left it by then.)
     let seen = ctx.content_rect().shrink(40.0);
-    let rows = super::b1260_graph::list(12).friends;
+    let rows = super::b1260_graph::list(223).friends;
     rows.iter().skip(1).filter_map(|friend| orbiters_ui::widgets::control(ctx, &friend.name)).map(|(r, _)| r.center()).filter(|at| seen.contains(*at)).max_by(|a, b| a.y.total_cmp(&b.y))
 }
 
@@ -99,6 +101,7 @@ pub(super) fn act(ctx: &egui::Context, app: &mut App, name: &str, f: u32) -> Vec
     }
     match f.saturating_sub(later(name)) {
         POINTS => place(ctx, app, name).map(Event::PointerMoved).into_iter().collect(),
+        f if f == BACK + NEXT - AHEAD && name.ends_with("-next") => next(ctx, app, name).map(Event::PointerMoved).into_iter().collect(),
         BACK => [true, false].map(|pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).into(),
         _ => Vec::new(),
     }

@@ -23,7 +23,7 @@ use orbiters_character::glam::{Vec2, Vec3};
 use orbiters_character::light::Light;
 use orbiters_character::stage::worn::{Look, Stance};
 use orbiters_character::wear::{Calibration, HandInput, How, Input, Kept, Known, LinedBy, Point, Pose, Seen};
-use orbiters_core::app_log::{fault, fault_of};
+use orbiters_core::app_log::fault;
 use orbiters_core::locks::*;
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34, OverlayHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -165,12 +165,7 @@ impl Drawn {
             let _on_time = OnTime::new();
             if let Err(e) = run(s, &to) {
                 to.told.locked().lost = card_s_fault(&e);
-                // (Someone else's avatar is worn, as often: nothing went wrong.)
-                if fault_of(&e).is_some_and(|f| f.what == crate::home_character::NOWHERE) {
-                    log_info!("the avatar in the headset: {e}", e = e);
-                } else {
-                    log_warn!("the avatar in the headset: {e}", e = e);
-                }
+                log_warn!("the avatar in the headset: {e}", e = e);
             }
             to.told.locked().stands = false;
         });
@@ -918,7 +913,9 @@ impl Running {
             let (devices, hands, headset, shows, mirror, calibrate, end, other) = {
                 let mut a = shared.ask.locked();
                 self.ink = a.ink;
-                let other = (a.avatar != self.dress.avatar).then(|| (a.avatar.clone(), a.since));
+                // (The files of the one that has a stand-in may have come.)
+                let same = a.avatar == self.dress.avatar;
+                let other = (!same || self.dress.stands_in).then(|| (a.avatar.clone(), a.since.filter(|_| !same)));
                 (a.devices.clone(), a.hands, a.headset, a.shows, a.mirror, a.calibrate.take(), a.end, other)
             };
             if shared.drop.load(Ordering::Relaxed) || (end && self.alpha == 0.0) {
@@ -1441,7 +1438,7 @@ mod tests {
     /// One that has this avatar, as `load` gives it.
     fn wardrobe(avatar: &str, load: Load) -> Arc<Wardrobe> {
         let (it, mut load) = (Wardrobe::new(None), Some(load));
-        it.want(&[avatar], |_| load.take().unwrap());
+        it.want(&[avatar], |_, _| load.take().unwrap());
         it
     }
     fn wants(avatar: &str) -> Shared {
@@ -1788,7 +1785,7 @@ mod tests {
                 _ => Box::new(|_| Err(anyhow!("nobody has it"))),
             }
         };
-        all.want(&["first"], &mut load);
+        all.want(&["first"], |id, _| load(id));
         let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, avatar: "first".into(), wardrobe: all.clone(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.six".into() });
         let (devices, headset) = (seen::devices(&client), headset(&client));
         d.ask(|a| (a.devices, a.headset, a.shows, a.mirror) = (devices, Some(headset), true, glass()));
@@ -1807,7 +1804,7 @@ mod tests {
         let up = || stand_in::controls().overlays().iter().filter(|(k, up, _)| k.contains("test.six") && *up).count();
         wait("no mirror", &|| up() == 2);
         let ask = |id: &str, load: &mut dyn FnMut(&str) -> Load| {
-            all.want(&[id], load);
+            all.want(&[id], |id, _| load(id));
             d.ask(|a| (a.avatar, a.since) = (id.into(), Some(Instant::now())));
         };
         let worn = |id: &str| all.wears().as_deref() == Some(id);

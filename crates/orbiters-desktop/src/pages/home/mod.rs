@@ -353,7 +353,7 @@ impl State {
     fn keep_stood(&self, worn: Option<&str>, room: bool) {
         let (Some(worn), true) = (worn, room) else { return };
         let stands = self.character.ready();
-        let not = matches!(self.character.said(), Said::Nowhere | Said::Unreadable);
+        let not = !stands && matches!(self.character.said(), Said::Nowhere | Said::Unreadable);
         if (stands && !seen::stood(worn)) || (not && seen::stood(worn)) {
             seen::change(|s| s.stood = stands.then(|| worn.to_string()));
         }

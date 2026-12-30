@@ -100,6 +100,25 @@ pub enum Cull {
     Off,
 }
 
+/// Where a material shows: what is written on a body is there twice, one of them the other way about for a mirror.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Seen {
+    #[default]
+    Everywhere,
+    /// Everywhere but in a mirror.
+    Plainly,
+    Mirrored,
+}
+impl Seen {
+    pub fn shows(self, mirrored: bool) -> bool {
+        match self {
+            Seen::Everywhere => true,
+            Seen::Plainly => !mirrored,
+            Seen::Mirrored => mirrored,
+        }
+    }
+}
+
 /// How a material takes the light, as in a project's preview.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shading {
@@ -139,6 +158,9 @@ pub struct Material {
     pub shade: [f32; 3],
     pub shade_border: f32,
     pub shade_blur: f32,
+    /// (Only what is made up here has one: no file says it.)
+    #[serde(skip)]
+    pub seen: Seen,
 }
 
 impl Default for Material {
@@ -163,6 +185,7 @@ impl Default for Material {
             shade: [0.7; 3],
             shade_border: 0.5,
             shade_blur: 0.1,
+            seen: Seen::Everywhere,
         }
     }
 }

@@ -1,0 +1,2 @@
+# On the chest of the plain figure that stands in for an avatar without files here (2026-12-30): it is written as large as it fits, so short.
+crates/orbiters-desktop/src/home_character/stand_in.rs

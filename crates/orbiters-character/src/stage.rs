@@ -603,6 +603,8 @@ struct Cut {
     through: bool,
     /// Its picture leaves no holes in it.
     whole: bool,
+    /// Where it shows: before the person's eyes, in their mirror.
+    seen: crate::format::Seen,
 }
 
 /// Which pipeline draws a piece: `kind` where all are drawn alike, none for the body as it is; `entire` while nothing of the body is
@@ -879,9 +881,10 @@ impl Stage {
         let cut = |p: &Piece| {
             let m = &c.materials[p.material];
             let whole = m.alpha == Alpha::Opaque;
-            Cut { piece: *p, eyes: [p.first, p.count], cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole }
+            Cut { piece: *p, eyes: [p.first, p.count], cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole, seen: m.seen }
         };
-        let mut pieces: Vec<_> = model.pieces.iter().map(cut).collect();
+        // (Where there is no mirror, what is there for one never shows.)
+        let mut pieces: Vec<_> = model.pieces.iter().map(cut).filter(|p| told || p.seen.shows(false)).collect();
         if told {
             let head: Vec<_> = model.binds.iter().map(|(b, _)| skeleton.under(*b, rig.head_bone())).collect();
             worn::without_head(&mut model, &mut pieces, &head, d.limits().max_buffer_size / 4);
@@ -1631,7 +1634,7 @@ mod tests {
     /// Without holes and with nothing of the body gone, a piece is drawn by what never leaves a pixel out; everything else as before.
     #[test]
     fn which_pipeline_a_piece_takes() {
-        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, eyes: [0, 3], cull: 2, through, whole };
+        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, eyes: [0, 3], cull: 2, through, whole, seen: Default::default() };
         let (opaque, holes, clear) = (cut(true, false), cut(false, false), cut(false, true));
         let all = |kind, entire| [&opaque, &holes, &clear].map(|c| pipe_for(kind, c, entire).0);
         assert_eq!(all(None, true), [Pipe::SolidWhole, Pipe::Solid, Pipe::Through]);

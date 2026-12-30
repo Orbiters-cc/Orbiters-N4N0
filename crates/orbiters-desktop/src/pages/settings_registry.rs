@@ -81,7 +81,7 @@ impl Group {
             Group::Account => mark("Your Orbiters account, its explorer points, and your own VRChat account."),
             Group::N4n0 => mark("N4N0 on your avatar, its menu and its calls."),
             Group::Voice => mark("What N4N0 hears and how it answers: its AI, its ears, your microphones."),
-            Group::Vr if !HERE.vr_overlay => mark("Orbiters around VRChat's menus."),
+            Group::Vr if !orbiters_core::here::vr_overlay() => mark("Orbiters around VRChat's menus."),
             Group::Vr => mark("Orbiters around VRChat's menus and in your headset."),
             Group::Capture => mark("How captures are recorded, what they keep, and where they are stored."),
             Group::Vrchat => mark("How VRChat starts and runs, and what helps its frame rate."),
@@ -124,6 +124,12 @@ pub enum Gate {
     MacLooks,
     /// The same in the headset alone.
     Headset,
+    /// Of those, what a Mac's engine shows in its headset too, from a release of it on.
+    InHeadset,
+    /// That on a Mac, which has no SteamVR to turn it off with.
+    MacInHeadset,
+    /// The watch: in SteamVR, or in a Mac's headset.
+    Watch,
     /// How menus close in the headset, where this system draws it (Windows).
     ClosingEffects,
     /// This computer's screen in the headset, where this system captures it (Windows).
@@ -172,6 +178,8 @@ pub enum Gate {
     MacVrPaired,
     /// The same, whose picture is a choice.
     MacVrQuality,
+    /// The same, whose engine shows Home there without a game.
+    MacVrLobby,
     Windows,
     /// The add-on, for an account the server offers it to (on a Mac too).
     Bridge,
@@ -223,7 +231,7 @@ pub struct Open {
     /// New Year's Day: it is here, or this member may have it before; and that second one alone.
     pub new_year: [bool; 2],
     /// VR on a Mac: offered, its parts are there, its app is on the headset plugged in, Wi-Fi is a choice, a headset is paired.
-    pub mac_vr: [bool; 6],
+    pub mac_vr: [bool; 7],
 }
 
 impl Open {
@@ -234,6 +242,9 @@ impl Open {
             Gate::Around => HERE.around(),
             Gate::MacLooks => cfg!(target_os = "macos"),
             Gate::Headset => HERE.vr_overlay,
+            Gate::InHeadset => orbiters_core::here::vr_overlay(),
+            Gate::MacInHeadset => cfg!(target_os = "macos") && orbiters_core::here::vr_overlay(),
+            Gate::Watch => HERE.steam_vr || orbiters_core::here::vr_overlay(),
             Gate::ComputerScreen => HERE.steam_vr && crate::computer_screen::OFFERED,
             Gate::ClosingEffects => HERE.vr_overlay && crate::closing_look::DRAWN_HERE,
             Gate::CameraTiles => HERE.around() && orbiters_core::here::camera_frames(),
@@ -259,6 +270,7 @@ impl Open {
             Gate::MacVrLink => self.mac_vr[3],
             Gate::MacVrPaired => self.mac_vr[4],
             Gate::MacVrQuality => self.mac_vr[5],
+            Gate::MacVrLobby => self.mac_vr[6],
             Gate::Windows => cfg!(windows),
             Gate::Bridge => self.bridge,
             Gate::BridgeAbsent => self.bridge_absent,
@@ -275,7 +287,7 @@ impl Open {
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { mac_vr: [cfg!(target_os = "macos"); 6], video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true, new_year: [true; 2] };
+    pub const ALL: Open = Open { mac_vr: [cfg!(target_os = "macos"); 7], video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true, new_year: [true; 2] };
 }
 
 /// One setting.
@@ -425,6 +437,9 @@ pub const CAMERA_LINE_UP: &str = mark("Line up the camera tools");
 pub const CARD_PRIVACY: &str = mark("Privacy");
 /// The door to Home's page that tells the Orbiters team.
 pub const CARD_FEEDBACK: &str = mark("Feedback");
+/// The same switch as "SteamVR dashboard tab", which a Mac has no dashboard for.
+pub const IN_HEADSET: &str = mark("Orbiters in your headset");
+pub const IN_HEADSET_WHY: &str = mark("While you play in VR: the tiles around VRChat's menus, the watch on your wrist, notices, and Home on the left controller's menu button.");
 /// (With no headset here, a Mac's: VRChat's window is what is read.)
 pub const CARD_TRANSLATION: &str = if HERE.eye_picture { mark("Translation in VR") } else { mark("Translation") };
 pub const TRANSLATION_READS: &str = if HERE.eye_picture {
@@ -542,8 +557,8 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.controller-input", N4n0, "N4N0", mark("Controller input"), mark("Your touchpads and sticks reach avatars made to use N4N0's input parameters (Orbiters Toolkit's README tells creators how)."), mark("touchpad stick joystick parameters")).controls(&["n4n0-controller-input"]),
     e("n4n0.panel-speed", N4n0, "N4N0", mark("Panel speed"), mark("Time between two blocks of text. Faster than 250 ms, people around you miss blocks."), mark("text speed delay")).controls(&["n4n0-test-step"]),
     e("n4n0.held", N4n0, "N4N0", ROW_HELD, mark("Parameters N4N0 puts back whenever VRChat or a world resets them."), mark("pin hold parameter let go")),
-    e("n4n0.menu-where", N4n0, mark("N4N0's menu"), ROW_WHERE, mark("N4N0's own menu shows on your avatar's N4N0 screen when it has one, and floats before you when it does not."), mark("avatar screen floating display")).gate(Gate::Headset).controls(&["orbit-display"]),
-    e("n4n0.menu-button", N4n0, mark("N4N0's menu"), mark("Controller button"), mark("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu."), mark("thumbrest trackpad double tap binding SteamVR open")).controls(&["n4n0-menu-button"]),
+    e("n4n0.menu-where", N4n0, mark("N4N0's menu"), ROW_WHERE, mark("N4N0's own menu shows on your avatar's N4N0 screen when it has one, and floats before you when it does not."), mark("avatar screen floating display")).gate(Gate::InHeadset).controls(&["orbit-display"]),
+    e("n4n0.menu-button", N4n0, mark("N4N0's menu"), mark("Controller button"), mark("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu."), mark("thumbrest trackpad double tap binding SteamVR open")).gate(Gate::SteamVr).controls(&["n4n0-menu-button"]),
     e("n4n0.menu-wake", N4n0, mark("N4N0's menu"), mark("Say \"Nano\""), mark("The wake word on its own opens the menu."), mark("voice wake word open")).controls(&["n4n0-menu-wake"]),
     e("n4n0.menu-touch", N4n0, mark("N4N0's menu"), mark("Touch N4N0"), mark("A hand on N4N0 opens the menu; touching it again closes it."), mark("hand touch open")).controls(&["n4n0-menu-touch"]),
     e("n4n0.menu-try", N4n0, mark("N4N0's menu"), mark("Try it"), mark("Opens the menu, or closes it."), mark("open test")).controls(&[mark("Open the menu")]),
@@ -615,18 +630,19 @@ pub static ENTRIES: &[Entry] = &[
     e("voice.mute", Voice, mark("N4N0's ears"), mark("Mute VRChat while I hold Talk"), mark("The sentence for N4N0 stays out of the world."), mark("mute talk push to talk")).gate(Gate::Sound).controls(&["n4n0-mute"]),
     e("voice.windows-mics", Voice, mark("Microphones"), mark("Microphones"), mark("Speak: the one that moves is the one hearing you. Press one to make it Windows' default."), mark("default mic input level Windows")).gate(Gate::Windows).whole().controls(&["mic-tile"]),
     // Overlay & VR.
+    e("vr.in-headset", Vr, CARD_WHERE, IN_HEADSET, IN_HEADSET_WHY, mark("SteamVR overlay dashboard tab")).gate(Gate::MacInHeadset).controls(&["vr-in-headset"]),
     e("vr.wheel", Vr, CARD_WHERE, crate::where_shown::WHEEL, crate::where_shown::WHEEL_WHY, mark("Action Menu wheel ring radial overlay")).gate(Gate::Around).controls(&["orbit-wheel"]),
     e("vr.wheel-left", Vr, CARD_WHERE, mark("On your left hand"), WHEEL_LEFT, mark("Action Menu wheel ring radial overlay left hand"))
-        .gate(Gate::Headset)
+        .gate(Gate::InHeadset)
         .needs("vr.wheel", no_wheel).controls(&["orbit-wheel-left"]),
     e("vr.wheel-right", Vr, CARD_WHERE, mark("On your right hand"), WHEEL_RIGHT, mark("Action Menu wheel ring radial overlay right hand"))
-        .gate(Gate::Headset)
+        .gate(Gate::InHeadset)
         .needs("vr.wheel", no_wheel).controls(&["orbit-wheel-right"]),
     e("vr.quick-menu", Vr, CARD_WHERE, crate::where_shown::QUICK_MENU, crate::where_shown::QUICK_MENU_WHY, mark("Quick Menu side tiles Esc")).gate(Gate::Around).controls(&["orbit-quick-menu"]),
     e("vr.watch", Vr, CARD_WHERE, crate::where_shown::WRIST, crate::where_shown::WRIST_WHY, mark("wrist watch hand left right"))
-        .gate(Gate::SteamVr).controls(&["floating-watch"]),
+        .gate(Gate::Watch).controls(&["floating-watch"]),
     e("vr.watch-hand", Vr, CARD_WHERE, mark("Watch on"), mark("The wrist the watch is on."), mark("wrist hand left right"))
-        .gate(Gate::SteamVr)
+        .gate(Gate::Watch)
         .needs("vr.watch", |s| (!s.settings.floating.watch && !(crate::computer_screen::OFFERED && s.settings.floating.screen.button)).then_some(mark("Shown when On your wrist is on"))).controls(&["floating-watch-hand"]),
     e("vr.camera", Vr, CARD_AROUND, mark("Around the camera"), mark("3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel."), mark("camera tiles 3D picture QR manual record")).gate(Gate::CameraTiles).controls(&["orbit-camera"]),
     e("vr.camera-line-up", Vr, CARD_CALIBRATION, CAMERA_LINE_UP, mark("Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear."), mark("align calibrate offset camera tools corners reset avatar"))
@@ -644,21 +660,21 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.wheel-rest", Vr, CARD_AROUND, mark("How long a rest opens it"), WHEEL_REST, mark("dwell time delay hover milliseconds")).gate(Gate::MacLooks).controls(&["orbit-wheel-rest"]),
     e("vr.mouse-and-camera", Vr, CARD_AROUND, mark("Use VRChat's mouse and camera"), MOUSE_AND_CAMERA, mark("no key left option pointer spout stream camera engine obelisk launch")).gate(Gate::MacLooks).controls(&["orbit-mouse-and-camera"]),
     e("vr.keep-looks", Vr, CARD_AROUND, mark("Keep a picture when a menu is not found"), KEEP_LOOKS, mark("diagnostic log wheel ring missing picture frame")).gate(Gate::MacLooks).controls(&["orbit-keep-looks"]),
-    e("vr.page-size", Vr, CARD_AROUND, PAGE_SIZE_VR, PAGE_SIZE_VR_WHY, mark("all tools page sheet size scale bigger larger zoom")).gate(Gate::Headset).controls(&["orbit-page-size-vr"]),
+    e("vr.page-size", Vr, CARD_AROUND, PAGE_SIZE_VR, PAGE_SIZE_VR_WHY, mark("all tools page sheet size scale bigger larger zoom")).gate(Gate::InHeadset).controls(&["orbit-page-size-vr"]),
     e("vr.page-size-desktop", Vr, CARD_AROUND, PAGE_SIZE_DESKTOP, PAGE_SIZE_DESKTOP_WHY, mark("all tools page sheet size scale bigger smaller desktop window")).gate(Gate::Around).controls(&["orbit-page-size-desktop"]),
     e("vr.rendering", Vr, CARD_AROUND, RENDERING, RENDERING_WHY, mark("optimized normal best look quality blur frosted glass animated background memory ram performance")).gate(Gate::Around).controls(&["orbit-rendering"]),
-    e("vr.size", Vr, CARD_AROUND, mark("Panels' size in VR"), mark("If they sit too near or too far from VRChat's menu in your headset."), mark("scale bigger smaller distance")).gate(Gate::Headset).controls(&["orbit-vr-size"]),
-    e("vr.motion", Vr, CARD_AROUND, mark("How they follow your hand in VR"), mark("The tiles around VRChat's menus each follow your hand on a little spring of their own."), mark("spring rigid follow hand")).gate(Gate::Headset).needs("vr.wheel", nothing_around).controls(&["orbit-vr-motion"]),
-    e("vr.pages-on-hand", Vr, CARD_AROUND, PAGES_ON_HAND, PAGES_ON_HAND_WHY, mark("smooth smoother page quick menu controller hand headset rate judder")).gate(Gate::Headset).needs("vr.quick-menu", no_quick_menu).controls(&["orbit-vr-pages-on-controller"]),
+    e("vr.size", Vr, CARD_AROUND, mark("Panels' size in VR"), mark("If they sit too near or too far from VRChat's menu in your headset."), mark("scale bigger smaller distance")).gate(Gate::InHeadset).controls(&["orbit-vr-size"]),
+    e("vr.motion", Vr, CARD_AROUND, mark("How they follow your hand in VR"), mark("The tiles around VRChat's menus each follow your hand on a little spring of their own."), mark("spring rigid follow hand")).gate(Gate::InHeadset).needs("vr.wheel", nothing_around).controls(&["orbit-vr-motion"]),
+    e("vr.pages-on-hand", Vr, CARD_AROUND, PAGES_ON_HAND, PAGES_ON_HAND_WHY, mark("smooth smoother page quick menu controller hand headset rate judder")).gate(Gate::InHeadset).needs("vr.quick-menu", no_quick_menu).controls(&["orbit-vr-pages-on-controller"]),
     e("vr.closing", Vr, CARD_AROUND, crate::closing_look::TITLE, crate::closing_look::WHY, mark("close dismiss animation effect fire burn dust wind dissolve cells disappear menu new year fireworks bubbles paper planes peony dragon eggs")).gate(Gate::ClosingEffects).controls(&["orbit-closing"]),
     e("vr.closing-color", Vr, CARD_AROUND, crate::closing_look::COLOUR, super::closing_row::COLOUR_WHY, mark("fire burn flame color colour closing effect"))
         .gate(Gate::ClosingEffects)
         .needs("vr.closing", |s| (s.settings.orbit.closing != orbiters_core::settings::ClosingEffect::Fire).then_some(super::closing_row::COLOUR_UNMET))
         .controls(&["orbit-closing-color", "orbit-closing-hue"]),
-    e("vr.smoothing-quick-menu", Vr, CARD_AROUND, mark("Smoothing on the Quick Menu"), mark("How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::Headset).needs("vr.quick-menu", no_quick_menu).controls(&["orbit-vr-smoothing-quick-menu"]),
-    e("vr.smoothing-wheel", Vr, CARD_AROUND, mark("Smoothing on the wheel"), mark("How softly what is rigid follows your hand around VRChat's wheel. About 20 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::Headset).needs("vr.wheel", no_wheel).controls(&["orbit-vr-smoothing-wheel"]),
-    e("vr.smoothing-reset", Vr, CARD_AROUND, mark("Reset the smoothing"), mark("Puts both smoothings back to the values measured to match VRChat"), mark("default measured smoothing back")).gate(Gate::Headset).needs("vr.wheel", nothing_around).controls(&[mark("Reset")]),
-    e("vr.wheel-hold", Vr, CARD_AROUND, mark("Hold time for the wheel menu"), WHEEL_HOLD, mark("long press hold action menu wheel quick menu button delay")).gate(Gate::Headset).needs("vr.wheel", nothing_around).controls(&["orbit-vr-wheel-hold"]),
+    e("vr.smoothing-quick-menu", Vr, CARD_AROUND, mark("Smoothing on the Quick Menu"), mark("How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::InHeadset).needs("vr.quick-menu", no_quick_menu).controls(&["orbit-vr-smoothing-quick-menu"]),
+    e("vr.smoothing-wheel", Vr, CARD_AROUND, mark("Smoothing on the wheel"), mark("How softly what is rigid follows your hand around VRChat's wheel. About 20 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::InHeadset).needs("vr.wheel", no_wheel).controls(&["orbit-vr-smoothing-wheel"]),
+    e("vr.smoothing-reset", Vr, CARD_AROUND, mark("Reset the smoothing"), mark("Puts both smoothings back to the values measured to match VRChat"), mark("default measured smoothing back")).gate(Gate::InHeadset).needs("vr.wheel", nothing_around).controls(&[mark("Reset")]),
+    e("vr.wheel-hold", Vr, CARD_AROUND, mark("Hold time for the wheel menu"), WHEEL_HOLD, mark("long press hold action menu wheel quick menu button delay")).gate(Gate::InHeadset).needs("vr.wheel", nothing_around).controls(&["orbit-vr-wheel-hold"]),
     e("vr.dashboard", Vr, CARD_HEADSET, mark("SteamVR dashboard tab"), mark("Orbiters as a tab in SteamVR's dashboard while SteamVR runs."), mark("SteamVR overlay dashboard tab")).gate(Gate::SteamVr).controls(&["perf-overlay"]),
     e("vr.computer-screen", Vr, CARD_HEADSET, crate::computer_screen::TITLE, crate::computer_screen::WHY, mark("desktop monitor window mouse pointer virtual screen overlay"))
         .gate(Gate::ComputerScreen).controls(&["floating-screen"]),
@@ -745,6 +761,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vrchat.mac-vr", Vrchat, mark("Play VRChat"), mark("VR on this Mac (experimental)"), mark("Play VRChat in a Meta Quest over a USB cable, from a second Play button on Home. It is early and can be slow, and VRChat supports neither Macs nor VR this way."), mark("VR headset Quest Mac play cable experimental")).gate(Gate::MacVr).controls(&["launch-mac-vr"]),
     e("vrchat.mac-vr-link", Vrchat, mark("Play VRChat"), mark("Connection to the headset"), mark("Wi-Fi needs no cable and no Developer Mode. A USB cable gives a steadier picture. Applies at the next start."), mark("VR headset Quest Mac Wi-Fi wireless USB cable")).gate(Gate::MacVrLink).controls(&["launch-mac-vr-link"]),
     e("vrchat.mac-vr-quality", Vrchat, mark("Play VRChat"), mark("Picture in the headset"), mark("For most worlds. Applies at the next start."), mark("VR headset Quest Mac picture quality resolution smooth balanced sharp")).gate(Gate::MacVrQuality).controls(&["launch-mac-vr-quality"]),
+    e("vrchat.mac-vr-lobby", Vrchat, mark("Play VRChat"), mark("Home in the headset without VRChat"), mark("Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets."), mark("VR headset Quest Mac Home menu start network port")).gate(Gate::MacVrLobby).controls(&["launch-mac-vr-lobby"]),
     e("vrchat.mac-vr-paired", Vrchat, mark("Play VRChat"), mark("Paired headset"), mark("Forgotten here, a headset cannot connect to this Mac over Wi-Fi any more."), mark("VR headset Quest Mac Wi-Fi pair forget")).gate(Gate::MacVrPaired).controls(&["launch-mac-vr-forget"]),
     e("vrchat.mac-vr-remove", Vrchat, mark("Play VRChat"), mark("VR parts on this Mac"), mark("Deletes what was downloaded for the headset from this Mac. VRChat and its settings stay."), mark("VR headset remove uninstall delete Mac")).gate(Gate::MacVrRemove).controls(&["launch-mac-vr-remove"]),
     e("vrchat.mac-vr-remove-app", Vrchat, mark("Play VRChat"), mark("Streaming app on the headset"), mark("Removes OXRSys from the headset that is plugged in."), mark("VR headset Quest remove uninstall app OXRSys")).gate(Gate::MacVrRemoveApp).controls(&["launch-mac-vr-remove-app"]),

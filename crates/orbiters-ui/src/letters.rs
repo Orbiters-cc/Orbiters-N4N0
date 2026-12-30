@@ -1,5 +1,6 @@
-//! Letters as pictures of their own, for a text that sparks are to become (`orbiters_fireworks::Words`): Nunito's extra bold, which the app
-//! brings, and for signs it does not have the boldest of the system's fonts for their script.
+//! Letters as pictures of their own, for a text that sparks are to become (`orbiters_fireworks::Words`): Montserrat's extra bold, whose strokes end
+//! square and whose corners are sharp. For Russian, Japanese, Korean and Chinese the app brings the signs of the New Year's message alone, as strong
+//! and as sharp (`scripts/thanks_letters.py`); for any other sign there is the boldest of the system's fonts for its script.
 
 use egui::FontData;
 use orbiters_fireworks::{Drawn, Face};
@@ -13,18 +14,35 @@ const WEIGHT: f32 = 800.0;
 /// Each dot is so many by so many while a letter is filled: its edge is then known to a fraction of a dot.
 const FINER: u32 = 3;
 
+/// What Montserrat, as the app brings it, does not have of the message in a language.
+fn more(language: &str) -> Option<&'static [u8]> {
+    Some(match language {
+        "ru" => include_bytes!("../assets/faces/Montserrat/Montserrat-Cyrillic.ttf"),
+        "ja" => include_bytes!("../assets/faces/NotoSansJP/NotoSansJP.ttf"),
+        "ko" => include_bytes!("../assets/faces/NotoSansKR/NotoSansKR.ttf"),
+        "zh-Hans" => include_bytes!("../assets/faces/NotoSansSC/NotoSansSC.ttf"),
+        _ => return None,
+    })
+}
+
+fn has(d: &FontData, c: char) -> bool {
+    FontRef::from_index(d.bytes(), d.index).is_ok_and(|font| font.charmap().map(c).is_some())
+}
+
 /// The letters a text in `language` (a tag, `pt-BR`) is written with.
 pub struct Letters {
     language: String,
-    own: FontData,
-    /// By letter: the system's face for one that Nunito does not have.
+    /// The app's own, the first that has a letter writes it.
+    own: Vec<FontData>,
+    /// By letter: the system's face for one that those do not have.
     others: Mutex<HashMap<char, Option<std::sync::Arc<FontData>>>>,
 }
 
 impl Letters {
     pub fn of(language: &str) -> Option<Self> {
-        let nunito = crate::faces::BUNDLED.iter().find(|b| b.id == "nunito")?;
-        Some(Self { language: language.into(), own: FontData::from_static(nunito.bytes()), others: Mutex::default() })
+        let first = crate::faces::BUNDLED.iter().find(|b| b.id == "montserrat")?.bytes();
+        let own = [Some(first), more(language)].into_iter().flatten().map(FontData::from_static).collect();
+        Some(Self { language: language.into(), own, others: Mutex::default() })
     }
 
     /// Whether some font here has it: one that none has would be an empty box, or nothing.
@@ -34,17 +52,16 @@ impl Letters {
 
     /// `f` with the font that writes `c`, and where in it (its weight) that is.
     fn with<R>(&self, c: char, f: impl FnOnce(&FontRef, &Location) -> R) -> Option<R> {
-        let has = |d: &FontData| FontRef::from_index(d.bytes(), d.index).is_ok_and(|font| font.charmap().map(c).is_some());
         let go = |d: &FontData| {
             let font = FontRef::from_index(d.bytes(), d.index).ok()?;
             let at = font.axes().location([("wght", WEIGHT)]);
             Some(f(&font, &at))
         };
-        if has(&self.own) {
-            return go(&self.own);
+        if let Some(own) = self.own.iter().find(|d| has(d, c)) {
+            return go(own);
         }
         let other = self.others.lock().unwrap_or_else(|e| e.into_inner()).entry(c).or_insert_with(|| crate::fonts::boldest(c, &self.language).map(Into::into)).clone();
-        go(other.as_deref().unwrap_or(&self.own))
+        go(other.as_deref().or(self.own.first())?)
     }
 }
 
@@ -117,13 +134,28 @@ mod tests {
         assert!(p.high as f32 > p.top + 10.0, "it reaches below the line");
     }
 
-    /// (Japanese, Korean and Chinese need the fonts Windows and a Mac have: a Linux that has none is left out.)
+    /// Whatever fonts a computer has: none of them is asked. (Wrong after a change of the message: `scripts/thanks_letters.py`.)
     #[test]
-    fn every_sign_of_the_message_is_there() {
+    fn every_sign_of_the_message_is_the_app_s_own() {
         for tag in orbiters_fireworks::messages::TAGS {
             let (l, m) = (Letters::of(tag).unwrap(), orbiters_fireworks::messages::message(tag));
-            let missing: String = m.lines.iter().chain([&m.word]).flat_map(|t| t.chars()).filter(|c| !c.is_whitespace() && *c != '\u{200b}' && !l.has(*c)).collect();
-            assert!(missing.is_empty() || cfg!(target_os = "linux"), "{tag}: {missing}");
+            let missing: String = m.lines.iter().chain([&m.word]).flat_map(|t| t.chars()).filter(|c| !c.is_whitespace() && *c != '\u{200b}' && !l.own.iter().any(|d| has(d, *c))).collect();
+            assert!(missing.is_empty(), "{tag}: {missing}");
+        }
+    }
+
+    /// A stroke is as wide to its very end, and its corners are filled: nothing rounds them, neither the letters nor how they are drawn.
+    #[test]
+    fn corners_are_sharp() {
+        for (tag, signs) in [("en", "HTNiIk4"), ("pl", "\u{17c}z"), ("ru", "\u{41d}\u{43f}"), ("ko", "\u{ace0}")] {
+            let l = Letters::of(tag).unwrap();
+            for c in signs.chars() {
+                let d = l.letter(c, 240.0);
+                // The leftmost of its lowest or highest rows: over a rounded end a stroke is narrower there than a little further in.
+                let row = |y: usize| d.covers[y * d.wide..(y + 1) * d.wide].iter().map(|v| f32::from(*v) / 255.0).sum::<f32>();
+                let ends = [(1, 8), (d.high - 2, d.high - 9)].map(|(end, inner)| row(end) / row(inner).max(1.0));
+                assert!(ends.iter().any(|e| (0.93..1.5).contains(e)), "{tag} {c}: {ends:?}");
+            }
         }
     }
 

@@ -367,3 +367,31 @@ fn our_own_menus_are_those_the_person_has_n4n0_round() {
     assert_eq!(quick.last().map(|p| p.zone), Some(Zone::QmBefore));
     assert_eq!(quick.len(), quick_menu_places(0).len() + 1);
 }
+
+/// In a Mac's headset nothing is offered that cannot do anything there: no Fast walk and no Translation, round VRChat's menus and in All tools, and the VR settings are the page of
+/// where N4N0 shows, with no way from it to what only SteamVR has.
+#[test]
+fn a_macs_headset_offers_no_tool_that_does_nothing_there() {
+    for mac in [false, true] {
+        let mut p = headset();
+        if mac {
+            p.panels.in_a_macs_headset();
+        }
+        let snap = p.snap.clone();
+        p.panels.set_open(Some(Around::QuickMenu), quick_menu_places(0), &snap);
+        p.panels.takeover_place = Some(sized(Zone::Takeover, 1.0));
+        p.panels.follow(&snap, 0);
+        let on = |zone: Zone, facts: &super::super::panels::Facts| super::super::panels::items(zone, zone.units().size(), facts).into_iter().map(|i| i.action).collect::<Vec<_>>();
+        let beside = on(Zone::WingTalk, &p.panels.facts).first().copied();
+        assert_eq!(beside, Some(if mac { Action::Talk } else { Action::FastWalk }), "beside the Quick Menu");
+        let tools = on(Zone::Takeover, &super::super::panels::Facts { sheet: Some(Sheet::All), ..p.panels.facts.clone() });
+        assert_eq!(tools.contains(&Action::FastWalk), !mac);
+        assert!(!mac || !tools.contains(&Action::Translate));
+        for _ in 0..3 {
+            own_turn(&mut p, Open::QuickMenu(0), Worn::default(), Page::First);
+        }
+        press_row(&mut p, Action::Page(Target::Tracking));
+        let space: Vec<Action> = p.panels.takeover.as_ref().unwrap().items.iter().map(|i| i.action).filter(|a| matches!(a, Action::Set(super::super::panels::Pick::Space(super::super::panels::SpacePick::Page(_) | super::super::panels::SpacePick::Drag(_) | super::super::panels::SpacePick::Walk(_))))).collect();
+        assert_eq!(space.is_empty(), mac, "{space:?}");
+    }
+}

@@ -7,10 +7,22 @@ override whole: bool = false;
 @group(1) @binding(1) var<storage, read> morph: array<vec4<f32>>;
 @group(1) @binding(2) var<storage, read> skins: array<Skin>;
 
+// Light along the edges, of the material's own shader (`format::Rim`).
+struct Rim {
+    // Its colour, linear; how much of it at most.
+    color: vec4<f32>,
+    // Whether the measure is 1 at the edge, its power; where the rim begins on it, and where it is whole.
+    shape: vec4<f32>,
+    // How it is laid (0 added, 1 in place of, 2 times, 3 both, 4 screen), how much it is of the surface's colour; how much takes the
+    // light with it, how much glows.
+    lay: vec4<f32>,
+    // How much the key light counts, where it begins to and where it is whole; 1 an S and not a line, and 2 more with a picture.
+    light: vec4<f32>,
+};
 struct Material {
     color: vec4<f32>,
     st: vec4<f32>,
-    // Cutoff, alpha (0 opaque, 1 cut out, 2 blended), has a picture, shading (0 lit, 1 toon, 2 flat, 3 unlit).
+    // Cutoff, alpha (0 opaque, 1 cut out, 2 blended, 3 added, 4 screen, 5 multiplied, 6 twice that), has a picture, shading (0 lit, 1 toon, 2 flat, 3 unlit).
     params: vec4<f32>,
     // Metallic, smoothness, the normal picture's strength, has a metallic and smoothness picture.
     look: vec4<f32>,
@@ -18,8 +30,9 @@ struct Material {
     emission: vec4<f32>,
     // Toon: the shadowed band's tint; its border.
     shade: vec4<f32>,
-    // The border's softness; has a normal picture; how much of what is behind the body shows through.
+    // The border's softness; has a normal picture; how many rims; how much of what is behind the body shows through.
     toon: vec4<f32>,
+    rims: array<Rim, 2>,
 };
 @group(2) @binding(0) var<uniform> material: Material;
 @group(2) @binding(1) var picture: texture_2d<f32>;
@@ -27,6 +40,8 @@ struct Material {
 @group(2) @binding(3) var normal_map: texture_2d<f32>;
 @group(2) @binding(4) var surface_map: texture_2d<f32>;
 @group(2) @binding(5) var emission_map: texture_2d<f32>;
+@group(2) @binding(6) var tint_a: texture_2d<f32>;
+@group(2) @binding(7) var tint_b: texture_2d<f32>;
 
 // (DX12 loses which body it is when that is in here.)
 struct In {
@@ -132,9 +147,36 @@ fn holes(a: f32, how: f32) -> bool {
 @fragment
 fn fs_shadow(v: V) {
     let a = color_at(v.uv).a;
-    if (left(skins[v.inst], v.rest) <= 0.0 || holes(a, 0.5)) {
+    // (Light that lies over something throws none.)
+    if (material.params.y > 2.5 || left(skins[v.inst], v.rest) <= 0.0 || holes(a, 0.5)) {
         discard;
     }
+}
+
+fn ramp(x: f32, begins: f32, whole: f32, least: f32) -> f32 {
+    let wide = whole - begins;
+    return saturate((x - begins) / (max(abs(wide), least) * select(1.0, -1.0, wide <= 0.0)));
+}
+// Lays a rim on the surface: what of it glows, and how much of it is there. `nl`: 0 turned away from the key light, 1 towards it.
+fn rimmed(r: Rim, tint: vec4<f32>, nv: f32, nl: f32, albedo: ptr<function, vec3<f32>>) -> vec4<f32> {
+    let x = pow(max(abs(r.shape.x - nv), 1e-4), r.shape.y);
+    // Never sharper than a pixel: in a headset such an edge would crawl.
+    let k = ramp(x, r.shape.z, r.shape.w, max(fwidth(x), 1e-4));
+    let there = mix(k, k * k * (3.0 - 2.0 * k), r.light.w % 2.0) * mix(1.0, ramp(nl, r.light.y, r.light.z, 1e-3), r.light.x) * r.color.a * tint.a;
+    let base = *albedo;
+    let c = r.color.rgb * tint.rgb * mix(vec3<f32>(1.0), base, r.lay.y);
+    var to = base + c;
+    if (r.lay.x > 3.5) {
+        to = 1.0 - (1.0 - base) * (1.0 - c);
+    } else if (r.lay.x > 2.5) {
+        to = base + base * c;
+    } else if (r.lay.x > 1.5) {
+        to = base * c;
+    } else if (r.lay.x > 0.5) {
+        to = c;
+    }
+    *albedo = max(mix(base, to, there * r.lay.z), vec3<f32>(0.0));
+    return vec4<f32>(c * (there * r.lay.w), there * saturate(max(r.lay.z, r.lay.w)));
 }
 
 // A broad window above, a darker strip along the horizon and the page
@@ -211,8 +253,31 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let reflection = select(1.0, ms.b, with_ms);
     let specular = select(1.0, ms.a, with_ms);
     let nv = saturate(dot(surf.n, view));
-    passing = v.passing;
+    // (Light laid over something has no edges of its own.)
+    passing = v.passing * select(1.0, 0.0, material.params.y > 2.5);
     card = smoothstep(0.22, 0.60, abs(dot(flat, view)) - nv);
+    var shine = vec3<f32>(0.0);
+    if (material.toon.z > 0.5) {
+        let nl = dot(surf.n, g.key_dir.xyz) * 0.5 + 0.5;
+        var color = surf.albedo;
+        var tint = vec4<f32>(1.0);
+        if (material.rims[0].light.w > 1.5) {
+            tint = textureSample(tint_a, picture_samp, v.uv);
+        }
+        var own = rimmed(material.rims[0], tint, nv, nl, &color);
+        if (material.toon.z > 1.5) {
+            tint = vec4<f32>(1.0);
+            if (material.rims[1].light.w > 1.5) {
+                tint = textureSample(tint_b, picture_samp, v.uv);
+            }
+            let more = rimmed(material.rims[1], tint, nv, nl, &color);
+            own = vec4<f32>(own.rgb + more.rgb, max(own.a, more.a));
+        }
+        surf.albedo = color;
+        shine = own.rgb;
+        // Where the avatar has a rim of its own, the page's does not wash it out.
+        card = max(card, own.a);
+    }
     let mode = material.params.w;
     var c: vec3<f32>;
     if (mode < 0.5) {
@@ -237,13 +302,21 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         c += edges(matte, v.world, view, nv, vec3<f32>(0.03)) * 0.85;
         c = c * (1.0 - surf.metal) + highlights(surf, view, nv, smoothness, reflection, specular);
     }
-    c += material.emission.rgb * select(vec3<f32>(1.0), glow, material.emission.w > 0.5);
+    c += material.emission.rgb * select(vec3<f32>(1.0), glow, material.emission.w > 0.5) + shine;
     c = mix(c, s.fill.rgb, s.fill.w);
     c += s.rim.rgb * pow(1.0 - nv, 2.2);
     if (!whole && s.how.x > 0.0) {
         let e = 1.0 - smoothstep(0.0, 0.055 * max(s.edge.w, 0.01), l);
         c = mix(c, s.edge.rgb, saturate(e * 1.6)) + s.edge.rgb * e * e;
     }
-    let a = s.how.z * select(1.0, base.a, material.params.y > 1.5) * (1.0 - material.toon.z);
+    let how = material.params.y;
+    let a = s.how.z * select(1.0, base.a, how > 1.5) * (1.0 - material.toon.w);
+    if (how > 4.5) {
+        // (In one number, not for each colour: what is behind keeps its own.)
+        return vec4<f32>(0.0, 0.0, 0.0, a * (1.0 - saturate(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)) * (how - 4.0))));
+    }
+    if (how > 2.5) {
+        return vec4<f32>(c * a, select(0.0, a * saturate(max(c.r, max(c.g, c.b))), how > 3.5));
+    }
     return vec4<f32>(c * a, a);
 }

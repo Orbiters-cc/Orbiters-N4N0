@@ -829,6 +829,11 @@ impl State {
         options::stand_in(self, extra);
     }
 
+    /// Home is left, for another page or as a headset's game begins.
+    pub fn left(&mut self) {
+        self.vr.left();
+    }
+
     /// A friend's profile (or another of its windows) is open, or the account's own is being changed
     /// (`crate::window_rest`).
     pub fn holds(&self) -> bool {

@@ -1,7 +1,7 @@
 //! An avatar's meshes as the graphics card takes them: one list of corners and one of indices for all of them, and what
 //! the face's blend shapes move.
 use crate::face::Faces;
-use crate::format::{Alpha, Character, ShapeAt};
+use crate::format::{Character, ShapeAt};
 use crate::measure::Missing;
 use crate::rig::Shaped;
 use crate::skeleton::Skeleton;
@@ -175,7 +175,7 @@ impl Model {
         if out.pieces.is_empty() {
             return Err(Missing::Mesh);
         }
-        out.pieces.sort_by_key(|p| c.materials[p.material].alpha == Alpha::Blend);
+        out.pieces.sort_by_key(|p| c.materials[p.material].alpha.through());
         out.morphs.shapes = used;
         Ok(out)
     }

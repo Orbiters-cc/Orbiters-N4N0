@@ -230,18 +230,25 @@ impl Cx<'_> {
 
 thread_local! {
     static ON_DASHBOARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static IN_HEADSET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f`, which draws a page for SteamVR's dashboard tab (`overlay::tab`: the window's Home), on this thread.
-pub fn on_dashboard<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
+/// Runs `f`, which draws a page for SteamVR's dashboard tab (`overlay::tab`: the window's Home), on this thread; `headset`: a Mac's headset has it.
+pub fn on_dashboard<R>(headset: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             ON_DASHBOARD.with(|d| d.set(self.0));
+            IN_HEADSET.with(|h| h.set(self.1));
         }
     }
-    let _restore = Restore(ON_DASHBOARD.with(|d| d.replace(true)));
+    let _restore = Restore(ON_DASHBOARD.with(|d| d.replace(true)), IN_HEADSET.with(|h| h.replace(headset)));
     f()
+}
+
+/// The page drawn now is in a Mac's headset: Home has Play first there.
+pub fn in_headset() -> bool {
+    IN_HEADSET.with(std::cell::Cell::get)
 }
 
 /// The page drawn now is in SteamVR's dashboard tab: what only someone at the desktop could use (a file dialog on the

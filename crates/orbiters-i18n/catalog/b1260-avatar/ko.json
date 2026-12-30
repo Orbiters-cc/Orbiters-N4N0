@@ -32,5 +32,6 @@
   "{computer} couldn't read its Unity project.": "{computer}에서 Unity 프로젝트를 읽지 못했습니다.",
   "{computer} has it. It comes when the game there is over.": "{computer}에 있습니다. 그쪽 게임이 끝나면 가져옵니다.",
   "Force show": "그래도 표시",
-  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "VRChat이 실행되는 동안에도 아바타를 여기에 표시합니다. 그래픽 카드를 조금 사용합니다."
+  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "VRChat이 실행되는 동안에도 아바타를 여기에 표시합니다. 그래픽 카드를 조금 사용합니다.",
+  "Show or hide parts of your avatar, and change this animation": "아바타의 부분을 보이거나 숨기고 이 애니메이션을 바꿉니다"
 }

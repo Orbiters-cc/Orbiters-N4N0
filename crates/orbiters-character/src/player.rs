@@ -7,6 +7,7 @@ use crate::ctx::{Ctx, Phase};
 use crate::extras::Ready;
 use crate::format::Character;
 use crate::frame::Frame;
+use crate::fx::Fx;
 use crate::gaze::Gaze;
 use crate::mesh::Vertex;
 use crate::physbone::PhysBoneChain;
@@ -38,6 +39,8 @@ pub struct Player {
     /// Which of them are a tail's, and whether each works round the pose it is in on the avatar itself. The last ones of `chains`
     /// may be ours: a tail without PhysBones swings too.
     tails: Vec<(usize, bool)>,
+    /// And which are an ear's that the face moves.
+    ears: Vec<(usize, bool)>,
     own: usize,
     tail: Living,
     /// Every mesh's bones one after another, with their bind poses.
@@ -94,9 +97,15 @@ impl Player {
             tails.push((i, c.settings.is_animated));
             c.settings.is_animated = true;
         }
+        // The same with ears that its face moves by their bones.
+        let mut ears = vec![];
+        for (i, c) in chains.iter_mut().enumerate().filter(|(_, c)| rig.ear_turns().any(|e| skel.under(c.settings.root, e) || skel.under(e, c.settings.root))) {
+            ears.push((i, c.settings.is_animated));
+            c.settings.is_animated = true;
+        }
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, tails, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
+        Self { rig, skel, chains, tails, ears, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
     }
 
     /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
@@ -110,6 +119,7 @@ impl Player {
             rig: self.rig.clone(),
             chains,
             tails: self.tails.clone(),
+            ears: self.ears.clone(),
             own: self.own,
             tail: Living::default(),
             binds: self.binds.clone(),
@@ -169,6 +179,9 @@ impl Player {
         for (i, animated) in self.tails {
             chains[i].settings.is_animated = animated;
             chains[i].meet_nothing();
+        }
+        for (i, animated) in self.ears {
+            chains[i].settings.is_animated = animated;
         }
         chains.truncate(self.own);
         chains.iter_mut().for_each(|c| c.reset(&skel));
@@ -287,6 +300,15 @@ impl Player {
         self.shaped = self.rig.apply_with(&mut self.skel, &self.frame, |want| gaze.step(want, dt));
         self.touch.weigh(&self.rig, &mut self.skel, dt);
         self.touch.hang(&mut self.frame, &self.ctx, &self.rig, &self.skel, dt);
+        for x in &mut self.frame.fx {
+            if let Fx::Line(r, on, at) = x
+                && let Some(first) = r.points.first().map(|p| p.0)
+            {
+                let (o, q) = self.rig.part(&self.skel, *on);
+                let (by, n) = (o / self.rig.unit + q * *at - first, r.points.len().max(2) - 1);
+                r.points.iter_mut().enumerate().for_each(|(i, p)| p.0 += by * (1.0 - i as f32 / n as f32));
+            }
+        }
         let shut = gaze.blink();
         if shut > 0.0 {
             let face = &mut self.frame.face;

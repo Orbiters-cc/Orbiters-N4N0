@@ -18,6 +18,7 @@ use egui::{pos2, vec2, Event, Key, Modifiers, PointerButton, Ui, Vec2};
 use orbiters_i18n::{mark, tr};
 use orbiters_openvr as vr;
 use orbiters_ui::glow::Mood;
+use orbiters_ui::software::Software;
 use orbiters_ui::{look, theme, toast};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -265,6 +266,8 @@ pub struct Tab {
     visit: u64,
     entered: f64,
     shown: bool,
+    /// In a headset on a Mac (`super::headset`), not in SteamVR's dashboard.
+    in_headset: bool,
 }
 
 impl Default for Tab {
@@ -277,7 +280,16 @@ impl Tab {
     /// Home painted on `px` pixels, `ppp` of them a point: the dashboard's ([`Tab::default`]), or the first page of our own Quick Menu
     /// (`super::orbit::launcher`).
     pub fn of(px: [u32; 2], ppp: f32) -> Self {
-        Self { home: home::State::in_dashboard(), friend_world: None, toasts: toast::Toasts::default(), keyboard: Keyboard::default(), backdrop: Backdrop::of(px, ppp), visit: 0, entered: 0.0, shown: false }
+        Self { home: home::State::in_dashboard(), friend_world: None, toasts: toast::Toasts::default(), keyboard: Keyboard::default(), backdrop: Backdrop::of(px, ppp), visit: 0, entered: 0.0, shown: false, in_headset: false }
+    }
+
+    /// The same page in a headset on a Mac.
+    pub fn in_headset(self) -> Self {
+        Self { in_headset: true, ..self }
+    }
+
+    fn opened_there(&self) -> &'static str {
+        if self.in_headset { tr(OPENED_ON_MAC) } else { tr(OPENED_ON_DESKTOP) }
     }
 
     /// Home in the tab (the screenshots and tests stage it).
@@ -312,10 +324,10 @@ impl Tab {
         let tokens = look::Tokens::of(&crate::appearance::look(&snap.settings.appearance));
         let ground = self.backdrop.ground;
         let tokens = ground.map_or(tokens, |g| tokens.over(g));
-        let Self { home, friend_world, toasts, visit, entered, .. } = self;
+        let Self { home, friend_world, toasts, visit, entered, in_headset, .. } = self;
         let go = theme::in_tokens(&tokens, || {
             theme::with_background(ground.is_some(), || {
-                pages::on_dashboard(|| {
+                pages::on_dashboard(*in_headset, || {
                     let mut cx = pages::Cx { ctl, snap, toasts: &mut *toasts, entered: *entered, visit: *visit, windowed: false, gpu: None, top: TOP, go: None };
                     if let Some(world) = friend_world {
                         if world.show(ui, &mut cx, home.launcher_mut()) {
@@ -357,7 +369,7 @@ impl Tab {
             Go::Conversation(user) => format!("social-user:{user}"),
         };
         ctl.show_page(&page);
-        self.toasts.push(ctx, toast::Kind::Info, tr(OPENED_ON_DESKTOP));
+        self.toasts.push(ctx, toast::Kind::Info, self.opened_there());
     }
 
     /// What the frame asked of the computer: a web page opens in the browser on the desktop, a text copied goes to its
@@ -367,7 +379,7 @@ impl Tab {
         for command in &output.commands {
             match command {
                 egui::OutputCommand::OpenUrl(open) => match crate::controller::open_url(&open.url) {
-                    Ok(()) => self.toasts.push(ctx, toast::Kind::Info, tr(OPENED_ON_DESKTOP)),
+                    Ok(()) => self.toasts.push(ctx, toast::Kind::Info, self.opened_there()),
                     Err(e) => self.toasts.push(ctx, toast::Kind::Error, e.to_string()),
                 },
                 egui::OutputCommand::CopyText(text) => {
@@ -464,6 +476,51 @@ impl Repaint {
 
 /// What the tab says when something opened on the desktop (a page of the window, a web page in the browser).
 const OPENED_ON_DESKTOP: &str = mark("Opened on your desktop: look at it in SteamVR's Desktop view");
+
+const OPENED_ON_MAC: &str = mark("Opened on your Mac's screen");
+
+/// What the tab is drawn on: its egui context and its picture. Made when it shows, let go of when it stays hidden.
+pub struct Surface {
+    pub ctx: egui::Context,
+    pub repaint: std::sync::Arc<Repaint>,
+    pub painter: Software,
+}
+
+impl Surface {
+    /// Whether the page is looked at now: what plays or loads in it goes by that.
+    #[cfg(unix)]
+    pub fn in_front(&self, yes: bool) {
+        pages::watch::follow_window_as(&self.ctx, Some(yes));
+    }
+
+    pub fn new() -> Self {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let repaint = Repaint::of(&ctx);
+        Self { ctx, repaint, painter: super::painter() }
+    }
+
+    /// One frame of `tab` at `time`, with what was pressed since the last.
+    pub fn run(&self, tab: &mut Tab, snap: &Snapshot, ctl: &Ctl, events: Vec<Event>, time: f64) -> egui::FullOutput {
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), SIZE)), time: Some(time), events, ..Default::default() };
+        input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(PPP), focused: Some(true), ..Default::default() });
+        orbiters_ui::follow(&self.ctx);
+        self.ctx.run_ui(input, |ui| tab.show(ui, snap, ctl))
+    }
+
+    /// Paints that frame: only what changed ([`Software::damage`] says where).
+    pub fn paint(&mut self, full: &mut egui::FullOutput) {
+        self.painter.set_textures(&mut full.textures_delta);
+        let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+        self.painter.paint(&primitives, full.pixels_per_point, theme::ink_950());
+        self.painter.free_textures(&mut full.textures_delta);
+    }
+
+    /// When egui wants the next frame (animations, springs; `Duration::MAX`: nothing to repaint).
+    pub fn delay(full: &egui::FullOutput) -> Duration {
+        full.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay)
+    }
+}
 
 #[cfg(test)]
 mod tests;

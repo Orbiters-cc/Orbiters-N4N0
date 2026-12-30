@@ -197,7 +197,7 @@ fn only_the_window_s_home_has_the_graph() {
     let mut home = Home::new();
     let button = |home: &Home| orbiters_ui::widgets::control(&home.ctx, "Graph").is_some();
     assert!(button(&home));
-    crate::pages::on_dashboard(|| home.run(3, vec![]));
+    crate::pages::on_dashboard(false, || home.run(3, vec![]));
     assert!(!button(&home));
     home.run(3, vec![]);
     assert!(button(&home));

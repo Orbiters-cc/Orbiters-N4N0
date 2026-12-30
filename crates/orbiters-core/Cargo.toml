@@ -79,4 +79,5 @@ ring = "0.17"
 
 # A disk's free space (`disk`), the clock ticks of `/proc` (`processes`), the key store's private files (`keystore`).
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))'.dependencies]
+memmap2 = "0.9"
 libc = "0.2"

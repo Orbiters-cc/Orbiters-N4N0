@@ -87,6 +87,7 @@ impl Controller {
             }
             launcher.newer_engine = Some(Instant::now() + NEWER_AGAIN);
         }
+        // (The headset without a game is not held for it: the release goes beside the one that runs, whose lobby may have a game in it, and `Lobby::keep` changes over after.)
         let got = super::super::obelisk_cli::update(&tools, &AtomicBool::new(false), &|step| {
             let percent = match step {
                 EngineSetup::Downloading { percent } => percent,
@@ -219,6 +220,8 @@ impl Controller {
             self.publish_machine(|m| (m.vr.pairing, m.vr.pair_failed) = (Some(Pairing::default()), None));
             let ctl = self.clone();
             let started = orbiters_core::threads::start("launcher-pair-vr", move || {
+                // (The pairing takes its port.)
+                let _held = machine.as_mac().map(|mac| mac.lobby.hold());
                 let done = super::super::obelisk_cli::vr_pair(&program, &stop, &codes, &|mut pairing| {
                     log_info!("Play in VR: pairing, {state}", state = Word(pair_word(pairing.state))); // i18n: not shown (the log)
                     ctl.publish_machine(|m| {
@@ -273,6 +276,9 @@ impl Controller {
         }
         let ctl = self.clone();
         let started = orbiters_core::threads::start("launcher-forget-vr", move || {
+            // (Forgotten, it is let out at once.)
+            #[cfg(unix)]
+            let _held = machine.as_mac().map(|mac| mac.lobby.hold());
             let done = super::super::obelisk_cli::vr_forget(&program, &id);
             ctl.launcher_looked_vr(&program);
             ctl.publish_machine(|m| (m.vr.forgetting, m.vr.forget_failed) = (None, done.err()));
@@ -312,6 +318,8 @@ impl Controller {
         stop.fetch_or(self.quitting.load(Ordering::Relaxed), Ordering::Relaxed);
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("launcher-vr-job".into()).spawn(move || {
+            #[cfg(unix)]
+            let _held = machine.as_mac().map(|mac| mac.lobby.hold());
             let step = |percent: Option<u8>| drop(ctl.publish_machine(|m| m.vr.percent = percent));
             let done = super::super::obelisk_cli::vr_job(&program, job, &stop, &step);
             downloads::ended(downloads::MAC_VR);
@@ -325,6 +333,53 @@ impl Controller {
         });
         if spawned.is_err() {
             self.publish_machine(|m| m.vr.job = None);
+        }
+    }
+
+    /// Keeps the headset without a game as the person's switch says, looked at every few seconds: whether it is to be looked after, and its panel's file while a headset is there
+    /// whose program shows no more than that.
+    #[cfg(unix)]
+    pub(crate) fn keep_headset_lobby(self: &Shared) -> (bool, Option<std::path::PathBuf>) {
+        let machine = self.launcher_machine_now();
+        let Some(mac) = machine.as_mac() else { return (false, None) };
+        let tell: super::super::headset_lobby::Tell = {
+            let ctl = Arc::downgrade(self);
+            Arc::new(move |(lobby, failed)| {
+                if let Some(ctl) = ctl.upgrade() {
+                    ctl.publish_machine(|m| (m.vr.lobby, m.vr.lobby_failed) = (lobby, failed.clone()));
+                }
+            })
+        };
+        let view = self.view();
+        let (vr, launch) = (&view.launcher.vr, &view.settings.launch);
+        // Which headsets are paired is asked once the switch wants to know.
+        if launch.mac_vr_lobby && launch.mac_vr && vr.knows_panel && vr.status.is_none() {
+            self.launcher_look_vr();
+        }
+        let repairing = view.launcher.engine_trouble.is_some() || self.launcher.locked().repairing.is_some();
+        // (A test's stand-in program listens to nothing; anything else in a run that must not listen is not started.)
+        let may = cfg!(test) || !orbiters_core::osc::no_network_listening();
+        let wanted = may && !repairing && !self.quitting.load(Ordering::Relaxed) && vr.wants_lobby(launch);
+        let plan = mac.program().filter(|_| wanted).map(|program| super::super::headset_lobby::Plan {
+            words: mac.status(&program, false).is_ok_and(|status| status.shows(mac_vr::WORDS)).then(|| mac.write_words(mac_vr::Link::Wifi)).flatten(),
+            quality: mac.status(&program, false).is_ok_and(|status| status.vr_quality).then_some(launch.mac_vr_quality),
+            program,
+            game: matches!(view.launcher.game, Game::Starting(LaunchMode::Vr) | Game::Running(LaunchMode::Vr)),
+            shape: orbiters_core::headset_panel::HOME,
+            memory: vr.knows_overlay.then(super::super::headset_memory::panel).flatten(),
+        });
+        mac.lobby.keep(plan, &tell);
+        if !wanted && vr.lobby_failed.is_some() && !mac.lobby.runs() {
+            self.publish_machine(|m| m.vr.lobby_failed = None);
+        }
+        (wanted || mac.lobby.runs(), (vr.lobby == Some(mac_vr::Lobby::Connected) && !vr.knows_overlay).then(|| mac.lobby.file().to_path_buf()))
+    }
+
+    /// N4N0 quits: the headset without a game ends with it.
+    pub(in crate::controller) fn launcher_end_lobby(&self) {
+        #[cfg(unix)]
+        if let Some(mac) = self.launcher_machine_now().as_mac() {
+            mac.lobby.end();
         }
     }
 

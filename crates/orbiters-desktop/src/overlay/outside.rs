@@ -60,7 +60,7 @@ impl Outside {
         if self.looked.is_none_or(|l| now.saturating_duration_since(l) >= LOOKS_EVERY) {
             self.looked = Some(now);
             let pid = steamvr.compositor().map_or(0, |c| c.scene_focus_process());
-            self.looks = Looks { vrchat: pid != 0 && Some(pid) == snap.vrchat.pid, other: scene(steamvr, snap, self.looks.other) };
+            self.looks = Looks { vrchat: pid != 0 && (cfg!(target_os = "macos") || Some(pid) == snap.vrchat.pid), other: scene(steamvr, snap, self.looks.other) };
         }
         self.place(snap, worn, now)
     }

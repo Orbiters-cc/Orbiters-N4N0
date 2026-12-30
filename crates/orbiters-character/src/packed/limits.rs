@@ -1,7 +1,7 @@
 //! What a packed avatar may hold. Both sides keep to it: the one that packs refuses what the other would refuse, and the one that
 //! unpacks looks at every count before it sets anything aside.
 use super::model::Head;
-use crate::format::{EyeLook, Material};
+use crate::format::{EyeLook, Material, RIMS, Rim};
 use crate::physdata::{ColliderSettings, Curve, PhysBoneSettings};
 use anyhow::{Result, ensure};
 use glam::{Quat, Vec3};
@@ -109,9 +109,15 @@ fn material(m: &Material) -> bool {
         shade_blur,
         seen: _,
         clear: _,
+        rims,
     } = m;
     let all = [&color[..], tiling, offset, emission, shade, &[*cutoff, *metallic, *smoothness, *normal_scale, *shade_border, *shade_blur]];
-    name.len() <= NAME && all.into_iter().flatten().all(|x| near(*x))
+    name.len() <= NAME && all.into_iter().flatten().all(|x| near(*x)) && rims.len() <= RIMS && rims.iter().all(rim)
+}
+
+fn rim(r: &Rim) -> bool {
+    let Rim { color, picture: _, blend: _, of_base, laid, glow, outward: _, power, begins, whole, smooth: _, light } = r;
+    color.iter().chain(light).chain([of_base, laid, glow, power, begins, whole]).all(|x| near(*x))
 }
 
 fn curve(c: &Curve) -> bool {

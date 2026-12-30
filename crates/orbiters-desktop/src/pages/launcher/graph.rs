@@ -461,7 +461,9 @@ fn label() -> Txt {
 
 pub(super) fn button(ui: &mut Ui, state: &mut State, visit: u64, right: Pos2, w: f32) {
     let r = Rect::from_min_size(pos2(right.x - w, right.y - 12.0), vec2(w, 24.0));
-    let resp = ui.interact(r.expand2(vec2(0.0, 2.0)), Id::unique("launcher-graph"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Your friends in space, by whom they know"));
+    let resp = ui.interact(r.expand2(vec2(0.0, 2.0)), Id::unique("launcher-graph"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    // Nothing is said of it over the graph itself: egui takes a hint away for a click only, not where the graph was opened by a key or by N4N0.
+    let resp = if state.graph.up.is_none() { resp.on_hover_text(tr("Your friends in space, by whom they know")) } else { resp };
     let words = label();
     widgets::note_control(ui.ctx(), &words.text, r, true);
     let hover = anim::toggle(ui.ctx(), resp.id.with("hover"), resp.hovered(), Spring::SNAPPY);

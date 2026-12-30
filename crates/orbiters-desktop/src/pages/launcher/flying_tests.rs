@@ -20,6 +20,8 @@ struct Home {
 struct Seen {
     faces: Vec<Rect>,
     names: Vec<Rect>,
+    /// The hint of the graph's button.
+    hint: bool,
 }
 
 impl Home {
@@ -56,6 +58,7 @@ impl Home {
                     return;
                 }
                 match s {
+                    Shape::Text(t) if t.galley.job.text == "Your friends in space, by whom they know" && t.opacity_factor > 0.0 => seen.hint = true,
                     Shape::Mesh(m) if m.texture_id == self.face && m.vertices.iter().any(|v| v.color.a() > 0) => seen.faces.push(at),
                     Shape::Text(t) if t.galley.job.text == self.name && t.opacity_factor > 0.0 => seen.names.push(at),
                     _ => {}
@@ -173,6 +176,31 @@ fn the_graph_s_button_opens_it_again_while_it_closes() {
     home.run(1, vec![button(true)]);
     home.run(60, vec![button(false)]);
     assert!(home.app.home_mut().launcher_mut().graph_up(), "open again");
+}
+
+/// The pointer rests on the graph's button, its hint there: pressed or by a key, the graph opens and the hint is gone with the next frame.
+#[test]
+fn the_graph_opens_and_its_button_s_hint_goes() {
+    for by_key in [false, true] {
+        let mut home = Home::new();
+        let at = orbiters_ui::widgets::control(&home.ctx, "Graph").expect("its button is over the list").0.center();
+        assert!(home.run(40, vec![Event::PointerMoved(at)]).last().is_some_and(|s| s.hint), "by a key {by_key}: its hint, after a moment");
+        let on = |pressed| {
+            if by_key {
+                Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }
+            } else {
+                Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+            }
+        };
+        if by_key {
+            home.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("launcher-graph")));
+            home.run(2, vec![]);
+        }
+        home.run(1, vec![on(true)]);
+        let after = home.run(90, vec![on(false)]);
+        assert!(home.app.home_mut().launcher_mut().graph_up(), "by a key {by_key}: it is open");
+        assert_eq!(after.iter().filter(|s| s.hint).count(), 0, "by a key {by_key}");
+    }
 }
 
 #[test]

@@ -313,6 +313,8 @@ pub struct Wearer {
     elbows: [passing::Middle; 2],
     knees: [passing::Middle; 2],
     bends: [passing::Knee; 2],
+    /// Where the head's joint was.
+    head_was: Vec3,
     /// The person's eyes above the ground as they stand straight, metres, and whether that was seen.
     tall: Tall,
     arms: [ArmMemory; 2],
@@ -394,6 +396,7 @@ impl Wearer {
             joints: Joints::default(),
             stand: Stand::default(),
             passing: passing::Trunk::default(),
+            head_was: Vec3::ZERO,
             feet: Default::default(),
             by: [false; who::N],
             elbows: Default::default(),
@@ -524,11 +527,13 @@ impl Wearer {
             let (end, toes) = self.feet[k].over(asked, foot.was, (if tracked { other(worn::FEET + k) } else { changed }, tracked), dt);
             let l = body::leg(k);
             let from = j.at[body::HIPS] + j.turn[body::HIPS] * b.off[l];
+            let kick = if tracked { self.feet[k].went() - (joint.at - self.head_was) } else { Vec3::ZERO };
             let free = tracked && self.feet[k].is_there() && self.passing.is_there();
-            let end = Pose { at: joint.at + self.bends[k].over(from - joint.at, end.at - joint.at, (b.long(l + 1), b.long(l + 2)), (free, tracked), dt), ..end };
+            let end = Pose { at: joint.at + self.bends[k].over(from - joint.at, end.at - joint.at, (b.long(l + 1), b.long(l + 2)), free, kick, dt), ..end };
             let (middle, middle_held) = self.knees[k].over(seen(worn::KNEES), other(worn::KNEES + k), self.begun, dt);
             solve::leg_to(&self.rig, b, j, k, &Limb { end, middle, middle_held, toes });
         }
+        self.head_was = joint.at;
         self.write(dt);
         self.begun = true;
         self.calibration.known = self.worn.known();

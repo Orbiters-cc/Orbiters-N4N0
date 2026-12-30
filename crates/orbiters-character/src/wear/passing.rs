@@ -22,6 +22,9 @@ const BRISK: f32 = 600.0;
 const LOOSE: f32 = 0.12;
 const KICKS: f32 = 400.0;
 const SLIPS: f32 = 0.08;
+/// Between two of a tracked trunk's joints that is less: nobody's back does it, and no stick turns the one against the other. (Somebody far back in a
+/// chair, whose trackers' place is put right just then: the spine goes to its other side.)
+const BRISK_INSIDE: f32 = 150.0;
 
 /// How much of what was in between is left, 1 to 0.
 #[derive(Clone, Copy, Debug, Default)]
@@ -74,7 +77,8 @@ impl Trunk {
         let most = LOOSE + BRISK * dt * dt;
         let low = j.at[HIPS] - j.at[HEAD];
         let slips = low.distance(self.low.0 + self.low.1) > SLIPS + KICKS * dt * dt;
-        let leapt = !tracked && (slips || all().any(|i| asked[i].angle_between((self.went[i] * self.asked[i]).normalize()) > most));
+        let most = if tracked { LOOSE + BRISK_INSIDE * dt * dt } else { most };
+        let leapt = (slips && !tracked) || all().any(|i| (i != HIPS || !tracked) && asked[i].angle_between((self.went[i] * self.asked[i]).normalize()) > most);
         if self.begun && (other || leapt) {
             for i in all() {
                 let q = (self.drawn[i] * asked[i].inverse()).normalize();
@@ -158,6 +162,10 @@ impl Foot {
     pub fn is_there(&self) -> bool {
         self.left.0 <= 0.0
     }
+    /// By how much what it is told from went on, in the room.
+    pub fn went(&self) -> Vec3 {
+        self.went
+    }
 }
 
 /// How far a knee is bent, that it does not snap: the last millimetres of a leg that is nearly straight are a large part of its bend, and hips and foot
@@ -172,13 +180,14 @@ pub struct Knee {
 }
 impl Knee {
     /// Where the foot goes that is asked for at `end`, of a leg from `from` with bones so long, both from the head. `free`: a tracker has it and
-    /// nothing is on its way any more, so it bends as that says, once it is there; and what the foot does by itself it does at once in any case.
-    pub fn over(&mut self, from: Vec3, end: Vec3, (l1, l2): (f32, f32), (free, tracked): (bool, bool), dt: f32) -> Vec3 {
+    /// nothing is on its way any more, so it bends as that says, once it is there. `kick`: by how much its tracker went on, from the head: that much it
+    /// does at once in any case.
+    pub fn over(&mut self, from: Vec3, end: Vec3, (l1, l2): (f32, f32), free: bool, kick: Vec3, dt: f32) -> Vec3 {
         let bent = |way: Vec3| ((l1 * l1 + l2 * l2 - way.length_squared()) / (2.0 * l1 * l2)).clamp(-1.0, 1.0).acos();
         let way = end - from;
         let asked = bent(way);
         let was = self.bend.filter(|_| !free || self.late).unwrap_or(asked);
-        let kicks = if tracked { (bent(end - self.was.0) - bent(self.was.1 - self.was.0)).abs() } else { 0.0 };
+        let kicks = (bent(self.was.1 + kick - self.was.0) - bent(self.was.1 - self.was.0)).abs();
         let most = BENDS * dt + kicks;
         let now = was + (asked - was).clamp(-most, most);
         self.was = (from, end);

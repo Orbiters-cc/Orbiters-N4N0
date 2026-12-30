@@ -66,6 +66,11 @@ impl Scene {
         let s = self.w.skeleton();
         s.world_pos(s.find(FEET[k]).unwrap())
     }
+    /// The right one's way there, and the ankle's height: what a failure needs.
+    fn how_off(&self) -> (Vec3, f32) {
+        let at = self.tracker(1).of(Pose::new(self.sits[1], Quat::IDENTITY)).at;
+        (self.ankle(1) - at, at.y)
+    }
     /// How far each foot is from its tracker's place for it.
     fn off(&self) -> f32 {
         [0, 1].map(|k| self.tracker(k).of(Pose::new(self.sits[k], Quat::IDENTITY)).at.distance(self.ankle(k))).into_iter().fold(0.0, f32::max)
@@ -96,9 +101,10 @@ fn stands(p: &Person) -> Frame {
 }
 
 /// One kick after the other, out of the hip, 6 m/s at the fastest, the foot flung at its end.
-fn kicks(p: &Person, t: f32, aside: bool) -> Frame {
+/// (Or as far and slower, by `rate`. The leg is not stretched to its end: there the avatar's is two centimetres short of it, at any speed.)
+fn kicks(p: &Person, t: f32, aside: bool, rate: f32) -> Frame {
     let mut f = stands(p);
-    let (long, turns) = (0.93, 11.5 * t);
+    let (long, turns) = (0.90, rate * t);
     let a = 0.6 * (1.0 - turns.cos());
     let (out, up) = (long * a.sin(), 0.98 - 0.98 * a.cos());
     f.feet[1].pos += if aside { Vec3::new(out, up, 0.0) } else { Vec3::new(0.0, up, out) };
@@ -116,22 +122,29 @@ fn a_kicked_foot_is_where_its_tracker_is() {
         for frames in [Frames::Even, Frames::Uneven, Frames::Missed] {
             for aside in [false, true] {
                 let mut s = Scene::new(on, frames);
+                let mut slow = 0.0f32;
+                let from = s.t;
+                while s.t < from + 4.0 {
+                    s.step(|p, t| kicks(p, (t - from).max(0.0), aside, 1.6));
+                    slow = slow.max(s.off());
+                }
+                (0..100).for_each(|_| _ = s.step(|p, _| stands(p)));
                 // (It begins with the leg down.)
                 let from = s.t;
-                let (mut off, mut fast, mut was) = ((0.0f32, 0.0), 0.0f32, s.tracker(1).at);
+                let (mut off, mut fast, mut was) = ((0.0f32, 0.0, (Vec3::ZERO, 0.0)), 0.0f32, s.tracker(1).at);
                 while s.t < from + 3.0 {
-                    let long = s.step(|p, t| kicks(p, (t - from).max(0.0), aside));
+                    let long = s.step(|p, t| kicks(p, (t - from).max(0.0), aside, 11.5));
                     let at = s.tracker(1).at;
                     fast = fast.max(at.distance(was) / long);
                     was = at;
                     if s.off() > off.0 {
-                        off = (s.off(), s.t - from);
+                        off = (s.off(), s.t - from, s.how_off());
                     }
                 }
-                let said = format!("{} trackers, {frames:?} frames, aside {aside}: {fast:.1} m/s, {:.3} m off at most, at {:.2} s", on.len(), off.0, off.1);
+                let said = format!("{} trackers, {frames:?} frames, aside {aside}: {fast:.1} m/s, {:.4} m off at most, at {:.2} s: {:.3?}; {slow:.4} m slowly", on.len(), off.0, off.1, off.2);
                 println!("{said}");
                 assert!(fast > 5.5, "{said}");
-                if off.0 > 0.02 {
+                if off.0 > 0.02 || off.0 > slow + 0.005 {
                     bad.push(said);
                 }
             }
@@ -197,7 +210,8 @@ fn the_outlines_are_of_the_trackers_that_are_there() {
     s.w.outlines(&mut points);
     assert!(points.len() == WITH_KNEES.len() && points.iter().all(|p| p.outline && !p.head), "{points:?}");
     s.p.worn.pop();
-    (0..90).for_each(|_| _ = s.step(|p, _| stands(p)));
+    // (One that blinks keeps its own.)
+    (0..150).for_each(|_| _ = s.step(|p, _| stands(p)));
     s.w.outlines(&mut points);
     assert_eq!(points.len(), WITH_KNEES.len() - 1);
 }

@@ -7,6 +7,10 @@
 //! somewhere (they look at their fingers in it). The stick pushes it away and sizes it as it does the computer's screen, and so do two hands pulled
 //! apart. Its glass and its edge are faint and always there: seen from the side a mirror shows something else, and without them the avatar was cut
 //! off in the air, or gone (2026-12-30).
+//!
+//! It is never before a menu: SteamVR draws overlays by their distance, whatever their sort order says, so where it would be nearer than a menu of ours it
+//! stands back behind that for as long as the menu is there, and behind SteamVR's own ([`DASHBOARD_M`]). And it hides no screen of the computer's behind
+//! it: its glass is clear before one, and the avatar in it half so.
 use super::{seen, view};
 use crate::overlay::floating::input::{HandIn, HANDLE_REACH_M};
 use crate::overlay::floating::laser::{Laser, Lasers};
@@ -48,18 +52,29 @@ const GLASS_ORDER: u32 = 0;
 const HANDLE_ORDER: u32 = 3;
 const HANDLE_PX: [u32; 2] = [44, 340];
 const GLASS_PX: [u32; 2] = [420, 510];
+/// It stands back so far behind the farthest corner of a menu; and this far from the eyes behind SteamVR's, which says nobody where it is. How quickly
+/// it goes there and comes back, seconds.
+const BEHIND_MENU: f32 = 0.12;
+pub const DASHBOARD_M: f32 = 3.2;
+const STEPS_BACK_S: f32 = 0.06;
+const COMES_BACK_S: f32 = 0.2;
 /// The glass is this far behind the avatar's picture in it, metres: of two in one plane SteamVR shows now this and now that before the other.
 const BEHIND: f32 = 0.006;
 
 /// What it may do this turn.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct May {
+pub struct May<'a> {
     /// It is there to be seen: the avatar is worn here, or about to be.
     pub shown: bool,
     /// A laser takes it from afar: nothing of ours is between.
     pub from_afar: bool,
     /// A trigger is a trigger's: not while both of them end the calibrating.
     pub triggers: bool,
+    /// The menus of ours that are up: it is behind each; and it is this far away at least.
+    pub menus: &'a [Quad],
+    pub least: f32,
+    /// The computer's screen in the room, while it is seen.
+    pub screen: Option<Quad>,
 }
 
 #[derive(Default)]
@@ -68,6 +83,10 @@ pub struct Glass {
     /// Its middle (Unity's space, +Z into it) and size.
     at: Option<(Pose, Vec2)>,
     size: Option<Vec2>,
+    /// How far a menu has it stand back from there (Unity's space).
+    back: Vec3,
+    /// A screen stands behind it, 0 to 1.
+    clear: f32,
     /// They put it there by hand; and it has just been opened again.
     put: bool,
     again: bool,
@@ -107,7 +126,7 @@ struct Parts {
     at: Option<(Matrix34, Vec2)>,
     alphas: [f32; 2],
     lit: Option<bool>,
-    framed: Option<bool>,
+    framed: Option<(bool, bool)>,
 }
 
 /// What a turn has of the hands.
@@ -168,7 +187,48 @@ impl Glass {
 
     /// For the avatar's picture in it.
     pub fn at(&self) -> Option<(Pose, Vec2)> {
-        self.at.filter(|_| self.open)
+        self.seen_at().filter(|_| self.open)
+    }
+
+    /// How much of the screen behind it shows through the avatar in it, 0 to 1.
+    pub fn clear(&self) -> f32 {
+        view::eased(self.clear)
+    }
+
+    /// Where it is seen: where they have it, or behind a menu.
+    fn seen_at(&self) -> Option<(Pose, Vec2)> {
+        self.at.map(|(p, size)| (Pose::new(p.at + self.back, p.turn), size))
+    }
+
+    /// It stands back behind what it would be before, and is clear before a screen.
+    fn gives_way(&mut self, head: &Matrix34, may: &May, dt: f32) {
+        let Some(there) = self.at.map(quad) else { return };
+        let eyes = Vec3::from_array(space::position(head));
+        let point = |q: &Quad, i: usize| Vec3::from_array(q.point(0.0, [(i % 5) as f32 / 4.0, (i / 5) as f32 / 4.0]));
+        let through = |from: &Quad, to: &Quad| (0..25).any(|i| (point(from, i) - eyes).try_normalize().is_some_and(|d| to.hit(eyes.to_array(), d.to_array(), 0.03).is_some()));
+        let covers = |a: &Quad, b: &Quad| through(a, b) || through(b, a);
+        let farthest = |q: &Quad| (0..25).map(|i| point(q, i).distance(eyes)).fold(0.0, f32::max);
+        let middle = |q: &Quad| Vec3::from_array(space::position(&q.transform));
+        // (By where they have it, not by where it stands back: else it would go to and fro.)
+        let least = may.menus.iter().filter(|m| covers(m, &there)).map(|m| farthest(m) + BEHIND_MENU).fold(may.least, f32::max);
+        let away = middle(&there) - eyes;
+        let to = if least > away.length() {
+            // Level, so that it neither sinks into the floor nor rises.
+            let level = away.with_y(0.0);
+            let way = level.try_normalize().unwrap_or_else(|| (-Vec3::from_array(space::axis(head, 2)).with_y(0.0)).normalize_or(-Vec3::Z));
+            way * ((least * least - away.y * away.y).max(0.0).sqrt() - level.length()).max(0.0)
+        } else {
+            Vec3::ZERO
+        };
+        let to = Vec3::new(to.x, to.y, -to.z);
+        let takes = if to.length() > self.back.length() { STEPS_BACK_S } else { COMES_BACK_S };
+        self.back += (to - self.back) * (1.0 - (-dt / takes).exp());
+        if self.back.distance(to) < 0.002 {
+            self.back = to;
+        }
+        let now = self.seen_at().map(quad).unwrap_or(there);
+        let behind = may.screen.is_some_and(|s| middle(&s).distance(eyes) > middle(&now).distance(eyes) && covers(&s, &now));
+        self.clear = if behind { (self.clear + dt / FADE_S).min(1.0) } else { (self.clear - dt / FADE_S).max(0.0) };
     }
 
     pub(in crate::overlay) fn face(&self) -> Option<Quad> {
@@ -188,10 +248,13 @@ impl Glass {
             Some(head) => self.turn(&head, hands, sticks, May { shown, ..may }, dt),
             None => Now::default(),
         };
+        if let Some(head) = &head {
+            self.gives_way(head, &may, dt);
+        }
         let toward = |a: f32, to: f32| if a < to { (a + dt / FADE_S).min(to) } else { (a - dt / FADE_S).max(to) };
         self.glass = toward(self.glass, if shown && self.at.is_some() { 1.0 } else { 0.0 });
         self.handle = toward(self.handle, if !shown || self.at.is_none() { 0.0 } else if now.lit { 1.0 } else { 0.6 });
-        let Some((at, head)) = self.at.zip(head) else { return };
+        let Some((at, head)) = self.seen_at().zip(head) else { return };
         if !shown && self.glass == 0.0 && self.handle == 0.0 {
             self.let_go(overlay, Some(presenter));
             return;
@@ -201,7 +264,7 @@ impl Glass {
             self.refused = self.parts.is_none();
         }
         let Some(parts) = &mut self.parts else { return };
-        parts.show(overlay, presenter, at, [self.glass, self.handle], now.lit, now.held.is_some() || now.near);
+        parts.show(overlay, presenter, at, [self.glass, self.handle], now.lit, (now.held.is_some() || now.near, self.clear > 0.5));
         let face = quad(at);
         for hand in 0..2 {
             let laser = now.lasers[hand].zip(hands[hand]).zip(devices[hand]).map(|((hit, h), device)| Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(&head), end: hit.point, surface: face.transform, pressed: h.trigger || h.grab });
@@ -232,7 +295,7 @@ impl Glass {
             self.put = false;
             (view::before(eyes, size.y, AHEAD), size)
         });
-        let face = quad((at, size));
+        let face = quad((Pose::new(at.at + self.back, at.turn), size));
         let handle = beside(&face, HANDLE_FOUND);
         let middle = space::position(&handle.transform);
         let was_held = self.hold.map(|h| h.by);
@@ -363,7 +426,7 @@ impl Parts {
         Ok(Self { glass, handle, lasers, at: None, alphas: [0.0; 2], lit: None, framed: None })
     }
 
-    fn show(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, at: (Pose, Vec2), alphas: [f32; 2], lit: bool, near: bool) {
+    fn show(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, at: (Pose, Vec2), alphas: [f32; 2], lit: bool, framed: (bool, bool)) {
         let face = quad(at);
         if self.at.is_none_or(|(m, size)| size != at.1 || !space::near(&m, &face.transform, 0.0003, 1e-5)) {
             let _ = overlay.set_width_in_meters(self.glass, face.width);
@@ -377,10 +440,10 @@ impl Parts {
             let mut canvas = Canvas::new(HANDLE_PX[0], HANDLE_PX[1]);
             presenter.show(overlay, self.handle, canvas.paint(0.0, |p| paint_handle(p, lit)), HANDLE_PX[0], HANDLE_PX[1]);
         }
-        if self.framed != Some(near) {
-            self.framed = Some(near);
+        if self.framed != Some(framed) {
+            self.framed = Some(framed);
             let mut canvas = Canvas::new(GLASS_PX[0], GLASS_PX[1]);
-            presenter.show(overlay, self.glass, canvas.paint(0.0, |p| paint_glass(p, near)), GLASS_PX[0], GLASS_PX[1]);
+            presenter.show(overlay, self.glass, canvas.paint(0.0, |p| paint_glass(p, framed.0, framed.1)), GLASS_PX[0], GLASS_PX[1]);
         }
         for (k, h) in [self.glass, self.handle].into_iter().enumerate() {
             let (was, alpha) = (self.alphas[k], alphas[k]);
@@ -396,11 +459,17 @@ impl Parts {
 }
 
 /// A dark glass one sees through, lighter along the way the light falls on it, and a fine edge: where the mirror ends. `near`: a hand could take it.
-pub fn paint_glass(p: &Painter, near: bool) {
+/// `clear`: a screen stands behind it, and there is its edge alone.
+pub fn paint_glass(p: &Painter, near: bool, clear: bool) {
     let all = Rect::from_min_size(pos2(0.0, 0.0), vec2(GLASS_PX[0] as f32, GLASS_PX[1] as f32));
-    p.rect_filled(all, 10.0, theme::alpha(theme::ink_950(), 0.28));
+    if !clear {
+        p.rect_filled(all, 10.0, theme::alpha(theme::ink_950(), 0.28));
+    }
     let edge = if near { theme::alpha(theme::accent(), 0.8) } else { Color32::from_white_alpha(64) };
     p.rect_stroke(all.shrink(1.5), 8.5, egui::Stroke::new(if near { 3.0 } else { 1.5 }, edge), egui::StrokeKind::Middle);
+    if clear {
+        return;
+    }
     for (from, wide) in [(0.16, 0.13), (0.36, 0.05)] {
         let x = |t: f32, y: f32| pos2(all.width() * (t + 0.55 * (1.0 - y)), all.height() * y);
         let c = Color32::from_white_alpha(10);
@@ -422,7 +491,7 @@ mod tests {
     use super::*;
 
     const DT: f32 = 0.02;
-    const MAY: May = May { shown: true, from_afar: true, triggers: true };
+    const MAY: May = May { shown: true, from_afar: true, triggers: true, menus: &[], least: 0.0, screen: None };
 
     fn head() -> Matrix34 {
         space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0])
@@ -654,12 +723,59 @@ mod tests {
         }
     }
 
+    /// It stands before a menu, as near as a hand can pull it: it is seen behind that for as long as the menu is there, level, and is back where they had
+    /// it after. One beside it, or one that is nearer already, moves it not at all.
+    #[test]
+    fn it_is_never_before_a_menu() {
+        let menu = |x: f32, z: f32| Quad { transform: space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, 1.4, z]), width: 0.7, height: 0.5 };
+        let eyes = Vec3::new(0.0, 1.6, 0.0);
+        let far = |g: &Glass| Vec3::from_array(space::position(&quad(g.at().unwrap()).transform)).distance(eyes);
+        for (near, menus, least, stands) in [(0.4, vec![menu(0.0, -0.9)], 0.0, 1.0), (0.4, vec![], DASHBOARD_M, DASHBOARD_M), (0.4, vec![menu(0.1, -0.7), menu(0.2, -1.5)], 0.0, 1.55), (1.1, vec![menu(0.0, -0.4)], 0.0, 0.0), (1.1, vec![menu(3.0, 0.3)], 0.0, 0.0)] {
+            let mut b = open();
+            b.glass.at.as_mut().unwrap().0.at = Vec3::new(0.0, 1.0, near);
+            let was = b.glass.at().unwrap();
+            let may = May { menus: &menus, least, ..MAY };
+            for k in 0..60 {
+                b.glass.turn(&head(), [None; 2], [[0.0; 2]; 2], may, DT);
+                b.glass.gives_way(&head(), &may, DT);
+                assert!(k < 15 || far(&b.glass) >= stands - 0.05, "{menus:?}: at {} after {k}", far(&b.glass));
+            }
+            let (at, size) = b.glass.at().unwrap();
+            assert!(size == was.1 && at.at.y == was.0.at.y && (stands > 0.0 || at == was.0), "{menus:?} {at:?}");
+            assert!(far(&b.glass) < stands.max(1.3) + 0.4, "and no farther than it has to");
+            for _ in 0..100 {
+                b.glass.gives_way(&head(), &MAY, DT);
+            }
+            assert_eq!(b.glass.at().unwrap(), was);
+        }
+    }
+
+    /// The computer's screen behind it is seen through it; before it, or beside it, that changes nothing.
+    #[test]
+    fn a_screen_behind_it_is_seen_through_it() {
+        for (x, z, clear) in [(0.2, -1.4, 1.0), (0.2, -0.8, 0.0), (6.0, -1.4, 0.0)] {
+            let mut b = open();
+            let screen = Quad { transform: space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, 1.5, z]), width: 1.2, height: 0.68 };
+            for _ in 0..40 {
+                b.glass.gives_way(&head(), &May { screen: Some(screen), ..MAY }, DT);
+            }
+            assert_eq!(b.glass.clear(), clear, "{x} {z}");
+            for _ in 0..40 {
+                b.glass.gives_way(&head(), &MAY, DT);
+            }
+            assert_eq!(b.glass.clear(), 0.0);
+        }
+    }
+
     #[test]
     fn its_pictures_paint() {
         let mut c = Canvas::new(GLASS_PX[0], GLASS_PX[1]);
         let alpha = |px: &[u8], w: u32, x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
         for near in [false, true] {
-            let px = c.paint(0.0, |p| paint_glass(p, near)).to_vec();
+            let px = c.paint(0.0, |p| paint_glass(p, near, true)).to_vec();
+            let [middle, edge] = [(210, 480), (2, 255)].map(|(x, y)| alpha(&px, GLASS_PX[0], x, y));
+            assert!(middle == 0 && edge > 10, "{near}: before a screen there is its edge alone: {middle} {edge}");
+            let px = c.paint(0.0, |p| paint_glass(p, near, false)).to_vec();
             let [middle, edge] = [(210, 480), (2, 255)].map(|(x, y)| alpha(&px, GLASS_PX[0], x, y));
             assert!((50..120).contains(&middle) && edge > middle + if near { 60 } else { 15 } && alpha(&px, GLASS_PX[0], 0, 0) == 0, "{near}: one sees through it and where it ends: {middle} {edge}");
         }

@@ -2373,6 +2373,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         part = Instant::now();
         // Whether a menu of ours is up (live translation does not read what is under one).
         let mut menus_up = false;
+        let mut before_mirror = Vec::new();
         let mut camera_only = false;
         let mut in_vrchat = true;
         // A page painter that panicked too often ends the session, through the teardown (verify2: it exited the process itself).
@@ -2480,6 +2481,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             menus_up = menu_up;
             camera_only = turn.camera_only;
             let menu_hand = turn.menu_hand;
+            if t.worn.mirror_open() {
+                before_mirror = turn.menus_up.iter().map(|m| floating::space::Quad { transform: m.place, width: m.width, height: m.height }).collect();
+            }
             t.worlds.menus_up(turn.menus_up);
             // Whose stick is taken from VRChat from the next read on: a hand pointing at the capture or its panel's carousel, and both while a hand holds the
             // capture (one zooms, the other moves in it). The rules are the trigger's: `actions::StickTake`.
@@ -2615,7 +2619,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.add(crate::perf::Part::Translate, began);
         orbit::block::step("the avatar worn"); // i18n: not shown (a log's word)
         let over_it = dashboard || menus_up;
-        t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it, lined: t.lines.lined_up() }, &overlay, &mut presenter, Instant::now());
+        t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it, menus: &before_mirror, dashboard, lined: t.lines.lined_up() }, &overlay, &mut presenter, Instant::now());
         #[cfg(windows)]
         CARD_BUSY.store(t.worn.active() || t.worlds.view.active() || t.launching.up(), std::sync::atomic::Ordering::Relaxed);
         let known = (t.worn.active() || t.lining_up.up()).then(|| t.worn.calibration());

@@ -66,6 +66,9 @@ pub struct Cx<'a> {
     pub hz: Option<f32>,
     /// Something of ours or SteamVR's is open that a laser is for.
     pub covered: bool,
+    /// The menus of ours that are up, and SteamVR's own: the mirror is behind them.
+    pub menus: &'a [super::floating::space::Quad],
+    pub dashboard: bool,
     /// Which trackers the driver has lined up with the headset.
     pub lined: super::space_lines::LinedUp,
 }
@@ -266,7 +269,8 @@ impl WornHost {
         let sticks = if grabs.contains(&true) || triggers.contains(&true) { cx.actions.sticks(cx.steamvr) } else { None };
         let sticks = sticks.map_or([[0.0; 2]; 2], |p| std::array::from_fn(|h| [p.sticks[h].x, p.sticks[h].y]));
         let calibrates = self.calibration().known == orbiters_character::wear::Known::Calibrating;
-        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates };
+        let screen = *orbiters_core::locks::Locked::locked(&super::floating::screen::PLACED);
+        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates, menus: cx.menus, least: if cx.dashboard { glass::DASHBOARD_M } else { 0.0 }, screen };
         self.glass.update(overlay, presenter, at(0), hands, devices, sticks, may, dt);
     }
 
@@ -398,7 +402,7 @@ impl WornHost {
             if let Some(hands) = hands {
                 a.hands = hands;
             }
-            (a.shows, a.mirror) = (say == Say::Shows, self.glass.at());
+            (a.shows, a.mirror, a.clear) = (say == Say::Shows, self.glass.at(), self.glass.clear());
         });
     }
 

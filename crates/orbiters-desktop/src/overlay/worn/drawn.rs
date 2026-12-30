@@ -33,6 +33,8 @@ use std::time::{Duration, Instant, SystemTime};
 /// Under the menus (from 4), and the body over its mirror.
 const BODY_ORDER: u32 = 2;
 const MIRROR_ORDER: u32 = 1;
+/// So much of a screen behind the mirror shows through the avatar in it.
+const THROUGH: f32 = 0.55;
 /// Which board is whose.
 const BODY: usize = 0;
 const GLASS: usize = 1;
@@ -104,6 +106,8 @@ pub struct Ask {
     pub shows: bool,
     /// Where the mirror stands (Unity's space) and how large it is, metres; none: it is closed.
     pub mirror: Option<(Pose, Vec2)>,
+    /// How much of a screen behind the mirror shows through the avatar in it, 0 to 1.
+    pub clear: f32,
     pub calibrate: Option<Calibrate>,
     /// The colour of a tracked point that is taken, the screen's values.
     pub ink: Vec3,
@@ -688,6 +692,7 @@ struct Running {
     ready: Usual,
     alpha: f32,
     glass_alpha: f32,
+    clear: f32,
     /// The thread turns once a frame of the headset, and each has its picture. (Not by [`vr::OverlaySource::frame_timing`]: that counts the frames of
     /// whatever has the scene. SteamVR's own empty room makes every second one, a game that loads none for a while, and the avatar went at that
     /// pace: 36 pictures a second in a headset of 72, 2026-12-29.)
@@ -855,6 +860,7 @@ impl Running {
             ready: Usual::default(),
             alpha: 0.0,
             glass_alpha: 0.0,
+            clear: 0.0,
             turn: 0,
             drawn: [None; 2],
             sheet: None,
@@ -917,7 +923,7 @@ impl Running {
         loop {
             let (devices, hands, headset, shows, mirror, calibrate, end, other) = {
                 let mut a = shared.ask.locked();
-                self.ink = a.ink;
+                (self.ink, self.clear) = (a.ink, a.clear);
                 let other = (a.avatar != self.dress.avatar).then(|| (a.avatar.clone(), a.since));
                 (a.devices.clone(), a.hands, a.headset, a.shows, a.mirror, a.calibrate.take(), a.end, other)
             };
@@ -1337,7 +1343,7 @@ impl Running {
 
     fn fade(&mut self, s: &Link) {
         let [body, mirror] = &mut self.boards;
-        let (a, m) = (view::eased(self.alpha), view::eased(self.glass_alpha.min(self.alpha)));
+        let (a, m) = (view::eased(self.alpha), view::eased(self.glass_alpha.min(self.alpha)) * (1.0 - THROUGH * self.clear));
         let _ = s.overlays.with(|o| {
             body.set(o, a);
             mirror.set(o, m);

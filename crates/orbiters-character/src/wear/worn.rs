@@ -5,7 +5,7 @@ use super::body::{Body, HEAD, HIPS, leg, side};
 use super::solve::{facing, wrap};
 use super::space::{Line, Own, Space};
 use super::who::{self, Alive, N, Someone};
-use super::{Kept, KeptTracker, Known, Pose, Role, Seen, Tracked, What, Why};
+use super::{Kept, KeptTracker, Known, LinedBy, Pose, Role, Seen, Tracked, What, Why};
 use crate::anim::smooth;
 use glam::{Quat, Vec2, Vec3};
 
@@ -837,13 +837,18 @@ impl Worn {
         }));
     }
 
-    /// How many SteamVR has that were not tracked since it is worn: nobody knows where they are.
+    pub fn second(&self, out: &mut Vec<(LinedBy, u32)>) {
+        out.clear();
+        out.extend(self.lines.iter().filter_map(|l| Some((l.by()?, l.moves))));
+    }
+
     /// Calibrated, and a few steps would put it right still: a waist or a chest of another tracking system, by which walking tells.
     pub fn wants_steps(&self) -> bool {
         let trunk = [WAIST, CHEST].into_iter().find_map(|r| self.on(r)).filter(|o| o.seen);
         self.done() && trunk.and_then(|o| self.lines.iter().find(|l| l.system == o.system)).is_some_and(|l| l.wants_steps())
     }
 
+    /// How many SteamVR has that were not tracked since it is worn: nobody knows where they are.
     pub fn away(&self) -> usize {
         self.all.iter().filter(|o| o.lost >= 1e3).count()
     }

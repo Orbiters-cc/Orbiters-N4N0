@@ -435,6 +435,8 @@ impl WornHost {
             self.drawn = None;
             self.going.clear();
             self.close_wardrobe();
+            // (SteamVR's next start begins with the last calibration there is.)
+            self.calibrations = None;
         }
         self.avatar = None;
     }

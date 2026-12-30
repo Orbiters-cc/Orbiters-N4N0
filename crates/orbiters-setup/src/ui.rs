@@ -117,6 +117,7 @@ enum Job {
 fn gpu_setup(from_env: Option<eframe::wgpu::Backends>) -> eframe::egui_wgpu::WgpuSetupCreateNew {
     use eframe::wgpu::Backends;
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backend_options = orbiters_ui::offscreen::backend_options();
     setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
     setup.instance_descriptor.backends = from_env.unwrap_or(if cfg!(windows) {
         Backends::DX12

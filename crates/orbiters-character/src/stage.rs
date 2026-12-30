@@ -783,6 +783,8 @@ fn sent(d: &wgpu::Device, upload: &Upload, c: &Character, made: &Made, stop: &(d
 pub struct Clothes {
     materials: Vec<wgpu::BindGroup>,
     shines: bool,
+    /// How much of the graphics card the pictures take.
+    bytes: u64,
 }
 
 impl Clothes {
@@ -802,7 +804,9 @@ impl Clothes {
             let [picture, normal, surface, emission] = all.map(|x| wgpu::BindingResource::TextureView(x.unwrap_or(&white)));
             bound(d, "character material", &pipes.material, &[uniform.as_entire_binding(), picture, wgpu::BindingResource::Sampler(&pipes.repeat), normal, surface, emission])
         };
-        Self { materials: c.materials.iter().map(one).collect(), shines: c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9)) }
+        // (A picture and its smaller ones are a third more.)
+        let seen = |v: &wgpu::TextureView| u64::from(v.texture().width()) * u64::from(v.texture().height()) * 16 / 3;
+        Self { materials: c.materials.iter().map(one).collect(), shines: c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9)), bytes: pictures.iter().flatten().map(seen).sum() }
     }
 }
 
@@ -853,7 +857,7 @@ impl Stage {
         }
         drop(t);
         let t = takes("stage: buffers");
-        let Clothes { materials, shines } = Clothes::of(d, upload, &pipes, c, &pictures);
+        let Clothes { materials, shines, bytes } = Clothes::of(d, upload, &pipes, c, &pictures);
         let bones = model.binds.len();
         // (Ears that a face puts up are taller than they were made.)
         let moved = model.morphs.farthest();
@@ -883,9 +887,7 @@ impl Stage {
             worn::without_head(&mut model, &mut pieces, &head, d.limits().max_buffer_size / 4);
         }
         let (vertices, indices) = (upload.filled(d, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), upload.filled(d, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
-        // (A picture and its smaller ones are a third more.)
-        let seen = |v: &wgpu::TextureView| u64::from(v.texture().width()) * u64::from(v.texture().height()) * 16 / 3;
-        let bytes = pictures.iter().flatten().map(seen).sum::<u64>() + vertices.size() + indices.size();
+        let bytes = bytes + vertices.size() + indices.size();
         let mut stage = Self::with(d, upload, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
         stage.bytes = bytes;
         drop(t);
@@ -899,13 +901,18 @@ impl Stage {
     /// Its materials are these from now on: of the same avatar, with other pictures.
     pub fn wear(&mut self, c: Clothes) {
         if c.materials.len() == self.materials.len() {
-            (self.materials, self.shines) = (c.materials, c.shines);
+            (self.materials, self.shines, self.bytes) = (c.materials, c.shines, c.bytes + self.vertices.size() + self.indices.size());
         }
     }
 
     /// How much of the graphics card its pictures and corners take, bytes.
     pub fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    /// It is put by: what it was drawn in goes, what it is made of stays.
+    pub fn rests(&mut self) {
+        (self.out, self.targets, self.roomy, self.pointed) = (None, None, [None; 2], None);
     }
 
     /// Another one of the same avatar, for pictures of it beside this one: what it is made of is shared, what a moment needs is its

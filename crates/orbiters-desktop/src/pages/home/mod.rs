@@ -299,7 +299,9 @@ impl State {
         // (And why it stands still, where it does: right under its feet.)
         let there = self.character.ready() && !self.character.stands_still() && !self.character.is_out();
         let room = room.map(|at| at.raised(self.still.follow(ui, snap, at.lane, page.left(), there)));
+        self.character.press(self.wearing.pressed());
         let away = self.character.goes_out(&ctx, snap, ctl, room.map(|r| r.lane));
+        let mut instead = None;
         match room {
             // (Out on the desktop: nothing of it is made here.)
             // (Called home, it is read again meanwhile.)
@@ -311,7 +313,12 @@ impl State {
             // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
             Some(at) => {
                 self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
-                self.character.show(ui, window, at.lane, &figure::ground(snap));
+                // (One that cannot stand here has its picture there: the one before it is not it.)
+                instead = self.character.stands_for_another().then(|| self.wearing.picture_worn(snap, ctl, &ctx)).flatten();
+                if instead.is_none() {
+                    self.character.show(ui, window, at.lane, &figure::ground(snap));
+                }
+                self.character.look_ahead(&ctx, snap, self.wearing.points_at(orbiters_ui::anim::time(&ctx)));
             }
             None => self.character.no_room(),
         }
@@ -325,10 +332,12 @@ impl State {
             Said::Reading | Said::Resting | Said::Elsewhere(Line::Coming | Line::Not) if room.is_some() && !self.character.ready() => self.wearing.picture_worn(snap, ctl, &ctx).map(|t| (t, said)),
             _ => None,
         };
+        let card = instead.map(|t| (t, Said::Nothing)).or(card);
         // (The one that stood there last has its place from the first picture on, while it is read.)
-        let worn = crate::parts::public_avatars::worn_now(snap);
+        let worn = self.wearing.shown_worn(snap);
         let awaited = self.character.preparing() && worn.is_some_and(seen::stood);
-        self.keep_stood(worn, room.is_some());
+        // (Kept for the next time once it is worn, not when it is pressed.)
+        self.keep_stood(worn.filter(|w| crate::parts::public_avatars::worn_now(snap) == Some(*w)), room.is_some());
         let place = room.filter(|_| self.character.ready() || card.is_some() || awaited || away || self.character.is_back());
         self.card = card;
         let moved = figure::moved(&ctx, visit, place.is_some());
@@ -818,11 +827,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             };
             let again = card.as_ref().is_some_and(|c| c.1 == Said::Elsewhere(Line::Not)).then(|| elsewhere_line::again("home-elsewhere-again"));
             let why = match card.as_ref().map(|c| c.1) {
-                Some(Said::Reading) => wearing::PREPARING,
-                _ if cx.snap.steamvr.avatar_worn => figure::WORN,
-                _ => figure::RESTS,
+                // (It was only just put on: nothing is known of it yet.)
+                Some(Said::Nothing) => "",
+                Some(Said::Reading) => tr(wearing::PREPARING),
+                _ if cx.snap.steamvr.avatar_worn => tr(figure::WORN),
+                _ => tr(figure::RESTS),
             };
-            let (pressed, end) = figure::waits(ui, at.lane, under, coming.as_deref().unwrap_or(tr(why)), again, moved);
+            let (pressed, end) = figure::waits(ui, at.lane, under, coming.as_deref().unwrap_or(why), again, moved);
             if pressed {
                 elsewhere_line::ask_again(cx);
             }

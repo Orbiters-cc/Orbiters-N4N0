@@ -11,6 +11,8 @@ pub struct Wait {
     since: Option<(Instant, u32)>,
     /// The same while it stands there with small pictures, waiting for the whole ones.
     whole: Option<Instant>,
+    /// Another one was asked for while one stood there: when, how many had come by then, and whether it was ready before that.
+    asked: Option<(Instant, u32, bool)>,
 }
 
 impl Wait {
@@ -28,13 +30,35 @@ impl Wait {
     }
 
     pub fn ends(&mut self) {
-        (self.since, self.whole) = (None, None);
+        (self.since, self.whole, self.asked) = (None, None, None);
+    }
+
+    /// Another one takes the place of the one that stands there; `came` so far.
+    pub fn asked(&mut self, came: u32, at: Instant) {
+        self.asked = Some((at, came, false));
+    }
+
+    /// It did not have to be read.
+    pub fn was_ready(&mut self) {
+        if let Some(a) = &mut self.asked {
+            a.2 = true;
+        }
+    }
+
+    /// The one before it stands on after all.
+    pub fn stays(&mut self) {
+        if let Some((at, ..)) = self.asked.take() {
+            log_info!("home character: the one before it is back after {ms} ms", ms = at.elapsed().as_millis()); // i18n: not shown (the log)
+        }
     }
 
     /// Once a frame: the one that was waited for is on the page; `quick`, with small pictures for now.
     pub fn look(&mut self, came: u32, drawn: bool, quick: bool) {
         if let Some(since) = self.whole.take_if(|_| drawn && !quick) {
             log_info!("home character: with all of its pictures after {ms} ms", ms = since.elapsed().as_millis()); // i18n: not shown (the log)
+        }
+        if let Some((at, _, ready)) = self.asked.take_if(|(_, before, _)| drawn && *before != came) {
+            log_info!("home character: another one stands there {ms} ms after it was asked for (ready before that: {ready})", ms = at.elapsed().as_millis(), ready = ready); // i18n: not shown (the log)
         }
         let Some((since, _)) = self.since.filter(|(_, before)| drawn && *before != came) else { return };
         (self.since, self.whole) = (None, quick.then_some(since));

@@ -132,6 +132,36 @@ fn read(path: &Path) -> Option<ColorImage> {
 mod tests {
     use super::*;
 
+    /// Another one is pressed beside a game: the picture of the one before it stays until the new one's is there, and is back at once when
+    /// that one is refused. One without a picture leaves its place to its card.
+    #[test]
+    fn a_picture_stands_there_until_the_next_one_does() {
+        use crate::home_character::Host;
+        let ctx = Context::default();
+        let ids: [String; 3] = std::array::from_fn(|_| format!("avtr_{}", uuid::Uuid::new_v4()));
+        let image = ColorImage::filled([44, 52], egui::Color32::WHITE);
+        ids[..2].iter().for_each(|a| keep(&file(a), &image));
+        let mut host = Host::default();
+        let mut show = |a: &str| {
+            let mut s = crate::state::Snapshot::new(Default::default());
+            s.vrchat.running = true;
+            s.public_avatars.wears = Some(crate::parts::public_avatars::Wears { user: None, avatar: a.into() });
+            host.follow(&ctx, &s, |_| {});
+            (host.stands_still(), host.standing.as_ref().map(|s| s.avatar.clone()).unwrap_or_default())
+        };
+        let until = |what: &mut dyn FnMut() -> bool| crate::home_character::own::tests::until(what);
+        assert!(until(&mut || show(&ids[0]).0));
+        assert!(until(&mut || {
+            let (there, whose) = show(&ids[1]);
+            assert!(there, "the place was empty");
+            whose == ids[1]
+        }));
+        assert_eq!(show(&ids[0]), (true, ids[0].clone()));
+        assert!(until(&mut || show(&ids[2]) == (false, ids[2].clone())));
+        assert_eq!(show(&ids[0]), (true, ids[0].clone()));
+        ids[..2].iter().for_each(|a| drop(std::fs::remove_file(file(a))));
+    }
+
     #[test]
     fn a_picture_kept_comes_back_for_its_avatar_alone() {
         let ctx = Context::default();

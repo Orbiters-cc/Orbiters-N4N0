@@ -22,7 +22,8 @@ fn encode(c: vec3f) -> vec3f { return select(1.055 * pow(max(c, vec3f(1e-6)), ve
   let q = clamp(px, E.rect.xy + 2.5, E.rect.xy + E.rect.zw - 2.5) * E.over.zw;
   let soft = textureSampleLevel(SOFTLY, SMOOTH, q, 0.0);
   let spilt = textureSampleLevel(SPILT, SMOOTH, q, 0.0).rgb * SPILL;
-  var c = soft.rgb * (1.0 - s.a) + s.rgb + spilt;
+  // (Over a message's letters no light is spilt: it is more in the middle of a text and of a stroke than at their edges, and they are of one colour.)
+  var c = soft.rgb * (1.0 - s.a) + s.rgb + spilt * select(1.0, 1.0 - s.a, THANKS);
   var hidden = 1.0 - (1.0 - soft.a) * (1.0 - s.a);
   // (Of a background: quieter toward the lower edge, where the page has most of its words.)
   let there = S.share * (1.0 - S.wash.x * (1.0 - ramp(0.0, 0.8, v.uv.y)));

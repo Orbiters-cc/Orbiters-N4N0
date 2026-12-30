@@ -14,8 +14,9 @@ fn extra(i: u32) -> Spark { return none(); }
 fn flash(o: Orb) -> Puff { return no_puff(); }
 fn lamp(o: Orb) -> Lamp { return no_lamp(); }
 
-fn word_ink(s: Spot) -> vec3f { return mix(GOLD * 2.7, vec3f(2.5, 2.1, 1.5), s.low); }
-fn line_ink(s: Spot) -> vec3f { return mix(vec3f(3.0, 1.68, 1.48), select(vec3f(2.75, 2.60, 2.42), vec3f(2.88, 2.18, 1.56), s.line == 0.0), ramp(0.0, 0.36, s.deep)); }
+/// One colour for the word, one for the lines, the same all over: as in `thanks.wgsl`.
+const WORD_INK = vec3f(2.3, 1.5, 0.55);
+const LINE_INK = vec3f(2.75, 2.60, 2.42);
 
 /// How much of the word and of the lines is there.
 fn there() -> vec2f { return vec2f(hump(0.45, 1.0, 4.2, 4.65, T), hump(4.85, 5.4, 15.6, 16.05, T)); }
@@ -29,7 +30,7 @@ fn spark(i: u32) -> Spark {
   let much = select(there.y, there.x, word);
   if (much <= 0.0) { return none(); }
   let s = spot(select(LINES, WORD, word), i);
-  var k = ink(s, home(s), 1.0, 0.15 * CM, select(line_ink(s), word_ink(s), word) * much);
+  var k = ink(s, home(s), 1.0, 0.15 * CM, select(LINE_INK, WORD_INK, word) * much);
   k.cover = much;
   return k;
 }

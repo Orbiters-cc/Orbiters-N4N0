@@ -77,10 +77,10 @@ fn swing(a: vec3f, b: vec3f, aside: vec3f, secs: f32, x: f32) -> Flight {
   return Flight(f.at + along(aside) * s * s, f.v + along(aside) * (sin(f.x * TAU) * PI / secs), f.x);
 }
 
-// ------------------------------------------------------------------------------------------------ the letters' colours: Homecoming's, Origami's
-fn word_ink(s: Spot) -> vec3f { return mix(GOLD * 2.7, vec3f(2.5, 2.1, 1.5), s.low) * shine(s); }
-/// Every letter of a line alike, the "<3" and the ":D" as well.
-fn line_ink(s: Spot) -> vec3f { return mix(CORAL, select(vec3f(2.75, 2.60, 2.42), vec3f(2.88, 2.18, 1.56), s.line == 0.0), ramp(0.0, 0.36, s.deep)) * shine(s); }
+// ------------------------------------------------------------------------------------------------ the letters' colours: one for the word, one for the lines
+// (The same all over, the "<3" and the ":D" as well, and as long as they stand: nothing runs over them.)
+const WORD_INK = vec3f(2.3, 1.5, 0.55);
+const LINE_INK = vec3f(2.75, 2.60, 2.42);
 
 /// The dark behind each letter comes with it and is gone as it leaves: the same moments as in `spark`.
 fn breath(p: vec2f) -> vec2f {
@@ -128,7 +128,7 @@ fn spark(i: u32) -> Spark {
     let fly = mix(heart_light(rosy, h, r, give), GOLD * 0.42, ramp(0.0, 0.7, f.x));
     let on = ramp(land - 0.02, land + 0.28, T);
     if (on <= 0.0) { return streak(f.at + aside, -(f.v + along(vec3f(0.0, 7.0 * (r.z - 0.5), 5.0 * r.w)) * (sin(f.x * TAU) * PI / (land - give))) * 0.035, mix(0.13, 0.16, f.x) * CM, fly); }
-    return ink(w, home(w), on, 0.16 * CM, mix(fly, word_ink(w), ramp(0.0, 0.7, on)));
+    return ink(w, home(w), on, 0.16 * CM, mix(fly, WORD_INK, ramp(0.0, 0.7, on)));
   }
 
   // Origami: the word's rows hinge out and unfold into the three lines, from the middle to both sides.
@@ -141,11 +141,11 @@ fn spark(i: u32) -> Spark {
       let hinge = select(-1.0, 1.0, l.line == 0.0);
       let f = swing(home(w), home(l), vec3f(0.0, hinge * 1.8, 3.4), there - go2, e / (there - go2));
       let still = 1.0 - ramp(0.0, 0.26, e);
-      if (still > 0.0) { return ink(w, f.at, still, 0.16 * CM, mix(fold_light, word_ink(w), still)); }
+      if (still > 0.0) { return ink(w, f.at, still, 0.16 * CM, mix(fold_light, WORD_INK, still)); }
       return streak(f.at, -f.v * 0.03 * ramp(0.26, 0.38, e), 0.15 * CM, fold_light);
     }
     let on = ramp(there, there + 0.24, T);
-    return ink(l, home(l), on, 0.15 * CM, mix(fold_light, line_ink(l), ramp(0.0, 0.7, on)));
+    return ink(l, home(l), on, 0.15 * CM, mix(fold_light, LINE_INK, ramp(0.0, 0.7, on)));
   }
 
   // Everything goes home into a small heart where the "<3" stands, which beats once more and flies apart.
@@ -158,7 +158,7 @@ fn spark(i: u32) -> Spark {
     if (x >= 1.0) { return streak(sheet(c + small * (1.0 + 0.25 * beat(T, LAST - 0.12))), vec3f(0.0), 0.11 * CM, last_light); }
     let f = swing(home(l), sheet(c + small), vec3f(0.0, 0.0, 4.0), 0.42, x);
     let still = 1.0 - ramp(0.0, 0.2, e);
-    if (still > 0.0) { return ink(l, f.at, still, 0.15 * CM, mix(rosy * 0.4, line_ink(l), still)); }
+    if (still > 0.0) { return ink(l, f.at, still, 0.15 * CM, mix(rosy * 0.4, LINE_INK, still)); }
     return streak(f.at, -f.v * 0.03 * ramp(0.2, 0.28, e), 0.11 * CM, mix(rosy * 0.4, last_light, ramp(0.5, 1.0, x)));
   }
   let a = T - LAST; let life = 0.32 + 0.24 * r.x;
@@ -177,6 +177,7 @@ fn extra(i: u32) -> Spark {
     let v = along(vec3f(cos(f32(i) * 2.4), sin(f32(i) * 2.4) + 0.25, 0.8 * r.y) * (28.0 + 44.0 * r.z));
     return thing(LOVE, thrown(sheet(vec3f(mark_at(1u) + (r.xy - 0.5) * 5.0, 1.0)), v, a, 3.0, 0.6), (0.6 + 0.8 * r.w) * CM, mix(ROSE, vec3f(1.0, 0.5, 0.45), r.y) * 2.2 * ramp(0.02, 0.16, a) * (1.0 - a / life), 0.5 * (r.x - 0.5), 1.0, 0.0);
   }
-  if (i < 946u) { return alive(i - 46u, 900u); }
-  return glitter(i - 946u, EXTRA - 946u);
+  // What lives beside the text; none of its glints, which are on the letters.
+  if (i < 912u) { return alive(i - 46u + GLINTS, 900u); }
+  return glitter(i - 912u, EXTRA - 912u);
 }

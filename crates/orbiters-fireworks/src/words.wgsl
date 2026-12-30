@@ -297,12 +297,13 @@ fn shine(s: Spot) -> f32 {
 }
 /// `extra`s, the `i`th of `n` (600 to 1200): what lives while a text stands. A third are glints on the letters' edges, that come and go slowly; the others are
 /// small dim bursts far off round the text, about one a second, in the palette's colours.
+const GLINTS = 34u;
 fn alive(i: u32, n: u32) -> Spark {
   let there = read_now();
   let much = there.x + there.y;
   if (much <= 0.0) { return none(); }
   let text = select(LINES, WORD, there.x > there.y);
-  if (i < 34u) {
+  if (i < GLINTS) {
     let r = rnd4(i, 82u);
     let turn = T / (1.7 + 1.4 * r.x) + r.y;
     let x = fract(turn);

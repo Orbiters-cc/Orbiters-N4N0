@@ -539,7 +539,7 @@ fn open(sums: &Sums) -> Option<f64> {
 }
 
 /// How far two spaces part around the hand (metres).
-fn part(a: &Rigid, b: &Rigid, there: [f64; 3]) -> f64 {
+pub(crate) fn part(a: &Rigid, b: &Rigid, there: [f64; 3]) -> f64 {
     let here = a.apply(there);
     AROUND.into_iter().map(|arm| length(sub(b.apply(a.inverse().apply(add(here, arm))), add(here, arm)))).fold(0.0, f64::max)
 }

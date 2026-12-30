@@ -1,7 +1,7 @@
 //! Lining two tracking systems up, from the poses the driver reports to where the second system goes: the steps a person sees,
 //! and keeping it right afterwards with a tracker that stays on the headset. Arithmetic only: no SteamVR, no clock of its own.
 
-use crate::calibrate::{alike, angle, done, exp, fit_late, held_together, length, pairs, quat_mul, rotate, space_at, turn, Fit, Pair, Rigid, Seen};
+use crate::calibrate::{alike, angle, covered, done, exp, fit_late, held_together, length, pairs, quat_mul, rotate, space_at, turn, Fit, Pair, Rigid, Seen};
 use crate::shake::{self, Prior, Shake, Shook};
 use std::collections::{HashMap, VecDeque};
 
@@ -119,6 +119,14 @@ const GOOD: f64 = 0.02;
 /// Readings a second a fit is made from.
 const RATE: f64 = 45.0;
 const GIVE_UP: f64 = 60.0;
+/// The movements are over before their ten seconds where the answer is sure: so much of the turning a fit needs, for this long at least, a
+/// fit this close, and an answer that stayed within so many metres around the hand for so long while more went into it.
+const SOON_TURNED: f64 = 0.7;
+const SOON: f64 = 4.0;
+const SOON_GOOD: f64 = 0.01;
+const SOON_STAYED: (f64, f64) = (0.006, 1.4);
+/// The movements begin anew after a leap this often at most: a tracker that leaps all the time is measured through it.
+const LEAPS: u8 = 4;
 /// Both systems know which way is down: a line-up that leans is a wrong one.
 const LEAN: f64 = 0.17;
 /// The most a followed space moves, so that it never shows.
@@ -238,6 +246,10 @@ pub struct LineUp {
     reports: Vec<Report>,
     /// What the figure eights say so far, and how much of them is done.
     so_far: Option<(Rigid, f64)>,
+    /// They are measured from here on: one of the two spaces was another before. And how often that was.
+    clean: (f64, u8),
+    /// What they said over the last moment.
+    answers: VecDeque<(f64, Rigid)>,
 }
 
 /// Where the second system is thought to lie while that is being measured, for the eyes: nothing is moved by it.
@@ -308,6 +320,8 @@ impl LineUp {
             adrift: false,
             reports: Vec::new(),
             so_far: None,
+            clean: (0.0, 0),
+            answers: VecDeque::new(),
         }
     }
 
@@ -376,8 +390,14 @@ impl LineUp {
         self.began = now;
         self.looked = now;
         self.shakes = None;
-        self.so_far = None;
+        self.clean = (now, 0);
+        self.forget_answers();
         self.step = Step::Looking;
+    }
+
+    fn forget_answers(&mut self) {
+        self.so_far = None;
+        self.answers.clear();
     }
 
     /// The other way: each tracker is taken in the hand that holds a controller and shaken. `quick`: one of them, to mend what a
@@ -691,21 +711,37 @@ impl LineUp {
             }
             return;
         };
-        let from = (now - 25.0).max(self.began);
-        let pair = self.pairs_since(&found, from);
+        let mut from = (now - 25.0).max(self.clean.0);
+        let mut pair = self.pairs_since(&found, from);
+        // A headset recentred on the way: what was measured before it is of another space.
+        if let Some(leap) = leapt(&pair).filter(|_| self.clean.1 < LEAPS) {
+            from = pair[leap].at;
+            pair.drain(..leap);
+            self.clean = (from, self.clean.1 + 1);
+            self.forget_answers();
+        }
         let seen_lately = pair.last().is_some_and(|p| now - p.at < 1.5);
         if !seen_lately || [found.a, found.b].iter().any(|i| !devices.iter().any(|d| d.index == *i)) {
             self.found = None;
-            self.so_far = None;
+            self.forget_answers();
             self.step = Step::Looking;
             return;
         }
-        let (part, one_axis) = done(&pair);
-        let line = (part > 0.35).then(|| self.fit_since(&found, from)).flatten();
-        if let Some((_, fit)) = line.as_ref().filter(|(_, fit)| !leans(&fit.space)) {
-            self.so_far = Some((fit.space, part.min(1.0)));
+        let (turned, seconds, one_axis) = covered(&pair);
+        let part = turned.min(seconds / 10.0).clamp(0.0, 1.0);
+        // Most are sure long before the ten seconds: the ring goes by that.
+        let shown = part.max(0.8 * (turned / SOON_TURNED).min(seconds / SOON).clamp(0.0, 1.0));
+        let line = (part > 0.35 || turned > 0.35 && seconds > SOON - SOON_STAYED.1 - 0.6).then(|| self.fit_since(&found, from)).flatten();
+        let mut stayed = false;
+        match line.as_ref().filter(|(_, fit)| !leans(&fit.space)) {
+            Some((_, fit)) => {
+                self.so_far = Some((fit.space, shown));
+                stayed = self.stays(now, &fit.space, pair[pair.len() - 1].b.t);
+            }
+            None => self.answers.clear(),
         }
-        let within = line.map(|l| l.1.within);
+        let soon = stayed && turned >= SOON_TURNED && seconds >= SOON;
+        let within = line.filter(|_| part > 0.35).map(|l| l.1.within);
         let advice = if too_fast(&pair, now) {
             Advice::Slower
         } else if within.is_some_and(|w| w > GOOD * 0.75) {
@@ -715,11 +751,20 @@ impl LineUp {
         } else {
             Advice::GoOn
         };
-        match line.filter(|l| part >= 1.0 && l.1.within <= GOOD) {
+        match line.filter(|l| part >= 1.0 && l.1.within <= GOOD || soon && l.1.within <= SOON_GOOD) {
             Some((found, line)) => self.take(&line, &found, devices),
             // The ring does not stand full while it waits for better.
-            None => self.step = Step::Measuring { done: part.min(0.95), within, advice },
+            None => self.step = Step::Measuring { done: shown.min(0.95), within, advice },
         }
+    }
+
+    /// Whether the answer is still what it was a moment ago, around `there`, a place of the other space.
+    fn stays(&mut self, now: f64, space: &Rigid, there: [f64; 3]) -> bool {
+        self.answers.push_back((now, *space));
+        while self.answers.get(1).is_some_and(|a| now - a.0 >= SOON_STAYED.1) {
+            self.answers.pop_front();
+        }
+        now - self.answers[0].0 >= SOON_STAYED.1 && self.answers.iter().all(|(_, was)| shake::part(was, space, there) < SOON_STAYED.0)
     }
 
     fn take(&mut self, line: &Fit, found: &Found, devices: &[Device]) {
@@ -976,6 +1021,18 @@ fn leans(space: &Rigid) -> bool {
     rotate(space.q, [0.0, 1.0, 0.0])[1] < LEAN.cos()
 }
 
+/// From which of `pairs` on one of the two spaces is another: two that go together turn by the same angle and go as far, but for how far they
+/// sit from each other. The last such leap; not one of a reading or two, which the fit leaves out by itself.
+fn leapt(pairs: &[Pair]) -> Option<usize> {
+    const HOLDS: usize = 4;
+    let parts = |x: &Pair, y: &Pair| {
+        let gone = |x: &Rigid, y: &Rigid| (angle(x.q, y.q), length(std::array::from_fn(|k| x.t[k] - y.t[k])));
+        let ((a, go), (b, goes)) = (gone(&x.a, &y.a), gone(&x.b, &y.b));
+        (a - b).abs() > 2.0 * LEAP || (go - goes).abs() > LEAP + ON_HEAD_M * a.min(b)
+    };
+    (1..(pairs.len() + 1).saturating_sub(HOLDS)).rev().find(|i| pairs[*i..*i + HOLDS].iter().all(|p| parts(&pairs[*i - 1], p)))
+}
+
 fn too_fast(pairs: &[Pair], now: f64) -> bool {
     let recent = &pairs[pairs.partition_point(|p| now - p.at > 0.6)..];
     let (Some(first), Some(last)) = (recent.first(), recent.last()) else { return false };
@@ -1049,6 +1106,65 @@ mod tests {
         assert!(l.can_undo());
         l.undo();
         assert_eq!((l.step(), l.moves(&room())), (Step::Rest, None));
+    }
+
+    /// Ten seconds were asked for though the answer was there after four: it ends as soon as it is sure.
+    #[test]
+    fn clear_movements_are_over_as_soon_as_the_answer_is_sure() {
+        for seed in 21..=28 {
+            let mut l = LineUp::default();
+            l.start(0.0);
+            let mut at = None;
+            play(&mut l, 0.0, 1, &drawn(20.0, 0.012, TURN, NOISE, &mut Dice(seed)), |l, now| at = at.or(matches!(l.step(), Step::Lined { .. }).then_some(now)));
+            println!("seed {seed}: after {at:?}, off {:.1} mm", off(&l, &truth().0) * 1e3);
+            assert!(at.is_some_and(|t| (3.9..8.0).contains(&t)), "seed {seed}: {at:?}");
+            assert!(off(&l, &truth().0) < 0.01, "seed {seed}: {}", off(&l, &truth().0));
+        }
+    }
+
+    /// Seen badly, late and with gaps: it takes its time, and is no worse for it.
+    #[test]
+    fn rough_movements_take_the_time_they_need() {
+        for seed in 1..=6 {
+            let mut l = LineUp::default();
+            l.start(0.0);
+            let mut dice = Dice(seed * 7919);
+            let (a, b) = drawn(40.0, 0.04, TURN, (0.005, 0.01), &mut dice);
+            // Two readings in three, and a gap of a fifth of a second now and then.
+            let gap = |t: f64| (t * 0.7).fract() < 0.14 && (t * 0.7) as u64 % 3 == 0;
+            let some = |t: Vec<Seen>, on: bool| -> Vec<Seen> { t.into_iter().enumerate().filter(|(i, s)| i % 3 != 0 && !(on && gap(s.at))).map(|x| x.1).collect() };
+            let (a, b) = (some(a, false), some(b, true));
+            let (mut next, mut at) = (0, None);
+            for s in &a {
+                while next < b.len() && b[next].at <= s.at {
+                    l.feed(5, b[next]);
+                    next += 1;
+                }
+                l.feed(1, *s);
+                l.turn(s.at, &room());
+                at = at.or(matches!(l.step(), Step::Lined { .. }).then_some(s.at));
+            }
+            println!("seed {seed}: after {at:?}, off {:.1} mm, {:?}", off(&l, &truth().0) * 1e3, l.step());
+            assert!(at.is_none() || off(&l, &truth().0) < 0.02, "seed {seed}: {at:?} {}", off(&l, &truth().0));
+        }
+    }
+
+    /// The headset is recentred on the way: it begins anew from there, and what it gives is of the space as it is now.
+    #[test]
+    fn a_recentre_among_the_movements_begins_them_anew() {
+        let recentre = Rigid { q: exp([0.0, 1.2, 0.0]), t: [0.6, 0.0, -0.3] };
+        for seed in 21..=24 {
+            let (mut a, b) = drawn(20.0, 0.012, TURN, NOISE, &mut Dice(seed));
+            a.iter_mut().filter(|s| s.at > 3.5).for_each(|s| s.pose = recentre.then(&s.pose));
+            let mut l = LineUp::default();
+            l.start(0.0);
+            let mut at = None;
+            play(&mut l, 0.0, 1, &(a, b), |l, now| at = at.or(matches!(l.step(), Step::Lined { .. }).then_some(now)));
+            let end = recentre.then(&truth().0);
+            println!("seed {seed}: after {at:?}, off {:.1} mm", off(&l, &end) * 1e3);
+            assert!(at.is_some_and(|t| t < 12.5), "seed {seed}: {at:?}");
+            assert!(off(&l, &end) < 0.01, "seed {seed}: {}", off(&l, &end));
+        }
     }
 
     #[test]

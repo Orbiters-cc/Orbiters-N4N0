@@ -442,6 +442,13 @@ pub fn fit_late(a: &[Seen], b: &[Seen], late: f64, rate: f64) -> Option<(f64, Fi
 
 /// How much of what a fit needs the pair has done (0 to 1), and whether it mostly turned about one axis.
 pub fn done(pairs: &[Pair]) -> (f64, bool) {
+    let (covered, seconds, one_axis) = covered(pairs);
+    (covered.min(seconds / 10.0).clamp(0.0, 1.0), one_axis)
+}
+
+/// How far the pair turned about the axis it turned second most about, against what a fit needs (1: enough), for how long it was seen, and
+/// whether it mostly turned about one axis.
+pub fn covered(pairs: &[Pair]) -> (f64, f64, bool) {
     let mut turned = [[0.0; 3]; 3];
     let mut total = 0.0;
     for w in pairs.windows(2) {
@@ -461,7 +468,7 @@ pub fn done(pairs: &[Pair]) -> (f64, bool) {
     let (_, along) = eigen(turned);
     const ENOUGH: f64 = 5.0; // radians about the second axis
     let seconds = pairs.last().zip(pairs.first()).map_or(0.0, |(l, f)| l.at - f.at);
-    ((along[1] / ENOUGH).min(seconds / 10.0).clamp(0.0, 1.0), total > 4.0 && along[1] < along[0] * 0.12)
+    (along[1] / ENOUGH, seconds, total > 4.0 && along[1] < along[0] * 0.12)
 }
 
 /// The other space from one moment, with how the devices sit on each other known.

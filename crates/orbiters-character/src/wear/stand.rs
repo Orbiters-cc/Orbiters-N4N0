@@ -386,8 +386,8 @@ impl Stand {
         if need > 1.0 && !waits {
             let to = self.lands(&place, i, middle, reach, long);
             let s = &mut self.feet[i];
-            // (Nobody who hardly goes anywhere flings a foot far: that takes a second a metre.)
-            let long = long.max(s.at.distance(to.0) * (1.0 - smooth(fast / 0.8)));
+            // (Nobody flings a foot far from their chair: that takes a second a metre. Standing, a foot has to keep up.)
+            let long = long.max(s.at.distance(to.0) * (1.0 - smooth(fast / 0.8)) * self.sits);
             (s.from, s.to, s.going, s.long) = ((s.at, s.yaw), to, Some(0.0), long);
         }
     }

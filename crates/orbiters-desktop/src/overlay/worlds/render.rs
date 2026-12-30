@@ -11,7 +11,7 @@ use orbiters_reconstruct::gpu::{block_on, Gpu};
 use std::time::Instant;
 
 /// What shows where no splat covers and the capture has no sky map: its horizon's colour, else this.
-pub(super) const BACKGROUND: [f32; 3] = [0.02, 0.02, 0.025];
+pub(crate) const BACKGROUND: [f32; 3] = [0.02, 0.02, 0.025];
 
 /// A wgpu device on the GPU with DXGI adapter LUID `luid` (the headset's), of [`BACKENDS`]; any high-performance GPU
 /// without one (the offline review).

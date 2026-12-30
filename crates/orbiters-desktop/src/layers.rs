@@ -100,6 +100,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "problem_report",
         // Batch 1252: the avatar worn, standing on Home: which one, its reading, and its picture in the window.
         "home_character",
+        // Batch 1308: what is seen from the press on Play until VRChat is there: its model and its card, for the window and the headset.
+        "launching",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).
         "update_pending",
         // Batch 1264: what the update button says, for the window's and the Quick Menu's.
@@ -108,7 +110,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
     // (Batch 1284: the worn avatar out on the desktop, a process of its own.)
-    ("programs", &["app", "buddy", "mac", "service", "tray", "window",
+    ("programs", &["launching_window", "app", "buddy", "mac", "service", "tray", "window",
         // The program itself (program.rs): it calls the library's `main` and nothing else.
         "program"]),
     // What developers run.

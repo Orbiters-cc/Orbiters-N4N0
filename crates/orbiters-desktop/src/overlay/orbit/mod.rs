@@ -34,6 +34,13 @@ pub(crate) mod dcomp;
 pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod desktop_mac;
+/// Whether VRChat's own window is on the screen. (Elsewhere than on Windows: as soon as it runs.)
+pub(crate) fn vrchat_window_shows(pid: u32) -> bool {
+    #[cfg(windows)]
+    return desktop::vrchat_window_shows(pid);
+    #[cfg(not(windows))]
+    return pid != 0;
+}
 #[cfg(windows)]
 pub(crate) mod gpu_sheet;
 #[cfg(windows)]

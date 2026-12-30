@@ -280,6 +280,15 @@ impl Card {
         self.part_at(pos2(uv[0] * size.x, uv[1] * size.y))
     }
 
+    /// What a part's button says.
+    pub fn part_name(&self, part: Part) -> &'static str {
+        match part {
+            Part::Hide => tr("Hide"),
+            Part::Again => tr("Try again"),
+            Part::Close => tr("Close"),
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match self.says {
             Says::Starting => tr("Starting VRChat…"),
@@ -316,12 +325,12 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Card, hover: Opt
     }
     for (part, r) in parts {
         let r = Rect::from_min_max(u(r.min.x, r.min.y), u(r.max.x, r.max.y));
-        let (words, glyph, look) = match part {
-            Part::Hide => (tr("Hide"), icons::EYE_SLASH, PillLook::Quiet),
-            Part::Again => (tr("Try again"), icons::ARROW_CLOCKWISE, PillLook::Primary),
-            Part::Close => (tr("Close"), icons::X, PillLook::Quiet),
+        let (glyph, look) = match part {
+            Part::Hide => (icons::EYE_SLASH, PillLook::Quiet),
+            Part::Again => (icons::ARROW_CLOCKWISE, PillLook::Primary),
+            Part::Close => (icons::X, PillLook::Quiet),
         };
-        paint_pill(p, r, words, glyph, look, hover == Some(part), s);
+        paint_pill(p, r, card.part_name(part), glyph, look, hover == Some(part), s);
     }
 }
 

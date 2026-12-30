@@ -768,9 +768,14 @@ impl View {
         self.show(overlay, steamvr, both);
     }
 
+    /// Whether [`View::change_to`] can put another in the place of what shows.
+    pub fn takes_next(&self) -> bool {
+        matches!(self.phase, Phase::Shown { .. }) && self.thread.is_some() && self.loaded
+    }
+
     /// The next two take the place of what shows, once they are loaded: what shows now is the first of them, so nothing is seen of it.
     pub fn change_to(&mut self, both: Arc<Capture>, light: [f32; 3]) -> bool {
-        if !matches!(self.phase, Phase::Shown { .. }) || self.thread.is_none() || !self.loaded {
+        if !self.takes_next() {
             return false;
         }
         self.change_seen = false;

@@ -1453,7 +1453,7 @@ fn fs_mono(v: V) -> @location(0) vec4<f32> {
 "#;
 
 /// The blit pipeline for the renderer's target (created on first use, kept in its callback resources).
-pub(super) struct Blit {
+pub(crate) struct Blit {
     pipeline: wgpu::RenderPipeline,
     /// The one of Retro's one colour, made when it is first asked for.
     mono: std::sync::OnceLock<wgpu::RenderPipeline>,
@@ -1534,7 +1534,7 @@ impl Blit {
     }
 
     /// Before it draws: the one colour pictures are in now, if they are.
-    pub(super) fn follow(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    pub(crate) fn follow(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let Some(mono) = egui_wgpu::mono::now() else { return };
         self.mono.get_or_init(|| Self::pipeline(device, &self.layout, self.target, "fs_mono")); // i18n: not shown
         let [r, g, b] = mono.color.map(|v| f32::from(v) / 255.0);
@@ -1543,7 +1543,7 @@ impl Blit {
     }
 
     /// The window's, made on first use.
-    pub(super) fn of<'a>(device: &wgpu::Device, resources: &'a mut egui_wgpu::CallbackResources) -> Option<&'a Blit> {
+    pub(crate) fn of<'a>(device: &wgpu::Device, resources: &'a mut egui_wgpu::CallbackResources) -> Option<&'a Blit> {
         if resources.get::<Blit>().is_none() {
             let target = resources.get::<orbiters_ui::RenderTarget>().copied()?;
             resources.insert(Blit::new(device, target));
@@ -1552,7 +1552,7 @@ impl Blit {
     }
 
     /// What draws `view` (an RGBA8 image of encoded sRGB) over the callback's rectangle.
-    pub(super) fn bind_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+    pub(crate) fn bind_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("splat blit"), // i18n: not shown
             layout: &self.layout,
@@ -1564,7 +1564,7 @@ impl Blit {
         })
     }
 
-    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'static>, bind_group: &wgpu::BindGroup) {
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'static>, bind_group: &wgpu::BindGroup) {
         let mono = self.mono.get().filter(|_| egui_wgpu::mono::now().is_some());
         pass.set_pipeline(mono.unwrap_or(&self.pipeline));
         pass.set_bind_group(0, bind_group, &[]);

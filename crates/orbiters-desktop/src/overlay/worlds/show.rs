@@ -104,9 +104,94 @@ pub fn night(seed: u64) -> Light {
 }
 
 /// What a thread got ready: the next picture, and it in one set with the one before it.
-struct Ready {
-    light: Arc<Light>,
-    both: Arc<Capture>,
+pub struct Ready {
+    pub light: Arc<Light>,
+    pub both: Arc<Capture>,
+}
+
+/// The pictures one after the other, each read and put in one set with the one before it on a thread of its own: for the headset's show and for the
+/// window's.
+pub struct Queue {
+    order: Order,
+    /// The one that shows.
+    now: Arc<Light>,
+    coming: Option<Receiver<Result<Ready, String>>>,
+    ready: Option<Ready>,
+    /// Reduced motion: each alone, with nothing to become.
+    calm: bool,
+    disk: Arc<Disk>,
+    nights: u64,
+}
+
+impl Queue {
+    pub fn begin(calm: bool) -> Self {
+        Self::of(calm, Arc::new(Disk::in_cache()))
+    }
+
+    fn of(calm: bool, disk: Arc<Disk>) -> Self {
+        let names = Lights(&disk).names();
+        let mut queue = Self { order: Order { names, at: 0 }, now: Arc::new(night(1)), coming: None, ready: None, calm, disk, nights: 1 };
+        queue.get_next();
+        queue
+    }
+
+    /// The one after the one that shows.
+    pub fn get_next(&mut self) {
+        let next = self.order.next(self.now.world.is_empty());
+        let (tx, rx) = mpsc::channel();
+        let (now, calm, disk) = (self.now.clone(), self.calm, self.disk.clone());
+        self.nights += 1;
+        let nights = self.nights;
+        let run = move || {
+            let light = match &next {
+                Next::Night => night(nights),
+                Next::Picture(name) => match Lights(&disk).read(name) {
+                    Some(light) => light,
+                    None => return drop(tx.send(Err(name.clone()))),
+                },
+            };
+            let light = Arc::new(light);
+            let both = Arc::new(if calm { light::both(&light, &Light { world: String::new(), gaussians: Gaussians::default(), sky: light.sky.clone() }) } else { light::both(&now, &light) });
+            let _ = tx.send(Ok(Ready { light, both }));
+        };
+        self.coming = std::thread::Builder::new().name("launching-next".into()).spawn(run).is_ok().then_some(rx);
+    }
+
+    /// What was got ready, taken in; a file that cannot be read is passed over.
+    pub fn turn(&mut self) {
+        let Some(coming) = &self.coming else { return };
+        match coming.try_recv() {
+            Ok(Ok(ready)) => (self.ready, self.coming) = (Some(ready), None),
+            Ok(Err(name)) => {
+                self.order.forget(&name);
+                self.get_next();
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.coming = None,
+        }
+    }
+
+    /// The next one, if it is ready: it shows from now on.
+    pub fn take(&mut self) -> Option<Arc<Capture>> {
+        let ready = self.ready.take()?;
+        self.now = ready.light;
+        Some(ready.both)
+    }
+
+    /// Whether the next one is ready.
+    pub fn is_ready(&self) -> bool {
+        self.ready.is_some()
+    }
+
+    /// The world whose picture shows; none for a night.
+    pub fn world(&self) -> Option<&str> {
+        Some(self.now.world.as_str()).filter(|w| !w.is_empty())
+    }
+
+    /// Nothing more is got ready.
+    pub fn stop(&mut self) {
+        (self.coming, self.ready) = (None, None);
+    }
 }
 
 enum Stage {
@@ -121,73 +206,32 @@ enum Stage {
 
 pub struct Show {
     view: View,
-    order: Order,
-    now: Arc<Light>,
-    coming: Option<Receiver<Result<Ready, String>>>,
-    ready: Option<Ready>,
+    queue: Queue,
     stage: Stage,
     calm: bool,
-    disk: Arc<Disk>,
     began: Instant,
     first: Option<Duration>,
     shown: u32,
     leaving: bool,
-    nights: u64,
 }
 
 impl Show {
     pub fn begin(key: &str, calm: bool) -> Self {
-        Self::of(key, calm, Arc::new(Disk::in_cache()))
-    }
-
-    fn of(key: &str, calm: bool, disk: Arc<Disk>) -> Self {
-        let names = Lights(&disk).names();
-        let mut show = Self {
+        Self {
             view: View::far(&format!("{key}.launching"), FAR_M),
-            order: Order { names, at: 0 },
-            now: Arc::new(night(1)),
-            coming: None,
-            ready: None,
+            queue: Queue::begin(calm),
             stage: Stage::Stays { since: None, long: NIGHT_STAYS },
             calm,
-            disk,
             began: Instant::now(),
             first: None,
             shown: 0,
             leaving: false,
-            nights: 1,
-        };
-        show.get_next();
-        show
-    }
-
-    /// The next picture read and put in one set with this one, on a thread of its own.
-    fn get_next(&mut self) {
-        let night_now = self.now.world.is_empty();
-        let next = self.order.next(night_now);
-        let (tx, rx) = mpsc::channel();
-        let (now, calm, disk) = (self.now.clone(), self.calm, self.disk.clone());
-        self.nights += 1;
-        let nights = self.nights;
-        let run = move || {
-            let light = match &next {
-                Next::Night => night(nights),
-                Next::Picture(name) => match Lights(&disk).read(name) {
-                    Some(light) => light,
-                    None => return drop(tx.send(Err(name.clone()))),
-                },
-            };
-            let light = Arc::new(light);
-            // (Without a wave each stands alone, with nothing to become.)
-            let both = Arc::new(if calm { light::both(&light, &Light { world: String::new(), gaussians: Gaussians::default(), sky: light.sky.clone() }) } else { light::both(&now, &light) });
-            let _ = tx.send(Ok(Ready { light, both }));
-        };
-        self.coming = std::thread::Builder::new().name("launching-next".into()).spawn(run).is_ok().then_some(rx);
+        }
     }
 
     /// The world whose picture is around the person.
     pub fn world(&self) -> Option<&str> {
-        Some(self.now.world.as_str()).filter(|w| !w.is_empty() && !self.leaving)
+        self.queue.world().filter(|_| !self.leaving)
     }
 
     /// One turn.
@@ -202,17 +246,7 @@ impl Show {
             self.leave();
             return;
         }
-        if let Some(coming) = &self.coming {
-            match coming.try_recv() {
-                Ok(Ok(ready)) => (self.ready, self.coming) = (Some(ready), None),
-                Ok(Err(name)) => {
-                    self.order.forget(&name);
-                    self.get_next();
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.coming = None,
-            }
-        }
+        self.queue.turn();
         let now = Instant::now();
         let light = crate::overlay::launching::wave_light();
         match &mut self.stage {
@@ -222,19 +256,24 @@ impl Show {
                 if !over {
                     return;
                 }
-                let Some(ready) = self.ready.take() else { return };
-                if first {
-                    self.view.show_changing(overlay, steamvr, ready.both.clone(), light);
-                } else if self.calm {
-                    self.view.hide();
-                    self.ready = Some(ready);
-                    self.stage = Stage::Fading;
-                    return;
-                } else if !self.view.change_to(ready.both.clone(), light) {
-                    self.ready = Some(ready);
+                if !self.queue.is_ready() {
                     return;
                 }
-                self.now = ready.light;
+                if first {
+                    let Some(both) = self.queue.take() else { return };
+                    self.view.show_changing(overlay, steamvr, both, light);
+                } else if self.calm {
+                    self.view.hide();
+                    self.stage = Stage::Fading;
+                    return;
+                } else {
+                    // (Asked first: one taken is the one that shows, and what comes after it begins from it.)
+                    if !self.view.takes_next() {
+                        return;
+                    }
+                    let Some(both) = self.queue.take() else { return };
+                    self.view.change_to(both, light);
+                }
                 self.stage = Stage::Loading;
             }
             Stage::Loading => {
@@ -264,7 +303,7 @@ impl Show {
         self.shown += 1;
         self.first.get_or_insert(now.saturating_duration_since(self.began));
         self.stage = Stage::Stays { since: None, long: STAYS };
-        self.get_next();
+        self.queue.get_next();
     }
 
     pub fn publish(&mut self, overlay: &vr::Overlay) {
@@ -281,7 +320,7 @@ impl Show {
         if !std::mem::replace(&mut self.leaving, true) {
             log_info!("launching show: {n} shown, the first whole after {ms} ms", n = self.shown, ms = self.first.map_or(0, |f| f.as_millis())); // i18n: not shown (the log)
             self.view.hide();
-            (self.coming, self.ready) = (None, None);
+            self.queue.stop();
         }
     }
 
@@ -337,11 +376,11 @@ mod tests {
         picture.world = "Made-up world".into();
         let about = super::super::cache::Validators { url: "light".into(), ..Default::default() };
         assert!(disk.write("1-s1-0-0-light", &picture.file(), &about));
-        let mut show = Show::of("test", false, disk);
-        let ready = show.coming.take().unwrap().recv_timeout(Duration::from_secs(20)).unwrap().ok().unwrap();
+        let mut queue = Queue::of(false, disk);
+        let ready = queue.coming.take().unwrap().recv_timeout(Duration::from_secs(20)).unwrap().ok().unwrap();
         assert_eq!(ready.light.world, "Made-up world");
-        assert_eq!(ready.both.gaussians.len(), show.now.gaussians.len() + picture.gaussians.len());
-        assert_eq!(show.world(), None, "the night has no name");
+        assert_eq!(ready.both.gaussians.len(), queue.now.gaussians.len() + picture.gaussians.len());
+        assert_eq!(queue.world(), None, "the night has no name");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

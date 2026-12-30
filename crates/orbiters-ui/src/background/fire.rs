@@ -511,12 +511,13 @@ mod tests {
             let mut last = None;
             for _ in 0..(seconds * 30.0) as usize {
                 t += 1.0 / 30.0;
-                let _ = ctx.run_ui(input(t), |ui| {
+                let mut out = ctx.run_ui(input(t), |ui| {
                     last = night.step(ui.ctx(), show, true, moving, &Backdrop::of(Scene::None), 0.0);
                     if words {
                         words_at(ui.ctx(), Words::List, list);
                     }
                 });
+                out.textures_delta.clear();
             }
             last.map(|f| f.quiet[Words::List as usize])
         };

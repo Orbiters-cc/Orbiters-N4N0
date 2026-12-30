@@ -230,6 +230,7 @@ mod speaker {
     use orbiters_core::locks::*;
     use orbiters_fireworks::{messages, shown, Moment, Show, Variant, Words, Written};
     use orbiters_openvr as vr;
+    use orbiters_ui::letters::{self, Letters};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
@@ -335,8 +336,8 @@ mod speaker {
         /// (Some seconds: its programs, and every place in its letters.)
         fn new(stage: &Stage3d, tag: &str, calm: bool) -> anyhow::Result<Self> {
             let variant = shown::thanks(calm).ok_or_else(|| anyhow::anyhow!("no message"))?; // i18n: not shown (the log)
-            let letters = orbiters_ui::letters::Letters::of(tag).ok_or_else(|| anyhow::anyhow!("no letters"))?; // i18n: not shown (the log)
-            let words = stage.engine.write(&Words::new(&letters, &messages::message(tag)));
+            let letters = |weight| Letters::of(tag, weight).ok_or_else(|| anyhow::anyhow!("no letters")); // i18n: not shown (the log)
+            let words = stage.engine.write(&Words::new(&letters(letters::WORD)?, &letters(letters::LINES)?, &messages::message(tag)));
             Ok(Self { variant, show: stage.engine.make(variant).map_err(anyhow::Error::msg)?, words })
         }
     }

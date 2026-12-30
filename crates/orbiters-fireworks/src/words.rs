@@ -345,8 +345,9 @@ fn degrees(cm: f32) -> f32 {
 }
 
 impl Words {
-    /// Draws a message: some tenths of a second, on any thread.
-    pub fn new(face: &dyn Face, m: &Message) -> Self {
+    /// Draws a message, its word and its lines each in letters of their own: some tenths of a second, on any thread.
+    pub fn new(for_word: &dyn Face, for_lines: &dyn Face, m: &Message) -> Self {
+        let face = for_word;
         // The word: as large as fits in 64 by 15 centimetres.
         let probe = 200.0;
         let (mut top, mut low) = (0.0f32, 0.0f32);
@@ -356,6 +357,7 @@ impl Words {
         }
         let size = probe * (64.0 * DOTS / width(face, m.word, probe)).min(15.0 * DOTS / (top - low).max(1.0));
         let word = drawn(face, &[(m.word.to_string(), size, 0.0, 0)]);
+        let face = for_lines;
         // The lines: the first one larger; a little room between them, less between the rows of one.
         let mut by = 1.0;
         let (lines, high_letter) = loop {
@@ -380,7 +382,7 @@ impl Words {
             }
             by *= 0.95;
         };
-        let cap = face.letter(m.word.chars().next().unwrap_or('H'), size).high as f32 / DOTS;
+        let cap = for_word.letter(m.word.chars().next().unwrap_or('H'), size).high as f32 / DOTS;
         let sheets = [word, lines];
         let mut data = vec![[0.0f32; 4]; 8 + 2 * PLACES * 5 + 512];
         data[0][0] = PLACES as f32;

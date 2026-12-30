@@ -827,8 +827,9 @@ fn group_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, draf
     let group = state.group;
     super::block(ui, cx, 0, 48.0, |ui, r| {
         let p = ui.painter();
-        widgets::text(p, pos2(r.left() + 2.0, r.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
-        widgets::text_truncated(p, pos2(r.left() + 2.0, r.top() + 38.0), Align2::LEFT_CENTER, &Txt::new(group.about(), 12.5).color(theme::fg_3()), r.width() - 4.0);
+        let title = widgets::text(p, pos2(r.left() + 2.0, r.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
+        let about = widgets::text_truncated(p, pos2(r.left() + 2.0, r.top() + 38.0), Align2::LEFT_CENTER, &Txt::new(group.about(), 12.5).color(theme::fg_3()), r.width() - 4.0);
+        super::on_background(ui, title.union(about));
     });
     // A link to a setting hidden until another allows it lands on that one.
     if let Some(jump) = state.jump.as_mut().filter(|j| j.lit.is_none()) {

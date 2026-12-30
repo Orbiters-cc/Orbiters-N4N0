@@ -5,7 +5,7 @@
 //! ([`paint_fire`]). Under a finish (rain on the glass, pixels, characters) they are drawn into the picture the finish is made of
 //! ([`super::Laid::fire`]), so that they come out in the same pixels and characters.
 //!
-//! Behind words that lie right on the background (the side menu's, the list of Settings) there is as good as nothing of them ([`words_at`]):
+//! Behind words that lie right on the background (the side menu's, the list of Settings, a page's heading) there is as good as nothing of them ([`words_at`]):
 //! those stand out as they do on any other day.
 //!
 //! [`Night`] is when they rise: which one, how far it is, how it comes and goes. It asks for frames only while the background may move.
@@ -135,6 +135,8 @@ pub enum Words {
     SideFoot,
     /// A page's own list beside its cards.
     List,
+    /// A page's title and what stands under it. Told of more than once in a frame, it is all of them together.
+    Heading,
 }
 
 /// It takes so many seconds until fireworks give way to words that come, and until they are back.
@@ -148,7 +150,11 @@ type WordsAt = [Option<(Rect, u64)>; QUIETS];
 /// These words are at `rect` of the window now: to call each frame they are drawn in. Fireworks keep away from behind them from the next one on.
 pub fn words_at(ctx: &egui::Context, which: Words, rect: Rect) {
     let now = ctx.cumulative_pass_nr();
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<WordsAt>(words_id())[which as usize] = Some((rect, now)));
+    ctx.data_mut(|d| {
+        let at = &mut d.get_temp_mut_or_default::<WordsAt>(words_id())[which as usize];
+        let there = at.filter(|(_, pass)| which == Words::Heading && *pass == now).map(|(there, _)| there);
+        *at = Some((there.map_or(rect, |there| there.union(rect)), now));
+    });
 }
 
 /// The words of the frame before, for this one's background is painted first.
@@ -474,7 +480,7 @@ mod tests {
             t += 0.01;
             let much = if quiet { 1.0 } else { 0.0 };
             let mark = Quiet { at: [words.left(), words.top(), words.right(), words.bottom()], much };
-            let fire = Fire { variant, seed: 77, t: at, share: 1.0, colors: [Color32::from_rgb(90, 220, 140), Color32::from_rgb(162, 89, 247), Color32::from_rgb(79, 137, 255)], bright: 0.0, high: WINDOW.y, quiet: [mark, Quiet::default(), Quiet::default()] };
+            let fire = Fire { variant, seed: 77, t: at, share: 1.0, colors: [Color32::from_rgb(90, 220, 140), Color32::from_rgb(162, 89, 247), Color32::from_rgb(79, 137, 255)], bright: 0.0, high: WINDOW.y, quiet: [mark, Quiet::default(), Quiet::default(), Quiet::default()] };
             let draw = |ui: &mut egui::Ui| {
                 let all = Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
                 ui.painter().rect_filled(all, 0.0, ground);

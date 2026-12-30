@@ -33,6 +33,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "window_up",
         // Batch 1233: VR settings' status, commands, words and pictures (nothing of the app), carried by the state and the messages.
         "vr_space",
+        // Batch 1304: where N4N0 shows over VRChat, its words and pictures, read from the settings alone, for the window and the headset.
+        "where_shown",
         // Batch 1291: who tells the worn avatar's face, carried by the state and the messages.
         "worn_face",
         // Batch 1236: where a 3D view is made, read from the state alone, for the service, the window and the menus.

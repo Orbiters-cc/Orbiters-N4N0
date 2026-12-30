@@ -2102,7 +2102,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let held = actions.triggers();
         actions.recover(&steamvr);
         let input_read = actions.update(&steamvr);
-        if bindings.check(&steamvr, &actions, dashboard, snap.settings.n4n0.menu.button, snap.settings.orbit.any()) {
+        if bindings.check(&steamvr, &actions, dashboard, snap.settings.n4n0.menu.button, snap.settings.orbit.any_in_vr()) {
             if let Some(unavailable) = bindings.warning {
                 client.send(&crate::ipc::ToService::ControllerWarning { unavailable });
             }

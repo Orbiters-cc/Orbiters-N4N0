@@ -20,6 +20,10 @@ pub enum SpacePick {
     Follow(bool),
     /// Walking in SteamVR outside an instance of VRChat's.
     Walk(bool),
+    /// Where N4N0 shows, one of the wheel's hands, the watch's wrist ([`super::where_sheet`]).
+    Show(crate::where_shown::Where, bool),
+    WheelHand(usize, bool),
+    Wrist(usize),
 }
 
 /// The sheet's own pages.
@@ -33,6 +37,8 @@ pub enum SpacePage {
     Buttons,
     /// What there is to calibrate ([`super::ways_sheet`]).
     Ways,
+    /// Where N4N0 shows ([`super::where_sheet`]).
+    Shows,
 }
 
 /// What the sheet draws beside the smoothing's own facts.
@@ -41,11 +47,12 @@ pub struct SpaceFacts {
     pub status: SpaceStatus,
     pub settings: VrSpaceSettings,
     pub page: SpacePage,
+    pub shown: crate::where_shown::Shown,
 }
 
 impl SpaceFacts {
     pub fn of(snap: &Snapshot, page: SpacePage) -> Self {
-        Self { status: snap.steamvr.space.clone(), settings: snap.settings.vr_space.clone(), page }
+        Self { status: snap.steamvr.space.clone(), settings: snap.settings.vr_space.clone(), page, shown: crate::where_shown::Shown::of(&snap.settings) }
     }
 }
 
@@ -63,17 +70,27 @@ const WALK: f32 = 74.0;
 struct Places {
     calibration: Option<Rect>,
     smoothing: Rect,
+    /// The way to where N4N0 shows.
+    shows: Rect,
     walk: Rect,
     drag: Rect,
 }
 
 fn places(facts: &Facts) -> Places {
     if facts.space.status.calibration == vr_space::Calibration::Absent {
-        return Places { calibration: None, smoothing: LEFT, walk: r(RIGHT_X, TOP, RIGHT - RIGHT_X, WALK), drag: Rect::from_min_max(pos2(RIGHT_X, TOP + WALK + 10.0), pos2(RIGHT, FOOT)) };
+        let under = TOP + WALK + 8.0;
+        return Places {
+            calibration: None,
+            smoothing: LEFT,
+            walk: r(RIGHT_X, TOP, RIGHT - RIGHT_X, WALK),
+            shows: r(RIGHT_X, under, RIGHT - RIGHT_X, HIGH),
+            drag: Rect::from_min_max(pos2(RIGHT_X, under + HIGH + 8.0), pos2(RIGHT, FOOT)),
+        };
     }
     Places {
         calibration: Some(LEFT),
-        smoothing: Rect::from_min_max(pos2(RIGHT_X, TOP), pos2(RIGHT, 148.0)),
+        smoothing: r(RIGHT_X, TOP, RIGHT - RIGHT_X, 72.0),
+        shows: r(RIGHT_X, 92.0, RIGHT - RIGHT_X, HIGH),
         walk: r(RIGHT_X, 158.0, RIGHT - RIGHT_X, WALK),
         drag: Rect::from_min_max(pos2(RIGHT_X, 168.0 + WALK), pos2(RIGHT, FOOT)),
     }
@@ -126,6 +143,7 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
     // Without the driver the tiles' own smoothing is still there.
     let strengths = if places.calibration.is_some() { beside_its_words(places.smoothing) } else { row(places.smoothing, 0, &[1.0])[0] };
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Strengths)), rect: strengths, look: Look::SpaceButton { icon: icons::SLIDERS_HORIZONTAL, label: tr("Strengths"), main: false } });
+    out.push(Item { action: pick(SpacePick::Page(SpacePage::Shows)), rect: places.shows, look: Look::SpaceButton { icon: icons::EYE, label: tr(crate::where_shown::TITLE), main: false } });
     out.push(Item { action: pick(SpacePick::Walk(!space.settings.walk)), rect: switch_rect(places.walk), look: Look::SpaceSwitch(space.settings.walk) });
     out.push(Item { action: pick(SpacePick::Drag(!space.settings.drag)), rect: switch_rect(places.drag), look: Look::SpaceSwitch(space.settings.drag) });
     let moved = space.status.moved.is_some();
@@ -159,9 +177,9 @@ fn switch_rect(card: Rect) -> Rect {
     r(card.right() - 104.0, card.top() + 8.0, 96.0, 58.0)
 }
 
-/// Smoothing's button in the low card there is beside the calibration.
+/// Smoothing's button in the low card there is beside the calibration: between its words and its switch.
 fn beside_its_words(card: Rect) -> Rect {
-    r(card.right() - PAD - 206.0, card.top() + 70.0, 206.0, HIGH)
+    r(card.right() - 112.0 - 152.0, card.top() + 7.0, 152.0, HIGH)
 }
 
 type Button = (Ask, &'static str, &'static str);
@@ -286,7 +304,6 @@ fn walk(p: &Painter, card: Rect) {
 }
 
 fn smoothing(p: &Painter, card: Rect, facts: &Facts, tall: bool) {
-    let y = title(p, card, tr("Smooth tracking"));
     let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
     let line = match &facts.tracking {
         Some((_, _, note)) if note.is_empty() => tr("Less jitter, a little more lag"),
@@ -294,9 +311,14 @@ fn smoothing(p: &Painter, card: Rect, facts: &Facts, tall: bool) {
         None => tr(&facts.tracking_note),
     };
     if !tall {
-        lines(p, pos2(x, y + 4.0), line, 14.5, weight::MEDIUM, look::muted(), beside_its_words(card).left() - 12.0 - x, 3);
+        // As the walk's under it.
+        let room = beside_its_words(card).left() - 10.0 - x;
+        let (name, font) = fitted(p, tr("Smooth tracking"), 19.0, weight::SEMIBOLD, room, 14.0);
+        p.text(pos2(x, card.top() + 18.0), Align2::LEFT_CENTER, name, font, look::label());
+        lines(p, pos2(x, card.top() + 32.0), line, 13.5, weight::MEDIUM, look::muted(), room, 2);
         return;
     }
+    let y = title(p, card, tr("Smooth tracking"));
     let mut y = lines(p, pos2(x, y), line, 17.0, weight::MEDIUM, look::muted(), width, 2) + 34.0;
     // Room for what each kind is eased by: a glance says it, the button changes it.
     let Some((on, ms, _)) = facts.tracking.as_ref() else { return };
@@ -418,6 +440,7 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
         SpacePick::Ask(Ask::DisableOther) => (tr("Disable Space Calibrator"), tr("Closes it, takes its correction off now, and keeps it off when SteamVR starts")),
         SpacePick::Ask(Ask::EnableOther) => (tr("Turn Space Calibrator on again"), tr("Everything about it is as it was before you disabled it")),
         SpacePick::Ask(Ask::Undo) => (tr("Undo"), tr("Takes the last line-up off at once")),
+        other @ (SpacePick::Page(SpacePage::Shows) | SpacePick::Show(..) | SpacePick::WheelHand(..) | SpacePick::Wrist(_)) => where_sheet::caption(other)?,
         other => return space_buttons::caption(other).map(|(a, b)| (a.to_string(), b.to_string())),
     };
     Some((a.to_string(), b.to_string()))

@@ -284,6 +284,7 @@ impl Harness {
         s.n4n0.player_room_light = false;
         s.floating.watch = false;
         s.floating.screen.button = false;
+        (s.orbit.wheel, s.orbit.quick_menu) = (false, false);
         s.walk_boost.enabled = false;
         s.orbit.camera_tiles = false;
         s.orbit.closing = orbiters_core::settings::ClosingEffect::None;
@@ -1002,6 +1003,12 @@ const DEPENDENT: [&str; 57] = [
     "n4n0.player-light-strength",
     "vr.wheel-left",
     "vr.wheel-right",
+    "vr.motion",
+    "vr.pages-on-hand",
+    "vr.smoothing-quick-menu",
+    "vr.smoothing-wheel",
+    "vr.smoothing-reset",
+    "vr.wheel-hold",
     "vr.closing-color",
     "vr.camera-find",
     "vr.frame-clock",
@@ -1224,8 +1231,14 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("manual lamp on", |h| h.snap.n4n0.light = Some(crate::state::N4n0Light { on: true, color: 1, level: 0.6 }), None),
             ],
         ),
-        ("vr.wheel-left", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
-        ("vr.wheel-right", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
+        ("vr.wheel-left", vec![("on", |_| {}, None), ("off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around VRChat's wheel is on"))]),
+        ("vr.wheel-right", vec![("on", |_| {}, None), ("off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around VRChat's wheel is on"))]),
+        ("vr.smoothing-wheel", vec![("on", |_| {}, None), ("off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around VRChat's wheel is on"))]),
+        ("vr.smoothing-quick-menu", vec![("on", |_| {}, None), ("off", |h| h.snap.settings.orbit.quick_menu = false, Some("Shown when Around the Quick Menu is on"))]),
+        ("vr.pages-on-hand", vec![("on", |_| {}, None), ("off", |h| h.snap.settings.orbit.quick_menu = false, Some("Shown when Around the Quick Menu is on"))]),
+        ("vr.motion", vec![("on", |_| {}, None), ("off", |h| (h.snap.settings.orbit.wheel, h.snap.settings.orbit.quick_menu) = (false, false), Some("Shown when N4N0 is around VRChat's wheel or its Quick Menu")), ("the wheel alone", |h| h.snap.settings.orbit.quick_menu = false, None), ("the Quick Menu alone", |h| h.snap.settings.orbit.wheel = false, None)]),
+        ("vr.smoothing-reset", vec![("on", |_| {}, None), ("off", |h| (h.snap.settings.orbit.wheel, h.snap.settings.orbit.quick_menu) = (false, false), Some("Shown when N4N0 is around VRChat's wheel or its Quick Menu")), ("the wheel alone", |h| h.snap.settings.orbit.quick_menu = false, None), ("the Quick Menu alone", |h| h.snap.settings.orbit.wheel = false, None)]),
+        ("vr.wheel-hold", vec![("on", |_| {}, None), ("off", |h| (h.snap.settings.orbit.wheel, h.snap.settings.orbit.quick_menu) = (false, false), Some("Shown when N4N0 is around VRChat's wheel or its Quick Menu")), ("the wheel alone", |h| h.snap.settings.orbit.quick_menu = false, None), ("the Quick Menu alone", |h| h.snap.settings.orbit.wheel = false, None)]),
         (
             "vr.closing-color",
             vec![
@@ -1238,7 +1251,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.frame-clock", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-line-up", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
-        ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| { h.snap.settings.floating.watch = false; h.snap.settings.floating.screen.button = false; }, Some("Shown when Orbiters watch is on"))]),
+        ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| { h.snap.settings.floating.watch = false; h.snap.settings.floating.screen.button = false; }, Some("Shown when On your wrist is on"))]),
         ("vr.walk-strength", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("vr.walk-driver", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("vr.avatar-speaks", vec![("avatar on", |h| h.snap.settings.avatar_in_vr = true, None), ("avatar off", |h| h.snap.settings.avatar_in_vr = false, Some("Shown when Your avatar in SteamVR is on"))]),
@@ -1426,6 +1439,38 @@ fn the_footprint_s_switches_save_settings_own_values() {
         h.press(pos2(row.right() - 22.0, row.center().y));
         let value = h.patches().iter().find_map(|p| p.pointer(path).cloned());
         assert_eq!(value, Some(serde_json::Value::Bool(!was)), "{label}: {:?}", h.patches());
+    }
+}
+
+/// Batch 1304: the three places N4N0 shows at are found by the search, each by what a person would call it, together at the top of their sub-tab, and
+/// each switch saves the one setting there always was.
+#[test]
+fn where_n4n0_shows_is_found_and_each_switch_saves_its_own_setting() {
+    if !(orbiters_core::here::HERE.around() && orbiters_core::here::HERE.steam_vr) {
+        return;
+    }
+    for (words, id) in [("wheel", "vr.wheel"), ("action menu", "vr.wheel"), ("quick menu", "vr.quick-menu"), ("wrist", "vr.watch"), ("watch", "vr.watch"), ("left hand", "vr.wheel-left"), ("where n4n0 shows", "vr.wheel")] {
+        assert!(registry::search(words, &HERE).iter().any(|f| f.entry.id == id), "{words} finds {id}");
+    }
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 4000.0);
+    for (label, path) in [
+        (crate::where_shown::WHEEL, "/orbit/wheel"),
+        ("On your left hand", "/orbit/wheel_left"),
+        ("On your right hand", "/orbit/wheel_right"),
+        (crate::where_shown::QUICK_MENU, "/orbit/quick_menu"),
+        (crate::where_shown::WRIST, "/floating/watch"),
+    ] {
+        h.open("vr");
+        assert_eq!(h.state.seen.iter().filter(|(_, l, _)| l == label).count(), 1, "{label} is there once");
+        assert!(h.state.seen.iter().any(|(card, l, _)| *card == registry::CARD_WHERE && l == label), "{label}");
+        h.recorder.patches.lock().unwrap().clear();
+        let row = h.row(label);
+        h.press(pos2(row.right() - 22.0, row.center().y));
+        let patches = h.patches();
+        let said: Vec<_> = patches.iter().filter_map(|p| p.pointer(path)).collect();
+        assert_eq!(said, [&serde_json::Value::Bool(false)], "{label}: {patches:?}");
+        assert!(patches.iter().all(|p| p.as_object().is_some_and(|sections| sections.len() == 1 && sections.values().all(|s| s.as_object().is_some_and(|s| s.len() == 1)))), "{label} alone: {patches:?}");
     }
 }
 

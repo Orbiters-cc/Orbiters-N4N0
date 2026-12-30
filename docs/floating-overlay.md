@@ -122,8 +122,8 @@ every turn (11 ms; 33 ms while VRChat shows no world, the headset is off or Stea
   (`Settings::floating.width_m`); its X closes the panel with a fade.
 - **From behind** it mirrors its picture so it still reads correctly, and the lasers' coordinates are mirrored back.
 
-Settings (window › Settings › Performance, under "SteamVR dashboard tab"): **Orbiters watch** (on by default; it
-opens N4N0's menu) and **Watch on** (left or right wrist). `FloatingSettings` in `orbiters-core` holds those, the
+Settings (window › Settings › Overlay & VR, "Where N4N0 shows"; VR settings in the headset has the same): **On your wrist** (on by
+default; it opens N4N0's menu) and **Watch on** (left or right wrist). `FloatingSettings` in `orbiters-core` holds those, the
 panel's width and its place.
 
 ## Frame pacing

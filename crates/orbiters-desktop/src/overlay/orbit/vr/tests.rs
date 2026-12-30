@@ -3451,9 +3451,10 @@ fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
     }
 }
 
-/// Batch 1295, the owner: "the quick menu overlay shouldn't wait to have the avatar appear to be available". With no avatar worn and the menus round VRChat's
-/// switched off, our own Quick Menu and wheel are there from the first turn, and what asks for the menu by itself (the watch, the wake word) opens it
-/// wherever the person is: outside, over another game (whose button stays its own), in an instance, or as soon as VRChat has one on its screen.
+/// Batch 1295, the owner: "the quick menu overlay shouldn't wait to have the avatar appear to be available". With no avatar worn our own Quick Menu and
+/// wheel are there from the first turn. And with N4N0 round neither of VRChat's menus (batch 1304: the watch alone), a menu button opens nothing of ours, and
+/// what asks for the menu by itself (the watch, the wake word) opens it wherever the person is: outside, with the row our Quick Menu had, over another
+/// game (whose button stays its own), in an instance, or as soon as VRChat has one on its screen.
 #[cfg(windows)]
 #[test]
 fn the_one_menu_answers_wherever_the_person_is_with_no_avatar_worn() {
@@ -3475,6 +3476,7 @@ fn the_one_menu_answers_wherever_the_person_is_with_no_avatar_worn() {
     (snap.steamvr.running, snap.steamvr.overlay, snap.vrchat.running) = (true, true, false);
     snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::None;
     snap.settings.avatar_in_vr = false;
+    let both = Arc::new(snap.clone());
     (snap.settings.orbit.wheel, snap.settings.orbit.quick_menu, snap.settings.orbit.camera_tiles) = (false, false, false);
     assert!(!snap.settings.orbit.any(), "nothing of ours round VRChat's menus");
     let outside = Arc::new(snap.clone());
@@ -3508,21 +3510,25 @@ fn the_one_menu_answers_wherever_the_person_is_with_no_avatar_worn() {
     let controls = vr::stand_in::controls();
     let up = |part: &str| controls.overlays().into_iter().any(|(key, shown, _)| shown && key.starts_with(KEY) && key.contains(part));
     // The menu buttons, from the first turn.
-    turn(&mut orbit, &outside, Some(nobody), false, false);
+    turn(&mut orbit, &both, Some(nobody), false, false);
     for (open, part) in [(Open::QuickMenu(1), "QmBefore"), (Open::Wheel(0), "WheelMenu")] {
         orbit.buttons.open = open;
         let until = Instant::now() + Duration::from_secs(20);
         while !up(part) {
             assert!(Instant::now() < until, "{open:?} never came up");
-            turn(&mut orbit, &outside, Some(nobody), false, false);
+            turn(&mut orbit, &both, Some(nobody), false, false);
         }
         assert_eq!(orbit.buttons.open(), open);
         orbit.buttons.open = Open::Closed;
         let until = Instant::now() + Duration::from_secs(3);
         while up("") {
             assert!(Instant::now() < until, "{open:?} stays once closed");
-            turn(&mut orbit, &outside, Some(nobody), false, false);
+            turn(&mut orbit, &both, Some(nobody), false, false);
         }
+        // Switched off, neither.
+        orbit.buttons.open = open;
+        (0..5).for_each(|_| turn(&mut orbit, &outside, Some(nobody), false, false));
+        assert!(orbit.buttons.open() == Open::Closed && !up(""), "{open:?} is off");
     }
     // Asked for by itself.
     for (place, snap, before, elsewhere, in_game) in [
@@ -3542,6 +3548,15 @@ fn the_one_menu_answers_wherever_the_person_is_with_no_avatar_worn() {
             turn(&mut orbit, snap, before, elsewhere, in_game);
         }
         assert!(orbit.panels.stands_alone, "{place}: the service hears that it is up");
+        if before.is_some() {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !up("QmBefore") {
+                assert!(Instant::now() < until, "{place}: no mirror, no VR settings under it");
+                turn(&mut orbit, snap, before, elsewhere, in_game);
+            }
+        } else {
+            assert!(!up("QmBefore"), "{place}: VRChat has its own mirrors");
+        }
         if elsewhere {
             orbit.buttons.open = Open::Wheel(0);
             (0..5).for_each(|_| turn(&mut orbit, snap, before, elsewhere, in_game));
@@ -3568,5 +3583,131 @@ fn the_one_menu_answers_wherever_the_person_is_with_no_avatar_worn() {
         orbit.ask_page(PaneAsk::World { id: "wrld_00000000-0000-0000-0000-000000000001".into(), name: "A world".into(), join: false });
         (0..5).for_each(|_| turn(&mut orbit, &vrchat, None, false, true));
         assert!(orbit.stands_open() && orbit.panels.sheet_open() && !matches!(orbit.panels.facts.sheet, None | Some(Sheet::All | Sheet::Launcher)), "{:?}", orbit.panels.facts.sheet);
+    }
+}
+
+/// Batch 1304, "check which overlays we want showing": each of the eight ways of having N4N0 round the wheel, round the Quick Menu and on the wrist, in an
+/// instance and before one. What is on shows, what is off does not, with neither menu on VRChat's are not even followed; and what the watch
+/// asks for opens in every one of them.
+#[cfg(windows)]
+#[test]
+fn each_of_the_eight_ways_shows_exactly_what_is_on_in_the_headset() {
+    use super::super::before::Worn;
+    use super::super::standalone::Ask;
+    use crate::overlay::floating::screen::stand_in;
+    use orbiters_core::locks::Locked;
+    const KEY: &str = "cc.orbiters.test.eight";
+    let _one = stand_in::ONE_TEST.locked();
+    let steamvr = vr::Client::connect_stand_in().unwrap();
+    let overlay = steamvr.overlay().unwrap();
+    let backend: Ctl = Arc::new(crate::screenshot::Still);
+    let mut orbit = OrbitVr::new(&overlay, KEY, backend.clone()).unwrap();
+    let mut presenter = Presenter { gpu: None, adapter: None, retry: None, refusals: 0 };
+    let mut actions = Actions::unavailable_for_tests();
+    let mut base = crate::screenshot::idle_snapshot(&Default::default(), &[]);
+    (base.steamvr.running, base.steamvr.overlay, base.vrchat.running, base.vrchat.world.in_world) = (true, true, true, true);
+    let snap_of = |settings: &orbiters_core::settings::Settings| {
+        let mut snap = base.clone();
+        snap.settings.orbit = orbiters_core::settings::OrbitSettings { closing: orbiters_core::settings::ClosingEffect::None, ..settings.orbit };
+        snap.settings.floating = settings.floating.clone();
+        snap
+    };
+    let nobody = Worn { avatar: false, mirror: false, trackers: false, calibrating: false };
+    let mut turn = |orbit: &mut OrbitVr, snap: &Arc<Snapshot>, before: Option<Worn>| {
+        orbit.update(Cx {
+            overlay: &overlay,
+            steamvr: &steamvr,
+            presenter: &mut presenter,
+            snap,
+            backend: &backend,
+            actions: &mut actions,
+            input_read: false,
+            pads: &mut None,
+            dashboard: false,
+            elsewhere: false,
+            in_game: before.is_none(),
+            before,
+            mirror: None,
+            frame: 1.0 / 90.0,
+            game_frame: None,
+            world_status: Default::default(),
+            prediction: 0.0,
+            vsync: None,
+        });
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let controls = vr::stand_in::controls();
+    let up = |part: &str| controls.overlays().into_iter().any(|(key, shown, _)| shown && key.starts_with(KEY) && key.contains(part));
+    for (on, settings) in crate::where_shown::eight() {
+        let snap = Arc::new(snap_of(&settings));
+        for before in [None, Some(nobody)] {
+            // Another place: whatever was up is gone.
+            (0..3).for_each(|_| turn(&mut orbit, &snap, before));
+            for (open, on, part) in [(Open::QuickMenu(1), on[1], if before.is_some() { "QmBefore" } else { "WingWorlds" }), (Open::Wheel(0), on[0], if before.is_some() { "WheelMenu" } else { "WheelWorlds" })] {
+                orbit.buttons.open = open;
+                if on {
+                    let until = Instant::now() + Duration::from_secs(20);
+                    while !up(part) {
+                        assert!(Instant::now() < until, "{open:?} never showed: {:?}, before {before:?}", snap.settings.orbit);
+                        turn(&mut orbit, &snap, before);
+                    }
+                } else {
+                    for _ in 0..6 {
+                        turn(&mut orbit, &snap, before);
+                        assert!(!up(""), "{open:?} shows, before {before:?}");
+                    }
+                    // With neither, nothing is followed at all; our own never opens where it is off.
+                    if before.is_some() || !settings.orbit.any_in_vr() {
+                        assert_eq!(orbit.buttons.open(), Open::Closed, "before {before:?}");
+                    }
+                }
+                orbit.buttons.open = Open::Closed;
+                let until = Instant::now() + Duration::from_secs(3);
+                while up("") {
+                    assert!(Instant::now() < until, "{open:?} stays once closed");
+                    turn(&mut orbit, &snap, before);
+                }
+            }
+            for open in [true, false] {
+                orbit.ask_standalone(Ask::Toggle);
+                let until = Instant::now() + Duration::from_secs(20);
+                while orbit.stands_open() != open || up("SheetBack") != open {
+                    assert!(Instant::now() < until, "{on:?}, before {before:?}: the watch's menu, {open}");
+                    turn(&mut orbit, &snap, before);
+                }
+            }
+        }
+    }
+
+    // The page where they are chosen, on the very menu that is switched off there: it goes on by itself, with the switch to turn it back on.
+    let all = Arc::new(snap_of(&Default::default()));
+    let none = Arc::new(snap_of(&crate::where_shown::eight().next().unwrap().1));
+    for open in [Open::QuickMenu(1), Open::Wheel(0)] {
+        orbit.buttons.open = open;
+        (0..3).for_each(|_| turn(&mut orbit, &all, None));
+        assert!(orbit.panels.open_menu().is_some() && !orbit.stands_open());
+        orbit.panels.open_menus_choice(&all);
+        (0..3).for_each(|_| turn(&mut orbit, &all, None));
+        assert!(orbit.panels.chooses_menus());
+        (0..5).for_each(|_| turn(&mut orbit, &none, None));
+        assert!(orbit.stands_open() && orbit.panels.chooses_menus(), "{open:?}: the page went with its menu");
+        orbit.ask_standalone(Ask::Toggle);
+        (0..5).for_each(|_| turn(&mut orbit, &none, None));
+        assert!(!orbit.stands_open());
+        // Nothing of it is left for the next opening.
+        orbit.ask_standalone(Ask::Toggle);
+        (0..5).for_each(|_| turn(&mut orbit, &none, None));
+        assert!(orbit.stands_open() && !orbit.panels.chooses_menus());
+        orbit.ask_standalone(Ask::Toggle);
+        (0..5).for_each(|_| turn(&mut orbit, &none, None));
+    }
+
+    // VRChat's camera has a switch of its own: its tools follow it with nothing round the menus, and are let go once it closes.
+    let mut camera = (*none).clone();
+    for (tiles, said, followed) in [(true, Some(true), Some(true)), (true, Some(false), Some(false)), (true, Some(false), Some(false)), (false, Some(true), Some(false))] {
+        (camera.settings.orbit.camera_tiles, camera.camera_open_said) = (tiles, said);
+        let snap = Arc::new(camera.clone());
+        (0..3).for_each(|_| turn(&mut orbit, &snap, None));
+        assert_eq!(orbit.camera_was, followed, "tiles {tiles}, VRChat says {said:?}");
     }
 }

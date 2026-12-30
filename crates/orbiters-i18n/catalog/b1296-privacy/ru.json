@@ -1,0 +1,22 @@
+{
+  "What N4N0 sends to Orbiters by itself, and what for": "Что N4N0 сам отправляет в Orbiters и зачем",
+  "presence location instance private captures privacy": "присутствие местоположение инстанс приватные снимки конфиденциальность",
+  "Everything that is sent": "Всё, что отправляется",
+  "Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.": "Сообщения и общие 3D-виды тоже отправляют коды твоих друзей из VRChat, чтобы вы могли найти друг друга. Полный список — на странице N4N0 на GitHub.",
+  "privacy data network requests friends list README": "конфиденциальность данные сеть запросы друзья список README",
+  "notice\u0004Got it": "Понятно",
+  "See the list": "Открыть список",
+  "Help make the beta better": "Помоги сделать бету лучше",
+  "Nothing is sent before you press \"Got it\". What is checked then goes to Orbiters, with what was noted until now; the rest is deleted. You can change it at any time in Settings.": "Ничего не отправляется, пока ты не нажмёшь «Понятно». Тогда отмеченное уйдёт в Orbiters вместе с тем, что записано до сих пор; остальное удаляется. Изменить это можно в любой момент в настройках.",
+  "Usage statistics: which pages and buttons you use, and how the app performs": "Статистика использования: какие страницы и кнопки ты используешь и как работает приложение",
+  "Error reports: the app's errors and crashes": "Отчёты об ошибках: ошибки и сбои приложения",
+  "If you have bugs or issues, I might not be able to investigate it": "Если у тебя будут баги или проблемы, возможно, я не смогу в них разобраться",
+  "Private 3D captures show in VRChat": "Приватные 3D-снимки видны в VRChat",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update.": "Пока хотя бы один доступен, публичный список, который может прочитать кто угодно, содержит твоё имя в VRChat и мир, в котором ты находишься, — до 30 минут после последнего обновления.",
+  "Show private 3D captures in VRChat": "Показывать приватные 3D-снимки в VRChat",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update. Orbiters gets codes of the world, the instance and your VRChat account, not their names, and deletes them within 24 hours. Hand players, avatar drops and the avatar gun have their own switches: they send a code of your instance even with this off.": "Пока хотя бы один доступен, публичный список, который может прочитать кто угодно, содержит твоё имя в VRChat и мир, в котором ты находишься, — до 30 минут после последнего обновления. Orbiters получает коды мира, инстанса и твоего аккаунта VRChat, а не их названия, и удаляет их в течение 24 часов. У плееров на руке, дропов аватара и аватар-пушки свои переключатели: они отправляют код твоего инстанса, даже когда это выключено.",
+  "Let my VRChat friends find me": "Друзья из VRChat могут меня найти",
+  "For messages, \"Want to play\", shared views and calls. Orbiters compares codes of your friend list with theirs. Turned off, all four stop on this computer, and Orbiters is asked at once to delete the codes this computer sent. Each of your computers has its own switch.": "Для сообщений, «Хочу играть», общих видов и звонков. Orbiters сравнивает коды твоего списка друзей с их кодами. Если выключить, на этом компьютере остановится всё это, а Orbiters сразу получит просьбу удалить коды, отправленные с этого компьютера. У каждого твоего компьютера свой переключатель.",
+  "Refuse all": "Отклонить всё",
+  "friends messages calls want to play privacy": "друзья сообщения звонки хочу играть приватность"
+}

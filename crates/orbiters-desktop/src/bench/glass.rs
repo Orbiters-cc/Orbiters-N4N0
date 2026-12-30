@@ -131,7 +131,7 @@ fn staged_as<'a>(draw: &'a Drawing, o: &Options, scene_name: &str, background: B
         Some(Look::Surfaces([frames, elements], notice)) => {
             (settings.appearance.frames, settings.appearance.elements) = (Some(frames), Some(elements));
             if !notice {
-                (settings.usage.told, settings.usage.told_perf, settings.usage.told_account, settings.diagnostics.told) = (true, true, true, true);
+                (settings.usage, settings.diagnostics) = (orbiters_core::settings::UsageSettings::answer(true), orbiters_core::settings::DiagnosticsSettings::answer(true));
             }
         }
         Some(Look::Retro) => settings.appearance.theme = Some(WindowTheme::Retro),

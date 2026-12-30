@@ -2,7 +2,7 @@
 //! warnings and errors, its panics, a run that ended without quitting and a handful of milestones ([`event`]) go to Orbiters'
 //! Issues page (`POST {api}/bugs`, the contract the Unity tools and the server share), so that a member's problem comes with
 //! something to read. On unless turned off in Settings (`settings.diagnostics.enabled`); nothing is sent before the person was
-//! told once (`settings.diagnostics.told`). See `docs/diagnostics.md`.
+//! told once (`settings.diagnostics.answered()`). See `docs/diagnostics.md`.
 //!
 //! **Where it hooks**: [`crate::app_log`], the one log of every process of the app. Each line written there feeds the trail
 //! (the latest 60 lines within the last 10 minutes before a report, [`TRAIL_MAX`]); each warning and error written there

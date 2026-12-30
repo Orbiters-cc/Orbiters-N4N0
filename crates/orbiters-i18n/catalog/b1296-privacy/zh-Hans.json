@@ -1,0 +1,22 @@
+{
+  "What N4N0 sends to Orbiters by itself, and what for": "N4N0 会自行向 Orbiters 发送什么，以及用途",
+  "presence location instance private captures privacy": "在线状态 位置 房间 私密 捕捉 隐私",
+  "Everything that is sent": "发送的所有内容",
+  "Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.": "消息和共享 3D 视图还会发送你的 VRChat 好友的代码，以便你们找到彼此。完整列表在 N4N0 的 GitHub 页面上。",
+  "privacy data network requests friends list README": "隐私 数据 网络 请求 好友 列表 README",
+  "notice\u0004Got it": "知道了",
+  "See the list": "查看列表",
+  "Help make the beta better": "帮助改进测试版",
+  "Nothing is sent before you press \"Got it\". What is checked then goes to Orbiters, with what was noted until now; the rest is deleted. You can change it at any time in Settings.": "在你按下“知道了”之前不会发送任何内容。按下后，勾选的内容连同此前记录的内容会发送给 Orbiters，其余的会被删除。你可以随时在设置中更改。",
+  "Usage statistics: which pages and buttons you use, and how the app performs": "使用统计：你使用了哪些页面和按钮，以及应用的运行表现",
+  "Error reports: the app's errors and crashes": "错误报告：应用的错误和崩溃",
+  "If you have bugs or issues, I might not be able to investigate it": "如果你遇到错误或问题，我可能无法调查",
+  "Private 3D captures show in VRChat": "私密 3D 捕捉会显示在 VRChat 中",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update.": "只要有可显示的捕捉，一份任何人都能读取的公开列表就会包含你的 VRChat 名称和你所在的世界，直到最后一次更新后最多 30 分钟。",
+  "Show private 3D captures in VRChat": "在 VRChat 中显示私密 3D 捕捉",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update. Orbiters gets codes of the world, the instance and your VRChat account, not their names, and deletes them within 24 hours. Hand players, avatar drops and the avatar gun have their own switches: they send a code of your instance even with this off.": "只要有可显示的捕捉，一份任何人都能读取的公开列表就会包含你的 VRChat 名称和你所在的世界，直到最后一次更新后最多 30 分钟。Orbiters 收到的是世界、房间和你的 VRChat 账号的代码，而不是名称，并会在 24 小时内删除。手持播放器、虚拟形象投放和虚拟形象枪有各自的开关：即使关闭此项，它们也会发送你所在房间的代码。",
+  "Let my VRChat friends find me": "让我的 VRChat 好友能找到我",
+  "For messages, \"Want to play\", shared views and calls. Orbiters compares codes of your friend list with theirs. Turned off, all four stop on this computer, and Orbiters is asked at once to delete the codes this computer sent. Each of your computers has its own switch.": "用于消息、“想一起玩”、共享视图和通话。Orbiters 会将你好友列表的代码与他们的进行比对。关闭后，这四项在这台电脑上都会停止，并会立即请求 Orbiters 删除这台电脑发送的代码。你的每台电脑都有各自的开关。",
+  "Refuse all": "全部拒绝",
+  "friends messages calls want to play privacy": "好友 消息 通话 想一起玩 隐私"
+}

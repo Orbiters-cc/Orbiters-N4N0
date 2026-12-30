@@ -7,9 +7,10 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
 ## For members
 
 - **On by default.** Settings › Privacy › **Send diagnostics to Orbiters**.
-- **Nothing is sent before the person was told once**: a small card at the foot of the window, after the usage statistics' one,
-  says "Error reports are on", with **What is sent?**, **Turn off** and **Got it**. Until it is answered, or the switch is moved in
-  Settings, reports wait on this computer (at most 60).
+- **Nothing is sent before the person answered** (batch 1302): a card at the foot of the window has a checked box for the usage statistics and one
+  for the error reports, with **What is sent?**, **Got it** and **Refuse all** (`pages/consent.rs`). Until "Got it", or a move of the switch in
+  Settings, reports wait on this computer (at most 60); "Got it" sends them with the box checked and deletes them without. Whoever answered the
+  notice of before is not asked again (`settings::OLD_NOTICES_COUNT`).
 - **Turned off**: off at once, in every process, and still off after the app is ended right after (even before the settings
   are saved); nothing is collected any more, not even the log lines a report would carry; what was waiting, the crash records
   and what was sent are deleted. Turned on again, nothing from before or from while it was off goes.

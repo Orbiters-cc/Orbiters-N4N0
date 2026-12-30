@@ -299,6 +299,9 @@ pub struct Controller {
     devices: Mutex<devices::Runtime>,
     world_favorites: Mutex<world_favorites::Runtime>,
     shared_view: Mutex<shared_view::SharedRuntime>,
+    /// Where Orbiters was told the person is (presence.rs).
+    presence: Mutex<presence::Presence>,
+    private_captures: Mutex<private_captures::Look>,
     /// Updates of an installed app (controller/update.rs).
     updates: Mutex<update::UpdateRuntime>,
     /// Space being freed in the library (controller/cleanup.rs).
@@ -474,6 +477,9 @@ pub mod member;
 pub(crate) mod menu_shares;
 mod n4n0;
 mod perf;
+mod friend_codes;
+mod presence;
+pub mod private_captures;
 mod previous_invite;
 mod paced_publish;
 pub(crate) mod rest;
@@ -697,6 +703,8 @@ impl Controller {
             devices: Mutex::new(devices::Runtime::default()),
             world_favorites: Mutex::new(world_favorites::Runtime::default()),
             shared_view: Mutex::new(shared_view::SharedRuntime::default()),
+            presence: Mutex::default(),
+            private_captures: Mutex::default(),
             updates: Mutex::new(update::UpdateRuntime::default()),
             cleanup: Mutex::new(cleanup::CleanupRuntime::default()),
             settings_writer: Mutex::new(SettingsWriter::Idle),
@@ -828,7 +836,9 @@ impl Controller {
         spawn_watchers(self.clone());
         #[cfg(windows)]
         self.follow_microphones();
-        shares::spawn_presence(self.clone());
+        presence::spawn(self.clone());
+        private_captures::spawn(self.clone());
+        friend_codes::spawn(self.clone());
         explorer::spawn(self.clone());
         shared_inbox::spawn(self.clone());
         feedback_news::spawn(self.clone());
@@ -1149,6 +1159,8 @@ impl Controller {
         crate::quit_times::step("the friends list kept"); // i18n: not shown (the log)
         self.calls_stop();
         crate::quit_times::step("Orbiters told of calls"); // i18n: not shown (the log)
+        self.presence_stop();
+        crate::quit_times::step("Orbiters told to forget the world"); // i18n: not shown (the log)
         self.stop_avatar_gun();
         self.stop_devices();
         self.scheduler.close();

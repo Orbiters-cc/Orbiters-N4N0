@@ -1,0 +1,22 @@
+{
+  "What N4N0 sends to Orbiters by itself, and what for": "O que o N4N0 envia sozinho ao Orbiters, e para quê",
+  "presence location instance private captures privacy": "presença localização instância capturas privadas privacidade",
+  "Everything that is sent": "Tudo o que é enviado",
+  "Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.": "As mensagens e as visualizações 3D compartilhadas também enviam códigos dos seus amigos do VRChat, para que vocês se encontrem. A lista completa está na página do N4N0 no GitHub.",
+  "privacy data network requests friends list README": "privacidade dados rede solicitações amigos lista README",
+  "notice\u0004Got it": "Entendi",
+  "See the list": "Ver a lista",
+  "Help make the beta better": "Ajude a melhorar a beta",
+  "Nothing is sent before you press \"Got it\". What is checked then goes to Orbiters, with what was noted until now; the rest is deleted. You can change it at any time in Settings.": "Nada é enviado antes de você apertar “Entendi”. O que estiver marcado vai então para o Orbiters, com o que foi anotado até agora; o resto é apagado. Você pode mudar quando quiser nos Ajustes.",
+  "Usage statistics: which pages and buttons you use, and how the app performs": "Estatísticas de uso: quais páginas e botões você usa, e como o app se comporta",
+  "Error reports: the app's errors and crashes": "Relatórios de erros: os erros e as falhas do app",
+  "If you have bugs or issues, I might not be able to investigate it": "Se você tiver bugs ou problemas, talvez eu não consiga investigar",
+  "Private 3D captures show in VRChat": "As capturas 3D privadas aparecem no VRChat",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update.": "Enquanto houver uma disponível, uma lista pública que qualquer pessoa pode ler contém seu nome do VRChat e o mundo em que você está, até 30 minutos depois da última atualização.",
+  "Show private 3D captures in VRChat": "Mostrar as capturas 3D privadas no VRChat",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update. Orbiters gets codes of the world, the instance and your VRChat account, not their names, and deletes them within 24 hours. Hand players, avatar drops and the avatar gun have their own switches: they send a code of your instance even with this off.": "Enquanto houver uma disponível, uma lista pública que qualquer pessoa pode ler contém seu nome do VRChat e o mundo em que você está, até 30 minutos depois da última atualização. O Orbiters recebe códigos do mundo, da instância e da sua conta do VRChat, não os nomes, e os apaga em até 24 horas. Players de mão, itens deixados pelo avatar e a arma de avatares têm seus próprios botões: eles enviam um código da sua instância mesmo com isto desligado.",
+  "Let my VRChat friends find me": "Meus amigos do VRChat podem me encontrar",
+  "For messages, \"Want to play\", shared views and calls. Orbiters compares codes of your friend list with theirs. Turned off, all four stop on this computer, and Orbiters is asked at once to delete the codes this computer sent. Each of your computers has its own switch.": "Para mensagens, “Vontade de jogar”, visualizações compartilhadas e chamadas. O Orbiters compara códigos da sua lista de amigos com os deles. Desligado, os quatro param neste computador, e o Orbiters é avisado na hora para apagar os códigos que este computador enviou. Cada um dos seus computadores tem seu próprio botão.",
+  "Refuse all": "Recusar tudo",
+  "friends messages calls want to play privacy": "amigos mensagens chamadas vontade de jogar privacidade"
+}

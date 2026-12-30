@@ -142,6 +142,9 @@ const STARTS_WITHIN: Duration = Duration::from_secs(120);
 const REFUSED_FOR: Duration = Duration::from_secs(8);
 /// A window whose frames come and are not shown.
 const SHOWN_WITHIN: Duration = Duration::from_secs(20);
+/// A window whose frames the system neither shows nor refuses is there after this long ([`Seen::may_be_unseen`]), if it turned this lately.
+const UNSEEN_AFTER: Duration = Duration::from_secs(20);
+const STILL_TURNS: Duration = Duration::from_secs(3);
 /// Nothing is heard of a window that said it was there, or never did.
 const HEARD_WITHIN: Duration = Duration::from_secs(20);
 /// With something of the person's not saved in it, a window has at least this long.
@@ -298,12 +301,16 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
     let left_before = place() == Place::Leaving;
     let (mut moved, mut last_move) = ((turns, orbiters_core::start_trace::last()), begun);
     let (mut given, mut last_given, mut waits, mut counted) = (None, begun, None, false);
+    let (mut seen_turns, mut last_turn) = (turns, None::<Instant>);
     let mut works = Works::default();
     let mut said: Option<Instant> = None;
     let mut nudged = 0u32;
     while ASKED.locked().times == times {
         let now = Instant::now();
         let turned = TURNS.load(Ordering::Acquire);
+        if turned != seen_turns {
+            (seen_turns, last_turn) = (turned, Some(now));
+        }
         let step = (turned, orbiters_core::start_trace::last());
         if step != moved {
             (moved, last_move) = (step, now);
@@ -311,7 +318,7 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
         let place = place();
         let window = Seen::now();
         let drew = SHOWN.load(Ordering::Acquire);
-        let up = turned > turns && drew > 0 && window.shown && window.on_screen && (drew > frames || window.covered);
+        let up = is_up(last_turn.map(|at| now.duration_since(at)), (frames, drew), REFUSED.locked().is_some(), &window, now.duration_since(begun));
         let due = said.is_none_or(|at| now.duration_since(at) >= SAY);
         let leaving = (place == Place::Leaving).then_some(left_before);
         // (which of the two the frame shows: a window at once behind another has the time to come before it)
@@ -357,6 +364,12 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
         }
         std::thread::sleep(LOOK);
     }
+}
+
+/// Whether the window is there: its last turn since it was asked was `turned` ago, with the frames shown `(before, now)`.
+fn is_up(turned: Option<Duration>, (before, now): (u64, u64), refused: bool, window: &Seen, since: Duration) -> bool {
+    let unseen = now == 0 && window.may_be_unseen && !refused && since >= UNSEEN_AFTER && turned.is_some_and(|ago| ago <= STILL_TURNS);
+    turned.is_some() && window.shown && window.on_screen && (now > before || (now > 0 && window.covered) || unseen)
 }
 
 /// How often the window's own thread was given the processor, and what it waits for.
@@ -418,13 +431,16 @@ struct Seen {
     on_screen: bool,
     covered: bool,
     dialog: bool,
+    /// The system gives a window nobody can see nothing to draw in, and does not say so otherwise.
+    may_be_unseen: bool,
 }
 
 #[cfg(not(windows))]
 impl Seen {
     fn now() -> Self {
-        // (a Mac keeps its windows on a screen by itself, and says when it does not draw one)
-        Self { shown: true, on_screen: true, covered: true, dialog: false }
+        // (a Mac keeps its windows on a screen by itself, and gives none a frame while the screen is locked or it is behind others:
+        // 60172 and 60173, a window that turned 2571 times was ended, and the one after it)
+        Self { shown: true, on_screen: true, covered: true, dialog: false, may_be_unseen: cfg!(target_os = "macos") }
     }
 }
 
@@ -441,11 +457,11 @@ fn own_window() -> Option<windows::Win32::Foundation::HWND> {
 impl Seen {
     fn now() -> Self {
         use crate::win_cover::Visibility;
-        let Some(hwnd) = own_window() else { return Self { shown: false, on_screen: false, covered: false, dialog: false } };
+        let Some(hwnd) = own_window() else { return Self { shown: false, on_screen: false, covered: false, dialog: false, may_be_unseen: false } };
         let visibility = crate::win_cover::visibility_of(hwnd.0 as isize);
         let on_screen = crate::window_place::win::now(hwnd.0 as isize)
             .is_some_and(|now| now.minimized || !crate::window_place::lost(&now.rect, now.scale, &crate::window_place::win::screens()));
-        Self { shown: visibility != Visibility::Minimized, on_screen, covered: visibility == Visibility::Occluded, dialog: dialog().is_some() }
+        Self { shown: visibility != Visibility::Minimized, on_screen, covered: visibility == Visibility::Occluded, dialog: dialog().is_some(), may_be_unseen: false }
     }
 }
 
@@ -583,6 +599,19 @@ mod tests {
         assert_eq!(said(6, &refused(5_000)), Verdict::Wait, "a driver that is late");
         assert_eq!(said(9, &refused(8_000)), Verdict::End(Why::NoSurface));
         assert_eq!(said(9, &Stands { drew: true, ..refused(8_000) }), Verdict::Wait);
+    }
+
+    /// 60172, 60173: the screen was locked while the app updated itself, and macOS showed no frame of the new window.
+    #[test]
+    fn a_window_no_one_can_see_is_there_unless_its_surface_is_refused() {
+        let mac = Seen { shown: true, on_screen: true, covered: true, dialog: false, may_be_unseen: true };
+        let turns = Some(S(1));
+        assert!(is_up(turns, (0, 0), false, &mac, S(20)));
+        assert!(!is_up(turns, (0, 0), false, &mac, S(5)), "its first frame may still come");
+        assert!(!is_up(None, (0, 0), false, &mac, S(60)), "it does not turn");
+        assert!(!is_up(Some(S(19)), (0, 0), false, &mac, S(20)), "it turned once and hangs since");
+        assert!(!is_up(turns, (0, 0), true, &mac, S(60)), "refused a surface");
+        assert!(!is_up(turns, (0, 0), false, &Seen { may_be_unseen: false, ..mac }, S(60)), "60104: Windows would have shown it");
     }
 
     #[test]

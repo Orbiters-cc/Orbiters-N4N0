@@ -1521,7 +1521,7 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
         widgets::search_field_clearable(&mut child, "launcher-search", &mut state.query, hint, field.width());
         y += 40.0 + 10.0;
     }
-    // Counts, and the graph of who knows whom.
+    // Counts, and in the window the graph of who knows whom.
     {
         let numbers = state.numbers();
         // A copy knows nobody's presence now: only how many. While friends are coming in no number is known (the line under this
@@ -1538,7 +1538,8 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
             None => numbers.map_or_else(String::new, |(.., all)| orbiters_i18n::tr!("{n} friends", n = all)),
         };
         let words = |text: &str| widgets::text_size(&ui, &Txt::new(text, 12.0)).x;
-        let button = graph::width(&ui, state);
+        // (In a headset, and in the menus beside VRChat, Home has no graph: the owner, 2026-12-30.)
+        let button = graph::width(&ui, state).filter(|_| !super::in_dashboard());
         let (left, right) = (inner.left() + 8.0, inner.right() - 8.0);
         let head: f32 = parts.iter().map(|(_, t)| 13.0 + words(t) + 14.0).sum();
         // All in one line where there is room; else how many there are goes to a line of its own with the button.

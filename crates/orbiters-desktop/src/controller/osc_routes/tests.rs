@@ -267,6 +267,15 @@ fn a_circle_through_another_program_stops_and_is_said() {
     let k = kit("circle");
     let echo = program();
     let listens = unheld();
+    let id = k.save(made(port(listens), "", to(echo.port), ""));
+    // unheld() only probed the port. If somebody took it meanwhile, the app's watcher would look again.
+    // Wait for the listener before sending the one datagram that starts the circle.
+    assert!(within(10_000, || {
+        if !k.state(id).runs() {
+            k.ctl.osc_routes_look();
+        }
+        k.state(id).runs()
+    }), "route did not start: {:?}", k.state(id));
     let count = Arc::new(AtomicU64::new(0));
     let (n, socket) = (count.clone(), echo.socket.try_clone().unwrap());
     let ends = Arc::new(AtomicBool::new(false));
@@ -281,16 +290,16 @@ fn a_circle_through_another_program_stops_and_is_said() {
             }
         }
     });
-    let id = k.save(made(port(listens), "", to(echo.port), ""));
     let began = Instant::now();
     program().says(listens, "/knob", 0.5);
-    // Under three seconds. But an echo that comes back more than a tenth of a second late, on a busy PC, is taken for a message with a cause
-    // of its own, and by the rule the next try is ten seconds later, then twenty.
-    let stopped = within(60_000, || k.state(id) == State::Off);
+    // The warning is sent after the stopped route is published.
+    let stopped = within(60_000, || {
+        k.state(id) == State::Off && k.ctl.take_notices().iter().any(|n| matches!(n, crate::controller::Notice::Toast { kind: NoticeKind::Warning, .. }))
+    });
     let took = began.elapsed();
     ends.store(true, Ordering::Relaxed);
     echoes.join().unwrap();
-    assert!(stopped, "still in a circle after {took:?}");
+    assert!(stopped, "no stop and warning after {took:?}, {} echoes, {:?}", count.load(Ordering::Relaxed), k.state(id));
     let route = k.ctl.view().osc_routes.routes[0].route.clone();
     assert!(!route.on && route.circled);
     let sent = count.load(Ordering::Relaxed);

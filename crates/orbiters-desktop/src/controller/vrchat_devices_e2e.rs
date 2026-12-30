@@ -2642,8 +2642,11 @@ fn read_everything(d: &Dev, now: &dyn Fn()) {
     picture(Picture::Wide { scope: of.clone(), url: marked_picture(4) });
     now();
     let (tx, rx) = std::sync::mpsc::channel();
-    let kept = Profiles::for_scope(&of).load(&marked_picture(1), Some(MARKED_FRIEND), Some(crate::worlds::profile_fetch(&ctl, &of)), |_| (), Box::new(move |image| tx.send(image.is_some()).unwrap()));
-    assert!(kept.is_some() || rx.recv_timeout(Duration::from_secs(20)) == Ok(true));
+    let profiles = Profiles::for_scope(&of);
+    let kept = profiles.load(&marked_picture(1), Some(MARKED_FRIEND), Some(crate::worlds::profile_fetch(&ctl, &of)), |_| (), Box::new(move |image| tx.send(image.is_some()).unwrap()));
+    if kept.is_none() {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(true), "profile picture");
+    }
 }
 
 /// Every file of this computer looked at after its pages read all they can through the other one: none holds anything of
@@ -2652,6 +2655,20 @@ fn read_everything(d: &Dev, now: &dyn Fn()) {
 #[test]
 fn no_file_here_holds_what_was_read_through_another_computer() {
     use orbiters_core::vrchat_store as store;
+    // Test folders and the profile loaders are process-wide. Another page changing accounts can cancel our picture,
+    // and deleting the local control's files can take a live history writer's SQLite journal away from another test.
+    // Give both computers one process of their own. Its test root goes as a whole once the process exits.
+    const CHILD: &str = "ORBITERS_TEST_REMOTE_FILES";
+    if std::env::var_os(CHILD).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "controller::devices::tests::vrchat_e2e::no_file_here_holds_what_was_read_through_another_computer", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && out.contains("checked both computers"), "{out}\n{}", String::from_utf8_lossy(&run.stderr));
+        return;
+    }
     let srv = MemServer::default();
     let (mut a, mut b) = linked(&srv);
     b.ctl.devices.locked().through = true;
@@ -2680,10 +2697,7 @@ fn no_file_here_holds_what_was_read_through_another_computer() {
         assert!(kept.iter().any(|f| f.replace('\\', "/").contains(place)), "{place} in {kept:?}");
     }
     assert!(kept.iter().any(|f| f.contains("social") && (f.ends_with(".json") || f.ends_with(".journal"))), "where friends were, in {kept:?}");
-    store::forget(&store::root(), Some(VRCHAT));
-    for f in files_marked(&root) {
-        let _ = std::fs::remove_file(root.join(f));
-    }
+    println!("checked both computers");
 }
 
 #[test]

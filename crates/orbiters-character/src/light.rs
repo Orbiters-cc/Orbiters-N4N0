@@ -149,13 +149,14 @@ impl Around {
         // Where the edges' light stands (`stage::worn` puts them so to the key), and what is there.
         let rim = |off: f32, pitch: f32| {
             let c = color(toward(key_yaw + off, pitch), 5.0);
-            tinted(c.lerp(bright, 0.25), (1.9 + 2.9 * luma(c).sqrt()) * (luma(c) / page).clamp(0.5, 1.6).sqrt(), 0.92, 0.12)
+            tinted(c.lerp(bright, 0.25), (1.9 + 2.9 * luma(c).sqrt()) * (luma(c) / page).clamp(0.5, 1.6).sqrt(), 0.80, 0.20)
         };
         Light {
-            above: toned(above, (level * 0.74 * share(above)).max(0.44), 0.62),
-            around: toned(mean, (level * 0.50).max(0.35), 0.62),
-            below: toned(below, (level * 0.44 * share(below)).max(0.20), 0.62),
-            key: toned(mean.lerp(bright, 0.65), 1.0, 0.48) * (0.90 + 0.40 * level) * PI,
+            above: toned(above, (level * 0.74 * share(above)).max(0.44), 0.30),
+            around: toned(mean, (level * 0.50).max(0.35), 0.38),
+            below: toned(below, (level * 0.44 * share(below)).max(0.20), 0.38),
+            // (The room's color is in the shade and at the edges. A key of it would be paint: skin under purple curtains was magenta.)
+            key: toned(mean.lerp(bright, 0.65), 1.0, 0.16) * (0.90 + 0.40 * level) * PI,
             key_yaw,
             key_pitch: 42.0 + (up - 42.0) * sure,
             rim_l: rim(-174.0, 28.0),

@@ -8,7 +8,7 @@ Orbiters - N4N0 0.3.19 zawiera wszystko, co nowe od wersji 0.3.18. Największe z
 - **Bardziej naturalnie**: stopy stoją płasko, ogony zwisają i się kołyszą, a dłonie wyglądają naturalnie u awatarów z długimi rękami lub krótkimi przedramionami.
 - **Dlaczego stoi nieruchomo**: gdy animacje są wyłączone lub wstrzymane, linijka pod awatarem podaje powód, a **Odtwarzaj je tu mimo to** wprawia go w ruch.
 
-## W VR przed VRChat
+## W VR przed VRChat (tylko w Windows)
 - **Menu od samego początku**: Quick Menu i koło otwierają się przed wejściem do instancji, a tuż pod Quick Menu są **Lustro**, **Skalibruj trackery** i **Ustawienia VR**.
 - **Chodzenie i obracanie**: zanim wejdziesz do instancji, drążki używane w VRChat poruszają i obracają cię w SteamVR.
 - **Płynniejszy awatar** (eksperymentalne, domyślnie wyłączone): jest gotowy wcześniej, zostaje, gdy VRChat się ładuje, i nie zwalnia już do połowy tempa, gdy karta graficzna mogła nadążyć.

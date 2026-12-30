@@ -8,7 +8,7 @@ Orbiters - N4N0 0.3.19 apporte tout ce qui est nouveau depuis la 0.3.18. Les plu
 - **Plus naturel** : les pieds sont à plat, les queues pendent et se balancent, et les mains restent naturelles sur les avatars aux bras longs ou aux avant-bras courts.
 - **Pourquoi il reste immobile** : quand les animations sont désactivées ou en pause, une ligne sous ton avatar donne la raison, et **Les jouer ici quand même** le remet en mouvement.
 
-## En VR avant VRChat
+## En VR avant VRChat (Windows uniquement)
 - **Les menus dès le début** : le Quick Menu et la roue s'ouvrent avant d'être dans une instance, avec **Miroir**, **Calibrer les trackers** et **Réglages VR** juste sous le Quick Menu.
 - **Marche et tourne** : jusqu'à ce que tu sois dans une instance, les sticks que tu utilises dans VRChat te déplacent et te tournent dans SteamVR.
 - **Un avatar plus fluide** (expérimental, désactivé par défaut) : il est prêt plus tôt, reste avec toi pendant que VRChat charge et ne tombe plus à mi-vitesse quand ta carte graphique pouvait suivre.

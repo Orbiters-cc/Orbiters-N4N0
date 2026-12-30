@@ -401,7 +401,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     }
     if let Some(languages) = &plan.languages {
         y += 10.0;
-        line(ui, Rect::from_min_size(pos2(x, y), vec2(inner, 18.0)), icons::TRANSLATE, languages, theme::fg_2());
+        line(ui, &friend.id, Rect::from_min_size(pos2(x, y), vec2(inner, 18.0)), icons::TRANSLATE, languages, theme::fg_2());
         y += 18.0;
     }
     if plan.badges.0 > 0 {
@@ -430,7 +430,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     } else if plan.add_note {
         y += 10.0;
         let nr = Rect::from_min_size(pos2(x - 8.0, y), vec2(inner + 16.0, ADD_NOTE_H));
-        if foot_row(ui, nr.shrink2(vec2(8.0, 0.0)), icons::NOTE, tr("Add a note"), false, icons::PLUS) {
+        if foot_row(ui, &friend.id, nr.shrink2(vec2(8.0, 0.0)), icons::NOTE, tr("Add a note"), false, icons::PLUS) {
             crate::pages::friend_note::open(&ctx, &friend.id, &friend.name, "", nr.left_bottom());
         }
     }
@@ -439,16 +439,16 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     let rows = usize::from(plan.joined.is_some()) + if known(friend) { 1 + usize::from(plan.level.id) } else { 0 };
     let mut y = r.bottom() - 12.0 - rows as f32 * FOOT_ROW;
     if let Some(joined) = &plan.joined {
-        line(ui, Rect::from_min_size(pos2(x, y), vec2(inner, FOOT_ROW)), icons::CALENDAR_BLANK, joined, theme::fg_3());
+        line(ui, &friend.id, Rect::from_min_size(pos2(x, y), vec2(inner, FOOT_ROW)), icons::CALENDAR_BLANK, joined, theme::fg_3());
         y += FOOT_ROW;
     }
     if known(friend) {
         let target = crate::pages::copy_menu::Target::user(&friend.id, &friend.name);
         let row = |i: usize| Rect::from_min_size(pos2(x, y + i as f32 * FOOT_ROW), vec2(inner, FOOT_ROW));
-        if foot_row(ui, row(0), icons::GLOBE, tr("Open on VRChat"), false, icons::ARROW_SQUARE_OUT) {
+        if foot_row(ui, &friend.id, row(0), icons::GLOBE, tr("Open on VRChat"), false, icons::ARROW_SQUARE_OUT) {
             ctx.open_url(egui::OpenUrl::new_tab(target.link()));
         }
-        if plan.level.id && foot_row(ui, row(1), icons::TAG, &friend.id, true, icons::COPY) {
+        if plan.level.id && foot_row(ui, &friend.id, row(1), icons::TAG, &friend.id, true, icons::COPY) {
             crate::pages::copy_menu::copy(&ctx, &target, crate::pages::copy_menu::Copy::Id);
         }
     }
@@ -491,21 +491,22 @@ fn effect_at(picture: Vec2, card: Rect) -> (Rect, Rect, bool) {
     (Rect::from_min_size(card.min, vec2(card.width(), shown)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, shown / whole)), whole < card.height() - 0.5)
 }
 
-/// An icon and a line of words, whole on pointing when it is cut.
-fn line(ui: &mut Ui, r: Rect, glyph: &str, text: &str, ink: Color32) {
+/// An icon and a line of words of `who`'s card, whole on pointing when it is cut.
+fn line(ui: &mut Ui, who: &str, r: Rect, glyph: &str, text: &str, ink: Color32) {
     let p = ui.painter().clone();
     widgets::icon(&p, pos2(r.left() + 7.0, r.center().y), glyph, 13.5, theme::fg_4());
     let txt = Txt::new(text, 12.5).color(ink);
     let room = r.width() - 22.0;
     let said = widgets::text_truncated(&p, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &txt, room);
     if widgets::text_size(ui, &txt).x > room {
-        ui.interact(said, Id::unique(("person-card-line", glyph)), Sense::hover()).on_hover_text(text);
+        ui.interact(said, Id::unique(("person-card-line", who, glyph)), Sense::hover()).on_hover_text(text);
     }
 }
 
-/// A line of the card's foot that does something when pressed; `does` is the icon of it, at its end under the pointer.
-fn foot_row(ui: &mut Ui, r: Rect, glyph: &str, text: &str, mono: bool, does: &str) -> bool {
-    let id = Id::unique(("person-card-foot", glyph));
+/// A line of the foot of `who`'s card that does something when pressed; `does` is the icon of it, at its end under the pointer.
+/// (All that can be pointed at in someone's window is named after them too: another one may be on its way back meanwhile.)
+fn foot_row(ui: &mut Ui, who: &str, r: Rect, glyph: &str, text: &str, mono: bool, does: &str) -> bool {
+    let id = Id::unique(("person-card-foot", who, glyph));
     let resp = ui.interact(r, id, Sense::click());
     // (An id is no name for a control: what a press on it does is.)
     widgets::note_control(ui.ctx(), if mono { orbiters_i18n::mark("Copy ID") } else { text }, r, true);
@@ -534,10 +535,10 @@ fn badges(ui: &mut Ui, state: &mut State, at: Pos2, profile: &Profile, shown: us
             p.circle_filled(r.center(), BADGE * 0.5, theme::white(0.08));
             let rest: Vec<&str> = profile.badges[i..].iter().map(|b| b.name.as_str()).collect();
             widgets::text(&p, r.center(), Align2::CENTER_CENTER, &Txt::new(format!("+{}", more + 1), 11.5).weight(weight::SEMIBOLD).color(theme::fg_2()));
-            ui.interact(r, Id::unique("person-card-badges-more"), Sense::hover()).on_hover_text(rest.join(", "));
+            ui.interact(r, Id::unique(("person-card-badges-more", &profile.friend.id)), Sense::hover()).on_hover_text(rest.join(", "));
             return;
         }
-        let resp = ui.interact(r, Id::unique(("launcher-badge", &b.id)), Sense::hover());
+        let resp = ui.interact(r, Id::unique(("launcher-badge", &profile.friend.id, &b.id)), Sense::hover());
         match state.picture(&b.picture) {
             Some(t) => {
                 // Whole, whatever its shape: VRChat's badges are drawn on nothing.

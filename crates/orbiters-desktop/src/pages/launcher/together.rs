@@ -104,7 +104,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut State, r: Rect, shown: &Shown, perso
     let n = rows_shown(ui.ctx(), person, opened, visits.len());
     for (i, v) in visits.iter().take(n).enumerate() {
         let rr = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), ROW_H));
-        if row(ui, state, rr, v, i, now) {
+        if row(ui, state, person, rr, v, i, now) {
             state.open_visit(v.clone(), anim::time(ui.ctx()));
             return;
         }
@@ -121,11 +121,11 @@ pub(super) fn show(ui: &mut Ui, state: &mut State, r: Rect, shown: &Shown, perso
 }
 
 /// One stay: the world's picture, its name, when and how long, the instance's kind. Returns whether it was pressed.
-fn row(ui: &mut Ui, state: &mut State, r: Rect, v: &SharedVisit, i: usize, now: u64) -> bool {
+fn row(ui: &mut Ui, state: &mut State, person: &str, r: Rect, v: &SharedVisit, i: usize, now: u64) -> bool {
     if !ui.is_rect_visible(r) {
         return false;
     }
-    let id = Id::unique(("launcher-together-row", &v.place.world_id, v.start, i));
+    let id = Id::unique(("launcher-together-row", person, &v.place.world_id, v.start, i));
     let resp = ui.interact(r, id, Sense::click());
     let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
     let p = ui.painter().clone();

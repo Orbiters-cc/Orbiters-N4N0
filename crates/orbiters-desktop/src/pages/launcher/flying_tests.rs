@@ -22,6 +22,8 @@ struct Seen {
     names: Vec<Rect>,
     /// The hint of the graph's button.
     hint: bool,
+    /// Two things that can be pointed at have one name (egui says so in a debug build).
+    twice: bool,
 }
 
 impl Home {
@@ -29,7 +31,10 @@ impl Home {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         orbiters_ui::widgets::watch_controls();
-        let snapshot = signed_in(&idle_snapshot(&Default::default(), &[]));
+        let mut snapshot = signed_in(&idle_snapshot(&Default::default(), &[]));
+        // (The first run's notices are closed: one that shows has the keyboard.)
+        let told = &mut snapshot.settings;
+        (told.usage.told, told.usage.told_perf, told.usage.told_account, told.diagnostics.told) = (true, true, true, true);
         let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         ctl.set_snapshot(snapshot.clone());
         let mut app = App::offline(std::sync::Arc::new(crate::backend::Local::new(ctl)));
@@ -59,6 +64,7 @@ impl Home {
                 }
                 match s {
                     Shape::Text(t) if t.galley.job.text == "Your friends in space, by whom they know" && t.opacity_factor > 0.0 => seen.hint = true, // i18n: not shown (looked for in what is drawn)
+                    Shape::Text(t) if t.galley.job.text.contains("use of widget ID") => seen.twice = true,
                     Shape::Mesh(m) if m.texture_id == self.face && m.vertices.iter().any(|v| v.color.a() > 0) => seen.faces.push(at),
                     Shape::Text(t) if t.galley.job.text == self.name && t.opacity_factor > 0.0 => seen.names.push(at),
                     _ => {}
@@ -163,6 +169,28 @@ fn a_window_on_its_way_back_turns_round_when_its_row_is_pressed() {
     assert!(!home.open());
 }
 
+/// Someone else's row pressed while a window goes back: theirs opens, and nothing of the two has the other's name.
+#[test]
+fn another_row_opens_while_a_window_goes_back() {
+    let mut home = Home::new();
+    let row = home.row();
+    home.press(row.center(), 90);
+    let mut all = home.escape(6);
+    let others = scene::list(223).friends;
+    let of = |name: &str| orbiters_ui::widgets::control(&home.ctx, name).map(|(r, _)| r).filter(|r| r.top() > row.bottom() && r.bottom() < 780.0);
+    let (other, at) = others.iter().skip(1).find_map(|f| Some((f.id.clone(), of(&f.name)?.center()))).expect("another row in view");
+    all.extend(home.run(4, vec![Event::PointerMoved(at)]));
+    assert!(home.app.home_mut().launcher_mut().modal.is_some(), "the first is on its way still");
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    all.extend(home.run(1, vec![button(true)]));
+    // (A row opens as it is let go.)
+    all.extend(home.run(1, vec![button(false)]));
+    assert!(home.app.home_mut().launcher_mut().leaving.is_some(), "both at once");
+    all.extend(home.run(90, vec![]));
+    assert!(home.app.home_mut().launcher_mut().modal.as_ref().is_some_and(|m| m.id == other && m.closing.is_none()));
+    assert_eq!(all.iter().filter(|s| s.twice).count(), 0, "a name twice");
+}
+
 /// The graph on its way back lets the press through to the button it came from, which opens it again.
 #[test]
 fn the_graph_s_button_opens_it_again_while_it_closes() {
@@ -193,10 +221,13 @@ fn the_graph_opens_and_its_button_s_hint_goes() {
             }
         };
         if by_key {
-            home.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("launcher-graph")));
+            let id = egui::Id::unique("launcher-graph");
+            home.ctx.memory_mut(|m| m.request_focus(id));
             home.run(2, vec![]);
         }
+        let focus = home.ctx.memory(|m| m.focused());
         home.run(1, vec![on(true)]);
+        assert!(home.app.home_mut().launcher_mut().graph_up(), "by a key {by_key}: it opens (the keyboard was at {focus:?}, then {:?})", home.ctx.memory(|m| m.focused()));
         let after = home.run(90, vec![on(false)]);
         assert!(home.app.home_mut().launcher_mut().graph_up(), "by a key {by_key}: it is open");
         assert_eq!(after.iter().filter(|s| s.hint).count(), 0, "by a key {by_key}");

@@ -50,6 +50,10 @@ impl Room {
         let pipes = Arc::new(Pipes::new(&d));
         let make = if worn { Stage::told } else { Stage::new };
         let (stage, player) = make(&d, &q, pipes, &character(build), &|| false).unwrap().unwrap();
+        Self::ready(d, q, stage, player)
+    }
+
+    fn ready(d: wgpu::Device, q: wgpu::Queue, stage: Stage, player: orbiters_character::player::Player) -> Self {
         let (rig, skel, chains, binds) = player.into_parts();
         let eyes = [Part::EyeL, Part::EyeR].map(|p| rig.part(&skel, p).0);
         let (hips, unit) = (skel.world_pos(rig.hips), rig.unit);
@@ -116,6 +120,43 @@ fn covered(p: &(Vec<u8>, [u32; 2])) -> usize {
 fn eyes(at: Vec3, down: f32, yaw: f32) -> [Look; 2] {
     let turn = Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(down.to_radians());
     [-0.032, 0.032].map(|x| Look::eye(Pose::new(at + turn * Vec3::X * x, turn), EYE))
+}
+
+/// A full texture, down to mips with padded rows, and meshes cross the upload boundary.
+/// A cancelled upload must never produce a wearable avatar.
+#[test]
+fn preparing_ahead_sends_small_batches_and_keeps_every_pixel() {
+    let Some((d, q)) = card() else { return };
+    let pipes = Arc::new(Pipes::new(&d));
+    let mut c = character(Build::DIGITIGRADE);
+    let shirt = &mut c.pictures[0];
+    let enlarged = image::load_from_memory(&shirt.data).unwrap().resize_exact(1024, 1024, image::imageops::FilterType::Nearest);
+    let mut png = std::io::Cursor::new(Vec::new());
+    enlarged.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    (shirt.data, shirt.width, shirt.height) = (png.into_inner(), 1024, 1024);
+    let mut batches = vec![];
+    let (a, p) = Stage::ahead(&d, pipes.clone(), &c, &|| false, |commands, bytes| {
+        batches.push(bytes);
+        q.submit([commands]);
+        true
+    }).unwrap().unwrap();
+    assert!(batches.len() >= 2 && batches[0] == 4 << 20 && batches.iter().all(|n| *n <= 4 << 20), "{batches:?}");
+    let mut ahead = Room::ready(d.clone(), q.clone(), a, p);
+    let (b, p) = Stage::told(&d, &q, pipes.clone(), &c, &|| false).unwrap().unwrap();
+    let mut now = Room::ready(d.clone(), q.clone(), b, p);
+    let at = now.eyes;
+    let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
+    let mirror = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.4, 1.6)).unwrap());
+    for pair in [eyes(at, 62.0, 0.0), mirror] {
+        let expected = now.draw(&pair).unwrap();
+        assert!(covered(&expected) > 5000 && ahead.draw(&pair).unwrap() == expected, "{pair:?}");
+    }
+    let mut attempted = 0;
+    let cancelled = Stage::ahead(&d, pipes, &c, &|| false, |_, _| {
+        attempted += 1;
+        false
+    }).unwrap();
+    assert!(cancelled.is_none() && attempted == 1);
 }
 
 /// The ordinary stage submits all triangles. Its head collapses in the eyes alone. Both eyes, the

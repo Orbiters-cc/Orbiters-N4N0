@@ -1086,6 +1086,7 @@ impl Running {
             return self.go_with(s, head.flipped().at, self.stood);
         }
         self.card.queue.submit([enc.finish()]);
+        self.card.after_picture();
         let recorded = began.elapsed().as_secs_f64();
         self.card.device.poll(wgpu::PollType::wait_indefinitely()).context("the card")?; // i18n: not shown (the log)
         let all = began.elapsed().as_secs_f64();

@@ -37,14 +37,25 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
         feature_compact(ui, cx, HOME_ONLY.len(), tile, rect, menu, copied, acts);
     }
 
+    // In a Mac's headset what one comes for is first and whole, under no scrolling: Play, then Where, then Wearing.
+    let play_first = super::super::in_headset();
     // The avatars worn lately, and which one now (batch 1252).
-    super::wearing::section(ui, cx, wearing, 1, said);
+    if !play_first {
+        super::wearing::section(ui, cx, wearing, 1, said);
+    }
 
     // Play in VR, Play in Desktop (always, with the VRChat profile they start on), an invite received with both in it;
     // then the account's own profile, changed where it shows (REQUEST15 7).
     // Where VRChat starts into (REQUEST20 2), above the Play buttons it goes with.
-    super::super::launcher::destinations::row(ui, cx, launcher, 1);
-    super::super::launcher::hero(ui, cx, launcher, 1);
+    if play_first {
+        super::super::launcher::destinations::play_head(ui, cx, launcher, 1);
+        super::super::launcher::hero(ui, cx, launcher, 1);
+        super::super::launcher::destinations::row(ui, cx, launcher, 1);
+        super::wearing::section(ui, cx, wearing, 1, said);
+    } else {
+        super::super::launcher::destinations::row(ui, cx, launcher, 1);
+        super::super::launcher::hero(ui, cx, launcher, 1);
+    }
     super::super::launcher::options_dialog(ui, cx, launcher);
     super::super::launcher::mine_card(ui, cx, launcher, 3);
     // The VRChat account played here, not linked to the member yet (b1203): Yes links it at once.

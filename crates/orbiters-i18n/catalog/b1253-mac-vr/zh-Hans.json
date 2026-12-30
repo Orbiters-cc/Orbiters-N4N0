@@ -110,5 +110,14 @@
   "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR 头显 Quest Mac 画面 画质 分辨率 流畅 均衡 清晰",
   "Looking for a newer engine…": "正在查找新引擎…",
   "New engine ready: {version}": "新引擎已就绪：{version}",
-  "Engine {version} ready": "引擎 {version} 已就绪"
+  "Engine {version} ready": "引擎 {version} 已就绪",
+  "Home in the headset without VRChat": "无需 VRChat 即可在头显中显示主页",
+  "Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets.": "N4N0 运行时，在头显中打开 Orbiters VR：主页就在那里，按“VR 模式游玩”即可从中启动 VRChat。开启此项后，这台 Mac 会为已配对的头显保持一个网络端口（UDP 9950）开放。",
+  "VR headset Quest Mac Home menu start network port": "VR 头显 Quest Mac 主页 菜单 启动 网络端口",
+  "Opened on your Mac's screen": "已在 Mac 屏幕上打开",
+  "Orbiters in your headset": "头显中的 Orbiters",
+  "While you play in VR: the tiles around VRChat's menus, the watch on your wrist, notices, and Home on the left controller's menu button.": "在你用 VR 游玩时：VRChat 菜单周围的磁贴、手腕上的手表、通知，以及按左手柄菜单键打开的主页。",
+  "N4N0's own menu, opened by the watch on your wrist, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "N4N0 自己的菜单可用手腕上的手表打开，虚拟形象带有 N4N0 屏幕时显示在该屏幕上，否则悬浮在你面前。",
+  "N4N0's own menu, opened by the watch on your wrist, floats before you, even with an avatar that has N4N0's screen.": "N4N0 自己的菜单可用手腕上的手表打开，它会悬浮在你面前，即使虚拟形象带有 N4N0 屏幕也是如此。",
+  "Opens in your headset, in front of you": "在头显中打开，位于你面前"
 }

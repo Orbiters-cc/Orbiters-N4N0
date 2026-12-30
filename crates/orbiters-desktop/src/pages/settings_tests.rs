@@ -273,7 +273,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { mac_vr: [false; 6], video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true, new_year: [true; 2] };
+const HERE: Open = Open { mac_vr: [false; 7], video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true, new_year: [true; 2] };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -617,6 +617,10 @@ fn moved_settings_save_the_same_values() {
         ("n4n0", "Calls", "/n4n0/calls", true),
         ("app", "Reduce motion", "/reduce_motion", defaults.reduce_motion),
     ] {
+        // (Bound in SteamVR: not there without it.)
+        if label == "Controller button" && !orbiters_core::here::HERE.steam_vr {
+            continue;
+        }
         h.open(group);
         h.recorder.patches.lock().unwrap().clear();
         let row = h.row(label);

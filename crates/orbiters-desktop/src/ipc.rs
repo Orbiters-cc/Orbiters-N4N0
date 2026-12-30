@@ -136,6 +136,8 @@ pub enum Role {
     Overlay,
     /// The panels around VRChat's menus in desktop mode (`overlay::orbit::desktop`).
     Orbit,
+    /// Home in the headset of a Mac without a game (`overlay::headset`).
+    Headset,
 }
 
 /// Service → client.
@@ -1008,6 +1010,7 @@ struct Held {
 impl Held {
     fn follow_smoothing(&mut self) {
         orbiters_core::here::engine_gives_camera(self.service.launcher.camera);
+        orbiters_core::here::engine_shows_overlay(self.service.launcher.vr.knows_overlay);
         self.edit = None;
         let revision = self.service.smoothing_revision;
         self.smoothing.retain(|p| p.2.is_none_or(|ack| revision < ack));
@@ -1270,7 +1273,7 @@ const ENDS_BY_ITSELF: Duration = Duration::from_millis(300);
 /// `service::orbit_gone`): they have a turn of their loop or two, and no more (59530, 59600: every Quit and update waited 3 s for them).
 fn leave_within(role: Role) -> Duration {
     match role {
-        Role::Orbit => Duration::from_millis(500),
+        Role::Orbit | Role::Headset => Duration::from_millis(500),
         Role::Window | Role::Overlay => LEAVE_AFTER,
     }
 }

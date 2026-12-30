@@ -7,7 +7,7 @@ use crate::link_smoke::Scratch;
 pub const PRIVATE: &[&str] = &[
     "--screenshot", "--gpu-bench", "--idle-frames", "--idle-service", "--publish-cost", "--link-smoke",
     "--orbit-bench", "--orbit-paint-bench", "--orbit-scroll-bench", "--ram-study", "--n4n0-menu", "--world-view", "--world-bench", "--world-timing", "--world-sequence",
-    "--n4n0-menu-strings", "--eye-picture", "--orbit-lab", "--overlay-soak", "--hand-player-test", "--vr-idle-bench",
+    "--n4n0-menu-strings", "--eye-picture", "--orbit-lab", "--overlay-soak", "--hand-player-test", "--vr-idle-bench", "--headset-overlay-run",
 ];
 
 /// Screenshot inputs are captured before private roots replace the platform paths. Keep documents private for
@@ -22,7 +22,7 @@ pub const REAL_DATA: &str = "--real-data";
 
 /// Production subprocesses/control commands, not developer harnesses. They must retain normal installed behavior.
 const RUNTIME: &[&str] = &[
-    "--window", "--overlay", "--orbit-desktop", "--prepare-upload", "--keep-projects", "--pack-avatar", "--apply-update",
+    "--window", "--overlay", "--orbit-desktop", "--headset-panel", "--prepare-upload", "--keep-projects", "--pack-avatar", "--apply-update",
     "--quit", "--show", "--hidden",
     // The window's background painted for the menus beside VRChat (ground_helper).
     "--paint-ground",

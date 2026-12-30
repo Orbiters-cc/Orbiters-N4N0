@@ -159,15 +159,20 @@ pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bo
     let mut apply = false;
     let menu_sub = if n4n0.screen {
         tr("Opens on the screen your N4N0 projects (\"Replace Orbiters overlay\" in My Avatar)")
+    } else if cfg!(target_os = "macos") && orbiters_core::here::vr_overlay() {
+        tr("Opens in your headset, in front of you")
     } else {
         tr("Opens in the SteamVR overlay, in front of you")
     };
     section(ui, cx, index, icons::STACK, tr("N4N0's menu"), Some(menu_sub), |ui| {
-        if orbiters_core::here::HERE.vr_overlay {
+        if orbiters_core::here::vr_overlay() {
             use orbiters_core::settings::MenuDisplay;
             // Two different things, each whole without the other (moved from Settings' Performance card).
             let ways = [SegOption::new(MenuDisplay::AvatarScreen, tr("Avatar's screen")), SegOption::new(MenuDisplay::Floating, tr("Floating"))];
             let said = match draft.orbit.display {
+                // (Nothing on a Mac binds a button to it.)
+                MenuDisplay::AvatarScreen if cfg!(target_os = "macos") => tr("N4N0's own menu, opened by the watch on your wrist, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not."),
+                MenuDisplay::Floating if cfg!(target_os = "macos") => tr("N4N0's own menu, opened by the watch on your wrist, floats before you, even with an avatar that has N4N0's screen."),
                 MenuDisplay::AvatarScreen => tr("N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not."),
                 MenuDisplay::Floating => tr("N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, floats before you, even with an avatar that has N4N0's screen."),
             };
@@ -176,15 +181,18 @@ pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bo
             });
             widgets::separator(ui);
         }
-        widgets::field(
-            ui,
-            tr("Controller button"),
-            Some(tr("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.")),
-            48.0,
-            |ui| {
-                apply |= widgets::toggle(ui, "n4n0-menu-button", &mut draft.n4n0.menu.button);
-            },
-        );
+        // (Bound in SteamVR, which a Mac has none of.)
+        if orbiters_core::here::HERE.steam_vr {
+            widgets::field(
+                ui,
+                tr("Controller button"),
+                Some(tr("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.")),
+                48.0,
+                |ui| {
+                    apply |= widgets::toggle(ui, "n4n0-menu-button", &mut draft.n4n0.menu.button);
+                },
+            );
+        }
         let say = if draft.n4n0.wake_word {
             tr("The wake word on its own opens the menu.")
         } else {

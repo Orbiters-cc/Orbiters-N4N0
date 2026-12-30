@@ -356,7 +356,7 @@ fn colours(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, orbit: &m
     if orbiters_core::here::HERE.around() {
         widgets::separator(ui);
         let mut own = orbit.has_own_accent();
-        let menus = if orbiters_core::here::HERE.vr_overlay {
+        let menus = if orbiters_core::here::vr_overlay() {
             tr("The color of Orbiters' panels beside VRChat's menus. Their own is picked in the headset, on the panels' settings.")
         } else {
             tr("The color of Orbiters' panels beside VRChat's menus. Their own is picked there, on the panels' settings.")

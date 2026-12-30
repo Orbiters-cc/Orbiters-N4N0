@@ -96,7 +96,8 @@ impl HomeWalk {
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, steamvr: &vr::Client, snap: &Snapshot, drag: &mut SpaceDrag, worn: Option<bool>, blocked: bool, stick: Option<[f32; 2]>, frame: Option<Duration>) -> bool {
         let now = Instant::now();
-        let here = snap.settings.vr_space.walk && worn == Some(true) && !self.joined.step(snap, now);
+        // (A Mac's headset has no play space to move: the stick is not even read for it.)
+        let here = orbiters_core::here::HERE.steam_vr && snap.settings.vr_space.walk && worn == Some(true) && !self.joined.step(snap, now);
         if here && self.looked.is_none_or(|l| now.saturating_duration_since(l) >= LOOKS_EVERY) {
             self.looked = Some(now);
             self.scene = scene(steamvr, snap, self.scene);

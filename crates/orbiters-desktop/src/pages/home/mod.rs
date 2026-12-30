@@ -514,6 +514,7 @@ impl State {
             avatars.release_pictures();
         }
         self.music.stop();
+        self.launcher.left();
         if let Some(host) = self.host.as_mut() {
             host.let_go(backend);
             self.pending.extend(host.menu.take_up());

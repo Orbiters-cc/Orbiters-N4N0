@@ -14,6 +14,17 @@ pub struct Status {
     /// The avatar the account wears, kept also while VRChat does not run (`controller/wearing.rs`, batch 1252).
     #[serde(default)]
     pub wears: Option<Wears>,
+    /// What was so as the last Equip was pressed.
+    #[serde(default)]
+    pub pressed: Option<Pressed>,
+}
+
+/// Beside [`Equip`], of the same serial: whose press it was, and what the game had last said it wears by then.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pressed {
+    pub serial: u64,
+    pub user: Option<String>,
+    pub game: Option<String>,
 }
 
 /// An avatar worn, and by which VRChat account (`None`: the last one worn on this computer, whoever wore it).
@@ -30,6 +41,31 @@ pub fn worn_now(s: &crate::state::Snapshot) -> Option<&str> {
         return Some(id);
     }
     selected(s)
+}
+
+/// The avatar to draw, wherever it is drawn: the one just pressed, before VRChat has said anything of it, else the one worn. Refused or
+/// not followed, it is the one worn again. For pictures alone: what is kept, sent or asked of VRChat is [`worn_now`]'s.
+pub fn drawn(s: &crate::state::Snapshot) -> Option<&str> {
+    pressed(s).or_else(|| worn_now(s))
+}
+
+/// The avatar pressed, while it goes before what is known to be worn: until VRChat answered, and from its yes until the game has said
+/// another word than the one it had said before.
+pub fn pressed(s: &crate::state::Snapshot) -> Option<&str> {
+    let e = s.public_avatars.equip.as_ref()?;
+    let then = s.public_avatars.pressed.as_ref().filter(|p| p.serial == e.serial);
+    if let (Some(by), Some(now)) = (then.and_then(|p| p.user.as_ref()), &s.vrchat_login.user) {
+        if *by != now.id {
+            return None;
+        }
+    }
+    let goes_before = match e.state {
+        EquipState::Busy => true,
+        // (Said by the game since, it is what is selected as well: `controller/wearing.rs`.)
+        EquipState::Worn | EquipState::Chosen => selected(s) == Some(e.id.as_str()) && then.is_some_and(|p| p.game == s.n4n0.avatar_id),
+        EquipState::Failed(_) => false,
+    };
+    goes_before.then_some(e.id.as_str())
 }
 
 /// What VRChat last said the account signed in wears: before the game that runs has a word of its own.
@@ -321,5 +357,55 @@ impl Why {
     /// Settings' VRChat account is where it is put right.
     pub fn signs_in(&self) -> bool {
         matches!(self, Why::SignIn | Why::OtherAccount | Why::NotFollowedByOsc { sign_in: true, .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Snapshot;
+
+    /// The one pressed is drawn before VRChat has said anything, and what is kept and sent is the one worn until it has; refused, the one
+    /// before it is drawn again. From VRChat's yes to the game's word nothing goes back, and after that the game has the last word.
+    #[test]
+    fn the_one_pressed_is_drawn_and_the_one_worn_is_kept() {
+        let user: orbiters_core::vrchat_api::User = serde_json::from_value(serde_json::json!({ "id": "usr_me", "displayName": "Me" })).unwrap();
+        let wears = |a: &str| Some(Wears { user: Some("usr_me".into()), avatar: a.into() });
+        let mut s = Snapshot::new(Default::default());
+        s.vrchat_login.user = Some(user);
+        s.vrchat.running = true;
+        (s.n4n0.avatar_id, s.public_avatars.wears) = (Some("old".into()), wears("old"));
+        let both = |s: &Snapshot| [drawn(s), worn_now(s)].map(|a| a.unwrap_or("none").to_string());
+        assert_eq!(both(&s), ["old", "old"]);
+        let press = |s: &mut Snapshot, id: &str, state: EquipState| {
+            s.public_avatars.equip = Some(Equip { id: id.into(), name: String::new(), state, serial: 4, previous: None, undo_of: None, account: None });
+            s.public_avatars.pressed = Some(Pressed { serial: 4, user: Some("usr_me".into()), game: s.n4n0.avatar_id.clone() });
+        };
+        press(&mut s, "new", EquipState::Busy);
+        assert_eq!(both(&s), ["new", "old"]);
+        s.public_avatars.equip.as_mut().unwrap().state = EquipState::Failed(Why::DidNotFollow);
+        assert_eq!(both(&s), ["old", "old"]);
+
+        // VRChat's yes, and the game's word a moment after it.
+        press(&mut s, "new", EquipState::Busy);
+        (s.public_avatars.equip.as_mut().unwrap().state, s.public_avatars.wears) = (EquipState::Worn, wears("new"));
+        assert_eq!(both(&s), ["new", "old"]);
+        s.n4n0.avatar_id = Some("new".into());
+        assert_eq!(both(&s), ["new", "new"]);
+        // The old one put on again in the game; and one that is only on this computer.
+        (s.n4n0.avatar_id, s.public_avatars.wears) = (Some("old".into()), wears("old"));
+        assert_eq!(both(&s), ["old", "old"]);
+        (s.n4n0.avatar_id, s.public_avatars.wears) = (Some("local:test".into()), wears("new"));
+        assert_eq!(both(&s), ["local:test", "local:test"]);
+
+        // Chosen with the game closed: it starts, and what it had said in its last run is not what it wears.
+        (s.vrchat.running, s.n4n0.avatar_id) = (false, Some("old".into()));
+        press(&mut s, "new", EquipState::Chosen);
+        s.vrchat.running = true;
+        assert_eq!(both(&s), ["new", "old"]);
+        // Another account signed in since: not its avatar.
+        press(&mut s, "new", EquipState::Busy);
+        s.vrchat_login.user.as_mut().unwrap().id = "usr_other".into();
+        assert_eq!(drawn(&s), Some("old"));
     }
 }

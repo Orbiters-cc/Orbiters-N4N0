@@ -1,10 +1,18 @@
 //! The animations. Each is a pure function of time: the same moment gives the same frame, in any order.
+//! What they are written with is open ([`kit`], [`things`], [`cloth`]): others can be written outside of this crate and played by it.
 use crate::ctx::Ctx;
 use crate::frame::Frame;
 
 mod arcane_summon;
+mod broom_ride;
+mod common;
+mod fresh_bread;
+pub(crate) mod magic_hat;
+mod sculpt;
+mod way;
 pub(crate) mod best_friend;
-mod cloth;
+mod bit_crooked;
+pub mod cloth;
 mod cloud_nap;
 mod eyes_on_phone;
 mod first_sip;
@@ -12,14 +20,16 @@ mod five_more_minutes;
 mod glitch_warp;
 mod headphones_on;
 pub(crate) mod hello_in_there;
-mod kit;
+pub mod kit;
 mod nose_boop;
 mod pond_angler;
 mod rainy_day;
+mod recycled;
+mod red_dot;
 mod shark;
 mod snow_nose;
 mod stroll_in;
-mod things;
+pub mod things;
 mod too_cool;
 mod window_seat;
 
@@ -34,6 +44,10 @@ pub enum Brings {
     Friend,
     /// The towel, and the way it flies.
     Towel,
+    /// Up to three of a person's own models, out of the hat.
+    Things,
+    /// Nothing to make: a light to chase, which is the person's pointer where there is one ([`crate::chase`]).
+    Dot,
 }
 
 /// The moment that tells most of an animation, for a picture of it: when, and what of it to show. In hip heights, on the body the
@@ -85,6 +99,11 @@ pub static ACTS: &[Act] = &[
     snow_nose::ACT,
     pond_angler::ACT,
     cloud_nap::ACT,
+    magic_hat::ACT,
+    broom_ride::ACT,
+    fresh_bread::ACT,
+    red_dot::ACT,
+    bit_crooked::ACT,
 ];
 
 pub fn act(id: &str) -> Option<&'static Act> {

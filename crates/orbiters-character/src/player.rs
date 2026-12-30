@@ -1,6 +1,8 @@
 //! Plays an animation: asks it for frames, poses the skeleton, lets the PhysBones follow at their fixed rate, and
 //! remembers the last moments for trails and echoes.
-use crate::acts::Act;
+use crate::acts::{Act, Brings};
+use crate::chase::Chase;
+use crate::cloth::{Live, Skin};
 use crate::ctx::{Ctx, Phase};
 use crate::extras::Ready;
 use crate::format::Character;
@@ -12,6 +14,7 @@ use crate::physdata::{ColliderSettings, PhysBoneSettings};
 use crate::rig::{PARTS, Part, Rig, Shaped};
 use crate::skeleton::Skeleton;
 use crate::tail::Living;
+use crate::touch::{self, Hit, Touch};
 use glam::{Mat4, Quat, Vec3};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -52,6 +55,13 @@ pub struct Player {
     skin: Vec<Vertex>,
     /// Where its head is on the way to what it looks at.
     gaze: Gaze,
+    /// The hand on it.
+    pub touch: Touch,
+    /// What a click on its bubble makes it do.
+    popped: Option<&'static str>,
+    /// What a cloth lies on, and the cloth there is.
+    body: Option<Arc<Skin>>,
+    cloth: Option<Box<Live>>,
 }
 
 impl Player {
@@ -86,7 +96,7 @@ impl Player {
         }
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, tails, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default() }
+        Self { rig, skel, chains, tails, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
     }
 
     /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
@@ -113,6 +123,10 @@ impl Player {
             started: false,
             skin: self.skin.clone(),
             gaze: Gaze::default(),
+            touch: Touch::default(),
+            popped: None,
+            body: self.body.clone(),
+            cloth: None,
         }
     }
 
@@ -120,6 +134,18 @@ impl Player {
     pub fn take_skin(&mut self, all: &[Vertex]) {
         const KEPT: usize = 512;
         self.skin = (0..KEPT.min(all.len())).map(|i| all[i * all.len() / KEPT.min(all.len())]).collect();
+    }
+
+    /// What cloth lies on ([`Skin::new`], on a worker). Without it a cloth stays as the animation has it.
+    pub fn has_body(&mut self, body: Option<Arc<Skin>>) {
+        self.body = body;
+    }
+    pub fn cloth_mut(&mut self) -> Option<&mut crate::cloth::Live> {
+        self.cloth.as_deref_mut()
+    }
+    /// The cloth it has on at this moment.
+    pub fn cloth(&self) -> Option<&Live> {
+        self.cloth.as_deref()
     }
 
     /// One of those (`which` 0 to 1) some seconds ago, and the way out of it there. Only of an animation that has echoes.
@@ -169,6 +195,11 @@ impl Player {
         self.time = 0.0;
         self.started = false;
         self.gaze.forget();
+        self.touch.forget();
+        self.ctx.chase = Chase::default();
+        self.ctx.hangs = None;
+        self.ctx.burst = None;
+        self.cloth = None;
         self.tail.forget();
         self.history.clear();
     }
@@ -180,16 +211,77 @@ impl Player {
         &mut self.chains
     }
 
-    fn pose(&mut self, time: f32, dt: f32) {
-        self.frame = self.act.frame_at(&self.ctx, time);
-        // (What an intro tells comes first.)
-        stares(&mut self.frame, &self.ctx, crate::anim::smooth((time - self.act.intro_len) / 0.5));
-        if !self.tails.is_empty() {
-            let held = self.tails.iter().any(|(i, _)| self.chains[*i].is_held());
-            self.tail.step(&mut self.frame, f32::from(u8::from(held)), dt);
+    /// The stage's origin moved by `by`, metres: what is remembered goes with it. The next frame's root is given in the new place.
+    pub fn carry(&mut self, by: Vec3) {
+        self.chains.iter_mut().for_each(|c| c.carry(by));
+        if let Some(c) = &mut self.cloth {
+            c.carry(by / self.rig.unit);
         }
+        for m in &mut self.history {
+            m.parts.iter_mut().for_each(|p| p.0 += by);
+            m.palette.iter_mut().for_each(|p| *p = Mat4::from_translation(by) * *p);
+        }
+    }
+
+    /// What of it is under this ray (metres).
+    pub fn hit(&self, eye: Vec3, dir: Vec3) -> Option<Hit> {
+        let body = touch::hit(&self.rig, &self.skel, &self.chains, eye, dir);
+        self.bubble(eye, dir).filter(|b| body.is_none_or(|h| b.depth < h.depth)).or(body)
+    }
+    /// The round thing before it, where the ray meets that.
+    fn bubble(&self, eye: Vec3, dir: Vec3) -> Option<Hit> {
+        let b = self.frame.bubble?;
+        let ((o, q), u) = (self.rig.part(&self.skel, b.on), self.rig.unit);
+        let (mid, r) = (o + q * b.at * u, b.round * u);
+        let along = (mid - eye).dot(dir);
+        let off = (eye + dir * along).distance(mid);
+        (along > 0.0 && off < r).then(|| {
+            let depth = along - (r * r - off * off).sqrt();
+            Hit { spot: touch::Spot::Nose, at: eye + dir * depth, way: dir, depth, low: false, link: None }
+        })
+    }
+    /// A hit on a place of it, without a mouse.
+    pub fn aim(&self, spot: touch::Spot) -> Hit {
+        touch::aim(&self.rig, &self.skel, &self.chains, spot)
+    }
+    /// A hand comes down there: it gives way at once. Whatever it plays goes on.
+    pub fn press(&mut self, hit: Hit) {
+        // (Before it or on the face behind it: it is the same click.)
+        let bubble = self.frame.bubble.filter(|_| matches!(hit.spot, touch::Spot::Nose | touch::Spot::Head));
+        self.popped = bubble.map(|b| b.does);
+        if let Some(b) = bubble {
+            self.ctx.burst = Some((0.0, b.round));
+        }
+        self.touch.press(hit, &self.frame, &self.rig, &self.skel);
+    }
+    /// The hand that is down is there now, metres: moved far enough it pulls.
+    pub fn drag(&mut self, to: Vec3) {
+        self.touch.drag(to, self.rig.unit);
+    }
+    /// The hand is up again: a click, or the end of a pull.
+    pub fn let_go(&mut self) {
+        // (Not when it is pulled.)
+        if let Some(id) = self.popped.take().filter(|_| !self.touch.shown().pulls) {
+            self.touch.wish(id);
+        }
+        let (act, ctx, t) = (self.act, &self.ctx, self.time);
+        self.touch.let_go(|| {
+            // For as long as it would have its back turned.
+            let at = act.frame_at(ctx, t).root;
+            (0..=16).map(|k| act.frame_at(ctx, t + k as f32 * 0.5)).all(|f| touch::stands(&f) && f.root.pos.distance(at.pos) < 0.05 && (f.root.yaw - at.yaw).abs() < 15.0)
+        });
+    }
+
+    /// `stare`: how much the mouse near its face counts.
+    fn pose(&mut self, frame: Frame, stare: f32, dt: f32) {
+        self.frame = frame;
+        stares(&mut self.frame, &self.ctx, stare);
+        self.touch.without(&self.rig, &self.skel, &self.gaze, &self.frame, dt);
+        self.touch.step(&mut self.frame, &self.ctx, &self.rig, &self.skel, &mut self.chains, dt);
         let gaze = &mut self.gaze;
         self.shaped = self.rig.apply_with(&mut self.skel, &self.frame, |want| gaze.step(want, dt));
+        self.touch.weigh(&self.rig, &mut self.skel, dt);
+        self.touch.hang(&mut self.frame, &self.ctx, &self.rig, &self.skel, dt);
         let shut = gaze.blink();
         if shut > 0.0 {
             let face = &mut self.frame.face;
@@ -197,41 +289,107 @@ impl Player {
         }
         self.rig.faces.weights(&self.frame.face, &mut self.shaped);
     }
+    fn pose_act(&mut self, dt: f32) {
+        // (What an intro tells comes first.)
+        let stare = crate::anim::smooth((self.time - self.act.intro_len) / 0.5);
+        self.pose(self.act.frame_at(&self.ctx, self.time), stare, dt);
+    }
+
+    /// The first moment of something: tail and ears have settled in it before anyone looks.
+    fn settle(&mut self) {
+        self.started = true;
+        for c in &mut self.chains {
+            c.reset(&self.skel);
+        }
+        if !self.chains.is_empty() {
+            let (pos, rot) = (self.skel.local_pos.clone(), self.skel.local_rot.clone());
+            for _ in 0..60 {
+                self.skel.local_pos.copy_from_slice(&pos);
+                self.skel.local_rot.copy_from_slice(&rot);
+                self.skel.update_world();
+                self.step(1.0 / RATE);
+            }
+        }
+        self.remember();
+    }
 
     /// Goes on by `dt` seconds and leaves the skeleton posed for that moment.
     pub fn advance(&mut self, dt: f32) {
         if !self.started {
-            self.started = true;
-            self.pose(self.time, 0.0);
-            for c in &mut self.chains {
-                c.reset(&self.skel);
-            }
-            // The tail and the ears have settled before anyone looks.
-            if !self.chains.is_empty() {
-                let (pos, rot) = (self.skel.local_pos.clone(), self.skel.local_rot.clone());
-                for _ in 0..60 {
-                    self.skel.local_pos.copy_from_slice(&pos);
-                    self.skel.local_rot.copy_from_slice(&rot);
-                    self.skel.update_world();
-                    self.step(1.0 / RATE);
-                }
-            }
-            self.remember();
+            self.pose_act(0.0);
+            self.settle();
         }
         self.time += dt;
         // Hours of standing there would wear a clock's small digits off.
         let round = self.act.intro_len + self.act.crossfade + self.act.idle_len;
         if self.time > round + self.act.idle_len {
-            self.time -= self.act.idle_len;
-            for m in &mut self.history {
-                m.time -= self.act.idle_len;
-            }
+            self.back_by(self.act.idle_len);
         }
-        self.pose(self.time, dt.max(0.0));
+        if let Some(b) = &mut self.ctx.burst {
+            b.0 += dt.max(0.0);
+        }
+        let mut hangs = self.ctx.hangs.take().unwrap_or_default();
+        hangs.step(&self.ctx.around.cards, self.ctx.edge(), &self.ctx.body, dt.max(0.0));
+        self.ctx.hangs = Some(hangs);
+        if self.act.brings == Brings::Dot {
+            self.ctx.chase.step(self.ctx.around.dot, self.time, &self.ctx.body, dt.max(0.0));
+        }
+        self.pose_act(dt.max(0.0));
+        self.after(dt);
+    }
+
+    /// The same with a frame made for this moment instead of an animation's: for one that is told what to do as it goes. The mouse
+    /// near its face is looked at, eyes and head take their time, ears and tail swing, as ever. [`Self::play`] goes back to an
+    /// animation.
+    pub fn advance_with(&mut self, dt: f32, make: impl FnOnce(&Ctx) -> Frame) {
+        let frame = make(&self.ctx);
+        if !self.started {
+            self.pose(frame.clone(), 1.0, 0.0);
+            self.settle();
+        }
+        self.time += dt;
+        if self.time > 3600.0 {
+            self.back_by(3000.0);
+        }
+        self.pose(frame, 1.0, dt.max(0.0));
+        self.after(dt);
+    }
+
+    /// Stays at this moment of its animation: only what a hand does to it moves, and what hangs on that.
+    pub fn stand(&mut self, dt: f32) {
+        self.pose(self.act.frame_at(&self.ctx, self.time), 0.0, dt.max(0.0));
         self.step(dt.max(0.0));
+        self.hang_cloth(dt.max(0.0));
+    }
+
+    fn back_by(&mut self, secs: f32) {
+        self.time -= secs;
+        for m in &mut self.history {
+            m.time -= secs;
+        }
+    }
+    fn after(&mut self, dt: f32) {
+        self.step(dt.max(0.0));
+        self.hang_cloth(dt.max(0.0));
         if dt > 0.0 {
             self.remember();
         }
+    }
+
+    /// The body is where it is in this frame, tail and hair too: its cloth lies on that.
+    fn hang_cloth(&mut self, dt: f32) {
+        let Some(mut h) = self.frame.cloth.take() else {
+            self.cloth = None;
+            return;
+        };
+        if self.body.is_none() {
+            h.led = 1.0;
+        }
+        Live::go(&mut self.cloth, &h, &self.rig, &self.skel, self.ctx.rest(), self.body.as_ref(), dt);
+        if let Some(c) = &mut self.cloth {
+            c.hang(&mut self.frame.meshes, h.key);
+        }
+        self.frame.cloth = Some(h);
     }
 
     fn step(&mut self, dt: f32) {
@@ -289,6 +447,7 @@ impl Player {
 
     /// A part some seconds ago (the oldest remembered when it is longer than that).
     pub fn part_at(&self, p: Part, ago: f32) -> (Vec3, Quat) {
+        let p = if p == Part::Clothes { Part::UpperChest } else { p };
         let k = PARTS.iter().position(|q| *q == p).unwrap_or(0);
         let want = self.time - ago;
         if ago <= 0.0 || self.history.is_empty() {

@@ -377,8 +377,8 @@ fn a_macs_headset_offers_no_tool_that_does_nothing_there() {
         p.panels.set_open(Some(Around::QuickMenu), quick_menu_places(0), &snap);
         p.panels.takeover_place = Some(sized(Zone::Takeover, 1.0));
         p.panels.follow(&snap, 0);
-        assert_eq!(p.find(Action::FastWalk).is_some(), !mac, "beside the Quick Menu");
-        assert_eq!(p.find(Action::Talk).is_some(), mac, "what stands there instead");
+        let beside = p.panels.all().find(|p| p.zone == Zone::WingTalk).and_then(|p| p.items.first()).map(|i| i.action);
+        assert_eq!(beside, Some(if mac { Action::Talk } else { Action::FastWalk }), "beside the Quick Menu");
         let tools: Vec<Action> = super::super::panels::items(Zone::Takeover, Zone::Takeover.units().size(), &super::super::panels::Facts { sheet: Some(Sheet::All), ..p.panels.facts.clone() }).into_iter().map(|i| i.action).collect();
         assert_eq!(tools.contains(&Action::FastWalk), !mac);
         assert!(!mac || !tools.contains(&Action::Translate));

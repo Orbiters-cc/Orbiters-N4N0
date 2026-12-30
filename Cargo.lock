@@ -5439,6 +5439,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbiters-buddy"
+version = "0.3.12"
+dependencies = [
+ "anyhow",
+ "orbiters-character",
+ "png",
+ "pollster 1.0.1",
+ "wgpu",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "orbiters-call"
 version = "0.3.12"
 dependencies = [
@@ -5580,6 +5592,7 @@ dependencies = [
  "orbiters-audio",
  "orbiters-avatar-link",
  "orbiters-booster",
+ "orbiters-buddy",
  "orbiters-character",
  "orbiters-contracts",
  "orbiters-core",

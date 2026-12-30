@@ -31,6 +31,7 @@ use std::time::Duration;
 
 
 pub(crate) mod feedback;
+mod bar;
 pub mod clothes;
 pub mod copies;
 mod elsewhere_line;
@@ -288,6 +289,7 @@ impl State {
             figure::open(ui.ctx(), false);
             self.own.close(&mut self.character);
             self.clothes.close(&mut self.character);
+            self.character.no_door(ctl);
             return;
         }
         let ctx = ui.ctx().clone();
@@ -295,13 +297,28 @@ impl State {
         // (While a game runs and it is shown all the same, the switch for that stands under its buttons.)
         let room = if snap.settings.home.force_show && self.character.plays() { room.map(figure::Place::over_switch) } else { room };
         // (And why it stands still, where it does: right under its feet.)
-        let there = self.character.ready() && !self.character.stands_still();
+        let there = self.character.ready() && !self.character.stands_still() && !self.character.is_out();
         let room = room.map(|at| at.raised(self.still.follow(ui, snap, at.lane, page.left(), there)));
+        self.character.press(self.wearing.pressed());
+        let away = self.character.goes_out(&ctx, snap, ctl, room.map(|r| r.lane));
+        let mut instead = None;
         match room {
+            // (Out on the desktop: nothing of it is made here.)
+            // (Called home, it is read again meanwhile.)
+            _ if away => {
+                if self.character.comes_home() && room.is_some() {
+                    self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
+                }
+            }
             // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
             Some(at) => {
                 self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
-                self.character.show(ui, window, at.lane, &figure::ground(snap));
+                // (One that cannot stand here has its picture there: the one before it is not it.)
+                instead = self.character.stands_for_another().then(|| self.wearing.picture_worn(snap, ctl, &ctx)).flatten();
+                if instead.is_none() {
+                    self.character.show(ui, window, at.lane, &figure::ground(snap));
+                }
+                self.character.look_ahead(&ctx, snap, self.wearing.points_at(orbiters_ui::anim::time(&ctx)));
             }
             None => self.character.no_room(),
         }
@@ -315,15 +332,17 @@ impl State {
             Said::Reading | Said::Resting | Said::Elsewhere(Line::Coming | Line::Not) if room.is_some() && !self.character.ready() => self.wearing.picture_worn(snap, ctl, &ctx).map(|t| (t, said)),
             _ => None,
         };
+        let card = instead.map(|t| (t, Said::Nothing)).or(card);
         // (The one that stood there last has its place from the first picture on, while it is read.)
-        let worn = crate::parts::public_avatars::worn_now(snap);
+        let worn = self.wearing.shown_worn(snap);
         let awaited = self.character.preparing() && worn.is_some_and(seen::stood);
-        self.keep_stood(worn, room.is_some());
-        let place = room.filter(|_| self.character.ready() || card.is_some() || awaited);
+        // (Kept for the next time once it is worn, not when it is pressed.)
+        self.keep_stood(worn.filter(|w| crate::parts::public_avatars::worn_now(snap) == Some(*w)), room.is_some());
+        let place = room.filter(|_| self.character.ready() || card.is_some() || awaited || away || self.character.is_back());
         self.card = card;
         let moved = figure::moved(&ctx, visit, place.is_some());
         self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));
-        if place.is_none() {
+        if place.is_none() || away {
             figure::open(&ctx, false);
             self.own.close(&mut self.character);
             self.clothes.close(&mut self.character);
@@ -794,8 +813,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     // Under the avatar's feet, over whatever of the page passes there; its gallery over all of it.
     if let Some((at, moved)) = standing {
+        character.over(ui);
         let under = card.as_ref().map(|(picture, _)| figure::portrait(ui, at.lane, picture, moved));
-        figure::called(ui, at.lane, full.top() + cx.top, card.is_some(), wearing.name_worn(cx.snap), moved);
+        if character.is_out() {
+            let words = if cx.snap.vrchat.running { figure::RESTS } else { figure::AWAY };
+            figure::away(ui, at.lane, wearing.name_worn(cx.snap), tr(words), moved);
+        } else {
+            figure::called(ui, at.lane, full.top() + cx.top, card.is_some(), wearing.name_worn(cx.snap), moved);
+        }
         if card.is_some() || character.stands_still() {
             let coming = match card.as_ref().map(|c| c.1) {
                 Some(Said::Elsewhere(line)) => elsewhere_line::words(cx.snap, line),
@@ -803,11 +828,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             };
             let again = card.as_ref().is_some_and(|c| c.1 == Said::Elsewhere(Line::Not)).then(|| elsewhere_line::again("home-elsewhere-again"));
             let why = match card.as_ref().map(|c| c.1) {
-                Some(Said::Reading) => wearing::PREPARING,
-                _ if cx.snap.steamvr.avatar_worn => figure::WORN,
-                _ => figure::RESTS,
+                // (It was only just put on: nothing is known of it yet.)
+                Some(Said::Nothing) => "",
+                Some(Said::Reading) => tr(wearing::PREPARING),
+                _ if cx.snap.steamvr.avatar_worn => tr(figure::WORN),
+                _ => tr(figure::RESTS),
             };
-            let (pressed, end) = figure::waits(ui, at.lane, under, coming.as_deref().unwrap_or(tr(why)), again, moved);
+            let (pressed, end) = figure::waits(ui, at.lane, under, coming.as_deref().unwrap_or(why), again, moved);
             if pressed {
                 elsewhere_line::ask_again(cx);
             }
@@ -821,8 +848,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             still.show(ui, cx, at.lane, moved);
             let under = crate::home_character::view::Lane { floor: at.lane.floor + still.lift(), ..at.lane };
             let buttons = figure::controls(ui, cx, character, own, clothes, under, moved);
-            if character.plays() {
-                figure::force(ui, cx, at.lane, buttons.clothes.unwrap_or(buttons.change).bottom() + 6.0, moved);
+            if character.plays() && !character.is_out() {
+                figure::force(ui, cx, at.lane, buttons.bottom + 6.0, moved);
+            } else if cx.snap.buddy.fell && !cx.snap.settings.home.on_desktop && buttons.own.is_none() {
+                figure::waits(ui, at.lane, Some(buttons.bottom - 4.0), tr(figure::FELL), None, moved);
             }
             figure::gallery(ui, cx, character, full, at.lane, buttons.change);
             own::panel(ui, cx, character, own, full, at.lane, buttons.own);

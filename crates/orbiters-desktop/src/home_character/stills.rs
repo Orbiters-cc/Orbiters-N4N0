@@ -177,7 +177,7 @@ mod tests {
         for other in [Of { avatar: "avtr_2", ..of }, Of { files: 4, ..of }, Of { look: "retro", ..of }] {
             assert_ne!(other.set(), of.set(), "{other:?}");
         }
-        let own = Extras { drawing: orbiters_character::extras::Drawing::new(&[vec![[0.1, 0.1], [0.9, 0.9]]]).map(Arc::new), plush: None };
+        let own = Extras { drawing: orbiters_character::extras::Drawing::new(&[vec![[0.1, 0.1], [0.9, 0.9]]]).map(Arc::new), ..Extras::default() };
         let act = |id| orbiters_character::acts::act(id).unwrap();
         assert_ne!(file(act("hello-in-there"), &own), file(act("hello-in-there"), &Extras::default()));
         assert_eq!(file(act("first-sip"), &own), file(act("first-sip"), &Extras::default()), "it has nothing to do with that one");

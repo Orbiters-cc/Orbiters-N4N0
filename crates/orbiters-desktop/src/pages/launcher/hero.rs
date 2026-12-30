@@ -548,7 +548,8 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
             let to_vr = mode == LaunchMode::Vr && !VR_HERE && state.data.game == Game::Running(LaunchMode::Desktop);
             let news = if mode == LaunchMode::Vr && !VR_HERE { VrNews::of(&state.data.vr) } else { None };
             let (play, held) = if to_vr { (PlayState::Ready, None) } else { (play, state.places.held()) };
-            if play_button(ui, r, mode, two, play, true, whose.as_deref(), held, in_game, repair.as_deref(), vr_way(cx.snap), news) {
+            let id = Id::unique(("play-hangs", mode == LaunchMode::Vr));
+            if orbiters_ui::turn::card(ui, id, r, 20.0, |ui| play_button(ui, r, mode, two, play, true, whose.as_deref(), held, in_game, repair.as_deref(), vr_way(cx.snap), news)) {
                 // The choice stays on the profile just started, so the buttons say it starts, then runs.
                 state.chosen_profile = Some(next);
                 // Into the place chosen above (Where), or VRChat's own start.

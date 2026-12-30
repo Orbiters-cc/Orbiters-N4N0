@@ -1,11 +1,13 @@
 //! Rides a puffy little cumulus cloud down into the lane and perches high on it with one knee drawn up.
 use crate::linear::Linear as _;
 use super::kit::*;
+use super::recycled;
 
 const INTRO: f32 = 3.6;
 const IDLE: f32 = 14.0;
 
 pub const ACT: Act = Act { id: "cloud-nap", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Nothing, still: Still { at: INTRO + 4.2, x: 0.0, low: 0.4, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::Hips, 1.3), Hang::floats(Part::HandR, 0.45)], temper: Temper::Gentle, reactions: OWN };
 
 /// Hovering seat height of the cloud's top surface (in hip heights), high enough that the dangling paw clears the floor.
 const CLOUD_TOP: f32 = 0.78;
@@ -139,21 +141,24 @@ fn apply_perch_hands(f: &mut Frame, ctx: &Ctx, left_hold: f32, right_hold: f32, 
     let p_knee = vec3(-0.35, -0.82, -0.45).normalize();
     let f_cup = vec3(-0.42, 0.35, 0.84).normalize();
     let p_cup = vec3(-0.20, 0.92, -0.32).normalize();
-    let cup_blend = wisp_reach.max(wisp_hold);
+    // (It picks the wisp with its thumb to it, and turns it up into its palm.)
+    let picks = turned_over((f_knee, p_knee), (vec3(-0.30, 0.80, 0.50), vec3(-0.85, 0.0, -0.50)), wisp_reach);
+    let (fingers, palm) = turned_over(picks, (f_cup, p_cup), wisp_hold);
 
     f.hand_space[1] = Space::Root;
     f.hands[1] = Hand {
         hold: right_hold,
         pos: r_pos,
         turn: 1.0,
-        fingers: f_knee.lerp(f_cup, cup_blend).normalize(),
-        palm: p_knee.lerp(p_cup, cup_blend).normalize(),
+        fingers,
+        palm,
         elbow_out: -16.0,
     };
 }
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     // Empty lane at 0.00: cloud + rider descend cleanly from above the top of the frame.
     let drop = Ease::Out.over(t, 0.14, 1.72);
     let bounce = if t > 1.55 { -0.095 * wobble(t - 1.55, 1.35, 0.36) } else { 0.0 };
@@ -227,6 +232,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     // Action 1 (2.0..6.4 s): Actually dozes off! Head slowly sinks to one shoulder with eyes closed & drooped ears,
     // then the cloud gives a gentle hiccup-dip at 4.55 s -> wakes up with a sudden wide-eyed start and pats the cloud sheepishly!
     let doze = window(t, 2.00, 4.70, 0.55);
@@ -387,4 +393,125 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     // Reduce head look-at while head is nodded asleep so it really drops onto the chest!
     toward_pointer(ctx, &mut f, default_look, 0.52 * (1.0 - 0.90 * doze));
     f
+}
+
+// Touched.
+use std::f32::consts::TAU;
+const OWN: &[Reaction] = &[
+    Reaction::click("cloud-bounces", &[], Arms::None, 2.4, bounces),
+    Reaction::click("pats-its-cloud", &[], Arms::Left, 2.7, pats),
+    Reaction::click("dangles-its-foot", &[], Arms::None, 2.8, dangles),
+    Reaction::click("nearly-nods-off", &[Spot::Head, Spot::EarL, Spot::EarR, Spot::Nose, Spot::ShoulderL, Spot::ShoulderR, Spot::Back], Arms::None, 3.4, nods_off).nth(1, 2),
+    Reaction::pulled("holds-on-to-the-cloud", &[], Arms::Busy, 2.7, holds_on),
+    Reaction::pulled("cloud-sways", &[], Arms::None, 2.8, sways),
+    Reaction::pulled("blows-a-little-cloud", &[], Arms::None, 2.7, puffs).with(little_cloud),
+    // Shared ones.
+    recycled::YAWNS,
+    recycled::AWAKE,
+    recycled::HIC,
+    recycled::WISHES,
+    recycled::SNUGGLES_AFTER,
+];
+fn bounces(m: &Moment) -> Does {
+    let t = m.t;
+    let k = smooth(t / 0.12);
+    let up = wobble(t, 1.7, 0.34) * k;
+    let on = window(t, 0.05, 1.8, 0.25);
+    let face = Face { wide: 0.6 * window(t, 0.05, 0.6, 0.12), jaw: 0.2 * on, ..Face::default() }.smile(0.8).grin(0.7 * smooth((t - 0.5) / 0.2)).ears(0.0, 0.0, 0.6 * on);
+    let mut d = Does::at(m.you, face).hips(0.0, -0.10 * up, 0.0).torso(j(-2.0 * on, 0.0, m.side * 4.0 * up)).gaze(j(3.0 * up, 0.0, m.side * 5.0 * on)).shrug(5.0 * up.abs()).tail(Tail { lift: 20.0 * up, ..wag(t, 0.5 * on) });
+    d.add.leg_l.knee += 16.0 * up;
+    d
+}
+/// There, there: it was the cloud that was meant.
+fn pats(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 2.1, 0.35);
+    let beat = (0.5 - 0.5 * (t * 2.6 * TAU).cos()) * window(t, 0.4, 1.8, 0.2);
+    let there = 1.0 - smooth((t - 1.6) / 0.2);
+    let at = m.palms[0];
+    let face = Face { squint: 0.25 * k, ..Face::default() }.smile(0.75).brows(0.35 * k * there).blink(blink_at(t, 1.62));
+    Does { head: 0.6, ..Does::at(m.you.lerp(at, there), face) }
+        .nudge(0, vec3(-0.01, 0.055 * beat, 0.02) * k)
+        .hips(0.0, -0.012 * beat, 0.0)
+        .torso(j(3.0 * k, -5.0 * k, -5.0 * k))
+        .gaze(j(4.0 * k * there, 0.0, -6.0 * k))
+}
+fn dangles(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 2.3, 0.35);
+    let swing = (t * 1.35 * TAU).sin() * k;
+    let hums = window(t, 0.35, 1.9, 0.2);
+    let face = Face { pucker: 0.4 * hums, ..Face::default() }.smile(0.7).blink(0.9 * hums).ears(0.0, 0.0, 0.3 * k);
+    let mut d = Does::at(m.you, face).torso(j(-2.0 * k, 0.0, 3.0 * (t * 0.68 * TAU).sin() * k)).gaze(j(-3.0 * k, 0.0, 9.0 * (t * 0.68 * TAU).sin() * k)).tail(wag(t, 0.5 * k));
+    (d.add.leg_l.knee, d.add.leg_l.fwd, d.add.leg_l.foot) = (22.0 * swing, 3.0 * swing, 10.0 * swing);
+    d
+}
+/// Too comfortable: a yawn, the chin sinks, and up it comes.
+fn nods_off(m: &Moment) -> Does {
+    let t = m.t;
+    let yawn = window(t, 0.15, 1.35, 0.4);
+    let sinks = track(t, &[(1.2, 0.0, Ease::Hold), (2.15, 1.0, Ease::InOut), (2.3, 1.0, Ease::Hold), (2.52, 0.0, Ease::InOut)]);
+    let up = window(t, 2.4, 3.2, 0.16);
+    let face = Face { jaw: 0.75 * yawn, wide: 0.6 * up, squint: 0.3 * yawn, ..Face::default() }.blink((0.95 * yawn).max(sinks)).smile(0.6 * up).ears(0.25 * yawn, 0.5 * sinks, 0.6 * up);
+    Does { head: 0.5, ..Does::at(m.you, face) }
+        .gaze(j(-11.0 * yawn + 21.0 * sinks - 4.0 * up, 0.0, 12.0 * sinks))
+        .torso(j(-6.0 * yawn + 8.0 * sinks - 3.0 * up, 0.0, 0.0))
+        .shrug(9.0 * yawn - 4.0 * sinks + 5.0 * up)
+}
+fn holds_on(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.0, 1.55, 0.22);
+    let phew = window(t, 1.5, 2.45, 0.24);
+    let sway = wobble(t, 1.3, 0.5) * smooth(t / 0.15);
+    let b = m.ctx.body;
+    let face = Face { wide: 0.75 * k, jaw: 0.25 * k, pucker: 0.55 * phew, ..Face::default() }.brows(0.7 * k).ears(0.0, 0.5 * k, 0.0).blink(0.9 * window(t, 1.55, 2.0, 0.14)).smile(0.6 * phew);
+    // The right hand from the knee down to the rim.
+    let rim = Hand { hold: 1.0, pos: vec3((b.hip_side * 1.6).min(0.29), 1.0 - above(m.ctx), 0.10), fingers: vec3(0.38, -0.14, 0.91), palm: vec3(-0.08, -0.99, -0.06), elbow_out: 16.0, ..Hand::default() };
+    Does { head: 0.7, ..Does::at(m.you.lerp(m.root.point(vec3(m.side * 0.3, 0.2, 0.6)), 1.0 - smooth((t - 0.9) / 0.2)), face) }
+        .arm(1, window(t, 0.0, 2.0, 0.34), Fingers { spread: 0.3, ..fingers(0.3) }, Space::Root, rim)
+        .torso(j(8.0 * k, 0.0, m.side * 7.0 * sway))
+        .shrug(8.0 * k - 5.0 * phew)
+        .hips(0.012 * m.side * sway, -0.012 * k, 0.0)
+}
+fn sways(m: &Moment) -> Does {
+    let t = m.t;
+    let k = smooth(t / 0.2) * (1.0 - smooth((t - 1.9) / 0.6));
+    let to = (t * 0.95 * TAU).sin() * k * m.side;
+    let face = Face { wide: 0.35 * k * (1.0 - smooth((t - 0.8) / 0.3)), ..Face::default() }.smile(0.75).grin(0.5 * smooth((t - 0.9) / 0.3)).ears(0.0, 0.0, 0.4 * k);
+    let mut d = Does::at(m.you, face).hips(0.05 * to, -0.012 * to.abs(), 0.0).torso(j(0.0, 0.0, -9.0 * to)).gaze(j(0.0, 0.0, 6.0 * to)).tail(Tail { side: -16.0 * to, lift: 8.0 * k, ..Tail::default() });
+    d.add.pelvis.lean += 5.0 * to;
+    d.add.leg_l.knee -= 10.0 * to;
+    d
+}
+fn puffs(m: &Moment) -> Does {
+    let t = m.t;
+    let fills = window(t, 0.15, 0.95, 0.3);
+    let blow = window(t, 0.95, 1.65, 0.13);
+    let sees = smooth((t - 1.2) / 0.25) * (1.0 - smooth((t - 2.05) / 0.25));
+    let face = Face { cheek_puff: 0.8 * fills + 0.4 * blow, pucker: 0.9 * blow, ..Face::default() }.blink(0.4 * fills).brows(0.5 * sees).smile(0.7 * smooth((t - 1.7) / 0.25));
+    let goes = m.root.point(vec3(0.25 * m.side, m.ctx.body.eyes + 0.12, 0.7));
+    Does { head: 0.6, ..Does::at(m.you.lerp(goes, sees), face) }.gaze(j(-6.0 * fills + 4.0 * blow, 0.0, 0.0)).torso(j(-4.0 * fills + 4.0 * blow, 0.0, 0.0)).shrug(6.0 * fills - 3.0 * blow)
+}
+fn little_cloud(m: &Moment, w: f32, f: &mut Frame) {
+    let nose = m.ctx.nose();
+    f.fx.push(
+        Fx::Emit(Emitter {
+            now: m.t - 1.0,
+            at: Anchor::On(Part::Head, nose + vec3(0.0, -0.05, 0.03)),
+            born: Born::Sphere(0.015),
+            secs: 0.45,
+            count: 16,
+            life: [0.9, 1.5],
+            vel: vec3(0.16 * m.side, 0.10, 0.22),
+            random: 0.05,
+            drag: 1.2,
+            size: [0.035, 0.10, 0.085],
+            color: [vec4(0.80, 0.86, 0.96, 0.0), vec4(0.80, 0.87, 0.98, 0.62), vec4(0.68, 0.78, 0.92, 0.0)],
+            add: 0.1,
+            dot: Dot::Smoke,
+            seed: 331,
+            ..Emitter::default()
+        })
+        .faded(w),
+    );
 }

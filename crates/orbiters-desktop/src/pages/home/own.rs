@@ -1,14 +1,15 @@
-//! The two small panels where a person makes an animation of their avatar theirs (batch 1254): a pad on which they draw what it
-//! draws on the glass ("Hello in there"), and the model it holds ("Best friend"). A second button beside "Change animation"
+//! The small panels where a person makes an animation of their avatar theirs (batch 1254): a pad on which they draw what it draws
+//! on the glass ("Hello in there"), the model it holds ("Best friend"), and up to three that come out of its hat ("Magic hat"). A second button beside "Change animation"
 //! (`figure::controls`) opens the one of the animation that plays; what comes of it shows on the avatar beside it at once, and is
 //! kept on this computer (`crate::home_character::own`).
 
 use super::super::{Cx, Job};
-use crate::home_character::own::Strokes;
+use crate::home_character::own::{Strokes, Whose};
 use crate::home_character::view::Lane;
 use crate::home_character::Host;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Event, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Ui};
 use orbiters_character::extras::Drawing;
+use orbiters_character::hat::PLACES;
 use orbiters_character::model_file::{Unreadable, KINDS, LARGEST, MOST_TRIANGLES};
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::theme::{self, weight, Txt};
@@ -45,6 +46,10 @@ const HELD: &str = mark("Who it holds");
 pub const BUILT_IN: &str = mark("Back to its own drawing");
 pub const SHARK: &str = mark("Back to the shark");
 pub const YOURS: &str = mark("Your own 3D model");
+pub const HAT: &str = mark("Choose what comes out of the hat");
+const OUT_OF_IT: &str = mark("What comes out of the hat");
+pub const ADD: &str = mark("Add a 3D model");
+pub const TAKE_OUT: &str = mark("Take it out of the hat");
 const UNSAVED: &str = mark("It shows now, but it could not be saved on this computer.");
 
 /// What a person can make theirs.
@@ -52,6 +57,7 @@ const UNSAVED: &str = mark("It shows now, but it could not be saved on this comp
 pub enum Kind {
     Drawing,
     Friend,
+    Hat,
 }
 
 impl Kind {
@@ -60,6 +66,7 @@ impl Kind {
         match playing {
             "hello-in-there" => Some(Self::Drawing),
             "best-friend" => Some(Self::Friend),
+            "magic-hat" => Some(Self::Hat),
             _ => None,
         }
     }
@@ -68,14 +75,39 @@ impl Kind {
         match self {
             Self::Drawing => (tr_ctx("home", "Draw"), tr(DRAW)),
             Self::Friend => (tr_ctx("home", "Model"), tr(MODEL)),
+            Self::Hat => (tr_ctx("home", "Models"), tr(HAT)),
+        }
+    }
+    /// Over its panel.
+    fn title(self) -> &'static str {
+        match self {
+            Self::Drawing => tr(DRAWN),
+            Self::Friend => tr(HELD),
+            Self::Hat => tr(OUT_OF_IT),
+        }
+    }
+    /// These files are for it: as many as there is room for.
+    fn give(self, ctx: &egui::Context, host: &mut Host, paths: Vec<PathBuf>) {
+        let places: Vec<Whose> = match self {
+            Self::Drawing => vec![],
+            Self::Friend => [Whose::Friend].into_iter().filter(|w| host.own().coming(*w).is_none()).collect(),
+            Self::Hat => free(host),
+        };
+        for (whose, path) in places.into_iter().zip(paths) {
+            host.bring(ctx, whose, path);
         }
     }
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Drawing => icons::PENCIL_SIMPLE,
-            Self::Friend => icons::CUBE,
+            Self::Friend | Self::Hat => icons::CUBE,
         }
     }
+}
+
+/// The places in the hat nothing is in or on its way to.
+fn free(host: &Host) -> Vec<Whose> {
+    (0..PLACES).map(Whose::Hat).filter(|w| host.own().name(*w).is_none() && host.own().coming(*w).is_none()).collect()
 }
 
 /// What is on the pad.
@@ -161,9 +193,10 @@ pub struct State {
     /// Closed, on its way back to its button.
     closing: Option<Kind>,
     pad: Pad,
-    /// The file dialog is up.
-    picking: Job<Option<PathBuf>>,
-    /// How tall what is in the model's panel was.
+    /// The file dialog is up, and for which of them.
+    picking: Job<Option<Vec<PathBuf>>>,
+    picking_for: Option<Kind>,
+    /// How tall what is in the models' panel was.
     tall: f32,
 }
 
@@ -173,6 +206,9 @@ impl State {
     }
 
     pub fn open(&mut self, kind: Kind, host: &Host) {
+        if self.open.or(self.closing) != Some(kind) {
+            self.tall = 0.0;
+        }
         (self.open, self.closing) = (Some(kind), None);
         if kind == Kind::Drawing {
             self.pad = Pad::of(host.own().strokes().clone());
@@ -207,8 +243,8 @@ pub fn pad_id() -> Id {
 pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, lane: Lane, anchor: Option<(Kind, Rect)>) {
     let ctx = ui.ctx().clone();
     host.take_own();
-    if let Some(path) = state.picking.take().flatten() {
-        host.bring(&ctx, path);
+    if let Some((kind, paths)) = state.picking_for.zip(state.picking.take().flatten()) {
+        kind.give(&ctx, host, paths);
     }
     if state.open.is_some() && state.open != anchor.map(|a| a.0) {
         // Another animation was chosen: its button is gone.
@@ -230,13 +266,13 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
                 None
             }
         }
-        Kind::Friend => None,
+        Kind::Friend | Kind::Hat => None,
     };
     let around = 2.0 * PAD + HEAD;
     let side = (most - around - TOOLS - LINE).clamp(SIDE_MIN, SIDE);
     let size = match kind {
         Kind::Drawing => vec2(side + 2.0 * PAD, around + side + TOOLS + if says.is_some() { LINE } else { 0.0 }),
-        Kind::Friend => vec2(SIDE + 2.0 * PAD, around + if state.tall > 0.0 { state.tall } else { 150.0 }),
+        Kind::Friend | Kind::Hat => vec2(SIDE + 2.0 * PAD, around + if state.tall > 0.0 { state.tall } else { 150.0 }),
     };
     let base = Rect::from_min_size(pos2(area.left() + 6.0, (area.bottom() - 12.0 - size.y).max(area.top() + 8.0).round()), size);
     let id = Id::unique(("home-own", kind));
@@ -257,7 +293,7 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
         pane.outline(ui.painter(), pop.rect, theme::squircle(22.0));
         let _words = theme::wear(&pane.tokens());
         let inner = pop.rect.shrink(PAD);
-        let title = Txt::new(tr(if kind == Kind::Drawing { DRAWN } else { HELD }), 17.0).weight(weight::SEMIBOLD).tracking(-0.01);
+        let title = Txt::new(kind.title(), 17.0).weight(weight::SEMIBOLD).tracking(-0.01);
         widgets::text_truncated(ui.painter(), pos2(inner.left() + 2.0, inner.top() + 12.0), Align2::LEFT_CENTER, &title, inner.width() - 44.0);
         let corner = Rect::from_center_size(pos2(inner.right() - 13.0, inner.top() + 12.0), vec2(30.0, 30.0));
         close = widgets::activated(&IconButton::new(icons::X, mark("Close")).size(30.0, 13.0).id_salt("home-own-close").show_at(ui, corner));
@@ -271,10 +307,14 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
                     widgets::text_truncated(ui.painter(), pos2(rest.left(), paper.bottom() + TOOLS + LINE * 0.5 + 6.0), Align2::LEFT_CENTER, &Txt::new(words, 12.5).color(color), rest.width());
                 }
             }
-            Kind::Friend => {
-                let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(rest.min, vec2(rest.width(), 600.0))).id_salt("home-friend"));
+            Kind::Friend | Kind::Hat => {
+                let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(rest.min, vec2(rest.width(), 600.0))).id_salt("home-models"));
                 inside.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                friend(&mut inside, host, state);
+                if kind == Kind::Friend {
+                    friend(&mut inside, host, state);
+                } else {
+                    out_of_the_hat(&mut inside, host, state);
+                }
                 let tall = inside.min_rect().height().ceil();
                 if tall != state.tall {
                     state.tall = tall;
@@ -294,11 +334,10 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
             } else if let Some(at) = state.pad.changed {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64((at + RESTS - now).clamp(0.0, RESTS)));
             }
-        } else if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| !p.as_os_str().is_empty())) {
-            // A file dropped on the window, while this is what it is for.
-            if host.own().coming().is_none() {
-                host.bring(&ctx, path);
-            }
+        } else {
+            // Files dropped on the window, while this is what it is for.
+            let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+            kind.give(&ctx, host, dropped);
         }
         close |= ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         close |= state.pad.drawing.is_none() && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p) && !anchor.contains(p)));
@@ -420,44 +459,103 @@ fn line(ui: &mut Ui, text: &str, color: Color32) {
     ui.painter().galley(r.min, lines, color);
 }
 
+fn dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new().set_title(tr("Choose a 3D model")).add_filter(tr("3D models"), &KINDS)
+}
+
+/// A model of the person's own, the one being read in its place, or `without`: what there is without any. `end`: what stays free at
+/// its right end. Where it is.
+fn model_row(ui: &mut Ui, coming: Option<&str>, name: Option<&str>, without: (&str, &str), end: f32) -> Rect {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(row, theme::radius(14.0), theme::control());
+    let coming = coming.map(|name| orbiters_i18n::tr!("Reading {name}…", name = name));
+    let mid = pos2(row.left() + 22.0, row.center().y);
+    if coming.is_some() {
+        orbiters_ui::feedback::spinner(p, mid, 7.0, 2.0, theme::fg_2());
+    } else {
+        widgets::icon(p, mid, if name.is_some() { icons::CUBE } else { without.0 }, 16.0, theme::fg_2());
+    }
+    let words = coming.as_deref().or(name).unwrap_or(without.1);
+    widgets::text_truncated(p, pos2(row.left() + 42.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(words, 13.5).weight(weight::MEDIUM), row.width() - 42.0 - end);
+    row
+}
+
+/// Why a file is not there, or not kept: once, however many it is so with.
+fn warnings(ui: &mut Ui, host: &Host, of: &[Whose]) {
+    let own = host.own();
+    let mut said: Vec<String> = vec![];
+    for w in of {
+        let one = match own.why_not(*w) {
+            Some(why) => why_not(why),
+            None if own.unsaved(*w) => tr(UNSAVED).to_string(),
+            None => continue,
+        };
+        if !said.contains(&one) {
+            ui.add_space(10.0);
+            line(ui, &one, theme::WARN);
+            said.push(one);
+        }
+    }
+}
+
+/// What comes out of its hat: up to three models, and the way to put one in.
+fn out_of_the_hat(ui: &mut Ui, host: &mut Host, state: &mut State) {
+    let all: [Whose; PLACES] = std::array::from_fn(Whose::Hat);
+    let there: Vec<Whose> = all.into_iter().filter(|w| host.own().name(*w).is_some() || host.own().coming(*w).is_some()).collect();
+    let mut out = None;
+    if there.is_empty() {
+        model_row(ui, None, None, (icons::SPARKLE, tr("Stars, a bow and a heart")), 14.0);
+    }
+    for (i, w) in there.iter().enumerate() {
+        if i > 0 {
+            ui.add_space(6.0);
+        }
+        let row = model_row(ui, host.own().coming(*w), host.own().name(*w), (icons::CUBE, ""), 48.0);
+        let end = Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(30.0, 30.0));
+        if widgets::activated(&IconButton::new(icons::X, TAKE_OUT).size(30.0, 12.0).id_salt(("home-hat-out", *w)).show_at(ui, end)) {
+            out = Some(*w);
+        }
+    }
+    warnings(ui, host, &all);
+    ui.add_space(12.0);
+    let full = there.len() == PLACES;
+    let wide = ui.available_width();
+    if Button::new(if full { tr("The hat is full") } else { tr(ADD) }).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!full && !state.picking.running()).id_salt("home-hat-add").show(ui).clicked() {
+        state.picking_for = Some(Kind::Hat);
+        state.picking = Job::spawn(&ui.ctx().clone(), || dialog().pick_files());
+    }
+    ui.add_space(10.0);
+    line(ui, &orbiters_i18n::tr!("Up to {count}, which come out in turn.", count = PLACES), theme::fg_2());
+    kinds(ui);
+    if let Some(w) = out {
+        host.take_out(w);
+    }
+}
+
 /// Who it holds, and the way to another.
 fn friend(ui: &mut Ui, host: &mut Host, state: &mut State) {
     let own = host.own();
     let wide = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(wide, 44.0), Sense::hover());
-    let p = ui.painter().clone();
-    p.rect_filled(row, theme::radius(14.0), theme::control());
-    let coming = own.coming().map(|name| orbiters_i18n::tr!("Reading {name}…", name = name));
-    let mid = pos2(row.left() + 22.0, row.center().y);
-    if coming.is_some() {
-        orbiters_ui::feedback::spinner(&p, mid, 7.0, 2.0, theme::fg_2());
-    } else {
-        widgets::icon(&p, mid, if own.friend().is_some() { icons::CUBE } else { icons::HEART }, 16.0, theme::fg_2());
-    }
-    let name = coming.as_deref().or(own.friend()).unwrap_or_else(|| tr("A plush shark"));
-    widgets::text_truncated(&p, pos2(row.left() + 42.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(name, 13.5).weight(weight::MEDIUM), row.width() - 56.0);
-    let (busy, theirs) = (state.picking.running() || own.coming().is_some(), own.friend().is_some());
-    let said = match own.why_not() {
-        Some(why) => Some(why_not(why)),
-        None if own.friend_unsaved() => Some(tr(UNSAVED).to_string()),
-        None => None,
-    };
-    if let Some(said) = said {
-        ui.add_space(10.0);
-        line(ui, &said, theme::WARN);
-    }
+    model_row(ui, own.coming(Whose::Friend), own.name(Whose::Friend), (icons::HEART, tr("A plush shark")), 14.0);
+    let (busy, theirs) = (state.picking.running() || own.coming(Whose::Friend).is_some(), own.name(Whose::Friend).is_some());
+    warnings(ui, host, &[Whose::Friend]);
     ui.add_space(12.0);
     if Button::new(tr(YOURS)).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!busy).id_salt("home-friend-yours").show(ui).clicked() {
-        let ctx = ui.ctx().clone();
-        state.picking = Job::spawn(&ctx, || rfd::FileDialog::new().set_title(tr("Choose a 3D model")).add_filter(tr("3D models"), &KINDS).pick_file());
+        state.picking_for = Some(Kind::Friend);
+        state.picking = Job::spawn(&ui.ctx().clone(), || dialog().pick_file().map(|p| vec![p]));
     }
     if theirs {
         ui.add_space(8.0);
         if Button::new(tr(SHARK)).icon(icons::ARROW_COUNTER_CLOCKWISE).size(Size::Sm).width(wide).enabled(!busy).id_salt("home-friend-shark").show(ui).clicked() {
-            host.shark();
+            host.take_out(Whose::Friend);
         }
     }
     ui.add_space(10.0);
+    kinds(ui);
+}
+
+fn kinds(ui: &mut Ui) {
     line(ui, &orbiters_i18n::tr!("{kinds}, up to {mb} MB. It stays on this computer.", kinds = KINDS.map(|k| format!(".{k}")).join(", "), mb = LARGEST >> 20), theme::fg_2());
 }
 
@@ -512,9 +610,9 @@ mod tests {
     }
 
     #[test]
-    fn the_button_is_there_for_the_two_animations_alone() {
+    fn the_button_is_there_for_the_three_animations_alone() {
         let of: Vec<_> = orbiters_character::ANIMATIONS.iter().filter_map(|a| Kind::of(a.id)).collect();
-        assert_eq!(of.len(), 2);
-        assert!(of.contains(&Kind::Drawing) && of.contains(&Kind::Friend));
+        assert_eq!(of.len(), 3);
+        assert!([Kind::Drawing, Kind::Friend, Kind::Hat].iter().all(|k| of.contains(k)));
     }
 }

@@ -259,3 +259,161 @@ pub fn motion(player: &mut Player, act: &'static Act) -> Motion {
     }
     m
 }
+
+/// What a hand does in [`touched`].
+#[derive(Clone, Copy, Debug)]
+pub enum Hands {
+    Click(crate::touch::Spot),
+    /// So many, one every 0.7 s.
+    Clicks(crate::touch::Spot, u32),
+    /// Held and drawn that far (hip heights, stage axes) in so many seconds, held for as long again, let go; 0: thrown.
+    Pull(crate::touch::Spot, Vec3, f32),
+}
+
+/// What came of it.
+#[derive(Clone, Debug, Default)]
+pub struct Felt {
+    /// How far a standing foot slides, hip heights.
+    pub slides: (f32, f32),
+    /// How much the speed of a joint changes from one frame to the next more than in the animation alone, hip heights a second; a
+    /// fingertip's counts half, a hand's seven tenths.
+    pub jolt: (f32, f32, Option<Part>),
+    /// The farthest a joint was from where the animation has it.
+    pub far: f32,
+    /// Seconds from the last of the hand until all is as the animation has it.
+    pub back: f32,
+    pub reactions: Vec<&'static str>,
+    pub wrong: Vec<String>,
+}
+
+/// Plays an animation to a moment, does something to it there, and compares it with one nobody touches. The second player is
+/// another of the same avatar ([`Player::again`]).
+pub fn touched(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, hands: Hands) -> Felt {
+    touched_for(p, alone, act, at, hands, None)
+}
+/// The same, and what it has to say about it is told.
+pub fn touched_for(p: &mut Player, alone: &mut Player, act: &'static Act, at: f32, hands: Hands, wish: Option<&str>) -> Felt {
+    const DT: f32 = 1.0 / RATE;
+    let u = p.rig.unit;
+    for q in [&mut *p, &mut *alone] {
+        q.play(act);
+        q.ctx.attention = 0.0;
+        q.time = at;
+        q.advance(0.0);
+    }
+    if let Some(id) = wish {
+        p.touch.wish(id);
+    }
+    let mut felt = Felt { back: f32::NAN, ..Felt::default() };
+    // (Long arms swing farther with the same turn.)
+    let arms = (0.85 / p.rig.body.arm.max(0.1)).min(1.0);
+    // (Ears and the tail are the PhysBones' own.)
+    let own = PARTS.iter().position(|p| *p == Part::TailBase).unwrap_or(PARTS.len());
+    let mut last: Option<[Vec<Vec3>; 2]> = None;
+    let mut speeds: Option<[Vec<Vec3>; 2]> = None;
+    let mut held: [Option<Vec3>; 4] = [None; 4];
+    let (mut from, mut done, mut time, mut end) = (Vec3::ZERO, 0, 0.0f32, 0.0f32);
+    let mut pulling = false;
+    while time < end + 16.0 {
+        // The hand.
+        match hands {
+            Hands::Click(spot) | Hands::Clicks(spot, _) => {
+                let n = if let Hands::Clicks(_, n) = hands { n } else { 1 };
+                if done < n * 2 && time >= (done / 2) as f32 * 0.7 + 0.1 + (done % 2) as f32 * 0.09 {
+                    if done % 2 == 0 { p.press(p.aim(spot)) } else { p.let_go() }
+                    (done, end) = (done + 1, time);
+                }
+            }
+            Hands::Pull(spot, by, secs) => {
+                if done == 0 && time >= 0.1 {
+                    let h = p.aim(spot);
+                    (from, done, pulling) = (h.at, 1, true);
+                    p.press(h);
+                }
+                if pulling {
+                    let t = time - 0.1;
+                    let out = secs.max(0.13);
+                    p.drag(from + by * u * if secs > 0.0 { crate::anim::smooth(t / out) } else { (t / out).min(1.0) });
+                    if t >= if secs > 0.0 { secs * 2.0 } else { out } {
+                        p.let_go();
+                        (pulling, end) = (false, time);
+                    }
+                }
+            }
+        }
+        p.advance(DT);
+        alone.advance(DT);
+        time += DT;
+        let s = p.touch.shown();
+        if !s.reaction.is_empty() && felt.reactions.last() != Some(&s.reaction) {
+            felt.reactions.push(s.reaction);
+        }
+        if p.skel.world.iter().any(|m| !m.is_finite()) {
+            felt.wrong.push(format!("not a number at {time:.2}"));
+            break;
+        }
+        let places = |p: &Player| -> Vec<Vec3> { PARTS.iter().map(|&k| p.rig.part(&p.skel, k).0 / u).collect() };
+        let now = [places(p), places(alone)];
+        let far = (0..own).map(|k| now[0][k].distance(now[1][k])).fold(0.0, f32::max);
+        felt.far = felt.far.max(far);
+        if let Some(l) = &last {
+            let speed: [Vec<Vec3>; 2] = std::array::from_fn(|i| now[i].iter().zip(&l[i]).map(|(a, b)| (*a - *b) * RATE).collect());
+            if let Some(b) = &speeds {
+                for k in 0..own {
+                    // (A hand is at the end of an arm, and a fingertip at the end of everything: they flick.)
+                    let change = |i: usize| speed[i][k].distance(b[i][k]);
+                    let d = (change(0) - change(1)) * match PARTS[k] {
+                        Part::HandL | Part::HandR => 0.7 * arms,
+                        Part::IndexTipL | Part::IndexTipR => 0.5 * arms,
+                        _ => 1.0,
+                    };
+                    if d > felt.jolt.0 {
+                        felt.jolt = (d, time, Some(PARTS[k]));
+                    }
+                }
+            }
+            speeds = Some(speed);
+        }
+        last = Some(now);
+        for k in 0..2 {
+            for (j, q) in p.rig.sole(&p.skel, k).map(|q| q / u).iter().enumerate() {
+                let kept = &mut held[k * 2 + j];
+                // (Where the animation itself moves the foot it is its own affair.)
+                let foot = &p.frame.feet[k];
+                // (From the moment it is on its way up it is a step.)
+                if foot.hold > 0.95 && foot.pos.y < 0.004 && q.y < 0.006 {
+                    let start = kept.get_or_insert(*q);
+                    let d = Vec3::new(q.x - start.x, 0.0, q.z - start.z).length();
+                    if d > felt.slides.0 {
+                        felt.slides = (d, time);
+                    }
+                } else {
+                    *kept = None;
+                }
+                if foot.hold > 0.95 && q.y < -0.02 {
+                    felt.wrong.push(format!("a foot {:.3} below the ground at {time:.2}", -q.y));
+                }
+            }
+        }
+        let b = p.rig.bends(&p.skel);
+        if b[0].max(b[1]) > 156.0 || b[2].max(b[3]) > 160.0 {
+            felt.wrong.push(format!("a joint bent too far at {time:.2}: {b:.0?}"));
+        }
+        let turn = |a: Part, b: Part| p.rig.part(&p.skel, a).1.angle_between(p.rig.part(&p.skel, b).1).to_degrees();
+        for (a, b, most) in [(Part::UpperChest, Part::Head, 100.0), (Part::Hips, Part::UpperChest, 85.0)] {
+            if turn(a, b) > most {
+                felt.wrong.push(format!("{b:?} turned {:.0} on {a:?} at {time:.2}", turn(a, b)));
+            }
+        }
+        if end > 0.0 && !pulling && far < 0.003 && !p.touch.shown().pulls && p.touch.shown().reaction.is_empty() && time > end + 0.5 {
+            felt.back = time - end;
+            break;
+        }
+    }
+    if felt.back.is_nan() {
+        felt.wrong.push(format!("not back after {:.0} s", time - end));
+    }
+    felt.wrong.dedup_by(|a, b| a[..12.min(a.len())] == b[..12.min(b.len())]);
+    felt.wrong.truncate(4);
+    felt
+}

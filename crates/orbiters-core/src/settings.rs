@@ -428,6 +428,12 @@ pub struct HomeSettings {
     pub different_each_time: bool,
     /// The avatar stands there while VRChat runs too, instead of its picture.
     pub force_show: bool,
+    /// The avatar is out on the desktop: N4N0 starting again brings it out again.
+    pub on_desktop: bool,
+    /// How large it is there (`orbiters_buddy::SIZES`), whether it may move windows, and whether it jumps for the pointer.
+    pub desktop_size: usize,
+    pub desktop_pushes: bool,
+    pub desktop_jumps: bool,
     /// It moves although this asks for less motion.
     pub moves_anyway: StillBy,
     /// The line that says it stands still for this was closed.
@@ -440,7 +446,20 @@ pub struct HomeSettings {
 
 impl Default for HomeSettings {
     fn default() -> Self {
-        Self { character: true, animation: "headphones-on".into(), different_each_time: false, force_show: false, moves_anyway: StillBy::default(), still_told: StillBy::default(), pins: Vec::new(), worlds: Vec::new() }
+        Self {
+            character: true,
+            animation: "headphones-on".into(),
+            different_each_time: false,
+            force_show: false,
+            on_desktop: false,
+            desktop_size: 1,
+            desktop_pushes: false,
+            desktop_jumps: true,
+            moves_anyway: StillBy::default(),
+            still_told: StillBy::default(),
+            pins: Vec::new(),
+            worlds: Vec::new(),
+        }
     }
 }
 

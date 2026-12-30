@@ -1,6 +1,6 @@
 //! A queue write belongs to whoever submits next. A wardrobe prepared ahead of time must never
 //! attach its meshes or pictures to an eye's submission. Record its own copies in bounded batches.
-use super::{Stage, buffer, pictures};
+use super::{Made, Stage, buffer, pictures};
 use std::sync::Mutex;
 
 /// One full 1024² RGBA level. A partial write into a fresh texture can also clear the whole level.
@@ -133,7 +133,7 @@ impl Stage {
         mut send: impl FnMut(wgpu::CommandBuffer, u64) -> bool + Send,
     ) -> Result<Option<(Self, super::Player)>, super::Missing> {
         let upload = Upload::Ahead(Mutex::new(Batches { send: &mut send, current: None, stopped: false }));
-        let made = Self::made(d, &upload, pipes, c, true, stop)?;
+        let made = Self::of(d, &upload, pipes, c, true, &Made::default(), stop)?;
         let Upload::Ahead(all) = upload else { unreachable!() };
         if made.is_none() || stop() || !all.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).flush() {
             return Ok(None);

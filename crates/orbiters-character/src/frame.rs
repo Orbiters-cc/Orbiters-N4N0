@@ -7,7 +7,7 @@ use crate::linear::Linear;
 use crate::pose::{Face, Pose};
 use crate::props::Prop;
 use crate::thing::MeshProp;
-use glam::{Quat, Vec3, Vec4};
+use glam::{Quat, Vec2, Vec3, Vec4};
 
 linear! {
     /// Where the character is. Feet held by goals do not follow it by themselves.
@@ -105,6 +105,36 @@ pub enum Space {
     /// The upper chest.
     Chest,
     Head,
+}
+
+/// What holds the body, when a hand comes and it reacts: that stays where it is. Hands it props itself up on are found by
+/// themselves (their goal is on the stage and there is nothing in them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Upheld {
+    /// Its feet, if they stand; if they do not, whatever it sits, lies or rides on, as [`Upheld::Sits`].
+    #[default]
+    Feet,
+    /// Its feet and a shoulder, 0 the left one, 1 the right one, against something upright (a card, the page's edge).
+    Leans(usize),
+    /// What is under its hips: a seat, the ground, a cloud.
+    Sits,
+    /// Its hands, from above.
+    Hangs,
+}
+
+/// One more goal for a hand (0 left, 1 right).
+#[derive(Clone, Copy, Debug)]
+pub struct Over {
+    pub hand: usize,
+    /// 0 not at all, 1 all the way.
+    pub hold: f32,
+    pub goal: Reach,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Reach {
+    To(Space, Hand),
+    /// An arm by its angles; its fingers are left as they are.
+    Like(crate::pose::Arm),
 }
 
 linear! {
@@ -241,6 +271,44 @@ impl Default for Back {
     }
 }
 
+/// The light it chases while that follows the person's pointer: the page draws it over everything, at this place of the plane it
+/// stands in (stage space, hip heights).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Light {
+    pub at: Vec3,
+    /// 0 to 1.
+    pub glow: f32,
+}
+
+/// How a card of the page's ([`crate::ctx::Around::cards`]) lies now. Nothing said of it: straight.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Turned {
+    /// About its middle, degrees, + clockwise as seen; never more than the card's own `most`, and that is never more than 7.
+    pub turn: f32,
+    /// Moved, hip heights, stage space.
+    pub push: Vec2,
+    /// 0 to 1: how much dust lies on it; and a glint on its way over it (0 and 1 none).
+    pub dust: f32,
+    pub shine: f32,
+}
+impl Turned {
+    pub const MOST: f32 = 7.0;
+    fn mix(self, o: Self, t: f32) -> Self {
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        // (A glint is under way or it is not.)
+        Self { turn: l(self.turn, o.turn), push: self.push.lerp(o.push, t), dust: l(self.dust, o.dust), shine: if t < 0.5 { self.shine } else { o.shine } }
+    }
+}
+
+/// Something round before it that a click can hit, and what it then does: one of its own reactions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bubble {
+    pub on: crate::rig::Part,
+    pub at: Vec3,
+    pub round: f32,
+    pub does: &'static str,
+}
+
 /// The whole answer.
 #[derive(Clone, Debug)]
 pub struct Frame {
@@ -252,6 +320,12 @@ pub struct Frame {
     pub feet: [Foot; 2],
     pub hands: [Hand; 2],
     pub hand_space: [Space; 2],
+    /// What of it goes with the body when somebody touches it, and what it does about that.
+    pub touched: crate::touch::Touched,
+    /// What holds the body at this moment: a touch keeps to that.
+    pub held: Upheld,
+    /// Goals that come after those, each from where the one before it left the hand: a touch's ([`crate::touch`]).
+    pub over: Vec<Over>,
     pub camera: Camera,
     pub light: OwnLight,
     pub skin: Skin,
@@ -260,8 +334,16 @@ pub struct Frame {
     pub fx: Vec<Fx>,
     pub props: Vec<Prop>,
     pub meshes: Vec<MeshProp>,
+    /// One of those is a cloth that moves by itself.
+    pub cloth: Option<crate::cloth::Hung>,
     /// A flash over the avatar's area: color, and how much (kept soft at the edges).
     pub flash: Vec4,
+    /// What it does on the page round it.
+    pub dot: Option<Light>,
+    pub cards: Vec<Turned>,
+    /// 1: drawn over the page's cards, its hand lies on them. It changes only while none of it is where a card is.
+    pub front: f32,
+    pub bubble: Option<Bubble>,
 }
 
 impl Frame {
@@ -275,6 +357,9 @@ impl Frame {
             feet: ctx.stand(&Root::default()),
             hands: [Hand::default(); 2],
             hand_space: [Space::Hips; 2],
+            touched: crate::touch::Touched::PLAIN,
+            held: Upheld::Feet,
+            over: vec![],
             camera: Camera::default(),
             light: OwnLight::default(),
             skin: Skin::default(),
@@ -283,7 +368,12 @@ impl Frame {
             fx: vec![],
             props: vec![],
             meshes: vec![],
+            cloth: None,
             flash: Vec4::ZERO,
+            dot: None,
+            cards: vec![],
+            front: 0.0,
+            bubble: None,
         }
     }
 
@@ -331,6 +421,12 @@ impl Frame {
         for (q, _) in self.meshes.iter_mut().zip(met).filter(|(_, m)| !m) {
             q.opacity *= 1.0 - t;
         }
+        // One that is not named lies straight.
+        self.cards.resize(self.cards.len().max(o.cards.len()), Turned::default());
+        for (i, c) in self.cards.iter_mut().enumerate() {
+            *c = c.mix(o.cards.get(i).copied().unwrap_or_default(), t);
+        }
+        let faded = |l: Light, k: f32| Light { glow: l.glow * k, ..l };
         Frame {
             root: self.root.mix(o.root, t),
             pose: self.pose.mix(o.pose, t),
@@ -339,15 +435,27 @@ impl Frame {
             feet: self.feet.mix(o.feet, t),
             hands: self.hands.mix(o.hands, t),
             hand_space: if t < 0.5 { self.hand_space } else { o.hand_space },
+            touched: if t < 0.5 { self.touched } else { o.touched },
+            held: if t < 0.5 { self.held } else { o.held },
+            over: if t < 0.5 { self.over } else { o.over },
             camera: self.camera.mix(o.camera, t),
             light: self.light.mix(o.light, t),
             skin: self.skin.mix(o.skin, t),
             ghosts: if t < 0.5 { self.ghosts } else { o.ghosts },
+            cloth: if t < 0.5 { self.cloth.or(o.cloth) } else { o.cloth.or(self.cloth) },
             flash: self.flash.lerp(o.flash, t),
             backs: self.backs,
             fx: self.fx,
             props: self.props,
             meshes: self.meshes,
+            dot: match (self.dot, o.dot) {
+                (Some(a), Some(b)) => Some(Light { at: a.at.lerp(b.at, t), glow: a.glow + (b.glow - a.glow) * t }),
+                (Some(a), None) => Some(faded(a, 1.0 - t)),
+                (None, b) => b.map(|b| faded(b, t)),
+            },
+            cards: self.cards,
+            front: if t < 0.5 { self.front } else { o.front },
+            bubble: if t < 0.5 { self.bubble } else { o.bubble },
         }
     }
 }

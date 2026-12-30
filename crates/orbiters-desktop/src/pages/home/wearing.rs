@@ -14,7 +14,7 @@ use crate::home_character::{Host, Said};
 use crate::controller::public_avatars::{Command, Equip, EquipState, Why};
 use crate::controller::vrchat_data::{Request, Response, Scope};
 use crate::controller::vrchat_login::Presence;
-use crate::parts::public_avatars::worn_now;
+use crate::parts::public_avatars::{drawn, worn_now};
 use crate::state::Snapshot;
 use crate::worlds::{Picture, Pictures};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, TextureHandle, Ui};
@@ -27,6 +27,7 @@ use orbiters_ui::{icons, paint, popup, widgets};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::Instant;
 
 /// The heading's row, the room under it, the cards' sizes and gaps: Where's, the cards smaller.
 const HEAD_H: f32 = 30.0;
@@ -41,6 +42,9 @@ const HINT_LINE: f32 = 17.0;
 const RADIUS: f32 = 14.0;
 /// How long why an avatar was not put on stays.
 const REFUSED_FOR: f64 = 12.0;
+/// The pointer rests on a card for so long before its avatar is made ready: one that only passes over them reads nothing.
+const RESTS_FOR: f64 = 0.07;
+
 /// A press whose answer never came: the card gives the mark back.
 const WAITS_FOR: f64 = 25.0;
 
@@ -64,8 +68,11 @@ struct Wanted {
     id: String,
     name: String,
     at: f64,
+    pressed: Instant,
     /// The number of the press before it, once this one was sent: only a newer one's outcome is this one's.
     sent: Option<u64>,
+    /// Those pressed here before it that were not answered: what the service says of them is not another's press.
+    over: Vec<String>,
 }
 
 /// Why an avatar was not put on.
@@ -116,6 +123,8 @@ pub struct State {
     /// "Which one is this avatar?", while it is up.
     picker: Option<Picker>,
     wanted: Option<Wanted>,
+    /// The card the pointer or the keyboard is on, and since when.
+    points: Option<(String, f64)>,
     refused: Option<Refused>,
     pictures: Option<Pictures>,
     /// Made-up pictures (the screenshot review).
@@ -176,18 +185,38 @@ impl Wanted {
             EquipState::Failed(why) => Some(Err(why.clone())),
         }
     }
+
+    /// Another was pressed since, on another page or in the menus around the game: that one is shown.
+    fn is_past(&self, equip: Option<&Equip>) -> bool {
+        equip.is_some_and(|e| self.sent.is_some_and(|before| e.serial > before) && e.id != self.id && !self.over.contains(&e.id))
+    }
 }
 
 impl State {
     /// The avatar shown as worn: the one just pressed, else the one worn.
-    fn shown_worn<'a>(&'a self, snap: &'a Snapshot) -> Option<&'a str> {
-        self.wanted.as_ref().map(|w| w.id.as_str()).or_else(|| worn_now(snap))
+    pub fn shown_worn<'a>(&'a self, snap: &'a Snapshot) -> Option<&'a str> {
+        self.wanted.as_ref().map(|w| w.id.as_str()).or_else(|| drawn(snap))
     }
 
-    /// An avatar pressed: shown at once, sent once the press before it is answered.
+    /// The one pressed here, and when: Home shows it before the service has heard of it.
+    pub fn pressed(&self) -> Option<(String, Instant)> {
+        self.wanted.as_ref().map(|w| (w.id.clone(), w.pressed))
+    }
+
+    /// The avatar whose card the pointer rests on.
+    pub fn points_at(&self, now: f64) -> Option<&str> {
+        self.points.as_ref().filter(|p| now - p.1 >= RESTS_FOR).map(|p| p.0.as_str())
+    }
+
+    /// An avatar pressed: shown and sent at once; it takes the place of the one pressed before it.
     fn press(&mut self, a: &WornAvatar, now: f64) {
         self.refused = None;
-        self.wanted = Some(Wanted { id: a.id.clone(), name: a.name.clone(), at: now, sent: None });
+        let mut over = self.wanted.take().map_or(vec![], |mut w| {
+            w.over.push(w.id);
+            w.over
+        });
+        over.retain(|id| *id != a.id);
+        self.wanted = Some(Wanted { id: a.id.clone(), name: a.name.clone(), at: now, pressed: Instant::now(), sent: None, over });
         self.follow = Some(a.id.clone());
     }
 
@@ -203,14 +232,17 @@ impl State {
     }
 
     /// What the avatar worn is called; nothing while nobody said it.
-    pub fn name_worn(&self, cx: &crate::state::Snapshot) -> &str {
-        let of = |id: &str| self.list.as_ref()?.iter().find(|a| a.id == id).map(|a| a.name.trim());
-        worn_now(cx).and_then(of).unwrap_or_default()
+    pub fn name_worn<'a>(&'a self, cx: &'a crate::state::Snapshot) -> &'a str {
+        let Some(id) = self.shown_worn(cx) else { return "" };
+        let listed = self.list.as_ref().and_then(|l| l.iter().find(|a| a.id == id)).map(|a| a.name.trim());
+        // (One pressed on another page is not in the list yet.)
+        let pressed = || cx.public_avatars.equip.as_ref().filter(|e| e.id == id).map(|e| e.name.trim());
+        listed.filter(|n| !n.is_empty()).or_else(pressed).unwrap_or_default()
     }
 
     /// The picture of the avatar worn, for its place on Home while the avatar itself cannot stand there.
     pub fn picture_worn(&mut self, cx: &crate::state::Snapshot, ctl: &crate::backend::Ctl, ctx: &egui::Context) -> Option<TextureHandle> {
-        let worn = worn_now(cx)?;
+        let worn = self.shown_worn(cx)?;
         let a = self.list.as_ref()?.iter().find(|a| a.id == worn)?.clone();
         self.picture(ctl, &Scope::of(cx), &a, ctx)
     }
@@ -241,11 +273,13 @@ impl State {
         }
         let Some(w) = self.wanted.as_mut() else { return };
         if w.sent.is_none() {
-            // The service does one at a time.
-            if equip.is_none_or(|e| e.state != EquipState::Busy) {
-                w.sent = Some(equip.map_or(0, |e| e.serial));
-                send(Command::Equip { id: w.id.clone(), name: w.name.clone() });
-            }
+            // (One that is on its way gives way to it: the service sees to that.)
+            w.sent = Some(equip.map_or(0, |e| e.serial));
+            send(Command::Equip { id: w.id.clone(), name: w.name.clone() });
+            return;
+        }
+        if w.is_past(equip) {
+            self.wanted = None;
             return;
         }
         match w.outcome(equip) {
@@ -313,7 +347,7 @@ impl State {
             self.visit = Some(cx.visit);
             self.order.clear();
             self.page = 0;
-            self.follow = worn_now(cx.snap).map(str::to_string);
+            self.follow = self.shown_worn(cx.snap).map(str::to_string);
         }
         let want = (Scope::of(cx.snap), worn_now(cx.snap).map(str::to_string), pins.iter().map(|p| p.id.clone()).collect::<Vec<_>>());
         if self.asking || (!again && self.asked_for.as_ref() == Some(&want)) {
@@ -455,6 +489,7 @@ impl Row {
 pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: Said) {
     let ctx = ui.ctx().clone();
     let now = anim::time(&ctx);
+    let pointed = state.points.take();
     let account = account(cx.snap);
     let pins = cx.snap.settings.home.pinned(&account).to_vec();
     state.ask(ui, cx, &pins);
@@ -473,7 +508,7 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
     let list = state.list.clone().unwrap_or_default();
     let loading = state.list.is_none();
     // (The one worn is in it: where one is known, its place is there before the list is.)
-    let will_be = loading && worn_now(cx.snap).is_some();
+    let will_be = loading && drawn(cx.snap).is_some();
     if list.is_empty() && !will_be && (signed_out || !cx.snap.vrchat_login.allowed) {
         return;
     }
@@ -596,7 +631,16 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
             let x = anim::value(&ctx, Id::unique(("wearing-x", state.page, &a.id)), (i - first) as f32, Spring::SNAPPY);
             let r = slot(0).translate(vec2(x * (card_w + CARD_GAP), 0.0));
             let picture = state.picture(cx.ctl, &scope, a, &ctx);
-            if let Some(press) = card(ui, r, pic_h, a, *pinned, worn.as_deref() == Some(a.id.as_str()), picture) {
+            let worn = worn.as_deref() == Some(a.id.as_str());
+            if !worn && !a.gone && (ui.rect_contains_pointer(r) || ui.memory(|m| m.has_focus(Id::unique(("wearing-card", &a.id))))) {
+                let since = pointed.as_ref().filter(|p| p.0 == a.id).map_or(now, |p| p.1);
+                state.points = Some((a.id.clone(), since));
+                if now - since < RESTS_FOR {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(RESTS_FOR - (now - since)));
+                }
+            }
+            let press = orbiters_ui::turn::card(ui, Id::unique(("wearing-hangs", &a.id)), r, RADIUS, |ui| card(ui, r, pic_h, a, *pinned, worn, picture));
+            if let Some(press) = press {
                 asked = Some(match press {
                     Row::Pin(on) => Asked::Pin(i, on),
                     Row::Copy => Asked::Copy(i, r),
@@ -850,7 +894,7 @@ mod tests {
     }
 
     /// A press shows at once; the service's refusal gives the mark back to the avatar worn, with why, and the card says it can no
-    /// longer be worn only when VRChat said so. A second press waits for the first one's answer.
+    /// longer be worn only when VRChat said so. A second press goes at once, and takes the first one's place.
     #[test]
     fn a_press_shows_at_once_and_goes_back_when_vrchat_refuses() {
         let mut snap = Snapshot::new(Default::default());
@@ -860,13 +904,12 @@ mod tests {
         assert_eq!(s.shown_worn(&snap), Some(id(1).as_str()));
         s.press(&avatar(2), 0.0);
         assert_eq!(s.shown_worn(&snap), Some(id(2).as_str()), "at once");
-        // One of Public Avatars' is on its way: this one waits.
+        // One of Public Avatars' is on its way: this one goes all the same.
         snap.public_avatars.equip = equip(7, 4, EquipState::Busy);
         s.follow_press(&snap, 0.1, |c| sent.push(c));
-        assert!(sent.is_empty());
-        snap.public_avatars.equip = equip(7, 4, EquipState::Failed(Why::DidNotFollow));
-        s.follow_press(&snap, 0.2, |c| sent.push(c));
         assert_eq!(sent.len(), 1);
+        assert_eq!(s.shown_worn(&snap), Some(id(2).as_str()));
+        snap.public_avatars.equip = equip(7, 4, EquipState::Failed(Why::DidNotFollow));
         s.follow_press(&snap, 0.3, |c| sent.push(c));
         assert!(s.wanted.is_some() && sent.len() == 1, "the older press's failure is not this one's");
         snap.public_avatars.equip = equip(2, 5, EquipState::Failed(Why::NotAllowed));
@@ -905,6 +948,31 @@ mod tests {
         s.follow_press(&snap, 2.3, |c| sent.push(c));
         assert!(s.wanted.is_none() && s.shown_worn(&snap) == Some(id(3).as_str()));
         assert_eq!(sent.len(), 3);
+    }
+
+    /// Two pressed one after the other: the last one is shown, whatever is still said of the first; one pressed on another page since is
+    /// shown instead of it.
+    #[test]
+    fn the_last_one_pressed_is_shown() {
+        let mut snap = Snapshot::new(Default::default());
+        snap.public_avatars.wears = Some(Wears { user: None, avatar: id(1) });
+        let mut s = State { list: Some((1..=4).map(avatar).collect()), ..State::default() };
+        let mut sent = 0;
+        s.press(&avatar(2), 0.0);
+        s.follow_press(&snap, 0.0, |_| sent += 1);
+        s.press(&avatar(3), 0.1);
+        s.follow_press(&snap, 0.1, |_| sent += 1);
+        snap.public_avatars.equip = equip(2, 1, EquipState::Busy);
+        s.follow_press(&snap, 0.2, |_| sent += 1);
+        assert_eq!((s.shown_worn(&snap), sent), (Some(id(3).as_str()), 2), "the first one's word came late");
+        snap.public_avatars.equip = equip(3, 2, EquipState::Busy);
+        s.follow_press(&snap, 0.3, |_| sent += 1);
+        assert_eq!(s.pressed().map(|p| p.0), Some(id(3)));
+        snap.public_avatars.equip = equip(4, 3, EquipState::Busy);
+        s.follow_press(&snap, 0.4, |_| sent += 1);
+        assert_eq!((s.shown_worn(&snap), s.pressed().is_none(), sent), (Some(id(4).as_str()), true, 2));
+        snap.public_avatars.equip = equip(4, 3, EquipState::Failed(Why::DidNotFollow));
+        assert_eq!(s.shown_worn(&snap), Some(id(1).as_str()));
     }
 
     #[test]

@@ -1,10 +1,12 @@
 //! Floats down asleep in a ball, carried by its own sleep bubble, until that pops. It gets up because it must, and sleeps on standing.
 use super::kit::*;
+use super::recycled;
 
 const IDLE: f32 = 18.0;
 const POP: f32 = 1.25;
 
 pub const ACT: Act = Act { id: "five-more-minutes", intro_len: 6.0, idle_len: IDLE, echo: 0.0, crossfade: 0.9, brings: Brings::Nothing, still: Still { at: 13.9, x: 0.0, low: 0.85, high: 2.1 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Sleepy, reactions: OWN };
 
 fn mark() -> Root {
     Root::at(vec3(0.025, 0.0, 0.0), 20.0)
@@ -167,6 +169,7 @@ fn body(ctx: &Ctx, t: f32) -> Pose {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     let high = floats(t);
@@ -303,6 +306,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     // It goes under slowly, tips, and catches itself.
@@ -341,4 +345,104 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.look.head = 0.6 * (1.0 - gone(t)).max(0.0);
     toward_pointer(ctx, &mut f, at, 0.0);
     f
+}
+
+// Touched.
+const OWN: &[Reaction] = &[
+    Reaction::click("grumbles", &[], Arms::None, 2.8, grumbles).nth(1, 2),
+    Reaction::click("shoulder-up", &[], Arms::None, 2.8, shoulder_up).nth(1, 2),
+    Reaction::click("swats-at-it", &[], Arms::Any, 2.8, swats).nth(1, 3),
+    Reaction::click("five-more", &[], Arms::Any, 3.4, five_more).nth(2, 4),
+    Reaction::click("wakes-up", &[], Arms::None, 3.6, wakes).nth(3, 99),
+    Reaction::pulled("nods-off-again", &[], Arms::None, 3.4, nods_off),
+    Reaction::pulled("yawns-at-you", &[], Arms::Any, 3.2, yawns),
+    Reaction::pulled("grumbles", &[], Arms::None, 2.8, grumbles),
+    // Shared ones.
+    recycled::AWAKE,
+    recycled::TWO_MINUTES,
+    recycled::SNUGGLES,
+    recycled::THE_SPOT,
+    recycled::TWO_MINUTES_AFTER,
+    recycled::AWAKE_AFTER,
+];
+
+fn grumbles(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.2, 0.45);
+    let mm = (t * 12.0).sin().abs() * window(t, 0.5, 1.5, 0.2);
+    let face = Face { frown: 0.45 * k, jaw: 0.10 * mm, pucker: 0.35 * mm, brow_down_l: 0.5 * k, brow_down_r: 0.5 * k, ..Face::default() }.blink(0.95 * k).ears(0.4 * k, 0.3 * k, 0.0);
+    // Away from it, the eyes stay shut.
+    let mut d = Does::at(m.you, face).gaze(j(5.0 * k, -m.side * 21.0 * k, -m.side * 9.0 * k)).torso(j(3.0 * k, -m.side * 8.0 * k, 0.0)).shrug(6.0 * k - 6.0 * window(t, 1.6, 2.6, 0.35));
+    d.look = None;
+    d
+}
+fn shoulder_up(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 2.1, 0.42);
+    let face = Face { cheek_puff: 0.25 * k, pucker: 0.25 * k, ..Face::default() }.blink(0.92).ears(0.0, 0.5 * k, 0.0);
+    let mut d = Does::at(m.you, face).gaze(j(6.0 * k, 0.0, m.side * 17.0 * k)).torso(j(2.0 * k, 0.0, m.side * 5.0 * k));
+    d.look = None;
+    let a = if m.side < 0.0 { &mut d.add.arm_l } else { &mut d.add.arm_r };
+    a.shrug += 19.0 * k;
+    d
+}
+fn swats(m: &Moment) -> Does {
+    let (t, a) = (m.t, m.arm.unwrap_or(1));
+    let s = sg(a);
+    let up = window(t, 0.0, 2.2, 0.5);
+    // Slowly, at something that is not even there.
+    let w = ((t - 0.45) * 5.2).sin() * window(t, 0.45, 1.85, 0.3);
+    let goal = hand(m.ctx, a, Space::Chest, vec3(s * (0.24 + 0.09 * w), 0.14 + 0.02 * w, 0.24), vec3(s * 0.75 * w, 0.75, 0.35), vec3(-s * 0.1, -0.4, 0.9), vec3(s * 0.8, -0.8, 0.0));
+    let face = Face { frown: 0.25, ..Face::default() }.blink(0.92).ears(0.3 * up, 0.2, 0.0);
+    let mut d = Does::at(m.you, face).arm(a, up, Fingers { spread: 0.2, ..fingers(0.3 + 0.12 * w) }, Space::Chest, goal).gaze(j(6.0 * up, 0.0, -s * 8.0 * up));
+    d.look = None;
+    d
+}
+fn five_more(m: &Moment) -> Does {
+    let (t, a) = (m.t, m.arm.unwrap_or(1));
+    let s = sg(a);
+    let up = window(t, 0.0, 2.7, 0.5);
+    let sinks = smooth((t - 1.6) / 1.0);
+    let goal = hand(m.ctx, a, Space::Chest, vec3(s * 0.22, 0.13 - 0.05 * sinks, 0.27), vec3(-s * 0.05, 1.0, 0.1), vec3(0.0, -0.05, 1.0), vec3(s * 0.7, -0.9, 0.0));
+    let one = window(t, 0.6, 1.5, 0.25);
+    let mut face = Face { jaw: 0.12 * window(t, 0.7, 1.3, 0.15), sad: 0.4 * up, ..Face::default() }.blink(0.9).smile(0.3 * sinks);
+    // One eye, for as long as that takes.
+    if s < 0.0 { face.blink_r -= 0.45 * one } else { face.blink_l -= 0.45 * one }
+    Does { head: 0.35, ..Does::at(m.you, face) }.arm(a, up, Fingers { spread: 0.75, ..fingers(0.02 + 0.2 * sinks) }, Space::Chest, goal).gaze(j(2.0 + 7.0 * sinks * up, 0.0, s * 8.0 * up))
+}
+fn wakes(m: &Moment) -> Does {
+    let t = m.t;
+    let jolt = track(t, &[(0.0, 0.0, Ease::Hold), (0.20, 1.0, Ease::InOut), (0.55, 0.45, Ease::InOut), (2.1, 0.35, Ease::InOut), (3.1, 0.0, Ease::InOut)]);
+    let awake = window(t, 0.0, 2.35, 0.16);
+    let to = track(t, &[(0.5, 0.0, Ease::Hold), (0.75, -1.0, Ease::InOut), (1.05, -1.0, Ease::Hold), (1.35, 1.0, Ease::InOut), (1.6, 1.0, Ease::Hold), (1.85, 0.0, Ease::InOut)]);
+    let b = m.ctx.body;
+    let around = m.root.point(vec3(1.6 * to, b.eyes + 0.05, 1.6));
+    let sees = smooth((t - 1.75) / 0.15);
+    let face = Face { wide: 0.95 * awake * (1.0 - 0.6 * sees), jaw: 0.35 * awake * (1.0 - sees), blink_l: 0.75 * smooth((t - 2.3) / 0.6), blink_r: 0.75 * smooth((t - 2.3) / 0.6), ..Face::default() }
+        .brows(0.9 * awake)
+        .blink(blink_at(t, 1.7))
+        .ears(0.0, 0.0, 0.9 * awake);
+    let mut d = Does { head: 0.85, ..Does::at(around.lerp(m.you, sees), face) }.torso(j(-13.0 * jolt, 0.0, 0.0)).gaze(j(-11.0 * jolt, 0.0, 0.0)).shrug(13.0 * jolt).hips(0.0, 0.004 * jolt, -0.015 * jolt);
+    for a in [&mut d.add.arm_l, &mut d.add.arm_r] {
+        (a.side, a.elbow) = (17.0 * jolt, 20.0 * jolt);
+    }
+    d.tail(Tail { lift: 24.0 * jolt, curl: 24.0 * jolt, ..Tail::default() })
+}
+fn nods_off(m: &Moment) -> Does {
+    let t = m.t;
+    let g = track(t, &[(0.1, 0.0, Ease::Hold), (1.45, 1.0, Ease::In), (1.66, -0.35, Ease::InOut), (2.1, 0.15, Ease::InOut), (3.0, 0.3, Ease::InOut)]);
+    let start = window(t, 1.48, 2.2, 0.12);
+    let face = Face { jaw: 0.25 * g.max(0.0), wide: 0.4 * start, ..Face::default() }.blink(0.97 * (1.0 - start)).ears(0.0, 0.5 * g.max(0.0), 0.5 * start);
+    let mut d = Does::at(m.you, face).gaze(j(24.0 * g, 0.0, m.side * 9.0 * g)).torso(j(11.0 * g, 0.0, m.side * 5.0 * g)).hips(m.side * 0.03 * g, -0.02 * g.max(0.0), 0.012 * g);
+    d.look_k = 0.0;
+    d
+}
+fn yawns(m: &Moment) -> Does {
+    let (t, a) = (m.t, m.arm.unwrap_or(1));
+    let s = sg(a);
+    let y = window(t, 0.3, 2.2, 0.55);
+    let up = window(t, 0.1, 2.5, 0.5);
+    let goal = hand(m.ctx, a, Space::Head, vec3(s * 0.045, -0.055, 0.235), vec3(-s, 0.12, 0.05), vec3(0.0, 0.1, -1.0), vec3(s * 0.5, -0.8, 0.2));
+    let face = Face { jaw: 0.85 * y, squint: 0.5 * y, ..Face::default() }.blink(0.97 * window(t, 0.2, 2.5, 0.3)).ears(0.5 * y, 0.2 * y, 0.0);
+    Does { head: 0.45, ..Does::at(m.you, face) }.arm(a, up, fingers(0.15), Space::Head, goal).gaze(j(-11.0 * y, 0.0, s * 4.0 * y)).torso(j(-8.0 * y, 0.0, 0.0)).shrug(8.0 * y - 5.0 * window(t, 2.2, 3.1, 0.35))
 }

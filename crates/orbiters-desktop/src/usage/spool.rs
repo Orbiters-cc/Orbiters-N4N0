@@ -129,6 +129,7 @@ pub fn surface(role: Role) -> &'static str {
         Role::Window => "app",
         Role::Overlay | Role::Headset => "vr",
         Role::Orbit => "vrchat-desktop",
+        Role::Buddy => "desktop-avatar",
     }
 }
 

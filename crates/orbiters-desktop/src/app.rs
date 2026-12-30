@@ -354,6 +354,9 @@ impl App {
             )
         });
         let window_shown = crate::win_cover::is_shown(ctx) && vp_visible;
+        if minimized || self.page != Page::Home {
+            self.home.character_mut().no_door(&self.ctl);
+        }
         self.let_go_of_unseen_with(ctx, now, &snap, focused, minimized, window_shown)
     }
 
@@ -2460,6 +2463,8 @@ impl eframe::App for App {
         crate::dev_input::raw_input(ctx, raw_input);
         crate::drag_out::run_pending(ctx, raw_input);
         orbiters_ui::autoscroll::raw_input(ctx, raw_input);
+        // (Last: where egui is told the pointer is, on a card of Home's that hangs crooked.)
+        orbiters_ui::turn::raw_input(ctx, raw_input);
     }
 
     /// The window closes with Talk held: let go of it, or VRChat would stay muted and N4N0 go on listening.

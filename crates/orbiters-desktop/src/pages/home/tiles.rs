@@ -101,11 +101,13 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     let cell = |i: usize| area.min + vec2((i % cols) as f32 * (card_w + gap), (i / cols) as f32 * (card_h + gap));
     for (i, tile) in tiles.into_iter().enumerate() {
         let rect = Rect::from_min_size(cell(i), vec2(card_w, card_h));
-        if compact {
-            feature_compact(ui, cx, i, tile, rect, menu, copied, acts);
-        } else {
-            feature(ui, cx, i, tile, rect, menu, copied, acts);
-        }
+        orbiters_ui::turn::card(ui, Id::unique(("feature-hangs", i)), rect, if compact { 14.0 } else { theme::CARD_RADIUS }, |ui| {
+            if compact {
+                feature_compact(ui, cx, i, tile, rect, menu, copied, acts);
+            } else {
+                feature(ui, cx, i, tile, rect, menu, copied, acts);
+            }
+        });
     }
     // (What N4N0 says no longer shows here: the assistant lives in Social, batch 1201 C round 4; All tools keeps it in its grid.)
     // "Import database" (batch 1214): a card for each recorder found here whose history is not in the app's own yet.

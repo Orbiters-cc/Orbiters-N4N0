@@ -43,6 +43,7 @@ orbiters-project-sync.workspace = true
 orbiters-core = { workspace = true }
 orbiters-addon = { workspace = true, features = ["package"] }
 orbiters-booster = { workspace = true }
+orbiters-buddy = { workspace = true }
 orbiters-contracts = { workspace = true }
 orbiters-ui = { workspace = true }
 orbiters-sound = { workspace = true }

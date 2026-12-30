@@ -132,6 +132,8 @@ pub trait Backend: Send + Sync {
     fn preview_notify_card(&self, _cue: crate::controller::notify_sounds::Cue) {}
     /// What the panels around VRChat's menus say of themselves, for Settings.
     fn orbit_status(&self, _status: crate::state::OrbitStatus) {}
+    /// The avatar out on the desktop, or Home's place for it, says something.
+    fn buddy(&self, _word: crate::state::BuddyWord) {}
     /// Asks macOS for what the panels around VRChat's menus need there.
     fn orbit_allow(&self, _needs: crate::state::OrbitNeeds) {}
     /// A key typed in a page of those panels, where they hold the keyboard themselves (a Mac).
@@ -400,6 +402,9 @@ impl Backend for Remote {
     }
     fn orbit_status(&self, status: crate::state::OrbitStatus) {
         self.0.send(&ToService::Orbit { status });
+    }
+    fn buddy(&self, word: crate::state::BuddyWord) {
+        self.0.send(&ToService::Buddy { word });
     }
     fn orbit_allow(&self, needs: crate::state::OrbitNeeds) {
         self.0.send(&ToService::OrbitAllow { needs });

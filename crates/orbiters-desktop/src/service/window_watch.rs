@@ -31,6 +31,32 @@ pub(super) struct Asked {
     said: Option<(u64, Instant, Stands)>,
 }
 
+/// The window's process, for the log: whether it ever linked, how old it is, and how it ended if it did (60195, 60252: windows that ended or
+/// fell silent before they were up, and no line said more).
+#[derive(Clone, Copy, Debug)]
+struct Process {
+    linked: bool,
+    /// Since it was started, and its exit code once it ended; none when it is not one this service started.
+    ours: Option<(Duration, Option<std::process::ExitStatus>)>,
+}
+
+impl std::fmt::Display for Process {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.linked { "linked" } else { "never linked" })?; // i18n: not shown (the log)
+        match self.ours {
+            None => f.write_str(", not started here"), // i18n: not shown (the log)
+            Some((age, None)) => write!(f, ", started {} ms ago, still there", age.as_millis()), // i18n: not shown (the log)
+            Some((age, Some(code))) => write!(f, ", started {} ms ago, ended ({code})", age.as_millis()), // i18n: not shown (the log)
+        }
+    }
+}
+
+impl orbiters_core::app_log::Plain for Process {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
 /// How a look at the window ended.
 #[derive(Debug, PartialEq)]
 enum Look {
@@ -88,6 +114,9 @@ impl Service {
                 asked = None;
             }
             let look = self.look_at_the_window(&mut asked);
+            // (looked at before anything of it is ended here)
+            let process = matches!(look, Look::Gone | Look::Stuck { .. }).then(|| self.window_process(asked.is_some()));
+            let process = process.unwrap_or(Process { linked: false, ours: None });
             let (why, pid) = match look {
                 Look::Wait => {
                     std::thread::sleep(LOOK);
@@ -106,9 +135,9 @@ impl Service {
                     let said = self.asked.locked().said.take().filter(|s| Some(s.0) == link).map(|s| s.2);
                     let (place, stage, waits, turns, still, frozen) = stood(said.as_ref());
                     log_warn!(
-                        "the window asked for did not come up: {why}; its own thread is {place}, after {stage} (waits {waits}, turns {turns}, still for {still} ms, not run for {frozen} ms); it stood at {calls}; it is ended", // i18n: not shown (the log)
+                        "the window asked for did not come up: {why}; its own thread is {place}, after {stage} (waits {waits}, turns {turns}, still for {still} ms, not run for {frozen} ms); its process {process}; it stood at {calls}; it is ended", // i18n: not shown (the log)
                         why = Word(why.said()), place = place, stage = stage, waits = waits, turns = turns, still = still, frozen = frozen,
-                        calls = said.as_ref().and_then(|s| s.calls.clone()).unwrap_or_default()
+                        process = process, calls = said.as_ref().and_then(|s| s.calls.clone()).unwrap_or_default()
                     );
                     if let Some(page) = said.and_then(|s| s.page) {
                         crate::window_rest::resume::save(&page);
@@ -123,13 +152,13 @@ impl Service {
                 crate::children::end(pid);
             }
             if std::mem::replace(&mut replaced, true) {
-                log_warn!("a second window did not come up either: it is left at that until the app is opened again"); // i18n: not shown (the log)
+                log_warn!("a second window did not come up either (its process {process}): it is left at that until the app is opened again", process = process); // i18n: not shown (the log)
                 return;
             }
             // Drawing is what failed, or nothing says otherwise: the next one draws on the computer's other graphics card, if it has one.
             let other = matches!(why, None | Some(Why::Start | Why::NoSurface | Why::NotShown)) && !self.was_closing(why);
             if why.is_none() {
-                log_info!("the window asked for had ended before it was up: another one opens"); // i18n: not shown (the log)
+                log_info!("the window asked for had ended before it was up (its process {process}): another one opens", process = process); // i18n: not shown (the log)
             }
             if let Some(page) = self.asked.locked().page.clone() {
                 *self.page_for_window.locked() = Some(page);
@@ -149,6 +178,12 @@ impl Service {
         while Instant::now() < until && self.asked.locked().said.as_ref().is_some_and(|s| Some(s.0) == link && s.2.calls.is_none()) {
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// The window's process as it is now; `linked`: one that was asked, so that had linked.
+    fn window_process(&self, linked: bool) -> Process {
+        let mut window = self.window.locked();
+        Process { linked, ours: window.as_mut().map(|(child, started)| (started.elapsed(), child.try_wait().ok().flatten())) }
     }
 
     /// The window that ended had been closing when it was asked for: nothing is wrong with its graphics card.

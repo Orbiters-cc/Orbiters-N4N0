@@ -1,6 +1,7 @@
 //! The programs on the graphics card, and one picture drawn with them.
 use crate::variant::has;
-use crate::{shapes, Eye, Kind, Moment, Morph, Targets, Tile, Variant, MAX_ORBS, MAX_TILES};
+use crate::words::{HIGH, RANGE, WIDE};
+use crate::{shapes, Words, Eye, Kind, Moment, Morph, Targets, Tile, Variant, MAX_ORBS, MAX_TILES, QUIETS};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use std::future::Future;
@@ -14,6 +15,9 @@ const WORK: &str = include_str!("work.wgsl");
 const DRAW: &str = include_str!("draw.wgsl");
 const FINISH: &str = include_str!("finish.wgsl");
 const COMPOSE: &str = include_str!("compose.wgsl");
+const WORDS: &str = include_str!("words.wgsl");
+const WORDS_DEFAULTS: &str = include_str!("words_defaults.wgsl");
+const WORDS_DRAW: &str = include_str!("words_draw.wgsl");
 const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Bytes of a spark, a puff and a lamp in the card's memory, and between two uniforms of one buffer.
 const SPARK: u64 = 48;
@@ -46,6 +50,8 @@ struct Scene {
     puffs: u32,
     tones: [[f32; 4]; 3],
     wash: [f32; 4],
+    quiet: [[f32; 4]; QUIETS],
+    hush: [f32; 4],
 }
 
 #[repr(C)]
@@ -99,12 +105,21 @@ pub struct Ready {
     compose: wgpu::BindGroup,
 }
 
+/// A message in the card's memory, for any thanks message that is shown.
+#[derive(Clone)]
+pub struct Written {
+    data: wgpu::Buffer,
+    letters: wgpu::TextureView,
+}
+
 /// What all fireworks share. Cheap to keep; [`Engine::make`] may be called on any thread.
 pub struct Engine {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     onto: Vec<Onto>,
     scene: wgpu::BindGroupLayout,
+    /// The same with a message in it.
+    said: wgpu::BindGroupLayout,
     work: wgpu::BindGroupLayout,
     draw: wgpu::BindGroupLayout,
     compose: wgpu::BindGroupLayout,
@@ -120,8 +135,11 @@ pub struct Engine {
 pub struct Show {
     pub variant: Variant,
     work: [Compute; 3],
+    /// Of a message: what works out the sparks its text is made of, and the others.
+    own_work: Option<[Compute; 2]>,
     spark: Render,
     puff: Render,
+    breath: Option<Render>,
     tile: Option<Render>,
     /// For each of the engine's kinds of target: what lays it there, and what lights what it is laid over.
     compose: Vec<(Render, Option<Render>)>,
@@ -157,6 +175,7 @@ const LIT: wgpu::BlendState = wgpu::BlendState {
     alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
 };
 
+
 /// The whole text of a program: the constants of a variant, the base, the defaults it does not replace, its own, and `stage` round them.
 fn text(stage: &str, v: Option<&Variant>, encode: bool) -> String {
     let mut out = String::new();
@@ -169,16 +188,39 @@ fn text(stage: &str, v: Option<&Variant>, encode: bool) -> String {
         Morph::Crumble => 1,
         Morph::Burn => 2,
     };
-    let (m, near) = if closing { (PER_METRE, 0.31 * PER_METRE) } else { (1.0, 1.0) };
+    let thanks = v.is_some_and(|v| v.kind == Kind::Thanks);
+    let (m, near) = if closing || thanks { (PER_METRE, 0.31 * PER_METRE) } else { (1.0, 1.0) };
     out.push_str(&format!(
         "const CLOSING = {closing};\nconst EVERY = {every:?};\nconst SPARKS = {sparks}u;\nconst PUFFS = {puffs}u;\nconst TRAIL = {trail}u;\nconst DUST = {dust}u;\nconst MORPH = {morph};\nconst SPILL = {spill:?};\nconst SOLID = {solid};\nconst ENCODE = {encode};\nconst M = {m:?};\nconst NEAR = {near:?};\n"
     ));
-    out.push_str(BASE);
+    let (extra, [a, b], [c, d]) = v.map_or((0, [0.0; 2], [0.0; 2]), |v| (v.extra, v.word, v.lines));
+    out.push_str(&format!("const THANKS = {thanks};\nconst EXTRA = {extra}u;\nconst TIMES = vec4f({a:?}, {b:?}, {c:?}, {d:?});\nconst SHEET = vec2f({WIDE:?}, {HIGH:?});\nconst RANGE = {RANGE:?};\n"));
+    out.push_str(&BASE);
+    if thanks {
+        out.push_str(&WORDS);
+    }
+    let stage = if thanks {
+        let drawing = WORDS_DRAW;
+        let put = [
+            ("//INK//", &*drawing),
+            ("//PIECE//", "@location(5) @interpolate(flat) piece: vec4f,"),
+            ("//CORNER//", "if (shape == INK) { return ink_corner(s, corner); }"),
+            ("//LETTER//", "if (v.shape == INK) { return ink_piece(v); }"),
+        ];
+        &put.iter().fold(stage.to_string(), |s, (mark, with)| s.replace(mark, with))
+    } else {
+        stage
+    };
     let (before, after) = stage.split_once("//VARIANT//").expect("a place for the variant");
     out.push_str(before);
-    for line in DEFAULTS.split("\nfn ").skip(1) {
+    // A message's own defaults come before the usual ones; of each name only the first is taken.
+    let first = if thanks { WORDS_DEFAULTS } else { "".into() };
+    let mut there: Vec<&str> = Vec::new();
+    let usual = DEFAULTS;
+    for line in first.split("\nfn ").skip(1).chain(usual.split("\nfn ").skip(1)) {
         let name = line.split('(').next().unwrap_or_default();
-        if !has(own, name) {
+        if !has(own, name) && !there.contains(&name) {
+            there.push(name);
             out.push_str("fn ");
             out.push_str(line);
             out.push('\n');
@@ -191,7 +233,7 @@ fn text(stage: &str, v: Option<&Variant>, encode: bool) -> String {
 
 /// What programs no variant writes anything of are made for: one for all of its kind.
 fn common_of(v: &Variant) -> Variant {
-    Variant { text: String::new(), every: 8.0, sparks: 0, puffs: 0, trail: 0, dust: 0, morph: Morph::Melt, solid: false, spill: v.spill, ..v.clone() }
+    Variant { text: String::new(), every: 8.0, extra: 0, word: [0.0; 2], lines: [0.0; 2], sparks: if v.kind == Kind::Thanks { v.sparks } else { 0 }, puffs: 0, trail: 0, dust: 0, morph: Morph::Melt, solid: false, spill: v.spill, ..v.clone() }
 }
 
 /// A place in a world so many times as large round `eye`.
@@ -233,6 +275,7 @@ impl Engine {
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
         let all = At::COMPUTE | At::VERTEX_FRAGMENT;
         let scene = layout("fireworks scene", &[entry(0, all, uniform(None)), entry(1, all, storage(true)), entry(2, all, storage(true))]);
+        let said = layout("fireworks message", &[entry(0, all, uniform(None)), entry(1, all, storage(true)), entry(2, all, storage(true)), entry(3, all, storage(true)), entry(4, all, PICTURE), entry(5, all, SAMPLER)]);
         let work = layout("fireworks work", &[0, 1, 2, 3, 4].map(|n| entry(n, At::COMPUTE, if n < 4 { storage(false) } else { PICTURE })));
         let eye = uniform(Some(size_of::<EyeData>() as u64));
         let draw = layout("fireworks draw", &[entry(0, At::VERTEX_FRAGMENT, eye), entry(1, At::VERTEX, storage(true)), entry(2, At::VERTEX, storage(true)), entry(3, At::VERTEX_FRAGMENT, storage(true)), entry(4, At::FRAGMENT, PICTURE), entry(5, At::FRAGMENT, SAMPLER)]);
@@ -259,6 +302,7 @@ impl Engine {
             queue: queue.clone(),
             onto: onto.to_vec(),
             scene,
+            said,
             work,
             draw,
             compose,
@@ -288,26 +332,38 @@ impl Engine {
     pub fn make(&self, v: &Variant) -> Result<Show, String> {
         let d = &self.device;
         let module = |whole: &str| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(&v.id), source: wgpu::ShaderSource::Wgsl(whole.to_string().into()) });
-        let layout = |second: &wgpu::BindGroupLayout| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&self.scene), Some(second)], immediate_size: 0 });
-        let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
-        let work_text = text(WORK, Some(v), false);
-        let work_module = std::cell::OnceCell::new();
+        let layout = |second: &wgpu::BindGroupLayout| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(if v.kind == Kind::Thanks { &self.said } else { &self.scene }), Some(second)], immediate_size: 0 });
+        let work_text = text(&WORK, Some(v), false);
+        let work_module = std::sync::OnceLock::new();
         let work_layout = layout(&self.work);
-        let work = ["work_lamps", "work_sparks", "work_puffs"].map(|name| {
+        let one = |name: &str| {
+            // (An error scope is a thread's own.)
+            let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
             let made = self.cached(&work_text, name, || {
                 let module = work_module.get_or_init(|| module(&work_text));
                 Made::Compute(Arc::new(d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(name), layout: Some(&work_layout), module, entry_point: Some(name), compilation_options: Default::default(), cache: None })))
             });
+            if let Some(e) = pollster_lite(scope.pop()) {
+                self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                return Err(said(&e, &work_text, v));
+            }
             let Made::Compute(p) = made else { unreachable!() };
-            p
-        });
-        if let Some(e) = pollster_lite(scope.pop()) {
-            self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            return Err(said(&e, &work_text, v));
-        }
+            Ok(p)
+        };
+        let work = [one("work_lamps")?, one("work_sparks")?, one("work_puffs")?];
+        // The two large ones of a message are made side by side.
+        let own_work = if v.kind == Kind::Thanks {
+            let (text, extra) = std::thread::scope(|s| {
+                let extra = s.spawn(|| one("work_extra"));
+                (one("work_text"), extra.join().unwrap_or_else(|_| Err(format!("{}: its extra sparks cannot be made", v.id))))
+            });
+            Some([text?, extra?])
+        } else {
+            None
+        };
         let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
-        let own = text(DRAW, Some(v), false);
-        let common = text(DRAW, Some(&common_of(v)), false);
+        let own = text(&DRAW, Some(v), false);
+        let common = text(&DRAW, Some(&common_of(v)), false);
         let draw_layout = layout(&self.draw);
         let render = |own_one: bool, name: &str, vs: &str, fs: &str, blend, strip| {
             let whole = if own_one { &own } else { &common };
@@ -318,6 +374,7 @@ impl Engine {
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let spark = render(v.has("look"), "spark", "vs_spark", "fs_spark", over, true);
         let puff = render(false, "puff", "vs_puff", "fs_puff", over, true);
+        let breath = (v.kind == Kind::Thanks).then(|| render(true, "breath", "vs_breath", "fs_breath", over, true));
         let tile = (v.kind == Kind::Closing).then(|| render(true, "tile", "vs_tile", "fs_tile", over, true));
         if let Some(e) = pollster_lite(scope.pop()) {
             self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -330,7 +387,7 @@ impl Engine {
             .onto
             .iter()
             .map(|onto| {
-                whole = text(COMPOSE, Some(&common_of(v)), !onto.0.is_srgb());
+                whole = text(&COMPOSE, Some(&common_of(v)), !onto.0.is_srgb());
                 let lay = |fs: &str, blend| {
                     let made = self.cached(&whole, &format!("{fs} {onto:?}"), || Made::Render(Arc::new(pipeline(d, &compose_layout, &module(&whole), "vs_compose", fs, *onto, blend, false))));
                     let Made::Render(p) = made else { unreachable!() };
@@ -345,12 +402,14 @@ impl Engine {
         }
         let buffer = |label, size: u64, usage| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         use wgpu::BufferUsages as For;
-        let sparks = u64::from(MAX_ORBS * (2 + v.trail + v.dust) + v.sparks);
+        let sparks = u64::from(MAX_ORBS * (2 + v.trail + v.dust) + v.sparks + v.extra);
         Ok(Show {
             variant: v.clone(),
             work,
+            own_work,
             spark,
             puff,
+            breath,
             tile,
             compose,
             scene: buffer("fireworks scene", size_of::<Scene>() as u64, For::UNIFORM),
@@ -368,10 +427,21 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, enc: &mut wgpu::CommandEncoder, show: &Show, targets: &mut Targets, m: &Moment, tiles: &[Tile], orbs: u32, picture: Option<&wgpu::TextureView>, eyes: &[Eye], to: &wgpu::TextureView, size: [u32; 2]) {
         let Some(ready) = self.prepare(enc, show, targets, m, tiles, orbs, picture, eyes, size) else { return };
+        self.put(enc, show, &ready, eyes, to);
+    }
+
+    /// Draws a moment of a thanks message into `to`, as [`Engine::draw`] does of the others ([`Engine::say`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_message(&self, enc: &mut wgpu::CommandEncoder, show: &Show, targets: &mut Targets, m: &Moment, message: &Written, eyes: &[Eye], to: &wgpu::TextureView, size: [u32; 2]) {
+        let Some(ready) = self.say(enc, show, targets, m, message, eyes, size) else { return };
+        self.put(enc, show, &ready, eyes, to);
+    }
+
+    fn put(&self, enc: &mut wgpu::CommandEncoder, show: &Show, ready: &Ready, eyes: &[Eye], to: &wgpu::TextureView) {
         let mut pass = begin(enc, to, wgpu::Color::TRANSPARENT);
         for (n, e) in eyes.iter().take(EYES).enumerate() {
             window(&mut pass, e.rect, 1);
-            self.lay(&mut pass, show, &ready, 0, n);
+            self.lay(&mut pass, show, ready, 0, n);
         }
     }
 
@@ -387,20 +457,50 @@ impl Engine {
         }
     }
 
+    /// Puts a message into the card's memory (13 MB).
+    pub fn write(&self, words: &Words) -> Written {
+        let data = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("fireworks message"), size: size_of_val(&words.data[..]) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        self.queue.write_buffer(&data, 0, bytemuck::cast_slice(&words.data));
+        let size = wgpu::Extent3d { width: words.size[0], height: words.size[1], depth_or_array_layers: 1 };
+        let t = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fireworks letters"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(t.as_image_copy(), &words.picture, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.width * 4), rows_per_image: Some(size.height) }, size);
+        Written { data, letters: t.create_view(&Default::default()) }
+    }
+
+    /// Works out a moment of a thanks message, as [`Engine::prepare`] does of the others: `m.eye` and `m.ahead` are where the head was as it began, and stay
+    /// so; `eyes` where they are now.
+    pub fn say(&self, enc: &mut wgpu::CommandEncoder, show: &Show, targets: &mut Targets, m: &Moment, message: &Written, eyes: &[Eye], size: [u32; 2]) -> Option<Ready> {
+        self.prepare_all(enc, show, targets, m, &[], 0, None, Some(message), eyes, size)
+    }
+
     /// Works out a moment of it for a target of `size` pixels, with the eyes' parts in it, all but its last step ([`Engine::lay`]). `tiles`: a closing's; the first `orbs` of them
     /// become orbs, the rest are sheets under them. `picture`: what the tiles show, in the screen's own values as they are read (linear if its format is sRGB).
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(&self, enc: &mut wgpu::CommandEncoder, show: &Show, targets: &mut Targets, m: &Moment, tiles: &[Tile], orbs: u32, picture: Option<&wgpu::TextureView>, eyes: &[Eye], size: [u32; 2]) -> Option<Ready> {
+        self.prepare_all(enc, show, targets, m, tiles, orbs, picture, None, eyes, size)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_all(&self, enc: &mut wgpu::CommandEncoder, show: &Show, targets: &mut Targets, m: &Moment, tiles: &[Tile], orbs: u32, picture: Option<&wgpu::TextureView>, message: Option<&Written>, eyes: &[Eye], size: [u32; 2]) -> Option<Ready> {
         let (d, q, v) = (&self.device, &self.queue, &show.variant);
         let closing = v.kind == Kind::Closing;
         let tiles = &tiles[..tiles.len().min(MAX_TILES)];
         let orbs = if closing { orbs.min(MAX_ORBS).min(tiles.len() as u32) } else { v.orbs };
-        if closing && orbs == 0 {
+        if closing && orbs == 0 || (v.kind == Kind::Thanks) != message.is_some() {
             return None;
         }
         // The world is written larger round the user than it is; seen from between larger eyes, that is the same picture.
-        let by = if closing { PER_METRE } else { 1.0 };
-        let count = orbs * (2 + v.trail + v.dust) + v.sparks;
+        let by = if v.kind == Kind::Background { 1.0 } else { PER_METRE };
+        let count = orbs * (2 + v.trail + v.dust) + v.sparks + v.extra;
         let puffs = orbs + v.puffs;
         let ahead = m.ahead;
         q.write_buffer(
@@ -423,6 +523,8 @@ impl Engine {
                 puffs,
                 tones: m.tones.map(|[r, g, b]| [r, g, b, 1.0]),
                 wash: [m.wash, m.coarse, m.high, 0.0],
+                quiet: m.quiet.map(|q| q.at),
+                hush: [m.quiet[0].much, m.quiet[1].much, m.quiet[2].much, 0.0],
             }),
         );
         if !tiles.is_empty() {
@@ -463,7 +565,10 @@ impl Engine {
         let one_of = |buffer, size: usize| wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: NonZeroU64::new(size as u64) });
         let view = wgpu::BindingResource::TextureView;
         let smooth = wgpu::BindingResource::Sampler(&self.smooth);
-        let scene = group(&self.scene, &[show.scene.as_entire_binding(), show.tiles.as_entire_binding(), self.points.as_entire_binding()]);
+        let scene = match message {
+            None => group(&self.scene, &[show.scene.as_entire_binding(), show.tiles.as_entire_binding(), self.points.as_entire_binding()]),
+            Some(w) => group(&self.said, &[show.scene.as_entire_binding(), show.tiles.as_entire_binding(), self.points.as_entire_binding(), w.data.as_entire_binding(), view(&w.letters), smooth.clone()]),
+        };
         let work = group(&self.work, &[show.sparks.as_entire_binding(), show.puffs.as_entire_binding(), show.lamps.as_entire_binding(), show.args.as_entire_binding(), view(picture.unwrap_or(&self.plain))]);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fireworks work"), timestamp_writes: None });
@@ -471,8 +576,15 @@ impl Engine {
             pass.set_bind_group(1, &work, &[]);
             pass.set_pipeline(&show.work[0]);
             pass.dispatch_workgroups(1, 1, 1);
+            let shells = if show.own_work.is_some() { count - show.variant.sparks - show.variant.extra } else { count };
             pass.set_pipeline(&show.work[1]);
-            pass.dispatch_workgroups(count.min(4096).div_ceil(64), count.div_ceil(4096), 1);
+            pass.dispatch_workgroups(shells.min(4096).div_ceil(64), shells.div_ceil(4096), 1);
+            if let Some(own) = &show.own_work {
+                for (program, many) in own.iter().zip([show.variant.sparks, show.variant.extra]) {
+                    pass.set_pipeline(program);
+                    pass.dispatch_workgroups(many.min(4096).div_ceil(64), many.div_ceil(4096), 1);
+                }
+            }
             pass.set_pipeline(&show.work[2]);
             pass.dispatch_workgroups(puffs.div_ceil(16), 1, 1);
         }
@@ -484,6 +596,10 @@ impl Engine {
             for (n, e) in eyes.iter().enumerate() {
                 window(&mut pass, e.rect, 4);
                 pass.set_bind_group(1, &draw, &[at(n, 1)]);
+                if let Some(breath) = &show.breath {
+                    pass.set_pipeline(breath);
+                    pass.draw(0..4, 0..1);
+                }
                 pass.set_pipeline(&show.puff);
                 pass.draw(0..4, 0..puffs);
             }
@@ -583,5 +699,39 @@ fn pollster_lite<T>(f: impl Future<Output = T>) -> T {
             return v;
         }
         std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every kind's programs are right with nothing of a variant's own, so that a message's parts never break a closing or a background.
+    #[test]
+    fn every_kind_reads() {
+        for kind in [Kind::Closing, Kind::Background, Kind::Thanks] {
+            let head = "//! name: Empty\n//! secs: 2\n//! puffs: 4\n";
+            let head = if kind == Kind::Thanks { head.replace("secs: 2", "secs: 17\n//! word: 4 6\n//! lines: 8 16\n//! extra: 2000") } else { head.into() };
+            let v = Variant::read("empty", "test", kind, &head).unwrap();
+            reads(&v);
+        }
+    }
+    fn reads(v: &Variant) {
+        for (name, stage) in [("work", WORK), ("draw", DRAW), ("compose", COMPOSE)] {
+            for encode in [false, true] {
+                // (The last step is one for all of a kind.)
+                let v = if name == "compose" { &common_of(v) } else { v };
+                let all = text(stage, Some(v), encode);
+                let module = wgpu::naga::front::wgsl::parse_str(&all).unwrap_or_else(|e| panic!("{} {name}: {}", v.id, e.emit_to_string(&all)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{} {name}: {e:?}", v.id));
+            }
+        }
+    }
+
+    /// So are those of all that the app shows.
+    #[test]
+    fn everything_shown_reads() {
+        use crate::shown::{backgrounds, closings, thanks};
+        closings().iter().chain(backgrounds()).chain([false, true].iter().filter_map(|calm| thanks(*calm))).for_each(reads);
     }
 }

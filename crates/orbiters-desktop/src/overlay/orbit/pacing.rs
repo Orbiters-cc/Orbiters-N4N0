@@ -292,6 +292,21 @@ impl HighResTimer {
             std::thread::sleep(dur);
         }
     }
+
+    /// For `dur`, or until `bell` (an event) rings.
+    pub fn sleep_unless(&self, dur: Duration, bell: windows::Win32::Foundation::HANDLE) {
+        use windows::Win32::System::Threading::{SetWaitableTimer, WaitForMultipleObjects, WaitForSingleObject, INFINITE};
+        let ticks_100ns = -((dur.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64);
+        // SAFETY: `handle` is live for `&self` and `ticks_100ns` lives through the call.
+        let set = self.handle.filter(|h| unsafe { SetWaitableTimer(*h, &ticks_100ns, 0, None, None, false) }.is_ok());
+        // SAFETY: valid handles: this one's, and the caller's for as long as this takes.
+        unsafe {
+            match set {
+                Some(handle) => WaitForMultipleObjects(&[bell, handle], false, INFINITE),
+                None => WaitForSingleObject(bell, dur.as_millis() as u32 + 1),
+            };
+        }
+    }
 }
 
 #[cfg(windows)]

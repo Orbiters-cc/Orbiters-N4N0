@@ -8,6 +8,7 @@ use super::art::Drafts;
 use crate::controller::groups::{Done, Failure, Outcome, Page, Reply, Request, Sealed, Write};
 pub(super) use crate::pages::columns::TEXT_MAX;
 use crate::pages::columns::{self, Columns, Slot};
+use crate::pages::launcher::flying;
 use crate::pages::Cx;
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Ui};
 use orbiters_core::groups::{self as g, Action, Actor, ArtSlot, Authority, Catalogue, FileTag, GroupCard, InventoryFile, Member, Missing, Post, PostDraft, Role, RoleChange, RoleDraft, RoleEdit, Visibility};
@@ -17,6 +18,7 @@ use orbiters_i18n::{mark, tr};
 use orbiters_ui::anim;
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
+use orbiters_ui::shared::{self, Ground, Taking};
 use orbiters_ui::{paint, popup, widgets};
 use std::collections::{HashMap, HashSet};
 
@@ -1440,11 +1442,17 @@ fn members(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::v
         let whole_row = ui.interact(rect, key.with("person"), if named { Sense::click() } else { Sense::hover() });
         let over = anim::toggle(&ctx, key.with("person-hover"), named && (whole_row.hovered() || whole_row.has_focus()), anim::Spring::SNAPPY);
         let p = ui.painter().clone();
-        widgets::frame(&p, card, 14.0, theme::mix(theme::surface(), theme::fg(), 0.05 * over));
+        // Their window opens from the row (with the choice of roles open under it, the card is not all of it).
+        let mut taking = if named && card == rect { shared::source(&p, key, Some(flying::who(&m.user_id)), rect) } else { Taking::straight() };
+        let fill = theme::mix(theme::surface(), theme::fg(), 0.05 * over);
+        taking.ground(&p, Ground { rect: card, radius: 14.0, fill, round: false }, |p| widgets::frame(p, card, 14.0, fill));
         let face = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 18.0), vec2(36.0, 36.0));
         let pic = state.picture(&ctx, cx.ctl, scope, &m.icon_url);
         let name = m.display_name.clone().unwrap_or_else(|| tr("Someone VRChat does not name").to_string());
-        widgets::avatar(&p, face, pic.as_ref(), &name);
+        taking.part(flying::FACE, &p, |p| {
+            widgets::avatar(p, face, pic.as_ref(), &name);
+            face
+        });
         let label = if mine { orbiters_i18n::tr!("{name} (you)", name = name) } else { name.clone() };
         if named {
             widgets::note_control(&ctx, &label, rect, true);
@@ -1453,7 +1461,7 @@ fn members(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::v
             }
             whole_row.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
-        widgets::text_truncated(&p, pos2(face.right() + 12.0, rect.top() + 20.0), Align2::LEFT_CENTER, &Txt::new(&label, 14.5).weight(weight::MEDIUM), w * 0.5);
+        taking.text(flying::NAME, &p, pos2(face.right() + 12.0, rect.top() + 20.0), Align2::LEFT_CENTER, &Txt::new(&label, 14.5).weight(weight::MEDIUM), w * 0.5);
         // Their roles as chips (Everyone's left out: everyone has it).
         let mut x = face.right() + 12.0;
         for r in roles.iter().filter(|r| m.role_ids.contains(&r.id) && !r.default_role) {
@@ -1479,6 +1487,7 @@ fn members(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::v
                 }
             }
         }
+        taking.done(&p);
         if let (Some(chooser), Some(o)) = (chooser, state.open.as_ref()) {
             let under = Rect::from_min_max(pos2(card.left() + 12.0, rect.bottom()), card.right_bottom() - vec2(12.0, 0.0));
             chooser.show(ui, o, &m, &roles, under, busy, acts);

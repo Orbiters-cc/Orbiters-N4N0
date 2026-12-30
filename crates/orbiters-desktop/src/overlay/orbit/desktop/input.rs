@@ -2,7 +2,6 @@
 
 use super::window::{cursor, stack, PanelWindow, WHEEL};
 use super::super::detect::MenuKey;
-use super::super::zones;
 use egui::{pos2, vec2, Pos2, Vec2};
 use orbiters_core::locks::*;
 use std::time::Duration;
@@ -141,6 +140,12 @@ pub(in crate::overlay::orbit) fn pump() {
     }
 }
 
+/// Whether a key was pressed since the last look: it is down now, or Windows says it was in between (`since`), and it was up at that look. Held, Windows repeats it
+/// (and the mouse's listener notes it for as long as it is down): counted again, the Esc that opened VRChat's Quick Menu took ours away as they came.
+pub(super) fn pressed_now(was: bool, down: bool, since: bool) -> bool {
+    !was && (down || since)
+}
+
 /// Esc and R pressed since the last look, with the game in front.
 #[derive(Default)]
 pub(super) struct Keys {
@@ -159,7 +164,7 @@ impl Keys {
             let state = unsafe { GetAsyncKeyState(code) } as u16;
             let down = state & 0x8000 != 0;
             let packet_edge = super::super::desk_mouse::take_menu_edge(i);
-            if (down && !*was) || state & 1 != 0 || packet_edge {
+            if pressed_now(*was, down, state & 1 != 0 || packet_edge) {
                 any = any.or(Some(key));
             }
             *was = down;
@@ -500,15 +505,16 @@ pub mod pointer {
             self.at
         }
 
-        pub fn follow(&mut self, wanted: bool, origin: Pos2, client: Vec2, game: HWND, keep: bool) {
+        /// `wheel`: VRChat's wheel's centre and its unit in the window, over whose top it starts.
+        #[allow(clippy::too_many_arguments)]
+        pub fn follow(&mut self, wanted: bool, origin: Pos2, client: Vec2, wheel: (Pos2, f32), game: HWND, keep: bool) {
             if !wanted {
                 self.stop();
                 return;
             }
             let _ = keep;
             if self.thread.is_none() {
-                let (center, radius) = zones::wheel(client);
-                let start = self.at.unwrap_or(origin + center.to_vec2() + START * radius / 100.0);
+                let start = self.at.unwrap_or(origin + wheel.0.to_vec2() + START * wheel.1);
                 self.at = Some(start);
                 self.taken = (0, 0);
                 GAME.store(game.0 as isize as i64, Ordering::Relaxed);

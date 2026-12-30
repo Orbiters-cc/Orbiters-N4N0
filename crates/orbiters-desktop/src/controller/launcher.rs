@@ -351,6 +351,10 @@ pub(super) struct Runtime {
     pairing_vr: Option<(Arc<AtomicBool>, std::sync::mpsc::Sender<orbiters_core::mac_vr::PairCode>)>,
     /// When a newer release of the Mac's program is looked for again; none before the first time.
     newer_engine: Option<Instant>,
+    /// How often in a row it was not known or not got: asked ever later.
+    newer_engine_failed: u32,
+    /// A release was got in this run, and its parts for the headset not yet.
+    vr_parts_due: bool,
     /// When the address of the headset app's invitation is asked for again; none before the first time.
     invited: Option<Instant>,
     /// Starts under way, by profile (Home's Play and profile choice, Go there, an agent's): each claims its
@@ -515,6 +519,8 @@ impl Default for Runtime {
             looking_vr: false,
             pairing_vr: None,
             newer_engine: None,
+            newer_engine_failed: 0,
+            vr_parts_due: false,
             invited: None,
             starting: Vec::new(),
             claims_made: 0,

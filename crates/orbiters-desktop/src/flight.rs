@@ -824,12 +824,14 @@ mod tests {
         let dir = shared_test_dir();
         start_in("test", "osc".into(), dir.clone());
         set_in_vr(true);
-        osc(now(), false, "/usercamera/Secret label AliceQZ", [Some(1.0)].into_iter());
-        osc(now(), true, "/tracking/vrsystem/AliceQZ/pose", [Some(1.0), Some(2.0)].into_iter());
-        osc(now(), false, "/usercamera/Zoom", [Some(45.0)].into_iter());
         let waited = Instant::now();
         let all = || names(&dir).iter().filter_map(|n| std::fs::read_to_string(dir.join(n)).ok()).collect::<String>();
-        while !all().contains("/usercamera/Zoom") && waited.elapsed() < Duration::from_secs(10) {
+        // Said until it is written: the writer has the lowest priority, and on a busy computer it may still be turning the recorder off for the
+        // test before, which drops what is queued then.
+        while !(all().contains("/usercamera/Zoom") && all().matches("\"a\":\"other\"").count() >= 2) && waited.elapsed() < Duration::from_secs(20) {
+            osc(now(), false, "/usercamera/Secret label AliceQZ", [Some(1.0)].into_iter());
+            osc(now(), true, "/tracking/vrsystem/AliceQZ/pose", [Some(1.0), Some(2.0)].into_iter());
+            osc(now(), false, "/usercamera/Zoom", [Some(45.0)].into_iter());
             std::thread::sleep(Duration::from_millis(100));
         }
         let text = all();
@@ -955,10 +957,11 @@ mod tests {
         let dir = shared_test_dir();
         start_in("test", "switch".into(), dir.clone());
         set_in_vr(true);
-        osc(now(), false, "/usercamera/Zoom", [Some(31.5)].into_iter());
         let all = || names(&dir).iter().filter_map(|n| std::fs::read_to_string(dir.join(n)).ok()).collect::<String>();
         let waited = Instant::now();
-        while !all().contains("31.5") && waited.elapsed() < Duration::from_secs(10) {
+        // Said until it is written, as above.
+        while !all().contains("31.5") && waited.elapsed() < Duration::from_secs(20) {
+            osc(now(), false, "/usercamera/Zoom", [Some(31.5)].into_iter());
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(all().contains("31.5"), "on, it records");
@@ -990,10 +993,10 @@ mod tests {
         let _one = recorder_turn(true);
         let dir = shared_test_dir();
         start_in("test", "idle".into(), dir.clone());
-        event("taken", Some(0), None, None);
         let all = || names(&dir).iter().filter_map(|n| std::fs::read_to_string(dir.join(n)).ok()).collect::<String>();
         let waited = Instant::now();
-        while !all().contains("\"e\":\"taken\"") && waited.elapsed() < Duration::from_secs(10) {
+        while !all().contains("\"e\":\"taken\"") && waited.elapsed() < Duration::from_secs(20) {
+            event("taken", Some(0), None, None);
             std::thread::sleep(Duration::from_millis(50));
         }
         // Off: the file closes, what is still queued is dropped, and the writer waits for the next record. (It has the lowest priority: on a

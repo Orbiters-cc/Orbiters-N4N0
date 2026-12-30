@@ -141,6 +141,8 @@ pub struct OverlayTextures {
     upload: Option<(ID3D11Texture2D, u32, u32)>,
     /// The flushes to come, for textures others let go of.
     flushes: Vec<Instant>,
+    /// How many of ours were let go of and wait for one: Direct3D 11 destroys one at a flush.
+    owed: u32,
 }
 
 impl OverlayTextures {
@@ -151,7 +153,7 @@ impl OverlayTextures {
         // about 70 times a second for as long as it lives, and the readers' device lives for good once SteamVR handed it a
         // mirror. One device for both keeps the Quick Menu, and every moment after an eye was read, to one such thread.
         let (device, context) = crate::mirror::shared_device(adapter)?;
-        Ok(Self { device, context, slots: HashMap::new(), kept: Kept::default(), copied: false, upload: None, flushes: Vec::new() })
+        Ok(Self { device, context, slots: HashMap::new(), kept: Kept::default(), copied: false, upload: None, flushes: Vec::new(), owed: 0 })
     }
 
     fn texture(&self, width: u32, height: u32, shared: bool) -> Result<ID3D11Texture2D, String> {
@@ -177,7 +179,9 @@ impl OverlayTextures {
     fn slot(&mut self, handle: OverlayHandle, width: u32, height: u32) -> Result<(), PresentError> {
         if self.slots.get(&handle).is_none_or(|s| s.size != (width, height)) {
             let own = self.texture(width, height, false).map_err(PresentError::Refused)?;
-            let shown = self.slots.remove(&handle).and_then(|s| s.shown);
+            let before = self.slots.remove(&handle);
+            self.owed += u32::from(before.is_some());
+            let shown = before.and_then(|s| s.shown);
             self.slots.insert(handle, Slot { own, size: (width, height), stale: true, shown, coming: Vec::new(), refused: 0, again: None });
         }
         Ok(())
@@ -267,7 +271,13 @@ impl OverlayTextures {
         }
         let to_come = self.flushes.len();
         self.flushes.retain(|at| *at > now);
-        if self.kept.let_go(|| overlay.frame(), now) | (self.flushes.len() < to_come) {
+        let had = self.kept.len();
+        if self.kept.let_go(|| overlay.frame(), now) {
+            // (One more: the card may be at the last of them still.)
+            self.owed = self.owed.max(1) + (had - self.kept.len()) as u32;
+        }
+        if self.owed > 0 || self.flushes.len() < to_come {
+            self.owed = self.owed.saturating_sub(1);
             // SAFETY: a live context: what is let go of is destroyed at its next flush.
             unsafe { self.context.Flush() };
             crate::calls::count(crate::calls::Call::Flush);
@@ -495,15 +505,18 @@ impl OverlayTextures {
         self.flushes = AFTER_RELEASED.map(|after| now + after).to_vec();
     }
 
-    /// Clears D3D11 pipeline bindings, flushes queued work, and asks DXGI to trim driver-internal VRAM allocations.
-    pub fn trim(&mut self) {
+    /// Clears D3D11 pipeline bindings, flushes queued work, and asks DXGI to trim driver-internal VRAM allocations. `busy`: another device of this
+    /// process draws every frame. The driver is not asked then: it held everybody up for 9.7 s (the avatar worn, 2026-12-30).
+    pub fn trim(&mut self, busy: bool) {
         self.upload = None;
         // SAFETY: safe state clear, flush, and optional IDXGIDevice3::Trim on a valid D3D11 device.
         unsafe {
             self.context.ClearState();
             self.context.Flush();
-            if let Ok(dxgi) = self.device.cast::<IDXGIDevice3>() {
-                dxgi.Trim();
+            if !busy {
+                if let Ok(dxgi) = self.device.cast::<IDXGIDevice3>() {
+                    dxgi.Trim();
+                }
             }
         }
     }

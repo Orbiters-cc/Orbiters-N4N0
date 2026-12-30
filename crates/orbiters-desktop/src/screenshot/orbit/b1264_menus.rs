@@ -7,7 +7,6 @@ use crate::overlay::floating::space::{self, V3};
 use crate::overlay::orbit::vr::{self, Open};
 use crate::overlay::worn::lining_up;
 use egui::Pos2;
-use orbiters_core::settings::OrbitSettings;
 
 /// Pixels a unit.
 const K: f32 = 2.0;
@@ -44,10 +43,9 @@ impl Room {
     }
 }
 
-fn wheel(out: &Path, name: &str, facts: &Facts, ring: bool, hover: Option<Pick>) -> anyhow::Result<()> {
-    let settings = OrbitSettings { wheel_right: ring, ..OrbitSettings::default() };
+pub(super) fn wheel(out: &Path, name: &str, facts: &Facts, hover: Option<Pick>) -> anyhow::Result<()> {
     let mut parts: Vec<Placed> = Zone::around(Around::Wheel).iter().map(|z| vr::wheel_place(*z)).collect();
-    vr::own_places(Open::Wheel(1), &settings, &mut parts);
+    vr::own_places(Open::Wheel(1), &mut parts);
     parts.retain(|p| p.zone.group().is_none() && (!p.zone.only_while_needed() || panels::needed(p.zone, facts)));
     let mut room = Room::new(&parts);
     for p in &parts {
@@ -58,8 +56,34 @@ fn wheel(out: &Path, name: &str, facts: &Facts, ring: bool, hover: Option<Pick>)
 }
 
 fn quick_menu(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>) -> anyhow::Result<()> {
+    quick_menu_with(out, name, facts, hand, hover, None)
+}
+
+/// The size of a sheet's page here, in pixels.
+pub fn page_px() -> [u32; 2] {
+    let page = vr::sheet_place(Zone::Takeover).rect;
+    [(page.width() * K).round() as u32, (page.height() * K).round() as u32]
+}
+
+/// Our own Quick Menu as it opens: Home on its page (`home`: its picture, of [`page_px`]).
+pub fn on_home(out: &Path, name: &str, worn: Worn, hand: usize, home: &[u8]) -> anyhow::Result<()> {
+    let facts = Facts {
+        before: Some(Shown { worn, page: Page::First, lit: None, row: true, ways: true }),
+        recent: recent(),
+        n4n0: true,
+        vr_close: true,
+        can_states: true,
+        wing_on_the_left: hand == 1,
+        sheet: Some(panels::Sheet::Launcher),
+        sheet_title: "Home".into(),
+        ..Default::default()
+    };
+    quick_menu_with(out, name, &facts, hand, None, Some(home))
+}
+
+pub(super) fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>, home: Option<&[u8]>) -> anyhow::Result<()> {
     let mut parts = vr::quick_menu_places(hand);
-    vr::own_places(Open::QuickMenu(hand), &OrbitSettings::default(), &mut parts);
+    vr::own_places(Open::QuickMenu(hand), &mut parts);
     parts.retain(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts));
     let mut parts: Vec<Placed> = parts.into_iter().map(|p| vr::clear_of_sheet(p, true)).collect();
     let back = vr::clear_of_sheet(vr::sheet_place(Zone::SheetBack), true);
@@ -69,7 +93,15 @@ fn quick_menu(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<
         room.lay(p, facts, hover.filter(|_| p.zone == Zone::QmBefore));
     }
     let plane = vr::Plane { frame: crate::overlay::floating::space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]), unit: 1.0 };
-    let (_, pixels, px) = vr_sheet(facts, panels::Sheet::All, &plane);
+    let (_, mut pixels, px) = vr_sheet(facts, facts.sheet.unwrap_or(panels::Sheet::All), &plane);
+    if let Some(home) = home {
+        let top = ((vr::sheet_place(Zone::Takeover).rect.top() - vr::sheet_place(Zone::SheetBack).rect.top()) * K).round() as u32;
+        let (back_pixels, _) = sharp_picture(&back, facts, None, K);
+        // (Its corners are cut as every page's are.)
+        let (mut home, size) = (home.to_vec(), page_px());
+        panels::cut_page_corners(&mut home, size, [0, 0, size[0], size[1]]);
+        pixels = vr::compose_sheet(&back_pixels, px, &home, size, top);
+    }
     let (width, at) = (room.size[0], ((back.rect.min - room.from) * K).to_pos2().round());
     blit(&mut room.image, width, &pixels, px, at);
     room.save(out, name)
@@ -117,71 +149,88 @@ impl Eye {
     }
 }
 
-/// Lining up, on a stand-in's body: the marks as someone before them sees them, and what they see themselves: the mirror's place and the words.
+/// Lining up: what is said to the person over their mirror, all of it in place and with a tracker left out, and what came of it. (The tracked points
+/// are drawn with the avatar on the graphics card: `orbiters-character`'s tests have their pictures.)
 fn lining_up(out: &Path, tag: &str) -> anyhow::Result<()> {
-    use orbiters_character::glam::Vec3;
-    use orbiters_character::wear::{Pose, Role, Tracked};
-    let v = Vec3::new;
-    let part = |side: f32, up: f32, ahead: f32| v(side, up, ahead);
-    let bones = [(part(0.0, 1.0, 0.0), part(0.0, 1.42, 0.0), 0.24), (part(0.0, 1.42, 0.0), part(0.0, 1.62, 0.02), 0.13)];
-    let limbs = [-1.0f32, 1.0].map(|s| {
-        [(part(s * 0.1, 0.95, 0.0), part(s * 0.1, 0.5, 0.02), 0.14), (part(s * 0.1, 0.5, 0.02), part(s * 0.1, 0.08, 0.0), 0.1), (part(s * 0.1, 0.06, 0.0), part(s * 0.11, 0.04, 0.16), 0.08), (part(s * 0.17, 1.38, 0.0), part(s * 0.24, 1.1, 0.0), 0.09), (part(s * 0.24, 1.1, 0.0), part(s * 0.27, 0.84, 0.05), 0.07)]
-    });
-    let on = |id, role, at, part| Tracked { id, role, at: Pose::new(at, Default::default()), part };
-    let trackers = [
-        on(3, Some(Role::Waist), v(0.05, 1.08, 0.17), Some(part(0.0, 0.98, 0.0))),
-        on(4, Some(Role::FootL), v(-0.17, 0.15, 0.12), Some(part(-0.1, 0.08, 0.0))),
-        on(5, Some(Role::FootR), v(0.12, 0.13, 0.09), Some(part(0.1, 0.08, 0.0))),
-        on(6, Some(Role::KneeL), v(-0.16, 0.62, 0.1), Some(part(-0.1, 0.5, 0.02))),
-        on(7, Some(Role::ElbowR), v(0.36, 1.2, 0.04), Some(part(0.24, 1.1, 0.0))),
-        on(8, None, v(0.75, 0.78, 0.1), None),
+    use orbiters_character::wear::{Calibration, Known, Role, Tracked, Why};
+    let on = |id, role, why| Tracked { id, role, why, seen: why != Some(Why::Lost), at: Default::default(), part: None };
+    let some = [Role::Waist, Role::FootL, Role::FootR].into_iter().enumerate().map(|(i, r)| on(i as u32 + 3, Some(r), None));
+    let with = |known, left: Option<Why>| Calibration { known, trackers: some.clone().chain(left.map(|w| on(9, None, Some(w)))).collect(), ..Default::default() };
+    let says = [
+        ("", lining_up::calibrating(&with(Known::Calibrating, None))),
+        ("-left-out", lining_up::calibrating(&with(Known::Calibrating, Some(Why::Taken)))),
+        ("-done", lining_up::calibrated(&with(Known::Done, Some(Why::Lost)))),
+        ("-walk", lining_up::calibrated(&Calibration { wants_steps: true, ..with(Known::Done, None) })),
     ];
-    let figure = |eye: &Eye, turned: bool, at: V3| {
+    for (name, lines) in says {
+        let own = Eye { at: [0.0, 1.6, 0.0], ahead: [0.0, 0.0, -1.0], down: 0.0 };
         let mut ground = Canvas::new(SEEN[0], SEEN[1]);
-        let there = |p: Vec3| eye.pixel([at[0] + p.x, at[1] + p.y, at[2] + if turned { p.z } else { -p.z }]);
         ground.paint(0.0, |p| {
             p.rect_filled(egui::Rect::from_min_size(Pos2::ZERO, vec2(SEEN[0] as f32, SEEN[1] as f32)), 0.0, Color32::from_rgb(52, 62, 74));
-            if turned {
-                let glass = egui::Rect::from_two_pos(eye.pixel([-0.7, 0.15, -1.1]), eye.pixel([0.7, 1.85, -1.1]));
-                p.rect_filled(glass, 0.0, Color32::from_rgb(74, 86, 100));
-            }
-            for (a, b, wide) in bones.iter().chain(limbs.iter().flatten()) {
-                let size = wide * (eye.pixel(space::add(at, [0.0, 1.0, 0.0])) - eye.pixel(at)).length();
-                let ink = Color32::from_rgb(150, 160, 172);
-                p.line_segment([there(*a), there(*b)], egui::Stroke::new(size, ink));
-                for c in [a, b] { p.circle_filled(there(*c), size / 2.0, ink); }
-            }
-            p.circle_filled(there(v(0.0, 1.68, 0.03)), 0.12 * (eye.pixel(space::add(at, [0.0, 1.0, 0.0])) - eye.pixel(at)).length(), Color32::from_rgb(150, 160, 172));
+            p.rect_filled(egui::Rect::from_two_pos(own.pixel([-0.7, 0.15, -1.1]), own.pixel([0.7, 1.85, -1.1])), 0.0, Color32::from_rgb(74, 86, 100));
         });
-        ground.pixels().to_vec()
-    };
-    let before = Eye { at: [0.35, 1.25, -1.75], ahead: space::unit([-0.2, 0.0, 1.0]).unwrap_or([0.0, 0.0, 1.0]), down: 0.18 };
-    let mut image = figure(&before, false, [0.0; 3]);
-    for t in &trackers {
-        let laid = lining_up::lay(t, before.at);
-        for (at, long) in laid.line.into_iter().chain([(laid.tracker, 0.0)]) {
-            let px = lining_up::pixels(long);
-            let mut mark = Canvas::new(px[0], px[1]);
-            let pixels = mark.paint(0.0, |p| lining_up::paint_mark(p, px, laid.known)).to_vec();
-            before.lay(&mut image, &pixels, px, lining_up::corners(&at, long));
-        }
+        let mut image = ground.pixels().to_vec();
+        let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], own.at);
+        own.lay(&mut image, lining_up::words_canvas(&lines).pixels(), lining_up::WORDS_PX, lining_up::words_corners(&head));
+        let path = out.join(format!("b1264-lining-up{name}-{tag}.png"));
+        save_png(&path, &over_ground(&image, SEEN[0], SEEN[1]))?;
+        println!("{}", path.display());
     }
-    let path = out.join(format!("b1264-lining-up-marks-{tag}.png"));
-    save_png(&path, &over_ground(&image, SEEN[0], SEEN[1]))?;
-    println!("{}", path.display());
-    let own = Eye { at: [0.0, 1.6, 0.0], ahead: [0.0, 0.0, -1.0], down: 0.0 };
-    let mut image = figure(&own, true, [0.0, 0.0, -2.2]);
-    let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], own.at);
-    own.lay(&mut image, lining_up::words_canvas().pixels(), lining_up::WORDS_PX, lining_up::words_corners(&head));
-    let path = out.join(format!("b1264-lining-up-{tag}.png"));
-    save_png(&path, &over_ground(&image, SEEN[0], SEEN[1]))?;
-    println!("{}", path.display());
+    Ok(())
+}
+
+/// The play space being measured, as whoever shakes a tracker sees it: before the first shake, on the way and once it is known. The real trackers,
+/// which nobody in the headset sees, are drawn as grey spots under the marks: that is where those have to arrive.
+pub fn measured(out: &Path, tag: &str) -> anyhow::Result<()> {
+    use crate::overlay::space_live::{self, Live};
+    use orbiters_smooth::calibrate::{exp, Rigid};
+    let eye = Eye { at: [0.0, 1.6, 0.0], ahead: [0.0, 0.0, -1.0], down: 0.5 };
+    let at = |x: f64, y: f64, z: f64, turned: f64| Rigid { q: exp([0.0, turned, 0.0]), t: [x, y, z] };
+    let ours = [(0, at(0.0, 1.6, 0.0, 0.0)), (1, at(-0.32, 1.0, -0.6, 0.0)), (2, at(0.12, 1.12, -0.75, 0.0))];
+    let real = [(3, at(0.15, 1.16, -0.73, 0.4)), (4, at(-0.35, 0.1, -1.5, 0.2)), (5, at(0.2, 0.1, -1.6, -0.3)), (6, at(0.75, 0.5, -1.7, 0.9))];
+    // Where the second system's space belongs in the headset's; SteamVR has it nowhere near.
+    let belongs = at(0.35, 0.12, -0.3, 0.45);
+    let raw: Vec<_> = ours.iter().map(|(i, r)| (*i, space_live::matrix(r))).chain(real.iter().map(|(i, r)| (*i, space_live::matrix(&belongs.inverse().then(r))))).collect();
+    let about = belongs.inverse().then(&real[0].1).t;
+    for (step, part, done, held) in [("1-before", 0.0, 0.0, true), ("2-on-its-way", 0.55, 0.45, true), ("3-nearly", 0.92, 0.85, true), ("4-there", 1.0, 1.0, false)] {
+        let mut live = Live::new(Rigid::IDENTITY.toward_about(&belongs, about, part), Rigid::IDENTITY, 0.0);
+        (live.trackers, live.done, live.held) = (0b111_1000, done, held.then_some((2, 3)));
+        let laid = space_live::lay(&live, 1.0, &raw, &space_live::matrix(&Rigid::IDENTITY), &mut Vec::new());
+        let mut ground = Canvas::new(SEEN[0], SEEN[1]);
+        let mut image = ground
+            .paint(0.0, |p| {
+                p.rect_filled(egui::Rect::from_min_size(Pos2::ZERO, vec2(SEEN[0] as f32, SEEN[1] as f32)), 0.0, Color32::from_rgb(52, 62, 74));
+                let floor = egui::Stroke::new(2.0, Color32::from_rgb(70, 82, 96));
+                for k in -4..=4 {
+                    let x = k as f32 * 0.5;
+                    p.line_segment([eye.pixel([x, 0.0, -0.9]), eye.pixel([x, 0.0, -4.0])], floor);
+                }
+                for k in 2..=8 {
+                    let z = k as f32 * -0.5;
+                    p.line_segment([eye.pixel([-2.0, 0.0, z]), eye.pixel([2.0, 0.0, z])], floor);
+                }
+                for (_, r) in &real {
+                    p.circle_filled(eye.pixel(r.t.map(|v| v as f32)), 14.0, Color32::from_rgb(110, 120, 132));
+                }
+                for (_, r) in &ours[1..] {
+                    let [x, y, z] = r.t.map(|v| v as f32);
+                    p.line_segment([eye.pixel([x, y + 0.02, z - 0.03]), eye.pixel([x, y - 0.05, z + 0.07])], egui::Stroke::new(36.0, Color32::from_rgb(28, 32, 38)));
+                }
+            })
+            .to_vec();
+        for (pixels, px, corners) in space_live::pictures(&laid) {
+            eye.lay(&mut image, &pixels, px, corners);
+        }
+        let path = out.join(format!("b1291-calibration-{step}-{tag}.png"));
+        save_png(&path, &over_ground(&image, SEEN[0], SEEN[1]))?;
+        println!("{}", path.display());
+    }
     Ok(())
 }
 
 pub fn shots(out: &Path) -> anyhow::Result<()> {
     let facts = |worn: Worn, page: Page, lit: Option<Pick>| Facts {
-        before: Some(Shown { worn, page, lit }),
+        before: Some(Shown { worn, page, lit, row: true, ways: true }),
         recent: recent(),
         n4n0: true,
         vr_close: true,
@@ -189,18 +238,18 @@ pub fn shots(out: &Path) -> anyhow::Result<()> {
         music: Some(("Morning Tide".into(), true)),
         ..Default::default()
     };
-    let plain = Worn::default();
+    let plain = Worn { avatar: true, ..Default::default() };
     let trackers = Worn { trackers: true, ..plain };
     let mirror = Worn { mirror: true, ..trackers };
     for language in [orbiters_i18n::Language::En, orbiters_i18n::Language::De] {
         orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
             let tag = language.tag();
             lining_up(out, tag)?;
-            wheel(out, &format!("b1264-wheel-{tag}"), &facts(trackers, Page::First, None), true, None)?;
-            wheel(out, &format!("b1264-wheel-mirror-{tag}"), &facts(trackers, Page::First, Some(Pick::Mirror)), true, None)?;
-            wheel(out, &format!("b1264-wheel-mirror-on-{tag}"), &facts(mirror, Page::First, None), true, None)?;
-            wheel(out, &format!("b1264-wheel-options-{tag}"), &facts(mirror, Page::Options, Some(Pick::Calibrate)), true, None)?;
-            wheel(out, &format!("b1264-wheel-no-trackers-{tag}"), &facts(plain, Page::First, Some(Pick::Options)), false, None)?;
+            wheel(out, &format!("b1264-wheel-{tag}"), &facts(trackers, Page::First, None), None)?;
+            wheel(out, &format!("b1264-wheel-mirror-{tag}"), &facts(trackers, Page::First, Some(Pick::Mirror)), None)?;
+            wheel(out, &format!("b1264-wheel-mirror-on-{tag}"), &facts(mirror, Page::First, None), None)?;
+            wheel(out, &format!("b1264-wheel-options-{tag}"), &facts(mirror, Page::Options, Some(Pick::Calibrate)), None)?;
+            wheel(out, &format!("b1264-wheel-no-trackers-{tag}"), &facts(plain, Page::First, Some(Pick::Options)), None)?;
             for (hand, name) in [(0, "left"), (1, "right")] {
                 let all = |worn| Facts { wing_on_the_left: hand == 1, sheet: Some(panels::Sheet::All), sheet_title: "All tools".into(), ..facts(worn, Page::First, None) };
                 quick_menu(out, &format!("b1264-quick-menu-{name}-{tag}"), &all(trackers), hand, None)?;

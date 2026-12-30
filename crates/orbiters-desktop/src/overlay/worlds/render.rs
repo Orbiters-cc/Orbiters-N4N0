@@ -39,13 +39,24 @@ pub const BACKENDS: wgpu::Backends = if cfg!(windows) {
 
 /// The 3D pictures' instance ([`BACKENDS`], [`picture_flags`]).
 pub fn instance() -> wgpu::Instance {
-    wgpu::Instance::new(wgpu::InstanceDescriptor { backends: BACKENDS, flags: picture_flags(), ..wgpu::InstanceDescriptor::new_without_display_handle() })
+    let backend_options = orbiters_ui::offscreen::backend_options();
+    wgpu::Instance::new(wgpu::InstanceDescriptor { backends: BACKENDS, flags: picture_flags(), backend_options, ..wgpu::InstanceDescriptor::new_without_display_handle() })
 }
 
 /// [`device`], with GPU timestamps when `timed` and the adapter has them (batch 1229 M: the bench, and Settings' "3D picture timings"). Not
 /// timed, the device is asked for exactly what [`device`] asks: no feature, so no query can exist on it.
 pub fn device_with(luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-    device_of(&instance(), luid, timed)
+    let instance = instance();
+    // Listing an adapter makes a device on it, and letting go of the integrated GPU's took up to 2.8 s (2026-12-30): the headset's alone is listed.
+    #[cfg(windows)]
+    static LISTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(windows)]
+    let _one = orbiters_core::locks::Locked::locked(&LISTS);
+    #[cfg(windows)]
+    if let Some(luid) = luid {
+        wgpu::hal::dx12::expose_only_once(move |d| d.luid == luid);
+    }
+    device_of(&instance, luid, timed)
 }
 
 /// [`device_with`], of an instance of the caller's: what is drawn straight to a screen needs its surface and its device of one.
@@ -97,7 +108,17 @@ pub fn set_gpu_class(class: GpuClass) -> anyhow::Result<()> {
         let status = set(GetCurrentProcess(), class as i32);
         anyhow::ensure!(status == 0, "D3DKMTSetProcessSchedulingPriorityClass({class:?}): NTSTATUS {status:#x}"); // i18n: not shown (the log)
     }
+    BEHIND.store((class as i32) < GpuClass::Normal as i32, std::sync::atomic::Ordering::Relaxed);
     Ok(())
+}
+
+#[cfg(windows)]
+static BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// All this process has the card do comes after what others do now ([`set_gpu_class`]).
+#[cfg(windows)]
+pub fn behind() -> bool {
+    BEHIND.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(not(windows))]

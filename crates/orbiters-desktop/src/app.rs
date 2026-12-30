@@ -139,6 +139,8 @@ pub struct App {
     last_settings_arc: Option<Arc<orbiters_core::settings::Settings>>,
     /// Cached `(window_shown && !minimized, vrchat_busy)` last sent to `studio_player::conditions`.
     last_studio_cond: Option<(bool, bool)>,
+    /// The window had the person's attention at the last look.
+    was_focused: bool,
     /// Cached title-bar subtitle `(kind, raw, "·  raw")` to avoid per-frame `String` allocations.
     cached_subtitle: (u8, String, String),
     /// Cached sidebar version string `(development, lang, raw_version, formatted)` to avoid per-frame `format!`.
@@ -168,6 +170,7 @@ impl App {
             crate::gpu::report_errors(&rs.device);
             orbiters_ui::install_wgpu(&rs.device, rs.target_format, 1, &mut rs.renderer.write().callback_resources);
         }
+        crate::gpu::say_what_was_compiled();
         orbiters_core::start_trace::stage("pipelines");
         ctl.attach(&cc.egui_ctx);
         pages::wake_when_work_ends(&cc.egui_ctx);
@@ -293,6 +296,7 @@ impl App {
             live_meter: crate::perf::live::LiveMeter::new(std::time::Instant::now()),
             last_settings_arc: None,
             last_studio_cond: None,
+            was_focused: true,
             cached_subtitle: (0, String::new(), String::new()),
             cached_version: None,
             cached_osc: None,
@@ -334,6 +338,10 @@ impl App {
             self.page = page;
             self.page_since = now;
             self.visit += 1;
+            // Where the VRChat sign-in, what N4N0 does from the account and the add-on show: what Orbiters said no to is asked again.
+            if matches!(page, Page::Home | Page::Social | Page::Settings) {
+                self.ctl.features_page_opened();
+            }
         }
     }
 
@@ -855,7 +863,8 @@ impl App {
             self.projects.stop_looking_for_worn();
         }
         {
-            self.sidebar(ui, &snap, Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height())));
+            let side = Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height()));
+            self.sidebar(ui, &snap, side);
             // From the top of the window: the content scrolls on under the title bar (see `pages::under_top`).
             let page_rect = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
             self.page(ui, &snap, page_rect);
@@ -1510,6 +1519,12 @@ impl App {
         let bottom = settings_rect.top() + 32.0;
         let nav_bottom = nav_top + items.len() as f32 * 48.0;
         let fits = |row: egui::Pos2| row.y > nav_bottom + 8.0;
+        // New Year's fireworks keep away from behind its words. Not from the free strip between the pages and the statuses: the year burns there.
+        let first = [176.0, 132.0, 88.0, 44.0].map(|up| bottom - 34.0 - up).into_iter().find(|y| fits(pos2(inner.left(), *y))).unwrap_or(settings_rect.top());
+        let quiet = [Rect::from_min_max(rect.min, pos2(rect.right(), nav_bottom - 12.0)), Rect::from_min_max(pos2(rect.left(), first + 4.0), rect.max)];
+        for (which, at) in [orbiters_ui::background::Words::SideMenu, orbiters_ui::background::Words::SideFoot].into_iter().zip(quiet) {
+            orbiters_ui::background::words_at(&ctx, which, at);
+        }
         let osc = &snap.osc;
         // OSC off by the camera tools' rule (batch 1227 round 7): never "OSC ready" then. The row says the state, its tip the how-to; the
         // menus over VRChat carry the line itself.
@@ -2356,6 +2371,11 @@ impl eframe::App for App {
             }
         }
         self.ctl.set_background(!focused && (game_in_front || snap.vrchat.runs_here()));
+        let was_focused = std::mem::replace(&mut self.was_focused, focused);
+        if focused && !was_focused {
+            // Back from another window, the browser say, where a VRChat link is proven.
+            self.ctl.vrchat_link(crate::parts::vrchat_link::Ask::Look);
+        }
         if let Some(gate) = self.ctl.window_gate() {
             gate.set_shows_resources(self.page == Page::Settings && self.settings.shows_resources());
         }
@@ -2909,6 +2929,28 @@ mod tests {
         assert!(entering.opacity < 0.5, "a page entered later still comes in: {entering:?}");
     }
 
+    /// New Year's fireworks keep away from behind the side menu's words, and not from the free strip between its pages and its statuses: the year
+    /// and the mark burn there (`new-year-evening.wgsl`), and with all of the menu quiet they were never seen.
+    #[test]
+    fn fireworks_keep_away_from_the_side_menus_words_and_the_year_still_shows() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut app = App::offline(Arc::new(crate::screenshot::Still));
+        app.open_at_rest();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(0.0), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| app.draw(ui));
+        output.textures_delta.clear();
+        let said: Vec<(String, egui::Pos2)> = output.shapes.iter().filter_map(|s| match &s.shape { egui::epaint::Shape::Text(t) if t.pos.x < SIDEBAR_W => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())), _ => None }).collect();
+        let quiet: Vec<Rect> = orbiters_ui::background::words_now(&ctx).into_iter().flatten().collect();
+        // Its middle is 318 points over the window's lower edge, and it is some 90 high.
+        let year = Rect::from_center_size(pos2(132.0, 820.0 - 318.0), vec2(236.0, 90.0));
+        assert!(!quiet.iter().any(|q| q.intersects(year)), "{quiet:?} over {year:?}");
+        for words in ["Home", "Automation", "Settings"] {
+            let at = said.iter().find(|(text, _)| text == words).expect(words).1;
+            assert!(quiet.iter().any(|q| q.contains(at)), "{words} at {at:?}: {quiet:?}");
+        }
+    }
+
     /// Batch 1261: the mark's opening plays once for a window, from when its first frames are over: the window waits for none of it. It does
     /// not play again on another page, nor as the window comes back from the taskbar; at rest it asks for no frame.
     #[test]
@@ -3359,6 +3401,20 @@ mod tests {
             image.pixels.iter().any(|p| p.r() != 0 || p.g() != 0 || p.b() != 0),
             "restored frame renders non-empty pixels cleanly"
         );
+    }
+
+    /// Batch 1297: a visit to Home, Social or Settings asks again for what Orbiters said no to; staying on one, or a visit to
+    /// another page, does not.
+    #[test]
+    fn opening_a_page_of_the_accounts_features_has_them_asked_again() {
+        let recorder = Arc::new(pages::capture::tests::Recorder::default());
+        let opened = || recorder.features_opened.load(std::sync::atomic::Ordering::Relaxed);
+        let mut app = App::offline(recorder.clone());
+        use Page::*;
+        for (page, times) in [(Home, 1), (Home, 1), (Projects, 1), (Social, 2), (Settings, 3), (Settings, 3), (History, 3), (Home, 4)] {
+            app.set_page(page, 1.0);
+            assert_eq!(opened(), times, "{page:?}");
+        }
     }
 
     /// Batch 1220 item 1: clicking the sidebar Update pill transitions immediately on the click frame to "Updating…"

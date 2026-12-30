@@ -123,7 +123,7 @@ impl Service {
                 return;
             }
             // Drawing is what failed, or nothing says otherwise: the next one draws on the computer's other graphics card, if it has one.
-            let other = matches!(why, None | Some(Why::Start | Why::NotShown)) && !self.was_closing(why);
+            let other = matches!(why, None | Some(Why::Start | Why::NoSurface | Why::NotShown)) && !self.was_closing(why);
             if why.is_none() {
                 log_info!("the window asked for had ended before it was up: another one opens"); // i18n: not shown (the log)
             }

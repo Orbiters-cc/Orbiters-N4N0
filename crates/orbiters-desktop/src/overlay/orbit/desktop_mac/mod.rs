@@ -989,15 +989,22 @@ impl Desk {
             self.camera.reset();
         }
         self.camera.follow_size(size);
+        // Nothing of ours round VRChat's menus, and nothing that depends on them: its keys and its window are not read for them.
+        let follows_menus = crate::panels_wanted::follows_menus(&snap.settings, camera_wanted, camera_word(&snap));
+        if !follows_menus && self.watcher.seen() != Seen::Resting {
+            self.watcher.reset();
+        }
         // VRChat's keys: the game's alone, so not those pressed while the keyboard is ours.
         if !holding {
             if let Some(key) = keys.menu {
-                self.new_look(Some(key), now);
-                self.watcher.pressed(key, now);
+                if follows_menus {
+                    self.new_look(Some(key), now);
+                    self.watcher.pressed(key, now);
+                }
                 if key == MenuKey::Esc {
                     self.camera.esc(now);
                 }
-            } else if (keys.unknown || self.look_due || freed && front) && self.watcher.seen() == Seen::Resting {
+            } else if follows_menus && (keys.unknown || self.look_due || freed && front) && self.watcher.seen() == Seen::Resting {
                 // (the mouse let go: a menu of VRChat's opened, whatever opened it)
                 self.new_look(None, now);
                 self.watcher.pressed(MenuKey::Esc, now);

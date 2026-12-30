@@ -714,7 +714,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
             let k = anim::spring_from(&ctx, Id::unique(("requests-badge", pending)), [0.6], [1.0], Spring::BOUNCY)[0];
             let mut bp = ru.painter().clone();
             bp.multiply_opacity(k.clamp(0.0, 1.0));
-            widgets::count_badge(&bp, pos2(request_button.right() - 6.0, request_button.top() + 4.0), pending);
+            orbiters_ui::shared::along(&bp, resp.id, |p| {
+                widgets::count_badge(p, pos2(request_button.right() - 6.0, request_button.top() + 4.0), pending);
+            });
         }
         if sharing::pressed(resp) && !requests_open {
             state.requests.open = true;

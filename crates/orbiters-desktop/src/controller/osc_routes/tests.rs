@@ -267,6 +267,15 @@ fn a_circle_through_another_program_stops_and_is_said() {
     let k = kit("circle");
     let echo = program();
     let listens = unheld();
+    let id = k.save(made(port(listens), "", to(echo.port), ""));
+    // unheld() only probed the port. If somebody took it meanwhile, the app's watcher would look again.
+    // Wait for the listener before sending the one datagram that starts the circle.
+    assert!(within(10_000, || {
+        if !k.state(id).runs() {
+            k.ctl.osc_routes_look();
+        }
+        k.state(id).runs()
+    }), "route did not start: {:?}", k.state(id));
     let count = Arc::new(AtomicU64::new(0));
     let (n, socket) = (count.clone(), echo.socket.try_clone().unwrap());
     let ends = Arc::new(AtomicBool::new(false));
@@ -281,16 +290,16 @@ fn a_circle_through_another_program_stops_and_is_said() {
             }
         }
     });
-    let id = k.save(made(port(listens), "", to(echo.port), ""));
     let began = Instant::now();
     program().says(listens, "/knob", 0.5);
-    // Under three seconds. But an echo that comes back more than a tenth of a second late, on a busy PC, is taken for a message with a cause
-    // of its own, and by the rule the next try is ten seconds later, then twenty.
-    let stopped = within(60_000, || k.state(id) == State::Off);
+    // The warning is sent after the stopped route is published.
+    let stopped = within(60_000, || {
+        k.state(id) == State::Off && k.ctl.take_notices().iter().any(|n| matches!(n, crate::controller::Notice::Toast { kind: NoticeKind::Warning, .. }))
+    });
     let took = began.elapsed();
     ends.store(true, Ordering::Relaxed);
     echoes.join().unwrap();
-    assert!(stopped, "still in a circle after {took:?}");
+    assert!(stopped, "no stop and warning after {took:?}, {} echoes, {:?}", count.load(Ordering::Relaxed), k.state(id));
     let route = k.ctl.view().osc_routes.routes[0].route.clone();
     assert!(!route.on && route.circled);
     let sent = count.load(Ordering::Relaxed);
@@ -299,6 +308,75 @@ fn a_circle_through_another_program_stops_and_is_said() {
     // Turned on again it is no longer said.
     k.ctl.osc_routes_command(Command::On { id, on: true });
     assert!(!k.ctl.view().osc_routes.routes[0].route.circled);
+    // Again, and this time the person keeps it on: remembered, and never turned off by itself any more.
+    k.ctl.osc_routes_circled(&[id]);
+    assert!(k.ctl.view().osc_routes.routes[0].route.circled);
+    k.ctl.osc_routes_command(Command::KeepOn(id));
+    k.ctl.osc_routes_circled(&[id]);
+    let route = k.ctl.view().osc_routes.routes[0].route.clone();
+    assert!(route.on && !route.circled && route.stays_on, "{route:?}");
+    // Its port was let go on the way: a test beside this one may have it for a moment, and the look every three seconds takes it back.
+    let runs = within(10_000, || {
+        k.ctl.osc_routes_look();
+        k.state(id).runs()
+    });
+    assert!(runs, "{:?}", k.state(id));
+    let again = app(&k.dir);
+    again.osc_routes.rt.locked().load();
+    assert_eq!(again.osc_routes.rt.locked().ours(), [route]);
+}
+
+/// How long this process has worked so far, ms.
+#[cfg(windows)]
+fn worked() -> f64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut made, mut ended, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: the pseudo handle of this process, and four FILETIMEs of this frame.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut ended, &mut kernel, &mut user) }.unwrap();
+    let ms = |t: FILETIME| ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) as f64 / 10_000.0;
+    ms(kernel) + ms(user)
+}
+
+/// What a route kept on costs in the tightest circle there is, a program of this computer that answers at once: the paces alone (its value
+/// changes on the way, so that nothing is a repeat), and what repeats slowed. The other program's half is in the figures too.
+#[test]
+#[cfg(windows)]
+#[ignore = "a measure of ten seconds: --ignored --nocapture, alone"]
+fn what_a_route_kept_on_costs_in_a_circle() {
+    use orbiters_n4n0_core::routes::Scale;
+    for (what, addresses, scale) in [
+        ("one address, the paces alone", 1, Some(Scale { from: [0.0, 1.0], to: [1.0, 0.0] })),
+        ("one address, repeats slowed", 1, None),
+        ("a hundred, the paces alone", 100, Some(Scale { from: [0.0, 1.0], to: [1.0, 0.0] })),
+        ("a hundred, repeats slowed", 100, None),
+    ] {
+        let k = kit("cost");
+        let echo = program();
+        let listens = unheld();
+        let route = Route { stays_on: true, change: Change { scale, ..Change::default() }, ..made(port(listens), "", to(echo.port), "") };
+        let id = k.save(route);
+        for n in 0..addresses {
+            program().says(listens, &format!("/knob/{n}"), 0.25);
+        }
+        let mut buf = [0u8; 2_048];
+        let (mut sent, mut began, mut cpu) = (0, Instant::now(), worked());
+        let from = Instant::now();
+        let mut settled = false;
+        while from.elapsed() < Duration::from_millis(3_500) {
+            // (The bursts are over after a second.)
+            if !settled && from.elapsed() > Duration::from_secs(1) {
+                (settled, sent, began, cpu) = (true, 0, Instant::now(), worked());
+            }
+            if let Ok(len) = orbiters_core::osc::hear(&echo.socket, &mut buf) {
+                sent += 1;
+                let _ = echo.socket.send_to(&buf[..len], (Ipv4Addr::LOCALHOST, listens));
+            }
+        }
+        let (took, used) = (began.elapsed().as_secs_f64(), worked() - cpu);
+        println!("{what}: {:.0} messages a second, {:.1} % of a core", f64::from(sent) / took, used / took / 10.0);
+        assert!(k.state(id).runs());
+    }
 }
 
 /// Two routes that would send to each other: the second does not run, whatever is pressed.

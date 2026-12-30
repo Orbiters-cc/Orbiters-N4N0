@@ -183,14 +183,32 @@ pub struct View {
     pub line: String,
     /// The one press this state is for.
     pub main: Option<(Ask, &'static str, &'static str)>,
-    /// The other way to do the same.
-    pub second: Option<(Ask, &'static str, &'static str)>,
+    /// The two ways of calibrating are offered, side by side ([`ways`]).
+    pub ways: bool,
     pub other: Option<(Ask, &'static str, &'static str)>,
     /// Space Calibrator's own switch, where there is one.
     pub tool: Option<(Ask, &'static str, &'static str)>,
     pub art: Art,
     /// Shows "Keep them lined up".
     pub follow: bool,
+}
+
+/// One of the two ways of calibrating the trackers' space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    pub ask: Ask,
+    pub icon: &'static str,
+    pub name: &'static str,
+    pub line: &'static str,
+    pub art: Art,
+}
+
+/// The two ways, wherever one is chosen, in this order. (Fitting the avatar to its trackers is neither: it moves nothing of the trackers' space.)
+pub fn ways() -> [Way; 2] {
+    [
+        Way { ask: Ask::Calibrate, icon: icons::CROSSHAIR, name: tr("8 movements"), line: tr("Hold a controller and a tracker together and draw slow figure eights."), art: Art::Moving { done: 0.0, warn: false } },
+        Way { ask: Ask::Shake, icon: icons::HAND_WAVING, name: tr("Shake a tracker"), line: tr("The easier way: shake it in the same hand as a controller."), art: Art::Shaking { done: 0.0, warn: false, held: true } },
+    ]
 }
 
 const UNDO: (Ask, &str, &str) = (Ask::Undo, icons::ARROW_COUNTER_CLOCKWISE, orbiters_i18n::mark("Undo"));
@@ -211,12 +229,8 @@ impl SpaceStatus {
     /// The calibration's words now; `None` where it is not offered.
     pub fn view(&self) -> Option<View> {
         let undo = self.undo.then(|| (UNDO.0, UNDO.1, tr(UNDO.2)));
-        let start = |label| Some((Ask::Calibrate, icons::CROSSHAIR, label));
-        // Lined up, or on the way to it by following: calibrating is there without taking anything off first.
-        let again = if self.undo { Some((Ask::Calibrate, icons::ARROW_CLOCKWISE, tr("Calibrate again"))) } else { start(tr("Start calibrating")) };
         let cancel = Some((Ask::Cancel, icons::X, tr("Cancel")));
-        let shake = Some((Ask::Shake, icons::HAND_WAVING, tr("Shake each tracker instead")));
-        let plain = |title, line: &str, art| View { title, line: line.to_string(), main: None, second: None, other: None, tool: None, art, follow: false };
+        let plain = |title, line: &str, art| View { title, line: line.to_string(), main: None, ways: false, other: None, tool: None, art, follow: false };
         let disable = Some((Ask::DisableOther, icons::POWER, tr("Disable Space Calibrator")));
         let view = match &self.calibration {
             Calibration::Absent => return None,
@@ -224,8 +238,7 @@ impl SpaceStatus {
             Calibration::OneSystem => plain(tr("Nothing to line up"), tr("Your headset, controllers and trackers already share the same space."), Art::Lined),
             Calibration::NoTracker => plain(tr("Turn on a tracker"), tr("You can line it up with your headset as soon as SteamVR sees it."), Art::Missing),
             Calibration::OtherCalibrator => View {
-                main: start(tr("Start calibrating")),
-                second: shake,
+                ways: true,
                 tool: disable,
                 ..plain(
                     tr("Space Calibrator is running"),
@@ -240,7 +253,7 @@ impl SpaceStatus {
             Calibration::Settling => View { other: cancel.map(|(_, icon, label)| (Ask::Undo, icon, label)), ..plain(tr("Stand still for a moment"), tr("Setting Space Calibrator's correction aside…"), Art::Moving { done: 0.95, warn: false }) },
             Calibration::Trying { within_mm, changing } => View {
                 main: disable,
-                second: shake,
+                ways: true,
                 other: undo,
                 ..plain(
                     tr("Trying N4N0's calibration"),
@@ -254,13 +267,12 @@ impl SpaceStatus {
             },
             Calibration::Restart => plain(tr("Restart SteamVR once"), tr("Lining your trackers up starts with SteamVR. If you see this again, turn Orbiters on in SteamVR's add-ons."), Art::Resting),
             Calibration::Ready => View {
-                main: start(tr("Start calibrating")),
-                second: shake,
+                ways: true,
                 other: undo,
                 follow: true,
-                ..plain(tr("Line your trackers up"), tr("Hold a controller and a tracker together in one hand, then draw slow figure eights in the air."), Art::Resting)
+                ..plain(tr("Calibrate your trackers' space"), tr("For trackers that show up beside where they really are. Both ways come to the same."), Art::Resting)
             },
-            Calibration::Looking => View { other: cancel, ..plain(tr("Hold them together and move"), tr("Finding the controller and tracker in your hand…"), Art::Moving { done: 0.0, warn: false }) },
+            Calibration::Looking => View { other: cancel, ..plain(tr("Draw slow figure eights"), tr("Hold a controller and a tracker tightly together in one hand. N4N0 is finding them…"), Art::Moving { done: 0.0, warn: false }) },
             Calibration::Measuring { done, within_mm, advice } => {
                 let title = match advice {
                     Advice::GoOn => tr("Keep drawing figure eights"),
@@ -273,16 +285,15 @@ impl SpaceStatus {
                     Some(mm) => orbiters_i18n::tr!("{percent} % done, within {mm} mm so far", percent = percent, mm = mm),
                     None => orbiters_i18n::tr!("{percent} % done", percent = percent),
                 };
-                View { title, line, main: None, second: None, other: cancel, tool: None, art: Art::Moving { done: *done, warn: *advice != Advice::GoOn }, follow: false }
+                View { title, line, main: None, ways: false, other: cancel, tool: None, art: Art::Moving { done: *done, warn: *advice != Advice::GoOn }, follow: false }
             }
             Calibration::Shaking(shaking) => shaking.view(),
             Calibration::Failed => View {
-                main: start(tr("Try again")),
-                second: shake,
+                ways: true,
                 other: undo.or(cancel.filter(|_| self.other.on())),
-                ..plain(tr("That didn't line up"), tr("The controller and the tracker moved apart. Hold them firmly together and try again."), Art::Resting)
+                ..plain(tr("That didn't line up"), tr("It took too long, or the controller and the tracker moved apart. Hold them firmly together and try again."), Art::Resting)
             },
-            Calibration::Lined { within_mm } => View { main: again, second: shake, other: undo, follow: true, ..plain(tr("Lined up"), &within(*within_mm), Art::Lined) },
+            Calibration::Lined { within_mm } => View { ways: true, other: undo, follow: true, ..plain(tr("Lined up"), &within(*within_mm), Art::Lined) },
             Calibration::Following(follow) => {
                 let (title, line, art) = match follow {
                     Follow::Looking => (tr("Look around slowly"), tr("Finding the tracker fixed to your headset…").to_string(), Art::Headset { busy: true }),
@@ -290,11 +301,11 @@ impl SpaceStatus {
                     Follow::Steady { within_mm } => (tr("Kept lined up"), within(*within_mm), Art::Headset { busy: false }),
                     Follow::Slipped => (tr("The tracker on your headset moved"), tr("Look around slowly: N4N0 is measuring it again.").to_string(), Art::Headset { busy: true }),
                 };
-                View { main: again, second: shake, other: undo, follow: true, ..plain(title, &line, art) }
+                View { ways: true, other: undo, follow: true, ..plain(title, &line, art) }
             }
         };
         let mut view = view;
-        if view.main.is_some() && view.tool.is_none() {
+        if view.ways && view.tool.is_none() {
             view.tool = match self.other {
                 Other::Off => Some((Ask::EnableOther, icons::POWER, tr("Turn Space Calibrator on again"))),
                 Other::Waits => {
@@ -310,6 +321,11 @@ impl SpaceStatus {
     /// A tracker can be shaken now.
     pub fn can_shake(&self) -> bool {
         matches!(self.calibration, Calibration::Ready | Calibration::Failed | Calibration::Lined { .. } | Calibration::Following(_) | Calibration::OtherCalibrator | Calibration::Trying { .. })
+    }
+
+    /// There is a space to calibrate, now or as it is being done.
+    pub fn calibrates(&self) -> bool {
+        self.can_shake() || self.busy()
     }
 
     /// Something is being measured: the picture moves.
@@ -363,6 +379,11 @@ pub fn mend_words() -> (&'static str, &'static str) {
 /// What the double press cannot tell by itself: one hold keeps an object and never drags, two quick presses on it do.
 pub fn grip_words() -> &'static str {
     tr("Let go of what you're holding first: grip also grabs in VRChat.")
+}
+
+/// Walking and turning in SteamVR before VRChat has an instance ([`crate::overlay`]'s `home_walk`).
+pub fn walk_words() -> (&'static str, &'static str) {
+    (tr("Walk and turn outside VRChat"), tr("The sticks you walk and turn with in VRChat do the same in SteamVR, until you're in a world."))
 }
 
 pub fn drag_words() -> (&'static str, &'static str) {
@@ -603,7 +624,7 @@ mod tests {
         assert!(SpaceStatus::default().view().is_none());
         for running in [Calibration::Looking, Calibration::Measuring { done: 0.4, within_mm: Some(6), advice: Advice::Slower }] {
             let view = at(running).view().unwrap();
-            assert_eq!((view.main.map(|m| m.0), view.other.map(|o| o.0)), (None, Some(Ask::Cancel)));
+            assert_eq!((view.main.map(|m| m.0), view.ways, view.other.map(|o| o.0)), (None, false, Some(Ask::Cancel)));
         }
         // Whatever holds an offset can take it off at once.
         for held in [Calibration::Ready, Calibration::Failed, Calibration::Lined { within_mm: 3 }, Calibration::Following(Follow::Slipped), Calibration::Following(Follow::NoneFixed), Calibration::Following(Follow::Steady { within_mm: 3 })] {
@@ -612,17 +633,49 @@ mod tests {
             // The tick is for what is done.
             assert_eq!(view.art == Art::BareHeadset, view.title == tr("Fix a tracker to your headset"));
             // And can be measured again as it is, without taking it off first.
-            assert_eq!(view.main.map(|m| m.0), Some(Ask::Calibrate));
+            assert!(view.ways);
+        }
+    }
+
+    /// The owner: "two clear ways of calibrating the trackers playspace". Wherever one can be started both can, and they are told apart by name, words
+    /// and picture; nothing is offered while one of them runs.
+    #[test]
+    fn both_ways_are_offered_together_or_neither_is() {
+        let [eight, shake] = ways();
+        assert_eq!((eight.ask, shake.ask), (Ask::Calibrate, Ask::Shake));
+        assert!(eight.name != shake.name && eight.line != shake.line && eight.art != shake.art && eight.icon != shake.icon);
+        for (calibration, offered) in [
+            (Calibration::Ready, true),
+            (Calibration::Failed, true),
+            (Calibration::Lined { within_mm: 3 }, true),
+            (Calibration::OtherCalibrator, true),
+            (Calibration::Trying { within_mm: 3, changing: false }, true),
+            (Calibration::Following(Follow::Slipped), true),
+            (Calibration::Looking, false),
+            (Calibration::Settling, false),
+            (Calibration::Measuring { done: 0.1, within_mm: None, advice: Advice::GoOn }, false),
+            (Calibration::Shaking(shaking::Shaking::default()), false),
+            (Calibration::OneSystem, false),
+            (Calibration::NoTracker, false),
+            (Calibration::Restart, false),
+        ] {
+            let status = at(calibration.clone());
+            assert_eq!(status.view().unwrap().ways, offered, "{calibration:?}");
+            assert_eq!(status.can_shake(), offered, "{calibration:?}");
+            assert_eq!(status.calibrates(), !matches!(calibration, Calibration::OneSystem | Calibration::NoTracker | Calibration::Restart), "{calibration:?}");
         }
     }
 
     #[test]
     fn beside_another_calibrator_every_state_offers_the_way_on_and_the_way_back() {
         let of = |calibration, other, undo| SpaceStatus { calibration, other, undo, ..Default::default() }.view().unwrap();
-        let asks = |v: &View| [v.main, v.second, v.other, v.tool].into_iter().flatten().map(|b| b.0).collect::<Vec<_>>();
+        let asks = |v: &View| {
+            let ways = v.ways.then(|| ways().map(|w| w.ask)).into_iter().flatten();
+            v.main.into_iter().map(|b| b.0).chain(ways).chain([v.other, v.tool].into_iter().flatten().map(|b| b.0)).collect::<Vec<_>>()
+        };
         assert_eq!(asks(&of(Calibration::OtherCalibrator, Other::On, false)), [Ask::Calibrate, Ask::Shake, Ask::DisableOther]);
         assert_eq!(asks(&of(Calibration::Settling, Other::On, true)), [Ask::Undo]);
-        assert_eq!(asks(&of(Calibration::Trying { within_mm: 4, changing: false }, Other::On, true)), [Ask::DisableOther, Ask::Shake, Ask::Undo]);
+        assert_eq!(asks(&of(Calibration::Trying { within_mm: 4, changing: false }, Other::On, true)), [Ask::DisableOther, Ask::Calibrate, Ask::Shake, Ask::Undo]);
         assert_eq!(asks(&of(Calibration::Failed, Other::On, false)), [Ask::Calibrate, Ask::Shake, Ask::Cancel]);
         assert_eq!(asks(&of(Calibration::Lined { within_mm: 4 }, Other::Off, true)), [Ask::Calibrate, Ask::Shake, Ask::Undo, Ask::EnableOther]);
         assert_eq!(asks(&of(Calibration::Ready, Other::Waits, false)), [Ask::Calibrate, Ask::Shake, Ask::DisableOther]);

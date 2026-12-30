@@ -5,7 +5,7 @@
 //! drawn straight into the picture's own colours, so that nothing is left to do once the body is there.
 use super::*;
 use crate::rig::Shaped;
-use crate::wear::Pose;
+use crate::wear::{Point, Pose, Taken};
 
 /// What a picture is: light times how much is covered, in the screen's values.
 pub const WORN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -31,12 +31,14 @@ pub struct Look {
     pub head: bool,
     /// How far it reaches to the left, right, down and up of straight ahead: tangents, the right and up counted up.
     pub sides: [f32; 4],
+    /// Nothing is seen beyond these: a mirror's edges.
+    ends: Option<[f32; 4]>,
 }
 
 impl Look {
     /// Through an eye of the person's (Unity's space), without the head.
     pub fn eye(at: Pose, sides: [f32; 4]) -> Self {
-        Self { from: at.at, view: Mat4::from_rotation_translation(at.turn, at.at).inverse(), near: NEAR, mirrored: false, head: false, sides }
+        Self { from: at.at, view: Mat4::from_rotation_translation(at.turn, at.at).inverse(), near: NEAR, mirrored: false, head: false, sides, ends: None }
     }
 
     /// What an eye sees in a mirror: `glass` its middle, +Z going into it, `size` metres across and up. None from behind it.
@@ -54,13 +56,15 @@ impl Look {
             (2.0 * into.dot(glass.at) * into).extend(1.0),
         );
         let half = size * 0.5;
+        let sides = [(-half.x - at.x) / far, (half.x - at.x) / far, (-half.y - at.y) / far, (half.y - at.y) / far];
         Some(Self {
             from: over.transform_point3(eye),
             view: Mat4::from_rotation_translation(glass.turn, eye).inverse() * over,
             near: far,
             mirrored: true,
             head: true,
-            sides: [(-half.x - at.x) / far, (half.x - at.x) / far, (-half.y - at.y) / far, (half.y - at.y) / far],
+            sides,
+            ends: Some(sides),
         })
     }
 
@@ -72,6 +76,16 @@ impl Look {
     /// The same, but only that much of it.
     pub fn within(self, sides: [f32; 4]) -> Self {
         Self { sides, ..self }
+    }
+
+    /// The pixels of a picture this large that show something: from the left and the top, and how many. (A picture is often larger than what it is for:
+    /// the avatar stood out beside and above its mirror by as much.)
+    fn shows(&self, size: [u32; 2]) -> [u32; 4] {
+        let Some(e) = self.ends else { return [0, 0, size[0], size[1]] };
+        let [l, r, b, t] = self.sides;
+        let at = |v: f32, from: f32, to: f32, of: u32| ((v - from) / (to - from) * of as f32).round().clamp(0.0, of as f32) as u32;
+        let (x, y) = ([at(e[0], l, r, size[0]), at(e[1], l, r, size[0])], [at(e[3], t, b, size[1]), at(e[2], t, b, size[1])]);
+        [x[0], y[0], x[1].saturating_sub(x[0]), y[1].saturating_sub(y[0])]
     }
 
     fn vp(&self) -> Mat4 {
@@ -105,7 +119,8 @@ pub fn sized(part: [f32; 4], whole: [f32; 4], fine: f32, step: u32) -> ([f32; 4]
 pub struct Stance<'a> {
     /// The skin's matrices without the head, and with it, in the order of [`crate::mesh::Model::binds`].
     pub palettes: [&'a [Mat4]; 2],
-    pub shaped: &'a [Shaped],
+    /// None: its face is not seen in this moment's pictures, and may stay as it is.
+    pub shaped: Option<&'a [Shaped]>,
     pub hips: Vec3,
     /// How high its hips are where it stands straight, metres: what the light and its shadows are measured by.
     pub unit: f32,
@@ -120,64 +135,92 @@ struct Sheet {
     shown: wgpu::TextureView,
 }
 
-/// The avatar on the card, for whoever wears it.
-pub struct Worn {
-    stage: Stage,
-    views: [(wgpu::Buffer, wgpu::BindGroup); LOOKS],
-    sheet: Option<Sheet>,
-    /// What the last pose's pictures needed of it, and since when that is much less than there is.
-    needs: [u32; 2],
-    roomy: Option<f32>,
-    /// By [`Cut`]'s ways: whole, with holes, clear; by culling; and the same seen in a mirror.
-    made: [OnceLock<wgpu::RenderPipeline>; 18],
-    /// The pose's, for each picture's own.
-    globals: Globals,
-    casts: Vec<Option<[Vec3; 2]>>,
-    clock: f32,
+/// One corner of a tracked point's ball, or of the line from it to its part.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Mark {
+    /// Where it begins and ends: the same place for a ball. w: how thick, metres; which kind.
+    from: [f32; 4],
+    to: [f32; 4],
+    /// The screen's values.
+    ink: [f32; 4],
 }
 
-impl Worn {
-    /// Of an avatar that is on the card, which this then has for itself.
-    pub fn new(d: &wgpu::Device, stage: Stage) -> Self {
-        let p = &stage.pipes;
-        let views = std::array::from_fn(|_| {
-            let b = buffer(d, "worn frame", size_of::<Globals>(), wgpu::BufferUsages::UNIFORM);
-            let bind = bound(
-                d,
-                "worn frame",
-                &p.globals,
-                &[b.as_entire_binding(), wgpu::BindingResource::Sampler(&p.clamp), wgpu::BindingResource::TextureView(&stage.shadow), wgpu::BindingResource::Sampler(&p.compare)],
-            );
-            (b, bind)
+/// A ball at a tracked point, and what is drawn round it, metres; a line's thickness.
+const BALL: f32 = 0.022;
+const LINE: f32 = 0.0045;
+/// Their kinds (marks.wgsl): a full ball, a ring, a ring of dashes, a line.
+const FULL: f32 = 0.0;
+const RING: f32 = 1.0;
+const DASHES: f32 = 2.0;
+const STROKE: f32 = 3.0;
+/// More points than anybody wears.
+const MARKS: usize = 64;
+
+/// The marks of these points as `head` (a mirror) sees them, or their own eyes. `ink`: the colour of what is taken, the screen's values.
+fn marks(points: &[Point], ink: Vec3, mirror: bool, much: f32) -> Vec<Mark> {
+    // Not taken is another colour and another shape; what is lost is faint.
+    let (not, lost) = (Vec3::new(1.0, 0.62, 0.20), Vec3::splat(0.72));
+    let mark = |from: Vec3, to: Vec3, r: f32, kind: f32, c: Vec3, a: f32| Mark { from: from.extend(r).to_array(), to: to.extend(kind).to_array(), ink: c.extend(a * much).to_array() };
+    let mut out = vec![];
+    // The lines first: the balls lie over them.
+    for p in points.iter().filter(|p| p.how == Taken::Yes) {
+        if let Some(part) = p.part.filter(|q| q.distance(p.at) > 1.5 * BALL) {
+            out.push(mark(p.at, part, LINE, STROKE, ink, 0.95));
+            out.push(mark(part, part, BALL * 0.75, RING, ink, 0.95));
+        }
+    }
+    for p in points.iter().filter(|p| mirror || !p.head) {
+        out.push(match p.how {
+            Taken::Yes => mark(p.at, p.at, BALL, FULL, ink, 1.0),
+            Taken::No => mark(p.at, p.at, BALL * 1.35, RING, not, 1.0),
+            Taken::Lost => mark(p.at, p.at, BALL * 1.35, DASHES, lost, 0.8),
         });
-        let casts = stage.casts.clone();
-        Self { stage, views, sheet: None, needs: [0; 2], roomy: None, made: std::array::from_fn(|_| OnceLock::new()), globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0 }
+    }
+    out.truncate(MARKS);
+    out
+}
+
+/// What draws them, made as the person calibrates and gone with that.
+struct Marks {
+    pipe: wgpu::RenderPipeline,
+    /// The eyes', the mirror's.
+    all: [wgpu::Buffer; 2],
+    count: [u32; 2],
+    /// Where they are, for how much of a picture they take.
+    at: [Vec<(Vec3, f32)>; 2],
+}
+
+/// The avatar on the card, for whoever wears it.
+/// What it is drawn by, whoever's it is: to be made ahead of the avatar.
+pub struct Programs {
+    pipes: Arc<Pipes>,
+    /// By [`Cut`]'s ways: whole, with holes, clear; by culling; and the same seen in a mirror.
+    made: [OnceLock<wgpu::RenderPipeline>; 18],
+}
+
+impl Programs {
+    pub fn new(pipes: Arc<Pipes>) -> Self {
+        Self { pipes, made: std::array::from_fn(|_| OnceLock::new()) }
     }
 
-    /// The avatar's meshes that are not shown.
-    pub fn hide(&mut self, meshes: Vec<bool>) {
-        self.stage.hidden = meshes;
+    /// For the avatar's stage, which draws by the same.
+    pub fn pipes(&self) -> Arc<Pipes> {
+        self.pipes.clone()
     }
 
-    /// Makes what the pictures are drawn by, several at a time: on a worker, before the first.
-    pub fn ready(&self, d: &wgpu::Device, mirrored: bool) {
-        let mut all: Vec<(bool, usize)> = self.stage.pieces.iter().map(|c| (mirrored, Self::pipe_of(c))).collect();
-        all.sort_unstable();
-        all.dedup();
-        at_once(all.len(), |i| {
-            self.pipe(d, all[i].1, all[i].0);
+    /// All of them, several at a time: which of them an avatar takes is not known before it is there.
+    pub fn ready(&self, d: &wgpu::Device) {
+        at_once(self.made.len(), |i| {
+            self.pipe(d, i % 9, i >= 9);
         });
-    }
-
-    fn pipe_of(c: &Cut) -> usize {
-        3 * if c.through { 2 } else { usize::from(!c.whole) } + c.cull
     }
 
     fn pipe(&self, d: &wgpu::Device, which: usize, mirrored: bool) -> &wgpu::RenderPipeline {
         self.made[which + if mirrored { 9 } else { 0 }].get_or_init(|| {
             const CORNERS: [wgpu::VertexAttribute; 7] =
                 wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Snorm16x4, 3 => Snorm16x4, 4 => Float32x2, 5 => Uint16x4, 6 => Unorm16x4];
-            let p = &self.stage.pipes;
+            let p = &self.pipes;
             let (whole, through) = (which / 3 == 0, which / 3 == 2);
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&p.globals), Some(&p.avatar), Some(&p.material)], immediate_size: 0 });
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -214,10 +257,95 @@ impl Worn {
             })
         })
     }
+}
 
-    /// Goes on to this moment: every picture after it is of it. `dt` seconds since the last.
-    pub fn pose(&mut self, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, d: &wgpu::Device, s: &Stance, light: &Light, dt: f32) {
+pub struct Worn {
+    stage: Stage,
+    views: [(wgpu::Buffer, wgpu::BindGroup); LOOKS],
+    sheet: Option<Sheet>,
+    /// The mirror is usually much smaller. DX12 resolves the entire surface even when scissored.
+    mirror: Option<Sheet>,
+    reflected: f32,
+    /// What the last pose's pictures needed of it, and since when that is much less than there is.
+    needs: [u32; 2],
+    roomy: Option<f32>,
+    programs: Arc<Programs>,
+    /// The pose's, for each picture's own.
+    globals: Globals,
+    casts: Vec<Option<[Vec3; 2]>>,
+    clock: f32,
+    marks: Option<Marks>,
+    moved: crate::morphed::Moved,
+}
+
+impl Worn {
+    /// Of an avatar that is on the card, which this then has for itself.
+    pub fn new(d: &wgpu::Device, stage: Stage) -> Self {
+        let programs = Arc::new(Programs::new(stage.pipes.clone()));
+        Self::by(d, stage, programs)
+    }
+
+    /// The same, drawn by these: of the pipes its stage was made with.
+    pub fn by(d: &wgpu::Device, stage: Stage, programs: Arc<Programs>) -> Self {
+        debug_assert!(Arc::ptr_eq(&programs.pipes, &stage.pipes));
+        let p = &stage.pipes;
+        let views = std::array::from_fn(|_| {
+            let b = buffer(d, "worn frame", size_of::<Globals>(), wgpu::BufferUsages::UNIFORM);
+            let bind = bound(
+                d,
+                "worn frame",
+                &p.globals,
+                &[b.as_entire_binding(), wgpu::BindingResource::Sampler(&p.clamp), wgpu::BindingResource::TextureView(&stage.shadow), wgpu::BindingResource::Sampler(&p.compare)],
+            );
+            (b, bind)
+        });
+        let casts = stage.casts.clone();
+        Self { stage, views, sheet: None, mirror: None, reflected: 0.0, needs: [0; 2], roomy: None, programs, globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0, marks: None, moved: Default::default() }
+    }
+
+    /// It is worn in place of `was`: what that was drawn in is this one's.
+    pub fn takes_over(&mut self, was: &mut Self) {
+        (self.sheet, self.needs, self.roomy) = (was.sheet.take(), was.needs, None);
+        (self.mirror, self.reflected) = (was.mirror.take(), self.clock);
+        (was.needs, was.roomy) = ([0; 2], None);
+    }
+
+    /// It is worn no more, and kept: without what it was drawn in.
+    pub fn rests(&mut self) {
+        (self.sheet, self.needs, self.roomy) = (None, [0; 2], None);
+        self.mirror = None;
+    }
+
+    /// Its next pictures are coarser: what they are drawn in is made as large as they are, and not kept for the larger ones of before.
+    pub fn fits_again(&mut self) {
+        (self.sheet, self.roomy) = (None, None);
+    }
+
+    /// The avatar's meshes that are not shown.
+    pub fn hide(&mut self, meshes: Vec<bool>) {
+        self.stage.hidden = meshes;
+    }
+
+    /// Makes what the pictures are drawn by, several at a time: on a worker, before the first.
+    pub fn ready(&self, d: &wgpu::Device, mirrored: bool) {
+        let mut all: Vec<(bool, usize)> = self.stage.pieces.iter().map(|c| (mirrored, Self::pipe_of(c))).collect();
+        all.sort_unstable();
+        all.dedup();
+        at_once(all.len(), |i| {
+            self.programs.pipe(d, all[i].1, all[i].0);
+        });
+    }
+
+    fn pipe_of(c: &Cut) -> usize {
+        3 * if c.through { 2 } else { usize::from(!c.whole) } + c.cull
+    }
+
+    /// Time goes on, and nothing of it is in view: what it was drawn in goes after a while. (Every pose begins with this.)
+    pub fn unseen(&mut self, dt: f32) {
         self.clock += dt;
+        if self.clock - self.reflected > 1.5 {
+            self.mirror = None;
+        }
         let area = |s: [u32; 2]| u64::from(s[0]) * u64::from(s[1]);
         if self.sheet.as_ref().is_some_and(|s| 2 * area(s.size) > 3 * area(self.needs)) {
             if self.clock - *self.roomy.get_or_insert(self.clock) > 1.5 {
@@ -227,14 +355,27 @@ impl Worn {
             self.roomy = None;
         }
         self.needs = [0; 2];
+    }
+
+    /// How it stands, both ways (without its head, with it), for [`Self::seen`]: nothing is sent to the card yet.
+    pub fn stands(&mut self, palettes: [&[Mat4]; 2]) {
+        let st = &mut self.stage;
+        st.matrices.clear();
+        palettes.iter().for_each(|p| st.matrices.extend_from_slice(&p[..st.bones.min(p.len())]));
+    }
+
+    /// Goes on to this moment: every picture after it is of it. `dt` seconds since the last.
+    pub fn pose(&mut self, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, d: &wgpu::Device, s: &Stance, light: &Light, dt: f32) {
+        self.unseen(dt);
+        self.stands(s.palettes);
         let st = &mut self.stage;
         let u = s.unit.max(0.05);
-        st.matrices.clear();
-        s.palettes.iter().for_each(|p| st.matrices.extend_from_slice(&p[..st.bones.min(p.len())]));
         q.write_buffer(&st.palette, 0, bytemuck::cast_slice(&st.matrices));
         if st.morphs.slots > 0 {
-            st.morphs.fill(s.shaped, &mut st.moved);
-            q.write_buffer(&st.morph, 32, bytemuck::cast_slice(&st.moved));
+            let others = s.shaped.map(|w| self.moved.go(&st.morphs, w)).unwrap_or_default();
+            if !others.is_empty() {
+                q.write_buffer(&st.morph, 32 * (1 + others.start as u64), bytemuck::cast_slice(&self.moved.corners()[others]));
+            }
         }
         let skin = Skin::default();
         let skins = [0, 1].map(|i| SkinU { rim: Vec4::ZERO, fill: Vec4::ZERO, edge: skin.edge.extend(skin.edge_width), how: Vec4::new(0.0, 0.0, 1.0, 0.0), smear: Vec3::ZERO.extend((i * st.bones) as f32) });
@@ -277,6 +418,56 @@ impl Worn {
         });
     }
 
+    /// The person's tracked points, over the body in every picture after it; none: nothing of that is left. `much`: 0 to 1, as they come and go.
+    pub fn mark(&mut self, d: &wgpu::Device, q: &wgpu::Queue, points: &[Point], ink: Vec3, much: f32) {
+        if points.is_empty() || much <= 0.0 {
+            self.marks = None;
+            return;
+        }
+        let m = self.marks.get_or_insert_with(|| Marks {
+            pipe: Self::mark_pipe(d, &self.stage.pipes),
+            all: std::array::from_fn(|_| buffer(d, "tracked points", MARKS * size_of::<Mark>(), wgpu::BufferUsages::VERTEX)),
+            count: [0; 2],
+            at: Default::default(),
+        });
+        for k in 0..2 {
+            let all = marks(points, ink, k == 1, much);
+            q.write_buffer(&m.all[k], 0, bytemuck::cast_slice(&all));
+            m.count[k] = all.len() as u32;
+            m.at[k].clear();
+            m.at[k].extend(all.iter().flat_map(|m| [m.from, m.to].map(|p| (Vec3::new(p[0], p[1], p[2]), m.from[3] * 1.3))));
+        }
+    }
+
+    fn mark_pipe(d: &wgpu::Device, p: &Pipes) -> wgpu::RenderPipeline {
+        const EACH: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let text = concat!(include_str!("../shaders/shade.wgsl"), include_str!("../shaders/common.wgsl"), include_str!("../shaders/marks.wgsl"));
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tracked points"), source: wgpu::ShaderSource::Wgsl(text.into()) });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&p.globals)], immediate_size: 0 });
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tracked points"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<Mark>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &EACH })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            // Over the body: a tracker on the belly is seen through the arm before it.
+            depth_stencil: Some(wgpu::DepthStencilState { format: AWAY, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
+            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: WORN, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
     /// What the body takes of what `look` sees, tangents as [`Look::sides`]; none where nothing of it is there. Never too little.
     pub fn seen(&self, look: &Look) -> Option<[f32; 4]> {
         let bones = self.stage.bones;
@@ -308,24 +499,44 @@ impl Worn {
                 }
             }
         }
+        // A point is a ball round its place, as wide from here as it is near.
+        for (at, r) in self.marks.iter().flat_map(|m| &m.at[usize::from(look.head)]) {
+            let p = look.view.transform_point3(*at);
+            if p.z > look.near + r {
+                let r = 1.5 * r / p.z;
+                let (x, y) = (p.x / p.z, p.y / p.z);
+                let a = all.get_or_insert([x, x, y, y]);
+                *a = [a[0].min(x - r), a[1].max(x + r), a[2].min(y - r), a[3].max(y + r)];
+            }
+        }
         let (a, s) = (all?, look.sides);
         let cut = [a[0].max(s[0]), a[1].min(s[1]), a[2].max(s[2]), a[3].min(s[3])];
         (cut[1] > cut[0] && cut[3] > cut[2]).then_some(cut)
     }
 
     /// Draws the pose as each of `looks` sees it, each `size` pixels, beside one another into `onto`, from its corner on. `first` is how many
-    /// of this pose were drawn before.
+    /// of this pose were drawn before. Slots 0 and 1 are the body's, 2 and 3 the mirror's even when the body was out of view.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, d: &wgpu::Device, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, first: usize, looks: &[Look], size: [u32; 2], onto: &wgpu::Texture) {
-        let need = [size[0], size[1].min(ROWS)];
-        self.needs = [self.needs[0].max(need[0]), self.needs[1].max(need[1])];
-        let has = self.sheet.as_ref().map(|s| s.size);
-        if has.is_none_or(|s| s[0] < need[0] || s[1] < need[1]) {
-            // (The old one's memory first.)
-            self.sheet = None;
-            self.sheet = Some(Sheet::new(d, has.map_or(need, |s| [s[0].max(need[0]), s[1].max(need[1])])));
-        }
-        let sheet = self.sheet.as_ref().expect("just made");
+        let sheet = if first >= 2 {
+            self.reflected = self.clock;
+            // The overlay already keeps its size steady. Split a tall mirror evenly over the same
+            // number of passes so even the last pass has almost no empty rows to resolve.
+            let need = [size[0], size[1].div_ceil(size[1].div_ceil(ROWS).max(1))];
+            if self.mirror.as_ref().is_some_and(|s| s.size != need) {
+                self.mirror = None;
+            }
+            self.mirror.get_or_insert_with(|| Sheet::new(d, need))
+        } else {
+            let need = [size[0], size[1].min(ROWS)];
+            self.needs = [self.needs[0].max(need[0]), self.needs[1].max(need[1])];
+            let has = self.sheet.as_ref().map(|s| s.size);
+            if has.is_some_and(|s| s[0] < need[0] || s[1] < need[1]) {
+                self.sheet = None;
+            }
+            self.sheet.get_or_insert_with(|| Sheet::new(d, has.map_or(need, |s| [s[0].max(need[0]), s[1].max(need[1])])))
+        };
+        let band = sheet.size[1].max(1);
         for (k, look) in looks.iter().take(LOOKS.saturating_sub(first)).enumerate() {
             let whole = Vec4::new(0.0, 0.0, size[0] as f32, size[1] as f32);
             let g = Globals {
@@ -339,8 +550,8 @@ impl Worn {
                 ..self.globals
             };
             q.write_buffer(&self.views[first + k].0, 0, bytemuck::bytes_of(&g));
-            for top in (0..size[1]).step_by(ROWS as usize) {
-                let rows = (size[1] - top).min(ROWS);
+            for top in (0..size[1]).step_by(band as usize) {
+                let rows = (size[1] - top).min(band);
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("worn avatar"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -354,9 +565,21 @@ impl Worn {
                 });
                 // The whole picture's, moved up: each part has the very pixels it would have in one piece.
                 pass.set_viewport(0.0, -(top as f32), size[0] as f32, size[1] as f32, 0.0, 1.0);
-                pass.set_scissor_rect(0, 0, size[0], rows);
-                pass.set_bind_group(0, &self.views[first + k].1, &[]);
-                self.stage.body(&mut pass, u32::from(look.head), |c| self.pipe(d, Self::pipe_of(c), look.mirrored));
+                let [x, y, wide, high] = look.shows(size);
+                let (from, to) = (y.max(top), (y + high).min(top + rows));
+                // (Where none of it shows it stays empty.)
+                if wide > 0 && to > from {
+                    pass.set_scissor_rect(x, from - top, wide, to - from);
+                    pass.set_bind_group(0, &self.views[first + k].1, &[]);
+                    self.stage.body(&mut pass, u32::from(look.head), |c| self.programs.pipe(d, Self::pipe_of(c), look.mirrored));
+                    if let Some(m) = &self.marks {
+                        let of = usize::from(look.head);
+                        pass.set_pipeline(&m.pipe);
+                        pass.set_bind_group(0, &self.views[first + k].1, &[]);
+                        pass.set_vertex_buffer(0, m.all[of].slice(..));
+                        pass.draw(0..4, 0..m.count[of]);
+                    }
+                }
                 drop(pass);
                 enc.copy_texture_to_texture(
                     sheet.out.as_image_copy(),
@@ -369,7 +592,7 @@ impl Worn {
 
     /// What it draws in takes this much of the card's memory: samples, their depth, and the picture.
     pub fn sheet_bytes(&self) -> u64 {
-        self.sheet.as_ref().map_or(0, |s| u64::from(s.size[0]) * u64::from(s.size[1]) * u64::from(8 * SAMPLES + 4))
+        self.sheet.iter().chain(&self.mirror).map(|s| u64::from(s.size[0]) * u64::from(s.size[1]) * u64::from(8 * SAMPLES + 4)).sum()
     }
 }
 
@@ -394,6 +617,39 @@ impl Sheet {
     }
 }
 
+/// Wearer::palette collapses all of these bones to the same point. Keep any triangle with even one corner
+/// influenced by another bone. Only mixed pieces need extra indices, in the original order even for glass.
+/// The original list stays intact for the shadow and mirror.
+pub(super) fn without_head(model: &mut Model, pieces: &mut [Cut], head: &[bool], limit: u64) {
+    let gone: Vec<_> = model.vertices.iter().map(|v| v.joints.iter().zip(v.weights).all(|(&j, w)| w == 0 || head[j as usize])).collect();
+    let indices = &mut model.indices;
+    let limit = limit.min(u64::from(u32::MAX)) as usize & !3;
+    for c in pieces {
+        let [first, count] = c.eyes;
+        let start = first as usize;
+        let end = start + count as usize;
+        let hidden = |t: &[u32]| t.iter().all(|&i| gone[i as usize]);
+        let mut triangles = indices[start..end].chunks_exact(3);
+        let Some(skip) = triangles.position(hidden) else { continue };
+        if triangles.all(hidden) {
+            c.eyes[1] = skip as u32 * 3;
+            continue;
+        }
+        // Even a model near the device's limit can still be worn using its full list.
+        let at = indices.len();
+        if at + count as usize > limit {
+            continue;
+        }
+        indices.extend_from_within(start..start + skip * 3);
+        for i in (start + (skip + 1) * 3..end).step_by(3) {
+            if !hidden(&indices[i..i + 3]) {
+                indices.extend_from_within(i..i + 3);
+            }
+        }
+        c.eyes = [at as u32, (indices.len() - at) as u32];
+    }
+}
+
 impl Stage {
     /// Every piece that is shown, by the pipeline each takes, with bones and looks number `i`.
     fn body<'p>(&self, pass: &mut wgpu::RenderPass, i: u32, pipe: impl Fn(&Cut) -> &'p wgpu::RenderPipeline) {
@@ -401,9 +657,13 @@ impl Stage {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         for c in self.pieces.iter().filter(|c| !self.hidden.get(c.piece.mesh).is_some_and(|h| *h)) {
+            let [first, count] = if i == 0 { c.eyes } else { [c.piece.first, c.piece.count] };
+            if count == 0 {
+                continue;
+            }
             pass.set_pipeline(pipe(c));
             pass.set_bind_group(2, &self.materials[c.piece.material], &[]);
-            pass.draw_indexed(c.piece.first..c.piece.first + c.piece.count, 0, i..i + 1);
+            pass.draw_indexed(first..first + count, 0, i..i + 1);
         }
     }
 }
@@ -411,6 +671,21 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_at_the_neck_keeps_its_order_and_even_the_smallest_weight() {
+        use crate::mesh::Vertex;
+        let head = Vertex { joints: [1, 0, 0, 0], weights: [65535, 0, 0, 0], ..Default::default() };
+        let neck = Vertex { weights: [65534, 1, 0, 0], ..head };
+        let original = vec![3, 0, 1, 0, 1, 2, 1, 2, 3];
+        let mut model = Model { vertices: vec![head, head, head, neck], indices: original.clone(), ..Default::default() };
+        let cut = |first, count| Cut { piece: Piece { first, count, material: 0, mesh: 0 }, eyes: [first, count], cull: 2, through: true, whole: false };
+        let mut cuts = [cut(0, 9), cut(3, 3), cut(6, 3)];
+        without_head(&mut model, &mut cuts, &[false, true], 100);
+        assert_eq!(cuts.map(|c| c.eyes), [[9, 6], [3, 0], [6, 3]]);
+        assert_eq!(&model.indices[..9], original.as_slice());
+        assert_eq!(&model.indices[9..], &[3, 0, 1, 1, 2, 3]);
+    }
 
     fn on(look: &Look, p: Vec3) -> Vec3 {
         let v = look.vp() * p.extend(1.0);

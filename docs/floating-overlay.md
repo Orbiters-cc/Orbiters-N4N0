@@ -1,9 +1,15 @@
-# The floating Orbiters panel, the watch and N4N0's menu in the play space
+# The floating Orbiters panel, the watch and the lasers
+
+> **Batch 1295 (2026-12-30): N4N0's older menu in the play space is gone.** One menu answers every way of asking (the watch, the wake word, a hand on N4N0,
+> a button bound in SteamVR, another tool): the Quick Menu's own pages before the person (`overlay/orbit/standalone.rs`, `docs/orbit-overlays.md`), or the
+> avatar's N4N0 screen where the person chose that inside VRChat. `overlay/menu.rs` now only says which (`MenuAsks`), `overlay/outside.rs` where the
+> person is. Its overlay, its place before the eyes, its grab, the 3D worlds' pill and bar under it and the mouse events made for it
+> (`Overlay::inject_event`, `MouseSurfaces`) went with it; what this page says of them is history.
 
 > **Batch 1130 P (2026-11-30): the floating panel is gone.** It showed the old dashboard tab's pages (recorder, N4N0's
 > Talk, walk boost, T-pose calibration) and opened from that tab's Float button; the owner had the tab replaced by the
 > window's Home (`docs/dashboard-home.md`), and the panel, its bar and the calibration went with those pages. The watch,
-> the strip, the band, the lasers and N4N0's menu in the play space below are unchanged; what this page says of the panel
+> the strip, the band and the lasers below are unchanged; what this page says of the panel
 > is history. `floating/input.rs` keeps its surface 0 (`PANEL`), never offered now.
 
 Date: 2026-10-30 (the watch, N4N0's menu on the lasers, its distance and grab, and the menu's bindings changed the same
@@ -41,36 +47,16 @@ XSOverlay.
 | File | What |
 |---|---|
 | `floating/watch.rs` | The watch: 4.5 cm, device-relative to the chosen hand's controller (`space::on_wrist`), faded with a spring from `space::watch_shown`. |
-| `floating/screen/` | This computer's screen (batch 1237), on the panel's old surface: `mod.rs` where it is and what of it shows, `capture.rs` Windows Graphics Capture into `orbiters_openvr::stream` (a ring of shared textures SteamVR reads itself), `mouse.rs` what a laser on it means (tested without Windows), `desk.rs` Windows' mouse input, `source.rs` the monitor or the window it shows, `bar.rs` the buttons under it and what they open there, `keys.rs` its keyboard (keys by their place, sent to Windows as such, labelled as the language in use types them; SteamVR's own keyboard would take both controllers from VRChat). On a hand it is the other hand's to use. Closed it holds nothing; not looked at, no picture is taken. The hand on it has its trigger, grip and stick taken from VRChat. |
-| `floating/laser.rs` | Each hand's beam (device-relative to its controller, stretched with `SetOverlayTexelAspect`, turned about itself toward the eyes) and the dot where it ends. Shown only while a laser is on the panel, its bar, N4N0's menu or the watch. |
-| `floating/input.rs` | Pure interaction state machine, tested without SteamVR: what each laser is on among the surfaces (the panel, N4N0's menu and what hangs under it), each surface's pointer and its button, presses on the bar and watch, grabs of the panel or the menu. |
+| `floating/screen/` | This computer's screen (batch 1237), on the panel's old surface: `mod.rs` where it is and what of it shows, `capture.rs` Windows Graphics Capture into `orbiters_openvr::stream` (a ring of shared textures SteamVR reads itself), `mouse.rs` what a laser on it means (tested without Windows), `desk.rs` Windows' mouse input, `source.rs` the monitor or the window it shows, `bar.rs` the buttons under it and what they open there, `keys.rs` its keyboard (keys by their place, sent to Windows as such, labelled as the language in use types them; SteamVR's own keyboard would take both controllers from VRChat), `leaving.rs` its closing effect (the menus', docs/overlay-design.md) with its buttons. On a hand it is the other hand's to use. Closed it holds nothing; not looked at, no picture is taken. The hand on it has its trigger, grip and stick taken from VRChat. |
+| `floating/laser.rs` | Each hand's beam (device-relative to its controller, stretched with `SetOverlayTexelAspect`, turned about itself toward the eyes) and the dot where it ends. Shown only while a laser is on the panel, its bar or the watch. |
+| `floating/input.rs` | Pure interaction state machine, tested without SteamVR: what each laser is on, the panel's pointer and its button, presses on the bar and watch, grabs of the panel. |
 | `floating/space.rs` | Geometry: ray against quad, carry frame, before the eyes, in view, the wrist's place, watch fade, beam. |
-| `floating/mod.rs` | One turn of the overlay loop: poses, watch, interaction, panel, bar, lasers; `MouseSurfaces` turns the lasers on N4N0's menu into the mouse events SteamVR's laser would send it. |
-| `overlay/menu.rs` | N4N0's menu: its overlay (no input method), `pointables()` for the lasers, `carry()` for a grab, `opening_place()`. |
+| `floating/mod.rs` | One turn of the overlay loop: poses, watch, interaction, panel, bar, lasers. |
+| `overlay/menu.rs` | Every way of asking for the menu, and which one answers: ours, or the avatar's screen. |
 
 `orbiters-openvr` gained `Overlay::set_texel_aspect` (IVROverlay_028 entry 18) and `Input::pose`
 (IVRInput_011 entry 7, `InputPoseActionData_t`, 96 bytes on Windows, checked by `layouts_match_openvr`), both checked
-against Valve's `openvr_capi.h`. `Overlay::inject_event` queues events this process makes for its own overlays;
-`Overlay::poll_event` hands them out before SteamVR's (no SteamVR call), and `Event::mouse_event` builds a
-`VREvent_Mouse_t` as SteamVR's laser fills it (x, y in the mouse scale from the bottom left, button 1).
-
-## N4N0's menu in the play space
-
-- **Where it opens.** 0.8 m before the eyes and 0.24 m below them (it was 0.5 m and 0.16 m: "in the face"), 0.9 m
-  wide (it was 0.62 m), so it covers about the same angle as before (59 degrees across rather than 63) and its words
-  read as large. Once moved, it opens next time where it was left as seen from the eyes (its place in the eyes' level
-  frame when let go, `MenuOverlay::kept`), while that is 0.3 to 1.6 m from the eyes and facing them; this lasts for the
-  SteamVR session (it is not saved).
-- **Lasers.** The same lasers as the panel's: the dot shows where they point, a trigger pull presses there (the
-  menu's own hover, press, the music timeline's drag and the 3D worlds panel on its canvas hear the same mouse events
-  as from SteamVR's laser), a press stays on the menu's plane until the trigger is let go. Seen from behind it shows
-  its back and takes no presses, as before.
-- **Grab.** A grip with the laser on it, or with the hand within 8 cm of it (`GRAB_REACH_M`), takes it; held, it rides
-  the hand turned toward the eyes, as the panel; let go, it stays. The 3D worlds pill or bar under it follows it.
-- **The 3D worlds pill and bar** under the menu have no SteamVR input either (`worlds::interactive`): `Worlds::pointables()`
-  lists them while they show and `MenuOverlay::pointables()` hands them to the lasers after the menu, so they get the
-  same mouse events in their own pixels, and a grip on them moves the menu. The only overlay of Orbiters with SteamVR's
-  laser mouse is the dashboard tab, which SteamVR's dashboard owns anyway.
+against Valve's `openvr_capi.h`.
 
 ## Calls on the menu and the panel
 
@@ -136,8 +122,8 @@ every turn (11 ms; 33 ms while VRChat shows no world, the headset is off or Stea
   (`Settings::floating.width_m`); its X closes the panel with a fade.
 - **From behind** it mirrors its picture so it still reads correctly, and the lasers' coordinates are mirrored back.
 
-Settings (window › Settings › Performance, under "SteamVR dashboard tab"): **Orbiters watch** (on by default; it
-opens N4N0's menu) and **Watch on** (left or right wrist). `FloatingSettings` in `orbiters-core` holds those, the
+Settings (window › Settings › Overlay & VR, "Where N4N0 shows"; VR settings in the headset has the same): **On your wrist** (on by
+default; it opens N4N0's menu) and **Watch on** (left or right wrist). `FloatingSettings` in `orbiters-core` holds those, the
 panel's width and its place.
 
 ## Frame pacing

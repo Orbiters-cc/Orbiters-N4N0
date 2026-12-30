@@ -104,6 +104,11 @@ impl Rigid {
     pub fn finite(&self) -> bool {
         self.q.iter().chain(&self.t).all(|x| x.is_finite()) && (self.q.iter().map(|x| x * x).sum::<f64>() - 1.0).abs() < 1e-3
     }
+    /// Part of the way to `other`, what is at `about` going there straight: between two spaces far apart everything else swings around it.
+    pub fn toward_about(&self, other: &Self, about: [f64; 3], part: f64) -> Self {
+        let (from, to, q) = (self.apply(about), other.apply(about), self.toward(other, part).q);
+        Self { q, t: sub(add(from, scale(sub(to, from), part)), rotate(q, about)) }
+    }
     /// Part of the way to `other`.
     pub fn toward(&self, other: &Self, part: f64) -> Self {
         let turn = log(quat_mul(other.q, conj(self.q)));
@@ -419,12 +424,17 @@ pub fn fit(pairs: &[Pair]) -> Option<Fit> {
 /// The pairs of two tracks and their fit, with how late `b` is told to the millisecond: turning speeds only say it roughly, the
 /// fit itself is best at the true one.
 pub fn fit_late(a: &[Seen], b: &[Seen], late: f64, rate: f64) -> Option<(f64, Fit)> {
+    fit_later(a, b, late, rate, &[0.012, 0.006, 0.003, 0.0015])
+}
+
+/// [`fit_late`], by these steps to either side: where the delay is known already, small ones are enough.
+pub fn fit_later(a: &[Seen], b: &[Seen], late: f64, rate: f64, steps: &[f64]) -> Option<(f64, Fit)> {
     let miss = |late: f64| -> f64 {
         let pairs = pairs(a, b, late, rate);
         fit_once(&pairs).map_or(f64::INFINITY, |(space, x)| misses(&pairs, &space, x).iter().map(|m| m.min(0.03)).sum::<f64>() / pairs.len() as f64)
     };
     let mut best = (late, miss(late));
-    for step in [0.012, 0.006, 0.003, 0.0015] {
+    for step in steps {
         for to in [best.0 - step, best.0 + step] {
             let m = miss(to);
             if m < best.1 {
@@ -437,6 +447,13 @@ pub fn fit_late(a: &[Seen], b: &[Seen], late: f64, rate: f64) -> Option<(f64, Fi
 
 /// How much of what a fit needs the pair has done (0 to 1), and whether it mostly turned about one axis.
 pub fn done(pairs: &[Pair]) -> (f64, bool) {
+    let (covered, seconds, one_axis) = covered(pairs);
+    (covered.min(seconds / 10.0).clamp(0.0, 1.0), one_axis)
+}
+
+/// How far the pair turned about the axis it turned second most about, against what a fit needs (1: enough), for how long it was seen, and
+/// whether it mostly turned about one axis.
+pub fn covered(pairs: &[Pair]) -> (f64, f64, bool) {
     let mut turned = [[0.0; 3]; 3];
     let mut total = 0.0;
     for w in pairs.windows(2) {
@@ -456,7 +473,7 @@ pub fn done(pairs: &[Pair]) -> (f64, bool) {
     let (_, along) = eigen(turned);
     const ENOUGH: f64 = 5.0; // radians about the second axis
     let seconds = pairs.last().zip(pairs.first()).map_or(0.0, |(l, f)| l.at - f.at);
-    ((along[1] / ENOUGH).min(seconds / 10.0).clamp(0.0, 1.0), total > 4.0 && along[1] < along[0] * 0.12)
+    (along[1] / ENOUGH, seconds, total > 4.0 && along[1] < along[0] * 0.12)
 }
 
 /// The other space from one moment, with how the devices sit on each other known.

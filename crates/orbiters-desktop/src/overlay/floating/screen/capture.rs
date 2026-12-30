@@ -216,6 +216,33 @@ impl Feed {
         self.stream.as_ref().is_some_and(Stream::shown)
     }
 
+    /// The picture that shows, to be copied from: nothing writes to it as long as no turn is taken ([`Feed::turn`]).
+    pub(super) fn last(&self) -> Option<&ID3D11Texture2D> {
+        self.stream.as_ref().and_then(Stream::last)
+    }
+
+    /// A made picture of `px` pixels is what shows, and no capture is begun.
+    #[cfg(test)]
+    pub(super) fn lend(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, handle: vr::OverlayHandle, px: [u32; 2]) {
+        use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT};
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+        let (device, context) = presenter.d3d11().unwrap();
+        let desc = D3D11_TEXTURE2D_DESC { Width: px[0], Height: px[1], MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default() };
+        let pixels: Vec<u8> = (0..px[0] * px[1]).flat_map(|k| if k % px[0] < px[0] / 2 { [40u8, 60, 240, 255] } else { [240, 90, 40, 255] }).collect();
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: px[0] * 4, SysMemSlicePitch: 0 };
+        let mut picture = None;
+        // SAFETY: a valid description, and as many pixels as it says.
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut picture)) }.unwrap();
+        let mut stream = Stream::new(device, context);
+        let began = Instant::now();
+        assert!(stream.put(overlay, &picture.unwrap(), px[0], px[1], began).unwrap());
+        while !stream.shown() {
+            assert!(began.elapsed() < Duration::from_secs(5), "the card never made it");
+            stream.settle(overlay, handle, Instant::now()).unwrap();
+        }
+        self.stream = Some(stream);
+    }
+
     /// It could not be captured, as of the last try.
     pub fn failing(&self) -> bool {
         self.failed.is_some()

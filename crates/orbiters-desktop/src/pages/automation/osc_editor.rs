@@ -449,6 +449,25 @@ impl Editor {
         let hint = Route { name: String::new(), ..route.clone() }.title();
         let mut fu = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top()), vec2(w, 36.0))));
         widgets::text_field(&mut fu, "route-name", &mut self.base.name, &hint, w, false);
+
+        // One that takes what the avatar says never turns itself off.
+        if route.from == From::Avatar {
+            return;
+        }
+        ui.add_space(14.0);
+        let (r, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+        let r = r.with_min_x(left + labels);
+        let switch = Rect::from_min_size(pos2(r.right() - 48.0, r.center().y - 14.0), vec2(48.0, 28.0));
+        let mut su = ui.new_child(UiBuilder::new().max_rect(switch));
+        widgets::note_control(ui.ctx(), "route-stops", switch, true); // i18n: not shown (a name for the tests)
+        let mut stops = !self.base.stays_on;
+        if widgets::toggle(&mut su, "route-stops", &mut stops) {
+            self.base.stays_on = !stops;
+        }
+        let title = Txt::new(tr("Stops if it goes in a circle"), 13.5).weight(weight::MEDIUM);
+        let sub = Txt::new(tr("When another program sends its messages straight back"), 12.5).color(theme::fg_3());
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y - 9.0), Align2::LEFT_CENTER, &title, r.width() - 64.0);
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y + 10.0), Align2::LEFT_CENTER, &sub, r.width() - 64.0);
     }
 
     fn press(&mut self, resp: &Response) -> bool {

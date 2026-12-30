@@ -370,9 +370,19 @@ unsafe extern "system" fn int_property(_: u32, _: i32, error: *mut i32) -> i32 {
     0
 }
 
-unsafe extern "system" fn find_overlay(_: *const c_char, _: *mut u64) -> i32 {
-    // VROverlayError_UnknownOverlay: none of this process's yet.
-    10
+unsafe extern "system" fn find_overlay(key: *const c_char, handle: *mut u64) -> i32 {
+    let keys = controls().keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: a NUL-terminated key, from `Overlay::find`.
+    let key = unsafe { CStr::from_ptr(key) }.to_string_lossy();
+    match keys.iter().find(|(_, k)| **k == *key) {
+        Some((h, _)) => {
+            // SAFETY: a valid out-parameter, from the same.
+            unsafe { *handle = *h };
+            0
+        }
+        // VROverlayError_UnknownOverlay.
+        None => 10,
+    }
 }
 
 unsafe extern "system" fn create_overlay(key: *const c_char, _: *const c_char, handle: *mut u64) -> i32 {

@@ -15,7 +15,7 @@ list as `MenuHolder::Dashboard`, so the window's Home and the tab never stop eac
 The old tab's own pages (the recorder and its streams, N4N0's Talk and "Hear yourself", the walk boost page, the T-pose
 calibration with its mirror and hand targets in the play space, the Float button and the floating panel it opened) are
 gone, with their strings and screenshot scenes. What other overlays use (the menus around VRChat's, the wheel, the camera,
-the side tiles, N4N0's menu in the play space, the watch, the strip, the band) is unchanged.
+the side tiles, the watch, the strip, the band) is unchanged.
 
 ## Only the tab's
 
@@ -46,6 +46,14 @@ the side tiles, N4N0's menu in the play space, the watch, the strip, the band) i
 - **Toasts.** Home's toasts and the service's notices show in the tab while it is open.
 - **Hidden.** When the dashboard closes or another tab is chosen, what Home's page holds lets go (the scanner, the
   friends a Share to … reads), as when the window leaves Home.
+
+## As the first page of our own Quick Menu
+
+Before VRChat has an instance, the Quick Menu of the worn avatar opens on this same Home (batch 1291): a `Tab` of its own
+at the page's size (`overlay/orbit/launcher.rs`), painted on the CPU at the menus' pace and only when something of it
+changed, given back 20 s after the menus close. Its pointer is the menus' laser, its scroll the stick, its keyboard the
+menus' own. Both have a **VR settings** tile across the page right under the heading: with someone signed in, the card
+among Home's others was below the fold.
 
 ## Pictures
 

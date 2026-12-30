@@ -1,4 +1,4 @@
-//! N4N0's menu (`orbiters_n4n0_core::menu`) run where it is drawn: the SteamVR overlay's menu in the play space, and Home,
+//! N4N0's menu (`orbiters_n4n0_core::menu`) run where it is drawn: the menus in a headset, and Home,
 //! the window's main page. `orbiters_n4n0::menu_host` keeps it in step with the tray service and fetches what it
 //! shows; here its pictures are egui textures (in the retro look's green), and what it asks goes to the service
 //! over the backend.

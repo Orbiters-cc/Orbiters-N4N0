@@ -107,5 +107,8 @@
   "The steadiest, with a softer picture. Applies at the next start.": "가장 안정적이지만 화면이 조금 흐립니다. 다음 시작부터 적용됩니다.",
   "For most worlds. Applies at the next start.": "대부분의 월드에 적합합니다. 다음 시작부터 적용됩니다.",
   "The clearest, for light worlds. Applies at the next start.": "가장 선명하며 가벼운 월드에 적합합니다. 다음 시작부터 적용됩니다.",
-  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR 헤드셋 Quest Mac 화면 화질 해상도 부드럽게 균형 선명하게"
+  "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR 헤드셋 Quest Mac 화면 화질 해상도 부드럽게 균형 선명하게",
+  "Looking for a newer engine…": "새 엔진 확인 중…",
+  "New engine ready: {version}": "새 엔진 준비 완료: {version}",
+  "Engine {version} ready": "엔진 {version} 준비 완료"
 }

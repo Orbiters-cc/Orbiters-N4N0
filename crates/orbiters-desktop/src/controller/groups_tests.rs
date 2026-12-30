@@ -1916,17 +1916,17 @@ fn a_groups_read_failure_names_the_read_its_cause_and_what_refused_it() {
     for state in [Failure::SignedOut, Failure::AccountChanged, Failure::Api(GroupFailure::RateLimited(5)), Failure::Api(GroupFailure::Unavailable)] {
         assert!(expected_read_failure("group", state), "{state:?}");
     }
-    for problem in [Failure::TimedOut, Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Forbidden), Failure::Api(GroupFailure::Invalid)] {
+    for problem in [Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Forbidden), Failure::Api(GroupFailure::Invalid)] {
         assert!(!expected_read_failure("group", problem), "{problem:?}");
     }
     // Production 12-14 (issues cycle 3): a card's read of a group VRChat no longer has, or will not show, is a state the
     // card handles ("group card", "explored group", "friend's groups"): a line, not a report. Elsewhere (a group opened) it
-    // still is one; a card's read with no answer still is too.
+    // still is one.
     for what in CARD_READS {
         for state in [Failure::Api(GroupFailure::NotFound), Failure::Api(GroupFailure::Forbidden)] {
             assert!(expected_read_failure(what, state), "{what}: {state:?}");
         }
-        for problem in [Failure::TimedOut, Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Invalid)] {
+        for problem in [Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Invalid)] {
             assert!(!expected_read_failure(what, problem), "{what}: {problem:?}");
         }
     }
@@ -1971,21 +1971,39 @@ fn simultaneous_page_reads_share_only_the_current_scope_then_retry_fresh() {
     assert_eq!(c.shared_group_read(&key, None, wait, || Ok(Reply::Discovered(Vec::new()))), Ok(Reply::Discovered(Vec::new())));
 }
 
+/// Issues of 2026-12-30: VRChat not answering one question in time is a line of the log; it is a report once it goes on for the person
+/// while VRChat answers others, and never while VRChat answers nothing at all.
+#[test]
+fn a_read_vrchat_never_answers_is_a_report_only_while_it_answers_others() {
+    let start = Instant::now();
+    let at = |minutes: u64| start + Duration::from_secs(minutes * 60);
+    let mut s = Silences::default();
+    let quiet = |s: &mut Silences, minutes: &[u64]| minutes.iter().all(|m| !s.silent(RIGHTS_LIST, at(*m)));
+    assert!(quiet(&mut s, &[0, 3, 6, 9, 12, 15]), "nothing else is answered: VRChat's own trouble");
+    s.answered("group page", at(16));
+    assert!(s.silent(RIGHTS_LIST, at(17)), "only this one is not");
+    assert!(quiet(&mut s, &[20, 40]), "said once");
+    s.answered(RIGHTS_LIST, at(41));
+    assert!(quiet(&mut s, &[42, 43, 44, 45, 46]), "answered since: anew, and for four minutes only");
+    s.answered("group page", at(100));
+    assert!(quiet(&mut s, &[101, 140, 180, 220, 260]), "each a silence of its own");
+    assert!(vrchat_spoke(Some(Failure::Api(GroupFailure::Forbidden))) && !vrchat_spoke(Some(Failure::TimedOut)) && !vrchat_spoke(Some(Failure::Api(GroupFailure::Unavailable))));
+}
+
 /// N22 (G78): every VRChat groups read names its own specific operation instead of generic `"group"`, and
 /// `NotFound`/`Forbidden` on deleted/private `"group page"` and `"group picture"` (alongside `CARD_READS`) are
-/// classified as expected VRChat states while `TimedOut`/`BadAnswer`/`Invalid` still warn.
+/// classified as expected VRChat states while `BadAnswer`/`Invalid` still warn.
 #[test]
 fn each_group_read_names_its_operation_and_page_or_picture_absence_is_expected() {
     for what in PAGE_ABSENCE_READS.into_iter().chain(CARD_READS) {
         for state in [Failure::Api(GroupFailure::NotFound), Failure::Api(GroupFailure::Forbidden)] {
             assert!(expected_read_failure(what, state), "{what}: {state:?} should be expected");
         }
-        for problem in [Failure::TimedOut, Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Invalid)] {
+        for problem in [Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Invalid)] {
             assert!(!expected_read_failure(what, problem), "{what}: {problem:?} must still warn");
         }
     }
     for sub_read in ["group members", "group posts", "group events", "calendar feed", "group inventory", "group join"] {
-        assert!(!expected_read_failure(sub_read, Failure::TimedOut), "{sub_read}: TimedOut must warn");
         assert!(!expected_read_failure(sub_read, Failure::Api(GroupFailure::BadAnswer)), "{sub_read}: BadAnswer must warn");
         assert!(!expected_read_failure(sub_read, Failure::Api(GroupFailure::Invalid)), "{sub_read}: Invalid must warn");
     }

@@ -1,8 +1,9 @@
 //! Windows Graphics Capture (`Capture`, `Looker`) and the process-wide shared Direct3D 11 device (`Gpu`).
 
 use orbiters_core::locks::*;
-use super::{is_vrchat_window, Around};
+use super::is_vrchat_window;
 use super::super::detect::{self, Part};
+use super::super::find_menu;
 use egui::Vec2;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -43,10 +44,9 @@ pub(super) struct Capture {
 /// Where a part was read from and how: x0, y0, width, height, the bytes of a row.
 type ReadPart = (u32, u32, u32, u32, u32);
 
-/// What a look at a frame found: VRChat's menu and whether its wheel's rim is in place, when the menus were looked for;
-/// its camera panel's place, when that was.
+/// What a look at a frame found: VRChat's menu, when the menus were looked for; its camera panel's place, when that was.
 struct Looked {
-    menu: Option<(Option<Around>, bool)>,
+    menu: Option<detect::MenuSight>,
     camera: Option<detect::CameraLook>,
 }
 
@@ -88,10 +88,19 @@ impl NotMade {
     }
 }
 
+/// A window that is closing is gone by then.
+const GOES_WITHIN: Duration = Duration::from_secs(5);
+
 impl NotMade {
     /// This Windows cannot give a window's picture at all (Windows 10 before 1903, production 12-28): nothing to try again.
     fn never(&self) -> bool {
         self.step == "capture item" && self.code == windows::Win32::Foundation::E_NOINTERFACE.0 // i18n: not shown (a step's name)
+    }
+
+    /// The window went between being found and being asked for (VRChat closes: 60038): the next look finds another, or none. Windows says the
+    /// same of a window it will not capture at all: one still refused after [`GOES_WITHIN`] is not going.
+    fn gone(&self) -> bool {
+        self.step == "capture item" && self.code == windows::Win32::Foundation::E_INVALIDARG.0 // i18n: not shown (a step's name)
     }
 }
 
@@ -229,7 +238,8 @@ impl Capture {
     /// The newest frame's look, for VRChat's `menus`, its `camera` panel or both: `None` when no new frame came.
     /// Batches every `CopySubresourceRegion` into a single GPU flush before mapping any staging texture so 9 camera
     /// parts incur 1 GPU sync instead of 9 sequential stalls.
-    fn look(&mut self, window: HWND, client: Vec2, menus: bool, camera: bool, shown: Option<egui::Rect>, open: bool) -> Option<Looked> {
+    fn look(&mut self, window: HWND, ask: &Ask, menus: bool, camera: bool) -> Option<Looked> {
+        let Ask { client, looks, shown, open, .. } = *ask;
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             newest = Some(frame);
@@ -253,7 +263,7 @@ impl Capture {
         let frame_size = (desc.Width.min(content.Width.max(0) as u32), desc.Height.min(content.Height.max(0) as u32));
         let (dx, dy) = client_in_frame(window);
         // Each part keeps its slot, and so its staging texture, whichever of them a look reads: the menus' two first, the camera's lines after them.
-        let menu_parts = detect::parts(client);
+        let menu_parts = find_menu::parts(client, &looks);
         let camera_parts = detect::camera_parts(client);
         let parts: Vec<Option<egui::Rect>> =
             menu_parts.iter().map(|r| menus.then_some(*r)).chain(camera_parts.iter().map(|r| camera.then_some(*r))).collect();
@@ -301,7 +311,7 @@ impl Capture {
             let (x0, y0, width, height, stride) = read[i]?;
             Some(Part { x0, y0, width, height, stride, bgra: &self.buffers[i] })
         };
-        let menu = if menus { Some((detect::look(&part(0)?, &part(1)?, client), detect::wheel_coming(&part(0)?, client))) } else { None };
+        let menu = if menus { Some(find_menu::look(&part(0)?, &part(1)?, client, &looks)) } else { None };
         let camera = if camera {
             let from = menu_parts.len();
             let lines: Option<Vec<Part<'_>>> = (from..parts.len()).map(part).collect();
@@ -358,6 +368,10 @@ pub(super) struct Ask {
     pub(super) client: Vec2,
     pub(super) menus: bool,
     pub(super) menu_every: Duration,
+    /// Which places its menus are looked for in ([`detect::Watcher::looks_at`]).
+    pub(super) looks: find_menu::Where,
+    /// Counted up for a new capture of the same window: its frames stopped ([`detect::Watcher::starved`]).
+    pub(super) capture: u32,
     pub(super) camera: bool,
     /// Where the camera's panel shows, and whether VRChat says its camera is open.
     pub(super) shown: Option<egui::Rect>,
@@ -367,7 +381,7 @@ pub(super) struct Ask {
 /// What a look found, and when its frame was read.
 pub(super) struct Answer {
     pub(super) at: Instant,
-    pub(super) menu: Option<(Option<Around>, bool)>,
+    pub(super) menu: Option<detect::MenuSight>,
     pub(super) camera: Option<detect::CameraLook>,
     /// How long the look took, reading the frame's parts back from the GPU included.
     pub(super) took: Duration,
@@ -401,8 +415,10 @@ impl Looker {
                     let _ = RoInitialize(RO_INIT_MULTITHREADED);
                 }
                 let mut gpu: Option<Gpu> = None;
-                let mut capture: Option<(isize, Capture)> = None;
+                let mut capture: Option<((isize, u32), Capture)> = None;
                 let mut never = false;
+                // The window refused as one that goes, since when, and whether it was said that it stays.
+                let mut going: Option<(isize, Instant, bool)> = None;
                 let (mut last_menu, mut last_camera) = (None::<Instant>, None::<Instant>);
                 loop {
                     let ask = {
@@ -424,7 +440,7 @@ impl Looker {
                             guard = cvar.wait_locked(guard);
                         }
                     };
-                    if capture.as_ref().is_none_or(|(w, _)| *w != ask.window) {
+                    if capture.as_ref().is_none_or(|(of, _)| *of != (ask.window, ask.capture)) {
                         // The old window's capture ends before the new one starts.
                         drop(capture.take());
                         if gpu.is_none() {
@@ -438,11 +454,24 @@ impl Looker {
                                 Capture::new(window, g)
                                     .map_err(|e| {
                                         never = e.never();
-                                        if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else { log_warn!("capture: {e}", e = e) } // i18n: not shown (the log)
+                                        if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else if e.gone() { // i18n: not shown (the log)
+                                            let now = Instant::now();
+                                            match going.as_mut().filter(|g| g.0 == ask.window) {
+                                                None => {
+                                                    going = Some((ask.window, now, false));
+                                                    orbiters_core::log_info!("capture: the window goes: {e}", e = e); // i18n: not shown (the log)
+                                                }
+                                                Some((_, since, said)) if !*said && now.duration_since(*since) >= GOES_WITHIN => {
+                                                    *said = true;
+                                                    log_warn!("capture: refused for {seconds} s: {e}", seconds = now.duration_since(*since).as_secs(), e = e); // i18n: not shown (the log)
+                                                }
+                                                Some(_) => {}
+                                            }
+                                        } else { log_warn!("capture: {e}", e = e) } // i18n: not shown (the log)
                                     })
                                     .ok()
                             })
-                            .map(|c| (ask.window, c));
+                            .map(|c| ((ask.window, ask.capture), c));
                         // A device lost (a driver's update, say) is made again next time.
                         if capture.is_none() {
                             gpu = None;
@@ -477,9 +506,9 @@ impl Looker {
                         }
                         continue;
                     }
-                    let Some((window, c)) = capture.as_mut() else { continue };
+                    let Some((_, c)) = capture.as_mut() else { continue };
                     let began = Instant::now();
-                    let looked = c.look(HWND(*window as *mut _), ask.client, menus, camera, ask.shown, ask.open);
+                    let looked = c.look(HWND(ask.window as *mut _), &ask, menus, camera);
                     crate::perf::elsewhere(crate::perf::Part::Capture, began.elapsed());
                     let Some(looked) = looked else {
                         // No new frame yet: wait briefly on the condvar so a stop/ask-change wakes immediately.

@@ -16,6 +16,9 @@ struct Scene {
   tones: array<vec4f, 3>,
   // How much darker it is toward the lower edge, where the page has its words; how coarse the target is; the page's height in points.
   wash: vec4f,
+  // Where the page has words right on the background: left, top, right, bottom in its points, and how quiet it is behind them (0 as elsewhere, 1 as
+  // good as nothing).
+  quiet: array<vec4f, 3>, hush: vec4f,
 };
 struct Eye {
   at: vec3f, per: f32,
@@ -124,6 +127,15 @@ const SILVER = vec3f(0.82, 0.9, 1.0);
 /// A colour of the background the fireworks are laid over (0 the theme's own, 1 and 2 the background's, and round again): clear and bright, whatever it
 /// is there.
 fn tone(k: u32) -> vec3f { return S.tones[k % 3u].rgb; }
+/// A clear colour of a New Year's night, for x from 0 to 1: more than half gold and warm white, the others rose, violet, turquoise and green.
+fn festive(x: f32) -> vec3f {
+  if (x < 0.34) { return GOLD; }
+  if (x < 0.5) { return vec3f(1.0, 0.8, 0.52); }
+  if (x < 0.66) { return vec3f(1.0, 0.2, 0.36); }
+  if (x < 0.78) { return vec3f(0.62, 0.28, 1.0); }
+  if (x < 0.9) { return vec3f(0.12, 0.78, 0.95); }
+  return vec3f(0.2, 1.0, 0.48);
+}
 /// A colour that sits well over the user's background, for `x` from 0 to 1: more than half are its own, the others gold, silver and a neighbour.
 fn fitting(x: f32) -> vec3f {
   if (x < 0.26) { return tone(0u); }
@@ -191,6 +203,22 @@ fn drawn_orb(k: u32) -> Orb {
     o.at = S.eye + o.way * o.far;
     o.burst = o.go + 0.78 + 0.85 * o.r.z;
     o.wide = o.far * mix(0.2, 0.32, o.r.w);
+  } else if (THANKS) {
+    // The shells a thanks message begins with: one after the other from the first tenths on, before the plane its text will stand on.
+    o.r = rnd4(k, 11u);
+    let q = rnd4(k, 12u);
+    let nth = floor(fract((f + 0.5) * 0.618034 + s.x) * S.orbs);
+    let x = 2.0 * (nth + 0.2 + 0.6 * q.x) / S.orbs - 1.0;
+    o.color = palette(q.w);
+    o.size = 0.16;
+    o.far = mix(15.0, 18.6, fract(f * 0.4397 + s.w));
+    o.way = toward(x * 27.0, mix(-3.0, 15.0, fract(f * 0.618034 + s.z + 0.15 * q.y)));
+    o.at = S.eye + o.way * o.far;
+    o.home = o.at + S.right * (q.z - 0.5) * 2.6 - vec3f(0.0, mix(4.6, 6.4, o.r.x), 0.0);
+    o.go = 0.1 + 1.5 * (f + 0.4 * o.r.y) / S.orbs;
+    o.wake = o.go - 0.12;
+    o.burst = o.go + 0.5 + 0.2 * o.r.z;
+    o.wide = mix(2.4, 3.6, o.r.w);
   } else {
     // One goes up every EVERY seconds and has until then to burn out.
     let round = (S.t + EVERY * (f + 0.6 * s.x) / S.orbs) / EVERY + 1.0;

@@ -1,0 +1,2 @@
+# Batch 1291, the avatar worn in SteamVR: what is said of the trackers while they are lined up, and why one is left out.
+crates/orbiters-desktop/src/overlay/worn/lining_up.rs

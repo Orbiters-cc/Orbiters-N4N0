@@ -64,6 +64,12 @@ pub(crate) fn list(n: usize) -> LauncherState {
             f
         })
         .collect();
+    // (Whose profile is read is who they are in the list: their window has the name and the picture of their row.)
+    if let Some(p) = data.profile.as_mut() {
+        if let Some(f) = data.friends.iter().find(|f| f.id == p.friend.id) {
+            (p.friend.name, p.friend.look.icon) = (f.name.clone(), f.look.icon.clone());
+        }
+    }
     // Everyone in their section.
     for f in data.friends.iter().skip(sample.len()) {
         let kind = match f.presence {

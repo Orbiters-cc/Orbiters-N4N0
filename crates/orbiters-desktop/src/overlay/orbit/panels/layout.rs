@@ -3,7 +3,6 @@
 #[allow(unused_imports)]
 use super::*;
 #[allow(unused_imports)]
-use crate::overlay::orbit::before::Pick as Own;
 use crate::overlay::orbit::zones::{self, Ring, Zone};
 #[allow(unused_imports)]
 use super::look::Tiles as _;
@@ -214,6 +213,9 @@ pub enum Look {
     SpaceButton { icon: &'static str, label: &'static str, main: bool },
     SpaceChoice { label: &'static str, on: bool },
     SpaceSwitch(bool),
+    /// One of the two ways of calibrating ([`crate::vr_space::ways`]), and the avatar's fitting before them.
+    SpaceWay(usize),
+    SpaceFit,
     /// A smoothing slider.
     SmoothingBar(Smoothed),
     /// A stop of the FPS booster's slider.
@@ -647,8 +649,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false),
         // In a headset, Fast walk (Enzo, 2026-12-01: "replace the 'Assistant' tile by a 'fast walk' tile"; Ask N4N0 stays on the head's tabs and in All tools).
         // On the desktop, where Fast walk cannot work, Ask N4N0 as before.
-        // (Before VRChat there is nobody to walk: the mirror.)
-        Zone::WingTalk if facts.before.is_some() => tile(Action::Before(Own::Mirror), before_draw::icon(Own::Mirror), before_draw::name(Own::Mirror), false),
+        // (Before VRChat there is nobody to walk: [`before_draw::side`].)
+        Zone::WingTalk if facts.before.is_some() => {
+            let (action, icon, label) = before_draw::side(&facts.before.unwrap_or_default());
+            tile(action, icon, label, false)
+        }
         Zone::WingTalk if !facts.desktop => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
         Zone::WingTalk => with_assistant_switch(vec![Item { action: Action::Talk, rect: whole, look: Look::Talk }], facts),
         Zone::WingAll => tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false),
@@ -930,8 +935,13 @@ pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static 
     }
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
     // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
-    if facts.before.is_some() {
-        small.retain(|(action, ..)| !crate::overlay::orbit::before::needs_vrchat(*action));
+    if let Some(shown) = facts.before {
+        // The VR settings are in the row under the page, on every page: not here a second time (batch 1295).
+        small.retain(|(action, ..)| !crate::overlay::orbit::before::needs_vrchat(*action) && !(shown.row && *action == Action::Page(Target::Tracking)));
+        // What one comes for with the avatar worn and no game: the first of them (batch 1291). (Round the wheel, where there is no row.)
+        if let Some(at) = small.iter().position(|(action, ..)| *action == Action::Page(Target::Tracking)) {
+            small[..=at].rotate_right(1);
+        }
     }
     small
 }
@@ -1209,7 +1219,8 @@ pub fn tab_lit(facts: &Facts, action: Action) -> bool {
     if tool_is_open(facts, action) {
         return true;
     }
-    if matches!(facts.sheet, Some(Sheet::FreeSpace | Sheet::Problem)) {
+    // (Home is no tool: All tools is one of what it leads to.)
+    if matches!(facts.sheet, Some(Sheet::FreeSpace | Sheet::Problem | Sheet::Launcher)) {
         return false;
     }
     let a_tools_page = facts.sheet.is_some() && !HEAD_TOOLS.iter().any(|t| tool_is_open(facts, t.0));
@@ -1284,7 +1295,7 @@ pub(super) fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false, at(2.0)),
         tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false, at(3.0)),
         // The wing's fifth tile: Fast walk in a headset, Ask N4N0 on the desktop ([`items`], `Zone::WingTalk`).
-        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else if facts.before.is_some() { tile(Action::Before(Own::Mirror), before_draw::icon(Own::Mirror), before_draw::name(Own::Mirror), false, at(4.0)) } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
+        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else if let Some((action, icon, label)) = facts.before.as_ref().map(before_draw::side) { tile(action, icon, label, false, at(4.0)) } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
         tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false, at(5.0)),
     ];
     if facts.music.is_some() {
@@ -1437,7 +1448,9 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             for (i, row) in small.chunks(per_row).enumerate() {
                 let y = top + i as f32 * (small_h + small_gap);
                 for (c, (action, icon, label)) in row.iter().enumerate() {
-                    out.push(Item { action: *action, rect: r(x1 + c as f32 * (w + small_gap), y, w, small_h), look: Look::Small { icon, label, tint: tool_tint(*action) } });
+                    // With our own menus their number is odd at times: the last one takes the empty places after it, its edges on the grid.
+                    let takes = if facts.before.is_some() && c + 1 == row.len() { per_row - c } else { 1 } as f32;
+                    out.push(Item { action: *action, rect: r(x1 + c as f32 * (w + small_gap), y, w * takes + small_gap * (takes - 1.0), small_h), look: Look::Small { icon, label, tint: tool_tint(*action) } });
                 }
             }
             out
@@ -1597,10 +1610,14 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             SpacePage::Cards => space_sheet::items(facts),
             SpacePage::Strengths => tracking_items(facts),
             SpacePage::Buttons => space_buttons::items(facts),
+            SpacePage::Ways => ways_sheet::items(facts),
+            SpacePage::Shows => where_sheet::items(facts),
         },
         Sheet::Mics => mic_items(facts),
         Sheet::Booster => booster_items(facts),
         Sheet::Closing => closing_sheet::items(facts),
+        // Home's own controls are its own ([`super::super::launcher`]).
+        Sheet::Launcher => Vec::new(),
         Sheet::Translate => translate_items(facts),
         Sheet::VideoHistory => history_sheet::items(facts),
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),

@@ -2,6 +2,7 @@ use super::cache::{Binds, One};
 use super::expressions::{binding, Binding};
 use super::listed::Listed;
 use super::*;
+use orbiters_character::tracked;
 use prefab::{MatSource, MeshSource, Renderer};
 use scene::model::ModelMesh;
 use std::collections::HashSet;
@@ -41,6 +42,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     });
     let visemes = d.get("VisemeBlendShapes").items();
     c.visemes.resize(visemes.len().max(15), None);
+    let flap = flap(d);
     let mut inferred = [None; 15];
     let keys = Keys::new(&renderers, &filters, &lower, d, loader.scene.as_deref());
     // What of the meshes kept before is read by the same.
@@ -60,8 +62,9 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     let wanted = |k: i64, r: &Renderer, i: usize, n: &str| {
         r.blend_weights.get(i).is_some_and(|&w| w != 0.)
             || binding(n) != Binding::Other
+            || tracked::known(n)
             || (k == id(eye.get("eyelidsSkinnedMesh")) && lid_indices.contains(&Some(i)))
-            || (k == id(d.get("VisemeSkinnedMesh")) && visemes.iter().any(|v| v.as_str() == Some(n)))
+            || (k == id(d.get("VisemeSkinnedMesh")) && (flap == Some(n) || visemes.iter().any(|v| v.as_str() == Some(n))))
     };
     // Those Unity keeps in files of its own are read side by side.
     let mut natives = vec![];
@@ -185,7 +188,10 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         let lid_mesh = k == id(eye.get("eyelidsSkinnedMesh"));
         let mouth = k == id(d.get("VisemeSkinnedMesh"));
         let bindings: Vec<_> = model.blend_shapes.iter().map(|shape| binding(&shape.name)).collect();
-        let mut one = One { key: keys.of(k, r), visemes: vec![None; visemes.len()], ..One::default() };
+        let mut one = One { key: keys.of(k, r), visemes: vec![None; visemes.len().max(15)], ..One::default() };
+        // What a headset's sight of a face would move, one shape for each part of it ([`tracked`]).
+        let names: Vec<_> = model.blend_shapes.iter().enumerate().map(|(i, s)| (i, s.name.as_str())).collect();
+        let seen: HashSet<usize> = tracked::resolve(&names).into_iter().map(|s| s.1).collect();
         let mut selected = HashMap::new();
         // Prefer a tracking channel over a hand-made preset for the same
         // motion. Never stack a combined channel on top of its right half.
@@ -212,7 +218,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         for (i, shape) in model.blend_shapes.iter().enumerate() {
             let weight = r.blend_weights.get(i).copied().unwrap_or(shape.default_weight) / 100.;
             let at = Some(m.shapes.len());
-            let mut keep = weight != 0.;
+            let mut keep = weight != 0. || seen.contains(&i);
             let mut name = shape.name.as_str();
             match bindings[i] {
                 Binding::Face(key) if selected.get(key).is_some_and(|&(_, j)| i == j) => {
@@ -241,6 +247,10 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                         keep = true;
                     }
                 }
+                if flap == Some(shape.name.as_str()) {
+                    one.visemes[OPEN].fill(at);
+                    keep = true;
+                }
             }
             if !keep {
                 continue;
@@ -248,6 +258,9 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             loader.limits.check("reading facial expressions")?;
             let offsets = offsets(shape, weight, &m);
             m.shapes.push(Shape { name: name.to_owned(), weight, offsets });
+            if name != shape.name && seen.contains(&i) {
+                m.shapes.push(Shape { name: format!("{}{}", tracked::OWN, shape.name), weight: 0., offsets: vec![] });
+            }
         }
         one.missing = said.remove(&k).unwrap_or_default();
         one.missing.extend_from_slice(&loader.missing[from..]);
@@ -279,6 +292,15 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     drop(t);
     bumps(c, loader.limits);
     Ok(listed::read(listed, &parts.owners, &unreadable))
+}
+
+/// The visemes a mouth is open in.
+const OPEN: std::ops::RangeInclusive<usize> = 10..=14;
+
+/// The one shape that opens the mouth, of an avatar that has no more than that to speak with.
+fn flap(d: &Value) -> Option<&str> {
+    const JAW_FLAP_SHAPE: i64 = 2;
+    (d.get("lipSync").as_i64() == Some(JAW_FLAP_SHAPE)).then(|| d.get("MouthOpenBlendShapeName").str_or("")).filter(|n| !n.is_empty())
 }
 
 /// Where the material of a mesh's part `i` is among all of them.
@@ -336,6 +358,7 @@ struct Keys<'a> {
 impl<'a> Keys<'a> {
     fn new(renderers: &[(usize, i64, &Renderer)], filters: &'a HashMap<i64, &'a MeshSource>, lower: &HashSet<i64>, d: &'a Value, scene: Option<&std::path::Path>) -> Self {
         let mut all = format!("{:?} {:?}", d.at(&["customEyeLookSettings", "eyelidsBlendshapes"]), d.get("VisemeBlendShapes"));
+        all += &flap(d).map(|f| format!(" {f}")).unwrap_or_default();
         // (Without a face of its own, a viseme is of the first mesh that has it: which there are counts.)
         if id(d.get("VisemeSkinnedMesh")) == 0 {
             let sources = renderers.iter().filter(|(_, k, _)| !lower.contains(k)).map(|(_, _, r)| (r.skinned, if r.skinned { Some(&r.mesh) } else { filters.get(&r.game_object).copied() }));

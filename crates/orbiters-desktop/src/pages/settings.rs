@@ -482,8 +482,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let picked = if side {
         let r = Rect::from_min_size(pos2(head.left(), content_top), vec2(side_w, page.bottom() - content_top));
+        let list = Rect::from_min_size(r.min, vec2(r.width(), groups.len() as f32 * (SIDE_ITEM + 4.0)));
+        orbiters_ui::background::words_at(ui.ctx(), orbiters_ui::background::Words::List, list);
         side_list(ui, r, groups, state.group, searching, counts)
     } else {
+        orbiters_ui::background::words_at(ui.ctx(), orbiters_ui::background::Words::List, tabs_r);
         tab_row(ui, tabs_r, groups, state.group, searching, counts)
     };
     if let Some(group) = picked {
@@ -1033,11 +1036,14 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
         Group::Vr => {
             let mut smoothing_reset = false;
             let mut allow = None;
+            if here.around() || here.steam_vr {
+                apply |= place(&mut m, c, 1, registry::CARD_WHERE, |ui| where_card(ui, cx, 1, draft));
+            }
             if here.around() {
-                apply |= place(&mut m, c, 1, registry::CARD_AROUND, |ui| {
+                apply |= place(&mut m, c, 2, registry::CARD_AROUND, |ui| {
                     let mut apply = false;
-                    let beside = if orbiters_core::here::camera_frames() { tr("Orbiters beside VRChat's Quick Menu, its wheel and its camera") } else { tr("Orbiters beside VRChat's Quick Menu and its wheel") };
-                    section(ui, cx, 1, icons::STACK, tr(registry::CARD_AROUND), Some(beside), |ui| {
+                    let beside = if orbiters_core::here::camera_frames() { tr("How N4N0 looks and moves there, and around VRChat's camera") } else { tr("How N4N0 looks and moves there") };
+                    section(ui, cx, 2, icons::STACK, tr(registry::CARD_AROUND), Some(beside), |ui| {
                         apply = orbit_settings(ui, snap, &mut draft.orbit, (&mut state.closing, draft.reduce_motion), &mut smoothing_reset, &mut allow);
                     });
                     apply
@@ -1050,14 +1056,14 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 }
             }
             if here.steam_vr {
-                apply |= place(&mut m, c, 2, registry::CARD_HEADSET, |ui| headset_card(ui, cx, 2, draft));
+                apply |= place(&mut m, c, 3, registry::CARD_HEADSET, |ui| headset_card(ui, cx, 3, draft));
             }
             if here.steam_vr && here.sound {
-                apply |= place(&mut m, c, 3, mark("When SteamVR starts"), |ui| super::vr_audio::show(ui, cx, 3, &mut state.vr_audio, &mut draft.vr_audio));
+                apply |= place(&mut m, c, 4, mark("When SteamVR starts"), |ui| super::vr_audio::show(ui, cx, 4, &mut state.vr_audio, &mut draft.vr_audio));
             }
             // Last: what a power user may check or adjust of the placing, never needed (owner, 2026-12-19).
             if here.steam_vr {
-                apply |= place(&mut m, c, 4, registry::CARD_CALIBRATION, |ui| calibration_card(ui, cx, 4, draft));
+                apply |= place(&mut m, c, 5, registry::CARD_CALIBRATION, |ui| calibration_card(ui, cx, 5, draft));
             }
         }
         Group::Capture => {
@@ -1385,7 +1391,88 @@ fn performance_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, mi
     apply
 }
 
-/// In the headset: the SteamVR tab, the watch, the coverage while recording, the walk boost.
+/// One of the places N4N0 shows at: its drawing, its switch, and under it what belongs to it alone.
+fn where_row(ui: &mut Ui, place: crate::where_shown::Where, on: &mut bool, key: &'static str, under: impl FnOnce(&mut Ui, bool) -> bool) -> bool {
+    const ART: f32 = 76.0;
+    let art = if ui.available_width() < 380.0 { 48.0 } else { ART };
+    let at = ui.cursor().min;
+    let inner = Rect::from_min_size(at + vec2(art + 18.0, 0.0), vec2(ui.available_width() - art - 18.0, 100_000.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)).id_salt(("where", key)));
+    child.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    let mut apply = false;
+    widgets::field(&mut child, place.name(), Some(place.why()), 48.0, |ui| {
+        apply |= widgets::toggle(ui, key, on);
+    });
+    let head = child.min_rect().height();
+    apply |= under(&mut child, *on);
+    let high = child.min_rect().height().max(art + 20.0);
+    // Beside the switch it belongs to, not in the middle of all that is under it.
+    let picture = Rect::from_center_size(pos2(at.x + art / 2.0, at.y + head.max(art + 20.0) / 2.0), egui::Vec2::splat(art));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let inks = crate::where_shown::Inks { ink: theme::fg(), quiet: theme::fg_4(), accent: theme::accent(), warn: theme::WARN, ground: theme::surface() };
+        crate::where_shown::paint(ui.painter(), picture, place, *on, inks);
+    }
+    apply
+}
+
+/// Where N4N0 shows: around VRChat's wheel, around its Quick Menu, on a wrist (batch 1304). Any of them, or none, and then how its menu still opens.
+fn where_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
+    use crate::where_shown::{self, Where};
+    let here = orbiters_core::here::HERE;
+    let mut apply = false;
+    section(ui, cx, index, icons::EYE, tr(registry::CARD_WHERE), Some(tr(where_shown::WHY)), |ui| {
+        if here.around() {
+            let orbit = &mut draft.orbit;
+            let (left, right) = (&mut orbit.wheel_left, &mut orbit.wheel_right);
+            apply |= where_row(ui, Where::Wheel, &mut orbit.wheel, "orbit-wheel", |ui, on| {
+                let mut apply = false;
+                if here.vr_overlay && on {
+                    widgets::field(ui, tr("On your left hand"), Some(tr(registry::WHEEL_LEFT)), 48.0, |ui| {
+                        apply |= widgets::toggle(ui, "orbit-wheel-left", left);
+                    });
+                    widgets::field(ui, tr("On your right hand"), Some(tr(registry::WHEEL_RIGHT)), 48.0, |ui| {
+                        apply |= widgets::toggle(ui, "orbit-wheel-right", right);
+                    });
+                }
+                apply
+            });
+            widgets::separator(ui);
+            apply |= where_row(ui, Where::QuickMenu, &mut orbit.quick_menu, "orbit-quick-menu", |_, _| false);
+        }
+        if here.steam_vr {
+            if here.around() {
+                widgets::separator(ui);
+            }
+            let floating = &mut draft.floating;
+            // This computer's screen has its button on the same wrist.
+            let button = crate::computer_screen::OFFERED && floating.screen.button;
+            let hand = &mut floating.watch_hand;
+            apply |= where_row(ui, Where::Wrist, &mut floating.watch, "floating-watch", |ui, on| {
+                let mut apply = false;
+                if on || button {
+                    use orbiters_core::settings::Hand;
+                    let wrists = [SegOption::new(Hand::Left, tr("Left wrist")), SegOption::new(Hand::Right, tr("Right wrist"))];
+                    widgets::field(ui, tr("Watch on"), None, widgets::segmented_width(ui, &wrists, true).max(220.0), |ui| {
+                        apply |= widgets::segmented(ui, "floating-watch-hand", hand, &wrists, true);
+                    });
+                }
+                apply
+            });
+        }
+        if let Some(note) = where_shown::note(draft) {
+            widgets::separator(ui);
+            ui.add_space(12.0);
+            let words = ui.painter().layout_job(Txt::new(&note, 13.0).color(theme::fg_2()).line_height(19.0).job(ui.available_width()));
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), words.size().y), Sense::hover());
+            ui.painter().galley(rect.min, words, theme::fg_2());
+            ui.add_space(4.0);
+        }
+    });
+    apply
+}
+
+/// In the headset: the SteamVR tab, the coverage while recording, the walk boost.
 fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     let vr = &cx.snap.steamvr;
     let mut apply = false;
@@ -1398,16 +1485,6 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
         widgets::field(ui, tr("SteamVR dashboard tab"), Some(tab), 48.0, |ui| {
             apply |= widgets::toggle(ui, "perf-overlay", &mut draft.steamvr_overlay);
         });
-        widgets::separator(ui);
-        widgets::field(
-            ui,
-            tr("Orbiters watch"),
-            Some(tr("The N4N0 mark on a wrist in VR, shown as you turn the wrist to look at it. Point at it with the other hand and pull the trigger once: N4N0's menu opens before you (or on your avatar's N4N0 screen), used with your controllers' lasers while VRChat keeps them; pull again to close it. Grip it to move it. The Orbiters panel floats beside you from the SteamVR tab's Float button.")),
-            48.0,
-            |ui| {
-                apply |= widgets::toggle(ui, "floating-watch", &mut draft.floating.watch);
-            },
-        );
         use crate::computer_screen as screen;
         if screen::OFFERED {
             widgets::separator(ui);
@@ -1415,18 +1492,25 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "floating-screen", &mut draft.floating.screen.button);
             });
         }
-        if draft.floating.watch || (screen::OFFERED && draft.floating.screen.button) {
-            widgets::separator(ui);
-            use orbiters_core::settings::Hand;
-            let wrists = [SegOption::new(Hand::Left, tr("Left wrist")), SegOption::new(Hand::Right, tr("Right wrist"))];
-            widgets::field(ui, tr("Watch on"), None, 220.0, |ui| {
-                apply |= widgets::segmented(ui, "floating-watch-hand", &mut draft.floating.watch_hand, &wrists, true);
-            });
-        }
         widgets::separator(ui);
         widgets::field(ui, tr(registry::AVATAR_IN_VR), Some(tr(registry::AVATAR_IN_VR_ABOUT)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "avatar-in-vr", &mut draft.avatar_in_vr);
         });
+        if draft.avatar_in_vr {
+            widgets::separator(ui);
+            widgets::field(ui, tr(registry::AVATAR_SPEAKS), Some(tr(registry::AVATAR_SPEAKS_ABOUT)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "avatar-in-vr-speaks", &mut draft.avatar_in_vr_speaks);
+            });
+            widgets::separator(ui);
+            // While it is worn: who tells its face now, or what would.
+            let mut about = tr(registry::AVATAR_FACE_ABOUT).to_string();
+            if vr.avatar_worn && draft.avatar_in_vr_face {
+                about = avatar_face_now(vr.avatar_face, &about);
+            }
+            widgets::field(ui, tr(registry::AVATAR_FACE), Some(&about), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "avatar-in-vr-face", &mut draft.avatar_in_vr_face);
+            });
+        }
         widgets::separator(ui);
         let hands = [SegOption::new(CoverageOverlay::Off, tr("Off")), SegOption::new(CoverageOverlay::LeftHand, tr("Left hand")), SegOption::new(CoverageOverlay::RightHand, tr("Right hand"))];
         widgets::field(
@@ -2294,39 +2378,22 @@ pub(super) fn source_chip(ui: &mut Ui, key: &str, label: &str, active: bool) -> 
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// How Orbiters appears around VRChat's menus: a switch for each of them, how the tiles follow the hand, and what stands
-/// in the way now. (Where N4N0's own menu shows is with N4N0's menu, in [`super::settings_n4n0::menu_card`].)
+/// How Orbiters appears around VRChat's menus: around its camera, how the tiles look and follow the hand, and what stands in the way now. (Which of
+/// them it is around is [`where_card`]'s. Where N4N0's own menu shows is with N4N0's menu, in [`super::settings_n4n0::menu_card`].)
 fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::settings::OrbitSettings, closing: (&mut super::closing_row::State, bool), reset: &mut bool, allow: &mut Option<crate::state::OrbitNeeds>) -> bool {
     let mut apply = false;
     let here = orbiters_core::here::HERE;
-    widgets::field(ui, tr("Around the Action Menu's wheel"), Some(tr(registry::AROUND_WHEEL)), 48.0, |ui| {
-        apply |= widgets::toggle(ui, "orbit-wheel", &mut orbit.wheel);
-    });
-    if here.vr_overlay && orbit.wheel {
-        widgets::separator(ui);
-        widgets::field(ui, tr("Left hand ring"), Some(tr(registry::WHEEL_LEFT)), 48.0, |ui| {
-            apply |= widgets::toggle(ui, "orbit-wheel-left", &mut orbit.wheel_left);
-        });
-        widgets::separator(ui);
-        widgets::field(ui, tr("Right hand ring"), Some(tr(registry::WHEEL_RIGHT)), 48.0, |ui| {
-            apply |= widgets::toggle(ui, "orbit-wheel-right", &mut orbit.wheel_right);
-        });
-    }
     if orbiters_core::here::camera_frames() {
         orbit_camera(ui, snap, orbit, &mut apply);
+        widgets::separator(ui);
     }
     if here.vr_overlay {
-        widgets::separator(ui);
         widgets::field(ui, tr("A 3D capture stays in VRChat's world"), Some(tr("In a headset: walking, turning, jumping or being moved in VRChat moves you through a capture shown around you, or left small in the room, as through the world itself. Off, it stays in your room.")), 48.0, |ui| {
             apply |= widgets::toggle(ui, "orbit-immersive-turn", &mut orbit.immersive_turn);
         });
+        widgets::separator(ui);
     }
-    widgets::separator(ui);
-    widgets::field(ui, tr("Around the Quick Menu"), Some(tr(registry::AROUND_QUICK_MENU)), 48.0, |ui| {
-        apply |= widgets::toggle(ui, "orbit-quick-menu", &mut orbit.quick_menu);
-    });
     // The page's size (batch 1202 round 3, Enzo: "Make the all tools menu scalable with a setting in the settings page"), around VRChat's window.
-    widgets::separator(ui);
     let pages = [SegOption::new(0.8f32, "80 %"), SegOption::new(0.9f32, "90 %"), SegOption::new(1.0f32, "100 %")]; // i18n: not shown (numbers)
     widgets::field(ui, tr(registry::PAGE_SIZE_DESKTOP), Some(tr(registry::PAGE_SIZE_DESKTOP_WHY)), 300.0, |ui| {
         apply |= widgets::segmented(ui, "orbit-page-size-desktop", &mut orbit.page_size_desktop, &pages, true);
@@ -2431,7 +2498,6 @@ pub(super) fn orbit_now(snap: &Snapshot) -> (Option<String>, Option<crate::state
 
 /// The tiles around VRChat's camera.
 fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::settings::OrbitSettings, apply: &mut bool) {
-    widgets::separator(ui);
     widgets::field(ui, tr("Around the camera"), Some(tr("3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.")), 48.0, |ui| {
         *apply |= widgets::toggle(ui, "orbit-camera", &mut orbit.camera_tiles);
     });
@@ -2567,32 +2633,45 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
     widgets::field(ui, tr(registry::PAGE_SIZE_VR), Some(tr(registry::PAGE_SIZE_VR_WHY)), wide, |ui| {
         *apply |= widgets::segmented(ui, "orbit-page-size-vr", &mut orbit.page_size_vr, &pages, true);
     });
-    widgets::separator(ui);
+    // What follows a hand is what is around VRChat's menus: said only where something is (batch 1304).
+    let (quick_menu, wheel) = (orbit.around_quick_menu(), orbit.around_wheel());
     use orbiters_core::settings::VrMotion;
     let motions = [SegOption::new(VrMotion::Springy, tr("Springy")), SegOption::new(VrMotion::Matched, tr("Match VRChat"))];
     let said = match orbit.vr_motion {
         VrMotion::Springy => tr("The tiles around VRChat's menus each follow your hand on a little spring of their own."),
         VrMotion::Matched => tr("The tiles around VRChat's menus stay rigid, and trail your hand as VRChat's menu does."),
     };
-    widgets::field(ui, tr("How they follow your hand in VR"), Some(said), 300.0, |ui| {
-        *apply |= widgets::segmented(ui, "orbit-vr-motion", &mut orbit.vr_motion, &motions, true);
-    });
-    widgets::separator(ui);
-    widgets::field(ui, tr(registry::PAGES_ON_HAND), Some(tr(registry::PAGES_ON_HAND_WHY)), 48.0, |ui| {
-        *apply |= widgets::toggle(ui, "orbit-vr-pages-on-controller", &mut orbit.vr_pages_on_controller);
-    });
-    widgets::separator(ui);
-    if crate::closing_look::DRAWN_HERE {
-        *apply |= super::closing_row::row(ui, closing.0, orbit, closing.1);
+    if quick_menu || wheel {
         widgets::separator(ui);
+        widgets::field(ui, tr("How they follow your hand in VR"), Some(said), 300.0, |ui| {
+            *apply |= widgets::segmented(ui, "orbit-vr-motion", &mut orbit.vr_motion, &motions, true);
+        });
     }
+    if quick_menu {
+        widgets::separator(ui);
+        widgets::field(ui, tr(registry::PAGES_ON_HAND), Some(tr(registry::PAGES_ON_HAND_WHY)), 48.0, |ui| {
+            *apply |= widgets::toggle(ui, "orbit-vr-pages-on-controller", &mut orbit.vr_pages_on_controller);
+        });
+    }
+    if crate::closing_look::DRAWN_HERE {
+        widgets::separator(ui);
+        *apply |= super::closing_row::row(ui, closing.0, orbit, closing.1);
+    }
+    if !(quick_menu || wheel) {
+        return;
+    }
+    widgets::separator(ui);
     let smoothing = |v: f32| if v == 0.0 { tr_ctx("smoothing", "None").to_string() } else { format!("{v:.0} ms") };
-    widgets::field(ui, tr("Smoothing on the Quick Menu"), Some(tr("How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat.")), 300.0, |ui| {
-        *apply |= widgets::slider(ui, "orbit-vr-smoothing-quick-menu", &mut orbit.vr_smoothing_quick_menu_ms, 0.0..=150.0, 1.0, smoothing);
-    });
-    widgets::field(ui, tr("Smoothing on the wheel"), Some(tr("The same around VRChat's Action Menu. About 20 ms lines up with VRChat.")), 300.0, |ui| {
-        *apply |= widgets::slider(ui, "orbit-vr-smoothing-wheel", &mut orbit.vr_smoothing_wheel_ms, 0.0..=150.0, 1.0, smoothing);
-    });
+    if quick_menu {
+        widgets::field(ui, tr("Smoothing on the Quick Menu"), Some(tr("How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat.")), 300.0, |ui| {
+            *apply |= widgets::slider(ui, "orbit-vr-smoothing-quick-menu", &mut orbit.vr_smoothing_quick_menu_ms, 0.0..=150.0, 1.0, smoothing);
+        });
+    }
+    if wheel {
+        widgets::field(ui, tr("Smoothing on the wheel"), Some(tr("How softly what is rigid follows your hand around VRChat's wheel. About 20 ms lines up with VRChat.")), 300.0, |ui| {
+            *apply |= widgets::slider(ui, "orbit-vr-smoothing-wheel", &mut orbit.vr_smoothing_wheel_ms, 0.0..=150.0, 1.0, smoothing);
+        });
+    }
     // Both back to what was measured to match VRChat's own menus (the defaults), at once, as the sliders write them.
     let (quick, wheel) = orbiters_core::settings::OrbitSettings::measured_smoothing();
     let back = tr!("Back to {quick} on the Quick Menu and {wheel} on the wheel: the values measured to match VRChat's own menus.", quick = smoothing(quick), wheel = smoothing(wheel));
@@ -2713,6 +2792,34 @@ fn notice_log(ui: &mut Ui, shown: &mut usize) {
 
 /// How many errors of the app's own log are copied.
 const APP_LOG_COPIED: usize = 60;
+
+/// Who tells what the worn avatar's face does now; while nobody does, what would help with the headset there is. `about`: what the switch is for.
+fn avatar_face_now(from: crate::worn_face::FaceFrom, about: &str) -> String {
+    use crate::worn_face::{FaceFrom, FaceHelp};
+    let app = match from {
+        FaceFrom::VirtualDesktop => "Virtual Desktop",
+        FaceFrom::SteamLink => "Steam Link",
+        FaceFrom::PicoConnect => "PICO Connect",
+        FaceFrom::Alvr => "ALVR",
+        FaceFrom::Beyond => "Bigscreen Beyond",
+        FaceFrom::Babble => "Project Babble",
+        FaceFrom::VrcFaceTracking => "VRCFaceTracking",
+        FaceFrom::Another => return format!("{} {about}", tr("From a program that sends to VRChat.")),
+        FaceFrom::Nobody(help) => {
+            let help = match help {
+                FaceHelp::Nothing => about,
+                FaceHelp::VirtualDesktop => tr("If your headset sees your face, turn on face and eye tracking in Virtual Desktop on the headset."),
+                FaceHelp::SteamLink => tr("If your headset sees your eyes or face, open SteamVR's settings, Steam Link, and turn on OSC and the sharing of both."),
+                FaceHelp::PicoConnect => tr("If your headset sees your face, turn on face tracking in PICO Connect, or start VRCFaceTracking."),
+                FaceHelp::Alvr => tr("If your headset sees your face, turn on face tracking in ALVR and have it sent to VRCFaceTracking."),
+                FaceHelp::VrcFaceTracking => tr("If your headset or a tracker sees your face, start VRCFaceTracking."),
+                FaceHelp::Silent => tr("VRCFaceTracking is open but sends nothing. Check there that it sees your headset, then restart it."),
+            };
+            return format!("{} {help}", tr("Nothing sends it now."));
+        }
+    };
+    format!("{} {about}", tr!("From {app}.", app = app))
+}
 
 /// The app's own log (`orbiters_core::app_log`), for who helps to find out what went wrong: a row of the card like any
 /// other, its folder and its last errors at its right.

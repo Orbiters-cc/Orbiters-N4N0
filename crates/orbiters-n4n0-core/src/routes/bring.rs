@@ -264,6 +264,7 @@ fn route(f: &[String], connections: &[Connection], devices: &Devices, id: u64) -
         on: false,
         muted: at(16) == "0",
         circled: false,
+        stays_on: false,
         from,
         only,
         change,

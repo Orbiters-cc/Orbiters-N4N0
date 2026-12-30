@@ -1,6 +1,6 @@
 //! What the play space has to say while no menu is up (batch 1235): it jumped and was put right, with Undo and a quick calibration
-//! for a few seconds; and a calibration by shaking, whose hands are busy, step by step. A card low before the person, standing
-//! where it opened; a trigger on it is its own, not VRChat's.
+//! for a few seconds; and a calibration, whose hands are busy, step by step: shaking, or the eight movements (batch 1295), and how it ended. A card low before the person, standing
+//! where it opened, and before the avatar's mirror; a trigger on it is its own, not VRChat's.
 //!
 //! What it says is `crate::vr_space`'s, as the pages have it; what is pressed is asked as they ask it.
 
@@ -16,18 +16,20 @@ use orbiters_ui::widgets;
 use std::time::{Duration, Instant};
 
 const PX: [u32; 2] = [1080, 344];
-const WIDTH_M: f32 = 0.62;
+const WIDTH_M: f32 = 0.372;
 const ORDER: u32 = 898;
-/// Before the person, and under their eyes: low in the view, never over what they look at.
-const AWAY: f32 = 0.95;
-const UNDER: f32 = 0.46;
+/// Before the person, and under their eyes: low in the view, never over what they look at. (Nearer than the sheet the avatar is seen on, 0.7 m: it was
+/// 0.95 away once, and as large to the eye, and the avatar was before its words, 2026-12-30.)
+const AWAY: f32 = 0.57;
+const UNDER: f32 = 0.276;
 /// Turned further than this from it, or gone from it, it comes along.
 const TURNED: f32 = 1.2;
 const LEFT_BEHIND: f32 = 1.9;
 /// How long a jump is told.
 const SAYS_JUMP: Duration = Duration::from_secs(5);
-/// How long what became of a shake stays.
-const SAYS_END: Duration = Duration::from_secs(4);
+/// How long what became of a calibration stays; and why it did not work, with both ways to go on.
+const SAYS_END: Duration = Duration::from_secs(8);
+const SAYS_WHY_NOT: Duration = Duration::from_secs(30);
 /// A menu up over a jump just told: said once it is gone, if that is soon.
 const WAITS: Duration = Duration::from_secs(20);
 /// A picture that moves is made again this often.
@@ -65,8 +67,40 @@ fn of_jump(status: &SpaceStatus) -> Option<Says> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Why {
     Jump { until: Option<Instant>, told: Instant },
-    Shaking,
-    Ended { until: Instant },
+    /// A calibration goes on, by that way.
+    Guides { way: Ask },
+    Ended { until: Instant, way: Ask },
+}
+
+/// The way a calibration goes on by, while one does; `was`: by which it did a turn ago (beside another calibrator either waits a moment at its end).
+fn under_way(calibration: &Calibration, was: Option<Ask>) -> Option<Ask> {
+    match calibration {
+        Calibration::Shaking(_) => Some(Ask::Shake),
+        Calibration::Looking | Calibration::Measuring { .. } => Some(Ask::Calibrate),
+        Calibration::Settling => Some(was.unwrap_or(Ask::Calibrate)),
+        _ => None,
+    }
+}
+
+/// How long its end is told: it worked, or it did not. One that was left says nothing.
+fn told_for(calibration: &Calibration) -> Option<Duration> {
+    match calibration {
+        Calibration::Lined { .. } | Calibration::Trying { .. } | Calibration::Following(_) => Some(SAYS_END),
+        Calibration::Failed => Some(SAYS_WHY_NOT),
+        _ => None,
+    }
+}
+
+/// How it ended, and where it did not work the same again, the other way, and away with it.
+fn of_end(status: &SpaceStatus, way: Ask) -> Option<Says> {
+    let says = status.view().map(of_view)?;
+    if status.calibration != Calibration::Failed {
+        return Some(Says { buttons: Vec::new(), ..says });
+    }
+    let mut buttons = vec![(way, orbiters_ui::icons::ARROW_CLOCKWISE, orbiters_i18n::tr("Try again"), true)];
+    buttons.extend(vr_space::ways().into_iter().filter(|w| w.ask != way).map(|w| (w.ask, w.icon, w.name, false)));
+    buttons.push((Ask::Cancel, orbiters_ui::icons::X, orbiters_i18n::tr("Close"), false));
+    Some(Says { buttons, ..says })
 }
 
 #[derive(Default)]
@@ -78,12 +112,17 @@ pub(super) struct SpaceCard {
     shown: Option<(vr::OverlayHandle, Canvas, Presented)>,
     refused: bool,
     visible: bool,
-    place: Option<Matrix34>,
+    place: Option<Quad>,
     painted: Option<(SpaceStatus, [Option<usize>; 2], orbiters_i18n::Language, bool)>,
     painted_at: Option<Instant>,
     /// Where the last painting put the buttons.
     rects: Vec<Rect>,
     triggers_was: [bool; 2],
+    /// Its Cancel was pressed: that it stopped needs no telling.
+    cancelled: bool,
+    /// How wide SteamVR has it, metres, and where.
+    wide: f32,
+    stands: Option<Matrix34>,
 }
 
 fn button_rects(ui: &Ui, buttons: &[Press]) -> Vec<Rect> {
@@ -155,34 +194,36 @@ fn left(place: &Matrix34, head: &Matrix34) -> bool {
     let far = (to[0] * to[0] + to[1] * to[1]).sqrt();
     let ahead = [-head.m[0][2], -head.m[2][2]];
     let long = (ahead[0] * ahead[0] + ahead[1] * ahead[1]).sqrt();
-    far > LEFT_BEHIND || (far > 0.3 && long > 0.3 && (to[0] * ahead[0] + to[1] * ahead[1]) / (far * long) < TURNED.cos())
+    far > LEFT_BEHIND || (far > 0.15 && long > 0.3 && (to[0] * ahead[0] + to[1] * ahead[1]) / (far * long) < TURNED.cos())
 }
 
 impl SpaceCard {
     /// What there is to say of `status` now; `clear`: no menu, dashboard or bare head in the way.
     fn step(&mut self, status: &SpaceStatus, clear: bool, now: Instant) {
-        let shaking = matches!(status.calibration, Calibration::Shaking(_));
+        let was = if let Some(Why::Guides { way }) = self.why { Some(way) } else { None };
+        let goes_on = under_way(&status.calibration, was);
         let n = status.jumped.as_ref().map_or(0, |j| j.n);
         let new = self.jump.is_some_and(|was| n > was);
         self.jump = Some(n);
         self.why = match self.why {
-            _ if shaking => Some(Why::Shaking),
-            Some(Why::Shaking) => Some(Why::Ended { until: now + SAYS_END }),
+            _ if goes_on.is_some() => goes_on.map(|way| Why::Guides { way }),
+            Some(Why::Guides { way }) => told_for(&status.calibration).filter(|_| !self.cancelled).map(|long| Why::Ended { until: now + long, way }),
             _ if new => Some(Why::Jump { until: None, told: now }),
             Some(Why::Jump { until: None, told }) if clear => Some(Why::Jump { until: Some(now + SAYS_JUMP), told }),
             Some(Why::Jump { until: None, told }) if now.saturating_duration_since(told) > WAITS => None,
-            Some(Why::Jump { until: Some(until), .. } | Why::Ended { until }) if now >= until => None,
+            Some(Why::Jump { until: Some(until), .. } | Why::Ended { until, .. }) if now >= until => None,
             // Undone, or taken over by a page.
             Some(Why::Jump { .. }) if n == 0 => None,
             why => why,
         };
+        self.cancelled &= goes_on.is_some();
     }
 
     fn says(&self, status: &SpaceStatus) -> Option<Says> {
         match self.why? {
             Why::Jump { .. } => of_jump(status),
-            Why::Shaking => status.view().map(of_view),
-            Why::Ended { .. } => status.view().map(|v| Says { buttons: Vec::new(), ..of_view(v) }),
+            Why::Guides { .. } => status.view().map(of_view),
+            Why::Ended { way, .. } => of_end(status, way),
         }
     }
 
@@ -203,6 +244,7 @@ impl SpaceCard {
         if let Some((handle, ..)) = self.shown.take() {
             let _ = overlay.destroy(handle);
         }
+        (self.wide, self.stands) = (0.0, None);
         self.visible = false;
     }
 
@@ -222,15 +264,19 @@ impl SpaceCard {
         cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
         if let Some(head) = &head {
-            if self.place.as_ref().is_none_or(|place| left(place, head)) {
-                self.place = Some(space::before_eyes(head, AWAY, UNDER));
+            if self.place.as_ref().is_none_or(|place| left(&place.transform, head)) {
+                self.place = Some(Quad { transform: space::before_eyes(head, AWAY, UNDER), width: WIDTH_M, height: WIDTH_M * PX[1] as f32 / PX[0] as f32 });
+            }
+            // (The mirror was opened before it, or carried there, or they went up to it.)
+            if let Some(nearer) = self.place.zip(cx.mirror).and_then(|(place, mirror)| place.before(&mirror, space::position(head))) {
+                self.place = Some(nearer);
             }
         }
-        let Some(place) = self.place else { return [None, None] };
+        let Some(quad) = self.place else { return [None, None] };
+        let place = quad.transform;
         if self.shown.is_none() && !self.refused {
             match crate::overlay::slots::create(cx.overlay, &format!("{key}.space-card"), "N4N0 play space") { // i18n: not shown (a name for SteamVR)
                 Ok(handle) => {
-                    let _ = cx.overlay.set_width_in_meters(handle, WIDTH_M);
                     let _ = cx.overlay.set_sort_order(handle, ORDER);
                     let _ = cx.overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
                     self.shown = Some((handle, Canvas::new(PX[0], PX[1]), Presented::default()));
@@ -244,7 +290,6 @@ impl SpaceCard {
         let Some((handle, canvas, presented)) = self.shown.as_mut() else { return [None, None] };
         let handle = *handle;
         // Where the lasers are on it.
-        let quad = Quad { transform: place, width: WIDTH_M, height: WIDTH_M * PX[1] as f32 / PX[0] as f32 };
         let tips = cx.actions.lasers(cx.steamvr, 0.0);
         let hits: [Option<space::Hit>; 2] = std::array::from_fn(|h| {
             let (origin, direction) = space::ray(tips[h].as_ref()?);
@@ -261,15 +306,16 @@ impl SpaceCard {
         self.triggers_was = triggers;
         if let Some((ask, ..)) = pressed {
             cx.backend.vr_space(*ask);
-            if matches!(self.why, Some(Why::Jump { .. })) {
+            self.cancelled = *ask == Ask::Cancel;
+            if matches!(self.why, Some(Why::Jump { .. } | Why::Ended { .. })) {
                 self.why = None;
             }
         }
         // Looked at with a laser it stays.
-        if let (Some(Why::Jump { until: Some(until), .. } | Why::Ended { until }), true) = (self.why.as_mut(), hits.iter().any(Option::is_some)) {
+        if let (Some(Why::Jump { until: Some(until), .. } | Why::Ended { until, .. }), true) = (self.why.as_mut(), hits.iter().any(Option::is_some)) {
             *until = (*until).max(now + Duration::from_secs(1));
         }
-        let moves = matches!(says.art, Art::Shaking { .. });
+        let moves = matches!(says.art, Art::Shaking { .. } | Art::Moving { .. });
         let is = (status, on, orbiters_i18n::language(), matches!(self.why, Some(Why::Jump { .. })));
         let due = self.painted.as_ref() != Some(&is) || moves && self.painted_at.is_none_or(|t| now.saturating_duration_since(t) >= MOVES_EVERY);
         if due {
@@ -280,7 +326,14 @@ impl SpaceCard {
             let damage = canvas.damage();
             presented.hand_over(damage, now, |r| cx.presenter.show_part(cx.overlay, handle, canvas.pixels(), PX[0], PX[1], r));
         }
-        let _ = cx.overlay.set_transform_absolute(handle, &place);
+        if self.wide != quad.width {
+            self.wide = quad.width;
+            let _ = cx.overlay.set_width_in_meters(handle, quad.width);
+        }
+        // (It stands where it opened: told once.)
+        if self.stands != Some(place) {
+            self.stands = cx.overlay.set_transform_absolute(handle, &place).is_ok().then_some(place);
+        }
         if !self.visible {
             self.visible = cx.overlay.show(handle).is_ok();
         }
@@ -346,8 +399,40 @@ mod tests {
         let done = status(Calibration::Lined { within_mm: 3 }, None);
         card.step(&done, true, t + Duration::from_secs(9));
         assert!(card.says(&done).is_some_and(|s| s.buttons.is_empty() && s.line.contains('3')));
-        card.step(&done, true, t + Duration::from_secs(14));
+        card.step(&done, true, t + Duration::from_secs(18));
         assert!(!card.active());
+    }
+
+    /// Only the shaking was guided once the menu was closed: whoever drew their eights stood before nothing, and never read that it had not worked.
+    #[test]
+    fn the_eight_movements_are_guided_as_the_shake_is_and_a_failure_offers_both_ways() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        for (way, begins) in [(Ask::Calibrate, Calibration::Looking), (Ask::Shake, Calibration::Shaking(Shaking::default()))] {
+            let mut card = SpaceCard::default();
+            card.step(&status(begins.clone(), None), true, t);
+            if way == Ask::Calibrate {
+                let measuring = status(Calibration::Measuring { done: 0.4, within_mm: Some(7), advice: vr_space::Advice::TurnMore }, None);
+                card.step(&measuring, true, at(4));
+                let says = card.says(&measuring).unwrap();
+                assert!(says.line.contains("40") && matches!(says.art, Art::Moving { .. }), "how far it is, and what helps");
+                assert_eq!(says.buttons.iter().map(|b| b.0).collect::<Vec<_>>(), [Ask::Cancel]);
+            }
+            let failed = status(Calibration::Failed, None);
+            card.step(&failed, true, at(60));
+            let says = card.says(&failed).expect("why not is said");
+            let other = if way == Ask::Shake { Ask::Calibrate } else { Ask::Shake };
+            assert_eq!(says.buttons.iter().map(|b| b.0).collect::<Vec<_>>(), [way, other, Ask::Cancel]);
+            card.step(&failed, true, at(80));
+            assert!(card.active(), "it stays until it is read");
+            card.step(&failed, true, at(91));
+            assert!(!card.active());
+            // Left with its own Cancel: nothing more is said, whatever there was before.
+            card.step(&status(begins, None), true, at(100));
+            card.cancelled = true;
+            card.step(&status(Calibration::Lined { within_mm: 3 }, None), true, at(101));
+            assert!(!card.active() && !card.cancelled);
+        }
     }
 
     #[test]
@@ -357,6 +442,8 @@ mod tests {
             Matrix34 { m: [[c, 0.0, s, x], [0.0, 1.0, 0.0, 1.7], [-s, 0.0, c, 0.0]] }
         };
         let place = space::before_eyes(&head(0.4, 0.0), AWAY, UNDER);
+        // Before the sheet the avatar is seen on.
+        assert!(space::length(space::sub(space::position(&place), space::position(&head(0.4, 0.0)))) < 0.65);
         assert!(!left(&place, &head(0.4, 0.0)) && !left(&place, &head(1.2, 0.2)));
         assert!(left(&place, &head(2.0, 0.0)) && left(&place, &head(0.4, 3.0)));
     }
@@ -371,17 +458,24 @@ mod tests {
             ("jump", status(Calibration::Lined { within_mm: 4 }, jump(Some(63))), false),
             ("adrift", status(Calibration::Lined { within_mm: 4 }, jump(None)), false),
             ("first", status(shaking(Shaking { trackers: trackers(false), ..Default::default() }), None), true),
-            ("held", status(shaking(Shaking { trackers: trackers(false), held: Some("waist".into()), done: 0.6, ..Default::default() }), None), true),
+            ("held", status(shaking(Shaking { trackers: trackers(false), held: Some("waist".into()), done: 0.6, so_far_mm: Some(120), ..Default::default() }), None), true),
             ("loose", status(shaking(Shaking { trackers: trackers(false), held: Some("left_foot".into()), done: 0.3, loose: true, ..Default::default() }), None), true),
             ("next", status(shaking(Shaking { trackers: trackers(true), last: Some(Shaken::Good), within_mm: Some(9), ..Default::default() }), None), true),
             ("lost", status(shaking(Shaking { trackers: trackers(false), last: Some(Shaken::Lost), quick: true, ..Default::default() }), None), true),
             ("done", status(Calibration::Lined { within_mm: 3 }, None), true),
+            ("eight-looking", status(Calibration::Looking, None), true),
+            ("eight-measured", status(Calibration::Measuring { done: 0.62, within_mm: Some(11), advice: vr_space::Advice::Tighter }, None), true),
+            ("failed", status(Calibration::Failed, None), true),
         ];
         for language in orbiters_i18n::Language::ALL {
             orbiters_i18n::set_language_here(language);
             for (name, status, shake) in &cases {
-                let says = if *shake { status.view().map(of_view) } else { of_jump(status) }.unwrap();
-                let says = if *name == "done" { Says { buttons: Vec::new(), ..says } } else { says };
+                let says = match *name {
+                    "done" | "failed" => of_end(status, Ask::Shake),
+                    _ if *shake => status.view().map(of_view),
+                    _ => of_jump(status),
+                }
+                .unwrap();
                 let mut canvas = Canvas::new(PX[0], PX[1]);
                 let mut rects = Vec::new();
                 for k in 0..3 {

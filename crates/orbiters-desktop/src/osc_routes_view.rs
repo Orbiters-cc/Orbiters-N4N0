@@ -75,6 +75,8 @@ pub enum Command {
     /// A route changed, or new (`id` 0).
     Save { route: Box<Route>, token: u64 },
     On { id: u64, on: bool },
+    /// It turned itself off, in a circle: on again, and it stays on from now on.
+    KeepOn(u64),
     Mute { id: u64, muted: bool },
     MuteAll(bool),
     Remove(u64),

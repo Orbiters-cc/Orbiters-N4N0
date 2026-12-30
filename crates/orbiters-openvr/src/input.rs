@@ -1,6 +1,7 @@
 //! `IVRInput_011`: actions an overlay application reads alongside the scene application (layouts from Valve's public
 //! `openvr_capi.h`). The actions and their default bindings come from an action manifest (a JSON file).
 
+use crate::session::{For, Session};
 use crate::{entry, Client, Error};
 use std::ffi::CString;
 use std::path::Path;
@@ -77,7 +78,7 @@ pub struct PoseData {
 
 pub struct Input<'a> {
     table: *const usize,
-    _connected: &'a std::sync::Mutex<bool>,
+    _connected: &'a Session,
 }
 
 impl Client {
@@ -94,7 +95,7 @@ impl Client {
 /// A worker's view of IVRInput. Client::drop takes the same lock before Cleanup.
 pub struct InputSource {
     table: *const usize,
-    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+    connected: std::sync::Arc<Session>,
 }
 
 // SAFETY: OpenVR's resolved tables may be called on a worker. The lock fences lifetime,
@@ -103,10 +104,8 @@ unsafe impl Send for InputSource {}
 
 impl InputSource {
     pub fn with_input(&mut self, f: impl FnOnce(Input<'_>)) {
-        let Ok(live) = self.connected.lock() else { return };
-        if *live {
-            f(Input { table: self.table, _connected: &self.connected });
-        }
+        let Some(_inside) = self.connected.enter(For::Buttons) else { return };
+        f(Input { table: self.table, _connected: &self.connected });
     }
 }
 /// An `EVRInputError` (0 is none).

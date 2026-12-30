@@ -135,6 +135,9 @@ pub struct Settings {
     pub steamvr_overlay: bool,
     /// The avatar selected is worn in SteamVR until VRChat has the person in an instance (batch 1264). Off unless turned on.
     pub avatar_in_vr: bool,
+    /// Its mouth follows the microphone, and its face what a headset sees of the person's (batch 1291). On, for whoever wears it.
+    pub avatar_in_vr_speaks: bool,
+    pub avatar_in_vr_face: bool,
     /// New Year's Day: turned off, or an owner's before its date.
     pub new_year: crate::new_year::NewYearSettings,
     /// N4N0, the Orbiters companion on the avatar.
@@ -933,6 +936,31 @@ impl OrbitSettings {
         self.around_wheel() || self.around_quick_menu()
     }
 
+    /// Any of them are wanted in a headset, where the wheel has a switch for each hand.
+    pub fn any_in_vr(&self) -> bool {
+        self.around_wheel_in_vr() || self.around_quick_menu()
+    }
+
+    /// What changes for the wheel's switch as the headset has it, the wheel and its hands as one: on, it shows on at least one hand (both, had
+    /// neither been on); off, the hands stay as they were for the next time.
+    pub fn wheel_in_vr_patch(&self, on: bool) -> serde_json::Value {
+        if on && !self.wheel_left && !self.wheel_right {
+            serde_json::json!({ "orbit": { "wheel": true, "wheel_left": true, "wheel_right": true } })
+        } else {
+            serde_json::json!({ "orbit": { "wheel": on } })
+        }
+    }
+
+    /// What changes for one hand of the wheel, chosen in the headset: the last one off is the wheel off, and that hand is there when it comes back.
+    pub fn wheel_hand_patch(&self, hand: usize, on: bool) -> serde_json::Value {
+        let field = if hand == 0 { "wheel_left" } else { "wheel_right" };
+        if !on && !self.wheel_on_hand(1 - hand.min(1)) {
+            serde_json::json!({ "orbit": { "wheel": false } })
+        } else {
+            serde_json::json!({ "orbit": { field: on } })
+        }
+    }
+
     /// The accent as first set: not one anybody picked.
     pub const FIRST_ACCENT: [u8; 3] = [0x00, 0xda, 0x6d];
 
@@ -1097,6 +1125,8 @@ pub struct VrSpaceSettings {
     pub follow: bool,
     /// A play space that jumps is put back.
     pub mend: bool,
+    /// VRChat's walking stick walks through SteamVR's play space until VRChat has an instance.
+    pub walk: bool,
     /// What drags it.
     pub grab: SpacePress,
     /// What turns it with one hand; both hands that drag turn it as well.
@@ -1105,7 +1135,7 @@ pub struct VrSpaceSettings {
 
 impl Default for VrSpaceSettings {
     fn default() -> Self {
-        Self { drag: false, follow: false, mend: true, grab: SpacePress::default(), turn: None }
+        Self { drag: false, follow: false, mend: true, walk: true, grab: SpacePress::default(), turn: None }
     }
 }
 
@@ -1718,6 +1748,8 @@ impl Default for Settings {
             calibration_check_last: None,
             splat_timings: false,
             avatar_in_vr: false,
+            avatar_in_vr_speaks: true,
+            avatar_in_vr_face: true,
             new_year: Default::default(),
             vr_start: crate::vr_start::VrStartSettings::default(),
         }
@@ -2391,6 +2423,35 @@ mod tests {
         let master_off = OrbitSettings { wheel: false, wheel_left: true, wheel_right: true, quick_menu: false, ..d };
         assert_eq!(master_off.wheel_hands(), [false, false]);
         assert!(!master_off.around_wheel_in_vr());
+        assert!(!both_off.any_in_vr() && !master_off.any_in_vr() && both_off.any());
+        assert!(OrbitSettings { quick_menu: true, ..master_off }.any_in_vr());
+    }
+
+    /// Batch 1304: the headset's one switch for the wheel and its hands. No press leaves the wheel on with no hand to show it on.
+    #[test]
+    fn the_wheel_s_switch_in_the_headset_always_has_a_hand() {
+        for (wheel, left, right) in (0..8).map(|n| (n & 1 != 0, n & 2 != 0, n & 4 != 0)) {
+            let now = Settings { orbit: OrbitSettings { wheel, wheel_left: left, wheel_right: right, ..OrbitSettings::default() }, ..Settings::default() };
+            let after = |patch: serde_json::Value| {
+                let mut all = serde_json::to_value(&now).unwrap();
+                for (k, v) in patch["orbit"].as_object().unwrap() {
+                    all["orbit"][k] = v.clone();
+                }
+                serde_json::from_value::<Settings>(all).unwrap().orbit
+            };
+            assert!(after(now.orbit.wheel_in_vr_patch(true)).around_wheel_in_vr(), "{wheel} {left} {right}");
+            let off = after(now.orbit.wheel_in_vr_patch(false));
+            assert_eq!((off.wheel, off.wheel_left, off.wheel_right), (false, left, right), "the hands are kept");
+            if now.orbit.around_wheel_in_vr() {
+                let was = now.orbit.wheel_hands();
+                for (hand, was) in was.into_iter().enumerate() {
+                    let turned = after(now.orbit.wheel_hand_patch(hand, !was));
+                    assert_eq!(turned.wheel_on_hand(hand), !was, "{wheel} {left} {right}, hand {hand}");
+                    assert_eq!(turned.wheel, turned.around_wheel_in_vr(), "on without a hand");
+                    assert!(turned.wheel_left || turned.wheel_right, "back on with the hand it had last");
+                }
+            }
+        }
     }
 
     /// Enzo's saved settings: `levels` became milliseconds, and each smooths exactly as it did (strength × 120 ms).

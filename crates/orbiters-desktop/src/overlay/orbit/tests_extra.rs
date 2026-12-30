@@ -36,6 +36,23 @@ mod desktop_wanted_tests {
         assert!(!super::wanted_on_desktop(&snap), "it ended");
     }
 
+    /// Batch 1304: VRChat's menus are followed on the screen while something of ours goes round one, or while something else hangs on them: live
+    /// translation (nothing is drawn over a menu), and the camera's tools as long as nothing says whether the camera is open.
+    #[test]
+    fn vrchats_menus_are_followed_only_for_what_needs_them() {
+        use crate::panels_wanted::follows_menus;
+        for (on, settings) in crate::where_shown::eight() {
+            for camera in [false, true] {
+                for said in [None, Some(false), Some(true)] {
+                    assert_eq!(follows_menus(&settings, camera, said), on[0] || on[1] || camera && said.is_none(), "{on:?}, camera {camera} {said:?}");
+                }
+            }
+            let mut reads = settings.clone();
+            (reads.translate.enabled, reads.translate.window_on) = (true, true);
+            assert_eq!(follows_menus(&reads, false, None), on[0] || on[1] || orbiters_core::here::HERE.window_text);
+        }
+    }
+
     /// verify-r15: translation on keeps the desktop's process (which shows its translations) with every menu and the camera's tiles off; off, nothing does.
     #[test]
     fn translation_alone_keeps_the_desktop_s_process() {

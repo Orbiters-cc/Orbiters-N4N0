@@ -65,6 +65,40 @@ pub fn create(slots: &dyn Slots, key: &str, name: &str) -> Result<vr::OverlayHan
     }
 }
 
+/// Lets `key`'s overlay go, whoever of this process made it; another process's stays.
+pub fn give_back(slots: &dyn Slots, key: &str) {
+    if let Ok(left) = slots.find(key) {
+        let _ = slots.destroy(left);
+    }
+}
+
+/// Whether `e` says that another process has the key still: one of this program's that was ended and that the graphics driver has not let go of
+/// yet (47 s on 2026-12-30). It is worth trying again.
+pub fn held_elsewhere(e: &anyhow::Error) -> bool {
+    orbiters_core::app_log::fault_of(e).and_then(|f| f.code) == Some(i64::from(KEY_IN_USE))
+}
+
+/// When what could not be made is tried again: soon at first, and never given up.
+#[derive(Debug, Default)]
+pub struct Again {
+    at: Option<std::time::Instant>,
+    tries: u32,
+}
+
+impl Again {
+    /// It is time. The first is a moment after this is asked first: it was tried just then.
+    pub fn due(&mut self, now: std::time::Instant) -> bool {
+        let wait = std::time::Duration::from_secs(2 << (self.tries / 15).min(4));
+        let at = *self.at.get_or_insert(now + wait);
+        if now < at {
+            return false;
+        }
+        self.tries += 1;
+        self.at = None;
+        true
+    }
+}
+
 /// Every one of `keys`' overlays, or none: what was made of a set that cannot be made whole is let go again, so that it neither holds
 /// slots nor keys for nothing.
 pub fn create_all(slots: &dyn Slots, keys: &[String], name: &str) -> Result<Vec<vr::OverlayHandle>, i32> {
@@ -183,6 +217,40 @@ mod tests {
         }
         assert_eq!(create_all(&us, &keys(12), "x").map(|h| h.len()), Ok(12));
         assert_eq!(world.borrow().free(), 0);
+    }
+
+    /// The app was started again while its old process was not gone yet (2026-12-30): the watch and the panels round VRChat's menus were refused
+    /// once, and there were none until the app was started once more.
+    #[test]
+    fn what_an_ended_process_held_is_made_once_it_is_gone() {
+        use std::time::{Duration, Instant};
+        let world = RefCell::new(World::default());
+        let (old, us) = (Process { world: &world, id: 1 }, Process { world: &world, id: 2 });
+        create(&old, "watch", "the watch").unwrap();
+        create(&old, "menu", "the menu").unwrap();
+        // What it lets go of itself is free at once, and only its own.
+        give_back(&old, "menu");
+        create(&us, "menu", "the menu").unwrap();
+        give_back(&old, "menu");
+        assert_eq!(us.keys(), ["menu"]);
+        let (start, mut again, mut made) = (Instant::now(), Again::default(), None);
+        for tenth in 0..6000 {
+            let now = start + Duration::from_millis(100 * tenth);
+            if tenth == 470 {
+                world.borrow_mut().overlays.retain(|_, (owner, _)| *owner != 1);
+            }
+            if made.is_none() && again.due(now) && create(&us, "watch", "the watch").is_ok() {
+                made = Some(tenth);
+            }
+        }
+        assert!(made.is_some_and(|t| (470..=500).contains(&t)), "{made:?}");
+        // However long it takes, it is asked for ever less often and never given up.
+        let (mut again, mut times) = (Again::default(), 0);
+        for s in 0..3600 {
+            times += u32::from(again.due(start + Duration::from_secs(s)));
+        }
+        assert!((90..200).contains(&times), "{times} times in an hour");
+        assert!(held_elsewhere(&failed("watch: SteamVR overlay error", KEY_IN_USE)) && !held_elsewhere(&failed("watch: SteamVR overlay error", LIMIT_EXCEEDED)));
     }
 
     #[test]

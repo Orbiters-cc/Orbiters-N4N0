@@ -133,6 +133,10 @@ impl Epochs {
         let Some(file) = &self.file else { return };
         let kept = Kept { epoch: self.epoch, identity: self.identity.clone() };
         let written = serde_json::to_vec(&kept).map_err(anyhow::Error::from).and_then(|bytes| {
+            // A first start keeps this before anything else of the account's makes the folder (60142); not kept, an epoch would be given twice.
+            if let Some(folder) = file.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
             let part = file.with_extension("part");
             std::fs::write(&part, bytes)?;
             std::fs::rename(&part, file)?;
@@ -152,17 +156,22 @@ impl Controller {
     pub(super) fn install_account<R>(&self, install: impl FnOnce(&mut super::account::AccountRuntime) -> R) -> R {
         // Before the account's lock: what acts holds this and asks for the account (orbiters_n4n0's `fence`).
         let paused = self.n4n0.pause_effects();
-        let (out, moved, epoch, known, left, now) = {
+        let (out, moved, epoch, known, left, now, signed_in) = {
             let mut rt = self.account_runtime.locked();
             let before = rt.signed_as();
             let left = rt.epochs.identity.clone();
+            let credential = rt.account.as_ref().map(|a| a.token.clone());
             let out = install(&mut rt);
+            let signed_in = rt.account.as_ref().is_some_and(|a| credential.as_ref() != Some(&a.token));
             let moved = rt.identity().map_or(Moved::Same, |next| rt.epochs.becomes(next));
             if let Moved::To(epoch) = moved {
                 self.identity_epoch.store(epoch, Ordering::SeqCst);
             }
-            (out, moved, rt.epochs.epoch(), before != rt.signed_as(), left, rt.epochs.identity.clone())
+            (out, moved, rt.epochs.epoch(), before != rt.signed_as(), left, rt.epochs.identity.clone(), signed_in)
         };
+        if signed_in {
+            self.features_signed_in();
+        }
         // First what names the devices of the one before, and what was done for them: at once, whatever still runs of theirs.
         if let Moved::To(_) = moved {
             self.devices_unshown();
@@ -327,6 +336,10 @@ mod tests {
         assert!(Epochs::load(&file).epoch() > 1_000_000);
         std::fs::write(&file, b"not a record").unwrap();
         assert!(Epochs::load(&file).epoch() > 1_000_000, "none of those given before");
+        // A first start, before anything made the folder (60142).
+        let file = dir.join("not made yet").join("identity.json");
+        assert_eq!(Epochs::load(&file).becomes(member(prod, Some("1"), Some("a"))), Moved::To(2));
+        assert_eq!(Epochs::load(&file).epoch(), 2, "kept there too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -437,9 +437,9 @@ impl Spool {
         let status = match answer {
             Ok(response) => response.status().as_u16(),
             Err(e) => {
-                // Offline, a timeout, Orbiters restarting: kept and sent later, as designed (production 12-12..12-14, 13
-                // reports); a warning once that lasted, or for anything else.
-                if USAGE_SEND.warns_ureq(&e) {
+                // Offline, a timeout, Orbiters restarting: kept and sent later, as designed, however long it lasts (production 12-12..12-14, 13
+                // reports; again 12-30). A warning for anything else, and for Orbiters answering with an error (below).
+                if !crate::controller::streak::unreached(&e) && USAGE_SEND.warns_ureq(&e) {
                     log_warn!("usage statistics: Orbiters not reached ({e}), {} and {} performance windows kept", batch.len(), perf.len(), e = e);
                 } else {
                     log_info!("usage statistics: Orbiters not reached ({e}), {} and {} performance windows kept", batch.len(), perf.len(), e = e);

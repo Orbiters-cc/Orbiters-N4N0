@@ -1,0 +1,31 @@
+# Names of a face's shapes as VRCFaceTracking writes them, never shown.
+BrowInnerUp{S} BrowOuterUp{S}
+BrowInnerUp{S} BrowOuterUp{S} -BrowLowerer{S} -BrowPinch{S}
+BrowLowererLeft BrowPinchLeft
+BrowLowererRight BrowPinchRight
+BrowLowerer{S} BrowPinch{S}
+CheekPuff{S} -CheekSuck{S}
+EyeWideLeft BrowInnerUpLeft BrowOuterUpLeft
+EyeWideRight BrowInnerUpRight BrowOuterUpRight
+EyeWide{S} BrowInnerUp{S} BrowOuterUp{S}
+JawRight -JawLeft
+Left
+LipFunnelUpper{S} LipFunnelLower{S}
+LipPuckerUpper{S} LipPuckerLower{S}
+LipSuckLower{S} -LipFunnelLower{S}
+LipSuckUpper{S} -LipFunnelUpper{S}
+LipSuckUpper{S} LipSuckLower{S}
+MouthCornerPull{S} MouthCornerSlant{S}
+MouthCornerPull{S} MouthCornerSlant{S} -MouthFrown{S}
+MouthCornerSlant{S} -MouthFrown{S}
+MouthLowerRight -MouthLowerLeft
+MouthTightener{S} -MouthStretch{S}
+MouthUpperLeft MouthLowerLeft
+MouthUpperRight -MouthUpperLeft
+MouthUpperRight MouthLowerRight
+MouthUpperRight MouthLowerRight -MouthUpperLeft -MouthLowerLeft
+MouthUpperUp{S} MouthLowerDown{S}
+MouthUpperUp{S} MouthUpperDeepen{S}
+Right
+TongueRight -TongueLeft
+TongueUp -TongueDown

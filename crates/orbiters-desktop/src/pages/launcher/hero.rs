@@ -465,6 +465,8 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
     let repair = state.data.engine_trouble.as_ref().filter(|trouble| !VR_HERE && trouble.repairing && !matches!(state.data.game, Game::Running(_))).map(engine_line);
     let play = match play {
         PlayState::Ready | PlayState::OtherStarting if repair.is_some() => PlayState::Starting(LaunchMode::Desktop),
+        // (A download is said on that button instead, with how far it is.)
+        PlayState::Ready if state.vr.starts() && state.data.vr.downloading().is_none() => PlayState::Starting(LaunchMode::Vr),
         other => other,
     };
     let invite = invite(state).filter(|_| !state.places.showing);
@@ -544,9 +546,9 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
             let whose = if mode == LaunchMode::Vr { super::vr_start::play_line(whose.as_deref(), headset.as_deref()) } else { whose.clone() };
             // A Mac's VRChat on the desktop does not hold Play in VR: the guide says that it closes first.
             let to_vr = mode == LaunchMode::Vr && !VR_HERE && state.data.game == Game::Running(LaunchMode::Desktop);
-            let getting = if mode == LaunchMode::Vr && !VR_HERE { state.data.vr.downloading() } else { None };
+            let news = if mode == LaunchMode::Vr && !VR_HERE { VrNews::of(&state.data.vr) } else { None };
             let (play, held) = if to_vr { (PlayState::Ready, None) } else { (play, state.places.held()) };
-            if play_button(ui, r, mode, two, play, true, whose.as_deref(), held, in_game, repair.as_deref(), vr_way(cx.snap), getting) {
+            if play_button(ui, r, mode, two, play, true, whose.as_deref(), held, in_game, repair.as_deref(), vr_way(cx.snap), news) {
                 // The choice stays on the profile just started, so the buttons say it starts, then runs.
                 state.chosen_profile = Some(next);
                 // Into the place chosen above (Where), or VRChat's own start.
@@ -630,13 +632,30 @@ fn vr_way(snap: &crate::state::Snapshot) -> &'static str {
     }
 }
 
+/// What Play in VR says of the engine on a Mac before anything else.
+#[derive(Clone, Copy)]
+enum VrNews<'a> {
+    /// Whether there is a newer one is being asked: a moment after the app's start.
+    Asking,
+    /// It or its parts for the headset are being downloaded, and how far.
+    Getting(Option<u8>),
+    /// It is here, whole: this version.
+    Ready(&'a str),
+}
+
+impl<'a> VrNews<'a> {
+    fn of(vr: &'a orbiters_core::mac_vr::MacVr) -> Option<Self> {
+        vr.downloading().map(VrNews::Getting).or(vr.engine_asked.then_some(VrNews::Asking)).or(vr.ready().map(VrNews::Ready))
+    }
+}
+
 /// A big Play button: VR in Orbiters green, desktop in grey, an icon, a name and what it uses. While it starts, a
 /// turning ring and "Starting…"; the other one waits. Returns whether it was pressed.
-/// `getting`: what VR needs is being downloaded, and how far: said in place of the way, over a bar.
+/// `news`: what VR needs is being got or was just got: said in place of the way, a download over a bar.
 /// `held`: why it starts nothing now (the place chosen is closed, or nobody can be asked about it): greyed, with that.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, two: bool, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>, repair: Option<&str>, vr_way: &str, getting: Option<Option<u8>>) -> bool {
+fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, two: bool, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>, repair: Option<&str>, vr_way: &str, news: Option<VrNews>) -> bool {
     let ctx = ui.ctx().clone();
     let (label, sub, glyph) = match mode {
         LaunchMode::Vr => (tr("Play in VR"), vr_way, icons::VIRTUAL_REALITY),
@@ -709,18 +728,20 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, two: bool, play: PlayS
             false if play == PlayState::OtherRunning => (label, tr("Quit the VRChat running now first")),
             false => (label, sub),
         };
-        let getting = getting.filter(|_| !starting && !running);
+        let news = news.filter(|_| !starting && !running);
         let room = r.right() - x - 14.0;
         // Always said: beside the avatar the button is narrow, and the bar alone says nothing.
-        let progress = getting.map(|percent| {
-            let said = match percent {
-                Some(percent) => vec![tr!("Downloading what VR needs: {percent} %", percent = percent), tr!("Downloading: {percent} %", percent = percent), format!("{percent} %")],
-                None => vec![tr("Downloading what VR needs…").to_string(), tr("Downloading…").to_string()],
+        let progress = news.map(|news| {
+            let said = match news {
+                VrNews::Asking => vec![tr("Looking for a newer engine…").to_string(), tr("Looking…").to_string()],
+                VrNews::Ready(version) => vec![tr!("New engine ready: {version}", version = version), tr!("Engine {version} ready", version = version), version.to_string()],
+                VrNews::Getting(Some(percent)) => vec![tr!("Downloading what VR needs: {percent} %", percent = percent), tr!("Downloading: {percent} %", percent = percent), format!("{percent} %")],
+                VrNews::Getting(None) => vec![tr("Downloading what VR needs…").to_string(), tr("Downloading…").to_string()],
             };
             let last = said.last().cloned().unwrap_or_default();
             said.into_iter().find(|s| widgets::text_size(ui, &Txt::new(s, 12.5)).x <= room).unwrap_or(last)
         });
-        if let Some(percent) = getting.flatten() {
+        if let Some(VrNews::Getting(Some(percent))) = news {
             let track = Rect::from_min_max(pos2(x, r.bottom() - 11.0), pos2(r.right() - 18.0, r.bottom() - 8.0));
             p.rect_filled(track, 1.5, theme::alpha(fg, 0.22));
             p.rect_filled(track.with_max_x(egui::lerp(track.x_range(), f32::from(percent.min(100)) / 100.0)), 1.5, fg);

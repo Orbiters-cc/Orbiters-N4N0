@@ -275,6 +275,8 @@ pub trait Backend: Send + Sync {
     fn move_pictures(&self, _shown: Option<std::path::PathBuf>, _destination: std::path::PathBuf) {}
     /// VRChat's picture folder looked at in the background, a surface having opened Move (controller/move_pictures.rs).
     fn look_pictures(&self) {}
+    /// A page the account's features are on was opened: those Orbiters said no to are asked again now (controller/assistant_access.rs).
+    fn features_page_opened(&self) {}
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
     fn quit_everything(&self, _selection: crate::parts::quit_all::Selection) {}
     fn install_video_cacher(&self) {}
@@ -301,7 +303,7 @@ pub trait Backend: Send + Sync {
     /// How Fast walk carries the person now (the overlay decides it).
     fn walk_path(&self, _path: crate::state::WalkPath) {}
     /// The avatar is worn in the headset, before VRChat runs: the windows let go of theirs (the overlay says it).
-    fn avatar_in_vr(&self, _worn: bool) {}
+    fn avatar_in_vr(&self, _worn: bool, _face: crate::worn_face::FaceFrom) {}
     /// What VR settings asks of the space calibration and the space drag (the overlay does it).
     fn vr_space(&self, _ask: crate::vr_space::Ask) {}
     /// What the overlay says of them.
@@ -640,8 +642,8 @@ impl Backend for Remote {
     fn walk_path(&self, path: crate::state::WalkPath) {
         self.0.send(&ToService::WalkPath { path });
     }
-    fn avatar_in_vr(&self, worn: bool) {
-        self.0.send(&ToService::AvatarInVr { worn });
+    fn avatar_in_vr(&self, worn: bool, face: crate::worn_face::FaceFrom) {
+        self.0.send(&ToService::AvatarInVr { worn, face });
     }
 
     fn booster_report(&self, report: crate::booster::OverlayReport) {
@@ -742,6 +744,9 @@ impl Backend for Remote {
     }
     fn look_pictures(&self) {
         self.0.send(&ToService::LookPictures);
+    }
+    fn features_page_opened(&self) {
+        self.0.send(&ToService::FeaturesPageOpened);
     }
     fn quit_everything(&self, selection: crate::parts::quit_all::Selection) {
         self.0.send(&ToService::QuitEverything(selection));
@@ -1123,6 +1128,9 @@ impl Backend for Local {
     }
     fn look_pictures(&self) {
         self.ctl.look_pictures();
+    }
+    fn features_page_opened(&self) {
+        self.ctl.features_page_opened();
     }
     fn quit_everything(&self, selection: crate::parts::quit_all::Selection) {
         self.ctl.quit_everything(selection);

@@ -216,6 +216,46 @@ fn settings_unlinks_and_chooses_the_primary() {
     assert!(fake.called().ends_with(&[format!("primary {KITE}"), format!("remove {NOVA}")]));
 }
 
+/// Batch 1297: what the list says of an account, for what Orbiters takes for a proven link alone.
+#[test]
+fn an_accounts_standing_is_what_the_list_says_of_it() {
+    let account = |id: &str, proven: bool| Linked { vrchat_id: id.into(), proven, ..Default::default() };
+    let of = |status: &Status| [NOVA, KITE].map(|id| status.standing(id));
+    assert_eq!(of(&Status::default()), [Standing::Reading; 2], "the first read is under way");
+    assert_eq!(of(&Status { unread: Some(Unread::Unreachable), ..Default::default() }), [Standing::Unknown; 2]);
+    assert_eq!(of(&Status { read: true, ..Default::default() }), [Standing::Unproven; 2], "nothing is linked");
+    let status = Status { read: true, accounts: vec![account(&NOVA.to_uppercase(), true), account(KITE, false)], ..Default::default() };
+    assert_eq!(of(&status), [Standing::Proven, Standing::Unproven], "a claim is not proven");
+}
+
+/// Batch 1297: an account without a proven link is never named; one refused all the same waits an hour, or until its link changes or
+/// another account is on show.
+#[test]
+fn a_refused_account_is_asked_for_again_when_its_link_changes_or_after_an_hour() {
+    let start = Instant::now();
+    let mut u = Unlinked::default();
+    assert!(u.wait(NOVA, Standing::Reading, start).is_some() && u.wait(NOVA, Standing::Unproven, start).is_some());
+    assert!(u.wait(NOVA, Standing::Unproven, start + UNLINKED_EVERY * 10).is_some(), "however long");
+    for standing in [Standing::Unknown, Standing::Proven] {
+        let mut u = Unlinked::default();
+        assert_eq!(u.wait(NOVA, standing, start), None);
+        u.refused(NOVA, start);
+        assert_eq!(u.wait(NOVA, standing, start), Some(UNLINKED_EVERY));
+        assert_eq!(u.wait(NOVA, standing, start + UNLINKED_EVERY), None, "after its time");
+        u.refused(NOVA, start);
+        assert_eq!(u.wait(KITE, standing, start), None, "another account");
+    }
+    // The list came, and shows it proven.
+    let mut u = Unlinked::default();
+    assert_eq!(u.wait(NOVA, Standing::Unknown, start), None);
+    u.refused(NOVA, start);
+    assert_eq!(u.wait(NOVA, Standing::Proven, start), None);
+    // Refused with a list that was behind: the link went, then was made again.
+    u.refused(NOVA, start);
+    assert!(u.wait(NOVA, Standing::Proven, start).is_some() && u.wait(NOVA, Standing::Unproven, start).is_some());
+    assert_eq!(u.wait(NOVA, Standing::Proven, start), None);
+}
+
 #[test]
 fn another_member_starts_from_nothing() {
     let fake = Fake { open: true, ..Default::default() };
@@ -372,4 +412,36 @@ fn no_mac_link_offer_from_a_leftover_roster() {
     s.launcher.desktop_game = Some(40);
     s.settings.osc.remote.typed = Some(std::net::Ipv4Addr::new(192, 168, 0, 9));
     assert!(playing(&s).is_none());
+}
+
+/// Batch 1297: what needs a proven link waits for this list, and the proof is made on Orbiters. An account linked here is looked at
+/// every half minute until it is proven, for ten minutes; the person back at the window has it read at once, but not when it was read a
+/// moment ago, nor once every account here is proven.
+#[test]
+fn a_link_proven_on_orbiters_is_seen_within_seconds() {
+    let fake = Fake { open: true, ..Default::default() };
+    let mut l = linker("proof", "m");
+    let nova = seen_as(NOVA, false);
+    let now = still(nova.clone());
+    let start = Instant::now();
+    l.read(&fake, start);
+    assert_eq!(l.due(start), EVERY, "nothing linked here");
+    l.press(Ask::Look, &fake, &now);
+    assert_eq!(l.due(start), EVERY, "read a moment ago");
+    l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &now);
+    assert_eq!(l.due(start), PROOF_EVERY);
+    let later = Instant::now() + PROOF_FOR;
+    l.read(&fake, later);
+    assert_eq!(l.due(later), EVERY, "not for ever");
+    // Back at the window, a while after the last read.
+    let Some(long_ago) = Instant::now().checked_sub(PROOF_EVERY) else { return };
+    l.read(&fake, long_ago);
+    l.press(Ask::Look, &fake, &now);
+    assert_eq!(l.due(Instant::now()), Duration::ZERO);
+    fake.linked.borrow_mut()[0].proven = true;
+    l.read(&fake, long_ago);
+    assert_eq!(l.status(&nova).standing(NOVA), Standing::Proven);
+    assert_eq!(l.due(long_ago), EVERY, "proven: its usual time");
+    l.press(Ask::Look, &fake, &now);
+    assert_eq!(l.due(long_ago), EVERY, "nothing to look for");
 }

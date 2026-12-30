@@ -527,7 +527,7 @@ impl Screen {
         if self.leaving {
             return;
         }
-        let look = bar::Look { hover: self.hover, held: self.held, bend: self.bend, on_hand: self.on_hand.is_some(), under: self.under.clone(), language: orbiters_i18n::language() };
+        let look = bar::Look { hover: self.hover, held: self.held, bend: self.bend, on_hand: self.on_hand.is_some(), next_right: self.mouse.next_right, under: self.under.clone(), language: orbiters_i18n::language() };
         self.bar.paint(overlay, presenter, shared, look);
     }
 
@@ -552,6 +552,7 @@ impl Screen {
                 self.sized |= self.on_hand.is_none();
             }
             Part::Close => self.close(),
+            Part::RightClick => self.mouse.next_right ^= true,
             Part::Bend => {
                 self.bend = (self.bend + 1) % BENDS.len();
                 self.curved = true;

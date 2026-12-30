@@ -141,6 +141,9 @@ pub struct Settings {
     pub n4n0: N4n0Settings,
     /// Share VRChat's frame rate in each world with Orbiters, a summary a minute (contracts `Docs/world-performance.md`).
     pub world_performance: bool,
+    /// Orbiters hears where the person is in VRChat, as hashes, so that private captures appear inside it (`controller/presence.rs`). On unless
+    /// turned off (Enzo, 2026-12-30: an off switch, no question).
+    pub world_sharing: bool,
     /// Walk boost: the play space moves along with the movement stick, so walking in VRChat goes faster.
     pub walk_boost: WalkBoostSettings,
     /// The FPS booster's slider: remembered, and acting only while VRChat has the scene.
@@ -357,10 +360,13 @@ pub struct MismatchSettings {
 }
 
 /// The beta's usage statistics (`orbiters-desktop`'s `usage`): the names of the pages and controls used and performance figures, never what
-/// is typed, said or seen; linked to the Orbiters account when one is signed in and the notice saying so was shown (`told_account`).
+/// is typed, said or seen; linked to the Orbiters account when one is signed in. Nothing is counted or sent before the person answered the
+/// latest notice or moved the switch (Enzo, 2026-12-30: "We need to wait for the user to click \"Got it\" or explicitly enable it"):
+/// [`UsageSettings::on`] says whether they are on, never `enabled` alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageSettings {
+    /// The person's choice once they made one; true until then, which turns nothing on by itself.
     pub enabled: bool,
     /// The notice that says what is recorded was shown (closed by the person).
     pub told: bool,
@@ -380,9 +386,25 @@ impl Default for UsageSettings {
 }
 
 impl UsageSettings {
-    /// Every version of the notice was shown and closed: the card is not drawn any more.
+    /// Every version of the notice was shown and answered.
     pub fn told_all(&self) -> bool {
         self.told && self.told_perf && self.told_account
+    }
+
+    /// The notice waits for an answer: its card is drawn. Never for who turned the statistics off already: that is their answer, and a "Got it"
+    /// meant to close the card would undo it.
+    pub fn asks(&self) -> bool {
+        self.enabled && !self.told_all()
+    }
+
+    /// The statistics are on: chosen, with the latest notice answered. An answer to an earlier notice said yes to less.
+    pub fn on(&self) -> bool {
+        self.enabled && self.told_all()
+    }
+
+    /// The person's answer: the notice's buttons, or the switch in Settings.
+    pub fn answered(on: bool) -> Self {
+        Self { enabled: on, told: true, told_perf: true, told_account: true }
     }
 }
 
@@ -1668,6 +1690,7 @@ impl Default for Settings {
             steamvr_overlay: true,
             n4n0: N4n0Settings::default(),
             world_performance: false,
+            world_sharing: true,
             walk_boost: WalkBoostSettings::default(),
             booster: BoosterSettings::default(),
             photo_3d: Photo3dLength::default(),
@@ -1798,6 +1821,9 @@ impl Settings {
         if dropped.iter().any(|d| d == "usage" || d == "usage.enabled" || d == "(not JSON)") {
             settings.usage.enabled = false;
         }
+        if dropped.iter().any(|d| d == "world_sharing" || d == "(not JSON)") {
+            settings.world_sharing = false;
+        }
         if dropped.iter().any(|d| d == "diagnostics" || d == "diagnostics.enabled" || d == "(not JSON)") {
             settings.diagnostics.enabled = false;
         }
@@ -1885,6 +1911,7 @@ impl Settings {
     fn unread() -> Self {
         let mut s = Self::default();
         s.usage.enabled = false;
+        s.world_sharing = false;
         s.diagnostics.enabled = false;
         s.devices.sync = false;
         s.video.microphone = false;
@@ -2504,8 +2531,8 @@ mod tests {
         let loaded = Settings::load_from(&path);
         assert_eq!(
             loaded,
-            Settings { usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, devices: DevicesSettings { sync: false, ..Default::default() }, video: crate::video::VideoSettings { microphone: false, ..Default::default() }, ..Default::default() },
-            "unreadable: the defaults for now, statistics, diagnostics reports, the sync of devices and the videos' microphone off"
+            Settings { world_sharing: false, usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, devices: DevicesSettings { sync: false, ..Default::default() }, video: crate::video::VideoSettings { microphone: false, ..Default::default() }, ..Default::default() },
+            "unreadable: the defaults for now, the sharing of the world, statistics, diagnostics reports, the sync of devices and the videos' microphone off"
         );
         let changed = Settings { dolly_streams: true, n4n0: N4n0Settings { wake_word: !N4n0Settings::default().wake_word, ..loaded.n4n0.clone() }, ..loaded };
         assert!(changed.save_to(&path).is_err(), "not written while it cannot be read");
@@ -2616,7 +2643,18 @@ mod tests {
         let s = Settings::load_from(&path);
         assert!(!s.usage.enabled && s.storage_limit_gb == 3.0);
         std::fs::write(&path, r#"{"storage_limit_gb": 3}"#).unwrap();
-        assert!(Settings::load_from(&path).usage.enabled, "absent from a file of before: today's default");
+        let s = Settings::load_from(&path);
+        assert!(!s.usage.on() && s.usage.enabled && s.world_sharing, "absent from a file of before: today's defaults, the statistics waiting for an answer");
+        std::fs::write(&path, r#"{"world_sharing": "maybe"}"#).unwrap();
+        assert!(!Settings::load_from(&path).world_sharing, "the sharing of the world that did not read: off");
+        // Only the latest notice counts as an answer.
+        std::fs::write(&path, r#"{"usage": {"enabled": true, "told": true, "told_perf": true}}"#).unwrap();
+        let earlier = Settings::load_from(&path).usage;
+        assert!(!earlier.on() && earlier.asks());
+        assert!(!UsageSettings { enabled: false, ..earlier }.asks(), "turned off under an earlier notice: not asked again");
+        std::fs::write(&path, r#"{"usage": {"enabled": true, "told": true, "told_perf": true, "told_account": true}}"#).unwrap();
+        assert!(Settings::load_from(&path).usage.on(), "who answered keeps their choice");
+        assert!(UsageSettings::answered(true).on() && !UsageSettings::answered(false).on() && UsageSettings::answered(false).told_all());
         std::fs::remove_dir_all(dir).ok();
     }
 

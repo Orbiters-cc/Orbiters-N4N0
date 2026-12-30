@@ -1,0 +1,204 @@
+# Every request Orbiters - N4N0 makes to Orbiters, and the row of the README's table (Privacy and network use) that says what it sends,
+# when, how it is turned off and how long it is kept. A test (crates/orbiters-core/tests/what_is_sent.rs) fails when the app has a request
+# that is not here, when one here is gone, or when a row does not exist.
+#
+# request | row
+#   n4n0/calls                    a path below https://api.orbiters.cc/, {} standing for what is filled in
+#   crate/src/file.rs: path       a call whose path is made elsewhere in that file, or is one of the others here
+# "not a request": a name that only looks like one, or an address of another server (the README's second table).
+# Requests to other servers are in that second table, not here. One of them needs no press: YouTube is asked for the title of each of its
+# videos VRChat's log says was played (crates/orbiters-desktop/src/controller/videos.rs), and sees the video and the IP address.
+
+captures/vrchat/presence | World sharing
+
+n4n0/message-reports | Messages and "Want to play"
+n4n0/messages | Messages and "Want to play"
+n4n0/messages/ack | Messages and "Want to play"
+n4n0/messages/device | Messages and "Want to play"
+n4n0/messages/device?device={device} | Messages and "Want to play"
+n4n0/messages/events?device={device}{} | Messages and "Want to play"
+n4n0/messages/inbox?device={device} | Messages and "Want to play"
+n4n0/play-intents | Messages and "Want to play"
+n4n0/play-intents/device | Messages and "Want to play"
+n4n0/play-intents/device?device={device} | Messages and "Want to play"
+n4n0/play-intents/dismiss | Messages and "Want to play"
+n4n0/play-intents/events?device={device}{} | Messages and "Want to play"
+n4n0/play-intents?from_vrchat_id={from}&to_vrchat_id={to} | Messages and "Want to play"
+n4n0/play-intents?vrchat_id={account} | Messages and "Want to play"
+orbiters-desktop/src/controller/social_messages.rs: path | Messages and "Want to play"
+
+captures/capture/{} | Shared 3D views
+captures/capture/{}/file | Shared 3D views
+n4n0/shares | Shared 3D views
+n4n0/shares/presence | Shared 3D views
+n4n0/shares/{share}/end | Shared 3D views
+n4n0/shares/{share}/state | Shared 3D views
+n4n0/shares/{share}/{} | Shared 3D views
+orbiters-desktop/src/controller/shared_view.rs: path | Shared 3D views
+
+n4n0/calls | Calls
+n4n0/calls/contacts | Calls
+n4n0/calls/events | Calls
+n4n0/calls/ice-servers | Calls
+n4n0/calls/presence | Calls
+n4n0/calls/{id}/again | Calls
+n4n0/calls/{id}/answer | Calls
+n4n0/calls/{id}/candidates | Calls
+n4n0/calls/{id}/end | Calls
+n4n0/calls/{id}/{} | Calls
+orbiters-desktop/src/controller/calls.rs: &path | Calls
+orbiters-desktop/src/controller/calls.rs: path | Calls
+
+age-verification/me/accounts | VRChat account link
+# The next two name a VRChat account that is not linked yet: only after Yes to the app's question, never to put it.
+age-verification/me/accounts/claim | VRChat account link
+age-verification/me/accounts/preview | VRChat account link
+age-verification/me/accounts/report | VRChat account link
+age-verification/me/accounts/{} | VRChat account link
+age-verification/me/accounts/{}/primary | VRChat account link
+
+n4n0/metrics | Usage statistics
+
+bugs | Diagnostics
+
+maps/performance | Frame rate per world
+
+n4n0/drops | Players, drops and avatars around you
+n4n0/drops/latest?instance={instance} | Players, drops and avatars around you
+n4n0/players | Players, drops and avatars around you
+n4n0/players/{id} | Players, drops and avatars around you
+n4n0/players/{id}/live?role={} | Players, drops and avatars around you
+n4n0/players?instance={instance} | Players, drops and avatars around you
+orbiters-desktop/src/controller/avatar_gun.rs: path | Players, drops and avatars around you
+{}?instance={instance} | Players, drops and avatars around you
+
+captures | Captures and photos
+captures/capture/{id}/files | Captures and photos
+captures/capture/{id}/picture | Captures and photos
+captures/explorer | Captures and photos
+captures/picture/{id}/file | Captures and photos
+captures/picture/{id}/file?tile=1 | Captures and photos
+captures/requests | Captures and photos
+captures/requests/{id}/{} | Captures and photos
+captures/shared/status | Captures and photos
+captures/{}/{id} | Captures and photos
+maps/{what}/{id} | Captures and photos
+orbiters-core/src/maps.rs: path | Captures and photos
+orbiters-core/src/shares.rs: &address | Captures and photos
+orbiters-core/src/shares.rs: &path(kind, id) | Captures and photos
+orbiters-desktop/src/worlds.rs: &address | Captures and photos
+{}/file | Captures and photos
+{}/share | Captures and photos
+{}/{} | Captures and photos
+
+assets/{asset}/showcase-images/{id}/source | Worlds, events and galleries
+community-events | Worlds, events and galleries
+community-events/communities | Worlds, events and galleries
+community-events/communities/{community}/channels | Worlds, events and galleries
+community-events/communities/{community}/channels/refresh | Worlds, events and galleries
+community-events/public | Worlds, events and galleries
+community-events/public/{} | Worlds, events and galleries
+community-events/public/{}/banner | Worlds, events and galleries
+community-events/upcoming | Worlds, events and galleries
+community-events/worlds/search | Worlds, events and galleries
+community-events/{}/invites/me | Worlds, events and galleries
+community-events/{}/publish | Worlds, events and galleries
+community-events/{}/status | Worlds, events and galleries
+community-events/{}/steps/{}/eligibility | Worlds, events and galleries
+community-events/{}/steps/{}/invite | Worlds, events and galleries
+galleries | Worlds, events and galleries
+galleries/images | Worlds, events and galleries
+galleries/images/{id}/reactions | Worlds, events and galleries
+galleries/images/{id}/replies | Worlds, events and galleries
+galleries/images/{id}/source | Worlds, events and galleries
+galleries/{id}/images | Worlds, events and galleries
+maps/comments/{comment} | Worlds, events and galleries
+maps/comments/{comment}/report | Worlds, events and galleries
+maps/featured?page={page} | Worlds, events and galleries
+maps/mine | Worlds, events and galleries
+maps/previews/{}/sky.jpg | Worlds, events and galleries
+maps/previews/{}/splat | Worlds, events and galleries
+maps/search?q={}&page={page} | Worlds, events and galleries
+maps/vrchat/feedback | Worlds, events and galleries
+maps/vrchat/previews | Worlds, events and galleries
+maps/worlds | Worlds, events and galleries
+maps/worlds/{world_id}/previews | Worlds, events and galleries
+maps/worlds/{world}/comments | Worlds, events and galleries
+maps/worlds/{world}/feedback | Worlds, events and galleries
+maps/worlds/{} | Worlds, events and galleries
+maps/worlds/{}/pictures | Worlds, events and galleries
+orbiters-core/src/community.rs: &path | Worlds, events and galleries
+orbiters-core/src/maps.rs: &path | Worlds, events and galleries
+orbiters-core/src/world_feedback.rs: path | Worlds, events and galleries
+orbiters-desktop/src/overlay/worlds/catalog.rs: url | Worlds, events and galleries
+
+n4n0/invites | Invites
+
+n4n0/assistant/translate | Assistant and translation
+n4n0/assistant/turns | Assistant and translation
+
+n4n0/vrc-search/{path} | World search
+
+editor-links | Account and app
+editor-links/exchange | Account and app
+features/mine?names={name} | Account and app
+n4n0/language | Account and app
+n4n0/service-accounts | Account and app
+unity-wizard/token | Account and app
+
+n4n0/devices | Device sync
+
+assets/library | Automations and assets
+assets/{asset}/interactions | Automations and assets
+assets/{asset}/interactions/like | Automations and assets
+assets/{asset}/showcase-images | Automations and assets
+automation-assets/creator/assets | Automations and assets
+automation-assets/creator/assets/{asset} | Automations and assets
+automation-assets/creator/assets/{asset}/versions | Automations and assets
+automation-assets/gallery | Automations and assets
+automation-assets/{asset} | Automations and assets
+automation-assets/{asset}/versions/{version}/document{} | Automations and assets
+automations | Automations and assets
+automations/{document} | Automations and assets
+captures/automation/{id} | Automations and assets
+creator/assets | Automations and assets
+mcb/assets | Automations and assets
+n4n0/computer/orbiters | Automations and assets
+n4n0/computer/requests/{id} | Automations and assets
+n4n0/computer/requests/{request} | Automations and assets
+orbiters-core/src/automations_shared.rs: &item_path(id) | Automations and assets
+orbiters-core/src/automations_shared.rs: path | Automations and assets
+orbiters-desktop/src/controller/member.rs: &request.path | Automations and assets
+
+avatar-assets/known-dependencies | Projects
+avatar-assets/{asset_id}?platform=pc | Projects
+orbiters-projects/src/missing.rs: path | Projects
+orbiters-projects/src/network.rs: endpoint | Projects
+orbiters-projects/src/unity6/matrix.rs: SERVED_PATH | Projects
+desktop/unity6-data.json | Projects
+vpm/known | Projects
+vpm/public | Projects
+vrchat/avatars/thumbnails?ids={} | Projects
+
+n4n0/feedback | Reports and ideas
+n4n0/feedback/status | Reports and ideas
+n4n0/feedback/{id} | Reports and ideas
+n4n0/feedback/{id}/messages | Reports and ideas
+n4n0/feedback/{id}/picture | Reports and ideas
+n4n0/feedback/{id}/read | Reports and ideas
+n4n0/feedback?before={id} | Reports and ideas
+n4n0/menu-reports | Reports and ideas
+n4n0/perf-reports | Reports and ideas
+n4n0/suggestions | Reports and ideas
+orbiters-core/src/feedback.rs: path | Reports and ideas
+orbiters-core/src/feedback/mine.rs: path | Reports and ideas
+orbiters-desktop/src/mismatch/send.rs: route | Reports and ideas
+
+n4n0/bridge-addon/files/{} | VRChat bridge
+n4n0/bridge-addon/manifest?platform={}&protocol={protocol} | VRChat bridge
+orbiters-desktop/src/addon/fetch.rs: path | VRChat bridge
+
+captures/moonlight-0 | not a request
+captures/moonlight-1 | not a request
+captures/moonlight-2 | not a request
+orbiters-core/src/avatar_search.rs: query, page | not a request

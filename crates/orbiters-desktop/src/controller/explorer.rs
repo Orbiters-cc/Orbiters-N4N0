@@ -22,10 +22,10 @@ use super::rest::Part;
 use super::Shared;
 use crate::controller::shares::{Outcome, ShareJob};
 use orbiters_core::account::Server;
-use orbiters_core::explorer::{self as ex, Explorer, Title, WorldLookup};
+use orbiters_core::explorer::{self as ex, Explorer, PublicCaptures, Title, WorldLookup};
 use orbiters_i18n::{mark, tr};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -103,8 +103,8 @@ pub const NOTICE_MS: u64 = 12_000;
 /// How long the share buttons stay after a picture with nothing pressed, and after a share ended.
 pub const OFFER_MS: u64 = 3 * 60_000;
 pub const RESULT_MS: u64 = 30_000;
-/// How long a world's answer is kept (the server caches it five minutes too).
-const LOOKUP_KEPT: Duration = Duration::from_secs(5 * 60);
+/// How long the list of the worlds with a public 3D picture is good for.
+const LISTED_FOR: Duration = Duration::from_secs(5 * 60);
 /// Worlds remembered as told, per account (the oldest go first).
 const REMEMBERED: usize = 4000;
 /// How often the member's points are read again while signed in.
@@ -592,8 +592,8 @@ pub fn after_refusal(refused: Option<crate::controller::shares::Refusal>, retrie
 pub(super) struct ExplorerState {
     /// The join followed (batch 1201 B round 3: arrival, not the join line, starts the notice's settle).
     here: Option<Here>,
-    /// Worlds' answers, when.
-    lookups: HashMap<String, (Option<WorldLookup>, Instant)>,
+    /// The worlds with a public 3D picture, as the server last listed them.
+    listed: Option<(Server, PublicCaptures, Instant)>,
     /// A world answered as having none, waiting to be told (since when it waits).
     candidate: Option<(String, Instant)>,
     last_notice: Option<Instant>,
@@ -612,6 +612,13 @@ pub(super) struct ExplorerState {
     shared_worlds: std::collections::HashSet<String>,
     /// Captures whose "Share 3D capture" was put away by its cross in this run (batch 1201 B round 2): not offered again.
     share_put_away: std::collections::HashSet<u64>,
+}
+
+impl ExplorerState {
+    /// What `server`'s list says of `world`, while it is good.
+    fn listed(&self, server: Server, world: &str) -> Option<WorldLookup> {
+        self.listed.as_ref().filter(|(from, _, at)| *from == server && at.elapsed() < LISTED_FOR).map(|(_, l, _)| l.of(world))
+    }
 }
 
 /// The explorer's own thread: a look once a second while there is something to follow (a world, a notice, an offer), else when
@@ -660,13 +667,12 @@ impl super::Controller {
         let on = snap.settings.explorer.world_notices;
         if let Some(Here { world: world_id, arrived, asked, .. }) = s.here.clone() {
             let told = s.told.get_or_insert_with(|| Told::read(&told_path())).has(&account, &world_id);
-            // Asked about at the join (its id alone, nothing shown): the answer is there by the arrival.
+            // Asked about at the join (the whole list, no world named; nothing shown): the answer is there by the arrival.
             if on && !told && !asked {
                 s.here.as_mut().unwrap().asked = true;
-                let fresh = s.lookups.get(&world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).map(|(l, _)| *l);
-                match fresh {
+                match s.listed(server, &world_id) {
                     Some(lookup) => {
-                        if lookup.is_some_and(|l| !l.has_public) {
+                        if !lookup.has_public {
                             s.candidate = Some((world_id.clone(), now));
                         }
                     }
@@ -686,7 +692,7 @@ impl super::Controller {
                 match decide(on, told, in_world, s.last_notice.map(|l| now.duration_since(l)), way, waited) {
                     Decision::Show if self.explorer_status().notice.is_none() => {
                         s.next_id += 1;
-                        let earns = s.lookups.get(&cand).and_then(|(l, _)| l.and_then(|l| l.next_earns));
+                        let earns = s.listed.as_ref().map(|(_, l, _)| l.of(&cand).next_earns);
                         let notice = WorldNotice {
                             id: s.next_id,
                             world_id: cand.clone(),
@@ -771,27 +777,27 @@ impl super::Controller {
         self.view().explorer.clone()
     }
 
-    /// Asks whether `world_id` has a public 3D picture (by its id alone), on a thread; `notice`: for the arrival.
+    /// Reads the worlds with a public 3D picture, on a thread, and finds `world_id` among them here; `notice`: for the arrival.
     fn explorer_look_up(self: &Shared, server: Server, world_id: String, notice: bool) {
         let ctl = self.clone();
         orbiters_core::threads::start("explorer-look-up", move || {
-            let lookup = orbiters_core::account::Api::new(server).world_public_capture(&world_id).ok().flatten();
+            let Some(captures) = orbiters_core::account::Api::new(server).public_captures().ok().flatten() else { return };
+            let lookup = captures.of(&world_id);
             let mut s = ctl.explorer.locked();
-            s.lookups.insert(world_id.clone(), (lookup, Instant::now()));
-            if notice && lookup.is_some_and(|l| !l.has_public) && s.here.as_ref().is_some_and(|h| h.world == world_id) {
+            s.listed = Some((server, captures, Instant::now()));
+            if notice && !lookup.has_public && s.here.as_ref().is_some_and(|h| h.world == world_id) {
                 s.candidate = Some((world_id.clone(), Instant::now()));
             }
             drop(s);
             // The offer of a picture of this world says what it would earn.
-            if let Some(earns) = lookup.and_then(|l| l.next_earns) {
-                ctl.update_if(|st| match st.explorer.offer.as_mut().filter(|o| o.world_id == world_id && o.would_earn != Some(earns)) {
-                    Some(o) => {
-                        o.would_earn = Some(earns);
-                        true
-                    }
-                    None => false,
-                });
-            }
+            let earns = lookup.next_earns;
+            ctl.update_if(|st| match st.explorer.offer.as_mut().filter(|o| o.world_id == world_id && o.would_earn != Some(earns)) {
+                Some(o) => {
+                    o.would_earn = Some(earns);
+                    true
+                }
+                None => false,
+            });
         });
     }
 
@@ -816,7 +822,7 @@ impl super::Controller {
             let mut s = self.explorer.locked();
             s.public = None;
             s.people = None;
-            s.lookups.get(&world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).and_then(|(l, _)| l.and_then(|l| l.next_earns))
+            s.listed(server, &world_id).map(|l| l.next_earns)
         };
         let stage = offer_stage(&key, &snap);
         let offer = Offer { id: offer_id(&key), key, world_id: world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage, fresh: true, off_until_ms: 0 };
@@ -966,7 +972,8 @@ impl super::Controller {
                     let mut s = self.explorer.locked();
                     s.public = None;
                     s.people = None;
-                    s.lookups.get(&here.world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).and_then(|(l, _)| l.and_then(|l| l.next_earns))
+                    let server = if self.view().settings.development { Server::Development } else { Server::Production };
+                    s.listed(server, &here.world_id).map(|l| l.next_earns)
                 };
                 let offer = Offer { id, key: here.key.clone(), world_id: here.world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage: offer_stage(&here.key, &self.view()), fresh: false, off_until_ms: 0 };
                 self.update(|st| st.explorer.offer = Some(offer.clone()));

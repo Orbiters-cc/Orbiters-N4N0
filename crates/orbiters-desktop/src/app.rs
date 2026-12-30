@@ -863,15 +863,13 @@ impl App {
             // From the top of the window: the content scrolls on under the title bar (see `pages::under_top`).
             let page_rect = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
             self.page(ui, &snap, page_rect);
-            let told = self.usage_told || snap.settings.usage.told_all();
+            let told = self.usage_told || !snap.settings.usage.asks();
             if let Some(answer) = pages::usage_notice::show(ui, page_rect, told) {
                 self.usage_told = true;
-                self.ctl.patch_settings(serde_json::json!({ "usage": { "told": true, "told_perf": true, "told_account": true } }));
-                if answer == pages::usage_notice::Answer::Settings {
-                    self.open_settings("privacy.usage", now);
-                }
+                let on = answer == pages::usage_notice::Answer::Understood;
+                self.ctl.patch_settings(serde_json::json!({ "usage": orbiters_core::settings::UsageSettings::answered(on) }));
             }
-            // Diagnostics reports: their notice once the usage statistics' one is closed, never both at once; nothing is sent
+            // Diagnostics reports: their notice once the usage statistics' one is answered, never both at once; nothing is sent
             // before it is answered (or the switch moved in Settings).
             let diagnostics = &snap.settings.diagnostics;
             let diagnostics_told = self.diagnostics_told || diagnostics.told || !diagnostics.enabled;

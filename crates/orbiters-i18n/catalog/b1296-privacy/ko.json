@@ -1,0 +1,13 @@
+{
+  "This beta would like to count which pages and buttons you use, and how the app performs": "이 베타에서 어떤 페이지와 버튼을 쓰는지, 앱 성능이 어떤지 집계하고 싶어요",
+  "“Got it” turns this on. Nothing is counted or sent before. You can change it at any time in Settings › Beta usage statistics.": "‘확인’을 누르면 켜져요. 그전에는 아무것도 집계하거나 보내지 않아요. 설정 › 베타 사용 통계에서 언제든 바꿀 수 있어요.",
+  "What N4N0 sends to Orbiters by itself, and what for": "N4N0가 스스로 Orbiters에 보내는 것과 그 이유",
+  "Share the world I am in": "내가 있는 월드 공유",
+  "For the private captures you may see inside VRChat. Orbiters gets codes of the world and the instance, not their names, and deletes them within 24 hours.": "VRChat 안에서 볼 수 있는 비공개 캡처를 위한 거예요. Orbiters는 월드와 인스턴스의 이름이 아니라 코드만 받고, 24시간 안에 삭제해요.",
+  "presence location instance private captures privacy": "접속 상태 위치 인스턴스 비공개 캡처 개인정보",
+  "Everything that is sent": "전송되는 모든 것",
+  "Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.": "메시지와 공유 3D 보기도 서로를 찾을 수 있도록 VRChat 친구의 코드를 보내요. 전체 목록은 N4N0의 GitHub 페이지에 있어요.",
+  "privacy data network requests friends list README": "개인정보 데이터 네트워크 요청 친구 목록 README",
+  "notice\u0004Got it": "확인",
+  "See the list": "목록 보기"
+}

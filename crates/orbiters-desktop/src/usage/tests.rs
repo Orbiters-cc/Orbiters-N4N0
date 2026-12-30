@@ -118,7 +118,7 @@ fn what_the_service_counts_goes_with_the_window_s_session() {
     let spool = Spool::default();
     spool.linked(1, Role::Overlay);
     spool.linked(2, Role::Window);
-    spool.counted("The run before", "the computer slept");
+    spool.counted("The run before", "the computer slept", true);
     assert!(spool.waiting().is_empty(), "no session of its own");
     spool.steps(1, vec![step(Kind::Enter, "qm", None, None)], true);
     spool.steps(2, vec![step(Kind::Enter, "Home", None, None)], true);
@@ -401,4 +401,48 @@ fn performance_windows_are_split_by_whom_they_were_counted_for() {
     assert_eq!(sent[1]["authorization"], "Bearer orbit-secret");
     assert!(sent.iter().all(|r| r["perf"][0].get("who").is_none()), "{sent:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "Nothing is counted or sent before you press Got it": neither what an earlier version left on disk, nor what the service counts by itself,
+/// waits for the answer to go out with what comes after it.
+#[test]
+fn nothing_from_before_the_answer_goes_out_after_it() {
+    let dir = temp_dir("before-the-answer");
+    let before = filled(&dir);
+    assert!(!before.waiting().is_empty() && dir.join("waiting.jsonl").exists());
+    let spool = Spool::default();
+    spool.open_for_service(dir.clone(), false);
+    assert!(!dir.join("waiting.jsonl").exists() && !dir.join("install-id-2").exists());
+    spool.linked(1, Role::Window);
+    spool.counted("The run before", "the computer slept", false);
+    // "Got it".
+    spool.steps(1, vec![step(Kind::Enter, "Home", None, None)], true);
+    let kinds: Vec<String> = spool.waiting().iter().map(|e| format!("{} {}", e.kind, e.screen.as_deref().unwrap_or(""))).collect();
+    assert_eq!(kinds, ["start Home", "enter Home"]);
+    // Who had answered keeps what waits.
+    let again = Spool::default();
+    again.open_for_service(dir.clone(), true);
+    assert_eq!(again.waiting().len(), 2);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// The install's id is replaced after less than 13 months, and with no session of its own kept: a run that finds an old one makes a new one.
+#[test]
+fn an_install_keeps_its_id_for_less_than_thirteen_months() {
+    let dir = temp_dir("install-life");
+    let id = |dir: &std::path::Path| filled(dir).install_id_for_test();
+    let first = id(&dir);
+    assert_eq!(id(&dir), first, "the next run: the same");
+    let file = dir.join("install-id-2");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
+    let day = std::time::Duration::from_secs(24 * 3600);
+    let now = std::time::SystemTime::now();
+    assert!(!super::spool::outlived(&file, now + 389 * day) && super::spool::outlived(&file, now + 391 * day));
+    let old = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    old.set_modified(now - 391 * day).unwrap();
+    drop(old);
+    let second = id(&dir);
+    assert_ne!(second, first, "outlived: a new one");
+    assert_eq!(id(&dir), second);
+    std::fs::remove_dir_all(dir).ok();
 }

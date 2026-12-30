@@ -5,7 +5,7 @@
 //!
 //! The social cards' face ([`crate::social_notice_ui`]): the account's picture, the question, Yes and Not now, a quiet
 //! "Don't ask again for this account" under them, the cross at the right end (closes it, the question stays on Home). When the
-//! account is linked to another Orbiters account, a line says so before Yes; a refused Yes says Orbiters' words there.
+//! account is linked to another Orbiters account, a line says so after Yes found it; a refused Yes says Orbiters' words there.
 
 use crate::backend::Ctl;
 use crate::parts::vrchat_link::{Ask, Offer, Said, Status};
@@ -17,7 +17,7 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets;
 
 pub const TITLE: &str = mark("Link the VRChat account “{name}” to Orbiters?");
-/// Said before Yes when another Orbiters account holds the link: Yes asks again and never moves it.
+/// Said beside the question after a Yes found that another Orbiters account holds the link: Yes asks again and never moves it.
 pub const ELSEWHERE_BEFORE: &str = mark("{name} is linked elsewhere. Yes checks again without moving the link.");
 pub const LINKING: &str = mark("Linking…");
 pub const YES: &str = mark("Yes, link it");

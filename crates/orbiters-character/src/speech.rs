@@ -119,9 +119,11 @@ const OVER: f32 = 5.0;
 const USUAL: f32 = -26.0;
 const UNDER: [f32; 2] = [32.0, 18.0];
 const KNOWN: u32 = 100;
-/// So much of a sound repeats itself where it is a voice; and so many looks in a row have it before the mouth opens.
+/// So much of a sound repeats itself where it is a voice; and so many looks in a row have it before the mouth opens, and while a talk goes on. (With two
+/// for the first, a breath had a pitch by chance now and then. A clear one needs no third.)
 const VOICED: f32 = 0.75;
-const LOOKS: u8 = 2;
+const CLEAR: f32 = 0.9;
+const LOOKS: [u8; 2] = [3, 2];
 /// Looks a talk goes on without a voice, for the hisses and the closed lips between two vowels; and the last of them, in which it goes out.
 const GOES_ON: u8 = 20;
 const ENDS: u8 = 8;
@@ -274,7 +276,7 @@ impl Ear {
                 true if voiced > 0.5 => self.voiced.saturating_sub(1),
                 _ => 0,
             };
-            if self.voiced >= LOOKS {
+            if self.voiced >= LOOKS[usize::from(self.left > 0 || voiced > CLEAR)] {
                 self.left = GOES_ON;
                 self.seen = self.seen.saturating_add(1);
                 let quick = if level > self.usual { 0.02f32 } else { 0.0015 };
@@ -356,7 +358,7 @@ impl Ear {
         q.iter_mut().for_each(|q| *q *= 1.0 - lips);
         q[PP] += lips;
 
-        if self.voiced >= LOOKS && hiss < 0.3 && lips < 0.3 {
+        if self.voiced >= LOOKS[1] && hiss < 0.3 && lips < 0.3 {
             for (t, f) in self.throats.iter_mut().zip(fits) {
                 *t += (f - nearest.0 - *t) * 0.02;
             }

@@ -84,8 +84,16 @@ fn vowels_are_heard_from_a_deep_and_from_a_high_voice() {
 
 #[test]
 fn hisses_are_told_from_vowels_and_from_each_other() {
-    assert_eq!(most(&says(&hiss(4800.0, 7600.0, 0.05, 0.5))), SS);
-    assert_eq!(most(&says(&hiss(2000.0, 4000.0, 0.05, 0.5))), CH);
+    for (from, to, is) in [(4800.0, 7600.0, SS), (2000.0, 4000.0, CH)] {
+        // Right after a vowel, as in a word.
+        let mut e = Ear::new();
+        e.hear(std::iter::repeat_n(0.0, RATE as usize));
+        e.hear(voice([730.0, 1090.0, 2440.0], 120.0, 0.1, 0.3));
+        e.hear(hiss(from, to, 0.05, 0.1));
+        assert_eq!(most(e.visemes()), is, "{:.2?}", e.visemes());
+        // By itself it is a breath.
+        assert_eq!(most(&says(&hiss(from, to, 0.05, 0.5))), SIL);
+    }
 }
 
 #[test]

@@ -393,6 +393,12 @@ pub fn main() -> anyhow::Result<()> {
     }
     orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
     if let Some(private_roots) = private_roots { private_roots.cleanup()?; }
+    // The window is over and all of it saved. Going on to the end of `main`, Windows would stop every other thread first (the one that sees
+    // to it that a closed window is gone too, `ipc::leave_from_now`) and then tell each library: a graphics driver held there kept the
+    // process and its link to the service, and the app opened again asked a window of which nothing answered (production 59931, 60073).
+    if role == "window" && result.is_ok() {
+        ipc::end_here(0);
+    }
     result
 }
 

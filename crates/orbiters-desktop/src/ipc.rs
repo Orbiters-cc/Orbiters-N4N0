@@ -1155,7 +1155,7 @@ pub const BACKGROUND_PACE: Duration = Duration::from_millis(200);
 /// is saved ([`Saved`]), and at its limit ([`leave_within`]) in any case.
 fn leave_soon(role: Role, #[cfg(test)] left: Arc<AtomicBool>) {
     let told = Instant::now();
-    leave_when(role, told, || *SAVED.locked(), move || {
+    leave_when(told, move || leave_within(role, AT.load(Ordering::Acquire) == At::Loop as u8), || *SAVED.locked(), move || {
         // Tests make links that close: their process stays.
         #[cfg(test)]
         left.store(true, Ordering::Release);
@@ -1163,10 +1163,21 @@ fn leave_soon(role: Role, #[cfg(test)] left: Arc<AtomicBool>) {
         {
             let at = AT.load(Ordering::Acquire);
             log_info!("told to leave {after} ms ago and still here: {at}", after = told.elapsed().as_millis() as u64, at = orbiters_core::app_log::Word(HELD[at as usize].1)); // i18n: not shown (the log)
+            if let Some(say) = SAYS_WHERE.get().filter(|_| at == At::Loop as u8) {
+                say();
+            }
             orbiters_core::app_log::flush(Duration::from_millis(100));
             end_here(HELD_CODE + i32::from(at))
         }
     });
+}
+
+/// What says in the log where this process's own thread stands, for one that is ended because it never came to its end ([`leave_soon`]).
+static SAYS_WHERE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn when_held_say(say: fn()) {
+    let _ = SAYS_WHERE.set(say);
 }
 
 /// The window closes because the person closed it: the same limit as when the service asks it to.
@@ -1265,24 +1276,30 @@ pub(crate) fn saved() {
 pub(crate) const LEAVE_AFTER: Duration = Duration::from_secs(3);
 /// And to end by itself once that is done.
 const ENDS_BY_ITSELF: Duration = Duration::from_millis(300);
+/// How long the overlay has to come to the turn in which it leaves. Its turns are of milliseconds, up to a second while a driver is busy; one that
+/// has not come by then stands still, and did before it was told (60027, 60053: "Restart N4N0" pressed on an overlay that hung, and 3 s of
+/// waiting on top). What it would put back is kept for that: the play space with the process, SteamVR's settings by the booster's journal.
+const TURNS_WITHIN: Duration = Duration::from_millis(1500);
 
 /// [`LEAVE_AFTER`] of a process in `role`. The panels beside VRChat keep nothing of their own (the service ends what their link held,
 /// `service::orbit_gone`): they have a turn of their loop or two, and no more (59530, 59600: every Quit and update waited 3 s for them).
-fn leave_within(role: Role) -> Duration {
+/// `in_loop`: its own thread has not come to its end yet ([`At::Loop`]).
+fn leave_within(role: Role, in_loop: bool) -> Duration {
     match role {
+        Role::Overlay if in_loop => TURNS_WITHIN,
         Role::Orbit => Duration::from_millis(500),
         Role::Window | Role::Overlay => LEAVE_AFTER,
     }
 }
 
-/// `end`, on a thread of its own, once a process in `role` told to close at `told` is to be there no longer.
-fn leave_when(role: Role, told: Instant, saved: impl Fn() -> Option<Instant> + Send + 'static, end: impl FnOnce() + Send + 'static) {
+/// `end`, on a thread of its own, once a process told to close at `told` is to be there no longer: `within` it, asked anew as it goes on.
+fn leave_when(told: Instant, within: impl Fn() -> Duration + Send + 'static, saved: impl Fn() -> Option<Instant> + Send + 'static, end: impl FnOnce() + Send + 'static) {
     use orbiters_core::app_log::OrLog as _;
     std::thread::Builder::new()
         .name("leaving".into())
         .spawn(move || {
             loop {
-                let limit = told + leave_within(role);
+                let limit = told + within();
                 let by = saved().map_or(limit, |at| limit.min(at.max(told) + ENDS_BY_ITSELF));
                 let left = by.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -2485,9 +2502,27 @@ mod leaving_tests {
         assert!(ends(Role::Window, told, || None).recv_timeout(Duration::from_secs(2)).is_ok(), "its end came");
     }
 
+    /// 60027, 60039, 60053: every Restart of an overlay whose loop hung waited 3 s for a turn that did not come. One that is leaving keeps
+    /// its time, also when it came to that late.
+    #[test]
+    fn an_overlay_that_stands_still_is_not_waited_for() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        assert!(super::leave_within(Role::Overlay, true) < Duration::from_secs(2), "`quit_times` calls a quit of 2 s slow");
+        assert_eq!(super::leave_within(Role::Overlay, false), super::LEAVE_AFTER);
+        assert_eq!(super::leave_within(Role::Window, true), super::LEAVE_AFTER, "a page may be saving");
+        let ends = |in_loop: Arc<AtomicBool>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            // Told 1.4 s ago.
+            super::leave_when(Instant::now() - Duration::from_millis(1400), move || super::leave_within(Role::Overlay, in_loop.load(Ordering::Acquire)), || None, move || tx.send(()).unwrap());
+            rx
+        };
+        assert!(ends(Arc::new(AtomicBool::new(true))).recv_timeout(Duration::from_millis(900)).is_ok());
+        assert!(ends(Arc::new(AtomicBool::new(false))).recv_timeout(Duration::from_millis(900)).is_err(), "its own work goes on");
+    }
+
     fn ends(role: Role, told: Instant, saved: impl Fn() -> Option<Instant> + Send + 'static) -> std::sync::mpsc::Receiver<()> {
         let (tx, rx) = std::sync::mpsc::channel();
-        super::leave_when(role, told, saved, move || tx.send(()).unwrap());
+        super::leave_when(told, move || super::leave_within(role, false), saved, move || tx.send(()).unwrap());
         rx
     }
 

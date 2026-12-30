@@ -28,6 +28,12 @@ for the window's start (batch 1230) and one for Linux (batch 1237), in `src/dx12
   DirectComposition has for a window (`CreateTargetForHwnd`'s `topmost`), so that the process can have one of its own under them: what is
   behind a see-through window (`crates/orbiters-desktop/src/see_through/behind.rs`).
 
+- `src/dx12/mod.rs` (`Surface::configure`), marked "Orbiters - N4N0" (batch 1305): where the swap chain of a window's composition is refused, and not
+  for want of memory, the window's own (`CreateSwapChainForHwnd`, opaque) is tried at once. Production 60098 to 60104: a null swap chain with
+  S_OK, and codes that are no codes, at every try for 90 s: a program that hooks DXGI. A refusal for want of memory is told with its code
+  (`orbiters::refused`), so that the app's log knows it for what it is.
+- `dx12::compiled_anew()` (batch 1305): how many shaders this process compiled that `keep_compiled_shaders` had not kept.
+
 - `src/vulkan` (Linux on a Raspberry Pi 4): `Workarounds::ONE_COMMAND_BUFFER_PER_SUBMISSION`, set for Broadcom's GPUs alone. Mesa's driver
   (V3DV 24.2.8, seen 2026-12-25) drew before what an earlier command buffer of the same submission had copied was there: triangles
   from old vertices, letters missing, kept on screen by whatever was drawn once. `Queue::submit` gives each command buffer a submission of

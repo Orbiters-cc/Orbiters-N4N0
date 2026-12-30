@@ -87,7 +87,7 @@ mod device_creation;
 mod instance;
 // Orbiters - N4N0 (batch 1230, ORBITERS.md).
 mod orbiters;
-pub use orbiters::{expose_only_once, keep_compiled_shaders, leave_room_behind, let_go_early_device, make_device_early, next_queue_first, AdapterDesc};
+pub use orbiters::{compiled_anew, expose_only_once, keep_compiled_shaders, leave_room_behind, let_go_early_device, make_device_early, next_queue_first, AdapterDesc};
 mod pipeline_desc;
 mod sampler;
 mod shader_compilation;
@@ -1518,7 +1518,8 @@ impl crate::Surface for Surface {
                 };
                 if let Err(err) = result {
                     log::error!("ResizeBuffers failed: {err}");
-                    return Err(crate::SurfaceError::Other("window is in use"));
+                    // Orbiters - N4N0 (batch 1305): out of memory is told as that.
+                    return Err(orbiters::refused(&err, "window is in use"));
                 }
                 raw
             }
@@ -1541,6 +1542,8 @@ impl crate::Surface for Surface {
                     SwapEffect: Dxgi::DXGI_SWAP_EFFECT_FLIP_DISCARD,
                     Flags: flags.0 as u32,
                 };
+                // Orbiters - N4N0 (batch 1305): the window's own swap chain, where the composition's is refused.
+                let mut of_the_window = false;
                 let swap_chain1 = match self.target {
                     SurfaceTarget::Visual(_)
                     | SurfaceTarget::VisualFromWndHandle { .. }
@@ -1584,13 +1587,41 @@ impl crate::Surface for Surface {
                     }
                 };
 
+                // Orbiters - N4N0 (batch 1305): a program that hooks DXGI can break the composition's swap chain and leave the window's own
+                // alone: no swap chain with "the operation completed successfully", or a code that is no code (production 60098-60104: the
+                // window asked for the same one for 90 s and never showed anything). The window's own is opaque; it is there. Not when there is
+                // no memory: that passes, and an opaque window would stay.
+                let swap_chain1 = match (swap_chain1, &self.target) {
+                    (Err(err), SurfaceTarget::VisualFromWndHandle { handle, .. })
+                        if !orbiters::no_memory(&err) =>
+                    {
+                        let desc = Dxgi::DXGI_SWAP_CHAIN_DESC1 {
+                            AlphaMode: Dxgi::Common::DXGI_ALPHA_MODE_IGNORE,
+                            ..desc
+                        };
+                        let own = unsafe {
+                            self.factory.CreateSwapChainForHwnd(
+                                &device.present_queue,
+                                *handle,
+                                &desc,
+                                None,
+                                None,
+                            )
+                        };
+                        of_the_window = own.is_ok();
+                        // (The first refusal is what is told, when both are refused.)
+                        own.map_err(|_| err)
+                    }
+                    (made, _) => made,
+                };
                 let swap_chain1 = swap_chain1.map_err(|err| {
                     log::error!("SwapChain creation error: {err}");
-                    crate::SurfaceError::Other("swapchain creation")
+                    orbiters::refused(&err, "swapchain creation")
                 })?;
 
                 match &self.target {
                     SurfaceTarget::WndHandle(_) | SurfaceTarget::SurfaceHandle(_) => {}
+                    SurfaceTarget::VisualFromWndHandle { .. } if of_the_window => {}
                     SurfaceTarget::VisualFromWndHandle {
                         handle,
                         dcomp_state,

@@ -395,9 +395,16 @@ pub fn make_device_early(gpu: WindowGpu) {
     let _ = gpu;
 }
 
+/// Tells the start's trace how many shaders were compiled for the first time so far: before the stage they were compiled in is said.
+pub fn say_what_was_compiled() {
+    #[cfg(windows)]
+    orbiters_core::start_trace::compiled(wgpu::hal::dx12::compiled_anew());
+}
+
 /// The window's GPU setup, on the kind of GPU `gpu` asks for (see the module).
 pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
     let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backend_options = orbiters_ui::offscreen::backend_options();
     if wgpu::Backends::from_env().is_none() {
         setup.instance_descriptor.backends = if cfg!(windows) {
             wgpu::Backends::DX12
@@ -544,7 +551,8 @@ pub fn integrated_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
     } else {
         wgpu::Backends::VULKAN
     });
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    let backend_options = orbiters_ui::offscreen::backend_options();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, backend_options, ..wgpu::InstanceDescriptor::new_without_display_handle() });
     use orbiters_reconstruct::gpu::block_on;
     let adapter = block_on(instance.enumerate_adapters(backends))
         .into_iter()
@@ -685,6 +693,14 @@ mod tests {
         let here = cfg!(target_os = "linux");
         assert_eq!((asked.max_texture_dimension_2d, asked.max_color_attachments), if here { (4096, 4) } else { (8192, 8) });
         assert_eq!(asked.max_non_sampler_bindings, super::limits(wgpu::Limits::default()).max_non_sampler_bindings.min(if here { small.max_non_sampler_bindings } else { u32::MAX }));
+    }
+
+    /// Production 60075: an old `dxcompiler.dll` of another program's compiled the window's shaders, and refused the avatar's.
+    #[test]
+    fn another_programs_shader_compiler_is_not_taken() {
+        let config = super::options(WindowGpu::IntegratedGpu);
+        let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { unreachable!() };
+        assert!(matches!(setup.instance_descriptor.backend_options.dx12.shader_compiler, wgpu::Dx12Compiler::Fxc));
     }
 
     /// Batch 1230: the GPU listed alone is the first seen of the kind asked for; none of that kind lists all of them.

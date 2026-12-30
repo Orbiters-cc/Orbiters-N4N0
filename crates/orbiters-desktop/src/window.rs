@@ -183,6 +183,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             crate::window_up::shown();
             return;
         }
+        if stage == "refused" { // i18n: not shown (the start trace)
+            crate::window_up::refused();
+            return;
+        }
         // The window exists and nothing of the GPU does: it shows now, on its ground (batch 1236).
         #[cfg(windows)]
         if stage == "painter" { // i18n: not shown (the start trace)
@@ -198,6 +202,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if stage == "presented" { // i18n: not shown (the start trace)
             crate::see_through::first_drawn();
         }
+        crate::gpu::say_what_was_compiled();
         if stage == "presented" {
             orbiters_core::start_trace::done("window", stage); // i18n: not shown (the start trace)
         } else {

@@ -424,6 +424,8 @@ pub struct OrbitVr {
     qm_sight: Option<super::qm_buttons::Sight>,
     /// When it was asked last: let go of some time after, with the eye's mirror it holds.
     qm_sight_asked: Option<Instant>,
+    /// The hand its last look was on.
+    qm_sight_hand: Option<usize>,
     headset_worn: bool,
     qm_taken: Open,
     /// The buttons' releases when looks were last planned ([`MenuButtons::releases`]).
@@ -699,6 +701,7 @@ impl OrbitVr {
             camera_search: Default::default(),
             qm_sight: None,
             qm_sight_asked: None,
+            qm_sight_hand: None,
             headset_worn: true,
             qm_taken: Open::Closed,
             qm_releases: 0,
@@ -2704,9 +2707,9 @@ impl OrbitVr {
             let verdict = self.qm_check.found(found, matches!(open, Open::QuickMenu(_)));
             super::super::vr_log::line(&format!("quick menu: tabs found {found:?} in the eye's picture, taken as {open:?}, looked after {:?}, verdict {verdict:?}", self.qm_check.why())); // i18n: not shown (a log's line)
             if let Some(verdict) = verdict {
-                self.buttons.apply_look(verdict);
+                let hand = self.qm_sight_hand;
+                self.buttons.apply_look(verdict, hand);
                 if verdict == Verdict::There {
-                    let hand = self.buttons.last_hand();
                     let result = self.buttons.open();
                     crate::mismatch::menu_event(&format!("menu correction source eye hand {hand:?} tabs {found:?} prior {open:?} result {result:?}")); // i18n: not shown (diagnostics)
                 }
@@ -2754,7 +2757,7 @@ impl OrbitVr {
         }
         if let Some(sight) = self.qm_sight.as_mut() {
             sight.ask(Ask { eye, raw, plane, wheel });
-            self.qm_sight_asked = Some(now);
+            (self.qm_sight_asked, self.qm_sight_hand) = (Some(now), Some(hand));
         }
     }
 

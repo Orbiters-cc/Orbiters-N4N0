@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// The largest request sent (the server takes up to 1 MB): the oldest lines go first.
+/// The largest request sent, as it is sent (the server takes up to 1 MB): the oldest lines go first.
 pub const MOST_BYTES: usize = 900 * 1024;
 
 
@@ -79,13 +79,15 @@ pub(super) fn report_id() -> String {
     format!("{:016x}{:016x}", half(), half())
 }
 
-/// The report made to fit [`MOST_BYTES`]: its oldest lines go first.
-pub fn fitted(mut report: Value) -> Value {
+/// The request's body: the report made to fit [`MOST_BYTES`], its oldest lines gone first. These bytes are what is sent: ureq's `send_json`
+/// writes its JSON with a line and an indent for every value, and an hour's report measured without them went out at over 1 MB (59933: "413").
+pub fn body(report: &Value) -> Vec<u8> {
+    let mut whole = json!({ "report": report });
     loop {
-        let size = serde_json::to_vec(&report).map_or(usize::MAX, |v| v.len());
-        let Some(lines) = report.get_mut("lines").and_then(Value::as_array_mut) else { return report };
-        if size <= MOST_BYTES || lines.is_empty() {
-            return report;
+        let bytes = serde_json::to_vec(&whole).unwrap_or_default();
+        let Some(lines) = whole["report"].get_mut("lines").and_then(Value::as_array_mut) else { return bytes };
+        if bytes.len() <= MOST_BYTES || lines.is_empty() {
+            return bytes;
         }
         let drop = lines.len().div_ceil(4).max(1);
         lines.drain(..drop);
@@ -102,8 +104,34 @@ pub fn save(report: &Value) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Sends it to Orbiters. `Err` says why, in English for the log.
-pub fn send(report: &Value) -> Result<(), String> {
+/// Why a report did not reach Orbiters, in English for the log.
+#[derive(Debug)]
+pub enum NotSent {
+    /// Orbiters' answer.
+    Answered(u16),
+    NotReached(ureq::Error),
+}
+
+impl std::fmt::Display for NotSent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotSent::Answered(status) => write!(f, "Orbiters answered {status}"), // i18n: not shown (a log's line)
+            NotSent::NotReached(e) => write!(f, "Orbiters not reached: {e}"), // i18n: not shown (a log's line)
+        }
+    }
+}
+
+impl orbiters_core::app_log::Plain for NotSent {
+    fn plain(&self) -> String {
+        match self {
+            NotSent::Answered(_) => self.to_string(),
+            NotSent::NotReached(e) => format!("Orbiters not reached: {}", orbiters_core::app_log::Plain::plain(e)), // i18n: not shown (a log's line)
+        }
+    }
+}
+
+/// Sends it to Orbiters.
+pub fn send(report: &Value) -> Result<(), NotSent> {
     let api = orbiters_core::account::Api::new(orbiters_core::account::Server::current());
     let answer = api
         .agent()
@@ -112,11 +140,12 @@ pub fn send(report: &Value) -> Result<(), String> {
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
         .build()
-        .send_json(json!({ "report": fitted(report.clone()) }));
+        .header("content-type", "application/json")
+        .send(&body(report)[..]);
     match answer {
         Ok(r) if r.status().is_success() => Ok(()),
-        Ok(r) => Err(format!("Orbiters answered {}", r.status().as_u16())), // i18n: not shown (a log's line)
-        Err(e) => Err(format!("Orbiters not reached: {e}")), // i18n: not shown (a log's line)
+        Ok(r) => Err(NotSent::Answered(r.status().as_u16())),
+        Err(e) => Err(NotSent::NotReached(e)),
     }
 }
 

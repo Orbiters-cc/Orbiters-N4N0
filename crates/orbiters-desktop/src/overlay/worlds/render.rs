@@ -39,7 +39,8 @@ pub const BACKENDS: wgpu::Backends = if cfg!(windows) {
 
 /// The 3D pictures' instance ([`BACKENDS`], [`picture_flags`]).
 pub fn instance() -> wgpu::Instance {
-    wgpu::Instance::new(wgpu::InstanceDescriptor { backends: BACKENDS, flags: picture_flags(), ..wgpu::InstanceDescriptor::new_without_display_handle() })
+    let backend_options = orbiters_ui::offscreen::backend_options();
+    wgpu::Instance::new(wgpu::InstanceDescriptor { backends: BACKENDS, flags: picture_flags(), backend_options, ..wgpu::InstanceDescriptor::new_without_display_handle() })
 }
 
 /// [`device`], with GPU timestamps when `timed` and the adapter has them (batch 1229 M: the bench, and Settings' "3D picture timings"). Not

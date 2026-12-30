@@ -716,6 +716,8 @@ struct Running {
     /// The scene's last frame.
     scene: Option<u32>,
     poses: Box<[vr::Pose; vr::MAX_DEVICES]>,
+    /// Since when SteamVR only guesses where each is.
+    guessed: Box<seen::Guessed>,
     seen: Vec<Seen>,
     palettes: [Vec<orbiters_character::glam::Mat4>; 2],
     light: Light,
@@ -871,6 +873,7 @@ impl Running {
             said_held: 0,
             scene: None,
             poses: Box::new([vr::Pose::default(); vr::MAX_DEVICES]),
+            guessed: Box::new([f32::INFINITY; vr::MAX_DEVICES]),
             seen: vec![],
             palettes: Default::default(),
             light: Light::default(),
@@ -1094,7 +1097,7 @@ impl Running {
         if !s.poses.poses_at(ahead, &mut self.poses) {
             return Err(fault(GONE, None, GONE));
         }
-        seen::places(devices, &self.poses, &mut self.seen);
+        seen::places(devices, &self.poses, &mut self.guessed, dt, &mut self.seen);
         let Some(head) = self.seen.iter().find(|s| s.what == orbiters_character::wear::What::Head).and_then(|s| s.pose) else {
             // It has no place without the headset's.
             self.alpha = toward(self.alpha, false);

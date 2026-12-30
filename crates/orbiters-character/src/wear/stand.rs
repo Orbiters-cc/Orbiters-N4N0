@@ -257,7 +257,8 @@ impl Stand {
         let middle = middle.lerp(over(hips_now), self.down).lerp(over(k.head.at.lerp(hips.at, held)), self.sits);
         if self.begun && dt > 0.0 {
             let v = (middle - self.middle) / dt;
-            if v.length() < 6.0 {
+            // (Who goes by their stick runs at 4 m/s, and two steps of that may fall into one frame and none into the next.)
+            if v.length() * dt < 0.12 + 6.0 * dt {
                 self.speed += (v - self.speed) * ease(dt, 0.09);
             } else {
                 // Somewhere else at once: it is there.

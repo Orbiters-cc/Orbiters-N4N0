@@ -229,6 +229,18 @@ pub struct OverlaySide {
     copied: bool,
 }
 
+/// The memory of its own the graphics card of this number has ([`luid_of_index`]), bytes.
+pub fn memory_of(luid: u64) -> Option<u64> {
+    use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
+    let luid = LUID { LowPart: luid as u32, HighPart: (luid >> 32) as i32 };
+    // SAFETY: a factory of our own, asked for the adapter's description only.
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().ok()?;
+        let adapter: IDXGIAdapter1 = factory.EnumAdapterByLuid(luid).ok()?;
+        Some(adapter.GetDesc1().ok()?.DedicatedVideoMemory as u64)
+    }
+}
+
 /// The DXGI adapter at `index` (the headset's, `GetDXGIOutputInfo`), as a LUID number like [`super::render::adapter_luid`].
 pub fn luid_of_index(index: u32) -> Option<u64> {
     // SAFETY: plain DXGI factory and adapter queries.

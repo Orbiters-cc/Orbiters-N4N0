@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 const START: Matrix34 = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.62], [0.0, 0.0, 1.0, 0.0]] };
 /// The eye picture's size: half an Index-like eye's.
-const EYE: (u32, u32) = (720, 800);
+pub(super) const EYE: (u32, u32) = (720, 800);
 /// A batch shows this many headset frames after it was asked (the overlay's readiness, about 20 ms).
 const LATENCY: u32 = 2;
 /// The picture appears over this long first (view::REVEAL): batches go at the rate whatever the head does, and no frame is filmed.
@@ -119,12 +119,12 @@ pub(super) fn film(
     Ok(())
 }
 
-fn read_face(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> anyhow::Result<Face> {
+pub(super) fn read_face(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> anyhow::Result<Face> {
     Ok(Face { width: texture.height(), rgba: render::read_texture(device, queue, texture)? })
 }
 
 /// The left eye at `view` composed from `faces`, on every core.
-fn eye_picture(cube: &Cube, faces: &[Face], view: &Matrix34, tangents: [f32; 4]) -> Vec<u8> {
+pub(super) fn eye_picture(cube: &Cube, faces: &[Face], view: &Matrix34, tangents: [f32; 4]) -> Vec<u8> {
     eye_picture_at(cube, faces, view, tangents, EYE)
 }
 

@@ -230,6 +230,7 @@ mod speaker {
     use orbiters_core::locks::*;
     use orbiters_fireworks::{messages, shown, Moment, Show, Variant, Words, Written};
     use orbiters_openvr as vr;
+    use orbiters_ui::letters::{self, Letters};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
@@ -335,8 +336,8 @@ mod speaker {
         /// (Some seconds: its programs, and every place in its letters.)
         fn new(stage: &Stage3d, tag: &str, calm: bool) -> anyhow::Result<Self> {
             let variant = shown::thanks(calm).ok_or_else(|| anyhow::anyhow!("no message"))?; // i18n: not shown (the log)
-            let letters = orbiters_ui::letters::Letters::of(tag).ok_or_else(|| anyhow::anyhow!("no letters"))?; // i18n: not shown (the log)
-            let words = stage.engine.write(&Words::new(&letters, &messages::message(tag)));
+            let letters = |weight| Letters::of(tag, weight).ok_or_else(|| anyhow::anyhow!("no letters")); // i18n: not shown (the log)
+            let words = stage.engine.write(&Words::new(&letters(letters::WORD)?, &letters(letters::LINES)?, &messages::message(tag)));
             Ok(Self { variant, show: stage.engine.make(variant).map_err(anyhow::Error::msg)?, words })
         }
     }
@@ -472,9 +473,10 @@ mod speaker {
                             image::save_buffer(folder.join(format!("thanks-{}-{t:.0}-{world}.png", if calm { "calm" } else { "fireworks" })), &rgb, size[0], size[1], image::ExtendedColorType::Rgb8).unwrap();
                         }
                     }
-                    // Letters are among the brightest there is, and stand in the middle of what each eye sees.
+                    // Letters are among the brightest there is, and stand in the middle of what each eye sees. (The word is of gold: less blue.)
+                    let least = [150, 150, if light { 100 } else { 150 }];
                     let half = size[0] / 2;
-                    let bright = [0, 1].map(|e| (0..size[1]).flat_map(|y| (0..half).map(move |x| ((y * size[0] + e * half + x) * 4) as usize)).filter(|o| pixels[*o..*o + 3].iter().all(|v| *v > 150)).count());
+                    let bright = [0, 1].map(|e| (0..size[1]).flat_map(|y| (0..half).map(move |x| ((y * size[0] + e * half + x) * 4) as usize)).filter(|o| pixels[*o..*o + 3].iter().zip(least).all(|(v, l)| *v > l)).count());
                     if light {
                         assert!(bright.iter().all(|b| *b > 2_000), "calm {calm}, {t:.1} s: {bright:?}");
                         assert!(bright[0].abs_diff(bright[1]) * 5 < bright[0].max(bright[1]), "both eyes: {bright:?}");

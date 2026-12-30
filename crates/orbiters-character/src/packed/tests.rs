@@ -519,7 +519,7 @@ fn a_changed_field_is_another_format() {
         bones: vec![super::model::Bone { name: "b".into(), parent: -1, pos: Vec3::X, rot: Quat::IDENTITY, scale: Vec3::ONE }],
         humanoid: vec![(HumanBone::Hips, 0), (HumanBone::FingerR(4, 2), 0)],
         meshes: vec![MeshHead { shapes: vec![shape(3)], ..mesh(3, 3) }],
-        materials: vec![Material { picture: Some(1), alpha: Alpha::Blend, cull: Cull::Off, shading: Shading::Unlit, ..Default::default() }],
+        materials: vec![Material { picture: Some(1), alpha: Alpha::Blend, cull: Cull::Off, shading: Shading::Unlit, rims: vec![Rim { picture: Some(1), ..Default::default() }], ..Default::default() }],
         pictures: vec![PictureHead { linear: true }],
         phys_bones: vec![crate::physdata::PhysBoneSettings { parameter: "p".into(), ..Default::default() }],
         colliders: vec![Default::default()],
@@ -529,7 +529,7 @@ fn a_changed_field_is_another_format() {
         visemes: vec![None, Some((0, 0))],
     };
     let of = blake3::hash(&postcard::to_stdvec(&h).unwrap()).to_hex();
-    assert_eq!((FORMAT, &of[..16]), (1, "bb081e205f166561"));
+    assert_eq!((FORMAT, &of[..16]), (2, "c5ecb85298b482b0"));
 }
 
 fn png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {

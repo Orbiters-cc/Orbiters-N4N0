@@ -84,6 +84,9 @@ pub struct BuddyStatus {
     pub ahead: bool,
     /// It came home by itself, as something of its process went wrong: said on Home until it goes out again.
     pub fell: bool,
+    /// A game runs on this computer: it stays on the taskbar, and looks at no window and no pointer.
+    #[serde(default)]
+    pub game: bool,
 }
 
 /// What its process and Home say of it.

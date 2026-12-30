@@ -208,9 +208,7 @@ pub struct State {
     standing: Option<(figure::Place, f32)>,
     /// The avatar's picture in its place, while the avatar cannot stand there, and why.
     card: Option<(egui::TextureHandle, Said)>,
-    /// Where the person draws for it and chooses who it holds.
-    own: own::State,
-    /// Where they take off what it wears.
+    /// Where the person takes off what it wears, draws for it and chooses who it holds.
     clothes: clothes::State,
     /// Why it stands still, under its feet (batch 1292).
     still: still_line::State,
@@ -287,7 +285,6 @@ impl State {
         let before = self.standing.take();
         if !self.itself() {
             figure::open(ui.ctx(), false);
-            self.own.close(&mut self.character);
             self.clothes.close(&mut self.character);
             self.character.no_door(ctl);
             return;
@@ -344,7 +341,6 @@ impl State {
         self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));
         if place.is_none() || away {
             figure::open(&ctx, false);
-            self.own.close(&mut self.character);
             self.clothes.close(&mut self.character);
         }
     }
@@ -353,7 +349,7 @@ impl State {
     fn keep_stood(&self, worn: Option<&str>, room: bool) {
         let (Some(worn), true) = (worn, room) else { return };
         let stands = self.character.ready();
-        let not = matches!(self.character.said(), Said::Nowhere | Said::Unreadable);
+        let not = !stands && matches!(self.character.said(), Said::Nowhere | Said::Unreadable);
         if (stands && !seen::stood(worn)) || (not && seen::stood(worn)) {
             seen::change(|s| s.stood = stands.then(|| worn.to_string()));
         }
@@ -364,12 +360,7 @@ impl State {
         &mut self.character
     }
 
-    /// What the person makes theirs in its animations (the screenshot review opens it).
-    pub fn own_mut(&mut self) -> (&mut own::State, &mut crate::home_character::Host) {
-        (&mut self.own, &mut self.character)
-    }
-
-    /// What it wears here (the screenshot review opens it).
+    /// What it wears here, and what of its animation is theirs (the screenshot review opens it).
     pub fn clothes_mut(&mut self) -> (&mut clothes::State, &mut crate::home_character::Host) {
         (&mut self.clothes, &mut self.character)
     }
@@ -549,6 +540,7 @@ impl State {
             avatars.release_pictures();
         }
         self.music.stop();
+        self.launcher.left();
         if let Some(host) = self.host.as_mut() {
             host.let_go(backend);
             self.pending.extend(host.menu.take_up());
@@ -653,7 +645,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, own, clothes, still } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, clothes, still } = state;
     // The avatar worn stands beside Home itself alone.
     let standing = standing.filter(|_| holder.is_none());
     let host = wired(&ctx, cx, host, launcher, *holder);
@@ -815,8 +807,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         character.over(ui);
         let under = card.as_ref().map(|(picture, _)| figure::portrait(ui, at.lane, picture, moved));
         if character.is_out() {
-            let words = if cx.snap.vrchat.running { figure::RESTS } else { figure::AWAY };
-            figure::away(ui, at.lane, wearing.name_worn(cx.snap), tr(words), moved);
+            // (Beside VRChat on this display it is on the taskbar; in the headset nobody would see it.)
+            let (words, more) = if cx.snap.vrchat.running && crate::controller::buddy::rests(cx.snap) { (figure::RESTS, "") } else { (figure::AWAY, tr(figure::BESIDE_A_GAME)) };
+            figure::away(ui, at.lane, wearing.name_worn(cx.snap), tr(words), more, moved);
         } else {
             figure::called(ui, at.lane, full.top() + cx.top, card.is_some(), wearing.name_worn(cx.snap), moved);
         }
@@ -841,23 +834,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 figure::force(ui, cx, at.lane, end + 8.0, moved);
             }
             figure::open(&ctx, false);
-            own.close(character);
             clothes.close(character);
         } else {
             counted::stands(cx.snap, character.playing(&cx.snap.settings.home));
             still.show(ui, cx, at.lane, moved);
             let under = crate::home_character::view::Lane { floor: at.lane.floor + still.lift(), ..at.lane };
-            let buttons = figure::controls(ui, cx, character, own, clothes, under, moved);
+            let buttons = figure::controls(ui, cx, character, clothes, under, moved);
             if character.plays() && !character.is_out() {
                 figure::force(ui, cx, at.lane, buttons.bottom + 6.0, moved);
-            } else if cx.snap.buddy.fell && !cx.snap.settings.home.on_desktop && buttons.own.is_none() {
+            } else if cx.snap.buddy.fell && !cx.snap.settings.home.on_desktop {
                 figure::waits(ui, at.lane, Some(buttons.bottom - 4.0), tr(figure::FELL), None, moved);
             }
             figure::gallery(ui, cx, character, full, at.lane, buttons.change);
-            own::panel(ui, cx, character, own, full, at.lane, buttons.own);
-            if let Some(button) = buttons.clothes {
-                clothes::panel(ui, cx, character, clothes, full, at.lane, button);
-            }
+            clothes::panel(ui, cx, character, clothes, full, at.lane, buttons.own, buttons.clothes);
         }
     }
     wearing.pick(&ctx, character);

@@ -1,5 +1,5 @@
 //! The avatar worn in SteamVR before VRChat runs, as VRChat wears it: each eye sees its body from inside, without its head, and a mirror
-//! has it whole. Off unless turned on in Settings.
+//! has it whole. On unless turned off, and never while another game has the headset.
 //!
 //! [`when`] decides when it is worn; [`seen`] is what SteamVR tracks, as the body takes it; [`drawn`] is the thread that draws the avatar;
 //! [`wardrobe`] has it ready, and those they are likely to change to; [`card`] is the graphics device all of them are drawn on, and stays from
@@ -22,6 +22,8 @@ pub(in crate::overlay) mod drawn;
 mod on_card;
 #[cfg(windows)]
 mod on_time;
+#[cfg(windows)]
+mod surround;
 #[cfg(windows)]
 mod since;
 #[cfg(windows)]
@@ -50,6 +52,14 @@ const FOR_NOBODY: Duration = Duration::from_secs(90);
 const AFTER_RESET: Duration = Duration::from_secs(2);
 #[cfg(windows)]
 const ONCE_IN: Duration = Duration::from_secs(60);
+/// Who has the headset's scene is asked this often: another game is not to begin behind the avatar.
+const LOOKS_EVERY: Duration = Duration::from_millis(200);
+/// Another game has had it for so long: the graphics card's device goes too.
+#[cfg(windows)]
+const PLAYS_ON: Duration = Duration::from_secs(20);
+/// The last of it went this long ago: what the graphics card holds of this process still is said, for the log.
+#[cfg(windows)]
+const SETTLES: Duration = Duration::from_secs(5);
 /// The hands' buttons are read this often: fingers take longer than that to close.
 #[cfg(windows)]
 const HANDS_EVERY: Duration = Duration::from_millis(25);
@@ -66,6 +76,9 @@ pub struct Cx<'a> {
     pub hz: Option<f32>,
     /// Something of ours or SteamVR's is open that a laser is for.
     pub covered: bool,
+    /// The menus of ours that are up, and SteamVR's own: the mirror is behind them.
+    pub menus: &'a [super::floating::space::Quad],
+    pub dashboard: bool,
     /// Which trackers the driver has lined up with the headset.
     pub lined: super::space_lines::LinedUp,
 }
@@ -77,6 +90,14 @@ pub struct WornHost {
     /// Whether a program that is not VRChat has the headset's scene: which one was looked at, and when.
     scene: Option<(u32, bool)>,
     looked: Option<Instant>,
+    /// When who tells its face was last asked.
+    followed: Option<Instant>,
+    /// Since when another game has the scene.
+    #[cfg(windows)]
+    plays: Option<Instant>,
+    /// Something of it was on the graphics card then.
+    #[cfg(windows)]
+    held: Option<Instant>,
     /// The avatar it is made of, and since when it is wanted.
     avatar: Option<(String, Instant)>,
     /// The person's own face.
@@ -192,10 +213,19 @@ impl WornHost {
             if !self.glass.idle() {
                 self.mirrors(cx, overlay, presenter, false, now);
             }
+            #[cfg(windows)]
+            {
+                self.close_wardrobe();
+                self.plays = None;
+                self.leaves_the_card(true, now);
+            }
             return;
         }
-        let due = self.looked.is_none_or(|l| now.saturating_duration_since(l) >= Duration::from_secs(1));
-        if on && due {
+        let due = self.followed.is_none_or(|l| now.saturating_duration_since(l) >= Duration::from_secs(1));
+        if due {
+            self.followed = Some(now);
+        }
+        if on && self.looked.is_none_or(|l| now.saturating_duration_since(l) >= LOOKS_EVERY) {
             self.looked = Some(now);
             self.scene = scene(cx, self.scene);
         }
@@ -226,6 +256,14 @@ impl WornHost {
             drop(had);
             self.asks_for_it();
         }
+        #[cfg(windows)]
+        {
+            if when::makes_room(say, &facts) {
+                self.close_wardrobe();
+            }
+            self.plays = facts.other_scene.then(|| self.plays.unwrap_or(now));
+            self.leaves_the_card(self.plays.is_some_and(|p| now.saturating_duration_since(p) >= PLAYS_ON), now);
+        }
         self.mirrors(cx, overlay, presenter, say == Say::Shows && self.active(), now);
         #[cfg(windows)]
         self.draw(cx, say, now);
@@ -233,6 +271,26 @@ impl WornHost {
         let here = (self.active() || self.fades(), self.face.from());
         if std::mem::replace(&mut self.told, here) != here {
             cx.backend.avatar_in_vr(here.0, here.1);
+        }
+    }
+
+    /// With nothing of it left on the graphics card, what this process still has there is said once; and its device goes, if `all` of it is to.
+    #[cfg(windows)]
+    fn leaves_the_card(&mut self, all: bool, now: Instant) {
+        if self.drawn.is_some() || !self.going.is_empty() || self.wardrobe.is_some() {
+            self.held = Some(now);
+            return;
+        }
+        if self.held.is_some_and(|h| now.saturating_duration_since(h) < SETTLES) {
+            return;
+        }
+        let Some(card) = card::there() else { return };
+        if self.held.take().is_some() {
+            log_info!("worn avatar: all of it is gone, {mb} MB of graphics memory are this process's still", mb = drawn::held(&card.adapter) >> 20); // i18n: not shown (the log)
+        }
+        drop(card);
+        if all {
+            card::let_go();
         }
     }
 
@@ -258,15 +316,22 @@ impl WornHost {
             return;
         }
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
-        cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
+        // (Where the hands are a frame from now: what is made of it is seen no sooner.)
+        let ahead = cx.hz.filter(|hz| *hz > 1.0).map_or(0.0, f32::recip);
+        cx.steamvr.predicted_poses(vr::Universe::Standing, ahead, &mut poses);
         let at = |d: u32| poses[d as usize].pose_is_valid.then_some(poses[d as usize].device_to_absolute);
         let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|r| cx.steamvr.controller_index(r));
-        let (tips, triggers, grabs) = (cx.actions.lasers(cx.steamvr, 0.0), cx.actions.triggers(), cx.actions.grabs(cx.steamvr));
+        let (tips, triggers, grabs) = (cx.actions.lasers(cx.steamvr, ahead), cx.actions.triggers(), cx.actions.grabs(cx.steamvr));
         let hands = std::array::from_fn(|h| devices[h].and_then(at).map(|grip| HandIn { grip, tip: tips[h].unwrap_or(grip), trigger: triggers[h], grab: grabs[h] }));
         let sticks = if grabs.contains(&true) || triggers.contains(&true) { cx.actions.sticks(cx.steamvr) } else { None };
         let sticks = sticks.map_or([[0.0; 2]; 2], |p| std::array::from_fn(|h| [p.sticks[h].x, p.sticks[h].y]));
         let calibrates = self.calibration().known == orbiters_character::wear::Known::Calibrating;
-        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates };
+        let screen = *orbiters_core::locks::Locked::locked(&super::floating::screen::PLACED);
+        #[cfg(windows)]
+        let carried = self.drawn.as_ref().is_some_and(|d| d.carries_mirror());
+        #[cfg(not(windows))]
+        let carried = false;
+        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates, menus: cx.menus, least: if cx.dashboard { glass::DASHBOARD_M } else { 0.0 }, screen, carried };
         self.glass.update(overlay, presenter, at(0), hands, devices, sticks, may, dt);
     }
 
@@ -324,7 +389,7 @@ impl WornHost {
                 }
             }
         }
-        wardrobe.want(&all, |id| Box::new(crate::home_character::for_vr(snap, id)));
+        wardrobe.want(&all, |id, stands_in| Box::new(crate::home_character::for_vr(snap, id, stands_in)));
         wardrobe
     }
 
@@ -374,6 +439,7 @@ impl WornHost {
                 face: self.face.teller(),
                 lined: cx.lined.clone(),
                 key: super::KEY.to_string(),
+                sight: cx.steamvr.compositor().ok().map(|c| (c.mirror_source(), cx.steamvr.dxgi_adapter_index())),
             }));
             self.devices_read = None;
             if std::env::var_os("ORBITERS_WORN_MIRROR").is_some() && !self.glass.is_open() {
@@ -392,13 +458,16 @@ impl WornHost {
         let ink = super::orbit::panels::look::bright(super::orbit::panels::look::accent());
         d.ask(|a| {
             a.ink = orbiters_character::glam::Vec3::new(f32::from(ink.r()), f32::from(ink.g()), f32::from(ink.b())) / 255.0;
+            // (A game has its own way of showing them, or none: they are not to be in it.)
+            a.outlines = !cx.snap.vrchat.running;
             if let Some((devices, headset)) = read {
                 (a.devices, a.headset) = (devices, Some(headset));
             }
             if let Some(hands) = hands {
                 a.hands = hands;
             }
-            (a.shows, a.mirror) = (say == Say::Shows, self.glass.at());
+            a.covered = cx.covered;
+            (a.shows, a.mirror, a.clear, a.hung) = (say == Say::Shows, self.glass.at(), self.glass.clear(), self.glass.hung());
         });
     }
 
@@ -435,6 +504,8 @@ impl WornHost {
             self.drawn = None;
             self.going.clear();
             self.close_wardrobe();
+            // (SteamVR's next start begins with the last calibration there is.)
+            self.calibrations = None;
         }
         self.avatar = None;
     }
@@ -474,7 +545,7 @@ pub(in crate::overlay) fn before_steamvr() -> Early {
         // (A developer's file is worn in place of any.)
         if let Some(last) = history::last(&history::record_path()).filter(|_| std::env::var_os("ORBITERS_SHOW_CHARACTER").is_none()) {
             let wardrobe = wardrobe::Wardrobe::new(luid);
-            wardrobe.want(&[last.avatar.as_str()], |id| Box::new(crate::home_character::for_vr_alone(id, last.user.clone())));
+            wardrobe.want(&[last.avatar.as_str()], |id, _| Box::new(crate::home_character::for_vr_alone(id, last.user.clone())));
             return Early { wardrobe: Some((luid, wardrobe)) };
         }
     }
@@ -535,7 +606,7 @@ pub(in crate::overlay) fn ahead(steamvr: &vr::Client, snap: &Snapshot, early: Ea
             // (By the wardrobe too, which waits for reading first.)
             card::ahead(luid);
             if let Some(w) = &host.wardrobe {
-                w.or_else(avatar, Box::new(crate::home_character::for_vr(snap, avatar)));
+                w.or_else(avatar, Box::new(crate::home_character::for_vr(snap, avatar, true)));
             }
             host.stocks(luid, snap, avatar, now);
         }
@@ -561,15 +632,7 @@ fn wanted(snap: &Snapshot, news: bool) -> Option<&str> {
 
 /// Which program has the scene, and whether that is a game of another's. `known`: the last answer.
 fn scene(cx: &Cx, known: Option<(u32, bool)>) -> Option<(u32, bool)> {
-    let pid = cx.steamvr.compositor().ok()?.scene_focus_process();
-    if pid == 0 || Some(pid) == cx.snap.vrchat.pid {
-        return None;
-    }
-    if let Some(k) = known.filter(|k| k.0 == pid) {
-        return Some(k);
-    }
-    // (One whose name cannot be read is a game for all it is known.)
-    Some((pid, !program(pid).is_some_and(|p| when::leaves_room(&p))))
+    when::scene(cx.steamvr.compositor().ok()?.scene_focus_process(), cx.snap.vrchat.pid, known, program)
 }
 
 #[cfg(windows)]
@@ -618,13 +681,20 @@ pub(in crate::overlay) fn headset(steamvr: &vr::Client, hz: Option<f32>) -> draw
         eyes,
         hz: hz.unwrap_or(90.0),
         photons: steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| (0.0..0.1).contains(s)).unwrap_or(0.011),
-        fine: if across > 1.0 { across.clamp(500.0, FINEST) } else { 900.0 },
+        fine: if across > 1.0 { across.clamp(500.0, when::finest(memory(steamvr))) } else { 900.0 },
     }
 }
 
-/// Finer than this a body of one's own gains nothing, whatever the headset is drawn at.
+/// How much memory the headset's graphics card has, asked for once each.
 #[cfg(windows)]
-const FINEST: f32 = 1100.0;
+fn memory(steamvr: &vr::Client) -> Option<u64> {
+    static KNOWN: std::sync::Mutex<Option<(u64, Option<u64>)>> = std::sync::Mutex::new(None);
+    let luid = card(steamvr)?;
+    let mut known = orbiters_core::locks::Locked::locked(&KNOWN);
+    let (_, memory) = known.filter(|k| k.0 == luid).unwrap_or_else(|| (luid, super::worlds::interop::memory_of(luid)));
+    *known = Some((luid, memory));
+    memory
+}
 
 /// What each hand does on its controller: how far the grip and the trigger are pulled, and what the thumb rests on.
 #[cfg(windows)]

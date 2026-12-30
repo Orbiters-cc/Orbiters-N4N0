@@ -121,7 +121,8 @@ pub fn in_vr(settings: &Settings) -> Option<String> {
         return Some(tr(WATCH_OPENS).to_string());
     }
     let mut said = vec![tr(NOTHING)];
-    if settings.n4n0.menu.button {
+    // (Nothing on a Mac binds one.)
+    if HERE.steam_vr && settings.n4n0.menu.button {
         said.push(tr(BUTTON_OPENS));
     }
     if settings.n4n0.wake_word && settings.n4n0.menu.wake_word {
@@ -134,7 +135,7 @@ pub fn in_vr(settings: &Settings) -> Option<String> {
 /// The line under the choices in the window: what is left where one of the two, the headset and the screen, has nothing round VRChat's menus.
 pub fn note(settings: &Settings) -> Option<String> {
     let mut said = Vec::new();
-    if HERE.vr_overlay {
+    if orbiters_core::here::vr_overlay() {
         // Off by its hands alone, which this page has too: that is what to look at.
         if settings.orbit.around_wheel() && !settings.orbit.around_wheel_in_vr() {
             said.push(tr(HANDS_OFF).to_string());
@@ -298,7 +299,7 @@ mod tests {
             for (button, wake, menu) in (0..8).map(|n| (n & 1 != 0, n & 2 != 0, n & 4 != 0)) {
                 (off.n4n0.menu.button, off.n4n0.wake_word, off.n4n0.menu.wake_word) = (button, wake, menu);
                 let said = in_vr(&off).unwrap();
-                assert_eq!(said.contains("chose a button"), button, "{said}");
+                assert_eq!(said.contains("chose a button"), button && HERE.steam_vr, "{said}");
                 assert_eq!(said.contains("Nano"), wake && menu, "{said}");
             }
             // The wheel on, but on neither hand: the headset has nothing, the screen has the wheel.

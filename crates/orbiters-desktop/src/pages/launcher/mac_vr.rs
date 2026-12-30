@@ -111,6 +111,12 @@ impl Guide {
         self.setup.as_ref().is_some_and(|setup| setup.quiet)
     }
 
+    /// Nobody looks at the page any more: a start asked for goes on without it. One that comes to nothing brings the guide with its reason ([`turn`]); one that played to its
+    /// end while the page was not drawn would be taken for one that never came.
+    pub(super) fn left(&mut self) {
+        self.setup.take_if(|setup| setup.quiet && setup.going.is_some());
+    }
+
     /// The seconds until a start without the guide goes on, after a VRChat that has just ended.
     fn waits(&self) -> Option<u64> {
         self.setup.as_ref().filter(|setup| setup.quiet).and_then(|setup| match setup.said {
@@ -1207,6 +1213,11 @@ pub fn quality(ui: &mut Ui, salt: &str, quality: &mut Quality) -> bool {
     changed
 }
 
+/// Whether Settings offers the headset without a game: the engine does it, and a headset is paired and reached over Wi-Fi.
+pub fn offers_lobby(vr: &MacVr, launch: &LaunchSettings) -> bool {
+    launch.mac_vr && launch.mac_vr_link == Some(Link::Wifi) && vr.offers_wifi() && vr.knows_panel && vr.status.as_ref().is_some_and(|status| !status.wifi.paired.is_empty())
+}
+
 /// Settings, Play VRChat, on a Mac whose engine offers it: the switch, and what takes VR's parts off again. Whether `on` changed.
 pub fn settings(ui: &mut Ui, cx: &Cx, launch: &mut orbiters_core::vrchat_launch::LaunchSettings) -> bool {
     let vr = &cx.snap.launcher.vr;
@@ -1247,6 +1258,14 @@ pub fn settings(ui: &mut Ui, cx: &Cx, launch: &mut orbiters_core::vrchat_launch:
     if vr.offers_quality(launch) {
         widgets::separator(ui);
         changed |= quality(ui, "launch-mac-vr-quality", &mut launch.mac_vr_quality);
+    }
+    if offers_lobby(vr, launch) {
+        widgets::separator(ui);
+        let about = match &vr.lobby_failed {
+            Some(why) if launch.mac_vr_lobby => why.as_str(),
+            _ => tr("Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets."),
+        };
+        widgets::field(ui, tr("Home in the headset without VRChat"), Some(about), 48.0, |ui| changed |= widgets::toggle(ui, "launch-mac-vr-lobby", &mut launch.mac_vr_lobby));
     }
     // What there is to remove is known once asked; asked again now and then while it shows.
     let id = Id::unique("mac-vr-settings-look");

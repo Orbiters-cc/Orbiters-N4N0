@@ -1,5 +1,5 @@
 //! What the computer's screen is held and set with: round buttons hanging free under it, there only while a laser is on the screen or on
-//! them. From the left: which monitor or window, the keyboard; smaller, the handle (a pull or a grip on it takes the screen), larger; how
+//! them. From the left: which monitor or window, the keyboard, the next click a right one; smaller, the handle (a pull or a grip on it takes the screen), larger; how
 //! much it is bent, on a hand or in the room; and close. Under them, when asked for, the keyboard ([`super::keys`]) or what can be shown
 //! ([`super::source`]). Each has the size of a laser's easy mark wherever the screen is ([`scale_at`]).
 
@@ -15,7 +15,7 @@ use orbiters_ui::{icons, paint::fill_squircle, widgets};
 use std::time::Instant;
 
 /// The buttons' row, in the picture's pixels.
-pub const WIDE: u32 = 1000;
+pub const WIDE: u32 = 1064;
 const ROW: f32 = 104.0;
 /// A button's disc, the space between two, and the wider one between two groups.
 const DISC: f32 = 88.0;
@@ -44,6 +44,8 @@ const SORT_ORDER: u32 = 6;
 pub enum Part {
     Which,
     Keyboard,
+    /// The next click is a right one.
+    RightClick,
     Smaller,
     Handle,
     Larger,
@@ -58,8 +60,8 @@ pub enum Part {
 
 impl Part {
     /// The buttons, from the left; those after `true` begin a group.
-    pub const ROW: [(Part, bool); 8] =
-        [(Part::Which, false), (Part::Keyboard, false), (Part::Smaller, true), (Part::Handle, false), (Part::Larger, false), (Part::Bend, true), (Part::Hand, false), (Part::Close, true)];
+    pub const ROW: [(Part, bool); 9] =
+        [(Part::Which, false), (Part::Keyboard, false), (Part::RightClick, false), (Part::Smaller, true), (Part::Handle, false), (Part::Larger, false), (Part::Bend, true), (Part::Hand, false), (Part::Close, true)];
 
     fn wide(self) -> f32 {
         if self == Part::Handle { HANDLE_W } else { DISC }
@@ -183,6 +185,8 @@ pub struct Look {
     /// How much it is bent (a step of [`super::BENDS`]), and whether it is on a hand.
     pub bend: usize,
     pub on_hand: bool,
+    /// The next click is a right one.
+    pub next_right: bool,
     pub under: std::sync::Arc<Under>,
     pub language: orbiters_i18n::Language,
 }
@@ -295,6 +299,7 @@ pub fn paint(p: &egui::Painter, look: &Look) {
         let set = match part {
             Part::Which => matches!(*look.under, Under::Choices { .. }),
             Part::Keyboard => matches!(*look.under, Under::Keys { .. }),
+            Part::RightClick => look.next_right,
             Part::Hand => look.on_hand,
             Part::Bend => look.bend > 0,
             _ => false,
@@ -309,6 +314,10 @@ pub fn paint(p: &egui::Painter, look: &Look) {
         let glyph = match part {
             Part::Bend => {
                 bent(p, r.center(), look.bend, ink);
+                continue;
+            }
+            Part::RightClick => {
+                mouse(p, r.center(), ink);
                 continue;
             }
             Part::Which => icons::DESKTOP,
@@ -378,6 +387,16 @@ fn bent(p: &egui::Painter, c: Pos2, bend: usize, ink: egui::Color32) {
         })
     };
     p.add(egui::Shape::closed_line(edge(1.0).chain(edge(-1.0)).collect(), egui::Stroke::new(3.5, ink)));
+}
+
+/// A mouse with its right button filled.
+fn mouse(p: &egui::Painter, c: Pos2, ink: egui::Color32) {
+    let (body, line) = (Rect::from_center_size(c, vec2(24.0, 34.0)), egui::Stroke::new(3.0, ink));
+    let buttons = body.min.y + 14.0;
+    let right = Rect::from_min_max(pos2(c.x, body.min.y), pos2(body.max.x, buttons));
+    p.rect_filled(right, egui::CornerRadius { ne: 12, ..Default::default() }, ink);
+    p.rect_stroke(body, 12.0, line, egui::StrokeKind::Middle);
+    p.hline(body.x_range(), buttons, line);
 }
 
 enum Face {

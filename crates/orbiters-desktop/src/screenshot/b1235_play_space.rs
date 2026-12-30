@@ -51,8 +51,9 @@ fn shakes() -> Vec<(&'static str, VrSpaceSettings, SpaceStatus)> {
         ("b1235-other", settings.clone(), SpaceStatus { calibration: Calibration::OtherCalibrator, other: Other::On, ..Default::default() }),
         ("b1235-other-refused", settings.clone(), SpaceStatus { calibration: Calibration::OtherCalibrator, other: Other::Refused, ..Default::default() }),
         ("b1235-other-settling", settings.clone(), SpaceStatus { calibration: Calibration::Settling, other: Other::On, undo: true, ..Default::default() }),
-        ("b1235-other-trying", settings.clone(), SpaceStatus { calibration: Calibration::Trying { within_mm: 6, changing: false }, other: Other::On, undo: true, ..Default::default() }),
-        ("b1235-other-changing", settings.clone(), SpaceStatus { calibration: Calibration::Trying { within_mm: 6, changing: true }, other: Other::On, undo: true, ..Default::default() }),
+        ("b1235-other-trying", settings.clone(), SpaceStatus { calibration: Calibration::Trying { within_mm: 6, kept: false }, other: Other::On, undo: true, ..Default::default() }),
+        ("b1311-other-kept", settings.clone(), SpaceStatus { calibration: Calibration::Trying { within_mm: 6, kept: true }, other: Other::On, undo: true, ..Default::default() }),
+        ("b1235-other-changing", settings.clone(), SpaceStatus { calibration: Calibration::OtherMoves, other: Other::On, ..Default::default() }),
         ("b1235-other-off", settings.clone(), SpaceStatus { other: Other::Off, ..lined.clone() }),
         ("b1235-other-waits", settings, SpaceStatus { other: Other::Waits, ..lined.clone() }),
     ]

@@ -1,7 +1,9 @@
-//! What a person can choose in three of the animations: what is drawn on the glass (`hello-in-there`), who is held
-//! (`best-friend`) and what comes out of the hat (`magic-hat`). And what takes too long to make in a frame, made ahead on a worker ([`Ready`]).
+//! What a person can choose in some of the animations: what is drawn on the glass (`hello-in-there`), who is held
+//! (`best-friend`), what comes out of the hat (`magic-hat`) and out of the water
+//! (`pond-angler`), and what the phone shows (`eyes-on-phone`). And what takes too long to make in a frame, made ahead on a worker ([`Ready`]).
 use crate::acts::{Act, Brings, Plush, Towel};
 use crate::hat::{PLACES, Thing};
+use crate::screen::Screen;
 use glam::{Vec2, vec2};
 use std::sync::{Arc, OnceLock};
 
@@ -14,6 +16,10 @@ pub struct Extras {
     pub plush: Option<Friend>,
     /// What comes out of the hat in `magic-hat`, one after another. None of them: stars, a bow and a heart.
     pub things: [Option<Model<Thing>>; PLACES],
+    /// What is on the hook in `pond-angler`, one after another. None of them: nothing ever is.
+    pub catch: [Option<Model<Thing>>; PLACES],
+    /// What the phone shows in `eyes-on-phone`. None: a face that smiles.
+    pub screen: Option<Model<Screen>>,
 }
 
 /// Who is held.
@@ -46,6 +52,11 @@ impl From<Arc<Thing>> for Model<Thing> {
         Self::new(thing.key, move || Some(thing.clone()))
     }
 }
+impl From<Arc<Screen>> for Model<Screen> {
+    fn from(screen: Arc<Screen>) -> Self {
+        Self::new(screen.key, move || Some(screen.clone()))
+    }
+}
 impl<T> std::fmt::Debug for Model<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "model {:x}", self.mark)
@@ -59,6 +70,8 @@ pub fn shows_at(act: &Act) -> f32 {
         "hello-in-there" => crate::acts::hello_in_there::SHOWS,
         "best-friend" => crate::acts::best_friend::SHOWS,
         "magic-hat" => crate::acts::magic_hat::SHOWS,
+        "pond-angler" => crate::acts::pond_angler::SHOWS,
+        "eyes-on-phone" => crate::acts::eyes_on_phone::SHOWS,
         _ => 0.0,
     }
 }
@@ -67,10 +80,13 @@ impl Extras {
     /// Another number for another choice that `act` shows, the same on every start: what is kept of an animation is kept under it.
     /// 0 where it shows none.
     pub fn mark(&self, act: &Act) -> u64 {
+        let all = |things: &[Option<Model<Thing>>]| things.iter().flatten().fold(0, |h, t| (h ^ t.mark).wrapping_mul(0x0100_0000_01b3));
         match act.id {
             "hello-in-there" => self.drawing.as_ref().map_or(0, |d| mark_of(d.strokes.iter().flat_map(|s| s.points.iter().flat_map(|p| [p.x, p.y]).chain([-1.0])))),
             "best-friend" => self.plush.as_ref().map_or(0, |p| p.mark),
-            "magic-hat" => self.things.iter().flatten().fold(0, |h, t| (h ^ t.mark).wrapping_mul(0x0100_0000_01b3)),
+            "magic-hat" => all(&self.things),
+            "pond-angler" => all(&self.catch),
+            "eyes-on-phone" => self.screen.as_ref().map_or(0, |s| s.mark),
             _ => 0,
         }
     }
@@ -204,6 +220,12 @@ pub struct Ready {
     plush: OnceLock<Arc<Plush>>,
     towel: OnceLock<Arc<Towel>>,
     things: OnceLock<Vec<Arc<Thing>>>,
+    catch: OnceLock<Vec<Arc<Thing>>>,
+    screen: OnceLock<Option<Arc<Screen>>>,
+}
+/// Those that are there, in the order of their places.
+fn read(things: &[Option<Model<Thing>>]) -> Vec<Arc<Thing>> {
+    things.iter().flatten().filter_map(|t| (t.read)()).collect()
 }
 
 impl Ready {
@@ -215,13 +237,15 @@ impl Ready {
             Brings::Friend => drop(r.plush()),
             Brings::Towel => drop(r.towel()),
             Brings::Things => _ = r.things(),
+            Brings::Catch => _ = r.catch(),
+            Brings::Screen => _ = r.screen(),
         }
         r
     }
 
     /// Whether [`Ready::new`] has something to do for it: worth a worker.
     pub fn takes_a_while(act: &Act) -> bool {
-        matches!(act.brings, Brings::Friend | Brings::Towel | Brings::Things)
+        matches!(act.brings, Brings::Friend | Brings::Towel | Brings::Things | Brings::Catch | Brings::Screen)
     }
 
     pub fn extras(&self) -> &Extras {
@@ -239,14 +263,25 @@ impl Ready {
         if next.brings != Brings::Things {
             self.things = OnceLock::new();
         }
+        if next.brings != Brings::Catch {
+            self.catch = OnceLock::new();
+        }
+        if next.brings != Brings::Screen {
+            self.screen = OnceLock::new();
+        }
     }
 
     pub(crate) fn plush(&self) -> &Arc<Plush> {
         self.plush.get_or_init(|| self.extras.plush.as_ref().and_then(|f| (f.read)()).unwrap_or_else(|| Arc::new(Plush::shark())))
     }
-    /// In the order of their places.
     pub(crate) fn things(&self) -> &[Arc<Thing>] {
-        self.things.get_or_init(|| self.extras.things.iter().flatten().filter_map(|t| (t.read)()).collect())
+        self.things.get_or_init(|| read(&self.extras.things))
+    }
+    pub(crate) fn catch(&self) -> &[Arc<Thing>] {
+        self.catch.get_or_init(|| read(&self.extras.catch))
+    }
+    pub(crate) fn screen(&self) -> Option<&Arc<Screen>> {
+        self.screen.get_or_init(|| self.extras.screen.as_ref().and_then(|s| (s.read)())).as_ref()
     }
     pub(crate) fn towel(&self) -> &Arc<Towel> {
         self.towel.get_or_init(|| Arc::new(Towel::new()))

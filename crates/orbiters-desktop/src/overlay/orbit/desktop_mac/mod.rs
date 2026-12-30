@@ -123,7 +123,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// Keeps macOS's App Nap off this process for as long as it runs.
-fn stay_awake() {
+pub(crate) fn stay_awake() {
     let reason = objc2_foundation::NSString::from_str("Watches for VRChat's menus"); // i18n: not shown
     let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &reason);
     // For the life of the process: ending it would let the nap back.

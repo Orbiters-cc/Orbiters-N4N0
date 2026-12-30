@@ -72,6 +72,12 @@ pub struct Service {
     overlay_lived: Mutex<Option<Duration>>,
     /// The process of the panels around VRChat's menus in desktop mode, and when it started.
     orbit: Mutex<Option<(Child, Instant)>>,
+    /// Home in the headset of a Mac without a game, and when its process started.
+    #[cfg(target_os = "macos")]
+    headset: Mutex<Option<(Child, Instant)>>,
+    /// N4N0's overlay in the headset of a Mac, when its process started, and how many ended by themselves soon after starting, in a row.
+    #[cfg(target_os = "macos")]
+    headset_overlay: Mutex<Option<(Child, Instant, u32)>>,
     /// The avatar's process out on the desktop.
     buddy: Mutex<buddy::Buddy>,
     /// The SteamVR (its `vrserver` PID and creation time) whose start of the app was looked at ([`Service::keep_steamvr_start`]).
@@ -130,6 +136,10 @@ impl Service {
             overlay: Mutex::new(None),
             overlay_after_quit: Mutex::new(AfterQuit::default()),
             overlay_lived: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            headset: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            headset_overlay: Mutex::new(None),
             orbit: Mutex::new(None),
             buddy: Mutex::default(),
             steamvr_start_seen: Mutex::new(None),
@@ -193,6 +203,8 @@ impl Service {
                 s.steamvr.running,
                 s.steamvr.pid,
                 s.launcher.desktop_game,
+                // (Not the numbers of a game that runs: they change every few seconds.)
+                (s.launcher.vr.lobby, s.launcher.vr.wants_lobby(&s.settings.launch), s.launcher.vr.knows_panel, s.launcher.vr.wants_overlay(&s.launcher.game, true)),
                 controller::rest::Part::of(&s.settings),
                 s.n4n0.desktop_mode,
                 crate::overlay::orbit::desktop_badge_wanted(s),
@@ -204,6 +216,11 @@ impl Service {
             while !svc.quitting.load(Ordering::Relaxed) {
                 svc.keep_overlay();
                 svc.keep_orbit();
+                #[cfg(target_os = "macos")]
+                {
+                    svc.keep_headset();
+                    svc.keep_headset_overlay();
+                }
                 svc.keep_steamvr_start();
                 // VR play's favourite headset and SteamVR's startup switches, into SteamVR's files while it is closed (batch 1216).
                 crate::vr_start::settle(&svc.ctl, false);
@@ -242,7 +259,11 @@ impl Service {
         let linked = self.links.locked().iter().any(|l| !matches!(l.role, Role::Window | Role::Buddy));
         let overlay = self.overlay.locked().as_mut().is_some_and(|(child, ..)| matches!(child.try_wait(), Ok(None)));
         let orbit = self.orbit.locked().as_mut().is_some_and(|(child, _)| matches!(child.try_wait(), Ok(None)));
-        if game || linked || overlay || orbit { Duration::from_secs(2) } else { Duration::from_secs(60) }
+        #[cfg(target_os = "macos")]
+        let lobby = snap.launcher.vr.wants_overlay(&snap.launcher.game, true) || snap.launcher.vr.lobby.is_some() || (snap.settings.launch.mac_vr_lobby && snap.launcher.vr.knows_panel);
+        #[cfg(not(target_os = "macos"))]
+        let lobby = false;
+        if game || linked || overlay || orbit || lobby { Duration::from_secs(2) } else { Duration::from_secs(60) }
     }
 
     /// How many clients of `role` are linked now.
@@ -551,6 +572,74 @@ impl Service {
             // (a start refused because the app quits is no failure)
             Err(e) if crate::children::quitting() => log_info!("the panels around VRChat's menus not started, the app quits: {e}", e = e), // i18n: not shown (the log)
             Err(e) => log_warn!("could not start the panels around VRChat's menus: {e}", e = e),
+        }
+    }
+
+    /// The headset without a game, as the person's switch says ([`controller::Controller::keep_headset_lobby`]), and Home in it, drawn by a process of its own for as long
+    /// as a headset is there.
+    #[cfg(target_os = "macos")]
+    fn keep_headset(&self) {
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        let (_, Some(file)) = self.ctl.keep_headset_lobby() else { return };
+        let mut headset = self.headset.locked();
+        if let Some((child, started)) = headset.as_mut() {
+            let running = matches!(child.try_wait(), Ok(None));
+            if running || started.elapsed() < Duration::from_secs(5) {
+                return;
+            }
+        }
+        let mut cmd = Command::new(&self.exe);
+        cmd.arg(crate::overlay::headset::ARGUMENT).args(self.endpoint.args()).arg(crate::overlay::headset::FILE).arg(file).stdin(Stdio::null());
+        match crate::children::start(&mut cmd, "headset panel", crate::children::Tie::Job) { // i18n: not shown (a process's role)
+            Ok(child) => *headset = Some((child, Instant::now())),
+            Err(e) if crate::children::quitting() => log_info!("Home in the headset not started, the app quits: {e}", e = e), // i18n: not shown (the log)
+            Err(e) => log_warn!("could not start Home in the headset: {e}", e = e), // i18n: not shown (the log)
+        }
+    }
+
+    /// N4N0's overlay in a Mac's headset, the process [`Service::keep_overlay`] starts beside SteamVR: from a start in the headset to the game's end, and while a headset is
+    /// there without one ([`orbiters_core::mac_vr::MacVr::wants_overlay`]).
+    #[cfg(target_os = "macos")]
+    fn keep_headset_overlay(&self) {
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        let snap = self.ctl.view();
+        let connected = self.links.locked().iter().find(|l| l.role == Role::Overlay).map(|l| l.mailbox.clone());
+        if !snap.launcher.vr.wants_overlay(&snap.launcher.game, snap.settings.steamvr_overlay) {
+            if let Some(mailbox) = connected {
+                mailbox.post(ToClient::Close);
+            }
+            return;
+        }
+        let mut overlay = self.headset_overlay.locked();
+        let mut failures = 0;
+        if let Some((child, started, before)) = overlay.as_mut() {
+            let ended = child_exited(child.try_wait());
+            let Some(code) = ended else { return };
+            failures = short_errors(*before, Some(code), started.elapsed());
+            if started.elapsed() < OVERLAY_RETRY || !errors_waited(failures, started.elapsed()) {
+                return;
+            }
+            crate::overlay::vr_log::line(&format!("service: the headset's overlay ended ({}); starting it again", overlay_exit(code))); // i18n: not shown (a log's line)
+        }
+        if connected.is_some() {
+            return;
+        }
+        let Some(memory) = controller::headset_memory::name() else { return };
+        let mut cmd = Command::new(&self.exe);
+        cmd.arg("--overlay").args(self.endpoint.args()).arg(crate::overlay::headset::FILE).arg(memory).stdin(Stdio::null());
+        // (As the panels' process: what it frees goes back to macOS.)
+        cmd.env("MallocLargeCache", "0");
+        match crate::children::start(&mut cmd, "overlay", crate::children::Tie::Job) {
+            Ok(child) => {
+                crate::perf::keeper().locked().role(child.id(), "overlay");
+                *overlay = Some((child, Instant::now(), failures));
+            }
+            Err(e) if crate::children::quitting() => log_info!("the headset's overlay not started, the app quits: {e}", e = e), // i18n: not shown (the log)
+            Err(e) => log_warn!("could not start the headset's overlay: {e}", e = e), // i18n: not shown (the log)
         }
     }
 
@@ -1130,7 +1219,7 @@ impl Service {
         let pace = match role {
             Role::Window => Some(WINDOW_PACE),
             // (What is new to it is rare, and it hears that at once; it sleeps through the rest.)
-            Role::Buddy | Role::Overlay | Role::Orbit => None,
+            Role::Buddy | Role::Overlay | Role::Orbit | Role::Headset => None,
         };
         #[cfg(test)]
         let writes = Arc::new(AtomicU64::new(0));
@@ -1183,7 +1272,7 @@ impl Service {
                 }
             }
             Role::Overlay => self.ctl.set_overlay_connected(true),
-            Role::Orbit | Role::Buddy => {}
+            Role::Orbit | Role::Headset | Role::Buddy => {}
         }
         // The link's file work (Send to Mixer, Trash, a reconstruction...) is done on a thread of its own, in the order
         // it came: a Stop, a Talk release or a settings change read after it is not held behind a PLY being written
@@ -2003,7 +2092,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         crate::startup::mac::follow_this_program();
     }
 
-    let mut settings = Settings::load();
+    let mut settings = Settings::load_as_service();
     // Diagnostics turned off and the app ended before the settings were saved: off still (the turn off is kept on disk at
     // once, orbiters_core::diagnostics::spool::veto), until the person turns them on.
     settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
@@ -2064,6 +2153,18 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     }
     ctl.start();
     orbiters_core::start_trace::stage("controller started"); // i18n: not shown (the start trace)
+    if cfg!(windows) && crate::children::sandboxed_service().is_none() {
+        // What the launch screen shows is made before anybody can press Play in the headset.
+        let ctl = Arc::downgrade(&ctl);
+        crate::overlay::worlds::show::light_copies_before_vr(
+            move || {
+                let s = ctl.upgrade()?.view();
+                let game = s.vrchat.running || !matches!(s.launcher.game, orbiters_core::launcher::Game::NotRunning);
+                Some(game || s.steamvr.running || !s.settings.vr_space.launching)
+            },
+            || !crate::device_link::metered(),
+        );
+    }
     ctl.start_bridge();
 
     #[cfg(not(windows))]

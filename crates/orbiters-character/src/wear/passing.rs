@@ -12,15 +12,19 @@ const LONG: f32 = 0.30;
 const STEPS: f32 = 2.2;
 /// And no knee bends faster than this meanwhile, radians a second.
 const BENDS: f32 = 9.0;
-/// No joint of a person comes to turn otherwise than it did faster than this, radians a second in a second, and what a frame is out by: whatever does
-/// was told from something else. And no foot to go otherwise, metres.
-const BRISK: f32 = 150.0;
-const LOOSE: f32 = 0.03;
-const KICKS: f32 = 100.0;
-const SLIPS: f32 = 0.02;
-/// What is guessed from head and hands goes on from where it was by itself, and a step begins faster than anything a tracker is on; only what is
-/// somewhere else altogether is passed over.
-const GUESSED: f32 = 4.0;
+/// What is guessed from head and hands goes on from where it was by itself. No joint so guessed comes to turn otherwise than it did faster than this,
+/// radians a second in a second, and what a frame is out by: whatever does is somewhere else altogether, and is passed over. And no foot to go
+/// otherwise, metres.
+///
+/// Never what a tracker has: a kick, and every uneven frame of somebody who goes by their stick, was taken for a tracker told from something else, once
+/// more with each frame, and the leg came after when it was slow again (2026-12-30).
+const BRISK: f32 = 600.0;
+const LOOSE: f32 = 0.12;
+const KICKS: f32 = 400.0;
+const SLIPS: f32 = 0.08;
+/// Between two of a tracked trunk's joints that is less: nobody's back does it, and no stick turns the one against the other. (Somebody far back in a
+/// chair, whose trackers' place is put right just then: the spine goes to its other side.)
+const BRISK_INSIDE: f32 = 150.0;
 
 /// How much of what was in between is left, 1 to 0.
 #[derive(Clone, Copy, Debug, Default)]
@@ -56,7 +60,7 @@ impl Default for Trunk {
 
 impl Trunk {
     /// Takes the trunk as it is asked for in `j` and puts it where it is drawn. `other`: it is told from something else than the last time;
-    /// `tracked`: trackers have a say in it. The head is where it is.
+    /// `tracked`: a tracker has it. The head is where it is.
     pub fn over(&mut self, b: &Body, j: &mut Joints, (other, tracked): (bool, bool), dt: f32) {
         let all = || (HIPS..HEAD).filter(|i| b.has(*i));
         let mut asked = self.asked;
@@ -72,9 +76,9 @@ impl Trunk {
         }
         let most = LOOSE + BRISK * dt * dt;
         let low = j.at[HIPS] - j.at[HEAD];
-        let loose = if tracked { 1.0 } else { GUESSED };
-        let slips = low.distance(self.low.0 + self.low.1) > (SLIPS + KICKS * dt * dt) * loose;
-        let leapt = slips || all().any(|i| asked[i].angle_between((self.went[i] * self.asked[i]).normalize()) > most * loose);
+        let slips = low.distance(self.low.0 + self.low.1) > SLIPS + KICKS * dt * dt;
+        let most = if tracked { LOOSE + BRISK_INSIDE * dt * dt } else { most };
+        let leapt = (slips && !tracked) || all().any(|i| (i != HIPS || !tracked) && asked[i].angle_between((self.went[i] * self.asked[i]).normalize()) > most);
         if self.begun && (other || leapt) {
             for i in all() {
                 let q = (self.drawn[i] * asked[i].inverse()).normalize();
@@ -124,7 +128,7 @@ pub struct Foot {
     begun: bool,
     asked: (Pose, f32),
     drawn: (Pose, f32),
-    went: (Vec3, Quat),
+    went: Vec3,
     /// What was between the two as it began.
     far: Vec3,
     turn: Quat,
@@ -132,16 +136,18 @@ pub struct Foot {
     left: Left,
 }
 impl Foot {
-    pub fn over(&mut self, asked: (Pose, f32), (other, tracked): (bool, bool), dt: f32) -> (Pose, f32) {
-        let went = (asked.0.at - self.asked.0.at, (asked.0.turn * self.asked.0.turn.inverse()).normalize());
-        let loose = if tracked { 1.0 } else { GUESSED };
-        let leapt = went.0.distance(self.went.0) > (SLIPS + KICKS * dt * dt) * loose || (tracked && went.1.angle_between(self.went.1) > LOOSE + BRISK * dt * dt);
+    /// `was`: where what it was told from until now would have it at this moment, where that is known: it goes on with its tracker meanwhile.
+    pub fn over(&mut self, asked: (Pose, f32), was: Option<Pose>, (other, tracked): (bool, bool), dt: f32) -> (Pose, f32) {
+        let went = asked.0.at - self.asked.0.at;
+        let leapt = !tracked && went.distance(self.went) > SLIPS + KICKS * dt * dt;
         if self.begun && (other || leapt) {
-            let q = (self.drawn.0.turn * asked.0.turn.inverse()).normalize();
-            (self.turn, self.far, self.toes) = (if q.w < 0.0 { -q } else { q }, self.drawn.0.at - asked.0.at, self.drawn.1 - asked.1);
-            (self.left, self.went) = (Left(1.0), (Vec3::ZERO, Quat::IDENTITY));
+            let was = was.unwrap_or(self.asked.0);
+            let q = (self.drawn.0.turn * self.asked.0.turn.inverse() * was.turn * asked.0.turn.inverse()).normalize();
+            self.far = self.drawn.0.at - self.asked.0.at + was.at - asked.0.at;
+            (self.turn, self.toes) = (if q.w < 0.0 { -q } else { q }, self.drawn.1 - asked.1);
+            (self.left, self.went) = (Left(1.0), Vec3::ZERO);
         } else {
-            self.went = if self.begun { went } else { (Vec3::ZERO, Quat::IDENTITY) };
+            self.went = if self.begun { went } else { Vec3::ZERO };
             // (Halfway it goes half as fast again as on the whole.)
             self.left.on(dt, LONG.max(1.5 * self.far.length() / STEPS));
         }
@@ -156,6 +162,10 @@ impl Foot {
     pub fn is_there(&self) -> bool {
         self.left.0 <= 0.0
     }
+    /// By how much what it is told from went on, in the room.
+    pub fn went(&self) -> Vec3 {
+        self.went
+    }
 }
 
 /// How far a knee is bent, that it does not snap: the last millimetres of a leg that is nearly straight are a large part of its bend, and hips and foot
@@ -163,17 +173,24 @@ impl Foot {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Knee {
     bend: Option<f32>,
+    /// Hip and ankle as they were asked for.
+    was: (Vec3, Vec3),
     /// It is held back.
     late: bool,
 }
 impl Knee {
-    /// Where the foot goes that is asked for at `end`, of a leg from `from` with bones so long. `free`: a tracker has it and
-    /// nothing is on its way any more, so it bends as that says, once it is there.
-    pub fn over(&mut self, from: Vec3, end: Vec3, (l1, l2): (f32, f32), free: bool, dt: f32) -> Vec3 {
+    /// Where the foot goes that is asked for at `end`, of a leg from `from` with bones so long, both from the head. `free`: a tracker has it and
+    /// nothing is on its way any more, so it bends as that says, once it is there. `kick`: by how much its tracker went on, from the head: that much it
+    /// does at once in any case.
+    pub fn over(&mut self, from: Vec3, end: Vec3, (l1, l2): (f32, f32), free: bool, kick: Vec3, dt: f32) -> Vec3 {
+        let bent = |way: Vec3| ((l1 * l1 + l2 * l2 - way.length_squared()) / (2.0 * l1 * l2)).clamp(-1.0, 1.0).acos();
         let way = end - from;
-        let asked = ((l1 * l1 + l2 * l2 - way.length_squared()) / (2.0 * l1 * l2)).clamp(-1.0, 1.0).acos();
+        let asked = bent(way);
         let was = self.bend.filter(|_| !free || self.late).unwrap_or(asked);
-        let now = was + (asked - was).clamp(-BENDS * dt, BENDS * dt);
+        let kicks = (bent(self.was.1 + kick - self.was.0) - bent(self.was.1 - self.was.0)).abs();
+        let most = BENDS * dt + kicks;
+        let now = was + (asked - was).clamp(-most, most);
+        self.was = (from, end);
         (self.bend, self.late) = (Some(now), now != asked);
         if now == asked {
             return end;
@@ -182,16 +199,27 @@ impl Knee {
     }
 }
 
-/// An elbow or a knee a tracker has, and how much of that counts. One seen somewhere else at once is let go of where it was first.
+/// An elbow or a knee a tracker has, and how much of that counts. One told from something else goes there from where it was.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Middle {
     at: Vec3,
     much: f32,
+    far: Vec3,
+    left: Left,
 }
 impl Middle {
-    pub fn over(&mut self, seen: Option<Vec3>, begun: bool, dt: f32) -> (Vec3, f32) {
-        match seen.filter(|p| self.much == 0.0 || self.at.distance(*p) < 0.05 + 6.0 * dt) {
-            Some(p) => (self.at, self.much) = (p, if begun { (self.much + dt / 0.35).min(1.0) } else { 1.0 }),
+    pub fn over(&mut self, seen: Option<Vec3>, other: bool, begun: bool, dt: f32) -> (Vec3, f32) {
+        match seen {
+            Some(p) => {
+                if self.much == 0.0 {
+                    self.left = Left(0.0);
+                } else if other {
+                    (self.far, self.left) = (self.at - p, Left(1.0));
+                } else {
+                    self.left.on(dt, LONG);
+                }
+                (self.at, self.much) = (p + self.far * smooth(self.left.0), if begun { (self.much + dt / 0.35).min(1.0) } else { 1.0 });
+            }
             None => self.much = (self.much - dt / 0.35).max(0.0),
         }
         (self.at, smooth(self.much))

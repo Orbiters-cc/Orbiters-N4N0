@@ -33,6 +33,9 @@ mod diagnostics;
 pub mod finder;
 #[cfg(windows)]
 pub mod interop;
+pub mod light;
+pub mod show;
+mod waves;
 pub mod live_timings;
 pub mod panel;
 pub mod opening;

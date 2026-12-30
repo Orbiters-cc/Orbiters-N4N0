@@ -106,6 +106,19 @@ impl Scene {
         self.stand(1.5);
         assert_eq!(self.w.calibration().known, Known::Done);
     }
+    /// Round in a circle, twice.
+    fn walk(&mut self, seconds: f32) {
+        let n = (seconds / DT) as usize;
+        for i in 0..n {
+            let far = i as f32 / n as f32;
+            let way = std::f32::consts::TAU * 2.0 * far;
+            let ahead = 90.0 * (far * 12.0).min((1.0 - far) * 12.0).min(1.0);
+            let mut f = sway(&self.p, self.t);
+            f.root = orbiters_character::frame::Root::at(Vec3::new(way.sin(), 0.0, way.cos() - 1.0) * 0.8 / (self.p.rig.unit * self.p.size), way.to_degrees() + ahead);
+            f.feet = self.p.ctx.stand(&f.root);
+            self.step(&f);
+        }
+    }
     fn hips_off(&self) -> f32 {
         self.p.part(Part::Hips).0.distance(self.p.rig.part(self.w.skeleton(), Part::Hips).0)
     }
@@ -258,4 +271,29 @@ fn live(l: &Life) -> (Vec<(f32, bool)>, Fast, Scene, f32) {
         }
     }
     (turns, fast, s, off)
+}
+
+/// The next start of SteamVR, the headset put on by somebody who sits already: their last calibration is there at once, and so is their height.
+#[test]
+fn the_last_calibration_is_there_at_the_next_start() {
+    let mut s = Scene { p: dressed((0.0, Vec3::ZERO)), w: wearer(Build::HUMAN, how()), t: 0.0, lined: true };
+    s.stand(2.0);
+    s.calibrate();
+    s.walk(8.0);
+    let kept = s.w.kept().unwrap();
+    // (VRChat was told a height 3 cm off, which their headset has put right the day before.)
+    for height in [Some(TALL), Some(TALL - 0.03), None] {
+        let mut w = wearer(Build::HUMAN, How { height, ..How::default() });
+        w.recall(vec![kept.clone()]);
+        let mut s = Scene { p: dressed((0.0, Vec3::ZERO)), w, t: 0.0, lined: true };
+        let (_, chair) = poses().into_iter().find(|p| p.0 == "sit on a chair").unwrap();
+        for _ in 0..(1.0 / DT) as usize {
+            let f = chair(&s.p, 1.0);
+            s.step(&f);
+        }
+        let c = s.w.calibration().clone();
+        println!("{height:?}: hips {:.3} off, {:?}, {} on", s.hips_off(), c.known, s.on());
+        assert!(c.known == Known::Done && c.finished == 0 && s.on() == 3, "{height:?}: {c:?}");
+        assert!(s.hips_off() < 0.05, "{height:?}: {}", s.hips_off());
+    }
 }

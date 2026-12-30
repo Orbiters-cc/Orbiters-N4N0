@@ -91,10 +91,33 @@ and quick calibration is offered.
 
 ## Beside Space Calibrator
 
-Space Calibrator's driver, and its forks', moves poses too, after ours. While it is on N4N0 holds nothing, unless its own
-calibration is being tried. Then what the other driver adds is measured at moments the trackers are still, from what our driver
-saw and what SteamVR shows, and its inverse goes over ours: only N4N0's is left. Nothing of the other program is read, asked or
-changed; *Undo* lets go, and its correction is there again. What is tried is not written down.
+Space Calibrator's driver, and its forks', moves poses too, after ours. Two corrections must never add up, so while it is on
+N4N0 decides whose the trackers are (`space_beside.rs`), by what is written down of its calibration and by what it really adds:
+
+| Space Calibrator | N4N0 has no line-up of its own | N4N0 has one |
+| --- | --- | --- |
+| nothing calibrated for this headset and these trackers, and nothing seen to be added | as if it were not there: the avatar lines them up roughly by itself | ours is on |
+| calibrated, and it is used | its own: nothing of ours is on, and the avatar takes the trackers where SteamVR has them | ours is on if it was made after that calibration, else its own |
+| calibrated, and nothing is added for a minute | as if it were not there | ours is on |
+| corrects all the time (continuous) | its own, and the sheet says so | its own, and the sheet says so |
+| cannot be read, or adds something nobody wrote down | its own | its own; one made now holds until SteamVR restarts |
+
+With one tracking system there is nothing to decide, and nothing is read or measured.
+
+**What is read.** Its own calibration, twice a second while its driver is on: the value `Config` under
+`HKCU\Software\Classes\Local Settings\Software\OpenVR-SpaceCalibrator`, and Nova's `%APPDATA%\space-calibrator\config.json`
+(`space_profile.rs`). Nothing of it is ever written, and it is not kept or logged: only which pair of systems it is for, whether it
+is continuous, and a number that tells one calibration from another (`over` in `vr-space.json`: the one ours was made after).
+
+**What it adds** is measured at moments the trackers are still, from what our driver saw and what SteamVR shows. Ours goes on with
+its inverse, so only N4N0's is left. That inverse is as it was when ours went on: it does not follow a correction that changes all
+the time.
+
+**It is calibrated anew while ours is on.** It measures the trackers as SteamVR shows them, through ours. So ours stays just as it
+is, during and after, and what the two come to is kept as ours from then on: the person sees what they just made in Space
+Calibrator, and does after a restart too. Made while N4N0 was not running, it is simply the newer one, and has the trackers.
+
+*Undo* lets go of ours, and its correction is there again.
 
 ### Disable Space Calibrator
 
@@ -106,7 +129,7 @@ Only on that press. What is changed:
 3. Such an application that runs is asked to close, and ended if it has not within four seconds.
 4. Until SteamVR restarts its driver may go on adding what it last added: that is held aside as above.
 
-Nothing is uninstalled, and none of its own files, registry values or profiles are read or written.
+Nothing is uninstalled, and none of its own files, registry values or profiles are written.
 
 What 1 and 2 were before is written to `vr-space-other.json` in N4N0's configuration folder first; if it cannot be written, or
 SteamVR refuses the first change, nothing is changed. *Turn Space Calibrator on again* puts both back as they were (a switch that was not there is

@@ -277,6 +277,9 @@ pub enum Fx {
     Emit(Emitter),
     Ground(Decal),
     Ribbon(Ribbon),
+    /// One that begins on a part of the body as that is drawn, at an offset in its axes: an animation knows where it wants a hand, and not
+    /// where the wrist lets it be. The rest of it goes along, less and less to its end.
+    Line(Ribbon, Part, Vec3),
     Trail(Trail),
 }
 
@@ -286,7 +289,7 @@ impl Fx {
             Fx::Sprite(s) => s.color.w *= k,
             Fx::Emit(e) => e.color.iter_mut().for_each(|c| c.w *= k),
             Fx::Ground(d) => d.color.w *= k,
-            Fx::Ribbon(r) => r.points.iter_mut().for_each(|p| p.2.w *= k),
+            Fx::Ribbon(r) | Fx::Line(r, ..) => r.points.iter_mut().for_each(|p| p.2.w *= k),
             Fx::Trail(t) => t.color.w *= k,
         }
     }

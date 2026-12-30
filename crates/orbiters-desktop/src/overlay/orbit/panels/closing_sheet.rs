@@ -1,10 +1,9 @@
 //! "Closing effect", from Appearance on the sheet of settings, in a headset: what a menu does as it closes (`overlay::closing`), each shown by the
-//! very shaders it closes with, and the fire's colour. All on the page at once, nothing scrolls.
+//! very shaders it closes with, and the fire's colour. All on the page at once, nothing scrolls: what each does is said under the page as it is pointed at.
 
 use super::*;
 use orbiters_core::settings::{ClosingEffect, OrbitSettings};
-use super::space_sheet::lines;
-use crate::closing_look::{name, says, COLOUR, STILL, TITLE, WHY};
+use crate::closing_look::{name, COLOUR, STILL, TITLE, WHY};
 use orbiters_i18n::tr;
 
 const X: f32 = 20.0;
@@ -18,21 +17,25 @@ const PICTURE_W: f32 = CHOICE_W - FRAME * 2.0;
 /// As the pictures are (`closing_look::preview::SIZE`): how much smaller they are on the page.
 pub const PICTURE_SCALE: f32 = PICTURE_W / crate::closing_look::preview::SIZE[0];
 const PICTURE_H: f32 = PICTURE_SCALE * crate::closing_look::preview::SIZE[1];
-const CHOICE_H: f32 = FRAME + PICTURE_H + 118.0;
-const COLOUR_TOP: f32 = TOP + CHOICE_H + 18.0;
+/// Under it, its name.
+const NAME_H: f32 = 34.0;
+const CHOICE_H: f32 = FRAME + PICTURE_H + NAME_H;
+const ACROSS: usize = 4;
+const ROWS: usize = ClosingEffect::ALL.len().div_ceil(ACROSS);
+const COLOUR_TOP: f32 = TOP + (CHOICE_H + GAP) * ROWS as f32;
 const COLOUR_H: f32 = 118.0;
 const SWATCH: f32 = 44.0;
 
 /// The effects' pictures as the page's textures, in the order of [`ClosingEffect::ALL`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClosingFacts {
-    pub pictures: [Option<egui::TextureId>; 4],
+    pub pictures: [Option<egui::TextureId>; ClosingEffect::ALL.len()],
     /// Reduce motion is on: menus close without one.
     pub still: bool,
 }
 
 pub(super) fn choice_rect(i: usize) -> Rect {
-    r(X + i as f32 * (CHOICE_W + GAP), TOP, CHOICE_W, CHOICE_H)
+    r(X + (i % ACROSS) as f32 * (CHOICE_W + GAP), TOP + (i / ACROSS) as f32 * (CHOICE_H + GAP), CHOICE_W, CHOICE_H)
 }
 
 pub(super) fn items(facts: &Facts) -> Vec<Item> {
@@ -82,15 +85,17 @@ pub(super) fn draw_choice(p: &Painter, rect: Rect, effect: ClosingEffect, on: bo
     }
     if on {
         p.tile_stroke(rect, radius, Stroke::new(3.0, look::accent()), egui::StrokeKind::Inside);
-        let mark = pos2(rect.right() - 26.0, stage.bottom() + 26.0);
-        p.circle_filled(mark, 12.0, look::accent());
-        widgets::icon(p, mark, icons::CHECK, 15.0, look::on_accent());
+        let mark = pos2(rect.right() - 20.0, stage.bottom() + NAME_H / 2.0);
+        p.circle_filled(mark, 10.0, look::accent());
+        widgets::icon(p, mark, icons::CHECK, 13.0, look::on_accent());
     }
-    let x = rect.left() + 16.0;
-    let (words, font) = fitted(p, name(effect), 20.0, weight::BOLD, rect.width() - 32.0 - 30.0, 15.0);
-    p.text(pos2(x, stage.bottom() + 26.0), Align2::LEFT_CENTER, words, font, look::label());
-    lines(p, pos2(x, stage.bottom() + 46.0), says(effect), 15.0, weight::MEDIUM, look::muted(), rect.width() - 32.0, 3);
+    let (words, font) = fitted(p, name(effect), 18.0, weight::BOLD, NAME_W, LEAST_NAME);
+    p.text(pos2(rect.left() + 12.0, stage.bottom() + NAME_H / 2.0), Align2::LEFT_CENTER, words, font, look::label());
 }
+
+/// A name's room, beside the mark of the one chosen, and how small it may be written for it.
+const NAME_W: f32 = CHOICE_W - 12.0 - 34.0;
+const LEAST_NAME: f32 = 13.0;
 
 pub(super) fn draw_swatch(p: &Painter, rect: Rect, i: usize, facts: &Facts, hovered: bool) {
     COLOURS.with(|l| l.borrow_mut().push(rect));
@@ -113,6 +118,7 @@ pub(super) fn draw_open(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::closing_look::says;
     use orbiters_i18n::{in_language, Language};
 
     /// Every choice and every colour is on the page, a laser's size, and on nothing else; one choice is lit, the one saved.
@@ -131,7 +137,7 @@ mod tests {
         }
     }
 
-    /// Said in each language, each line whole in its choice in the app's font.
+    /// Said in each language, each name whole under its picture in the app's font.
     #[test]
     fn the_effects_are_said_in_each_language() {
         for language in Language::ALL {
@@ -140,8 +146,8 @@ mod tests {
                     if language != Language::En {
                         assert_ne!(says(effect), in_language(Language::En, || says(effect)), "{language:?}");
                     }
-                    let tall = measure_wrapped(says(effect), &look::font(15.0, weight::MEDIUM), CHOICE_W - 32.0);
-                    assert!(tall <= 66.0, "{:?} in {language:?}: {tall}", says(effect));
+                    let wide = measure(name(effect), &look::font(LEAST_NAME, weight::BOLD));
+                    assert!(wide <= NAME_W, "{:?} in {language:?}: {wide} of {NAME_W}", name(effect));
                 }
             });
         }

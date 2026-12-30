@@ -100,6 +100,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "problem_report",
         // Batch 1252: the avatar worn, standing on Home: which one, its reading, and its picture in the window.
         "home_character",
+        // Batch 1308: what is seen from the press on Play until VRChat is there: its model and its card, for the window and the headset.
+        "launching",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).
         "update_pending",
         // Batch 1264: what the update button says, for the window's and the Quick Menu's.
@@ -112,7 +114,7 @@ const LAYERS: &[(&str, &[&str])] = &[
         // The program itself (program.rs): it calls the library's `main` and nothing else.
         "program"]),
     // What developers run.
-    ("developer", &["vr_idle_bench", "background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",]),
+    ("developer", &["vr_idle_bench", "headset_run", "background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",]),
 ];
 
 const BESIDE: (&str, &str) = ("overlay", "pages");

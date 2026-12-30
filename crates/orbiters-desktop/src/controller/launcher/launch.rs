@@ -629,6 +629,10 @@ impl Controller {
             let rt = self.launcher.locked();
             (rt.pending.as_ref().map(|pending| pending.since), rt.claims_made)
         };
+        // What "Try again" starts anew, should this one fail (`anticheat_again`).
+        if !errand.running_only {
+            self.launcher.locked().asked_last = Some(errand.clone());
+        }
         // As it was before the start, for whoever follows it.
         let (kept, asked, before) = (errand.clone(), orbiters_core::visited::now() as i64, machine.running().into_iter().map(|(pid, _)| pid).collect());
         let elsewhere = errand.destination.is_some();
@@ -817,6 +821,7 @@ impl Controller {
             Ok(id) => id,
             Err(notice) => return notice,
         };
+        self.launcher_start_begins(mode, 0);
         // The VRChats there before the start (a bridge's session may run): the one it opens is none of them.
         let before: Vec<u32> = machine.running().into_iter().map(|(pid, _)| pid).collect();
         // VR play's favourite headset into SteamVR's settings while it is closed (batch 1216): VRChat's start starts SteamVR.
@@ -850,9 +855,26 @@ impl Controller {
             }
             Err(words) => {
                 self.launcher_unclaim(claim);
+                self.launcher_start_fails(&words);
                 Notice::Error(tr!("VRChat could not be started: {reason}", reason = words))
             }
         }
+    }
+
+    /// Says at once that VRChat is being started, before it is: the start itself takes a second or more, and what the person sees
+    /// after their press waits for this. Safe under the start lock: nothing that follows the state takes it.
+    pub(super) fn launcher_start_begins(&self, mode: LaunchMode, profile: u32) {
+        let at_ms = crate::controller::unix_ms() as i64;
+        self.publish_machine(|m| m.last_start = Some(orbiters_core::launcher::LastStart { at_ms, mode, profile, failed: None }));
+    }
+
+    /// The start said last ([`Self::launcher_start_begins`]) did not happen, and why (no words: it was given up).
+    pub(super) fn launcher_start_fails(&self, why: &str) {
+        self.publish_machine(|m| {
+            if let Some(start) = m.last_start.as_mut().filter(|s| s.failed.is_none()) {
+                start.failed = Some(why.to_string());
+            }
+        });
     }
 
     /// Claims `profile` for a start that is about to be made, called under the start lock (`launcher_started`): refused
@@ -1071,6 +1093,10 @@ impl Controller {
             Ok(id) => id,
             Err(notice) => return notice,
         };
+        // (Beside one that runs, there is a game to look at: no show.)
+        if runs.is_empty() {
+            self.launcher_start_begins(mode, profile);
+        }
         if mode == LaunchMode::Vr && runs.is_empty() {
             crate::vr_start::settle(self, true);
         }
@@ -1115,7 +1141,12 @@ impl Controller {
                 }
                 Notice::Sent { to: destination.map(|p| p.world_id).unwrap_or_default(), action: SentKind::Launch }
             }
-            Err(words) => Notice::Error(tr!("VRChat could not be started: {reason}", reason = words)),
+            Err(words) => {
+                if runs.is_empty() {
+                    self.launcher_start_fails(&words);
+                }
+                Notice::Error(tr!("VRChat could not be started: {reason}", reason = words))
+            }
         }
     }
 
@@ -1360,6 +1391,10 @@ impl Controller {
         if !given {
             return nobodys();
         }
+        // (Where the person starts it by hand in another app, that app is what they look at.)
+        if direct {
+            self.launcher_start_begins(mode, profile);
+        }
         // A destination is of the account it was asked on: a start of it again is too.
         match machine.start_for(&args, &errand, ready) {
             Ok(()) => {
@@ -1383,7 +1418,12 @@ impl Controller {
                 self.publish_machine(|m| if direct { starting_on(m, profile, mode) } else { m.game = Game::Starting(LaunchMode::Desktop) });
                 Notice::Sent { to: destination.map(|p| p.world_id).unwrap_or_default(), action: SentKind::Launch }
             }
-            Err(words) => Notice::Error(tr!("VRChat could not be started: {reason}", reason = words)),
+            Err(words) => {
+                if direct {
+                    self.launcher_start_fails(&words);
+                }
+                Notice::Error(tr!("VRChat could not be started: {reason}", reason = words))
+            }
         }
     }
 

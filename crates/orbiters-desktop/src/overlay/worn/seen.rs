@@ -70,12 +70,23 @@ pub fn matrix(p: Pose) -> vr::Matrix34 {
 /// `ETrackingResult_Running_OK`.
 const RUNNING: i32 = 200;
 
-/// Where they are now. One whose place is only guessed counts as not tracked, but for the headset: a body has to be somewhere.
-pub fn places(devices: &[Device], poses: &[vr::Pose; vr::MAX_DEVICES], out: &mut Vec<Seen>) {
+/// Since when SteamVR only guesses where each is, seconds.
+pub type Guessed = [f32; vr::MAX_DEVICES];
+
+/// So long a guess of SteamVR's is as good as sight, seconds: a tracker that goes fast is out of sight for a frame or two, and SteamVR goes on by what
+/// it feels itself. A leg that was kicked was let go of for each of those (2026-12-30).
+const GUESSES: f32 = 0.25;
+
+/// Where they are now, `dt` seconds after the last time. One whose place has only been guessed for a while counts as not tracked, but for the headset:
+/// a body has to be somewhere.
+pub fn places(devices: &[Device], poses: &[vr::Pose; vr::MAX_DEVICES], guessed: &mut Guessed, dt: f32, out: &mut Vec<Seen>) {
     out.clear();
     out.extend(devices.iter().map(|d| {
         let p = &poses[d.id as usize];
-        let sure = p.pose_is_valid && (d.what == What::Head || p.tracking_result == RUNNING);
+        let since = &mut guessed[d.id as usize];
+        // (Of one that was not seen at all just now there is nothing to go on from.)
+        *since = if !p.pose_is_valid { f32::INFINITY } else if p.tracking_result == RUNNING { 0.0 } else { *since + dt };
+        let sure = p.pose_is_valid && (d.what == What::Head || *since < GUESSES);
         Seen { id: d.id, key: d.key, what: d.what, system: d.system, pose: sure.then(|| pose(&p.device_to_absolute)), said: d.said }
     }));
 }
@@ -98,8 +109,22 @@ mod tests {
         poses[..3].iter_mut().for_each(|p| (p.pose_is_valid, p.tracking_result, p.device_to_absolute) = (true, 201, vr::Matrix34::IDENTITY));
         poses[2].tracking_result = RUNNING;
         let mut out = vec![];
-        places(&[device(0, What::Head), device(1, What::Tracker), device(2, What::Tracker), device(3, What::HandL)], &poses, &mut out);
-        assert_eq!(out.iter().map(|s| s.pose.is_some()).collect::<Vec<_>>(), [true, false, true, false]);
+        let all = [device(0, What::Head), device(1, What::Tracker), device(2, What::Tracker), device(3, What::HandL)];
+        let mut guessed = [f32::INFINITY; vr::MAX_DEVICES];
+        let mut there = |poses: &[vr::Pose; vr::MAX_DEVICES], dt: f32| {
+            places(&all, poses, &mut guessed, dt, &mut out);
+            out.iter().map(|s| s.pose.is_some()).collect::<Vec<_>>()
+        };
+        assert_eq!(there(&poses, 0.01), [true, false, true, false]);
+        // Out of sight for a moment it is where SteamVR feels it to be, and for longer it is nowhere until it is seen again.
+        poses[2].tracking_result = 201;
+        assert_eq!(there(&poses, 0.1), [true, false, true, false]);
+        assert_eq!(there(&poses, 0.1), [true, false, true, false]);
+        assert_eq!(there(&poses, 0.1), [true, false, false, false]);
+        poses[2].tracking_result = RUNNING;
+        assert_eq!(there(&poses, 0.1), [true, false, true, false]);
+        poses[2].pose_is_valid = false;
+        assert_eq!(there(&poses, 0.01), [true, false, false, false]);
     }
 
     #[test]

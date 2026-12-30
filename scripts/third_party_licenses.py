@@ -44,6 +44,10 @@ VENDORED = [("ALCOM project templates v1.9.3", "MIT", "crates/orbiters-projects/
     for name, folder in [("Inter", "Inter"), ("Atkinson Hyperlegible Next", "AtkinsonHyperlegibleNext"), ("Nunito", "Nunito"),
                          ("Montserrat", "Montserrat"), ("JetBrains Mono", "JetBrainsMono")]
 ] + [
+    # The signs Montserrat lacks of a text drawn in the headset (orbiters-ui letters), embedded in orbiters-ui.
+    (f"{name} letters", "OFL-1.1", f"crates/orbiters-ui/assets/faces/{folder}/OFL.txt")
+    for name, folder in [("Noto Sans JP", "NotoSansJP"), ("Noto Sans KR", "NotoSansKR"), ("Noto Sans SC", "NotoSansSC")]
+] + [
     ("Roboto Slab interface font", "Apache-2.0", "crates/orbiters-ui/assets/faces/RobotoSlab/LICENSE.txt"),
     # The backgrounds' shaders (orbiters-ui background), the website's, ported; the photo looks Ink bleed and Pencil
     # (orbiters-ui photo/sketch.rs), ported from React Bits' SVG Filter Pack.

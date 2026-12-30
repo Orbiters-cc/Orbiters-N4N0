@@ -277,5 +277,6 @@
   "VRChat could not be started there: {error}": "そこでVRChatを起動できませんでした：{error}",
   "The instance could not be made: {e}": "インスタンスを作成できませんでした：{e}",
   "The VRChat on this computer is not known to be yours: its log cannot be read.": "このコンピューターのVRChatがあなたのものか分かりません。ログを読み取れません。",
-  "The 3D view stopped. Show it again.": "3Dビューが停止しました。もう一度表示してください。"
+  "The 3D view stopped. Show it again.": "3Dビューが停止しました。もう一度表示してください。",
+  "3D captures do not show in the headset on a Mac yet.": "Macでは、3Dキャプチャはまだヘッドセットに表示されません。"
 }

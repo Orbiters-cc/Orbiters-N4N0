@@ -16,7 +16,7 @@ const SHARP: f32 = 1.5;
 pub(super) struct ClosingPage {
     previews: Previews,
     /// Each picture as the page's texture, and which one is in it.
-    textures: [Option<(Arc<ColorImage>, TextureHandle)>; 4],
+    textures: [Option<(Arc<ColorImage>, TextureHandle)>; ClosingEffect::ALL.len()],
 }
 
 impl ClosingPage {
@@ -25,7 +25,7 @@ impl ClosingPage {
     }
 
     /// The pictures as the page shows them now: a texture is written again only when its picture is another.
-    pub(super) fn pictures(&mut self, load: impl Fn(ColorImage) -> TextureHandle) -> [Option<TextureId>; 4] {
+    pub(super) fn pictures(&mut self, load: impl Fn(ColorImage) -> TextureHandle) -> [Option<TextureId>; ClosingEffect::ALL.len()] {
         std::array::from_fn(|i| {
             let image = self.previews.picture(ClosingEffect::ALL[i])?;
             match &mut self.textures[i] {

@@ -250,5 +250,6 @@
   "VRChat could not be started there: {error}": "Nie udało się tam uruchomić VRChat: {error}",
   "The instance could not be made: {e}": "Nie udało się utworzyć instancji: {e}",
   "The VRChat on this computer is not known to be yours: its log cannot be read.": "Nie wiadomo, czy VRChat na tym komputerze jest twój: nie można odczytać jego logu.",
-  "The 3D view stopped. Show it again.": "Widok 3D się zatrzymał. Pokaż go ponownie."
+  "The 3D view stopped. Show it again.": "Widok 3D się zatrzymał. Pokaż go ponownie.",
+  "3D captures do not show in the headset on a Mac yet.": "Na Macu ujęcia 3D nie są jeszcze wyświetlane w goglach."
 }

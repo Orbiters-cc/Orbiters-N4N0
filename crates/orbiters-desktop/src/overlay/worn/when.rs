@@ -93,6 +93,33 @@ impl When {
     }
 }
 
+/// Nothing of it is wanted now, and will not be in a moment: another game has the headset, or VRChat has the person in an instance. What is ready for
+/// it goes at once: the game needs the graphics card's memory.
+pub fn makes_room(say: Say, f: &Facts) -> bool {
+    say == Say::Nothing && (f.other_scene || f.vrchat && f.arriving)
+}
+
+/// Which program has the headset's scene (0: none), and whether that is another's game; none where nobody has it, or VRChat. `known`: the last answer.
+/// One whose name cannot be read is a game for all it is known.
+pub fn scene(pid: u32, vrchat: Option<u32>, known: Option<(u32, bool)>, name: impl FnOnce(u32) -> Option<String>) -> Option<(u32, bool)> {
+    if pid == 0 || Some(pid) == vrchat {
+        return None;
+    }
+    known.filter(|k| k.0 == pid).or_else(|| Some((pid, !name(pid).is_some_and(|p| leaves_room(&p)))))
+}
+
+/// How fine its pictures are at most, pixels for a tangent of 1, on a graphics card with so much memory: they are most of what it takes there (1.7 GB
+/// before a large mirror on 2026-12-30), and VRChat loads its world beside them. Finer than the first a body of one's own gains nothing.
+pub fn finest(memory: Option<u64>) -> f32 {
+    const GB: u64 = 1 << 30;
+    match memory {
+        // (A card says a little less than what is written on its box.)
+        Some(m) if m < 7 * GB => 700.0,
+        Some(m) if m < 10 * GB => 900.0,
+        _ => 1100.0,
+    }
+}
+
 /// Whether the program of this name leaves the headset free for it: VRChat, and what SteamVR itself shows while no game runs.
 pub fn leaves_room(program: &str) -> bool {
     let name = program.rsplit(['\\', '/']).next().unwrap_or(program).to_ascii_lowercase();
@@ -157,6 +184,42 @@ mod tests {
         for f in [Facts { on: false, ..READY }, Facts { avatar: None, ..READY }, Facts { other_scene: true, ..READY }, Facts { worn: false, ..READY }] {
             assert_eq!(When::default().step(&f, t), Say::Nothing, "{f:?}");
         }
+    }
+
+    /// Beat Saber, and whatever else is played by SteamVR: from the turn it has the headset nothing of the avatar is there, nor waits for it on the
+    /// graphics card; and it is back in SteamVR's home.
+    #[test]
+    fn another_game_never_has_it_in_front() {
+        let (mut w, t, mut known) = (When::default(), Instant::now(), None);
+        let mut names = 0;
+        let mut at = |pid: u32, s: f32| {
+            known = scene(pid, Some(7), known, |pid| {
+                names += 1;
+                [(20, "C:\\SteamVR\\tools\\steamvr_environments\\game\\bin\\win64\\steamtours.exe"), (30, "D:\\Games\\Beat Saber\\Beat Saber.exe")].into_iter().find(|n| n.0 == pid).map(|n| n.1.to_string())
+            });
+            let f = Facts { other_scene: known.is_some_and(|k| k.1), ..READY };
+            let say = w.step(&f, t + Duration::from_secs_f32(s));
+            (say, makes_room(say, &f))
+        };
+        assert_eq!(at(20, 0.0), (Say::Shows, false), "SteamVR's home");
+        assert_eq!(at(0, 9.0), (Say::Shows, false), "nobody has it");
+        for s in 0..20 {
+            assert_eq!(at(30, 10.0 + s as f32), (Say::Nothing, true));
+        }
+        // (One that Windows says nothing of.)
+        assert_eq!(at(40, 40.0), (Say::Nothing, true));
+        assert_eq!(at(7, 50.0), (Say::Shows, false), "VRChat");
+        assert_eq!(at(20, 60.0), (Say::Shows, false));
+        assert_eq!(names, 4, "a program is asked for its name once");
+        // Theirs in an instance: what is ready goes as well. A headset lifted, or no avatar known yet: it does not.
+        let there = Facts { vrchat: true, arriving: true, ..READY };
+        assert!(makes_room(Say::Nothing, &there) && !makes_room(Say::Nothing, &Facts { avatar: None, ..READY }) && !makes_room(Say::Kept, &there));
+    }
+
+    #[test]
+    fn a_smaller_card_has_smaller_pictures() {
+        let gb = |g: f64| Some((g * f64::from(1 << 30)) as u64);
+        assert_eq!([gb(5.9), gb(7.8), gb(11.8), gb(16.0), None].map(finest), [700.0, 900.0, 1100.0, 1100.0, 1100.0]);
     }
 
     #[test]

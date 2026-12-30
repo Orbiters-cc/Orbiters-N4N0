@@ -82,18 +82,28 @@ fn app_in_folder(library: &Path, folder: &str) -> Option<u32> {
     manifests(library).into_iter().find(|(_, text)| manifest_value(text, "installdir").is_some_and(|d| d.to_lowercase() == folder)).map(|(app, _)| app)
 }
 
+/// The folders of the applications fully installed in Steam's `library`.
+pub fn steam_folders(library: &Path) -> Vec<PathBuf> {
+    let common = library.join("steamapps").join("common");
+    manifests(library).into_iter().filter(|(_, text)| installed(text)).filter_map(|(_, text)| manifest_value(&text, "installdir")).map(|d| common.join(d)).collect()
+}
+
 /// Whether Steam has application `app` in one of its libraries, installed or on its way.
 pub fn steam_has(libraries: &[PathBuf], app: u32) -> bool {
     libraries.iter().any(|l| l.join("steamapps").join(format!("appmanifest_{app}.acf")).is_file())
 }
 
-/// The folder of Steam's application `app` once it is fully installed (`StateFlags` 4).
+/// Whether a manifest is of an application that is fully installed (`StateFlags` 4).
+fn installed(manifest: &str) -> bool {
+    manifest_value(manifest, "StateFlags").and_then(|f| f.parse::<u32>().ok()).is_some_and(|f| f & 4 != 0)
+}
+
+/// The folder of Steam's application `app` once it is fully installed.
 pub fn steam_installed(libraries: &[PathBuf], app: u32) -> Option<PathBuf> {
     libraries.iter().find_map(|l| {
         let apps = l.join("steamapps");
         let text = std::fs::read_to_string(apps.join(format!("appmanifest_{app}.acf"))).ok()?;
-        let done = manifest_value(&text, "StateFlags")?.parse::<u32>().ok()? & 4 != 0;
-        done.then(|| manifest_value(&text, "installdir")).flatten().map(|d| apps.join("common").join(d))
+        installed(&text).then(|| manifest_value(&text, "installdir")).flatten().map(|d| apps.join("common").join(d))
     })
 }
 

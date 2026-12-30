@@ -41,6 +41,7 @@ pub mod own_look;
 pub mod paint;
 pub mod photo;
 pub mod popup;
+pub mod quick_press;
 pub mod record;
 pub mod retro;
 pub mod scrollbars;

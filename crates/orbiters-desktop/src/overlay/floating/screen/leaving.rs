@@ -248,7 +248,7 @@ mod tests {
             }
         }
 
-        const FIRE: Look = Look { effect: ClosingEffect::Fire, color: [255, 110, 28], new_year: false, only: None };
+        const FIRE: Look = Look { effect: ClosingEffect::Fire, color: [255, 110, 28], fireworks: false, only: None };
 
         /// Closed from the wrist, the screen and its buttons stay until the effect's first picture is there and go then, for good; the effect ends by
         /// itself, and its place is kept out of what translation reads meanwhile. (Before, the screen faded: no effect was ever begun.)
@@ -320,7 +320,7 @@ mod tests {
         fn on_new_year_s_day_it_becomes_fireworks() {
             let _one = ONE_TEST.locked();
             let client = vr::Client::connect_stand_in().unwrap();
-            let look = Look { effect: ClosingEffect::None, new_year: true, ..FIRE };
+            let look = Look { effect: ClosingEffect::None, fireworks: true, ..FIRE };
             let Some(mut room) = Room::new(&client, look) else { return };
             assert!(BENDS[2] > 0.0);
             room.open(&VrScreenSettings { curved: true, bend: 2, ..Default::default() });

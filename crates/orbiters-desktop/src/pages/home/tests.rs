@@ -1533,6 +1533,46 @@ fn play_in_vr_starts_at_once_when_the_headset_is_ready() {
     assert_eq!(starts(&h), 1);
 }
 
+/// Home in the headset is not drawn from the moment the game has the headset, and the window's not on another page: a start seen from there no more is over with the press, and
+/// after the game nothing claims that VRChat did not start. One that failed meanwhile still brings the guide with its reason.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_press_of_play_in_vr_ends_with_the_page_that_is_left() {
+    use orbiters_core::launcher::Game;
+    use orbiters_core::mac_vr::{Link, Paired, VrStatus, VrStop};
+    orbiters_ui::widgets::watch_controls();
+    let guide = "Start VRChat in the headset";
+    for fails in [false, true] {
+        let mut h = where_signed_in(Vec::new());
+        (h.snap.settings.launch.mac_vr, h.snap.settings.launch.mac_vr_link, h.snap.launcher.vr.offered) = (true, Some(Link::Wifi), true);
+        let mut data = (*h.state.launcher_mut().data_for_tests()).clone();
+        data.invites.clear();
+        let mut status = VrStatus::default();
+        status.pack.installed = true;
+        status.wifi.paired.push(Paired { id: "a".into(), name: "Quest Pro".into() });
+        (data.vr.offered, data.vr.knows_wifi, data.vr.status, data.vr.run_link, data.game, data.vr.invitation_known) = (true, true, Some(status), Link::Wifi, Game::NotRunning, true);
+        h.state.launcher_mut().set_data(Arc::new(data.clone()));
+        h.settle();
+        click(&mut h, "Play in VR");
+        h.settle();
+        assert!(h.texts().contains("Starting VRChat…"), "{}", h.texts());
+        let ctl = h.ctl.clone();
+        h.state.left(&ctl);
+        if fails {
+            (data.vr.refused, data.vr.stopped) = (1, Some(VrStop { code: "vr_no_connection".into(), why: "Not in time.".into(), wait: None }));
+        }
+        // (The reason is said with what the headset lacks, once that is looked at again.)
+        for _ in 0..2 {
+            data.vr.looks += 1;
+            h.state.launcher_mut().set_data(Arc::new(data.clone()));
+            h.settle();
+        }
+        let texts = h.texts();
+        assert!(!texts.contains("Starting VRChat…"), "{texts}");
+        assert_eq!((texts.contains("Not in time."), texts.contains(guide)), (fails, fails), "{texts}");
+    }
+}
+
 /// A Mac: the profile choice of Windows' Home under its one Play button, for one VRChat at a time. Play starts the profile
 /// chosen; while one runs or starts, no other does, and nothing is sent.
 #[cfg(target_os = "macos")]
@@ -2931,7 +2971,7 @@ fn in_steamvr_s_menus_home_plays_in_vr_alone() {
     let mut h = where_signed_in(Vec::new());
     let at = |h: &Harness, name: &str| orbiters_ui::widgets::control(&h.ctx, name).map(|(r, _)| r);
     let (vr, desk) = (at(&h, "Play in VR").expect("in VR"), at(&h, "Play in Desktop").expect("on the desktop"));
-    crate::pages::on_dashboard(|| h.settle());
+    crate::pages::on_dashboard(false, || h.settle());
     assert_eq!(at(&h, "Play in Desktop"), None);
     assert!((at(&h, "Play in VR").expect("in VR").width() - vr.union(desk).width()).abs() < 1.0, "across both places");
     assert!(!h.texts().contains("Keyboard and mouse, no headset"));
@@ -3187,7 +3227,7 @@ fn once_sent_it_says_so_and_the_next_starts_anew() {
     assert!(h.texts().contains("Everybody can read it in the Idea Box, with your name."));
 }
 
-/// Under the avatar's feet, for the two animations that have it: a pad to draw on, whose drawing the avatar takes once the hand
+/// Behind Customize under the avatar's feet, for the animations that have it: a pad to draw on, whose drawing the avatar takes once the hand
 /// rests, with undo, clear and its own drawing again; and a model from a file, or the shark. All of it with the keyboard too.
 #[test]
 fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
@@ -3234,11 +3274,19 @@ fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
     press_on(&mut h, "Clear");
     assert_eq!(strokes(&h), drawn);
     press_on(&mut h, own::BUILT_IN);
-    assert!(strokes(&h).is_empty() && h.state.own.is_open());
+    assert!(strokes(&h).is_empty() && h.state.clothes.is_open());
     h.frame(vec![key(Key::Escape, Modifiers::NONE, true)]);
     h.settle();
-    assert!(!h.state.own.is_open() && there(&h, own::BUILT_IN).is_none() && h.page() == Page::Home);
-    // Another animation: the other panel, which goes with it.
+    assert!(!h.state.clothes.is_open() && there(&h, own::BUILT_IN).is_none() && h.page() == Page::Home);
+    // A press anywhere beside it closes it, on the avatar too (which stands right beside it).
+    press_on(&mut h, own::DRAW);
+    let lane = h.state.standing.unwrap().0.lane;
+    let beside = pos2((lane.left + lane.right) * 0.5, 200.0);
+    h.press(beside);
+    h.release(beside);
+    h.settle();
+    assert!(!h.state.clothes.is_open());
+    // Another animation: what it has in the same place.
     h.state.character.stand_in(|_, _| {}, "best-friend");
     h.settle();
     press_on(&mut h, own::MODEL);
@@ -3254,10 +3302,9 @@ fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
     }
     press_on(&mut h, own::SHARK);
     assert_eq!(h.state.character.own().name(Whose::Friend), None);
-    // The hat: three files dropped on the window go into it, one of them no model; it is taken out again.
+    // The hat, in the window that is open: three files go into it, one of them no model; it is taken out again.
     h.state.character.stand_in(|_, _| {}, "magic-hat");
     h.settle();
-    press_on(&mut h, own::HAT);
     assert!(h.texts().contains("Stars, a bow and a heart") && there(&h, own::TAKE_OUT).is_none());
     let hat = |h: &Harness| [0, 1, 2].map(|i| h.state.character.own().name(Whose::Hat(i)).is_some());
     for path in [files::model(&dir), dir.join("none.glb"), files::model(&dir)] {
@@ -3271,6 +3318,6 @@ fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
     assert_eq!(hat(&h).iter().filter(|p| **p).count(), 1);
     h.state.character.stand_in(|_, _| {}, "first-sip");
     h.settle();
-    assert!(!h.state.own.is_open() && there(&h, own::YOURS).is_none());
+    assert!(!h.state.clothes.is_open() && there(&h, own::YOURS).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

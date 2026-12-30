@@ -45,6 +45,7 @@ fn main() -> anyhow::Result<()> {
         load: Arc::new(move |_| Ok((Arc::new(character(body.as_deref())?), vec![]))),
         set: Set { size: num("--size", 1.0) as usize, pushes: false, jumps: true },
         rests: false,
+        game: args.iter().any(|a| a == "--game"),
         ahead: args.iter().any(|a| a == "--ahead"),
         door: Box::new(move || at),
         says: Box::new(|s| println!("        it says {s:?}")),

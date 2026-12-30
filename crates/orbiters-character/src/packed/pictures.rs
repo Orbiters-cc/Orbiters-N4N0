@@ -46,6 +46,7 @@ pub(super) fn fourths(c: &Character) -> Vec<Fourth> {
         uses(m.normal_picture, Fourth::Nothing);
         uses(m.emission_picture, Fourth::Nothing);
         uses(m.surface_picture, Fourth::Number);
+        m.rims.iter().for_each(|r| uses(r.picture, Fourth::Number));
     }
     all
 }

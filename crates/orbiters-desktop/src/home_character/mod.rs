@@ -17,6 +17,7 @@ pub mod out;
 pub mod elsewhere;
 pub mod kept;
 pub mod own;
+pub(crate) mod stand_in;
 pub mod standing;
 pub mod stills;
 pub mod view;
@@ -347,22 +348,23 @@ impl Reader {
     }
 }
 
-/// What [`for_vr`] says of an avatar that is nobody's of this computer's projects.
+/// What [`for_vr`] says of an avatar that is nobody's of this computer's projects, where nothing is to stand in for it.
 pub const NOWHERE: &str = "no project of this computer has it"; // i18n: not shown (the log)
 
 /// Reads the avatar worn for the headset (`overlay::worn`): what would stand on Home, whatever Home's own switch says, and which of its
-/// meshes are off. For a worker of the caller's; a word of why when there is nothing to wear.
-pub fn for_vr(snap: &Snapshot, avatar: &str) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
-    read_for_vr(avatar.to_string(), wearer(snap), elsewhere::heard(snap, avatar))
+/// meshes are off. For a worker of the caller's; a word of why when there is nothing to wear. `stands_in`: one that has no files here is a plain figure that
+/// says so ([`stand_in::character`]).
+pub fn for_vr(snap: &Snapshot, avatar: &str, stands_in: bool) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
+    read_for_vr(avatar.to_string(), wearer(snap), elsewhere::heard(snap, avatar), stands_in)
 }
 
 /// [`for_vr`] before the service has said anything: from a project of this computer, which is where it is looked for first anyway.
 #[cfg(windows)]
 pub fn for_vr_alone(avatar: &str, user: Option<String>) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
-    read_for_vr(avatar.to_string(), user, None)
+    read_for_vr(avatar.to_string(), user, None, false)
 }
 
-fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>>) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
+fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>>, stands_in: bool) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
     move |cancel| {
         if let Some(c) = from_file() {
             return Ok((c, vec![]));
@@ -378,6 +380,10 @@ fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>
                 Ok((d.character, hidden))
             }
             Found::Failed(why) => Err(fault("it could not be read", None, why)), // i18n: not shown (the log)
+            Found::Nowhere if stands_in => {
+                log_info!("the avatar in the headset has no files here: a plain figure stands in for it"); // i18n: not shown (the log)
+                Ok((stand_in::character(), vec![]))
+            }
             Found::Nowhere | Found::Same | Found::First(..) => Err(fault(NOWHERE, None, NOWHERE)),
         }
     }
@@ -395,6 +401,8 @@ pub struct Host {
     has: Option<String>,
     /// What stands there goes as soon as there is something to say of the avatar worn, which no project here has.
     leaves: bool,
+    /// The avatar worn has no files on any computer: a plain figure that says so stands there for it ([`stand_in`]), and `has` is none.
+    blank: bool,
     link: Option<Link>,
     /// One read since before Home was there (a test's; else [`ahead::taken`]).
     soon: Option<ahead::Soon>,
@@ -539,6 +547,7 @@ impl Host {
             known
         };
         self.has = Some(avatar.into());
+        self.blank = false;
         self.reading = known.choice.on().clone();
         (self.from, self.parts, self.choice) = (Some(known.from), known.parts, known.choice);
         self.view.set_hidden(self.choice.hidden(&self.parts));
@@ -583,7 +592,8 @@ impl Host {
                 return;
             }
         }
-        self.take(ctx, snap, choose);
+        let mut choose = Some(choose);
+        self.take(ctx, snap, &mut choose);
         self.wait.look(self.view.came(), self.view.is_drawn(), self.view.is_quick());
         self.at_hand.take_in();
         self.gives_back(ctx);
@@ -617,8 +627,10 @@ impl Host {
             // (Being read: what was asked for stands.)
             None => {}
         }
-        if self.leaves && sure && !self.asks.is_open() {
-            self.let_go();
+        // (Nor while another computer is asked, and answers in a moment.)
+        let nowhere = self.from.as_ref().is_some_and(|f| f.source.is_none() && f.came.is_none()) && (self.leaves || self.has.is_none());
+        if nowhere && sure && !self.asks.is_open() && (self.leaves || !self.blank || self.view.is_empty()) {
+            self.stands_in(ctx, snap, &mut choose);
         }
         // (Something was switched on that is not read yet.)
         let wants = self.wants();
@@ -689,10 +701,9 @@ impl Host {
     }
 
     /// What the workers found.
-    fn take(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: impl FnOnce(&'static str)) {
+    fn take(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: &mut Option<impl FnOnce(&'static str)>) {
         self.at_hand.hang(self.view.taken_off());
         let answers: Vec<Answer> = self.link.as_ref().map(|(_, rx)| rx.try_iter().collect()).unwrap_or_default();
-        let mut choose = Some(choose);
         for answer in answers {
             if let Found::First(dressed) = answer.found {
                 // (Not when another was put on since, or this one is read anew.)
@@ -701,7 +712,7 @@ impl Host {
                     let character = self.dress(&answer.avatar, dressed);
                     self.view.names(&answer.avatar);
                     self.view.set_quick(ctx, character);
-                    self.comes(answer.avatar, snap, &mut choose);
+                    self.comes(answer.avatar, snap, choose);
                 }
                 continue;
             }
@@ -725,7 +736,7 @@ impl Host {
             match answer.found {
                 Found::Same | Found::First(..) => {}
                 // (The one before it stands on while it is not known whether another computer has this one: Home's columns stay.)
-                Found::Nowhere => self.leaves = true,
+                Found::Nowhere => self.leaves = self.has.is_some(),
                 Found::Failed(why) => {
                     log_info!("home character: the avatar worn is not shown: {why}", why = why); // i18n: not shown (the log)
                     // Caught while Unity was writing it: the one shown stays, and it is looked at again.
@@ -748,10 +759,27 @@ impl Host {
                     }
                     self.view.names(&answer.avatar);
                     self.view.complete(ctx, character);
-                    self.comes(answer.avatar, snap, &mut choose);
+                    self.comes(answer.avatar, snap, choose);
                 }
             }
         }
+    }
+
+    /// The one worn has no files on any computer of theirs: a plain figure that says so takes its place, and that of the one before it.
+    fn stands_in(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: &mut Option<impl FnOnce(&'static str)>) {
+        (self.has, self.leaves, self.blank) = (None, false, true);
+        self.parts.clear();
+        self.view.set_hidden(vec![]);
+        self.view.names(orbiters_character::made_up::armature::ID);
+        self.view.set_character(ctx, Some(stand_in::character()));
+        if self.playing.is_none() {
+            self.plays_something(snap, choose);
+        }
+    }
+
+    /// What stands there only says that the avatar worn has no files here.
+    pub fn is_blank(&self) -> bool {
+        self.blank
     }
 
     /// An avatar put on comes in; the same one saved again goes on as it was, and so does another that takes its place: the place is not
@@ -761,9 +789,15 @@ impl Host {
             return;
         }
         self.has = Some(avatar);
+        self.blank = false;
         if self.view.is_drawn() && self.playing.is_some() {
             return;
         }
+        self.plays_something(snap, choose);
+    }
+
+    /// The animation it opens with.
+    fn plays_something(&mut self, snap: &Snapshot, choose: &mut Option<impl FnOnce(&'static str)>) {
         let id = match self.playing.as_deref() {
             Some(id) => ANIMATIONS.iter().find(|a| a.id == id).map_or(ANIMATIONS[0].id, |a| a.id),
             None => {
@@ -878,7 +912,7 @@ impl Host {
             Said::Nothing
         } else if self.rests {
             if self.avatar.is_some() || self.given.is_some() || self.by_file { Said::Resting } else { Said::Nothing }
-        } else if self.avatar.is_none() || self.view.is_drawn() {
+        } else if self.avatar.is_none() || (self.view.is_drawn() && !self.blank) {
             Said::Nothing
         } else if self.unreadable || self.view.failed().is_some() {
             Said::Unreadable
@@ -1072,9 +1106,14 @@ impl Host {
         self.playing.as_deref().unwrap_or(if is_animation(&settings.animation) { &settings.animation } else { ANIMATIONS[0].id })
     }
 
+    /// The avatar worn, or what stands in for it.
+    fn stands_there(&self) -> bool {
+        self.has.is_some() || self.blank
+    }
+
     /// It stands there: Home makes room for it.
     pub fn ready(&self) -> bool {
-        self.stand_in.is_some() || self.stands_still() || (!self.rests && self.has.is_some() && self.view.ready())
+        self.stand_in.is_some() || self.stands_still() || (!self.rests && self.stands_there() && self.view.ready())
     }
 
     /// Its picture stands in its place: nothing of it can be played or touched.
@@ -1090,7 +1129,7 @@ impl Host {
     pub fn show(&mut self, ui: &mut egui::Ui, page: egui::Rect, lane: Lane, ground: &Ground) {
         match self.stand_in {
             Some(draw) => draw(ui.painter(), lane),
-            None if self.has.is_some() && !self.rests => {
+            None if self.stands_there() && !self.rests => {
                 (self.asleep, self.crowded) = (false, None);
                 self.view.show(ui, page, lane, ground);
             }
@@ -1115,7 +1154,7 @@ impl Host {
 
     /// Home was left for a while, or the window is not seen (`pages/lifecycle.rs`): what it has on the graphics card goes.
     pub fn unseen(&mut self) -> bool {
-        let had = (!self.asleep && self.has.is_some()) || self.standing.is_some();
+        let had = (!self.asleep && self.stands_there()) || self.standing.is_some();
         (self.standing, self.arriving, self.before) = (None, None, None);
         self.at_hand.clear();
         self.early.stop();
@@ -1127,12 +1166,12 @@ impl Host {
     }
 
     pub fn awake(&self) -> bool {
-        (!self.asleep && self.has.is_some()) || self.standing.is_some()
+        (!self.asleep && self.stands_there()) || self.standing.is_some()
     }
 
     fn let_go(&mut self) {
         self.leaves = false;
-        if self.has.take().is_some() {
+        if self.has.take().is_some() | std::mem::take(&mut self.blank) {
             self.view.take_off();
             self.at_hand.hang(self.view.taken_off());
         }
@@ -1152,6 +1191,12 @@ impl Host {
     /// Nothing stands there and nothing is read; this is said of it (the same).
     pub fn stage_said(&mut self, said: Said) {
         (self.says, self.game) = (Some(said), Some(true));
+    }
+
+    /// The avatar worn has no files here (the same).
+    pub fn stage_blank(&mut self, ctx: &egui::Context) {
+        self.give(ctx, stand_in::character(), ANIMATIONS[0].id);
+        (self.blank, self.says) = (true, Some(Said::Nowhere));
     }
 
     /// `character` is shown, whoever wears what (the screenshot review), `playing` this animation.
@@ -1773,8 +1818,19 @@ mod tests {
         assert_eq!(p.frame(&pressed(1, 9, Failed(Why::DidNotFollow))), Some(id(1)));
         assert!(!p.host.stands_for_another());
         // Worn: there is nothing of it to show.
-        assert!(own::tests::until(|| p.frame(&wearing(9)).is_none()));
+        // A plain figure that says so takes the place of the one before it, and stays as the avatar is looked for again.
+        let plain = Some(orbiters_character::made_up::armature::ID.to_string());
+        assert!(own::tests::until(|| p.frame(&wearing(9)) == plain));
+        assert!(p.host.ready() && p.host.is_blank() && p.host.has.is_none() && p.host.parts().is_empty() && p.host.said() == Said::Nowhere);
+        p.host.look_now();
+        for _ in 0..5 {
+            assert_eq!(p.frame(&wearing(9)), plain);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Another without files: it stays; one that is here: that comes.
+        assert_eq!(p.frame(&wearing(8)), plain);
         assert_eq!(p.frame(&wearing(1)), Some(id(1)));
+        assert!(!p.host.is_blank() && p.host.said() == Said::Nothing);
     }
 
     /// What was taken off an avatar stays off it, and on every other; two parts of one name are two.

@@ -1,0 +1,3 @@
+# Batch 1311: the avatar in SteamVR on for everybody: its page in the headset, and the microphone in Privacy. Its other texts are in files
+# other areas cover (pages/settings.rs, pages/settings_registry.rs): this area holds only their translations.
+crates/orbiters-desktop/src/overlay/orbit/panels/avatar_sheet.rs

@@ -32,5 +32,6 @@
   "{computer} couldn't read its Unity project.": "{computer} n’a pas pu lire son projet Unity.",
   "{computer} has it. It comes when the game there is over.": "{computer} l’a. Il arrivera quand le jeu y sera fermé.",
   "Force show": "Afficher quand même",
-  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "Affiche ton avatar ici même pendant que VRChat tourne. Cela utilise un peu ta carte graphique."
+  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "Affiche ton avatar ici même pendant que VRChat tourne. Cela utilise un peu ta carte graphique.",
+  "Show or hide parts of your avatar, and change this animation": "Affiche ou masque des parties de ton avatar, et change cette animation"
 }

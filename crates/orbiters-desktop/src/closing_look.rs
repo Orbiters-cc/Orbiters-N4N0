@@ -3,6 +3,8 @@
 
 #[cfg(windows)]
 mod dxbc;
+#[cfg(windows)]
+mod fireworks;
 pub mod layout;
 pub mod moves;
 #[cfg(windows)]
@@ -30,6 +32,7 @@ pub const fn length(effect: ClosingEffect) -> f32 {
         ClosingEffect::None => 0.0,
         ClosingEffect::Fire | ClosingEffect::Dust => 0.8,
         ClosingEffect::Cells => 0.65,
+        ClosingEffect::Bubbles | ClosingEffect::Planes | ClosingEffect::Peony | ClosingEffect::DragonEggs => orbiters_fireworks::LONGEST,
     }
 }
 
@@ -52,6 +55,10 @@ pub fn name(effect: ClosingEffect) -> &'static str {
         ClosingEffect::Fire => tr("Fire"),
         ClosingEffect::Dust => tr("Dust"),
         ClosingEffect::Cells => tr("Dissolve"),
+        ClosingEffect::Bubbles => tr("Fireworks in bubbles"),
+        ClosingEffect::Planes => tr("Paper planes"),
+        ClosingEffect::Peony => tr("Peony"),
+        ClosingEffect::DragonEggs => tr("Crackling dragon eggs"),
     }
 }
 
@@ -61,6 +68,23 @@ pub fn says(effect: ClosingEffect) -> &'static str {
         ClosingEffect::Fire => tr("It burns away, in the colour you like"),
         ClosingEffect::Dust => tr("It breaks into dust the wind takes"),
         ClosingEffect::Cells => tr("It comes apart in cells, in your menus' colour"),
+        ClosingEffect::Bubbles => tr("Its tiles float up in soap bubbles, a small firework in each"),
+        ClosingEffect::Planes => tr("Its tiles fold into paper planes that burst into little ones"),
+        ClosingEffect::Peony => tr("Its tiles fly up around you and burst into round balls of sparks"),
+        ClosingEffect::DragonEggs => tr("Its tiles rise, hang still and crackle into sparks"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each firework chosen is the one that plays: they are known by their place alone.
+    #[test]
+    fn each_firework_is_the_one_it_is_called() {
+        let ids: Vec<_> = ClosingEffect::ALL.into_iter().filter_map(ClosingEffect::firework).map(|k| orbiters_fireworks::shown::closings()[k].id.as_str()).collect();
+        assert_eq!(ids, ["fireworks-in-bubbles", "paper-planes", "peony", "crackle-eggs"]);
+        assert_eq!(ids.len(), orbiters_fireworks::shown::closings().len(), "every one of them can be chosen");
     }
 }
 

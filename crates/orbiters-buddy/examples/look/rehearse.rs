@@ -77,6 +77,8 @@ struct Since {
 }
 pub struct Rehearsal {
     mouse: Option<P>,
+    /// The button is down on it, beside a game: its window is told where the pointer goes.
+    down: bool,
     aim: Option<(P, P, f32, f32)>,
     cues: Vec<Cue>,
     t: f32,
@@ -142,7 +144,7 @@ impl Rehearsal {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            Self { mouse: None, aim: None, cues: read(script), t: 0.0, out: out.into(), glides: vec![], strip: None, since: None, others }
+            Self { mouse: None, down: false, aim: None, cues: read(script), t: 0.0, out: out.into(), glides: vec![], strip: None, since: None, others }
         }
     }
 
@@ -152,6 +154,13 @@ impl Rehearsal {
             *t += dt;
             let k = (*t / *secs).min(1.0);
             self.mouse = Some(*from + (*to - *from) * k);
+        }
+        if let (true, Some(q), Some(me)) = (self.down, self.mouse, a.touched()) {
+            let mut q = POINT { x: q.x as i32, y: q.y as i32 };
+            unsafe {
+                ScreenToClient(me, &mut q);
+                PostMessageW(me, WM_MOUSEMOVE, 1, ((q.y as u16 as isize) << 16) | q.x as u16 as isize);
+            }
         }
         for g in &mut self.glides {
             g.t += dt;
@@ -206,13 +215,17 @@ impl Rehearsal {
                 self.aim = Some((self.mouse.unwrap_or(to), to, 0.0, n(3).max(1e-3)));
             }
             "to" => self.aim = Some((self.mouse.unwrap_or(p(n(1), n(2))), p(n(1), n(2)), 0.0, n(3).max(1e-3))),
-            "down" => say(if send(WM_LBUTTONDOWN, self.mouse.expect("a mouse"), a.window()) { "pressed: on the avatar" } else { "pressed: went through to what is under it" }),
+            "down" => {
+                self.down = send(WM_LBUTTONDOWN, self.mouse.expect("a mouse"), a.touched().unwrap_or(a.window()));
+                say(if self.down { "pressed: on the avatar" } else { "pressed: went through to what is under it" });
+            }
             "up" => {
-                send(WM_LBUTTONUP, self.mouse.expect("a mouse"), a.window());
+                self.down = false;
+                send(WM_LBUTTONUP, self.mouse.expect("a mouse"), a.touched().unwrap_or(a.window()));
             }
             // Its menu is the app's: that it is asked for is said.
             "menu" => {
-                send(WM_RBUTTONUP, self.mouse.expect("a mouse"), a.window());
+                send(WM_RBUTTONUP, self.mouse.expect("a mouse"), a.touched().unwrap_or(a.window()));
             }
             "state" => {
                 let b = a.buddy.as_ref().expect("it is out");
@@ -242,6 +255,12 @@ impl Rehearsal {
             "normal" => unsafe {
                 ShowWindowAsync(test_window(n(1)), SW_SHOWNOACTIVATE);
             },
+            // A game runs, or no more; and how often Windows was asked about others so far.
+            "beside" => {
+                a.does(Ask::Game(n(1) > 0.0));
+                say(if n(1) > 0.0 { "a game runs" } else { "no game runs" });
+            }
+            "calls" => say(&format!("Windows was asked about others {} times", desk::calls())),
             // A game over the whole first display, and gone again.
             "game" => {
                 let h = test_window(n(1));
@@ -252,6 +271,8 @@ impl Rehearsal {
                 }
                 a.desk().front = Some(h);
             }
+            // Beside a game: Windows says that one fills the displays, or no more.
+            "fills" => a.desk().said = Some(if n(1) > 0.0 { 2 } else { 5 }),
             "lock" | "unlock" => unsafe {
                 SendMessageW(a.window(), WM_WTSSESSION_CHANGE, if w[0] == "lock" { 7 } else { 8 }, 0);
             },
@@ -351,7 +372,16 @@ fn part(a: &mut App, mouse: Option<P>, from: [i32; 2], [w, h]: [usize; 2]) -> (u
         }
     };
     let world = bud(a).world().clone();
-    for q in world.panes.iter().rev().map(|q| q.r) {
+    // (Beside a game it knows of none: they are there all the same.)
+    let mut panes: Vec<R> = world.panes.iter().rev().map(|q| q.r).collect();
+    if a.touched().is_some() {
+        panes = (1..9).map(|id| test_window(id as f32)).filter(|w| !w.is_null() && unsafe { IsWindowVisible(*w) } != 0).map(|w| {
+            let mut q = unsafe { zeroed::<RECT>() };
+            unsafe { GetWindowRect(w, &mut q) };
+            r(q.left as f32 + 7.0, q.top as f32, q.right as f32 - 7.0, q.bottom as f32 - 7.0)
+        }).collect();
+    }
+    for q in panes {
         fill(r(q.x0 - 1.0, q.y0 - 1.0, q.x1 + 1.0, q.y1 + 1.0), [60, 62, 68]);
         fill(q, [236, 238, 242]);
         fill(r(q.x0, q.y0, q.x1, q.y0 + 32.0), [250, 250, 252]);

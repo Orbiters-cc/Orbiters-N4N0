@@ -10,5 +10,6 @@
   "Push windows": "창 밀기",
   "Moves your windows a little now and then. They go back when it goes home.": "가끔 창을 조금씩 움직여요. 집으로 돌아가면 창도 제자리로 돌아가요.",
   "Put windows back": "창 되돌리기",
-  "Bring your avatar home to change this.": "바꾸려면 아바타를 불러들이세요."
+  "Bring your avatar home to change this.": "바꾸려면 아바타를 불러들이세요.",
+  "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "게임이 실행되는 동안에는 작업 표시줄에만 머물고 창과 마우스를 건드리지 않아요."
 }

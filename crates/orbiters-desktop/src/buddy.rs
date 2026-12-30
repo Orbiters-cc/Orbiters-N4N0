@@ -35,13 +35,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let how = How {
         set: hears.set,
         rests: hears.rests,
+        game: hears.game,
         ahead: hears.ahead,
         load: {
             let ctl = ctl.clone();
             Arc::new(move |stop| {
                 let snap = ctl.view();
                 let avatar = wanted(&snap).context("no avatar is worn")?.to_string(); // i18n: not shown (the log)
-                crate::home_character::for_vr(&snap, &avatar)(stop)
+                crate::home_character::for_vr(&snap, &avatar, false)(stop)
             })
         },
         door: {
@@ -105,6 +106,7 @@ struct Hears {
     avatar: Option<String>,
     set: Set,
     rests: bool,
+    game: bool,
     /// Made ready before anybody sent it out.
     ahead: bool,
     /// Told where to come out, or to come out by itself.
@@ -122,7 +124,7 @@ fn set(s: &Snapshot) -> Set {
 
 impl Hears {
     fn new(s: &Snapshot) -> Self {
-        Self { avatar: wanted(s).map(str::to_string), set: set(s), rests: rests(s), ahead: !s.settings.home.on_desktop, out: false, home: false, taken: false, nobody: None }
+        Self { avatar: wanted(s).map(str::to_string), set: set(s), rests: rests(s), game: s.buddy.game, ahead: !s.settings.home.on_desktop, out: false, home: false, taken: false, nobody: None }
     }
 
     fn news(&mut self, s: &Snapshot, now: Instant) -> Vec<Ask> {
@@ -145,6 +147,8 @@ impl Hears {
             return vec![Ask::Home];
         }
         let differs = |new: bool, a: Ask| new.then_some(a);
+        // (Before anything else it is told: from here on it looks at nothing of others.)
+        asks.extend(differs(std::mem::replace(&mut self.game, s.buddy.game) != self.game, Ask::Game(self.game)));
         asks.extend(differs(on && std::mem::take(&mut self.ahead), Ask::Called));
         asks.extend(differs(std::mem::replace(&mut self.rests, rests(s)) != self.rests, Ask::Rest(self.rests)));
         asks.extend(differs(std::mem::replace(&mut self.set, set(s)) != self.set, Ask::Set(self.set)));
@@ -179,7 +183,26 @@ mod tests {
         s
     }
 
-    /// It comes out where Home says, rests beside a game, follows what is worn and chosen, and goes home once.
+    /// A game runs, VRChat among them: it does not go away, it is told; before all else, and also while it is only made ready.
+    #[test]
+    fn it_is_told_of_a_game() {
+        let now = Instant::now();
+        let mut s = worn();
+        s.buddy.stage = BuddyStage::Out;
+        let mut h = Hears::new(&s);
+        h.out = true;
+        s.vrchat.running = true;
+        assert_eq!(h.news(&s, now), vec![], "the service says what a game is");
+        (s.buddy.game, s.settings.home.desktop_size) = (true, 3);
+        assert_eq!(h.news(&s, now), vec![Ask::Game(true), Ask::Set(Set { size: 3, pushes: false, jumps: true })]);
+        assert!(Hears::new(&s).game, "started beside one, it knows from its first moment");
+        s.buddy.game = false;
+        assert_eq!(h.news(&s, now), vec![Ask::Game(false)]);
+        s.steamvr.running = true;
+        assert_eq!(h.news(&s, now), vec![Ask::Rest(true)]);
+    }
+
+    /// It comes out where Home says, rests while SteamVR runs, follows what is worn and chosen, and goes home once.
     #[test]
     fn it_does_what_the_state_says() {
         let now = Instant::now();
@@ -194,9 +217,9 @@ mod tests {
         assert_eq!(h.news(&s, now), vec![Ask::Out { from: Some(place(door)), waited: Some(0.7) }]);
         assert_eq!(h.news(&s, now), vec![]);
         s.buddy.stage = BuddyStage::Out;
-        s.vrchat.running = true;
+        s.steamvr.running = true;
         assert_eq!(h.news(&s, now), vec![Ask::Rest(true)]);
-        s.vrchat.running = false;
+        s.steamvr.running = false;
         s.settings.home.desktop_size = 3;
         assert_eq!(h.news(&s, now), vec![Ask::Rest(false), Ask::Set(Set { size: 3, pushes: false, jumps: true })]);
         s.settings.home.on_desktop = false;

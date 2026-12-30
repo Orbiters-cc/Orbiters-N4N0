@@ -58,6 +58,26 @@ pub fn facing(q: Quat) -> f32 {
     v.x.atan2(v.z)
 }
 
+/// How far behind the hips a head goes, radians, seen from those: a back hardly bends backward. A tracker on the waist that is taken for some
+/// centimetres off where it is says it does all the same, and the body stands there with its belly ahead, its shoulders behind it and its neck ahead
+/// again (2026-12-30). Up to half of it as it is, then ever less: the hips are not quite where they are said to be.
+const BACK: f32 = 0.10;
+
+/// The way from the hips, turned so, to the head, as a back allows it.
+fn upheld(b: &Body, hips: Quat, way: Vec3) -> Vec3 {
+    let own = hips.inverse() * way;
+    let ahead = |v: Vec3| v.z.atan2(v.y);
+    let behind = ahead(b.stood(HEAD) - b.stood(HIPS)) - ahead(own);
+    let free = BACK * 0.5;
+    if own.y <= 0.0 || behind <= free {
+        return way;
+    }
+    let most = free + (BACK - free) * ((behind - free) / (BACK - free)).tanh();
+    // (Who lies across their hips is no such thing.)
+    let much = smooth(own.normalize_or(Vec3::Y).y / 0.5);
+    hips * (Quat::from_rotation_x((behind - most) * much) * own)
+}
+
 /// The trunk and the head. The head's joint is exactly where it is asked for.
 pub fn trunk(b: &Body, j: &mut Joints, head: Pose, t: &Trunk) {
     let mids: [usize; 3] = [1, 2, 3];
@@ -91,6 +111,7 @@ pub fn trunk(b: &Body, j: &mut Joints, head: Pose, t: &Trunk) {
         // The hips are where they are, as far as the spine lets them.
         let free = head.at - top;
         let want = head.at - free.lerp(t.hips_at, t.hips_held);
+        let want = want.lerp(upheld(b, t.hips, want), 1.0 - t.chest_held);
         for _ in 0..4 {
             let d = Quat::from_rotation_arc(top.normalize_or(Vec3::Y), want.normalize_or(Vec3::Y));
             let q = Quat::IDENTITY.slerp(d, 1.25 * (1.0 - t.chest_held));

@@ -110,5 +110,14 @@
   "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR headset Quest Mac imagem qualidade resolução fluida equilibrada nítida",
   "Looking for a newer engine…": "Procurando um motor mais novo…",
   "New engine ready: {version}": "Motor novo pronto: {version}",
-  "Engine {version} ready": "Motor {version} pronto"
+  "Engine {version} ready": "Motor {version} pronto",
+  "Home in the headset without VRChat": "Início no headset sem o VRChat",
+  "Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets.": "Abra o Orbiters VR no headset enquanto o N4N0 está em execução: o Início aparece lá, e Jogar em VR abre o VRChat a partir dele. Enquanto isto estiver ativado, este Mac mantém uma porta de rede (UDP 9950) aberta para headsets pareados.",
+  "VR headset Quest Mac Home menu start network port": "VR headset Quest Mac Início menu iniciar porta de rede",
+  "Opened on your Mac's screen": "Aberto na tela do seu Mac",
+  "Orbiters in your headset": "Orbiters no seu headset",
+  "While you play in VR: the tiles around VRChat's menus, the watch on your wrist, notices, and Home on the left controller's menu button.": "Enquanto você joga em VR: os blocos ao redor dos menus do VRChat, o relógio no seu pulso, os avisos e o Início no botão de menu do controle esquerdo.",
+  "N4N0's own menu, opened by the watch on your wrist, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "O menu próprio do N4N0, aberto pelo relógio no seu pulso, aparece na tela do N4N0 do seu avatar, se ele tiver uma, e flutua à sua frente se não tiver.",
+  "N4N0's own menu, opened by the watch on your wrist, floats before you, even with an avatar that has N4N0's screen.": "O menu próprio do N4N0, aberto pelo relógio no seu pulso, flutua à sua frente, mesmo com um avatar que tenha a tela do N4N0.",
+  "Opens in your headset, in front of you": "Abre no seu headset, à sua frente"
 }

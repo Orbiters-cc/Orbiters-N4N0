@@ -195,9 +195,26 @@ pub enum Why {
     Apart,
 }
 
+/// By what a tracking system that is not the headset's is lined up with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinedBy {
+    /// Nothing yet.
+    Nobody,
+    /// The driver (Virtual Desktop), and its trackers are on the person so.
+    Driver,
+    /// The avatar itself, though the driver says it has: its trackers were nowhere near the person so.
+    NotDriver,
+    /// A calibration of before.
+    Before,
+    /// The avatar itself, by how the person stands and moves.
+    Itself,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Calibration {
     pub known: Known,
+    /// Each tracking system that is not the headset's, and how often it had to be put somewhere else at once since it is there.
+    pub second: Vec<(LinedBy, u32)>,
     /// All there are, those that are not tracked now where they were last.
     pub trackers: Vec<Tracked>,
     /// And those SteamVR has that were not tracked yet: nobody knows where.
@@ -273,6 +290,8 @@ pub struct Point {
     pub how: Taken,
     /// The headset: nobody sees their own but in a mirror.
     pub head: bool,
+    /// Only its outline is drawn, and nothing to its part.
+    pub outline: bool,
 }
 
 /// The avatar on the person.
@@ -294,6 +313,8 @@ pub struct Wearer {
     elbows: [passing::Middle; 2],
     knees: [passing::Middle; 2],
     bends: [passing::Knee; 2],
+    /// Where the head's joint was.
+    head_was: Vec3,
     /// The person's eyes above the ground as they stand straight, metres, and whether that was seen.
     tall: Tall,
     arms: [ArmMemory; 2],
@@ -375,6 +396,7 @@ impl Wearer {
             joints: Joints::default(),
             stand: Stand::default(),
             passing: passing::Trunk::default(),
+            head_was: Vec3::ZERO,
             feet: Default::default(),
             by: [false; who::N],
             elbows: Default::default(),
@@ -439,6 +461,7 @@ impl Wearer {
             yaw: if self.begun { self.stand.says } else { solve::facing(head.turn) },
             elbows: [0, 1].map(|k| self.joints.at[body::arm(k) + 2]),
             shoulders: [0, 1].map(|k| self.joints.at[body::arm(k) + 1]),
+            hands: wrists,
             speed: self.stand.fast(),
         };
         if self.worn.calibrating() {
@@ -456,7 +479,7 @@ impl Wearer {
         let held = if straight { [Held::default(); who::N] } else { self.worn.held() };
         let by = held.map(|h| h.much > 0.0);
         let was = std::mem::replace(&mut self.by, by);
-        let other = |r: usize| by[r] != was[r] || held[r].back;
+        let other = |r: usize| by[r] != was[r] || held[r].otherwise();
         let feet = [held[worn::FEET], held[worn::FEET + 1]];
         let hips = held[worn::WAIST];
         let g = self.stand.step(&stand::Known { body: b, head: joint, hands: wrists, hips: (hips.at, hips.much), feet: feet.map(|f| (f.at, f.much)), straight, dt });
@@ -491,29 +514,33 @@ impl Wearer {
         let trunk = [worn::WAIST, worn::CHEST, worn::FEET, worn::FEET + 1];
         // (What is guessed of the one goes by what is known of the others.)
         let changed = trunk.into_iter().any(other);
-        self.passing.over(b, j, (changed, trunk.into_iter().any(|r| by[r])), dt);
+        self.passing.over(b, j, (changed, by[worn::WAIST] || by[worn::CHEST]), dt);
         for k in 0..2 {
             let (at, there) = self.hands[k];
             let hangs = hangs(b, j, k);
             let end = if there >= 1.0 { at } else { hangs.toward(at, smooth(there)) };
             let seen = |r: usize| Some(held[r + k].at.at).filter(|_| by[r + k]);
-            let (middle, middle_held) = self.elbows[k].over(seen(worn::ELBOWS), self.begun, dt);
+            let (middle, middle_held) = self.elbows[k].over(seen(worn::ELBOWS), other(worn::ELBOWS + k), self.begun, dt);
             solve::arm_to(&self.rig, b, j, k, &Limb { end, middle, middle_held, toes: 0.0 }, &mut self.arms[k]);
             let foot = feet[k];
             let asked = if foot.much > 0.0 { (foot.at, near_ground(b, k, &foot.at)) } else { (g.ankles[k], g.heels[k]) };
-            let (end, toes) = self.feet[k].over(asked, (if by[worn::FEET + k] { other(worn::FEET + k) } else { changed }, by[worn::FEET + k]), dt);
+            let tracked = by[worn::FEET + k];
+            let (end, toes) = self.feet[k].over(asked, foot.was, (if tracked { other(worn::FEET + k) } else { changed }, tracked), dt);
             let l = body::leg(k);
             let from = j.at[body::HIPS] + j.turn[body::HIPS] * b.off[l];
-            let free = by[worn::FEET + k] && self.feet[k].is_there() && self.passing.is_there();
-            let end = Pose { at: self.bends[k].over(from, end.at, (b.long(l + 1), b.long(l + 2)), free, dt), ..end };
-            let (middle, middle_held) = self.knees[k].over(seen(worn::KNEES), self.begun, dt);
+            let kick = if tracked { self.feet[k].went() - (joint.at - self.head_was) } else { Vec3::ZERO };
+            let free = tracked && self.feet[k].is_there() && self.passing.is_there();
+            let end = Pose { at: joint.at + self.bends[k].over(from - joint.at, end.at - joint.at, (b.long(l + 1), b.long(l + 2)), free, kick, dt), ..end };
+            let (middle, middle_held) = self.knees[k].over(seen(worn::KNEES), other(worn::KNEES + k), self.begun, dt);
             solve::leg_to(&self.rig, b, j, k, &Limb { end, middle, middle_held, toes });
         }
+        self.head_was = joint.at;
         self.write(dt);
         self.begun = true;
         self.calibration.known = self.worn.known();
         let c = &mut self.calibration;
         (c.ended, c.finished, c.away, c.wants_steps) = (self.worn.ended, self.worn.finished, self.worn.away(), self.worn.wants_steps());
+        self.worn.second(&mut self.calibration.second);
         self.worn.list(&mut self.calibration.trackers);
         for t in &mut self.calibration.trackers {
             t.part = t.role.map(|r| self.joints.at[self.body.part(r)]);
@@ -634,21 +661,36 @@ impl Wearer {
     /// Those of before, the likeliest first: the one that knows most of the trackers that are there is taken up as soon as one of them is, and holds
     /// until the person calibrates again, or the trackers turn out to sit elsewhere.
     pub fn recall(&mut self, kept: Vec<Kept>) {
+        // So high their eyes were the last time: whoever puts the headset on sitting is as tall. (Until they stand; and where VRChat was told another
+        // height since, that is theirs.)
+        let told = self.how.height;
+        if let Some(k) = kept.first().filter(|k| !self.tall.seen && told.is_none_or(|h| (0.95..1.08).contains(&(k.eyes / (h * EYES))))) {
+            (self.tall.eyes, self.tall.seen) = (k.eyes, told.is_none());
+        }
         self.worn.recall(kept);
     }
 
     /// What is tracked, to be shown as the person calibrates: each point, and the place on the avatar it is for.
     pub fn points(&self, out: &mut Vec<Point>) {
         out.clear();
-        out.push(Point { at: self.view.at, part: None, how: Taken::Yes, head: true });
+        out.push(Point { at: self.view.at, part: None, how: Taken::Yes, head: true, outline: false });
         for (k, (hand, there)) in self.hands.iter().enumerate().filter(|(_, h)| h.0 != Pose::HERE) {
             let how = if *there >= 1.0 { Taken::Yes } else { Taken::Lost };
-            out.push(Point { at: hand.at, part: Some(self.joints.at[body::arm(k) + 3]).filter(|_| *there >= 1.0), how, head: false });
+            out.push(Point { at: hand.at, part: Some(self.joints.at[body::arm(k) + 3]).filter(|_| *there >= 1.0), how, head: false, outline: false });
         }
         out.extend(self.calibration.trackers.iter().map(|t| {
             let how = if !t.seen { Taken::Lost } else if t.role.is_some() { Taken::Yes } else { Taken::No };
-            Point { at: t.at.at, part: t.part.filter(|_| t.seen), how, head: false }
+            Point { at: t.at.at, part: t.part.filter(|_| t.seen), how, head: false, outline: false }
         }));
+    }
+
+    /// The trackers alone, to be shown while the avatar is simply worn: where each is, and whether it is tracked and taken for a part.
+    pub fn outlines(&self, out: &mut Vec<Point>) {
+        self.points(out);
+        out.drain(..out.len() - self.calibration.trackers.len());
+        // (Where a lost one was last is nothing to look at all day.)
+        out.retain(|p| p.how != Taken::Lost);
+        out.iter_mut().for_each(|p| p.outline = true);
     }
 }
 

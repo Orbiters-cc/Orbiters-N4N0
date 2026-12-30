@@ -529,7 +529,7 @@ fn open_here(cx: &Cx) -> Open {
 }
 
 /// [`open_here`] for a snapshot, and whether the window's GPU can be chosen (and is the integrated one).
-fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
+pub(crate) fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
     Open {
         video_recording: snap.video_settings(),
         bridge: orbiters_core::here::HERE.bridge && snap.bridge.shown() && snap.bridge.part.installed(),
@@ -548,7 +548,7 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         mac_vr: {
             let vr = &snap.launcher.vr;
             let has = |f: fn(&orbiters_core::mac_vr::VrStatus) -> bool| vr.offered && vr.status.as_ref().is_some_and(f);
-            [vr.offered, has(|s| s.pack.installed || s.tools.installed), has(|s| s.app.as_ref().is_some_and(|app| app.installed)), vr.offers_wifi() && snap.settings.launch.mac_vr, vr.knows_wifi && has(|s| !s.wifi.paired.is_empty()), vr.offers_quality(&snap.settings.launch)]
+            [vr.offered, has(|s| s.pack.installed || s.tools.installed), has(|s| s.app.as_ref().is_some_and(|app| app.installed)), vr.offers_wifi() && snap.settings.launch.mac_vr, vr.knows_wifi && has(|s| !s.wifi.paired.is_empty()), vr.offers_quality(&snap.settings.launch), crate::pages::launcher::mac_vr::offers_lobby(vr, &snap.settings.launch)]
         },
     }
 }
@@ -1417,14 +1417,21 @@ fn where_row(ui: &mut Ui, place: crate::where_shown::Where, on: &mut bool, key: 
 fn where_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     use crate::where_shown::{self, Where};
     let here = orbiters_core::here::HERE;
+    let in_headset = orbiters_core::here::vr_overlay();
     let mut apply = false;
     section(ui, cx, index, icons::EYE, tr(registry::CARD_WHERE), Some(tr(where_shown::WHY)), |ui| {
+        if cfg!(target_os = "macos") && in_headset {
+            widgets::field(ui, tr(registry::IN_HEADSET), Some(tr(registry::IN_HEADSET_WHY)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "vr-in-headset", &mut draft.steamvr_overlay);
+            });
+            widgets::separator(ui);
+        }
         if here.around() {
             let orbit = &mut draft.orbit;
             let (left, right) = (&mut orbit.wheel_left, &mut orbit.wheel_right);
             apply |= where_row(ui, Where::Wheel, &mut orbit.wheel, "orbit-wheel", |ui, on| {
                 let mut apply = false;
-                if here.vr_overlay && on {
+                if in_headset && on {
                     widgets::field(ui, tr("On your left hand"), Some(tr(registry::WHEEL_LEFT)), 48.0, |ui| {
                         apply |= widgets::toggle(ui, "orbit-wheel-left", left);
                     });
@@ -1437,7 +1444,7 @@ fn where_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool 
             widgets::separator(ui);
             apply |= where_row(ui, Where::QuickMenu, &mut orbit.quick_menu, "orbit-quick-menu", |_, _| false);
         }
-        if here.steam_vr {
+        if here.steam_vr || in_headset {
             if here.around() {
                 widgets::separator(ui);
             }
@@ -1805,6 +1812,12 @@ fn privacy_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                     apply |= widgets::toggle(ui, "world-performance", &mut draft.world_performance);
                 },
             );
+            widgets::separator(ui);
+        }
+        if orbiters_core::here::HERE.steam_vr && draft.avatar_in_vr {
+            widgets::field(ui, tr(registry::MICROPHONE), Some(tr(registry::MICROPHONE_ABOUT)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "avatar-in-vr-microphone", &mut draft.avatar_in_vr_speaks);
+            });
             widgets::separator(ui);
         }
         widgets::field(
@@ -2469,7 +2482,7 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
             apply |= widgets::toggle(ui, "orbit-keep-looks", &mut orbit.keep_looks);
         });
     }
-    if here.vr_overlay {
+    if orbiters_core::here::vr_overlay() {
         orbit_headset(ui, orbit, closing, reset, &mut apply);
     }
     let (now, needs) = orbit_now(snap);

@@ -1,0 +1,3 @@
+# Batch 1310: the New Year's fireworks among the closing effects. Their names are in b1282-new-year, where the day has them.
+crates/orbiters-desktop/src/closing_look/fireworks.rs
+crates/orbiters-desktop/src/closing_look/preview.rs

@@ -20,6 +20,10 @@ pub enum SpacePick {
     Follow(bool),
     /// Walking in SteamVR outside an instance of VRChat's.
     Walk(bool),
+    /// What is seen while VRChat starts (`crate::launching`), the avatar worn in SteamVR until then, and its mouth by the microphone ([`super::avatar_sheet`]).
+    Launching(bool),
+    Avatar(bool),
+    AvatarSpeaks(bool),
     /// Where N4N0 shows, one of the wheel's hands, the watch's wrist ([`super::where_sheet`]).
     Show(crate::where_shown::Where, bool),
     WheelHand(usize, bool),
@@ -39,6 +43,8 @@ pub enum SpacePage {
     Ways,
     /// Where N4N0 shows ([`super::where_sheet`]).
     Shows,
+    /// What is seen before VRChat is there ([`super::avatar_sheet`]).
+    Avatar,
 }
 
 /// What the sheet draws beside the smoothing's own facts.
@@ -48,11 +54,13 @@ pub struct SpaceFacts {
     pub settings: VrSpaceSettings,
     pub page: SpacePage,
     pub shown: crate::where_shown::Shown,
+    /// The avatar is worn in SteamVR, and its mouth follows the microphone: their switches.
+    pub avatar: [bool; 2],
 }
 
 impl SpaceFacts {
     pub fn of(snap: &Snapshot, page: SpacePage) -> Self {
-        Self { status: snap.steamvr.space.clone(), settings: snap.settings.vr_space.clone(), page, shown: crate::where_shown::Shown::of(&snap.settings) }
+        Self { status: snap.steamvr.space.clone(), settings: snap.settings.vr_space.clone(), page, shown: crate::where_shown::Shown::of(&snap.settings), avatar: [snap.settings.avatar_in_vr, snap.settings.avatar_in_vr_speaks] }
     }
 }
 
@@ -70,27 +78,38 @@ const WALK: f32 = 74.0;
 struct Places {
     calibration: Option<Rect>,
     smoothing: Rect,
-    /// The way to where N4N0 shows.
+    /// The way to where N4N0 shows, and beside it to what is seen before VRChat is there.
     shows: Rect,
+    avatar: Rect,
     walk: Rect,
     drag: Rect,
+}
+
+/// The low row of the right column: two parts beside each other.
+fn halves(y: f32) -> [Rect; 2] {
+    let wide = (RIGHT - RIGHT_X - 8.0) / 2.0;
+    [0.0, 1.0].map(|k| r(RIGHT_X + k * (wide + 8.0), y, wide, HIGH))
 }
 
 fn places(facts: &Facts) -> Places {
     if facts.space.status.calibration == vr_space::Calibration::Absent {
         let under = TOP + WALK + 8.0;
+        let [shows, avatar] = halves(under);
         return Places {
             calibration: None,
             smoothing: LEFT,
             walk: r(RIGHT_X, TOP, RIGHT - RIGHT_X, WALK),
-            shows: r(RIGHT_X, under, RIGHT - RIGHT_X, HIGH),
+            shows,
+            avatar,
             drag: Rect::from_min_max(pos2(RIGHT_X, under + HIGH + 8.0), pos2(RIGHT, FOOT)),
         };
     }
+    let [shows, avatar] = halves(92.0);
     Places {
         calibration: Some(LEFT),
         smoothing: r(RIGHT_X, TOP, RIGHT - RIGHT_X, 72.0),
-        shows: r(RIGHT_X, 92.0, RIGHT - RIGHT_X, HIGH),
+        shows,
+        avatar,
         walk: r(RIGHT_X, 158.0, RIGHT - RIGHT_X, WALK),
         drag: Rect::from_min_max(pos2(RIGHT_X, 168.0 + WALK), pos2(RIGHT, FOOT)),
     }
@@ -144,6 +163,7 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
     let strengths = if places.calibration.is_some() { beside_its_words(places.smoothing) } else { row(places.smoothing, 0, &[1.0])[0] };
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Strengths)), rect: strengths, look: Look::SpaceButton { icon: icons::SLIDERS_HORIZONTAL, label: tr("Strengths"), main: false } });
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Shows)), rect: places.shows, look: Look::SpaceButton { icon: icons::EYE, label: tr(crate::where_shown::TITLE), main: false } });
+    out.push(Item { action: pick(SpacePick::Page(SpacePage::Avatar)), rect: places.avatar, look: Look::SpaceButton { icon: icons::PERSON, label: tr(avatar_sheet::TITLE), main: false } });
     out.push(Item { action: pick(SpacePick::Walk(!space.settings.walk)), rect: switch_rect(places.walk), look: Look::SpaceSwitch(space.settings.walk) });
     out.push(Item { action: pick(SpacePick::Drag(!space.settings.drag)), rect: switch_rect(places.drag), look: Look::SpaceSwitch(space.settings.drag) });
     let moved = space.status.moved.is_some();
@@ -453,6 +473,10 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
         SpacePick::Drag(_) => vr_space::drag_words(),
         SpacePick::Follow(_) => vr_space::follow_words(),
         SpacePick::Walk(_) => vr_space::walk_words(),
+        SpacePick::Launching(_) => {
+            let (name, what, _) = crate::launching::switch_words();
+            (name, what)
+        }
         SpacePick::Page(SpacePage::Strengths) => (tr("Strengths"), tr("How much each device and these tiles are eased, in milliseconds")),
         SpacePick::Page(SpacePage::Cards) => (tr(vr_space::TITLE), tr("Trackers, headset and space")),
         SpacePick::Page(SpacePage::Buttons) => (tr("Change the buttons"), tr("Which button drags your space, and which one turns it")),
@@ -465,6 +489,7 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
         SpacePick::Ask(Ask::EnableOther) => (tr("Turn Space Calibrator on again"), tr("Everything about it is as it was before you disabled it")),
         SpacePick::Ask(Ask::Undo) => (tr("Undo"), tr("Takes the last line-up off at once")),
         other @ (SpacePick::Page(SpacePage::Shows) | SpacePick::Show(..) | SpacePick::WheelHand(..) | SpacePick::Wrist(_)) => where_sheet::caption(other)?,
+        other @ (SpacePick::Page(SpacePage::Avatar) | SpacePick::Avatar(_) | SpacePick::AvatarSpeaks(_)) => avatar_sheet::caption(other)?,
         other => return space_buttons::caption(other).map(|(a, b)| (a.to_string(), b.to_string())),
     };
     Some((a.to_string(), b.to_string()))
@@ -485,7 +510,9 @@ mod tests {
             Calibration::Failed,
             Calibration::OtherCalibrator,
             Calibration::Settling,
-            Calibration::Trying { within_mm: 3, changing: false },
+            Calibration::OtherMoves,
+            Calibration::Trying { within_mm: 3, kept: false },
+            Calibration::Trying { within_mm: 3, kept: true },
             Calibration::Lined { within_mm: 3 },
             Calibration::Following(Follow::Slipped),
             Calibration::Following(Follow::NoneFixed),
@@ -495,7 +522,7 @@ mod tests {
             .into_iter()
             .flat_map(|calibration| [None, Some((1.4, 30.0))].map(|moved| (calibration.clone(), moved)))
             .flat_map(|(calibration, moved)| {
-                let on = matches!(calibration, Calibration::OtherCalibrator | Calibration::Settling | Calibration::Trying { .. });
+                let on = matches!(calibration, Calibration::OtherCalibrator | Calibration::Settling | Calibration::OtherMoves | Calibration::Trying { .. });
                 (if on { vec![Other::On] } else { vec![Other::None, Other::Off] }).into_iter().map(move |other| (calibration.clone(), moved, other)).collect::<Vec<_>>()
             })
             .flat_map(|(calibration, moved, other)| [None, Some(Some(63)), Some(None)].map(|jumped| (calibration.clone(), moved, other, jumped.map(|cm| Jumped { n: 1, cm }))))
@@ -529,6 +556,28 @@ mod tests {
                 let room = places(&all()[0]).walk.width() - PAD - 112.0;
                 let words = vr_space::walk_words().1;
                 assert!(measure_wrapped(words, &font, room) <= 2.2 * measure_wrapped("Ag", &font, room), "{language:?}: {words}");
+            });
+        }
+    }
+
+    /// The way to the avatar's switch and the launch screen's is on the page in every state, beside the one to where N4N0 shows, and both are whole in every
+    /// language.
+    #[test]
+    fn the_way_to_the_avatar_stands_beside_where_n4n0_shows() {
+        for facts in all() {
+            let items = items(&facts);
+            for page in [SpacePage::Shows, SpacePage::Avatar] {
+                assert!(items.iter().any(|i| i.action == pick(SpacePick::Page(page))), "{page:?}");
+            }
+        }
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let places = places(&all()[0]);
+                let small = look::font(13.5, weight::SEMIBOLD);
+                let rows = |text: &str, room: f32| (measure_wrapped(text, &small, room) / measure_wrapped("Ag", &small, room)).round() as usize;
+                for (title, place) in [(tr(crate::where_shown::TITLE), places.shows), (tr(avatar_sheet::TITLE), places.avatar)] {
+                    assert_eq!(rows(title, place.width() - 58.0), 1, "{language:?}: {title}");
+                }
             });
         }
     }

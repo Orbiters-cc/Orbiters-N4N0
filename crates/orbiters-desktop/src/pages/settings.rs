@@ -482,11 +482,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let picked = if side {
         let r = Rect::from_min_size(pos2(head.left(), content_top), vec2(side_w, page.bottom() - content_top));
-        let list = Rect::from_min_size(r.min, vec2(r.width(), groups.len() as f32 * (SIDE_ITEM + 4.0)));
-        orbiters_ui::background::words_at(ui.ctx(), orbiters_ui::background::Words::List, list);
         side_list(ui, r, groups, state.group, searching, counts)
     } else {
-        orbiters_ui::background::words_at(ui.ctx(), orbiters_ui::background::Words::List, tabs_r);
         tab_row(ui, tabs_r, groups, state.group, searching, counts)
     };
     if let Some(group) = picked {
@@ -827,9 +824,8 @@ fn group_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, draf
     let group = state.group;
     super::block(ui, cx, 0, 48.0, |ui, r| {
         let p = ui.painter();
-        let title = widgets::text(p, pos2(r.left() + 2.0, r.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
-        let about = widgets::text_truncated(p, pos2(r.left() + 2.0, r.top() + 38.0), Align2::LEFT_CENTER, &Txt::new(group.about(), 12.5).color(theme::fg_3()), r.width() - 4.0);
-        super::on_background(ui, title.union(about));
+        widgets::text(p, pos2(r.left() + 2.0, r.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
+        widgets::text_truncated(p, pos2(r.left() + 2.0, r.top() + 38.0), Align2::LEFT_CENTER, &Txt::new(group.about(), 12.5).color(theme::fg_3()), r.width() - 4.0);
     });
     // A link to a setting hidden until another allows it lands on that one.
     if let Some(jump) = state.jump.as_mut().filter(|j| j.lit.is_none()) {

@@ -381,9 +381,10 @@ fn a_macs_headset_offers_no_tool_that_does_nothing_there() {
         p.panels.set_open(Some(Around::QuickMenu), quick_menu_places(0), &snap);
         p.panels.takeover_place = Some(sized(Zone::Takeover, 1.0));
         p.panels.follow(&snap, 0);
-        let beside = p.panels.all().find(|p| p.zone == Zone::WingTalk).and_then(|p| p.items.first()).map(|i| i.action);
+        let on = |zone: Zone, facts: &super::super::panels::Facts| super::super::panels::items(zone, zone.units().size(), facts).into_iter().map(|i| i.action).collect::<Vec<_>>();
+        let beside = on(Zone::WingTalk, &p.panels.facts).first().copied();
         assert_eq!(beside, Some(if mac { Action::Talk } else { Action::FastWalk }), "beside the Quick Menu");
-        let tools: Vec<Action> = super::super::panels::items(Zone::Takeover, Zone::Takeover.units().size(), &super::super::panels::Facts { sheet: Some(Sheet::All), ..p.panels.facts.clone() }).into_iter().map(|i| i.action).collect();
+        let tools = on(Zone::Takeover, &super::super::panels::Facts { sheet: Some(Sheet::All), ..p.panels.facts.clone() });
         assert_eq!(tools.contains(&Action::FastWalk), !mac);
         assert!(!mac || !tools.contains(&Action::Translate));
         for _ in 0..3 {

@@ -1386,6 +1386,10 @@ fn every_dependency_in_each_of_its_states() {
                 }
                 // The setting that shows it is drawn, to be lit.
                 let p = registry::entry(parent).expect("parent");
+                // (On a page of its own for the microphone in Privacy: the result opens that one.)
+                if p.group != e.group {
+                    h.open(parent);
+                }
                 let shown = h.state.seen.iter().any(|(c, label, _)| *c == p.card && p.has_row(label))
                     || h.state.seen_controls.iter().any(|(c, k, _)| *c == p.card && p.controls.contains(&k.as_str()))
                     || (p.whole && h.state.seen_cards.iter().any(|(c, _)| *c == p.card));

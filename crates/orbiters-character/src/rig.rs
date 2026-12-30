@@ -97,6 +97,36 @@ fn fore_on(up: Quat, way: Vec3, side: Vec3) -> Quat {
     let q = onto(-Vec3::Y, -Vec3::Z, way, side);
     if (up * Vec3::X).dot(q * Vec3::X) < 0.0 { hinged(up, way) } else { q }
 }
+/// How far a shoulder turns its elbow, degrees from where that points on an arm held out to the side with the palm down: until the
+/// elbow points up, until it points down and a little further. An arm that hangs, and not ahead, goes on in until its hand is behind the
+/// back.
+const TURNS_IN: f32 = 75.0;
+const TURNS_OUT: f32 = 105.0;
+fn turns_in(at: Vec3) -> f32 {
+    let at = at.normalize_or(-Vec3::Y);
+    TURNS_IN + 70.0 * crate::anim::smooth((-at.y - 0.2) / 0.5) * crate::anim::smooth((0.1 - at.z) / 0.3)
+}
+/// How far it is turned when the elbow is at `at` from the shoulder and points to `side`, in the chest's axes: in is more than 0.
+fn turned_in(sg: f32, at: Vec3, side: Vec3) -> f32 {
+    let along = at.normalize_or(-Vec3::Y);
+    let own = Quat::from_rotation_arc(Vec3::X * sg, along) * -Vec3::Z;
+    sg * own.cross(side).dot(along).atan2(own.dot(side)).to_degrees()
+}
+/// How far that is from the middle of what a shoulder does there, and how far it does it each way.
+fn from_middle(at: Vec3, turned: f32) -> (f32, f32) {
+    let most_in = turns_in(at);
+    let x = turned - (most_in - TURNS_OUT) * 0.5;
+    (x - 360.0 * (x / 360.0).round(), (most_in + TURNS_OUT) * 0.5)
+}
+/// What is to be added to it for a shoulder that does it: nothing as far as it turns, and past there more and more, so that from the
+/// middle's far side it goes to the middle, whichever way it came.
+fn back_in(at: Vec3, turned: f32) -> f32 {
+    const SOFT: f32 = 20.0;
+    let (x, most) = from_middle(at, turned);
+    let (own, back) = (x.abs(), most * (180.0 - x.abs()) / (180.0 - most));
+    let least = own.min(back) - (SOFT - (own - back).abs()).max(0.0).powi(2) / (4.0 * SOFT);
+    least.copysign(x) - x
+}
 /// How far a forearm turns the hand each way from thumb ahead, degrees: palm up, palm down.
 const PALM_UP: f32 = 88.0;
 const PALM_DOWN: f32 = 86.0;
@@ -168,6 +198,23 @@ impl Wrist {
         let of = |x: f32| (MOST * (x / MOST).tanh()).powi(2);
         of(past(self.turn, PALM_UP + more, PALM_DOWN + more)) + of(past(self.fold, FOLDS, FOLDS)) + of(past(self.side, TO_LITTLE, TO_THUMB))
     }
+}
+
+/// How far to a side of its upper arm's front a forearm is folded at most, as that is seen: the bone of an upper arm has a part only of
+/// what the shoulder turns.
+const BESIDE: f32 = 58.0;
+
+/// An elbow as it is seen, degrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Elbow {
+    /// 0 in one line.
+    pub bend: f32,
+    /// How far the forearm leaves the plane its upper arm folds it in, and how far it is behind that arm.
+    pub beside: f32,
+    pub back: f32,
+    /// How far the shoulder turns it, in is more than 0; and how much of that is more than one does ([`TURNS_IN`]).
+    pub turn: f32,
+    pub past: f32,
 }
 /// How far an arm as long as `all` reaches for something `far` away: the last of it comes slowly, or its elbow would snap out where what it
 /// follows comes near again.
@@ -659,12 +706,8 @@ impl Rig {
             let hint = chest * (falls + Vec3::new(sg * 0.9, 0.0, 0.35) * against);
             let side = (hint - dir * dir.dot(hint)).normalize_or(chest * -Vec3::Z);
             let side = Quat::from_axis_angle(dir, sg * deg(h.elbow_out) * -1.0) * side;
-            let side = if h.turn > 0.0 {
-                let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
-                self.elbow_for(k, chest, (l1, l2, dist), dir, side, want, h.turn.min(1.0))
-            } else {
-                side
-            };
+            let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
+            let side = self.elbow_for(k, chest, (l1, l2, dist), dir, side, want, h.turn.clamp(0.0, 1.0));
             let elbow = p0 + elbow_at(l1, l2, dist, dir, side);
             let d_up = onto(-Vec3::Y, -Vec3::Z, elbow - p0, side);
             self.upper_arm(s, k, chest, d_up);
@@ -690,28 +733,54 @@ impl Rig {
         (d_goal, hinge, d_hand)
     }
 
-    /// The elbow of an arm whose hand is wanted turned like `want`: where `side` has it, or as far round from there as the wrist needs
-    /// to be at ease. On other arms than those an animation was made with, a hand would else be turned over on its forearm.
+    /// The elbow of an arm whose hand is wanted turned like `want`, so `much`: where `side` has it, or as far round from there as the
+    /// shoulder needs to do it and the wrist to be at ease. On other arms than those an animation was made with, and wherever a hand is
+    /// pulled, one would else be turned over on its forearm, or an elbow fold to a side or backward.
     #[allow(clippy::too_many_arguments)]
     fn elbow_for(&self, k: usize, chest: Quat, (l1, l2, dist): (f32, f32, f32), dir: Vec3, side: Vec3, want: Quat, much: f32) -> Vec3 {
         let sg = if k == 0 { -1.0 } else { 1.0 };
         let line = straight(l1, l2, dist);
-        let (mut sum, mut all) = (0.0, 0.0);
-        for i in -7..=7 {
-            let by = i as f32 * 45.0 / 7.0;
-            let to = Quat::from_axis_angle(dir, deg(by)) * side;
-            let at = elbow_at(l1, l2, dist, dir, to);
-            let fore = fore_on(onto(-Vec3::Y, -Vec3::Z, at, to), dir * dist - at, to);
-            let own = chest.inverse() * to;
-            // (Not into the ribs, nor over the shoulder.)
-            let bad = (-sg * own.x - 0.25).max(0.0) + (own.y - 0.35).max(0.0);
-            let cost = Wrist::of(fore.inverse() * want, sg, line).cost() * much + 0.3 * by * by + 6000.0 * bad * bad;
-            let w = (-cost / 500.0).max(-60.0).exp();
-            sum += w * by;
-            all += w;
+        let own = chest.inverse();
+        let turned = |at: Vec3, side: Vec3| turned_in(sg, own * at, own * side);
+        let past = |at: Vec3, side: Vec3| {
+            let (x, most) = from_middle(own * at, turned(at, side));
+            (x.abs() - most).max(0.0)
+        };
+        // How far round from there it is best, degrees, `far` at most.
+        let best = |side: Vec3, far: f32, turns: bool| {
+            let (mut sum, mut all) = (0.0, 0.0);
+            for i in -7..=7 {
+                let by = i as f32 * far / 7.0;
+                let to = Quat::from_axis_angle(dir, deg(by)) * side;
+                let at = elbow_at(l1, l2, dist, dir, to);
+                let wrist = if much > 0.0 {
+                    let fore = fore_on(onto(-Vec3::Y, -Vec3::Z, at, to), dir * dist - at, to);
+                    Wrist::of(fore.inverse() * want, sg, line).cost() * much
+                } else {
+                    0.0
+                };
+                let turned = if turns { 8000.0 * (1.0 - (-(past(at, to) / 40.0).powi(2)).exp()) } else { 0.0 };
+                let to = own * to;
+                // (Not into the ribs, nor over the shoulder.)
+                let bad = (-sg * to.x - 0.25).max(0.0) + (to.y - 0.35).max(0.0);
+                let cost = wrist + turned + 0.3 * by * by + 6000.0 * bad * bad;
+                let w = (-cost / 500.0).max(-60.0).exp();
+                sum += w * by;
+                all += w;
+            }
+            // (Where nothing is any good it stays.)
+            sum / (all + 1e-12)
+        };
+        let side = if much > 0.0 { Quat::from_axis_angle(dir, deg(best(side, 45.0, false))) * side } else { side };
+        let out = past(elbow_at(l1, l2, dist, dir, side), side);
+        if out <= 0.0 {
+            return side;
         }
-        // (Where nothing is any good it stays.)
-        Quat::from_axis_angle(dir, deg(sum / (all + 1e-12))) * side
+        // Turned further than a shoulder does it: first back as if the arm was straight, which has no sudden other way in it, then as it is
+        // folded.
+        let back = sg * back_in(own * dir, turned(dir, side)).clamp(-2.0 * out, 2.0 * out);
+        let back = back + best(Quat::from_axis_angle(dir, deg(back)) * side, 90.0, true);
+        Quat::from_axis_angle(dir, deg(back * crate::anim::smooth(out / 20.0))) * side
     }
 
     /// How a hand lies on its forearm now.
@@ -751,6 +820,21 @@ impl Rig {
         })
     }
 
+    /// How far an upper arm has to turn about itself so that its forearm is folded to its front, or no farther beside that than one is seen
+    /// to be, radians. Less and less for an arm that is nearly straight.
+    pub(crate) fn rolls(&self, s: &Skeleton, k: usize) -> f32 {
+        let b = &self.arms[k].b;
+        let up = s.world_rot[b.upper] * self.n[b.upper].inverse();
+        let way = up.inverse() * (s.world_pos(b.hand) - s.world_pos(b.fore)).normalize_or(up * -Vec3::Y);
+        let (aside, bend) = (way.x.atan2(way.z), (-way.y).clamp(-1.0, 1.0).acos());
+        (aside - aside.clamp(-deg(BESIDE), deg(BESIDE))) * crate::anim::smooth((bend - deg(1.0)) / deg(9.0))
+    }
+    pub(crate) fn roll(&self, s: &mut Skeleton, k: usize, by: f32) {
+        let b = self.arms[k].b.upper;
+        let n = self.n[b];
+        s.set_world_rot(b, (s.world_rot[b] * n.inverse() * Quat::from_rotation_y(by) * n).normalize());
+    }
+
     fn shoulder(&self, s: &mut Skeleton, k: usize, chest: Quat, up: f32, reach: f32) {
         let sg = if k == 0 { -1.0 } else { 1.0 };
         if let Some(b) = self.arms[k].b.shoulder {
@@ -779,7 +863,9 @@ impl Rig {
         // The arm keeps the direction asked for; the shoulder only carries it.
         let (up, ahead) = raised(swung * -Vec3::Y);
         self.shoulder(s, k, chest, a.shrug + up, a.reach + ahead);
-        let d_up = chest * swung * Quat::from_rotation_y(-sg * deg(a.twist));
+        let posed = swung * Quat::from_rotation_y(-sg * deg(a.twist));
+        let more = back_in(posed * -Vec3::Y, turned_in(sg, posed * -Vec3::Y, posed * -Vec3::Z));
+        let d_up = chest * posed * Quat::from_rotation_y(-sg * deg(more));
         self.upper_arm(s, k, chest, d_up);
         let d_el = d_up * Quat::from_rotation_x(-deg(a.elbow));
         let fore = d_el * Quat::from_rotation_y(-sg * deg(a.forearm) * 0.5);
@@ -877,6 +963,10 @@ impl Rig {
         let out = (1.0 - was.2.dot(to.2)) * 0.5;
         let hint = was.2.lerp(to.2, x) + chest * Vec3::new(sg * 0.8, -0.5, -0.2) * out * 4.0 * x * (1.0 - x);
         let side = (hint - dir * dir.dot(hint)).normalize_or(chest * -Vec3::Z);
+        // (Where either of the two is all of it, it is as that has it.)
+        let eased = self.elbow_for(k, chest, (l1, l2, dist), dir, side, chest, 0.0);
+        let by = side.cross(eased).dot(dir).atan2(side.dot(eased));
+        let side = Quat::from_axis_angle(dir, by * crate::anim::smooth(4.0 * x.min(1.0 - x))) * side;
         let at = elbow_at(l1, l2, dist, dir, side);
         let up = onto(-Vec3::Y, -Vec3::Z, at, side);
         self.upper_arm(s, k, chest, up);
@@ -1213,6 +1303,20 @@ impl Rig {
     pub fn arm_twist(&self, s: &Skeleton, k: usize) -> f32 {
         let chest = self.part(s, Part::UpperChest).1;
         self.arms[k].turned(chest.inverse() * self.part(s, if k == 0 { Part::UpperArmL } else { Part::UpperArmR }).1).1
+    }
+
+    /// How an elbow is folded now.
+    pub fn elbow(&self, s: &Skeleton, k: usize) -> Elbow {
+        let b = &self.arms[k].b;
+        let [p0, p1, p2] = [b.upper, b.fore, b.hand].map(|b| s.world_pos(b));
+        let up = s.world_rot[b.upper] * self.n[b.upper].inverse();
+        let on = up.inverse() * (p2 - p1).normalize_or(-Vec3::Y);
+        let chest = self.part(s, Part::UpperChest).1.inverse();
+        let (arm, fore) = (chest * (p1 - p0), chest * (p2 - p1));
+        let bend = arm.angle_between(fore).to_degrees();
+        let turn = if bend > 20.0 { turned_in(if k == 0 { -1.0 } else { 1.0 }, arm, -fore) } else { 0.0 };
+        let (x, most) = from_middle(arm, turn);
+        Elbow { bend, beside: on.x.abs().min(1.0).asin().to_degrees(), back: (-on.z).clamp(0.0, 1.0).asin().to_degrees(), turn, past: (x.abs() - most).max(0.0) }
     }
 
     /// (ankle bone, sole's lowest point) of a foot, for checks: world metres.

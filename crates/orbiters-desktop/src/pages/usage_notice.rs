@@ -49,12 +49,12 @@ pub fn show(ui: &mut Ui, page: Rect, told: bool) -> Option<Answer> {
     let base = Rect::from_min_size(pos2(page.left() + 24.0, page.bottom() - 24.0 - h), vec2(width, h));
     let rect = base.translate(vec2(0.0, 30.0 * (1.0 - enter)));
     let mut answer = None;
-    #[cfg(target_os = "macos")]
+    // The page under it keeps its wheel and its keys; N4N0's chat alone stands aside.
     orbiters_ui::front::hold(&ctx, id);
-    orbiters_ui::front::area(&ctx, id, Order::Foreground, !cfg!(target_os = "macos")).fixed_pos(rect.min).interactable(true).show(&ctx, |ui| {
+    orbiters_ui::front::area(&ctx, id, Order::Foreground, false).fixed_pos(rect.min).interactable(true).show(&ctx, |ui| {
         ui.multiply_opacity(enter.clamp(0.0, 1.0));
-        // The card itself takes the pointer: nothing under it is pressed through it.
-        ui.interact(rect, id.with("card"), Sense::click());
+        // The card itself takes the pointer: nothing under it is pressed through it. (The pointer alone: Tab passes it by.)
+        ui.interact(rect, id.with("card"), Sense::CLICK);
         let p = ui.painter().clone();
         widgets::panel(&p, rect, 18.0);
         let chip = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(28.0, 28.0));
@@ -70,7 +70,9 @@ pub fn show(ui: &mut Ui, page: Rect, told: bool) -> Option<Answer> {
         y += og.size().y + 14.0;
         let ok = widgets::Button::new(tr("Got it")).variant(widgets::Variant::Primary).size(widgets::Size::Sm);
         let ok_w = ok.desired_width(ui);
-        if ok.show_at(ui, Rect::from_min_size(pos2(x, y), vec2(ok_w, buttons_h))).clicked() {
+        let ok = ok.show_at(ui, Rect::from_min_size(pos2(x, y), vec2(ok_w, buttons_h)));
+        first_to_tab(&ctx, &ok);
+        if ok.clicked() {
             answer = Some(Answer::Understood);
         }
         let settings = widgets::Button::new(tr("Open Settings")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm);
@@ -80,4 +82,16 @@ pub fn show(ui: &mut Ui, page: Rect, told: bool) -> Option<Answer> {
         }
     });
     answer
+}
+
+/// A notice holds no page, whose controls all come before its own: while nothing has the keyboard, Tab comes to its button `first`
+/// all the same. Call it in every frame.
+pub(super) fn first_to_tab(ctx: &egui::Context, first: &egui::Response) {
+    let key = first.id.with("first-to-tab");
+    let free = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    if free && ctx.input(|i| i.key_pressed(egui::Key::Tab) && !i.modifiers.any()) {
+        first.request_focus();
+    }
+    let free = ctx.memory(|m| m.focused().is_none());
+    ctx.data_mut(|d| d.insert_temp(key, free));
 }

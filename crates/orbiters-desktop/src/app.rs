@@ -3014,6 +3014,37 @@ mod tests {
         assert_eq!(enter, 1.0, "the notice is in at the first frame");
     }
 
+    /// The first run's notices hold no page, and Tab still comes to them first while nothing has the keyboard: Enter closes one, Escape none.
+    #[test]
+    fn tab_comes_to_the_first_run_s_notices_first() {
+        use egui::{Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        orbiters_ui::widgets::watch_controls();
+        let mut app = App::offline(Arc::new(crate::screenshot::Still));
+        let mut time = 0.0;
+        let mut run = |app: &mut App, frames: usize, key: Option<Key>| {
+            for i in 0..frames {
+                time += 1.0 / 60.0;
+                let events = key.filter(|_| i == 0).map(|key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec()).unwrap_or_default();
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(time), events, ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| app.draw(ui));
+                output.textures_delta.clear();
+            }
+        };
+        run(&mut app, 60, None);
+        for notice in ["usage", "diagnostics"] {
+            let button = || orbiters_ui::widgets::control(&ctx, "Got it").map(|(r, _)| r);
+            run(&mut app, 60, Some(Key::Escape));
+            let at = button().unwrap_or_else(|| panic!("{notice}: Escape closed it"));
+            run(&mut app, 3, Some(Key::Tab));
+            let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect);
+            assert!(focused.is_some_and(|r| at.expand(4.0).contains_rect(r)), "{notice}: Tab came to {focused:?}, its button is at {at:?}");
+            run(&mut app, 60, Some(Key::Enter));
+        }
+        assert!(app.usage_told && app.diagnostics_told, "Enter closed both");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn interrupted_video_waits_for_the_window_to_return() {

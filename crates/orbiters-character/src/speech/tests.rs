@@ -162,6 +162,62 @@ fn speech_opens_the_mouth_and_loud_speech_further_than_soft() {
     assert!((-18.0..-12.0).contains(&usual), "{usual}");
 }
 
+/// A room and what a microphone adds itself: noise that never repeats, each sample another, less of it the higher it is.
+fn room(d: f32, seconds: f32) -> Vec<f32> {
+    let (mut seed, mut low) = (99u32, 0.0);
+    let sound: Vec<f32> = (0..(seconds * RATE as f32) as usize)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            low += ((seed >> 8) as f32 / 8_388_608.0 - 1.0 - low) * 0.5;
+            low
+        })
+        .collect();
+    let loud = (sound.iter().map(|s| s * s).sum::<f32>() / sound.len() as f32).sqrt();
+    sound.into_iter().map(|s| s / loud * decibels(d)).collect()
+}
+
+/// The same words at a loud microphone and at one that gives next to nothing, each with a room under them: every word opens the mouth from the first on,
+/// as far at the one as at the other, and it closes between them. (At -45 decibels it stayed shut for a whole talk, 2026-12-30.)
+#[test]
+fn how_loud_a_microphone_is_makes_no_difference_to_the_mouth() {
+    for (d, noise) in [(-6.0, -45.0), (-30.0, -60.0), (-45.0, -65.0), (-45.0, -60.0), (-55.0, -72.0)] {
+        for before in ["nothing", "a room", "loud words"] {
+            let mut e = Ear::new();
+            match before {
+                "nothing" => {}
+                "a room" => _ = e.hear(room(noise, 1.0)),
+                _ => (0..4).for_each(|_| _ = e.hear(words(-6.0).into_iter().zip(room(noise, 1.5)).map(|(a, b)| a + b))),
+            }
+            let said: Vec<f32> = words(d).into_iter().chain(words(d)).zip(room(noise, 3.0)).map(|(a, b)| a + b).collect();
+            let m = mouth(&mut e, &said);
+            let far: Vec<f32> = m.chunks_exact(50).map(|w| w.iter().copied().fold(0.0, f32::max)).collect();
+            // (Who was much louder a moment ago is heard again within a second of talk, and opens it as far a little later.)
+            let quieter = before == "loud words" && d < -25.0;
+            let from = if quieter { 2 } else { usize::from(before == "nothing") };
+            assert!(far[from..].iter().all(|f| *f > if quieter { 0.35 } else { 0.5 }) && far[5] > 0.45, "{d} dB in {noise}, after {before}: {far:.2?}");
+            assert!(m.chunks_exact(50).all(|w| w[45..].iter().all(|m| *m < 0.1)), "{d} dB in {noise}, after {before}: it closes between the words");
+            assert!(quieter || e.usual().is_some_and(|u| (u - d).abs() < 4.0), "{d} dB, after {before}: {:?}", e.usual());
+        }
+    }
+}
+
+/// A room, a breath and a fan of that kind, however loud: shut, and it is known why.
+#[test]
+fn a_room_however_loud_is_no_voice() {
+    for d in [-70.0, -50.0, -30.0] {
+        for (name, sound) in [("room", room(d, 6.0)), ("breath", waves(room(d, 6.0), 0.7))] {
+            let mut e = Ear::new();
+            let m = mouth(&mut e, &sound);
+            let open = m.iter().filter(|m| **m > 0.08).count() as f32 / m.len() as f32;
+            assert!(open < 0.03, "{name} at {d} dB: open {:.0} % of the time", open * 100.0);
+            let why = e.why();
+            assert!(name == "room" || why.no_pitch > 40 && why.said < 20, "{name} at {d} dB: {why:?}");
+        }
+    }
+}
+
 /// Someone puts the headset on, which knocks at its microphone, and talks quietly: lips that are "closed" for seconds are no lips.
 #[test]
 fn a_knock_and_a_loud_room_do_not_shut_the_mouth() {

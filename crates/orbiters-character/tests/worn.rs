@@ -356,7 +356,13 @@ fn a_stand_in_is_one_clear_body_with_words_to_read() {
     let ink = |a: u8| png(image::RgbaImage::from_pixel(64, (64.0 * SIGN_SHAPE) as u32, image::Rgba([6, 7, 9, a])));
     let theirs = std::env::var_os("ORBITERS_SIGN").map(|f| png(image::open(f).unwrap().into_rgba8()));
     let [mut plain, mut full] = [0, 255].map(|a| Room::of(d.clone(), q.clone(), &armature(ink(a)), true));
-    let mut shown = theirs.map(|p| Room::of(d.clone(), q.clone(), &armature(p), true));
+    // (`ORBITERS_CLEAR`: and so clear, to choose by.)
+    let clear = std::env::var("ORBITERS_CLEAR").ok().and_then(|c| c.parse::<f32>().ok());
+    let mut shown = theirs.map(|p| {
+        let mut it = armature(p);
+        it.materials.iter_mut().filter(|m| m.clear > 0.0).for_each(|m| m.clear = clear.unwrap_or(m.clear));
+        Room::of(d.clone(), q.clone(), &it, true)
+    });
     let at = plain.eyes;
     let tall = at.y * 1.1;
     let glass = Pose::new(Vec3::new(at.x, 0.52 * tall, at.z + 0.8), Quat::IDENTITY);

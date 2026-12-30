@@ -250,7 +250,10 @@ fn calibrate_trackers_opens_the_choice_and_a_way_chosen_there_begins() {
 fn home_scrolls_with_the_stick_and_goes_with_the_menus() {
     let mut p = on_home();
     // Somebody signed in: Where, Play and the profile stand over the features. (Without them the whole of Home fits since batch 1308.)
-    Arc::make_mut(&mut p.snap).launcher = orbiters_core::launcher::sample().into();
+    // A state of its own, as the service publishes one: the page is drawn again for a new one.
+    let mut signed_in = (*p.snap).clone();
+    signed_in.launcher = orbiters_core::launcher::sample().into();
+    p.snap = Arc::new(signed_in);
     home_turns(&mut p, 40);
     let place = |p: &Person| p.panels.launcher.as_ref().unwrap().control("All tools").map(|r| r.top());
     let before = place(&p).expect("All tools");

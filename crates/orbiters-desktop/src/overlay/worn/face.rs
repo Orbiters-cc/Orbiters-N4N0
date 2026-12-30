@@ -19,7 +19,7 @@ use orbiters_character::face::Faces;
 use orbiters_character::format::Character;
 use orbiters_character::glam::Vec2;
 use orbiters_character::pose::Face;
-use orbiters_character::speech::{Mouth, VISEMES};
+use orbiters_character::speech::{Mouth, RR, VISEMES};
 use orbiters_character::tracked::{Key, Told, Tracked, KEYS};
 use orbiters_character::wear::FaceTold;
 use orbiters_core::locks::*;
@@ -154,6 +154,9 @@ const SLOW: f32 = 0.031;
 const TALKS: [f32; 2] = [0.04, 0.12];
 /// So much less of it is remembered each second, from above and from below.
 const FORGETS: f32 = 0.1;
+/// A jaw that was seen to talk is believed from then on, in the pauses too: no breath opens the mouth beside it, and no first word opens it twice. Until
+/// so many seconds of vowels are heard while it goes less than so far.
+const DOUBTS: (f32, f32) = (1.0, 0.06);
 
 fn slow(k: Key) -> bool {
     use Key::*;
@@ -200,6 +203,9 @@ struct Own {
     of: Shapes,
     /// How far down and up the jaw that is seen went of late; none while no mouth is seen.
     jaw: Option<[f32; 2]>,
+    /// That jaw is the person's own, and for how long they talk already without it.
+    real: bool,
+    doubt: f32,
     /// Which of the words are slow, in [`KEYS`]' order.
     slow: Vec<bool>,
     now: Told,
@@ -221,6 +227,8 @@ impl Own {
             deaf: 0.0,
             of: Shapes::default(),
             jaw: None,
+            real: false,
+            doubt: 0.0,
             slow: KEYS.iter().map(|k| slow(k.0)).collect(),
             now: Told::default(),
             closed: [0.0; 2],
@@ -299,12 +307,17 @@ impl Own {
             [jaw.min(low + FORGETS * dt), jaw.max(high - FORGETS * dt)]
         });
         let moves = self.jaw.filter(|_| self.of.tracked.speaks()).map(|[low, high]| high - low);
-        let talks = moves.map_or(0.0, |m| ((m - TALKS[0]) / (TALKS[1] - TALKS[0])).clamp(0.0, 1.0));
+        if let Some(m) = moves {
+            let vowels = heard.map_or(0.0, |h| h[RR..].iter().sum::<f32>());
+            self.doubt = if m >= DOUBTS.1 || vowels == 0.0 && !self.real { 0.0 } else { self.doubt + vowels.min(1.0) * dt };
+            self.real = m >= TALKS[1] || self.real && self.doubt < DOUBTS.0;
+        }
+        let talks = moves.map_or(0.0, |m| if self.real { 1.0 } else { ((m - TALKS[0]) / (TALKS[1] - TALKS[0])).clamp(0.0, 1.0) });
         let voice = heard.map(|h| h.map(|h| h * (1.0 - talks)));
         let seen = f.shaped.len();
         f.jaw = self.of.mouth.go(dt, voice.as_ref(), &mut f.shaped);
         if let Some(ear) = &self.ear {
-            ear.shown(self.of.mouth.open(), f.shaped.len() - seen, moves, self.shared.told.load(Ordering::Relaxed));
+            ear.shown(self.of.mouth.open(), f.shaped.len() - seen, moves.map(|m| (m, self.real)), self.shared.told.load(Ordering::Relaxed));
         }
         f.lids = s.lids;
         if s.lids {

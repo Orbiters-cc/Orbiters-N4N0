@@ -9,7 +9,7 @@ use super::on_time::OnTime;
 use super::seen::{self, Device};
 use super::timing::{Of, Timing};
 use crate::overlay::space_lines::{LinedUp, Put};
-use super::view::{self, Eye, Pane, Thrift};
+use super::view::{self, Eye, Pane, Thrift, Took};
 use super::wardrobe::{card_s_fault, Dress, Wardrobe};
 use super::when::FADE;
 use crate::overlay::home_walk;
@@ -273,6 +273,9 @@ pub(in crate::overlay) struct Board {
     size: [u32; 2],
     /// Since when it is much larger than what is drawn.
     roomy: Option<Instant>,
+    /// How fine its pictures were asked for last, and that they are to be no larger than that takes from now on.
+    fine: f32,
+    tight: bool,
     up: bool,
     alpha: f32,
     /// As SteamVR has it, metres.
@@ -290,7 +293,13 @@ impl Board {
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, order);
         let _ = overlay.set_alpha(handle, 0.0);
-        Ok(Self { handle, slots: vec![], shown: None, last: None, old: vec![], size: [0; 2], roomy: None, up: false, alpha: 0.0, wide: 0.0, quick: false, made: 0 })
+        Ok(Self { handle, slots: vec![], shown: None, last: None, old: vec![], size: [0; 2], roomy: None, fine: 0.0, tight: false, up: false, alpha: 0.0, wide: 0.0, quick: false, made: 0 })
+    }
+
+    /// How fine what is drawn next is. A coarser one is smaller at once: in the size before, it took the card as long as that, and was judged by it.
+    pub(in crate::overlay) fn made_for(&mut self, fine: f32) {
+        self.tight |= fine < self.fine;
+        self.fine = fine;
     }
 
     /// How large each eye's picture is made, for one that needs `need`: as it was while that does, so that nothing is made anew with every breath.
@@ -300,7 +309,7 @@ impl Board {
         self.roomy = (fits && much).then(|| self.roomy.unwrap_or(now));
         let size = if !fits {
             [need[0].max(self.size[0]), need[1].max(self.size[1])]
-        } else if self.roomy.is_some_and(|r| now.duration_since(r) > Duration::from_secs(2)) {
+        } else if (std::mem::take(&mut self.tight) && need != self.size) || self.roomy.is_some_and(|r| now.duration_since(r) > Duration::from_secs(2)) {
             need
         } else {
             return self.size;
@@ -1102,6 +1111,10 @@ impl Running {
         self.dress.worn.pose(&self.card.queue, &mut enc, &self.card.device, &stance, &self.light, dt);
         self.dress.worn.mark(&self.card.device, &self.card.queue, &self.points, self.ink, view::eased(self.marks));
         let fine = headset.fine * self.thrift.fine();
+        if self.thrift.fine() < self.boards[BODY].fine {
+            self.dress.worn.fits_again();
+        }
+        self.boards.iter_mut().for_each(|b| b.made_for(self.thrift.fine()));
         let mut placed: Vec<Placed> = vec![];
         let eyes = headset.eyes.map(|e| (head.of(e.at).flipped(), e.sides));
         if let Some(p) = self.body(&mut enc, head.flipped(), eyes, fine, began)? {
@@ -1173,7 +1186,6 @@ impl Running {
         self.fade(s);
         self.ready += (all - self.ready) * 0.1;
         let frame = 1.0 / f64::from(headset.hz.max(1.0));
-        self.thrift.took(all - recorded, all, frame, dropped > 0, began);
         let whole = began.elapsed().as_secs_f64();
         let parts = [posed, recorded - posed, all - recorded, whole - all];
         self.longest = longest(parts, frame);
@@ -1185,6 +1197,8 @@ impl Running {
                 None
             }
         };
+        let size = placed.first().map_or([0; 2], |p| self.boards[p.board].size);
+        self.thrift.took(Took { card: parts[2], own: drew.map_or(parts[2], |d| d.1), whole: all, frame, size, dropped: dropped > 0 }, began);
         let c = &mut self.cost;
         for (what, took) in [(Of::Turn, whole), (Of::Pose, posed), (Of::Record, parts[1]), (Of::Card, parts[2]), (Of::Hand, parts[3])] {
             c.timing.add(what, took);

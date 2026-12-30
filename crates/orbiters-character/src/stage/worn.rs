@@ -311,6 +311,11 @@ impl Worn {
         (self.sheet, self.needs, self.roomy) = (None, [0; 2], None);
     }
 
+    /// Its next pictures are coarser: what they are drawn in is made as large as they are, and not kept for the larger ones of before.
+    pub fn fits_again(&mut self) {
+        (self.sheet, self.roomy) = (None, None);
+    }
+
     /// The avatar's meshes that are not shown.
     pub fn hide(&mut self, meshes: Vec<bool>) {
         self.stage.hidden = meshes;

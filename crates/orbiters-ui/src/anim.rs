@@ -15,6 +15,24 @@ pub struct Spring {
 }
 
 impl Spring {
+    /// Where something `off` its goal with speed `v` is `dt` seconds later, and its speed: the spring's own motion, so it goes the same way
+    /// at every picture rate. (Stepped at up to 240 a second it bounced by a different amount at 60, 72 and 144 Hz.)
+    fn after(&self, off: f32, v: f32, dt: f32) -> (f32, f32) {
+        let omega = (self.stiffness / self.mass).sqrt();
+        let zeta = self.damping / (2.0 * (self.stiffness * self.mass).sqrt());
+        let still = (-zeta * omega * dt).exp();
+        let bend = zeta * zeta - 1.0;
+        // `c` and `s`: cosine and sine over its own pace while it swings, their hyperbolic ones when it is damped too much to.
+        let (c, s) = if bend.abs() < 1e-3 {
+            (1.0, dt)
+        } else {
+            let pace = omega * bend.abs().sqrt();
+            let turned = pace * dt;
+            if bend < 0.0 { (turned.cos(), turned.sin() / pace) } else { (turned.cosh(), turned.sinh() / pace) }
+        };
+        (still * (off * c + (v + zeta * omega * off) * s), still * (v * c - (zeta * omega * v + omega * omega * off) * s))
+    }
+
     /// Presses and small moves: quick, barely bouncing.
     pub const SNAPPY: Self = Self { stiffness: 560.0, damping: 32.0, mass: 0.7 };
     /// Pills, toggles and highlights that slide: visibly bouncy.
@@ -151,16 +169,11 @@ fn step<const N: usize>(st: &mut State<N>, target: [f32; N], t: f64, live: bool,
         st.time = t;
         return (st.value, false);
     }
-    let mut dt = (t - st.time).clamp(0.0, 0.05) as f32;
+    let dt = (t - st.time).clamp(0.0, 0.05) as f32;
     st.time = t;
-    while dt > 0.0 {
-        let h = dt.min(1.0 / 240.0);
-        dt -= h;
-        for ((x, v), goal) in st.value.iter_mut().zip(st.velocity.iter_mut()).zip(target) {
-            let a = (-s.stiffness * (*x - goal) - s.damping * *v) / s.mass;
-            *v += a * h;
-            *x += *v * h;
-        }
+    for ((x, v), goal) in st.value.iter_mut().zip(st.velocity.iter_mut()).zip(target) {
+        let (off, speed) = s.after(*x - goal, *v, dt);
+        (*x, *v) = (goal + off, speed);
     }
     let still = (0..N).all(|k| (st.value[k] - target[k]).abs() < eps && st.velocity[k].abs() < eps * 10.0);
     if still || st.value.iter().any(|v| !v.is_finite()) {
@@ -384,6 +397,21 @@ mod tests {
         // No renderer takes the font atlas here.
         out.textures_delta.clear();
         out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(Duration::MAX)
+    }
+
+    /// The same motion at every picture rate, for one that swings, one just damped and one damped more.
+    #[test]
+    fn a_spring_goes_the_same_way_at_every_picture_rate() {
+        for damping in [12.0, 2.0 * (340.0f32 * 0.85).sqrt(), 80.0] {
+            let spring = Spring { damping, ..Spring::EXPAND };
+            let at = |rate: usize| {
+                let (mut off, mut v) = (-1.0, 0.0);
+                (0..rate / 6).for_each(|_| (off, v) = spring.after(off, v, 1.0 / rate as f32));
+                off
+            };
+            let slow = at(60);
+            assert!(slow.abs() < 1.0 && [72, 90, 120, 144, 240].into_iter().all(|rate| (at(rate) - slow).abs() < 2e-3), "{damping}: {slow}");
+        }
     }
 
     #[test]

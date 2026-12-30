@@ -541,9 +541,6 @@ struct Held {
 pub fn bouncing(base: Spring, share: f32) -> Spring {
     let ln = share.clamp(0.0005, 0.5).ln();
     let zeta = -ln / (std::f32::consts::PI.powi(2) + ln * ln).sqrt();
-    // (What stepping it at 240 a second takes off by itself.)
-    let omega = (base.stiffness / base.mass).sqrt();
-    let zeta = (zeta - 0.4 * omega / 240.0).max(0.1);
     Spring { damping: 2.0 * zeta * (base.stiffness * base.mass).sqrt(), ..base }
 }
 

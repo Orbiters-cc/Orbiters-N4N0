@@ -904,7 +904,7 @@ impl Controller {
     /// else the window's. `again`: it adds to one shown a moment ago, on a card (true) or not: no second one, no second sound.
     fn flows_desktop(&self, words: &str, sound: Played, again: Option<bool>) -> bool {
         use crate::desktop_notify::{self, DesktopNotice, NotifyKind};
-        let card = || DesktopNotice::new(sound.cue(), NotifyKind::FriendAlert, words, tr(super::friend_watch::FROM_FLOW), super::assistant::AUTOMATION);
+        let card = || DesktopNotice::new(sound.cue(), NotifyKind::Automation, tr(super::friend_watch::FROM_FLOW), words, super::assistant::AUTOMATION);
         match again {
             Some(true) => {
                 desktop_notify::push(card());
@@ -915,11 +915,11 @@ impl Controller {
         }
         // On a Mac the card is no more than a sound: its notification is the system's, silent when ours played, and opens this page.
         let (notice, cue) = (card(), sound.cue());
-        let sounded = self.notify_played(sound, cue, None, notice);
-        if sounded && cfg!(windows) {
+        let told = self.notify_played(sound, cue, None, notice);
+        if told.card && cfg!(windows) {
             return true;
         }
-        let shown = crate::system_notice::told_on("flows", words, tr(super::friend_watch::FROM_FLOW), super::assistant::AUTOMATION, sounded);
+        let shown = crate::system_notice::told_on("flows", words, tr(super::friend_watch::FROM_FLOW), super::assistant::AUTOMATION, told.sound);
         if !shown {
             self.notify(NoticeKind::Info, words.to_string());
         }

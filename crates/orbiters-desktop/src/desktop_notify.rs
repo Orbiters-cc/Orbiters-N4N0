@@ -1,42 +1,41 @@
-//! Bottom-right desktop notification card shown whenever Orbiters - N4N0 plays a notification sound (batch 1222 item 3).
+//! The card that tells news on the desktop, at the bottom right of the main screen (batch 1222 item 3; batch 1310: Enzo's choice of 27, "Half
+//! card, half handle"): left the person, right one large press that does the obvious thing.
 //!
-//! Runs inside the tray service using CPU-rendered [`crate::overlay::Canvas`] and a borderless per-pixel-alpha Win32
-//! layered popup (`WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`), matching Orbiters' dark
-//! squircle design:
-//! - Appears at the bottom-right of the primary screen's work area (above the taskbar) even when the main Orbiters - N4N0
-//!   desktop window is minimized, closed to the tray, or behind VRChat / another app.
-//! - NEVER steals focus from VRChat or any foreground window (`SW_SHOWNOACTIVATE`, `WM_MOUSEACTIVATE => MA_NOACTIVATE`).
-//! - Clicking the card body brings/starts the main desktop window in front and navigates directly to the matching element
-//!   (friend conversation in Social, group in Home › Groups, etc.). Clicking `×` dismisses it silently.
-//! - Auto-dismisses after [`DEFAULT_DURATION_MS`] (paused while the pointer hovers the card), with clean deduplication
-//!   and a compact stack of up to [`MAX_CARDS`] cards.
+//! This is what a card is and says, and what its press does: words and rules, nothing drawn. The controller pushes a [`DesktopNotice`] with
+//! each piece of news ([`push`]); `crate::notify_card` shows it, asking here what to write ([`says_of`]) and which handle fits
+//! ([`handle_of`]) for as long as it is up: a friend who "came online" a second ago is somewhere the next.
+//!
+//! - **One press, and only what can be done**: Join where the friend's instance takes the account without asking, else ask for an invite,
+//!   else their page; Reply; Boop back; Invite. Where nothing fits there is no handle. It goes through the launcher's own actions
+//!   (`controller::notify_press`), as the same press on Home does.
+//! - **The rest of the card** opens the page the news is on, × puts it away.
+//! - **One card for one thing**: friends whose same alert fires while it is up share it ([`joins`]), the same person's next news takes its
+//!   card's place, and at most [`MAX_CARDS`] stand.
+//! - A Mac shows the same news in its Notification Center instead ([`mac_says`]).
 
 use crate::controller::notify_sounds::Cue;
-use egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Vec2};
+use crate::controller::social::own_instance;
+use crate::state::Snapshot;
+use orbiters_core::launcher::{Action, Friend, Game, InviteKind, LaunchMode, Place, Presence, Rank, Source, Status, Whereabouts};
 use orbiters_core::locks::*;
-use orbiters_i18n::{mark, tr};
+use orbiters_i18n::{fill, mark, tr, tr_ctx, tr_n};
+use orbiters_n4n0_core::watches::When;
 use orbiters_ui::icons;
-use orbiters_ui::theme::{self, weight, Txt};
-use orbiters_ui::widgets;
+#[cfg(not(target_os = "macos"))]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+#[cfg(target_os = "macos")]
+use std::sync::Arc;
+use std::sync::{Condvar, Mutex, OnceLock};
 
-/// Default auto-dismiss duration for a desktop notification card (ms), paused on hover.
+/// How long a card stays (ms); it waits while it is pointed at.
 pub const DEFAULT_DURATION_MS: u64 = 6_500;
-/// Maximum simultaneously visible cards stacked above the taskbar.
+/// Cards up at once, at most.
 pub const MAX_CARDS: usize = 3;
-/// Fade-in and fade-out durations (ms).
-pub const FADE_IN_MS: u64 = 180;
-pub const FADE_OUT_MS: u64 = 320;
+/// Names said on a card of several, and faces shown, at most.
+pub const NAMED: usize = 3;
 
-/// Card geometry in logical pixels (scaled cleanly by monitor DPI on Windows).
-pub const CARD_W: f32 = 368.0;
-pub const CARD_H: f32 = 76.0;
-pub const CARD_GAP: f32 = 10.0;
-pub const CLOSE_W: f32 = 40.0;
-pub const MARGIN: i32 = 16;
-
-/// Visual category of a desktop notification card (icon + accent tint).
+/// What a card is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NotifyKind {
     Message,
@@ -48,33 +47,28 @@ pub enum NotifyKind {
     WantToPlay,
     SentInvite,
     SentRequest,
+    /// An automation's words.
+    Automation,
+    /// What a press on a card asked for did not happen: why.
+    Failed,
 }
 
-impl NotifyKind {
-    pub fn icon(self) -> &'static str {
-        match self {
-            Self::Message => icons::CHAT_CIRCLE_TEXT,
-            Self::Boop => icons::SPARKLE,
-            Self::Invite => icons::PAPER_PLANE_TILT,
-            Self::InviteRequest => icons::ENVELOPE_SIMPLE,
-            Self::FriendAlert => icons::BELL,
-            Self::GroupPhoto => icons::CAMERA,
-            Self::WantToPlay => icons::GAME_CONTROLLER,
-            Self::SentInvite | Self::SentRequest => icons::CHECK_CIRCLE,
-        }
-    }
+/// Somebody a card is about: their name as it was then (the friends list's is said while they are on it).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    /// Their picture's address, for somebody the friends list does not have.
+    pub picture: String,
+}
 
-    pub fn accent(self) -> Color32 {
-        match self {
-            Self::Message | Self::GroupPhoto | Self::WantToPlay => theme::accent(),
-            Self::Boop => Color32::from_rgb(244, 114, 182),
-            Self::Invite | Self::InviteRequest | Self::FriendAlert => Color32::from_rgb(56, 189, 248),
-            Self::SentInvite | Self::SentRequest => theme::OK,
-        }
+impl Person {
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self { id: id.into(), name: name.into(), picture: String::new() }
     }
 }
 
-/// Typed payload emitted whenever Orbiters - N4N0 plays a notification sound.
+/// A piece of news, as the controller tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopNotice {
     pub id: u64,
@@ -82,21 +76,23 @@ pub struct DesktopNotice {
     pub kind: NotifyKind,
     pub title: String,
     pub subtitle: String,
-    /// `ShowPage` target route opened in the main desktop window when clicked (e.g. `social-user:<id>`, `group:<id>`).
+    /// The page a press on the card opens (`service::show_page`): `social-user:<id>`, `group:<id>`…
     pub route: String,
     pub duration_ms: u64,
+    /// Whom it is about; none for the app's own and a group's.
+    pub people: Vec<Person>,
+    /// A friend alert's: what came to hold, with the words their status was to have.
+    pub when: Option<(When, Option<String>)>,
+    /// A group photo's or a "Wants to play"'s own number ([`crate::parts::social_notice`]), which its press names.
+    pub number: Option<u64>,
+    /// The Settings' sample: its handle is shown and does nothing to anybody.
+    pub sample: bool,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl DesktopNotice {
-    pub fn new(
-        cue: Cue,
-        kind: NotifyKind,
-        title: impl Into<String>,
-        subtitle: impl Into<String>,
-        route: impl Into<String>,
-    ) -> Self {
+    pub fn new(cue: Cue, kind: NotifyKind, title: impl Into<String>, subtitle: impl Into<String>, route: impl Into<String>) -> Self {
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             cue,
@@ -105,301 +101,445 @@ impl DesktopNotice {
             subtitle: subtitle.into(),
             route: route.into(),
             duration_ms: DEFAULT_DURATION_MS,
+            people: Vec::new(),
+            when: None,
+            number: None,
+            sample: false,
         }
+    }
+
+    pub fn of(mut self, person: Person) -> Self {
+        self.people = vec![person];
+        self
+    }
+
+    pub fn numbered(mut self, number: u64) -> Self {
+        self.number = Some(number);
+        self
+    }
+
+    /// A friend alert that fired.
+    pub fn alert(friend: &str, name: &str, when: When, contains: Option<String>) -> Self {
+        let mut n = Self::new(Cue::Other, NotifyKind::FriendAlert, name, happened(when, contains.as_deref()), social_user_route(friend)).of(Person::new(friend, name));
+        n.when = Some((when, contains));
+        n
+    }
+
+    /// Why what was asked for on a card did not happen.
+    pub fn failed(why: &str, route: String) -> Self {
+        Self::new(Cue::Other, NotifyKind::Failed, tr("That didn't work"), why, route)
     }
 }
 
-/// Sample preview card shown when clicking Play in Settings › Voice & assistant › Sounds.
+/// The sample a press on Play in Settings › Sounds shows: a made-up friend's.
 pub fn preview_notice(cue: Cue) -> DesktopNotice {
-    const SAMPLE_FRIEND: &str = "Kite"; // i18n: not shown
-    match cue {
-        Cue::Sent => DesktopNotice::new(
-            cue,
-            NotifyKind::SentInvite,
-            tr("Invite sent"),
-            tr!("Sent to {name}", name = SAMPLE_FRIEND),
-            "settings:voice.sounds-sent",
-        ),
-        Cue::Message => DesktopNotice::new(
-            cue,
-            NotifyKind::Message,
-            SAMPLE_FRIEND,
-            tr("New message"),
-            "settings:voice.sounds-message",
-        ),
-        Cue::Boop => DesktopNotice::new(
-            cue,
-            NotifyKind::Boop,
-            SAMPLE_FRIEND,
-            tr("Booped you"),
-            "settings:voice.sounds-boop",
-        ),
-        Cue::GroupPhoto => DesktopNotice::new(
-            cue,
-            NotifyKind::GroupPhoto,
-            tr("Group photo"),
-            tr("Group photo announcement"),
-            "settings:voice.sounds-group-photo",
-        ),
-        Cue::WantToPlay => DesktopNotice::new(
-            cue,
-            NotifyKind::WantToPlay,
-            SAMPLE_FRIEND,
-            tr("Wants to play with you"),
-            "settings:voice.sounds-want-to-play",
-        ),
-        Cue::Other => DesktopNotice::new(
-            cue,
-            NotifyKind::Invite,
-            SAMPLE_FRIEND,
-            tr("Sent you an invite"),
-            "settings:voice.sounds-other",
-        ),
-    }
-}
-
-/// Interactive zone hit-tested on a card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    Body,
-    Close,
-}
-
-#[derive(Clone, Debug)]
-pub struct CardSlot {
-    pub notice: DesktopNotice,
-    pub elapsed_ms: u64,
-    pub remaining_ms: u64,
-}
-
-impl CardSlot {
-    pub fn opacity(&self) -> f32 {
-        let fade_in = (self.elapsed_ms as f32 / FADE_IN_MS as f32).clamp(0.0, 1.0);
-        let fade_out = (self.remaining_ms as f32 / FADE_OUT_MS as f32).clamp(0.0, 1.0);
-        fade_in.min(fade_out)
-    }
-
-    pub fn progress(&self) -> f32 {
-        if self.notice.duration_ms == 0 {
-            return 0.0;
-        }
-        (self.remaining_ms as f32 / self.notice.duration_ms as f32).clamp(0.0, 1.0)
-    }
-}
-
-/// Ordered stack of active desktop notification cards (index 0 = bottom-most / newest or oldest).
-/// Stored oldest-at-top, newest-at-bottom so new notifications arrive right above the taskbar.
-#[derive(Clone, Debug, Default)]
-pub struct Stack {
-    cards: Vec<CardSlot>,
-}
-
-impl Stack {
-    pub fn is_empty(&self) -> bool {
-        self.cards.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.cards.len()
-    }
-
-    pub fn cards(&self) -> &[CardSlot] {
-        &self.cards
-    }
-
-    /// Inserts `notice` cleanly: replaces an existing active card with the same `(route, cue)` in-place
-    /// (preventing duplicate overlapping spam) and bounds the stack to [`MAX_CARDS`].
-    pub fn push(&mut self, notice: DesktopNotice) {
-        let dur = notice.duration_ms.max(1_000);
-        if let Some(existing) = self
-            .cards
-            .iter_mut()
-            .find(|c| c.notice.route == notice.route && c.notice.cue == notice.cue)
-        {
-            existing.notice = notice;
-            existing.remaining_ms = dur;
-            existing.elapsed_ms = existing.elapsed_ms.max(FADE_IN_MS);
-            return;
-        }
-        if self.cards.len() >= MAX_CARDS {
-            self.cards.remove(0);
-        }
-        self.cards.push(CardSlot {
-            notice,
-            elapsed_ms: 0,
-            remaining_ms: dur,
-        });
-    }
-
-    /// Advances timers by `dt_ms`, pausing auto-dismiss for `hovered_id` while the pointer hovers over it.
-    /// Returns `true` if any card faded, progressed, or expired.
-    pub fn tick(&mut self, dt_ms: u64, hovered_id: Option<u64>) -> bool {
-        if self.cards.is_empty() {
-            return false;
-        }
-        for slot in &mut self.cards {
-            slot.elapsed_ms = slot.elapsed_ms.saturating_add(dt_ms);
-            if hovered_id == Some(slot.notice.id) {
-                // Keep card fully visible while hovered.
-                slot.remaining_ms = slot.remaining_ms.max(FADE_OUT_MS + 1);
-            } else {
-                slot.remaining_ms = slot.remaining_ms.saturating_sub(dt_ms);
-            }
-        }
-        self.cards.retain(|s| s.remaining_ms > 0);
-        true
-    }
-
-    /// Dismisses card `id` without navigating.
-    pub fn dismiss(&mut self, id: u64) -> bool {
-        let before = self.cards.len();
-        self.cards.retain(|c| c.notice.id != id);
-        self.cards.len() != before
-    }
-
-    /// Activates card `id`: removes it from the stack and returns its target route.
-    pub fn activate(&mut self, id: u64) -> Option<String> {
-        let pos = self.cards.iter().position(|c| c.notice.id == id)?;
-        let slot = self.cards.remove(pos);
-        Some(slot.notice.route)
-    }
-
-    /// Total canvas size needed to paint all active cards stacked vertically (with outer shadow/padding).
-    pub fn canvas_size(&self) -> Vec2 {
-        let n = self.cards.len().max(1);
-        let h = n as f32 * CARD_H + (n.saturating_sub(1)) as f32 * CARD_GAP;
-        vec2(CARD_W, h)
-    }
-
-    /// Rect of card at index `i` inside the stack canvas (newest card at bottom).
-    pub fn card_rect(&self, i: usize) -> Rect {
-        let y = i as f32 * (CARD_H + CARD_GAP);
-        Rect::from_min_size(pos2(0.0, y), vec2(CARD_W, CARD_H))
-    }
-
-    /// Hit-tests logical canvas coordinate `p`, returning `(card_id, Part)`.
-    pub fn hit_test(&self, p: Pos2) -> Option<(u64, Part)> {
-        for (i, slot) in self.cards.iter().enumerate() {
-            let r = self.card_rect(i);
-            if r.contains(p) {
-                let local = pos2(p.x - r.min.x, p.y - r.min.y);
-                return Some((slot.notice.id, part_at(local)));
-            }
-        }
-        None
-    }
-}
-
-pub fn close_rect() -> Rect {
-    Rect::from_min_max(pos2(CARD_W - CLOSE_W, 0.0), pos2(CARD_W, CARD_H))
-}
-
-pub fn part_at(local: Pos2) -> Part {
-    if close_rect().contains(local) {
-        Part::Close
-    } else {
-        Part::Body
-    }
-}
-
-/// Paints a single bottom-right desktop notification card at `at` scaled by `s`.
-pub fn paint_card(p: &Painter, at: Pos2, s: f32, slot: &CardSlot, hover: Option<Part>) {
-    let mut p = p.clone();
-    p.multiply_opacity(slot.opacity());
-    let u = |x: f32, y: f32| at + vec2(x, y) * s;
-    let rect = Rect::from_min_size(at, vec2(CARD_W, CARD_H) * s);
-    let accent = slot.notice.kind.accent();
-
-    // Dark squircle shell matching Orbiters' design with subtle hover lift and zero bright frame.
-    let bg = if hover.is_some() {
-        theme::alpha(theme::mix(theme::ink_950(), theme::ink_800(), 0.45), 0.97)
-    } else {
-        theme::alpha(theme::ink_950(), 0.94)
+    const FRIEND: &str = "Kite"; // i18n: not shown (a made-up name)
+    let (kind, title, line, route) = match cue {
+        Cue::Sent => (NotifyKind::SentInvite, tr("Invite sent").to_string(), tr!("Sent to {name}", name = FRIEND), "settings:voice.sounds-sent"),
+        Cue::Message => (NotifyKind::Message, FRIEND.into(), tr(STR_NEW_MESSAGE).into(), "settings:voice.sounds-message"),
+        Cue::Boop => (NotifyKind::Boop, FRIEND.into(), tr(STR_BOOPED_YOU).into(), "settings:voice.sounds-boop"),
+        Cue::GroupPhoto => (NotifyKind::GroupPhoto, tr("Group photo").into(), tr(STR_GROUP_PHOTO_ANNOUNCEMENT).into(), "settings:voice.sounds-group-photo"),
+        Cue::WantToPlay => (NotifyKind::WantToPlay, FRIEND.into(), tr(STR_WANTS_TO_PLAY).into(), "settings:voice.sounds-want-to-play"),
+        Cue::Other => (NotifyKind::Invite, FRIEND.into(), tr(STR_SENT_INVITE).into(), "settings:voice.sounds-other"),
     };
-    let radius = theme::CARD_RADIUS * s;
-    widgets::frame(&p, rect, radius, bg);
-    orbiters_ui::paint::stroke_squircle(
-        &p,
-        rect,
-        theme::squircle(radius),
-        egui::Stroke::new(1.0 * s, if hover == Some(Part::Body) { theme::alpha(accent, 0.55) } else { theme::white(0.11) }),
-    );
+    let notice = DesktopNotice { sample: true, ..DesktopNotice::new(cue, kind, title, line, route) };
+    if cue == Cue::GroupPhoto { notice } else { notice.of(Person::new("", FRIEND)) }
+}
 
-    // Left squircle icon tile.
-    let tile_size = 40.0;
-    let tile = Rect::from_min_size(u(14.0, (CARD_H - tile_size) * 0.5), Vec2::splat(tile_size) * s);
-    let tile_r = theme::TILE_RADIUS * s;
-    widgets::frame(&p, tile, tile_r, theme::alpha(accent, 0.16));
-    orbiters_ui::paint::stroke_squircle(&p, tile, theme::squircle(tile_r), egui::Stroke::new(1.0 * s, theme::alpha(accent, 0.36)));
-    widgets::icon(&p, tile.center(), slot.notice.kind.icon(), 20.0 * s, accent);
+// --- What it says ---
 
-    // Title & one-line subtitle (roomy for 20-35% longer French translations, truncated cleanly).
-    let text_x = 66.0;
-    let text_right = CARD_W - CLOSE_W - 8.0;
-    let text_w = (text_right - text_x).max(40.0) * s;
-
-    let title_str = if slot.notice.title.is_empty() {
-        "Orbiters - N4N0"
-    } else {
-        slot.notice.title.as_str()
+/// What came to hold of a friend, their name being beside it.
+pub fn happened(when: When, contains: Option<&str>) -> String {
+    let on = |status: &str| tr!("Now on {status}", status = status);
+    let what: &str = match when {
+        When::Online => tr("Came online"),
+        When::Offline => tr("Went offline"),
+        When::JoinMe => &on(tr_ctx("vrchat status", "Join me")),
+        When::Active => &on(tr_ctx("vrchat status", "Online")),
+        When::AskMe => &on(tr_ctx("vrchat status", "Ask me")),
+        When::Busy => &on(tr_ctx("vrchat status", "Busy")),
+        When::InWorld => tr("In a world now"),
+        When::Public => tr("In a public world now"),
+        When::WithMe => tr("In your world now"),
+        When::Any if contains.is_some() => "",
+        When::Any => tr("Changed their status"),
     };
-    widgets::text_truncated(
-        &p,
-        u(text_x, 26.0),
-        Align2::LEFT_CENTER,
-        &Txt::new(title_str, 13.5 * s).weight(weight::SEMIBOLD).color(theme::fg()),
-        text_w,
-    );
+    let words = contains.map(|words| tr!("Status says “{words}”", words = words));
+    dotted([(!what.is_empty()).then(|| what.to_string()), words])
+}
 
-    if !slot.notice.subtitle.is_empty() {
-        widgets::text_truncated(
-            &p,
-            u(text_x, 47.0),
-            Align2::LEFT_CENTER,
-            &Txt::new(&slot.notice.subtitle, 12.0 * s).color(theme::fg_2()),
-            text_w,
-        );
-    }
+/// What there is of `parts`, one after the other.
+fn dotted<const N: usize>(parts: [Option<String>; N]) -> String {
+    parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+}
 
-    // Subtle right close strip (`×`).
-    let close_x = CARD_W - CLOSE_W;
-    let close_zone = Rect::from_min_max(u(close_x, 0.0), u(CARD_W, CARD_H));
-    p.line_segment([u(close_x, 18.0), u(close_x, CARD_H - 18.0)], egui::Stroke::new(1.0 * s, theme::white(0.09)));
-    if hover == Some(Part::Close) {
-        p.circle_filled(close_zone.center(), 13.0 * s, theme::white(0.14));
-    }
-    widgets::icon(
-        &p,
-        close_zone.center(),
-        icons::X,
-        13.5 * s,
-        if hover == Some(Part::Close) { theme::fg() } else { theme::fg_3() },
-    );
-
-    // Thin bottom progress hairline showing remaining auto-dismiss time (pauses visibly on hover).
-    let bar_x0 = 14.0;
-    let bar_x1 = CARD_W - CLOSE_W - 10.0;
-    let bar_w = (bar_x1 - bar_x0) * slot.progress();
-    if bar_w > 1.0 {
-        let bar = Rect::from_min_size(u(bar_x0, CARD_H - 6.0), vec2(bar_w, 2.0) * s);
-        p.rect_filled(bar, 1.0 * s, theme::alpha(accent, if hover.is_some() { 0.85 } else { 0.48 }));
+/// "Kite", "Kite and Nova", "Kite, Nova and Juno", "Kite, Nova, Juno and 2 others".
+pub fn named(names: &[&str]) -> String {
+    let comma = tr(", ");
+    match names {
+        [] => String::new(),
+        [only] => only.to_string(),
+        many if many.len() > NAMED => {
+            let others = many.len() - NAMED;
+            fill(&tr_n("{names} and {count} other", "{names} and {count} others", others as u64), &[("names", &many[..NAMED].join(comma))])
+        }
+        [first @ .., last] => tr!("{names} and {last}", names = first.join(comma), last = last),
     }
 }
 
-/// Paints the entire active card stack onto `p` at scale `s`.
-pub fn paint_stack(p: &Painter, s: f32, stack: &Stack, hovered: Option<(u64, Part)>) {
-    for (i, slot) in stack.cards().iter().enumerate() {
-        let r = stack.card_rect(i);
-        let h = hovered.and_then(|(id, part)| (id == slot.notice.id).then_some(part));
-        paint_card(p, pos2(r.min.x * s, r.min.y * s), s, slot, h);
+/// Somebody's face on a card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Face {
+    pub id: String,
+    pub name: String,
+    /// Their picture's address; empty: their initial.
+    pub picture: String,
+    /// Known now: their dot.
+    pub status: Option<Status>,
+}
+
+/// Whose picture stands on the card.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Faces {
+    People(Vec<Face>),
+    /// A group's picture and name.
+    Group { picture: String, name: String },
+    /// The app's own.
+    N4n0,
+}
+
+/// What a card shows now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Says {
+    pub title: String,
+    pub line: String,
+    /// Before the line.
+    pub icon: &'static str,
+    /// Lines of it before the card opens.
+    pub lines: usize,
+    /// The title is one person's name: in their rank's colour.
+    pub rank: Option<Rank>,
+    pub faces: Faces,
+    pub handle: Option<Handle>,
+}
+
+/// Where a friend is, in words; none when it is not known or is nowhere.
+fn whereabouts(f: &Friend) -> Option<String> {
+    if f.presence != Presence::InGame {
+        return None;
+    }
+    match &f.whereabouts {
+        Whereabouts::World(p) => Some(p.world_name.clone()).filter(|n| !n.trim().is_empty()),
+        Whereabouts::Private => Some(tr("In a private instance").into()),
+        Whereabouts::Traveling => Some(tr("Traveling…").into()),
+        _ => None,
     }
 }
 
-// --- Process-wide bus between `Controller::notify_sound` and the tray service popup host ---
+/// A list last on show before the account is back, or one nobody follows, says nothing of now.
+fn live(s: &Snapshot) -> bool {
+    s.launcher.kept.is_none() && !matches!(s.launcher.source, Source::Database { following: false, .. })
+}
+
+fn friends<'a>(n: &DesktopNotice, s: &'a Snapshot) -> Vec<Option<&'a Friend>> {
+    n.people.iter().map(|p| s.launcher.friend(&p.id)).collect()
+}
+
+/// What `n` says as things are in `s`.
+pub fn says_of(n: &DesktopNotice, s: &Snapshot, now: i64) -> Says {
+    let known = friends(n, s);
+    let (title, line) = match n.kind {
+        NotifyKind::FriendAlert if n.when.is_some() && !n.people.is_empty() => alert_words(n, &known, live(s)),
+        // (A group's name may come after its photo.)
+        NotifyKind::GroupPhoto => {
+            let named = s.social_notice.group_photo.as_ref().filter(|c| Some(c.id) == n.number && !c.group_name.is_empty()).map(|c| c.group_name.clone());
+            (named.unwrap_or_else(|| n.title.clone()), n.subtitle.clone())
+        }
+        _ => (n.title.clone(), n.subtitle.clone()),
+    };
+    let faces = match n.kind {
+        NotifyKind::Automation | NotifyKind::Failed => Faces::N4n0,
+        NotifyKind::GroupPhoto => {
+            let card = s.social_notice.group_photo.as_ref().filter(|c| Some(c.id) == n.number);
+            Faces::Group { picture: card.map(|c| c.group_icon.clone()).unwrap_or_default(), name: title.clone() }
+        }
+        _ if n.people.is_empty() => Faces::N4n0,
+        _ => Faces::People(n.people.iter().zip(&known).take(NAMED).map(|(p, f)| face(p, *f, s)).collect()),
+    };
+    let own_name = n.people.len() == 1 && !matches!(n.kind, NotifyKind::SentInvite | NotifyKind::SentRequest);
+    Says {
+        title: if title.trim().is_empty() { tr(STR_FRIEND).to_string() } else { title },
+        line,
+        icon: icon(n.kind),
+        lines: if matches!(n.kind, NotifyKind::Message | NotifyKind::Automation | NotifyKind::Failed) { 2 } else { 1 },
+        rank: known.first().copied().flatten().filter(|_| own_name).map(|f| f.look.rank),
+        faces,
+        handle: handle_of(n, s, now),
+    }
+}
+
+fn face(p: &Person, f: Option<&Friend>, s: &Snapshot) -> Face {
+    let theirs = || s.launcher.invites.iter().find(|i| i.from_id == p.id && !p.id.is_empty()).map(|i| i.from_icon.clone());
+    Face {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        picture: f.map(|f| f.look.icon.clone()).filter(|u| !u.is_empty()).or_else(|| Some(p.picture.clone()).filter(|u| !u.is_empty())).or_else(theirs).unwrap_or_default(),
+        status: f.filter(|_| live(s)).map(|f| if f.presence == Presence::Offline { Status::Offline } else { f.status }),
+    }
+}
+
+/// A friend alert's title and line: whom, what happened, and where they are by now.
+fn alert_words(n: &DesktopNotice, known: &[Option<&Friend>], live: bool) -> (String, String) {
+    let names: Vec<&str> = n.people.iter().map(|p| p.name.as_str()).collect();
+    let (when, contains) = n.when.clone().unwrap_or((When::Any, None));
+    let what = happened(when, contains.as_deref());
+    let title = named(&names);
+    if !live || when == When::Offline {
+        return (title, what);
+    }
+    let at: Vec<Option<String>> = known.iter().map(|f| f.and_then(whereabouts)).collect();
+    if let [only] = &at[..] {
+        // (Where they are is the news itself: said once, as what it is.)
+        let place = only.clone().filter(|_| when != When::WithMe);
+        return (title, dotted([Some(what), place]));
+    }
+    // Several: the world most of them share.
+    let worlds: Vec<(&str, &str)> = known.iter().flatten().filter_map(|f| match &f.whereabouts {
+        Whereabouts::World(p) if f.presence == Presence::InGame && !p.world_name.trim().is_empty() => Some((p.instance_id.as_str(), p.world_name.as_str())),
+        _ => None,
+    }).collect();
+    let most = worlds.iter().map(|w| (worlds.iter().filter(|o| o.0 == w.0).count(), w.1)).max_by_key(|m| m.0).filter(|m| m.0 > 1);
+    let shared = most.map(|(many, world)| if many == names.len() {
+        tr!("All in {world}", world = world)
+    } else {
+        fill(&tr_n("{count} in {world}", "{count} in {world}", many as u64), &[("world", world)])
+    });
+    (title, dotted([Some(what), shared]))
+}
+
+fn icon(kind: NotifyKind) -> &'static str {
+    match kind {
+        NotifyKind::Message => icons::CHAT_CIRCLE_TEXT,
+        NotifyKind::Boop => icons::HAND_WAVING,
+        NotifyKind::Invite => icons::PAPER_PLANE_TILT,
+        NotifyKind::InviteRequest => icons::ENVELOPE_SIMPLE,
+        NotifyKind::FriendAlert => icons::BELL,
+        NotifyKind::GroupPhoto => icons::CAMERA,
+        NotifyKind::WantToPlay => icons::GAME_CONTROLLER,
+        NotifyKind::SentInvite | NotifyKind::SentRequest => icons::CHECK_CIRCLE,
+        NotifyKind::Automation => icons::MAGIC_WAND,
+        NotifyKind::Failed => icons::WARNING_CIRCLE,
+    }
+}
+
+// --- What its press does ---
+
+/// What a press on the handle does (`controller::notify_press`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Does {
+    /// Opens a page.
+    Open(String),
+    /// The launcher's own action; `then` once it went through (the request or the boop it answers is put away, as Home's row does).
+    Launcher { action: Action, then: Option<Action> },
+    /// A press on the group photo's or the "Wants to play" card.
+    Notice(crate::parts::social_notice::SocialNoticeCommand),
+    /// The Settings' sample.
+    Nothing,
+}
+
+/// The one large press on the right of a card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handle {
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub does: Does,
+}
+
+impl Handle {
+    fn new(label: &'static str, icon: &'static str, does: Does) -> Option<Self> {
+        Some(Self { label, icon, does })
+    }
+}
+
+/// `action` as pressed on the list of the account on show.
+fn bound(s: &Snapshot, action: Action) -> Action {
+    match &s.launcher.source {
+        Source::SignedIn { user_id, .. } if !user_id.is_empty() => Action::As { account: user_id.clone(), action: Box::new(action) },
+        _ => action,
+    }
+}
+
+/// VRChat can be started, or sent somewhere.
+fn plays(s: &Snapshot) -> bool {
+    s.launcher.possible.play && !matches!(s.launcher.game, Game::NotInstalled | Game::NoEngine)
+}
+
+fn runs(s: &Snapshot) -> bool {
+    matches!(s.launcher.game, Game::Running(_) | Game::Starting(_))
+}
+
+/// Into `place` by the launcher's own ways: the VRChat that runs or starts is sent there, else one starts in it.
+pub fn join_action(s: &Snapshot, place: Place) -> Action {
+    match s.launcher.game {
+        Game::Running(mode) | Game::Starting(mode) => Action::JoinRunning { mode, destination: place },
+        _ => Action::Play { mode: s.settings.launch.mode_again(), destination: Some(place) },
+    }
+}
+
+fn join(s: &Snapshot, place: Place) -> Option<Handle> {
+    Handle::new(tr("Join"), icons::SIGN_IN, Does::Launcher { action: bound(s, join_action(s, place)), then: None })
+}
+
+fn profile(id: &str) -> Option<Handle> {
+    if id.is_empty() {
+        return None;
+    }
+    Handle::new(tr("Profile"), icons::USER_CIRCLE, Does::Open(social_user_route(id)))
+}
+
+/// The place `f` is in when it takes the account without asking and the account is not there already.
+fn open_place(f: &Friend, s: &Snapshot) -> Option<Place> {
+    let Whereabouts::World(place) = &f.whereabouts else { return None };
+    let there = format!("{}:{}", place.world_id, place.instance_id);
+    (plays(s) && live(s) && crate::controller::friend_watch::can_join(f, s) && own_instance(s).as_deref() != Some(there.as_str())).then(|| place.clone())
+}
+
+/// The handle of `n` as things are in `s` at `now` (seconds): only what the app can do then, or none.
+pub fn handle_of(n: &DesktopNotice, s: &Snapshot, now: i64) -> Option<Handle> {
+    use crate::parts::social_notice::SocialNoticeCommand;
+    let reply = |does| Handle::new(tr_ctx("press", "Reply"), icons::CHAT_CIRCLE_TEXT, does);
+    let boop = |does| Handle::new(tr("Boop back"), icons::HAND_WAVING, does);
+    let invite = |does| Handle::new(tr_ctx("press", "Invite"), icons::USER_PLUS, does);
+    let to_photo = |does| Handle::new(tr("Invite me"), icons::SIGN_IN, does);
+    if n.sample {
+        return match n.kind {
+            NotifyKind::Message => reply(Does::Nothing),
+            NotifyKind::Boop => boop(Does::Nothing),
+            NotifyKind::Invite => Handle::new(tr("Join"), icons::SIGN_IN, Does::Nothing),
+            NotifyKind::GroupPhoto => to_photo(Does::Nothing),
+            NotifyKind::WantToPlay | NotifyKind::InviteRequest => invite(Does::Nothing),
+            _ => None,
+        };
+    }
+    let who = n.people.first().map_or("", |p| p.id.as_str());
+    let friend = s.launcher.friend(who);
+    match n.kind {
+        NotifyKind::Message => reply(Does::Open(n.route.clone())),
+        NotifyKind::Boop => {
+            let ready = friend.is_some_and(|f| f.boop_ready_at.is_none_or(|at| at <= now));
+            if !(s.launcher.possible.boop && ready) {
+                return None;
+            }
+            // (The boop it answers goes from Home's list, as it does when it is answered there.)
+            let answered = s.launcher.boops.iter().filter(|b| b.from_id == who).max_by_key(|b| b.received_at).map(|b| b.id.clone());
+            let action = bound(s, Action::Boop { to: who.to_string(), emoji: None });
+            boop(Does::Launcher { action, then: answered.map(|id| bound(s, Action::Dismiss { id })) })
+        }
+        NotifyKind::Invite => {
+            let theirs = s.launcher.invites.iter().filter(|i| i.from_id == who && i.kind == InviteKind::Invite).max_by_key(|i| i.received_at);
+            let id = theirs.filter(|_| plays(s) && live(s))?.id.clone();
+            let action = match s.launcher.game {
+                Game::Running(mode) | Game::Starting(mode) => Action::AcceptInviteRunning { invite: id, mode },
+                _ => Action::AcceptInvite { invite: id, mode: mode_of(s) },
+            };
+            Handle::new(tr("Join"), icons::SIGN_IN, Does::Launcher { action: bound(s, action), then: None })
+        }
+        NotifyKind::InviteRequest => {
+            if !(s.launcher.possible.invites && own_instance(s).is_some() && !who.is_empty()) {
+                return None;
+            }
+            let answered = s.launcher.invites.iter().filter(|i| i.from_id == who && i.kind == InviteKind::Request).max_by_key(|i| i.received_at).map(|i| i.id.clone());
+            let action = bound(s, Action::Invite { to: who.to_string(), message: None });
+            invite(Does::Launcher { action, then: answered.map(|id| bound(s, Action::Dismiss { id })) })
+        }
+        NotifyKind::GroupPhoto => {
+            let up = s.social_notice.group_photo.as_ref().filter(|c| Some(c.id) == n.number && c.pressable())?;
+            to_photo(Does::Notice(SocialNoticeCommand::GroupPhotoInviteMe { id: up.id }))
+        }
+        NotifyKind::WantToPlay => {
+            let up = s.social_notice.want_to_play.as_ref().filter(|c| Some(c.id) == n.number && c.pressable() && c.can_invite)?;
+            invite(Does::Notice(SocialNoticeCommand::WantToPlayAct { id: up.id }))
+        }
+        NotifyKind::FriendAlert if n.people.len() > 1 => {
+            // Several: to the place they share, when all of them are in it.
+            let places: Vec<Place> = friends(n, s).into_iter().map(|f| open_place(f?, s)).collect::<Option<_>>()?;
+            let first = places.first()?;
+            places.iter().all(|p| (&p.world_id, &p.instance_id) == (&first.world_id, &first.instance_id)).then(|| join(s, first.clone()))?
+        }
+        NotifyKind::FriendAlert => {
+            let f = friend.filter(|f| f.presence != Presence::Offline)?;
+            if let Some(place) = open_place(f, s) {
+                return join(s, place);
+            }
+            let there = matches!(&f.whereabouts, Whereabouts::World(p) if own_instance(s).as_deref() == Some(format!("{}:{}", p.world_id, p.instance_id).as_str()));
+            if there {
+                return None;
+            }
+            let asks = f.presence == Presence::InGame && live(s) && s.launcher.possible.request_invite && f.request_ready_at.is_none_or(|at| at <= now);
+            if asks {
+                let action = bound(s, Action::RequestInvite { to: f.id.clone() });
+                return Handle::new(tr("Ask for an invite"), icons::ENVELOPE_SIMPLE, Does::Launcher { action, then: None });
+            }
+            profile(&f.id)
+        }
+        NotifyKind::SentInvite | NotifyKind::SentRequest | NotifyKind::Automation | NotifyKind::Failed => None,
+    }
+}
+
+/// How VRChat starts for an invite: in the headset while SteamVR runs for it.
+fn mode_of(s: &Snapshot) -> LaunchMode {
+    if s.steamvr.running && !s.n4n0.desktop_mode { LaunchMode::Vr } else { LaunchMode::Desktop }
+}
+
+// --- One card for one thing ---
+
+/// Whether `new` belongs on the card of `up`, and does so: another friend whose same alert fires, or the next news of the same person or
+/// page. `up` is then what the card shows.
+pub fn joins(up: &mut DesktopNotice, new: &DesktopNotice) -> bool {
+    if up.sample != new.sample {
+        return false;
+    }
+    let alerts = up.kind == NotifyKind::FriendAlert && new.kind == NotifyKind::FriendAlert && !up.people.is_empty() && !new.people.is_empty();
+    if alerts {
+        let same = up.when == new.when;
+        if same {
+            for p in &new.people {
+                match up.people.iter_mut().find(|q| q.id == p.id) {
+                    Some(known) => *known = p.clone(),
+                    None => up.people.push(p.clone()),
+                }
+            }
+            if up.people.len() > 1 {
+                // Where their own rows are: no one conversation is the card's.
+                up.route = FRIENDS.into();
+            }
+            return true;
+        }
+        // Another alert of the one person it is about: the newer one is what holds.
+        if up.people.len() == 1 && new.people.len() == 1 && up.people[0].id == new.people[0].id {
+            *up = DesktopNotice { id: up.id, ..new.clone() };
+            return true;
+        }
+        return false;
+    }
+    if up.route == new.route && up.kind == new.kind {
+        *up = DesktopNotice { id: up.id, ..new.clone() };
+        return true;
+    }
+    false
+}
+
+/// The page with the friends list, where several people's news is.
+pub const FRIENDS: &str = "page:Home"; // i18n: not shown (a page's name)
+
+// --- Between the controller, which has the news, and the thread that shows it ---
 
 struct Bus {
     queue: Mutex<Vec<DesktopNotice>>,
     wake: Condvar,
+    /// The thread cards are up on (0: none), woken out of its messages when one more comes.
+    #[cfg(not(target_os = "macos"))]
+    showing: AtomicU32,
     #[cfg(test)]
     captured: Mutex<Vec<DesktopNotice>>,
 }
@@ -410,6 +550,8 @@ fn bus() -> &'static Bus {
     BUS.get_or_init(|| Bus {
         queue: Mutex::new(Vec::new()),
         wake: Condvar::new(),
+        #[cfg(not(target_os = "macos"))]
+        showing: AtomicU32::new(0),
         #[cfg(test)]
         captured: Mutex::new(Vec::new()),
     })
@@ -428,48 +570,69 @@ pub fn push(notice: DesktopNotice) {
     {
         b.queue.locked().push(notice);
         b.wake.notify_all();
+        #[cfg(windows)]
+        wake_showing(b);
     }
 }
 
-/// Tests: drains every [`DesktopNotice`] emitted since the last call.
+#[cfg(all(windows, not(test)))]
+fn wake_showing(b: &Bus) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
+    let thread = b.showing.load(Ordering::Acquire);
+    if thread != 0 {
+        // SAFETY: a message to a thread of ours; one that has just ended is refused, and the next wait takes the news.
+        let _ = unsafe { PostThreadMessageW(thread, WM_APP, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Waits until there is news, leaving it where it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn wait_for_news() {
+    let b = bus();
+    let mut q = b.queue.locked();
+    while q.is_empty() {
+        q = b.wake.wait_locked(q);
+    }
+}
+
+/// The news that came, taken.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn take_news() -> Vec<DesktopNotice> {
+    std::mem::take(&mut *bus().queue.locked())
+}
+
+/// Cards are up on `thread` from now on (0: no more).
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn showing_on(thread: u32) {
+    bus().showing.store(thread, Ordering::Release);
+}
+
+/// A look at the real windows: `notice` for the thread that shows them, which tests never start.
 #[cfg(test)]
-pub fn take_captured() -> Vec<DesktopNotice> {
-    std::mem::take(&mut *bus().captured.locked())
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn tell(notice: DesktopNotice) {
+    bus().queue.locked().push(notice);
 }
 
-/// Starts the background desktop notification card host inside the tray service.
-/// `open_route` is called with the card's `ShowPage` target when the user clicks a card body.
-pub fn start(open_route: Arc<dyn Fn(String) + Send + Sync>) {
-    // A Mac (batch 1221 UI pass): the same notices in its Notification Center, as the app's own; a click opens the window on
-    // the notice's page. No card of ours is drawn over another app there.
-    #[cfg(target_os = "macos")]
-    {
-        if cfg!(test) {
-            return;
-        }
-        crate::system_notice::route_clicks(open_route);
-        let spawned = std::thread::Builder::new().name("desktop-notify".into()).spawn(mac_host); // i18n: not shown (thread name)
-        if let Err(e) = spawned {
-            log_warn!("desktop notify host: {e}", e = e); // i18n: not shown (log)
-        }
+/// Tests: the cards told since the last call that are `mine`, taken: tests run side by side, each with its own names.
+#[cfg(test)]
+pub fn take_captured(mine: impl Fn(&DesktopNotice) -> bool) -> Vec<DesktopNotice> {
+    bus().captured.locked().extract_if(.., |n| mine(n)).collect()
+}
+
+/// A Mac (batch 1221 UI pass): the same news in its Notification Center, as the app's own; a click opens the window on the news' page. No
+/// card of ours is drawn over another app there.
+#[cfg(target_os = "macos")]
+pub fn start_mac(open_route: Arc<dyn Fn(String) + Send + Sync>) {
+    if cfg!(test) {
         return;
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = open_route;
-        return;
-    }
-    #[cfg(windows)]
-    {
-        if cfg!(test) {
-            return;
-        }
-        let spawned = std::thread::Builder::new()
-            .name("desktop-notify".into()) // i18n: not shown (thread name)
-            .spawn(move || win::run(open_route));
-        if let Err(e) = spawned {
-            log_warn!("desktop notify host: {e}", e = e); // i18n: not shown (log)
-        }
+    crate::system_notice::route_clicks(open_route);
+    let spawned = std::thread::Builder::new().name("desktop-notify".into()).spawn(mac_host); // i18n: not shown (thread name)
+    if let Err(e) = spawned {
+        log_warn!("desktop notify host: {e}", e = e); // i18n: not shown (log)
     }
 }
 
@@ -479,7 +642,7 @@ pub fn start(open_route: Arc<dyn Fn(String) + Send + Sync>) {
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub fn mac_says(notice: &DesktopNotice) -> Option<(&str, &str)> {
     match notice.kind {
-        NotifyKind::FriendAlert | NotifyKind::SentInvite | NotifyKind::SentRequest => None,
+        NotifyKind::FriendAlert | NotifyKind::Automation | NotifyKind::SentInvite | NotifyKind::SentRequest | NotifyKind::Failed => None,
         NotifyKind::Message | NotifyKind::Boop | NotifyKind::Invite | NotifyKind::InviteRequest | NotifyKind::GroupPhoto | NotifyKind::WantToPlay => {
             Some((notice.title.as_str(), notice.subtitle.as_str()))
         }
@@ -511,7 +674,7 @@ fn mac_host() {
 /// Route helper for a friend conversation in Social.
 pub fn social_user_route(user_id: &str) -> String {
     if user_id.is_empty() {
-        "page:Social".into()
+        FRIENDS.into()
     } else {
         format!("social-user:{user_id}")
     }
@@ -538,460 +701,24 @@ pub const STR_INVITE_REQUEST_SENT: &str = mark("Invite request sent");
 pub const STR_GROUP_PHOTO_ANNOUNCEMENT: &str = mark("Group photo announcement");
 pub const STR_WANTS_TO_PLAY: &str = mark("Wants to play with you");
 
-#[cfg(windows)]
-mod win {
-    use super::{bus, paint_stack, Part, Stack, CARD_W, MARGIN};
-    use egui::{pos2, vec2, RawInput, Rect, ViewportId, ViewportInfo};
-    use orbiters_ui::software::Software;
+/// A card's press that did not go through, by its notice's own number: said on the card's place once it is known ([`crate::controller`]).
+static PRESSED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
-    /// Minimal CPU canvas for bottom-right desktop notification cards (no `crate::overlay` dependency).
-    struct NotifyCanvas {
-        ctx: egui::Context,
-        painter: Software,
-        size: egui::Vec2,
-    }
+/// The group photo's or the "Wants to play" card `number` was pressed on its desktop card.
+pub fn pressed(number: u64) {
+    let mut all = PRESSED.locked();
+    all.push(number);
+    let old = all.len().saturating_sub(8);
+    all.drain(..old);
+}
 
-    impl NotifyCanvas {
-        fn new(width: u32, height: u32) -> Self {
-            let ctx = egui::Context::default();
-            orbiters_ui::install(&ctx);
-            Self { ctx, painter: Software::new(width, height), size: vec2(width as f32, height as f32) }
-        }
-
-        fn paint(&mut self, time: f64, mut draw: impl FnMut(&egui::Painter)) -> &[u8] {
-            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(time), ..Default::default() };
-            input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), ..Default::default() });
-            orbiters_ui::follow(&self.ctx);
-            let mut full = self.ctx.run_ui(input, |ui| draw(ui.painter()));
-            self.painter.set_textures(&mut full.textures_delta);
-            let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
-            self.painter.paint(&primitives, full.pixels_per_point, egui::Color32::TRANSPARENT);
-            self.painter.free_textures(&mut full.textures_delta);
-            self.painter.pixels()
-        }
-
-        fn pixels(&self) -> &[u8] {
-            self.painter.pixels()
-        }
-    }
-    use orbiters_core::locks::*;
-    use std::cell::RefCell;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-    use windows::core::w;
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-    use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetDeviceCaps, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject,
-        AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, LOGPIXELSX, MONITORINFO,
-        MONITOR_DEFAULTTOPRIMARY,
-    };
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, LoadCursorW, PeekMessageW, RegisterClassW, SetCursor, ShowWindow,
-        TranslateMessage, UpdateLayeredWindow, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONUP,
-        WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    };
-    const WM_MOUSELEAVE: u32 = 0x02A3;
-
-    #[derive(Default)]
-    struct InputState {
-        hover_px: Option<(i32, i32)>,
-        click_px: Option<(i32, i32)>,
-        tracking: bool,
-        over_clickable: bool,
-    }
-
-    thread_local! {
-        static INPUT: RefCell<InputState> = RefCell::new(InputState::default());
-    }
-
-    fn loword(l: isize) -> i32 {
-        (l & 0xFFFF) as i16 as i32
-    }
-
-    fn hiword(l: isize) -> i32 {
-        ((l >> 16) & 0xFFFF) as i16 as i32
-    }
-
-    unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        match msg {
-            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-            WM_MOUSEMOVE => {
-                let x = loword(lparam.0);
-                let y = hiword(lparam.0);
-                INPUT.with(|cell| {
-                    let mut st = cell.borrow_mut();
-                    st.hover_px = Some((x, y));
-                    if !st.tracking {
-                        st.tracking = true;
-                        let mut tme = TRACKMOUSEEVENT {
-                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                            dwFlags: TME_LEAVE,
-                            hwndTrack: hwnd,
-                            dwHoverTime: 0,
-                        };
-                        let _ = TrackMouseEvent(&mut tme);
-                    }
-                });
-                LRESULT(0)
-            }
-            WM_MOUSELEAVE => {
-                INPUT.with(|cell| {
-                    let mut st = cell.borrow_mut();
-                    st.hover_px = None;
-                    st.tracking = false;
-                });
-                LRESULT(0)
-            }
-            WM_LBUTTONUP => {
-                let x = loword(lparam.0);
-                let y = hiword(lparam.0);
-                INPUT.with(|cell| {
-                    cell.borrow_mut().click_px = Some((x, y));
-                });
-                LRESULT(0)
-            }
-            WM_SETCURSOR => {
-                let hand = INPUT.with(|cell| cell.borrow().over_clickable);
-                let cursor = if hand { IDC_HAND } else { IDC_ARROW };
-                if let Ok(h) = LoadCursorW(None, cursor) {
-                    SetCursor(Some(h));
-                }
-                LRESULT(1)
-            }
-            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-        }
-    }
-
-    fn register_class() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| unsafe {
-            let hinst = GetModuleHandleW(None).unwrap_or_default();
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(wnd_proc),
-                hInstance: hinst.into(),
-                lpszClassName: w!("OrbitersDesktopNotify"), // i18n: not shown (Win32 class)
-                ..Default::default()
-            };
-            let _ = RegisterClassW(&wc);
-        });
-    }
-
-    fn primary_work_area_and_scale() -> (RECT, f32) {
-        unsafe {
-            let mut info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-            let work = if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                info.rcWork
-            } else {
-                RECT { left: 0, top: 0, right: 1920, bottom: 1040 }
-            };
-            let dc = GetDC(None);
-            let dpi = GetDeviceCaps(Some(dc), LOGPIXELSX);
-            ReleaseDC(None, dc);
-            let scale = if dpi > 0 { (dpi as f32 / 96.0).clamp(1.0, 2.5) } else { 1.0 };
-            (work, scale)
-        }
-    }
-
-    struct Popup {
-        hwnd: HWND,
-        dc: HDC,
-        bitmap: HBITMAP,
-        bits: *mut u8,
-        w: u32,
-        h: u32,
-        at: POINT,
-    }
-
-    impl Popup {
-        fn open(w: u32, h: u32, at: POINT) -> anyhow::Result<Self> {
-            register_class();
-            unsafe {
-                let hinst = GetModuleHandleW(None).unwrap_or_default();
-                let hwnd = CreateWindowExW(
-                    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                    w!("OrbitersDesktopNotify"),
-                    w!("Orbiters notification"), // i18n: not shown
-                    WS_POPUP,
-                    at.x,
-                    at.y,
-                    w as i32,
-                    h as i32,
-                    None,
-                    None,
-                    Some(hinst.into()),
-                    None,
-                )?;
-                let screen = GetDC(None);
-                let dc = CreateCompatibleDC(Some(screen));
-                ReleaseDC(None, screen);
-                let header = BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w as i32,
-                    biHeight: -(h as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                };
-                let bmi = BITMAPINFO { bmiHeader: header, ..Default::default() };
-                let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-                let bitmap = match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        let _ = DeleteDC(dc);
-                        let _ = DestroyWindow(hwnd);
-                        return Err(e.into());
-                    }
-                };
-                SelectObject(dc, bitmap.into());
-                Ok(Self { hwnd, dc, bitmap, bits: bits.cast(), w, h, at })
-            }
-        }
-
-        fn show(&mut self, rgba: &[u8]) {
-            let n = (self.w * self.h) as usize;
-            if rgba.len() < n * 4 {
-                return;
-            }
-            let out = unsafe { std::slice::from_raw_parts_mut(self.bits, n * 4) };
-            for (o, i) in out.as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
-                o[0] = i[2];
-                o[1] = i[1];
-                o[2] = i[0];
-                o[3] = i[3];
-            }
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            let size = SIZE { cx: self.w as i32, cy: self.h as i32 };
-            let origin = POINT { x: 0, y: 0 };
-            unsafe {
-                let screen = GetDC(None);
-                let _ = UpdateLayeredWindow(
-                    self.hwnd,
-                    Some(screen),
-                    Some(&self.at),
-                    Some(&size),
-                    Some(self.dc),
-                    Some(&origin),
-                    COLORREF(0),
-                    Some(&blend),
-                    ULW_ALPHA,
-                );
-                ReleaseDC(None, screen);
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            }
-        }
-
-        fn pump(&self) {
-            let mut msg = MSG::default();
-            unsafe {
-                while PeekMessageW(&mut msg, Some(self.hwnd), 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            }
-        }
-
-        fn close(self) {
-            unsafe {
-                let _ = DeleteDC(self.dc);
-                let _ = DeleteObject(self.bitmap.into());
-                let _ = DestroyWindow(self.hwnd);
-            }
-        }
-    }
-
-    pub fn run(open_route: Arc<dyn Fn(String) + Send + Sync>) {
-        let mut stack = Stack::default();
-        let mut popup: Option<Popup> = None;
-        let mut canvas: Option<(u32, u32, NotifyCanvas)> = None;
-        let started = Instant::now();
-        let mut last_tick = Instant::now();
-
-        loop {
-            // Drain incoming notifications; sleep completely idle when nothing is visible.
-            {
-                let b = bus();
-                let mut q = b.queue.locked();
-                while q.is_empty() && stack.is_empty() {
-                    if let Some(p) = popup.take() {
-                        p.close();
-                    }
-                    canvas = None;
-                    INPUT.with(|c| *c.borrow_mut() = InputState::default());
-                    q = b.wake.wait_locked(q);
-                    last_tick = Instant::now();
-                }
-                for notice in q.drain(..) {
-                    stack.push(notice);
-                }
-            }
-
-            if let Some(p) = popup.as_ref() {
-                p.pump();
-            }
-
-            let (work, scale) = primary_work_area_and_scale();
-            let (hover_px, click_px) = INPUT.with(|cell| {
-                let mut st = cell.borrow_mut();
-                (st.hover_px, st.click_px.take())
-            });
-
-            let hovered = hover_px.and_then(|(x, y)| stack.hit_test(pos2(x as f32 / scale, y as f32 / scale)));
-            INPUT.with(|cell| cell.borrow_mut().over_clickable = hovered.is_some());
-
-            if let Some((cx, cy)) = click_px {
-                if let Some((id, part)) = stack.hit_test(pos2(cx as f32 / scale, cy as f32 / scale)) {
-                    match part {
-                        Part::Close => {
-                            stack.dismiss(id);
-                        }
-                        Part::Body => {
-                            if let Some(route) = stack.activate(id) {
-                                open_route(route);
-                            }
-                        }
-                    }
-                }
-            }
-
-            let now = Instant::now();
-            let dt_ms = now.saturating_duration_since(last_tick).as_millis().min(200) as u64;
-            last_tick = now;
-            let hovered_id = hovered.map(|(id, _)| id);
-            stack.tick(dt_ms, hovered_id);
-
-            if stack.is_empty() {
-                if let Some(p) = popup.take() {
-                    p.close();
-                }
-                INPUT.with(|c| *c.borrow_mut() = InputState::default());
-                continue;
-            }
-
-            let logical = stack.canvas_size();
-            let px_w = ((CARD_W * scale).ceil() as u32).max(1);
-            let px_h = ((logical.y * scale).ceil() as u32).max(1);
-            let margin = (MARGIN as f32 * scale).round() as i32;
-            let at = POINT {
-                x: work.right - px_w as i32 - margin,
-                y: work.bottom - px_h as i32 - margin,
-            };
-
-            let need_recreate = popup.as_ref().is_none_or(|p| p.w != px_w || p.h != px_h || p.at.x != at.x || p.at.y != at.y);
-            if need_recreate {
-                if let Some(old) = popup.take() {
-                    old.close();
-                }
-                match Popup::open(px_w, px_h, at) {
-                    Ok(p) => popup = Some(p),
-                    Err(e) => {
-                        log_warn!("desktop notify popup: {e}", e = e); // i18n: not shown (log)
-                        std::thread::sleep(Duration::from_millis(250));
-                        continue;
-                    }
-                }
-            }
-
-            let need_canvas = canvas.as_ref().is_none_or(|(cw, ch, _)| *cw != px_w || *ch != px_h);
-            if need_canvas {
-                canvas = Some((px_w, px_h, NotifyCanvas::new(px_w, px_h)));
-            }
-            if let (Some((_, _, c)), Some(p)) = (canvas.as_mut(), popup.as_mut()) {
-                c.paint(started.elapsed().as_secs_f64(), |painter| {
-                    paint_stack(painter, scale, &stack, hovered);
-                });
-                p.show(c.pixels());
-            }
-
-            std::thread::sleep(Duration::from_millis(24));
-        }
-    }
+/// Whether it was, once.
+pub fn was_pressed(number: u64) -> bool {
+    let mut all = PRESSED.locked();
+    let at = all.iter().position(|n| *n == number);
+    at.map(|at| all.remove(at)).is_some()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A Mac (batch 1221 UI pass): what came from someone else reaches its Notification Center with the card's words and page;
-    /// a friend alert (already the system's own there) and the person's own sends do not, so nothing shows twice.
-    #[test]
-    fn a_mac_gives_notification_center_what_came_from_others_once() {
-        let shown = |kind: NotifyKind| mac_says(&DesktopNotice::new(Cue::Other, kind, "Kite", "Invited you to Starlight Rooftop", social_user_route("usr_kite"))).map(|(t, b)| (t.to_string(), b.to_string()));
-        for kind in [NotifyKind::Message, NotifyKind::Boop, NotifyKind::Invite, NotifyKind::InviteRequest, NotifyKind::GroupPhoto, NotifyKind::WantToPlay] {
-            assert_eq!(shown(kind), Some(("Kite".to_string(), "Invited you to Starlight Rooftop".to_string())), "{kind:?}");
-        }
-        for kind in [NotifyKind::FriendAlert, NotifyKind::SentInvite, NotifyKind::SentRequest] {
-            assert_eq!(shown(kind), None, "{kind:?}");
-        }
-    }
-
-    #[test]
-    fn stack_deduplicates_pauses_on_hover_and_expires_cleanly() {
-        let mut stack = Stack::default();
-        let m1 = DesktopNotice::new(Cue::Message, NotifyKind::Message, "Kite", "Hey there!", social_user_route("usr_kite"));
-        let id1 = m1.id;
-        stack.push(m1);
-        assert_eq!(stack.len(), 1);
-
-        // Duplicate (same route + cue) replaces in-place instead of spamming overlapping cards.
-        let m2 = DesktopNotice::new(Cue::Message, NotifyKind::Message, "Kite", "Want to hop in?", social_user_route("usr_kite"));
-        let id2 = m2.id;
-        stack.push(m2);
-        assert_eq!(stack.len(), 1);
-        assert_eq!(stack.cards()[0].notice.id, id2);
-        assert_ne!(id1, id2);
-        assert_eq!(stack.cards()[0].notice.subtitle, "Want to hop in?");
-
-        // Hovering pauses the auto-dismiss timer even past full duration.
-        for _ in 0..20 {
-            stack.tick(500, Some(id2));
-        }
-        assert_eq!(stack.len(), 1, "hovered card must stay open");
-
-        // Unhovering lets the card expire cleanly.
-        for _ in 0..20 {
-            stack.tick(500, None);
-        }
-        assert!(stack.is_empty(), "unhovered card must expire cleanly");
-    }
-
-    #[test]
-    fn stack_caps_at_max_cards_and_hit_tests_body_vs_close() {
-        let mut stack = Stack::default();
-        for i in 0..5 {
-            stack.push(DesktopNotice::new(
-                Cue::Other,
-                NotifyKind::Invite,
-                format!("Friend {i}"),
-                "Invited you",
-                social_user_route(&format!("usr_{i}")),
-            ));
-        }
-        assert_eq!(stack.len(), MAX_CARDS);
-        let first_id = stack.cards()[0].notice.id;
-        let first_r = stack.card_rect(0);
-        assert_eq!(stack.hit_test(first_r.center()), Some((first_id, Part::Body)));
-        assert_eq!(stack.hit_test(pos2(first_r.right() - 10.0, first_r.center().y)), Some((first_id, Part::Close)));
-
-        // Dismiss removes without returning a route.
-        assert!(stack.dismiss(first_id));
-        assert_eq!(stack.len(), MAX_CARDS - 1);
-
-        // Activating body removes the card and returns its exact route.
-        let next_id = stack.cards()[0].notice.id;
-        let route = stack.activate(next_id).expect("route");
-        assert!(route.starts_with("social-user:usr_"));
-        assert_eq!(stack.len(), MAX_CARDS - 2);
-    }
-}
+#[path = "desktop_notify_tests.rs"]
+mod tests;

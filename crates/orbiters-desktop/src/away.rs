@@ -58,7 +58,7 @@ fn mains() -> bool {
 
 /// A program fills the screen: a game, a film, a presentation (what Windows itself holds notifications back for).
 #[cfg(windows)]
-fn full_screen() -> bool {
+pub fn full_screen() -> bool {
     use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
     // SAFETY: takes nothing, returns a number.
     matches!(unsafe { SHQueryUserNotificationState() }, Ok(QUNS_BUSY | QUNS_PRESENTATION_MODE | QUNS_RUNNING_D3D_FULL_SCREEN))
@@ -176,7 +176,7 @@ fn mains() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn full_screen() -> bool {
+pub fn full_screen() -> bool {
     false
 }
 
@@ -191,7 +191,7 @@ fn mains() -> bool {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn full_screen() -> bool {
+pub fn full_screen() -> bool {
     false
 }
 

@@ -3,7 +3,7 @@
 //! from Home's launcher and the chat bar, which re-export them.
 
 use egui::{vec2, Color32, Painter, Pos2, Rect};
-use orbiters_core::launcher::{InstanceAccess, Status};
+use orbiters_core::launcher::{InstanceAccess, Rank, Status};
 use orbiters_i18n::tr_ctx;
 use orbiters_ui::theme;
 
@@ -36,6 +36,18 @@ pub fn status_name(status: Status) -> &'static str {
         Status::Busy => tr_ctx("vrchat status", "Busy"),
         Status::Offline => tr_ctx("vrchat status", "Offline"),
     }
+}
+
+/// A trust rank's colour on the name, softened to sit with the rest.
+pub fn rank_color(rank: Rank) -> Color32 {
+    let c = match rank {
+        Rank::Visitor => theme::fg_2(),
+        Rank::NewUser => Color32::from_rgb(0x5a, 0x9b, 0xff),
+        Rank::User => Color32::from_rgb(0x4c, 0xd9, 0x7b),
+        Rank::KnownUser => Color32::from_rgb(0xff, 0x96, 0x5c),
+        Rank::TrustedUser => Color32::from_rgb(0xb3, 0x86, 0xff),
+    };
+    theme::mix(theme::fg(), c, 0.8)
 }
 
 /// An instance's kind, as VRChat names them.

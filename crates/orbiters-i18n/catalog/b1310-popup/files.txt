@@ -1,0 +1,3 @@
+# The desktop's news cards (batch 1310): their short words of what happened, and what their one press does. `desktop_notify.rs` is
+# covered by b1222-desktop-ux-trim already.
+crates/orbiters-desktop/src/controller/notify_press.rs

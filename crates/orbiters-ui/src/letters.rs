@@ -127,7 +127,8 @@ mod tests {
         }
     }
 
-    /// Its letters stand out from a bright world, as they stand and until they are half gone: the dark behind them outlasts them. (No graphics card, no test.)
+    /// Its letters stand out from a bright world for the dark behind them, and that is there with them alone: no bars before they come and once they are
+    /// gone. (No graphics card, no test.)
     #[test]
     fn the_message_stands_out_from_a_bright_world() {
         use egui_wgpu::wgpu;
@@ -148,7 +149,9 @@ mod tests {
             let (u, v) = (at(x, 92.0, wide), at(y, 52.0, high));
             if u < 0 || v < 0 || u >= wide as i32 || v >= high as i32 { -1.0 } else { f32::from(words.picture[(v as usize * wide as usize + u as usize) * 4 + text]) / 127.5 - 1.0 }
         };
-        for (calm, text, t) in [(false, 0, 5.7), (false, 1, 12.5), (true, 0, 2.6), (true, 0, 4.4), (true, 1, 5.15), (true, 1, 10.5), (true, 1, 15.8)] {
+        let read = [(false, Some(0), 5.7), (false, Some(1), 8.3), (false, Some(1), 16.8), (true, Some(0), 2.6), (true, Some(1), 10.5)];
+        let bare = [(false, None, 3.6), (false, None, 17.6), (true, None, 0.4), (true, None, 4.7), (true, None, 16.1)];
+        for (calm, text, t) in read.into_iter().chain(bare) {
             let show = engine.make(shown::thanks(calm).unwrap()).unwrap();
             let eye = [0.0, 1.6, 0.0];
             let mut enc = d.create_command_encoder(&Default::default());
@@ -160,6 +163,12 @@ mod tests {
             copy.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
             d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             let data = copy.slice(..).get_mapped_range().unwrap();
+            let Some(text) = text else {
+                // What hides the world shines there as much, or it is a shadow of nothing.
+                let dark = (0..SIDE * SIDE).map(|k| &data[(k / SIDE * row + k % SIDE * 4) as usize..][..4]).map(|p| i32::from(p[3]) - i32::from(p[0].max(p[1]).max(p[2]))).max();
+                assert!(dark < Some(26), "calm {calm}, {t} s: {dark:?} of 255 darker without a letter");
+                continue;
+            };
             let (mut letters, mut beside) = (Vec::new(), Vec::new());
             for (x, y) in (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y))) {
                 let from = from_edge(x, y, text);

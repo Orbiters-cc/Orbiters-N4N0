@@ -62,6 +62,20 @@ fn again_size() -> f32 { return head_of(LINES, 2u).y; }
 /// A row as it is wrapped: y of its middle, its left and its right edge (centimetres), and which of the three lines it belongs to.
 fn row_at(r: u32) -> vec4f { return TEXT[8u + 2u * N * 5u + 256u + 240u + min(r, u32(head_of(LINES, 0u).y) - 1u)]; }
 fn rows() -> u32 { return u32(head_of(LINES, 0u).y); }
+/// Where a place of the plane is among the lines: how far one has read there (0 to 1), and which of the three lines it is; softly from row to row.
+fn among_lines(p: vec2f) -> vec2f {
+  var sum = vec3f(0.0); var before = 0.0;
+  for (var r = 0u; r < rows(); r++) {
+    let row = row_at(r);
+    let long = row.z - row.y;
+    let d = p.y - row.x;
+    sum += vec3f(before + clamp(p.x - row.y, 0.0, long), row.w, 1.0) * exp(-0.8 * d * d);
+    before += long;
+  }
+  return sum.xy / max(sum.z, 1e-9) / vec2f(max(before, 1.0), 1.0);
+}
+/// How far from a text's left edge to its right one, 0 to 1.
+fn across(text: u32, x: f32) -> f32 { let e = edges(text); return sat((x - e.x) / max(e.z - e.x, 1.0)); }
 fn letters_of(text: u32) -> u32 { return u32(head_of(text, 0u).x); }
 /// The middle of the "<3" (1) or of the ":D" (2), centimetres.
 fn mark_at(mark: u32) -> vec2f { let m = TEXT[7u]; return select(m.xy, m.zw, mark == 2u); }

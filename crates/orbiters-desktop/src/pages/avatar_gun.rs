@@ -12,7 +12,7 @@ use egui::{pos2, vec2, Align2, Context, Id, Order, Rect, Sense, TextureId, Ui, U
 use orbiters_core::settings::AvatarGunAllow;
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::anim::Spring;
-use orbiters_ui::morph;
+use orbiters_ui::shared;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, SegOption, Size, Variant};
 use orbiters_ui::icons;
@@ -184,37 +184,28 @@ pub fn detail(ctx: &Context, cx: &mut Cx, state: &mut State) {
     let (origin, closing, serial) = (d.origin, d.closing, d.serial);
     state.store.follow(Some(cx.ctl), cx.snap);
     let id = Id::unique(("avatar-gun-picker", serial));
-    let travel = morph::travel(ctx, id.with("morph"), !closing, Spring::MORPH);
-    let t = travel.t;
-    if travel.done {
-        state.detail = None;
-        return;
-    }
-    if travel.landed {
-        morph::land(ctx, origin, travel.landing);
-    }
     let window = ctx.content_rect();
     let page = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
     let target = Rect::from_center_size(page.center(), vec2((page.width() - 64.0).min(1040.0), (page.height() - 48.0).min(760.0)));
-    let lerp = |a: f32, b: f32| a + (b - a) * t;
-    let rect = Rect::from_min_max(pos2(lerp(origin.left(), target.left()), lerp(origin.top(), target.top())), pos2(lerp(origin.right(), target.right()), lerp(origin.bottom(), target.bottom())));
-    let content = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
+    // It is the button that was pressed, whose words become its heading, and that button again as it closes.
+    let frame = shared::window(ctx, id.with("window"), origin, None, target, 24.0, !closing);
+    let rect = frame.rect;
     let mut close = false;
-    let k = t.clamp(0.0, 1.0);
     orbiters_ui::front::area(ctx, id, Order::Foreground, !closing).fixed_pos(page.min).interactable(!closing).show(ctx, |ui| {
         let (_, backdrop) = ui.allocate_exact_size(page.size(), Sense::click());
         if backdrop.clicked() && !rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) {
             close = true;
         }
-        let dimmed = morph::smoothstep(0.1, 0.6, k);
-        let behind = orbiters_ui::glass::page(&ui.painter().with_clip_rect(window), id.with("glass"), window, theme::alpha(theme::ink_950(), 0.7 * dimmed), dimmed);
-        ui.multiply_opacity(morph::shape_alpha_by(t, 0.2));
-        let _words = theme::wear(&behind.window(ui.painter(), rect, lerp(10.0, 24.0)).tokens());
-        if content <= 0.0 {
-            return;
-        }
-        let mut cu = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(28.0, 22.0))).id_salt(("avatar-gun-body", serial)));
-        cu.multiply_opacity(content);
+        let over = ui.painter().with_clip_rect(window);
+        let behind = orbiters_ui::glass::page(&over, id.with("glass"), window, theme::alpha(theme::ink_950(), 0.7 * frame.dim), frame.dim);
+        let pane = frame.paint(&over, behind, theme::surface_strong(), None);
+        let _words = theme::wear(&pane.tokens());
+        // Laid out where it lands, moved with its middle.
+        let mut cu = ui.new_child(UiBuilder::new().max_rect(target.translate(frame.shift).shrink2(vec2(28.0, 22.0))).id_salt(("avatar-gun-body", serial)));
+        cu.set_clip_rect(rect.intersect(ui.clip_rect()));
+        cu.multiply_opacity(frame.content);
+        let (flight, layer) = (frame.flight(), cu.layer_id());
+        flight.begin(ctx, layer);
         let inner = cu.max_rect();
         // Its head: the avatar loaded (ringed), what the gun can do, and its close.
         let close_r = Rect::from_min_size(pos2(inner.right() - 36.0, inner.top()), vec2(36.0, 36.0));
@@ -233,7 +224,7 @@ pub fn detail(ctx: &Context, cx: &mut Cx, state: &mut State) {
         }
         let x = head_pic.right() + 16.0;
         let title = shown.as_ref().map_or_else(|| tr(TITLE).to_string(), |(_, name, _)| tr!("Loaded: {name}", name = name));
-        widgets::text_truncated(cu.painter(), pos2(x, head_pic.center().y - 12.0), Align2::LEFT_CENTER, &Txt::new(title, 22.0).weight(weight::SEMIBOLD).tracking(-0.01), close_r.left() - 16.0 - x);
+        flight.text(shared::TITLE, cu.painter(), pos2(x, head_pic.center().y - 12.0), Align2::LEFT_CENTER, &Txt::new(title, 22.0).weight(weight::SEMIBOLD).tracking(-0.01), close_r.left() - 16.0 - x);
         let (line, colour) = status(cx);
         widgets::text_truncated(cu.painter(), pos2(x, head_pic.center().y + 14.0), Align2::LEFT_CENTER, &Txt::new(line, 13.0).color(colour), close_r.left() - 16.0 - x);
         let list = Rect::from_min_max(pos2(inner.left(), head_pic.bottom() + 20.0), inner.max);
@@ -246,7 +237,14 @@ pub fn detail(ctx: &Context, cx: &mut Cx, state: &mut State) {
             cx.ctl.save_changes(&snap.settings, &changed);
             state.picked = Some((pick.id, anim_time(ctx)));
         }
+        shared::Flight::end(ctx, layer);
+        frame.finish(&over);
     });
+    if frame.closed {
+        // (Drawn once more on its button, which draws itself from the next frame on.)
+        state.detail = None;
+        return;
+    }
     // Said back by the settings (or long ago): the settings ring it.
     if state.picked.as_ref().is_some_and(|(id, at)| anim_time(ctx) - at > 5.0 || cx.snap.settings.avatar_gun.loaded.as_ref().is_some_and(|l| l.id == *id)) {
         state.picked = None;

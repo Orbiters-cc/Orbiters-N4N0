@@ -461,6 +461,7 @@ impl Wearer {
             yaw: if self.begun { self.stand.says } else { solve::facing(head.turn) },
             elbows: [0, 1].map(|k| self.joints.at[body::arm(k) + 2]),
             shoulders: [0, 1].map(|k| self.joints.at[body::arm(k) + 1]),
+            hands: wrists,
             speed: self.stand.fast(),
         };
         if self.worn.calibrating() {

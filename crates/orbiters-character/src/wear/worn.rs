@@ -29,6 +29,21 @@ const ASKS: f32 = 0.2;
 const FOLLOWS: (f32, f32) = (0.01, 0.0175);
 /// SteamVR has the trackers where the driver puts them so long after it was said at the latest, seconds, and then they are elsewhere at once.
 const PUT: f32 = 0.06;
+/// One that came later is taken for a part nobody has after so long where that is, seconds: the first if it has moved there, the second if it has stood
+/// still all along; and for no more than this cost, the second again for one that has not moved.
+const JOINS: (f32, f32) = (0.9, 1.8);
+const NEAR: (f32, f32) = (4.0, 2.2);
+/// Until they stand in a way that tells how it sits on them it is waited for so much longer, seconds.
+const STANDS: f32 = 0.6;
+/// The one that part was calibrated for has it again once it went about on them, metres, for so long, seconds.
+const ABOUT: f32 = 0.12;
+const RETURNS: f32 = 0.7;
+/// Nearer than this to a hand it is held, not worn, metres.
+const IN_HAND: f32 = 0.13;
+/// What has not moved for longer than this may have been put down there, seconds.
+const LATELY: f32 = 10.0;
+/// Where one that came later is, is told over so long, seconds: a step goes up and ahead and is down again.
+const A_STEP: f32 = 0.5;
 /// Farther than this from one frame to the next, metres and against the head, nobody moves: SteamVR has it somewhere else.
 const NOWHERE: f32 = 0.6;
 /// What is made of a tracker's place changes no faster than this unseen, metres and radians, and those a second: as fast as a space is eased.
@@ -44,6 +59,8 @@ pub struct Now<'a> {
     /// Elbows and upper arms, solved.
     pub elbows: [Vec3; 2],
     pub shoulders: [Vec3; 2],
+    /// Their wrists, by the controllers that are there.
+    pub hands: [Option<Vec3>; 2],
     pub speed: f32,
 }
 
@@ -74,6 +91,16 @@ struct One {
     put: f32,
     /// SteamVR has it somewhere else at once.
     hops: bool,
+    /// Where it was when it last turned up, how far from there it has been, and how fast it goes, metres a second.
+    came: Vec3,
+    /// The lowest it was since, in its own space: a foot that stands.
+    low: f32,
+    about: f32,
+    fast: f32,
+    /// For which part it may be taken, and for how long that has been so ([`Worn::join`]).
+    joins: (usize, f32),
+    /// It was taken for its part later than the others, and how well its person stood for that, 0 to 1.
+    joined: Option<f32>,
 }
 
 /// By what a tracker says where a part of the body is.
@@ -107,6 +134,8 @@ struct Then {
     own: Pose,
     /// The part it was on, once the person has calibrated: it is on that until they do again.
     role: Option<usize>,
+    /// Another has that part since: this one was not there any more.
+    rests: bool,
     /// Where it was in the room, and how often its space had leapt then: `own` says nothing in another space, nor on another day.
     room: Pose,
     leaps: u32,
@@ -117,6 +146,9 @@ struct Then {
 }
 
 impl Then {
+    fn part(&self) -> Option<usize> {
+        self.role.filter(|_| !self.rests)
+    }
     /// There it was on the person of that moment. A space that has it elsewhere is wrong now, and says nothing of how it sits on them: by one that was
     /// 1.2 m off the hips were that far behind their tracker, and over the head once its person leaned back (2026-12-30).
     fn on_them(&self, p: &Pose) -> bool {
@@ -210,6 +242,9 @@ pub struct Worn {
     by: [Option<Reading>; N],
     /// Each part from the hips, for one whose tracker is lost; the hips from the head.
     from_hips: [Pose; N],
+    /// For how long no tracker that is there has had each part, seconds; and how often one took a part back from another.
+    without: [f32; N],
+    returned: [f32; N],
 }
 
 impl Worn {
@@ -270,7 +305,7 @@ impl Worn {
     /// The person in the first play space.
     fn inside<'a>(&self, n: &Now<'a>) -> Now<'a> {
         let to = |p: Vec3| self.into.pose.at + self.into.pose.turn * p;
-        Now { body: n.body, head: self.into.pose.of(n.head), eyes: n.eyes, yaw: wrap(n.yaw + self.into.yaw), elbows: n.elbows.map(to), shoulders: n.shoulders.map(to), speed: n.speed }
+        Now { body: n.body, head: self.into.pose.of(n.head), eyes: n.eyes, yaw: wrap(n.yaw + self.into.yaw), elbows: n.elbows.map(to), shoulders: n.shoulders.map(to), hands: n.hands.map(|h| h.map(to)), speed: n.speed }
     }
 
     /// What the trackers have of the body, in the play space there is now.
@@ -309,6 +344,12 @@ impl Worn {
                     went: Vec3::ZERO,
                     put: 0.0,
                     hops: false,
+                    came: Vec3::ZERO,
+                    low: 0.0,
+                    about: 0.0,
+                    fast: 0.0,
+                    joins: (0, 0.0),
+                    joined: None,
                 });
                 self.all.len() - 1
             });
@@ -323,6 +364,14 @@ impl Worn {
                 }
                 (o.from_head, o.went) = (p.at - head, if o.lost > 0.0 { Vec3::ZERO } else if o.hops { o.went } else { went });
                 let p = self.into.pose.of(p);
+                if o.lost > BLINKS {
+                    (o.came, o.low, o.about, o.fast, o.judged) = (p.at, p.at.y, 0.0, 0.0, 0.0);
+                } else if o.lost == 0.0 && dt > 0.0 && !o.hops {
+                    o.fast += (p.at.distance(o.own.at) / dt - o.fast) * (1.0 - (-dt / 0.08).exp());
+                }
+                o.about = o.about.max(p.at.distance(o.came));
+                // (A little up again with time: once it lay on the ground.)
+                o.low = (o.low + 0.004 * dt).min(p.at.y);
                 (o.own, o.seen) = (Pose::new(p.at, p.turn.normalize()), true);
                 o.alive.see(p.at, n.head.at, dt);
             }
@@ -341,16 +390,18 @@ impl Worn {
         let still = n.speed < 0.08;
         self.remember();
         self.line_up(system, &someone, n, still, dt);
+        self.missing(dt);
         self.look += dt;
         if self.look > 0.1 {
             if self.calibrating {
                 self.by_place(&someone);
             } else {
                 self.who(&someone, self.look);
+                self.join(system, &someone, n, self.look);
             }
             self.look = 0.0;
         }
-        self.take(n, &someone, dt);
+        self.take(n, &someone);
         self.prove(system, &someone, dt);
         self.put(n, dt);
         self.holds(&someone, n, dt);
@@ -363,7 +414,7 @@ impl Worn {
     /// The part this tracker was calibrated for.
     fn calibrated(&self, key: u64) -> Option<usize> {
         let m = self.moment.as_ref().filter(|m| m.done)?;
-        m.own.iter().find(|o| o.0 == key)?.1.role
+        m.own.iter().find(|o| o.0 == key)?.1.part()
     }
 
     /// One of the calibrations of before, for the trackers that are there.
@@ -382,7 +433,7 @@ impl Worn {
         let pose = |p: (Vec3, Quat)| Pose::new(p.0, p.1);
         let then = |t: &KeptTracker| {
             let room = pose(t.at);
-            (t.key, Then { own: room, role: who::index(t.role), room, leaps: u32::MAX, view: pose(t.view), yaw: t.yaw, elbows: t.elbows })
+            (t.key, Then { own: room, role: who::index(t.role), rests: false, room, leaps: u32::MAX, view: pose(t.view), yaw: t.yaw, elbows: t.elbows })
         };
         let mut own: Vec<(u64, Then)> = best.trackers.iter().map(then).collect();
         for (system, yaw, shift) in &best.spaces {
@@ -402,7 +453,7 @@ impl Worn {
         let m = self.moment.as_ref().filter(|m| m.done)?;
         let two = |p: Pose| (p.at, p.turn);
         let trackers = m.own.iter().filter_map(|(key, t)| {
-            let role = who::ROLES[t.role?];
+            let role = who::ROLES[t.part()?];
             Some(KeptTracker { key: *key, role, at: two(self.was(*key, t)), view: two(t.view), yaw: t.yaw, elbows: t.elbows })
         });
         let spaces = self.lines.iter().filter(|l| l.sure()).map(|l| (l.system, l.space().yaw, l.space().shift));
@@ -432,7 +483,7 @@ impl Worn {
     fn right_way_round(&mut self) {
         let Some(m) = self.moment.as_ref().filter(|m| m.done) else { return };
         let side = |r: usize| {
-            let (key, t) = m.own.iter().find(|o| o.1.role == Some(r))?;
+            let (key, t) = m.own.iter().find(|o| o.1.part() == Some(r))?;
             let o = self.all.iter().find(|o| o.key == *key)?;
             self.lines.iter().find(|l| l.system == o.system && !l.same && l.leaps == t.leaps)?;
             let from = self.was(*key, t).at - t.view.at;
@@ -457,8 +508,8 @@ impl Worn {
         self.right_way_round();
         let Some(m) = self.moment.as_ref().filter(|m| m.done) else { return };
         for o in &mut self.all {
-            let mine = m.own.iter().find(|t| t.0 == o.key).and_then(|t| t.1.role);
-            if mine.is_some() || o.role.is_some_and(|r| m.own.iter().any(|t| t.1.role == Some(r))) {
+            let mine = m.own.iter().find(|t| t.0 == o.key).and_then(|t| t.1.part());
+            if mine.is_some() || o.role.is_some_and(|r| m.own.iter().any(|t| t.1.part() == Some(r))) {
                 o.role = mine;
             }
         }
@@ -544,7 +595,7 @@ impl Worn {
             (self.moment, self.elsewhere) = (None, 0.0);
             self.earlier.clear();
             self.why.clear();
-            self.all.iter_mut().for_each(|o| (o.role, o.judged) = (None, 0.0));
+            self.all.iter_mut().for_each(|o| (o.role, o.judged, o.joined) = (None, 0.0, None));
             self.ended += 1;
         }
     }
@@ -606,25 +657,17 @@ impl Worn {
 
     /// Who is who, over the last seconds rather than this moment.
     fn who(&mut self, s: &Someone, dt: f32) {
-        let done = self.done();
-        if done {
-            // Calibrated: each stays on its part, whatever it does since. Only one that was not there then may still be told, for what is left.
+        if self.done() {
+            // Calibrated: each stays on its part, whatever it does since. Who came later is told by [`Self::join`].
             self.pin();
-            if self.all.iter().all(|o| self.known_then(o.key)) {
-                return;
-            }
+            return;
         }
-        let left = |r: usize| !done || self.moment.as_ref().is_none_or(|m| m.own.iter().all(|o| o.1.role != Some(r)));
-        let left: [bool; N] = std::array::from_fn(left);
         // Whoever is not upright is told apart badly: what was known stays.
         let clear = smooth((s.up - 0.55) / 0.35);
         let mut at = vec![];
         for i in 0..self.all.len() {
             let Some((ready, hops)) = self.lines.iter().find(|l| l.system == self.all[i].system).map(|l| (l.ready(), l.hops)) else { continue };
             let space = self.space(self.all[i].system);
-            if done && self.known_then(self.all[i].key) {
-                continue;
-            }
             let o = &mut self.all[i];
             if !o.seen || !ready || o.said == Some(Role::Other) {
                 if o.said == Some(Role::Other) {
@@ -646,9 +689,6 @@ impl Worn {
                 *c += 30.0 * o.alive.lies(foot, known);
                 if !foot && !o.alive.moved && said.is_none() {
                     *c += 6.0;
-                }
-                if !left[r] {
-                    *c = 1e3;
                 }
             });
             if o.hopped != hops {
@@ -692,17 +732,16 @@ impl Worn {
         self.moment.as_ref().is_some_and(|m| m.own.iter().any(|o| o.0 == key))
     }
 
-    fn take(&mut self, n: &Now, s: &Someone, dt: f32) {
-        if self.calibrating || self.moment.as_ref().is_some_and(|m| m.done && self.all.iter().all(|o| o.role.is_none() || self.known_then(o.key))) {
+    fn take(&mut self, n: &Now, s: &Someone) {
+        // (Calibrated, one that came later is put beside the others by [`Self::join`].)
+        if self.calibrating || self.done() {
             return;
         }
         if self.all.iter().all(|o| o.role.is_none() || !o.seen) {
             return;
         }
         // Straight, level, still, head and hands of one mind about where ahead is, both feet down.
-        let look = (n.head.turn * Vec3::Z).y.abs();
-        let turned = wrap(facing(n.head.turn) - n.yaw).abs();
-        let mut good = smooth((s.up - 0.90) / 0.085) * (1.0 - 0.7 * smooth((look - 0.2) / 0.5)) * (1.0 - 0.6 * smooth((turned - 0.12) / 0.5)) * (1.0 - 0.8 * smooth(n.speed / 0.35));
+        let mut good = straight(n, s) * (1.0 - 0.8 * smooth(n.speed / 0.35));
         for k in 0..2 {
             if let Some(o) = self.on(FEET + k) {
                 let y = self.space(o.system).at(o.own.at).y;
@@ -714,30 +753,206 @@ impl Worn {
         let new = self.all.iter().any(|o| o.role.is_some() && o.seen && !self.known_then(o.key));
         // (One of somebody thought to be of another height is worth nothing.)
         let was = self.moment.as_ref().map_or(0.0, |m| if (m.eyes / n.eyes - 1.0).abs() > 0.012 { 0.0 } else { m.good });
-        if self.moment.is_none() || (good > was + 0.04 && !self.moment.as_ref().is_some_and(|m| m.done)) {
+        if self.moment.is_none() || good > was + 0.04 {
             let m = self.now(n, good, false);
             self.moment = Some(m);
         } else if new && good > 0.3 {
             // It is put beside the others as it sits on them now: the moment's own body is where they say it is.
-            let m = self.now(n, good, false);
-            let keep = self.moment.take();
-            self.moment = Some(match keep {
-                Some(k) if k.done => k.with(&m),
-                _ => m,
-            });
+            self.moment = Some(self.now(n, good, false));
+        } else if new {
+            // They walk: as each foot stands for a moment.
+            let late: Vec<(u64, Then)> = self
+                .all
+                .iter()
+                .filter(|o| o.seen && !self.known_then(o.key) && o.role.is_some_and(|r| self.tells(o, r, n, s) > 0.5))
+                .map(|o| (o.key, self.then(o, n, n.yaw)))
+                .collect();
+            self.moment.iter_mut().for_each(|m| m.own.extend(&late));
         }
-        let _ = dt;
     }
 
     fn now(&self, n: &Now, good: f32, done: bool) -> Moment {
-        let then = |o: &One| {
-            let line = self.lines.iter().find(|l| l.system == o.system);
-            let (room, leaps) = line.map_or((o.own, 0), |l| (l.now.pose().of(o.own), l.leaps));
-            Then { own: o.own, role: o.role, room, leaps, view: Pose::new(n.head.at + n.head.turn * n.body.view, n.head.turn), yaw: n.yaw, elbows: n.elbows }
-        };
-        // (Calibrated, those on no part are nobody's until the next time.)
-        let there = |o: &&One| if done { o.lost <= BLINKS } else { o.seen };
-        Moment { good, done, recalled: false, eyes: n.eyes, own: self.all.iter().filter(there).map(|o| (o.key, then(o))).collect() }
+        // (Of one on no part this moment says nothing: it may lie on a desk yet.)
+        let there = |o: &&One| o.role.is_some() && if done { o.lost <= BLINKS } else { o.seen };
+        Moment { good, done, recalled: false, eyes: n.eyes, own: self.all.iter().filter(there).map(|o| (o.key, self.then(o, n, n.yaw))).collect() }
+    }
+    /// How a tracker is on them now, who face that way.
+    fn then(&self, o: &One, n: &Now, yaw: f32) -> Then {
+        let line = self.lines.iter().find(|l| l.system == o.system);
+        let (room, leaps) = line.map_or((o.own, 0), |l| (l.now.pose().of(o.own), l.leaps));
+        Then { own: o.own, role: o.role, rests: false, room, leaps, view: Pose::new(n.head.at + n.head.turn * n.body.view, n.head.turn), yaw, elbows: n.elbows }
+    }
+
+    /// Whether the part a tracker has is without one all the same: that is gone, was taken off, or is not where the calibration of another day has it.
+    fn is_there(&self, o: &One) -> bool {
+        o.lost <= BLINKS && self.worn(o) && o.alive.lies(true, true) < 0.5
+    }
+    fn missing(&mut self, dt: f32) {
+        let there: [bool; N] = std::array::from_fn(|r| self.on(r).is_some_and(|o| self.is_there(o)));
+        for ((w, r), there) in self.without.iter_mut().zip(&mut self.returned).zip(there) {
+            *w = if there { 0.0 } else { *w + dt };
+            *r = (*r - dt / 30.0).max(0.0);
+        }
+    }
+
+    /// One that turned up later, or was put on them since, where they are calibrated: it has the part that no tracker has, if that is where it is and
+    /// it goes along with them. (The left foot's would not connect, its person put another on, and that was nobody's until they calibrated: the part
+    /// was the old one's for good. 2026-12-30.) Whose part it was has it again once it is worn again; who has a good one keeps it.
+    fn join(&mut self, home: u64, s: &Someone, n: &Now, dt: f32) {
+        if !self.done() {
+            return;
+        }
+        self.leaves();
+        // Where the person is, better than by their head alone.
+        let mut s = *s;
+        let hips = self.held[WAIST];
+        if hips.much >= 1.0 && self.on(WAIST).is_some_and(|o| o.seen && o.joined.is_none_or(|g| g > 0.6)) {
+            (s.middle, s.yaw) = (Vec2::new(hips.at.at.x, hips.at.at.z), facing(hips.at.turn));
+        }
+        let feet = [FEET, FEET + 1].map(|r| self.on(r).filter(|o| o.seen && self.is_there(o)).map(|o| self.space(o.system).at(o.own.at)));
+        let had = |r: usize| self.moment.iter().flat_map(|m| &m.own).any(|t| t.1.role == Some(r));
+        let (mut at, mut felt) = (vec![], vec![]);
+        for (i, o) in self.all.iter().enumerate() {
+            if self.calibrated(o.key).is_some() || !self.placed(o, home) {
+                continue;
+            }
+            let p = self.space(o.system).at(o.own.at);
+            let mut c = who::costs_now(p, &s, o.said, &o.alive);
+            let mut costs = o.costs;
+            let held = n.hands.iter().flatten().any(|h| h.distance(p) < IN_HAND);
+            for (r, c) in c.iter_mut().enumerate() {
+                let foot = r == FEET || r == FEET + 1;
+                if foot && let Some(other) = feet[FEET + 1 - r] {
+                    // No longer a step than legs go, and not on the same foot.
+                    let (far, k) = (Vec2::new(p.x - other.x, p.z - other.z).length(), s.eyes / 1.6);
+                    *c += who::NOBODY * (smooth((far - 0.75 * k) / (0.2 * k)) + smooth((0.09 - p.distance(other)) / 0.03));
+                }
+                // (A foot stands: it may be on one that has not gone anywhere yet. Anything else on somebody is never quite still.)
+                // (A camera or a keyboard, as SteamVR has it: only for what was one's before.)
+                let other = o.said == Some(Role::Other) && !had(r);
+                let now = if held || other { 30.0 } else { c.min(30.0) };
+                *c = if o.judged == 0.0 { now } else { o.costs[r] + (now - o.costs[r]) * (dt / A_STEP).min(1.0) };
+                costs[r] = *c;
+                if *c > if o.alive.moved && o.alive.still < LATELY { NEAR.0 } else if foot { NEAR.1 } else { 0.0 } {
+                    *c = f32::INFINITY;
+                }
+            }
+            at.push((i, c));
+            felt.push((i, costs));
+        }
+        for (i, costs) in felt {
+            let o = &mut self.all[i];
+            (o.costs, o.judged) = (costs, o.judged + dt);
+        }
+        self.comes_back(&at, dt);
+        at.retain(|a| self.calibrated(self.all[a.0].key).is_none());
+        for (_, c) in &mut at {
+            c.iter_mut().zip(self.without).filter(|(_, w)| *w <= BLINKS).for_each(|(c, _)| *c = f32::INFINITY);
+        }
+        let (new, _) = who::assign(&at.iter().map(|a| a.1).collect::<Vec<_>>());
+        for ((i, _), r) in at.iter().zip(&new) {
+            let joins = &mut self.all[*i].joins;
+            match r {
+                Some(r) if joins.0 == *r => joins.1 += dt,
+                Some(r) => *joins = (*r, dt),
+                None => joins.1 = (joins.1 - 2.0 * dt).max(0.0),
+            }
+        }
+        for (i, r) in at.iter().zip(new).filter_map(|((i, _), r)| Some((*i, r?))) {
+            let o = &self.all[i];
+            let long = if o.alive.moved { JOINS.0 } else { JOINS.1 };
+            let good = self.tells(o, r, n, &s);
+            if o.joins.1 >= long && (good > 0.5 || o.joins.1 >= long + STANDS) {
+                self.has(i, r, good, n, s.yaw);
+            }
+        }
+        // How it sits on them is told again as they stand better.
+        for i in 0..self.all.len() {
+            let o = &self.all[i];
+            let (Some(r), Some(was)) = (o.role, o.joined) else { continue };
+            let good = self.tells(o, r, n, &s);
+            if o.seen && was < 0.9 && good > was + 0.12 && self.placed(o, home) {
+                self.has(i, r, good, n, s.yaw);
+            }
+        }
+    }
+
+    /// It is there and where that is in the room is known.
+    fn placed(&self, o: &One, home: u64) -> bool {
+        let lined = o.id < 64 && self.lined & 1 << o.id != 0;
+        // (One alone is drawn to the person by its own place: [`Self::prove`].)
+        let alone = self.all.iter().filter(|x| x.seen && x.system == o.system).count() < 2;
+        o.seen && self.lines.iter().find(|l| l.system == o.system).is_some_and(|l| l.good() && (o.system == home || lined || !alone || l.proven()))
+    }
+
+    /// How well it tells now how it sits on this part, 0 to 1.
+    fn tells(&self, o: &One, r: usize, n: &Now, s: &Someone) -> f32 {
+        if r == FEET || r == FEET + 1 {
+            // A foot that stands is flat, whatever the rest of them does. (On an ankle it is higher than on toes: it is as low as it gets.)
+            let y = self.space(o.system).at(o.own.at).y;
+            return (1.0 - smooth((y - 0.24) / 0.10)) * (1.0 - smooth((o.own.at.y - o.low - 0.015) / 0.03)) * (1.0 - 0.9 * smooth((o.fast - 0.05) / 0.35)) * (1.0 - 0.3 * smooth(n.speed / 0.35)) * (0.4 + 0.6 * smooth((s.up - 0.5) / 0.3));
+        }
+        straight(n, s) * (1.0 - 0.4 * smooth(n.speed / 0.6))
+    }
+
+    /// This one has that part from now on.
+    fn has(&mut self, i: usize, r: usize, good: f32, n: &Now, yaw: f32) {
+        self.all.iter_mut().filter(|o| o.role == Some(r)).for_each(|o| o.role = None);
+        let o = &mut self.all[i];
+        (o.role, o.joined, o.fits, o.joins) = (Some(r), Some(good), PROVES, (r, 0.0));
+        let then = self.then(&self.all[i], n, yaw);
+        let key = self.all[i].key;
+        let Some(m) = &mut self.moment else { return };
+        m.own.retain(|t| t.0 != key);
+        m.own.iter_mut().filter(|t| t.1.role == Some(r)).for_each(|t| t.1.rests = true);
+        m.own.push((key, then));
+    }
+
+    /// One that was taken later and is left lying, or is gone, was not theirs, or is not any more.
+    fn leaves(&mut self) {
+        let gone: Vec<u64> = self.all.iter().filter(|o| o.joined.is_some() && o.role.is_some_and(|r| o.alive.lies(r == FEET || r == FEET + 1, true) > 0.5)).map(|o| o.key).collect();
+        for key in gone {
+            self.lets_go_of(key);
+        }
+    }
+    fn lets_go_of(&mut self, key: u64) {
+        let Some(o) = self.all.iter_mut().find(|o| o.key == key) else { return };
+        let Some(r) = o.role.take() else { return };
+        (o.joined, o.joins) = (None, (r, 0.0));
+        let Some(m) = &mut self.moment else { return };
+        m.own.retain(|t| t.0 != key);
+        // Whose part it was before, whether that is there or not.
+        if let Some(t) = m.own.iter_mut().rev().find(|t| t.1.role == Some(r)) {
+            t.1.rests = false;
+        }
+        self.pin();
+    }
+
+    /// Those whose part another has since: they have it again as it was, where they are worn again.
+    fn comes_back(&mut self, at: &[(usize, [f32; N])], dt: f32) {
+        for (i, c) in at {
+            let key = self.all[*i].key;
+            let Some(r) = self.moment.as_ref().and_then(|m| m.own.iter().find(|t| t.0 == key && t.1.rests)?.1.role) else { continue };
+            // (Beside a good one, only what goes about with them: it may be lying where they changed the two.)
+            let good = self.without[r] <= BLINKS;
+            let o = &mut self.all[*i];
+            let fits = c[r].is_finite() && (!good || o.about > ABOUT);
+            o.fits = if fits { o.fits + dt } else { 0.0 };
+            // (Two that take turns at going out are not to have their person's foot take turns.)
+            if o.fits < if good { RETURNS * (1.0 + 4.0 * self.returned[r]) } else { PROVES } {
+                continue;
+            }
+            self.returned[r] += 1.0;
+            let has = self.on(r).map(|o| o.key);
+            if let Some(m) = &mut self.moment {
+                m.own.retain(|t| Some(t.0) != has);
+                m.own.iter_mut().filter(|t| t.1.role == Some(r)).for_each(|t| t.1.rests = t.0 != key);
+            }
+            for o in self.all.iter_mut().filter(|o| Some(o.key) == has) {
+                (o.role, o.joined, o.joins) = (None, None, (r, 0.0));
+            }
+            self.all[*i].role = Some(r);
+        }
     }
 
     /// Where the bone of each part was at that moment, by how people stand.
@@ -770,7 +985,7 @@ impl Worn {
                 let hip = hips.at + up * b.off[l];
                 let ankle = self
                     .on(FEET + i)
-                    .and_then(|f| Some(foot(i, self.was(f.key, &all.own.iter().find(|o| o.0 == f.key)?.1).at).at))
+                    .and_then(|f| Some(foot(i, self.was(f.key, &all.own.iter().find(|o| o.0 == f.key && o.1.view == m.view)?.1).at).at))
                     .unwrap_or(hips.at + up * (b.stood(l + 2) - b.stood(HIPS)));
                 let (l1, l2) = (b.long(l + 1), b.long(l + 2));
                 let v = ankle - hip;
@@ -933,6 +1148,7 @@ impl Worn {
             self.moment = Some(self.now(n, 1.0, true));
             (self.calibrating, self.before, self.elsewhere) = (false, None, 0.0);
             self.finished += 1;
+            self.all.iter_mut().for_each(|o| o.joined = None);
             // This one is what holds from now on.
             self.earlier.clear();
         }
@@ -949,6 +1165,13 @@ impl Worn {
         self.calibrating = false;
         self.why.clear();
     }
+}
+
+/// How straight and level they stand, head and hands of one mind about where ahead is.
+fn straight(n: &Now, s: &Someone) -> f32 {
+    let look = (n.head.turn * Vec3::Z).y.abs();
+    let turned = wrap(facing(n.head.turn) - n.yaw).abs();
+    smooth((s.up - 0.90) / 0.085) * (1.0 - 0.7 * smooth((look - 0.2) / 0.5)) * (1.0 - 0.6 * smooth((turned - 0.12) / 0.5))
 }
 
 /// A calibration of before 2026-12-30 may have trackers that the driver had lined up drawn beside where SteamVR had them, by a space that was the
@@ -972,18 +1195,5 @@ fn unshift(own: &mut [(u64, Then)], of: impl Fn(u64) -> bool, by: Space, eyes: f
             t.room = back.of(t.room);
             t.own = t.room;
         }
-    }
-}
-
-impl Moment {
-    /// This one, with the trackers that only the other has.
-    fn with(mut self, o: &Moment) -> Self {
-        // (One on no part yet may still be told.)
-        for t in o.own.iter().filter(|t| t.1.role.is_some()) {
-            if self.own.iter().all(|x| x.0 != t.0) {
-                self.own.push(*t);
-            }
-        }
-        self
     }
 }

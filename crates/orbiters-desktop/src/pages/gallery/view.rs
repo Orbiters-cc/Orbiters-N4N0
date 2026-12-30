@@ -191,11 +191,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     let mut asset_clicked: Option<(String, Rect)> = None;
     // (By key: an entry held in the grid's frame costs the main thread's stack.)
     let mut menu_picked: Option<(String, Rect, Menu)> = None;
-    let modal = state.dialog.is_some()
-        || state.video_viewer.is_some()
-        || state.delete_confirm.is_some()
-        || state.instance.is_some()
-        || state.community.is_open();
+    let modal = state.in_front() || state.delete_confirm.is_some();
     state.select.begin(development);
     let mut background = None;
     let selecting = state.select.any();

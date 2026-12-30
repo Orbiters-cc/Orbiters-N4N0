@@ -770,6 +770,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing)
             .fixed_pos(area.min)
             .fade_in(false)
+            .interactable(!closing)
             .show(&ctx, |ui| {
                 ui.set_min_size(area.size());
                 let backdrop = ui.interact(area, wid.with("backdrop"), Sense::click());

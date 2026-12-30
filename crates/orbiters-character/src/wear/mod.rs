@@ -571,14 +571,14 @@ impl Wearer {
     pub fn kept(&self) -> Option<Kept> {
         self.worn.kept()
     }
-    /// Those of before, the likeliest first: the one that knows most of the trackers that are there is taken up as soon as one of them is, and holds
-    /// until the person calibrates again, or the trackers turn out to sit elsewhere.
     /// Where SteamVR's standing universe is now in the space the headset itself is tracked in (none: not known), which devices the driver has lined up
     /// with the headset (a bit each), and by what it has just put those elsewhere, in the standing universe. All as SteamVR gives places.
     pub fn room(&mut self, ground: Option<Pose>, lined: u64, by: Option<Pose>) {
         self.worn.room(ground.map(Pose::flipped), lined, by.map(Pose::flipped));
     }
 
+    /// Those of before, the likeliest first: the one that knows most of the trackers that are there is taken up as soon as one of them is, and holds
+    /// until the person calibrates again, or the trackers turn out to sit elsewhere.
     pub fn recall(&mut self, kept: Vec<Kept>) {
         self.worn.recall(kept);
     }

@@ -132,6 +132,35 @@ impl Quad {
     }
 }
 
+impl Quad {
+    /// Brought before `other` where that is before it, or cuts through it, for someone whose eyes are there: in the same direction and as large as they
+    /// see it, only nearer. None where it may stay, and where it would be too near to read: their head is all but in the other then, and it is only drawn
+    /// over it.
+    pub fn before(&self, other: &Quad, eyes: V3) -> Option<Quad> {
+        /// So much of the way to the other; nearer than this nobody reads; as good as before it already; and past the other's edge, metres.
+        const OF_THE_WAY: f32 = 0.85;
+        const NEAREST: f32 = 0.25;
+        const CLOSE: f32 = 1.08;
+        const EDGE: f32 = 0.05;
+        let point = |i: usize| apply(&self.transform, [(i % 5) as f32 / 4.0 * self.width - self.width / 2.0, (i / 5) as f32 / 2.0 * self.height - self.height / 2.0, 0.0]);
+        let least = (0..15)
+            .filter_map(|i| {
+                let to = sub(point(i), eyes);
+                Some(other.hit(eyes, unit(to)?, EDGE)?.distance / length(to))
+            })
+            .fold(f32::INFINITY, f32::min);
+        let k = least * OF_THE_WAY;
+        let at = sub(position(&self.transform), eyes);
+        if least > CLOSE || length(at) * k < NEAREST {
+            return None;
+        }
+        let mut transform = self.transform;
+        let to = add(eyes, scale(at, k));
+        (0..3).for_each(|r| transform.m[r][3] = to[r]);
+        Some(Quad { transform, width: self.width * k, height: self.height * k })
+    }
+}
+
 /// Upright before the eyes of `head`: `distance` ahead of them along where they look (level), `below` lower, facing
 /// them, upright as the play space is (N4N0's screen's home, its aim at the eyes with the scene's up).
 pub fn before_eyes(head: &Matrix34, distance: f32, below: f32) -> Matrix34 {
@@ -348,6 +377,45 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Before a mirror it says what it says in front of it, wherever that stands and however it is turned: as large as before for the eyes, and no corner
+    /// of it behind.
+    #[test]
+    fn what_is_to_be_read_is_before_the_mirror() {
+        let head = turned(0.3, 0.0, 0.0, [0.4, 1.7, 0.2]);
+        let eyes = position(&head);
+        let card = Quad { transform: before_eyes(&head, 0.57, 0.28), width: 0.37, height: 0.12 };
+        let ahead = scale(axis(&head, 2), -1.0);
+        let (mut moved, mut in_it) = (0, 0);
+        for far in [0.4, 0.5, 0.6, 0.8, 1.1, 2.0] {
+            for (yaw, pitch) in [(0.3, 0.0), (0.9, 0.0), (-0.4, 0.0), (0.3, 0.7), (0.3, -0.7), (1.3, 0.2)] {
+                let at = add(add(eyes, scale(ahead, far)), [0.0, -0.7, 0.0]);
+                let mirror = Quad { transform: turned(yaw, pitch, 0.0, at), width: 1.4, height: 1.7 };
+                let is = card.before(&mirror, eyes).unwrap_or(card);
+                moved += usize::from(is != card);
+                // Their head is all but in the glass: before it the card would be nearer than 25 cm, so it stays.
+                let nearest = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].iter().filter_map(|c| {
+                    let to = sub(apply(&card.transform, [c[0] * card.width, c[1] * card.height, 0.0]), eyes);
+                    Some(mirror.hit(eyes, unit(to)?, 0.05)?.distance / length(to))
+                });
+                if nearest.fold(f32::INFINITY, f32::min) * 0.85 * length(sub(position(&card.transform), eyes)) < 0.25 {
+                    assert_eq!(is, card, "{far} {yaw} {pitch}");
+                    in_it += 1;
+                    continue;
+                }
+                let seen = |q: &Quad| q.width / length(sub(position(&q.transform), eyes));
+                assert!((seen(&is) - seen(&card)).abs() < 1e-3 && is.before(&mirror, eyes).is_none(), "{far} {yaw} {pitch}: {is:?}");
+                for corner in [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] {
+                    let p = apply(&is.transform, [corner[0] * is.width, corner[1] * is.height, 0.0]);
+                    let to = sub(p, eyes);
+                    if let Some(hit) = mirror.hit(eyes, unit(to).unwrap(), 0.0) {
+                        assert!(hit.distance > length(to), "{far} {yaw} {pitch}: the mirror is before a corner of it");
+                    }
+                }
+            }
+        }
+        assert!((6..30).contains(&moved) && in_it <= 4, "{moved}, {in_it}");
+    }
 
     /// A turn of `yaw`, `pitch` and `roll` (radians, about +Y, +X, +Z in that order) at `p`.
     fn turned(yaw: f32, pitch: f32, roll: f32, p: V3) -> Matrix34 {

@@ -66,6 +66,11 @@ impl Room {
         let each: Vec<_> = looks.iter().zip(parts).map(|(l, p)| sized(p, l.sides, FINE, 32)).collect();
         let size = each.iter().fold([0; 2], |a: [u32; 2], (_, s)| [a[0].max(s[0]), a[1].max(s[1])]);
         let looks: Vec<Look> = looks.iter().zip(&each).map(|(l, (s, _))| l.within([s[0], s[0] + size[0] as f32 / FINE, s[2], s[2] + size[1] as f32 / FINE])).collect();
+        Some(self.picture(enc, &looks, size))
+    }
+
+    /// Of these, just so.
+    fn picture(&mut self, mut enc: wgpu::CommandEncoder, looks: &[Look], size: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
         let [w, h] = [size[0] * looks.len() as u32, size[1]];
         let texture = self.d.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -77,7 +82,7 @@ impl Room {
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        self.worn.draw(&self.d, &self.q, &mut enc, 0, &looks, size, &texture);
+        self.worn.draw(&self.d, &self.q, &mut enc, 0, looks, size, &texture);
         let row = (w * 4).next_multiple_of(256);
         let b = self.d.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * h), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         enc.copy_texture_to_buffer(
@@ -89,7 +94,7 @@ impl Room {
         b.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
         self.d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let all = b.slice(..).get_mapped_range().unwrap();
-        Some((all.chunks_exact(row as usize).flat_map(|r| r[..w as usize * 4].to_vec()).collect(), [w, h]))
+        (all.chunks_exact(row as usize).flat_map(|r| r[..w as usize * 4].to_vec()).collect(), [w, h])
     }
 }
 
@@ -178,6 +183,34 @@ fn the_tracked_points_are_in_the_room_and_in_the_mirror() {
 
         room.worn.mark(&room.d, &room.q, &[], ink, 0.0);
         assert!(!differ(&room.draw(&looks).unwrap(), &without), "{name}: nothing of them is left");
+    }
+}
+
+/// A mirror shows nothing beyond its edges, however much larger the picture is that it has: from ahead, from the side, and small as it is.
+#[test]
+fn the_mirror_ends_at_its_edges() {
+    let Some((d, q)) = card() else { return };
+    let mut room = Room::new(d, q, Build::HUMAN);
+    let size = Vec2::new(0.36, 0.45);
+    let glass = Pose::new(Vec3::new(room.eyes.x, room.eyes.y - 0.25, room.eyes.z + 0.9), Quat::IDENTITY);
+    for aside in [0.0, 0.8, -1.4] {
+        let look = Look::mirror(room.eyes + Vec3::X * aside, glass, size).unwrap();
+        // (The palettes and the light are what they were.)
+        room.draw(&[look.with_head(true)]);
+        let [l, r, b, t] = look.sides;
+        // Half as large again to every side.
+        let (w, h) = ((r - l) * 0.5, (t - b) * 0.5);
+        let px = [512, 768];
+        let (all, _) = room.picture(room.d.create_command_encoder(&Default::default()), &[look.within([l - w, r + w, b - h, t + h])], px);
+        let (mut inside, mut outside) = (0, 0);
+        for y in 0..px[1] {
+            for x in 0..px[0] {
+                let there = all[((y * px[0] + x) * 4 + 3) as usize] > 0;
+                let within = (px[0] / 4 - 1..=px[0] * 3 / 4).contains(&x) && (px[1] / 4 - 1..=px[1] * 3 / 4).contains(&y);
+                *(if within { &mut inside } else { &mut outside }) += usize::from(there);
+            }
+        }
+        assert!(outside == 0 && (aside != 0.0 || inside > 20_000), "{aside}: {inside} in it, {outside} beyond it");
     }
 }
 

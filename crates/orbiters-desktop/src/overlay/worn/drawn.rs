@@ -18,7 +18,7 @@ use orbiters_character::format::Character;
 use orbiters_character::glam::{Vec2, Vec3};
 use orbiters_character::light::Light;
 use orbiters_character::rig::Rig;
-use orbiters_character::stage::worn::{Look, Stance, Worn};
+use orbiters_character::stage::worn::{Look, Programs, Stance, Worn};
 use orbiters_character::stage::{Pipes, Stage};
 use orbiters_character::wear::{Calibration, HandInput, How, Input, Kept, Known, Point, Pose, Seen, Wearer};
 use orbiters_core::app_log::{fault, fault_of};
@@ -181,6 +181,56 @@ impl Drawn {
 
     pub fn ended(&self) -> bool {
         self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+}
+
+/// The card's part of it that is the same for every avatar, made while SteamVR's overlays are: most of what one waited for as it was put on.
+struct Ahead {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    programs: Arc<Programs>,
+}
+/// For which card, and since when it is there for nobody.
+type Coming = (Option<u64>, Instant, std::thread::JoinHandle<anyhow::Result<Ahead>>);
+static AHEAD: Mutex<Option<Coming>> = Mutex::new(None);
+/// Nobody has put an avatar on by then: it is let go of.
+const FOR_NOBODY: Duration = Duration::from_secs(60);
+
+fn made(luid: Option<u64>) -> anyhow::Result<Ahead> {
+    let (adapter, device, queue) = render::device(luid)?;
+    let programs = Arc::new(Programs::new(Arc::new(Pipes::new(&device))));
+    Ok(Ahead { adapter, device, queue, programs })
+}
+
+/// An avatar is about to be put on.
+pub fn ahead(luid: Option<u64>) {
+    let mut ahead = AHEAD.locked();
+    if ahead.is_none() {
+        let thread = std::thread::Builder::new().name("worn-ahead".into()).spawn(move || {
+            let it = made(luid)?;
+            it.programs.ready(&it.device);
+            Ok(it)
+        });
+        *ahead = thread.ok().map(|t| (luid, Instant::now(), t));
+    }
+}
+
+/// What was made ahead goes again, where no avatar came for it.
+pub fn for_nobody(now: Instant) {
+    let mut ahead = AHEAD.locked();
+    if ahead.as_ref().is_some_and(|(_, since, t)| t.is_finished() && now.saturating_duration_since(*since) > FOR_NOBODY) {
+        let _ = ahead.take().map(|(.., t)| t.join());
+    }
+}
+
+/// It, once it is there; or made now.
+fn taken(luid: Option<u64>) -> anyhow::Result<(Ahead, bool)> {
+    let ahead = AHEAD.locked().take();
+    match ahead.filter(|(of, ..)| *of == luid).and_then(|(.., t)| t.join().ok()) {
+        Some(Ok(it)) => Ok((it, true)),
+        // (Why not is said by the one made now, if that is refused as well.)
+        _ => made(luid).map(|it| (it, false)),
     }
 }
 
@@ -673,23 +723,21 @@ impl Running {
             return Ok(None);
         }
         let read = began.elapsed();
-        let (adapter, device, queue) = render::device(luid)?;
+        let (Ahead { adapter, device, queue, programs }, early) = taken(luid)?;
         let bare = held(&adapter);
-        let opened = began.elapsed();
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
-        let pipes = Arc::new(Pipes::new(&device));
         let piped = began.elapsed();
         if gone() {
             return Ok(None);
         }
-        let Some((stage, player)) = Stage::told(&device, &queue, pipes, &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
+        let Some((stage, player)) = Stage::told(&device, &queue, programs.pipes(), &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
         if let Some(f) = &mut face {
             f.avatar(&character);
         }
         drop(character);
         let staged = began.elapsed();
         let (rig, skel, chains, binds) = player.into_parts();
-        let mut worn = Worn::new(&device, stage);
+        let mut worn = Worn::by(&device, stage, programs);
         worn.hide(hidden);
         // (The mirror's too: it opens at once.)
         worn.ready(&device, false);
@@ -708,11 +756,11 @@ impl Running {
         let boards = [made(body, BODY_ORDER)?, made(mirror, MIRROR_ORDER)?];
         let mb = |bytes: u64| bytes >> 20;
         log_info!(
-            "worn avatar: ready after {all} ms: {read} reading, {card} the card's device, {pipes} its programs, {stage} the avatar on it, {pictures} ready to draw, {boards} its overlays; graphics memory {before} MB with its device, {avatar} MB more with the avatar", // i18n: not shown (the log)
+            "worn avatar: ready after {all} ms: {read} reading, {card} the card's device and what draws (made ahead: {early}), {stage} the avatar on it, {pictures} ready to draw, {boards} its overlays; graphics memory {before} MB with its device, {avatar} MB more with the avatar", // i18n: not shown (the log)
             all = began.elapsed().as_millis(),
             read = read.as_millis(),
-            card = (opened - read).as_millis(),
-            pipes = (piped - opened).as_millis(),
+            card = (piped - read).as_millis(),
+            early = early,
             stage = (staged - piped).as_millis(),
             pictures = (drawable - staged).as_millis(),
             boards = (began.elapsed() - drawable).as_millis(),

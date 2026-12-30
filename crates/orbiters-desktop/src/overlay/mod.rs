@@ -1725,6 +1725,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let client = Client::connect(&endpoint, Role::Overlay)?;
     orbiters_core::start_trace::stage("linked");
     let backend: Ctl = Arc::new(Remote(client.clone()));
+    worn::ahead(&steamvr, &backend.view());
     crate::member::through(backend.clone());
     crate::usage::forward(backend.clone());
     // Fast walk starts off in every SteamVR session unless the person keeps it on (batch 1203): never found on by surprise.
@@ -2366,6 +2367,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 in_game: vrchat_scene,
                 before,
                 elsewhere: place == outside::Place::Elsewhere,
+                mirror: t.worn.mirror_at(),
                 frame,
                 game_frame: frames.game_frame(),
                 world_status: t.worlds.view_status(),
@@ -2540,7 +2542,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let over_it = dashboard || menus_up;
         t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it, lined: t.lines.lined_up() }, &overlay, &mut presenter, Instant::now());
         let known = (t.worn.active() || t.lining_up.up()).then(|| t.worn.calibration());
-        t.lining_up.update(&overlay, &steamvr, &mut presenter, known.as_ref(), frame_ms as f32 / 1000.0);
+        t.lining_up.update(&overlay, &steamvr, &mut presenter, known.as_ref(), t.worn.mirror_at(), frame_ms as f32 / 1000.0);
         orbit::block::step("the trackers being lined up"); // i18n: not shown (a log's word)
         t.space_live.update(&overlay, &steamvr, &mut presenter, t.lines.live(), worn != Some(false), frame_ms as f32 / 1000.0);
         orbit::block::step("the new year's thanks"); // i18n: not shown (a log's word)

@@ -1,6 +1,6 @@
 //! What the play space has to say while no menu is up (batch 1235): it jumped and was put right, with Undo and a quick calibration
 //! for a few seconds; and a calibration, whose hands are busy, step by step: shaking, or the eight movements (batch 1295), and how it ended. A card low before the person, standing
-//! where it opened; a trigger on it is its own, not VRChat's.
+//! where it opened, and before the avatar's mirror; a trigger on it is its own, not VRChat's.
 //!
 //! What it says is `crate::vr_space`'s, as the pages have it; what is pressed is asked as they ask it.
 
@@ -16,11 +16,12 @@ use orbiters_ui::widgets;
 use std::time::{Duration, Instant};
 
 const PX: [u32; 2] = [1080, 344];
-const WIDTH_M: f32 = 0.62;
+const WIDTH_M: f32 = 0.372;
 const ORDER: u32 = 898;
-/// Before the person, and under their eyes: low in the view, never over what they look at.
-const AWAY: f32 = 0.95;
-const UNDER: f32 = 0.46;
+/// Before the person, and under their eyes: low in the view, never over what they look at. (Nearer than the sheet the avatar is seen on, 0.7 m: it was
+/// 0.95 away once, and as large to the eye, and the avatar was before its words, 2026-12-30.)
+const AWAY: f32 = 0.57;
+const UNDER: f32 = 0.276;
 /// Turned further than this from it, or gone from it, it comes along.
 const TURNED: f32 = 1.2;
 const LEFT_BEHIND: f32 = 1.9;
@@ -111,7 +112,7 @@ pub(super) struct SpaceCard {
     shown: Option<(vr::OverlayHandle, Canvas, Presented)>,
     refused: bool,
     visible: bool,
-    place: Option<Matrix34>,
+    place: Option<Quad>,
     painted: Option<(SpaceStatus, [Option<usize>; 2], orbiters_i18n::Language, bool)>,
     painted_at: Option<Instant>,
     /// Where the last painting put the buttons.
@@ -119,6 +120,8 @@ pub(super) struct SpaceCard {
     triggers_was: [bool; 2],
     /// Its Cancel was pressed: that it stopped needs no telling.
     cancelled: bool,
+    /// How wide SteamVR has it, metres.
+    wide: f32,
 }
 
 fn button_rects(ui: &Ui, buttons: &[Press]) -> Vec<Rect> {
@@ -190,7 +193,7 @@ fn left(place: &Matrix34, head: &Matrix34) -> bool {
     let far = (to[0] * to[0] + to[1] * to[1]).sqrt();
     let ahead = [-head.m[0][2], -head.m[2][2]];
     let long = (ahead[0] * ahead[0] + ahead[1] * ahead[1]).sqrt();
-    far > LEFT_BEHIND || (far > 0.3 && long > 0.3 && (to[0] * ahead[0] + to[1] * ahead[1]) / (far * long) < TURNED.cos())
+    far > LEFT_BEHIND || (far > 0.15 && long > 0.3 && (to[0] * ahead[0] + to[1] * ahead[1]) / (far * long) < TURNED.cos())
 }
 
 impl SpaceCard {
@@ -240,6 +243,7 @@ impl SpaceCard {
         if let Some((handle, ..)) = self.shown.take() {
             let _ = overlay.destroy(handle);
         }
+        self.wide = 0.0;
         self.visible = false;
     }
 
@@ -259,15 +263,19 @@ impl SpaceCard {
         cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
         if let Some(head) = &head {
-            if self.place.as_ref().is_none_or(|place| left(place, head)) {
-                self.place = Some(space::before_eyes(head, AWAY, UNDER));
+            if self.place.as_ref().is_none_or(|place| left(&place.transform, head)) {
+                self.place = Some(Quad { transform: space::before_eyes(head, AWAY, UNDER), width: WIDTH_M, height: WIDTH_M * PX[1] as f32 / PX[0] as f32 });
+            }
+            // (The mirror was opened before it, or carried there, or they went up to it.)
+            if let Some(nearer) = self.place.zip(cx.mirror).and_then(|(place, mirror)| place.before(&mirror, space::position(head))) {
+                self.place = Some(nearer);
             }
         }
-        let Some(place) = self.place else { return [None, None] };
+        let Some(quad) = self.place else { return [None, None] };
+        let place = quad.transform;
         if self.shown.is_none() && !self.refused {
             match crate::overlay::slots::create(cx.overlay, &format!("{key}.space-card"), "N4N0 play space") { // i18n: not shown (a name for SteamVR)
                 Ok(handle) => {
-                    let _ = cx.overlay.set_width_in_meters(handle, WIDTH_M);
                     let _ = cx.overlay.set_sort_order(handle, ORDER);
                     let _ = cx.overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
                     self.shown = Some((handle, Canvas::new(PX[0], PX[1]), Presented::default()));
@@ -281,7 +289,6 @@ impl SpaceCard {
         let Some((handle, canvas, presented)) = self.shown.as_mut() else { return [None, None] };
         let handle = *handle;
         // Where the lasers are on it.
-        let quad = Quad { transform: place, width: WIDTH_M, height: WIDTH_M * PX[1] as f32 / PX[0] as f32 };
         let tips = cx.actions.lasers(cx.steamvr, 0.0);
         let hits: [Option<space::Hit>; 2] = std::array::from_fn(|h| {
             let (origin, direction) = space::ray(tips[h].as_ref()?);
@@ -317,6 +324,10 @@ impl SpaceCard {
             canvas.paint_ui(time, |ui| *rects = paint(ui, &says, on, time));
             let damage = canvas.damage();
             presented.hand_over(damage, now, |r| cx.presenter.show_part(cx.overlay, handle, canvas.pixels(), PX[0], PX[1], r));
+        }
+        if self.wide != quad.width {
+            self.wide = quad.width;
+            let _ = cx.overlay.set_width_in_meters(handle, quad.width);
         }
         let _ = cx.overlay.set_transform_absolute(handle, &place);
         if !self.visible {
@@ -427,6 +438,8 @@ mod tests {
             Matrix34 { m: [[c, 0.0, s, x], [0.0, 1.0, 0.0, 1.7], [-s, 0.0, c, 0.0]] }
         };
         let place = space::before_eyes(&head(0.4, 0.0), AWAY, UNDER);
+        // Before the sheet the avatar is seen on.
+        assert!(space::length(space::sub(space::position(&place), space::position(&head(0.4, 0.0)))) < 0.65);
         assert!(!left(&place, &head(0.4, 0.0)) && !left(&place, &head(1.2, 0.2)));
         assert!(left(&place, &head(2.0, 0.0)) && left(&place, &head(0.4, 3.0)));
     }

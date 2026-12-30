@@ -119,6 +119,8 @@ pub struct Cx<'a, 'o> {
     pub before: Option<super::before::Worn>,
     /// Another game has the scene, and its buttons: only the menu asked for by itself shows.
     pub elsewhere: bool,
+    /// Where the avatar's mirror stands: what has to be read is before it.
+    pub(in crate::overlay) mirror: Option<Quad>,
     /// How long a frame of the headset's is, in seconds.
     pub frame: f32,
     /// How long VRChat's own frames are now, in seconds, when that is known.

@@ -8,6 +8,7 @@
 use super::super::Cx;
 use super::bar::{self, Part};
 use super::clothes;
+use super::counted;
 use super::own::{self, Kind};
 use super::still_line;
 use crate::home_character::view::{Ground, Lane};
@@ -645,8 +646,9 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
     }
     if let Some(i) = chosen {
         host.play(ANIMATIONS[i].id);
-        if settings.animation != ANIMATIONS[i].id {
-            cx.ctl.patch_settings(serde_json::json!({ "home": { "animation": ANIMATIONS[i].id } }));
+        counted::picked(cx.snap, ANIMATIONS[i].id);
+        if settings.animation != ANIMATIONS[i].id || !settings.animation_chosen {
+            cx.ctl.patch_settings(serde_json::json!({ "home": { "animation": ANIMATIONS[i].id, "animation_chosen": true } }));
         }
         ctx.request_repaint();
     }

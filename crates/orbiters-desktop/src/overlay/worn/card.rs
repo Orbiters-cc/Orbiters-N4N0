@@ -6,6 +6,7 @@
 //! at once. So no avatar waits for that again, but the first of an overlay that has only just begun.
 //!
 //! The driver may take it away (its update, a reset): whoever draws ends, and the next that asks has it made anew.
+use super::since;
 use crate::overlay::worlds::render;
 use eframe::wgpu;
 use orbiters_character::stage::worn::Programs;
@@ -93,6 +94,7 @@ impl Card {
         wgpu::hal::dx12::next_queue_first();
         let (adapter, device, queue) = first(|| render::device_with(luid, true))?;
         let opened = began.elapsed();
+        since::mark(since::Mark::Device, std::time::SystemTime::now());
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
         let lost = Arc::new(AtomicBool::new(false));
         // (No memory left: drawing on what could not be made shows nothing, so that is an end as well.)

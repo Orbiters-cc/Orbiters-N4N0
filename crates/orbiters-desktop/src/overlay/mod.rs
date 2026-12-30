@@ -1429,6 +1429,11 @@ fn await_steamvr(expected: bool) -> anyhow::Result<Option<vr::Client>> {
         return connect_steamvr();
     }
     let Some(server) = crate::steamvr_start::arrives(if expected { COMES_WITHIN } else { Duration::ZERO }) else { return Ok(None) };
+    // (One started for a SteamVR that was there: as it was started.)
+    let now = std::time::SystemTime::now();
+    #[cfg(windows)]
+    let now = orbiters_core::start_trace::born_of(std::process::id()).filter(|_| !expected).unwrap_or(now);
+    worn::noticed(server.0, now);
     std::thread::sleep(crate::steamvr_start::admission(server));
     let began = Instant::now();
     loop {

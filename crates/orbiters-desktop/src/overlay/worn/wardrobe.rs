@@ -3,6 +3,7 @@
 //! One taken off is kept as well.
 use super::card::{self, Card};
 use super::face::Shapes;
+use super::since;
 use orbiters_character::format::Character;
 use orbiters_character::rig::Rig;
 use orbiters_character::stage::worn::Worn;
@@ -234,6 +235,7 @@ impl Wardrobe {
             let other_way = i.other_way.take().filter(|o| o.0 == avatar);
             match made {
                 Ok(Some((dress, took))) => {
+                    since::mark(since::Mark::Avatar, std::time::SystemTime::now());
                     let (all, bytes) = (i.ready.len() + 1, i.bytes() + dress.bytes);
                     log_info!(
                         "worn avatar: one is ready for the headset after {all_of} ms (waited for: {first}): {read} reading, {card} waiting for the card's device, {stage} on it, {sent} sent there; {bytes} MB; {n} wait to be worn, {together} MB", // i18n: not shown (the log)

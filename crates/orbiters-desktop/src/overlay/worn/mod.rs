@@ -23,6 +23,8 @@ mod on_card;
 #[cfg(windows)]
 mod on_time;
 #[cfg(windows)]
+mod since;
+#[cfg(windows)]
 mod timing;
 #[cfg(windows)]
 mod wardrobe;
@@ -477,6 +479,17 @@ pub(in crate::overlay) fn before_steamvr() -> Early {
         }
     }
     Early::default()
+}
+
+/// The overlay is there for this SteamVR (its server's process), since `at`.
+pub(in crate::overlay) fn noticed(server: u32, at: std::time::SystemTime) {
+    #[cfg(windows)]
+    {
+        since::began(orbiters_core::start_trace::born_of(server));
+        since::mark(since::Mark::Noticed, at);
+    }
+    #[cfg(not(windows))]
+    let _ = (server, at);
 }
 
 /// A VRChat that has run no longer than this may have started SteamVR itself, and loads still.

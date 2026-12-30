@@ -29,8 +29,10 @@ pub enum Calibration {
     OtherCalibrator,
     /// Measured beside another calibrator, whose own part is not known yet.
     Settling,
-    /// N4N0's line-up is on while another calibrator runs; `changing`: that one measures anew all the time.
-    Trying { within_mm: u16, changing: bool },
+    /// Another calibrator corrects the trackers all the time: one made here would be corrected away.
+    OtherMoves,
+    /// N4N0's line-up is on while another calibrator runs; `kept`: as the newer of the two, also after a restart.
+    Trying { within_mm: u16, kept: bool },
     /// SteamVR runs without the part of N4N0 that does it: loaded at SteamVR's next start.
     Restart,
     Ready,
@@ -251,19 +253,21 @@ impl SpaceStatus {
                 )
             },
             Calibration::Settling => View { other: cancel.map(|(_, icon, label)| (Ask::Undo, icon, label)), ..plain(tr("Stand still for a moment"), tr("Setting Space Calibrator's correction aside…"), Art::Moving { done: 0.95, warn: false }) },
-            Calibration::Trying { within_mm, changing } => View {
+            Calibration::OtherMoves => View {
                 main: disable,
+                other: undo,
+                ..plain(tr("Space Calibrator is running"), tr("It corrects your trackers by itself all the time. Disable it to calibrate them here."), Art::Resting)
+            },
+            Calibration::Trying { within_mm, kept } => View {
+                main: disable.filter(|_| !kept),
+                tool: disable.filter(|_| *kept),
                 ways: true,
                 other: undo,
-                ..plain(
-                    tr("Trying N4N0's calibration"),
-                    &if *changing {
-                        tr("Space Calibrator keeps moving your trackers. Disable it to keep them lined up.").to_string()
-                    } else {
-                        format!("{} {}", within(*within_mm), tr("To keep it after SteamVR restarts, disable Space Calibrator."))
-                    },
-                    Art::Lined,
-                )
+                ..if *kept {
+                    plain(tr("Lined up"), &format!("{} {}", within(*within_mm), tr("N4N0's calibration is used instead of Space Calibrator's.")), Art::Lined)
+                } else {
+                    plain(tr("Trying N4N0's calibration"), &format!("{} {}", within(*within_mm), tr("To keep it after SteamVR restarts, disable Space Calibrator.")), Art::Lined)
+                }
             },
             Calibration::Restart => plain(tr("Restart SteamVR once"), tr("Lining your trackers up starts with SteamVR. If you see this again, turn Orbiters on in SteamVR's add-ons."), Art::Resting),
             Calibration::Ready => View {
@@ -649,10 +653,11 @@ mod tests {
             (Calibration::Failed, true),
             (Calibration::Lined { within_mm: 3 }, true),
             (Calibration::OtherCalibrator, true),
-            (Calibration::Trying { within_mm: 3, changing: false }, true),
+            (Calibration::Trying { within_mm: 3, kept: false }, true),
             (Calibration::Following(Follow::Slipped), true),
             (Calibration::Looking, false),
             (Calibration::Settling, false),
+            (Calibration::OtherMoves, false),
             (Calibration::Measuring { done: 0.1, within_mm: None, advice: Advice::GoOn }, false),
             (Calibration::Shaking(shaking::Shaking::default()), false),
             (Calibration::OneSystem, false),
@@ -675,7 +680,9 @@ mod tests {
         };
         assert_eq!(asks(&of(Calibration::OtherCalibrator, Other::On, false)), [Ask::Calibrate, Ask::Shake, Ask::DisableOther]);
         assert_eq!(asks(&of(Calibration::Settling, Other::On, true)), [Ask::Undo]);
-        assert_eq!(asks(&of(Calibration::Trying { within_mm: 4, changing: false }, Other::On, true)), [Ask::DisableOther, Ask::Calibrate, Ask::Shake, Ask::Undo]);
+        assert_eq!(asks(&of(Calibration::Trying { within_mm: 4, kept: false }, Other::On, true)), [Ask::DisableOther, Ask::Calibrate, Ask::Shake, Ask::Undo]);
+        assert_eq!(asks(&of(Calibration::Trying { within_mm: 4, kept: true }, Other::On, true)), [Ask::Calibrate, Ask::Shake, Ask::Undo, Ask::DisableOther]);
+        assert_eq!(asks(&of(Calibration::OtherMoves, Other::On, false)), [Ask::DisableOther]);
         assert_eq!(asks(&of(Calibration::Failed, Other::On, false)), [Ask::Calibrate, Ask::Shake, Ask::Cancel]);
         assert_eq!(asks(&of(Calibration::Lined { within_mm: 4 }, Other::Off, true)), [Ask::Calibrate, Ask::Shake, Ask::Undo, Ask::EnableOther]);
         assert_eq!(asks(&of(Calibration::Ready, Other::Waits, false)), [Ask::Calibrate, Ask::Shake, Ask::DisableOther]);

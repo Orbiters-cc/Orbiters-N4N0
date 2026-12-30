@@ -522,7 +522,9 @@ mod tests {
             Calibration::Failed,
             Calibration::OtherCalibrator,
             Calibration::Settling,
-            Calibration::Trying { within_mm: 3, changing: false },
+            Calibration::OtherMoves,
+            Calibration::Trying { within_mm: 3, kept: false },
+            Calibration::Trying { within_mm: 3, kept: true },
             Calibration::Lined { within_mm: 3 },
             Calibration::Following(Follow::Slipped),
             Calibration::Following(Follow::NoneFixed),
@@ -532,7 +534,7 @@ mod tests {
             .into_iter()
             .flat_map(|calibration| [None, Some((1.4, 30.0))].map(|moved| (calibration.clone(), moved)))
             .flat_map(|(calibration, moved)| {
-                let on = matches!(calibration, Calibration::OtherCalibrator | Calibration::Settling | Calibration::Trying { .. });
+                let on = matches!(calibration, Calibration::OtherCalibrator | Calibration::Settling | Calibration::OtherMoves | Calibration::Trying { .. });
                 (if on { vec![Other::On] } else { vec![Other::None, Other::Off] }).into_iter().map(move |other| (calibration.clone(), moved, other)).collect::<Vec<_>>()
             })
             .flat_map(|(calibration, moved, other)| [None, Some(Some(63)), Some(None)].map(|jumped| (calibration.clone(), moved, other, jumped.map(|cm| Jumped { n: 1, cm }))))

@@ -224,11 +224,13 @@ impl State {
         let (play, settings) = (play(), settings(why));
         let (play_w, settings_w) = (play.desired_width(&ui).min(wide), settings.as_ref().map(|b| b.desired_width(&ui).min(wide)));
         let beside = one_row(&ui, why, wide);
-        let start = mid - if beside { (play_w + GAP + settings_w.unwrap_or(0.0)) * 0.5 } else { play_w * 0.5 };
-        let played = widgets::activated(&play.show_at(&mut ui, Rect::from_min_size(pos2(start, row), vec2(play_w, ROW))));
+        // (Right under the avatar, as the button below them, wherever they fit there.)
+        let start = |w: f32| ((lane.left + lane.right - w) * 0.5).clamp(left, (left + wide - w).max(left));
+        let first = start(if beside { play_w + GAP + settings_w.unwrap_or(0.0) } else { play_w });
+        let played = widgets::activated(&play.show_at(&mut ui, Rect::from_min_size(pos2(first, row), vec2(play_w, ROW))));
         let mut opened = false;
         if let Some((b, w)) = settings.zip(settings_w) {
-            let at = if beside { pos2(start + play_w + GAP, row) } else { pos2(mid - w * 0.5, row + ROW + 2.0) };
+            let at = if beside { pos2(first + play_w + GAP, row) } else { pos2(start(w), row + ROW + 2.0) };
             opened = widgets::activated(&b.show_at(&mut ui, Rect::from_min_size(at, vec2(w, ROW))));
         }
         // (While it goes, nothing of it is pressed any more.)

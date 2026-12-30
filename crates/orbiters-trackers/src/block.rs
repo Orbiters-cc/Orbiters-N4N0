@@ -129,6 +129,34 @@ impl Block {
         Self { memory, slots: Vec::new() }
     }
 
+    /// The block somebody made there before, with the slots as they are: a game goes on while N4N0 starts again. None: there is none.
+    ///
+    /// # Safety
+    /// As [`Block::over`].
+    pub unsafe fn again(memory: *mut u8) -> Option<Self> {
+        let memory = Memory(memory);
+        if memory.word(AT).load(Acquire) != MAGIC || memory.word(AT + 4).load(Relaxed) != VERSION {
+            return None;
+        }
+        let mut slots = Vec::new();
+        for i in 0..SLOTS {
+            let at = AT + HEAD + i * SLOT;
+            let mut bytes = [0; SLOT];
+            for (n, word) in bytes.chunks_exact_mut(8).enumerate().skip(1) {
+                word.copy_from_slice(&memory.long(at + 8 * n).load(Relaxed).to_le_bytes());
+            }
+            let serial: Vec<u8> = bytes[8..72].iter().copied().take_while(|b| *b != 0).collect();
+            // (Filled from the first on, and never emptied. One that was cut off while it was written is written anew.)
+            let Some(serial) = String::from_utf8(serial).ok().filter(|s| serial_fits(s)) else { break };
+            let count = memory.long(at);
+            count.store(count.load(Relaxed) & !1, Relaxed);
+            // (Its count is no part of ours: this one is another than all that comes, so the next is written whatever is there.)
+            bytes[0] = 1;
+            slots.push((serial, bytes));
+        }
+        Some(Self { memory, slots })
+    }
+
     /// Whether the engine took it: false until it has started, and for good with one that knows no trackers.
     pub fn taken(&self) -> bool {
         self.memory.word(AT + 8).load(Acquire) != 0

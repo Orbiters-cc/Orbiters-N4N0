@@ -70,6 +70,8 @@ struct Person {
     /// Radians in f32 bits: the whole body to the left, the left thigh up.
     turned: AtomicU32,
     thigh: AtomicU32,
+    /// The number of the tracker that is being tapped, from one.
+    tapped: AtomicU32,
 }
 
 impl Person {
@@ -134,6 +136,8 @@ fn tracker(i: usize, person: Arc<Person>) {
         let still = Quat::from_rotation_x((tick % 2) as f32 * 2e-4);
         let turn = Quat::from_rotation_y(0.6 * i as f32 + person.turn()) * Quat::from_rotation_x(thigh) * front * still;
         let raw = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2) * turn;
+        let jolt = if person.tapped.load(Relaxed) == i as u32 + 1 { 14.0 } else { 0.0 };
+        send(4, &[&[0f32, jolt, (tick % 2) as f32 * 0.01].map(f32::to_be_bytes).concat()[..], &[0]].concat());
         send(17, &[&[0, 1][..], &raw.to_array().map(f32::to_be_bytes).concat(), &[3]].concat());
     }
 }
@@ -146,6 +150,7 @@ struct Told {
     can_mount: bool,
     resets: Vec<(Reset, Step)>,
     bodies: Vec<Body>,
+    taps: Vec<String>,
 }
 type Seen = Arc<Mutex<Told>>;
 
@@ -165,6 +170,7 @@ fn connect(server: &mut Server, from: Instant) -> (Link, Seen) {
             Event::CanReset { mounting, .. } => told.can_mount = mounting,
             Event::Reset { kind, step } => told.resets.push((kind, step)),
             Event::Body(b) => told.bodies.push(b),
+            Event::Tapped(serial) => told.taps.push(serial),
             Event::Ended(why) => println!("         a link ended: {why:?}"),
         }
     });
@@ -336,7 +342,19 @@ fn a_made_up_person() {
     person.chest_off.store(false, Relaxed);
     wait("and found", 5, || (state(Part::UpperChest) == Some((State::Good, true))).then_some(()));
 
+    // One tap is felt once, and by the one that was tapped.
+    with(&|l| l.listen_for_taps(true));
+    std::thread::sleep(Duration::from_millis(700));
+    person.tapped.store(4, Relaxed);
+    std::thread::sleep(Duration::from_millis(60));
+    person.tapped.store(0, Relaxed);
+    wait("the tap is felt", 3, || (!seen.lock().unwrap().taps.is_empty()).then_some(()));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(seen.lock().unwrap().taps, ["udp:02:00:00:00:00:04:0"]);
+    with(&|l| l.listen_for_taps(false));
+
     // Ended a moment after a change: it is kept, and nothing is left behind.
+    with(&|l| l.eyes(1.5));
     with(&|l| l.rename(&seen.lock().unwrap().sensors[0].clone(), "Hüfte"));
     assert!(server.runs() && count(&setup.folder) == 1);
     let stopping = Instant::now();
@@ -348,7 +366,7 @@ fn a_made_up_person() {
 
     // The other computer: only the records reach it, and it knows them all.
     let records = folder::take(&setup.folder, &folder::Records::default()).unwrap();
-    assert_eq!((records.trackers.len(), &records.body), (6, &None), "nobody was measured: {records:?}");
+    assert_eq!((records.trackers.len(), records.body.as_ref().and_then(|b| b.eyes)), (6, Some(1.5)), "{records:?}");
     assert!(records.trackers.iter().all(|t| t.accepted) && records.trackers[0].name.as_deref() == Some("Hüfte"), "{records:?}");
     let other = Setup { folder: root.join("b"), ..setup };
     folder::put(&other, &records, &[]).unwrap();

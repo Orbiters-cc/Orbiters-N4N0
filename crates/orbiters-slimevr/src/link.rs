@@ -36,6 +36,8 @@ pub enum Event {
         step: Step,
     },
     Body(Body),
+    /// This tracker was tapped or shaken while the others were still ([`Link::listen_for_taps`]).
+    Tapped(String),
     /// The last one.
     Ended(Ended),
 }
@@ -58,6 +60,13 @@ pub struct Sensor {
     pub mounting: Mounting,
     /// The server's number for it until it ends.
     number: u16,
+}
+
+impl Sensor {
+    /// One that no server told of, for whoever has to try out what is made of them.
+    pub fn stand_in(tracker: Tracker) -> Self {
+        Self { tracker, mounting: Mounting::default(), number: 0 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,7 +173,7 @@ pub(crate) fn connect(
         }
     })?;
     let mut reader =
-        Reader { out: out.clone(), numbers: numbers.clone(), clock, tell, changed: changed.clone(), sensors: Vec::new(), calling: None, can: None, added: 0 };
+        Reader { out: out.clone(), numbers: numbers.clone(), clock, tell, changed: changed.clone(), sensors: Vec::new(), calling: None, can: None, added: 0, taps: Taps::default() };
     std::thread::Builder::new().name("slimevr-in".into()).spawn(move || {
         let ended = reader.run(&reading);
         let _ = reading.shutdown(std::net::Shutdown::Both);
@@ -181,6 +190,9 @@ impl Drop for Link {
 
 fn vector(v: Vec3) -> math::Vec3f {
     math::Vec3f::new(v.x, v.y, v.z)
+}
+fn vector_from(v: &math::Vec3f) -> Vec3 {
+    Vec3::new(v.x(), v.y(), v.z())
 }
 fn quaternion(q: Quat) -> math::Quat {
     math::Quat::new(q.x, q.y, q.z, q.w)
@@ -286,6 +298,18 @@ impl Link {
         }))
     }
 
+    /// From the floor to the eyes, in metres: the bones follow from it.
+    pub fn eyes(&self, metres: f32) -> bool {
+        self.change(wire::rpc(RpcMessage::ChangeUserHeightRequest, |b| {
+            ChangeUserHeightRequest::create(b, &ChangeUserHeightRequestArgs { head_height: Some(metres), floor_height: None }).as_union_value()
+        }))
+    }
+
+    /// [`Event::Tapped`] from now on, or no more. Only while the person is asked for a tap: it is told a hundred times a second.
+    pub fn listen_for_taps(&self, on: bool) -> bool {
+        self.send(wire::feed(on))
+    }
+
     pub fn cancel_reset(&self) -> bool {
         self.send(wire::rpc(RpcMessage::CancelResetRequest, |b| CancelResetRequest::create(b, &CancelResetRequestArgs {}).as_union_value()))
     }
@@ -301,6 +325,48 @@ struct Reader<C, T> {
     calling: Option<Vec<String>>,
     can: Option<(bool, bool)>,
     added: u32,
+    taps: Taps,
+}
+
+/// Which tracker is tapped: the one that is jolted while no other moves much. A step or a turn of the body moves several.
+#[derive(Default)]
+struct Taps {
+    /// How each was moved at the most in the last moments, and when.
+    lately: Vec<(String, f32, i64)>,
+    /// One tap is one, however long it shakes.
+    not_before: i64,
+}
+
+impl Taps {
+    /// In m/s², without the earth's pull.
+    const JOLT: f32 = 6.0;
+    const STILL: f32 = 2.5;
+    /// The same step reaches the hip a little after the foot.
+    const TOGETHER: i64 = 150_000_000;
+    const PAUSE: i64 = 1_200_000_000;
+
+    fn felt(&mut self, moved: &[(String, f32)], now: i64) -> Option<String> {
+        self.lately.retain(|(_, _, at)| now - at < Self::TOGETHER);
+        for (serial, much) in moved.iter().filter(|(_, much)| *much > Self::STILL) {
+            match self.lately.iter_mut().find(|(s, ..)| s == serial) {
+                // (From when it began: it is looked at once the moment is over.)
+                Some(one) => one.1 = one.1.max(*much),
+                None => self.lately.push((serial.clone(), *much, now)),
+            }
+        }
+        let [(serial, much, at)] = &self.lately[..] else {
+            // Several: the person moves. What of it is left in a moment is no tap either.
+            if !self.lately.is_empty() {
+                self.not_before = self.not_before.max(now + 2 * Self::TOGETHER);
+            }
+            return None;
+        };
+        let told = *much > Self::JOLT && now - at > Self::TOGETHER / 2 && now > self.not_before;
+        told.then(|| {
+            self.not_before = now + Self::PAUSE;
+            serial.clone()
+        })
+    }
 }
 
 impl<C: Fn() -> i64, T: FnMut(Event)> Reader<C, T> {
@@ -351,7 +417,7 @@ impl<C: Fn() -> i64, T: FnMut(Event)> Reader<C, T> {
                             AddTrackerRequest::create(b, &args).as_union_value()
                         }))?;
                     }
-                    self.send(wire::feed())?;
+                    self.send(wire::feed(false))?;
                 }
                 _ => return Err(Ended::Refused),
             }
@@ -413,6 +479,7 @@ impl<C: Fn() -> i64, T: FnMut(Event)> Reader<C, T> {
         }
         let Some(devices) = update.devices() else { return };
         let mut sensors = Vec::new();
+        let mut moved = Vec::new();
         for device in devices.iter() {
             let kind = match device.origin() {
                 DeviceOrigin::UDP => "udp",
@@ -451,6 +518,9 @@ impl<C: Fn() -> i64, T: FnMut(Event)> Reader<C, T> {
                     more: Default::default(),
                 };
                 let serial = if kind == "udp" { format!("udp:{id}:{n}") } else { format!("hid:{id}") };
+                if let Some(a) = t.linear_acceleration().filter(|_| state != State::Lost && state != State::Off) {
+                    moved.push((serial.clone(), vector_from(a).length()));
+                }
                 let name = info.and_then(|i| i.custom_name()).map(String::from);
                 let tracker = Tracker { serial, name, source: Source::Slime, part, state, battery, pose: None };
                 sensors.push(Sensor { tracker, mounting, number: t.tracker_id() });
@@ -460,6 +530,9 @@ impl<C: Fn() -> i64, T: FnMut(Event)> Reader<C, T> {
         if self.sensors != sensors {
             self.sensors = sensors.clone();
             (self.tell)(Event::Sensors(sensors));
+        }
+        if let Some(serial) = self.taps.felt(&moved, (self.clock)()) {
+            (self.tell)(Event::Tapped(serial));
         }
     }
 
@@ -496,10 +569,35 @@ impl<C: Fn() -> i64, T: FnMut(Event)> Reader<C, T> {
 
 /// The end of a bone that is away from the head, which is where SlimeVR has its trackers for a game.
 fn pose_of(bone: &Bone, at_ns: i64) -> Option<Pose> {
-    let v = |v: &math::Vec3f| Vec3::new(v.x(), v.y(), v.z());
+    let v = vector_from;
     let (q, place) = (bone.rotation()?, v(bone.tail_position()?));
     let turn = Quat::from_xyzw(q.x(), q.y(), q.z(), q.w());
     // Its turning speed is turned by the bone once too often (`VelocityComputedProcessor`: a difference in the room, "sandwiched" again).
     let speed = bone.linear_velocity().zip(bone.angular_velocity()).map(|(l, a)| Speed { linear: v(l), angular: turn.conjugate() * v(a) });
     Some(Pose { at_ns, place, turn, speed }).filter(Pose::sound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tap_is_one_trackers_and_a_step_is_none() {
+        let mut taps = Taps::default();
+        let mut told = Vec::new();
+        let mut at = 10_000_000_000;
+        let mut go = |taps: &mut Taps, hip: &[f32], foot: &[f32]| {
+            for i in 0..60 {
+                let much = |of: &[f32]| of.get(i).copied().unwrap_or(0.4);
+                told.extend(taps.felt(&[("hip".into(), much(hip)), ("foot".into(), much(foot))], at));
+                at += 10_000_000;
+            }
+            at += 2_000_000_000;
+            std::mem::take(&mut told)
+        };
+        assert_eq!(go(&mut taps, &[3.0, 14.0, 9.0, 4.0], &[]), ["hip"], "once, though it shakes on");
+        assert_eq!(go(&mut taps, &[0.0, 0.0, 0.0, 3.0, 9.0], &[8.0, 20.0, 9.0]), [""; 0], "a step moves the hip too");
+        assert_eq!(go(&mut taps, &[], &[4.0, 5.0, 4.0]), [""; 0], "too gentle");
+        assert_eq!(go(&mut taps, &[], &[9.0]), ["foot"]);
+    }
 }

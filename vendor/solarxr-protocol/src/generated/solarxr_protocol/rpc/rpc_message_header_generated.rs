@@ -126,6 +126,21 @@ impl<'a> RpcMessageHeader<'a> {
 
   #[inline]
   #[allow(non_snake_case)]
+  pub fn message_as_change_user_height_request(&self) -> Option<ChangeUserHeightRequest<'a>> {
+    if self.message_type() == RpcMessage::ChangeUserHeightRequest {
+      self.message().map(|t| {
+       // Safety:
+       // Created from a valid Table for this object
+       // Which contains a valid union in this slot
+       unsafe { ChangeUserHeightRequest::init_from_table(t) }
+     })
+    } else {
+      None
+    }
+  }
+
+  #[inline]
+  #[allow(non_snake_case)]
   pub fn message_as_unknown_devices_response(&self) -> Option<UnknownDevicesResponse<'a>> {
     if self.message_type() == RpcMessage::UnknownDevicesResponse {
       self.message().map(|t| {
@@ -200,6 +215,7 @@ impl flatbuffers::Verifiable for RpcMessageHeader<'_> {
           RpcMessage::ResetRequest => v.verify_union_variant::<flatbuffers::ForwardsUOffset<ResetRequest>>("RpcMessage::ResetRequest", pos),
           RpcMessage::ResetStatusResponse => v.verify_union_variant::<flatbuffers::ForwardsUOffset<ResetStatusResponse>>("RpcMessage::ResetStatusResponse", pos),
           RpcMessage::UpdateTrackerRequest => v.verify_union_variant::<flatbuffers::ForwardsUOffset<UpdateTrackerRequest>>("RpcMessage::UpdateTrackerRequest", pos),
+          RpcMessage::ChangeUserHeightRequest => v.verify_union_variant::<flatbuffers::ForwardsUOffset<ChangeUserHeightRequest>>("RpcMessage::ChangeUserHeightRequest", pos),
           RpcMessage::UnknownDevicesResponse => v.verify_union_variant::<flatbuffers::ForwardsUOffset<UnknownDevicesResponse>>("RpcMessage::UnknownDevicesResponse", pos),
           RpcMessage::AddUnknownDeviceRequest => v.verify_union_variant::<flatbuffers::ForwardsUOffset<AddUnknownDeviceRequest>>("RpcMessage::AddUnknownDeviceRequest", pos),
           RpcMessage::CancelResetRequest => v.verify_union_variant::<flatbuffers::ForwardsUOffset<CancelResetRequest>>("RpcMessage::CancelResetRequest", pos),
@@ -288,6 +304,13 @@ impl core::fmt::Debug for RpcMessageHeader<'_> {
         },
         RpcMessage::UpdateTrackerRequest => {
           if let Some(x) = self.message_as_update_tracker_request() {
+            ds.field("message", &x)
+          } else {
+            ds.field("message", &"InvalidFlatbuffer: Union discriminant does not match value.")
+          }
+        },
+        RpcMessage::ChangeUserHeightRequest => {
+          if let Some(x) = self.message_as_change_user_height_request() {
             ds.field("message", &x)
           } else {
             ds.field("message", &"InvalidFlatbuffer: Union discriminant does not match value.")

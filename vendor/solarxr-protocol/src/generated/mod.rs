@@ -153,6 +153,8 @@ pub mod solarxr_protocol {
     pub use self::reset_status_response_generated::*;
     mod cancel_reset_request_generated;
     pub use self::cancel_reset_request_generated::*;
+    mod change_user_height_request_generated;
+    pub use self::change_user_height_request_generated::*;
     mod update_tracker_request_generated;
     pub use self::update_tracker_request_generated::*;
     mod rpc_message_header_generated;

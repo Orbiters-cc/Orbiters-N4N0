@@ -49,14 +49,14 @@ pub fn handshake() -> Vec<u8> {
     })
 }
 
-/// The trackers and what can be reset, twice a second.
-pub fn feed() -> Vec<u8> {
+/// The trackers and what can be reset, twice a second; `taps`: a hundred times, with how each is moved, so that a tap on one is felt.
+pub fn feed(taps: bool) -> Vec<u8> {
     use device_data::*;
     use tracker_data::*;
     let mut b = Builder::new();
-    let tracker = Some(TrackerDataMask::create(&mut b, &TrackerDataMaskArgs { info: true, status: true, ..Default::default() }));
+    let tracker = Some(TrackerDataMask::create(&mut b, &TrackerDataMaskArgs { info: true, status: true, linear_acceleration: taps, ..Default::default() }));
     let device = Some(DeviceDataMask::create(&mut b, &DeviceDataMaskArgs { device_data: true, tracker_data: tracker }));
-    let args = DataFeedConfigArgs { minimum_time_since_last: 500, data_mask: device, server_guards_mask: true, ..Default::default() };
+    let args = DataFeedConfigArgs { minimum_time_since_last: if taps { 10 } else { 500 }, data_mask: device, server_guards_mask: true, ..Default::default() };
     let one = DataFeedConfig::create(&mut b, &args);
     let feeds = Some(b.create_vector(&[one]));
     let start = StartDataFeed::create(&mut b, &StartDataFeedArgs { data_feeds: feeds }).as_union_value();

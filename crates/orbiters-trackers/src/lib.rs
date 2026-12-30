@@ -6,6 +6,8 @@
 
 pub mod block;
 pub mod game;
+#[cfg(target_os = "macos")]
+pub mod memory;
 pub mod osc;
 pub mod record;
 

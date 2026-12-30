@@ -857,7 +857,6 @@ impl App {
         }
         {
             let side = Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height()));
-            orbiters_ui::background::words_at(&ctx, orbiters_ui::background::Words::SideMenu, side);
             self.sidebar(ui, &snap, side);
             // From the top of the window: the content scrolls on under the title bar (see `pages::under_top`).
             let page_rect = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
@@ -1513,6 +1512,12 @@ impl App {
         let bottom = settings_rect.top() + 32.0;
         let nav_bottom = nav_top + items.len() as f32 * 48.0;
         let fits = |row: egui::Pos2| row.y > nav_bottom + 8.0;
+        // New Year's fireworks keep away from behind its words. Not from the free strip between the pages and the statuses: the year burns there.
+        let first = [176.0, 132.0, 88.0, 44.0].map(|up| bottom - 34.0 - up).into_iter().find(|y| fits(pos2(inner.left(), *y))).unwrap_or(settings_rect.top());
+        let quiet = [Rect::from_min_max(rect.min, pos2(rect.right(), nav_bottom - 12.0)), Rect::from_min_max(pos2(rect.left(), first + 4.0), rect.max)];
+        for (which, at) in [orbiters_ui::background::Words::SideMenu, orbiters_ui::background::Words::SideFoot].into_iter().zip(quiet) {
+            orbiters_ui::background::words_at(&ctx, which, at);
+        }
         let osc = &snap.osc;
         // OSC off by the camera tools' rule (batch 1227 round 7): never "OSC ready" then. The row says the state, its tip the how-to; the
         // menus over VRChat carry the line itself.
@@ -2910,6 +2915,28 @@ mod tests {
         app.set_page(Page::Settings, 0.5);
         let entering = frame(0.5, &mut app);
         assert!(entering.opacity < 0.5, "a page entered later still comes in: {entering:?}");
+    }
+
+    /// New Year's fireworks keep away from behind the side menu's words, and not from the free strip between its pages and its statuses: the year
+    /// and the mark burn there (`new-year-evening.wgsl`), and with all of the menu quiet they were never seen.
+    #[test]
+    fn fireworks_keep_away_from_the_side_menus_words_and_the_year_still_shows() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut app = App::offline(Arc::new(crate::screenshot::Still));
+        app.open_at_rest();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(0.0), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| app.draw(ui));
+        output.textures_delta.clear();
+        let said: Vec<(String, egui::Pos2)> = output.shapes.iter().filter_map(|s| match &s.shape { egui::epaint::Shape::Text(t) if t.pos.x < SIDEBAR_W => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())), _ => None }).collect();
+        let quiet: Vec<Rect> = orbiters_ui::background::words_now(&ctx).into_iter().flatten().collect();
+        // Its middle is 318 points over the window's lower edge, and it is some 90 high.
+        let year = Rect::from_center_size(pos2(132.0, 820.0 - 318.0), vec2(236.0, 90.0));
+        assert!(!quiet.iter().any(|q| q.intersects(year)), "{quiet:?} over {year:?}");
+        for words in ["Home", "Automation", "Settings"] {
+            let at = said.iter().find(|(text, _)| text == words).expect(words).1;
+            assert!(quiet.iter().any(|q| q.contains(at)), "{words} at {at:?}: {quiet:?}");
+        }
     }
 
     /// Batch 1261: the mark's opening plays once for a window, from when its first frames are over: the window waits for none of it. It does

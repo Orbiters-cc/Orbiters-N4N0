@@ -10,12 +10,14 @@
 /// How much of it shows at a place of the picture (0 to 1, from its top left corner): behind a page's words as good as nothing, so that they stand out
 /// as they do without fireworks, and softly more and more round them. For the picture as the screen has it.
 fn beside_words(uv: vec2f) -> f32 {
-  if (S.hush.x + S.hush.y <= 0.0) { return 1.0; }
+  if (S.hush.x + S.hush.y + S.hush.z <= 0.0) { return 1.0; }
   let p = uv * E.rect.zw * S.wash.z / E.rect.w;
   var k = 1.0;
-  for (var i = 0; i < 2; i++) {
+  for (var i = 0; i < 3; i++) {
     let q = S.quiet[i];
-    k *= 1.0 - 0.95 * S.hush[i] * (1.0 - ramp(0.0, 44.0, length(max(max(q.xy - p, p - q.zw), vec2f(0.0)))));
+    // (Sooner over and under them than beside: the strip the year burns in is no higher than the year.)
+    let away = max(max(q.xy - p, p - q.zw), vec2f(0.0)) / vec2f(44.0, 20.0);
+    k *= 1.0 - 0.95 * S.hush[i] * (1.0 - ramp(0.0, 1.0, length(away)));
   }
   // (Added up as light, half of what the screen has is a good deal less than half.)
   return select(k * k, k, ENCODE);

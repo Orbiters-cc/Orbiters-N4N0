@@ -1,7 +1,7 @@
 //! The programs on the graphics card, and one picture drawn with them.
 use crate::variant::has;
 use crate::words::{HIGH, RANGE, WIDE};
-use crate::{shapes, Words, Eye, Kind, Moment, Morph, Targets, Tile, Variant, MAX_ORBS, MAX_TILES};
+use crate::{shapes, Words, Eye, Kind, Moment, Morph, Targets, Tile, Variant, MAX_ORBS, MAX_TILES, QUIETS};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use std::future::Future;
@@ -50,7 +50,7 @@ struct Scene {
     puffs: u32,
     tones: [[f32; 4]; 3],
     wash: [f32; 4],
-    quiet: [[f32; 4]; 2],
+    quiet: [[f32; 4]; QUIETS],
     hush: [f32; 4],
 }
 
@@ -524,7 +524,7 @@ impl Engine {
                 tones: m.tones.map(|[r, g, b]| [r, g, b, 1.0]),
                 wash: [m.wash, m.coarse, m.high, 0.0],
                 quiet: m.quiet.map(|q| q.at),
-                hush: [m.quiet[0].much, m.quiet[1].much, 0.0, 0.0],
+                hush: [m.quiet[0].much, m.quiet[1].much, m.quiet[2].much, 0.0],
             }),
         );
         if !tiles.is_empty() {

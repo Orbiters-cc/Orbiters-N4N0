@@ -815,8 +815,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         character.over(ui);
         let under = card.as_ref().map(|(picture, _)| figure::portrait(ui, at.lane, picture, moved));
         if character.is_out() {
-            let words = if cx.snap.vrchat.running { figure::RESTS } else { figure::AWAY };
-            figure::away(ui, at.lane, wearing.name_worn(cx.snap), tr(words), moved);
+            // (Beside VRChat on this display it is on the taskbar; in the headset nobody would see it.)
+            let (words, more) = if cx.snap.vrchat.running && crate::controller::buddy::rests(cx.snap) { (figure::RESTS, "") } else { (figure::AWAY, tr(figure::BESIDE_A_GAME)) };
+            figure::away(ui, at.lane, wearing.name_worn(cx.snap), tr(words), more, moved);
         } else {
             figure::called(ui, at.lane, full.top() + cx.top, card.is_some(), wearing.name_worn(cx.snap), moved);
         }

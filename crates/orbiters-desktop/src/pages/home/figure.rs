@@ -47,6 +47,8 @@ pub const CHANGE: &str = mark("Change animation");
 const ANIMATION: &str = mark("Animation");
 const DESKTOP: &str = mark("Desktop");
 pub const DESKTOP_SAYS: &str = mark("Let your avatar out on your desktop");
+/// Said where it is let out, and in its menu there: what it does beside a game.
+pub const BESIDE_A_GAME: &str = mark("While a game runs, it stays on the taskbar and leaves your windows and mouse alone.");
 /// It can go out on the desktop here (`crate::buddy`).
 const ON_DESKTOP: bool = cfg!(windows);
 pub const EACH_TIME: &str = mark("A different one each time N4N0 opens");
@@ -265,6 +267,8 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     if let Some(d) = part("home-on-desktop").filter(|_| !out) {
         let mouse = ctx.pointer_latest_pos().is_some_and(|m| d.rect.expand(NEARBY).contains(m));
         host.may_go(&ctx, cx.ctl, mouse || d.resp.has_focus());
+        // (Under what it does; while it is out, over the bar.)
+        d.resp.clone().on_hover_text(tr(BESIDE_A_GAME));
     }
     if part("home-on-desktop").is_some_and(|d| d.pressed) {
         cx.ctl.patch_settings(serde_json::json!({ "home": { "on_desktop": !out } }));
@@ -302,11 +306,11 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
 /// The mouse is by a part of the bar within so much of it.
 const NEARBY: f32 = 28.0;
 
-/// Its empty place, while it is out on the desktop: who is, and where, over where it stood.
-pub fn away(ui: &mut Ui, lane: Lane, name: &str, words: &str, shown: f32) {
+/// Its empty place, while it is out on the desktop: who is, and where, over where it stood; and `more` of that, small.
+pub fn away(ui: &mut Ui, lane: Lane, name: &str, words: &str, more: &str, shown: f32) {
     let left = lane.left.max(ui.clip_rect().left()) + 4.0;
     let (mid, most) = ((left + lane.right - 4.0) * 0.5, lane.right - 4.0 - left);
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(left, lane.floor - 96.0), pos2(lane.right - 4.0, lane.floor))).id_salt("home-figure-away"));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(left, lane.floor - 160.0), pos2(lane.right - 4.0, lane.floor))).id_salt("home-figure-away"));
     ui.multiply_opacity(shown);
     let p = ui.painter();
     let name = Some(name.trim()).filter(|n| !n.is_empty()).map(|n| Txt::new(n, 14.5).weight(weight::SEMIBOLD));
@@ -314,11 +318,19 @@ pub fn away(ui: &mut Ui, lane: Lane, name: &str, words: &str, shown: f32) {
     job.wrap = egui::text::TextWrapping { max_width: most, max_rows: 2, ..Default::default() };
     job.halign = egui::Align::Center;
     let said = p.layout_job(job);
-    let top = lane.floor - 14.0 - said.size().y;
+    let mut job = egui::text::LayoutJob::single_section(more.into(), Txt::new(more, 11.0).format());
+    job.wrap = egui::text::TextWrapping { max_width: most, max_rows: 4, ..Default::default() };
+    job.halign = egui::Align::Center;
+    let more = (!more.is_empty()).then(|| p.layout_job(job));
+    let under = more.as_ref().map_or(0.0, |m| m.size().y + 5.0);
+    let top = lane.floor - 14.0 - under - said.size().y;
     if !orbiters_ui::retro::on() {
-        let wide = said.size().x.max(name.as_ref().map_or(0.0, |n| widgets::text_size(&ui, n).x)).min(most);
+        let wide = said.size().x.max(more.as_ref().map_or(0.0, |m| m.size().x)).max(name.as_ref().map_or(0.0, |n| widgets::text_size(&ui, n).x)).min(most);
         let high = if name.is_some() { 24.0 } else { 0.0 };
-        paint::shadow(p, Rect::from_min_max(pos2(mid - wide * 0.5, top - high + 4.0), pos2(mid + wide * 0.5, top + said.size().y - 2.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
+        paint::shadow(p, Rect::from_min_max(pos2(mid - wide * 0.5, top - high + 4.0), pos2(mid + wide * 0.5, top + said.size().y + under - 2.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
+    }
+    if let Some(more) = more {
+        p.galley(pos2(mid, top + said.size().y + 5.0), more, theme::fg_2());
     }
     p.galley(pos2(mid, top), said, theme::fg_2());
     if let Some(name) = name {

@@ -12,10 +12,10 @@ pub fn wanted(snap: &Snapshot) -> Option<&str> {
     (snap.settings.home.on_desktop || snap.buddy.ahead).then(|| crate::parts::on_home::on_home(snap)).flatten()
 }
 
-/// Something runs that wants the whole computer, or shows its own avatar: SteamVR and VRChat. (Any other game, and a film, its process
-/// sees by itself: they fill the screen.)
+/// The person is in their headset: nobody sees the desktop. (Beside a game it stays out, on the taskbar: [`BuddyStatus::game`]. And a
+/// game or a film that fills a display its process sees by itself.)
 pub fn rests(s: &Snapshot) -> bool {
-    s.vrchat.running || s.steamvr.running
+    s.steamvr.running
 }
 
 /// Whether it can be made ready before it is sent out.
@@ -46,6 +46,11 @@ impl super::Controller {
         self.buddy(|b| b.ahead = on);
     }
 
+    /// A game runs, or no more.
+    pub(crate) fn buddy_game(self: &Shared, on: bool) {
+        self.buddy(|b| b.game = on);
+    }
+
     /// Where Home has its place for it; nowhere while Home is not to be seen.
     pub(crate) fn buddy_door(self: &Shared, at: Option<BuddyDoor>) {
         self.buddy(|b| b.door = at);
@@ -66,7 +71,7 @@ impl super::Controller {
 
     /// Its process could not go on: the avatar is back on Home, which says so until it goes out again.
     pub(crate) fn buddy_fell(self: &Shared) {
-        self.buddy(|b| *b = BuddyStatus { door: b.door, fell: true, ..BuddyStatus::default() });
+        self.buddy(|b| *b = BuddyStatus { door: b.door, fell: true, game: b.game, ..BuddyStatus::default() });
         self.patch_settings(&serde_json::json!({ "home": { "on_desktop": false } }));
     }
 }

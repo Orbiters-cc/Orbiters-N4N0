@@ -810,7 +810,6 @@ mod tests {
     /// nearer before it takes the laser, and a grip on it takes nothing.
     #[test]
     fn either_hand_s_laser_presses_a_marked_code() {
-        let head = head();
         let quad = |x: f32| Quad { transform: from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, 1.5, -4.0]), width: 0.6, height: 0.8 };
         let t = Targets { codes: [Some(quad(-1.0)), None, Some(quad(1.0))], ..Default::default() };
         for left in [true, false] {

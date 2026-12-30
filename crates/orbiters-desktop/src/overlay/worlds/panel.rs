@@ -1277,6 +1277,29 @@ impl Panel {
         self.vr_scroll
     }
 
+    /// Maximum scroll distance measured at the last layout.
+    #[cfg(all(windows, any(test, feature = "scroll-bench")))]
+    pub(crate) fn max_scroll(&self) -> f32 {
+        self.vr_most.get()
+    }
+
+    /// Benchmark helper: injects an inertial fling speed (units/s) without altering production paths.
+    #[cfg(all(windows, any(test, feature = "scroll-bench")))]
+    pub(crate) fn fling_for_bench(&mut self, speed: f32) {
+        self.vr_throw = speed;
+        self.dirty = true;
+    }
+
+    /// Benchmark helper: resets scroll position to the top.
+    #[cfg(all(windows, any(test, feature = "scroll-bench")))]
+    pub(crate) fn reset_scroll_for_bench(&mut self) {
+        self.vr_throw = 0.0;
+        self.wheel_bounce = 0.0;
+        self.stick_until = None;
+        self.scroller.forget();
+        self.vr_show(0.0);
+    }
+
     /// The list shown at `to`, past its ends too, and left there.
     fn vr_show(&mut self, to: f32) {
         self.vr_place(to);

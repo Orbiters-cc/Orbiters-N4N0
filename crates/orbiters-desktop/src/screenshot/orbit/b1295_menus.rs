@@ -1,7 +1,7 @@
 //! `--only b1295-menus`: the row under our own Quick Menu with the VR settings in it, on Home's neighbours: All tools without their tile, the VR
 //! settings with the two ways of calibrating at each of their states, and what "Calibrate trackers" opens. In English and German.
 
-use super::b1264_menus::quick_menu_with;
+use super::b1264_menus::{quick_menu_with, wheel};
 use super::*;
 use crate::overlay::orbit::before::{Page, Pick, Shown, Worn};
 use crate::overlay::orbit::panels::{Sheet, SpaceFacts, SpacePage};
@@ -44,6 +44,11 @@ pub fn shots(out: &Path) -> anyhow::Result<()> {
                 ("failed", space(Calibration::Failed, SpacePage::Cards), None),
             ] {
                 quick_menu_with(out, &format!("b1295-{name}-{tag}"), &facts, 0, of(pointed, &facts), None)?;
+            }
+            // No avatar worn here: nothing to mirror and nothing to line up, the rest as ever.
+            for (name, worn, page) in [("wheel-no-avatar", Worn::default(), Page::First), ("wheel-avatar", worn, Page::First)] {
+                let facts = Facts { before: Some(Shown { worn, page, lit: None, row: false, ways: false }), recent: recent(), n4n0: true, vr_close: true, ..Default::default() };
+                wheel(out, &format!("b1295-{name}-{tag}"), &facts, true, None)?;
             }
             let right = Facts { wing_on_the_left: true, ..all(worn, true) };
             quick_menu_with(out, &format!("b1295-all-tools-right-{tag}"), &right, 1, None, None)

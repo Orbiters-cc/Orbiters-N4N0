@@ -44,7 +44,7 @@ impl Room {
     }
 }
 
-fn wheel(out: &Path, name: &str, facts: &Facts, ring: bool, hover: Option<Pick>) -> anyhow::Result<()> {
+pub(super) fn wheel(out: &Path, name: &str, facts: &Facts, ring: bool, hover: Option<Pick>) -> anyhow::Result<()> {
     let settings = OrbitSettings { wheel_right: ring, ..OrbitSettings::default() };
     let mut parts: Vec<Placed> = Zone::around(Around::Wheel).iter().map(|z| vr::wheel_place(*z)).collect();
     vr::own_places(Open::Wheel(1), &settings, &mut parts);

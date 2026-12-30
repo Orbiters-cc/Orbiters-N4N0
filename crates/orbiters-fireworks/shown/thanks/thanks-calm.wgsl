@@ -19,10 +19,9 @@ fn line_ink(s: Spot) -> vec3f { return mix(vec3f(3.0, 1.68, 1.48), select(vec3f(
 
 /// How much of the word and of the lines is there.
 fn there() -> vec2f { return vec2f(hump(0.45, 1.0, 4.2, 4.65, T), hump(4.85, 5.4, 15.6, 16.05, T)); }
-/// The dark behind them is there before the first letter and goes after the last one: they stand out from a bright world as they fade, too.
-fn breath() -> vec2f { return vec2f(hump(0.0, 0.5, 4.6, 5.1, T), hump(4.4, 4.9, 16.0, 16.5, T)); }
-/// Close to the letters as long as a third of them is there.
-fn close_by() -> vec2f { return there() * 3.0; }
+/// The dark behind them comes and goes with them, always a little ahead of what is there of them: they stand out from a bright world as they fade, too, and
+/// no dark is left where they were.
+fn breath(p: vec2f) -> vec2f { let less = 1.0 - there(); return 1.0 - less * less * less; }
 
 fn spark(i: u32) -> Spark {
   let there = there();

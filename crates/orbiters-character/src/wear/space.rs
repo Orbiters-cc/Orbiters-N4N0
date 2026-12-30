@@ -30,7 +30,7 @@ impl Space {
 }
 
 /// How surely the two are lined up.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Told {
     /// By how they stand only: ahead and behind may be mistaken.
     Standing,
@@ -41,6 +41,19 @@ enum Told {
 }
 
 const UNKNOWN: usize = 7;
+
+/// Its trackers are hidden to go somewhere else at once no more often than this, seconds: in between it only glides.
+const HOPS_EVERY: f32 = 4.0;
+
+/// So far from where it was told, metres, a turn that is some degrees off has the trackers somewhere else: 3 degrees are 1.4 m after 26 m by the
+/// stick (2026-12-30). There it says how the space is turned, and no longer where it is.
+const NEAR: f32 = 2.5;
+
+/// How far somebody leans, sits low or lies, 0 to 1: so much farther from under their head their hips and feet may be. (The hips of somebody who
+/// leans back in a chair are 80 cm from there, and their feet 1.3 m: 2026-12-30.)
+fn stretched(s: &Someone) -> f32 {
+    smooth((0.92 - s.up) / 0.25)
+}
 
 /// Where the space may be is asked again after so long while nobody knows, and once it is known, seconds: every way its trackers could be on a body
 /// is tried, and in between nobody has moved much.
@@ -220,6 +233,31 @@ impl Sway {
     }
 }
 
+/// Somebody who sits and goes far, by the stick or in a car: they and what is strapped on them go the same way, and over some metres of that a few
+/// degrees are plain. (Whoever stands is told by [`Fit`] as they go.)
+#[derive(Clone, Copy, Debug, Default)]
+struct Ride {
+    /// Where they were as it began, in the room and in the other space; how upright; and where their waist was from under their head, ahead being Z.
+    from: Option<(Vec2, Vec2, f32, Vec2)>,
+}
+impl Ride {
+    const FAR: f32 = 3.0;
+    /// Which way the space is turned, and where the waist is from under the head. `there`: where the waist is taken to be.
+    fn says(&mut self, s: &Someone, own: Vec3, there: Vec3) -> Option<(f32, Vec2)> {
+        let own = Vec2::new(own.x, own.z);
+        if s.up > 0.94 || self.from.is_none_or(|f| (f.2 - s.up).abs() > 0.06) {
+            let off = Vec2::new(there.x, there.z) - s.middle;
+            self.from = (s.up <= 0.94).then(|| (s.middle, own, s.up, Vec2::from_angle(s.yaw).rotate(off)));
+            return None;
+        }
+        let from = self.from?;
+        let (a, b) = (own - from.1, s.middle - from.0);
+        let as_far = (a.length() / b.length().max(1e-3) - 1.0).abs() < 0.10;
+        // (A turn about the vertical takes +Z to +X.)
+        (b.length() > Self::FAR && as_far).then(|| ((a.y * b.x - a.x * b.y).atan2(a.dot(b)), Vec2::from_angle(-s.yaw).rotate(from.3)))
+    }
+}
+
 /// Where people's feet are: between them is under the body, a little ahead, for a tracker sits before the ankle. Over the last
 /// seconds, for nobody stands quite so at any one moment. It places a space, whichever way that is turned, until movement does.
 #[derive(Clone, Copy, Debug, Default)]
@@ -285,6 +323,7 @@ pub struct Line {
     mid: Option<(bool, Option<Vec3>)>,
     sway: Sway,
     rest: Rest,
+    ride: Ride,
     /// How far the place that movement tells has taken over from where feet belong, 0 to 1.
     placed: f32,
     /// How long the body has not followed it, seconds.
@@ -296,6 +335,8 @@ pub struct Line {
     before: Vec<(u32, Vec3)>,
     /// Its trackers are let go for a moment: it is about to be somewhere else, and nobody is to be swung round.
     blind: f32,
+    /// Since that was last, seconds.
+    hopped: f32,
     /// How often that has been.
     pub hops: u32,
     /// How often its trackers were all somewhere else at once: what was seen of them before is in a space that is gone.
@@ -338,6 +379,7 @@ impl Line {
             mid: None,
             sway: Sway::default(),
             rest: Rest::default(),
+            ride: Ride::default(),
             placed: 0.0,
             unused: 1e3,
             seen: 0.0,
@@ -346,6 +388,7 @@ impl Line {
             low: vec![],
             before: vec![],
             blind: 0.0,
+            hopped: 1e3,
             hops: 0,
             leaps: 0,
         }
@@ -509,18 +552,23 @@ impl Line {
                 self.judge(&near, s, waist.and_then(|w| on.iter().position(|i| *i == w)), still, dt);
             }
         }
+        // (What movement tells of a place is off too, the farther from there the more: nobody's waist is farther from them than theirs can be.)
+        self.leash(all, s, waist, 0.0);
         self.ease(all, waist, dt);
         self.leash(all, s, waist, dt);
     }
 
     /// Whoever walks with a turn that is only guessed takes their trackers along all the same: pulled after them, never left across the room.
     fn leash(&mut self, all: &[Own], s: &Someone, waist: Option<usize>, dt: f32) {
-        if self.same || !self.settled || (self.told == Told::Moving && self.placed > 0.9) {
+        if self.same || !self.settled {
             return;
         }
         let mid = waist.and_then(|w| all.get(w)).map_or_else(|| Self::middle_of(&Self::together(all).into_iter().map(|i| all[i]).collect::<Vec<_>>()), |w| w.pose.at);
         // (Whoever bends or sits has their hips farther from under their head.)
-        let long = (0.25 + 0.6 * (1.0 - s.up).clamp(0.0, 0.8)) * (s.eyes / 1.6).max(1.0);
+        let long = 0.25 + 0.6 * (1.0 - s.up).clamp(0.0, 0.8) + if self.told > Told::Standing { 0.3 * stretched(s) } else { 0.0 };
+        // (Told by how they walked, it is right but for some centimetres near there.)
+        let long = long + if self.told == Told::Moving && self.placed > 0.9 { 0.35 } else { 0.0 };
+        let long = long * (s.eyes / 1.6).max(1.0);
         let pull = |space: Space, most: f32| {
             let there = space.at(mid);
             let off = Vec3::new(there.x - s.middle.x, 0.0, there.z - s.middle.y);
@@ -554,7 +602,7 @@ impl Line {
         let mid = Self::middle_of(&on);
         let was = self.absurd > 0.3;
         // (Once it is, it takes more than passing by there to be right again.)
-        let far = Vec2::new(mid.x, mid.z).distance(s.middle) > if was { 0.5 } else { 1.0 } * (s.eyes / 1.6).max(1.0);
+        let far = Vec2::new(mid.x, mid.z).distance(s.middle) > (if was { 0.5 } else { 1.0 } + 0.8 * stretched(s)) * (s.eyes / 1.6).max(1.0);
         let (low, high) = on.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), o| (l.min(o.pose.at.y), h.max(o.pose.at.y)));
         let off = far || low < -0.5 || high > s.eyes * s.up.max(0.5) + 0.4;
         // (What nobody has moved yet may lie on a desk.)
@@ -630,14 +678,28 @@ impl Line {
             self.sure = 0.35;
             return;
         }
+        if let Some(w) = waist.and_then(|w| all.get(w)) {
+            let there = self.goal.at(w.pose.at);
+            if let Some((yaw, off)) = self.ride.says(s, w.pose.at, there) {
+                self.goal = Space::over(yaw, w.pose.at, Vec3::new(s.middle.x + off.x, there.y, s.middle.y + off.y));
+                (self.told, self.placed, self.sure, self.astray) = (Told::Moving, 1.0, self.sure.max(0.9), 0.0);
+                // (What was seen before they left is of a turn that is less sure.)
+                (self.fit, self.steps, self.sway, self.rest, self.mid) = (Fit::default(), Fit::default(), Sway::default(), Rest::default(), None);
+                return;
+            }
+        }
         // However they walk with a turn that was guessed: never across the room.
         let mid = waist.and_then(|w| all.get(w)).map_or_else(|| Self::middle_of(all), |w| w.pose.at);
         let there = self.goal.at(mid);
-        let gone = Vec2::new(there.x, there.z).distance(s.middle) > 0.8 * (s.eyes / 1.6).max(1.0);
+        let gone = Vec2::new(there.x, there.z).distance(s.middle) > (0.8 + 0.5 * stretched(s)) * (s.eyes / 1.6).max(1.0);
         self.astray = if gone { self.astray + step } else { 0.0 };
         if self.astray > 0.5 {
             let to = Space::over(moves.map_or(self.goal.yaw, |m| m.0), mid, Vec3::new(s.middle.x, there.y, s.middle.y));
             (self.goal, self.astray) = (to, 0.0);
+            // What said otherwise is not asked again: the next look would put it back, and the one after that here once more, and the body went by its
+            // trackers and let go of them every 0.83 s. (Where they sat is known by where it was until now.)
+            (self.fit, self.steps, self.sway, self.rest, self.mid) = (Fit::default(), Fit::default(), Sway::default(), Rest::default(), None);
+            (self.told, self.placed, self.leaps) = (self.told.min(Told::Swaying), 0.0, self.leaps + 1);
             return;
         }
         let Some((yaw, told, sure)) = moves else {
@@ -667,12 +729,13 @@ impl Line {
         // The turn from the movement; the height from the ground; the place from under the head, over all that was seen.
         let high = w.pose.at.y + space.shift.y;
         // Until that is known their feet are under them; or, turned about what is under them, it stays where it is.
-        let under = self.rest.at(yaw, w.pose.at).unwrap_or_else(|| {
+        let near = |p: Option<Vec2>| p.is_some_and(|p| p.distance(s.middle) < NEAR);
+        let under = self.rest.at(yaw, w.pose.at).filter(|_| near(self.rest.last)).unwrap_or_else(|| {
             let mid = self.under(all, 0.05).unwrap_or(w.pose.at);
             Space::over(yaw, mid, self.goal.at(mid)).at(w.pose.at)
         });
         let room = match &fit {
-            Some(f) if told == Told::Moving => {
+            Some(f) if told == Told::Moving && near(self.fit.last.map(|l| l.0)) => {
                 let on = Quat::from_rotation_y(yaw) * w.pose.at;
                 // The surer that is, the more of it; and all of it where no feet say better.
                 let sure = if self.rest.long > 0.0 { smooth((0.10 - f.beside(w.pose.turn)) / 0.05) } else { 1.0 };
@@ -807,6 +870,7 @@ impl Line {
 
     /// Goes to its goal so that nobody sees it go: about the waist, slowly; or, from the other side of the room, unseen.
     fn ease(&mut self, all: &[Own], waist: Option<usize>, dt: f32) {
+        self.hopped += dt;
         if self.blind > 0.0 {
             self.blind -= dt;
             if self.blind <= 0.0 {
@@ -821,8 +885,8 @@ impl Line {
         let own = waist.and_then(|w| all.get(w)).or(all.first()).map_or(Vec3::ZERO, |o| o.pose.at);
         let (from, to) = (self.now.at(own), self.goal.at(own));
         let turn = wrap(self.goal.yaw - self.now.yaw);
-        if turn.abs() > 0.5 || to.distance(from) > 0.35 {
-            self.blind = 0.45;
+        if (turn.abs() > 0.5 || to.distance(from) > 0.35) && self.hopped > HOPS_EVERY {
+            (self.blind, self.hopped) = (0.45, 0.0);
             return;
         }
         let k = 1.0 - (-dt / 0.5).exp();

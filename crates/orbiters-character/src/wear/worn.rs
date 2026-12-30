@@ -90,19 +90,44 @@ struct Then {
     elbows: [Vec3; 2],
 }
 
-/// A part of the body as a tracker has it.
+impl Then {
+    /// There it was on the person of that moment. A space that has it elsewhere is wrong now, and says nothing of how it sits on them: by one that was
+    /// 1.2 m off the hips were that far behind their tracker, and over the head once its person leaned back (2026-12-30).
+    fn on_them(&self, p: &Pose) -> bool {
+        Vec2::new(p.at.x - self.view.at.x, p.at.z - self.view.at.z).length() < 0.75
+    }
+}
+
+/// A part of the body as a tracker has it, all of it or nothing: a body half by its trackers and half by head and hands is neither's
+/// ([`super::passing`] takes it from one to the other).
 #[derive(Clone, Copy, Debug)]
 pub struct Held {
     pub at: Pose,
     /// 0 nothing, 1 all.
     pub much: f32,
-    /// Where it was taken to be while its tracker was lost, and how much of that is still in `at`.
-    pub was: Pose,
-    pub back: f32,
+    /// Its tracker is back from being lost for a moment, in which it was only thought to be somewhere.
+    pub back: bool,
+    /// For how long its tracker has said where it is without a break, seconds.
+    there: f32,
+    /// How often it was let go of lately.
+    restless: f32,
 }
 impl Default for Held {
     fn default() -> Self {
-        Self { at: Pose::HERE, much: 0.0, was: Pose::HERE, back: 0.0 }
+        Self { at: Pose::HERE, much: 0.0, back: false, there: 0.0, restless: 0.0 }
+    }
+}
+impl Held {
+    fn lets_go(&mut self) {
+        if self.much > 0.0 {
+            (self.much, self.restless) = (0.0, self.restless + 1.0);
+        }
+        self.there = 0.0;
+    }
+    /// One that comes and goes is waited for, the more often it has the longer: a body that goes by it every other moment is worse than one that does
+    /// not. The first time it is there again at once.
+    fn waits(&self) -> f32 {
+        if self.restless < 1.0 { 0.0 } else { (0.6 * self.restless.powi(2)).min(5.0) }
     }
 }
 
@@ -149,7 +174,6 @@ pub struct Worn {
     held: [Held; N],
     /// Each part from the hips, for one whose tracker is lost; the hips from the head.
     from_hips: [Pose; N],
-    lost: [bool; N],
 }
 
 impl Worn {
@@ -261,7 +285,7 @@ impl Worn {
         self.all.retain(|o| o.lost < 60.0 || seen.iter().any(|s| s.id == o.id && s.what == What::Tracker));
         self.take_up();
         if self.all.is_empty() {
-            self.fade(dt);
+            self.held.iter_mut().for_each(Held::lets_go);
             return;
         }
         let someone = self.someone(n);
@@ -343,7 +367,7 @@ impl Worn {
         for (key, t) in &mut m.own {
             let Some(o) = self.all.iter().find(|o| o.key == *key) else { continue };
             if let Some(l) = self.lines.iter().find(|l| l.system == o.system && l.leaps == t.leaps && l.good()) {
-                t.room = l.now.pose().of(t.own);
+                t.room = Some(l.now.pose().of(t.own)).filter(|p| t.on_them(p)).unwrap_or(t.room);
             }
         }
     }
@@ -351,7 +375,7 @@ impl Worn {
     /// Where a tracker was in the room at its moment: by its space as that is known now, or as it was.
     fn was(&self, key: u64, t: &Then) -> Pose {
         let line = self.all.iter().find(|o| o.key == key).and_then(|o| self.lines.iter().find(|l| l.system == o.system));
-        line.filter(|l| l.leaps == t.leaps).map_or(t.room, |l| l.now.pose().of(t.own))
+        line.filter(|l| l.leaps == t.leaps).map(|l| l.now.pose().of(t.own)).filter(|p| t.on_them(p)).unwrap_or(t.room)
     }
 
     /// Another system is lined up by how its person stood, until they have walked: half a turn wrong at times, and left and right with it. Once that
@@ -509,7 +533,7 @@ impl Worn {
 
     /// Another system that was lined up at the calibration taken up, and whose trackers are where that has them: they need not walk about first.
     fn as_lined_up(&mut self, home: u64, s: &Someone) {
-        if s.up < 0.9 || !self.done() || self.earlier.is_empty() {
+        if s.up < 0.5 || !self.done() || self.earlier.is_empty() {
             return;
         }
         let keys: Vec<u64> = self.all.iter().map(|o| o.key).collect();
@@ -523,8 +547,9 @@ impl Worn {
                 .filter(|o| o.seen && o.system == *system)
                 .filter_map(|o| Some(who::costs(space.at(o.own.at), s)[self.calibrated(o.key)?]))
                 .collect();
-            // Of one tracker alone half the ways round would do.
-            if fits.len() > 1 && fits.iter().sum::<f32>() / (fits.len() as f32) < 0.35 * who::NOBODY {
+            // Of one tracker alone half the ways round would do. (Somebody who sits is told less surely.)
+            let most = if s.up > 0.9 { 0.35 } else { 0.25 };
+            if fits.len() > 1 && fits.iter().sum::<f32>() / (fits.len() as f32) < most * who::NOBODY {
                 self.lines[i] = Line::known(*system, space);
             }
         }
@@ -758,39 +783,30 @@ impl Worn {
         for (r, a) in at.into_iter().enumerate() {
             let lately = self.on(r).is_some_and(|o| o.lost < 0.4);
             let h = &mut self.held[r];
+            h.restless = (h.restless - dt / 10.0).max(0.0);
+            h.back = h.much > 0.0 && h.there == 0.0 && a.is_some_and(|a| a.1);
             match a {
                 Some((p, true)) => {
-                    if std::mem::take(&mut self.lost[r]) && h.much > 0.0 {
-                        (h.was, h.back) = (p.inverse().of(h.at), 1.0);
+                    h.there += dt;
+                    h.at = p;
+                    if h.there >= h.waits() {
+                        h.much = 1.0;
                     }
-                    h.back = (h.back - dt / 0.35).max(0.0);
-                    h.at = if h.back > 0.0 { p.of(Pose::HERE.toward(h.was, smooth(h.back))) } else { p };
-                    h.much = (h.much + dt / 0.35).min(1.0);
                     if let Some(hips) = hips.filter(|_| r != WAIST) {
                         self.from_hips[r] = hips.inverse().of(p);
                     }
                 }
                 Some((_, false)) if lately => {
                     // Lost for a moment: it goes with the hips, and those with the head.
-                    self.lost[r] = true;
+                    h.there = 0.0;
                     if r == WAIST {
                         h.at = above.of(self.from_hips[r]);
                     } else if let Some(hips) = hips {
                         h.at = hips.of(self.from_hips[r]);
                     }
                 }
-                _ => {
-                    h.much = (h.much - dt / 0.5).max(0.0);
-                    // (Back before it is let go of wholly, it goes on from where it was.)
-                    self.lost[r] = h.much > 0.0;
-                }
+                _ => h.lets_go(),
             }
-        }
-    }
-
-    fn fade(&mut self, dt: f32) {
-        for h in &mut self.held {
-            h.much = (h.much - dt / 0.5).max(0.0);
         }
     }
 

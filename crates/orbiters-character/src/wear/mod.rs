@@ -7,6 +7,7 @@
 pub(crate) mod body;
 mod face;
 mod hands;
+mod passing;
 mod solve;
 mod space;
 mod stand;
@@ -286,6 +287,13 @@ pub struct Wearer {
     body: Body,
     joints: Joints,
     stand: Stand,
+    /// From one way of telling where trunk and legs are to another, and which parts trackers had last.
+    passing: passing::Trunk,
+    feet: [passing::Foot; 2],
+    by: [bool; who::N],
+    elbows: [passing::Middle; 2],
+    knees: [passing::Middle; 2],
+    bends: [passing::Knee; 2],
     /// The person's eyes above the ground as they stand straight, metres, and whether that was seen.
     tall: Tall,
     arms: [ArmMemory; 2],
@@ -366,6 +374,12 @@ impl Wearer {
             body,
             joints: Joints::default(),
             stand: Stand::default(),
+            passing: passing::Trunk::default(),
+            feet: Default::default(),
+            by: [false; who::N],
+            elbows: Default::default(),
+            knees: Default::default(),
+            bends: Default::default(),
             tall: Tall::new(&how),
             arms: Default::default(),
             hands: [(Pose::HERE, 0.0); 2],
@@ -439,7 +453,10 @@ impl Wearer {
         self.asked = false;
         self.worn.step(i.seen, &now, dt);
         let straight = self.worn.calibrating();
-        let held = if straight { [Held::default(); who::N] } else { self.worn.held().map(|h| Held { much: smooth(h.much), ..h }) };
+        let held = if straight { [Held::default(); who::N] } else { self.worn.held() };
+        let by = held.map(|h| h.much > 0.0);
+        let was = std::mem::replace(&mut self.by, by);
+        let other = |r: usize| by[r] != was[r] || held[r].back;
         let feet = [held[worn::FEET], held[worn::FEET + 1]];
         let hips = held[worn::WAIST];
         let g = self.stand.step(&stand::Known { body: b, head: joint, hands: wrists, hips: (hips.at, hips.much), feet: feet.map(|f| (f.at, f.much)), straight, dt });
@@ -471,15 +488,26 @@ impl Wearer {
             (trunk.hips_at, trunk.hips_held) = (j.at[body::HIPS] + pull, 1.0);
             solve::trunk(b, j, joint, &trunk);
         }
+        let trunk = [worn::WAIST, worn::CHEST, worn::FEET, worn::FEET + 1];
+        // (What is guessed of the one goes by what is known of the others.)
+        let changed = trunk.into_iter().any(other);
+        self.passing.over(b, j, (changed, trunk.into_iter().any(|r| by[r])), dt);
         for k in 0..2 {
             let (at, there) = self.hands[k];
             let hangs = hangs(b, j, k);
             let end = if there >= 1.0 { at } else { hangs.toward(at, smooth(there)) };
-            let (elbow, knee) = (held[worn::ELBOWS + k], held[worn::KNEES + k]);
-            solve::arm_to(&self.rig, b, j, k, &Limb { end, middle: elbow.at.at, middle_held: elbow.much, toes: 0.0 }, &mut self.arms[k]);
+            let seen = |r: usize| Some(held[r + k].at.at).filter(|_| by[r + k]);
+            let (middle, middle_held) = self.elbows[k].over(seen(worn::ELBOWS), self.begun, dt);
+            solve::arm_to(&self.rig, b, j, k, &Limb { end, middle, middle_held, toes: 0.0 }, &mut self.arms[k]);
             let foot = feet[k];
-            let toes = g.heels[k] + (near_ground(b, k, &foot.at) - g.heels[k]) * foot.much;
-            solve::leg_to(&self.rig, b, j, k, &Limb { end: g.ankles[k].toward(foot.at, foot.much), middle: knee.at.at, middle_held: knee.much, toes });
+            let asked = if foot.much > 0.0 { (foot.at, near_ground(b, k, &foot.at)) } else { (g.ankles[k], g.heels[k]) };
+            let (end, toes) = self.feet[k].over(asked, (if by[worn::FEET + k] { other(worn::FEET + k) } else { changed }, by[worn::FEET + k]), dt);
+            let l = body::leg(k);
+            let from = j.at[body::HIPS] + j.turn[body::HIPS] * b.off[l];
+            let free = by[worn::FEET + k] && self.feet[k].is_there() && self.passing.is_there();
+            let end = Pose { at: self.bends[k].over(from, end.at, (b.long(l + 1), b.long(l + 2)), free, dt), ..end };
+            let (middle, middle_held) = self.knees[k].over(seen(worn::KNEES), self.begun, dt);
+            solve::leg_to(&self.rig, b, j, k, &Limb { end, middle, middle_held, toes });
         }
         self.write(dt);
         self.begun = true;
@@ -549,6 +577,11 @@ impl Wearer {
         &mut self.told
     }
 
+    /// The hips go by a tracker now.
+    pub fn tracked(&self) -> bool {
+        self.by[worn::WAIST]
+    }
+
     pub fn calibration(&self) -> &Calibration {
         &self.calibration
     }
@@ -573,6 +606,8 @@ impl Wearer {
         self.skel.update_world();
         (self.how, self.tall, self.begun, self.view) = (how, Tall::new(&how), false, Pose::HERE);
         (self.joints, self.stand, self.arms) = (Joints::default(), Stand::default(), Default::default());
+        (self.passing, self.feet, self.by) = (Default::default(), Default::default(), [false; who::N]);
+        (self.elbows, self.knees, self.bends) = (Default::default(), Default::default(), Default::default());
         (self.hands, self.fingers) = ([(Pose::HERE, 0.0); 2], [Fingers::RELAXED; 2]);
         (self.worn, self.armed, self.asked, self.calibration) = (Worn::default(), false, false, Calibration::default());
         (self.told, self.living) = (None, face::Living::default());

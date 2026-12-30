@@ -18,6 +18,9 @@ pub(crate) const MISSING: &str = "capture worker missing"; // i18n: not shown (t
 /// by itself either: the long wait, and the log was told once by `children` (the one report).
 pub(crate) const BLOCKED: &str = "blocked by Windows"; // i18n: not shown (the log)
 
+/// What a cause of Windows' "access denied" begins with (`Plain`'s words of an `std::io::Error`).
+const DENIED: &str = "PermissionDenied"; // i18n: not shown (the log)
+
 /// The cause a failed start is counted under: [`BLOCKED`] when Windows refused the program, else its plain words.
 pub(crate) fn cause_of(e: &anyhow::Error) -> String {
     use orbiters_core::app_log::Plain as _;
@@ -62,8 +65,10 @@ impl WorkerRetry {
         let longest = if cause == MISSING || cause == BLOCKED { LONGEST_WAIT } else { LONGEST_TRANSIENT_WAIT };
         let wait = FIRST_WAIT.saturating_mul(1u32 << (self.failures - 1).min(16)).min(longest);
         self.next_try = Some(now + wait);
+        // Denied once, right after an update put the program there: an antivirus still looked at it (60048, 60056). Said if the next try is too.
+        let passes = self.failures == 1 && cause.starts_with(DENIED);
         // Windows' refusal was said where every program of the app starts (`children`): once, for all that start it.
-        let say = !self.said.contains(&cause) && cause != BLOCKED;
+        let say = !self.said.contains(&cause) && cause != BLOCKED && !passes;
         if say {
             self.said.push(cause);
         }
@@ -117,6 +122,19 @@ mod tests {
         retry.started();
         assert!(retry.may_try(start, false));
         assert_eq!(retry.failed(start, MISSING.into()), (false, FIRST_WAIT));
+    }
+
+    /// 60048, 60056: a worker denied once after an update and started half a minute later is nothing to report; one still denied is.
+    #[test]
+    fn a_worker_denied_twice_in_a_row_is_said_and_once_is_not() {
+        let now = Instant::now();
+        let denied = || cause_of(&std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        let mut retry = WorkerRetry::default();
+        assert_eq!(retry.failed(now, denied()), (false, FIRST_WAIT));
+        retry.started();
+        assert!(!retry.failed(now, denied()).0);
+        assert!(retry.failed(now, denied()).0);
+        assert!(!retry.failed(now, denied()).0);
     }
 
     /// Astra 1214 #9: six failures of one cause, then another (a passing one): its own count and a short longest wait; a

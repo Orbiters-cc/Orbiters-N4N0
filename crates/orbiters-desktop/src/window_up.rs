@@ -72,6 +72,8 @@ pub struct Stands {
     pub still_ms: u64,
     /// How long Windows has not given its own thread the processor.
     pub frozen_ms: u64,
+    /// [`Self::frozen_ms`] was counted (not on a Mac, where it says nothing).
+    pub counted: bool,
     /// It has drawn at least once.
     pub drew: bool,
     /// Something of it works (a copy, a save, an install) and moves on.
@@ -128,6 +130,9 @@ const LEAVES_WITHIN: Duration = Duration::from_secs(4);
 const FROZEN: Duration = Duration::from_secs(10);
 /// A thread that does get the processor, or a start, moves on within this on the slowest computers seen (59812: 17 s for one frame).
 const MOVES_ON_WITHIN: Duration = Duration::from_secs(45);
+/// The same of a start whose own thread does get the processor: it reads the program and the graphics driver from a slow disk (60006-60009:
+/// ended after 45 s with a page still being read, and the one opened in its place had it all to read again).
+const STARTS_WITHIN: Duration = Duration::from_secs(120);
 /// A window whose frames come and are not shown.
 const SHOWN_WITHIN: Duration = Duration::from_secs(20);
 /// Nothing is heard of a window that said it was there, or never did.
@@ -155,7 +160,8 @@ pub fn judge(since: Duration, heard: Duration, said: Option<&Stands>) -> Verdict
     let least = if s.unsaved { UNSAVED } else { Duration::ZERO };
     let (still, frozen) = (Duration::from_millis(s.still_ms), Duration::from_millis(s.frozen_ms));
     if !s.drew {
-        return if still >= MOVES_ON_WITHIN || since >= MOVES_ON_WITHIN * 2 { Verdict::End(Why::Start) } else { Verdict::Wait };
+        let within = if s.counted && frozen < FROZEN { STARTS_WITHIN } else { MOVES_ON_WITHIN };
+        return if still >= within || since >= within * 2 { Verdict::End(Why::Start) } else { Verdict::Wait };
     }
     if still >= FROZEN.max(least) && frozen >= FROZEN {
         Verdict::End(Why::Frozen)
@@ -271,7 +277,7 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
     let (turns, frames) = (TURNS.load(Ordering::Acquire), SHOWN.load(Ordering::Acquire));
     let left_before = place() == Place::Leaving;
     let (mut moved, mut last_move) = ((turns, orbiters_core::start_trace::last()), begun);
-    let (mut given, mut last_given, mut waits) = (None, begun, None);
+    let (mut given, mut last_given, mut waits, mut counted) = (None, begun, None, false);
     let mut works = Works::default();
     let mut said: Option<Instant> = None;
     let mut nudged = 0u32;
@@ -301,7 +307,7 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
                 if own.map(|t| t.0) != given || own.is_none() {
                     (given, last_given) = (own.map(|t| t.0), now);
                 }
-                waits = own.and_then(|t| t.1);
+                (waits, counted) = (own.and_then(|t| t.1), own.is_some());
             }
             say(Stands {
                 up,
@@ -310,6 +316,7 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
                 turns: turned - turns,
                 still_ms: now.duration_since(last_move).as_millis() as u64,
                 frozen_ms: now.duration_since(last_given).as_millis() as u64,
+                counted,
                 drew: drew > 0,
                 works: works.goes_on(now),
                 unsaved: UNSAVED_NOW.load(Ordering::Relaxed),
@@ -539,6 +546,10 @@ mod tests {
         assert_eq!(said(30, &start), Verdict::Wait, "before the first frame its thread waits for others");
         assert_eq!(said(60, &Stands { still_ms: 45_000, ..start }), Verdict::End(Why::Start));
         assert_eq!(judge(S(19), S(19), None), Verdict::Wait);
+        // 60006: a page of the program is being read (`WrPageIn`), again and again.
+        let reads = Stands { counted: true, still_ms: 45_382, ..Stands::default() };
+        assert_eq!(said(91, &reads), Verdict::Wait, "the disk is slow, the start goes on");
+        assert_eq!(said(130, &Stands { still_ms: 120_000, ..reads }), Verdict::End(Why::Start));
     }
 
     #[test]

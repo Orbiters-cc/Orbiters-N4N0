@@ -10,6 +10,15 @@ pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
     pollster::block_on(f)
 }
 
+/// How what this source draws is made for a graphics card: on Windows its shaders are compiled by FXC, which every Windows has and every one of
+/// them was tried with. Left to itself wgpu takes whatever `dxcompiler.dll` another program put where Windows looks for one: an old one
+/// refused the character's shader, and nothing of the avatar was seen (production 60075). `WGPU_DX12_COMPILER` asks for another.
+pub fn backend_options() -> wgpu::BackendOptions {
+    let mut options = wgpu::BackendOptions::from_env_or_default();
+    options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc.with_env();
+    options
+}
+
 pub struct Offscreen {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
@@ -25,7 +34,7 @@ impl Offscreen {
             // on Windows) rather than the first one found.
             backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
             flags: wgpu::InstanceFlags::default(),
-            backend_options: wgpu::BackendOptions::default(),
+            backend_options: backend_options(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display: None,
         });
@@ -58,7 +67,7 @@ impl Offscreen {
             // Without `DEBUG` alone (it compiles shaders unoptimized, which a release build does not), keeping the validation
             // layer the other tests of this process turn on: D3D12 removes a device made before its debug layer was enabled.
             flags: wgpu::InstanceFlags::default().with_env().difference(wgpu::InstanceFlags::DEBUG),
-            backend_options: wgpu::BackendOptions::default(),
+            backend_options: backend_options(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display: None,
         });
@@ -82,7 +91,7 @@ impl Offscreen {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             flags: wgpu::InstanceFlags::default().with_env(),
-            backend_options: wgpu::BackendOptions::default(),
+            backend_options: backend_options(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display: None,
         });

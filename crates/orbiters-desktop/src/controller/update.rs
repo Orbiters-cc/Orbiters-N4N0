@@ -602,7 +602,7 @@ pub fn start_setup(setup: &Path, dir: &Path, hidden: bool) -> std::io::Result<Op
         cmd.arg("--hidden");
     }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    cmd.spawn().map(Some)
+    crate::children::start_new(&mut cmd, Duration::from_secs(6)).map(Some)
 }
 
 /// The arguments of a setup started at the person's Quit: no window, and the app stays closed.

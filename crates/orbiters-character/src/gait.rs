@@ -592,11 +592,11 @@ impl Row {
 
         // The tail is the counterweight: its root goes against the hips, and that runs out to the tip, across and up and down.
         let stride = (x + if s.foot == 0 { 0.0 } else { 1.0 }) * 0.5;
-        // (More than is seen of it: the PhysBone comes after, and the way ahead draws it straight.)
+        // (More than is seen of it: the PhysBone comes after, and the way ahead draws it straight. It hangs a little less than at rest.)
         p.tail = Tail::wave(0.0, 13.0 * k, 0.40 + stride, 0.7) + Tail::wave(9.0 * k, 0.0, x + 0.1, 0.75);
         p.tail.side = 20.0 * -over(-0.05) * k;
-        p.tail.lift = 6.0 * nod(0.3) - 17.0 * k - 8.0 * bow;
-        p.tail.curl = 34.0 * k;
+        p.tail.lift = 6.0 * nod(0.3) + 12.0 * k - 8.0 * bow;
+        p.tail.curl = 8.0 * k;
 
         // Into where it speeds up and round a bend, against where it brakes; the chest and the head turn first.
         let g_here = 10.9;

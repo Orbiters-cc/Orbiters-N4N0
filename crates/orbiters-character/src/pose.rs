@@ -96,7 +96,8 @@ impl Default for Leg {
 }
 
 linear! {
-    /// The tail's rest pose; its PhysBone swings on top of it. All zero is the shape it was modelled in.
+    /// The tail's rest pose; its PhysBone swings on top of it. All zero is the shape it was modelled in, or, where that is a
+    /// rod, the one a tail hangs in. What it does by itself comes on top ([`crate::tail`]).
     /// Ignored by an avatar without a tail.
     pub struct Tail {
         /// Base up +, down -.

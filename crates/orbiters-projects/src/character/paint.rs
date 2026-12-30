@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 /// A picture as a material places it.
 #[derive(Clone, Debug, PartialEq)]
-struct Map {
+pub(super) struct Map {
     guid: String,
     /// The same in one number: it is looked up at every pixel.
     short: u128,
@@ -31,7 +31,7 @@ fn short(guid: &str) -> u128 {
 
 /// A hue shift, in turns, as its shader computes it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Hue {
+pub(super) struct Hue {
     by: f32,
     way: Way,
     /// Of the colour's own hue; else from red.
@@ -53,20 +53,20 @@ enum Way {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Mask {
-    map: Option<Map>,
-    channel: usize,
-    invert: bool,
+pub(super) struct Mask {
+    pub map: Option<Map>,
+    pub channel: usize,
+    pub invert: bool,
     /// Added to what the picture says.
-    plus: f32,
+    pub plus: f32,
     /// One more mask, its channel, and how the two meet (Poiyomi's numbers).
-    more: Option<(Map, usize, i64)>,
-    dissolve: Option<Dissolve>,
+    pub more: Option<(Map, usize, i64)>,
+    pub dissolve: Option<Dissolve>,
 }
 
 /// lilToon's dissolve: a layer is only there where its measure is past the border.
 #[derive(Clone, Debug, PartialEq)]
-struct Dissolve {
+pub(super) struct Dissolve {
     /// Of a mask, else of the UV or the place on the avatar.
     map: Option<Map>,
     mode: i64,
@@ -233,12 +233,13 @@ pub(crate) struct Paint {
     post: Option<Post>,
     glow: Vec<Glow>,
     holes: Option<Holes>,
+    pub(super) rims: Vec<rims::Rimmed>,
 }
 
 /// A picture of what is there and what is not.
 #[derive(Clone, Debug, PartialEq)]
 struct Holes {
-    map: Map,
+    mask: Mask,
     /// 1 in place of the picture's own, 2 times it, 3 added, 4 taken away.
     how: i64,
     scale: f32,
@@ -248,7 +249,7 @@ struct Holes {
 
 impl Holes {
     fn at(&self, pics: &Pictures, uv: Vec2, alpha: f32) -> f32 {
-        let v = (pics.one(&self.map, uv, 0) * self.scale + self.add).clamp(0., 1.);
+        let v = (self.mask.at(pics, uv) * self.scale + self.add).clamp(0., 1.);
         let v = if self.invert { 1. - v } else { v };
         (match self.how {
             1 => v,
@@ -266,7 +267,7 @@ impl Default for Mask {
     }
 }
 
-fn map(p: &Props, name: &str, uv: &str) -> Option<Map> {
+pub(super) fn map(p: &Props, name: &str, uv: &str) -> Option<Map> {
     let (guid, scale, offset) = p.placed(name)?;
     let uv = p.f(uv, 0.).round() as i64;
     Some(Map { short: short(&guid), guid, scale, offset, mesh: uv == 0, disc: uv == 9, frame: 0 })
@@ -278,7 +279,7 @@ fn matcap(p: &Props, name: &str) -> Option<Map> {
 }
 
 /// Poiyomi's numbered mask (1 is the first picture's red) and how it meets another.
-fn global(p: &Props, index: &str, blend: &str) -> Option<(Map, usize, i64)> {
+pub(super) fn global(p: &Props, index: &str, blend: &str) -> Option<(Map, usize, i64)> {
     let i = (p.number(index, 0.).round() as usize).checked_sub(1)?;
     let name = format!("_GlobalMaskTexture{}", i / 4);
     Some((map(p, &name, &format!("{name}UV"))?, i % 4, p.f(blend, 2.).round() as i64))
@@ -384,7 +385,7 @@ impl Paint {
         let invert = on("_AlphaMaskInvert");
         let add = p.f("_AlphaMaskValue", 0.);
         s.holes = map(p, "_AlphaMask", "_AlphaMaskUV").filter(|m| m.mesh && on("_MainAlphaMaskMode")).map(|map| Holes {
-            map,
+            mask: Mask { map: Some(map), ..Mask::default() },
             how: p.f("_MainAlphaMaskMode", 2.).round() as i64,
             scale: p.f("_AlphaMaskBlendStrength", 1.),
             add: if invert { -add } else { add },
@@ -600,6 +601,7 @@ impl Paint {
         if on("_PostProcess") {
             s.post = Post::read(p, Some(hue("_PPHue", "_PPHueShiftColorSpace", "_ppHueSelectOrShift")));
         }
+        s.rims = rims::poiyomi(p, version, &color, &hue);
         s
     }
 
@@ -650,7 +652,7 @@ impl Paint {
         let whole = |name: &str| Mask { map: map(p, name, ""), ..Mask::default() };
         let mut s = Self::default();
         s.holes = map(p, "_AlphaMask", "").filter(|_| on("_AlphaMaskMode")).map(|map| Holes {
-            map,
+            mask: Mask { map: Some(map), ..Mask::default() },
             how: p.f("_AlphaMaskMode", 0.).round() as i64,
             scale: p.f("_AlphaMaskScale", 1.),
             add: p.f("_AlphaMaskValue", 0.),
@@ -746,6 +748,7 @@ impl Paint {
                 over: if how == Blend::Replace { Over::Cover } else { Over::Nothing },
             });
         }
+        s.rims = rims::lil_toon(p);
         s
     }
 
@@ -803,7 +806,7 @@ impl Paint {
             out.extend(g.mask.maps());
         }
         if let Some(h) = &self.holes {
-            out.push(&h.map);
+            out.extend(h.mask.maps());
         }
         out.extend(self.post.iter().flat_map(|p| p.mask.maps()));
         out
@@ -811,7 +814,7 @@ impl Paint {
 
     /// The files it paints with.
     pub(super) fn files(&self) -> Vec<&str> {
-        self.maps().into_iter().chain(&self.around).map(|m| m.guid.as_str()).collect()
+        self.maps().into_iter().chain(&self.around).chain(self.rims.iter().flat_map(rims::Rimmed::maps)).map(|m| m.guid.as_str()).collect()
     }
 
     /// Its base colour is not the main picture as it is.
@@ -821,7 +824,7 @@ impl Paint {
 }
 
 impl Mask {
-    fn maps(&self) -> impl Iterator<Item = &Map> {
+    pub(super) fn maps(&self) -> impl Iterator<Item = &Map> {
         self.map.iter().chain(self.more.iter().map(|m| &m.0)).chain(self.dissolve.iter().filter_map(|d| d.map.as_ref()))
     }
 
@@ -1145,6 +1148,8 @@ pub(super) struct Job {
     tiling: [f32; 2],
     offset: [f32; 2],
     side: u32,
+    /// The colour of a rim, and how much of it there is.
+    rim: bool,
 }
 
 impl Job {
@@ -1274,11 +1279,11 @@ impl Job {
         job.paint.base.retain(stays);
         job.paint.glow.retain(|g| !lost(&g.map) && !g.mask.lost(&pics));
         job.paint.glow.iter_mut().for_each(|g| g.strength = g.strength.min(g.most(&pics)));
-        if job.paint.holes.as_ref().is_some_and(|h| pics.of(&h.map).is_none()) {
+        if job.paint.holes.as_ref().is_some_and(|h| h.mask.lost(&pics)) {
             job.paint.holes = None;
         }
         // (Asked of what the material has, not of what is left: its own picture was given up for this one, [`Jobs::add`].)
-        let base = self.paint.covers().then(|| {
+        let base = (self.rim || self.paint.covers()).then(|| {
             let mut base = Paint { glow: vec![], ..job.paint.clone() };
             base.glow.extend(job.paint.glow.iter().filter(|g| g.over != Over::Nothing).cloned());
             Self::size(&pics, job.main.iter().chain(base.maps()), self.side)
@@ -1406,7 +1411,14 @@ impl Painting<'_> {
             }
             Some(Some((w, h))) => {
                 let _t = takes("      a painting written");
-                let img = image::RgbaImage::from_raw(w, h, bands.concat()).context("a painted picture")?;
+                let pixels = bands.concat();
+                // (Most masks of a rim are white all over.)
+                if let (true, Some(first)) = (self.job.rim, pixels.first_chunk::<4>()) {
+                    if pixels.chunks_exact(4).all(|p| p == first) {
+                        return Ok((None, Some(first.map(|v| f32::from(v) / 255.))));
+                    }
+                }
+                let img = image::RgbaImage::from_raw(w, h, pixels).context("a painted picture")?;
                 (Some(encoded(&img, self.job.side)?), Some([1., 1., 1., alpha]))
             }
         })
@@ -1448,9 +1460,12 @@ pub(super) struct Done {
     pub emission: [f32; 3],
 }
 
-/// The materials still to be painted, by their place among the character's.
+/// The materials still to be painted, by their place among the character's, and which of its rims if it is one's colour.
 #[derive(Default)]
-pub(super) struct Jobs(pub Vec<(Job, Vec<usize>)>);
+pub(super) struct Jobs(pub Vec<(Job, Vec<(usize, Option<usize>)>)>);
+
+/// A rim is a line: its picture need not be fine.
+const RIM_SIDE: u32 = 512;
 
 impl Jobs {
     /// Takes over the base picture and the glow of material `at`; says whether the main picture itself is still wanted.
@@ -1460,17 +1475,28 @@ impl Jobs {
         if m.alpha == Alpha::Opaque {
             paint.holes = None;
         }
+        for (i, rims::Rimmed { rim, main, color, hue, mask }) in std::mem::take(&mut paint.rims).into_iter().enumerate() {
+            m.rims.push(rim);
+            let base = hue.map(|hue| Step::Hue { mask: Mask::default(), hue, less: false }).into_iter().collect();
+            let holes = Some(Holes { mask, how: 2, scale: 1., add: 0., invert: false });
+            let paint = Paint { base, holes, post: paint.post.clone(), ..Paint::default() };
+            let color = [color[0], color[1], color[2], 1.];
+            self.push(Job { paint, main, color, tiling: m.tiling, offset: m.offset, side: RIM_SIDE, rim: true }, (at, Some(i)));
+        }
         let covers = paint.covers();
         if !covers && paint.glow.is_empty() {
             return true;
         }
         let around = paint.around.clone();
         let main = around.or_else(|| main.clone().map(|guid| Map { short: short(&guid), guid, scale: m.tiling, offset: m.offset, mesh: true, disc: false, frame: 0 }));
-        let job = Job { paint, main, color: m.color, tiling: m.tiling, offset: m.offset, side };
-        match self.0.iter_mut().find(|j| j.0 == job) {
-            Some(j) => j.1.push(at),
-            None => self.0.push((job, vec![at])),
-        }
+        self.push(Job { paint, main, color: m.color, tiling: m.tiling, offset: m.offset, side, rim: false }, (at, None));
         !covers
+    }
+
+    fn push(&mut self, job: Job, to: (usize, Option<usize>)) {
+        match self.0.iter_mut().find(|j| j.0 == job) {
+            Some(j) => j.1.push(to),
+            None => self.0.push((job, vec![to])),
+        }
     }
 }

@@ -20,7 +20,7 @@ use std::sync::{Mutex, PoisonError};
 
 /// One more whenever a byte of this, of `orbiters_character::format`'s types in it, or of the messages about it changes. Two computers
 /// speak only when theirs is the same.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// One more when what is packed changes and its form does not (another blend shape the engine moves): packed again where it is from.
 pub const PACKER: u32 = 3;
 const MAGIC: &[u8; 8] = b"N4N0AVTR";
@@ -177,7 +177,7 @@ fn covers(c: &Character) -> Vec<f32> {
             let triangles = m.indices[s.first as usize..(s.first + s.count) as usize].as_chunks::<3>().0;
             let area = grown * triangles.iter().map(|t| (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length() / 2.0).filter(|a| a.is_finite()).sum::<f32>();
             let of = &c.materials[s.material];
-            for p in [of.picture, of.normal_picture, of.surface_picture, of.emission_picture].into_iter().flatten() {
+            for p in of.pictures() {
                 out[p] += if area.is_finite() { area } else { 0.0 };
             }
         }

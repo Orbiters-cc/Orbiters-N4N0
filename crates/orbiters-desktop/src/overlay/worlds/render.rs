@@ -51,7 +51,7 @@ pub fn device_with(luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adap
     #[cfg(windows)]
     static LISTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[cfg(windows)]
-    let _one = LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = orbiters_core::locks::Locked::locked(&LISTS);
     #[cfg(windows)]
     if let Some(luid) = luid {
         wgpu::hal::dx12::expose_only_once(move |d| d.luid == luid);

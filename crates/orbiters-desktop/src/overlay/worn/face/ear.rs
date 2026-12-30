@@ -5,7 +5,7 @@
 //! has it ([`Hunt`]); from then on it is that one alone.
 use crate::audio_devices::{self, AudioEndpoint, Flow};
 use orbiters_audio::{capture_packets, AudioSource, Ended, Options};
-use orbiters_character::speech::{Ear, PP, RATE, RR, VISEMES};
+use orbiters_character::speech::{Ear, Why, PP, RATE, RR, VISEMES};
 use orbiters_core::app_log::Word;
 use orbiters_core::locks::*;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -53,7 +53,7 @@ impl Which {
 fn headset_s(driver: u8, name: &str) -> bool {
     let names: &[&str] = match driver {
         1 => &["valve", "index", "vive", "bigscreen", "beyond"], // i18n: not shown (as makers name them)
-        2 => &["oculus virtual audio", "rift"],                   // i18n: not shown (as makers name them)
+        2 => &["virtual desktop", "oculus virtual audio", "rift"],                   // i18n: not shown (as makers name them)
         3 => &["virtual desktop", "oculus virtual audio"],        // i18n: not shown (as makers name them)
         4 => &["steam streaming microphone"],                     // i18n: not shown (as makers name them)
         5 => &["alvr", "cable output"],                           // i18n: not shown (as makers name them)
@@ -94,8 +94,9 @@ fn likely(facts: &Facts, mics: &[AudioEndpoint], defaults: [Option<&str>; 2], ra
 /// What one of them has now.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Sound {
-    /// A voice, and not a hum.
+    /// A voice, and not a hum; and by how many decibels it is over the room's noise there.
     voice: bool,
+    over: f32,
     /// Nothing at all comes: muted, or nobody feeds it.
     dead: bool,
     /// It cannot be opened, or went.
@@ -116,6 +117,8 @@ struct Hunt {
     /// How long each was heard since they are all listened to; and since the first was.
     heard: Vec<f32>,
     since: f32,
+    /// How far over its room's noise the voice was at each, at its loudest.
+    over: Vec<f32>,
 }
 
 impl Hunt {
@@ -124,9 +127,11 @@ impl Hunt {
     const WAITS: f32 = 0.35;
     const QUIET: f32 = 3.0;
     const DEAD: f32 = 45.0;
+    /// So many decibels clearer is another than the likeliest one: that one only hears them from across the room.
+    const CLEARER: f32 = 15.0;
 
     fn new(of: usize, sure: bool) -> Self {
-        Self { on: 0, sure, wide: false, quiet: 0.0, dead: 0.0, heard: vec![0.0; of], since: 0.0 }
+        Self { on: 0, sure, wide: false, quiet: 0.0, dead: 0.0, heard: vec![0.0; of], since: 0.0, over: vec![0.0; of] }
     }
 
     fn opens(&self, i: usize) -> bool {
@@ -137,6 +142,9 @@ impl Hunt {
     fn step(&mut self, dt: f32, all: &[Sound]) -> bool {
         for (h, s) in self.heard.iter_mut().zip(all) {
             *h += if s.voice { dt } else { 0.0 };
+        }
+        for (o, s) in self.over.iter_mut().zip(all).filter(|(_, s)| s.voice) {
+            *o = s.over.max(*o);
         }
         let on = all[self.on];
         self.quiet = if on.voice { 0.0 } else { self.quiet + dt };
@@ -149,6 +157,7 @@ impl Hunt {
             if all.len() > 1 && (on.gone || if self.sure { self.dead > Self::DEAD } else { self.quiet > Self::QUIET }) {
                 (self.wide, self.sure, self.since) = (true, false, 0.0);
                 self.heard.fill(0.0);
+                self.over.fill(0.0);
             }
             return false;
         }
@@ -162,8 +171,9 @@ impl Hunt {
         if self.since < Self::WAITS {
             return false;
         }
-        // (The person is heard by a microphone across the room as well: the likeliest that has them.)
-        self.on = self.heard.iter().position(|h| *h >= Self::WORD).unwrap_or(self.on);
+        // (The person is heard by a microphone across the room as well: the likeliest that has them. How loud one is says nothing, its gain is anything.)
+        let clearest = self.heard.iter().zip(&self.over).filter(|(h, _)| **h >= Self::WORD).map(|(_, o)| *o).fold(0.0, f32::max);
+        self.on = self.heard.iter().zip(&self.over).position(|(h, o)| *h >= Self::WORD && *o >= clearest - Self::CLEARER).unwrap_or(self.on);
         (self.wide, self.sure, self.quiet, self.dead) = (false, true, 0.0, 0.0);
         true
     }
@@ -182,6 +192,8 @@ struct Heard {
     most: AtomicU32,
     /// How loud their voice usually is; 0 while that is not known.
     usual: AtomicU32,
+    /// What the ear made of all it heard ([`Why`]).
+    why: Mutex<Why>,
 }
 
 /// Under this many decibels nothing comes at all.
@@ -190,7 +202,7 @@ const NOTHING: f32 = -88.0;
 impl Heard {
     fn new() -> Self {
         let none = || AtomicU32::new(f32::to_bits(-100.0));
-        Self { began: Instant::now(), at: AtomicU64::new(0), visemes: Default::default(), voice: AtomicBool::new(false), gone: AtomicBool::new(false), level: none(), most: none(), usual: AtomicU32::new(0) }
+        Self { began: Instant::now(), at: AtomicU64::new(0), visemes: Default::default(), voice: AtomicBool::new(false), gone: AtomicBool::new(false), level: none(), most: none(), usual: AtomicU32::new(0), why: Mutex::default() }
     }
     fn tell(&self, v: &[f32; VISEMES]) {
         self.visemes.iter().zip(v).for_each(|(a, v)| a.store(v.to_bits(), Ordering::Relaxed));
@@ -217,6 +229,7 @@ impl Heard {
         let fresh = self.fresh();
         Sound {
             voice: fresh && self.voice.load(Ordering::Relaxed),
+            over: f32::from_bits(self.level.load(Ordering::Relaxed)) - self.why.locked().floor,
             dead: !fresh || f32::from_bits(self.level.load(Ordering::Relaxed)) < NOTHING,
             gone: self.gone.load(Ordering::Relaxed),
         }
@@ -234,7 +247,7 @@ impl Lively {
     fn step(&mut self, level: f32, dt: f32) -> bool {
         self.low = level.min(self.low + 12.0 * dt);
         self.high = level.max(self.high - 12.0 * dt);
-        self.high > -60.0 && self.high - self.low.max(-75.0) > 14.0
+        self.high - self.low.max(-75.0) > 9.0
     }
 }
 
@@ -287,22 +300,22 @@ impl Remembers {
 /// What the avatar did since it was asked last, at its most: for the log. (A picture's that comes between is lost.)
 #[derive(Default)]
 struct Shown {
+    /// How far the voice would have the mouth open, and how far it opened it beside the jaw a headset sees.
+    wants: AtomicU32,
     open: AtomicU32,
     shapes: AtomicUsize,
-    /// How far the jaw a headset sees went, and who tells it.
+    /// How far that jaw was open, and who tells it.
     jaw: AtomicU32,
     who: AtomicU8,
-    /// It is the person's own: the voice stands back.
-    real: AtomicBool,
 }
 impl Shown {
     fn most(of: &AtomicU32, now: f32) {
         of.store(now.max(f32::from_bits(of.load(Ordering::Relaxed))).to_bits(), Ordering::Relaxed);
     }
-    fn picture(&self, open: f32, shapes: usize, jaw: Option<(f32, bool)>, who: u8) {
+    fn picture(&self, wants: f32, open: f32, shapes: usize, jaw: f32, who: u8) {
+        Self::most(&self.wants, wants);
         Self::most(&self.open, open);
-        Self::most(&self.jaw, jaw.map_or(0.0, |j| j.0));
-        self.real.store(jaw.is_some_and(|j| j.1), Ordering::Relaxed);
+        Self::most(&self.jaw, jaw);
         self.shapes.fetch_max(shapes, Ordering::Relaxed);
         self.who.store(who, Ordering::Relaxed);
     }
@@ -315,14 +328,16 @@ struct Tally {
     voice: f32,
     usual: f32,
     visemes: [f32; VISEMES],
+    /// What the ear had made of it at the beginning, and now.
+    why: [Option<Why>; 2],
 }
 impl Tally {
-    const NEW: Self = Self { seconds: 0.0, most: -100.0, voice: 0.0, usual: 0.0, visemes: [0.0; VISEMES] };
+    const NEW: Self = Self { seconds: 0.0, most: -100.0, voice: 0.0, usual: 0.0, visemes: [0.0; VISEMES], why: [None; 2] };
     /// Every so many seconds, and for a mirror that was there for less than that, from so many on.
     const EVERY: f32 = 10.0;
     const LEAST: f32 = 2.0;
-    /// Under this many decibels nobody said a word.
-    const SOUND: f32 = -65.0;
+    /// Under this many decibels nothing was heard at all.
+    const SOUND: f32 = -74.0;
 
     fn step(&mut self, dt: f32, of: &Heard) {
         self.seconds += dt;
@@ -331,6 +346,33 @@ impl Tally {
         self.usual = f32::from_bits(of.usual.load(Ordering::Relaxed));
         self.voice += if of.voice.load(Ordering::Relaxed) { dt } else { 0.0 };
         self.visemes.iter_mut().zip(visemes).for_each(|(s, v)| *s += v * dt);
+        let why = *of.why.locked();
+        // (Another microphone's, or one opened anew, counts from nothing.)
+        let from = self.why[0].filter(|w| [w.said, w.no_pitch, w.short, w.under].iter().zip([why.said, why.no_pitch, why.short, why.under]).all(|(a, b)| *a <= b));
+        self.why = [Some(from.unwrap_or(why)), Some(why)];
+    }
+    /// What became of the sound since: seconds of a voice, without a pitch, with one too short, and far under how loud they are; and how much of it
+    /// repeated itself.
+    fn made(&self) -> [f32; 5] {
+        let [Some(a), Some(b)] = self.why else { return [0.0; 5] };
+        let of = [b.said - a.said, b.no_pitch - a.no_pitch, b.short - a.short, b.under - a.under].map(|n| n as f32 * 0.01);
+        [of[0], of[1], of[2], of[3], (b.repeats - a.repeats) / (of.iter().sum::<f32>() * 100.0).max(1.0)]
+    }
+    /// Why the voice did not open it, or that it did.
+    fn reason(made: &[f32; 5], wants: f32, open: f32, shapes: usize, jaw: f32) -> &'static str {
+        const OPEN: f32 = 0.15;
+        let [said, no_pitch, short, under, _] = *made;
+        match () {
+            _ if open > OPEN && shapes > 0 => "the voice opened it",                                       // i18n: not shown (the log)
+            _ if open > OPEN => "the voice opened it, by the jaw's bone or by no shape the avatar has",    // i18n: not shown (the log)
+            _ if wants > OPEN && jaw > OPEN => "the face had it as far open already",                      // i18n: not shown (the log)
+            _ if wants > OPEN => "shut: a voice was heard and the mouth did not follow it",                // i18n: not shown (the log)
+            _ if said > 0.3 => "shut: a voice, and no vowel in it",                                        // i18n: not shown (the log)
+            _ if said + no_pitch + short + under < 0.3 => "shut: nothing was louder than the room",        // i18n: not shown (the log)
+            _ if no_pitch >= short.max(under) => "shut: what was heard has no pitch, as a breath",         // i18n: not shown (the log)
+            _ if short >= under => "shut: there was a pitch, never for long enough",                       // i18n: not shown (the log)
+            _ => "shut: a voice far under how loud this person was before",                                // i18n: not shown (the log)
+        }
     }
     /// The one there was most of, in VRChat's order; 0 where the mouth was closed all the time.
     fn viseme(&self) -> usize {
@@ -340,13 +382,15 @@ impl Tally {
     /// One line of numbers, by which a trial tells where a mouth stood still: no sound, no voice in it, or a voice and no shape.
     fn say(&mut self, on: usize, shown: &Shown) {
         let t = std::mem::replace(self, Self::NEW);
-        let [open, jaw] = [&shown.open, &shown.jaw].map(|a| f32::from_bits(a.swap(0, Ordering::Relaxed)));
+        let [wants, open, jaw] = [&shown.wants, &shown.open, &shown.jaw].map(|a| f32::from_bits(a.swap(0, Ordering::Relaxed)));
         let shapes = shown.shapes.swap(0, Ordering::Relaxed);
         let of = |v: std::ops::Range<usize>| t.visemes[v].iter().sum::<f32>();
         if t.seconds < Self::LEAST || t.most < Self::SOUND {
             return;
         }
-        log_info!("worn avatar's mouth, {s:.0} s: microphone {on} had {db:.0} dB at most, the voice is usually {usual:.0} dB there; a voice for {voice:.1} s, {vowels:.1} s vowels, {lips:.1} closed lips, {hisses:.1} between, most of all viseme {viseme}; the voice opened it {open:.2} at most by {shapes} shapes at once; face told by {who}, its jaw went {jaw:.2} and is believed: {real}", s = t.seconds, on = on + 1, db = t.most, usual = t.usual, voice = t.voice, vowels = of(RR..VISEMES), lips = of(PP..PP + 1), hisses = of(PP + 1..RR), viseme = t.viseme(), open = open, shapes = shapes, who = shown.who.load(Ordering::Relaxed), jaw = jaw, real = shown.real.load(Ordering::Relaxed)); // i18n: not shown (the log)
+        let made = t.made();
+        let reason = Word(Self::reason(&made, wants, open, shapes, jaw));
+        log_info!("worn avatar's mouth, {s:.0} s: {reason}; microphone {on} had {db:.0} dB at most over a room of {floor:.0} dB, the voice is usually {usual:.0} dB there (0: not known); louder than the room were {said:.1} s of a voice, {no_pitch:.1} s without a pitch, {short:.1} s with one too short, {under:.1} s far under their voice, and {repeats:.2} of it repeated itself; {vowels:.1} s vowels, {lips:.1} closed lips, {hisses:.1} between, most of all viseme {viseme}; the voice wanted it {wants:.2} open at most and opened it {open:.2} by {shapes} shapes at once; face told by {who}, its jaw was {jaw:.2} open at most", s = t.seconds, reason = reason, on = on + 1, db = t.most, floor = t.why[1].map_or(0.0, |w| w.floor), usual = t.usual, said = made[0], no_pitch = made[1], short = made[2], under = made[3], repeats = made[4], vowels = of(RR..VISEMES), lips = of(PP..PP + 1), hisses = of(PP + 1..RR), viseme = t.viseme(), wants = wants, open = open, shapes = shapes, who = shown.who.load(Ordering::Relaxed), jaw = jaw); // i18n: not shown (the log)
     }
 }
 
@@ -379,10 +423,10 @@ impl Listener {
         self.follows.all[self.follows.on.load(Ordering::Relaxed)].try_lock().ok()?.now()
     }
 
-    /// Once a picture, what became of it: how far the voice opened the mouth and by how many shapes, and how far the jaw went that `who` sees, and
-    /// whether it is believed.
-    pub fn shown(&self, open: f32, shapes: usize, jaw: Option<(f32, bool)>, who: u8) {
-        self.follows.shown.picture(open, shapes, jaw, who);
+    /// Once a picture, what became of it: how far the voice wanted the mouth open, how far it opened it and by how many shapes beside the jaw that
+    /// `who` sees, and how far open that is.
+    pub fn shown(&self, wants: f32, open: f32, shapes: usize, jaw: f32, who: u8) {
+        self.follows.shown.picture(wants, open, shapes, jaw, who);
     }
 }
 impl Drop for Listener {
@@ -484,6 +528,7 @@ fn listen(microphone: &Option<String>, stop: &AtomicBool, heard: &Heard, found: 
                     let moves = lively.step(ear.loud(), p.frames.min(RATE) as f32 / RATE as f32);
                     heard.loud(ear.loud(), moves && ear.speaks());
                     heard.usual.store(ear.usual().unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+                    *heard.why.locked() = ear.why();
                     heard.tell(ear.visemes());
                 }
                 Ok(())
@@ -556,9 +601,9 @@ mod tests {
         }
         found
     }
-    const VOICE: Sound = Sound { voice: true, dead: false, gone: false };
-    const ROOM: Sound = Sound { voice: false, dead: false, gone: false };
-    const DEAD: Sound = Sound { voice: false, dead: true, gone: false };
+    const VOICE: Sound = Sound { voice: true, over: 20.0, dead: false, gone: false };
+    const ROOM: Sound = Sound { voice: false, over: 0.0, dead: false, gone: false };
+    const DEAD: Sound = Sound { voice: false, over: 0.0, dead: true, gone: false };
 
     #[test]
     fn it_changes_over_to_the_one_that_hears_them_and_stays() {
@@ -594,6 +639,38 @@ mod tests {
         assert!(!h.wide);
     }
 
+    /// The headset lies about and hears them from across the room: the one before them has them, however loud either is.
+    #[test]
+    fn the_one_that_hears_them_far_clearer_is_the_one() {
+        let mut h = Hunt::new(3, false);
+        run(&mut h, 4.0, &|_| ROOM);
+        assert!(run(&mut h, 1.0, &|i| if i > 0 { Sound { over: [0.0, 8.0, 30.0][i], ..VOICE } } else { ROOM }) && h.on == 2, "{h:?}");
+    }
+
+    /// The log says why a mouth stayed shut, by what became of the sound.
+    #[test]
+    fn it_is_known_why_a_mouth_stayed_shut() {
+        let says = |made: [f32; 4], wants: f32, open: f32, jaw: f32| Tally::reason(&[made[0], made[1], made[2], made[3], 0.5], wants, open, usize::from(open > 0.0), jaw);
+        assert_eq!(says([2.0, 1.0, 0.0, 0.0], 0.6, 0.5, 0.0), "the voice opened it");
+        assert_eq!(says([2.0, 1.0, 0.0, 0.0], 0.4, 0.0, 0.5), "the face had it as far open already");
+        assert_eq!(says([2.0, 1.0, 0.0, 0.0], 0.6, 0.0, 0.0), "shut: a voice was heard and the mouth did not follow it");
+        assert_eq!(says([0.0; 4], 0.0, 0.0, 0.3), "shut: nothing was louder than the room");
+        assert_eq!(says([0.1, 3.0, 0.4, 0.0], 0.0, 0.0, 0.0), "shut: what was heard has no pitch, as a breath");
+        assert_eq!(says([0.0, 0.1, 0.2, 2.0], 0.0, 0.0, 0.0), "shut: a voice far under how loud this person was before");
+        // Counted from when the log said so last, and anew for another microphone.
+        let (h, mut t) = (Heard::new(), Tally::NEW);
+        h.tell(&[0.0; VISEMES]);
+        let step = |t: &mut Tally, said: u32, no_pitch: u32| {
+            *h.why.locked() = Why { said, no_pitch, ..Default::default() };
+            t.step(0.03, &h);
+        };
+        step(&mut t, 500, 40);
+        step(&mut t, 650, 90);
+        assert!(t.made()[..2].iter().zip([1.5, 0.5]).all(|(a, b)| (a - b).abs() < 1e-4), "{:?}", t.made());
+        step(&mut t, 10, 0);
+        assert_eq!(t.made()[0], 0.0);
+    }
+
     /// What the log says of a talk: how loud, for how long there was a voice, and of what most.
     #[test]
     fn a_talk_is_counted_for_the_log() {
@@ -610,8 +687,8 @@ mod tests {
         h.tell(&std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }));
         t.step(3.0, &h);
         assert_eq!((t.seconds, t.most, t.voice, t.viseme()), (4.5, -23.0, 0.5, 10));
-        shown.picture(0.6, 3, Some((0.02, false)), 1);
-        shown.picture(0.2, 1, None, 1);
+        shown.picture(0.6, 0.6, 3, 0.02, 1);
+        shown.picture(0.2, 0.2, 1, 0.0, 1);
         assert_eq!((f32::from_bits(shown.open.load(Ordering::Relaxed)), shown.shapes.load(Ordering::Relaxed)), (0.6, 3));
         // (Said, and begun anew.)
         t.say(0, &shown);

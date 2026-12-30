@@ -63,6 +63,12 @@ impl NotCounted {
     fn at(step: &'static str) -> impl Fn(windows::core::Error) -> Self {
         move |e| Self { step, code: e.code().0 }
     }
+
+    /// Windows does not give these counters on this computer: VRChat's process is not opened to us (its anti-cheat, another program's
+    /// protection, VRChat started as administrator), or no graphics card counts for it. The panel does without, and there is nothing to repair.
+    fn refused(&self) -> bool {
+        matches!(self.step, "program" | "counters") // i18n: not shown (the log)
+    }
 }
 
 impl std::fmt::Display for NotCounted {
@@ -232,7 +238,11 @@ impl Pace {
                 Ok(f) => (self.follow, self.failed) = (Some(f), None),
                 Err(e) => {
                     if self.failed.replace(Instant::now()).is_none() {
-                        orbiters_core::log_warn!("VRChat's frames cannot be counted on the desktop: {e}", e = e); // i18n: not shown (the log)
+                        if e.refused() {
+                            orbiters_core::log_info!("VRChat's frames are not counted on the desktop, Windows refuses: {e}", e = e); // i18n: not shown (the log)
+                        } else {
+                            orbiters_core::log_warn!("VRChat's frames cannot be counted on the desktop: {e}", e = e); // i18n: not shown (the log)
+                        }
                     }
                     return Some(None);
                 }

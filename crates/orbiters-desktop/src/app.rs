@@ -168,6 +168,7 @@ impl App {
             crate::gpu::report_errors(&rs.device);
             orbiters_ui::install_wgpu(&rs.device, rs.target_format, 1, &mut rs.renderer.write().callback_resources);
         }
+        crate::gpu::say_what_was_compiled();
         orbiters_core::start_trace::stage("pipelines");
         ctl.attach(&cc.egui_ctx);
         pages::wake_when_work_ends(&cc.egui_ctx);

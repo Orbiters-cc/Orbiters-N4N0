@@ -395,6 +395,12 @@ pub fn make_device_early(gpu: WindowGpu) {
     let _ = gpu;
 }
 
+/// Tells the start's trace how many shaders were compiled for the first time so far: before the stage they were compiled in is said.
+pub fn say_what_was_compiled() {
+    #[cfg(windows)]
+    orbiters_core::start_trace::compiled(wgpu::hal::dx12::compiled_anew());
+}
+
 /// The window's GPU setup, on the kind of GPU `gpu` asks for (see the module).
 pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
     let mut setup = WgpuSetupCreateNew::without_display_handle();

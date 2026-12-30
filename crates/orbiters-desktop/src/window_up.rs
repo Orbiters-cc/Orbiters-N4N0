@@ -76,6 +76,8 @@ pub struct Stands {
     pub counted: bool,
     /// It has drawn at least once.
     pub drew: bool,
+    /// For how long the graphics card has refused it a surface to draw in, tried again since (0: it has one, or none was asked for yet).
+    pub refused_ms: u64,
     /// Something of it works (a copy, a save, an install) and moves on.
     pub works: bool,
     /// Something of the person's in it is not saved.
@@ -98,6 +100,7 @@ pub enum Why {
     Frozen,
     Busy,
     Start,
+    NoSurface,
     NotShown,
     Silent,
 }
@@ -109,6 +112,7 @@ impl Why {
             Why::Frozen => "its own thread waits for something that does not come", // i18n: not shown (the log)
             Why::Busy => "its own thread does not come to a frame",                 // i18n: not shown (the log)
             Why::Start => "its start does not come to a frame",                     // i18n: not shown (the log)
+            Why::NoSurface => "the graphics card gives it nothing to draw in",      // i18n: not shown (the log)
             Why::NotShown => "it draws frames that are not shown",                  // i18n: not shown (the log)
             Why::Silent => "nothing of its process answers",                        // i18n: not shown (the log)
         }
@@ -133,6 +137,9 @@ const MOVES_ON_WITHIN: Duration = Duration::from_secs(45);
 /// The same of a start whose own thread does get the processor: it reads the program and the graphics driver from a slow disk (60006-60009:
 /// ended after 45 s with a page still being read, and the one opened in its place had it all to read again).
 const STARTS_WITHIN: Duration = Duration::from_secs(120);
+/// A window that never drew and is refused a surface at every try: the same refusal comes back for as long as it is asked for (60102-60104: 85 s
+/// of an empty window). One that drew before keeps its last frame and goes on trying.
+const REFUSED_FOR: Duration = Duration::from_secs(8);
 /// A window whose frames come and are not shown.
 const SHOWN_WITHIN: Duration = Duration::from_secs(20);
 /// Nothing is heard of a window that said it was there, or never did.
@@ -160,7 +167,11 @@ pub fn judge(since: Duration, heard: Duration, said: Option<&Stands>) -> Verdict
     let least = if s.unsaved { UNSAVED } else { Duration::ZERO };
     let (still, frozen) = (Duration::from_millis(s.still_ms), Duration::from_millis(s.frozen_ms));
     if !s.drew {
-        let within = if s.counted && frozen < FROZEN { STARTS_WITHIN } else { MOVES_ON_WITHIN };
+        if Duration::from_millis(s.refused_ms) >= REFUSED_FOR {
+            return Verdict::End(Why::NoSurface);
+        }
+        // (One that turns is past its start: what it lacks is a picture, 60104: 803 turns and none.)
+        let within = if s.counted && frozen < FROZEN && s.turns == 0 { STARTS_WITHIN } else { MOVES_ON_WITHIN };
         return if still >= within || since >= within * 2 { Verdict::End(Why::Start) } else { Verdict::Wait };
     }
     if still >= FROZEN.max(least) && frozen >= FROZEN {
@@ -179,6 +190,8 @@ pub fn judge(since: Duration, heard: Duration, said: Option<&Stands>) -> Verdict
 static PLACE: AtomicU8 = AtomicU8::new(Place::Start as u8);
 static TURNS: AtomicU64 = AtomicU64::new(0);
 static SHOWN: AtomicU64 = AtomicU64::new(0);
+/// When the surface was first refused, of the refusals in a row.
+static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
 static OWN_THREAD: AtomicU32 = AtomicU32::new(0);
 static HWND: AtomicUsize = AtomicUsize::new(0);
 static UNSAVED_NOW: AtomicBool = AtomicBool::new(false);
@@ -215,8 +228,15 @@ pub fn turn() {
     TURNS.fetch_add(1, Ordering::AcqRel);
 }
 
+/// The graphics card refused the window a surface, once more (`vendor/egui-wgpu` tries again by itself).
+pub fn refused() {
+    at(Place::Graphics);
+    REFUSED.locked().get_or_insert_with(Instant::now);
+}
+
 /// A frame was handed to the screen.
 pub fn shown() {
+    *REFUSED.locked() = None;
     SHOWN.fetch_add(1, Ordering::AcqRel);
     at(Place::Rest);
 }
@@ -318,6 +338,7 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
                 frozen_ms: now.duration_since(last_given).as_millis() as u64,
                 counted,
                 drew: drew > 0,
+                refused_ms: REFUSED.locked().map_or(0, |at| now.duration_since(at).as_millis() as u64),
                 works: works.goes_on(now),
                 unsaved: UNSAVED_NOW.load(Ordering::Relaxed),
                 dialog: turned == turns && window.dialog,
@@ -549,7 +570,19 @@ mod tests {
         // 60006: a page of the program is being read (`WrPageIn`), again and again.
         let reads = Stands { counted: true, still_ms: 45_382, ..Stands::default() };
         assert_eq!(said(91, &reads), Verdict::Wait, "the disk is slow, the start goes on");
-        assert_eq!(said(130, &Stands { still_ms: 120_000, ..reads }), Verdict::End(Why::Start));
+        assert_eq!(said(130, &Stands { still_ms: 120_000, ..reads.clone() }), Verdict::End(Why::Start));
+        // 60104: its thread turned 803 times and no picture came.
+        assert_eq!(said(91, &Stands { turns: 803, still_ms: 8614, ..reads }), Verdict::End(Why::Start), "past its start, and empty");
+    }
+
+    /// 60098 to 60104: a window that is refused a surface at every try is not looked at for 90 s; one that had drawn keeps its last frame
+    /// and tries on (60032: no memory for a moment).
+    #[test]
+    fn a_window_never_given_a_surface_is_replaced_in_seconds() {
+        let refused = |ms| Stands { counted: true, turns: 40, refused_ms: ms, ..Stands::default() };
+        assert_eq!(said(6, &refused(5_000)), Verdict::Wait, "a driver that is late");
+        assert_eq!(said(9, &refused(8_000)), Verdict::End(Why::NoSurface));
+        assert_eq!(said(9, &Stands { drew: true, ..refused(8_000) }), Verdict::Wait);
     }
 
     #[test]

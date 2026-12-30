@@ -720,6 +720,8 @@ fn only_the_graphics_and_window_crates_errors_are_taken() {
 #[test]
 fn a_full_memory_is_no_report_of_the_graphics_crates() {
     assert!(beside_only("wgpu::backend::wgpu_core: Shader translation error for stage ShaderStages(VERTEX | FRAGMENT): Not enough memory resources are available to complete this operation. (0x8007000E)"));
+    // 60032, 60033: the window's surface, refused for a moment and made again.
+    assert!(beside_only("wgpu_core::device::resource: surface configuration failed: no memory for the window's pictures (0x8007000E)"));
     assert!(beside_only("wgpu::backend::wgpu_core: Please report it to https://github.com/gfx-rs/wgpu"));
     assert!(!beside_only("wgpu::backend::wgpu_core: Shader translation error for stage ShaderStages(VERTEX | FRAGMENT): FXC D3DCompile error (0x80004005)"));
 }

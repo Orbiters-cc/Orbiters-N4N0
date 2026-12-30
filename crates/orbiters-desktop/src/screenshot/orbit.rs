@@ -1037,7 +1037,7 @@ pub(super) fn b1201c_shots(out: &Path) -> anyhow::Result<()> {
     // Round 8: where Windows gives no graphics counters, the pill says the processor alone.
     qm_scene("b1201c8-vr-all-cpu-only", out, hd, &all(&with(Corner { gpu_percent: None, ..corner.clone() })), None, Some(Sheet::All))?;
     qm_scene("b1201c-vr-all-incident", out, hd, &all(&with(Corner { service: Health::Major, incident: Some("Login issues".into()), ..corner.clone() })), None, Some(Sheet::All))?;
-    qm_scene("b1201c-vr-all-quit-armed", out, hd, &all(&with(Corner { armed: Some(Action::QuitAll), ..corner.clone() })), None, Some(Sheet::All))?;
+    qm_scene("b1201c-vr-all-quit-armed", out, hd, &all(&with(Corner { armed: Some(Action::QuitAll), running: crate::parts::quit_all::Selection::all(false), ..corner.clone() })), None, Some(Sheet::All))?;
     qm_scene("b1201c-vr-all-quitting", out, hd, &all(&with(Corner { quit: Quit::ClosingVrchat, ..corner.clone() })), None, Some(Sheet::All))?;
     qm_scene("b1201c-desk-all", out, hd, &all(&desk), None, Some(Sheet::All))?;
     // Large: the wing's tiles alone, as SteamVR gets them.
@@ -1154,7 +1154,7 @@ pub(super) fn b1214_clean_shots(out: &Path) -> anyhow::Result<()> {
     let vr = Facts { desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, ..desk.clone() };
     // As a headset lays the wing (`vr::quick_menu_places`), seen straight on; pointed: the caption's card over it says what it does.
     let pointed_item = |facts: &Facts, zone: Zone, logical: Vec2| facts.pointed.and_then(|a| panels::items(zone, logical, facts).iter().position(|i| i.action == a));
-    let armed = Facts { corner: Corner { armed: Some(Action::QuitAll), ..corner.clone() }, ..vr.clone() };
+    let armed = Facts { corner: Corner { armed: Some(Action::QuitAll), running: crate::parts::quit_all::Selection::all(false), ..corner.clone() }, ..vr.clone() };
     let closing = Facts { corner: Corner { quit: Quit::ClosingVrchat, ..corner.clone() }, ..vr.clone() };
     for (name, facts) in [
         ("b1214-vr-qm-quit", vr.clone()),
@@ -3345,7 +3345,7 @@ fn vr_wing_flat_on(hand: usize, name: &str, out: &Path, facts: &Facts, pointed: 
         .into_iter()
         .map(|mut p| {
             if grows && p.zone == Zone::QmQuit {
-                p.rect = panels::quit_expand::grown(p.rect, p.unit, facts.corner.virtual_desktop_active);
+                p.rect = panels::quit_expand::grown(p.rect, p.unit, facts.corner.running);
             }
             p
         })
@@ -5883,7 +5883,7 @@ pub(super) fn b1218_tools_shots(out: &Path) -> anyhow::Result<()> {
         orbiters_i18n::set_language(lang);
         // O10, Quit everything.
         let armed = |selection: Selection, vd: bool| Facts {
-            corner: Corner { armed: Some(Action::QuitAll), quit_selection: selection, virtual_desktop_active: vd, ..corner.clone() },
+            corner: Corner { armed: Some(Action::QuitAll), quit_selection: selection, running: Selection::all(vd), ..corner.clone() },
             ..vr.clone()
         };
         let partial = Selection { vrchat: true, steamvr: false, virtual_desktop: true };
@@ -5973,7 +5973,7 @@ pub(super) fn b1219_tools_shots(out: &Path) -> anyhow::Result<()> {
     for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
         orbiters_i18n::set_language(lang);
         let armed = |selection: Selection, vd: bool| Facts {
-            corner: Corner { armed: Some(Action::QuitAll), quit_selection: selection, virtual_desktop_active: vd, ..corner.clone() },
+            corner: Corner { armed: Some(Action::QuitAll), quit_selection: selection, running: Selection::all(vd), ..corner.clone() },
             ..vr.clone()
         };
         let partial = Selection { vrchat: true, steamvr: false, virtual_desktop: true };
@@ -5981,6 +5981,17 @@ pub(super) fn b1219_tools_shots(out: &Path) -> anyhow::Result<()> {
             ("qm-quit-rest", 0, vr.clone()),
             ("qm-quit-armed-vd", 0, Facts { pointed: Some(Action::QuitAll), ..armed(Selection::all(true), true) }),
             ("qm-quit-armed", 0, armed(Selection::all(false), false)),
+            // Batch 1308: before VRChat runs, it is not named.
+            ("qm-quit-no-vrchat", 0, {
+                let mut f = armed(Selection { vrchat: false, ..Selection::all(true) }, true);
+                f.corner.running.vrchat = false;
+                f
+            }),
+            ("qm-quit-steamvr-alone", 0, {
+                let mut f = armed(Selection { vrchat: false, ..Selection::all(false) }, false);
+                f.corner.running.vrchat = false;
+                f
+            }),
             ("qm-quit-cancel-hover", 0, Facts { pointed: Some(Action::QuitCancel), ..armed(Selection::all(true), true) }),
             ("qm-quit-partial", 0, Facts { pointed: Some(Action::QuitStage(Stage::SteamVr)), ..armed(partial, true) }),
             ("qm-quit-none", 0, armed(Selection::default(), true)),

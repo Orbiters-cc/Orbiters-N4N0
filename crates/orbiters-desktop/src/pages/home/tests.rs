@@ -2858,6 +2858,37 @@ fn the_own_profile_writes_the_bio_and_sends_it_as_the_accounts_own() {
     assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the window is still open");
 }
 
+/// Batch 1308, the owner: "On the close button confirmation dialog, remove VRChat when it's not running". The row names what runs, and what
+/// stops while it asks goes from it.
+#[cfg(windows)]
+#[test]
+fn home_s_close_names_only_what_runs() {
+    let mut h = where_signed_in(Vec::new());
+    h.snap.vrchat.running = false;
+    h.snap.steamvr.running = true;
+    h.snap.virtual_desktop_active = true;
+    h.settle();
+    let press = |h: &mut Harness| {
+        let power = h.ctx.read_response(egui::Id::unique("home-quit-everything")).expect("Home's power button").rect.center();
+        h.press(power);
+        h.release(power);
+        h.frame(Vec::new());
+    };
+    let named = |h: &mut Harness| {
+        let texts = h.texts();
+        ["VRChat", "SteamVR", "Virtual Desktop"].map(|name| texts.lines().any(|l| l.trim() == name))
+    };
+    press(&mut h);
+    assert_eq!(named(&mut h), [false, true, true]);
+    h.snap.steamvr.running = false;
+    h.frame(Vec::new());
+    assert_eq!(named(&mut h), [false, false, true]);
+    // VRChat started while it asks: it is there to choose, and not chosen for the person.
+    h.snap.vrchat.running = true;
+    h.frame(Vec::new());
+    assert_eq!(named(&mut h), [true, false, true]);
+}
+
 /// Batch 1308, the owner: "Remove the "play on desktop" icon from the steamvr overlay menu". In SteamVR's menus Home plays in VR alone, across
 /// the row; the window keeps both. An invite's own two buttons go the same way.
 #[cfg(windows)]

@@ -671,7 +671,7 @@ pub(crate) fn any_closable_app_running(snap: &crate::state::Snapshot) -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        (snap.vrchat.running && !snap.vrchat.remote) || snap.steamvr.running || snap.virtual_desktop_active
+        crate::overlay::orbit::panels::quit_expand::running(snap).any()
     }
 }
 
@@ -689,7 +689,7 @@ pub fn arm_quit_for_fixture(ctx: &egui::Context, visit: u64, selection: crate::p
 /// Keep the power button at the end of the first line. Expanding replaces the
 /// row in place, so neither wrapping nor translated captions move its target.
 fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
-    use crate::overlay::orbit::panels::quit_expand::{chosen, stage_name};
+    use crate::overlay::orbit::panels::quit_expand::{running, stage_name};
     #[cfg(not(target_os = "macos"))]
     use crate::overlay::orbit::panels::quit_expand::stages;
     use crate::parts::quit_all::Selection;
@@ -701,7 +701,8 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
         return false;
     }
     let quit = &cx.snap.quit_all;
-    let vd = cx.snap.virtual_desktop_active;
+    // On a Mac the one it can close is the VRChat Home started.
+    let running = if cfg!(target_os = "macos") { Selection { vrchat: true, ..Default::default() } } else { running(cx.snap) };
     let timeout = crate::overlay::orbit::ARM_FOR;
     let armed = ui.ctx().data(|d| d.get_temp::<(u64, Instant, Selection)>(key))
         .filter(|(visit, at, _)| (*visit == cx.visit || *visit == u64::MAX) && at.elapsed() < timeout && !quit.state.under_way());
@@ -729,18 +730,13 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
             if quit.state.can_cancel_on_desktop() {
                 cx.ctl.cancel_quit();
             } else if !quit.state.under_way() {
-                ui.ctx().data_mut(|d| d.insert_temp(key, (cx.visit, Instant::now(), Selection::all(vd))));
+                ui.ctx().data_mut(|d| d.insert_temp(key, (cx.visit, Instant::now(), running)));
                 ui.ctx().request_repaint();
             }
         }
         return false;
     };
-    selection.virtual_desktop &= vd;
-    #[cfg(target_os = "macos")]
-    {
-        selection.steamvr = false;
-        selection.virtual_desktop = false;
-    }
+    selection = selection.within(running);
     let confirm = widgets::Button::new(if selection.any() { tr_ctx("quit", "Close") } else { tr("Choose") })
         .icon(icons::POWER).variant(widgets::Variant::Danger).size(widgets::Size::Sm).enabled(selection.any()).id_salt("home-quit-confirm");
     let w = confirm.desired_width(ui).max(94.0);
@@ -752,7 +748,7 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
     }
     let mut x = at.left() - 12.0;
     #[cfg(not(target_os = "macos"))]
-    let stages = stages(vd);
+    let stages = stages(running);
     #[cfg(target_os = "macos")]
     let stages = [crate::parts::quit_all::Stage::Vrchat];
     for (i, &stage) in stages.iter().rev().enumerate() {
@@ -760,7 +756,7 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
             widgets::icon(ui.painter(), pos2(x - 8.0, y), icons::CARET_RIGHT, 13.0, theme::fg_3());
             x -= 16.0;
         }
-        let on = chosen(selection, stage);
+        let on = selection.has(stage);
         let name = stage_name(stage);
         let chip = widgets::Chip::new(name).icon(if on { icons::CHECK_CIRCLE } else { icons::CIRCLE })
             .tone(if on { theme::DANGER } else { theme::fg_3() }).id_salt(("home-quit-stage", name));

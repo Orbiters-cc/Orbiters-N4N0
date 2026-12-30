@@ -45,21 +45,20 @@ pub fn stage_name(stage: Stage) -> &'static str {
     }
 }
 
-/// The chain, in the order it closes: Virtual Desktop only while it is active.
-pub fn stages(vd_active: bool) -> Vec<Stage> {
-    let mut out = vec![Stage::Vrchat, Stage::SteamVr];
-    if vd_active {
-        out.push(Stage::VirtualDesktop);
-    }
-    out
+/// What runs on this computer of what can be closed.
+pub fn running(snap: &crate::state::Snapshot) -> Selection {
+    Selection { vrchat: snap.vrchat.running && !snap.vrchat.remote, steamvr: snap.steamvr.running, virtual_desktop: snap.virtual_desktop_active }
 }
 
-pub fn chosen(selection: Selection, stage: Stage) -> bool {
-    match stage {
-        Stage::Vrchat => selection.vrchat,
-        Stage::SteamVr => selection.steamvr,
-        Stage::VirtualDesktop => selection.virtual_desktop,
-    }
+/// The same for who sees it in a headset: SteamVR draws it there, whatever the service has read of it yet.
+pub fn running_in_headset(snap: &crate::state::Snapshot) -> Selection {
+    Selection { steamvr: true, ..running(snap) }
+}
+
+/// The chain, in the order it closes: only what runs (batch 1308, the owner: "On the close button confirmation dialog, remove VRChat when it's
+/// not running").
+pub fn stages(running: Selection) -> Vec<Stage> {
+    [Stage::Vrchat, Stage::SteamVr, Stage::VirtualDesktop].into_iter().filter(|stage| running.has(*stage)).collect()
 }
 
 /// Whether `size` (in zone units) is the expanded container rather than the resting circle.
@@ -68,11 +67,16 @@ pub fn is_grown(size: Vec2) -> bool {
 }
 
 /// The grown container's size in the zone's units, from the round button's `side`: stacked targets above the confirm + cancel row.
-pub fn size(side: f32, vd_active: bool) -> Vec2 {
-    let n = stages(vd_active).len();
+pub fn size(side: f32, running: Selection) -> Vec2 {
+    let n = stages(running).len();
     let stages_h = n as f32 * STAGE_H + (n.saturating_sub(1)) as f32 * STAGE_GAP;
     let bottom_h = side + MARGIN * 2.0;
     vec2(CARD_W, PAD + stages_h + BOTTOM_GAP + bottom_h)
+}
+
+/// What the second press closes: chosen, and running still.
+pub fn chosen(facts: &Facts) -> Selection {
+    facts.corner.quit_selection.within(facts.corner.running)
 }
 
 /// Whether the part is grown now: pressed once and waiting, nothing under way.
@@ -82,16 +86,16 @@ pub fn expanded(facts: &Facts) -> bool {
 
 /// The round button's place grown, `unit` the part's size of a zone unit: extends upward and inward from the round button's spot,
 /// aligned flush with the Quick Menu wing's inner edge and keeping the original circle inside the confirm button's spot.
-pub fn grown(rest: Rect, unit: f32, vd_active: bool) -> Rect {
-    let sz = size(rest.height() / unit, vd_active) * unit;
+pub fn grown(rest: Rect, unit: f32, running: Selection) -> Rect {
+    let sz = size(rest.height() / unit, running) * unit;
     let outer_right = rest.center().x >= 0.0;
     let x0 = if outer_right { rest.right() + MARGIN * unit - sz.x } else { rest.left() - MARGIN * unit };
     let y1 = rest.bottom() + MARGIN * unit;
     Rect::from_min_size(pos2(x0, y1 - sz.y), sz)
 }
 
-fn bottom_h(h: f32, vd_active: bool) -> f32 {
-    let n = stages(vd_active).len();
+fn bottom_h(h: f32, running: Selection) -> f32 {
+    let n = stages(running).len();
     let stages_h = n as f32 * STAGE_H + (n.saturating_sub(1)) as f32 * STAGE_GAP;
     (h - PAD - stages_h - BOTTOM_GAP).max(38.0)
 }
@@ -116,16 +120,15 @@ fn cancel_rect(w: f32, h: f32, bh: f32, wing_on_the_left: bool) -> Rect {
 
 /// The grown container's items: confirm (index 0, over the original circle), Cancel, then each target stage toggle stacked above.
 pub fn items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
-    let vd = facts.corner.virtual_desktop_active;
-    let bh = bottom_h(h, vd);
+    let bh = bottom_h(h, facts.corner.running);
     let confirm = confirm_rect(w, h, bh, facts.wing_on_the_left);
     let cancel = cancel_rect(w, h, bh, facts.wing_on_the_left);
-    let any = facts.corner.quit_selection.any();
+    let any = chosen(facts).any();
     let mut out = vec![
         Item { action: if any { Action::QuitAll } else { Action::Idle }, rect: confirm, look: Look::QuitConfirm },
         Item { action: Action::QuitCancel, rect: cancel, look: Look::QuitCancel },
     ];
-    let list = stages(vd);
+    let list = stages(facts.corner.running);
     let mut y = PAD;
     let row_w = w - PAD * 2.0;
     for stage in list {
@@ -145,13 +148,13 @@ pub fn backing(p: &Painter, w: f32, h: f32, facts: &Facts) {
     let radius = look::radius(18.0);
     p.tile_filled(whole, radius, theme::mix(look::opaque(), look::tile(), 0.45));
     p.tile_stroke(whole.shrink(0.75), radius, Stroke::new(1.5, theme::alpha(theme::DANGER, 0.85)), egui::StrokeKind::Middle);
-    let bh = bottom_h(h, facts.corner.virtual_desktop_active);
+    let bh = bottom_h(h, facts.corner.running);
     let div_y = h - bh - BOTTOM_GAP * 0.5;
     p.line_segment([pos2(PAD, div_y), pos2(w - PAD, div_y)], Stroke::new(1.0, Color32::from_white_alpha(20)));
 }
 
 pub fn draw_confirm(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool) {
-    let any = facts.corner.quit_selection.any();
+    let any = chosen(facts).any();
     let red = theme::DANGER;
     let inner = rect.shrink(4.0);
     let radius = look::radius(inner.height() / 2.0);
@@ -203,7 +206,7 @@ pub fn draw_cancel(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
 }
 
 pub fn draw_stage(p: &Painter, rect: Rect, stage: Stage, facts: &Facts, hovered: bool, pressed: bool) {
-    let on = chosen(facts.corner.quit_selection, stage);
+    let on = chosen(facts).has(stage);
     let radius = look::radius(rect.height() / 2.0);
     let red = theme::DANGER;
     let fill = match (on, hovered || pressed) {
@@ -226,17 +229,13 @@ pub fn draw_stage(p: &Painter, rect: Rect, stage: Stage, facts: &Facts, hovered:
 
 /// What pointing at a stage says.
 pub fn stage_caption(stage: Stage, facts: &Facts) -> (String, String) {
-    let line = if chosen(facts.corner.quit_selection, stage) { tr("Closes with the rest: press to keep it open") } else { tr("Stays open: press to close it too") };
+    let line = if chosen(facts).has(stage) { tr("Closes with the rest: press to keep it open") } else { tr("Stays open: press to close it too") };
     (stage_name(stage).to_string(), line.to_string())
 }
 
 /// The line while it waits for its second press: what that press closes, in order.
 pub fn armed_line(facts: &Facts) -> String {
-    let names: Vec<&str> = stages(facts.corner.virtual_desktop_active)
-        .into_iter()
-        .filter(|s| chosen(facts.corner.quit_selection, *s))
-        .map(stage_name)
-        .collect();
+    let names: Vec<&str> = stages(chosen(facts)).into_iter().map(stage_name).collect();
     if names.is_empty() {
         return tr("Choose what to close").to_string();
     }

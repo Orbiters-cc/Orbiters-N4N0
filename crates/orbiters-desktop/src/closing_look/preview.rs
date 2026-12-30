@@ -320,7 +320,7 @@ impl Engine {
             width_m: 0.0,
             device: None,
         };
-        Ok(Self { renderer, menu, plane, target, staging: staging.ok_or("no texture to read")?, coming: None })
+        Ok(Self { renderer, menu, plane, target, staging: staging.ok_or("no texture to read")?, coming: None }) // i18n: not shown (a log's line)
     }
 
     fn draw(&self, moment: &Moment) -> Result<(), String> {

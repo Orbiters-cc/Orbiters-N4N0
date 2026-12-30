@@ -4,7 +4,8 @@
 //! A hand in the air shakes, and pulling a trigger moves it: so the pointer is smoothed by how fast it moves (still when held still, with
 //! the hand when it goes), a pull presses where the laser was a moment before it, and nothing is pressed before it is known what the pull
 //! is: moved away with the trigger held, it is a drag from there; let go, a click there; held still, a right click. After a click the
-//! pointer stays a moment, so that a second one lands on the same spot. Everything goes by time: the overlay's turns come at any rate.
+//! pointer stays a moment, so that a second one lands on the same spot. With the bar's button for it pressed before ([`Mouse::next_right`]), a
+//! pull is a right click at once. Everything goes by time: the overlay's turns come at any rate.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -78,12 +79,14 @@ pub struct Mouse {
     stays: Option<([f32; 2], Instant)>,
     /// The computer's own mouse moved: it has the pointer until the next pull.
     yields: bool,
+    /// The next pull is a right click, whatever the laser is on until then.
+    pub next_right: bool,
     owed: [f32; 2],
 }
 
 impl Default for Mouse {
     fn default() -> Self {
-        Self { press: Press::Up, at: None, speed: [0.0; 2], trail: VecDeque::new(), landed: None, stays: None, yields: false, owed: [0.0; 2] }
+        Self { press: Press::Up, at: None, speed: [0.0; 2], trail: VecDeque::new(), landed: None, stays: None, yields: false, next_right: false, owed: [0.0; 2] }
     }
 }
 
@@ -114,7 +117,7 @@ impl Mouse {
         if self.dragging() {
             acts.push(Act::Left(false));
         }
-        *self = Self { yields: self.yields, ..Self::default() };
+        *self = Self { yields: self.yields, next_right: self.next_right, ..Self::default() };
     }
 
     /// One turn, `dt` seconds after the last.
@@ -127,6 +130,9 @@ impl Mouse {
             self.press = Press::Waiting(now, spot);
             self.yields = false;
             acts.push(Act::Move(inside(spot)));
+            if std::mem::take(&mut self.next_right) {
+                self.right(spot, now, acts);
+            }
         } else {
             match self.press {
                 Press::Waiting(since, spot) => {
@@ -135,9 +141,7 @@ impl Mouse {
                         acts.push(Act::Move(inside(at)));
                         self.press = Press::Dragging;
                     } else if now.duration_since(since) >= HOLD {
-                        acts.push(Act::Right);
-                        self.press = Press::Done;
-                        self.stays = Some((spot, now + AGAIN));
+                        self.right(spot, now, acts);
                     }
                 }
                 Press::Dragging => acts.push(Act::Move(inside(at))),
@@ -164,6 +168,12 @@ impl Mouse {
         } else {
             self.owed = [0.0; 2];
         }
+    }
+
+    fn right(&mut self, spot: [f32; 2], now: Instant, acts: &mut Vec<Act>) {
+        acts.push(Act::Right);
+        self.press = Press::Done;
+        self.stays = Some((spot, now + AGAIN));
     }
 
     fn up(&mut self, now: Instant, acts: &mut Vec<Act>) {
@@ -321,6 +331,29 @@ mod tests {
             assert_eq!(h.done(), [Act::Right]);
             h.turn(Some([0.501, 0.5]), Some(false), [0.0; 2]);
             assert_eq!(h.done(), [Act::Right]);
+        }
+    }
+
+    #[test]
+    fn after_the_bar_s_button_one_pull_is_a_right_click_and_the_next_a_left_one() {
+        for hz in RATES {
+            let mut h = Hand::at(hz);
+            h.stay([0.5, 0.5], 0.3);
+            // The laser goes to the bar, presses there, and comes back.
+            h.turn(None, None, [0.0; 2]);
+            h.mouse.next_right = true;
+            h.turn(None, None, [0.0; 2]);
+            h.stay([0.3, 0.4], 0.5);
+            assert_eq!(h.done(), [], "{hz} Hz");
+            h.turn(Some([0.3, 0.4]), Some(true), [0.0; 2]);
+            // Held long and moved, it is still that one click.
+            h.stay([0.3, 0.4], 0.8);
+            h.stay([0.6, 0.4], 0.3);
+            h.turn(Some([0.6, 0.4]), Some(false), [0.0; 2]);
+            assert_eq!(h.done(), [Act::Right], "{hz} Hz");
+            h.turn(Some([0.6, 0.4]), Some(true), [0.0; 2]);
+            h.turn(Some([0.6, 0.4]), Some(false), [0.0; 2]);
+            assert_eq!(h.done(), [Act::Right, Act::Left(true), Act::Left(false)], "{hz} Hz");
         }
     }
 

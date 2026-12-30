@@ -1,6 +1,7 @@
 //! The made-up figures as the person who wears them sees them, on the graphics card and off screen. With `ORBITERS_CHARACTER_PICTURES`
 //! naming a folder it leaves the pictures there to look at.
 use orbiters_character::glam::{Quat, Vec2, Vec3};
+use orbiters_character::format::{Alpha, Character, Material, Rim, Shading};
 use orbiters_character::light::Light;
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::rig::Part;
@@ -314,4 +315,37 @@ fn nothing_of_the_body_is_cut_off() {
     let at = |x: u32, y: u32| part.0[((y * w + x) * 4 + 3) as usize];
     let edge = (0..w).any(|x| at(x, 0) > 0 || at(x, h - 1) > 0) || (0..h).any(|y| at(0, y) > 0 || at(w - 1, y) > 0);
     assert!(n > 3000 && !edge, "{n} {edge}");
+}
+
+/// A rim lights the edges and leaves what faces one alone; and light laid over a body hides nothing where it is black.
+#[test]
+fn a_rim_is_at_the_edges_and_black_light_hides_nothing() {
+    let Some((d, q)) = card() else { return };
+    let face = |change: &dyn Fn(&mut Character)| {
+        let mut c = character(Build::HUMAN);
+        let dark = Material { color: [0.1, 0.05, 0.12, 1.0], shading: Shading::Toon, ..Material::default() };
+        c.materials.iter_mut().for_each(|m| *m = dark.clone());
+        change(&mut c);
+        let (stage, player) = Stage::told(&d, &q, Arc::new(Pipes::new(&d)), &c, &|| false).unwrap().unwrap();
+        let mut room = Room::ready(d.clone(), q.clone(), stage, player);
+        let from = Pose::new(room.eyes + Vec3::Z * 0.9, Quat::from_rotation_y(180f32.to_radians()));
+        room.draw(&[Look::eye(from, [-0.3, 0.3, -0.1, 0.4]).with_head(true)]).unwrap()
+    };
+    let plain = face(&|_| ());
+    let rim = Rim { color: [2.0, 0.0, 2.0, 1.0], laid: 0.0, glow: 1.0, outward: true, power: 3.0, begins: 0.2, whole: 0.5, light: [0.0, 0.0, 1.0], ..Rim::default() };
+    let lit = face(&|c| c.materials.iter_mut().for_each(|m| m.rims = vec![rim]));
+    keep("worn-rim.png", &lit);
+    let magenta = lit.0.chunks_exact(4).filter(|p| p[0] > 200 && p[2] > 200 && p[1] < 120).count();
+    let same = lit.0.chunks_exact(4).zip(plain.0.chunks_exact(4)).filter(|(a, b)| a[3] > 127 && a == b).count();
+    let all = covered(&plain);
+    assert!(magenta * 50 > all && same * 3 > all, "{magenta} magenta and {same} untouched of {all}");
+    let under = face(&|c| {
+        let mut over = c.meshes[0].clone();
+        let n = c.materials.len();
+        over.positions.iter_mut().zip(&over.normals).for_each(|(p, n)| *p += *n * 0.002);
+        over.submeshes.iter_mut().for_each(|s| s.material = n);
+        c.meshes.push(over);
+        c.materials.push(Material { color: [0.0, 0.0, 0.0, 1.0], shading: Shading::Flat, alpha: Alpha::Add, ..Material::default() });
+    });
+    assert!(under == plain, "black light changed the picture");
 }

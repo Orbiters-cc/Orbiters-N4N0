@@ -527,3 +527,43 @@ fn the_log_has_kinds_and_no_names() {
     assert!(kinds.iter().any(|k| k == "2 pictures that could not be read") && kinds.len() == 6, "{kinds:?}");
     assert!(!kinds.iter().any(|k| k.contains("secret") || k.contains("0123")), "{kinds:?}");
 }
+
+/// Each Poiyomi has its own names for a rim; its mask is in its picture, and its brightness past white is kept.
+#[test]
+fn a_rim_is_that_of_its_shader() {
+    let magenta = "_RimLightColor: {r: 1, g: 0, b: 1, a: 1}";
+    let has = "_EnableRimLighting=0, _EnableRim2Lighting=0, _RimWidth=0.8, _RimSharpness=0.25, _RimStrength=0";
+    let maps = [("_MainTex", "5"), ("_RimMask", "7")];
+    let rim = |says: &str, floats: &str| {
+        let c = load_by(POIYOMI, &format!("{says}, {has}"), &maps, &format!("_EnableRimLighting: 1, _RimWidth: 0.5, _RimSharpness: 0.1, _RimStrength: 2, {floats}"), magenta);
+        assert!(close(base(&c, 0.5), RED));
+        let rim = c.materials[0].rims[0];
+        let there = image::load_from_memory(&c.pictures[rim.picture.unwrap()].data).unwrap().to_rgba8();
+        let at = |x: u32| there.get_pixel(there.width() * x / 8, 0).0;
+        let ([r, g, _, much], [.., none]) = (at(1), at(7));
+        assert!(rim.color[0] > 1.9 && r > 250 && g < 5 && much > 250 && none < 5, "{says} {rim:?} {:?}", at(1));
+        rim
+    };
+    let new = rim("9.2.0:_RimPoiBlendMode=0, _RimBrightness=1", "_RimPoiBlendMode: 3, _RimBlendMode: 1, _RimBrightness: 3");
+    assert!(new.blend == RimBlend::Mixed && new.glow == 2. && (new.begins - 0.475).abs() < 1e-3 && !new.outward, "{new:?}");
+    assert_eq!(rim("8.1.0:_RimBlendMode=0, _RimBrightness=1", "_RimPoiBlendMode: 3, _RimBlendMode: 1, _RimBrightness: 3").blend, RimBlend::Replace);
+    let old = rim("7.3.0:_RimLightColorBias=1, _RimBrighten=0", "_RimLightColorBias: 0.5, _RimBrighten: 1");
+    assert!(old.blend == RimBlend::Replace && (old.color[3] - 0.5).abs() < 0.01, "{old:?}");
+    let two = load_by(POIYOMI, &format!("9.2.0:_RimPoi2BlendMode=0, {has}"), &maps, "_EnableRimLighting: 0, _EnableRim2Lighting: 1, _RimPoi2BlendMode: 4", "_Rim2LightColor: {r: 0, g: 1, b: 0, a: 1}");
+    assert!(two.materials[0].rims.len() == 1 && two.materials[0].rims[0].blend == RimBlend::Screen);
+    let lil = load_with("lilToon", &maps, "_lilToonVersion: 44, _UseRim: 1, _RimBlendMode: 2, _RimFresnelPower: 3", "_RimColor: {r: 0, g: 0, b: 1, a: 1}");
+    let lil = lil.materials[0].rims[0];
+    assert!(lil.outward && lil.blend == RimBlend::Screen && lil.color[2] > 0.9 && lil.color[0] < 0.01, "{lil:?}");
+}
+
+/// A glint over an eye is white on black, added to it: its black must not hide the eye, whatever queue it was given.
+#[test]
+fn light_laid_over_an_eye_does_not_cover_it() {
+    let glint = |floats: &str| {
+        let (_d, s) = material_fixture(POIYOMI, &format!("    m_Floats:\n{floats}\n  m_CustomRenderQueue: 2100"));
+        load(&s, &Limits::default()).unwrap().materials[0].alpha
+    };
+    assert_eq!(glint("    - _Mode: 4\n    - _SrcBlend: 1\n    - _DstBlend: 1"), Alpha::Add);
+    assert_eq!(glint("    - _Mode: 2\n    - _SrcBlend: 5\n    - _DstBlend: 10"), Alpha::Blend);
+    assert_eq!(glint("    - _Mode: 0\n    - _SrcBlend: 1\n    - _DstBlend: 0"), Alpha::Opaque);
+}

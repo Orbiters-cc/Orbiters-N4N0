@@ -24,6 +24,7 @@ pub(crate) mod paint;
 mod pictures;
 mod quick;
 mod rig;
+pub(crate) mod rims;
 mod shop;
 pub(crate) mod surface;
 use crate::scene::{

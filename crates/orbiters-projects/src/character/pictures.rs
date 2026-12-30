@@ -98,11 +98,11 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             normal_picture: picture(look.normal_texture, true, 1024),
             emission_picture: picture(look.emission_texture.filter(|_| !painted), false, 1024),
             surface_picture: None,
-            alpha: match m.alpha {
+            alpha: look.blends.unwrap_or(match m.alpha {
                 preview::Alpha::Opaque => Alpha::Opaque,
                 preview::Alpha::Cutout => Alpha::Cutout,
                 preview::Alpha::Blend => Alpha::Blend,
-            },
+            }),
             cull: match m.cull {
                 preview::Cull::Back => Cull::Back,
                 preview::Cull::Off => Cull::Off,
@@ -122,6 +122,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             shade: m.shade,
             shade_border: m.shade_border,
             shade_blur: m.shade_blur,
+            rims: vec![],
         };
         if paints.add(i, look.paint, &mut mat, &look.main_texture, side) {
             mat.picture = picture(look.main_texture, false, side);
@@ -130,6 +131,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             // Drawn by its shader alone, unlit: its picture is painted below.
             (mat.picture, mat.normal_picture, mat.emission_picture, mat.emission) = (None, None, None, [0.; 3]);
             (mat.color, mat.shading) = ([1.; 4], Shading::Unlit);
+            mat.rims.clear();
             mat.alpha = if eye.see_through() { Alpha::Blend } else { Alpha::Opaque };
             eyes.push((i, eye));
         } else if let Some(surface) = look.surface {
@@ -276,8 +278,16 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
         // (One of its files could not be read: it is tried again the next time.)
         let whole = paints.0[i].0.files().iter().all(|f| !lost.contains(f.0));
         let [base, glow] = keep(key.filter(|_| whole), [d.base, d.glow], d.color, d.emission);
-        for &i in &paints.0[i].1 {
+        for &(i, rim) in &paints.0[i].1 {
             let m = &mut c.materials[i];
+            if let Some(rim) = rim {
+                let Some(rim) = m.rims.get_mut(rim) else { continue };
+                let tint = d.color.unwrap_or([1.; 4]);
+                (0..3).for_each(|k| rim.color[k] *= scene::material::srgb_to_linear(tint[k]));
+                rim.color[3] *= if whole { tint[3] } else { 0. };
+                rim.picture = base;
+                continue;
+            }
             if let Some(color) = d.color {
                 (m.color, m.picture) = (color, base);
             }
@@ -313,6 +323,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             }
         }
     }
+    c.materials.iter_mut().for_each(|m| m.rims.retain(|r| r.color[3] > 0.004));
     limits.check("finishing the avatar's pictures")?;
     Ok(true)
 }

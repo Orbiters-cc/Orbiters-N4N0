@@ -43,6 +43,7 @@ pub mod player;
 pub mod pose;
 pub mod props;
 pub mod rig;
+pub mod screen;
 pub mod skeleton;
 pub mod speech;
 pub mod stage;

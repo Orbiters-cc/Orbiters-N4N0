@@ -9,7 +9,7 @@ use orbiters_character::made_up::{character, Build};
 use orbiters_core::appearance::{AppearanceSettings, Background, WindowTheme};
 use std::sync::Arc;
 
-const SCENES: [&str; 22] = [
+const SCENES: [&str; 25] = [
     "b1252-figure-glass",
     "b1252-figure-light",
     "b1252-figure-warm",
@@ -36,6 +36,10 @@ const SCENES: [&str; 22] = [
     "b1252-figure-own-hat-retro",
     // The gallery where nothing moves, and says why.
     "b1252-figure-gallery-still",
+    // What it catches, and the picture on its phone.
+    "b1252-figure-own-catch",
+    "b1252-figure-own-phone-none",
+    "b1252-figure-own-phone",
 ];
 
 /// A cat's face, as a person would draw it.
@@ -86,12 +90,21 @@ fn bear() -> std::path::PathBuf {
     dir.join("Bear.obj")
 }
 
+/// A bright day as somebody's own picture, wider than a phone.
+fn holiday() -> std::path::PathBuf {
+    let dir = orbiters_core::paths::stand_ins().join("models");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("Holiday.png");
+    let _ = image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb(day(0.36 + 0.5 * x as f32 / 1200.0, y as f32 / 800.0).map(|c| c.clamp(0.0, 255.0) as u8))).save(&path);
+    path
+}
+
 /// Before frame `f` of a scene with one of the two panels: opened, drawn on or given a model.
 pub(super) fn own(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     let Some(which) = name.strip_prefix("b1252-figure-own-") else { return };
     let (state, host) = app.home_mut().clothes_mut();
     use crate::home_character::own::Whose;
-    let whose = [Whose::Friend, Whose::Hat(0), Whose::Hat(1), Whose::Hat(2)];
+    let whose = [Whose::Friend, Whose::Hat(0), Whose::Hat(1), Whose::Catch(0), Whose::Phone];
     if whose.iter().any(|w| host.own().coming(*w).is_some()) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -103,7 +116,17 @@ pub(super) fn own(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
                 host.bring(ctx, Whose::Hat(1), bear());
             }
         }
-        (430, _) if which.starts_with("hat") => {}
+        (400, _) if which == "catch" => {
+            state.open();
+            host.bring(ctx, Whose::Catch(0), bear());
+        }
+        (400, _) if which.starts_with("phone") => {
+            state.open();
+            if which == "phone" {
+                host.bring(ctx, Whose::Phone, holiday());
+            }
+        }
+        (430, _) if ["hat", "catch", "phone"].iter().any(|n| which.starts_with(n)) => {}
         (400, true) => {
             state.open();
             host.bring(ctx, Whose::Friend, bear());
@@ -143,7 +166,7 @@ fn room(u: f32, v: f32) -> [f32; 3] {
 
 pub(super) fn look(name: &str, usual: AppearanceSettings) -> AppearanceSettings {
     let own = |picture: Option<String>| AppearanceSettings { background: Background::Picture, picture: picture.unwrap_or_default(), ..usual.clone() };
-    match name.replace("-gallery", "").replace("-own-draw", "").replace("-own-model", "").replace("-own-hat", "").as_str() {
+    match name.replace("-gallery", "").replace("-own-draw", "").replace("-own-model", "").replace("-own-hat", "").replace("-own-catch", "").replace("-own-phone", "").as_str() {
         "b1252-figure-light" => own(picture("day.png", day)),
         "b1252-figure-warm" => own(picture("room.png", room)),
         "b1252-figure-accent" => AppearanceSettings { background: Background::None, accent: [255, 40, 160], ..usual },
@@ -176,6 +199,8 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
     let animation = animation.as_deref().unwrap_or(match name {
         n if n.contains("-own-model") => "best-friend",
         n if n.contains("-own-hat") => "magic-hat",
+        n if n.contains("-own-catch") => "pond-angler",
+        n if n.contains("-own-phone") => "eyes-on-phone",
         n if n.contains("-own-") => "hello-in-there",
         _ => orbiters_character::ANIMATIONS[0].id,
     });

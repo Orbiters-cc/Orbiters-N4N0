@@ -14,7 +14,7 @@ pub(crate) mod best_friend;
 mod bit_crooked;
 pub mod cloth;
 mod cloud_nap;
-mod eyes_on_phone;
+pub(crate) mod eyes_on_phone;
 mod first_sip;
 mod five_more_minutes;
 mod glitch_warp;
@@ -48,6 +48,8 @@ pub enum Brings {
     Things,
     /// The same, out of the water.
     Catch,
+    /// A picture of the person's own, on the phone.
+    Screen,
     /// Nothing to make: a light to chase, which is the person's pointer where there is one ([`crate::chase`]).
     Dot,
 }

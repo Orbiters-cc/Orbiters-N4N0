@@ -1,5 +1,6 @@
 //! What the person made theirs in some of the animations: the drawing it draws on the glass ("Hello in there"), the model it
-//! holds ("Best friend") and those that come out of its hat ("Magic hat") and of the water ("Gone fishing"). All are kept in a folder of their own on this computer (`orbiters_core::paths::home_dir`), never among
+//! holds ("Best friend") and those that come out of its hat ("Magic hat") and of the water ("Gone fishing"), and the picture on its
+//! phone ("Eyes on the phone"). All are kept in a folder of their own on this computer (`orbiters_core::paths::home_dir`), never among
 //! the settings, which may follow the person to another one. Files are read and written on workers.
 
 use orbiters_character::acts::Plush;
@@ -7,7 +8,9 @@ use orbiters_character::extras::{Drawing, Extras, Model};
 use orbiters_character::hat::{self, Thing, PLACES};
 use orbiters_character::kept::{self, About};
 use orbiters_character::model_file::{self, Unreadable};
+use orbiters_character::screen::{self, Screen};
 use orbiters_character::thing::Mesh;
+use crate::controller::invite_picture::MAX_FILE;
 use orbiters_core::locks::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,6 +22,7 @@ pub type Strokes = Vec<Vec<[f32; 2]>>;
 
 const DRAWING: &str = "drawing.json";
 const FRIEND: &str = "friend.model";
+const PHONE: &str = "phone.model";
 const THINGS: [&str; PLACES] = ["hat-1.model", "hat-2.model", "hat-3.model"];
 const CATCH: [&str; PLACES] = ["catch-1.model", "catch-2.model", "catch-3.model"];
 
@@ -31,6 +35,8 @@ pub enum Whose {
     Hat(usize),
     /// What is on its hook, from 0.
     Catch(usize),
+    /// What its phone shows: a picture.
+    Phone,
 }
 
 /// What the folder holds.
@@ -40,12 +46,13 @@ pub struct Found {
     friend: Option<About>,
     things: [Option<About>; PLACES],
     catch: [Option<About>; PLACES],
+    phone: Option<About>,
 }
 
 /// Reads it, on the worker that reads the avatar. A file that is not what it should be is as none.
 pub fn read(folder: &Path) -> Found {
     let strokes = std::fs::read(folder.join(DRAWING)).ok().and_then(|b| serde_json::from_slice::<Strokes>(&b).ok()).unwrap_or_default();
-    Found { strokes: if Drawing::new(&strokes).is_some() { strokes } else { vec![] }, friend: kept::about(&folder.join(FRIEND)), things: THINGS.map(|f| kept::about(&folder.join(f))), catch: CATCH.map(|f| kept::about(&folder.join(f))) }
+    Found { strokes: if Drawing::new(&strokes).is_some() { strokes } else { vec![] }, friend: kept::about(&folder.join(FRIEND)), things: THINGS.map(|f| kept::about(&folder.join(f))), catch: CATCH.map(|f| kept::about(&folder.join(f))), phone: kept::about(&folder.join(PHONE)) }
 }
 
 /// Writes to one file one after another, on workers; what was asked for last is what stays.
@@ -99,6 +106,10 @@ fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// What one of the animations makes of a model.
 trait Made: Sized + Send + Sync + 'static {
+    /// The person's file.
+    fn read(path: &Path) -> Result<Arc<Mesh>, Unreadable> {
+        model_file::read(path)
+    }
     fn made(mesh: &Mesh) -> Option<Self>;
     fn mark(&self) -> u64;
     /// What is kept of it, where that is less than all.
@@ -124,6 +135,41 @@ impl Made for Thing {
     fn less(mesh: &Mesh) -> Option<Arc<Mesh>> {
         hat::light(mesh)
     }
+}
+
+impl Made for Screen {
+    fn read(path: &Path) -> Result<Arc<Mesh>, Unreadable> {
+        screen::with(picture(path)?.into_raw()).ok_or(Unreadable::Empty)
+    }
+    fn made(mesh: &Mesh) -> Option<Self> {
+        Self::new(mesh)
+    }
+    fn mark(&self) -> u64 {
+        self.key
+    }
+}
+
+/// The picture at `path` as the phone shows it: upright, and as much of its middle as fills the screen.
+fn picture(path: &Path) -> Result<image::RgbaImage, Unreadable> {
+    use image::ImageDecoder as _;
+    let long = std::fs::metadata(path).map_err(|_| Unreadable::Gone)?.len();
+    if long > MAX_FILE {
+        return Err(Unreadable::TooLarge);
+    }
+    let bytes = std::fs::read(path).map_err(|_| Unreadable::Gone)?;
+    let broken = |_| Unreadable::Broken;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|_| Unreadable::Broken)?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(16_384), Some(16_384));
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(broken)?;
+    let upright = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder).map_err(broken)?;
+    picture.apply_orientation(upright);
+    let mut fills = picture.resize_to_fill(screen::PIXELS.0, screen::PIXELS.1, image::imageops::FilterType::Triangle).to_rgba8();
+    // Nothing shows through a screen: what is clear in it is dark.
+    fills.pixels_mut().for_each(|p| p.0 = [0, 1, 2, 3].map(|i| if i == 3 { 255 } else { (u16::from(p.0[i]) * u16::from(p.0[3]) / 255) as u8 }));
+    Ok(fills)
 }
 
 /// A model a worker read.
@@ -179,7 +225,7 @@ where
         let began = orbiters_core::threads::start("home-character-model", move || {
             // (Whatever is in the file, the answer is one of these; a fault in what reads it is no reason to go down.)
             let brought = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                let mesh = model_file::read(&path)?;
+                let mesh = T::read(&path)?;
                 let mesh = T::less(&mesh).unwrap_or(mesh);
                 let made = Arc::new(T::made(&mesh).ok_or(Unreadable::Empty)?);
                 let about = About { name: of, mark: made.mark() };
@@ -230,11 +276,12 @@ pub struct Own {
     friend: Slot<Plush>,
     things: [Slot<Thing>; PLACES],
     catch: [Slot<Thing>; PLACES],
+    phone: Slot<Screen>,
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Self { folder: None, known: false, strokes: vec![], drawings: Keeper::default(), friend: Slot::new(FRIEND), things: THINGS.map(Slot::new), catch: CATCH.map(Slot::new) }
+        Self { folder: None, known: false, strokes: vec![], drawings: Keeper::default(), friend: Slot::new(FRIEND), things: THINGS.map(Slot::new), catch: CATCH.map(Slot::new), phone: Slot::new(PHONE) }
     }
 }
 
@@ -244,6 +291,10 @@ macro_rules! slot {
         match $whose {
             Whose::Friend => {
                 let $s = &$own.friend;
+                $do
+            }
+            Whose::Phone => {
+                let $s = &$own.phone;
                 $do
             }
             Whose::Hat(i) => {
@@ -262,6 +313,7 @@ impl Own {
     /// What was found in the folder it is kept in.
     pub fn found(&mut self, folder: PathBuf, found: Found) {
         self.friend.found(&folder, found.friend);
+        self.phone.found(&folder, found.phone);
         for (slot, about) in self.things.iter_mut().chain(&mut self.catch).zip(found.things.into_iter().chain(found.catch)) {
             slot.found(&folder, about);
         }
@@ -269,7 +321,7 @@ impl Own {
     }
 
     pub fn extras(&self) -> Extras {
-        Extras { drawing: Drawing::new(&self.strokes).map(Arc::new), plush: self.friend.model(), things: std::array::from_fn(|i| self.things[i].model()), catch: std::array::from_fn(|i| self.catch[i].model()) }
+        Extras { drawing: Drawing::new(&self.strokes).map(Arc::new), plush: self.friend.model(), things: std::array::from_fn(|i| self.things[i].model()), catch: std::array::from_fn(|i| self.catch[i].model()), screen: self.phone.model() }
     }
 
     /// What it draws; nothing: its own drawings.
@@ -319,6 +371,7 @@ impl Own {
     pub fn bring(&mut self, ctx: &egui::Context, whose: Whose, path: PathBuf) {
         match whose {
             Whose::Friend => self.friend.bring(ctx, self.folder.as_deref(), path),
+            Whose::Phone => self.phone.bring(ctx, self.folder.as_deref(), path),
             Whose::Hat(i) => self.things[i.min(PLACES - 1)].bring(ctx, self.folder.as_deref(), path),
             Whose::Catch(i) => self.catch[i.min(PLACES - 1)].bring(ctx, self.folder.as_deref(), path),
         }
@@ -326,13 +379,14 @@ impl Own {
 
     /// What the workers brought, once a frame. True: there is another one now.
     pub fn take(&mut self) -> bool {
-        self.things.iter_mut().chain(&mut self.catch).fold(self.friend.take(), |new, s| s.take() | new)
+        self.things.iter_mut().chain(&mut self.catch).fold(self.friend.take() | self.phone.take(), |new, s| s.take() | new)
     }
 
     /// What it has by itself again. The copy goes, never the person's file.
     pub fn take_out(&mut self, whose: Whose) {
         match whose {
             Whose::Friend => self.friend.drop_it(self.folder.as_deref()),
+            Whose::Phone => self.phone.drop_it(self.folder.as_deref()),
             Whose::Hat(i) => self.things[i.min(PLACES - 1)].drop_it(self.folder.as_deref()),
             Whose::Catch(i) => self.catch[i.min(PLACES - 1)].drop_it(self.folder.as_deref()),
         }
@@ -437,6 +491,33 @@ pub mod tests {
         own.bring(&egui::Context::default(), F, theirs);
         assert!(until(|| own.take()));
         assert!(own.unsaved(F) && own.name(F) == Some("Teddy.obj"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The picture on its phone fills the screen with its middle, is there the next time without its file, and is gone when it is taken
+    /// back; a file that is no picture changes nothing.
+    #[test]
+    fn the_phone_keeps_its_picture() {
+        let dir = folder("phone");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Wide, with another colour at its two ends, which are cut away.
+        let theirs = dir.join("Holiday.png");
+        image::RgbImage::from_fn(900, 300, |x, _| image::Rgb(if (300..600).contains(&x) { [20, 180, 60] } else { [250, 0, 0] })).save(&theirs).unwrap();
+        let ctx = egui::Context::default();
+        let mut own = again(&dir);
+        let mark = |o: &Own| o.extras().mark(act("eyes-on-phone").unwrap());
+        assert!(picture(&theirs).unwrap().pixels().all(|p| p.0[1] > 170 && p.0[0] < 30), "its middle, edge to edge");
+        own.bring(&ctx, Whose::Phone, theirs.clone());
+        assert!(until(|| own.take()));
+        std::fs::remove_file(&theirs).unwrap();
+        let next = again(&dir);
+        assert!(next.name(Whose::Phone) == Some("Holiday.png") && mark(&next) == mark(&own) && mark(&own) != 0);
+        std::fs::write(&theirs, "no picture").unwrap();
+        own.bring(&ctx, Whose::Phone, theirs);
+        assert!(until(|| own.take() || own.coming(Whose::Phone).is_none()));
+        assert_eq!((own.why_not(Whose::Phone), own.name(Whose::Phone)), (Some(Unreadable::Broken), Some("Holiday.png")));
+        own.take_out(Whose::Phone);
+        assert!(until(|| !dir.join(PHONE).exists()) && mark(&own) == 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

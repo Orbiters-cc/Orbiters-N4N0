@@ -1,9 +1,11 @@
 //! Where a person makes an animation of their avatar theirs (batch 1254), at the top of "Customize" ([`super::clothes`]): a pad on
 //! which they draw what it draws on the glass ("Hello in there"), the model it holds ("Best friend"), and up to three that come out of
-//! its hat ("Magic hat") or of the water ("Gone fishing"). What is there is of the animation that plays; what comes of it shows on the avatar beside it at once, and is
+//! its hat ("Magic hat") or of the water ("Gone fishing"), and the
+//! picture on its phone ("Eyes on the phone"). What is there is of the animation that plays; what comes of it shows on the avatar beside it at once, and is
 //! kept on this computer (`crate::home_character::own`).
 
 use super::super::Job;
+use crate::controller::invite_picture::{self, Problem};
 use crate::home_character::own::{Strokes, Whose};
 use crate::home_character::Host;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Ui};
@@ -46,6 +48,10 @@ pub const HAT: &str = mark("Choose what comes out of the hat");
 const OUT_OF_IT: &str = mark("What comes out of the hat");
 pub const CATCH: &str = mark("Choose what your avatar catches");
 const CAUGHT: &str = mark("What it catches");
+pub const PHONE: &str = mark("Choose a picture for the phone");
+const ON_IT: &str = mark("What the phone shows");
+pub const PICTURE: &str = mark("Your own picture");
+const ITS_OWN: &str = mark("Back to its own screen");
 pub const ADD: &str = mark("Add a 3D model");
 pub const TAKE_OUT: &str = mark("Take it out of the hat");
 const OFF_THE_HOOK: &str = mark("Take it off the hook");
@@ -58,6 +64,7 @@ pub enum Kind {
     Friend,
     Hat,
     Catch,
+    Phone,
 }
 
 impl Kind {
@@ -68,6 +75,7 @@ impl Kind {
             "best-friend" => Some(Self::Friend),
             "magic-hat" => Some(Self::Hat),
             "pond-angler" => Some(Self::Catch),
+            "eyes-on-phone" => Some(Self::Phone),
             _ => None,
         }
     }
@@ -78,6 +86,7 @@ impl Kind {
             Self::Friend => tr(MODEL),
             Self::Hat => tr(HAT),
             Self::Catch => tr(CATCH),
+            Self::Phone => tr(PHONE),
         }
     }
     /// Over it.
@@ -87,11 +96,12 @@ impl Kind {
             Self::Friend => tr(HELD),
             Self::Hat => tr(OUT_OF_IT),
             Self::Catch => tr(CAUGHT),
+            Self::Phone => tr(ON_IT),
         }
     }
     /// These files are for it: as many as there is room for.
     fn give(self, ctx: &egui::Context, host: &mut Host, paths: Vec<PathBuf>) {
-        let free = |w: &Whose| host.own().coming(*w).is_none() && (*w == Whose::Friend || host.own().name(*w).is_none());
+        let free = |w: &Whose| host.own().coming(*w).is_none() && (matches!(w, Whose::Friend | Whose::Phone) || host.own().name(*w).is_none());
         let places: Vec<Whose> = self.places().into_iter().filter(free).collect();
         for (whose, path) in places.into_iter().zip(paths) {
             host.bring(ctx, whose, path);
@@ -102,6 +112,7 @@ impl Kind {
         match self {
             Self::Drawing => vec![],
             Self::Friend => vec![Whose::Friend],
+            Self::Phone => vec![Whose::Phone],
             Self::Hat => (0..PLACES).map(Whose::Hat).collect(),
             Self::Catch => (0..PLACES).map(Whose::Catch).collect(),
         }
@@ -253,7 +264,8 @@ impl State {
     pub fn rows(&mut self, ui: &mut Ui, host: &mut Host, room: f32, on: bool) {
         match self.open {
             Some(Kind::Drawing) => self.drawing(ui, host, room, on),
-            Some(Kind::Friend) => friend(ui, host, self),
+            Some(Kind::Friend) => one(ui, host, self, Kind::Friend, Whose::Friend, (icons::HEART, tr("A plush shark")), tr(YOURS), tr(SHARK)),
+            Some(Kind::Phone) => one(ui, host, self, Kind::Phone, Whose::Phone, (icons::DEVICE_MOBILE, tr("A smiling face")), tr(PICTURE), tr(ITS_OWN)),
             Some(Kind::Hat) => in_turn(ui, host, self, Kind::Hat, (icons::SPARKLE, tr("Stars, a bow and a heart")), TAKE_OUT, tr("The hat is full")),
             Some(Kind::Catch) => in_turn(ui, host, self, Kind::Catch, (icons::FISH, tr("Nothing yet")), OFF_THE_HOOK, tr("No room for more")),
             None => {}
@@ -403,13 +415,17 @@ fn line(ui: &mut Ui, text: &str, color: Color32) {
     ui.painter().galley(r.min, lines, color);
 }
 
-fn dialog() -> rfd::FileDialog {
+fn dialog(kind: Kind) -> rfd::FileDialog {
+    if kind == Kind::Phone {
+        return rfd::FileDialog::new().set_title(tr("Choose a picture")).add_filter(tr("Pictures"), &invite_picture::KINDS);
+    }
     rfd::FileDialog::new().set_title(tr("Choose a 3D model")).add_filter(tr("3D models"), &KINDS)
 }
 
 /// A model of the person's own, the one being read in its place, or `without`: what there is without any. `end`: what stays free at
 /// its right end. Where it is.
 fn model_row(ui: &mut Ui, coming: Option<&str>, name: Option<&str>, without: (&str, &str), end: f32) -> Rect {
+    let theirs = if without.0 == icons::DEVICE_MOBILE { icons::IMAGE } else { icons::CUBE };
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(row, theme::radius(14.0), theme::control());
@@ -418,7 +434,7 @@ fn model_row(ui: &mut Ui, coming: Option<&str>, name: Option<&str>, without: (&s
     if coming.is_some() {
         orbiters_ui::feedback::spinner(p, mid, 7.0, 2.0, theme::fg_2());
     } else {
-        widgets::icon(p, mid, if name.is_some() { icons::CUBE } else { without.0 }, 16.0, theme::fg_2());
+        widgets::icon(p, mid, if name.is_some() { theirs } else { without.0 }, 16.0, theme::fg_2());
     }
     let words = coming.as_deref().or(name).unwrap_or(without.1);
     widgets::text_truncated(p, pos2(row.left() + 42.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(words, 13.5).weight(weight::MEDIUM), row.width() - 42.0 - end);
@@ -431,6 +447,7 @@ fn warnings(ui: &mut Ui, host: &Host, of: &[Whose]) {
     let mut said: Vec<String> = vec![];
     for w in of {
         let one = match own.why_not(*w) {
+            Some(why) if *w == Whose::Phone => no_picture(why),
             Some(why) => why_not(why),
             None if own.unsaved(*w) => tr(UNSAVED).to_string(),
             None => continue,
@@ -467,40 +484,52 @@ fn in_turn(ui: &mut Ui, host: &mut Host, state: &mut State, kind: Kind, without:
     let wide = ui.available_width();
     if Button::new(if full { is_full } else { tr(ADD) }).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!full && !state.picking.running()).id_salt("home-hat-add").show(ui).clicked() {
         state.picking_for = Some(kind);
-        state.picking = Job::spawn(&ui.ctx().clone(), || dialog().pick_files());
+        state.picking = Job::spawn(&ui.ctx().clone(), move || dialog(kind).pick_files());
     }
     ui.add_space(10.0);
     line(ui, &orbiters_i18n::tr!("Up to {count}, which come out in turn.", count = PLACES), theme::fg_2());
-    kinds(ui);
+    kinds(ui, kind);
     if let Some(w) = out {
         host.take_out(w);
     }
 }
 
-/// Who it holds, and the way to another.
-fn friend(ui: &mut Ui, host: &mut Host, state: &mut State) {
+/// Who it holds, or what its phone shows, and the way to another. `without`: what that is by itself.
+#[allow(clippy::too_many_arguments)]
+fn one(ui: &mut Ui, host: &mut Host, state: &mut State, kind: Kind, whose: Whose, without: (&str, &str), yours: &str, back: &str) {
     let own = host.own();
     let wide = ui.available_width();
-    model_row(ui, own.coming(Whose::Friend), own.name(Whose::Friend), (icons::HEART, tr("A plush shark")), 14.0);
-    let (busy, theirs) = (state.picking.running() || own.coming(Whose::Friend).is_some(), own.name(Whose::Friend).is_some());
-    warnings(ui, host, &[Whose::Friend]);
+    model_row(ui, own.coming(whose), own.name(whose), without, 14.0);
+    let (busy, theirs) = (state.picking.running() || own.coming(whose).is_some(), own.name(whose).is_some());
+    warnings(ui, host, &[whose]);
     ui.add_space(12.0);
-    if Button::new(tr(YOURS)).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!busy).id_salt("home-friend-yours").show(ui).clicked() {
-        state.picking_for = Some(Kind::Friend);
-        state.picking = Job::spawn(&ui.ctx().clone(), || dialog().pick_file().map(|p| vec![p]));
+    if Button::new(yours).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!busy).id_salt(("home-own-yours", whose)).show(ui).clicked() {
+        state.picking_for = Some(kind);
+        state.picking = Job::spawn(&ui.ctx().clone(), move || dialog(kind).pick_file().map(|p| vec![p]));
     }
     if theirs {
         ui.add_space(8.0);
-        if Button::new(tr(SHARK)).icon(icons::ARROW_COUNTER_CLOCKWISE).size(Size::Sm).width(wide).enabled(!busy).id_salt("home-friend-shark").show(ui).clicked() {
-            host.take_out(Whose::Friend);
+        if Button::new(back).icon(icons::ARROW_COUNTER_CLOCKWISE).size(Size::Sm).width(wide).enabled(!busy).id_salt(("home-own-back", whose)).show(ui).clicked() {
+            host.take_out(whose);
         }
     }
     ui.add_space(10.0);
-    kinds(ui);
+    kinds(ui, kind);
 }
 
-fn kinds(ui: &mut Ui) {
-    line(ui, &orbiters_i18n::tr!("{kinds}, up to {mb} MB. It stays on this computer.", kinds = KINDS.map(|k| format!(".{k}")).join(", "), mb = LARGEST >> 20), theme::fg_2());
+fn kinds(ui: &mut Ui, kind: Kind) {
+    let (kinds, most) = if kind == Kind::Phone { (&invite_picture::KINDS[..], invite_picture::MAX_FILE) } else { (&KINDS[..], LARGEST) };
+    let kinds: Vec<String> = kinds.iter().map(|k| format!(".{k}")).collect();
+    line(ui, &orbiters_i18n::tr!("{kinds}, up to {mb} MB. It stays on this computer.", kinds = kinds.join(", "), mb = most >> 20), theme::fg_2());
+}
+
+/// The same of a picture.
+fn no_picture(why: Unreadable) -> String {
+    invite_picture::problem_text(match why {
+        Unreadable::Gone => Problem::Missing,
+        Unreadable::TooLarge => Problem::TooLarge,
+        _ => Problem::NotPicture,
+    })
 }
 
 /// Why a file is not what it holds now, in a line.
@@ -554,9 +583,9 @@ mod tests {
     }
 
     #[test]
-    fn the_button_is_there_for_the_four_animations_alone() {
+    fn the_button_is_there_for_the_five_animations_alone() {
         let of: Vec<_> = orbiters_character::ANIMATIONS.iter().filter_map(|a| Kind::of(a.id)).collect();
-        assert_eq!(of.len(), 4);
-        assert!([Kind::Drawing, Kind::Friend, Kind::Hat, Kind::Catch].iter().all(|k| of.contains(k)));
+        assert_eq!(of.len(), 5);
+        assert!([Kind::Drawing, Kind::Friend, Kind::Hat, Kind::Catch, Kind::Phone].iter().all(|k| of.contains(k)));
     }
 }

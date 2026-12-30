@@ -18,7 +18,7 @@ struct Material {
     emission: vec4<f32>,
     // Toon: the shadowed band's tint; its border.
     shade: vec4<f32>,
-    // The border's softness; has a normal picture.
+    // The border's softness; has a normal picture; how much of what is behind the body shows through.
     toon: vec4<f32>,
 };
 @group(2) @binding(0) var<uniform> material: Material;
@@ -244,6 +244,6 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         let e = 1.0 - smoothstep(0.0, 0.055 * max(s.edge.w, 0.01), l);
         c = mix(c, s.edge.rgb, saturate(e * 1.6)) + s.edge.rgb * e * e;
     }
-    let a = s.how.z * select(1.0, base.a, material.params.y > 1.5);
+    let a = s.how.z * select(1.0, base.a, material.params.y > 1.5) * (1.0 - material.toon.z);
     return vec4<f32>(c * a, a);
 }

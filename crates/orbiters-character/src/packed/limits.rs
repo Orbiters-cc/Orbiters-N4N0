@@ -108,6 +108,7 @@ fn material(m: &Material) -> bool {
         shade_border,
         shade_blur,
         seen: _,
+        clear: _,
     } = m;
     let all = [&color[..], tiling, offset, emission, shade, &[*cutoff, *metallic, *smoothness, *normal_scale, *shade_border, *shade_blur]];
     name.len() <= NAME && all.into_iter().flatten().all(|x| near(*x))

@@ -342,6 +342,72 @@ fn what_a_stand_in_says_reads_the_same_way_in_the_mirror() {
     }
 }
 
+/// That figure is a little clear, and one body all the same: where its joints lie in its limbs, an arm before its chest, or its back behind its front,
+/// as much of the room shows as anywhere else. The words on it are whole, and dark enough to be read in the light of every room, before nothing at all.
+/// (With `ORBITERS_CHARACTER_PICTURES` and `ORBITERS_SIGN`: each before its room, in the studio's light and in the room's.)
+#[test]
+fn a_stand_in_is_one_clear_body_with_words_to_read() {
+    let Some((d, q)) = card() else { return };
+    let png = |p: image::RgbaImage| {
+        let mut data = std::io::Cursor::new(vec![]);
+        p.write_to(&mut data, image::ImageFormat::Png).unwrap();
+        Picture { width: p.width(), height: p.height(), linear: false, data: data.into_inner() }
+    };
+    let ink = |a: u8| png(image::RgbaImage::from_pixel(64, (64.0 * SIGN_SHAPE) as u32, image::Rgba([6, 7, 9, a])));
+    let theirs = std::env::var_os("ORBITERS_SIGN").map(|f| png(image::open(f).unwrap().into_rgba8()));
+    let [mut plain, mut full] = [0, 255].map(|a| Room::of(d.clone(), q.clone(), &armature(ink(a)), true));
+    let mut shown = theirs.map(|p| Room::of(d.clone(), q.clone(), &armature(p), true));
+    let at = plain.eyes;
+    let tall = at.y * 1.1;
+    let glass = Pose::new(Vec3::new(at.x, 0.52 * tall, at.z + 0.8), Quat::IDENTITY);
+    let mirror = [Look::mirror(at, glass, Vec2::new(0.8 * tall, 1.1 * tall)).unwrap()];
+    let ahead = [Look::eye(Pose::new(at + Vec3::new(0.35, -0.2, 0.8), Quat::from_rotation_y(200f32.to_radians())), [-0.6, 0.6, -1.0, 0.5]).with_head(true)];
+    let down = [eyes(at, 58.0, 0.0)[0]];
+    let light = |c: &[u8]| {
+        let of = |c: u8| (f32::from(c) / 255.0 + 0.055).powf(2.4) / 1.055f32.powf(2.4);
+        0.2126 * of(c[0]) + 0.7152 * of(c[1]) + 0.0722 * of(c[2])
+    };
+    for (name, looks) in [("mirror", &mirror), ("ahead", &ahead), ("own", &down)] {
+        let p = plain.draw(looks).unwrap();
+        // How much there is of it, wherever there is all of a pixel: everywhere the same.
+        let whole = (0..p.0.len() / 4).filter(|i| {
+            let (x, y) = (*i as u32 % p.1[0], *i as u32 / p.1[0]);
+            x > 0 && y > 0 && x + 1 < p.1[0] && y + 1 < p.1[1] && [(0, 1), (2, 1), (1, 0), (1, 2)].iter().all(|(a, b)| p.0[(((y + b - 1) * p.1[0] + x + a - 1) * 4 + 3) as usize] > 120)
+        });
+        let much: Vec<u8> = whole.map(|i| p.0[4 * i + 3]).collect();
+        let (least, most) = (much.iter().min().unwrap(), much.iter().max().unwrap());
+        let usual = much.iter().filter(|a| (180..=188).contains(*a)).count();
+        assert!(much.len() > 5000 && *most <= 188 && usual * 100 > much.len() * 97, "{name}: {least} to {most}, {usual} of {}", much.len());
+    }
+    let mut lights = vec![("studio", Light::default(), rooms()[0].1)];
+    for (name, room) in rooms() {
+        let mut around = Around::default();
+        around.look((0..128).flat_map(|y| (0..64).map(move |p| Quat::from_rotation_y(y as f32 / 128.0 * std::f32::consts::TAU) * Quat::from_rotation_x((p as f32 / 63.0 - 0.5) * 3.0) * Vec3::Z)).map(|w| (w, room(w))));
+        lights.push((name, around.light(0.0), room));
+    }
+    for (name, of, room) in lights {
+        (plain.light, full.light) = (of, of);
+        for (view, looks) in [("mirror", &mirror), ("ahead", &ahead)] {
+            let (a, b) = (plain.draw(looks).unwrap(), full.draw(looks).unwrap());
+            assert_eq!(a.1, b.1);
+            // The words' colour and the chest's right there, over nothing: every other room only makes the chest lighter.
+            let mut contrast: Vec<f32> = a.0.chunks_exact(4).zip(b.0.chunks_exact(4)).filter(|(_, b)| b[3] == 255).map(|(a, b)| (light(a) + 0.05) / (light(b) + 0.05)).collect();
+            contrast.sort_by(f32::total_cmp);
+            println!("{name} {view}: {:.1} to one at least, {:.1} in the middle", contrast[contrast.len() / 100], contrast[contrast.len() / 2]);
+            assert!(contrast.len() > 500 && contrast[contrast.len() / 100] >= 4.5, "{name} {view}: {:?}", contrast.first());
+        }
+        if let Some(it) = &mut shown {
+            it.light = of;
+            let (m, a) = (it.draw(&mirror).unwrap(), it.draw(&ahead).unwrap());
+            beside(&format!("stand-in-{name}-mirror.png"), &m, &m, room);
+            beside(&format!("stand-in-{name}-ahead.png"), &a, &a, room);
+            if let Some(o) = it.draw(&down) {
+                beside(&format!("stand-in-{name}-own.png"), &o, &o, room);
+            }
+        }
+    }
+}
+
 /// While they calibrate, a person's tracked points lie over the body, in the room and in the mirror; their own headset's in the mirror alone;
 /// and nothing of them is left after.
 #[test]

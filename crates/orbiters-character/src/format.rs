@@ -161,6 +161,9 @@ pub struct Material {
     /// (Only what is made up here has one: no file says it.)
     #[serde(skip)]
     pub seen: Seen,
+    /// How much of what is behind the whole body shows through it, 0 to 1; nothing of its own insides does. (The same.)
+    #[serde(skip)]
+    pub clear: f32,
 }
 
 impl Default for Material {
@@ -186,6 +189,7 @@ impl Default for Material {
             shade_border: 0.5,
             shade_blur: 0.1,
             seen: Seen::Everywhere,
+            clear: 0.0,
         }
     }
 }

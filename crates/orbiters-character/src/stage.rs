@@ -630,6 +630,8 @@ struct Avatar {
     bones: usize,
     morphs: Morphs,
     shines: bool,
+    /// What is behind it shows through it, as through one body.
+    clear: bool,
 }
 
 /// One avatar on the card.
@@ -663,6 +665,8 @@ pub struct Stage {
     bones: usize,
     morphs: Morphs,
     shines: bool,
+    /// ([`Avatar::clear`])
+    clear: bool,
     /// Of the graphics card, what is the avatar's own.
     bytes: u64,
     pub rich: Rich,
@@ -753,7 +757,7 @@ fn material_uniform(m: &Material, has: [bool; 4]) -> [f32; 28] {
         m.metallic, m.smoothness, m.normal_scale, surface, //
         m.emission[0], m.emission[1], m.emission[2], emission, //
         m.shade[0], m.shade[1], m.shade[2], m.shade_border, //
-        m.shade_blur, normal, 0.0, 0.0,
+        m.shade_blur, normal, m.clear, 0.0,
     ]
 }
 
@@ -891,7 +895,7 @@ impl Stage {
         }
         let (vertices, indices) = (upload.filled(d, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), upload.filled(d, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
         let bytes = bytes + vertices.size() + indices.size();
-        let mut stage = Self::with(d, upload, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
+        let mut stage = Self::with(d, upload, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines, clear: c.materials.iter().any(|m| m.clear > 0.0) });
         stage.bytes = bytes;
         drop(t);
         let _t = takes("stage: player");
@@ -931,6 +935,7 @@ impl Stage {
             bones: self.bones,
             morphs: self.morphs.clone(),
             shines: self.shines,
+            clear: self.clear,
         };
         let mut again = Self::with(d, &Upload::Now(q), self.pipes.clone(), avatar);
         (again.rich, again.hidden) = (self.rich, self.hidden.clone());
@@ -973,6 +978,7 @@ impl Stage {
             bones: a.bones,
             morphs: a.morphs,
             shines: a.shines,
+            clear: a.clear,
             bytes: 0,
             rich: Rich::default(),
             hidden: vec![],
@@ -1442,7 +1448,7 @@ impl Stage {
                     pass.draw_indexed(r.start as u32 * 6..r.end as u32 * 6, 0, 0..1);
                 }
             };
-            if self.depth_first && shows && skin.opacity >= 0.999 && entire {
+            if self.depth_first && shows && skin.opacity >= 0.999 && entire && !self.clear {
                 body(&mut pass, Some(Pipe::First), &|c| c.whole, 0);
             }
             effects(&mut pass, Pipe::Back, 0..behind);
@@ -1464,7 +1470,8 @@ impl Stage {
             for i in order {
                 body(&mut pass, Some(Pipe::Through), &|_| true, i as u32 + 1);
             }
-            if shows && skin.opacity >= 0.999 {
+            // (One that is clear: where it is nearest first, then only that, over what is behind it.)
+            if shows && skin.opacity >= 0.999 && !self.clear {
                 body(&mut pass, None, &|_| true, 0);
             } else if shows {
                 body(&mut pass, Some(Pipe::DepthOnly), &|c| !c.through, 0);

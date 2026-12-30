@@ -599,7 +599,7 @@ async fn change_when(
             project.add_package_request(&packages, &requested, vrc_get_vpm::unity_project::AddPackageOperation::AutoDetected, *prerelease).await?
         }
     };
-    if !changes.conflicts().is_empty() {
+    if crate::coherent::conflicts(&project, &changes) {
         // An install that conflicts: refused, with the plan that makes it coherent (the desktop shows it to confirm).
         if let Change::Install { prerelease, .. } = &action {
             let plan = crate::coherent::solve_with(&project, &packages, &asked, &[], *prerelease).await;
@@ -616,7 +616,9 @@ async fn change_when(
     ready(root, path, &changes)?;
     // Cancelled while it was being prepared: nothing is changed (REVIEW-2 F03).
     request.go_on(Waiting::ForUnity)?;
-    let making = crate::installs::Installing::begin(root, path, changes.package_changes().keys().map(|name| name.as_ref()))?;
+    let folders = changes.conflicts().values().flat_map(|c| c.unlocked_names()); // (ours, in no list: replaced)
+    let names: std::collections::BTreeSet<&str> = changes.package_changes().keys().chain(folders).map(|name| name.as_ref()).collect();
+    let making = crate::installs::Installing::begin(root, path, names.into_iter())?;
     let Err(e) = project.apply_pending_changes(&PackageInstaller::new(&io, Some(&client)), changes).await else {
         // apply_pending_changes has saved the manifests before reporting success.
         making.over();
@@ -676,14 +678,9 @@ async fn apply_plan(
             project = UnityProject::load(crate::disk::project_io(path)?).await?;
         }
         let changes = project.add_package_request(packages, &requested, vrc_get_vpm::unity_project::AddPackageOperation::AutoDetected, prerelease).await?;
-        if !changes.conflicts().is_empty() {
-            bail!(
-                "{}",
-                tr!(
-                    "The plan conflicts again with: {names} (the repositories changed since it was made).",
-                    names = changes.conflicts().keys().map(|s| s.as_ref()).collect::<Vec<_>>().join(", ")
-                )
-            );
+        if crate::coherent::conflicts(&project, &changes) {
+            let names = crate::coherent::solve_with(&project, packages, install, &[], prerelease).await.who();
+            bail!("{}", tr!("The plan conflicts again with: {names} (the repositories changed since it was made).", names = names));
         }
         kept.take(&affected(&changes), &go_on)?;
         kept.journal.last = true;
@@ -745,6 +742,10 @@ async fn apply_plan(
 fn affected(changes: &vrc_get_vpm::unity_project::PendingProjectChanges<'_>) -> Vec<(PathBuf, Option<String>)> {
     let to = |change: &vrc_get_vpm::unity_project::pending_project_changes::PackageChange<'_>| Some(change.as_install()?.install_package()?.version().to_string());
     let mut paths: Vec<(PathBuf, Option<String>)> = changes.package_changes().iter().map(|(name, change)| (Path::new("Packages").join(name.as_ref()), to(change))).collect();
+    // A folder in no list that one of them takes the place of, under another name.
+    for folder in changes.conflicts().values().flat_map(|c| c.unlocked_names()).filter(|f| !changes.package_changes().contains_key(*f)) {
+        paths.push((Path::new("Packages").join(folder.as_ref()), None));
+    }
     for (p, _) in changes.remove_legacy_files().iter().chain(changes.remove_legacy_folders()) {
         paths.push((p.to_path_buf(), None));
         let mut meta = p.as_os_str().to_owned();
@@ -1196,7 +1197,7 @@ fn unfinished(project: &Path, journals: &Path, ours: bool) -> anyhow::Result<()>
 }
 
 /// Whether `path` is a junction or another reparse point (Windows), which `symlink_metadata` does not always call a link.
-fn is_link(path: &Path) -> bool {
+pub(crate) fn is_link(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

@@ -712,6 +712,9 @@ pub struct Places {
     staged: Option<Staged>,
     /// Pictures of the page: the picture of the place chosen is still being read.
     stand_in_loading: bool,
+    /// What the Map explorer's page of any world gives (tests).
+    #[cfg(test)]
+    pub of_worlds: Option<egui::TextureHandle>,
     /// How each card's picture was last drawn (tests).
     #[cfg(test)]
     shown: HashMap<String, &'static str>,
@@ -1685,7 +1688,12 @@ fn picture(state: &mut State, card: &Suggestion) -> Shown {
         return Shown::Ready(t.clone());
     }
     if card.go != Go::Home && state.places.desk.is_chosen(&card.key) {
-        return chosen_picture(state, card);
+        let shown = chosen_picture(state, card);
+        if matches!(shown, Shown::Ready(_)) || state.places.stand_in_loading {
+            return shown;
+        }
+        // Choosing a card never takes away the picture it has (an invite without an address has its world's page's).
+        return here(state, card).or_else(|| sourced(state, card)).map_or(shown, Shown::Ready);
     }
     here(state, card).or_else(|| sourced(state, card)).map_or(Shown::None, Shown::Ready)
 }
@@ -1839,6 +1847,10 @@ fn page_loading(state: &mut State, card: &Suggestion) -> bool {
 /// A world's own picture on the Map explorer (Orbiters' public pages, kept on this computer): Where's cards' and the
 /// previous instances' rows'. None in pictures of the page and tests (nothing read).
 pub(super) fn world_picture(state: &mut State, world_id: &str) -> Option<egui::TextureHandle> {
+    #[cfg(test)]
+    if state.places.of_worlds.is_some() {
+        return state.places.of_worlds.clone();
+    }
     if state.places.staged.is_some() || state.places.previous_staged() || world_id.is_empty() || cfg!(test) {
         return None;
     }

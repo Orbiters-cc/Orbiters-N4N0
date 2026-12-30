@@ -16,9 +16,6 @@ struct Scene {
   tones: array<vec4f, 3>,
   // How much darker it is toward the lower edge, where the page has its words; how coarse the target is; the page's height in points.
   wash: vec4f,
-  // Where the page has words right on the background: left, top, right, bottom in its points, and how quiet it is behind them (0 as elsewhere, 1 as
-  // good as nothing).
-  quiet: array<vec4f, 4>, hush: vec4f,
 };
 struct Eye {
   at: vec3f, per: f32,

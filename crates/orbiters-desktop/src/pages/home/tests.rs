@@ -2554,6 +2554,29 @@ fn verify3_a_verified_destination_keeps_its_account_to_the_service() {
     assert!(matches!(sent.last(), Some(Action::As { account, action }) if *account == me && matches!(&**action, Action::PlayAt { destination, .. } if destination.instance_id == visit.instance)), "{sent:?}");
 }
 
+/// The owner, 2026-12-30: an invite's card lost its picture as it was chosen (VRChat gave no address with it: it is its world's page's).
+#[test]
+fn an_invites_card_keeps_its_picture_when_chosen() {
+    use orbiters_core::launcher::InviteKind;
+    orbiters_ui::widgets::watch_controls();
+    let mut h = where_signed_in(Vec::new());
+    let mut data = (*h.state.launcher_mut().data).clone();
+    data.friends.clear();
+    let invite = data.invites.iter_mut().find(|i| i.kind == InviteKind::Invite).unwrap();
+    let place = invite.place.as_mut().unwrap();
+    place.world_picture.clear();
+    let (key, name) = (format!("invite:{}", invite.id), place.world_name.clone());
+    let picture = h.ctx.load_texture("world", egui::ColorImage::filled([16, 9], egui::Color32::GREEN), Default::default());
+    h.state.launcher_mut().places.of_worlds = Some(picture);
+    h.state.launcher_mut().set_data(Arc::new(data));
+    h.settle();
+    assert_eq!(h.state.launcher_mut().places.picture_of(&key), Some("ready"));
+    click(&mut h, &name);
+    h.settle();
+    assert_eq!(h.state.launcher_mut().places.chosen_key(), Some(key.as_str()));
+    assert_eq!(h.state.launcher_mut().places.picture_of(&key), Some("ready"));
+}
+
 // --- REQUEST23, the owner: "the world thumbnail doesn't load": the place chosen has its world's picture. ---
 
 /// A made-up picture address of VRChat's (each test its own: what was read is kept on disk by address).

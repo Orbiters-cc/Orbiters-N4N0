@@ -14,7 +14,7 @@ use super::{Backdrop, BackgroundResources, Motion, Scene};
 use crate::{anim, look, theme};
 use egui::{Color32, Id, Painter, Rect};
 use egui_wgpu::wgpu;
-use orbiters_fireworks::{vivid, Engine, Eye, Moment, Onto, Quiet, Ready, Show, Targets, Variant, QUIETS, WINDOW_EYE};
+use orbiters_fireworks::{vivid, Engine, Eye, Moment, Onto, Ready, Show, Targets, Variant, WINDOW_EYE};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
@@ -53,13 +53,11 @@ pub struct Fire {
     pub bright: f32,
     /// How high the page is, in points.
     pub high: f32,
-    /// Where its words lie right on the background.
-    pub quiet: [Quiet; QUIETS],
 }
 
 impl PartialEq for Fire {
     fn eq(&self, o: &Self) -> bool {
-        std::ptr::eq(self.variant, o.variant) && (self.seed, self.t, self.share, self.colors, self.bright, self.high, self.quiet) == (o.seed, o.t, o.share, o.colors, o.bright, o.high, o.quiet)
+        std::ptr::eq(self.variant, o.variant) && (self.seed, self.t, self.share, self.colors, self.bright, self.high) == (o.seed, o.t, o.share, o.colors, o.bright, o.high)
     }
 }
 
@@ -69,7 +67,6 @@ impl Fire {
         Moment {
             day: self.bright,
             high: self.high,
-            quiet: self.quiet,
             share: self.share,
             // (Under a finish the page's own wash is laid over it later, `composite.wgsl`.)
             wash: if how == Drawn::Over { 0.5 } else { 0.0 },
@@ -126,43 +123,6 @@ pub fn goes_through(backdrop: &Backdrop) -> bool {
     backdrop.scene != Scene::None && (backdrop.finish.changes() || backdrop.scene == Scene::RainOnGlass)
 }
 
-/// Words of a page that lie right on the window's background, with no card behind them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Words {
-    /// The side menu's name and pages.
-    SideMenu,
-    /// What it says at its foot. Between the two is the strip the year and the mark burn in (`new-year-evening.wgsl`).
-    SideFoot,
-    /// A page's own list beside its cards.
-    List,
-    /// A page's title and what stands under it. Told of more than once in a frame, it is all of them together.
-    Heading,
-}
-
-/// It takes so many seconds until fireworks give way to words that come, and until they are back.
-const GIVES_WAY: f32 = 0.35;
-
-fn words_id() -> Id {
-    Id::unique("orbiters-words-on-the-background")
-}
-type WordsAt = [Option<(Rect, u64)>; QUIETS];
-
-/// These words are at `rect` of the window now: to call each frame they are drawn in. Fireworks keep away from behind them from the next one on.
-pub fn words_at(ctx: &egui::Context, which: Words, rect: Rect) {
-    let now = ctx.cumulative_pass_nr();
-    ctx.data_mut(|d| {
-        let at = &mut d.get_temp_mut_or_default::<WordsAt>(words_id())[which as usize];
-        let there = at.filter(|(_, pass)| which == Words::Heading && *pass == now).map(|(there, _)| there);
-        *at = Some((there.map_or(rect, |there| there.union(rect)), now));
-    });
-}
-
-/// The words of the frame before, for this one's background is painted first.
-pub fn words_now(ctx: &egui::Context) -> [Option<Rect>; QUIETS] {
-    let now = ctx.cumulative_pass_nr();
-    ctx.data(|d| d.get_temp::<WordsAt>(words_id())).unwrap_or_default().map(|w| w.filter(|(_, pass)| now.saturating_sub(*pass) <= 2).map(|(rect, _)| rect))
-}
-
 /// When fireworks rise over a window's background, and which.
 #[derive(Default)]
 pub struct Night {
@@ -171,7 +131,6 @@ pub struct Night {
     seed: Option<u32>,
     t: f64,
     share: f64,
-    quiet: [Quiet; QUIETS],
 }
 
 impl Night {
@@ -207,15 +166,6 @@ impl Night {
             self.t -= BACK;
         }
         let window = ctx.content_rect();
-        for (q, words) in self.quiet.iter_mut().zip(words_now(ctx)) {
-            if let Some(r) = words.map(|r| r.translate(-window.min.to_vec2())) {
-                q.at = [r.left(), r.top(), r.right(), r.bottom()];
-            }
-            let goal = if words.is_some() { 1.0 } else { 0.0 };
-            // (They begin with the words there.)
-            let step = if self.share <= 0.0 { 1.0 } else { dt as f32 / GIVES_WAY };
-            q.much += (goal - q.much).clamp(-step, step);
-        }
         let goal = if moves { 1.0 } else { 0.0 };
         self.share = (self.share + (goal - self.share).clamp(-dt / COMES, dt / COMES)).clamp(0.0, 1.0);
         let runs = self.share > 0.0 || goal > 0.0;
@@ -224,7 +174,7 @@ impl Night {
             let fps = if goes_through(backdrop) { FPS_FINISHED } else if motion.playing { FPS_PLAYING } else { FPS };
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / fps));
         }
-        Some(Fire { variant, seed, t: self.t as f32, share: anim::ease::out_cubic(self.share as f32), colors: colors_of(backdrop), bright, high: window.height().max(1.0), quiet: self.quiet })
+        Some(Fire { variant, seed, t: self.t as f32, share: anim::ease::out_cubic(self.share as f32), colors: colors_of(backdrop), bright, high: window.height().max(1.0) })
     }
 }
 
@@ -449,110 +399,4 @@ impl egui_wgpu::CallbackTrait for OverCallback {
 /// How bright what lies behind the page is, 0 to 1, from the brightest the page's words lie on.
 pub fn brightness(ground: Color32) -> f32 {
     ((look::luminance(ground) - 0.05) / 0.35).clamp(0.0, 1.0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::background::Scene;
-
-    const WINDOW: egui::Vec2 = egui::vec2(640.0, 420.0);
-
-    fn input(t: f64) -> egui::RawInput {
-        egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, WINDOW)), time: Some(t), focused: true, ..Default::default() }
-    }
-
-    /// The side menu's words are as readable with fireworks as without, while they rise beside it. On the offscreen GPU (skipped without one).
-    #[test]
-    fn words_right_on_the_background_keep_their_contrast() {
-        let Ok(mut gpu) = crate::offscreen::Offscreen::new() else {
-            eprintln!("no GPU adapter: skipped");
-            return;
-        };
-        let ctx = egui::Context::default();
-        crate::install(&ctx);
-        crate::background::at_once(&mut gpu.textures().clone().write().callback_resources);
-        let ground = Color32::from_rgb(12, 14, 18);
-        let words = Rect::from_min_max(egui::pos2(0.0, 32.0), egui::pos2(232.0, WINDOW.y));
-        let variant = orbiters_fireworks::shown::backgrounds().first().expect("one");
-        let mut t = 0.0;
-        let mark = |r: Rect| Quiet { at: [r.left(), r.top(), r.right(), r.bottom()], much: 1.0 };
-        let (all_quiet, none) = ([mark(words), Quiet::default(), Quiet::default(), Quiet::default()], [Quiet::default(); QUIETS]);
-        let mut picture = |at: f32, quiet: [Quiet; QUIETS]| {
-            t += 0.01;
-            let fire = Fire { variant, seed: 77, t: at, share: 1.0, colors: [Color32::from_rgb(90, 220, 140), Color32::from_rgb(162, 89, 247), Color32::from_rgb(79, 137, 255)], bright: 0.0, high: WINDOW.y, quiet };
-            let draw = |ui: &mut egui::Ui| {
-                let all = Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
-                ui.painter().rect_filled(all, 0.0, ground);
-                paint_fire(ui.painter(), Id::unique("fire"), all, &fire);
-            };
-            gpu.frame(&ctx, input(t), draw, true).expect("a frame").expect("its picture")
-        };
-        let part = |image: &egui::ColorImage, r: Rect| {
-            let k = image.size[0] as f32 / WINDOW.x;
-            let (x0, x1, y0, y1) = ((r.left() * k) as usize, (r.right() * k) as usize, (r.top() * k) as usize, (r.bottom() * k) as usize);
-            let mut all: Vec<f32> = (y0..y1.min(image.size[1])).flat_map(|y| (x0..x1.min(image.size[0])).map(move |x| (x, y))).map(|(x, y)| look::contrast(Color32::from_gray(170), image.pixels[y * image.size[0] + x])).collect();
-            all.sort_by(f32::total_cmp);
-            all
-        };
-        let usual = look::contrast(Color32::from_gray(170), ground);
-        let (mut lit_there, mut lit_beside) = (false, false);
-        for at in [37.0, 38.5, 40.0, 42.0, 44.0, 47.0] {
-            let (with, without) = (picture(at, all_quiet), picture(at, none));
-            let there = part(&with, words);
-            let mean = there.iter().sum::<f32>() / there.len() as f32;
-            assert!(mean > 0.96 * usual && there[there.len() / 200] > 0.85 * usual, "at {at} s: {mean:.2}, the worst places {:.2}, of {usual:.2}", there[there.len() / 200]);
-            lit_there |= part(&without, words)[there.len() / 200] < 0.6 * usual;
-            let beside = Rect::from_min_max(egui::pos2(320.0, 0.0), egui::pos2(WINDOW.x, WINDOW.y));
-            let beside = part(&with, beside);
-            lit_beside |= beside[beside.len() / 200] < 0.6 * usual;
-        }
-        assert!(lit_there, "there would have been some behind them");
-        assert!(lit_beside, "and there are, beside them");
-
-        // A menu with a free strip in it, where the year burns (its middle is 318 points over the lower edge): nothing else is seen in the strip.
-        let strip = Rect::from_min_max(egui::pos2(0.0, 46.0), egui::pos2(232.0, 158.0));
-        let menu = [mark(Rect::from_min_max(egui::pos2(0.0, 32.0), strip.right_top())), mark(Rect::from_min_max(strip.left_bottom(), egui::pos2(232.0, WINDOW.y))), Quiet::default(), Quiet::default()];
-        let mut crossed = false;
-        for at in [37.0, 38.5, 40.0, 42.0, 44.0, 47.0, 49.5, 52.0] {
-            let there = part(&picture(at, menu), strip);
-            assert!(there[there.len() / 200] > 0.85 * usual, "at {at} s: {:.2} of {usual:.2}", there[there.len() / 200]);
-            crossed |= part(&picture(at, none), strip)[there.len() / 200] < 0.6 * usual;
-        }
-        assert!(crossed, "there would have been some");
-        for at in [61.0, 62.0] {
-            let there = part(&picture(at, menu), strip);
-            assert!(there[there.len() / 50] < 0.6 * usual, "the year, at {at} s: {:.2} of {usual:.2}", there[there.len() / 50]);
-        }
-    }
-
-    /// A page's words come and go: the fireworks give way softly, and are back once they are gone.
-    #[test]
-    fn fireworks_give_way_to_words_and_come_back() {
-        let ctx = egui::Context::default();
-        let mut night = Night::default();
-        let mut t = 0.0;
-        let list = Rect::from_min_max(egui::pos2(260.0, 90.0), egui::pos2(440.0, 300.0));
-        let show = orbiters_fireworks::shown::backgrounds().first();
-        let moving = Motion { animate: true, while_playing: false, reduced: false, focused: true, playing: false, resting: false };
-        let mut go = |words: bool, seconds: f32| {
-            let mut last = None;
-            for _ in 0..(seconds * 30.0) as usize {
-                t += 1.0 / 30.0;
-                let mut output = ctx.run_ui(input(t), |ui| {
-                    last = night.step(ui.ctx(), show, true, moving, &Backdrop::of(Scene::None), 0.0);
-                    if words {
-                        words_at(ui.ctx(), Words::List, list);
-                    }
-                });
-                output.textures_delta.clear();
-            }
-            last.map(|f| f.quiet[Words::List as usize])
-        };
-        assert_eq!(go(false, 2.0).map(|q| q.much), Some(0.0));
-        let some = go(true, 0.2).expect("fireworks");
-        assert!(some.much > 0.1 && some.much < 0.9, "{some:?}");
-        assert_eq!(go(true, 1.0), Some(Quiet { at: [260.0, 90.0, 440.0, 300.0], much: 1.0 }));
-        assert_eq!(go(false, 1.0).map(|q| q.much), Some(0.0));
-    }
 }

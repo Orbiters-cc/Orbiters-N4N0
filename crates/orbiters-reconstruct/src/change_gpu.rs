@@ -225,4 +225,36 @@ mod tests {
         }
         assert!(lifted > 0);
     }
+
+    /// The programs are made on this computer's graphics card and the picture is drawn, from the first moment to the last: a red wall gives way to a green
+    /// one, and no pixel is ever no number. (A reserved word in the shader was found by the finished program alone: batch 1308.)
+    #[test]
+    fn a_picture_is_drawn_all_through_the_change() {
+        let Ok(mut gpu) = Gpu::new() else { return };
+        let mut g = Gaussians::default();
+        for color in [[0.9, 0.1, 0.1], [0.1, 0.9, 0.1]] {
+            for x in -14..=14 {
+                for y in 0..=28 {
+                    g.push([x as f32 * 0.1, y as f32 * 0.1, 3.0], [(0.09f32).ln(); 3], [1.0, 0.0, 0.0, 0.0], 5.0, color);
+                }
+            }
+        }
+        let split = g.len() / 2;
+        gpu.upload(&g);
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        let mut change = Changing::new(&device, &queue, Arc::new(Kernels::new(&device)), &gpu, split, None).unwrap();
+        let camera = crate::camera::Camera::look([0.0, 1.4, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.6, 64, 48);
+        let middles: Vec<[f32; 4]> = (0..=20)
+            .map(|step| {
+                change.set(&Wave::at(step as f32 / 20.0, [0.0; 3], 4.0, [1.0; 3]));
+                let picture = crate::train::render(&mut gpu, &camera, [0.0; 3]).expect("a picture");
+                assert!(picture.iter().flatten().all(|v| v.is_finite()), "step {step}");
+                picture[24 * 64 + 32]
+            })
+            .collect();
+        let (first, last) = (middles[0], middles[20]);
+        assert!(first[0] > 0.7 && first[1] < 0.3, "the old place at the start: {first:?}");
+        assert!(last[1] > 0.7 && last[0] < 0.3, "the new one at the end: {last:?}");
+        assert!(middles.iter().any(|m| m[2] > 0.3), "the wave's light passes: {middles:?}");
+    }
 }

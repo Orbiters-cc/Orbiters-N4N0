@@ -89,13 +89,17 @@ pub struct LaunchingHost {
     /// The light copies of pictures kept from before there were any, looked for once in a calm moment.
     since: Instant,
     looked: bool,
+    /// The start made of a press here that had the room for itself.
+    roomed: Option<u64>,
+    /// The menu it was pressed in is to close.
+    room: bool,
     /// The press, in the log with how long the ground took.
     timed: Option<(u64, Instant)>,
 }
 
 impl Default for LaunchingHost {
     fn default() -> Self {
-        Self { show: Show::new(LaunchMode::Vr), made: None, pictures: None, refused: None, card: None, pictured: None, since: Instant::now(), looked: false, timed: None }
+        Self { show: Show::new(LaunchMode::Vr), made: None, pictures: None, refused: None, card: None, pictured: None, since: Instant::now(), looked: false, roomed: None, room: false, timed: None }
     }
 }
 
@@ -108,6 +112,11 @@ impl LaunchingHost {
     /// The pictures around the person, while there are any: they are served between the loop's turns.
     pub fn pictures(&mut self) -> Option<&mut Pictures> {
         self.pictures.as_mut()
+    }
+
+    /// Once for each start pressed here: the menu it was pressed in closes, so that the card and the pictures have the room.
+    pub fn takes_the_room(&mut self) -> bool {
+        std::mem::take(&mut self.room)
     }
 
     /// What the card before the eyes says.
@@ -145,7 +154,11 @@ impl LaunchingHost {
             super::worlds::show::light_copies_from_before();
         }
         let frame = self.show.step(&Facts { has_it: vrchat.has_it, ..Facts::of(snap, vrchat.shows, now) });
-        self.card = frame.says.map(|says| Card { id: frame.id, says, world: self.pictures.as_ref().and_then(|p| p.world()).map(str::to_owned) });
+        if let Some(id) = self.show.starts_here().filter(|id| self.roomed != Some(*id)) {
+            (self.roomed, self.room) = (Some(id), true);
+        }
+        // (Not while the service is asked: the menu it was pressed in is there still, and the card would change its place a moment later.)
+        self.card = frame.says.filter(|_| !self.show.asking()).map(|says| Card { id: frame.id, says, world: self.pictures.as_ref().and_then(|p| p.world()).map(str::to_owned) });
         if let Some(pictures) = self.pictures.as_mut() {
             if !frame.pictures || taken {
                 pictures.leave();

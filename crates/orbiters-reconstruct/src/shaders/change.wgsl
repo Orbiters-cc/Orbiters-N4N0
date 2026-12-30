@@ -74,14 +74,16 @@ fn change_splats(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_work
     let first = unpack2x16float(kept[k + 3u]);
     let scales = vec3(first.y, unpack2x16float(kept[k + 4u]));
     let color = unpack4x8unorm(kept[k + 5u]).xyz;
-    let from = mean - change.center;
+    let away = mean - change.center;
     // Along the floor first, then up what stands: a height counts for less than a distance.
-    let far = length(vec3(from.x, from.y * 0.7, from.z));
+    let far = length(vec3(away.x, away.y * 0.7, away.z));
     // 0 before the wave, 1 behind it. Its edge is not a line: each splat a little sooner or later than its neighbours.
     let through = clamp((change.front - far) / change.band - own(i) * 0.35, 0.0, 0.65) / 0.65;
     let new_one = i >= change.split;
     let here = select(1.0 - smoothstep(0.1, 0.6, through), smoothstep(0.35, 0.95, through), new_one);
-    let lit = exp(-pow((through - 0.5) / 0.2, 2.0)) * step(0.0001, through) * step(through, 0.9999);
+    // (Multiplied out: `pow` of what is under 0 is no number on Direct3D.)
+    let middle = (through - 0.5) / 0.2;
+    let lit = exp(-middle * middle) * step(0.0001, through) * step(through, 0.9999);
     let opacity = clamp(1.0 / (1.0 + exp(-first.x)) * here, 0.0, 0.9999);
     params[p + 10u] = select(log(opacity / (1.0 - opacity)), GONE, opacity < 0.004);
     let small = log(mix(0.35, 1.0, here));
@@ -89,7 +91,7 @@ fn change_splats(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_work
     params[p + 4u] = scales.y + small;
     params[p + 5u] = scales.z + small;
     // What is low stays where it is.
-    let up = lit * change.lift * smoothstep(0.25, 1.2, from.y);
+    let up = lit * change.lift * smoothstep(0.25, 1.2, away.y);
     params[p] = mean.x;
     params[p + 1u] = mean.y + up;
     params[p + 2u] = mean.z;

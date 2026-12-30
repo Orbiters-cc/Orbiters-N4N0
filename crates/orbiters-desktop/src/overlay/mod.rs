@@ -2109,6 +2109,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // From the press on Play until VRChat shows its own picture (overlay/launching.rs).
         let taken = t.worlds.view.active();
         t.launching.update(&overlay, &steamvr, &snap, launching::InHeadset { shows: vrchat_shows, has_it: vrchat_has_it }, taken, Instant::now());
+        if t.launching.takes_the_room() {
+            if let Some(orbit) = t.orbit.as_mut() {
+                orbit.make_room();
+            }
+        }
         if worn_read.is_none_or(|r| r.elapsed() >= Duration::from_secs(1)) {
             worn_read = Some(Instant::now());
             let activity = steamvr.activity(0);

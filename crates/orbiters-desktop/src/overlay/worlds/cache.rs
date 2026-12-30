@@ -263,14 +263,22 @@ impl Disk {
     }
 }
 
+/// Whether `dir` is on the drive `mount`. (Windows takes both slashes: a folder given as `C:/…` had no drive, and nothing was kept there.)
+fn lies_on(dir: &Path, mount: &Path) -> bool {
+    let plain = |p: &Path| {
+        let p = p.to_string_lossy().to_lowercase();
+        if cfg!(windows) { p.replace('/', "\\") } else { p }
+    };
+    plain(dir).starts_with(&plain(mount))
+}
+
 /// The bytes free on the drive of `dir`, as the storage page measures them.
 fn free_space(dir: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    let dir = dir.to_string_lossy().to_lowercase();
     disks
         .list()
         .iter()
-        .filter(|d| dir.starts_with(&d.mount_point().to_string_lossy().to_lowercase()))
+        .filter(|d| lies_on(dir, d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.available_space())
 }
@@ -292,6 +300,14 @@ mod tests {
 
     fn key(id: u64) -> Key {
         Key { id, slot: Some(id as u32), key: 7, splats: 1000, sky: false }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_has_its_drive_with_either_slash() {
+        for dir in ["C:\\Made-up\\folder", "C:/Made-up/folder", "c:/made-up\\folder"] {
+            assert!(lies_on(Path::new(dir), Path::new("C:\\")) && !lies_on(Path::new(dir), Path::new("D:\\")), "{dir}");
+        }
     }
 
     #[test]

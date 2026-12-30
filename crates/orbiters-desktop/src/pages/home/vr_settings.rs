@@ -297,7 +297,7 @@ fn drag(ui: &mut Ui, cx: &Cx) {
     });
 }
 
-/// What is seen while VRChat starts, in the headset and over Home.
+/// What is seen in the headset while VRChat starts.
 fn launching(ui: &mut Ui, cx: &Cx) {
     let (title, name, what) = crate::launching::switch_words();
     section(ui, cx, 4, icons::MONITOR_PLAY, title, None, |ui| {

@@ -257,6 +257,8 @@ pub struct OrbitVr {
     on_page: Option<super::super::worlds::PaneAsk>,
     /// The page where one chooses which menus N4N0 is round goes on in the menu asked for by itself: the one it was opened from was just turned off.
     keeps_page: bool,
+    /// VRChat is being started from one of our menus: they close at the next turn ([`Self::make_room`]).
+    room: bool,
     /// What stands there is the page of a code pressed in the view, alone, not the menu ([`Panels::page_from_view`]).
     web_stand: bool,
     stuck: Stuck,
@@ -595,6 +597,7 @@ impl OrbitVr {
             standalone_asked: Instant::now(),
             on_page: None,
             keeps_page: false,
+            room: false,
             web_stand: false,
             stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
@@ -863,6 +866,11 @@ impl OrbitVr {
         self.on_page = Some(page);
         self.standalone_ask = Some(super::standalone::Ask::Open);
         self.standalone_asked = Instant::now();
+    }
+
+    /// Play was pressed here and VRChat starts: every menu of ours that is open closes, as if its person had closed it.
+    pub(in crate::overlay) fn make_room(&mut self) {
+        self.room = true;
     }
 
     /// The menu asked for by itself is up (a code's page on that stand is not it).
@@ -1160,6 +1168,16 @@ impl OrbitVr {
             self.leave_before(&mut cx);
         }
         self.before.was = own.is_some();
+        if std::mem::take(&mut self.room) {
+            (self.standalone_ask, self.on_page, self.keeps_page) = (None, None, false);
+            self.standalone.close();
+            if !self.panels.is_empty() || self.panels.sheet_open() {
+                self.panels.close_sheet();
+            }
+            if own.is_some() {
+                self.buttons.reset_because("VRChat is being started from it"); // i18n: not shown (a menu mismatch report's line)
+            }
+        }
         // The menu this page was opened round has just been switched off on it: the page goes on by itself, before the person. Without that the press
         // that turned it off would also have taken away the switch to turn it back on (batch 1304).
         if self.panels.chooses_menus() && !self.standalone.is_open() && self.panels.open_menu().is_some_and(|menu| menu != Around::Camera) && switched_off(self.buttons.open(), &settings) {

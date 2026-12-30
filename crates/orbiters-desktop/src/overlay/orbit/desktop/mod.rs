@@ -1167,21 +1167,6 @@ pub(in crate::overlay::orbit) fn is_vrchat_window(hwnd: HWND, pid: u32) -> bool 
     owner == pid && String::from_utf16_lossy(&name[..n.max(0) as usize]) == UNITY_CLASS
 }
 
-/// Whether VRChat's main window (process `pid`) is on the screen.
-pub(crate) fn vrchat_window_shows(pid: u32) -> bool {
-    unsafe extern "system" fn each(hwnd: HWND, found: windows::Win32::Foundation::LPARAM) -> windows::core::BOOL {
-        // SAFETY: `found` is the `(pid, whether)` below, for the duration of `EnumWindows`.
-        let found = unsafe { &mut *(found.0 as *mut (u32, bool)) };
-        // SAFETY: a plain query.
-        found.1 = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool() && is_vrchat_window(hwnd, found.0);
-        (!found.1).into()
-    }
-    let mut found = (pid, false);
-    // SAFETY: the callback reads `found` only during the call.
-    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::EnumWindows(Some(each), windows::Win32::Foundation::LPARAM(&mut found as *mut _ as isize)) };
-    found.1
-}
-
 /// How often VRChat's frames arrive in the capture, written to the log every 10 s while it runs.
 #[derive(Default)]
 struct FrameRate {

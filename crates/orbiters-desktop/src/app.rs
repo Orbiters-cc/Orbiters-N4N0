@@ -102,8 +102,6 @@ pub struct App {
     logo_waits: bool,
     /// What lies behind the pages.
     wallpaper: crate::appearance::Wallpaper,
-    /// What is seen over Home from the press on Play until VRChat is there.
-    launching: crate::launching_window::LaunchingWindow,
     /// The page (and Home's feature) last told to the usage statistics.
     usage_here: Option<(Page, Option<orbiters_n4n0_core::menu::Page>)>,
     /// What is said about what is sent by itself (batch 1302).
@@ -273,7 +271,6 @@ impl App {
             logo_menu: Default::default(),
             logo_waits: false,
             wallpaper: Default::default(),
-            launching: Default::default(),
             usage_here: None,
             consent: Default::default(),
             whats_new: None,
@@ -866,8 +863,6 @@ impl App {
             // From the top of the window: the content scrolls on under the title bar (see `pages::under_top`).
             let page_rect = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
             self.page(ui, &snap, page_rect);
-            let home = self.page == Page::Home && self.friend_world.is_none();
-            self.launching.show(&ctx, &self.ctl, &snap, self.gpu.as_ref(), Rect::from_min_max(pos2(page_rect.left(), body.top()), page_rect.max), home);
             // What it says about what it sends by itself: one card a start at most, over no other dialog.
             let hold = self.whats_new.is_some() || self.consent_held(&ctx);
             if let Some(target) = self.consent.show(ui, page_rect, &snap, &self.ctl, hold) {

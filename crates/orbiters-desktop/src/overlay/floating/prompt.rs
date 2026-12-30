@@ -37,6 +37,8 @@ pub struct Prompt {
     evidence: Evidence,
     /// Where the face it shows goes before the eyes ([`Face::spot`]).
     spot: (f32, f32, f32),
+    /// It is put before the eyes again when they turned far from it: what lasts, and has the only way out.
+    comes_back: bool,
     /// Its alpha as SteamVR has it (the world notice fades in and out at it, with no new picture).
     alpha: f32,
 }
@@ -79,7 +81,8 @@ pub enum Face {
     WantToPlay,
     /// The question to link the VRChat account played here (`crate::vrchat_link_ui`); `tall` with a line under it.
     Link { tall: bool },
-    /// VRChat being started (`crate::launching`), or why it was not (`failed`): low before the eyes, or over our menu while that stands there.
+    /// VRChat being started (`crate::launching`), or why it was not (`failed`): straight ahead, or over our menu while that stands there. It comes back before
+    /// who turns away from it ([`Prompt::place`]).
     Launching { failed: bool, over_menu: bool },
 }
 
@@ -128,13 +131,17 @@ impl Face {
     }
 }
 
+/// How far to a side a card that comes back is let go, and how far off: out of a headset's view, so that it is not seen to jump.
+const BACK_AT_DEGREES: f32 = 60.0;
+const BACK_AT_M: f32 = 3.0;
+
 impl Prompt {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
         let handle = crate::overlay::slots::create(overlay, &format!("{key}.wakeoffer"), "Orbiters talk with N4N0").map_err(|c| crate::overlay::slots::failed("talk with N4N0: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
         let _ = overlay.set_width_in_meters(handle, VR_WIDTH_M);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, SORT_ORDER);
-        Ok(Self { handle, canvas: None, presented: Default::default(), px: VR_PX, width_m: VR_WIDTH_M, placed: None, pressed: None, visible: false, drawn: None, drawn_with: None, evidence: Evidence::default(), spot: Face::Talk.spot(), alpha: 1.0 })
+        Ok(Self { handle, canvas: None, presented: Default::default(), px: VR_PX, width_m: VR_WIDTH_M, placed: None, pressed: None, visible: false, drawn: None, drawn_with: None, evidence: Evidence::default(), spot: Face::Talk.spot(), comes_back: false, alpha: 1.0 })
     }
 
     pub(in crate::overlay) fn evict(&mut self, presenter: &mut Presenter) {
@@ -155,6 +162,7 @@ impl Prompt {
     /// At the size `face` takes (before [`Prompt::place`]): another size is a new picture, placed again.
     pub fn fit(&mut self, overlay: &vr::Overlay, face: Face) {
         let (px, width_m) = face.size();
+        self.comes_back = matches!(face, Face::Launching { .. });
         if face.spot() != self.spot {
             self.spot = face.spot();
             self.placed = None;
@@ -192,7 +200,8 @@ impl Prompt {
             }
             return None;
         };
-        if self.placed.is_none_or(|(placed, _)| placed != id) {
+        let turned = |at: &Matrix34| self.comes_back && head.is_some_and(|h| space::left_behind(at, h, BACK_AT_DEGREES, BACK_AT_M));
+        if self.placed.is_none_or(|(placed, at)| placed != id || turned(&at)) {
             // A new offer: where the eyes look now (a word heard again moves it there again), whole at once.
             let (distance, below, right) = self.spot;
             let at = space::before_eyes_aside(head?, distance, below, right);
@@ -338,6 +347,29 @@ mod tests {
     /// under where the eyes rest on arriving (25° and more down, where at 19° it sat in what they looked at), its far corner
     /// still well inside a headset's view (under 40°), not on the floor (under 0.45 m below the eyes), within a laser's reach.
     /// The cards that share its old place keep it; every other face still comes straight ahead.
+    /// The card of a start stands straight ahead where one reads, a little under the eyes, and still: a glance aside leaves it, turning away or walking off
+    /// has it come back, and right after it came it stays.
+    #[test]
+    fn the_card_of_a_start_stands_before_the_person_and_comes_back() {
+        let (distance, below, right) = Face::Launching { failed: false, over_menu: false }.spot();
+        assert!((1.4..=1.6).contains(&distance) && right == 0.0);
+        assert!((3.0..=12.0).contains(&(below / distance).atan().to_degrees()));
+        let first = head(20.0, [0.3, 1.6, 0.0]);
+        let at = space::before_eyes_aside(&first, distance, below, right);
+        let gone = |h: &Matrix34| space::left_behind(&at, h, BACK_AT_DEGREES, BACK_AT_M);
+        for (yaw, left) in [(20.0, false), (65.0, false), (-25.0, false), (100.0, true), (-60.0, true), (200.0, true)] {
+            assert_eq!(gone(&head(yaw, [0.3, 1.6, 0.0])), left, "{yaw}");
+        }
+        // Four metres back from it, still facing it.
+        let back = first.m.map(|row| row[2]);
+        assert!(gone(&head(20.0, [0.3 + 4.0 * back[0], 1.6, 4.0 * back[2]])), "walked off");
+        // Looking up at the pictures, past the top: the head's heading turns round, the card does not.
+        let up = Matrix34 { m: [[-1.0, 0.0, 0.0, 0.3], [0.0, -0.17, -0.985, 1.6], [0.0, -0.985, 0.17, 0.0]] };
+        assert!(!gone(&up));
+        let turned = head(200.0, [0.3, 1.6, 0.0]);
+        assert!(!space::left_behind(&space::before_eyes_aside(&turned, distance, below, right), &turned, BACK_AT_DEGREES, BACK_AT_M));
+    }
+
     #[test]
     fn the_world_notice_comes_low_and_right_of_the_gaze() {
         for face in [Face::World { earns_one: false, on: None, tall: false }, Face::Capture] {

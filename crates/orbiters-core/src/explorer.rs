@@ -172,9 +172,9 @@ impl Api {
         Ok(Some(WorldLookup { has_public, pictures, next_earns }))
     }
 
-    /// The member's Explorer points and title.
+    /// The member's Explorer points and title. (Answered in well under a second, or asked again: never the client's minute and a half.)
     pub fn explorer(&self, token: &str) -> anyhow::Result<Explorer> {
-        let response = self.agent().get(&self.url("captures/explorer")).header("Authorization", &format!("Bearer {token}")).call()?;
+        let response = self.agent().get(&self.url("captures/explorer")).config().timeout_global(Some(std::time::Duration::from_secs(10))).build().header("Authorization", &format!("Bearer {token}")).call()?;
         let mut explorer: Explorer = crate::shares::json(response)?;
         if let Some(halves) = explorer.half_points {
             explorer.points = halves as f64 / 2.0;

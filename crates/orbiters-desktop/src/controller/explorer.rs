@@ -107,8 +107,6 @@ pub const RESULT_MS: u64 = 30_000;
 const LOOKUP_KEPT: Duration = Duration::from_secs(5 * 60);
 /// Worlds remembered as told, per account (the oldest go first).
 const REMEMBERED: usize = 4000;
-/// How often the member's points are read again while signed in.
-const POINTS_EVERY: Duration = Duration::from_secs(10 * 60);
 
 pub const NOTICE_TITLE: &str = mark("No 3D picture of this world yet");
 pub const NOTICE_WHY: &str = mark("Be the first to share one publicly");
@@ -426,6 +424,8 @@ pub enum Command {
     /// "Share 3D capture" on the Quick Menu's side tiles (REQUEST18 3) for the capture `key` it offers: shared publicly
     /// as "Share publicly" shares a picture, its question answered when `confirmed`.
     ShareCapture { key: String, confirmed: bool },
+    /// The card of the Explorer points was opened (batch 1292): they are read again now.
+    PointsOpened,
 }
 
 /// A picture's identity from its folder's name (whichever way its path is written).
@@ -602,7 +602,8 @@ pub(super) struct ExplorerState {
     /// The share asked per offer side.
     public: Option<Asked>,
     people: Option<Asked>,
-    points_at: Option<(Instant, String)>,
+    /// The member's points: controller/explorer_points.rs.
+    pub(super) points: super::explorer_points::Reading,
     /// The overlay held the notice back at this time last.
     held: Option<Instant>,
     /// What "Share 3D capture" was last looked for with (the world, the account, the captures and shares then), and when.
@@ -750,21 +751,12 @@ impl super::Controller {
         }
         // "Share 3D capture": looked for again when what it depends on changed.
         self.explorer_share_here(&mut s, &snap, &account);
-        // The points: while signed in, now and then; gone at sign-out.
-        if account.is_empty() {
-            if status.points.is_some() {
-                self.update(|st| st.explorer.points = None);
-            }
-            s.points_at = None;
-        } else if s.points_at.as_ref().is_none_or(|(at, who)| *who != account || at.elapsed() > POINTS_EVERY) {
-            s.points_at = Some((now, account.clone()));
-            self.explorer_read_points();
-        }
+        let points = self.points_tick(&mut s.points);
         let status = self.explorer_status();
         if s.here.is_some() || status.notice.is_some() || status.offer.is_some() || s.public.is_some() || s.people.is_some() {
             return Some(Duration::from_secs(1));
         }
-        s.points_at.as_ref().map(|(at, _)| super::rest::until(Some(*at), POINTS_EVERY) + Duration::from_secs(1))
+        points.map(|due| due + Duration::from_millis(50))
     }
 
     fn explorer_status(&self) -> Status {
@@ -791,17 +783,6 @@ impl super::Controller {
                     }
                     None => false,
                 });
-            }
-        });
-    }
-
-    /// Reads the member's points on a thread; with `then`, a public share's result for offer `then` is made from them.
-    /// Reads the member's points on a thread (Settings' line; the share buttons say what a share's own answer said).
-    fn explorer_read_points(self: &Shared) {
-        let ctl = self.clone();
-        orbiters_core::threads::start("explorer-read-points", move || {
-            if let Some(p) = ctl.account_api().and_then(|(api, token)| api.explorer(&token).ok()) {
-                ctl.update(|st| st.explorer.points = Some(p));
             }
         });
     }
@@ -948,6 +929,7 @@ impl super::Controller {
             Command::SharePublic { offer, confirmed } => self.explorer_share(offer, true, Vec::new(), confirmed, epoch),
             Command::ShareCapture { key, confirmed } => self.explorer_share_capture(key, confirmed, epoch),
             Command::ShareTo { offer, recipients } => self.explorer_share(offer, false, recipients, false, epoch),
+            Command::PointsOpened => self.points_card_opened(),
         }
     }
 
@@ -1152,7 +1134,7 @@ impl super::Controller {
             // buttons may be gone before it is read).
             if let (true, Step::Done(done)) = (public, &step) {
                 if let Some(after) = done.after.clone() {
-                    self.update(|st| st.explorer.points = Some(after.clone()));
+                    self.points_after_share(&mut s.points, &after);
                 }
                 self.notify(super::NoticeKind::Success, result_words(done));
             }

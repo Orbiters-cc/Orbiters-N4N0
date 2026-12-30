@@ -827,12 +827,7 @@ impl App {
         }
         orbiters_ui::surroundings::mark(ui.painter(), full);
         if let Some(gpu) = self.gpu.as_ref() {
-            let (sparing, saving) = crate::power::now();
-            let still = snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
-            // (Wanted beside the game all the same: it moves with half the pictures.)
-            let forced = snap.settings.home.force_show;
-            let paused = saving || !visible_now || (snap.vrchat.running && snap.steamvr.running && !forced);
-            let sparing = sparing || (snap.vrchat.running && forced);
+            let pages::home::still_line::Moves { still, paused, sparing } = pages::home::still_line::moves(&snap, &pages::home::still_line::facts(&ctx, &snap), visible_now, crate::power::now().0);
             crate::home_character::view::tell(&ctx, crate::home_character::view::Window { gpu: gpu.clone(), still, paused, sparing });
         }
 
@@ -1138,8 +1133,8 @@ impl App {
         );
         if let Some(at) = points_at {
             self.explorer_window.at(at);
-            if open_points {
-                self.explorer_window.pressed(at);
+            if open_points && self.explorer_window.pressed(at) {
+                self.ctl.explorer(crate::controller::explorer::Command::PointsOpened);
             }
         }
 
@@ -2310,13 +2305,13 @@ impl eframe::App for App {
                 let middle = ctx.content_rect().center();
                 self.restart_or_ask(ctx, Rect::from_center_size(middle, vec2(300.0, 200.0)));
             } else if let Some(asked) = page.strip_prefix(crate::hand_player::PAGE_PREFIX) {
-                // "Play on hand player": in VR on an N4N0 avatar route straight to the avatar's hand screen (never duplicate in the desktop window);
+                // "Play on hand player": in VR (SteamVR's) on an N4N0 avatar route straight to the avatar's hand screen (never duplicate in the desktop window);
                 // otherwise play in the window.
                 let (id, title) = asked.split_once('\t').unwrap_or((asked, ""));
                 let snap = self.ctl.view();
-                if !cfg!(target_os = "macos") && snap.vrchat.running && !snap.n4n0.desktop_mode && snap.n4n0.player {
+                if crate::hand_player::place::in_headset(&snap) {
                     self.ctl.n4n0(crate::ipc::N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { window_session: None, video: id.to_string(), title: title.to_string() } });
-                    self.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
+                    self.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr(crate::hand_player::place::OPENING));
                 } else {
                     self.set_page(Page::Home, anim::time(ctx));
                     self.home.play_on_hand_player(ctx, id, title);
@@ -2949,6 +2944,16 @@ mod tests {
             let at = said.iter().find(|(text, _)| text == words).expect(words).1;
             assert!(quiet.iter().any(|q| q.contains(at)), "{words} at {at:?}: {quiet:?}");
         }
+        // Nor from behind a page's title and what stands right under it: both "Accounts" of Settings, in its list and over its cards.
+        app.set_page(Page::Settings, 1.0);
+        for time in [1.0, 3.0, 3.1] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(time), ..Default::default() };
+            output = ctx.run_ui(input, |ui| app.draw(ui));
+            output.textures_delta.clear();
+        }
+        let quiet: Vec<Rect> = orbiters_ui::background::words_now(&ctx).into_iter().flatten().collect();
+        let titles: Vec<egui::Pos2> = output.shapes.iter().filter_map(|s| match &s.shape { egui::epaint::Shape::Text(t) if t.galley.text() == "Accounts" => Some(t.visual_bounding_rect().center()), _ => None }).collect();
+        assert!(titles.len() >= 2 && titles.iter().all(|at| quiet.iter().any(|q| q.contains(*at))), "{titles:?}: {quiet:?}");
     }
 
     /// Batch 1261: the mark's opening plays once for a window, from when its first frames are over: the window waits for none of it. It does

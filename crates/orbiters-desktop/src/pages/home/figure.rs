@@ -8,6 +8,7 @@
 use super::super::Cx;
 use super::clothes;
 use super::own::{self, Kind};
+use super::still_line;
 use crate::home_character::view::{Ground, Lane};
 use crate::home_character::Host;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
@@ -15,6 +16,7 @@ use orbiters_character::ANIMATIONS;
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
+use orbiters_ui::widgets::{Button, Size, Variant};
 use orbiters_ui::{icons, paint, widgets};
 
 /// The lane at the page height it was drawn for, and that height.
@@ -102,9 +104,13 @@ pub struct Place {
 
 impl Place {
     /// A little higher, so that one more row stands under its feet.
-    pub fn over_switch(mut self) -> Self {
-        self.lane.floor -= SWITCH_ROW;
-        self.lane.height -= SWITCH_ROW;
+    pub fn over_switch(self) -> Self {
+        self.raised(SWITCH_ROW)
+    }
+    /// `by` higher, its head where it was.
+    pub fn raised(mut self, by: f32) -> Self {
+        self.lane.floor -= by;
+        self.lane.height -= by;
         self
     }
 }
@@ -474,12 +480,7 @@ fn behind(ctx: &egui::Context, lane: Lane) -> Option<egui::TextureHandle> {
     Some(texture)
 }
 
-/// Why the avatar stands still, in a line. `ours`: by the app's own switch; `system`: Windows asks for it.
-fn still(ours: bool, system: bool) -> Option<&'static str> {
-    ours.then_some(STILL_HERE).or(system.then_some(STILL_WINDOWS)).map(tr)
-}
-
-/// That line under the gallery's title, folded where it has to be.
+/// Why the avatar stands still, or could, under the gallery's title, folded where it has to be.
 fn why_still(p: &egui::Painter, words: &str, width: f32) -> std::sync::Arc<egui::Galley> {
     let txt = Txt::new(words, 13.0).color(theme::fg_2());
     let mut job = egui::text::LayoutJob::single_section(txt.text.clone(), txt.format());
@@ -509,11 +510,14 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
     // (Its names are laid out for its height only while it shows.)
     let up = on || ctx.data(|d| d.get_temp::<bool>(id.with("up"))).unwrap_or(false);
     let grid = |under: f32| cards(area.width() - 16.0, area.height() - 24.0 - under, |w| if !up { 1 } else { ANIMATIONS.iter().map(|a| folded(ui.painter(), name(a.id), w).rows.len()).max().unwrap_or(1) });
-    let why = still(cx.snap.settings.reduce_motion, crate::appearance::system_reduces_motion()).filter(|_| up);
+    // Why it stands still, with the button that has it play; or that it would, with the one that has it stand still again.
+    let facts = still_line::facts(&ctx, cx.snap);
+    let holds = facts.holds(&cx.snap.settings.home);
+    let why = holds.map(still_line::Why::sentence).or(facts.first().map(still_line::Why::line)).filter(|_| up).map(tr);
     // (How high its line is hangs from how wide the cards are, and they from the height left to them.)
     let (mut under, mut fits) = (0.0, grid(0.0));
     for why in why.iter().cycle().take(if why.is_some() { 2 } else { 0 }) {
-        under = why_still(ui.painter(), why, fits.width() - 2.0 * PAD - 4.0).size().y + 10.0;
+        under = why_still(ui.painter(), why, fits.width() - 2.0 * PAD - 4.0).size().y + 44.0;
         fits = grid(under);
     }
     let grid = fits;
@@ -571,7 +575,14 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
         }
         if let Some(why) = why {
             let line = why_still(&p, why, inner.width() - 4.0);
-            p.galley(pos2(inner.left() + 2.0, inner.top() + HEAD - 6.0), line, theme::fg_2());
+            let (at, tall) = (pos2(inner.left() + 2.0, inner.top() + HEAD - 6.0), line.size().y);
+            p.galley(at, line, theme::fg_2());
+            let button = Button::new(tr(if holds.is_some() { still_line::ANYWAY } else { still_line::STAND })).variant(Variant::Secondary).size(Size::Sm).id_salt("home-animations-anyway");
+            let wide = button.desired_width(ui).min(inner.width() - 4.0);
+            if widgets::activated(&button.show_at(ui, Rect::from_min_size(at + vec2(0.0, tall + 6.0), vec2(wide, 28.0)))) {
+                still_line::set_anyway(cx, &facts, holds.is_some());
+                ctx.request_repaint();
+            }
         }
         let top = inner.top() + HEAD + under;
         // A little room round them: the chosen one's ring lies outside its card.

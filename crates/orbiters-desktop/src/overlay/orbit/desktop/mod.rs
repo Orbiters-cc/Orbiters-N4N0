@@ -3,6 +3,9 @@
 //! to the game, so only the panels are in its way. All of it goes as soon as VRChat is not in front.
 
 mod capture;
+mod hand;
+mod hand_dxbc;
+pub mod hand_record;
 mod input;
 mod pace;
 mod widgets;
@@ -149,6 +152,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut panel_seen_ns: Option<u64> = None;
     let mut frames_seen = FrameRate::default();
     let mut clicks = Clicks::start();
+    let mut hand_screen = hand::Surface::default();
     let mut corner = Corner::default();
     let mut noted = MismatchNoted::default();
     let mut swapped: Option<(Seen, Around)> = None;
@@ -267,6 +271,25 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 (s.x as i32, s.y as i32, keyboard)
             }),
         );
+        // Ours one above the other, in their order.
+        macro_rules! raise_all {
+            () => {{
+                translations.raise();
+                windows.raise_all();
+                pill.raise();
+                notice.raise();
+                gun_card.raise();
+                capture_card.raise();
+                group_photo_card.raise();
+                want_to_play_card.raise();
+                link_card.raise();
+                stop_card.raise();
+                video_badge.raise();
+                ear_mark.raise();
+                pointer.raise();
+                corner.raise();
+            }};
+        }
         if let Some(game) = shown_on {
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
@@ -274,7 +297,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 || layer.is_some_and(|g| {
                     !stack::holds(
                         g,
-                        &shown_windows(
+                        &hand_screen.window().map(|w| w.hwnd()).into_iter().chain(shown_windows(
                             &windows,
                             &pointer,
                             &corner,
@@ -291,24 +314,15 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                                 video_badge.window.as_ref(),
                                 ear_mark.window.as_ref(),
                             ],
-                        ),
+                        )).collect::<Vec<_>>(),
                     )
                 })
             {
-                translations.raise();
-                windows.raise_all();
-                pill.raise();
-                notice.raise();
-                gun_card.raise();
-                capture_card.raise();
-                group_photo_card.raise();
-                want_to_play_card.raise();
-                link_card.raise();
-                stop_card.raise();
-                video_badge.raise();
-                ear_mark.raise();
-                pointer.raise();
-                corner.raise();
+                // The video on the avatar's screen is part of the game's picture: under everything of ours.
+                if let Some(video) = hand_screen.window() {
+                    video.raise();
+                }
+                raise_all!();
             }
         }
         if snap.video_rec.desktop_badge && recording && !exclusive && snap.vrchat.running && snap.vrchat.pid.is_some() {
@@ -337,7 +351,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             ],
         );
         panels.video_badge_visibility(&snap, video_badge.presented_for(&snap));
+        if let Some(video) = hand_screen.window() {
+            video.set_exclude_from_capture(exclude_capture);
+        }
         let Some(window) = shown_on else {
+            hand_screen.stop();
             translations.update(&snap, &backend, None, true, None, Default::default());
             was_watching = false;
             panels.video_visibility(&snap, false, false);
@@ -426,7 +444,17 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
         }
         let camera_frames = camera_wanted && camera.wants_frames(snap.camera_open_said, turn);
+        let hand = snap.n4n0.hand.as_ref().zip(crate::hand_player::desktop_game(&snap))
+            .filter(|(h, _)| h.mine && snap.n4n0.player_open && crate::hand_player::resolve::is_video_id(&h.video))
+            .and_then(|(h, pid)| Some(hand_screen.follow(window, size, pid, &h.video, h.window_session?, h.tag)));
+        if hand.is_none() {
+            hand_screen.stop();
+        }
         for answer in looker.answers() {
+            hand_screen.observe(answer.at, answer.hand);
+            if answer.menu.is_none() && answer.camera.is_none() {
+                continue;
+            }
             frames_seen.count(answer.at);
             camera_log.look(&answer);
             if let Some(look) = answer.menu {
@@ -448,7 +476,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if watcher.starved(turn) {
             capture_number = capture_number.wrapping_add(1);
         }
-        let asked = (watcher.wants_frames() || camera_frames).then(|| Ask {
+        let asked = (watcher.wants_frames() || camera_frames || hand.is_some()).then(|| Ask {
             window: window.0 as isize,
             pid: snap.vrchat.pid.unwrap_or(0),
             client: size,
@@ -459,6 +487,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             camera: camera_frames,
             shown: camera.shown(),
             open: snap.camera_open_said == Some(true),
+            hand,
         });
         looker.ask(asked);
         let seen = watcher.tick(turn);
@@ -747,7 +776,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pointer.stop();
             windows.hide_all();
             pacer.reset();
-            pill.show(panels.away_words(&snap), origin, size, &mut widget_ctx);
+            let words = panels.away_words(&snap);
+            // VRChat's own menus lie before the avatar's screen, and hide its marks: the video goes as they are asked for, not when the marks are gone.
+            let clear = hand.is_some() && seen == Seen::Resting && !snap.vrchat.world.main_menu.up() && !snap.n4n0.screen_open && words.is_none();
+            if !clear {
+                hand_screen.cover();
+            } else if hand_screen.show(turn, origin, size) {
+                // It came up over ours: they go back above it.
+                raise_all!();
+            }
+            let video_light = snap.settings.n4n0.player_room_light && snap.n4n0.player_light;
+            if let Some(rgb) = hand_screen.colour(turn, video_light, snap.settings.n4n0.player_light_strength) {
+                backend.n4n0(crate::ipc::N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Light { rgb } });
+            }
+            pill.show(words, origin, size, &mut widget_ctx);
             let since = *idle_since.get_or_insert(turn);
             if !idle_evicted && turn.duration_since(since) >= IDLE_EVICT {
                 evict_desktop_idle(
@@ -771,9 +813,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
             beat(&mut meter, &backend, turn);
             camera_log.turn(turn.elapsed(), false, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
-            if watcher.wants_frames() {
+            if watcher.wants_frames() || hand.is_some() && hand_screen.window().is_none() {
                 std::thread::sleep(TURN);
-            } else if translations.needs_display_rate() {
+            } else if translations.needs_display_rate() || hand.is_some() {
                 super::desk_mouse::wait_display_refresh();
             } else if camera_frames {
                 std::thread::sleep(Duration::from_millis(16));
@@ -784,6 +826,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
             continue;
         }
+        hand_screen.cover();
         idle_since = None;
         idle_evicted = false;
         let cursor_accent = egui::Color32::from_rgb(orbit_look.accent[0], orbit_look.accent[1], orbit_look.accent[2]);

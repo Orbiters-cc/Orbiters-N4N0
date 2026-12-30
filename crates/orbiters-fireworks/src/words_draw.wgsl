@@ -61,19 +61,20 @@ fn ink_piece(v: SparkOut) -> vec4f {
   return out;
 }
 
-struct BreathOut { @builtin(position) at: vec4f, @location(0) p: vec2f, @location(1) @interpolate(flat) much: vec2f };
+struct BreathOut { @builtin(position) at: vec4f, @location(0) p: vec2f };
 @vertex fn vs_breath(@builtin(vertex_index) corner: u32) -> BreathOut {
-  T = S.t;
   let p = vec2f(select(-0.5, 0.5, (corner & 1u) == 1u), select(-0.5, 0.5, corner > 1u)) * SHEET;
   let v = seen(sheet(vec3f(p, 0.0)));
-  if (v.z < 0.05 * M) { return BreathOut(nowhere(), p, vec2f(0.0)); }
+  if (v.z < 0.05 * M) { return BreathOut(nowhere(), p); }
   let c = clip(on_picture(v));
-  return BreathOut(vec4f(c.xy * v.z, 0.0, v.z), p, clamp(breath(), vec2f(0.0), vec2f(1.0)));
+  return BreathOut(vec4f(c.xy * v.z, 0.0, v.z), p);
 }
 @fragment fn fs_breath(v: BreathOut) -> @location(0) vec4f {
-  // Wide and soft, and closer to the letters a little darker: what is read stands out from a bright sky, too.
+  T = S.t;
+  // Wide and soft, and closer to the letters darker: what is read stands out from a bright sky, too.
   let e = letters_at(v.p);
-  let b = e.zw * v.much;
-  let near = ramp(-RANGE, 0.0, e.x) * v.much.x + ramp(-RANGE, 0.0, e.y) * v.much.y;
-  return vec4f(0.0, 0.0, 0.0, 1.0 - (1.0 - 0.79 * max(b.x, b.y)) * (1.0 - 0.75 * sat(near)));
+  let much = clamp(breath(v.p), vec2f(0.0), vec2f(1.0));
+  let b = (1.0 - (1.0 - e.zw) * (1.0 - e.zw)) * much;
+  let near = smoothstep(vec2f(-RANGE), vec2f(-0.3 * RANGE), e.xy) * much;
+  return vec4f(0.0, 0.0, 0.0, 1.0 - (1.0 - 0.84 * max(b.x, b.y)) * (1.0 - 0.8 * sat(near.x + near.y)));
 }

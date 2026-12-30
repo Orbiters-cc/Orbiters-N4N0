@@ -735,7 +735,8 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
     let mut any_animating = false;
 
     for (col, (id, set_at)) in items.iter().enumerate() {
-        let Some(friend) = state.data.friend(id).cloned() else { continue };
+        let Some(friend) = cx.snap.social.play_intents.received.iter().find(|p| p.vrchat_id == *id).map(|p| list::play_person(&state.data, p)) else { continue };
+        let listed = state.data.friend(id).is_some();
         let brightness = orbiters_core::social::play_intent_brightness(*set_at, now);
         if brightness <= 0.0 {
             continue;
@@ -806,25 +807,27 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
             widgets::text(&p, avatar_c, Align2::CENTER_CENTER, &Txt::new(initial, avatar_r * 0.92).weight(weight::BOLD).color(theme::alpha(Color32::WHITE, a)));
         }
 
-        // Status dot at bottom-right of avatar.
+        // Status dot at bottom-right of avatar (none for whom the list does not have yet: where they are is not known).
         let dot_r = 4.5;
         let dot_c = pos2(avatar_c.x + avatar_r * 0.68, avatar_c.y + avatar_r * 0.68);
         let ring = state.column.ring(column_fill());
-        taking.part(flying::DOT, &p, |p| {
-            p.circle_filled(dot_c, dot_r + 1.8, ring);
-            match friend.presence {
-                Presence::InGame => {
-                    p.circle_filled(dot_c, dot_r, super::status_color(friend.status));
+        if listed {
+            taking.part(flying::DOT, &p, |p| {
+                p.circle_filled(dot_c, dot_r + 1.8, ring);
+                match friend.presence {
+                    Presence::InGame => {
+                        p.circle_filled(dot_c, dot_r, super::status_color(friend.status));
+                    }
+                    Presence::Website => {
+                        p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.8, super::status_color(friend.status)));
+                    }
+                    Presence::Offline => {
+                        p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.6, theme::fg_4()));
+                    }
                 }
-                Presence::Website => {
-                    p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.8, super::status_color(friend.status)));
-                }
-                Presence::Offline => {
-                    p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.6, theme::fg_4()));
-                }
-            }
-            Rect::from_center_size(dot_c, egui::Vec2::splat(2.0 * (dot_r + 1.8)))
-        });
+                Rect::from_center_size(dot_c, egui::Vec2::splat(2.0 * (dot_r + 1.8)))
+            });
+        }
 
         // Friend name beneath avatar.
         let name_alpha = (0.42 + 0.58 * brightness).clamp(0.0, 1.0);
@@ -860,8 +863,8 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
             if state.picking {
                 state.picked = Some(friend.id.clone());
             } else {
-                state.open_profile(&ctx, &friend.id, cell);
-                state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
+                // (Not in the list yet: their window says what is known of them, not nothing.)
+                state.open_person(&ctx, cx, &friend.id, &friend.name, cell);
             }
         }
     }

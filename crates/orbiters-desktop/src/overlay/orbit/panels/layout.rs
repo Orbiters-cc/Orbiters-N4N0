@@ -1611,6 +1611,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             SpacePage::Strengths => tracking_items(facts),
             SpacePage::Buttons => space_buttons::items(facts),
             SpacePage::Ways => ways_sheet::items(facts),
+            SpacePage::Shows => where_sheet::items(facts),
         },
         Sheet::Mics => mic_items(facts),
         Sheet::Booster => booster_items(facts),

@@ -430,6 +430,19 @@ impl Panels {
         asked
     }
 
+    /// VR settings' page where one chooses which of VRChat's menus N4N0 is round is up.
+    pub(super) fn chooses_menus(&self) -> bool {
+        self.facts.sheet == Some(Sheet::Tracking) && self.space_page == panels::SpacePage::Shows
+    }
+
+    /// That page, as it is if it is up already.
+    pub(super) fn open_menus_choice(&mut self, snap: &Snapshot) {
+        if !self.chooses_menus() {
+            self.open_page(Target::Tracking, snap);
+            self.space_page = panels::SpacePage::Shows;
+        }
+    }
+
     pub(super) fn open_page(&mut self, target: Target, snap: &Snapshot) {
         let title = page_title(target);
         // Where the person was has a sheet of its own here, on the menu's own list and invites. Smoothing has too: its

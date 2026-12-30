@@ -1,8 +1,15 @@
 # The Orbiters menu around VRChat's own menus
 
-Code: `crates/orbiters-desktop/src/overlay/orbit/`. Settings, Performance, "Orbiters menu in VRChat".
+Code: `crates/orbiters-desktop/src/overlay/orbit/`. Settings, Overlay & VR, "Where N4N0 shows".
 
 **What it does.** When VRChat's Action Menu wheel or Quick Menu opens, Orbiters' parts appear around it, and go when it goes. It is the default; floating and the avatar's screen remain selectable, and the wheel and Quick Menu turn on and off separately.
+
+**Where it shows** (batch 1304). Three switches, any combination, live: around the wheel (`orbit.wheel`, in a headset by hand: `wheel_left`, `wheel_right`), around the Quick Menu (`orbit.quick_menu`), on a wrist (`floating.watch`, a headset's alone). The window's Settings and the page "Where N4N0 shows" of the VR settings in the headset change the same fields; names, drawings and what is said of them are in `where_shown.rs`.
+
+- A menu switched off has nothing of ours drawn round it. With the wheel and the Quick Menu both off VRChat's menus are not followed either: in a headset no menu button, log line nor eye picture is read for them (`OrbitVr::update`, `follows`), on the screen no key nor window picture (`panels_wanted::follows_menus`), unless live translation or a camera nobody tells of needs to know that a menu is up.
+- Our own wheel and Quick Menu before an instance follow the same switches (`vr::switched_off`). With our Quick Menu off, its row (mirror, calibrating, VR settings) is under the menu the watch opens.
+- VRChat's camera has its own switch (`camera_tiles`): with both menus off its tools still come, from VRChat's word (OSC) that it is open.
+- The menu asked for by itself (the watch, a bound button, the wake word) needs none of them. The page where they are chosen, opened round a menu that is switched off on it, goes on as that menu.
 
 - **Around the wheel:** a ring of six equal cells on VRChat's own 60 degree slices, 1.72 times the wheel's radius, their names bent along the outer edge letter by letter (`panels::curved`): Worlds in 3D, YouTube, Now playing, All tools, Instances, 3D pictures. Pointing at 3D pictures blooms a second ring (of people, of this world, Record); Now playing blooms previous and next.
 - **Around the Quick Menu:** one wing docked to My Profile's outer edge, with the same tiles, Ask N4N0 and what plays. With no room beside it, the same tiles lie in a strip under VRChat's tab row, as no part covers VRChat's panels at rest.

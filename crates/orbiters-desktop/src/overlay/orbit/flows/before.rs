@@ -2,7 +2,7 @@
 //! presses, and that nothing of them is left once VRChat's own are there.
 use super::*;
 use crate::overlay::orbit::before::{Page, Pick, Shown, Worn};
-use crate::overlay::orbit::vr::{own_menu, own_places, quick_menu_places, wheel_place, Open};
+use crate::overlay::orbit::vr::{own_menu, own_places, quick_menu_places, switched_off, wheel_place, Open};
 use orbiters_core::settings::OrbitSettings;
 
 const TRACKERS: Worn = Worn { avatar: true, mirror: false, trackers: true, calibrating: false };
@@ -15,7 +15,7 @@ fn own_turn(p: &mut Person, open: Open, worn: Worn, page: Page) {
         Open::Wheel(_) => Zone::around(Around::Wheel).iter().map(|z| wheel_place(*z)).collect(),
         Open::Closed => Vec::new(),
     };
-    own_places(open, &snap.settings.orbit, &mut places);
+    own_places(open, &mut places);
     let first = p.panels.open_menu() != menu;
     p.panels.set_before(Some(Shown { worn, page, lit: None, row: matches!(open, Open::QuickMenu(_)), ways: snap.steamvr.space.calibrates() }));
     p.panels.way_back(menu, &mut places);
@@ -342,14 +342,19 @@ fn nothing_of_them_is_left_once_vrchat_has_its_own() {
     }
 }
 
-/// Where the person has nothing of ours round VRChat's menus, our own menus are there all the same, and only they.
+/// Batch 1304: our own menus are at the two places N4N0 goes round VRChat's, so the same switches say which there are, the wheel's by its hand. What is
+/// on is as whole as ever.
 #[test]
-fn whoever_wants_nothing_round_vrchats_still_has_menus() {
-    let off = OrbitSettings { wheel: false, quick_menu: false, ..OrbitSettings::default() };
-    let mut wheel: Vec<Placed> = Zone::around(Around::Wheel).iter().map(|z| wheel_place(*z)).collect();
-    own_places(Open::Wheel(0), &off, &mut wheel);
-    assert_eq!(wheel.iter().map(|p| p.zone).collect::<Vec<_>>(), [Zone::WheelMenu]);
+fn our_own_menus_are_those_the_person_has_n4n0_round() {
+    for (on, settings) in crate::where_shown::eight() {
+        for hand in 0..2 {
+            assert_eq!([Open::Wheel(hand), Open::QuickMenu(hand), Open::Closed].map(|open| switched_off(open, &settings.orbit)), [!on[0], !on[1], false], "{on:?}, hand {hand}");
+        }
+    }
+    let left = OrbitSettings { wheel_right: false, ..OrbitSettings::default() };
+    assert!(!switched_off(Open::Wheel(0), &left) && switched_off(Open::Wheel(1), &left));
     let mut quick = quick_menu_places(0);
-    own_places(Open::QuickMenu(0), &off, &mut quick);
-    assert_eq!(quick.iter().map(|p| p.zone).collect::<Vec<_>>(), [Zone::QmBefore]);
+    own_places(Open::QuickMenu(0), &mut quick);
+    assert_eq!(quick.last().map(|p| p.zone), Some(Zone::QmBefore));
+    assert_eq!(quick.len(), quick_menu_places(0).len() + 1);
 }

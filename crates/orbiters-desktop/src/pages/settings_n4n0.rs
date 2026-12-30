@@ -167,9 +167,12 @@ pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bo
             use orbiters_core::settings::MenuDisplay;
             // Two different things, each whole without the other (moved from Settings' Performance card).
             let ways = [SegOption::new(MenuDisplay::AvatarScreen, tr("Avatar's screen")), SegOption::new(MenuDisplay::Floating, tr("Floating"))];
-            let said = match draft.orbit.display {
-                MenuDisplay::AvatarScreen => tr("N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not."),
-                MenuDisplay::Floating => tr("N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, floats before you, even with an avatar that has N4N0's screen."),
+            // (The watch has its own switch: spoken of only while it is on.)
+            let said = match (draft.orbit.display, draft.floating.watch) {
+                (MenuDisplay::AvatarScreen, true) => tr("N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not."),
+                (MenuDisplay::Floating, true) => tr("N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, floats before you, even with an avatar that has N4N0's screen."),
+                (MenuDisplay::AvatarScreen, false) => tr("N4N0's own menu shows on your avatar's N4N0 screen when it has one, and floats before you when it does not."),
+                (MenuDisplay::Floating, false) => tr("N4N0's own menu floats before you, even with an avatar that has N4N0's screen."),
             };
             widgets::field(ui, tr(ROW_WHERE), Some(said), 300.0, |ui| {
                 apply |= widgets::segmented(ui, "orbit-display", &mut draft.orbit.display, &ways, true);
@@ -179,7 +182,11 @@ pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bo
         widgets::field(
             ui,
             tr("Controller button"),
-            Some(tr("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.")),
+            Some(if draft.floating.watch {
+                tr("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.")
+            } else {
+                tr("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu.")
+            }),
             48.0,
             |ui| {
                 apply |= widgets::toggle(ui, "n4n0-menu-button", &mut draft.n4n0.menu.button);
@@ -196,7 +203,7 @@ pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bo
         widgets::field(ui, tr("Touch N4N0"), Some(tr("A hand on N4N0 opens the menu; touching it again closes it.")), 48.0, |ui| {
             apply |= widgets::toggle(ui, "n4n0-menu-touch", &mut draft.n4n0.menu.touch);
         });
-        widgets::field(ui, tr("Try it"), Some(tr("Opens the menu (or closes it) as the watch and N4N0 do.")), 140.0, |ui| {
+        widgets::field(ui, tr("Try it"), Some(tr("Opens the menu, or closes it.")), 140.0, |ui| {
             if Button::new(tr("Open the menu")).icon(icons::STACK).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
                 cx.ctl.n4n0(N4n0Command::ToggleScreen);
             }

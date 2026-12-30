@@ -107,6 +107,7 @@ mod b1246_downloads;
 mod b1217_player_light;
 mod b1227_truth;
 mod b1233_vr_settings;
+mod b1304_where;
 mod b1235_play_space;
 mod b1235_quality;
 mod b1229_measure;
@@ -518,6 +519,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1235-space-sheet") {
         return b1235_play_space::sheets(&out);
+    }
+    if only.as_deref() == Some("b1304-where-sheet") {
+        return b1304_where::sheets(&out);
     }
     if only.as_deref() == Some("b1233-vr-sheet") {
         return b1233_vr_settings::sheets(&out);
@@ -3701,6 +3705,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1233: VR settings, its tile and its page in every state.
     b1233_vr_settings::append(&mut scenarios);
     b1235_play_space::append(&mut scenarios);
+    // Batch 1304: where N4N0 shows, in Settings.
+    b1304_where::append(&mut scenarios);
     b1235_quality::append(&mut scenarios);
     // Second Mac pass of 2026-12-21: Home's Close of the session Home started, in its states.
     mac_b1221_ui2::append(&mut scenarios);

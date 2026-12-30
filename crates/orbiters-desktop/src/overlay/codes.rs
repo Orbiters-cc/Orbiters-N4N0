@@ -27,10 +27,10 @@ mod look;
 pub mod marks;
 use marks::{Layout, Marks};
 
-/// Whether codes are looked for: chosen, with the panels their pages open in, on a system whose headset picture can be read, while VRChat runs and
-/// the headset is not known to be off the face.
+/// Whether codes are looked for: chosen, on a system whose headset picture can be read, while VRChat runs and the headset is not known to be off the
+/// face. A page opens on a stand of its own, with nothing of ours round VRChat's menus as well (batch 1304).
 pub fn wanted(orbit: &orbiters_core::settings::OrbitSettings, vrchat: bool, worn: Option<bool>) -> bool {
-    orbit.codes_in_view && orbit.any() && orbiters_core::here::HERE.eye_picture && vrchat && worn != Some(false)
+    orbit.codes_in_view && orbiters_core::here::HERE.eye_picture && vrchat && worn != Some(false)
 }
 
 /// Below the menus (orbit's 15, N4N0's 10), with live translation's.

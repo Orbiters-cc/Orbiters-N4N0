@@ -79,7 +79,7 @@ pub(super) fn sheets(out: &Path) -> anyhow::Result<()> {
             sheet_title: crate::vr_space::TITLE.into(),
             tracking: Some((true, [0, 35, 78], String::new())),
             beside_wing: true,
-            space: SpaceFacts { page, settings: settings.clone(), status: status.clone() },
+            space: SpaceFacts { page, settings: settings.clone(), status: status.clone(), ..Default::default() },
             ..Default::default()
         };
         for (name, settings, status) in buttons() {

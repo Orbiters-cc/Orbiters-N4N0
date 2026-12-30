@@ -1,0 +1,4 @@
+# Batch 1304: where N4N0 shows over VRChat (its wheel, its Quick Menu, a wrist): the settings' first card, the page of the VR settings, and what is
+# said of the three elsewhere.
+crates/orbiters-desktop/src/where_shown.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/where_sheet.rs

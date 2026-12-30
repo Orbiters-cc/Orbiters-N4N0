@@ -123,6 +123,7 @@ mod start_shots;
 mod startup;
 mod steamvr_start;
 mod vr_space;
+mod where_shown;
 mod worn_face;
 mod vr_start;
 mod vr_tool_uninstall;

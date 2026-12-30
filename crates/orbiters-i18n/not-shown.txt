@@ -279,3 +279,5 @@ crates/orbiters-character
 crates/orbiters-desktop/src/bench/character.rs
 # Batch 1282: the fireworks engine, GPU labels and what is wrong with a variant (the log, and the sandbox they are made in).
 crates/orbiters-fireworks
+# A page and a window made up for the tests of what opens from what.
+crates/orbiters-ui/src/shared_tests.rs

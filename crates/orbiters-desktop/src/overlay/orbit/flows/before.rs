@@ -127,17 +127,21 @@ fn our_quick_menu_opens_on_home_with_the_vr_settings_one_press_away() {
     let mut p = on_home();
     assert!(p.panels.launcher.is_some(), "the page is Home");
     let page = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 576.0));
-    for label in ["VR settings", "All tools"] {
+    // (On a computer without SteamVR's driver Home has no VR settings.)
+    let vr_settings = orbiters_core::here::HERE.driver;
+    for label in ["VR settings", "All tools"].into_iter().filter(|label| vr_settings || *label != "VR settings") {
         let at = p.panels.launcher.as_ref().and_then(|home| home.control(label)).unwrap_or_else(|| panic!("{label} is on it"));
         assert!(page.contains_rect(at), "{label} is seen at once: {at:?}");
     }
-    press_home(&mut p, "VR settings");
-    assert_eq!(p.panels.facts.sheet, Some(Sheet::Tracking), "straight on the VR settings");
-    // Closed and opened again, the menu starts on Home.
-    let snap = p.snap.clone();
-    p.panels.set_open(None, Vec::new(), &snap);
-    home_turns(&mut p, 40);
-    assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher));
+    if vr_settings {
+        press_home(&mut p, "VR settings");
+        assert_eq!(p.panels.facts.sheet, Some(Sheet::Tracking), "straight on the VR settings");
+        // Closed and opened again, the menu starts on Home.
+        let snap = p.snap.clone();
+        p.panels.set_open(None, Vec::new(), &snap);
+        home_turns(&mut p, 40);
+        assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher));
+    }
     press_home(&mut p, "All tools");
     assert_eq!(p.panels.facts.sheet, Some(Sheet::All));
 }
@@ -246,8 +250,8 @@ fn calibrate_trackers_opens_the_choice_and_a_way_chosen_there_begins() {
 #[test]
 fn home_scrolls_with_the_stick_and_goes_with_the_menus() {
     let mut p = on_home();
-    let place = |p: &Person| p.panels.launcher.as_ref().unwrap().control("VR settings").map(|r| r.top());
-    let before = place(&p).expect("VR settings");
+    let place = |p: &Person| p.panels.launcher.as_ref().unwrap().control("All tools").map(|r| r.top());
+    let before = place(&p).expect("All tools");
     let snap = p.snap.clone();
     p.panels.stick(-1.0, 0.1, &snap);
     home_turns(&mut p, 20);

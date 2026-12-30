@@ -1219,7 +1219,7 @@ impl Service {
         let pace = match role {
             Role::Window => Some(WINDOW_PACE),
             // (What is new to it is rare, and it hears that at once; it sleeps through the rest.)
-            Role::Buddy | Role::Overlay | Role::Orbit => None,
+            Role::Buddy | Role::Overlay | Role::Orbit | Role::Headset => None,
         };
         #[cfg(test)]
         let writes = Arc::new(AtomicU64::new(0));

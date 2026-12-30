@@ -2642,7 +2642,8 @@ fn the_headset_without_a_game_is_there_only_by_the_person_s_switch() {
 
     // All of it: one, with the words and a panel nobody else reads; a headset comes and goes.
     c.launcher_look_vr();
-    comes(&|| lobby() == Some(Lobby::Waiting));
+    // (It is waited for from its start on, a moment before the engine says what it was asked.)
+    comes(&|| lobby() == Some(Lobby::Waiting) && made() == 1);
     let file = root.join("headset/panel");
     let line = std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with("vr lobby")).unwrap().to_owned();
     assert_eq!(line, format!("vr lobby --panel {} --link wifi --words {} --quality balanced", file.display(), root.join("headset-words.json").display()));

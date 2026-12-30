@@ -2574,8 +2574,9 @@ mod tests {
 
     #[test]
     fn the_avatar_in_steamvr_is_on_for_everyone_who_never_turned_it_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.json");
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-avatar-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
         let read = |saved: &str| {
             crate::write_atomic(&file, saved.as_bytes()).unwrap();
             Settings::load_from(&file)
@@ -2592,10 +2593,11 @@ mod tests {
         off.save_to(&file).unwrap();
         assert!(!Settings::load_from(&file).avatar_in_vr);
         // Worn once, and off in a file from before: they turned it off themselves. On, it stays on.
-        crate::write_atomic(&dir.path().join("vr-calibrations.json"), b"[]").unwrap();
+        crate::write_atomic(&dir.join("vr-calibrations.json"), b"[]").unwrap();
         assert!(!read(r#"{ "avatar_in_vr": false }"#).avatar_in_vr);
         assert!(!Settings::load_from(&file).avatar_in_vr, "for good");
         assert!(read(r#"{ "avatar_in_vr": true }"#).avatar_in_vr);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

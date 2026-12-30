@@ -83,7 +83,7 @@ mod tests {
                 raw_input(&self.ctx, &mut raw);
             }
             let page = &mut self.page;
-            let out = self.ctx.run_ui(raw, |ui| {
+            let mut out = self.ctx.run_ui(raw, |ui| {
                 let at = |c: Pos2| Rect::from_center_size(c, vec2(80.0, 40.0));
                 let row = ui.interact(at(ROW), Id::unique("row"), Sense::click());
                 page.rows += u32::from(widgets::pressed(&row));
@@ -100,6 +100,7 @@ mod tests {
                 let field = ui.put(at(FIELD), egui::TextEdit::singleline(&mut page.text));
                 page.typing = field.has_focus();
             });
+            out.textures_delta.clear();
             out.viewport_output.values().any(|v| v.repaint_delay.is_zero())
         }
 

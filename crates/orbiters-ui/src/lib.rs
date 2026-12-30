@@ -42,6 +42,7 @@ pub mod popup;
 pub mod record;
 pub mod retro;
 pub mod scrollbars;
+pub mod shared;
 pub mod software;
 pub mod steps;
 pub mod surroundings;

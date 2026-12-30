@@ -4,7 +4,7 @@
 use crate::anim::{self, Spring};
 use crate::paint;
 use crate::theme::{self, weight, Txt};
-use crate::{fonts, icons, retro};
+use crate::{fonts, icons, retro, shared};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Id, IdSalt, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -998,41 +998,30 @@ impl<'a> Button<'a> {
             painter.multiply_opacity(0.4);
         }
         let r = bg.height() * 0.5;
-        let fg = match self.variant {
+        // A window may open from it: its shape, icon and label become the window's own ([`shared`]).
+        let mut taking = shared::source(&painter, resp.id, None, rect);
+        let fg = if retro::on() {
             // (What is a danger or a warning is given its form where the pass ends; its words are words.)
-            _ if retro::on() => retro::button(&painter, bg, self.variant, hover, press),
-            Variant::Primary => {
-                painter.rect_filled(bg, theme::radius(r), theme::mix(theme::accent(), theme::accent_hover(), hover));
-                crate::cells::shade(&painter, bg, self.variant);
-                theme::on_accent()
-            }
-            Variant::Secondary => {
-                painter.rect_filled(bg, theme::radius(r), theme::mix(theme::control(), theme::ink_600(), hover));
-                theme::fg()
-            }
-            Variant::Ghost => {
-                if hover > 0.001 {
-                    painter.rect_filled(bg, theme::radius(r), theme::white(0.06 * hover));
+            retro::button(&painter, bg, self.variant, hover, press)
+        } else {
+            let (fill, fg) = match self.variant {
+                Variant::Primary => (theme::mix(theme::accent(), theme::accent_hover(), hover), theme::on_accent()),
+                Variant::Secondary => (theme::mix(theme::control(), theme::ink_600(), hover), theme::fg()),
+                Variant::Ghost => (if hover > 0.001 { theme::white(0.06 * hover) } else { Color32::TRANSPARENT }, theme::mix(theme::fg_2(), theme::fg(), hover)),
+                Variant::Danger => (theme::alpha(theme::DANGER, 0.15 + 0.07 * hover), theme::DANGER),
+                Variant::Stop => (theme::mix(theme::DANGER, theme::fg(), 0.12 * hover), theme::ink_900()),
+                Variant::Glass => (theme::mix(theme::surface_strong(), theme::ink_700(), hover), theme::fg()),
+                Variant::Warn => (theme::alpha(theme::WARN, 0.16 + 0.08 * hover), theme::WARN),
+            };
+            taking.ground(&painter, shared::Ground { rect: bg, radius: r, fill, round: true }, |p| {
+                if fill != Color32::TRANSPARENT {
+                    p.rect_filled(bg, theme::radius(r), fill);
                 }
-                theme::mix(theme::fg_2(), theme::fg(), hover)
-            }
-            Variant::Danger => {
-                painter.rect_filled(bg, theme::radius(r), theme::alpha(theme::DANGER, 0.15 + 0.07 * hover));
-                theme::DANGER
-            }
-            Variant::Stop => {
-                painter.rect_filled(bg, theme::radius(r), theme::mix(theme::DANGER, theme::fg(), 0.12 * hover));
+            });
+            if matches!(self.variant, Variant::Primary | Variant::Stop) {
                 crate::cells::shade(&painter, bg, self.variant);
-                theme::ink_900()
             }
-            Variant::Glass => {
-                painter.rect_filled(bg, theme::radius(r), theme::mix(theme::surface_strong(), theme::ink_700(), hover));
-                theme::fg()
-            }
-            Variant::Warn => {
-                painter.rect_filled(bg, theme::radius(r), theme::alpha(theme::WARN, 0.16 + 0.08 * hover));
-                theme::WARN
-            }
+            fg
         };
         let label_galley = if self.label.is_empty() {
             None
@@ -1048,14 +1037,22 @@ impl<'a> Button<'a> {
         let aside = (right - left) * 0.5 * (1.0 - spare / (2.0 * right).max(1.0)).max(0.0);
         let mut x = bg.center().x - (text_w + icon_w) * 0.5 - aside;
         if let Some(glyph) = self.icon {
-            icon(&painter, pos2(x + icon_size * 0.5, bg.center().y), glyph, icon_size, fg);
+            let at = Rect::from_center_size(pos2(x + icon_size * 0.5, bg.center().y), Vec2::splat(icon_size));
+            taking.part(shared::ICON, &painter, |p| {
+                icon(p, at.center(), glyph, icon_size, fg);
+                at
+            });
             x += icon_w;
         }
         if let Some(galley) = label_galley {
             let low = capitals_low(&painter, &Txt::new(self.words(), size).weight(weight::MEDIUM));
             let rect = Align2::LEFT_CENTER.anchor_size(pos2(x, bg.center().y - low), galley.size());
-            painter.galley(rect.min, galley, fg);
+            taking.part(shared::TITLE, &painter, |p| {
+                p.galley(rect.min, galley, fg);
+                rect
+            });
         }
+        taking.done(&painter);
     }
 }
 
@@ -1173,15 +1170,17 @@ impl<'a> IconButton<'a> {
         let press = anim::toggle(ctx, resp.id.with("press"), resp.is_pointer_button_down_on() && self.blocked.is_none(), Spring::SNAPPY);
         let r = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.12 * press) * crate::morph::bounce(ctx, rect));
         let p = ui.painter();
+        // (A window that opens from it takes its icon with it: [`shared`].)
+        let mut taking = shared::source(p, resp.id, None, rect);
         match self.backdrop {
             // (The dark under one over a picture lets it through: a bright picture in Retro's one colour is as light as the icon.)
             Some(c) if retro::on() && c.a() > 80 && c.r().max(c.g()).max(c.b()) < 40 => {
                 retro::cut_box(p, r, retro::round_cut(r.width() * 0.5), theme::ink_950(), egui::Stroke::new(1.0, retro::edge()));
             }
-            Some(c) => {
+            Some(c) => taking.ground(p, shared::Ground { rect: r, radius: r.width() * 0.5, fill: c, round: true }, |p| {
                 p.circle_filled(r.center(), r.width() * 0.5, c);
-            }
-            None => {}
+            }),
+            None => taking.ground(p, shared::Ground { rect: r, radius: r.width() * 0.5, fill: Color32::TRANSPARENT, round: true }, |_| {}),
         }
         let (bg, fg) = if self.blocked.is_some() {
             (Color32::TRANSPARENT, theme::fg_4())
@@ -1196,7 +1195,12 @@ impl<'a> IconButton<'a> {
                 p.circle_stroke(r.center(), r.width() * 0.5, Stroke::new(1.0, theme::alpha(theme::accent(), hover)));
             }
         }
-        icon(p, r.center(), self.glyph, self.icon_size, fg);
+        let at = Rect::from_center_size(r.center(), Vec2::splat(self.icon_size));
+        taking.part(shared::ICON, p, |p| {
+            icon(p, at.center(), self.glyph, self.icon_size, fg);
+            at
+        });
+        taking.done(p);
     }
 }
 

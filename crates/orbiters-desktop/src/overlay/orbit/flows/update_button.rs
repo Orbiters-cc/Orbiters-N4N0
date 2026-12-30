@@ -53,12 +53,14 @@ fn one_press_asks_and_only_the_second_updates() {
     p.press(Action::Update);
     assert_eq!(asked(&heard), []);
     later(&mut p, FAST_WALK_AGAIN);
-    // Anything else pressed lets it go.
-    p.press(Action::QuitAll);
-    p.press(Action::QuitCancel);
-    p.turn();
-    press(&mut p);
-    assert_eq!(asked(&heard), []);
+    // Anything else pressed lets it go (Quit everything is Windows' only).
+    if cfg!(windows) {
+        p.press(Action::QuitAll);
+        p.press(Action::QuitCancel);
+        p.turn();
+        press(&mut p);
+        assert_eq!(asked(&heard), []);
+    }
     press(&mut p);
     assert_eq!(asked(&heard), [UpdateAction::Restart { now: false }]);
     // Said at once, before the service answers; a press on it does nothing more.

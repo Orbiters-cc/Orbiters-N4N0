@@ -708,7 +708,7 @@ pub struct SteamVrStatus {
     pub avatar_worn: bool,
     /// Who tells what its face does now.
     #[serde(default)]
-    pub avatar_face: crate::overlay::worn::face::FaceFrom,
+    pub avatar_face: crate::worn_face::FaceFrom,
     /// The space calibration and the space drag, as the overlay last said.
     #[serde(default)]
     pub space: crate::vr_space::SpaceStatus,

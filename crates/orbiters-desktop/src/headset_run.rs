@@ -4,7 +4,7 @@
 //! one in `--out`; the first that is not reached in its time ends the run with an error and the overlay's own log.
 //!
 //! `--by-hand` leaves the other end to a real `vrhost`: it prints the memory's name and where Options is on Home, then takes the game's course from its input, a word a line
-//! (`starts`, `runs`, `over`), until that ends, and says when the overlay's process does.
+//! (`starts`, `loads`, `runs`, `over`), until that ends, and says when the overlay's process does.
 //!
 //! What the stand-in does not have: what the headset makes of the pictures, VRChat, and the minute the overlay waits for a `vrhost` that is gone (the stand-in says at once that it went
 //! long ago). The overlay's own sounds are heard.
@@ -228,13 +228,19 @@ fn course(ctl: &crate::controller::Shared, word: &str) {
                 s.launcher.game = Game::Starting(LaunchMode::Vr);
                 s.launcher.vr.run = Some(VrRun { state: Stage::Connected, fps: None, rate: None });
             }
+            // (VRChat runs and has the person in no world yet.)
+            "loads" => {
+                s.launcher.game = Game::Running(LaunchMode::Vr);
+                (s.launcher.vr.lobby, s.vrchat.running) = (None, true);
+            }
             "runs" => {
                 s.launcher.game = Game::Running(LaunchMode::Vr);
-                (s.launcher.vr.lobby, s.vrchat.running, s.vrchat.world.in_world) = (None, true, true);
+                (s.launcher.vr.lobby, s.vrchat.running, s.vrchat.world.in_world, s.vrchat.world.arrived) = (None, true, true, true);
             }
             _ => {
                 s.launcher.game = Game::NotRunning;
-                (s.launcher.vr.run, s.launcher.vr.lobby, s.vrchat.running, s.vrchat.world.in_world) = (None, Some(Lobby::Connected), false, false);
+                (s.launcher.vr.run, s.launcher.vr.lobby, s.vrchat.running) = (None, Some(Lobby::Connected), false);
+                (s.vrchat.world.in_world, s.vrchat.world.arrived) = (false, false);
             }
         }
     });
@@ -285,6 +291,15 @@ fn steps(run: &mut Run, ctl: &crate::controller::Shared, options: [f32; 2], out:
     run.until("a start in the headset takes Home away", SOON, |_, quads| shown(quads, true).next().is_none())?;
     run.host.headset(file::CONNECTED | file::WORN | file::GAME);
     run.game = Some(0);
+    course(ctl, "loads");
+    run.rest(Duration::from_secs(2));
+    // No world yet: VRChat has no menu, so the same button opens N4N0's own.
+    let none = shown(&run.frame(), false).count();
+    run.tap(0, file::SECONDARY);
+    run.until("VRChat loads: Y opened N4N0's own menu", SOON, |_, quads| shown(quads, false).count() > none)?;
+    run.rest(Duration::from_millis(1500));
+    run.tap(0, file::SECONDARY);
+    run.until("Y again: it is gone", SOON, |_, quads| shown(quads, false).count() <= none)?;
     course(ctl, "runs");
     run.rest(Duration::from_secs(2));
     let quads = run.until("the game has its controls, but for Home's button", SOON, |run, quads| {

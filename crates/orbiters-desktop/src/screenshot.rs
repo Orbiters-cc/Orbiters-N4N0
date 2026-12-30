@@ -107,6 +107,7 @@ mod b1246_downloads;
 mod b1217_player_light;
 mod b1227_truth;
 mod b1233_vr_settings;
+mod b1304_where;
 mod b1235_play_space;
 mod b1235_quality;
 mod b1229_measure;
@@ -133,6 +134,7 @@ mod b1219_tools;
 mod b1233_tools;
 pub(crate) mod b1233_groups_3d;
 pub(crate) mod b1260_graph;
+mod b1299_morph;
 mod b1233_rows;
 mod b1234_rows;
 mod b1219_social_player;
@@ -505,6 +507,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1264-menus") {
         return orbit::b1264_menus::shots(&out);
     }
+    if only.as_deref() == Some("b1295-menus") {
+        return orbit::b1295_menus::shots(&out);
+    }
     if only.as_deref() == Some("b1264-update") {
         return orbit::b1264_menus::update_shots(&out);
     }
@@ -517,6 +522,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1235-space-sheet") {
         return b1235_play_space::sheets(&out);
+    }
+    if only.as_deref() == Some("b1304-where-sheet") {
+        return b1304_where::sheets(&out);
     }
     if only.as_deref() == Some("b1233-vr-sheet") {
         return b1233_vr_settings::sheets(&out);
@@ -3700,6 +3708,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1233: VR settings, its tile and its page in every state.
     b1233_vr_settings::append(&mut scenarios);
     b1235_play_space::append(&mut scenarios);
+    // Batch 1304: where N4N0 shows, in Settings.
+    b1304_where::append(&mut scenarios);
     b1235_quality::append(&mut scenarios);
     // Second Mac pass of 2026-12-21: Home's Close of the session Home started, in its states.
     mac_b1221_ui2::append(&mut scenarios);
@@ -3813,6 +3823,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1264_worn::append(&mut scenarios);
     b1282_new_year::append(&mut scenarios);
     b1282_new_year::over_any(&mut scenarios);
+    b1299_morph::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4198,6 +4209,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         input.events.extend(b1233_groups_3d::act(sc.name, f, size));
         b1260_graph::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         input.events.extend(b1260_graph::act(sc.name, f, size));
+        b1299_morph::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        input.events.extend(b1299_morph::act(&ctx, sc.name, f));
         b1214_events::stage(&mut app, sc.name, f);
         b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
@@ -4246,7 +4259,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         // Batch 1260: a "Sign in" or the Explorer points pressed where they were drawn.
-        if let Some(p) = b1260_people::press(&ctx, sc.name, f).or_else(|| b1261_logo::press(&ctx, sc.name, f)) {
+        if let Some(p) = b1260_people::press(&ctx, sc.name, f).or_else(|| b1261_logo::press(&ctx, sc.name, f)).or_else(|| b1299_morph::press(&ctx, sc.name, f)) {
             input.events.push(Event::PointerMoved(p));
             input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
             release = Some(p);
@@ -5652,7 +5665,7 @@ impl crate::backend::Backend for Still {
     fn quit(&self) {}
 }
 
-/// `--only overlay`: N4N0's menu in the play space as the overlay paints it. (The dashboard tab, the window's Home since batch
+/// `--only overlay`: N4N0's menu pages as the overlay paints them. (The dashboard tab, the window's Home since batch
 /// 1130 P, is `--only dashboard`.)
 fn overlay_shots(out: &std::path::Path, settings: &Settings) -> anyhow::Result<()> {
     let sessions = controller::list_sessions(&settings.sessions_dir);
@@ -5666,7 +5679,7 @@ fn overlay_shots(out: &std::path::Path, settings: &Settings) -> anyhow::Result<(
     overlay_menu_shots(out, &talking)
 }
 
-/// N4N0's menu in the play space sharing 3D captures (screen version 12's pages), driven as the overlay drives it: the
+/// N4N0's menu pages sharing 3D captures (screen version 12's pages), driven as the overlay drives it: the
 /// service's snapshot followed (the sample captures, then the sample friends), presses as a player makes them, drawn in
 /// the overlay's look. The pictures are the sample thumbnails, never this computer's sessions.
 fn overlay_menu_shots(out: &std::path::Path, snap: &Snapshot) -> anyhow::Result<()> {

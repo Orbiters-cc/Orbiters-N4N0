@@ -9,7 +9,7 @@ use super::typing::paste;
 use super::{Panels, Pressed};
 use crate::backend::Ctl;
 use crate::overlay::tab::{Repaint, Tab};
-use crate::pages::home::ForTheMenus;
+use crate::home_ways::ForTheMenus;
 use crate::state::Snapshot;
 use egui::{pos2, vec2, ColorImage, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, TextureHandle, TextureId, TextureOptions, ViewportId, ViewportInfo};
 use orbiters_i18n::mark;
@@ -50,7 +50,8 @@ impl LauncherPage {
         orbiters_ui::install(&ctx);
         let repaint = Repaint::of(&ctx);
         Self {
-            tab: Tab::of(px, Self::zoom(px)),
+            // (A Mac's headset has Play first, and what opens outside it opens on the Mac.)
+            tab: if cfg!(target_os = "macos") { Tab::of(px, Self::zoom(px)).in_headset() } else { Tab::of(px, Self::zoom(px)) },
             ctx,
             repaint,
             painter: Software::new(px[0], px[1]),

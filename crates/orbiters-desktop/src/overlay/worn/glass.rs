@@ -1,12 +1,14 @@
-//! The mirror before the person: where it stands and how large it is, taken by a hand as the other panels are ([`Interaction`]), and what hangs of it
-//! in the room besides the avatar's picture ([`super::drawn`]'s): its handle beside it, and a quiet glass while no avatar stands in it.
+//! The mirror before the person: where it stands and how large it is, taken by a hand as the other panels are, and what hangs of it
+//! in the room besides the avatar's picture ([`super::drawn`]'s): its handle beside it, and the glass itself with its edge.
 //!
-//! It is the overlay's, not the avatar's: another avatar, or a round of VRChat, leaves it open, where it is and as large as it is. A grip at it or at
-//! its handle, or a trigger or grip with the laser on the handle, takes it; it stays upright and turns to the person. A fist made before it does
-//! not (they look at their fingers in it), nor does a laser that passes over it. The stick pushes it away and sizes it as it does the computer's
-//! screen, and so do two hands pulled apart.
+//! It is the overlay's, not the avatar's: another avatar, or a round of VRChat, leaves it open, where it is and as large as it is. A grip takes it
+//! anywhere on it, by a hand at it or by the laser from afar, and on its handle a trigger does as well. It goes and turns with the hand as if it were
+//! in it, upright once it is nearly so, and stays where it is let go. A fist made before it takes it too, and moves nothing until the hand goes
+//! somewhere (they look at their fingers in it). The stick pushes it away and sizes it as it does the computer's screen, and so do two hands pulled
+//! apart. Its glass and its edge are faint and always there: seen from the side a mirror shows something else, and without them the avatar was cut
+//! off in the air, or gone (2026-12-30).
 use super::{seen, view};
-use crate::overlay::floating::input::{HandIn, Interaction, Surface, Target, Targets, GRAB_REACH_M, HANDLE_REACH_M, PANEL};
+use crate::overlay::floating::input::{HandIn, HANDLE_REACH_M};
 use crate::overlay::floating::laser::{Laser, Lasers};
 use crate::overlay::floating::screen::{pushed, sized, FARTHEST_M, NEAREST_M};
 use crate::overlay::floating::space::{self, Quad};
@@ -29,22 +31,31 @@ const GONE: f32 = 4.0;
 const HANDLE: Vec2 = Vec2::new(0.022, 0.17);
 const HANDLE_FOUND: Vec2 = Vec2::new(0.085, 0.24);
 const BESIDE: f32 = 0.05;
-/// How soon it faces the person again as it is held.
-const FACES_IN_S: f32 = 0.3;
+/// A hand this near its glass has it, before it or behind.
+const REACH: f32 = 0.15;
+/// Opened again it is where they put it, if that is before their eyes: this far aside at most, radians.
+const IN_VIEW: f32 = 0.8;
+/// A hand that has taken it goes this far, or turns this much (radians), before it comes along; what it did until then is made up for in this time.
+const RESTS: f32 = 0.03;
+const RESTS_TURNED: f32 = 0.12;
+const COMES_IN_S: f32 = 0.2;
+/// Leaning or tilted by less than this it stands straight, by more than that not at all; radians.
+const STRAIGHT: f32 = 0.10;
+const LEANS: f32 = 0.24;
 const FADE_S: f32 = 0.35;
 /// The quiet glass under the avatar's picture; the handle over it.
 const GLASS_ORDER: u32 = 0;
 const HANDLE_ORDER: u32 = 3;
 const HANDLE_PX: [u32; 2] = [44, 340];
-const GLASS_PX: [u32; 2] = [280, 340];
+const GLASS_PX: [u32; 2] = [420, 510];
+/// The glass is this far behind the avatar's picture in it, metres: of two in one plane SteamVR shows now this and now that before the other.
+const BEHIND: f32 = 0.006;
 
 /// What it may do this turn.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct May {
     /// It is there to be seen: the avatar is worn here, or about to be.
     pub shown: bool,
-    /// The avatar stands in it.
-    pub stands: bool,
     /// A laser takes it from afar: nothing of ours is between.
     pub from_afar: bool,
     /// A trigger is a trigger's: not while both of them end the calibrating.
@@ -57,10 +68,15 @@ pub struct Glass {
     /// Its middle (Unity's space, +Z into it) and size.
     at: Option<(Pose, Vec2)>,
     size: Option<Vec2>,
+    /// They put it there by hand; and it has just been opened again.
+    put: bool,
+    again: bool,
     /// It was to be seen last turn.
     was: bool,
-    input: Interaction,
+    hold: Option<Hold>,
     grabs: [bool; 2],
+    /// Each hand's trigger and grip were open while it was on it: only what closes there takes it.
+    open_on: [[bool; 2]; 2],
     /// How far apart the hands were as the second one closed, and its size then.
     apart: Option<(f32, Vec2)>,
     parts: Option<Parts>,
@@ -68,6 +84,19 @@ pub struct Glass {
     refused: bool,
     glass: f32,
     handle: f32,
+}
+
+/// A hand has it.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    by: usize,
+    /// By the trigger, not the grip.
+    trigger: bool,
+    /// The hand's laser as it closed, and the mirror from there.
+    from: Pose,
+    glass: Pose,
+    /// The hand has gone somewhere since: how much of the way the mirror has come along, 0 to 1.
+    comes: Option<f32>,
 }
 
 struct Parts {
@@ -78,13 +107,16 @@ struct Parts {
     at: Option<(Matrix34, Vec2)>,
     alphas: [f32; 2],
     lit: Option<bool>,
+    framed: Option<bool>,
 }
 
 /// What a turn has of the hands.
 #[derive(Default)]
 struct Now {
     held: Option<usize>,
+    /// A hand could take it by its handle, or anywhere.
     lit: bool,
+    near: bool,
     lasers: [Option<space::Hit>; 2],
 }
 
@@ -97,17 +129,31 @@ fn beside(face: &Quad, size: Vec2) -> Quad {
     Quad { transform: space::offset(&face.transform, [face.width / 2.0 + BESIDE, 0.0, 0.01]), width: size.x, height: size.y }
 }
 
-/// Straight up, and turned to where the person is.
-fn upright(at: Vec3, eyes: Vec3, was: Quat) -> Quat {
-    let to = at - eyes;
-    if to.x.hypot(to.z) < 0.05 { was } else { Quat::from_rotation_y(to.x.atan2(to.z)) }
+/// Turned as it is held, but straight where it nearly is: nobody holds a hand level.
+fn levelled(turn: Quat) -> Quat {
+    let into = turn * Vec3::Z;
+    // Lying flat it has no upright.
+    if into.y.abs() > 0.94 {
+        return turn;
+    }
+    let yaw = into.x.atan2(into.z);
+    let leans = into.y.clamp(-1.0, 1.0).asin();
+    let plain = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-leans);
+    let rolls = (plain.inverse() * turn).to_scaled_axis().z;
+    // (And the less it stands the less there is to straighten.)
+    let flat = (into.y.abs() - 0.7) / 0.24;
+    let keep = |a: f32| {
+        let t = ((a.abs() - STRAIGHT) / (LEANS - STRAIGHT)).max(flat).clamp(0.0, 1.0);
+        a * view::eased(t)
+    };
+    (Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-keep(leans)) * Quat::from_rotation_z(keep(rolls))).normalize()
 }
 
 impl Glass {
     pub fn open(&mut self, open: bool) {
         if open && !self.open {
-            // Where they look as they open it, as large as they had it.
-            (self.at, self.refused) = (None, false);
+            // Where they look as they open it, as large as they had it; or where they had put it, if they see it there.
+            (self.again, self.refused) = (true, false);
         }
         self.open = open;
     }
@@ -117,12 +163,16 @@ impl Glass {
     }
 
     pub fn held(&self) -> bool {
-        self.input.holding().is_some()
+        self.hold.is_some()
     }
 
     /// For the avatar's picture in it.
     pub fn at(&self) -> Option<(Pose, Vec2)> {
         self.at.filter(|_| self.open)
+    }
+
+    pub(in crate::overlay) fn face(&self) -> Option<Quad> {
+        self.at().filter(|_| self.was).map(quad)
     }
 
     /// Nothing of it is left, nor to be done.
@@ -139,7 +189,7 @@ impl Glass {
             None => Now::default(),
         };
         let toward = |a: f32, to: f32| if a < to { (a + dt / FADE_S).min(to) } else { (a - dt / FADE_S).max(to) };
-        self.glass = toward(self.glass, if !shown || self.at.is_none() { 0.0 } else if !may.stands { 1.0 } else if now.held.is_some() { 0.45 } else { 0.0 });
+        self.glass = toward(self.glass, if shown && self.at.is_some() { 1.0 } else { 0.0 });
         self.handle = toward(self.handle, if !shown || self.at.is_none() { 0.0 } else if now.lit { 1.0 } else { 0.6 });
         let Some((at, head)) = self.at.zip(head) else { return };
         if !shown && self.glass == 0.0 && self.handle == 0.0 {
@@ -147,14 +197,14 @@ impl Glass {
             return;
         }
         if self.parts.is_none() && !self.refused {
-            self.parts = Parts::new(overlay, presenter).map_err(|e| log_warn!("the mirror's handle: {e}", e = e)).ok(); // i18n: not shown (the log)
+            self.parts = Parts::new(overlay).map_err(|e| log_warn!("the mirror's handle: {e}", e = e)).ok(); // i18n: not shown (the log)
             self.refused = self.parts.is_none();
         }
         let Some(parts) = &mut self.parts else { return };
-        parts.show(overlay, presenter, at, [self.glass, self.handle], now.lit);
-        let handle = beside(&quad(at), HANDLE_FOUND);
+        parts.show(overlay, presenter, at, [self.glass, self.handle], now.lit, now.held.is_some() || now.near);
+        let face = quad(at);
         for hand in 0..2 {
-            let laser = now.lasers[hand].zip(hands[hand]).zip(devices[hand]).map(|((hit, h), device)| Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(&head), end: hit.point, surface: handle.transform, pressed: h.trigger });
+            let laser = now.lasers[hand].zip(hands[hand]).zip(devices[hand]).map(|((hit, h), device)| Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(&head), end: hit.point, surface: face.transform, pressed: h.trigger || h.grab });
             parts.lasers.update(overlay, presenter, hand, laser);
         }
     }
@@ -167,54 +217,88 @@ impl Glass {
         let closed: [bool; 2] = std::array::from_fn(|i| grabs[i] && !self.grabs[i]);
         self.grabs = grabs;
         if !may.shown {
-            self.input.reset();
-            self.apart = None;
+            self.hold = None;
+            (self.apart, self.open_on) = (None, [[false; 2]; 2]);
             return Now::default();
         }
         // (The play space was moved in the game, or they walked away from it.)
-        if !was && self.at.is_some_and(|(p, _)| (p.at - eyes.at).length() > GONE) {
+        let out_of_sight = |p: Vec3| (p - eyes.at).normalize_or_zero().dot(eyes.turn * Vec3::Z) < IN_VIEW.cos();
+        let again = std::mem::take(&mut self.again);
+        if self.at.is_some_and(|(p, _)| (!was && (p.at - eyes.at).length() > GONE) || (again && (!self.put || out_of_sight(p.at)))) {
             self.at = None;
         }
         let (at, size) = *self.at.get_or_insert_with(|| {
             let size = self.size.unwrap_or(SIZE);
+            self.put = false;
             (view::before(eyes, size.y, AHEAD), size)
         });
         let face = quad((at, size));
         let handle = beside(&face, HANDLE_FOUND);
         let middle = space::position(&handle.transform);
-        let held = self.input.holding();
-        let aims = |h: &HandIn| {
+        let was_held = self.hold.map(|h| h.by);
+        let ray = |h: &HandIn| {
             let (o, d) = space::ray(&h.tip);
-            may.from_afar && handle.hit(o, d, 0.0).is_some()
+            [handle.hit(o, d, 0.0), face.hit(o, d, 0.0)]
         };
-        let near = |h: &HandIn| {
-            let p = space::position(&h.grip);
-            face.nearest(p).1 < GRAB_REACH_M || space::length(space::sub(p, middle)) < HANDLE_REACH_M
-        };
-        // A hand that is not on it counts as one that holds something already: what it does then is no new pull here.
-        let to_it = std::array::from_fn(|i| {
-            hands[i].map(|h| match held {
-                Some(by) if by == i => h,
-                None if aims(&h) => HandIn { trigger: h.trigger || !may.triggers, ..h },
-                None if near(&h) => HandIn { trigger: true, ..h },
-                _ => HandIn { trigger: true, grab: true, ..h },
-            })
+        let at_handle = |h: &HandIn| space::length(space::sub(space::position(&h.grip), middle)) < HANDLE_REACH_M;
+        // Who could take it: by the handle, or anywhere on it.
+        let could: [[bool; 2]; 2] = std::array::from_fn(|i| {
+            let Some(h) = &hands[i] else { return [false; 2] };
+            let [on_handle, on_face] = ray(h).map(|hit| may.from_afar && hit.is_some());
+            [on_handle || at_handle(h), on_handle || on_face || at_handle(h) || face.nearest(space::position(&h.grip)).1 < REACH]
         });
-        let mut targets = Targets { bar: Some(handle), handle: Some(([0.0, 0.0, 1.0, 1.0], middle)), ..Targets::default() };
-        targets.surfaces[PANEL] = Some(Surface { quad: face, carries: PANEL });
-        if let Some(by) = held {
-            self.input.push(pushed(sticks[by], dt), NEAREST_M, FARTHEST_M);
+        let mut take = None;
+        for i in 0..2 {
+            let Some(h) = &hands[i] else {
+                self.open_on[i] = [false; 2];
+                continue;
+            };
+            // A hand that comes closed holds something already: what it does is no new pull here before it has opened.
+            let was = self.open_on[i];
+            self.open_on[i] = [could[i][0] && may.triggers && (was[0] || !h.trigger), could[i][1] && (was[1] || !h.grab)];
+            let [by_trigger, by_grip] = [was[0] && self.open_on[i][0] && h.trigger, was[1] && self.open_on[i][1] && h.grab];
+            if by_trigger || by_grip {
+                take.get_or_insert((i, !by_grip));
+                self.open_on[i] = [self.open_on[i][0] && !h.trigger, self.open_on[i][1] && !h.grab];
+            }
         }
-        let out = self.input.step(head, to_it, &targets);
-        let held = self.input.holding();
-        if let Some(m) = out.moved[PANEL] {
-            let to = seen::pose(&m).flipped().at;
-            let k = 1.0 - (-dt.max(0.0) / FACES_IN_S).exp();
-            self.at = Some((Pose::new(to, at.turn.slerp(upright(to, eyes.at, at.turn), k).normalize()), size));
+        // It lets go, or is gone.
+        self.hold = self.hold.filter(|hold| hands[hold.by].is_some_and(|h| if hold.trigger { h.trigger } else { h.grab }));
+        if let Some((i, trigger)) = take.filter(|_| self.hold.is_none()) {
+            let from = seen::pose(&hands[i].unwrap_or(HandIn { grip: *head, tip: *head, trigger: false, grab: false }).tip).flipped();
+            self.hold = Some(Hold { by: i, trigger, from, glass: from.inverse().of(at), comes: None });
         }
+        if let Some((hold, h)) = self.hold.as_mut().and_then(|hold| hands[hold.by].map(|h| (hold, h))) {
+            let hand = seen::pose(&h.tip).flipped();
+            let by = pushed(sticks[hold.by], dt);
+            if by != 0.0 {
+                // Along the laser, or from the hand where it is in it.
+                let far = hold.glass.at.length();
+                let to = (far + by).clamp(NEAREST_M.min(far), FARTHEST_M.max(far));
+                hold.glass.at *= to / far.max(1e-3);
+                hold.comes.get_or_insert(0.0);
+            }
+            if hand.at.distance(hold.from.at) > RESTS || hand.turn.angle_between(hold.from.turn) > RESTS_TURNED {
+                hold.comes.get_or_insert(0.0);
+            }
+            if let Some(comes) = &mut hold.comes {
+                // (Not by a leap as the hand sets off.)
+                *comes = (*comes + dt / COMES_IN_S).min(1.0);
+                let to = hand.of(hold.glass);
+                let to = Pose::new(to.at, levelled(to.turn));
+                let k = if *comes >= 1.0 { 1.0 } else { 1.0 - (1.0 - *comes).powf(dt / COMES_IN_S * 4.0) };
+                self.put = true;
+                self.at = Some((Pose::new(at.at.lerp(to.at, k), at.turn.slerp(to.turn, k).normalize()), size));
+            }
+        }
+        let held = self.hold.map(|h| h.by);
         self.resize(held, hands, closed, sticks, dt);
-        let lasers = std::array::from_fn(|i| out.lasers[i].filter(|(on, _)| *on == Target::Bar && hands[i].is_some_and(|h| aims(&h))).map(|(_, hit)| hit));
-        Now { held, lit: held.is_some() || lasers.iter().any(Option::is_some) || hands.iter().flatten().any(|h| space::length(space::sub(space::position(&h.grip), middle)) < HANDLE_REACH_M), lasers }
+        // The laser shows on the handle, and on the glass while it holds that: whoever only looks at themselves has none on them.
+        let lasers = std::array::from_fn(|i| {
+            let [on_handle, on_face] = ray(hands[i].as_ref()?);
+            if held == Some(i) { on_handle.or(on_face) } else { on_handle.filter(|_| may.from_afar && held.is_none() && was_held.is_none()) }
+        });
+        Now { held, lit: held.is_some() || could.iter().any(|c| c[0]), near: could.iter().any(|c| c[1]), lasers }
     }
 
     fn resize(&mut self, held: Option<usize>, hands: [Option<HandIn>; 2], closed: [bool; 2], sticks: [[f32; 2]; 2], dt: f32) {
@@ -247,7 +331,7 @@ impl Glass {
         }
         match presenter {
             Some(presenter) => {
-                [parts.glass, parts.handle].map(|h| presenter.forget(h));
+                [parts.glass, parts.handle].into_iter().for_each(|h| presenter.forget(h));
                 parts.lasers.destroy_with(overlay, presenter);
             }
             None => parts.lasers.destroy(overlay),
@@ -257,7 +341,7 @@ impl Glass {
 }
 
 impl Parts {
-    fn new(overlay: &vr::Overlay, presenter: &mut Presenter) -> anyhow::Result<Self> {
+    fn new(overlay: &vr::Overlay) -> anyhow::Result<Self> {
         let key = |what: &str| format!("{}.worn-mirror.{what}", crate::overlay::KEY);
         let made = |what: &str, order: u32| -> anyhow::Result<OverlayHandle> {
             let h = slots::create(overlay, &key(what), "Orbiters mirror").map_err(|c| slots::failed("the mirror: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
@@ -275,25 +359,28 @@ impl Parts {
         let (handle, lasers) = whole.inspect_err(|_| {
             let _ = overlay.destroy(glass);
         })?;
-        let mut canvas = Canvas::new(GLASS_PX[0], GLASS_PX[1]);
-        presenter.show(overlay, glass, canvas.paint(0.0, paint_glass), GLASS_PX[0], GLASS_PX[1]);
         let _ = overlay.set_width_in_meters(handle, HANDLE.x);
-        Ok(Self { glass, handle, lasers, at: None, alphas: [0.0; 2], lit: None })
+        Ok(Self { glass, handle, lasers, at: None, alphas: [0.0; 2], lit: None, framed: None })
     }
 
-    fn show(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, at: (Pose, Vec2), alphas: [f32; 2], lit: bool) {
+    fn show(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, at: (Pose, Vec2), alphas: [f32; 2], lit: bool, near: bool) {
         let face = quad(at);
         if self.at.is_none_or(|(m, size)| size != at.1 || !space::near(&m, &face.transform, 0.0003, 1e-5)) {
             let _ = overlay.set_width_in_meters(self.glass, face.width);
             // (Its picture is stretched to the mirror's shape, which stays the same.)
             let _ = overlay.set_texel_aspect(self.glass, face.width / face.height * GLASS_PX[1] as f32 / GLASS_PX[0] as f32);
-            let told = overlay.set_transform_absolute(self.glass, &face.transform).and(overlay.set_transform_absolute(self.handle, &beside(&face, HANDLE).transform));
+            let told = overlay.set_transform_absolute(self.glass, &space::offset(&face.transform, [0.0, 0.0, -BEHIND])).and(overlay.set_transform_absolute(self.handle, &beside(&face, HANDLE).transform));
             self.at = told.is_ok().then_some((face.transform, at.1));
         }
         if self.lit != Some(lit) {
             self.lit = Some(lit);
             let mut canvas = Canvas::new(HANDLE_PX[0], HANDLE_PX[1]);
             presenter.show(overlay, self.handle, canvas.paint(0.0, |p| paint_handle(p, lit)), HANDLE_PX[0], HANDLE_PX[1]);
+        }
+        if self.framed != Some(near) {
+            self.framed = Some(near);
+            let mut canvas = Canvas::new(GLASS_PX[0], GLASS_PX[1]);
+            presenter.show(overlay, self.glass, canvas.paint(0.0, |p| paint_glass(p, near)), GLASS_PX[0], GLASS_PX[1]);
         }
         for (k, h) in [self.glass, self.handle].into_iter().enumerate() {
             let (was, alpha) = (self.alphas[k], alphas[k]);
@@ -308,10 +395,12 @@ impl Parts {
     }
 }
 
-/// A dark glass one sees through, lighter along the way the light falls on it. No edge round it.
-pub fn paint_glass(p: &Painter) {
+/// A dark glass one sees through, lighter along the way the light falls on it, and a fine edge: where the mirror ends. `near`: a hand could take it.
+pub fn paint_glass(p: &Painter, near: bool) {
     let all = Rect::from_min_size(pos2(0.0, 0.0), vec2(GLASS_PX[0] as f32, GLASS_PX[1] as f32));
-    p.rect_filled(all, 22.0, theme::alpha(theme::ink_950(), 0.42));
+    p.rect_filled(all, 10.0, theme::alpha(theme::ink_950(), 0.28));
+    let edge = if near { theme::alpha(theme::accent(), 0.8) } else { Color32::from_white_alpha(64) };
+    p.rect_stroke(all.shrink(1.5), 8.5, egui::Stroke::new(if near { 3.0 } else { 1.5 }, edge), egui::StrokeKind::Middle);
     for (from, wide) in [(0.16, 0.13), (0.36, 0.05)] {
         let x = |t: f32, y: f32| pos2(all.width() * (t + 0.55 * (1.0 - y)), all.height() * y);
         let c = Color32::from_white_alpha(10);
@@ -333,7 +422,7 @@ mod tests {
     use super::*;
 
     const DT: f32 = 0.02;
-    const MAY: May = May { shown: true, stands: true, from_afar: true, triggers: true };
+    const MAY: May = May { shown: true, from_afar: true, triggers: true };
 
     fn head() -> Matrix34 {
         space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0])
@@ -372,7 +461,7 @@ mod tests {
         assert!(space::dot(space::axis(&b.face.transform, 2), space::sub([0.0, 1.0, 0.0], b.handle)) > 0.0, "its face is to them");
     }
 
-    /// By the laser on its handle: it goes with the hand, stays upright, turns to the person, and stays where it is let go.
+    /// By the laser on its handle: it goes with the hand, stays upright, and stays where it is let go.
     #[test]
     fn a_hand_takes_it_and_it_stays_where_it_is_put() {
         for by_trigger in [true, false] {
@@ -388,28 +477,97 @@ mod tests {
                 let by = space::scale(shift, k as f32 / 100.0);
                 go(space::add(from, by), space::add(b.handle, by), true);
             }
+            // (Held still for a moment.)
+            (0..50).for_each(|_| _ = go(space::add(from, shift), space::add(b.handle, shift), true));
             assert_eq!(go(space::add(from, shift), space::add(b.handle, shift), false).held, None);
             let (at, size) = b.glass.at().unwrap();
             let was = seen::pose(&b.face.transform).flipped().at;
             assert!(close(at.at, was + Vec3::new(-0.4, 0.1, 0.0)) && size == SIZE, "{:?} from {was:?}", at.at);
             assert!((at.turn * Vec3::Y - Vec3::Y).length() < 1e-3, "upright");
-            let to = (at.at - Vec3::new(0.0, 1.6, 0.0)).with_y(0.0).normalize();
-            assert!((at.turn * Vec3::Z).dot(to) > 0.999, "it faces the person");
+            assert!((at.turn * Vec3::Z).dot(Vec3::Z) > 0.999, "no other way round than the hand");
+        }
+    }
+
+    /// A hand that is turned so, there.
+    fn turned(at: Vec3, turn: Quat, grab: bool) -> Option<HandIn> {
+        let tip = seen::matrix(Pose::new(at, turn).flipped());
+        Some(HandIn { grip: tip, tip, trigger: false, grab })
+    }
+
+    /// A grip anywhere on it takes it: from across the room by the laser, or by a hand at the glass, at its edge and behind it too. Whoever only makes a
+    /// fist there moves nothing.
+    #[test]
+    fn a_grip_anywhere_on_it_takes_it_and_a_fist_that_rests_moves_nothing() {
+        let half = SIZE * 0.5;
+        for on in [Vec2::ZERO, Vec2::new(-0.9, 0.9), Vec2::new(0.9, -0.9), Vec2::new(-0.95, -0.95)] {
+            for (from, laser) in [(-2.6, true), (-0.4, true), (-0.10, false), (0.10, false)] {
+                let mut b = open();
+                let was = b.glass.at().unwrap();
+                let there = was.0.of(Pose { at: Vec3::new(on.x * half.x, on.y * half.y, from), ..Pose::HERE }).at;
+                // (At the glass it points past it.)
+                let way = if laser { Quat::IDENTITY } else { Quat::from_rotation_y(std::f32::consts::FRAC_PI_2) };
+                let mut go = |by: Vec3, grab: bool| b.glass.turn(&head(), [None, turned(there + by, way, grab)], [[0.0; 2]; 2], MAY, DT);
+                let near = go(Vec3::ZERO, false);
+                assert!(near.near && near.held.is_none() && near.lasers[1].is_none(), "{on} {from}");
+                (0..40).for_each(|k| assert_eq!(go(Vec3::new(0.004 * (k as f32).sin(), 0.0, 0.0), true).held, Some(1), "{on} {from}"));
+                assert_eq!(b.glass.at().unwrap(), was);
+                for k in 0..60 {
+                    b.glass.turn(&head(), [None, turned(there + Vec3::Y * 0.3 * (k as f32 / 30.0).min(1.0), way, true)], [[0.0; 2]; 2], MAY, DT);
+                }
+                let at = b.glass.at().unwrap().0;
+                assert!(close(at.at, was.0.at + Vec3::Y * 0.3) && at.turn.angle_between(was.0.turn) < 1e-3, "{on} {from}: {at:?}");
+            }
+        }
+    }
+
+    /// It turns as the hand does, every way, and never by a leap; nearly upright it stands straight.
+    #[test]
+    fn it_turns_with_the_hand_every_way() {
+        for (turn, straight) in [
+            (Quat::from_rotation_y(1.2), None),
+            (Quat::from_rotation_y(-2.8), None),
+            (Quat::from_rotation_x(0.9), None),
+            (Quat::from_rotation_z(1.5), None),
+            (Quat::from_rotation_y(0.7) * Quat::from_rotation_x(-0.5) * Quat::from_rotation_z(0.8), None),
+            (Quat::from_rotation_x(1.5), None),
+            (Quat::from_rotation_y(0.5) * Quat::from_rotation_x(0.07) * Quat::from_rotation_z(-0.08), Some(Quat::from_rotation_y(0.5))),
+        ] {
+            let mut b = open();
+            let (was, _) = b.glass.at().unwrap();
+            // At its left edge.
+            let hand = was.at + Vec3::new(-0.7, 0.0, 0.0);
+            let mut last = was;
+            for k in -1..=150 {
+                let to = Quat::IDENTITY.slerp(turn, (k.max(0) as f32 / 100.0).min(1.0));
+                b.glass.turn(&head(), [turned(hand, to, k >= 0), None], [[0.0; 2]; 2], MAY, DT);
+                let now = b.glass.at().unwrap().0;
+                assert!(now.turn.angle_between(last.turn) < 0.12 && now.at.distance(last.at) < 0.09, "{turn:?}, {k}: from {last:?} to {now:?}");
+                last = now;
+            }
+            let is = straight.unwrap_or(turn);
+            assert!(last.turn.angle_between(is) < 0.01, "{turn:?}: {last:?}");
+            assert!(close(last.at, hand + turn * Vec3::new(0.7, 0.0, 0.0)), "{turn:?}: {last:?}");
+            // Let go of, it stays.
+            for _ in 0..20 {
+                b.glass.turn(&head(), [None; 2], [[0.0; 2]; 2], MAY, DT);
+            }
+            assert_eq!(b.glass.at().unwrap().0, last);
         }
     }
 
     #[test]
-    fn a_fist_before_it_or_a_laser_over_it_takes_nothing() {
+    fn a_trigger_on_its_glass_and_a_hand_that_comes_closed_take_nothing() {
         let mut b = open();
         let was = b.glass.at();
-        // Pointing at its middle from half a metre off, both the grip and the trigger.
+        // Pointing at its middle from half a metre off. (No laser is on their picture for that.)
         for down in [false, true, true, false] {
-            let now = b.glass.turn(&head(), [None, hand([0.1, 1.2, -0.5], [0.0, 1.0, -AHEAD], down, down)], [[0.0; 2]; 2], MAY, DT);
+            let now = b.glass.turn(&head(), [None, hand([0.1, 1.2, -0.5], [0.0, 1.0, -AHEAD], down, false)], [[0.0; 2]; 2], MAY, DT);
             assert!(now.held.is_none() && !now.lit && now.lasers == [None; 2]);
         }
-        // A fist that comes onto the handle closed holds nothing either.
+        // One that comes onto it closed, or onto its handle, holds nothing either.
         for _ in 0..3 {
-            b.glass.turn(&head(), [None, hand([0.1, 1.2, -0.5], [0.0, 1.0, -AHEAD], true, true)], [[0.0; 2]; 2], MAY, DT);
+            b.glass.turn(&head(), [None, hand([0.1, 1.2, -0.5], [3.0, 1.0, -AHEAD], true, true)], [[0.0; 2]; 2], MAY, DT);
+            assert!(b.glass.turn(&head(), [None, hand([0.1, 1.2, -0.5], [0.0, 1.0, -AHEAD], true, true)], [[0.0; 2]; 2], MAY, DT).held.is_none());
             assert!(b.glass.turn(&head(), [None, hand([0.1, 1.2, -0.5], b.handle, true, true)], [[0.0; 2]; 2], MAY, DT).held.is_none());
         }
         assert_eq!(b.glass.at(), was);
@@ -418,6 +576,9 @@ mod tests {
             for down in [false, true] {
                 assert!(b.glass.turn(&head(), [None, hand([0.1, 1.2, -0.5], b.handle, down, false)], [[0.0; 2]; 2], may, DT).held.is_none());
             }
+        }
+        for down in [false, true] {
+            assert!(b.glass.turn(&head(), [None, hand([0.1, 1.2, -0.5], [0.0, 1.0, -AHEAD], false, down)], [[0.0; 2]; 2], May { from_afar: false, ..MAY }, DT).held.is_none());
         }
     }
 
@@ -472,12 +633,36 @@ mod tests {
         assert!(at.at.x.abs() < 1e-3 && size == SIZE * 0.5);
     }
 
+    /// Put somewhere by hand it is there again as it is opened again, where they see it there; and before them where they do not.
+    #[test]
+    fn it_opens_where_they_put_it() {
+        for (away, stays) in [(0.0, true), (2.5, false)] {
+            let mut b = open();
+            for k in -1..60 {
+                let by = Vec3::new(-0.3, 0.1, 0.2) * (k.max(0) as f32 / 30.0).min(1.0);
+                b.glass.turn(&head(), [None, turned(Vec3::new(0.0, 1.2, 0.5) + by, Quat::IDENTITY, k >= 0)], [[0.0; 2]; 2], MAY, DT);
+            }
+            b.glass.turn(&head(), [None; 2], [[0.0; 2]; 2], MAY, DT);
+            let put = b.glass.at().unwrap();
+            assert!(put.0.at.x < -0.29, "{put:?}");
+            b.glass.open(false);
+            b.glass.turn(&head(), [None; 2], [[0.0; 2]; 2], May { shown: false, ..MAY }, DT);
+            b.glass.open(true);
+            let looks = seen::matrix(Pose::new(Vec3::new(0.0, 1.6, 0.0), Quat::from_rotation_y(away)).flipped());
+            b.glass.turn(&looks, [None; 2], [[0.0; 2]; 2], MAY, DT);
+            assert_eq!(b.glass.at().unwrap() == put, stays, "{away}");
+        }
+    }
+
     #[test]
     fn its_pictures_paint() {
         let mut c = Canvas::new(GLASS_PX[0], GLASS_PX[1]);
         let alpha = |px: &[u8], w: u32, x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
-        let px = c.paint(0.0, paint_glass).to_vec();
-        assert!((60..180).contains(&alpha(&px, GLASS_PX[0], 140, 300)) && alpha(&px, GLASS_PX[0], 0, 0) == 0, "one sees through it, and its corners are round");
+        for near in [false, true] {
+            let px = c.paint(0.0, |p| paint_glass(p, near)).to_vec();
+            let [middle, edge] = [(210, 480), (2, 255)].map(|(x, y)| alpha(&px, GLASS_PX[0], x, y));
+            assert!((50..120).contains(&middle) && edge > middle + if near { 60 } else { 15 } && alpha(&px, GLASS_PX[0], 0, 0) == 0, "{near}: one sees through it and where it ends: {middle} {edge}");
+        }
         let mut c = Canvas::new(HANDLE_PX[0], HANDLE_PX[1]);
         let px = c.paint(0.0, |p| paint_handle(p, true)).to_vec();
         assert!(alpha(&px, HANDLE_PX[0], 22, 170) == 255);

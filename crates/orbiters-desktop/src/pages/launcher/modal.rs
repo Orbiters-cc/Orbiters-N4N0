@@ -1,18 +1,20 @@
 //! A person's profile over the page: at the left the card that says who they are ([`super::person_card`]), at the right
 //! what there is to do with them and to read about them, the one part that scrolls (batch 1239). It grows out of the row
-//! that was pressed, its sections come in one after the other; Escape, a press outside or × close it, back into the row.
+//! that was pressed, whose picture, name and background travel into it (`flying`); Escape, a press outside or × close it,
+//! back into the row.
 //! In a narrow window the card is the first of one column, which scrolls as a whole under its head.
 
 use super::person_card::{self, Who};
 use super::row::{boop_button, burst, emoji_icon};
 use super::ways::Ways;
 use super::states::{self, Reach};
-use super::{access_icon, access_name, cover_uv, region_tag, Cx, State};
+use super::{access_icon, access_name, cover_uv, flying, region_tag, Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, LayerId, Order, Pos2, Rect, Sense, Ui, UiBuilder};
 use orbiters_core::launcher::{Action, Friend, Platform, Presence, Profile, Whereabouts};
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
+use orbiters_ui::shared::{self, Flight};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{glass, paint, widgets};
 
@@ -82,6 +84,16 @@ pub(super) fn shows_heatmap(state: &State, friend: &Friend) -> bool {
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
+    // One that another took the place of goes back under it.
+    if let Some(old) = state.leaving.take() {
+        let now = state.modal.replace(old);
+        one(ui, cx, state, page, clock);
+        state.leaving = std::mem::replace(&mut state.modal, now);
+    }
+    one(ui, cx, state, page, clock);
+}
+
+fn one(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
     let ctx = ui.ctx().clone();
     let Some(modal) = state.modal.as_ref() else {
         ctx.data_mut(|d| d.insert_temp(Id::unique("launcher-profile-up"), false));
@@ -91,40 +103,38 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         }
         return;
     };
-    let (id, from, opened, closing) = (modal.id.clone(), modal.from, modal.opened, modal.closing);
-    super::person_groups::ask_more(cx, state, &id, clock);
+    let (id, from, opened, closing, other) = (modal.id.clone(), modal.from, modal.opened, modal.closing, modal.other);
+    if closing.is_none() {
+        super::person_groups::ask_more(cx, state, &id, clock);
+    }
     // (Enter and Escape of the question about a group are its own.)
     let asking = closing.is_none() && super::person_groups::keys(&ctx, cx, state, clock);
-    let Some(modal) = state.modal.as_ref() else { return };
-    let Some(profile) = profile(state, &id) else {
+    // On its way back it says what it said.
+    let said = state.modal.as_mut().and_then(|m| m.said.take()).filter(|_| closing.is_some());
+    let Some(profile) = said.or_else(|| profile(state, &id)) else {
         state.modal = None;
         return;
     };
-    let key = Id::unique(("launcher-profile-t", opened.to_bits()));
-    let t = anim::spring_from(&ctx, key, [0.0], [if closing.is_some() { 0.0 } else { 1.0 }], Spring::EXPAND)[0];
-    if closing.is_some() && t < 0.03 {
-        state.modal = None;
-        ctx.data_mut(|d| d.insert_temp(Id::unique("launcher-profile-up"), false));
-        return;
-    }
+    let Some(modal) = state.modal.as_ref() else { return };
     ctx.data_mut(|d| d.insert_temp(Id::unique("launcher-profile-up"), closing.is_none()));
     // Over the whole window, its sides too, under the title bar.
     let screen = ctx.content_rect();
     let area = Rect::from_min_max(pos2(screen.left(), page.top() + cx.top), screen.max);
     let met = modal.met_name.is_some();
     let target = Rect::from_center_size(area.center(), size(met && !reads_people(state), area.size()));
-    // From the row to the middle: the rect follows the spring, the content comes once it has room.
-    let k = t.clamp(0.0, 1.2);
-    let rect = Rect::from_min_max(from.min.lerp(target.min, k), from.max.lerp(target.max, k));
-    let content = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
+    // From the row to the middle and back, as one thing (`flying`).
+    let frame = shared::window(&ctx, Id::unique(("launcher-profile-t", opened.to_bits(), &id)), from, Some(flying::who(&id)), target, RADIUS, closing.is_none());
+    let rect = frame.rect;
 
     // The whole window dims (the sidebar too): one thing at a time.
     orbiters_ui::front::layer(&ctx, layer(), closing.is_none());
     let mut over = ui.new_child(UiBuilder::new().max_rect(screen).layer_id(layer()));
     over.set_clip_rect(screen);
-    let scrim = over.interact(screen, Id::unique("launcher-profile-scrim"), Sense::click());
-    let panel_resp = over.interact(rect, Id::unique("launcher-profile-panel"), Sense::click());
-    let pane = glass::panel(over.painter(), Id::unique("launcher-profile-glass"), screen, rect, RADIUS, t);
+    // (On its way back it holds nothing up: what lies under it can be pressed.)
+    let scrim = closing.is_none().then(|| over.interact(screen, Id::unique("launcher-profile-scrim"), Sense::click()));
+    let _panel = closing.is_none().then(|| over.interact(rect, Id::unique("launcher-profile-panel"), Sense::click()));
+    let behind = glass::page(over.painter(), Id::unique(("launcher-profile-glass", other)), screen, theme::black(glass::PLAIN_DIM * frame.dim), frame.dim);
+    let pane = frame.paint(over.painter(), behind, theme::surface_strong(), None);
     if let Some(modal) = state.modal.as_mut() {
         modal.pane = pane.clone();
     }
@@ -132,7 +142,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
     let mut close = false;
     if closing.is_none() {
         let pointer = ctx.input(|i| i.pointer.interact_pos());
-        if scrim.clicked() && pointer.is_some_and(|p| !rect.contains(p)) {
+        if scrim.is_some_and(|s| s.clicked()) && pointer.is_some_and(|p| !rect.contains(p)) {
             close = true;
         }
         // (Escape is first of what was opened from it: a menu, the boop emojis, an alert, an automatic answer.)
@@ -142,19 +152,25 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
             close = !super::visit::close(state);
         }
     }
-    let _ = panel_resp;
-    if content > 0.0 {
-        // Laid out in the final rect, moved with the panel's centre and clipped by it.
-        let shift = rect.center() - target.center();
-        let f = target.translate(shift);
-        let mut inner = over.new_child(UiBuilder::new().max_rect(f).id_salt(("launcher-profile", &id)));
-        inner.set_clip_rect(rect.shrink(1.0));
-        inner.multiply_opacity(content);
-        // (The words' colours are those that pass on what the window is made of.)
-        if theme::in_tokens(&pane.tokens(), || body(&mut inner, cx, state, f, &profile, &pane, opened, clock)) {
-            close = true;
-        }
-        pane.outline(over.painter(), rect, theme::squircle(RADIUS));
+    // Laid out in the final rect, moved with the panel's centre and clipped by it; what the row shows too comes from there.
+    let f = target.translate(frame.shift);
+    let mut inner = over.new_child(UiBuilder::new().max_rect(f).id_salt(("launcher-profile", &id)));
+    inner.set_clip_rect(rect.shrink(1.0));
+    inner.multiply_opacity(frame.content);
+    frame.flight().begin(&ctx, layer());
+    // (The words' colours are those that pass on what the window is made of.)
+    let pressed = theme::in_tokens(&pane.tokens(), || body(&mut inner, cx, state, f, &profile, &pane, opened, clock));
+    Flight::end(&ctx, layer());
+    close |= pressed && closing.is_none();
+    frame.finish(over.painter());
+    frame.outline(over.painter(), &pane);
+    // (Someone else's may have been opened from it.)
+    if let Some(m) = state.modal.iter_mut().chain(&mut state.leaving).find(|m| m.id == id && m.opened == opened) {
+        m.said = Some(profile);
+    }
+    if frame.closed {
+        state.modal = None;
+        return;
     }
     super::person_groups::dialogs(&ctx, cx, state, clock);
     // (Closed already by what was pressed in it: Message, Select, a world's page.)
@@ -188,7 +204,8 @@ pub(super) fn leave(cx: &mut Cx, state: &mut State, clock: f64) {
     state.act(cx, clock, Action::CloseProfile);
 }
 
-/// The sections come in one after the other, rising a little.
+/// What the window opens with comes with it, from where it lies; a section that comes later (their profile was still
+/// being read) rises a little into its place.
 pub(super) struct Entrance {
     opened: f64,
     since: f32,
@@ -196,15 +213,15 @@ pub(super) struct Entrance {
 }
 
 impl Entrance {
+    /// How long after the window opened a section still comes with it (seconds).
+    const WITH: f32 = 0.35;
+
     /// Draws the next one in `rect`.
     fn at(&mut self, ui: &mut Ui, rect: Rect, f: &mut dyn FnMut(&mut Ui, Rect)) {
         let ctx = ui.ctx().clone();
-        let delay = 0.12 + self.n as f32 * 0.05;
         self.n += 1;
-        let k = anim::spring_from(&ctx, Id::unique(("launcher-profile-section", self.opened.to_bits(), self.n)), [0.0], [if self.since > delay { 1.0 } else { 0.0 }], Spring::SOFT)[0];
-        if self.since <= delay {
-            super::super::frame_in(&ctx, (delay - self.since) as f64);
-        }
+        let first = if self.since < Self::WITH { 1.0 } else { 0.0 };
+        let k = anim::spring_from(&ctx, Id::unique(("launcher-profile-section", self.opened.to_bits(), self.n)), [first], [1.0], Spring::SOFT)[0];
         let r = rect.translate(vec2(0.0, 12.0 * (1.0 - k)));
         let mut c = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("launcher-profile-part", self.n)));
         c.multiply_opacity(k.clamp(0.0, 1.0));
@@ -467,7 +484,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::new(tr("Where they are"), 12.5).weight(weight::MEDIUM).color(theme::fg_3()));
     let title = Txt::new(title, 16.0).weight(weight::SEMIBOLD);
     let title = if crate::shared_marks::friend_world(friend).is_some() { title.color(theme::accent()) } else { title };
-    let location = widgets::text_truncated(&p, pos2(x, r.center().y + 1.0), Align2::LEFT_CENTER, &title, room);
+    let location = shared::flight(&p).text(flying::WHERE, &p, pos2(x, r.center().y + 1.0), Align2::LEFT_CENTER, &title, room);
     if super::world_link(ui, cx, friend, location, "profile") {
         leave(cx, state, clock);
     }

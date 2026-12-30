@@ -53,11 +53,16 @@ pub fn from_binding(text: &str) -> Option<[Option<Click>; 2]> {
     }))
 }
 
+/// The text of the binding SteamVR keeps at `url` (a Workshop item or a file).
+pub fn binding_text(url: &str, runtime: Option<&Path>) -> Option<String> {
+    std::fs::read_to_string(super::super::actions::saved_binding_file(url, runtime)?).ok()
+}
+
 /// VRChat's own grab on `controller` (SteamVR's controller type), and where it was read: the binding SteamVR keeps as chosen for VRChat
 /// (`<controller>_250820_CurrentURL_steamvrinput` in its settings, a Workshop item or a file), else what VRChat ships.
 pub fn vrchat_grab(current_url: Option<&str>, runtime: Option<&Path>, controller: &str) -> ([Option<Click>; 2], String) {
     if let Some(url) = current_url {
-        if let Some(text) = super::super::actions::saved_binding_file(url, runtime).and_then(|file| std::fs::read_to_string(file).ok()) {
+        if let Some(text) = binding_text(url, runtime) {
             if let Some(clicks) = from_binding(&text) {
                 return (clicks, url.to_string());
             }

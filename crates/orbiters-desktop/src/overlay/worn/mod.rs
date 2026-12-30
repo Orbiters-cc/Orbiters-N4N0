@@ -1,10 +1,10 @@
 //! The avatar worn in SteamVR before VRChat runs, as VRChat wears it: each eye sees its body from inside, without its head, and a mirror
 //! has it whole. Off unless turned on in Settings.
 //!
-//! [`when`] decides when it is worn; [`seen`] is what SteamVR tracks, as the body takes it; [`drawn`] is the thread that has the avatar and
-//! draws it; [`view`] where its pictures belong; [`glass`] is the mirror, and [`kept`] the calibrations of the person's trackers: both outlive
-//! the avatar. While it is not worn there is none of it: no thread, no avatar, nothing on the graphics card. The body itself is
-//! `orbiters_character::wear`'s.
+//! [`when`] decides when it is worn; [`seen`] is what SteamVR tracks, as the body takes it; [`drawn`] is the thread that draws the avatar;
+//! [`wardrobe`] has it ready, and those they are likely to change to; [`card`] is the graphics device all of them are drawn on, and stays from
+//! SteamVR's start to its end; [`view`] where the pictures belong; [`glass`] is the mirror, and [`kept`] the calibrations of the person's trackers:
+//! both outlive the avatar. While none is worn there is none of the rest: no thread, no avatar. The body itself is `orbiters_character::wear`'s.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod face;
 pub mod glass;
@@ -15,7 +15,17 @@ pub mod view;
 pub mod when;
 
 #[cfg(windows)]
+mod card;
+#[cfg(windows)]
 pub(in crate::overlay) mod drawn;
+#[cfg(windows)]
+mod on_card;
+#[cfg(windows)]
+mod on_time;
+#[cfg(windows)]
+mod timing;
+#[cfg(windows)]
+mod wardrobe;
 
 use crate::backend::Ctl;
 use crate::overlay::floating::input::HandIn;
@@ -25,8 +35,19 @@ use orbiters_openvr as vr;
 use std::time::{Duration, Instant};
 use when::{Facts, Say, When};
 
-/// The window lets go of its own first: the avatar is never held twice.
-const LETS_GO_IN: Duration = Duration::from_millis(700);
+/// The avatars they are likely to change to are made ready once this one has stood for so long: at most so many, the one worn with them.
+#[cfg(windows)]
+const AHEAD_AFTER: Duration = Duration::from_secs(3);
+#[cfg(windows)]
+const AHEAD: usize = 4;
+/// Made ready as the overlay began, and nobody put it on: it goes again.
+#[cfg(windows)]
+const FOR_NOBODY: Duration = Duration::from_secs(90);
+/// The graphics card was reset: the avatar is back after this; and not again if it happens once more within so long.
+#[cfg(windows)]
+const AFTER_RESET: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const ONCE_IN: Duration = Duration::from_secs(60);
 /// The hands' buttons are read this often: fingers take longer than that to close.
 #[cfg(windows)]
 const HANDS_EVERY: Duration = Duration::from_millis(25);
@@ -43,6 +64,8 @@ pub struct Cx<'a> {
     pub hz: Option<f32>,
     /// Something of ours or SteamVR's is open that a laser is for.
     pub covered: bool,
+    /// Which trackers the driver has lined up with the headset.
+    pub lined: super::space_lines::LinedUp,
 }
 
 /// It, for the overlay's loop.
@@ -64,6 +87,21 @@ pub struct WornHost {
     turned: Option<Instant>,
     #[cfg(windows)]
     drawn: Option<drawn::Drawn>,
+    #[cfg(windows)]
+    wardrobe: Option<std::sync::Arc<wardrobe::Wardrobe>>,
+    /// When the wardrobe was opened, and was told what is wanted last.
+    #[cfg(windows)]
+    opened: Option<Instant>,
+    #[cfg(windows)]
+    asked: Option<Instant>,
+    /// Since when it stands there, and which ones were worn before, the last first.
+    #[cfg(windows)]
+    stood: Option<Instant>,
+    #[cfg(windows)]
+    worn_before: Vec<String>,
+    /// When the graphics card was reset under it.
+    #[cfg(windows)]
+    reset: Option<Instant>,
     /// Those that are fading away.
     #[cfg(windows)]
     going: Vec<drawn::Drawn>,
@@ -137,6 +175,9 @@ impl WornHost {
     pub(in crate::overlay) fn update(&mut self, cx: &Cx, overlay: &vr::Overlay, presenter: &mut super::Presenter, now: Instant) {
         #[cfg(windows)]
         {
+            if self.avatar.is_none() && self.opened.is_some_and(|o| now.saturating_duration_since(o) > FOR_NOBODY) {
+                self.close_wardrobe();
+            }
             // (Which have ended first: what one says as it ends is heard before it goes.)
             let ended: Vec<bool> = self.going.iter().map(|d| d.ended()).collect();
             self.hear();
@@ -171,9 +212,17 @@ impl WornHost {
         let say = self.when.step(&facts, now);
         let avatar = facts.avatar.filter(|_| say != Say::Nothing);
         if self.avatar.as_ref().map(|a| a.0.as_str()) != avatar {
-            self.let_go();
             self.failed = false;
-            self.avatar = avatar.map(|a| (a.to_string(), now));
+            let had = std::mem::replace(&mut self.avatar, avatar.map(|a| (a.to_string(), now)));
+            #[cfg(windows)]
+            if let Some((had, _)) = had {
+                self.worn_before.retain(|w| *w != had);
+                self.worn_before.insert(0, had);
+                self.worn_before.truncate(AHEAD);
+            }
+            #[cfg(not(windows))]
+            drop(had);
+            self.asks_for_it();
         }
         self.mirrors(cx, overlay, presenter, say == Say::Shows && self.active(), now);
         #[cfg(windows)]
@@ -215,13 +264,66 @@ impl WornHost {
         let sticks = if grabs.contains(&true) || triggers.contains(&true) { cx.actions.sticks(cx.steamvr) } else { None };
         let sticks = sticks.map_or([[0.0; 2]; 2], |p| std::array::from_fn(|h| [p.sticks[h].x, p.sticks[h].y]));
         let calibrates = self.calibration().known == orbiters_character::wear::Known::Calibrating;
-        let may = glass::May { shown, stands: self.stands(), from_afar: !cx.covered, triggers: !calibrates };
+        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates };
         self.glass.update(overlay, presenter, at(0), hands, devices, sticks, may, dt);
     }
 
     /// A hand holds the mirror: its stick is the mirror's.
     pub fn mirror_held(&self) -> bool {
         self.glass.held()
+    }
+
+    /// Where its glass is, for what has to be before it.
+    pub(in crate::overlay) fn mirror_at(&self) -> Option<super::floating::space::Quad> {
+        self.glass.face()
+    }
+
+    /// The one that draws is told which one is worn now; without any it fades away, and all of them go.
+    fn asks_for_it(&mut self) {
+        #[cfg(windows)]
+        {
+            self.asked = None;
+            if let (Some(d), Some((avatar, since))) = (self.drawn.as_ref().filter(|d| !d.ended()), &self.avatar) {
+                d.ask(|a| (a.avatar, a.since) = (avatar.clone(), Some(*since)));
+                return;
+            }
+        }
+        self.let_go();
+        #[cfg(windows)]
+        if self.avatar.is_none() {
+            self.close_wardrobe();
+        }
+    }
+
+    #[cfg(windows)]
+    fn close_wardrobe(&mut self) {
+        if let Some(w) = self.wardrobe.take() {
+            w.close();
+        }
+        (self.opened, self.asked, self.stood) = (None, None, None);
+    }
+
+    /// Once a second, and with every change: the avatar worn, and those they are likely to put on next.
+    #[cfg(windows)]
+    fn stocks(&mut self, luid: Option<u64>, snap: &Snapshot, avatar: &str, now: Instant) -> std::sync::Arc<wardrobe::Wardrobe> {
+        let wardrobe = self.wardrobe.get_or_insert_with(|| wardrobe::Wardrobe::new(luid)).clone();
+        self.opened.get_or_insert(now);
+        if self.asked.is_some_and(|a| now.saturating_duration_since(a) < Duration::from_secs(1)) {
+            return wardrobe;
+        }
+        self.asked = Some(now);
+        let mut all = vec![avatar];
+        if self.stood.is_some_and(|s| now.saturating_duration_since(s) > AHEAD_AFTER) {
+            let account = crate::parts::public_avatars::wearer(snap).unwrap_or_default();
+            let pins = snap.settings.home.pinned(&account).iter().map(|p| p.id.as_str());
+            for id in self.worn_before.iter().map(String::as_str).chain(pins).filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id)) {
+                if all.len() < AHEAD && !all.contains(&id) {
+                    all.push(id);
+                }
+            }
+        }
+        wardrobe.want(&all, |id| Box::new(crate::home_character::for_vr(snap, id)));
+        wardrobe
     }
 
     /// The one worn fades away, and all it holds goes.
@@ -235,28 +337,40 @@ impl WornHost {
 
     #[cfg(windows)]
     fn draw(&mut self, cx: &Cx, say: Say, now: Instant) {
-        let Some((avatar, since)) = &self.avatar else { return };
-        if self.drawn.as_ref().is_some_and(|d| d.ended()) {
-            // (Why is in the log.)
-            self.going.extend(self.drawn.take());
-            self.failed = true;
+        let Some((avatar, _)) = self.avatar.clone() else { return };
+        if let Some(d) = self.drawn.take_if(|d| d.ended()) {
+            // (Why is in the log. One the graphics driver took away is made anew, once: a card that does that again and again is left alone.)
+            let once = d.lost_its_card() && self.reset.is_none_or(|r| now.saturating_duration_since(r) > ONCE_IN);
+            self.failed = !once;
+            if once {
+                self.reset = Some(now);
+                log_info!("worn avatar: the graphics card was reset; it is made anew"); // i18n: not shown (the log)
+            }
+            self.going.push(d);
         }
-        if self.failed {
+        if self.failed || self.reset.is_some_and(|r| now.saturating_duration_since(r) < AFTER_RESET) {
             return;
         }
+        let luid = card(cx.steamvr);
+        let stands = self.stands();
+        self.stood = stands.then(|| self.stood.unwrap_or(now));
+        let wardrobe = self.stocks(luid, cx.snap, &avatar, now);
         if self.drawn.is_none() {
-            if now.saturating_duration_since(*since) < LETS_GO_IN || !self.going.is_empty() {
+            // (Its overlays are the other's still.)
+            if !self.going.is_empty() {
                 return;
             }
             let Some(overlays) = cx.steamvr.overlay_source() else { return };
             self.drawn = Some(drawn::Drawn::start(drawn::Start {
                 overlays,
                 poses: cx.steamvr.head_pose_source(),
-                luid: cx.steamvr.dxgi_adapter_index().and_then(super::worlds::interop::luid_of_index),
-                load: Box::new(crate::home_character::for_vr(cx.snap, avatar)),
+                luid,
+                avatar,
+                wardrobe,
                 how: how(),
                 recall: self.calibrations.get_or_insert_with(calibrations).all(),
                 face: self.face.teller(),
+                lined: cx.lined.clone(),
                 key: super::KEY.to_string(),
             }));
             self.devices_read = None;
@@ -286,10 +400,31 @@ impl WornHost {
         });
     }
 
+    /// The overlay ends soon ([`Self::destroy`]): its threads leave off meanwhile.
+    pub fn leaves(&self) {
+        #[cfg(windows)]
+        for d in self.drawn.iter().chain(&self.going) {
+            d.leave();
+        }
+    }
+
     /// Now: the overlay ends.
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
+        self.glass.let_go(overlay, None);
         #[cfg(windows)]
         {
+            self.leaves();
+            // One that hangs in the graphics driver does not let its overlays go: they are taken from it, as the next overlay needs their keys.
+            let all: Vec<&drawn::Drawn> = self.drawn.iter().chain(&self.going).collect();
+            let since = Instant::now();
+            while all.iter().any(|d| !d.ended()) && since.elapsed() < LEAVES_IN {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if all.iter().any(|d| !d.ended()) {
+                for part in drawn::PARTS {
+                    super::slots::give_back(overlay, &drawn::overlay_key(super::KEY, part));
+                }
+            }
             // (What it knows of the calibration last is said as it ends.)
             for d in self.drawn.iter().chain(&self.going) {
                 d.stop();
@@ -297,16 +432,49 @@ impl WornHost {
             self.hear();
             self.drawn = None;
             self.going.clear();
+            self.close_wardrobe();
         }
-        self.glass.let_go(overlay, None);
         self.avatar = None;
     }
 }
+
+/// A thread that is told to leave has let its overlays go by then.
+#[cfg(windows)]
+const LEAVES_IN: Duration = Duration::from_millis(150);
 
 /// The calibrations of before, from their file; a test has none.
 #[cfg(windows)]
 fn calibrations() -> kept::Calibrations {
     kept::Calibrations::load((!cfg!(test)).then(|| orbiters_core::paths::config_dir().join("vr-calibrations.json")))
+}
+
+#[cfg(windows)]
+fn card(steamvr: &vr::Client) -> Option<u64> {
+    steamvr.dxgi_adapter_index().and_then(super::worlds::interop::luid_of_index)
+}
+
+/// The overlay begins, and knows nothing but SteamVR: the graphics card is asked for its device already, which can take seconds. For whoever wears an
+/// avatar there and is in no game.
+pub(in crate::overlay) fn before_all(steamvr: &vr::Client) {
+    #[cfg(windows)]
+    if orbiters_core::settings::Settings::load().avatar_in_vr && !face::vrchat_runs() {
+        card::ahead(card(steamvr));
+    }
+    #[cfg(not(windows))]
+    let _ = steamvr;
+}
+
+/// The service has said what there is: the avatar is read while the menus are made.
+pub(in crate::overlay) fn ahead(steamvr: &vr::Client, snap: &Snapshot) -> WornHost {
+    #[allow(unused_mut)]
+    let mut host = WornHost::default();
+    #[cfg(windows)]
+    if let Some(avatar) = wanted(snap, false).filter(|_| snap.settings.avatar_in_vr && !snap.vrchat.running) {
+        host.stocks(card(steamvr), snap, avatar, Instant::now());
+    }
+    #[cfg(not(windows))]
+    let _ = (steamvr, snap);
+    host
 }
 
 /// The avatar selected, one that can be asked for (or a developer's file). `news`: VRChat's log is of the VRChat that runs. Until it is, and until

@@ -1,7 +1,7 @@
 //! A window that grows out of what was clicked (a card's picture, a button) and shrinks back into it, as the
 //! website's card previews do (CardPreviewDialog, its gallery and capture windows): the bounds move on one
-//! restrained spring ([`Spring::EXPAND`]) from the origin's rect to the window's, never an unequal scale of
-//! pictures or text; the backdrop fades with the window, the content fades in once the window has most of its size
+//! spring from the origin's rect to the window's, which ends in one small bounce ([`crate::shared::travel`]), never an
+//! unequal scale of pictures or text; the backdrop fades with the window, the content fades in once the window has most of its size
 //! and goes first when it closes. Closing is the opening backwards, then a landing ([`crate::morph`]): a window whose
 //! caller draws its card under it ([`Morph::riding`], [`crate::morph::ride`]) fades in over the card as it leaves it
 //! and out over it as it lands, and the card bounces; other windows are opaque from their first frame and fade out on
@@ -13,6 +13,7 @@
 
 use crate::anim::{self, Spring};
 use crate::morph;
+use crate::shared;
 use crate::theme;
 use crate::widgets::{self, IconButton};
 use crate::{glass, icons, paint};
@@ -115,16 +116,17 @@ impl Morph {
 
     /// The window this frame, on its way to `target` (or back to its origin while closing, then landing on it).
     pub fn frame(&self, ctx: &Context, target: Rect) -> Frame {
-        let travel = morph::travel(ctx, self.id, !self.closing, Spring::EXPAND);
         let goal = rect_array(target);
         let sprung = anim::spring_from(ctx, self.id.with("target"), goal, goal, Spring::EXPAND);
         let target = array_rect(sprung);
+        let from = if self.lost { self.faded_into(target) } else { self.sprung_origin(ctx) };
+        let travel = shared::travel(ctx, self.id, !self.closing, from, target);
         if self.lost {
             let f = frame_at(self.faded_into(target), RADIUS, target, travel.t, false);
             let shape = morph::smoothstep(0.0, 0.9, travel.t);
-            return Frame { shape, source: 0.0, backdrop: f.backdrop.min(shape), closed: travel.landed, ..f };
+            return Frame { shape, source: 0.0, backdrop: f.backdrop.min(shape), closed: self.closing && travel.t <= 0.0, ..f };
         }
-        let origin = self.sprung_origin(ctx);
+        let origin = from;
         if travel.landed {
             morph::land(ctx, origin, travel.landing);
         }

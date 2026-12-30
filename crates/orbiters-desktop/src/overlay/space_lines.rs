@@ -85,6 +85,22 @@ struct SavedHead {
     late: f64,
 }
 
+/// What the driver was told last, for whoever takes SteamVR's poses for true: a turn and a shift the trackers have had from it already.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Put {
+    /// The devices it is for, a bit each; none: nothing is lined up, or it is known to be off.
+    pub devices: u64,
+    pub place: Rigid,
+    /// Where the headset's own system had it just then: what the driver adds to every device (fast walk) is what it is shown beside that.
+    pub head: Option<[f64; 3]>,
+}
+impl Default for Put {
+    fn default() -> Self {
+        Self { devices: 0, place: Rigid::IDENTITY, head: None }
+    }
+}
+pub type LinedUp = Arc<Mutex<Put>>;
+
 /// The file's content.
 #[derive(Serialize, Deserialize)]
 struct Saved {
@@ -137,6 +153,8 @@ struct Engine {
     path: Option<PathBuf>,
     began: f64,
     given: Option<(u64, Rigid)>,
+    /// [`Self::given`], for the avatar's thread.
+    lined: LinedUp,
     kept: Option<Kept>,
     written: f64,
     /// The follow setting as it was last told: undo ends following, and only turning it on again starts it.
@@ -196,7 +214,7 @@ fn two_systems(devices: &[Device]) -> bool {
 impl Engine {
     fn new(path: Option<PathBuf>, now: f64) -> Self {
         let kept = path.as_deref().and_then(read);
-        Self { line: LineUp::new(kept.clone()), path, began: now, given: None, kept, written: now, follow_told: false, watch: Watch::default(), watched: f64::MIN, jumps: Vec::new(), other: Other::None, aside: Aside::default(), nothing: None, trying: None, had: false, live: None }
+        Self { line: LineUp::new(kept.clone()), path, began: now, given: None, lined: LinedUp::default(), kept, written: now, follow_told: false, watch: Watch::default(), watched: f64::MIN, jumps: Vec::new(), other: Other::None, aside: Aside::default(), nothing: None, trying: None, had: false, live: None }
     }
 
     /// One tick; how soon it wants the next.
@@ -445,6 +463,8 @@ impl Engine {
             }
             Some(jump::Noticed::Adrift) if used && self.line.follow().is_none() => {
                 self.line.set_adrift();
+                // (The avatar places them by the person until they are lined up again.)
+                self.lined.locked().devices = 0;
                 Jump { home: None, cm: None, turned: 0, carried: true }
             }
             _ => return,
@@ -456,6 +476,9 @@ impl Engine {
         if moves != self.given {
             self.aside.sent_anew(now);
             let (devices, place) = moves.unwrap_or((0, Rigid::IDENTITY));
+            // (Before the poses are elsewhere.)
+            let head = block.seen(0).filter(|s| now - s.at < 0.1).map(|s| s.pose.t);
+            *self.lined.locked() = Put { devices, place, head };
             block.put(devices, &place);
             self.given = moves;
             if let Some((under, live)) = self.under().zip(self.live.as_mut()) {
@@ -557,6 +580,7 @@ struct Shared {
     wants_shown: std::sync::atomic::AtomicBool,
     /// The marks, while there are any.
     live: Mutex<Option<space_live::Told>>,
+    lined: LinedUp,
 }
 
 /// The overlay's hold on it. Dropped: every device is back where its own system has it before this returns.
@@ -625,9 +649,25 @@ impl SpaceLines {
         matches!(self.shared.said.locked().0, Calibration::Measuring { .. } | Calibration::Shaking(_))
     }
 
+    /// The person does something else now: what the shaken trackers said stays, and no further one is waited for.
+    pub fn end_shaking(&self) {
+        let ask = match &self.shared.said.locked().0 {
+            Calibration::Shaking(s) if s.taken() > 0 => Ask::ShakesDone,
+            Calibration::Shaking(_) => Ask::Cancel,
+            _ => return,
+        };
+        self.shared.told.locked().asks.push(ask);
+        self.shared.wake.notify_all();
+    }
+
     /// Where the trackers are thought to be, while that is measured and a moment after.
     pub fn live(&self) -> Option<space_live::Told> {
         self.shared.live.locked().clone().filter(|t| t.at.elapsed() < space_live::BELIEVED)
+    }
+
+    /// What the driver has lined up, as it is told: for the thread that draws the avatar.
+    pub fn lined_up(&self) -> LinedUp {
+        self.shared.lined.clone()
     }
 
     /// Fills its part of what the surfaces show.
@@ -745,6 +785,7 @@ fn run(shared: &Shared) {
         // The driver's own clock: its readings and this thread's turns are on the same line.
         let now = || orbiters_smooth::win::micros() as f64 * 1e-6;
         let mut engine = Engine::new(Some(orbiters_core::paths::config_dir().join("vr-space.json")), now());
+        engine.lined = shared.lined.clone();
         let mut wait = Duration::ZERO;
         loop {
             let (devices, roles, follow, mend, other, shown, asks, end) = {
@@ -820,6 +861,7 @@ mod tests {
             wave(&b, t);
             e.tick(t, &b, now(&room(), false, false, &[]));
         }
+        assert_eq!(b.looking.load(Ordering::Relaxed), 1);
         // The marks arrive, then the driver has it.
         let taken = t;
         while t < taken + 0.6 {
@@ -840,8 +882,6 @@ mod tests {
         let miss = |r: Rigid| length(std::array::from_fn(|k| r.apply(p)[k] - truth().apply(p)[k]));
         assert!(miss(b.place_of(5).unwrap()) < 0.01 && b.place_of(4).is_some(), "the base station goes with its trackers");
         assert!(b.place_of(0).is_none() && b.place_of(1).is_none());
-        assert_eq!(b.looking.load(Ordering::Relaxed), 1);
-        e.tick(t + 0.01, &b, now(&room(), false, false, &[]));
         assert_eq!(b.looking.load(Ordering::Relaxed), 0, "measured, the driver is left alone");
 
         // The next session starts with it, at once.
@@ -973,9 +1013,9 @@ mod tests {
                 }
             }
             assert!(gaps[0] > 1.0 && given.is_some() && e.live.is_none(), "{ask:?} {given:?} {t}: gone once it was seen");
-            // Halfway seen on its way, not only there and here.
+            // Halfway seen on its way, not only there and here. (A clean shake is sure at once: one way there, half a second long.)
             let between = gaps.iter().filter(|g| (0.2..0.8).contains(&(*g / gaps[0]))).count();
-            assert!(between > 20, "{ask:?}: {between} hundredths of a second on the way");
+            assert!(between > if ask == Ask::Shake { 10 } else { 20 }, "{ask:?}: {between} hundredths of a second on the way");
             let back = gaps.iter().scan(f64::MAX, |m, x| { *m = m.min(*x); Some(x - *m) }).fold(0.0, f64::max);
             assert!(back < 0.25 * gaps[0], "{ask:?}: {back}");
         }

@@ -3,8 +3,7 @@
 The [2026-10-30 latency investigation and results](overlay-latency-results-2026-10-30.md) supersede the original
 scheduling policy and add repeated measurements, an independent Opus review, and remaining headset checks.
 
-**What it does.** N4N0's menu in the play space (the SteamVR overlay) has a pill under it, "3D worlds". It opens a
-panel in the menu's place: a search field (the panel's own keyboard, or the computer's keyboard as the menu's search
+**What it does.** Worlds in 3D is a page of the Quick Menu's own (`docs/orbit-overlays.md`): a search field (the panel's own keyboard, or the computer's keyboard as the menu's search
 takes it) over VRChat's worlds in general (see [Every VRChat world](#every-vrchat-world)), the ones members captured
 and shared badged 3D, as cards with each world's thumbnail, likes, labels and frame rate (or the people in it now),
 ordered as listed, most liked or smoothest first and kept to the labels picked (and to the 3D captures). Pressing a
@@ -13,9 +12,8 @@ downloads that capture and shows it **small before you** ("Small here", the defa
 "Around me" was): in the panel's hole while the panel shows, where it was left once it closes. **Around me** on its page
 shows it around you instead: its ground on your play space's floor, its start view where you stand, facing the way
 you face, appearing from there outward. What you pick holds while that capture shows; the next one opens small again. Its page has what Orbiters knows of the world and its feedback, given there as
-in the VRChat world and on the website (Like, labels, comments). The capture's controls are on a bar of their own under
-the menu or the panel, whatever page shows, while a capture shows or loads: the capture (its page a press away), See
-VRChat (the capture at 55 %, VRChat behind it), Recenter, how sharp it is (Light, Balanced, Sharp) and Hide. The
+in the VRChat world and on the website (Like, labels, comments). While it is around you its page
+has See VRChat (the capture at 55 %, VRChat behind it), Recenter and how sharp it is (Light, Balanced, Sharp) under its picture; Hide 3D is in the menu's head row, while it loads too. The
 capture stays around you after the menu closes. Code: `crates/orbiters-desktop/src/overlay/worlds/`.
 
 ## What the search does, against the Map explorer and the VRChat world
@@ -42,7 +40,7 @@ and in the world. Feedback belongs to the **world** (`wrld_…`), so a world's c
 | How smoothly VRChat runs | typical fps, slowest, % of refresh, by crowd size, members and minutes | the viewer's own FPS and automatic quality | none | typical fps with smooth/fair/heavy, slowest, % of refresh |
 | Pictures | 48 a page, shown whole with who and when | gallery pages of 6 | none | the first 48, 8 a page, shown whole with who and when |
 | The world's other captures | a tab per sharer | up to 3 buttons | each its own card | "N more captures" steps through them (showing each) |
-| Capture controls | – | Quality (with automatic), Debug | Hide, Recenter, See VRChat, sharpness on the capture's page once shown | on the bar, whatever page, while it shows or loads |
+| Capture controls | – | Quality (with automatic), Debug | Hide, Recenter, See VRChat, sharpness on the capture's page once shown | Hide 3D in the menu's head row; Recenter, See VRChat, sharpness on its page while it is around you |
 | Capture details: share, download `.splat`, report the preview | signed in | – | none | not in the overlay (the website) |
 | Open in VRChat | vrchat.com link | portal | none | a world without a capture: Invite me (an invite to oneself, signed in to VRChat) or Launch VRChat, and Open on VRChat (vrchat.com in the computer's browser); a portal cannot be dropped from an overlay |
 
@@ -126,18 +124,12 @@ before the world's feedback is read (what the member gave is not known yet), a p
 - Reporting a 3D preview (`POST /moderation/reports`, `targetType: map_preview`) needs a reason form: on the website.
 - A rating scale (stars, averages): no API has one.
 
-## The capture's bar
+## The capture's controls
 
-The controls used to be on the capture's page only, and only once it showed: not while it downloaded or prepared
-(Cancel alone), not on the results, the search or another capture's page (Show around me instead), not after Back,
-and not while the panel was closed (the pill alone); a failed download also lost its page's controls and its error
-on the next turn. So See VRChat came and went with the page and the moment. They are now on a SteamVR overlay of
-their own (`{key}.worlds-bar`, 1024 × 88 px, as wide as the menu, 12 mm under it, sort order 10), shown whenever a
-capture shows or loads and the menu or the panel shows its front, whatever page: the capture (its loading ring or
-progress, a press opens its page), See VRChat, Recenter (once it shows), Light / Balanced / Sharp, Hide (Cancel while
-it loads, Close after an error). With no capture the pill shows as before. `--screenshot <out> --only worlds-overlay`
-draws the bar alone (`bar-*.png`) and under the panel with a capture's page open and closed (`with-bar-detail.png`,
-`with-bar-browse.png`). Like the menu, the bar goes when the menu closes: the capture stays around you.
+See VRChat, Recenter and Light / Balanced / Sharp are on the capture's page while it is around the person (`panel.rs`, `around`), between its picture and
+its name. Hide 3D is in the menu's head row on every page, from the moment one loads. Until batch 1295 they were on an overlay of their own under N4N0's older menu
+(`{key}.worlds-bar`), which went with that menu. `--screenshot <out> --only worlds-overlay` draws them (`panel-around.png`,
+`panel-around-see-through.png`).
 
 ## With no menu up: the pane beside a small view (batch 2026-12-01 B)
 
@@ -230,7 +222,7 @@ and head, so it still needs fresh parallax pictures; a stale eye position can lo
 1024 + 2 × 4 texels a side per eye (Balanced; Light 768, Sharp 1440), overlapping their neighbours by 8 texels so
 SteamVR's filtering never shows a seam. When the eyes wander 45 cm off its centre, a second cube around the head draws
 its six faces and takes over (shown, then the old one hidden: SteamVR shows them in either order without a gap). The
-cube sits under N4N0's menu and the pill (sort order 0 against 10).
+cube sits under every menu (sort order 0).
 
 **A batch.** Drawing every face an eye sees for both eyes would be ten views of the splats a batch (an Index's eye sees
 4–5 faces: its field of view, about 108°, is wider than a face's 90°). Instead each batch draws **one wide view per

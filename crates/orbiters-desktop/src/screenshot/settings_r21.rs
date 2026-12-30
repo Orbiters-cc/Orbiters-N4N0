@@ -20,6 +20,8 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-osc-routes" => "capture.osc-routes",
         "settings-start" => "app.start-windows",
         "settings-watch" => "vr.watch",
+        // Batch 1304: where N4N0 shows (b1304_where.rs makes the scenes).
+        n if n.starts_with("settings-where-") => "vr.wheel",
         "settings-vr-audio" => "vr.audio-output",
         "settings-diagnostics" => "privacy.diagnostics",
         // b1203: the VRChat accounts linked (screenshot.rs makes the scene).

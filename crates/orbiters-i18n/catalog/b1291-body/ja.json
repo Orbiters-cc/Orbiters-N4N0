@@ -7,5 +7,6 @@
   "Orange ring: this tracker is too far from you.": "オレンジの輪: このトラッカーは体から離れすぎています。",
   "Switched on, but not found by SteamVR yet: {count}": "電源は入っていますが、SteamVR がまだ見つけていません: {count}",
   "Trackers in place: {taken} of {all}": "認識したトラッカー: {all} 個中 {taken} 個",
+  "Walk in a small circle until this line goes away.": "この表示が消えるまで、小さな円を描いて歩いてください。",
   "Your trackers sit elsewhere than before. Calibrate them again when you are ready.": "トラッカーの位置が前と違います。準備ができたら、もう一度調整してください。"
 }

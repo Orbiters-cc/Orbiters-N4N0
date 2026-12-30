@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use std::path::Path;
 
 pub(super) fn shots(out: &Path, scenarios: &[Scenario]) -> anyhow::Result<()> {
-    let worn = Worn { mirror: false, trackers: true, calibrating: false };
+    let worn = Worn { avatar: true, mirror: false, trackers: true, calibrating: false };
     for language in [orbiters_i18n::Language::En, orbiters_i18n::Language::De] {
         orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
             let tag = language.tag();

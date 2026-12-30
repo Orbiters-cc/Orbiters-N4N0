@@ -407,10 +407,18 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         camera.follow_size(size);
         let mut key_pressed = false;
         let menu_keys = keyboard && !panels.typing();
+        // Nothing of ours round VRChat's menus, and nothing that depends on them: its keys and its window are not read for them.
+        let follows_menus = crate::panels_wanted::follows_menus(&snap.settings, camera_wanted, snap.camera_open_said);
+        if !follows_menus && watcher.seen() != Seen::Resting {
+            watcher.reset();
+            let _ = watcher.take_went();
+        }
         if let Some(key) = if menu_keys { keys.pressed() } else { keys.reset(); None } {
             key_pressed = true;
             crate::mismatch::note("input: key", || format!("{key:?}")); // i18n: not shown (a menu mismatch report's line)
-            watcher.pressed(key, turn);
+            if follows_menus {
+                watcher.pressed(key, turn);
+            }
             if key == MenuKey::Esc {
                 camera.esc(turn);
             }

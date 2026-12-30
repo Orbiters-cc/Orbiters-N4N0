@@ -205,6 +205,9 @@ pub struct Calibration {
     pub ended: u32,
     /// How often the person has calibrated since the avatar is worn.
     pub finished: u32,
+    /// Calibrated, but the trackers are of another tracking system than the headset and nobody has walked yet: until then left may be right, and the
+    /// feet are some centimetres off. (Standing, a body turned right round has its trackers in the same places.)
+    pub wants_steps: bool,
 }
 
 /// A calibration by the person, to take up again: by the same avatar or another, today or later ([`Wearer::kept`], [`Wearer::recall`]).
@@ -436,7 +439,7 @@ impl Wearer {
         self.asked = false;
         self.worn.step(i.seen, &now, dt);
         let straight = self.worn.calibrating();
-        let held = if straight { [Held::default(); who::N] } else { self.worn.held.map(|h| Held { much: smooth(h.much), ..h }) };
+        let held = if straight { [Held::default(); who::N] } else { self.worn.held().map(|h| Held { much: smooth(h.much), ..h }) };
         let feet = [held[worn::FEET], held[worn::FEET + 1]];
         let hips = held[worn::WAIST];
         let g = self.stand.step(&stand::Known { body: b, head: joint, hands: wrists, hips: (hips.at, hips.much), feet: feet.map(|f| (f.at, f.much)), straight, dt });
@@ -482,7 +485,7 @@ impl Wearer {
         self.begun = true;
         self.calibration.known = self.worn.known();
         let c = &mut self.calibration;
-        (c.ended, c.finished, c.away) = (self.worn.ended, self.worn.finished, self.worn.away());
+        (c.ended, c.finished, c.away, c.wants_steps) = (self.worn.ended, self.worn.finished, self.worn.away(), self.worn.wants_steps());
         self.worn.list(&mut self.calibration.trackers);
         for t in &mut self.calibration.trackers {
             t.part = t.role.map(|r| self.joints.at[self.body.part(r)]);
@@ -564,10 +567,35 @@ impl Wearer {
         self.worn.cancel();
     }
 
+    /// It is put on, now or once more: of whatever was before it knows nothing.
+    pub fn begin(&mut self, how: How) {
+        self.skel.reset_pose();
+        self.skel.update_world();
+        (self.how, self.tall, self.begun, self.view) = (how, Tall::new(&how), false, Pose::HERE);
+        (self.joints, self.stand, self.arms) = (Joints::default(), Stand::default(), Default::default());
+        (self.hands, self.fingers) = ([(Pose::HERE, 0.0); 2], [Fingers::RELAXED; 2]);
+        (self.worn, self.armed, self.asked, self.calibration) = (Worn::default(), false, false, Calibration::default());
+        (self.told, self.living) = (None, face::Living::default());
+        self.shaped.clear();
+    }
+
+    /// It is put on in place of `was`: where the person's trackers sit, how tall they are and what their hands do is theirs, and goes on.
+    pub fn goes_on(&mut self, was: &Self) {
+        self.begin(was.how);
+        (self.worn, self.tall, self.hands, self.fingers) = (was.worn.clone(), was.tall, was.hands, was.fingers);
+        (self.armed, self.asked, self.calibration) = (was.armed, was.asked, was.calibration.clone());
+    }
+
     /// The person's calibration, to be taken up again later; none while there is none.
     pub fn kept(&self) -> Option<Kept> {
         self.worn.kept()
     }
+    /// Where SteamVR's standing universe is now in the space the headset itself is tracked in (none: not known), which devices the driver has lined up
+    /// with the headset (a bit each), and by what it has just put those elsewhere, in the standing universe. All as SteamVR gives places.
+    pub fn room(&mut self, ground: Option<Pose>, lined: u64, by: Option<Pose>) {
+        self.worn.room(ground.map(Pose::flipped), lined, by.map(Pose::flipped));
+    }
+
     /// Those of before, the likeliest first: the one that knows most of the trackers that are there is taken up as soon as one of them is, and holds
     /// until the person calibrates again, or the trackers turn out to sit elsewhere.
     pub fn recall(&mut self, kept: Vec<Kept>) {

@@ -1,14 +1,12 @@
-//! 3D worlds in the play space: search VRChat's worlds from N4N0's menu overlay (every world: the member's own VRChat
+//! 3D worlds in the play space: search VRChat's worlds from the menus around VRChat's (every world: the member's own VRChat
 //! session when signed in, else Orbiters' Map explorer; VRChat's lists, the worlds visited: [`finder`]), those members
 //! captured and shared on Orbiters (the listing the VRChat world "N4N0 - 3D picture viewer" shows) badged 3D, and see
 //! one of those around you in SteamVR, placed as that world places it (its ground on your floor, its start view where
 //! you stand, facing your way) and drawn from the same files (docs/world-view-overlay.md). A world without a capture
 //! has its page: Invite me when signed in to VRChat (an invite to oneself), and Open on VRChat.
 //!
-//! A pill under N4N0's menu ("3D worlds") opens the panel ([`panel`]) in the menu's place; the menu's Back comes back
-//! to it. Once a capture shows or loads, a bar takes the pill's place, under the menu or the panel whatever page shows:
-//! the capture (its page a press away), See VRChat, Recenter, how sharp, Hide. The capture stays around you once the
-//! menu closes. Captures shown lately are kept ([`cache`]): showing one again needs no download.
+//! The panel ([`panel`]) is a page of those menus. A capture around the person has See VRChat, Recenter and how sharp on
+//! its page, and stays once the menu closes. Captures shown lately are kept ([`cache`]): showing one again needs no download.
 //!
 //! A capture's page gives its world's feedback as the VRChat world and the website do: what the panel asks (a world's
 //! feedback read, the member's like, labels, comments) goes to the tray service as N4N0's menus' asks do
@@ -51,7 +49,6 @@ use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 pub(crate) use paint_snapshot::PaintSnapshot;
 
-use super::floating::{screen::Told, space::Quad};
 use super::{Canvas, Presenter};
 use orbiters_i18n::tr;
 use crate::backend::Ctl;
@@ -62,27 +59,20 @@ use crate::state::Snapshot;
 use catalog::{Capture, Catalog, Entry, Progress, Source};
 use egui::TextureId;
 use orbiters_core::maps::WorldList;
-use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
+use orbiters_openvr as vr;
 use orbiters_n4n0_core::feedback::{CommentRow, FeedbackAsk, FeedbackView};
 use orbiters_n4n0_core::menu::KeyboardLayout;
-use panel::{Action, Data, Facts, ListStatus, Panel, Section, Status, Target, BAR_PX, CHIP_PX};
+use panel::{Action, Data, Facts, ListStatus, Panel, Section, Status};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
-use view::{Quality, View};
+use view::View;
 
-/// The pill's width in the play space, and its gap under the menu.
-const CHIP_WIDTH_M: f32 = 0.2;
-const CHIP_GAP_M: f32 = 0.012;
-/// The bar is as wide as the menu.
-const BAR_WIDTH_M: f32 = super::menu::WIDTH_M;
 /// A world's feedback is asked for again after this long while one of its capture's pages shows.
 const ASK_AGAIN: Duration = Duration::from_secs(120);
 /// Worlds' pages still on their way are looked for this often (a picture of what loaded).
 const FACTS_EVERY: Duration = Duration::from_millis(250);
-/// The bar's loading ring turns at this rate.
-const BAR_EVERY: Duration = Duration::from_millis(33);
 /// A search is asked once the typing paused this long (Done asks at once).
 const TYPING_PAUSE: Duration = Duration::from_millis(400);
 
@@ -139,7 +129,7 @@ struct SharedSide {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaneAsk {
     /// The menu on the page of the world whose capture shows; `join`: on its Join page.
-    World { join: bool },
+    World { id: String, name: String, join: bool },
     /// The menu on History, then Share to … for the 3D picture of this folder.
     Share(std::path::PathBuf),
 }
@@ -155,9 +145,6 @@ fn pane_kind(e: &Entry, vrchat: bool) -> small_pane::Kind {
         small_pane::Kind::World { join: vrchat }
     }
 }
-
-/// What the bar shows: when it changes, it is painted again.
-type BarLook = (Option<Target>, Option<Target>, Option<u64>, bool, bool, Quality, Option<orbiters_core::transfer::Reading>, Option<String>, Option<String>);
 
 /// How long a world's details show before it is Seen (batch 1215, the owner's 2 seconds).
 const SEEN_AFTER: Duration = Duration::from_secs(2);
@@ -178,7 +165,7 @@ pub struct Worlds {
     snapshot_mode: bool,
     presented_paint: Option<PaintSnapshot>,
     pressed_paint: Option<PaintSnapshot>,
-    /// The panel shows in the menu's place.
+    /// The panel shows, on its sheet.
     pub open: bool,
     pub(crate) panel: Panel,
     catalog: Catalog,
@@ -209,30 +196,8 @@ pub struct Worlds {
     live_texture: Option<egui::TextureHandle>,
     live_pointer: Option<(f32, f32)>,
     live_turns: bool,
-    chip: vr::OverlayHandle,
-    chip_canvas: Option<Canvas>,
-    chip_presented: crate::overlay::presented::Presented,
-    chip_shown: bool,
-    chip_hover: bool,
-    chip_pressed: bool,
     /// Backspace held on the panel's keyboard.
     backspace_held: Option<orbiters_n4n0_core::menu::erase::HeldBackspace>,
-    chip_drawn: Option<(bool, bool)>,
-    /// Where the pill was put (under the menu as it was then).
-    chip_placed: Option<Matrix34>,
-    chip_told: Told,
-    bar: vr::OverlayHandle,
-    bar_canvas: Option<Canvas>,
-    bar_presented: crate::overlay::presented::Presented,
-    bar_shown: bool,
-    bar_hover: Option<Target>,
-    bar_pressed: Option<Target>,
-    bar_drawn: Option<BarLook>,
-    bar_painted: Option<Instant>,
-    bar_placed: Option<Matrix34>,
-    bar_told: Told,
-    /// The bar asked for the capture's page while the panel was closed: the host opens it.
-    open_asked: bool,
     /// What the computer's keys asked, done on the next turn.
     deferred: Vec<Action>,
     /// The worlds' feedback the panel shows: the app's, with the panel's own presses applied until the app has them.
@@ -393,145 +358,11 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The pill's or the bar's overlay, `width_m` wide. No SteamVR input method: its laser mouse would take VRChat's input
-/// while they show. The controllers' own lasers send them the same mouse events instead, in `px` (`Overlay::inject_event`,
-/// from `overlay::floating`; [`Worlds::pointables`] says where they are).
-fn interactive(overlay: &vr::Overlay, handle: vr::OverlayHandle, width_m: f32) {
-    let _ = overlay.set_width_in_meters(handle, width_m);
-    let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
-    let _ = overlay.set_sort_order(handle, 10);
-}
-
-/// The transform `height_m` tall hanging under the menu at `at`.
-fn under_menu(at: &Matrix34, height_m: f32) -> Matrix34 {
-    let menu_height = super::menu::WIDTH_M * orbiters_n4n0_core::menu::layout::HEIGHT as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32;
-    let down = menu_height / 2.0 + CHIP_GAP_M + height_m / 2.0;
-    let mut t = *at;
-    for i in 0..3 {
-        t.m[i][3] -= at.m[i][1] * down;
-    }
-    t
-}
-
 impl Worlds {
-    /// The pill's and the bar's overlays; the panel draws on the menu's canvas, whose context `ctx` is.
-    pub fn new(overlay: &vr::Overlay, key: &str, ctx: egui::Context) -> anyhow::Result<Self> {
+    /// The headset's own: the 3D view with its downloads, its pane and its hint. The panel is a sheet's ([`Worlds::alone`]): this one's draws nothing.
+    pub fn new(key: &str) -> Self {
         forget_kept_eye_frames();
-        let chip = crate::overlay::slots::create(overlay, &format!("{key}.worlds-chip"), "N4N0's 3D worlds").map_err(|c| crate::overlay::slots::failed("3D worlds pill: SteamVR overlay error", c))?; // i18n: not shown (the overlay's name in SteamVR)
-        interactive(overlay, chip, CHIP_WIDTH_M);
-        let bar = crate::overlay::slots::create(overlay, &format!("{key}.worlds-bar"), "N4N0's 3D world controls").map_err(|c| { // i18n: not shown (a name for SteamVR, or the overlay process's own stderr)
-            let _ = overlay.destroy(chip);
-            crate::overlay::slots::failed("3D worlds bar: SteamVR overlay error", c) // i18n: not shown (a name for SteamVR, or the overlay process's own stderr)
-        })?; // i18n: not shown (the overlay's name in SteamVR)
-        interactive(overlay, bar, BAR_WIDTH_M);
-        Ok(Self {
-            paint_fixture: None, snapshot_mode: false, presented_paint: None, pressed_paint: None,
-            open: false,
-            panel: Panel::default(),
-            catalog: Catalog::of_process(),
-            source: Source::current(),
-            view: View::new(key),
-            download: None,
-            current: None,
-            shown: None,
-            sharpened: None,
-            sharpen_looked: None,
-            error: None,
-            captures: cache::Memory::with_default_budget(),
-            live: None,
-            live_progress: None,
-            live_entry: None,
-            on_sheet: false,
-            history_account: None,
-            look: None,
-            live_frame: None,
-            live_texture: None,
-            live_pointer: None,
-            live_turns: true,
-            chip,
-            chip_canvas: None,
-            chip_presented: Default::default(),
-            chip_shown: false,
-            chip_hover: false,
-            chip_pressed: false,
-            backspace_held: None,
-            chip_drawn: None,
-            chip_placed: None,
-            chip_told: Default::default(),
-            bar,
-            bar_canvas: None,
-            bar_presented: Default::default(),
-            bar_shown: false,
-            bar_hover: None,
-            bar_pressed: None,
-            bar_drawn: None,
-            bar_painted: None,
-            bar_placed: None,
-            bar_told: Default::default(),
-            open_asked: false,
-            deferred: Vec::new(),
-            feedback: FeedbackView::default(),
-            feedback_seen: FeedbackView::default(),
-            outbox: Vec::new(),
-            asked: None,
-            facts: HashMap::new(),
-            facts_pending: false,
-            hole_changed: false,
-            relay: None,
-            relayed: Vec::new(),
-            me: None,
-            accounts: 0,
-            infos: crate::worlds::Infos::new(&ctx),
-            pictures: crate::worlds::Pictures::new(&ctx).within(super::PICTURES_HOLD),
-            finder: finder::Finder::default(),
-            visited: finder::Visited::default(),
-            found_seen: (0, 0),
-            backend: None,
-            scope: None,
-            vrchat: false,
-            vrchat_through: false,
-            vrchat_connecting: false,
-            account_unreadable: false,
-            region: "us",
-            typed: (String::new(), Instant::now()),
-            searched: String::new(),
-            search_now: false,
-            picked: None,
-            said: mpsc::channel(),
-            textures: crate::overlay::PaintTextures::of(&ctx),
-            ctx,
-            epoch: Instant::now(),
-            clock: None,
-            keys_seen: None,
-            last_paint: None,
-            alone: false,
-            key: key.to_string(),
-            hint: None,
-            pane: None,
-            pane_at: None,
-            pane_down: None,
-            pane_triggers_were: [false; 2],
-            pane_ask: None,
-            shared: SharedSide::default(),
-            small_rays: [None; 2],
-            small_triggers: [false; 2],
-            small_logged: Default::default(),
-            eye_frames_kept: 0,
-            small_place: None,
-            hint_used: false,
-            menu_boxes: Vec::new(),
-            pending_capture: None,
-            opened_from: None,
-            go: Default::default(),
-            go_said: mpsc::channel(),
-            flip_latch: None,
-            prepared_for: None,
-            flipped_at: None,
-            prepare: Vec::new(),
-            preparing: None,
-            switch: None,
-            asked_at: None,
-        })
+        Self { panel: Panel::default(), view: View::new(key), alone: false, key: key.to_string(), ..Self::alone(egui::Context::default()) }
     }
 
     /// What the left eye shows now, half size, into `vr-test-frames` in the logs' folder: what the compositor really shows at a panel's hole.
@@ -552,7 +383,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     }
 }
 
-/// The panel alone, for the desktop's panels around VRChat's menus (`overlay::orbit`): no SteamVR, no pill, no bar, nothing shown around the person. Its lists, a world's page
+/// The panel alone, for the desktop's panels around VRChat's menus (`overlay::orbit`): no SteamVR, nothing shown around the person. Its lists, a world's page
     /// and its feedback work as ever; a capture opens in the Orbiters window instead ([`Worlds::mouse_alone`]).
     pub fn alone(ctx: egui::Context) -> Self {
         let textures = crate::overlay::PaintTextures::of(&ctx);
@@ -584,27 +415,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             live_texture: None,
             live_pointer: None,
             live_turns: true,
-            chip: 0,
-            chip_canvas: None,
-            chip_presented: Default::default(),
-            chip_shown: false,
-            chip_hover: false,
-            chip_pressed: false,
             backspace_held: None,
-            chip_drawn: None,
-            chip_placed: None,
-            chip_told: Default::default(),
-            bar: 0,
-            bar_canvas: None,
-            bar_presented: Default::default(),
-            bar_shown: false,
-            bar_hover: None,
-            bar_pressed: None,
-            bar_drawn: None,
-            bar_painted: None,
-            bar_placed: None,
-            bar_told: Default::default(),
-            open_asked: false,
             deferred: Vec::new(),
             feedback: FeedbackView::default(),
             feedback_seen: FeedbackView::default(),
@@ -829,8 +640,6 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// All of it painted again: how it looks changed, or the language did (the pill and the bar are drawn only when what they show changes).
     pub fn repaint(&mut self) {
         self.panel.dirty = true;
-        self.chip_drawn = None;
-        self.bar_drawn = None;
     }
 
     /// What turns on the side panel goes, with all it holds.
@@ -960,7 +769,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                     let time = self.time();
                     self.panel.say(tr("Opened in the Orbiters window, where it shows in 3D"), time);
                 }
-                Action::Hide | Action::Recenter | Action::SeeThrough(_) | Action::Small(_) | Action::SmallBack | Action::Quality(_) | Action::Open => {}
+                Action::Hide | Action::Recenter | Action::SeeThrough(_) | Action::Small(_) | Action::SmallBack | Action::Quality(_) => {}
                 Action::Leave => self.open = false,
                 Action::Refresh => {
                     self.catalog.refresh(&self.source);
@@ -1339,21 +1148,6 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.pressed_paint = None;
     }
 
-    /// The pill and the bar while they show, for the controllers' lasers: each overlay, where it is and its pixels
-    /// (their mouse events count in those, from the bottom left).
-    pub fn pointables(&self) -> Vec<super::floating::Pointable> {
-        use super::floating::Pointable;
-        let mut out = Vec::new();
-        for (shown, handle, placed, width, px) in
-            [(self.chip_shown, self.chip, self.chip_placed, CHIP_WIDTH_M, CHIP_PX), (self.bar_shown, self.bar, self.bar_placed, BAR_WIDTH_M, BAR_PX)]
-        {
-            if let Some(transform) = placed.filter(|_| shown) {
-                out.push(Pointable { handle, quad: Quad { transform, width, height: width * px[1] as f32 / px[0] as f32 }, px });
-            }
-        }
-        out
-    }
-
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
         self.view.destroy(overlay);
         if let Some(hint) = self.hint.take() {
@@ -1365,8 +1159,6 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         if let Some(chip) = self.shared.chip.take() {
             chip.destroy(overlay);
         }
-        let _ = overlay.destroy(self.chip);
-        let _ = overlay.destroy(self.bar);
     }
 
     fn time(&self) -> f64 {
@@ -1912,8 +1704,8 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         match act {
             Some(small_pane::Act::Close) => self.deferred.push(Action::Hide),
-            Some(small_pane::Act::Join) => self.pane_ask = Some(PaneAsk::World { join: true }),
-            Some(small_pane::Act::OpenMenu) => self.pane_ask = Some(PaneAsk::World { join: false }),
+            Some(small_pane::Act::Join) => self.pane_ask = self.ask_world(true),
+            Some(small_pane::Act::OpenMenu) => self.pane_ask = self.ask_world(false),
             Some(small_pane::Act::Share) => self.pane_ask = self.current.as_ref().and_then(|e| e.local.clone()).map(PaneAsk::Share),
             None => {}
         }
@@ -1935,24 +1727,22 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.pane_ask = Some(PaneAsk::Share(dir));
     }
 
-    /// What the pane beside what shows small asked of N4N0's menu since last asked (the menu overlay opens it).
+    /// What the pane beside what shows small asked of N4N0's menu since last asked (the loop has the menu opened on it).
     pub fn take_pane_ask(&mut self) -> Option<PaneAsk> {
         self.pane_ask.take()
     }
 
-    /// N4N0's menu opened from the pane (batch 1201 B): the page of the world whose capture shows, and with `join` its Join page, its
-    /// instances read. Back comes back to the 3D worlds as they were.
-    pub fn show_current_world(&mut self, join: bool) {
-        let Some(e) = self.current.clone().filter(|e| e.local.is_none() && !e.is_shared()) else { return };
-        let was = (self.panel.page, self.panel.selected);
-        self.facts_for(&e.world_id);
-        let time = self.time();
-        self.panel.show_detail(e.id, time);
-        self.picked = Some(e.clone());
-        self.opened_from = Some(was);
-        if join && self.vrchat {
+    /// The world whose capture shows, for the menu to open on (batch 1201 B).
+    fn ask_world(&self, join: bool) -> Option<PaneAsk> {
+        self.current.as_ref().filter(|e| e.local.is_none() && !e.is_shared()).map(|e| PaneAsk::World { id: e.world_id.clone(), name: e.name.clone(), join })
+    }
+
+    /// From the page of the world `id`, just opened, on to its Join page, its instances read.
+    pub fn open_join(&mut self, id: &str) {
+        if self.vrchat {
+            let time = self.time();
             self.panel.show_join(time);
-            self.deferred.push(Action::Join(e.world_id.clone()));
+            self.deferred.push(Action::Join(id.to_string()));
         }
     }
 
@@ -2275,7 +2065,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.panel.can_erase()
     }
 
-    /// Opens the panel in the menu's place.
+    /// Opens the panel on its sheet.
     pub fn open_panel(&mut self, layout: KeyboardLayout) {
         self.catalog.refresh(&self.source);
         self.open = true;
@@ -2357,10 +2147,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.panel.scroll_by(by);
     }
 
-    /// One turn: what the panel asked of the app, the app's feedback, the capture view and its download, the pill or
-    /// the bar under the menu (`menu_at`: the menu's place while it shows its front, the panel open or not, and the controller that carries it with its pose). Returns
-    /// whether the pill or the bar asked for the panel (the host opens it then) and whether a press happened (for the
-    /// click sound).
+    /// One turn of the headset's own: the app's feedback, the capture view and its download, the pane and the hint beside it.
     pub(super) fn update(
         &mut self,
         overlay: &vr::Overlay,
@@ -2368,11 +2155,9 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         presenter: &mut Presenter,
         snap: &Snapshot,
         backend: &Ctl,
-        menu_at: Option<(&Matrix34, Option<(u32, Matrix34)>)>,
-    ) -> (bool, bool) {
-        // Fast path when the legacy play-space menu is closed and no 3D capture, download, or shared view is active.
+    ) {
+        // Fast path while no 3D capture, download, or shared view is active.
         let completely_idle = !self.open
-            && menu_at.is_none()
             && self.current.is_none()
             && self.shown.is_none()
             && self.download.is_none()
@@ -2383,8 +2168,6 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             && self.prepare.is_empty()
             && self.deferred.is_empty()
             && self.outbox.is_empty()
-            && !self.chip_shown
-            && !self.bar_shown
             && self.hint.is_none()
             && self.pane.is_none()
             && self.shared.opened.is_none()
@@ -2407,7 +2190,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             if crate::steamvr_start::sandbox_test_app() {
                 self.sandbox_show();
             }
-            return (false, false);
+            return;
         }
         self.follow_environment();
         // The app's feedback replaces the panel's own (its presses show at once, before the app has them).
@@ -2472,181 +2255,9 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         self.ask_feedback();
         self.follow_go();
-        let (mut opened, mut clicked) = self.update_chip(overlay, presenter, menu_at);
-        let (bar_opened, bar_clicked) = self.update_bar(overlay, steamvr, presenter, menu_at);
-        opened |= bar_opened;
-        clicked |= bar_clicked;
         for ask in self.outbox.drain(..) {
             backend.n4n0(N4n0Command::Feedback { ask, stamp: None });
         }
-        (opened, clicked)
-    }
-
-    /// The pill under the menu, while the menu shows (and neither the panel nor a capture does).
-    fn update_chip(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, menu_at: Option<(&Matrix34, Option<(u32, Matrix34)>)>) -> (bool, bool) {
-        let show = menu_at.is_some() && !self.open && self.current.is_none();
-        if !show && !self.chip_shown {
-            return (false, false);
-        }
-        let (mut opened, mut clicked) = (false, false);
-        if let Some(canvas) = self.chip_canvas.as_ref() {
-            if !canvas.pixels().is_empty() {
-                self.chip_presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.chip, canvas.pixels(), CHIP_PX[0], CHIP_PX[1], r));
-            }
-        }
-        while let Some(e) = overlay.poll_event(self.chip) {
-            if !show || !self.chip_presented.admits(e.event_type) {
-                continue;
-            }
-            match e.event_type {
-                vr::event::MOUSE_MOVE if !self.chip_hover => self.chip_hover = true,
-                vr::event::MOUSE_BUTTON_DOWN => {
-                    self.chip_pressed = true;
-                    clicked = true;
-                }
-                vr::event::MOUSE_BUTTON_UP => {
-                    if self.chip_pressed {
-                        opened = true;
-                    }
-                    self.chip_pressed = false;
-                }
-                vr::event::FOCUS_LEAVE => {
-                    self.chip_hover = false;
-                    self.chip_pressed = false;
-                }
-                _ => {}
-            }
-        }
-        if !show {
-            if self.chip_shown {
-                let _ = overlay.hide(self.chip);
-                self.chip_shown = false;
-                self.chip_hover = false;
-                self.chip_pressed = false;
-                self.chip_canvas = None;
-                self.chip_drawn = None;
-                self.chip_presented = Default::default();
-                presenter.forget(self.chip);
-            }
-            return (false, clicked);
-        }
-        let (menu, on) = menu_at.expect("checked above");
-        let at = under_menu(menu, CHIP_WIDTH_M * CHIP_PX[1] as f32 / CHIP_PX[0] as f32);
-        self.chip_told.tell(overlay, self.chip, &Quad { transform: at, width: CHIP_WIDTH_M, height: CHIP_WIDTH_M * CHIP_PX[1] as f32 / CHIP_PX[0] as f32 }, on);
-        self.chip_placed = Some(at);
-        let look = (self.chip_hover, self.chip_pressed);
-        if self.chip_drawn != Some(look) || !self.chip_shown {
-            let canvas = self.chip_canvas.get_or_insert_with(|| Canvas::new(CHIP_PX[0], CHIP_PX[1]));
-            if !self.chip_shown {
-                canvas.invalidate();
-            }
-            self.chip_drawn = Some(look);
-            let time = self.time();
-            let (hover, pressed) = look;
-            let canvas = self.chip_canvas.as_mut().expect("inserted above");
-            canvas.paint(time, |p| panel::draw_chip(p, &Status::default(), None, hover, pressed, time));
-            let damage = canvas.damage();
-            self.chip_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(overlay, self.chip, canvas.pixels(), CHIP_PX[0], CHIP_PX[1], r));
-        }
-        if !self.chip_shown {
-            let _ = overlay.show(self.chip);
-            self.chip_shown = true;
-        }
-        (opened, clicked)
-    }
-
-    /// The capture's bar under the menu or the panel, while the menu shows and a capture shows or loads.
-    fn update_bar(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, menu_at: Option<(&Matrix34, Option<(u32, Matrix34)>)>) -> (bool, bool) {
-        let show = menu_at.is_some() && self.current.is_some();
-        if !show && !self.bar_shown {
-            return (std::mem::take(&mut self.open_asked), false);
-        }
-        let mut clicked = false;
-        if let Some(canvas) = self.bar_canvas.as_ref() {
-            if !canvas.pixels().is_empty() {
-                self.bar_presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.bar, canvas.pixels(), BAR_PX[0], BAR_PX[1], r));
-            }
-        }
-        while let Some(e) = overlay.poll_event(self.bar) {
-            if !show || !self.bar_presented.admits(e.event_type) {
-                continue;
-            }
-            match e.event_type {
-                vr::event::MOUSE_MOVE => {
-                    let (x, y, _) = e.mouse();
-                    self.bar_hover = panel::bar_hit(x, BAR_PX[1] as f32 - y);
-                }
-                vr::event::MOUSE_BUTTON_DOWN => {
-                    let (x, y, _) = e.mouse();
-                    if let Some(target) = panel::bar_hit(x, BAR_PX[1] as f32 - y) {
-                        // The press shows at once; what it does follows.
-                        self.bar_pressed = Some(target);
-                        clicked = true;
-                        let actions = panel::bar_press(target, &self.status());
-                        let entries = self.entries();
-                        self.act(actions, &entries, overlay, steamvr);
-                    }
-                }
-                vr::event::MOUSE_BUTTON_UP => self.bar_pressed = None,
-                vr::event::FOCUS_LEAVE => {
-                    self.bar_hover = None;
-                    self.bar_pressed = None;
-                }
-                _ => {}
-            }
-        }
-        let opened = std::mem::take(&mut self.open_asked);
-        if !show || self.current.is_none() {
-            if self.bar_shown {
-                let _ = overlay.hide(self.bar);
-                self.bar_shown = false;
-                self.bar_hover = None;
-                self.bar_pressed = None;
-                self.bar_canvas = None;
-                self.bar_drawn = None;
-                self.bar_presented = Default::default();
-                presenter.forget(self.bar);
-            }
-            return (opened, clicked);
-        }
-        let (menu, on) = menu_at.expect("checked above");
-        let at = under_menu(menu, BAR_WIDTH_M * BAR_PX[1] as f32 / BAR_PX[0] as f32);
-        self.bar_told.tell(overlay, self.bar, &Quad { transform: at, width: BAR_WIDTH_M, height: BAR_WIDTH_M * BAR_PX[1] as f32 / BAR_PX[0] as f32 }, on);
-        self.bar_placed = Some(at);
-        let status = self.status();
-        let loading = !status.shown && status.error.is_none();
-        let look: BarLook = (
-            self.bar_hover,
-            self.bar_pressed,
-            status.current,
-            status.shown,
-            status.see_through,
-            status.quality,
-            status.download,
-            status.stage.clone(),
-            status.error.clone(),
-        );
-        let turning = loading && self.bar_painted.is_none_or(|t| t.elapsed() >= BAR_EVERY);
-        if self.bar_drawn.as_ref() != Some(&look) || turning || !self.bar_shown {
-            let canvas = self.bar_canvas.get_or_insert_with(|| Canvas::new(BAR_PX[0], BAR_PX[1]));
-            if !self.bar_shown {
-                canvas.invalidate();
-            }
-            self.bar_drawn = Some(look);
-            self.bar_painted = Some(Instant::now());
-            let time = self.time();
-            let name = self.current.as_ref().map(|e| e.name.clone());
-            let (hover, pressed) = (self.bar_hover, self.bar_pressed);
-            let canvas = self.bar_canvas.as_mut().expect("inserted above");
-            canvas.paint(time, |p| panel::draw_bar(p, &status, name.as_deref(), hover, pressed, time));
-            let damage = canvas.damage();
-            self.bar_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(overlay, self.bar, canvas.pixels(), BAR_PX[0], BAR_PX[1], r));
-        }
-        if !self.bar_shown {
-            let _ = overlay.show(self.bar);
-            self.bar_shown = true;
-        }
-        (opened, clicked)
     }
 
     /// The selected capture's world feedback, asked for when one of its pages opens and again now and then while it
@@ -2798,62 +2409,6 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 None
             }
             Err(_) => None,
-        }
-    }
-
-    /// A laser event on the menu's overlay while the panel shows. Returns whether it was a press.
-    pub fn mouse(&mut self, e: &vr::Event, overlay: &vr::Overlay, steamvr: &vr::Client) -> bool {
-        let entries = self.entries();
-        let status = self.status();
-        let time = self.time();
-        let height = panel::HEIGHT;
-        let (no_thumb, no_picture) = (|_: &Entry| -> Option<TextureId> { None }, |_: u64, _: bool| -> Option<TextureId> { None });
-        let picked = self.picked().cloned();
-        let data = |feedback, facts| Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback, facts, thumb: &no_thumb, picture: &no_picture, now: unix_now() };
-        match e.event_type {
-            vr::event::MOUSE_MOVE => {
-                let (x, y, _) = e.mouse();
-                let hover = self.panel.hit(&data(&self.feedback, &self.facts), x, height - y);
-                self.panel.vr_drag(height - y, self.now());
-                let hover = if self.panel.vr_dragging() { None } else { hover };
-                if hover != self.panel.hover {
-                    self.panel.hover = hover;
-                    self.panel.dirty = true;
-                }
-                false
-            }
-            vr::event::MOUSE_BUTTON_DOWN => {
-                let (x, y, _) = e.mouse();
-                let d = data(&self.feedback, &self.facts);
-                let hit = self.panel.hit(&d, x, height - y);
-                if self.panel.vr_list_on(&status) && self.panel.vr_list_holds(&status, x, height - y) && matches!(hit, None | Some(panel::Target::Card(_))) {
-                    self.panel.pressed = hit;
-                    self.panel.vr_press(height - y, hit);
-                    return true;
-                }
-                let Some(target) = hit else { return false };
-                // The press shows at once; what it does follows.
-                self.panel.pressed = Some(target);
-                let actions = self.panel.press(target, &d, time);
-                self.keep_picked(&entries);
-                self.act(actions, &entries, overlay, steamvr);
-                true
-            }
-            vr::event::MOUSE_BUTTON_UP | vr::event::FOCUS_LEAVE => {
-                if let Some(target) = self.panel.vr_release(self.now()).filter(|_| e.event_type == vr::event::MOUSE_BUTTON_UP) {
-                    let d = data(&self.feedback, &self.facts);
-                    let actions = self.panel.press(target, &d, time);
-                    self.keep_picked(&entries);
-                    self.act(actions, &entries, overlay, steamvr);
-                }
-                self.panel.pressed = None;
-                if e.event_type == vr::event::FOCUS_LEAVE {
-                    self.panel.hover = None;
-                }
-                self.panel.dirty = true;
-                false
-            }
-            _ => false,
         }
     }
 
@@ -3027,14 +2582,6 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 }
                 // Asked again on the next turn.
                 Action::RetryFeedback => self.asked = None,
-                Action::Open => {
-                    if self.open {
-                        let (status, time) = (self.status(), self.time());
-                        self.panel.open(&status, time);
-                    } else {
-                        self.open_asked = true;
-                    }
-                }
             }
         }
         self.panel.dirty = true;
@@ -3246,14 +2793,6 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 }
             }
         }
-    }
-
-    /// A turn of a canvas of its own (N4N0's menu, the pane beside a small view: [`crate::overlay::menu`]) at `now`: its list goes on, whatever else is
-    /// painted, and whether the panel is to be painted now. The list went on only at a paint there, and a paint came only when something else changed:
-    /// a throw let go with every picture loaded stood where the hand left it (verification of b1208, W1).
-    pub fn turn_wants_paint(&mut self, now: Instant) -> bool {
-        let _ = self.step_list(now);
-        self.wants_paint()
     }
 
     /// Whether the panel should be painted now (something changed or moves), at most 45 times a second.
@@ -4151,75 +3690,5 @@ mod carousel_tests {
         let hole = worlds.small_hole().expect("its hole");
         assert_eq!(worlds.stick_spot(hole.center().x, hole.center().y), Some(panel::StickSpot::InCapture));
         assert_eq!(worlds.stick_spot(200.0, 300.0), None);
-    }
-}
-
-#[cfg(test)]
-mod own_canvas_tests {
-    use super::*;
-
-    /// Verification of b1208, W1: Worlds on a canvas of its own (N4N0's menu, the pane beside a small view: `overlay/menu.rs`) is painted only when
-    /// [`Worlds::wants_paint`] says so, and painting clears what changed. Its list went on only at a paint: a fling let go with every picture in and nothing else
-    /// moving stood where the hand left it. Each of that canvas's turns ([`Worlds::turn_wants_paint`]) takes the list on now: the fling travels and comes to rest.
-    #[test]
-    fn a_fling_on_a_canvas_of_its_own_travels_and_comes_to_rest() {
-        let ctx = egui::Context::default();
-        orbiters_ui::install(&ctx);
-        let mut worlds = Worlds::alone(ctx.clone());
-        let previews: Vec<String> = (1..=120u64)
-            .map(|i| format!(r#"{{"slot":{i},"key":{i},"id":{i},"worldId":"wrld_00000000-0000-4000-8000-{i:012}","name":"World {i}","author":"a","uploader":"b","view":{{"position":[0,1,0],"target":[0,1,1]}}}}"#))
-            .collect();
-        worlds.listing_for_test(catalog::parse(&format!(r#"{{"previews":[{}],"feedback":{{}}}}"#, previews.join(","))).unwrap());
-        worlds.relay_to(Status { headset: true, ..Default::default() });
-        worlds.open = true;
-        let t0 = Instant::now();
-        let turn = Duration::from_micros(13_889);
-        let mut at = t0;
-        // The canvas's turn: the list's, then a paint when it is wanted. What changed is cleared by the paint.
-        let mut turn_of = |worlds: &mut Worlds, at: Instant| -> bool {
-            worlds.clock_for_test(at);
-            let wanted = worlds.turn_wants_paint(at);
-            if wanted {
-                let _ = worlds.prepare_paint(&ctx);
-            }
-            wanted
-        };
-        // Shown, measured, its first fades over: nothing left to paint.
-        let _ = worlds.target_for_test(Target::Field);
-        for _ in 0..300 {
-            at += turn;
-            turn_of(&mut worlds, at);
-        }
-        assert!(!worlds.wants_paint(), "settled: {:?}", worlds.status());
-        let (most, row) = worlds.panel.list_measure_for_test();
-        assert!(most > 2000.0 && row > 100.0, "{most} {row}");
-        // A fling: pressed on the list, 8 frames of 30 units up, let go moving.
-        worlds.hover_alone(Some((300.0, 500.0)));
-        assert!(worlds.press_alone());
-        for i in 1..=8 {
-            at += turn;
-            worlds.clock_for_test(at);
-            worlds.hover_alone(Some((300.0, 500.0 - 30.0 * i as f32)));
-            turn_of(&mut worlds, at);
-        }
-        let let_go = worlds.list_scroll_for_test();
-        worlds.release_alone();
-        let (mut paints, mut rest) = (0, None);
-        for n in 0..(5 * 72) {
-            at += turn;
-            if turn_of(&mut worlds, at) {
-                paints += 1;
-            }
-            if rest.is_none() && !worlds.panel.gliding() {
-                rest = Some(n);
-            }
-        }
-        let carried = worlds.list_scroll_for_test() - let_go;
-        assert!(carried > 200.0, "the fling carried it on: {carried} units");
-        assert!(paints > 20, "painted as it went: {paints}");
-        assert!(rest.is_some_and(|n| n < 4 * 72), "at rest within 4 s: {rest:?}");
-        let x = worlds.list_scroll_for_test();
-        assert!((x / row - (x / row).round()).abs() < 1e-3, "at rest with a row whole at the top: {x} ({row} a row)");
-        assert!(!worlds.wants_paint());
     }
 }

@@ -8,6 +8,7 @@
 //! ([`State::wanted_pictures`]).
 
 mod behind;
+pub(in crate::pages) mod flying;
 mod graph;
 pub(crate) mod decor;
 pub mod destinations;
@@ -41,9 +42,9 @@ use super::Cx;
 use orbiters_core::social::shared::SharedVisit;
 use egui::{pos2, vec2, Align2, Color32, Id, Key, LayerId, Order, Pos2, Rect, Sense, Ui, UiBuilder};
 use list::Row;
-use orbiters_core::launcher::{Action, Friend, InstanceAccess, LauncherState, Presence, Rank, Status, Whereabouts};
+use orbiters_core::launcher::{Action, Friend, InstanceAccess, LauncherState, Presence, Profile, Rank, Whereabouts};
 use orbiters_core::launcher_reading::Coming;
-use orbiters_i18n::{tr, tr_ctx};
+use orbiters_i18n::tr;
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
@@ -117,6 +118,10 @@ struct Modal {
     from: Rect,
     opened: f64,
     closing: Option<f64>,
+    /// What was last on show in it: on its way back it says what it said (the profile read for it is put away then).
+    said: Option<Profile>,
+    /// Which of two glasses it is made of: another one on its way back beside it has its own.
+    other: bool,
     /// What the window is made of in this frame.
     pane: orbiters_ui::glass::Pane,
     /// Selected presence heatmap period (defaults to 3 months weighted).
@@ -178,10 +183,14 @@ pub struct State {
     undo: Option<(Vec<String>, f64)>,
     undo_shown: Option<usize>,
     modal: Option<Modal>,
+    /// The one before it, still on its way back.
+    leaving: Option<Modal>,
     /// What the friends list is drawn on in this frame.
     column: orbiters_ui::glass::Pane,
     /// Where the list was drawn last and how far it was scrolled (the friends' graph takes its pictures from there), and that graph.
     listed: Option<(Rect, f32)>,
+    /// Where the column was drawn last: the graph grows out of it.
+    column_at: Option<Rect>,
     graph: graph::FriendsGraph,
     /// The list over the page on a narrow window, and since when.
     drawer: Option<f64>,
@@ -269,9 +278,11 @@ impl Default for State {
             undo: None,
             undo_shown: None,
             modal: None,
+            leaving: None,
             column: Default::default(),
             drawer: None,
             listed: None,
+            column_at: None,
             graph: Default::default(),
             #[cfg(test)]
             row_faces: Vec::new(),
@@ -510,6 +521,7 @@ impl State {
     fn mask_if_stale(&mut self) {
         if self.stale() || self.modal.as_ref().is_some_and(|m| m.account.as_deref() != profile_account(&self.data)) {
             self.modal = None;
+            self.leaving = None;
             self.graph = Default::default();
             self.drawer = None;
             self.wanted.clear();
@@ -630,7 +642,27 @@ impl State {
 
     /// Opens a person's profile as if their row was pressed at `from`.
     pub fn open_profile(&mut self, ctx: &egui::Context, id: &str, from: Rect) {
+        // Theirs, still on its way back: it turns round where it is.
+        if let Some(m) = self.modal.as_mut().filter(|m| m.id == id && m.closing.is_some()) {
+            (m.closing, m.met_name) = (None, None);
+            return;
+        }
+        // Another one goes back to where it came from, beside the new one's way.
+        let back = self.leaving.take_if(|m| m.id == id);
+        let mut other = false;
+        if let Some(mut m) = self.modal.take() {
+            m.closing.get_or_insert(anim::time(ctx));
+            other = !m.other;
+            self.leaving = Some(m);
+        }
+        if let Some(mut m) = back {
+            (m.closing, m.met_name) = (None, None);
+            self.modal = Some(m);
+            return;
+        }
         self.modal = Some(Modal {
+            said: None,
+            other,
             met_name: None,
             groups: Default::default(),
             worn: Default::default(),
@@ -1252,18 +1284,7 @@ pub fn cover_uv(size: egui::Vec2, target: egui::Vec2) -> Rect {
 /// A person's round picture with their status dot at its foot (hollow while they are on the website), ringed by
 /// `ring` so it reads over anything.
 pub fn person_picture(p: &egui::Painter, rect: Rect, picture: Option<&egui::TextureHandle>, frame: Option<&egui::TextureHandle>, friend: &Friend, ring: Color32) {
-    orbiters_ui::retro::face(frame.is_some(), || widgets::avatar(p, rect, picture, &friend.name));
-    // Their icon frame (a VRChat decoration) around it.
-    if let Some(frame) = frame {
-        let around = rect.expand(rect.width() * 0.16);
-        p.image(frame.id(), around, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
-    let r = (rect.width() * 0.15).clamp(4.0, 9.0);
-    let c = rect.right_bottom() - vec2(r * 0.95, r * 0.95);
-    // In Retro the mark itself says the status, cut out of the picture: on a ring of its own colour it could not be seen.
-    let (r, ring) = if orbiters_ui::retro::on() && ring == status_color(friend.status) { (r.min(7.5), theme::ink_900()) } else { (r, ring) };
-    p.circle_filled(c, r + 2.5, ring);
-    presence_dot(p, c, r, friend);
+    flying::person(&mut orbiters_ui::shared::Taking::straight(), p, rect, picture, frame, friend, ring);
 }
 
 /// Someone's status as a dot: full in the game, a ring on the website or offline.
@@ -1344,50 +1365,9 @@ pub fn banner(p: &egui::Painter, rect: Rect, radius: f32, texture: &egui::Textur
     paint::fill_convex(p, &points, |at| theme::alpha(fill, 1.0 - shows(at)));
 }
 
-/// Where a nameplate's picture of the size `picture` lies on `plate`, and which part of it: as VRChat draws it, as high as the plate, at
-/// its right end, in its own proportions; one wider than the plate shows its right end.
-pub(super) fn nameplate_at(picture: egui::Vec2, plate: Rect) -> (Rect, Rect) {
-    let whole = plate.height() * picture.x / picture.y.max(1.0);
-    let w = whole.min(plate.width());
-    let part = (w / whole.max(0.001)).clamp(0.0, 1.0);
-    (Rect::from_min_max(pos2(plate.right() - w, plate.top()), plate.max), Rect::from_min_max(pos2(1.0 - part, 0.0), pos2(1.0, 1.0)))
-}
-
-/// A person's nameplate behind their row, thinning out to its left under their words. (As a banner, over the whole row, it showed a part
-/// of it, enlarged.)
-pub(super) fn nameplate_picture(p: &egui::Painter, plate: Rect, radius: f32, texture: &egui::TextureHandle, strength: f32) {
-    let (at, uv) = nameplate_at(texture.size_vec2(), plate);
-    let most = if orbiters_ui::retro::on() { 0.36 } else { 0.72 };
-    let fades = at.width() * 0.8;
-    let shows = |x: f32| most * anim::ease::in_out(((x - at.left()) / fades.max(1.0)).clamp(0.0, 1.0));
-    let stops: [f32; 6] = std::array::from_fn(|i| at.left() + fades * i as f32 / 5.0);
-    paint::texture_graded(p, &outline(plate, radius), at, texture.id(), uv, paint::Along::Across, &stops, |q| theme::white(strength * shows(q.x)));
-}
-
 /// What a picture behind a row is cut to: the row's own shape.
 fn outline(rect: Rect, radius: f32) -> Vec<Pos2> {
     orbiters_ui::retro::card_outline(rect, radius).unwrap_or_else(|| paint::squircle_points(rect, radius))
-}
-
-/// What is behind a person's row or head: their nameplate, else their banner, else their banner's colour as a soft
-/// wash, fading into `fill` towards the left from `from`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn backdrop(p: &egui::Painter, rect: Rect, radius: f32, state: &mut State, look: &orbiters_core::launcher::Look, fill: Color32, from: f32, strength: f32) {
-    if let Some(texture) = state.picture(&look.nameplate) {
-        nameplate_picture(p, rect, radius, &texture, strength);
-    } else if let Some(texture) = state.picture(&look.banner) {
-        banner(p, rect, radius, &texture, fill, from, strength);
-    } else if let Some([r, g, b]) = look.banner_colour {
-        let c = Color32::from_rgb(r, g, b);
-        paint::fill_convex(p, &outline(rect, radius), |at| {
-            let t = (((at.x - rect.left()) / rect.width().max(1.0) - from) / (1.0 - from).max(0.01)).clamp(0.0, 1.0);
-            theme::alpha(c, 0.42 * strength * anim::ease::in_out(t))
-        });
-    } else {
-        return;
-    }
-    // (It covered the row's line: the rows with one looked unlike those without.)
-    orbiters_ui::retro::over_card(p, rect, radius);
 }
 
 /// When the list was last live: the time today, the day before that.
@@ -1521,6 +1501,7 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
     // Carried over from the page before (Home and Social): it stays as it was, no entrance of its own.
     let (alpha, dy) = if !drawer && carried_over(&ctx, cx.visit) { (1.0, 0.0) } else { widgets::entrance(ui, Id::unique(("launcher-column", cx.visit)), cx.entered, 1) };
     let rect = rect.translate(vec2(0.0, dy * 0.5));
+    state.column_at = Some(rect);
     let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-column"));
     ui.multiply_opacity(alpha);
     ui.set_clip_rect(rect.expand(2.0).intersect(ui.clip_rect()));
@@ -1817,6 +1798,8 @@ mod tests {
         let mut state = State { data: Arc::new(data), login: Some(Some("usr_a".into())), ..Default::default() };
         assert!(!state.stale());
         state.modal = Some(Modal {
+            said: None,
+            other: false,
             met_name: None,
             groups: Default::default(),
             worn: Default::default(),

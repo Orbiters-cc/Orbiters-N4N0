@@ -55,6 +55,8 @@ N4N0" (batch 1263):
   a second apart. Upstream goes on asking the refused one for a picture: an error each frame, with the window standing still until it is
   resized. Tried with a wgpu-hal that refuses on purpose, at the start and at a resize: it comes back; upstream does not at a resize.
 
+  (Batch 1305: `on_stage` is told `refused` at every further refusal of the window's surface.)
+
 A tenth change, in `src/winit.rs` (`Painter::paint_and_update_textures`), also marked "Orbiters - N4N0" (batch 1277):
 
 - `on_stage` is told `shown` after every frame handed to the screen: a window asked for says by it whether it is really there

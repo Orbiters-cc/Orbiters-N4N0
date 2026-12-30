@@ -61,7 +61,7 @@ pub fn vrcft_runs() -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(windows::core::PCWSTR::null(), w!("VRCFaceTracking")) }.is_ok()
 }
 #[cfg(windows)]
-fn vrchat_runs() -> bool {
+pub fn vrchat_runs() -> bool {
     use windows::core::w;
     // SAFETY: as above.
     unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("UnityWndClass"), w!("VRChat")) }.is_ok()

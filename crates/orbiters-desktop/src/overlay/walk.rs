@@ -272,6 +272,11 @@ impl Setup {
         if same_place(&self.standing, live) {
             return self.clone();
         }
+        self.placed(live)
+    }
+
+    /// The same, however little it is from where it was.
+    pub(super) fn placed(&self, live: &Matrix34) -> Setup {
         let moved = compose(live, &inverse(&self.standing));
         let to_new_standing = compose(&inverse(live), &self.standing);
         let corner = |c: [f32; 3]| [0, 1, 2].map(|r| to_new_standing.m[r][0] * c[0] + to_new_standing.m[r][1] * c[1] + to_new_standing.m[r][2] * c[2] + to_new_standing.m[r][3]);
@@ -280,20 +285,6 @@ impl Setup {
             seated: self.seated.as_ref().map(|s| compose(&moved, s)),
             bounds: self.bounds.iter().map(|q| Quad { corners: q.corners.map(corner) }).collect(),
         }
-    }
-
-    /// This setup with its universes' origins moved by `by` (raw tracking space), the walls staying where they are in the room.
-    pub(super) fn walked(&self, by: [f32; 3]) -> Setup {
-        let along = |m: &Matrix34| {
-            let mut m = *m;
-            m.m.iter_mut().zip(by).for_each(|(row, d)| row[3] += d);
-            m
-        };
-        // The walls' corners are in the standing universe: the other way, turned into it.
-        let r = &self.standing.m;
-        let back = [0, 1, 2].map(|c| (0..3).map(|k| r[k][c] * by[k]).sum::<f32>());
-        let bounds = self.bounds.iter().map(|q| Quad { corners: q.corners.map(|c| [c[0] - back[0], c[1] - back[1], c[2] - back[2]]) }).collect();
-        Setup { standing: along(&self.standing), seated: self.seated.as_ref().map(along), bounds }
     }
 
     /// The same play space, to a millimetre (the tests' measure).
@@ -2129,7 +2120,7 @@ mod tests {
         assert!(!walk.moving() && room.preview.is_none());
         walk.step(&mut room, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), at(1600));
         assert!(walk.moving());
-        // N4N0's menu in the play space, or the owner away: it waits too.
+        // Something else of ours open, or the owner away: it waits too.
         let held = Moment { held: true, ..moment(&s, None) };
         walk.step(&mut room, &held, || FORWARD, || Some(yaw(0.0)), at(1610));
         assert!(!walk.moving());

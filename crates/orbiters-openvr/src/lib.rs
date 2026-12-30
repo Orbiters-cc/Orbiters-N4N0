@@ -23,6 +23,7 @@ pub mod headset;
 pub mod input;
 pub mod stand_in;
 pub mod seen;
+pub mod session;
 #[cfg(windows)]
 pub mod mirror;
 #[cfg(windows)]
@@ -30,6 +31,7 @@ pub mod stream;
 #[cfg(not(windows))]
 #[path = "mirror_absent.rs"]
 pub mod mirror;
+use session::{For, Session};
 use std::cell::OnceCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
@@ -251,8 +253,7 @@ impl Default for Event {
 
 impl Event {
     /// A mouse event as SteamVR's laser sends one (`MOUSE_MOVE`, `MOUSE_BUTTON_DOWN`, `MOUSE_BUTTON_UP`,
-    /// `FOCUS_LEAVE`): `VREvent_Mouse_t` x, y (mouse scale units, origin bottom left) and button (1: left), for an
-    /// overlay this process points at with lasers of its own ([`Overlay::inject_event`]).
+    /// `FOCUS_LEAVE`): `VREvent_Mouse_t` x, y (mouse scale units, origin bottom left) and button (1: left), for tests.
     pub fn mouse_event(event_type: u32, x: f32, y: f32, button: u32) -> Self {
         let data = [x.to_bits() as u64 | (y.to_bits() as u64) << 32, button as u64, 0, 0, 0, 0];
         Self { event_type, device: 0, age_seconds: 0.0, data }
@@ -595,7 +596,7 @@ impl SettingsHandle {
 /// Polls only device zero. Client teardown waits for an in-flight call and closes the handle.
 pub struct HeadPoseSource {
     system: *const usize,
-    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+    connected: std::sync::Arc<Session>,
 }
 
 // SAFETY: the OpenVR system table may be called on any thread; connected fences Cleanup.
@@ -603,19 +604,22 @@ unsafe impl Send for HeadPoseSource {}
 
 impl HeadPoseSource {
     pub fn current(&self) -> Option<Matrix34> {
-        let connected = self.connected.lock().ok()?;
-        if !*connected || self.system.is_null() { return None; }
+        self.head_at(0.0)
+    }
+
+    /// The headset `seconds` from now, standing universe.
+    pub fn head_at(&self, seconds: f32) -> Option<Matrix34> {
+        let _inside = self.connected.enter(For::Poses).filter(|_| !self.system.is_null())?;
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         let mut head = Pose::default();
         // SAFETY: IVRSystem_026 entry 12, device zero is the HMD. The guard keeps the table alive.
-        unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, 0.0, &mut head, 1) };
+        unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, seconds, &mut head, 1) };
         head.pose_is_valid.then_some(head.device_to_absolute)
     }
 
     /// The headset now in the raw tracking space and in the standing one: what separates them is the play space everyone is given.
     pub fn head_in_both(&self) -> Option<[Matrix34; 2]> {
-        let connected = self.connected.lock().ok()?;
-        if !*connected || self.system.is_null() { return None; }
+        let _inside = self.connected.enter(For::Poses).filter(|_| !self.system.is_null())?;
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         let mut out = [Matrix34::IDENTITY; 2];
         for (universe, to) in [Universe::Raw, Universe::Standing].into_iter().zip(&mut out) {
@@ -631,10 +635,7 @@ impl HeadPoseSource {
     /// Every device's pose `seconds` from now (negative: as it was, from SteamVR's own pose history), standing universe.
     /// False when SteamVR is gone.
     pub fn poses_at(&self, seconds: f32, out: &mut [Pose; MAX_DEVICES]) -> bool {
-        let Ok(connected) = self.connected.lock() else { return false };
-        if !*connected || self.system.is_null() {
-            return false;
-        }
+        let Some(_inside) = self.connected.enter(For::Poses).filter(|_| !self.system.is_null()) else { return false };
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         // SAFETY: IVRSystem_026 entry 12 (GetDeviceToAbsoluteTrackingPose) fills `MAX_DEVICES` poses. The guard keeps the
         // table alive.
@@ -644,10 +645,7 @@ impl HeadPoseSource {
 
     /// [`Client::time_since_vsync`].
     pub fn time_since_vsync(&self) -> Option<f32> {
-        let connected = self.connected.lock().ok()?;
-        if !*connected || self.system.is_null() {
-            return None;
-        }
+        let _inside = self.connected.enter(For::Poses).filter(|_| !self.system.is_null())?;
         type F = unsafe extern "system" fn(*mut f32, *mut u64) -> bool;
         let (mut seconds, mut frame) = (0f32, 0u64);
         // SAFETY: entry 6 is GetTimeSinceLastVsync; both out parameters are valid. The guard keeps the table alive.
@@ -657,7 +655,7 @@ impl HeadPoseSource {
 
 /// A connection to SteamVR. Dropping it disconnects (`IVRClientCore::Cleanup`) and unloads the client.
 pub struct Client {
-    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+    connected: std::sync::Arc<Session>,
     core: *mut c_void,
     system: *const usize,
     overlay: Option<*const usize>,
@@ -742,7 +740,7 @@ impl Client {
         }
         let mut client = Client {
             core,
-            connected: std::sync::Arc::new(std::sync::Mutex::new(true)),
+            connected: std::sync::Arc::new(Session::new()),
             system: std::ptr::null(),
             overlay: None,
             input_table: OnceCell::new(),
@@ -1076,7 +1074,7 @@ impl Client {
     // ------------------------------------------------------------------------------------------------ IVROverlay
 
     pub fn overlay(&self) -> Option<Overlay<'_>> {
-        self.overlay.map(|table| Overlay { table, client: Some(self), frames: None, injected: Default::default() })
+        self.overlay.map(|table| Overlay { table, client: Some(self), frames: None })
     }
 
     /// The overlays for another thread of this process, which shows its own pictures. None without them.
@@ -1088,7 +1086,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        *self.connected.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.connected.end();
         // SAFETY: live core; nothing uses the interfaces afterwards.
         unsafe { (Self::vtbl(self.core).cleanup)(self.core) }
     }
@@ -1103,16 +1101,13 @@ pub struct Overlay<'a> {
     client: Option<&'a Client>,
     /// Where the compositor's frames are counted, without a client at hand.
     frames: Option<compositor::MirrorSource>,
-    /// Events this process made for its own overlays (its own lasers' mouse), handed out by [`Overlay::poll_event`]
-    /// before SteamVR's.
-    injected: std::cell::RefCell<std::collections::VecDeque<(OverlayHandle, Event)>>,
 }
 
 /// [`Overlay`] for a thread of its own ([`Client::overlay_source`]). Client teardown waits for what it is doing and closes it.
 pub struct OverlaySource {
     table: *const usize,
     frames: Option<compositor::MirrorSource>,
-    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+    connected: std::sync::Arc<Session>,
 }
 
 // SAFETY: SteamVR's overlay table may be called on any thread; `connected` fences Cleanup.
@@ -1121,14 +1116,14 @@ unsafe impl Send for OverlaySource {}
 impl OverlaySource {
     /// `f` with the overlays; none once SteamVR is gone. Not for a call that waits.
     pub fn with<R>(&self, f: impl FnOnce(&Overlay) -> R) -> Option<R> {
-        let connected = self.connected.lock().ok()?;
-        connected.then(|| f(&Overlay { table: self.table, client: None, frames: self.frames, injected: Default::default() }))
+        let _inside = self.connected.enter(For::Overlays)?;
+        Some(f(&Overlay { table: self.table, client: None, frames: self.frames }))
     }
 
     /// The compositor's latest frame.
     pub fn frame_timing(&self) -> Option<compositor::FrameTiming> {
-        let connected = self.connected.lock().ok()?;
-        connected.then(|| self.frames.and_then(|f| f.frame_timing())).flatten()
+        let _inside = self.connected.enter(For::Overlays)?;
+        self.frames.and_then(|f| f.frame_timing())
     }
 }
 
@@ -1273,24 +1268,12 @@ impl Overlay<'_> {
         overlay_result(unsafe { entry::<F>(self.table, 47)(timeout_ms) })
     }
 
-    /// The next event for `handle`: first those [`Overlay::inject_event`] queued for it, then SteamVR's.
+    /// The next event for `handle`.
     pub fn poll_event(&self, handle: OverlayHandle) -> Option<Event> {
-        {
-            let mut injected = self.injected.borrow_mut();
-            if let Some(i) = injected.iter().position(|(h, _)| *h == handle) {
-                return injected.remove(i).map(|(_, e)| e);
-            }
-        }
         type F = unsafe extern "system" fn(u64, *mut Event, u32) -> bool;
         let mut e = Event::default();
         // SAFETY: entry 48 is PollNextOverlayEvent.
         unsafe { entry::<F>(self.table, 48)(handle, &mut e, std::mem::size_of::<Event>() as u32) }.then_some(e)
-    }
-
-    /// Queues `event` for `handle`, as SteamVR's laser would send it: the overlays this process points at with its own
-    /// lasers (no SteamVR input method, so SteamVR never takes the controllers for them) read the same events.
-    pub fn inject_event(&self, handle: OverlayHandle, event: Event) {
-        self.injected.borrow_mut().push_back((handle, event));
     }
 
     /// Laser-pointer mouse input (`VROverlayInputMethod_Mouse`).
@@ -1533,7 +1516,7 @@ mod tests {
             assert_eq!(unsafe { init(core, kind as i32, c"".as_ptr()) }, 0);
             Ok(Client {
                 core,
-                connected: std::sync::Arc::new(std::sync::Mutex::new(true)),
+                connected: std::sync::Arc::new(Session::new()),
                 system: std::ptr::null(),
                 overlay: None,
                 input_table: OnceCell::new(),

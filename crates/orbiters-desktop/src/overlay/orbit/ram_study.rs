@@ -1225,9 +1225,6 @@ fn run_keep_times(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ct
 struct VrBootExtras {
     tab_ctx: Option<egui::Context>,
     tab_sw: Option<orbiters_ui::software::Software>,
-    legacy_menu_canvas: Option<Canvas>,
-    legacy_menu_host: Option<crate::menu_host::MenuHost>,
-    legacy_menu_worlds: Option<crate::overlay::worlds::Worlds>,
     coverage_canvas: Option<Canvas>,
     watch_canvas: Option<Canvas>,
     strip_canvas: Option<Canvas>,
@@ -1237,13 +1234,10 @@ struct VrBootExtras {
 impl VrBootExtras {
     fn new(lazy: bool) -> Self {
         if lazy {
-            // Shipped Wave 1B: Dashboard Tab, legacy MenuOverlay, Coverage, Watch, Strip, Prompt are all lazy on first show.
+            // Shipped Wave 1B: Dashboard Tab, Coverage, Watch, Strip, Prompt are all lazy on first show.
             return Self {
                 tab_ctx: None,
                 tab_sw: None,
-                legacy_menu_canvas: None,
-                legacy_menu_host: None,
-                legacy_menu_worlds: None,
                 coverage_canvas: None,
                 watch_canvas: None,
                 strip_canvas: None,
@@ -1253,12 +1247,6 @@ impl VrBootExtras {
         let tab_ctx = egui::Context::default();
         orbiters_ui::install(&tab_ctx);
         let tab_sw = orbiters_ui::software::Software::new(crate::overlay::tab::PX[0], crate::overlay::tab::PX[1]);
-        let legacy_menu_canvas = Canvas::new(
-            orbiters_n4n0_core::menu::layout::WIDTH as u32,
-            orbiters_n4n0_core::menu::layout::HEIGHT as u32,
-        );
-        let legacy_menu_host = crate::menu_host::MenuHost::new(legacy_menu_canvas.ctx().clone());
-        let legacy_menu_worlds = crate::overlay::worlds::Worlds::alone(legacy_menu_canvas.ctx().clone());
         let coverage_canvas = Canvas::new(crate::overlay::coverage::PX[0], crate::overlay::coverage::PX[1]);
         let watch_canvas = Canvas::new(crate::overlay::floating::watch::PX, crate::overlay::floating::watch::PX);
         let strip_canvas = Canvas::new(crate::overlay::floating::strip::PX[0], crate::overlay::floating::strip::PX[1]);
@@ -1266,9 +1254,6 @@ impl VrBootExtras {
         Self {
             tab_ctx: Some(tab_ctx),
             tab_sw: Some(tab_sw),
-            legacy_menu_canvas: Some(legacy_menu_canvas),
-            legacy_menu_host: Some(legacy_menu_host),
-            legacy_menu_worlds: Some(legacy_menu_worlds),
             coverage_canvas: Some(coverage_canvas),
             watch_canvas: Some(watch_canvas),
             strip_canvas: Some(strip_canvas),
@@ -1290,7 +1275,6 @@ impl VrBootExtras {
 
     fn stats(&self) -> serde_json::Value {
         let canvases = [
-            self.legacy_menu_canvas.as_ref(),
             self.coverage_canvas.as_ref(),
             self.watch_canvas.as_ref(),
             self.strip_canvas.as_ref(),
@@ -1310,7 +1294,6 @@ impl VrBootExtras {
             "extras_total_sw_pixels_bytes": px,
             "extras_total_atlas_bytes": atlas,
             "extras_total_sw_textures_bytes": tex,
-            "has_legacy_menu": self.legacy_menu_host.is_some() && self.legacy_menu_worlds.is_some(),
         })
     }
 }

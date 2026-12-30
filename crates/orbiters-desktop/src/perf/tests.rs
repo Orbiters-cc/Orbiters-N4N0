@@ -190,9 +190,10 @@ fn the_report_holds_no_paths_and_fits_the_server() {
     let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
     assert!(!home.is_empty() && !settings.contains(&home.replace('\\', "\\\\")) && !settings.contains("sessions_dir"), "{settings}");
     let lines: Vec<Line> = (0..5000).map(|_| Line { others: vec![ProcUse { name: "a".repeat(200), ..Default::default() }], ..Default::default() }).collect();
-    let fitted = report::fitted(serde_json::json!({ "lines": lines }));
-    assert!(serde_json::to_vec(&fitted).unwrap().len() <= report::MOST_BYTES);
-    assert!(!fitted["lines"].as_array().unwrap().is_empty());
+    let body = report::body(&serde_json::json!({ "lines": lines }));
+    assert!(body.len() <= report::MOST_BYTES, "{}", body.len());
+    let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(!sent["report"]["lines"].as_array().unwrap().is_empty());
 }
 
 #[test]

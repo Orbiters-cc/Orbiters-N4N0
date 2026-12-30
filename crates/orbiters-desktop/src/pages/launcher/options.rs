@@ -10,7 +10,7 @@ use orbiters_core::launcher::LaunchMode;
 use orbiters_core::vrchat_launch::{self, ExtraProblem, Field, LaunchOptions, Problem, VideoDecoding};
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_ui::dialog::{self, Dialog, Part};
-use orbiters_ui::icons;
+use orbiters_ui::{icons, shared};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, SegOption};
 use std::collections::BTreeMap;
@@ -114,14 +114,16 @@ pub(super) fn button(ui: &mut Ui, cx: &Cx, state: &mut State, left: f32, y: f32)
     let alpha = open.map_or(1.0, |s| dialog::source_alpha(ui.ctx(), id(s)));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
     child.multiply_opacity(alpha);
-    let pressed = b.hint(hint).show_at(&mut child, at).clicked();
+    let button = b.hint(hint).show_at(&mut child, at);
     if changed {
         // The accent's dot at the button's top right, as a count badge sits.
         let c = pos2(at.right() - 6.0, at.top() + 7.0);
-        ui.painter().circle_filled(c, 4.5, theme::ink_950());
-        ui.painter().circle_filled(c, 3.2, theme::accent());
+        shared::along(child.painter(), button.id, |p| {
+            p.circle_filled(c, 4.5, theme::ink_950());
+            p.circle_filled(c, 3.2, theme::accent());
+        });
     }
-    if pressed {
+    if button.clicked() {
         match &state.options {
             Some(o) if dialog::is_closing(ui.ctx(), id(o.serial)) => dialog::reopen(ui.ctx(), id(o.serial)),
             Some(_) => {}

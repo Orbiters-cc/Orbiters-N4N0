@@ -1,8 +1,9 @@
 //! A dialog that grows out of what opened it (a button, a card) into the middle of the window and shrinks back into it
 //! when it closes, its height following its content with a spring when that changes (another step of the same flow).
-//! The page under it dims and takes no clicks; a click there, Escape or its × closes it. Closing is the opening run
-//! backwards: the contents go first, the shape turns back into its origin's colour, fades out over it as it lands and
-//! the origin bounces ([`crate::morph`]; buttons from [`crate::widgets`] do on their own).
+//! The page under it dims and takes no clicks; a click there, Escape or its × closes it. It is what was pressed that
+//! changes shape ([`crate::shared`]): a [`widgets::Button`]'s outline, icon and label become the dialog's outline, icon and
+//! title, and again the button's when it closes, wherever that is by then. Something drawn otherwise says the same in a
+//! line for each part (`shared::source`, named [`shared::ICON`] and [`shared::TITLE`]).
 //!
 //! The caller keeps the dialog while [`Response::closed`] is false: [`close`] (or the person) starts the closing
 //! morph, and `closed` comes once it landed. [`reopen`] turns a closing dialog back from where it is (its button
@@ -11,7 +12,7 @@
 use crate::anim::{self, Spring};
 use crate::theme::{self, weight, Txt};
 use crate::widgets;
-use crate::{glass, icons, morph, paint, popup};
+use crate::{glass, icons, morph, popup, shared};
 use egui::{pos2, vec2, Align2, Id, Order, Rect, Sense, Ui, UiBuilder};
 
 /// Which part of the dialog the contents closure is asked for.
@@ -47,6 +48,10 @@ pub struct Dialog<'a> {
     order: Order,
 }
 
+fn window_id(id: Id) -> Id {
+    id.with("dialog-window")
+}
+
 fn closing_id(id: Id) -> Id {
     id.with("dialog-closing")
 }
@@ -64,6 +69,10 @@ pub fn reopen(ctx: &egui::Context, id: Id) {
 /// How much of what the dialog `id` grew out of shows: none while it is out, all of it from the hand-over on (it lands
 /// over its origin, which then bounces). A page that hides its button while the dialog is out shows it this much.
 pub fn source_alpha(ctx: &egui::Context, id: Id) -> f32 {
+    // (One that draws itself for it is away by itself.)
+    if shared::is_bound(ctx, window_id(id)) {
+        return 1.0;
+    }
     morph::source_alpha_by(ctx.data(|d| d.get_temp::<f32>(id.with("dialog-t"))).unwrap_or(0.0), morph::HANDOVER_LATE)
 }
 
@@ -146,120 +155,102 @@ impl<'a> Dialog<'a> {
     pub fn show(self, ctx: &egui::Context, mut contents: impl FnMut(&mut Ui, Part)) -> Response {
         let id = self.id;
         let closing = is_closing(ctx, id);
-        let travel = morph::travel(ctx, id, !closing, Spring::MORPH);
-        let t = travel.t;
-        ctx.data_mut(|d| d.insert_temp(id.with("dialog-t"), t));
-        if travel.done {
-            ctx.data_mut(|d| d.remove_temp::<bool>(closing_id(id)));
-            return Response { closing: true, closed: true };
-        }
-        if travel.landed {
-            morph::land(ctx, self.origin, travel.landing);
-        }
         let screen = ctx.content_rect();
         let width = self.width.min(screen.width() - 2.0 * MARGIN).max(280.0);
         let max_h = (screen.height() - 2.0 * MARGIN).max(240.0);
         let foot = if self.footer { 16.0 + FOOT_H } else { 0.0 };
         let chrome = PAD + HEAD_H + 16.0 + foot + PAD;
-        // The body as tall as its content (measured last frame), within the window.
+        // The body as tall as its content (measured last frame), within the window. Laid out unseen before it sets off, it
+        // has its height by then; from there on it follows with a spring.
         let measured = ctx.data(|d| d.get_temp::<f32>(id.with("content-h"))).unwrap_or(220.0);
         let body_target = measured.max(self.least).min(max_h - chrome).max(40.0);
-        let body_h = anim::spring(ctx, id.with("body-h"), [body_target], Spring::SOFT)[0].max(40.0);
-        let size = vec2(width, chrome + body_h);
-        let fin = Rect::from_center_size(screen.center(), size);
-        let lerp = |a: f32, b: f32| a + (b - a) * t;
-        let shape = Rect::from_min_max(
-            pos2(lerp(self.origin.left(), fin.left()), lerp(self.origin.top(), fin.top())),
-            pos2(lerp(self.origin.right(), fin.right()), lerp(self.origin.bottom(), fin.bottom())),
-        );
-        let radius = lerp((self.origin.height() * 0.5).min(18.0), 24.0).max(4.0);
-        let k = t.clamp(0.0, 1.0);
-        // The contents fly with the shape, scaled as one (never unequally) to fit inside it, so that they grow out of
-        // what opened the dialog instead of being cut by it; they fade in on the way and leave first when it closes.
-        let content = if closing { ((t - 0.55) / 0.35).clamp(0.0, 1.0) } else { ((t - 0.2) / 0.6).clamp(0.0, 1.0) };
-        let scale = (shape.width() / fin.width()).min(shape.height() / fin.height()).clamp(0.05, 1.1);
-        let flight = egui::emath::TSTransform::new(shape.center().to_vec2() - fin.center().to_vec2() * scale, scale);
-        let landed = (scale - 1.0).abs() < 0.002 && (shape.center() - fin.center()).length() < 0.25;
-        let mut response = Response { closing, closed: false };
+        let body_h = match shared::opening(ctx, window_id(id)) {
+            Some(n) => anim::spring(ctx, id.with(("body-h", n)), [body_target], Spring::SOFT)[0].max(40.0),
+            None => body_target,
+        };
+        let fin = Rect::from_center_size(screen.center(), vec2(width, chrome + body_h));
+        // It is what was pressed, on its way to its place and size, and back ([`shared`]).
+        let frame = shared::window(ctx, window_id(id), self.origin, None, fin, 24.0, !closing).shadow(18.0, 40.0, 0.5);
+        ctx.data_mut(|d| d.insert_temp(id.with("dialog-t"), frame.t));
 
-        // Over its origin near it: fading in as it leaves, out as it lands (the origin then bounces), once it is nearly
-        // the origin's size.
-        let solid = morph::shape_alpha_by(t, morph::HANDOVER_LATE);
         // egui fades new areas in: this one grows out of its origin instead. While it closes, the page under it takes
         // presses again (its button reopens it).
         crate::front::area(ctx, id.with("dialog-area"), self.order, !closing).fixed_pos(screen.min).fade_in(false).interactable(!closing).show(ctx, |ui| {
             ui.set_min_size(screen.size());
             let scrim = ui.interact(screen, id.with("scrim"), Sense::click());
-            let dimmed = morph::smoothstep(0.08, 0.5, t);
-            let page = glass::page(ui.painter(), id.with("glass"), screen, theme::black(0.55 * dimmed), dimmed);
+            let page = glass::page(ui.painter(), id.with("glass"), screen, theme::black(0.55 * frame.dim), frame.dim);
             if !closing && !self.busy && widgets::pressed(&scrim) {
                 close(ctx, id);
             }
-            let p = ui.painter();
-            paint::shadow(p, shape, radius, vec2(0.0, 18.0), 40.0, -10.0, theme::black(0.5 * k * solid));
-            // From the colour of what it grew out of to its own, early in the flight.
-            let own = (k * 1.7).clamp(0.0, 1.0);
-            let pane = page.panel(p, shape, radius, theme::mix(self.origin_fill, theme::ink_850(), own), solid);
-            if pane.is_glass() {
-                if own < 1.0 {
-                    widgets::frame(p, shape, radius, self.origin_fill.gamma_multiply((1.0 - own) * solid));
-                }
-                pane.outline(p, shape, theme::squircle(radius));
-            }
+            // (What draws nothing of itself for it gives it its colour at least.)
+            let pane = frame.paint(ui.painter(), page, theme::ink_850(), Some(self.origin_fill));
             let _words = theme::wear(&pane.tokens());
             // (Its own material is laid where it lands: nothing of it while it flies.)
-            glass::keep(p, if landed { pane } else { glass::Pane::Plain { fill: egui::Color32::TRANSPARENT, lined: true } });
-            let _ = ui.interact(shape, id.with("shape"), Sense::click());
+            glass::keep(ui.painter(), if frame.landed { pane.clone() } else { glass::Pane::Plain { fill: egui::Color32::TRANSPARENT, lined: true } });
+            let _ = ui.interact(frame.rect, id.with("shape"), Sense::click());
 
-            // The contents are laid out where the dialog lands and drawn through the flight's transform (pictures and
-            // text included); clicks wait until it landed, as the transform moves only what is drawn.
-            let mut du = ui.new_child(UiBuilder::new().max_rect(fin).id_salt(id.with("contents")));
-            du.set_clip_rect(fin.shrink(2.0));
-            du.multiply_opacity(content);
-            if closing || content < 0.05 {
-                du.disable();
-            }
-            if landed {
-                self.contents(&mut du, ctx, fin, body_h, true, &mut contents);
-            } else {
-                du.with_visual_transform(flight, |du| self.contents(du, ctx, fin, body_h, false, &mut contents));
-                let _ = ui.interact(shape.union(fin), id.with("flying"), Sense::click_and_drag());
+            // The contents are laid out where the dialog lands and move with its middle, never scaled; what its source has
+            // too (an icon, a label) comes from there.
+            let at = fin.translate(frame.shift);
+            let mut du = ui.new_child(UiBuilder::new().max_rect(at).id_salt(id.with("contents")));
+            du.set_clip_rect(frame.rect.shrink(2.0));
+            du.multiply_opacity(frame.content);
+            let layer = du.layer_id();
+            frame.flight().begin(ctx, layer);
+            self.contents(&mut du, ctx, at, body_h, &mut contents);
+            shared::Flight::end(ctx, layer);
+            frame.finish(ui.painter());
+            if !frame.landed {
+                // Clicks wait until it landed.
+                let _ = ui.interact(frame.rect.union(fin), id.with("flying"), Sense::click_and_drag());
             }
         });
+        if frame.closed {
+            // (Drawn once more on its source, which draws itself from the next frame on.)
+            ctx.data_mut(|d| d.remove_temp::<bool>(closing_id(id)));
+            return Response { closing: true, closed: true };
+        }
         if !closing && !self.busy && !popup::any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close(ctx, id);
         }
-        response.closing = is_closing(ctx, id);
-        response
+        Response { closing: is_closing(ctx, id), closed: false }
     }
 
-    /// The heading, the body and the footer, laid out in `fin` (where the dialog lands); the body's scroll bar only
-    /// once `landed`.
-    fn contents(&self, du: &mut Ui, ctx: &egui::Context, fin: Rect, body_h: f32, landed: bool, contents: &mut impl FnMut(&mut Ui, Part)) {
+    /// The heading, the body and the footer, laid out in `fin`.
+    fn contents(&self, du: &mut Ui, ctx: &egui::Context, fin: Rect, body_h: f32, contents: &mut impl FnMut(&mut Ui, Part)) {
         let id = self.id;
         let inner = fin.shrink(PAD);
         // Heading: icon tile, title and subtitle, the ×.
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), HEAD_H));
         let mut x = head.left();
         let p = du.painter();
+        let flight = shared::flight(p);
         if let Some(g) = self.glyph {
             let tile = Rect::from_min_size(pos2(x, head.center().y - 20.0), vec2(40.0, 40.0));
             p.rect_filled(tile, theme::radius(12.0), theme::alpha(theme::accent(), 0.12));
-            widgets::icon(p, tile.center(), g, 19.0, theme::accent());
+            let at = Rect::from_center_size(tile.center(), vec2(19.0, 19.0));
+            flight.part(shared::ICON, p, |p| {
+                widgets::icon(p, at.center(), g, 19.0, theme::accent());
+                at
+            });
             x = tile.right() + 14.0;
         }
         let title_w = head.right() - 48.0 - x;
         match self.subtitle {
             _ if !self.sentence.is_empty() => {
                 let g = p.layout_job(widgets::pieces_job(self.sentence, 18.0, 23.0, [theme::fg(), theme::fg_3()], title_w, 2));
-                p.galley(pos2(x, (head.center().y - g.size().y * 0.5).round()), g, theme::fg());
+                let at = Rect::from_min_size(pos2(x, (head.center().y - g.size().y * 0.5).round()), g.size());
+                flight.part(shared::TITLE, p, |p| {
+                    p.galley(at.min, g, theme::fg());
+                    at
+                });
             }
             Some(sub) => {
-                widgets::text_truncated(p, pos2(x, head.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(self.title, 18.0).weight(weight::SEMIBOLD), title_w);
+                flight.text(shared::TITLE, p, pos2(x, head.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(self.title, 18.0).weight(weight::SEMIBOLD), title_w);
                 widgets::text_truncated(p, pos2(x, head.center().y + 12.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), title_w);
             }
             None => {
-                widgets::text_truncated(p, pos2(x, head.center().y), Align2::LEFT_CENTER, &Txt::new(self.title, 18.0).weight(weight::SEMIBOLD), title_w);
+                flight.text(shared::TITLE, p, pos2(x, head.center().y), Align2::LEFT_CENTER, &Txt::new(self.title, 18.0).weight(weight::SEMIBOLD), title_w);
             }
         }
         let close_r = Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), vec2(32.0, 32.0));
@@ -274,7 +265,6 @@ impl<'a> Dialog<'a> {
         room.max.x += BAR_GUTTER as f32;
         let mut bu = du.new_child(UiBuilder::new().max_rect(room).id_salt(id.with("body")));
         bu.set_clip_rect(room.intersect(du.clip_rect()));
-        let bars = if landed { egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded } else { egui::scroll_area::ScrollBarVisibility::AlwaysHidden };
         // A body scrolling itself does it at once and for sure (the results of a search brought into view, a list held still
         // while something appears above it): egui's animated requests are dropped the moment the pointer is over the area,
         // which it is, having just pressed something there.
@@ -282,7 +272,7 @@ impl<'a> Dialog<'a> {
             .id_salt(id.with("scroll"))
             .auto_shrink([false, false])
             .max_height(room.height())
-            .scroll_bar_visibility(bars)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .animated(false)
             .show(&mut bu, |ui| {
                 let room = egui::Margin { left: BODY_ROOM, right: BODY_ROOM + BAR_GUTTER, top: BODY_ROOM, bottom: BODY_ROOM };

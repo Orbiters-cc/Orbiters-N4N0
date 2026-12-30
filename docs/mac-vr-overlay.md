@@ -123,6 +123,7 @@ What became different from the first proposal:
 | **SteamVR's dashboard**, with N4N0's tab in it | there is none. The tab stands by itself before the wearer: Home, the same page, with Play first, then Where, then Wearing |
 | SteamVR's button opens the dashboard | Meta's button is never seen by us. The **left controller's menu button** opens and closes Home: SteamVR takes that one for its dashboard on Touch controllers, so VRChat does not need it. N4N0 keeps it from the game while the overlay lives; one constant undoes that |
 | SteamVR's keyboard in Home's fields | none. N4N0's own keyboard serves the menus' pages; for Home it comes later |
+| Before VRChat has a world, the menu buttons open N4N0's own wheel and Quick Menu | the same: the headset names no program to us, and shows no game but the engine's, so a game there is always VRChat |
 | The Quick Menu check in the eye's picture | at first by the button alone: a menu VRChat closes by itself can leave our tiles up until the next press, their close button or the time limit |
 | Trackers, smoothing driver, Space Calibrator, SteamVR settings | nothing to act on; not shown |
 | Other programs' overlays | none |

@@ -491,7 +491,8 @@ fn cached(cache: &Cache, video_id: &str, fresh: bool, run: impl FnOnce() -> Resu
     match &result {
         Err(e) => {
             let reason = Reason(e);
-            if e.expected_video_state() || matches!(e, ResolveError::Tools(why) if why == super::tools::STOPPED) {
+            // (YouTube asking this computer to sign in is its own choice for a while; the player says so and what to do.)
+            if e.expected_video_state() || *e == ResolveError::BotCheck || matches!(e, ResolveError::Tools(why) if why == super::tools::STOPPED) {
                 log_info!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)
             } else {
                 log_warn!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)

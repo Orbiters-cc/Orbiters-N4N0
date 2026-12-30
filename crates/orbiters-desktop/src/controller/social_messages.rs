@@ -829,7 +829,8 @@ impl super::Controller {
                 Err(r) => {
                     // A refused credential is the account's one path (batch 1209), not this feature's warning.
                     if r.status != 401 {
-                        if MESSAGES_GATE.warns_answer(r.status, r.offline) {
+                        // (0: not reached. The page says so, and it is asked again.)
+                        if r.status != 0 && MESSAGES_GATE.warns_answer(r.status, r.offline) {
                             orbiters_core::log_warn!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
                         } else {
                             orbiters_core::log_info!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)

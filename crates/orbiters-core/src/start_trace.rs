@@ -231,13 +231,24 @@ impl Slow {
         !from_disk && !others.into_iter().any(|other| other >= SLOW_TOO)
     }
 
+    fn note(&self) {
+        log_info!("start: {stage} came {seconds} s after {after}", stage = Word(self.stage), seconds = self.took.as_secs(), after = Word(self.after)); // i18n: not shown (the log)
+    }
+
     fn warn(&self) {
         log_warn!("start: {stage} came {seconds} s after {after}", stage = Word(self.stage), seconds = self.took.as_secs(), after = Word(self.after)); // i18n: not shown (the log)
     }
 }
 
-/// The slow steps of a start that are reported, of all its `stages`.
+/// A start over by then is not reported, whatever step of it took its seconds: that is a line of the log (issues of 2026-12-30: 2 to 4 s, on
+/// computers busy with something else). What starts cost is known from the performance statistics.
+const LATE: Duration = Duration::from_secs(15);
+
+/// The slow steps of a start that are reported, of all its `stages`: of one that was over later than [`LATE`].
 fn reported(slow: &[Slow], stages: &[(&'static str, Duration)]) -> Vec<Slow> {
+    if stages.last().is_none_or(|(_, over)| *over <= LATE) {
+        return Vec::new();
+    }
     let mut before = Duration::ZERO;
     let steps: Vec<(&str, Duration)> = stages.iter().map(|(s, at)| (*s, at.saturating_sub(std::mem::replace(&mut before, *at)))).collect();
     let others = |of: &Slow| steps.iter().filter(|(s, took)| (*s, *took) != (of.stage, of.took)).map(|(_, took)| *took).collect::<Vec<_>>();
@@ -386,8 +397,13 @@ pub fn done(role: &'static str, last: &'static str) {
     for (stage, at) in rest {
         log_info!("start, ms: {stage} {ms}", stage = Word(*stage), ms = at.as_millis() as u64); // i18n: not shown (the log)
     }
-    for step in reported(&slow, &stages) {
-        step.warn();
+    let late = reported(&slow, &stages);
+    for step in &slow {
+        if late.contains(step) {
+            step.warn();
+        } else {
+            step.note();
+        }
     }
     if let Some(file) = std::env::var_os("ORBITERS_START_TRACE").filter(|f| !f.is_empty()) {
         use std::io::Write as _;
@@ -450,11 +466,14 @@ mod tests {
         let stages = [("ground", ms(4100)), ("device", ms(9200)), ("pipelines", ms(12_300)), ("drawn", ms(24_600))];
         let steps = [slow("ground", 4, 93, 0), slow("device", 5, 140, 0), slow("pipelines", 3, 93, 0), slow("drawn", 12, 109, 0)];
         assert_eq!(reported(&steps, &stages), []);
-        // 59791, 59798: one wait in a fast start is looked into, unless it was for the program's own pages on the disk.
-        let one = Slow { took: ms(2100), ..slow("ground", 2, 78, 3) };
-        let fast = [("linked", ms(60)), ("ground", ms(2160)), ("device", ms(2300))];
-        assert_eq!(reported(&[one], &fast), [one]);
-        assert_eq!(reported(&[Slow { reads: 300, ..one }], &fast), []);
+        // 59791, 59798: one wait in an otherwise fast start is looked into, unless it was for the program's own pages on the disk.
+        let one = Slow { took: ms(15_100), ..slow("ground", 15, 78, 3) };
+        let late = [("linked", ms(60)), ("ground", ms(15_160)), ("device", ms(15_300))];
+        assert_eq!(reported(&[one], &late), [one]);
+        assert_eq!(reported(&[Slow { reads: 3000, ..one }], &late), []);
+        // 60118, 60126: the window was there soon enough.
+        let short = Slow { took: ms(2100), ..one };
+        assert_eq!(reported(&[short], &[("linked", ms(60)), ("ground", ms(2160)), ("device", ms(2300))]), []);
         // Work of the app's own is reported wherever it is.
         let work = slow("ground", 4, 2500, 5000);
         assert_eq!(reported(&[work], &stages), [work]);

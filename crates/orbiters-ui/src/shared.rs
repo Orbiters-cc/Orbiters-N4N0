@@ -541,9 +541,6 @@ struct Held {
 pub fn bouncing(base: Spring, share: f32) -> Spring {
     let ln = share.clamp(0.0005, 0.5).ln();
     let zeta = -ln / (std::f32::consts::PI.powi(2) + ln * ln).sqrt();
-    // (What stepping it at 240 a second takes off by itself.)
-    let omega = (base.stiffness / base.mass).sqrt();
-    let zeta = (zeta - 0.4 * omega / 240.0).max(0.1);
     Spring { damping: 2.0 * zeta * (base.stiffness * base.mass).sqrt(), ..base }
 }
 
@@ -922,6 +919,8 @@ impl Fly {
     fn draw(&self, p: &Painter, from: &Part, to: &Part) {
         let k = self.t.clamp(0.0, 1.0);
         let now = self.at(from.rect, to.rect);
+        // (What the window drew lies in it as it is now, not as it will be: taken off the way from there.)
+        let drawn = to.rect.translate(self.shift);
         // (Past its place the window is larger, and so is what it shows.)
         let clip = lerp_rect(from.clip.translate(self.home), to.clip, self.t.max(0.0));
         let _own = Own::begins(self, p);
@@ -941,7 +940,7 @@ impl Fly {
             }
             (Drawn::Wash(a), Drawn::Wash(b)) => a.towards(b, k, &p, now),
             (Drawn::Shapes(a), Drawn::Shapes(b)) if round(a) && round(b) && a.len() == b.len() => {
-                let (by_a, by_b) = (onto(from.rect, now, false), onto(to.rect, now, false));
+                let (by_a, by_b) = (onto(from.rect, now, false), onto(drawn, now, false));
                 for (a, b) in a.iter().zip(b) {
                     let (Shape::Circle(a), Shape::Circle(b)) = (a, b) else { continue };
                     let stroke = |a: egui::Stroke, b: egui::Stroke| egui::Stroke::new(lerp(a.width * by_a.scaling, b.width * by_b.scaling, k), if a.width > 0.0 && b.width > 0.0 { theme::mix(a.color, b.color, k) } else if a.width > 0.0 { a.color } else { b.color });
@@ -971,7 +970,7 @@ impl Fly {
                     (if k < 0.62 { 1.0 } else { 0.0 }, morph::smoothstep(0.35, 0.62, k))
                 };
                 put(&p, a, from.rect, now, same && words, one, ink);
-                put(&p, b, to.rect, now, same && words, two, ink);
+                put(&p, b, drawn, now, same && words, two, ink);
             }
         }
     }

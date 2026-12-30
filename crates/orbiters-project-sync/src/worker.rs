@@ -1149,13 +1149,17 @@ impl Service {
                     break;
                 }
                 let tag = format!("{device}.{}", c.id);
+                let _ = crate::refused();
                 if let Err(e) = self.sync_card(ex, b, to, &c) {
+                    let refused = crate::refused();
                     if let Some(job) = b.journal.take() {
                         b.pending.insert(job.key.id.clone(), job);
                     }
                     let p = b.pairs.entry(tag).or_default();
                     if p.issue != Some(e) && e.ours() {
                         orbiters_core::log_warn!("devices: project copy paused ({cause})", cause = e); // i18n: not shown (diagnostic)
+                    } else if p.issue != Some(e) && e == Reason::Disk {
+                        orbiters_core::log_info!("devices: project copy paused ({cause}, the system's error {refused})", cause = e, refused = refused); // i18n: not shown (diagnostic)
                     } else if p.issue != Some(e) && !matches!(e, Reason::Missing | Reason::UnityOpen | Reason::Paused | Reason::Offline) {
                         orbiters_core::log_info!("devices: project copy paused ({cause})", cause = e); // i18n: not shown (diagnostic)
                     }

@@ -144,6 +144,18 @@ fn offline_io(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(11001 | 11002 | 10050 | 10051 | 10065)) || matches!(e.kind(), NetworkDown | NetworkUnreachable | HostUnreachable)
 }
 
+/// Whether VRChat gave no answer: not in time, not reached, its servers' own trouble. The person is told where they asked.
+pub(crate) fn vrchat_unanswered(e: &anyhow::Error) -> bool {
+    use orbiters_core::vrchat_api::Error;
+    matches!(e.downcast_ref::<Error>(), Some(Error::DeadlineExceeded | Error::Unavailable)) || offline(e) || passing(e)
+}
+
+/// Whether a request never reached the server, or its answer never came: what waits for the next time says nothing of the server. (A
+/// certificate refused is not among them.)
+pub(crate) fn unreached(e: &ureq::Error) -> bool {
+    matches!(e, ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::BodyStalled)
+}
+
 /// A request nobody waits for (Orbiters told something on the way out): a failure that is [`passing_ureq`] is a line of
 /// the log, any other a warning as [`OrLog::or_log`] says it (production 12-12..12-14: "Orbiters could not be told: HTTP:
 /// timed out" from computers going offline).

@@ -72,10 +72,18 @@ impl Controller {
     /// Reads the groups and the worlds in them for `user` (with `source`, that account's), and shows them if `user` is still the one signed in.
     fn world_favorites_fetch(&self, user: &str, source: &Source) -> anyhow::Result<()> {
         let read = source.favorite_world_groups().and_then(|groups| Ok((groups, source.world_favorites()?)));
+        const WHAT: &str = "world favorites"; // i18n: not shown (the log)
         let (groups, worlds) = match read {
-            Ok(r) => r,
+            Ok(r) => {
+                self.vrchat_answered(WHAT);
+                r
+            }
             Err(e) => {
-                log_warn!("world favorites: not read: {e:#}", e = e); // i18n: not shown (a log's line)
+                if super::streak::vrchat_unanswered(&e) && !self.vrchat_silent(WHAT) {
+                    log_info!("world favorites: not read: {e:#}", e = e); // i18n: not shown (a log's line)
+                } else {
+                    log_warn!("world favorites: not read: {e:#}", e = e); // i18n: not shown (a log's line)
+                }
                 if self.favorites_user().as_deref() == Some(user) {
                     let why = said_of(&e);
                     self.update(|s| {

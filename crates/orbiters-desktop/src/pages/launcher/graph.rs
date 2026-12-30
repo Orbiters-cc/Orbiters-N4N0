@@ -113,13 +113,8 @@ impl Seat {
         }
         let (base, past) = if self.goal > 0.5 { (FLIGHT, PAST) } else { (BACK, PAST_BACK) };
         let s = shared::bouncing(base, (past / self.way.max(1.0)).min(0.1));
-        let mut left = dt;
-        while left > 0.0 {
-            let h = left.min(1.0 / 240.0);
-            left -= h;
-            self.v += (-s.stiffness * (self.x - self.goal) - s.damping * self.v) / s.mass * h;
-            self.x += self.v * h;
-        }
+        let (off, v) = s.after(self.x - self.goal, self.v, dt);
+        (self.x, self.v) = (self.goal + off, v);
         if (self.x - self.goal).abs() * self.way < 0.05 && self.v.abs() * self.way < 2.0 {
             (self.x, self.v) = (self.goal, 0.0);
         }

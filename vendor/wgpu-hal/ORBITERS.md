@@ -9,6 +9,8 @@ for the window's start (batch 1230) and one for Linux (batch 1237), in `src/dx12
   when it keeps none). Exposing an adapter makes a D3D12 device on its GPU to read what it can do: the window, which draws
   on one GPU, made one on each of the computer's three adapters (graphics card, integrated GPU, WARP) at every start
   (`crates/orbiters-desktop/src/gpu.rs` says which it keeps, from what it saw at an earlier start).
+- `dx12::next_queue_first()` (batch 1291, one place in `src/dx12/adapter.rs`): the next device the calling thread opens has a command queue of
+  high priority. The avatar worn in the headset has one: its pictures waited behind every other program's on the graphics card.
 - `dx12::keep_compiled_shaders(dir)`: what FXC compiles is kept in `dir` (one DXBC file per shader, the 256 used last) and
   read back when the same HLSL is compiled again with the same entry point, target and flags. Only a whole container is
   read back (its magic and its size); a missing or damaged file is compiled again. The window's start compiled the same

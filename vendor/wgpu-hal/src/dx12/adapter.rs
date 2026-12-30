@@ -1067,7 +1067,12 @@ impl crate::Adapter for super::Adapter {
                 self.device
                     .CreateCommandQueue(&Direct3D12::D3D12_COMMAND_QUEUE_DESC {
                         Type: Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT,
-                        Priority: Direct3D12::D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
+                        // Orbiters - N4N0: see orbiters.rs.
+                        Priority: if super::orbiters::take_queue_first() {
+                            Direct3D12::D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0
+                        } else {
+                            Direct3D12::D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0
+                        },
                         Flags: Direct3D12::D3D12_COMMAND_QUEUE_FLAG_NONE,
                         NodeMask: 0,
                     })

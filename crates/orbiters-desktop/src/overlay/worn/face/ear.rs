@@ -1,10 +1,173 @@
-//! The person's microphone while the avatar's mouth is seen: a thread of its own hears it and leaves only what a mouth does for it. No sound is
-//! kept, written or sent.
+//! The person's voice while the avatar's mouth is seen: which microphone has it, and what a mouth does for it. No sound is kept, written or sent.
+//!
+//! VRChat says which microphone it uses only once it runs, and Windows' default is often another: the headset's own stood silent while the mouth
+//! stayed shut (2026-12-30). So the likeliest is listened to first ([`likely`]), and where no voice comes from it the others are too, until one of them
+//! has it ([`Hunt`]); from then on it is that one alone.
+use crate::audio_devices::{self, AudioEndpoint, Flow};
 use orbiters_audio::{capture_packets, AudioSource, Ended, Options};
 use orbiters_character::speech::{Ear, RATE, VISEMES};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use orbiters_core::app_log::Word;
+use orbiters_core::locks::*;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// At most so many are listened to at once.
+const MOST: usize = 5;
+
+/// What is known of which one it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// The one the person chose for N4N0, or none.
+    pub chosen: String,
+    /// VRChat's, by its name.
+    pub vrchat: Option<String>,
+    /// Whose driver the headset has ([`crate::calcheck::driver_code`]).
+    pub driver: u8,
+}
+
+/// Why it is listened to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    Chosen,
+    VrChats,
+    Headset,
+    Calls,
+    Windows,
+    Another,
+}
+impl Which {
+    fn word(self) -> &'static str {
+        match self {
+            Which::Chosen => "the one chosen for N4N0",       // i18n: not shown (the log)
+            Which::VrChats => "VRChat's",                     // i18n: not shown (the log)
+            Which::Headset => "the headset's own",            // i18n: not shown (the log)
+            Which::Calls => "Windows' for calls",             // i18n: not shown (the log)
+            Which::Windows => "Windows' default",             // i18n: not shown (the log)
+            Which::Another => "none of the likely ones",      // i18n: not shown (the log)
+        }
+    }
+}
+
+/// How the microphone of a headset with this driver is called.
+fn headset_s(driver: u8, name: &str) -> bool {
+    let names: &[&str] = match driver {
+        1 => &["valve", "index", "vive", "bigscreen", "beyond"], // i18n: not shown (as makers name them)
+        2 => &["oculus virtual audio", "rift"],                   // i18n: not shown (as makers name them)
+        3 => &["virtual desktop", "oculus virtual audio"],        // i18n: not shown (as makers name them)
+        4 => &["steam streaming microphone"],                     // i18n: not shown (as makers name them)
+        5 => &["alvr", "cable output"],                           // i18n: not shown (as makers name them)
+        7 => &["pico", "streaming assistant"],                    // i18n: not shown (as makers name them)
+        _ => &[],
+    };
+    let name = name.to_lowercase();
+    names.iter().any(|n| name.contains(n))
+}
+
+/// What is played, or a program's mix, is no voice; and a headset on the radio plays worse for as long as its microphone is open.
+fn no_voice(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["stereo mix", "mixage", "what u hear", "cable", "voicemeeter", "virtual", "stream mix", "loopback", "hands-free", "line in", "digital input"].iter().any(|n| name.contains(n)) // i18n: not shown (as makers name them)
+}
+
+/// Those to listen to, the likeliest first. `defaults`: Windows' for calls, and for all else. Never none: without any, Windows' own whatever that is.
+fn likely(facts: &Facts, mics: &[AudioEndpoint], defaults: [Option<&str>; 2], radio: &dyn Fn(&str) -> bool) -> Vec<(Option<String>, Which)> {
+    let named = |id: &str| mics.iter().any(|m| m.id == id).then(|| id.to_string());
+    let mut all: Vec<(String, Which)> = vec![];
+    let mut add = |id: Option<String>, which| {
+        if let Some(id) = id.filter(|id| all.len() < MOST && all.iter().all(|a| a.0 != *id)) {
+            all.push((id, which));
+        }
+    };
+    add(named(&facts.chosen), Which::Chosen);
+    add(facts.vrchat.as_ref().and_then(|v| mics.iter().find(|m| m.name == *v)).map(|m| m.id.clone()), Which::VrChats);
+    mics.iter().filter(|m| headset_s(facts.driver, &m.name)).for_each(|m| add(Some(m.id.clone()), Which::Headset));
+    add(defaults[0].and_then(named), Which::Calls);
+    add(defaults[1].and_then(named), Which::Windows);
+    mics.iter().filter(|m| !no_voice(&m.name) && !radio(&m.id)).for_each(|m| add(Some(m.id.clone()), Which::Another));
+    if all.is_empty() {
+        return vec![(None, Which::Windows)];
+    }
+    all.into_iter().map(|(id, which)| (Some(id), which)).collect()
+}
+
+/// What one of them has now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Sound {
+    /// A voice, and not a hum.
+    voice: bool,
+    /// Nothing at all comes: muted, or nobody feeds it.
+    dead: bool,
+    /// It cannot be opened, or went.
+    gone: bool,
+}
+
+/// Which of them has the voice. The first, as long as it has it; and where nothing is said into it, all of them until somebody is heard. One that
+/// was heard is the right one: a person who is quiet is not looked for elsewhere, only one whose microphone gives nothing at all any more.
+#[derive(Clone, Debug)]
+struct Hunt {
+    on: usize,
+    sure: bool,
+    /// All of them are listened to.
+    wide: bool,
+    /// Seconds without a voice, and without any sound, of the one that is on.
+    quiet: f32,
+    dead: f32,
+    /// How long each was heard since they are all listened to; and since the first was.
+    heard: Vec<f32>,
+    since: f32,
+}
+
+impl Hunt {
+    /// A word is at least this long, seconds; and the right one of two that hear it is waited for this long.
+    const WORD: f32 = 0.2;
+    const WAITS: f32 = 0.35;
+    const QUIET: f32 = 3.0;
+    const DEAD: f32 = 45.0;
+
+    fn new(of: usize, sure: bool) -> Self {
+        Self { on: 0, sure, wide: false, quiet: 0.0, dead: 0.0, heard: vec![0.0; of], since: 0.0 }
+    }
+
+    fn opens(&self, i: usize) -> bool {
+        self.wide || i == self.on
+    }
+
+    /// Whether one was found now.
+    fn step(&mut self, dt: f32, all: &[Sound]) -> bool {
+        for (h, s) in self.heard.iter_mut().zip(all) {
+            *h += if s.voice { dt } else { 0.0 };
+        }
+        let on = all[self.on];
+        self.quiet = if on.voice { 0.0 } else { self.quiet + dt };
+        self.dead = if on.dead || on.gone { self.dead + dt } else { 0.0 };
+        if !self.wide {
+            if !self.sure && self.heard[self.on] >= Self::WORD {
+                self.sure = true;
+                return true;
+            }
+            if all.len() > 1 && (on.gone || if self.sure { self.dead > Self::DEAD } else { self.quiet > Self::QUIET }) {
+                (self.wide, self.sure, self.since) = (true, false, 0.0);
+                self.heard.fill(0.0);
+            }
+            return false;
+        }
+        // Until one is found the mouth follows whichever speaks.
+        if let Some(speaks) = all.iter().position(|s| s.voice).filter(|_| !on.voice) {
+            self.on = speaks;
+        }
+        if self.heard.iter().any(|h| *h >= Self::WORD) {
+            self.since += dt;
+        }
+        if self.since < Self::WAITS {
+            return false;
+        }
+        // (The person is heard by a microphone across the room as well: the likeliest that has them.)
+        self.on = self.heard.iter().position(|h| *h >= Self::WORD).unwrap_or(self.on);
+        (self.wide, self.sure, self.quiet, self.dead) = (false, true, 0.0, 0.0);
+        true
+    }
+}
 
 /// What was heard last, for a thread that never waits.
 struct Heard {
@@ -12,44 +175,123 @@ struct Heard {
     /// Milliseconds after that, and one: when; 0 for never.
     at: AtomicU64,
     visemes: [AtomicU32; VISEMES],
+    voice: AtomicBool,
+    gone: AtomicBool,
+    /// Decibels: now, and at its loudest since it was opened.
+    level: AtomicU32,
+    most: AtomicU32,
 }
+
+/// Under this many decibels nothing comes at all.
+const NOTHING: f32 = -88.0;
 
 impl Heard {
     fn new() -> Self {
-        Self { began: Instant::now(), at: AtomicU64::new(0), visemes: Default::default() }
+        let none = || AtomicU32::new(f32::to_bits(-100.0));
+        Self { began: Instant::now(), at: AtomicU64::new(0), visemes: Default::default(), voice: AtomicBool::new(false), gone: AtomicBool::new(false), level: none(), most: none() }
     }
     fn tell(&self, v: &[f32; VISEMES]) {
         self.visemes.iter().zip(v).for_each(|(a, v)| a.store(v.to_bits(), Ordering::Relaxed));
         self.at.store(self.began.elapsed().as_millis() as u64 + 1, Ordering::Release);
     }
-    /// None: nothing of late, the microphone is gone or not open yet.
-    fn now(&self) -> Option<[f32; VISEMES]> {
+    fn loud(&self, level: f32, voice: bool) {
+        self.level.store(level.to_bits(), Ordering::Relaxed);
+        self.most.store(level.max(self.most()).to_bits(), Ordering::Relaxed);
+        self.voice.store(voice, Ordering::Relaxed);
+    }
+    fn most(&self) -> f32 {
+        f32::from_bits(self.most.load(Ordering::Relaxed))
+    }
+    fn fresh(&self) -> bool {
         const LATE: u64 = 150;
         let at = self.at.load(Ordering::Acquire);
-        let fresh = at > 0 && (self.began.elapsed().as_millis() as u64 + 1).saturating_sub(at) < LATE;
-        fresh.then(|| std::array::from_fn(|i| f32::from_bits(self.visemes[i].load(Ordering::Relaxed))))
+        at > 0 && (self.began.elapsed().as_millis() as u64 + 1).saturating_sub(at) < LATE
     }
+    /// None: nothing of late, the microphone is gone or not open yet.
+    fn now(&self) -> Option<[f32; VISEMES]> {
+        self.fresh().then(|| std::array::from_fn(|i| f32::from_bits(self.visemes[i].load(Ordering::Relaxed))))
+    }
+    fn sound(&self) -> Sound {
+        let fresh = self.fresh();
+        Sound {
+            voice: fresh && self.voice.load(Ordering::Relaxed),
+            dead: !fresh || f32::from_bits(self.level.load(Ordering::Relaxed)) < NOTHING,
+            gone: self.gone.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// A voice goes up and down; a fan, a hum and a hiss do not.
+struct Lively {
+    low: f32,
+    high: f32,
+}
+impl Lively {
+    const NEW: Self = Self { low: 0.0, high: -100.0 };
+    /// `dt`: seconds of sound since the last.
+    fn step(&mut self, level: f32, dt: f32) -> bool {
+        self.low = level.min(self.low + 12.0 * dt);
+        self.high = level.max(self.high - 12.0 * dt);
+        self.high > -60.0 && self.high - self.low.max(-75.0) > 14.0
+    }
+}
+
+/// One microphone that is open. Nobody waits for its thread: it ends by itself.
+struct Open {
+    stop: Arc<AtomicBool>,
+}
+impl Open {
+    fn new(microphone: Option<String>, heard: Arc<Heard>) -> Option<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let ends = stop.clone();
+        // i18n: not shown (a thread's name)
+        std::thread::Builder::new().name("worn-ear".into()).spawn(move || listen(&microphone, &ends, &heard)).ok()?;
+        Some(Self { stop })
+    }
+}
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// What the avatar can show of it, for the log.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Shows {
+    pub shapes: usize,
+    /// It opens by its jaw's bone.
+    pub jaw: bool,
+}
+
+/// The one the voice came from, and what was known then: the next mirror begins with it.
+pub type Found = Arc<Mutex<Option<(Facts, String)>>>;
+
+/// Which one is followed, for the drawing's thread.
+struct Follows {
+    all: [Mutex<Arc<Heard>>; MOST],
+    on: AtomicUsize,
 }
 
 /// It listens for as long as there is this.
 pub struct Listener {
-    /// Which one is listened to (none: the system's own).
-    pub microphone: Option<String>,
+    pub facts: Facts,
     stop: Arc<AtomicBool>,
-    heard: Arc<Heard>,
+    follows: Arc<Follows>,
 }
 
 impl Listener {
-    pub fn new(microphone: Option<String>) -> Option<Self> {
-        let (stop, heard) = (Arc::new(AtomicBool::new(false)), Arc::new(Heard::new()));
-        let (ends, to, chosen) = (stop.clone(), heard.clone(), microphone.clone());
+    pub fn new(facts: Facts, found: Found, shows: Shows) -> Option<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let follows = Arc::new(Follows { all: std::array::from_fn(|_| Mutex::new(Arc::new(Heard::new()))), on: AtomicUsize::new(0) });
+        let (ends, to, of) = (stop.clone(), follows.clone(), facts.clone());
         // i18n: not shown (a thread's name)
-        std::thread::Builder::new().name("worn-ear".into()).spawn(move || listen(chosen, &ends, &to)).ok()?;
-        Some(Self { microphone, stop, heard })
+        std::thread::Builder::new().name("worn-ears".into()).spawn(move || follow(&of, &found, shows, &ends, &to)).ok()?;
+        Some(Self { facts, stop, follows })
     }
 
     pub fn heard(&self) -> Option<[f32; VISEMES]> {
-        self.heard.now()
+        // (Held for the moment another is opened: the next picture, then.)
+        self.follows.all[self.follows.on.load(Ordering::Relaxed)].try_lock().ok()?.now()
     }
 }
 impl Drop for Listener {
@@ -59,13 +301,75 @@ impl Drop for Listener {
     }
 }
 
-fn listen(chosen: Option<String>, stop: &AtomicBool, heard: &Heard) {
-    let mut ear = Ear::new();
-    let mut source = chosen.clone();
+/// How often it is looked who speaks, and which microphones there are.
+const LOOKS: Duration = Duration::from_millis(30);
+const LISTS: Duration = Duration::from_secs(5);
+
+/// Listens to the likeliest, and to the others where nobody speaks into it.
+fn follow(facts: &Facts, found: &Found, shows: Shows, stop: &AtomicBool, to: &Follows) {
+    let ended = || stop.load(Ordering::Acquire);
+    let list = || {
+        let mics = audio_devices::list(Flow::Input).unwrap_or_default();
+        let [windows, _, calls] = audio_devices::defaults(Flow::Input).map(|d| d.map(|d| d.id));
+        likely(facts, &mics, [calls.as_deref(), windows.as_deref()], &audio_devices::by_radio)
+    };
+    let mut said = false;
+    while !ended() {
+        let there = list();
+        let mut all = there.clone();
+        let known = found.locked().clone().filter(|f| f.0 == *facts).and_then(|f| all.iter().position(|a| a.0.as_ref() == Some(&f.1)));
+        if let Some(k) = known {
+            let it = all.remove(k);
+            all.insert(0, it);
+        }
+        let mut hunt = Hunt::new(all.len(), known.is_some());
+        let mut open: Vec<Option<Open>> = all.iter().map(|_| None).collect();
+        let (began, mut last, mut listed) = (Instant::now(), Instant::now(), Instant::now());
+        while !ended() {
+            for (i, o) in open.iter_mut().enumerate() {
+                if hunt.opens(i) && o.is_none() {
+                    let heard = Arc::new(Heard::new());
+                    *to.all[i].locked() = heard.clone();
+                    *o = Open::new(all[i].0.clone(), heard);
+                } else if !hunt.opens(i) {
+                    *o = None;
+                }
+            }
+            to.on.store(hunt.on, Ordering::Relaxed);
+            std::thread::sleep(LOOKS);
+            let dt = last.elapsed().as_secs_f32().min(0.2);
+            last = Instant::now();
+            let heard: Vec<Arc<Heard>> = to.all[..all.len()].iter().map(|h| h.locked().clone()).collect();
+            // (One that is not listened to says nothing.)
+            let sounds: Vec<Sound> = heard.iter().zip(&open).map(|(h, o)| if o.is_some() { h.sound() } else { Sound { dead: true, ..Default::default() } }).collect();
+            let now = hunt.step(dt, &sounds);
+            let (which, on) = (Word(all[hunt.on].1.word()), &heard[hunt.on]);
+            if now {
+                *found.locked() = all[hunt.on].0.clone().map(|id| (facts.clone(), id));
+                said = true;
+                log_info!("worn avatar: its mouth follows {which}, number {k} of {n} microphones, where a voice came from after {s} s, {db} dB at most; it speaks by {shapes} shapes, by its jaw's bone: {jaw}", which = which, k = hunt.on + 1, n = all.len(), s = began.elapsed().as_secs(), db = on.most().round(), shapes = shows.shapes, jaw = shows.jaw); // i18n: not shown (the log)
+            } else if !said && began.elapsed() > Duration::from_secs(10) {
+                said = true;
+                let any = heard.iter().map(|h| h.most()).fold(-100.0, f32::max);
+                let gone = sounds.iter().filter(|s| s.gone).count();
+                log_info!("worn avatar: no voice for its mouth in ten seconds, of {n} microphones ({gone} could not be opened): {which} had {db} dB at most, the loudest {any} dB; it would speak by {shapes} shapes, by its jaw's bone: {jaw}", which = which, n = all.len(), gone = gone, db = on.most().round(), any = any.round(), shapes = shows.shapes, jaw = shows.jaw); // i18n: not shown (the log)
+            }
+            if listed.elapsed() > LISTS {
+                listed = Instant::now();
+                if list() != there {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn listen(microphone: &Option<String>, stop: &AtomicBool, heard: &Heard) {
+    let (mut ear, mut lively) = (Ear::new(), Lively::NEW);
     while !stop.load(Ordering::Acquire) {
         let options = Options { rate: Some(RATE), pro_audio: false, follow_default: true, ..Options::default() };
         let ended = capture_packets(
-            &AudioSource::Mic(source.clone()),
+            &AudioSource::Mic(microphone.clone()),
             &options,
             stop,
             |_, _| Ok(()),
@@ -76,6 +380,9 @@ fn listen(chosen: Option<String>, stop: &AtomicBool, heard: &Heard) {
                     None => ear.hear(std::iter::repeat_n(0.0, p.frames.min(RATE) as usize)),
                 };
                 if anew && !stop.load(Ordering::Relaxed) {
+                    heard.gone.store(false, Ordering::Relaxed);
+                    let moves = lively.step(ear.loud(), p.frames.min(RATE) as f32 / RATE as f32);
+                    heard.loud(ear.loud(), moves && ear.speaks());
                     heard.tell(ear.visemes());
                 }
                 Ok(())
@@ -84,8 +391,8 @@ fn listen(chosen: Option<String>, stop: &AtomicBool, heard: &Heard) {
         match ended {
             Ok((_, Ended::DefaultChanged)) => continue,
             Ok((_, Ended::Stopped)) => return,
-            // It is gone, or cannot be opened: the system's own, and the chosen one again after that.
-            _ => source = if source.is_some() { None } else { chosen.clone() },
+            // It went, or cannot be opened: again in a moment.
+            _ => heard.gone.store(true, Ordering::Relaxed),
         }
         for _ in 0..20 {
             if stop.load(Ordering::Acquire) {
@@ -110,5 +417,88 @@ mod tests {
         assert_eq!(h.now().unwrap()[10], 0.75);
         h.began -= Duration::from_millis(400);
         assert_eq!(h.now(), None);
+    }
+
+    fn mics() -> Vec<AudioEndpoint> {
+        let one = |id: &str, name: &str| AudioEndpoint { id: id.into(), name: name.into() };
+        vec![one("desk", "Microphone (Some Desk Mic)"), one("mix", "Stereo Mix (Some Card)"), one("vd", "Headset Microphone (Virtual Desktop Audio)"), one("ear", "Earphones (Some Radio)"), one("cam", "Webcam (Some Camera)")]
+    }
+
+    /// The person's own choice, then what VRChat has, then the headset's: before what Windows is set to, which is the desk's as often.
+    #[test]
+    fn the_headset_s_own_goes_before_windows_default() {
+        let ids = |f: &Facts| likely(f, &mics(), [Some("cam"), Some("desk")], &|id| id == "ear").into_iter().map(|a| (a.0.unwrap(), a.1)).collect::<Vec<_>>();
+        let all = |of: &[(&str, Which)]| of.iter().map(|(id, w)| (id.to_string(), *w)).collect::<Vec<_>>();
+        let mut f = Facts { driver: 3, ..Default::default() };
+        // (Neither what is played nor what is on the radio is ever tried.)
+        assert_eq!(ids(&f), all(&[("vd", Which::Headset), ("cam", Which::Calls), ("desk", Which::Windows)]));
+        f.vrchat = Some("Microphone (Some Desk Mic)".into());
+        assert_eq!(ids(&f), all(&[("desk", Which::VrChats), ("vd", Which::Headset), ("cam", Which::Calls)]));
+        // (They chose the one on the radio themselves; one that was chosen and is not there is none.)
+        f.chosen = "ear".into();
+        assert_eq!(ids(&f)[0], ("ear".to_string(), Which::Chosen));
+        f.chosen = "left at home".into();
+        assert_eq!(ids(&f)[0].0, "desk");
+        assert_eq!(likely(&f, &[], [None, None], &|_| false), [(None, Which::Windows)]);
+    }
+
+    fn run(h: &mut Hunt, seconds: f32, of: &dyn Fn(usize) -> Sound) -> bool {
+        let mut found = false;
+        for _ in 0..(seconds / 0.03).round() as usize {
+            let n = h.heard.len();
+            // (One that is closed says nothing.)
+            let all: Vec<Sound> = (0..n).map(|i| if h.opens(i) { of(i) } else { Sound { dead: true, ..Default::default() } }).collect();
+            found |= h.step(0.03, &all);
+        }
+        found
+    }
+    const VOICE: Sound = Sound { voice: true, dead: false, gone: false };
+    const ROOM: Sound = Sound { voice: false, dead: false, gone: false };
+    const DEAD: Sound = Sound { voice: false, dead: true, gone: false };
+
+    #[test]
+    fn it_changes_over_to_the_one_that_hears_them_and_stays() {
+        let mut h = Hunt::new(3, false);
+        // The first is silent while they talk: one of the others has them.
+        assert!(!run(&mut h, 2.9, &|_| DEAD) && !h.opens(1));
+        assert!(run(&mut h, 1.0, &|i| if i == 1 { VOICE } else { DEAD }));
+        assert!(h.on == 1 && !h.opens(0) && !h.opens(2), "{h:?}");
+        // They say nothing for minutes: it stays with that one, and opens no other.
+        assert!(!run(&mut h, 200.0, &|_| ROOM) && h.on == 1 && !h.opens(0));
+        // It gives nothing at all any more, and another has them.
+        assert!(run(&mut h, 60.0, &|i| if i == 2 { VOICE } else { DEAD }) && h.on == 2);
+        // It is pulled out.
+        assert!(run(&mut h, 1.0, &|i| if i == 2 { Sound { gone: true, ..DEAD } } else if i == 0 { VOICE } else { ROOM }) && h.on == 0);
+    }
+
+    #[test]
+    fn the_likeliest_of_two_that_hear_them_is_the_one() {
+        let mut h = Hunt::new(3, false);
+        run(&mut h, 4.0, &|_| ROOM);
+        assert!(h.wide && h.opens(2));
+        // The one across the room is a moment earlier.
+        run(&mut h, 0.12, &|i| if i == 2 { VOICE } else { ROOM });
+        assert!(run(&mut h, 1.0, &|i| if i > 0 { VOICE } else { ROOM }) && h.on == 1, "{h:?}");
+        // One that has them from the first word is never left.
+        let mut h = Hunt::new(3, false);
+        assert!(run(&mut h, 0.3, &|_| VOICE) && h.on == 0 && !h.wide);
+        run(&mut h, 30.0, &|_| ROOM);
+        assert!(h.on == 0 && !h.wide);
+        // And one that was the right one the last time is taken as that, however quiet they are.
+        let mut h = Hunt::new(3, true);
+        run(&mut h, 40.0, &|_| ROOM);
+        assert!(!h.wide);
+    }
+
+    /// A fan is loud and says nothing.
+    #[test]
+    fn a_hum_is_no_voice() {
+        let says = |of: &dyn Fn(usize) -> f32| {
+            let mut l = Lively::NEW;
+            (0..400).filter(|k| l.step(of(*k), 0.01) && *k > 100).count()
+        };
+        assert_eq!(says(&|k| -40.0 + (k % 3) as f32), 0);
+        assert_eq!(says(&|_| -100.0), 0);
+        assert!(says(&|k| if (k / 15) % 2 == 0 { -28.0 } else { -62.0 }) > 250);
     }
 }

@@ -45,7 +45,17 @@ pub fn instance() -> wgpu::Instance {
 /// [`device`], with GPU timestamps when `timed` and the adapter has them (batch 1229 M: the bench, and Settings' "3D picture timings"). Not
 /// timed, the device is asked for exactly what [`device`] asks: no feature, so no query can exist on it.
 pub fn device_with(luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-    device_of(&instance(), luid, timed)
+    let instance = instance();
+    // Listing an adapter makes a device on it, and letting go of the integrated GPU's took up to 2.8 s (2026-12-30): the headset's alone is listed.
+    #[cfg(windows)]
+    static LISTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(windows)]
+    let _one = LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(windows)]
+    if let Some(luid) = luid {
+        wgpu::hal::dx12::expose_only_once(move |d| d.luid == luid);
+    }
+    device_of(&instance, luid, timed)
 }
 
 /// [`device_with`], of an instance of the caller's: what is drawn straight to a screen needs its surface and its device of one.

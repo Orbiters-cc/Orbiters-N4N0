@@ -300,6 +300,17 @@ impl Worn {
         Self { stage, views, sheet: None, needs: [0; 2], roomy: None, programs, globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0, marks: None, moved: Default::default() }
     }
 
+    /// It is worn in place of `was`: what that was drawn in is this one's.
+    pub fn takes_over(&mut self, was: &mut Self) {
+        (self.sheet, self.needs, self.roomy) = (was.sheet.take(), was.needs, None);
+        (was.needs, was.roomy) = ([0; 2], None);
+    }
+
+    /// It is worn no more, and kept: without what it was drawn in.
+    pub fn rests(&mut self) {
+        (self.sheet, self.needs, self.roomy) = (None, [0; 2], None);
+    }
+
     /// The avatar's meshes that are not shown.
     pub fn hide(&mut self, meshes: Vec<bool>) {
         self.stage.hidden = meshes;

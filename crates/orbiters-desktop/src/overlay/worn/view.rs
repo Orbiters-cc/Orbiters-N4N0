@@ -94,12 +94,25 @@ pub struct Thrift {
     /// How much longer than usual it stays calm before it goes up again: a step up that did not hold.
     patience: u32,
     rose: bool,
+    /// Its first pictures are not judged: they wait for what is made with them.
+    begins: Option<Instant>,
+    /// The load before the last coarser step, until that is judged; and the coarsest there is to be until then, after one that took nothing off.
+    before: Option<f64>,
+    coarsest: Option<(usize, Instant)>,
 }
 
 /// The first step takes off every second picture of the mirror, the others are coarser.
 const FINE: [f32; 5] = [1.0, 1.0, 0.85, 0.7, 0.55];
 const SETTLES: Duration = Duration::from_millis(500);
-const CALM: Duration = Duration::from_secs(5);
+const CALM: Duration = Duration::from_millis(1500);
+/// One that rises and falls again within this was too early.
+const HELD: Duration = Duration::from_secs(20);
+/// A coarser picture that takes more than this part of what the finer one took is not worth it: another program holds the card up, or it is the
+/// corners. In the headset it stayed as coarse as it gets for whole minutes, for nothing (2026-12-30).
+const LITTLE: f64 = 0.9;
+const NOT_WORTH_IT: Duration = Duration::from_secs(60);
+/// The first pictures are no measure.
+const BEGINS: Duration = Duration::from_secs(1);
 /// The part of a frame the card may take for a picture; more, and it gets coarser.
 const TOO_MUCH: f64 = 0.4;
 /// The part of a frame all of a picture may take: more, and the next one is late.
@@ -124,7 +137,22 @@ impl Thrift {
 
     /// Nothing is left to take off, or what takes long is not the card: every second picture only.
     pub fn halves(&self) -> bool {
-        self.whole > WHOLE && (self.level == FINE.len() - 1 || self.level > 0 && self.load <= TOO_MUCH)
+        self.whole > WHOLE && (self.level == FINE.len() - 1 || self.level > 0 && (self.load <= TOO_MUCH || self.coarsest.is_some()))
+    }
+
+    /// Another avatar, or the first: what its pictures take is not known yet.
+    pub fn begin(&mut self, now: Instant) {
+        (self.begins, self.before, self.coarsest, self.calm) = (Some(now), None, None, None);
+    }
+
+    /// What the next finer pictures would take, as far as all of it is the pictures' size.
+    fn finer(&self) -> f64 {
+        let of = |level: usize| f64::from(FINE[level]).powi(2);
+        match self.level {
+            0 => self.load,
+            1 => self.load * 1.3,
+            l => self.load * of(l - 1) / of(l),
+        }
     }
 
     /// The mirror has every picture again only once the whole of one leaves room for it.
@@ -134,6 +162,9 @@ impl Thrift {
 
     /// The card took `card` seconds for a picture, and all of it `whole`, of a frame that has `frame`.
     pub fn took(&mut self, card: f64, whole: f64, frame: f64, dropped: bool, now: Instant) {
+        if now.saturating_duration_since(*self.begins.get_or_insert(now)) < BEGINS {
+            return;
+        }
         self.load += ((card / frame).min(3.0) - self.load) * 0.08;
         self.whole += ((whole / frame).min(3.0) - self.whole) * 0.08;
         self.drops += (f64::from(u8::from(dropped)) - self.drops) * 0.03;
@@ -141,16 +172,27 @@ impl Thrift {
         let drops = if self.load > MINE { self.drops } else { 0.0 };
         // Every second picture of the mirror is all that is left out for the processor's sake: how fine they are changes nothing there.
         let slow = self.whole > WHOLE && self.level == 0;
-        if self.load > 0.25 || drops > 0.05 || !self.calm_enough() {
+        let calm = self.finer() < 0.9 * TOO_MUCH && drops <= 0.05 && self.calm_enough();
+        if !calm {
             self.calm = None;
         }
         let since = self.changed.map_or(Duration::MAX, |c| now.saturating_duration_since(c));
-        if (self.load > TOO_MUCH || drops > 0.2 || slow) && since > SETTLES && self.level + 1 < FINE.len() {
-            if std::mem::take(&mut self.rose) && since < 4 * CALM {
+        self.coarsest = self.coarsest.filter(|c| now < c.1);
+        // (The first step takes off no picture's size.)
+        if let Some(before) = self.before.filter(|_| since > 2 * SETTLES) {
+            self.before = None;
+            if self.level > 1 && self.load > LITTLE * before {
+                (self.level, self.changed, self.coarsest) = (self.level - 1, Some(now), Some((self.level - 1, now + NOT_WORTH_IT)));
+                return;
+            }
+        }
+        let coarser = self.level + 1 < FINE.len() && self.before.is_none() && self.coarsest.is_none_or(|c| self.level < c.0);
+        if (self.load > TOO_MUCH || drops > 0.2 || slow) && since > SETTLES && coarser {
+            if std::mem::take(&mut self.rose) && since < HELD {
                 self.patience = (self.patience + 1).min(4);
             }
-            (self.level, self.changed) = (self.level + 1, Some(now));
-        } else if self.level > 0 && self.load <= 0.25 && drops <= 0.05 && self.calm_enough() {
+            (self.level, self.changed, self.before) = (self.level + 1, Some(now), Some(self.load));
+        } else if self.level > 0 && calm {
             let calm = *self.calm.get_or_insert(now);
             if now.saturating_duration_since(calm) > CALM * (1 << self.patience) {
                 (self.level, self.changed, self.calm, self.rose) = (self.level - 1, Some(now), None, true);
@@ -213,32 +255,55 @@ mod tests {
         }
     }
 
+    /// What the card takes for one picture: so much whatever its size, and so much for the finest.
+    type Takes = (f64, f64);
+
     #[test]
     fn it_gets_coarser_while_it_is_slow_and_finer_again() {
         let (mut t, start) = (Thrift::default(), Instant::now());
         let frame = 1.0 / 90.0;
         let mut at = start;
-        let mut run = |t: &mut Thrift, seconds: f64, took: f64, dropped: bool| {
+        let mut run = |t: &mut Thrift, seconds: f64, (always, finest): Takes, dropped: bool| {
             let until = at + Duration::from_secs_f64(seconds);
             while at < until {
                 at += Duration::from_secs_f64(frame);
+                let took = always + finest * f64::from(t.fine()).powi(2);
                 t.took(took, took, frame, dropped, at);
             }
         };
         // A game that loads drops frames: not for these.
-        run(&mut t, 3.0, 0.0015, true);
+        run(&mut t, 4.0, (0.0005, 0.001), true);
         assert_eq!(t.fine(), 1.0);
-        run(&mut t, 4.0, 0.010, false);
+        run(&mut t, 6.0, (0.003, 0.02), false);
         assert!(t.fine() == FINE[4] && t.halves(), "{t:?}");
-        run(&mut t, 40.0, 0.001, false);
-        assert!(t.fine() == 1.0 && !t.halves(), "{t:?}");
+        // (It is let go of: as fine as ever within seconds, not half a minute.)
+        run(&mut t, 9.0, (0.0005, 0.0005), false);
+        assert!(t.fine() == 1.0 && t.mirror_every() == 1 && !t.halves(), "{t:?}");
         // Dropped while its own take a third of each: it gives way.
-        run(&mut t, 3.0, 0.0036, true);
+        run(&mut t, 3.0, (0.0006, 0.003), true);
         assert!(t.fine() < 1.0, "{t:?}");
-        run(&mut t, 80.0, 0.001, false);
+        run(&mut t, 80.0, (0.0005, 0.0005), false);
         // One slow picture is nothing.
         t.took(0.05, 0.05, frame, true, at);
         assert_eq!(t.fine(), 1.0);
+    }
+
+    /// Something else holds the card up, and a coarser picture takes as long: it stays as fine as it is, and is drawn every second time.
+    #[test]
+    fn it_is_not_made_coarser_for_nothing() {
+        let (mut t, start, frame) = (Thrift::default(), Instant::now(), 1.0 / 72.0);
+        let mut coarse = 0;
+        for k in 0..72 * 30 {
+            let took = 0.011 + 0.0002 * f64::from(t.fine()).powi(2);
+            t.took(took, took, frame, false, start + Duration::from_secs_f64(f64::from(k) * frame));
+            coarse += u32::from(t.fine() < 1.0);
+        }
+        assert!(coarse < 72 * 3 / 2 && t.fine() == 1.0 && t.halves(), "{coarse} of them coarse, {t:?}");
+        // It is over: every picture again.
+        for k in 72 * 30..72 * 36 {
+            t.took(0.002, 0.004, frame, false, start + Duration::from_secs_f64(f64::from(k) * frame));
+        }
+        assert!(t.fine() == 1.0 && t.mirror_every() == 1 && !t.halves(), "{t:?}");
     }
 
     /// The first session in a headset (2026-12-30, 72 Hz): 3.4 ms of the processor's and 2.3 of the card's a picture, and the avatar was as coarse as
@@ -247,10 +312,12 @@ mod tests {
     fn the_processor_s_time_makes_no_picture_coarser() {
         let (mut t, start, frame) = (Thrift::default(), Instant::now(), 1.0 / 72.0);
         let mut at = start;
+        // (`card`: for the finest picture. A tenth of that is the same for every size, and so is what is not the card's.)
         let mut run = |t: &mut Thrift, card: f64, whole: f64| {
             for _ in 0..720 {
                 at += Duration::from_secs_f64(frame);
-                t.took(card, whole, frame, false, at);
+                let takes = card * (0.1 + 0.9 * f64::from(t.fine()).powi(2));
+                t.took(takes, whole - card + takes, frame, false, at);
             }
         };
         run(&mut t, 0.0023, 0.0058);

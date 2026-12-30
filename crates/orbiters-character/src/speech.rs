@@ -85,6 +85,8 @@ pub struct Ear {
     /// Decibels: the room's own noise, and the voice at its loudest of late.
     floor: f32,
     peak: f32,
+    /// And now.
+    level: f32,
     /// How well each throat fits this voice, and what the microphone adds to every sound.
     throats: [f32; 4],
     colour: Of,
@@ -142,6 +144,7 @@ impl Ear {
             work: vec![[0.0; 2]; LONG],
             floor: -60.0,
             peak: -35.0,
+            level: -100.0,
             throats: [0.0; 4],
             colour: [0.0; SHAPE],
             visemes: std::array::from_fn(|i| if i == SIL { 1.0 } else { 0.0 }),
@@ -188,6 +191,16 @@ impl Ear {
         &self.visemes
     }
 
+    /// How loud it is now, decibels: 0 is the loudest there is, about -100 no sound at all.
+    pub fn loud(&self) -> f32 {
+        self.level
+    }
+
+    /// A voice is heard now.
+    pub fn speaks(&self) -> bool {
+        self.visemes[SIL] < 0.5
+    }
+
     fn banded(&self, power: &[f32], least: f32) -> [f32; BANDS] {
         std::array::from_fn(|i| {
             let (from, of) = &self.bands[i];
@@ -205,6 +218,7 @@ impl Ear {
         if level > NOTHING {
             self.floor = if level > self.floor { level.min(self.floor + 0.02) } else { self.floor + (level - self.floor) * 0.3 }.max(-75.0);
         }
+        self.level = level;
         self.peak = level.max(self.peak - 0.03);
         let gate = ((level - (self.floor + 8.0).max(self.peak - 40.0)) / 8.0).clamp(0.0, 1.0);
         let mut q = [0.0; VISEMES];
@@ -346,6 +360,11 @@ pub struct Mouth {
 }
 
 impl Mouth {
+    /// How many shapes it speaks by.
+    pub fn shapes(&self) -> usize {
+        self.shows.len()
+    }
+
     pub fn find(c: &Character) -> Self {
         let of = |i: usize| c.visemes.get(i).copied().flatten();
         let mut shows: Vec<(ShapeAt, [f32; VISEMES])> = vec![];

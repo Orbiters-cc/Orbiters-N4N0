@@ -175,6 +175,10 @@ struct Presenter {
     refusals: u32,
 }
 
+/// Another device of this process draws every frame of the headset (the avatar worn, a 3D picture).
+#[cfg(windows)]
+static CARD_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Presenter {
     fn new(steamvr: &vr::Client) -> Self {
         #[cfg(windows)]
@@ -242,7 +246,7 @@ impl Presenter {
     pub(crate) fn trim(&mut self) {
         #[cfg(windows)]
         if let Some(gpu) = self.gpu.as_mut() {
-            gpu.trim();
+            gpu.trim(CARD_BUSY.load(std::sync::atomic::Ordering::Relaxed));
         }
     }
 
@@ -1710,6 +1714,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // SteamVR first: an overlay that finds it gone leaves before the app ever counts it connected.
     let Some(steamvr) = connect_steamvr()? else { return Ok(Ended::Retry) };
     orbiters_core::start_trace::stage("steamvr");
+    worn::before_all(&steamvr);
     // Before anything else: what an overlay that died left in SteamVR's settings comes back.
     if orbiters_core::here::HERE.steam_vr {
         booster::recover_first(&steamvr);
@@ -1720,7 +1725,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let client = Client::connect(&endpoint, Role::Overlay)?;
     orbiters_core::start_trace::stage("linked");
     let backend: Ctl = Arc::new(Remote(client.clone()));
-    worn::ahead(&steamvr, &backend.view());
+    let worn_ahead = worn::ahead(&steamvr, &backend.view());
     crate::member::through(backend.clone());
     crate::usage::forward(backend.clone());
     // Fast walk starts off in every SteamVR session unless the person keeps it on (batch 1203): never found on by surprise.
@@ -1816,7 +1821,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let boost = booster::Host::new(&steamvr);
     // Let go of right after it, and before the graphics and SteamVR's client.
     let _saved = crate::ipc::Saved;
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn::WornHost::default(), thanks: Default::default(), lining_up: Default::default(), space_live: Default::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn_ahead, thanks: Default::default(), lining_up: Default::default(), space_live: Default::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -2534,6 +2539,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         orbit::block::step("the avatar worn"); // i18n: not shown (a log's word)
         let over_it = dashboard || menus_up || t.menu.host.menu.open;
         t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it, lined: t.lines.lined_up() }, &overlay, &mut presenter, Instant::now());
+        #[cfg(windows)]
+        CARD_BUSY.store(t.worn.active() || t.menu.worlds.view.active(), std::sync::atomic::Ordering::Relaxed);
         let known = (t.worn.active() || t.lining_up.up()).then(|| t.worn.calibration());
         t.lining_up.update(&overlay, &steamvr, &mut presenter, known.as_ref(), t.worn.mirror_at(), frame_ms as f32 / 1000.0);
         orbit::block::step("the trackers being lined up"); // i18n: not shown (a log's word)
@@ -2652,6 +2659,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 std::thread::sleep(TURN.saturating_sub(turn.elapsed()));
             }
             std::thread::sleep(SHORTEST_TURN.saturating_sub(turn.elapsed()));
+            // As in the other branch: without it no picture shown before was let go of while the person dragged, walked by the stick or shook their
+            // headset, and one that was late came only after that (1.9 GB, 2026-12-30).
+            presenter.settle(&overlay);
             let began = Instant::now();
             t.menu.worlds.view.update(&overlay, &steamvr);
             meter.add(crate::perf::Part::View3d, began);

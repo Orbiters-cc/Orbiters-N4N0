@@ -9,7 +9,7 @@ use super::on_time::OnTime;
 use super::seen::{self, Device};
 use super::timing::{Of, Timing};
 use crate::overlay::space_lines::{LinedUp, Put};
-use super::view::{self, Eye, Pane, Thrift, Took};
+use super::view::{self, Eye, Pane, Thrift, Took, Usual};
 use super::wardrobe::{card_s_fault, Dress, Wardrobe};
 use super::when::FADE;
 use crate::overlay::home_walk;
@@ -668,8 +668,9 @@ struct Running {
     kept_at: Instant,
     counts: (u32, u32),
     thrift: Thrift,
-    /// Seconds a picture takes from its poses to the card having it.
-    ready: f64,
+    /// Seconds a picture takes from its poses to the card having it: the usual one, for the moment the next is drawn for. (By their mean, one that the
+    /// card was busy for had the next ones drawn for a frame too late.)
+    ready: Usual,
     alpha: f32,
     glass_alpha: f32,
     /// The thread turns once a frame of the headset, and each has its picture. (Not by [`vr::OverlaySource::frame_timing`]: that counts the frames of
@@ -808,7 +809,7 @@ impl Running {
             kept_at: began,
             counts: (0, 0),
             thrift: Thrift::default(),
-            ready: 0.004,
+            ready: Usual::default(),
             alpha: 0.0,
             glass_alpha: 0.0,
             turn: 0,
@@ -1041,7 +1042,7 @@ impl Running {
 
         let since = s.poses.time_since_vsync().unwrap_or(0.0);
         self.cost.timing.add(Of::Phase, f64::from(since));
-        let ahead = prediction(self.ready, 0.0, headset.hz, since, headset.photons, 0.0);
+        let ahead = prediction(self.ready.get().unwrap_or(0.004), 0.0, headset.hz, since, headset.photons, 0.0);
         self.stood = home_walk::stands(&s.poses);
         if !s.poses.poses_at(ahead, &mut self.poses) {
             return Err(fault(GONE, None, GONE));
@@ -1184,7 +1185,7 @@ impl Running {
             Some(Err(code)) => return Err(fault(OVERLAY_ERROR, Some(code as i64), OVERLAY_ERROR)),
         }
         self.fade(s);
-        self.ready += (all - self.ready) * 0.1;
+        self.ready.push(all);
         let frame = 1.0 / f64::from(headset.hz.max(1.0));
         let whole = began.elapsed().as_secs_f64();
         let parts = [posed, recorded - posed, all - recorded, whole - all];

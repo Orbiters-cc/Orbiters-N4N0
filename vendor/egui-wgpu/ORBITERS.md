@@ -10,7 +10,9 @@ in `src/lib.rs` (`RenderState::create`), marked "Orbiters - N4N0":
   set and 30 MB of commit on the integrated GPU, 18 MB and 65 MB plus graphics memory on the graphics card.
   Orbiters reads whether the computer has both kinds of GPU from its own adapter selector instead
   (`crates/orbiters-desktop/src/gpu.rs`). The other adapters are let go on a thread of their own: ending a D3D12 device
-  inside `RenderState::create` added about 30 ms to the window's start.
+  inside `RenderState::create` added about 30 ms to the window's start. That thread holds them until the first frame was presented, or a
+  frame was skipped as the window cannot be seen (`RenderState::started`, called in `src/winit.rs`), and 60 s at most: six computers' windows stood still between `device` and `renderer`
+  (production 60151), which is when it ran before. That it was the cause is a guess.
 
 A second change, in `src/renderer.rs` (`Renderer::update_buffers`), also marked "Orbiters - N4N0" (batch 1209):
 

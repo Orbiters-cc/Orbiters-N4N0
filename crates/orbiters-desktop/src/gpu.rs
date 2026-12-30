@@ -483,12 +483,8 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         wgpu_setup: setup.into(),
         // N21: install uncaptured error handling immediately after `request_device` (before `Renderer::new` and surface
         // configuration) so GPU errors during window startup never panic the main thread.
-        on_device_created: Some(Arc::new(|device| {
-            report_errors(device);
-            // The device made early is the instance's own now (`make_device_early`).
-            #[cfg(windows)]
-            wgpu::hal::dx12::let_go_early_device();
-        })),
+        // (The device made early, `make_device_early`, is the instance's own by now: it is let go when the start is over, `window.rs`.)
+        on_device_created: Some(Arc::new(report_errors)),
         ..Default::default()
     }
 }

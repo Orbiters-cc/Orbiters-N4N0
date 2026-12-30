@@ -57,6 +57,29 @@ impl Place {
     }
 }
 
+/// Where a thread that stands still is: its calls as `overlay::stall`'s `Calls` names them (modules of Windows, of the graphics drivers and
+/// of ours, and offsets), so all of it may be in the log.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Calls(String);
+
+impl Calls {
+    fn of_the_window() -> Self {
+        Self(CALLS.get().map(|calls| calls(OWN_THREAD.load(Ordering::Relaxed))).unwrap_or_default())
+    }
+}
+
+impl std::fmt::Display for Calls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "not known" } else { &self.0 }) // i18n: not shown (the log)
+    }
+}
+
+impl orbiters_core::app_log::Plain for Calls {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
 /// What the window says of itself, the times in ms since it was asked.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stands {
@@ -89,6 +112,9 @@ pub struct Stands {
     pub stage: String,
     /// Windows' number for what its own thread waits for (`KWAIT_REASON`).
     pub waits: Option<u32>,
+    /// Where its own thread stands, read only once the service has given it up ([`given_up`]; 60151: a start that waits, and nobody knows for what).
+    #[serde(default)]
+    pub calls: Option<Calls>,
     /// Its page, to come back on.
     pub page: Option<String>,
 }
@@ -200,6 +226,9 @@ static HWND: AtomicUsize = AtomicUsize::new(0);
 static UNSAVED_NOW: AtomicBool = AtomicBool::new(false);
 static PAGE: Mutex<Option<String>> = Mutex::new(None);
 static WORKING: OnceLock<fn() -> usize> = OnceLock::new();
+static GIVEN_UP: AtomicBool = AtomicBool::new(false);
+/// Reads the calls of a thread of this process.
+static CALLS: OnceLock<fn(u32) -> String> = OnceLock::new();
 /// The window may not take the foreground (a test's, beside somebody at work).
 static KEEPS_BACK: AtomicBool = AtomicBool::new(false);
 /// The person asked for the window itself since it was last up.
@@ -212,12 +241,13 @@ struct Asked {
     answering: bool,
 }
 
-/// This thread is the window's own. `working`: how much of the window works now.
-pub fn begin(working: fn() -> usize, keeps_back: bool) {
+/// This thread is the window's own. `working`: how much of the window works now; `calls`: reads the calls of a thread.
+pub fn begin(working: fn() -> usize, calls: fn(u32) -> String, keeps_back: bool) {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     OWN_THREAD.store(crate::threads::this_thread(), Ordering::Relaxed);
     KEEPS_BACK.store(keeps_back, Ordering::Relaxed);
     let _ = WORKING.set(working);
+    let _ = CALLS.set(calls);
 }
 
 /// The window's own thread is at `place` now.
@@ -264,6 +294,11 @@ pub fn wanted() {
     WANTED.store(true, Ordering::Release);
 }
 
+/// The service ends this window whatever comes now: it says once more how it stands, with the calls of its own thread.
+pub fn given_up() {
+    GIVEN_UP.store(true, Ordering::Release);
+}
+
 /// The service asks whether the window is up: `say` tells it, until it is.
 pub fn asked(say: impl Fn(Stands) + Send + 'static) {
     {
@@ -304,6 +339,7 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
     let (mut seen_turns, mut last_turn) = (turns, None::<Instant>);
     let mut works = Works::default();
     let mut said: Option<Instant> = None;
+    let mut calls: Option<Calls> = None;
     let mut nudged = 0u32;
     while ASKED.locked().times == times {
         let now = Instant::now();
@@ -315,11 +351,16 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
         if step != moved {
             (moved, last_move) = (step, now);
         }
+        // (Its thread is held for that, and may hold a lock the reading needs: this one may then never go on. The service waits a moment only.)
+        let read = calls.is_none() && GIVEN_UP.load(Ordering::Acquire);
+        if read {
+            calls = Some(Calls::of_the_window());
+        }
         let place = place();
         let window = Seen::now();
         let drew = SHOWN.load(Ordering::Acquire);
         let up = is_up(last_turn.map(|at| now.duration_since(at)), (frames, drew), REFUSED.locked().is_some(), &window, now.duration_since(begun));
-        let due = said.is_none_or(|at| now.duration_since(at) >= SAY);
+        let due = read || said.is_none_or(|at| now.duration_since(at) >= SAY);
         let leaving = (place == Place::Leaving).then_some(left_before);
         // (which of the two the frame shows: a window at once behind another has the time to come before it)
         let settled = !window.covered || nudged >= 2 || !may_come_forward() || now.duration_since(begun) > Duration::from_secs(3);
@@ -352,6 +393,7 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
                 place,
                 stage: step.1.unwrap_or_default().to_string(),
                 waits,
+                calls: calls.clone(),
                 page: PAGE.locked().clone(),
             });
             said = Some(now);

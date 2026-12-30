@@ -13,6 +13,8 @@ const LINKS_WITHIN: Duration = Duration::from_secs(60);
 const LOOK: Duration = Duration::from_millis(100);
 /// Between two looks, this long says that nothing of the computer ran.
 const NOTHING_RAN: Duration = Duration::from_secs(5);
+/// A window that is ended has this long to say where its own thread stands.
+const SAYS_WITHIN: Duration = Duration::from_secs(2);
 /// A window that took this long to be up is said in the log.
 const WORTH_SAYING: Duration = Duration::from_secs(3);
 
@@ -100,11 +102,13 @@ impl Service {
                 }
                 Look::Gone => (None, 0),
                 Look::Stuck { link, pid, why } => {
+                    self.asked_where_it_stands(link, why);
                     let said = self.asked.locked().said.take().filter(|s| Some(s.0) == link).map(|s| s.2);
                     let (place, stage, waits, turns, still, frozen) = stood(said.as_ref());
                     log_warn!(
-                        "the window asked for did not come up: {why}; its own thread is {place}, after {stage} (waits {waits}, turns {turns}, still for {still} ms, not run for {frozen} ms); it is ended", // i18n: not shown (the log)
-                        why = Word(why.said()), place = place, stage = stage, waits = waits, turns = turns, still = still, frozen = frozen
+                        "the window asked for did not come up: {why}; its own thread is {place}, after {stage} (waits {waits}, turns {turns}, still for {still} ms, not run for {frozen} ms); it stood at {calls}; it is ended", // i18n: not shown (the log)
+                        why = Word(why.said()), place = place, stage = stage, waits = waits, turns = turns, still = still, frozen = frozen,
+                        calls = said.as_ref().and_then(|s| s.calls.clone()).unwrap_or_default()
                     );
                     if let Some(page) = said.and_then(|s| s.page) {
                         crate::window_rest::resume::save(&page);
@@ -131,6 +135,19 @@ impl Service {
                 *self.page_for_window.locked() = Some(page);
             }
             self.start_window_if_none(other);
+        }
+    }
+
+    /// The window of `link` is ended now: until then it has a moment to say where its thread stands, if it stands still and its link is heard.
+    fn asked_where_it_stands(&self, link: Option<u64>, why: Why) {
+        if !matches!(why, Why::Start | Why::Frozen | Why::Busy) {
+            return;
+        }
+        let Some(mailbox) = self.links.locked().iter().find(|l| Some(l.id) == link).map(|l| l.mailbox.clone()) else { return };
+        mailbox.post(ToClient::GivenUp);
+        let until = Instant::now() + SAYS_WITHIN;
+        while Instant::now() < until && self.asked.locked().said.as_ref().is_some_and(|s| Some(s.0) == link && s.2.calls.is_none()) {
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 

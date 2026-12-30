@@ -52,7 +52,11 @@ fn ground_from_args(args: &[String]) -> Option<egui::Color32> {
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let endpoint = Endpoint::from_args(args).context("--window needs --service <port> <token>")?;
-    crate::window_up::begin(crate::pages::working_now, args.iter().any(|a| a == "--no-focus"));
+    #[cfg(windows)]
+    let calls = |thread| crate::overlay::stall::stack::Calls::of(thread).to_string();
+    #[cfg(not(windows))]
+    let calls = |_| String::new();
+    crate::window_up::begin(crate::pages::working_now, calls, args.iter().any(|a| a == "--no-focus"));
     if crate::window_up::test_word("fail") {
         std::process::exit(0);
     }
@@ -181,6 +185,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     wgpu_options.on_stage = Some(Arc::new(move |stage| {
         if stage == "shown" { // i18n: not shown (the start trace)
             crate::window_up::shown();
+            return;
+        }
+        // The start is over, or lasted a minute. Not before: whatever of a D3D12 device ended while the renderer was made may be what a start
+        // waited for (60151).
+        if stage == "let go" { // i18n: not shown (the start trace)
+            #[cfg(windows)]
+            eframe::wgpu::hal::dx12::let_go_early_device();
             return;
         }
         if stage == "refused" { // i18n: not shown (the start trace)

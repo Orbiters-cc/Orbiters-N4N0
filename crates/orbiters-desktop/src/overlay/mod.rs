@@ -36,7 +36,7 @@ mod frames;
 mod pace;
 mod menu;
 #[cfg(windows)]
-mod stall;
+pub(crate) mod stall;
 pub mod stand_in_bench;
 pub mod quiet;
 pub mod menu_pages;

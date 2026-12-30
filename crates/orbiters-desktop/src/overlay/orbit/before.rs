@@ -1,4 +1,4 @@
-//! Our own menus before VRChat has any (batch 1264, part C): the avatar is worn in SteamVR, no instance is joined, and VRChat's menu
+//! Our own menus where VRChat has none (batch 1264, part C): no instance is joined, the avatar worn in SteamVR or not, and VRChat's menu
 //! buttons open a wheel and a Quick Menu of ours where the hand knows VRChat's. Which button opens which is [`super::vr::MenuButtons`]',
 //! as with VRChat's own; here is what stands on them, what the thumb chooses, and how lining the trackers up begins and ends. Nothing
 //! here draws, reads SteamVR or keeps a clock of its own.
@@ -7,15 +7,25 @@ use super::panels::Action;
 use orbiters_n4n0_core::menu::Target;
 use std::time::{Duration, Instant};
 
-/// What the avatar worn says of itself, each turn. There is none of it once VRChat has an instance.
+/// What there is of the avatar worn, each turn: with none worn, all of it is off, and the menus are there as ever. There is none of it once
+/// VRChat has an instance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Worn {
+    /// It is worn, or on its way.
+    pub avatar: bool,
     /// Its mirror is open.
     pub mirror: bool,
     /// The person wears trackers, so there is something to line up.
     pub trackers: bool,
     /// It stands straight, waiting for both triggers.
     pub calibrating: bool,
+}
+
+impl Worn {
+    /// There is an avatar to look at, or a mirror left open to close.
+    pub fn mirrors(&self) -> bool {
+        self.avatar || self.mirror
+    }
 }
 
 /// What the menus ask of the avatar worn.
@@ -33,7 +43,11 @@ pub enum Ask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pick {
     Mirror,
+    /// The avatar fitted to the trackers the person wears.
     Calibrate,
+    /// What there is to calibrate, to choose from: that, and the two ways of calibrating the trackers' space.
+    Trackers,
+    VrSettings,
     Options,
     Back,
 }
@@ -61,14 +75,19 @@ impl Page {
     }
 
     /// What stands on it, each at its middle in degrees clockwise from straight up: where VRChat has Options, Back and Personal Mirror. The
-    /// others lie where VRChat has a thing of its own that means nothing here.
+    /// others lie where VRChat has a thing of its own that means nothing here. With no avatar there is nothing under Options: the VR settings stand there.
     pub fn picks(self, worn: &Worn) -> Vec<(f32, Pick)> {
         let at = |place: usize| place as f32 * self.wide();
         let all = match self {
-            Page::First => [(at(0), Pick::Options), (at(2), Pick::Calibrate), (at(4), Pick::Mirror)],
+            Page::First => [(at(0), if worn.trackers || worn.mirrors() { Pick::Options } else { Pick::VrSettings }), (at(2), Pick::Calibrate), (at(4), Pick::Mirror)],
             Page::Options => [(at(0), Pick::Back), (at(3), Pick::Calibrate), (at(7), Pick::Mirror)],
         };
-        all.into_iter().filter(|(_, p)| *p != Pick::Calibrate || worn.trackers).collect()
+        let there = |pick: Pick| match pick {
+            Pick::Calibrate => worn.trackers,
+            Pick::Mirror => worn.mirrors(),
+            _ => true,
+        };
+        all.into_iter().filter(|(_, p)| there(*p)).collect()
     }
 }
 
@@ -79,6 +98,18 @@ pub struct Shown {
     pub page: Page,
     /// What the thumb is on.
     pub lit: Option<Pick>,
+    /// The row under the page is there: our own Quick Menu, and not the wheel.
+    pub row: bool,
+    /// The trackers' space can be calibrated here, so there is something to choose.
+    pub ways: bool,
+}
+
+impl Shown {
+    /// What stands in the row under the page, on every page of it.
+    pub fn row(&self) -> Vec<Pick> {
+        let trackers = self.worn.trackers.then_some(if self.ways { Pick::Trackers } else { Pick::Calibrate });
+        [self.worn.mirrors().then_some(Pick::Mirror), trackers, Some(Pick::VrSettings)].into_iter().flatten().collect()
+    }
 }
 
 /// The thumb is on the wheel's middle until the stick goes this far.
@@ -202,7 +233,8 @@ impl LiningUp {
 }
 
 /// What does nothing without VRChat: not there. (Translation reads what VRChat's scene shows. YouTube finds a video and copies its link, and Instances
-/// sends VRChat's own invite, which waits there: those are real before it. Fast walk's side tile is the mirror's meanwhile.)
+/// sends VRChat's own invite, which waits there: those are real before it. Fast walk's side tile is the mirror's meanwhile, or Public Avatars' with no avatar
+/// worn.)
 pub fn needs_vrchat(action: Action) -> bool {
     matches!(
         action,
@@ -219,8 +251,8 @@ pub fn needs_vrchat(action: Action) -> bool {
 mod tests {
     use super::*;
 
-    const ALL: Worn = Worn { mirror: false, trackers: true, calibrating: false };
-    const NO_TRACKERS: Worn = Worn { mirror: false, trackers: false, calibrating: false };
+    const ALL: Worn = Worn { avatar: true, mirror: false, trackers: true, calibrating: false };
+    const NO_TRACKERS: Worn = Worn { trackers: false, ..ALL };
 
     fn at(degrees: f32, far: f32) -> [f32; 2] {
         let (s, c) = degrees.to_radians().sin_cos();
@@ -244,6 +276,27 @@ mod tests {
         }
         assert_eq!(under_the_thumb(Page::First, &ALL, at(240.0, 0.2)), None, "a thumb at rest is on nothing");
         assert_eq!(under_the_thumb(Page::First, &NO_TRACKERS, at(120.0, 1.0)), None, "nothing to line up, nothing there");
+    }
+
+    #[test]
+    fn the_row_has_the_vr_settings_last_and_a_choice_only_where_there_is_one() {
+        let row = |worn, ways| Shown { worn, ways, row: true, ..Shown::default() }.row();
+        assert_eq!(row(ALL, true), [Pick::Mirror, Pick::Trackers, Pick::VrSettings]);
+        assert_eq!(row(ALL, false), [Pick::Mirror, Pick::Calibrate, Pick::VrSettings]);
+        assert_eq!(row(NO_TRACKERS, true), [Pick::Mirror, Pick::VrSettings]);
+        assert_eq!(row(Worn::default(), true), [Pick::VrSettings]);
+    }
+
+    /// With no avatar worn the wheel has what there is without one, never a page with nothing in it, and a mirror left open can be closed.
+    #[test]
+    fn with_no_avatar_the_wheel_has_the_vr_settings_where_options_was() {
+        let none = Worn::default();
+        assert_eq!(Page::First.picks(&none), [(0.0, Pick::VrSettings)]);
+        assert_eq!(under_the_thumb(Page::First, &none, at(0.0, 1.0)), Some(Pick::VrSettings));
+        assert_eq!(under_the_thumb(Page::First, &none, at(240.0, 1.0)), None);
+        let left_open = Worn { mirror: true, ..none };
+        assert_eq!(under_the_thumb(Page::First, &left_open, at(240.0, 1.0)), Some(Pick::Mirror));
+        assert!(Page::Options.picks(&left_open).iter().any(|(_, p)| *p == Pick::Mirror));
     }
 
     #[test]

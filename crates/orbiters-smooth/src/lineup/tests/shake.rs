@@ -218,6 +218,29 @@ fn a_bad_shake_says_why_and_changes_nothing() {
     assert_eq!(l.step(), Step::Failed);
 }
 
+/// The first evening in a headset (2026-12-30): after a good shake the person went on to something else, and what their steps were taken for was bad
+/// each time. Every one of those kept the shaking going for another minute, and nothing may move the play space meanwhile.
+#[test]
+fn bad_shakes_do_not_keep_it_going() {
+    let mut l = LineUp::default();
+    l.start_shakes(0.0, false);
+    for n in 0..6 {
+        // (It dangles in the hand, as in the test above: lost each time.)
+        shakes(&mut l, 12.0 * f64::from(n), 5, Play { seconds: 1.8, noise: (0.022, 0.03), ..Default::default() }, &mut dice(3), |_, _| {});
+    }
+    let ends: Vec<Shaken> = l.reports().iter().map(|r| r.end).collect();
+    assert!(ends.len() >= 4 && !ends.contains(&Shaken::Good), "{ends:?}");
+    assert_eq!(l.step(), Step::Failed, "a minute after it began, however many were bad");
+    // A good one does: there is a minute for the next tracker.
+    let mut l = LineUp::default();
+    l.start_shakes(0.0, false);
+    let end = shakes(&mut l, 40.0, 5, Play { seconds: 4.0, ..Default::default() }, &mut dice(9), |_, _| {});
+    l.turn(end + 50.0, &room());
+    assert_eq!(now_is(&l).last, Some(Shaken::Good));
+    l.turn(end + 61.0, &room());
+    assert!(matches!(l.step(), Step::Lined { .. }), "{:?}", l.step());
+}
+
 /// Readings that jitter by several millimetres, of a hand seen in steps of about `hold` seconds, each system at its own moments.
 fn stepped(hold: f64, noise: (f64, f64), dice: &mut Dice) -> (Vec<Seen>, Vec<Seen>) {
     let (smooth, _) = shaken(Play { seconds: 6.0, hz: 1000.0, noise: (0.0, 0.0), ..Default::default() }, 0, dice);

@@ -380,7 +380,7 @@ impl Controller {
     }
 
     /// The avatar is worn in the headset now, or no more, and who tells what its face does.
-    pub fn set_avatar_in_vr(self: &Shared, worn: bool, face: crate::overlay::worn::face::FaceFrom) {
+    pub fn set_avatar_in_vr(self: &Shared, worn: bool, face: crate::worn_face::FaceFrom) {
         self.update_if(|s| {
             let v = &mut s.steamvr;
             (std::mem::replace(&mut v.avatar_worn, worn) != worn) | (std::mem::replace(&mut v.avatar_face, face) != face)

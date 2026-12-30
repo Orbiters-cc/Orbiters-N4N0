@@ -14,7 +14,7 @@ use super::{Backdrop, BackgroundResources, Motion, Scene};
 use crate::{anim, look, theme};
 use egui::{Color32, Id, Painter, Rect};
 use egui_wgpu::wgpu;
-use orbiters_fireworks::{vivid, Engine, Eye, Moment, Onto, Quiet, Ready, Show, Targets, Variant, WINDOW_EYE};
+use orbiters_fireworks::{vivid, Engine, Eye, Moment, Onto, Quiet, Ready, Show, Targets, Variant, QUIETS, WINDOW_EYE};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
@@ -54,7 +54,7 @@ pub struct Fire {
     /// How high the page is, in points.
     pub high: f32,
     /// Where its words lie right on the background.
-    pub quiet: [Quiet; 2],
+    pub quiet: [Quiet; QUIETS],
 }
 
 impl PartialEq for Fire {
@@ -129,7 +129,10 @@ pub fn goes_through(backdrop: &Backdrop) -> bool {
 /// Words of a page that lie right on the window's background, with no card behind them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Words {
+    /// The side menu's name and pages.
     SideMenu,
+    /// What it says at its foot. Between the two is the strip the year and the mark burn in (`new-year-evening.wgsl`).
+    SideFoot,
     /// A page's own list beside its cards.
     List,
 }
@@ -140,7 +143,7 @@ const GIVES_WAY: f32 = 0.35;
 fn words_id() -> Id {
     Id::unique("orbiters-words-on-the-background")
 }
-type WordsAt = [Option<(Rect, u64)>; 2];
+type WordsAt = [Option<(Rect, u64)>; QUIETS];
 
 /// These words are at `rect` of the window now: to call each frame they are drawn in. Fireworks keep away from behind them from the next one on.
 pub fn words_at(ctx: &egui::Context, which: Words, rect: Rect) {
@@ -149,7 +152,7 @@ pub fn words_at(ctx: &egui::Context, which: Words, rect: Rect) {
 }
 
 /// The words of the frame before, for this one's background is painted first.
-fn words_now(ctx: &egui::Context) -> [Option<Rect>; 2] {
+pub fn words_now(ctx: &egui::Context) -> [Option<Rect>; QUIETS] {
     let now = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<WordsAt>(words_id())).unwrap_or_default().map(|w| w.filter(|(_, pass)| now.saturating_sub(*pass) <= 2).map(|(rect, _)| rect))
 }
@@ -162,7 +165,7 @@ pub struct Night {
     seed: Option<u32>,
     t: f64,
     share: f64,
-    quiet: [Quiet; 2],
+    quiet: [Quiet; QUIETS],
 }
 
 impl Night {
@@ -188,6 +191,10 @@ impl Night {
         }
         let seed = *self.seed.get_or_insert_with(|| {
             self.t = BEGIN_AT.get().copied().unwrap_or(BEGINS);
+            // (A picture of a moment is the same each time.)
+            if BEGIN_AT.get().is_some() {
+                return 77;
+            }
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() / 101).wrapping_mul(2_654_435_761)
         });
         if self.t >= FAR {
@@ -467,7 +474,7 @@ mod tests {
             t += 0.01;
             let much = if quiet { 1.0 } else { 0.0 };
             let mark = Quiet { at: [words.left(), words.top(), words.right(), words.bottom()], much };
-            let fire = Fire { variant, seed: 77, t: at, share: 1.0, colors: [Color32::from_rgb(90, 220, 140), Color32::from_rgb(162, 89, 247), Color32::from_rgb(79, 137, 255)], bright: 0.0, high: WINDOW.y, quiet: [mark, Quiet::default()] };
+            let fire = Fire { variant, seed: 77, t: at, share: 1.0, colors: [Color32::from_rgb(90, 220, 140), Color32::from_rgb(162, 89, 247), Color32::from_rgb(79, 137, 255)], bright: 0.0, high: WINDOW.y, quiet: [mark, Quiet::default(), Quiet::default()] };
             let draw = |ui: &mut egui::Ui| {
                 let all = Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
                 ui.painter().rect_filled(all, 0.0, ground);
@@ -511,12 +518,13 @@ mod tests {
             let mut last = None;
             for _ in 0..(seconds * 30.0) as usize {
                 t += 1.0 / 30.0;
-                let _ = ctx.run_ui(input(t), |ui| {
+                let mut output = ctx.run_ui(input(t), |ui| {
                     last = night.step(ui.ctx(), show, true, moving, &Backdrop::of(Scene::None), 0.0);
                     if words {
                         words_at(ui.ctx(), Words::List, list);
                     }
                 });
+                output.textures_delta.clear();
             }
             last.map(|f| f.quiet[Words::List as usize])
         };

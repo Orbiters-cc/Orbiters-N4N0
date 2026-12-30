@@ -9,6 +9,8 @@ for the window's start (batch 1230) and one for Linux (batch 1237), in `src/dx12
   when it keeps none). Exposing an adapter makes a D3D12 device on its GPU to read what it can do: the window, which draws
   on one GPU, made one on each of the computer's three adapters (graphics card, integrated GPU, WARP) at every start
   (`crates/orbiters-desktop/src/gpu.rs` says which it keeps, from what it saw at an earlier start).
+- `dx12::next_queue_first()` (batch 1291, one place in `src/dx12/adapter.rs`): the next device the calling thread opens has a command queue of
+  high priority. The avatar worn in the headset has one: its pictures waited behind every other program's on the graphics card.
 - `dx12::keep_compiled_shaders(dir)`: what FXC compiles is kept in `dir` (one DXBC file per shader, the 256 used last) and
   read back when the same HLSL is compiled again with the same entry point, target and flags. Only a whole container is
   read back (its magic and its size); a missing or damaged file is compiled again. The window's start compiled the same
@@ -25,6 +27,12 @@ for the window's start (batch 1230) and one for Linux (batch 1237), in `src/dx12
 - `dx12::leave_room_behind()` (batch 1260, one line in `src/dx12/dcomp.rs`): the window's pictures go to the upper of the two trees
   DirectComposition has for a window (`CreateTargetForHwnd`'s `topmost`), so that the process can have one of its own under them: what is
   behind a see-through window (`crates/orbiters-desktop/src/see_through/behind.rs`).
+
+- `src/dx12/mod.rs` (`Surface::configure`), marked "Orbiters - N4N0" (batch 1305): where the swap chain of a window's composition is refused, and not
+  for want of memory, the window's own (`CreateSwapChainForHwnd`, opaque) is tried at once. Production 60098 to 60104: a null swap chain with
+  S_OK, and codes that are no codes, at every try for 90 s: a program that hooks DXGI. A refusal for want of memory is told with its code
+  (`orbiters::refused`), so that the app's log knows it for what it is.
+- `dx12::compiled_anew()` (batch 1305): how many shaders this process compiled that `keep_compiled_shaders` had not kept.
 
 - `src/vulkan` (Linux on a Raspberry Pi 4): `Workarounds::ONE_COMMAND_BUFFER_PER_SUBMISSION`, set for Broadcom's GPUs alone. Mesa's driver
   (V3DV 24.2.8, seen 2026-12-25) drew before what an earlier command buffer of the same submission had copied was there: triangles

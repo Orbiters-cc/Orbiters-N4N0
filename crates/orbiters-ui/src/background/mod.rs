@@ -13,7 +13,7 @@ mod scenes;
 mod stage;
 mod touch;
 
-pub use fire::{begin_at, brightness, colors_of, goes_through, paint_fire, words_at, Fire, Night, Words};
+pub use fire::{begin_at, brightness, colors_of, goes_through, paint_fire, words_at, words_now, Fire, Night, Words};
 pub use glow_cache::paint_glow;
 pub use touch::{Hand, Touching};
 

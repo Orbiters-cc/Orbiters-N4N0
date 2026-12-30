@@ -77,7 +77,8 @@ pub struct Grant {
 }
 
 impl Grant {
-    /// How long to wait after asking and getting no answer.
+    /// How long to wait after asking and getting no answer. (A no waits `refresh`, as a yes does: batch 1297, the app of a member
+    /// without a feature asked for it every 30 seconds for as long as it ran.)
     const RETRY: Duration = Duration::from_secs(30);
 
     pub fn new(refresh: Duration, lifetime: Duration) -> Self {
@@ -109,7 +110,7 @@ impl Grant {
 
     /// How long until then.
     pub fn wait(&self, now: Instant) -> Duration {
-        let every = if self.proof.is_some() { self.refresh } else { Self::RETRY.min(self.refresh) };
+        let every = if self.proof.is_some() || self.refused { self.refresh } else { Self::RETRY.min(self.refresh) };
         self.asked.map_or(Duration::ZERO, |t| every.saturating_sub(now.duration_since(t)))
     }
 
@@ -132,6 +133,22 @@ impl Grant {
     /// Asked again at the next look, whatever its clock says (the person's "Try again"). Its last answer stands meanwhile.
     pub fn ask_again(&mut self) {
         self.asked = None;
+    }
+
+    /// A page the feature is on was opened: a no is asked again at the next look, unless it was given a moment ago (pages opened one
+    /// after another). Whether it will be. A yes, and a server out of reach, keep their own time.
+    pub fn page_opened(&mut self, now: Instant) -> bool {
+        let again = self.refused && self.asked.is_none_or(|t| now.duration_since(t) >= Self::RETRY);
+        if again {
+            self.ask_again();
+        }
+        again
+    }
+
+    /// The last yes ends now, whatever its age, for what may not go on while the server is out of reach. When the server is asked
+    /// again does not change with it.
+    pub fn end(&mut self) {
+        self.proof = None;
     }
 
     /// Back to knowing nothing (another account, another server).
@@ -187,6 +204,53 @@ mod tests {
         grant.answered(&Ok(true), start);
         grant.forget();
         assert!(!grant.allowed(start) && grant.due(start));
+    }
+    /// Batch 1297: a no is asked again when a yes would be, no answer after 30 seconds; a page opened asks a no again at once, but
+    /// not one given a moment ago.
+    #[test]
+    fn a_no_waits_as_long_as_a_yes_and_only_no_answer_is_asked_again_soon() {
+        let refresh = Duration::from_secs(300);
+        let seconds = Duration::from_secs;
+        let start = Instant::now();
+        let unreachable = || -> anyhow::Result<bool> { Err(anyhow::anyhow!("no route")) };
+        let refused = |status: u16| -> anyhow::Result<bool> { Err(crate::account::ApiError { status, message: String::new(), code: None }.into()) };
+        let new = || Grant::new(refresh, seconds(900));
+        for no in [Ok(false), refused(401), refused(403)] {
+            let mut grant = new();
+            grant.answered(&no, start);
+            assert_eq!(grant.wait(start), refresh, "{no:?}");
+            assert!(!grant.due(start + seconds(299)) && grant.due(start + refresh), "{no:?}");
+        }
+        for none in [unreachable(), refused(502)] {
+            let mut grant = new();
+            grant.answered(&none, start);
+            assert_eq!(grant.wait(start), Grant::RETRY, "{none:?}");
+        }
+        // A no, then the server out of reach: soon again, as nothing is known of it now.
+        let mut grant = new();
+        grant.answered(&Ok(false), start);
+        grant.answered(&unreachable(), start + refresh);
+        assert_eq!(grant.wait(start + refresh), Grant::RETRY);
+        // A yes ended for want of an answer: soon again too; one ended by a no is not.
+        let mut grant = new();
+        grant.answered(&Ok(true), start);
+        grant.answered(&unreachable(), start + refresh);
+        grant.end();
+        assert!(!grant.allowed(start + refresh));
+        assert_eq!(grant.wait(start + refresh), Grant::RETRY);
+        // The page opened.
+        let mut grant = new();
+        assert!(!grant.page_opened(start), "never asked: due anyway");
+        grant.answered(&Ok(false), start);
+        assert!(!grant.page_opened(start + seconds(29)) && !grant.due(start + seconds(29)), "just told no");
+        assert!(grant.page_opened(start + seconds(31)) && grant.due(start + seconds(31)));
+        assert!(grant.refused(), "the no stands until it is answered");
+        grant.answered(&Ok(true), start + seconds(32));
+        assert!(!grant.page_opened(start + seconds(90)) && !grant.due(start + seconds(90)), "a yes keeps its time");
+        // Another account starts from nothing.
+        grant.answered(&Ok(false), start + seconds(100));
+        grant.forget();
+        assert!(grant.due(start + seconds(100)));
     }
     #[test]
     fn checks_the_member_feature_with_only_the_orbiters_credential() {

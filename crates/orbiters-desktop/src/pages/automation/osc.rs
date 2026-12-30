@@ -508,8 +508,11 @@ fn body(ui: &mut Ui, shown: &Shown, live: Option<&Live>, todo: &mut Vec<Do>) {
             let resp = ui.interact(rect, ui.scope_id().with(("route-block", c, k)), Sense::click());
             widgets::note_control(ui.ctx(), &says.0, rect, true);
             let hover = anim::toggle(ui.ctx(), resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
-            widgets::frame(ui.painter(), rect, 18.0, theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.8));
+            let mut taking = orbiters_ui::shared::source(ui.painter(), resp.id, None, rect);
+            let fill = theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.8);
+            taking.ground(ui.painter(), orbiters_ui::shared::Ground { rect, radius: 18.0, fill, round: false }, |p| widgets::frame(p, rect, 18.0, fill));
             draw::block(ui.painter(), rect, glyph, &says.0, &says.1, if !r.on { Tint::Off } else if c == 0 { Tint::Accent } else { Tint::Plain });
+            taking.done(ui.painter());
             if widgets::activated(&resp) {
                 todo.push(Do::Edit(Box::new(r.clone()), rect, Some(block)));
             }

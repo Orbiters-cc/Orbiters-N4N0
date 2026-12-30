@@ -84,6 +84,18 @@ fn why_of(e: &anyhow::Error) -> Why {
     }
 }
 
+/// [`why_of`] a press of Equip. A failure of no known kind is a report, with VRChat's own kind of error in it (60084 said "another failure, on
+/// the line before"); no answer in time, the connection's or VRChat's, is said to the person and is none.
+fn not_equipped(e: &anyhow::Error) -> Why {
+    use orbiters_core::vrchat_api::Error;
+    let why = why_of(e);
+    let no_answer = matches!(e.downcast_ref::<Error>(), Some(Error::DeadlineExceeded | Error::Unavailable)) || super::streak::offline(e) || super::streak::passing(e);
+    if matches!(why, Why::Failed(_)) && !no_answer {
+        log_warn!("public avatars: not equipped: {e:#}", e = e); // i18n: not shown (a log's line)
+    }
+    why
+}
+
 /// The app's one searcher of the avatar databases.
 pub(crate) fn searcher() -> &'static Mutex<Searcher> {
     static SEARCHER: OnceLock<Mutex<Searcher>> = OnceLock::new();
@@ -235,14 +247,9 @@ impl Controller {
                     Route::Osc => ctl.public_avatar_wear_by_osc(&id, serial),
                 });
                 if let EquipState::Failed(why) = &state {
-                    // What VRChat does not allow or did not do is said to the person with what to do; only a failure of no known
-                    // kind is a report (production 12-18 and 12-21: "… not equipped: …", both words hidden).
-                    let kind = orbiters_core::app_log::Word(why.kind());
-                    if matches!(why, Why::Failed(_)) {
-                        log_warn!("public avatars: not equipped: {why}", why = kind); // i18n: not shown (a log's line)
-                    } else {
-                        log_info!("public avatars: not equipped: {why}", why = kind); // i18n: not shown (a log's line)
-                    }
+                    // What VRChat does not allow or did not do is said to the person with what to do; a failure of no known kind was a
+                    // report where it was met ([`not_equipped`]).
+                    log_info!("public avatars: not equipped: {why}", why = orbiters_core::app_log::Word(why.kind())); // i18n: not shown (a log's line)
                 }
                 ctl.equip_learned(&id, &state);
                 ctl.update_if(|s| {
@@ -294,7 +301,7 @@ impl Controller {
                 searcher().locked().hide(id);
                 Err(Why::NotPublic)
             }
-            Err(e) => Err(why_of(&e)),
+            Err(e) => Err(not_equipped(&e)),
         }
     }
 
@@ -333,7 +340,7 @@ impl Controller {
                 EquipState::Chosen
             }
             Ok(_) => EquipState::Failed(Why::DidNotFollow),
-            Err(e) => EquipState::Failed(why_of(&e)),
+            Err(e) => EquipState::Failed(not_equipped(&e)),
         }
     }
 

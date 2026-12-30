@@ -541,7 +541,7 @@ impl Zone {
             // VRChat's wheel, rim and all.
             Zone::WheelMenu => r(-102.0, -102.0, 102.0, 102.0),
             // Where VRChat's tabs would be, clear of the page's foot.
-            Zone::QmBefore => r(-170.0, 206.0, 170.0, 242.0),
+            Zone::QmBefore => r(-280.0, 206.0, 280.0, 242.0),
             // As tall as My Profile and as wide, beside it.
             // As tall as My Profile and as wide, beside it.
             Zone::WingName => r(362.0, -150.0, 524.0, -120.0),

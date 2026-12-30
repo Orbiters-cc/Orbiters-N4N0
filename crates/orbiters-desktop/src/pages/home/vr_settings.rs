@@ -30,7 +30,54 @@ fn inks() -> Inks {
     Inks { ink: theme::fg(), quiet: theme::fg_4(), accent: theme::accent(), warn: theme::WARN, ground: theme::surface() }
 }
 
-/// The calibration: its picture, what it is doing in a few words, and the one press that is for now.
+/// The two ways of calibrating, side by side: each its picture, its name and its words, and the whole of it is pressed. How high they are at `width`.
+fn ways(ui: &mut Ui, cx: &Cx, at: Pos2, width: f32, draw: bool) -> f32 {
+    const PAD: f32 = 14.0;
+    const ART: f32 = 84.0;
+    let ways = vr_space::ways();
+    // Beside each other as long as the words have room for it.
+    let together = width >= 420.0;
+    let wide = if together { (width - 12.0) / 2.0 } else { width };
+    let room = wide - PAD * 2.0 - ART - 14.0;
+    let words: Vec<_> = ways
+        .iter()
+        .map(|way| {
+            let name = ui.painter().layout_job(Txt::new(way.name, 16.0).weight(weight::SEMIBOLD).line_height(21.0).job(room));
+            let line = ui.painter().layout_job(Txt::new(way.line, 13.0).color(theme::fg_3()).line_height(18.0).job(room));
+            (name, line)
+        })
+        .collect();
+    let high = words.iter().map(|(name, line)| name.size().y + 4.0 + line.size().y).fold(ART, f32::max) + PAD * 2.0;
+    if draw {
+        for (i, (way, (name, line))) in ways.into_iter().zip(words).enumerate() {
+            let from = if together { vec2((wide + 12.0) * i as f32, 0.0) } else { vec2(0.0, (high + 12.0) * i as f32) };
+            let rect = Rect::from_min_size(at + from, vec2(wide, high));
+            let resp = ui.interact(rect, Id::unique(("home-vr-way", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, way.name));
+            widgets::note_control(ui.ctx(), way.name, rect, true);
+            let hover = anim::toggle(ui.ctx(), resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
+            let p = ui.painter();
+            p.rect_filled(rect, theme::radius(16.0), theme::mix(theme::control(), theme::ink_600(), hover));
+            if resp.has_focus() {
+                p.rect_stroke(rect, theme::radius(16.0), egui::Stroke::new(2.0, theme::accent()), egui::StrokeKind::Inside);
+            }
+            let art = Rect::from_min_size(pos2(rect.left() + PAD, rect.center().y - ART / 2.0), vec2(ART, ART));
+            vr_space::paint_art(p, art, way.art, 0.6, Inks { ground: theme::control(), ..inks() });
+            let tall = name.size().y + 4.0 + line.size().y;
+            let (x, y) = (art.right() + 14.0, rect.center().y - tall / 2.0);
+            let under = y + name.size().y + 4.0;
+            p.galley(pos2(x, y), name, theme::fg());
+            p.galley(pos2(x, under), line, theme::fg_3());
+            if widgets::activated(&resp) {
+                widgets::note_press(way.name);
+                cx.ctl.vr_space(way.ask);
+            }
+        }
+    }
+    if together { high } else { high * 2.0 + 12.0 }
+}
+
+/// The calibration: its picture, what it is doing in a few words, and what can be pressed now.
 fn calibration(ui: &mut Ui, cx: &Cx, view: vr_space::View) {
     // As wide as the cards under it are together.
     let (columns, w) = orbiters_ui::layout::section_columns(ui.available_width(), 24.0);
@@ -38,7 +85,11 @@ fn calibration(ui: &mut Ui, cx: &Cx, view: vr_space::View) {
         let width = ui.available_width();
         // Beside its words, or over them where the page is narrow.
         let beside = width >= 520.0;
-        let picture = if beside { vec2(210.0, 210.0) } else { vec2(width, 180.0) };
+        // The ways have pictures of their own: what stands is told by a smaller one, once there is something to show.
+        let bare = view.ways && matches!(view.art, Art::Resting);
+        let picture = if bare { Vec2::ZERO } else if view.ways { vec2(96.0, 96.0) } else if beside { vec2(210.0, 210.0) } else { vec2(width, 180.0) };
+        let beside = beside || view.ways;
+        let gap = if bare { 0.0 } else if view.ways { 20.0 } else { 32.0 };
         let id = Id::unique("home-vr-calibration");
         let done = match view.art {
             Art::Moving { done, .. } | Art::Shaking { done, .. } => anim::value(ui.ctx(), id.with("done"), done, Spring::SOFT),
@@ -52,41 +103,53 @@ fn calibration(ui: &mut Ui, cx: &Cx, view: vr_space::View) {
         let moving = matches!(art, Art::Moving { .. } | Art::Shaking { held: true, .. } | Art::Headset { busy: true });
         let t = if moving { anim::clock(ui.ctx(), 60.0) } else { 0.0 };
         let words = |ui: &Ui, w: f32| ui.painter().layout_job(Txt::new(&view.line, 14.0).color(theme::fg_2()).line_height(21.0).job(w));
-        let text_w = if beside { width - picture.x - 32.0 } else { width };
+        let text_w = if beside { width - picture.x - gap } else { width };
         let title = ui.painter().layout_job(Txt::new(view.title, 22.0).weight(weight::SEMIBOLD).line_height(28.0).job(text_w));
         let line = words(ui, text_w);
         let main = view.main.map(|m| (m, if view.calls() { Variant::Primary } else { Variant::Secondary }));
         let made: Vec<_> = main
             .into_iter()
-            .chain([view.second, view.other, view.tool].into_iter().flatten().map(|o| (o, Variant::Secondary)))
+            .chain([view.other, view.tool].into_iter().flatten().map(|o| (o, Variant::Secondary)))
             .map(|((ask, glyph, label), variant)| (ask, Button::new(label).icon(glyph).variant(variant).id_salt(("home-vr-space", label))))
             .collect();
         // On as many rows as they need.
         let mut places = Vec::new();
         let (mut x, mut row) = (0.0, 0);
         for (_, button) in &made {
-            let w = button.desired_width(ui).min(text_w);
-            if x > 0.0 && x + w > text_w {
+            let room = if view.ways { width } else { text_w };
+            let w = button.desired_width(ui).min(room);
+            if x > 0.0 && x + w > room {
                 (x, row) = (0.0, row + 1);
             }
             places.push((vec2(x, row as f32 * 48.0), w));
             x += w + 8.0;
         }
         let buttons_h = if made.is_empty() { 0.0 } else { 20.0 + 40.0 + row as f32 * 48.0 };
-        let text_h = title.size().y + 8.0 + line.size().y + buttons_h;
-        let height = if beside { picture.y.max(text_h) } else { picture.y + 16.0 + text_h };
+        let said_h = title.size().y + 8.0 + line.size().y;
+        // With the ways the words stand over them, and the buttons under them; else the buttons are under the words.
+        let text_h = said_h + if view.ways { 0.0 } else { buttons_h };
+        let head = if beside { picture.y.max(text_h) } else { picture.y + 16.0 + text_h };
+        let ways_h = if view.ways { ways(ui, cx, Pos2::ZERO, width, false) } else { 0.0 };
+        let height = head + if view.ways { 18.0 + ways_h + buttons_h } else { 0.0 };
         ui.add_space(12.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let at = Rect::from_min_size(rect.min, picture);
-        vr_space::paint_art(ui.painter(), at, art, t, inks());
-        let left = if beside { at.right() + 32.0 } else { rect.left() };
-        let mut y = if beside { rect.center().y - text_h * 0.5 } else { at.bottom() + 16.0 };
+        if !bare {
+            vr_space::paint_art(ui.painter(), at, art, t, inks());
+        }
+        let mut left = if beside { at.right() + gap } else { rect.left() };
+        let mut y = if beside { rect.top() + (head - text_h) * 0.5 } else { at.bottom() + 16.0 };
         let title_h = title.size().y;
         let line_h = line.size().y;
         ui.painter().galley(pos2(left, y), title, theme::fg());
         y += title_h + 8.0;
         ui.painter().galley(pos2(left, y), line, theme::fg_2());
         y += line_h + 20.0;
+        if view.ways {
+            let top = rect.top() + head + 18.0;
+            ways(ui, cx, pos2(rect.left(), top), width, true);
+            (left, y) = (rect.left(), top + ways_h + 20.0);
+        }
         for ((ask, button), (at, w)) in made.into_iter().zip(places) {
             if button.show_at(ui, Rect::from_min_size(pos2(left, y) + at, vec2(w, 40.0))).clicked() {
                 cx.ctl.vr_space(ask);

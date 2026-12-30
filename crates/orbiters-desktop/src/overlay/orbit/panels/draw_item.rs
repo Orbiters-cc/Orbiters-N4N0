@@ -29,7 +29,7 @@ pub(super) fn is_selected(item: &Item, facts: &Facts) -> bool {
         (_, Action::Pictures) if facts.picture_wait.is_some() => true,
         // Fast walk's tile is lit while it is on.
         (_, Action::FastWalk) => facts.fast_walk,
-        (_, Action::Before(pick)) => facts.before.is_some_and(|shown| before_draw::on(pick, &shown)),
+        (_, Action::Before(pick)) => facts.before.is_some() && before_draw::on(pick, facts),
         (Some(Sheet::Worlds), Action::Worlds) | (Some(Sheet::All), Action::All) | (Some(Sheet::Pictures), Action::Pictures) => true,
         (Some(Sheet::Menu), Action::Page(Target::YouTube)) => facts.sheet_title == "YouTube",
         (Some(Sheet::Instances), Action::Page(Target::Instances)) | (Some(Sheet::Results | Sheet::VideoHistory), Action::Page(Target::YouTube)) => true,
@@ -1179,6 +1179,8 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::Segment { icon, label, on } => settings_sheet::draw_segment(p, rect, icon, label, on, hovered, pressed),
         Look::SpaceChoice { label, on } => space_buttons::draw_choice(p, rect, label, on, hovered, pressed),
         Look::SpaceButton { icon, label, main } => space_sheet::draw_button(p, rect, icon, label, main, hovered, pressed),
+        Look::SpaceWay(which) => ways_sheet::draw_way(p, rect, &crate::vr_space::ways()[which], hovered, pressed),
+        Look::SpaceFit => ways_sheet::draw_fit(p, rect, hovered, pressed),
         Look::SpaceSwitch(on) => space_sheet::draw_switch(p, rect, on, hovered, pressed),
         Look::SmoothingBar(which) => draw_smoothing_bar(p, rect, which, facts, hovered),
         Look::BoosterCell(level) => draw_booster_cell(p, rect, level, facts, hovered, pressed),

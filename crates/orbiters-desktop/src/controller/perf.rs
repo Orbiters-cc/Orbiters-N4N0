@@ -93,10 +93,13 @@ impl Controller {
                 let ctl = self.clone();
                 std::thread::Builder::new().name("perf-send".into()).spawn(move || {
                     let sent = perf::report::send(&report);
-                    if let Err(e) = &sent {
-                        log_warn!("performance report: {e}", e = e); // i18n: not shown (a log's line)
+                    match &sent {
+                        Ok(()) => {}
+                        // (The computer without its connection: the page says it was not sent.)
+                        Err(e @ perf::report::NotSent::NotReached(why)) if super::streak::passing_ureq(why) => log_info!("performance report: {e}", e = e), // i18n: not shown (a log's line)
+                        Err(e) => log_warn!("performance report: {e}", e = e), // i18n: not shown (a log's line)
                     }
-                    ctl.set_perf_report(Some(ReportView { sending: false, sent: Some(sent.is_ok()), error: sent.err(), ..view }));
+                    ctl.set_perf_report(Some(ReportView { sending: false, sent: Some(sent.is_ok()), error: sent.err().map(|e| e.to_string()), ..view }));
                 }).or_log("a thread could not be started");
             }
             Command::Mute(key) => {

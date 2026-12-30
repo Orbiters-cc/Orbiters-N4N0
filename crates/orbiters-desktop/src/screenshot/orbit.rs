@@ -12,6 +12,7 @@ use orbiters_ui::offscreen::save_png;
 use std::path::{Path, PathBuf};
 
 pub(super) mod b1264_menus;
+pub(super) mod b1295_menus;
 pub(super) mod keyboard;
 
 /// Four recent captures, with stand-in pictures (dusk colours) that `paint` makes textures of.

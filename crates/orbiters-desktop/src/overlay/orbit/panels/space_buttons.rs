@@ -138,7 +138,7 @@ mod tests {
         for preset in Preset::ALL {
             for listening in [None, Some(Which::Drag), Some(Which::Turn)] {
                 let (grab, turn) = preset.presses();
-                let space = SpaceFacts { page: SpacePage::Buttons, settings: VrSpaceSettings { grab, turn, ..Default::default() }, status: crate::vr_space::SpaceStatus { listening, ..Default::default() } };
+                let space = SpaceFacts { page: SpacePage::Buttons, settings: VrSpaceSettings { grab, turn, ..Default::default() }, status: crate::vr_space::SpaceStatus { listening, ..Default::default() }, ..Default::default() };
                 let facts = Facts { space, ..Facts::default() };
                 let items = items(&facts);
                 for (i, a) in items.iter().enumerate() {

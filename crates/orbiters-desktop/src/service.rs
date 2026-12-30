@@ -1033,6 +1033,7 @@ impl Service {
             ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
             ToService::MovePictures { destination, shown } => ctl.move_pictures(shown, destination),
             ToService::LookPictures => ctl.look_pictures(),
+            ToService::FeaturesPageOpened => ctl.features_page_opened(),
             ToService::QuitEverything(selection) => ctl.quit_everything(selection),
             ToService::InstallVideoCacher => ctl.install_video_cacher(),
             ToService::CancelQuit => ctl.cancel_quit(),

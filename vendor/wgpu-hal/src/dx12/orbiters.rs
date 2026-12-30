@@ -25,6 +25,22 @@ pub struct AdapterDesc {
     /// DXGI_ADAPTER_FLAG_SOFTWARE (WARP).
     pub software: bool,
     pub name: String,
+    /// DXGI's number of it while the computer runs, the high part above the low one.
+    pub luid: u64,
+}
+
+std::thread_local! {
+    static FIRST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// The next device this thread opens has a queue of high priority: its pictures come before what else the programs' ordinary queues ask of the card
+/// (one device only: it takes the wish).
+pub fn next_queue_first() {
+    FIRST.with(|f| f.set(true));
+}
+
+pub(super) fn take_queue_first() -> bool {
+    FIRST.with(|f| f.replace(false))
 }
 
 static ROOM_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -41,6 +57,27 @@ pub(super) fn is_room_behind() -> bool {
 
 type Filter = Box<dyn Fn(&AdapterDesc) -> bool + Send + Sync>;
 
+static COMPILED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The shaders this process compiled that [`keep_compiled_shaders`] had not kept from before.
+pub fn compiled_anew() -> u32 {
+    COMPILED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn compiled_one() {
+    COMPILED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// What a swap chain the system refused is told as: a computer short of memory by its code (it passes: the app's log keeps such a line and makes no
+/// report of it), anything else as `what`.
+pub(super) fn refused(err: &windows::core::Error, what: &'static str) -> crate::SurfaceError {
+    crate::SurfaceError::Other(if no_memory(err) { "no memory for the window's pictures (0x8007000E)" } else { what })
+}
+
+pub(super) fn no_memory(err: &windows::core::Error) -> bool {
+    err.code() == windows::Win32::Foundation::E_OUTOFMEMORY
+}
+
 /// What DXGI says of `raw`.
 pub(super) fn describe(raw: &crate::auxil::dxgi::factory::DxgiAdapter) -> Option<AdapterDesc> {
     use windows::Win32::Graphics::Dxgi;
@@ -53,6 +90,7 @@ pub(super) fn describe(raw: &crate::auxil::dxgi::factory::DxgiAdapter) -> Option
         revision: desc.Revision,
         software: Dxgi::DXGI_ADAPTER_FLAG(desc.Flags as i32).contains(Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE),
         name: String::from_utf16_lossy(&desc.Description[..len]),
+        luid: (u64::from(desc.AdapterLuid.HighPart as u32) << 32) | u64::from(desc.AdapterLuid.LowPart),
     })
 }
 

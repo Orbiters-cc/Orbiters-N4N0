@@ -11,7 +11,10 @@ mod read;
 mod sight;
 
 use super::Cx;
-use ear::Listener;
+pub use crate::worn_face::{FaceFrom, FaceHelp};
+#[cfg(windows)]
+pub use ports::vrchat_runs;
+use ear::{Facts, Found, Listener, Shows};
 use orbiters_character::face::Faces;
 use orbiters_character::format::Character;
 use orbiters_character::glam::Vec2;
@@ -22,80 +25,50 @@ use orbiters_character::wear::FaceTold;
 use orbiters_core::locks::*;
 use ports::Ports;
 use read::Seen;
-use serde::{Deserialize, Serialize};
 use sight::Sight;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// What of an avatar's face can be told: found as it is read, so that putting it on takes no time.
+#[derive(Clone, Default)]
+pub struct Shapes {
+    tracked: Tracked,
+    mouth: Mouth,
+    /// Its lids.
+    faces: Faces,
+}
+
+impl Shapes {
+    pub fn of(c: &Character) -> Self {
+        Self { tracked: Tracked::find(c), mouth: Mouth::find(c), faces: Faces::find(c).by_itself() }
+    }
+}
+
 /// Tells the face, on the drawing's thread: it never waits for anything there (a picture of the headset waits for it).
 pub trait Teller: Send {
-    /// The avatar it is for: once, as it was read and before the first picture. Which blend shapes there are is asked here; the character itself is let
-    /// go of after.
-    fn avatar(&mut self, character: &Character);
+    /// The avatar it is for from now on, by what of its face can be told. Answers the one's before.
+    fn wears(&mut self, shapes: Shapes) -> Shapes;
     /// Once a picture, `dt` seconds after the last: writes into `face` what the face is now, or none for the avatar's own. `seen`: a mirror shows it;
     /// without one nobody sees the head, and nothing has to be worked out.
     fn now(&mut self, dt: f32, seen: bool, face: &mut Option<FaceTold>);
 }
 
-/// Who tells what the person's face does, for the settings to say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FaceFrom {
-    /// And what would help, if anything is known to.
-    Nobody(FaceHelp),
-    VirtualDesktop,
-    SteamLink,
-    PicoConnect,
-    Alvr,
-    Beyond,
-    Babble,
-    VrcFaceTracking,
-    /// A program that sends VRChat what VRChat takes from anybody.
-    Another,
-}
-impl Default for FaceFrom {
-    fn default() -> Self {
-        Self::Nobody(FaceHelp::Nothing)
+/// What would help with this headset. `system`: what SteamVR calls its driver.
+fn help_with(system: &str, vrchat: bool, vrcft: bool) -> FaceHelp {
+    if vrchat {
+        // It takes the face from here on, and has it again in its first instance.
+        return FaceHelp::Nothing;
     }
-}
-impl FaceFrom {
-    /// All that tell one.
-    pub const ALL: [Self; 8] =
-        [Self::VirtualDesktop, Self::SteamLink, Self::PicoConnect, Self::Alvr, Self::Beyond, Self::Babble, Self::VrcFaceTracking, Self::Another];
-}
-
-/// Where a face could come from with the headset that is connected, while it does not.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FaceHelp {
-    #[default]
-    Nothing,
-    VirtualDesktop,
-    SteamLink,
-    PicoConnect,
-    Alvr,
-    /// Any other headset: VRCFaceTracking knows most.
-    VrcFaceTracking,
-    /// VRCFaceTracking runs and says nothing.
-    Silent,
-}
-
-impl FaceHelp {
-    /// `system`: what SteamVR calls the headset's driver.
-    fn of(system: &str, vrchat: bool, vrcft: bool) -> Self {
-        if vrchat {
-            // It takes the face from here on, and has it again in its first instance.
-            return Self::Nothing;
-        }
-        let help = match crate::calcheck::driver_code(system) {
-            _ if vrcft => Self::Silent,
-            3 => Self::VirtualDesktop,
-            4 => Self::SteamLink,
-            5 => Self::Alvr,
-            7 => Self::PicoConnect,
-            _ => Self::VrcFaceTracking,
-        };
-        // (The others' advice ends at VRChat's port: while that is left alone, it would help nobody.)
-        if ports::VRCHATS_PORT || matches!(help, Self::VirtualDesktop | Self::Alvr) { help } else { Self::Nothing }
-    }
+    let help = match crate::calcheck::driver_code(system) {
+        _ if vrcft => FaceHelp::Silent,
+        3 => FaceHelp::VirtualDesktop,
+        4 => FaceHelp::SteamLink,
+        5 => FaceHelp::Alvr,
+        7 => FaceHelp::PicoConnect,
+        _ => FaceHelp::VrcFaceTracking,
+    };
+    // (The others' advice ends at VRChat's port: while that is left alone, it would help nobody.)
+    if ports::VRCHATS_PORT || matches!(help, FaceHelp::VirtualDesktop | FaceHelp::Alvr) { help } else { FaceHelp::Nothing }
 }
 
 /// What the person wants of it, and who tells it now: between the overlay's turn and the drawing.
@@ -103,7 +76,9 @@ impl FaceHelp {
 struct Shared {
     speaks: AtomicBool,
     sees: AtomicBool,
-    microphone: Mutex<Option<String>>,
+    /// What says which microphone theirs is, and the one their voice came from last.
+    microphone: Mutex<Facts>,
+    found: Found,
     /// VRChat runs.
     vrchat: Arc<AtomicBool>,
     /// Who tells it: a place in [`FaceFrom::ALL`], counted from one.
@@ -122,6 +97,23 @@ pub struct Person {
     help: FaceHelp,
 }
 
+/// Whether VRCFaceTracking runs, as it was a moment ago: Windows answers that in microseconds, and in half a second once in a while (2026-12-30), which
+/// the menus would stand still for.
+fn vrcft_runs() -> bool {
+    static RUNS: AtomicBool = AtomicBool::new(false);
+    static LOOKS: AtomicBool = AtomicBool::new(false);
+    if !LOOKS.swap(true, Ordering::AcqRel) {
+        let looks = std::thread::Builder::new().name("vrcft runs".into()).spawn(|| { // i18n: not shown (a thread's name)
+            RUNS.store(ports::vrcft_runs(), Ordering::Relaxed);
+            LOOKS.store(false, Ordering::Release);
+        });
+        if looks.is_err() {
+            LOOKS.store(false, Ordering::Release);
+        }
+    }
+    RUNS.load(Ordering::Relaxed)
+}
+
 impl Person {
     /// Once a turn of the overlay's loop: the switches hold at once, another microphone the next time it is `due`.
     pub fn follow(&mut self, cx: &Cx, due: bool) {
@@ -133,10 +125,8 @@ impl Person {
             return;
         }
         let system = cx.steamvr.string_property(0, orbiters_openvr::prop::TRACKING_SYSTEM_NAME).unwrap_or_default();
-        self.help = FaceHelp::of(&system, vrchat, ports::vrcft_runs());
-        // (The one N4N0 opens too: the person's choice, else VRChat's, else the system's.)
-        let vrchat = cx.snap.vrchat.world.microphone.as_deref();
-        let microphone = crate::audio_devices::voice_microphone(&crate::audio_devices::inputs(), &s.n4n0.mic_device, vrchat);
+        self.help = help_with(&system, vrchat, vrcft_runs());
+        let microphone = Facts { chosen: s.n4n0.mic_device.clone(), vrchat: cx.snap.vrchat.world.microphone.clone(), driver: crate::calcheck::driver_code(&system) };
         let mut now = self.shared.microphone.locked();
         if *now != microphone {
             *now = microphone;
@@ -159,6 +149,8 @@ impl Person {
 /// the avatars it sets up; those that tremble most are slower.
 const QUICK: f32 = 0.016;
 const SLOW: f32 = 0.031;
+/// A mouth that was seen to do nothing at all for this long is not seen, seconds.
+const STILL: f32 = 1.5;
 
 fn slow(k: Key) -> bool {
     use Key::*;
@@ -202,10 +194,10 @@ struct Own {
     ear: Option<Listener>,
     /// Until a microphone's thread that could not be begun is tried again.
     deaf: f32,
-    tracked: Tracked,
-    mouth: Mouth,
-    /// Its lids.
-    faces: Faces,
+    of: Shapes,
+    /// Where what is seen of the mouth was as it moved last, and how long that is ago, seconds.
+    lips: Told,
+    stands: f32,
     /// Which of the words are slow, in [`KEYS`]' order.
     slow: Vec<bool>,
     now: Told,
@@ -225,9 +217,9 @@ impl Own {
             waits: 0.0,
             ear: None,
             deaf: 0.0,
-            tracked: Tracked::default(),
-            mouth: Mouth::default(),
-            faces: Faces::default(),
+            of: Shapes::default(),
+            lips: Told::default(),
+            stands: 0.0,
             slow: KEYS.iter().map(|k| slow(k.0)).collect(),
             now: Told::default(),
             closed: [0.0; 2],
@@ -259,8 +251,9 @@ impl Own {
         }
         // (Whoever holds it only puts one word there: the next picture, then.)
         if let Some(m) = self.shared.microphone.try_lock().ok().filter(|_| self.deaf <= 0.0) {
-            if self.ear.as_ref().is_none_or(|e| e.microphone != *m) {
-                self.ear = Listener::new(m.clone());
+            if self.ear.as_ref().is_none_or(|e| e.facts != *m) {
+                let shows = Shows { shapes: self.of.mouth.shapes(), jaw: self.of.mouth.moves() && self.of.mouth.shapes() == 0 };
+                self.ear = Listener::new(m.clone(), self.shared.found.clone(), shows);
                 self.deaf = if self.ear.is_none() { 5.0 } else { 0.0 };
             }
         }
@@ -295,23 +288,29 @@ impl Own {
             (self.now[left], self.now[right], self.now[up], self.now[down]) = (part(-g.x), part(g.x), part(g.y), part(-g.y));
         }
         f.shaped.clear();
-        self.tracked.weights(&self.now, &mut f.shaped);
+        self.of.tracked.weights(&self.now, &mut f.shaped);
+        // A mouth that is seen is never quite still. One that is has no camera behind it, whatever is said of it: a headset sends its face so while it may
+        // not look at it.
+        let far = s.told.0.iter().zip(&self.lips.0).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        if far > 0.004 {
+            (self.lips, self.stands) = (s.told, 0.0);
+        } else {
+            self.stands += dt;
+        }
         // Seen or heard, never one on top of the other: an avatar with no shape for a jaw speaks by its visemes all the same.
-        let heard = heard.filter(|_| !(s.mouth && self.tracked.speaks()));
-        f.jaw = self.mouth.go(dt, heard, &mut f.shaped);
+        let heard = heard.filter(|_| !(s.mouth && self.of.tracked.speaks() && self.stands < STILL));
+        f.jaw = self.of.mouth.go(dt, heard, &mut f.shaped);
         f.lids = s.lids;
         if s.lids {
-            self.faces.weights(&Face { blink_l: self.closed[0], blink_r: self.closed[1], ..Face::default() }, &mut f.shaped);
+            self.of.faces.weights(&Face { blink_l: self.closed[0], blink_r: self.closed[1], ..Face::default() }, &mut f.shaped);
         }
         f.eyes = self.gaze;
     }
 }
 
 impl Teller for Own {
-    fn avatar(&mut self, c: &Character) {
-        self.tracked = Tracked::find(c);
-        self.mouth = Mouth::find(c);
-        self.faces = Faces::find(c).by_itself();
+    fn wears(&mut self, shapes: Shapes) -> Shapes {
+        std::mem::replace(&mut self.of, shapes)
     }
 
     fn now(&mut self, dt: f32, seen: bool, face: &mut Option<FaceTold>) {
@@ -332,7 +331,7 @@ impl Teller for Own {
             (self.now, self.closed, self.gaze) = (Told::default(), [0.0; 2], None);
             return;
         }
-        let wanted = self.shared.speaks.load(Ordering::Relaxed) && self.mouth.moves();
+        let wanted = self.shared.speaks.load(Ordering::Relaxed) && self.of.mouth.moves();
         let heard = self.listen(dt, wanted);
         self.face(dt, told, heard.as_ref(), face.get_or_insert_default());
     }

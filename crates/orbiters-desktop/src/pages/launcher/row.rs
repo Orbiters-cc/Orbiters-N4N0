@@ -3,22 +3,30 @@
 
 use super::list::{self, Row, Section, Tie};
 use super::states::{self, Reach};
-use super::{column_fill, person_picture, rank_color, status_name, where_line, Cx, State};
+use super::{column_fill, flying, rank_color, status_name, where_line, Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, Ui, UiBuilder};
 use orbiters_core::launcher::{Action, Friend, InviteKind, Presence, Whereabouts};
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
+use orbiters_ui::shared::{self, Ground, Taking};
 use orbiters_ui::{paint, widgets};
 
 /// The account itself at the top: picture, name, status; Read again (and Close over the page).
 pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool, clock: f64) {
     let data = state.data.clone();
     let me = &data.me;
-    if let Some(me) = me {
-        super::backdrop(ui.painter(), rect, 14.0, state, &me.look, state.column.hiding(column_fill()), 0.15, 0.85);
-    }
+    let mut taking = match me {
+        Some(me) => {
+            let p = ui.painter();
+            let mut taking = shared::source(p, Id::unique(("launcher-me", drawer)), Some(flying::who(&me.id)), rect);
+            taking.ground(p, Ground { rect, radius: 14.0, fill: Color32::TRANSPARENT, round: false }, |_| {});
+            flying::backdrop(&mut taking, p, rect, 14.0, state, &me.look, 0.15, 0.85);
+            taking
+        }
+        None => Taking::straight(),
+    };
     let pic = Rect::from_min_size(pos2(rect.left() + 6.0, rect.center().y - 21.0), vec2(42.0, 42.0));
     let text_x = pic.right() + 12.0;
     // Room on the right for the drawer's close, Read again and the Notifications bell (batch 1201 C round 3).
@@ -45,8 +53,8 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
             let mut shown = me.clone();
             shown.status = super::mine::shown_status(state, me);
             shown.status_text = super::mine::shown_text(state, me);
-            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), &shown, state.column.ring(column_fill()));
-            widgets::text_truncated(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&me.name, 15.0).weight(weight::SEMIBOLD), max_w);
+            flying::person(&mut taking, &p, pic, picture.as_ref(), frame.as_ref(), &shown, state.column.ring(column_fill()));
+            taking.text(flying::NAME, &p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&me.name, 15.0).weight(weight::SEMIBOLD), max_w);
             // Owner, same day: "Make it so I can change my status directly from there": the status line is its menu.
             let line = if shown.status_text.is_empty() { status_name(shown.status).to_string() } else { shown.status_text.clone() };
             let lt = Txt::new(line, 12.0).color(theme::fg_2());
@@ -60,6 +68,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
             widgets::text_truncated(&p, pos2(pill.left() + 21.0, pill.center().y), Align2::LEFT_CENTER, &lt, lw);
             widgets::icon(&p, pos2(pill.right() - 9.0, pill.center().y + 0.5), icons::CARET_DOWN, 10.0, theme::mix(theme::fg_4(), theme::fg_2(), lit));
             widgets::note_control(&ctx, tr("Change your status"), pill, true);
+            taking.done(&p);
             if widgets::activated(&status_resp) {
                 state.mine.open_status(pill, clock);
             } else if widgets::activated(&row_resp) {
@@ -68,6 +77,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
             }
         }
         None => {
+            taking.done(&p);
             p.circle_filled(pic.center(), 21.0, theme::control());
             widgets::icon(&p, pic.center(), icons::USER, 19.0, theme::fg_3());
             widgets::text(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Friends")), 15.0).weight(weight::SEMIBOLD));
@@ -769,9 +779,11 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
         let hovered = tile_hovered || tile_resp.hovered();
 
         let p = ui.painter().clone();
-        if hovered {
-            p.rect_filled(cell, theme::radius(12.0), theme::white(0.05));
-        }
+        let mut taking = if state.picking { Taking::straight() } else { shared::source(&p, Id::unique(("launcher-play", id.as_str())), Some(flying::who(id)), cell) };
+        let lit = if hovered { theme::white(0.05) } else { Color32::TRANSPARENT };
+        taking.ground(&p, Ground { rect: cell, radius: 12.0, fill: lit, round: true }, |p| {
+            p.rect_filled(cell, theme::radius(12.0), lit);
+        });
         // Blooming/glowing aura scaled by the 7d full + 30d fade curve.
         crate::play_intent_ui::paint_avatar_bloom(&p, avatar_c, avatar_r, brightness, phase, hovered);
 
@@ -780,7 +792,13 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
         if let Some(tex) = state.face(&friend.look.icon, &friend.id) {
             let uv = super::cover_uv(tex.size_vec2(), avatar_rect.size());
             p.circle_filled(avatar_c, avatar_r, theme::control());
-            paint::circle_texture(&p, avatar_rect, tex.id(), uv, tint);
+            // (Its tint is how much of it shows.)
+            let mut faded = p.clone();
+            faded.multiply_opacity(f32::from(tint.a()) / 255.0);
+            taking.part(flying::FACE, &faded, |p| {
+                paint::circle_texture(p, avatar_rect, tex.id(), uv, Color32::WHITE);
+                avatar_rect
+            });
         } else {
             let col_bg = widgets::name_color(&friend.name);
             let a = (0.25 + 0.75 * brightness).clamp(0.0, 1.0);
@@ -792,26 +810,30 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
         // Status dot at bottom-right of avatar (none for whom the list does not have yet: where they are is not known).
         let dot_r = 4.5;
         let dot_c = pos2(avatar_c.x + avatar_r * 0.68, avatar_c.y + avatar_r * 0.68);
+        let ring = state.column.ring(column_fill());
         if listed {
-            p.circle_filled(dot_c, dot_r + 1.8, state.column.ring(column_fill()));
-        }
-        match friend.presence {
-            _ if !listed => {}
-            Presence::InGame => {
-                p.circle_filled(dot_c, dot_r, super::status_color(friend.status));
-            }
-            Presence::Website => {
-                p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.8, super::status_color(friend.status)));
-            }
-            Presence::Offline => {
-                p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.6, theme::fg_4()));
-            }
+            taking.part(flying::DOT, &p, |p| {
+                p.circle_filled(dot_c, dot_r + 1.8, ring);
+                match friend.presence {
+                    Presence::InGame => {
+                        p.circle_filled(dot_c, dot_r, super::status_color(friend.status));
+                    }
+                    Presence::Website => {
+                        p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.8, super::status_color(friend.status)));
+                    }
+                    Presence::Offline => {
+                        p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.6, theme::fg_4()));
+                    }
+                }
+                Rect::from_center_size(dot_c, egui::Vec2::splat(2.0 * (dot_r + 1.8)))
+            });
         }
 
         // Friend name beneath avatar.
         let name_alpha = (0.42 + 0.58 * brightness).clamp(0.0, 1.0);
         let name_col = theme::alpha(if hovered { theme::fg() } else { theme::fg_2() }, name_alpha);
-        widgets::text_truncated(
+        taking.text(
+            flying::NAME,
             &p,
             pos2(cell.center().x, avatar_rect.bottom() + 12.0),
             Align2::CENTER_CENTER,
@@ -833,6 +855,8 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
                 widgets::text_truncated(&over_p, tip_rect.center(), Align2::CENTER_CENTER, &tip_txt, tw - 12.0);
             }
         }
+
+        taking.done(&p);
 
         // Clicking anywhere on the tile except the `×` acts identically to clicking the friend's row.
         if !dismissed_clicked && !pointer_in_x && widgets::activated(&tile_resp) {
@@ -933,19 +957,32 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let data = state.data.clone();
     let Some(friend) = data.friends.get(index) else { return };
     let ctx = ui.ctx().clone();
+    let p = ui.painter().clone();
     let card = rect.shrink2(vec2(if tied { 8.0 } else { 4.0 }, 2.0));
     let id = Id::unique(("launcher-person", group, &friend.id));
     let resp = ui.interact(card, id, Sense::click());
     // A right press: the friend row's menu, the same on every list of friends (batch 1201 C).
     crate::pages::friend_menu::attach(ui, cx.ctl, cx.snap, &resp, friend);
     let inside = ui.rect_contains_pointer(card) && !super::modal::covers(&ctx);
-    let hover = anim::toggle(&ctx, id.with("hover"), inside, Spring::SNAPPY);
-    let open = if state.picking { state.selected.as_deref() == Some(friend.id.as_str()) } else { state.modal.as_ref().is_some_and(|m| m.id == friend.id && m.closing.is_none()) };
-    let p = ui.painter().clone();
-    let fill = state.column.row(hover.max(if open { 1.0 } else { 0.0 }));
-    widgets::frame(&p, card, 14.0, fill);
-    let hiding = state.column.hiding(fill);
-    super::backdrop(&p, card, 14.0, state, &friend.look, hiding, 0.32, 0.9);
+    let opened = state.modal.as_ref().filter(|m| !state.picking && m.id == friend.id && m.closing.is_none()).map(|m| m.opened);
+    let open = opened.is_some() || state.picking && state.selected.as_deref() == Some(friend.id.as_str());
+    // Pressed, it goes into the window as it was under the pointer.
+    let stays = id.with("inside");
+    let pointed = if opened.is_some_and(|at| clock - at < 0.6) {
+        ctx.data(|d| d.get_temp(stays)).unwrap_or(inside)
+    } else {
+        if inside || ctx.data(|d| d.get_temp(stays)) == Some(true) {
+            ctx.data_mut(|d| d.insert_temp(stays, inside));
+        }
+        inside
+    };
+    let hover = anim::toggle(&ctx, id.with("hover"), pointed, Spring::SNAPPY);
+    let lit = anim::toggle(&ctx, id.with("lit"), pointed || open, Spring::SNAPPY);
+    let fill = state.column.row(lit);
+    // It is the profile window that opens from it (`flying`).
+    let mut taking = if state.picking { Taking::straight() } else { shared::source(&p, id, Some(flying::who(&friend.id)), card) };
+    taking.ground(&p, Ground { rect: card, radius: 14.0, fill, round: false }, |p| widgets::frame(p, card, 14.0, fill));
+    flying::backdrop(&mut taking, &p, card, 14.0, state, &friend.look, 0.32, 0.9);
     let ring = state.column.ring(fill);
     let offline = friend.presence == Presence::Offline;
     let pic = Rect::from_center_size(pos2(card.left() + 26.0, card.center().y), vec2(40.0, 40.0));
@@ -955,7 +992,11 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
         faded.multiply_opacity(0.55);
     }
     let frame = state.picture(&friend.look.icon_frame);
-    person_picture(&faded, pic, picture.as_ref(), frame.as_ref(), friend, ring);
+    // (Out in the friends' graph, it is drawn there: `graph::flights`.)
+    let shown = || super::graph::Shown { rect: pic, clip: faded.clip_rect(), alpha: faded.opacity(), ring, picture: picture.clone(), frame: frame.clone() };
+    if !state.graph.takes(&friend.id, id, shown) {
+        flying::person(&mut taking, &faded, pic, picture.as_ref(), frame.as_ref(), friend, ring);
+    }
     // A friend with alerts: a small bell on their picture (batch 1201 C round 3).
     if crate::controller::friend_watch::watched(cx.snap, &friend.id) > 0 {
         crate::pages::friend_alerts::row_mark(&p, pic, ring);
@@ -1006,7 +1047,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let name_color = if offline { theme::mix(rank_color(friend.look.rank), theme::fg_3(), 0.45) } else { rank_color(friend.look.rank) };
     // An invite asked of them within the hour (b1217 [D3]): a small plane after the name, its age on hover.
     let asked = state.requested_at(cx, &friend.id);
-    let name_rect = widgets::text_truncated(&p, pos2(x, card.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&friend.name, 13.5).weight(weight::SEMIBOLD).color(name_color), room - if asked.is_some() { 18.0 } else { 0.0 });
+    let name_rect = taking.text(flying::NAME, &p, pos2(x, card.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&friend.name, 13.5).weight(weight::SEMIBOLD).color(name_color), room - if asked.is_some() { 18.0 } else { 0.0 });
     if let Some(at) = asked {
         let mark = Rect::from_center_size(pos2(name_rect.right() + 10.0, name_rect.center().y), vec2(16.0, 16.0));
         widgets::icon(&p, mark.center(), icons::PAPER_PLANE_TILT, 11.0, theme::fg_4());
@@ -1024,7 +1065,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     match list::found_in(friend, state.bios.get(&friend.id), &list::plain(&state.query)).filter(|_| !just_booped) {
         Some(found) => found_line(&p, &found, second, room),
         None => {
-            second_line(&p, friend, second, room, just_booped, seen, people, said);
+            second_line(&p, &mut taking, friend, second, room, just_booped, seen, people, said);
         }
     }
 
@@ -1061,6 +1102,8 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
             state.act(cx, clock, Action::Boop { to: friend.id.clone(), emoji: None });
         }
     }
+    taking.done(&p);
+    widgets::note_control(&ctx, &friend.name, card, true);
     if resp.clicked() && state.picking {
         // Social: the conversation with them.
         state.picked = Some(friend.id.clone());
@@ -1074,7 +1117,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
 /// The row's second line: where they are (the world, its instance, its region and how many are in it when known) or their status line; "Booped!" a
 /// moment after a boop. `said`: where they are stands over them already, so it is what they say of themselves.
 #[allow(clippy::too_many_arguments)]
-fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, booped: bool, seen: Option<String>, people: Option<u32>, said: bool) -> Option<Rect> {
+fn second_line(p: &egui::Painter, taking: &mut Taking, friend: &Friend, at: egui::Pos2, room: f32, booped: bool, seen: Option<String>, people: Option<u32>, said: bool) -> Option<Rect> {
     if booped {
         widgets::icon(p, pos2(at.x + 6.0, at.y), icons::HAND_WAVING, 12.0, theme::accent());
         widgets::text_truncated(p, pos2(at.x + 17.0, at.y), Align2::LEFT_CENTER, &Txt::new(tr("Booped!"), 12.0).weight(weight::SEMIBOLD).color(theme::accent()), room - 17.0);
@@ -1107,7 +1150,7 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
         let count = people.map(|n| Txt::new(n.to_string(), 11.5).color(theme::fg_3()));
         let count_w = count.as_ref().map_or(0.0, |t| p.layout_job(t.job(f32::INFINITY)).size().x + 22.0);
         let world = if place.world_name.is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
-        let named = widgets::text_truncated(p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(theme::fg_2()), room - (x - at.x) - count_w);
+        let named = taking.text(flying::WHERE, p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(theme::fg_2()), room - (x - at.x) - count_w);
         if let Some(count) = count {
             widgets::icon(p, pos2(named.right() + 14.5, at.y), icons::USERS, 11.0, theme::fg_3());
             widgets::text(p, pos2(named.right() + 22.0, at.y), Align2::LEFT_CENTER, &count);
@@ -1117,7 +1160,7 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
     match where_line(friend) {
         Some((glyph, line)) => {
             widgets::icon(p, pos2(x + 6.0, at.y), glyph, 12.0, theme::fg_4());
-            widgets::text_truncated(p, pos2(x + 16.0, at.y), Align2::LEFT_CENTER, &small(&line), room - 16.0);
+            taking.text(flying::WHERE, p, pos2(x + 16.0, at.y), Align2::LEFT_CENTER, &small(&line), room - 16.0);
         }
         None => {
             // Their status line; else when they were last seen; else their status.
@@ -1193,15 +1236,19 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         let resp = ui.interact(r, rid, Sense::click());
         crate::pages::friend_menu::attach(ui, cx.ctl, cx.snap, &resp, &friend);
         let h = anim::toggle(&ctx, rid.with("hover"), resp.hovered(), Spring::SNAPPY);
+        let place = r;
         let r = Rect::from_center_size(c, vec2(40.0, 40.0) * (1.0 + 0.08 * h));
         let picture = state.face(&friend.look.icon, &friend.id);
         let frame = state.picture(&friend.look.icon_frame);
-        person_picture(&p, r, picture.as_ref(), frame.as_ref(), &friend, state.column.ring(column_fill()));
+        let mut taking = if state.picking { Taking::straight() } else { shared::source(&p, rid, Some(flying::who(&friend.id)), place) };
+        taking.ground(&p, Ground { rect: place, radius: 20.0, fill: Color32::TRANSPARENT, round: true }, |_| {});
+        flying::person(&mut taking, &p, r, picture.as_ref(), frame.as_ref(), &friend, state.column.ring(column_fill()));
+        taking.done(&p);
         if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&friend.name).clicked() {
             if state.picking {
                 state.picked = Some(friend.id.clone());
             } else {
-                state.open_profile(&ctx, &friend.id, r);
+                state.open_profile(&ctx, &friend.id, place);
                 state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
             }
         }

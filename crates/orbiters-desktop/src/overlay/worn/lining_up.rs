@@ -1,7 +1,7 @@
 //! What is said while the person lines their trackers up ([`super::WornHost::start_calibrating`]): what to do, how many trackers have a part of the
 //! body, and why one has none; then what came of it, for a moment. The tracked points themselves are drawn with the avatar, in the room and in the
 //! mirror (`orbiters_character::stage::worn::Worn::mark`). One overlay of SteamVR's, only while there is something to say and as that fades.
-use crate::overlay::floating::space::{self, V3};
+use crate::overlay::floating::space::{self, Quad, V3};
 use crate::overlay::orbit::panels::before_draw;
 use crate::overlay::{slots, Canvas, Presenter};
 use egui::vec2;
@@ -15,6 +15,8 @@ const FADE: f32 = 0.18;
 /// What came of it is said this long, seconds; longer where a tracker was left out.
 const SAYS: f32 = 4.0;
 const SAYS_WHY: f32 = 8.0;
+/// They are asked to walk no longer than this, whatever comes of it.
+const WALKS: f32 = 45.0;
 /// Its picture, how wide it is, how far before the eyes, and how far over them (over the mirror's edge).
 pub const WORDS_PX: [u32; 2] = [1040, 300];
 const WORDS_WIDE: f32 = 0.78;
@@ -23,6 +25,8 @@ const WORDS_OVER: f32 = 0.38;
 
 const IN_PLACE: &str = mark("Trackers in place: {taken} of {all}");
 const DONE: &str = mark("Calibrated. Trackers in place: {taken} of {all}");
+/// Trackers of another tracking system than the headset: left and right are sure once they have walked.
+const WALK: &str = mark("Walk in a small circle until this line goes away.");
 const ENDED: &str = mark("Your trackers sit elsewhere than before. Calibrate them again when you are ready.");
 /// Why one is left out, as its mark shows it.
 const LOST: &str = mark("Dashed ring: SteamVR has lost this tracker. Wake it up, or bring it where it can be seen.");
@@ -56,7 +60,11 @@ pub fn calibrating(c: &Calibration) -> Vec<String> {
 
 /// What came of it.
 pub fn calibrated(c: &Calibration) -> Vec<String> {
-    trackers(c, DONE)
+    let mut lines = trackers(c, DONE);
+    if c.wants_steps {
+        lines.push(tr(WALK).to_string());
+    }
+    lines
 }
 
 /// The words on their canvas: the first line large, the others under it.
@@ -82,31 +90,45 @@ struct Says {
     lines: Vec<String>,
     /// Said for so much longer; it stays while the person calibrates.
     left: f32,
+    /// They are asked to walk for so much longer.
+    walks: f32,
 }
 
 impl Says {
     /// Whether there is anything to say now.
     fn step(&mut self, known: Option<&Calibration>, dt: f32) -> bool {
         self.left = (self.left - dt).max(0.0);
+        self.walks = (self.walks - dt).max(0.0);
         let Some(c) = known else {
             // (No avatar is worn: what it said goes with it.)
-            (self.counts, self.left) = (None, 0.0);
+            (self.counts, self.left, self.walks) = (None, 0.0, 0.0);
             return false;
         };
         let counts = (c.finished, c.ended);
         let was = self.counts.replace(counts).unwrap_or(counts);
         if c.known == Known::Calibrating {
-            (self.lines, self.left) = (calibrating(c), 0.0);
+            (self.lines, self.left, self.walks) = (calibrating(c), 0.0, 0.0);
             return true;
         }
         // (Another avatar counts from the beginning.)
         if counts.0 > was.0 {
             self.lines = calibrated(c);
-            self.left = if self.lines.len() > 1 { SAYS_WHY } else { SAYS };
+            // (To walk is said on its own once the rest has been.)
+            self.left = if self.lines.len() > 1 + usize::from(c.wants_steps) { SAYS_WHY } else { SAYS };
+            self.walks = if c.wants_steps { WALKS } else { 0.0 };
         } else if counts.1 > was.1 {
+            self.walks = 0.0;
             (self.lines, self.left) = (vec![tr(ENDED).to_string()], SAYS_WHY);
         }
-        self.left > 0.0
+        if !c.wants_steps {
+            // It has settled.
+            if std::mem::take(&mut self.walks) > 0.0 {
+                self.left = 0.0;
+            }
+        } else if self.walks > 0.0 && self.left == 0.0 {
+            self.lines = vec![tr(WALK).to_string()];
+        }
+        self.left > 0.0 || self.walks > 0.0
     }
 }
 
@@ -115,6 +137,8 @@ impl Says {
 pub struct LiningUp {
     says: Says,
     words: Option<OverlayHandle>,
+    /// Where they hang, and how large.
+    at: Option<Quad>,
     /// What its picture says.
     drawn: Vec<String>,
     alpha: f32,
@@ -125,20 +149,30 @@ impl LiningUp {
         self.words.is_some()
     }
 
-    /// Once a turn. `known`: what the avatar worn says of its trackers.
-    pub(in crate::overlay) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, known: Option<&Calibration>, dt: f32) {
+    /// Once a turn. `known`: what the avatar worn says of its trackers; `mirror`: where that stands, which hides none of it.
+    pub(in crate::overlay) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, known: Option<&Calibration>, mirror: Option<Quad>, dt: f32) {
         let says = self.says.step(known, dt);
         if !says && !self.up() {
             return;
         }
-        if says && self.words.is_none() {
+        let head = || {
             let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
             steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
-            let Some(head) = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute) else { return };
-            self.words = words(overlay, &words_at(&head));
+            poses[0].pose_is_valid.then_some(poses[0].device_to_absolute)
+        };
+        if says && self.words.is_none() {
+            let Some(head) = head() else { return };
+            let at = words_at(&head);
+            self.words = words(overlay, &at);
+            self.at = Some(Quad { transform: at, width: WORDS_WIDE, height: WORDS_WIDE * WORDS_PX[1] as f32 / WORDS_PX[0] as f32 });
             self.drawn.clear();
         }
         let Some(handle) = self.words else { return };
+        if let Some(at) = self.at.zip(mirror).and_then(|(at, mirror)| at.before(&mirror, space::position(&head()?))) {
+            let _ = overlay.set_width_in_meters(handle, at.width);
+            let _ = overlay.set_transform_absolute(handle, &at.transform);
+            self.at = Some(at);
+        }
         if says && self.drawn != self.says.lines {
             self.drawn = self.says.lines.clone();
             let canvas = words_canvas(&self.drawn);
@@ -193,7 +227,7 @@ mod tests {
     /// The owner's evening: a foot that is not taken says so and why, while it can still be put right and once it is done.
     #[test]
     fn a_tracker_that_is_not_taken_says_why() {
-        let c = |known, why, finished| Calibration { known, trackers: vec![tracked(1, Some(Role::Waist), None), tracked(2, Some(Role::FootR), None), tracked(3, None, Some(why))], away: 0, ended: 0, finished };
+        let c = |known, why, finished| Calibration { known, trackers: vec![tracked(1, Some(Role::Waist), None), tracked(2, Some(Role::FootR), None), tracked(3, None, Some(why))], finished, ..Default::default() };
         let mut s = Says::default();
         assert!(!s.step(Some(&c(Known::None, Why::Lost, 0)), 0.1));
         assert!(s.step(Some(&c(Known::Calibrating, Why::Lost, 0)), 0.1));
@@ -208,9 +242,28 @@ mod tests {
         assert!(s.step(Some(&c(Known::Calibrating, Why::Far, 1)), 0.1) && !s.step(Some(&c(Known::Done, Why::Far, 1)), 0.1));
     }
 
+    /// Base stations' trackers beside a headset of its own tracking: they are asked to walk until that has put left, right and the feet in place.
+    #[test]
+    fn it_asks_them_to_walk_until_it_has_settled() {
+        let c = |known, finished, wants_steps| Calibration { known, trackers: vec![tracked(1, Some(Role::Waist), None)], finished, wants_steps, ..Default::default() };
+        let mut s = Says::default();
+        // One that was taken up asks nothing.
+        assert!(!s.step(Some(&c(Known::Done, 0, true)), 0.1));
+        assert!(s.step(Some(&c(Known::Calibrating, 0, false)), 0.1));
+        assert!(s.step(Some(&c(Known::Done, 1, true)), 0.1));
+        assert_eq!(s.lines, ["Calibrated. Trackers in place: 1 of 1", WALK]);
+        assert!(s.step(Some(&c(Known::Done, 1, true)), SAYS + 0.1));
+        assert_eq!(s.lines, [WALK]);
+        assert!(!s.step(Some(&c(Known::Done, 1, false)), 0.1), "it has settled");
+        assert!(!s.step(Some(&c(Known::Done, 1, true)), 0.1), "said once");
+        // Nobody walks: it does not hang there for good.
+        assert!(s.step(Some(&c(Known::Done, 2, true)), 0.1) && s.step(Some(&c(Known::Done, 2, true)), WALKS - 0.2));
+        assert!(!s.step(Some(&c(Known::Done, 2, true)), 0.3));
+    }
+
     #[test]
     fn it_says_that_a_calibration_ended_and_nothing_of_one_that_was_taken_up() {
-        let c = |finished, ended| Calibration { known: Known::Done, trackers: vec![tracked(1, Some(Role::Waist), None)], away: 0, ended, finished };
+        let c = |finished, ended| Calibration { known: Known::Done, trackers: vec![tracked(1, Some(Role::Waist), None)], ended, finished, ..Default::default() };
         let mut s = Says::default();
         assert!(!s.step(Some(&c(0, 0)), 0.1));
         assert!(s.step(Some(&c(0, 1)), 0.1));

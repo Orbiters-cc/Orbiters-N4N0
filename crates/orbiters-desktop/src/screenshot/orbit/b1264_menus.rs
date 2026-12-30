@@ -7,7 +7,6 @@ use crate::overlay::floating::space::{self, V3};
 use crate::overlay::orbit::vr::{self, Open};
 use crate::overlay::worn::lining_up;
 use egui::Pos2;
-use orbiters_core::settings::OrbitSettings;
 
 /// Pixels a unit.
 const K: f32 = 2.0;
@@ -44,10 +43,9 @@ impl Room {
     }
 }
 
-fn wheel(out: &Path, name: &str, facts: &Facts, ring: bool, hover: Option<Pick>) -> anyhow::Result<()> {
-    let settings = OrbitSettings { wheel_right: ring, ..OrbitSettings::default() };
+pub(super) fn wheel(out: &Path, name: &str, facts: &Facts, hover: Option<Pick>) -> anyhow::Result<()> {
     let mut parts: Vec<Placed> = Zone::around(Around::Wheel).iter().map(|z| vr::wheel_place(*z)).collect();
-    vr::own_places(Open::Wheel(1), &settings, &mut parts);
+    vr::own_places(Open::Wheel(1), &mut parts);
     parts.retain(|p| p.zone.group().is_none() && (!p.zone.only_while_needed() || panels::needed(p.zone, facts)));
     let mut room = Room::new(&parts);
     for p in &parts {
@@ -70,7 +68,7 @@ pub fn page_px() -> [u32; 2] {
 /// Our own Quick Menu as it opens: Home on its page (`home`: its picture, of [`page_px`]).
 pub fn on_home(out: &Path, name: &str, worn: Worn, hand: usize, home: &[u8]) -> anyhow::Result<()> {
     let facts = Facts {
-        before: Some(Shown { worn, page: Page::First, lit: None }),
+        before: Some(Shown { worn, page: Page::First, lit: None, row: true, ways: true }),
         recent: recent(),
         n4n0: true,
         vr_close: true,
@@ -83,9 +81,9 @@ pub fn on_home(out: &Path, name: &str, worn: Worn, hand: usize, home: &[u8]) -> 
     quick_menu_with(out, name, &facts, hand, None, Some(home))
 }
 
-fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>, home: Option<&[u8]>) -> anyhow::Result<()> {
+pub(super) fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>, home: Option<&[u8]>) -> anyhow::Result<()> {
     let mut parts = vr::quick_menu_places(hand);
-    vr::own_places(Open::QuickMenu(hand), &OrbitSettings::default(), &mut parts);
+    vr::own_places(Open::QuickMenu(hand), &mut parts);
     parts.retain(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts));
     let mut parts: Vec<Placed> = parts.into_iter().map(|p| vr::clear_of_sheet(p, true)).collect();
     let back = vr::clear_of_sheet(vr::sheet_place(Zone::SheetBack), true);
@@ -99,7 +97,10 @@ fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Op
     if let Some(home) = home {
         let top = ((vr::sheet_place(Zone::Takeover).rect.top() - vr::sheet_place(Zone::SheetBack).rect.top()) * K).round() as u32;
         let (back_pixels, _) = sharp_picture(&back, facts, None, K);
-        pixels = vr::compose_sheet(&back_pixels, px, home, page_px(), top);
+        // (Its corners are cut as every page's are.)
+        let (mut home, size) = (home.to_vec(), page_px());
+        panels::cut_page_corners(&mut home, size, [0, 0, size[0], size[1]]);
+        pixels = vr::compose_sheet(&back_pixels, px, &home, size, top);
     }
     let (width, at) = (room.size[0], ((back.rect.min - room.from) * K).to_pos2().round());
     blit(&mut room.image, width, &pixels, px, at);
@@ -159,6 +160,7 @@ fn lining_up(out: &Path, tag: &str) -> anyhow::Result<()> {
         ("", lining_up::calibrating(&with(Known::Calibrating, None))),
         ("-left-out", lining_up::calibrating(&with(Known::Calibrating, Some(Why::Taken)))),
         ("-done", lining_up::calibrated(&with(Known::Done, Some(Why::Lost)))),
+        ("-walk", lining_up::calibrated(&Calibration { wants_steps: true, ..with(Known::Done, None) })),
     ];
     for (name, lines) in says {
         let own = Eye { at: [0.0, 1.6, 0.0], ahead: [0.0, 0.0, -1.0], down: 0.0 };
@@ -228,7 +230,7 @@ pub fn measured(out: &Path, tag: &str) -> anyhow::Result<()> {
 
 pub fn shots(out: &Path) -> anyhow::Result<()> {
     let facts = |worn: Worn, page: Page, lit: Option<Pick>| Facts {
-        before: Some(Shown { worn, page, lit }),
+        before: Some(Shown { worn, page, lit, row: true, ways: true }),
         recent: recent(),
         n4n0: true,
         vr_close: true,
@@ -236,18 +238,18 @@ pub fn shots(out: &Path) -> anyhow::Result<()> {
         music: Some(("Morning Tide".into(), true)),
         ..Default::default()
     };
-    let plain = Worn::default();
+    let plain = Worn { avatar: true, ..Default::default() };
     let trackers = Worn { trackers: true, ..plain };
     let mirror = Worn { mirror: true, ..trackers };
     for language in [orbiters_i18n::Language::En, orbiters_i18n::Language::De] {
         orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
             let tag = language.tag();
             lining_up(out, tag)?;
-            wheel(out, &format!("b1264-wheel-{tag}"), &facts(trackers, Page::First, None), true, None)?;
-            wheel(out, &format!("b1264-wheel-mirror-{tag}"), &facts(trackers, Page::First, Some(Pick::Mirror)), true, None)?;
-            wheel(out, &format!("b1264-wheel-mirror-on-{tag}"), &facts(mirror, Page::First, None), true, None)?;
-            wheel(out, &format!("b1264-wheel-options-{tag}"), &facts(mirror, Page::Options, Some(Pick::Calibrate)), true, None)?;
-            wheel(out, &format!("b1264-wheel-no-trackers-{tag}"), &facts(plain, Page::First, Some(Pick::Options)), false, None)?;
+            wheel(out, &format!("b1264-wheel-{tag}"), &facts(trackers, Page::First, None), None)?;
+            wheel(out, &format!("b1264-wheel-mirror-{tag}"), &facts(trackers, Page::First, Some(Pick::Mirror)), None)?;
+            wheel(out, &format!("b1264-wheel-mirror-on-{tag}"), &facts(mirror, Page::First, None), None)?;
+            wheel(out, &format!("b1264-wheel-options-{tag}"), &facts(mirror, Page::Options, Some(Pick::Calibrate)), None)?;
+            wheel(out, &format!("b1264-wheel-no-trackers-{tag}"), &facts(plain, Page::First, Some(Pick::Options)), None)?;
             for (hand, name) in [(0, "left"), (1, "right")] {
                 let all = |worn| Facts { wing_on_the_left: hand == 1, sheet: Some(panels::Sheet::All), sheet_title: "All tools".into(), ..facts(worn, Page::First, None) };
                 quick_menu(out, &format!("b1264-quick-menu-{name}-{tag}"), &all(trackers), hand, None)?;

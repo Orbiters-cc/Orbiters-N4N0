@@ -95,10 +95,19 @@ impl NotMade {
     }
 }
 
+/// A window that is closing is gone by then.
+const GOES_WITHIN: Duration = Duration::from_secs(5);
+
 impl NotMade {
     /// This Windows cannot give a window's picture at all (Windows 10 before 1903, production 12-28): nothing to try again.
     fn never(&self) -> bool {
         self.step == "capture item" && self.code == windows::Win32::Foundation::E_NOINTERFACE.0 // i18n: not shown (a step's name)
+    }
+
+    /// The window went between being found and being asked for (VRChat closes: 60038): the next look finds another, or none. Windows says the
+    /// same of a window it will not capture at all: one still refused after [`GOES_WITHIN`] is not going.
+    fn gone(&self) -> bool {
+        self.step == "capture item" && self.code == windows::Win32::Foundation::E_INVALIDARG.0 // i18n: not shown (a step's name)
     }
 }
 
@@ -428,6 +437,8 @@ impl Looker {
                 let mut gpu: Option<Gpu> = None;
                 let mut capture: Option<((isize, u32), Capture)> = None;
                 let mut never = false;
+                // The window refused as one that goes, since when, and whether it was said that it stays.
+                let mut going: Option<(isize, Instant, bool)> = None;
                 let (mut last_menu, mut last_camera) = (None::<Instant>, None::<Instant>);
                 loop {
                     let ask = {
@@ -463,7 +474,20 @@ impl Looker {
                                 Capture::new(window, g)
                                     .map_err(|e| {
                                         never = e.never();
-                                        if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else { log_warn!("capture: {e}", e = e) } // i18n: not shown (the log)
+                                        if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else if e.gone() { // i18n: not shown (the log)
+                                            let now = Instant::now();
+                                            match going.as_mut().filter(|g| g.0 == ask.window) {
+                                                None => {
+                                                    going = Some((ask.window, now, false));
+                                                    orbiters_core::log_info!("capture: the window goes: {e}", e = e); // i18n: not shown (the log)
+                                                }
+                                                Some((_, since, said)) if !*said && now.duration_since(*since) >= GOES_WITHIN => {
+                                                    *said = true;
+                                                    log_warn!("capture: refused for {seconds} s: {e}", seconds = now.duration_since(*since).as_secs(), e = e); // i18n: not shown (the log)
+                                                }
+                                                Some(_) => {}
+                                            }
+                                        } else { log_warn!("capture: {e}", e = e) } // i18n: not shown (the log)
                                     })
                                     .ok()
                             })

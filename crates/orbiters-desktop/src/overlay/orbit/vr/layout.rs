@@ -1272,7 +1272,16 @@ pub(crate) fn menu_to_show(open: Open, standalone: bool, settings: &orbiters_cor
     }
 }
 
-/// Our own menu, before VRChat has any: whatever the person chose to have round VRChat's.
+/// Whether nothing of ours goes round the menu that is open, by the settings: the wheel (on that hand) or the Quick Menu is off.
+pub(crate) fn switched_off(open: Open, settings: &orbiters_core::settings::OrbitSettings) -> bool {
+    match open {
+        Open::Closed => false,
+        Open::QuickMenu(_) => !settings.around_quick_menu(),
+        Open::Wheel(hand) => !settings.wheel_on_hand(hand),
+    }
+}
+
+/// Our own menu, before VRChat has any: the ones the person has N4N0 round (batch 1304; another never opens, [`switched_off`]).
 pub(crate) fn own_menu(open: Open) -> Option<Around> {
     match open {
         Open::QuickMenu(_) => Some(Around::QuickMenu),
@@ -1281,22 +1290,19 @@ pub(crate) fn own_menu(open: Open) -> Option<Around> {
     }
 }
 
-/// The parts of our own menu: `places` has those that go round VRChat's. They stay where the person has them round VRChat's, but for those that take a
-/// picture through its camera; and our wheel, or the row under the page, comes where VRChat's menu would be.
-pub(crate) fn own_places(open: Open, settings: &orbiters_core::settings::OrbitSettings, places: &mut Vec<Placed>) {
+/// The parts of our own menu: `places` has those that go round VRChat's. They stay, but for those that take a picture through its camera; and our
+/// wheel, or the row under the page, comes where VRChat's menu would be.
+pub(crate) fn own_places(open: Open, places: &mut Vec<Placed>) {
     match open {
-        Open::Wheel(hand) => {
-            places.retain(|p| settings.wheel_on_hand(hand) && !matches!(p.zone, Zone::WheelVeil | Zone::BloomPeople | Zone::BloomWorld));
+        Open::Wheel(_) => {
+            places.retain(|p| !matches!(p.zone, Zone::WheelVeil | Zone::BloomPeople | Zone::BloomWorld));
             places.push(wheel_place(Zone::WheelMenu));
             // No Hide beside the head: as far to its right as to its left.
             for head in places.iter_mut().filter(|p| p.zone == Zone::WheelCaption) {
                 head.rect.max.x = -head.rect.min.x;
             }
         }
-        Open::QuickMenu(_) => {
-            places.retain(|_| settings.around_quick_menu());
-            places.push(zones::in_units(Zone::QmBefore));
-        }
+        Open::QuickMenu(_) => places.push(zones::in_units(Zone::QmBefore)),
         Open::Closed => {}
     }
 }

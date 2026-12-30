@@ -3,7 +3,7 @@
 //! the same code ([`tab`], batch 1130 P), painted on the CPU ([`orbiters_ui::software`], only what changed) over a
 //! still picture of the window's background, and handed to SteamVR as D3D11 textures of a small device on the
 //! headset's GPU (raw pixels without one), only while the dashboard shows the tab and only the part that changed. It
-//! runs walk boost and N4N0's menu in the play space, the menus around VRChat's ([`orbit`]), and the watch, strip and
+//! runs walk boost, the menus around VRChat's and before the person ([`orbit`]), and the watch, strip and
 //! band beside VRChat used with the controllers' own lasers ([`floating`]): the dashboard takes the controllers from
 //! VRChat, those do not.
 //!
@@ -54,6 +54,7 @@ pub(crate) mod translate_glass;
 pub(crate) mod translate_screen;
 pub mod space_drag;
 mod home_walk;
+mod outside;
 pub mod space_lines;
 mod space_aside;
 pub(crate) mod space_live;
@@ -175,6 +176,10 @@ struct Presenter {
     refusals: u32,
 }
 
+/// Another device of this process draws every frame of the headset (the avatar worn, a 3D picture).
+#[cfg(windows)]
+static CARD_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Presenter {
     fn new(steamvr: &vr::Client) -> Self {
         #[cfg(windows)]
@@ -242,7 +247,7 @@ impl Presenter {
     pub(crate) fn trim(&mut self) {
         #[cfg(windows)]
         if let Some(gpu) = self.gpu.as_mut() {
-            gpu.trim();
+            gpu.trim(CARD_BUSY.load(std::sync::atomic::Ordering::Relaxed));
         }
     }
 
@@ -1623,7 +1628,11 @@ struct Teardown<'a> {
     home_walk: home_walk::HomeWalk,
     /// The trackers' line-up with the headset: dropped, they are back where their own system has them.
     lines: space_lines::SpaceLines,
-    menu: menu::MenuOverlay,
+    /// What asks for N4N0's menu, and whether the person is in an instance of VRChat's: outside one the menus are ours.
+    asks: menu::MenuAsks,
+    outside: outside::Outside,
+    /// 3D worlds: the capture shown around the person or small before them, and its pane.
+    worlds: worlds::Worlds,
     coverage: coverage::CoverageOverlayPanel,
     /// Quit everything's darkening and card (overlay/quit_veil.rs): taken down here on every exit, by SteamVR on any other.
     quit_veil: quit_veil::QuitVeil,
@@ -1680,14 +1689,16 @@ impl Drop for Teardown<'_> {
         // process if they take long: they held a Quit for 3 s (59920).
         crate::ipc::saved();
         leaving_at(At::Overlays);
-        self.menu.destroy(self.overlay);
+        // Its thread may hang in the graphics driver: it is told first, and waited for last. (It was waited for before the watch and the panels were
+        // let go of, the process was ended meanwhile, the driver kept it for 47 s, and the overlay that started next had none of them: 2026-12-30.)
+        self.worn.leaves();
+        self.worlds.destroy(self.overlay);
         self.coverage.destroy(self.overlay);
         self.voice_chip.destroy(self.overlay);
         self.ear_mark.destroy(self.overlay);
         self.space_chip.destroy(self.overlay);
         self.translate.destroy(self.overlay);
         self.codes.destroy(self.overlay);
-        self.worn.destroy(self.overlay);
         self.thanks.destroy();
         self.lining_up.destroy(self.overlay);
         self.space_live.destroy(self.overlay);
@@ -1698,6 +1709,7 @@ impl Drop for Teardown<'_> {
             o.destroy(self.overlay);
         }
         let _ = self.overlay.destroy(self.main);
+        self.worn.destroy(self.overlay);
         leaving_at(At::Threads);
     }
 }
@@ -1707,6 +1719,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // SteamVR first: an overlay that finds it gone leaves before the app ever counts it connected.
     let Some(steamvr) = connect_steamvr()? else { return Ok(Ended::Retry) };
     orbiters_core::start_trace::stage("steamvr");
+    worn::before_all(&steamvr);
     // Before anything else: what an overlay that died left in SteamVR's settings comes back.
     if orbiters_core::here::HERE.steam_vr {
         booster::recover_first(&steamvr);
@@ -1717,6 +1730,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let client = Client::connect(&endpoint, Role::Overlay)?;
     orbiters_core::start_trace::stage("linked");
     let backend: Ctl = Arc::new(Remote(client.clone()));
+    let worn_ahead = worn::ahead(&steamvr, &backend.view());
     crate::member::through(backend.clone());
     crate::usage::forward(backend.clone());
     // Fast walk starts off in every SteamVR session unless the person keeps it on (batch 1203): never found on by surprise.
@@ -1800,7 +1814,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     walk.set_frame(steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).map(|hz| Duration::from_secs_f32(1.0 / hz)));
     let mut devices = crate::tracking::DeviceKindsWatch::default();
     // Which required part could not be made is said in `vr-test.log`'s "overlay ended with an error" (OVERLAY-17).
-    let menu = menu::MenuOverlay::new(&overlay, KEY).context("N4N0's menu overlays")?; // i18n: not shown (a log's line)
+    let worlds = worlds::Worlds::new(KEY);
     let coverage = coverage::CoverageOverlayPanel::new(&overlay).context("the coverage panel's overlay")?; // i18n: not shown (a log's line)
     // "Reveal" once every required part is made: a start that fails at one of them makes no sound (it played at every
     // retry, every 2 to 4 s, OVERLAY-17).
@@ -1812,7 +1826,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let boost = booster::Host::new(&steamvr);
     // Let go of right after it, and before the graphics and SteamVR's client.
     let _saved = crate::ipc::Saved;
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn::WornHost::default(), thanks: Default::default(), lining_up: Default::default(), space_live: Default::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), asks: Default::default(), outside: Default::default(), worlds, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn_ahead, thanks: Default::default(), lining_up: Default::default(), space_live: Default::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -1826,6 +1840,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
 
     orbiters_core::start_trace::done("overlay", "first turn"); // i18n: not shown (the start trace)
     let started = Instant::now();
+    // The watch and the panels round VRChat's menus, where SteamVR refused them as this began.
+    let mut panels_again = slots::Again::default();
     let mut events: Vec<Event> = Vec::new();
     let mut shown = None::<Arc<crate::state::Snapshot>>;
     let mut next_frame: Option<Instant> = Some(Instant::now());
@@ -1839,6 +1855,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // Whether someone wears the headset, read every second and told when it changes.
     let mut worn: Option<bool> = None;
     let mut worn_read: Option<Instant> = None;
+    // Where the person stands, as last said to the log (with their avatar worn here: asked for, there).
+    let mut place_noted: Option<(outside::Place, bool, bool)> = None;
     // A frame of the headset, the longest wait for the compositor's next one (its advice).
     let frame_ms = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).map_or(11, |hz| (1000.0 / hz).ceil() as u32).clamp(4, 50);
     // The performance self-check: what each part of the turn costs, sent to the service every ten seconds (`perf`).
@@ -1873,7 +1891,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let mut part = turn;
         let mut pane_seen = false;
         orbit::block::step("SteamVR's events"); // i18n: not shown (a log's word)
-        t.menu.worlds.view.input_turn(turn);
+        t.worlds.view.input_turn(turn);
         if client.should_close() {
             vr_log::line(&format!("overlay: its link to the service ended: {}", client.ended_because().unwrap_or_else(|| "no reason given".into()))); // i18n: not shown (a log's line)
             crate::ipc::leaving_at(crate::ipc::At::Threads);
@@ -2067,7 +2085,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
         }
         if orbiters_core::here::HERE.steam_vr {
-            let panel_3d = t.menu.worlds.view.active();
+            let panel_3d = t.worlds.view.active();
             t.booster.update(&steamvr, &backend, &snap, frames.fresh(), vrchat_scene, dashboard, panel_3d);
         }
         let world = &snap.vrchat.world;
@@ -2084,7 +2102,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let held = actions.triggers();
         actions.recover(&steamvr);
         let input_read = actions.update(&steamvr);
-        if bindings.check(&steamvr, &actions, dashboard, snap.settings.n4n0.menu.button, snap.settings.orbit.any()) {
+        if bindings.check(&steamvr, &actions, dashboard, snap.settings.n4n0.menu.button, snap.settings.orbit.any_in_vr()) {
             if let Some(unavailable) = bindings.warning {
                 client.send(&crate::ipc::ToService::ControllerWarning { unavailable });
             }
@@ -2106,7 +2124,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             spawn_started: world.spawn_started,
             in_world: world.in_world,
             arrived: world.arrived,
-            held: t.menu.host.menu.open,
+            held: false,
             away: snap.n4n0.afk,
             // VRChat's InStation, Seated and VelocityMagnitude tell whether it walks the avatar; without them (VRChat
             // not talking to Orbiters, or not lately) a sustained unknown state stops and requires stick release.
@@ -2121,27 +2139,29 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         part = Instant::now();
         // Outside an instance the stick that walks in VRChat walks through SteamVR's play space; that is taken back before fast walk's turn.
         let walking = {
-            let hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
-            let stick = actions.walk.filter(|_| t.home_walk.listens() && input_read).and_then(|walk| {
+            // The hand that walks, and the one that turns.
+            let hands = t.home_walk.hands(&snap.settings.walk_boost);
+            let read = actions.walk.filter(|_| t.home_walk.listens() && input_read);
+            let sticks = hands.map(|hand| {
+                let walk = read.as_ref()?;
                 let stick = steamvr.input().ok()?.analog(if hand == 0 { walk.left } else { walk.right }).ok()?;
                 stick.active.then_some([stick.x, stick.y])
             });
             let blocked = dashboard
-                || t.menu.host.menu.open
-                || actions.sticks_taken()[hand]
                 || t.worn.mirror_held()
                 || snap.quit_all.state.under_way()
-                || t.menu.worlds.small_showing()
+                || t.worlds.small_showing()
                 || t.lines.measuring()
                 || t.orbit.as_ref().is_some_and(|o| o.holds_the_person());
             let frame = refresh_hz.filter(|hz| *hz > 1.0).map(|hz| Duration::from_secs_f32(1.0 / hz));
-            t.home_walk.update(&steamvr, &snap, &mut t.space, worn, blocked, stick, frame)
+            let taken = actions.sticks_taken();
+            t.home_walk.update(&steamvr, &snap, &mut t.space, worn, hands.map(|hand| blocked || taken[hand]), sticks, frame)
         };
         t.walk.update(&steamvr, &moment);
         if let Some(path) = t.walk.path_changed() {
             backend.walk_path(path);
         }
-        let dragging = space_turn.turn(&steamvr, &backend, &snap, &mut actions, &mut t.space, &mut t.lines, dashboard, controllers, [dashboard || t.menu.host.menu.open; 2], input_read);
+        let dragging = space_turn.turn(&steamvr, &backend, &snap, &mut actions, &mut t.space, &mut t.lines, dashboard, controllers, [dashboard; 2], input_read);
         meter.add(crate::perf::Part::Walk, part);
         part = Instant::now();
         // The triggers press where the index fingers point on N4N0's screen (N4N0 reads them only while its menu is open
@@ -2192,20 +2212,30 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let horizon = (frame_ms as f32 / 1000.0 - since).clamp(0.0, 0.05);
             calcheck.sampler.turn(&mut &steamvr, since, horizon, refresh_hz.unwrap_or(0.0));
         }
-        // The floating panel, the watch and N4N0's menu, used with the controllers' own lasers beside VRChat
-        // (overlay/floating): first, so that the menu reads this turn's laser events, and the watch opens it now.
+        // The floating panel and the watch, used with the controllers' own lasers beside VRChat (overlay/floating): first, so that the watch
+        // opens the menu now.
         meter.add(crate::perf::Part::SteamVr, part);
         part = Instant::now();
         orbit::block::step("the watch and the lasers"); // i18n: not shown (a log's word)
         let mut watch = false;
         let mut screen_hands = [false; 2];
-        // Without them no hand carries N4N0's menu.
-        if t.floating.is_none() && t.menu.is_carried() {
-            t.menu.carry(&overlay, None, None, false, None);
+        if (t.floating.is_none() || t.orbit.is_none()) && panels_again.due(turn) {
+            // The process before this one may have had them still (KEY_IN_USE, `slots`): nobody is to be without for the rest of the session.
+            if t.floating.is_none() {
+                t.floating = floating::Floating::new(&overlay, KEY).ok();
+                if t.floating.is_some() {
+                    log_info!("floating panel: made after all"); // i18n: not shown (the log)
+                }
+            }
+            if t.orbit.is_none() {
+                t.orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).ok();
+                if t.orbit.is_some() {
+                    log_info!("panels around VRChat's menus: made after all"); // i18n: not shown (the log)
+                }
+            }
         }
         if let Some(floating) = t.floating.as_mut() {
-            let pointables = t.menu.pointables();
-            let menu_open = t.menu.host.menu.open || (menu::on_avatar_screen(&snap) && snap.n4n0.screen_open);
+            let menu_open = t.orbit.as_ref().is_some_and(|o| o.stands_open()) || (menu::on_avatar_screen(&snap) && snap.n4n0.screen_open);
             let cx = floating::Cx {
                 overlay: &overlay,
                 steamvr: &steamvr,
@@ -2215,7 +2245,6 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 actions: &actions,
                 input_read,
                 dashboard,
-                menu: &pointables,
                 menu_open,
                 translating: translating_uncovered,
                 vrchat_menu: vrchat_menu_up,
@@ -2249,18 +2278,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let (triggers, grips) = floating.screen_block();
             actions.set_desk_block(triggers, grips);
             mismatch_pressed = turn.mismatch;
-            // "Share with friends…" on a 3D picture's card: N4N0's menu opens on its friends to choose (batch 1201 B round 2).
+            // "Share with friends…" on a 3D picture's card: the menu opens on its friends to choose (batch 1201 B round 2).
             if let Some(key) = turn.share_friends.clone() {
-                t.menu.worlds.ask_share(std::path::PathBuf::from(key));
+                t.worlds.ask_share(std::path::PathBuf::from(key));
             }
             if let Some(user_id) = turn.open_social.clone() {
                 backend.show_page(&format!("social-user:{user_id}")); // i18n: not shown (route id)
-            }
-            if turn.menu_moved.is_some() || turn.menu_released || t.menu.is_carried() {
-                let mut head = [Pose::default(); MAX_DEVICES];
-                steamvr.poses(vr::Universe::Standing, &mut head);
-                let head = head[0].pose_is_valid.then_some(head[0].device_to_absolute);
-                t.menu.carry(&overlay, turn.menu_moved, turn.menu_on, turn.menu_released, head.as_ref());
             }
         }
         // In the VR sandbox only (a debug build it started): a press of the strip asked for by a file, for making reports of known cases.
@@ -2274,17 +2297,17 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         // The 3D view found SteamVR's overlay slots all taken (Enzo's overlay apps hold many of its 128): the parts around VRChat's menus that
         // are not up give theirs back (they are made again when they next show), and the view tries once more.
-        if t.menu.worlds.view.wants_room() {
+        if t.worlds.view.wants_room() {
             let freed = t.orbit.as_mut().map_or(0, |orbit| orbit.give_back_hidden(&overlay, &mut presenter));
             vr_log::line(&format!("3D view: SteamVR had no overlay slot left; {freed} hidden parts gave theirs back, trying again")); // i18n: not shown (a log's line)
-            t.menu.worlds.view.room_made(&overlay, &steamvr);
+            t.worlds.view.room_made(&overlay, &steamvr);
         }
         meter.add(crate::perf::Part::Floating, part);
         part = Instant::now();
         // Whether a menu of ours is up (live translation does not read what is under one).
         let mut menus_up = false;
         let mut camera_only = false;
-        let mut own_menus = false;
+        let mut in_vrchat = true;
         // A page painter that panicked too often ends the session, through the teardown (verify2: it exited the process itself).
         if t.orbit.as_ref().is_some_and(|o| o.painter_failed()) {
             anyhow::bail!("the page painter panicked three times in ten seconds"); // i18n: not shown (a log's line)
@@ -2293,7 +2316,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // (`world_motion`). It moves with a menu up too: a capture shown from these menus goes when they close, so holding it still then
         // meant it never followed at all. A stick taken from VRChat (on the capture, its carousel) moves nothing of VRChat's.
         {
-            let capture = snap.settings.orbit.immersive_turn && t.menu.worlds.view.active();
+            let capture = snap.settings.orbit.immersive_turn && t.worlds.view.active();
             let player = t.orbit.as_ref().is_some_and(|o| o.player_following());
             let following = capture || player;
             // The marks on codes in the view stay in the world too.
@@ -2313,7 +2336,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 orbit.player_motion(Instant::now(), vr::Matrix34 { m: world_motion.tracking() });
             }
             if capture {
-                t.menu.worlds.view.world_moved(moved.map(|m| vr::Matrix34 { m }).as_ref());
+                t.worlds.view.world_moved(moved.map(|m| vr::Matrix34 { m }).as_ref());
                 let every = if moved.is_some() { Duration::from_millis(250) } else { Duration::from_secs(2) };
                 if input_log.due(every) {
                     vr_log::line(&format!("world motion: read {} sticks {sticks:?} moved {moved:?} menus up {menus_up}", read.is_some())); // i18n: not shown (a log's line)
@@ -2325,12 +2348,17 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let since = since_vsync.unwrap_or(0.0);
             let frame = frame_ms as f32 / 1000.0;
             orbit.headset(worn != Some(false));
-            // Its menus are ours while the avatar is worn: once VRChat has an instance there is no avatar of ours, and no menu.
-            let before = t.worn.stands().then(|| {
+            // Its menus are ours while the person is in no instance of VRChat's, their avatar worn here or not.
+            let place = t.outside.turn(&steamvr, &snap, worn, Instant::now());
+            let before = (place != outside::Place::VrChat).then(|| {
                 let calibration = t.worn.calibration();
-                orbit::before::Worn { mirror: t.worn.mirror_open(), trackers: !calibration.trackers.is_empty(), calibrating: calibration.known == orbiters_character::wear::Known::Calibrating }
+                orbit::before::Worn { avatar: t.worn.active(), mirror: t.worn.mirror_open(), trackers: t.worn.active() && !calibration.trackers.is_empty(), calibrating: calibration.known == orbiters_character::wear::Known::Calibrating }
             });
-            own_menus = before.is_some();
+            let noted = (place, before.is_some_and(|b| b.avatar), t.worn.stands());
+            if place_noted.replace(noted) != Some(noted) {
+                vr_log::line(&format!("menus: {}", place.words(noted.1, noted.2))); // i18n: not shown (a log's line)
+            }
+            in_vrchat = place == outside::Place::VrChat;
             let cx = orbit::vr::Cx {
                 overlay: &overlay,
                 steamvr: &steamvr,
@@ -2343,9 +2371,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 dashboard,
                 in_game: vrchat_scene,
                 before,
+                elsewhere: place == outside::Place::Elsewhere,
+                mirror: t.worn.mirror_at(),
                 frame,
                 game_frame: frames.game_frame(),
-                world_status: t.menu.worlds.view_status(),
+                world_status: t.worlds.view_status(),
                 prediction: (frame - since).clamp(0.0, 0.05),
                 vsync: since_vsync.filter(|s| s.is_finite() && (0.0..0.1).contains(s)).and_then(|s| since_vsync_read.checked_sub(std::time::Duration::from_secs_f32(s))),
             };
@@ -2365,26 +2395,30 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             for ask in turn.asks {
                 match ask {
                     orbit::before::Ask::Mirror(open) => t.worn.mirror(open),
-                    orbit::before::Ask::Calibrate => t.worn.start_calibrating(),
+                    orbit::before::Ask::Calibrate => {
+                        // They stand for the avatar now and shake no tracker: a shake that went on would take their steps for one.
+                        t.lines.end_shaking();
+                        t.worn.start_calibrating();
+                    }
                     orbit::before::Ask::Done => t.worn.finish_calibrating(),
                     orbit::before::Ask::Leave => t.worn.cancel_calibrating(),
                 }
             }
             crate::mismatch::note_change("decide: ours up around VRChat's menus", &mut mismatch_noted.ours, turn.menus_up.len()); // i18n: not shown (a menu mismatch report's line)
-            t.menu.worlds.from_elsewhere(turn.worlds);
-            t.menu.worlds.small_place(turn.small_place);
-            t.menu.worlds.small_opening(turn.small_opening);
+            t.worlds.from_elsewhere(turn.worlds);
+            t.worlds.small_place(turn.small_place);
+            t.worlds.small_opening(turn.small_opening);
             orbit::block::step("after the panels: sticks and the small 3D view"); // i18n: not shown (a log's word)
             let menu_up = !turn.menus_up.is_empty();
             menus_up = menu_up;
             camera_only = turn.camera_only;
             let menu_hand = turn.menu_hand;
-            t.menu.worlds.menus_up(turn.menus_up);
+            t.worlds.menus_up(turn.menus_up);
             // Whose stick is taken from VRChat from the next read on: a hand pointing at the capture or its panel's carousel, and both while a hand holds the
             // capture (one zooms, the other moves in it). The rules are the trigger's: `actions::StickTake`.
             // Skip the 14-call `actions.pads(&steamvr)` IPC read when nothing wants a stick and none is currently taken.
             {
-                let held = t.menu.worlds.view.small_now().is_some_and(|s| s.held());
+                let held = t.worlds.view.small_now().is_some_and(|s| s.held());
                 let wants: [bool; 2] = std::array::from_fn(|h| turn.stick_spots[h].is_some() || held || screen_hands[h] || turn.wheel_thumb == Some(h));
                 let before = stick_take.taken();
                 if wants != [false, false] || before != [false, false] {
@@ -2398,7 +2432,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     }
                 }
             }
-            if t.menu.worlds.small_showing() {
+            if t.worlds.small_showing() {
                 // Its touchpads too: a whole read, unless this turn's was one.
                 let read = match pads_now.filter(|_| pads_full) {
                     Some(read) => read,
@@ -2420,13 +2454,13 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 if input_log.due(Duration::from_secs(1)) {
                     vr_log::line(&format!("small input: read {} sticks {:?} moves {:?} grips {grabs:?} menu hand {menu_hand:?} pointing {pointing:?} pointed stick {:?} taken {:?}", read.is_some(), sticks, moves, pointed.map(|p| p.1), actions.sticks_taken())); // i18n: not shown (a log's line)
                 }
-                t.menu.worlds.small_input(lasers, grabs, sticks, moves, pointed);
+                t.worlds.small_input(lasers, grabs, sticks, moves, pointed);
                 // Read through what took them at this read, whoever did: the pane's hand reads its own trigger there.
                 let triggers = actions.orbit_triggers(&steamvr, actions.blocked_active());
-                let on_pane = t.menu.worlds.small_pane_hands(lasers);
+                let on_pane = t.worlds.small_pane_hands(lasers);
                 pane_block.step(std::array::from_fn(|h| orbit::block::HandNow { on_panel: on_pane[h], trigger: triggers[h] }), true);
                 pane_seen = true;
-                t.menu.worlds.small_tools(lasers, triggers);
+                t.worlds.small_tools(lasers, triggers);
             }
         }
         let modes = (t.translate.running(), t.orbit.as_ref().is_some_and(|o| o.qr_scanning()));
@@ -2452,7 +2486,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             crate::problem_report::board().taken(if screen_shows { None } else { eye_picture(&steamvr) });
         }
         if let Some(kind) = mismatch_pressed {
-            mismatch_report(kind, &steamvr, &snap, t.orbit.as_ref(), menus_up, dashboard, vrchat_scene, t.menu.host.menu.open, screen_shows);
+            mismatch_report(kind, &steamvr, &snap, t.orbit.as_ref(), menus_up, dashboard, vrchat_scene, t.orbit.as_ref().is_some_and(|o| o.stands_open()), screen_shows);
             // Then the button helps, as what it says asks (batch 1130 L): the report above has what showed before.
             if let Some(orbit) = t.orbit.as_mut() {
                 vr_log::line(&format!("mismatch: {}", orbit.feedback(kind, &snap))); // i18n: not shown (a log's line)
@@ -2462,26 +2496,30 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         part = Instant::now();
         // The calibration check's guide, fiducials and looks, after the camera's tools were placed this turn (nothing while it is off).
         calcheck.show(&overlay, &steamvr, &mut presenter, now);
-        // The wrist's N4N0 button (and N4N0's menu button, the service's request) open the standalone menu while the panels around VRChat's can
-        // show (batch 1202 round 3: N4N0's play-space menu is no longer opened); otherwise that menu, as before.
+        // The wrist's N4N0 button, N4N0's menu button and the service's requests open the menu before the person, wherever they are.
         orbit::block::step("N4N0's menu"); // i18n: not shown (a log's word)
-        t.menu.standalone = t.orbit.is_some() && (own_menus || snap.settings.orbit.any() && snap.vrchat.running);
-        if t.menu.update(&overlay, &steamvr, &mut presenter, &snap, &backend, button, watch) {
-            sounds.click();
+        let asked = menu::Asked { button, watch, in_vrchat, open: t.orbit.as_ref().is_some_and(|o| o.stands_open()) };
+        match (t.asks.turn(&snap, asked, Instant::now()), t.orbit.as_mut()) {
+            (Some(menu::To::Avatar), _) => backend.n4n0(N4n0Command::ToggleScreen),
+            (Some(menu::To::Ours(ask)), Some(orbit)) => orbit.ask_standalone(ask),
+            _ => {}
         }
-        if let (Some(ask), Some(orbit)) = (t.menu.standalone_asked.take(), t.orbit.as_mut()) {
-            orbit.ask_standalone(ask);
+        // The 3D view goes on whatever menu shows; what the pane beside a small one asked opens the menu on it.
+        t.worlds.update(&overlay, &steamvr, &mut presenter, &snap, &backend);
+        if let (Some(ask), Some(orbit)) = (t.worlds.take_pane_ask(), t.orbit.as_mut()) {
+            orbit.ask_page(ask);
+            sounds.click();
         }
         meter.add(crate::perf::Part::Menu, part);
         part = Instant::now();
-        t.menu.worlds.view.publish(&overlay);
-        picture_timings.turn(snap.settings.splat_timings, &steamvr, &mut t.menu.worlds.view, Instant::now());
+        t.worlds.view.publish(&overlay);
+        picture_timings.turn(snap.settings.splat_timings, &steamvr, &mut t.worlds.view, Instant::now());
         meter.add(crate::perf::Part::View3d, part);
         // Live translation: the turn only records the head and shows what the reading thread found.
         // Nor while VRChat has no scene to show (a loading screen's texts were read and translated in the sandbox).
-        let covered = dashboard || menus_up || t.menu.host.menu.open || t.menu.worlds.small_showing() || !vrchat_scene;
+        let covered = dashboard || menus_up || t.worlds.small_showing() || !vrchat_scene;
         // What the camera shows is read with only VRChat's camera and our tools round it up.
-        let covered_but_camera = dashboard || (menus_up && !camera_only) || t.menu.host.menu.open || t.menu.worlds.small_showing() || !vrchat_scene;
+        let covered_but_camera = dashboard || (menus_up && !camera_only) || t.worlds.small_showing() || !vrchat_scene;
         translating_uncovered = t.translate.running() && !covered;
         vrchat_menu_up = menus_up && !camera_only;
         let began = Instant::now();
@@ -2506,24 +2544,26 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         stall.note(began_codes.elapsed(), || t.codes.doing());
         meter.add(crate::perf::Part::Translate, began);
         orbit::block::step("the avatar worn"); // i18n: not shown (a log's word)
-        let over_it = dashboard || menus_up || t.menu.host.menu.open;
-        t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it }, &overlay, &mut presenter, Instant::now());
+        let over_it = dashboard || menus_up;
+        t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it, lined: t.lines.lined_up() }, &overlay, &mut presenter, Instant::now());
+        #[cfg(windows)]
+        CARD_BUSY.store(t.worn.active() || t.worlds.view.active(), std::sync::atomic::Ordering::Relaxed);
         let known = (t.worn.active() || t.lining_up.up()).then(|| t.worn.calibration());
-        t.lining_up.update(&overlay, &steamvr, &mut presenter, known.as_ref(), frame_ms as f32 / 1000.0);
+        t.lining_up.update(&overlay, &steamvr, &mut presenter, known.as_ref(), t.worn.mirror_at(), frame_ms as f32 / 1000.0);
         orbit::block::step("the trackers being lined up"); // i18n: not shown (a log's word)
         t.space_live.update(&overlay, &steamvr, &mut presenter, t.lines.live(), worn != Some(false), frame_ms as f32 / 1000.0);
         orbit::block::step("the new year's thanks"); // i18n: not shown (a log's word)
         let thanks_now = new_year_thanks::Now {
             worn: worn != Some(false),
             in_world: vrchat_scene,
-            menu: dashboard || (menus_up && !camera_only) || t.menu.host.menu.open || t.menu.worlds.small_showing() || t.menu.closing.playing(),
+            menu: dashboard || (menus_up && !camera_only) || t.worlds.small_showing(),
             camera: camera_only,
             calls: snap.quit_all.state.under_way() || snap.n4n0.calls.call.as_ref().is_some_and(|c| matches!(c.phase, crate::state::CallPhase::Calling | crate::state::CallPhase::Ringing)),
             button: button || (input_read && actions.orbit_menu_buttons(&steamvr).iter().any(|(held, _)| *held)),
         };
         t.thanks.update(&new_year_thanks::Cx { steamvr: &steamvr, snap: &snap, key: KEY, hz: refresh_hz, now: thanks_now }, Instant::now());
         part = Instant::now();
-        actions.finish_frame(&steamvr, (vrchat_scene || own_menus) && !dashboard, t.orbit.as_ref().is_some_and(|o| o.ours_up() || o.takes_triggers()));
+        actions.finish_frame(&steamvr, (vrchat_scene || !in_vrchat || t.orbit.as_ref().is_some_and(|o| o.stands_open())) && !dashboard, t.orbit.as_ref().is_some_and(|o| o.ours_up() || o.takes_triggers()));
         meter.add(crate::perf::Part::SteamVr, part);
         orbit::block::step("the dashboard tab and the frame's end"); // i18n: not shown (a log's word)
         part = Instant::now();
@@ -2614,7 +2654,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         meter.add(crate::perf::Part::Tab, part);
         part = Instant::now();
-        t.menu.worlds.view.publish(&overlay);
+        t.worlds.view.publish(&overlay);
         meter.add(crate::perf::Part::View3d, part);
         let mut busy = turn.elapsed();
         if t.walk.moving() || dragging || walking || t.space_live.up() {
@@ -2626,8 +2666,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 std::thread::sleep(TURN.saturating_sub(turn.elapsed()));
             }
             std::thread::sleep(SHORTEST_TURN.saturating_sub(turn.elapsed()));
+            // As in the other branch: without it no picture shown before was let go of while the person dragged, walked by the stick or shook their
+            // headset, and one that was late came only after that (1.9 GB, 2026-12-30).
+            presenter.settle(&overlay);
             let began = Instant::now();
-            t.menu.worlds.view.update(&overlay, &steamvr);
+            t.worlds.view.update(&overlay, &steamvr);
             meter.add(crate::perf::Part::View3d, began);
             busy += began.elapsed();
         } else {
@@ -2635,10 +2678,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             // slices: a completed texture need not wait through the rest of this turn. No tick-based channel waits.
             let ours = visible
                 || menus_up
-                || t.menu.host.menu.open
-                || t.menu.worlds.view.active()
-                || t.menu.worlds.view.preparing()
-                || t.menu.worlds.small_showing()
+                || t.worlds.view.active()
+                || t.worlds.view.preparing()
+                || t.worlds.small_showing()
                 || t.floating.as_ref().is_some_and(|f| !f.quiet())
                 || t.translate.running() && vrchat_scene
                 || t.worn.active() && worn == Some(true)
@@ -2646,7 +2688,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 || snap.capture.state != crate::state::CaptureState::Idle
                 || t.orbit.as_ref().is_some_and(|o| o.space_card_up())
                 || actions.timing_taps(Instant::now());
-            let orbit_animating = t.menu.closing.playing() || t.floating.as_ref().is_some_and(|f| f.screen_leaves()) || t.orbit.as_ref().is_some_and(|o| o.animating());
+            let orbit_animating = t.floating.as_ref().is_some_and(|f| f.screen_leaves()) || t.orbit.as_ref().is_some_and(|o| o.animating());
             if let Some(hz) = refresh_hz {
                 vr_pacer.set_refresh_hz(hz);
             }
@@ -2691,15 +2733,15 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             while !quiet && Instant::now() < end {
                 let now = Instant::now();
                 let left = end.saturating_duration_since(now);
-                let slice = worlds::pacing::service_slice(left, t.menu.worlds.view.wake_after(now));
+                let slice = worlds::pacing::service_slice(left, t.worlds.view.wake_after(now));
                 #[cfg(windows)]
                 vr_timer.sleep(slice, pace.high_res);
                 #[cfg(not(windows))]
                 std::thread::sleep(slice);
                 to_come = to_come && presenter.settle(&overlay);
-                if t.menu.worlds.view.active() {
+                if t.worlds.view.active() {
                     let began = Instant::now();
-                    t.menu.worlds.view.update(&overlay, &steamvr);
+                    t.worlds.view.update(&overlay, &steamvr);
                     meter.add(crate::perf::Part::View3d, began);
                     busy += began.elapsed();
                 }
@@ -2787,7 +2829,7 @@ fn texture_bytes(ctx: &egui::Context) -> u64 {
 /// What this process's caches hold, in bytes: the pictures of the menus and the captures in 3D, each by its own name in the memory log
 /// ([`crate::perf::MEMORY_LOG`]), so that a process of gigabytes says what they are (DOV-1).
 fn held_bytes(t: &Teardown) -> Vec<(&'static str, u64)> {
-    let mut out = t.menu.worlds.held_bytes();
+    let mut out = t.worlds.held_bytes();
     if let Some(orbit) = t.orbit.as_ref() {
         out.extend(orbit.held_bytes());
     }
@@ -2823,6 +2865,19 @@ fn thumbnail() -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// The avatar's thread can hang in the graphics driver, and the process is ended while it is waited for: whatever else SteamVR has of this
+    /// process goes first, or the overlay that starts next has no watch and no panels (2026-12-30).
+    #[test]
+    fn the_avatar_s_thread_is_told_first_and_waited_for_last() {
+        let source = include_str!("mod.rs");
+        let teardown = source.split("impl Drop for Teardown<'_>").nth(1).unwrap().split("fn session(").next().unwrap();
+        let at = |what: &str| teardown.find(what).unwrap_or_else(|| panic!("{what} is not in the teardown"));
+        let last = at("self.worn.destroy(self.overlay)");
+        assert!(at("self.worn.leaves()") < at("self.worlds.destroy(self.overlay)"));
+        assert_eq!(teardown.matches(".destroy(").count(), 1 + teardown[..last].matches(".destroy(").count(), "something is let go of only after the avatar");
+        assert!(at("f.destroy(self.overlay)") < last && at("o.destroy(self.overlay)") < last && at("self.overlay.destroy(self.main)") < last);
+    }
+
     /// A canvas whose frames went to the GPU sheet still paints its pictures and letters on the software painter it falls back to: egui gives
     /// each texture once, and the frame the GPU took had it.
     #[cfg(windows)]

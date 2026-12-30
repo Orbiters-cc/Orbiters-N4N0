@@ -71,7 +71,10 @@ pub enum Posted {
 /// Posts `body` to `route` of `api` (`n4n0/menu-reports`, or another beta report's route): the one way the beta's reports are sent,
 /// shared by every kind of report (the menu mismatch reports, stream lag's performance reports). Blocking.
 pub fn post(api: &orbiters_core::account::Api, route: &str, body: &serde_json::Value) -> Posted {
-    let answer = api.agent().post(&api.url(route)).config().timeout_global(Some(Duration::from_secs(30))).http_status_as_error(false).build().send_json(body);
+    let answer = api.agent().post(&api.url(route)).config().timeout_global(Some(Duration::from_secs(30))).http_status_as_error(false).build()
+        // As it was measured ([`body`]): `send_json` writes a line and an indent for every value, and a report near the limit is refused.
+        .header("content-type", "application/json")
+        .send(&serde_json::to_vec(body).unwrap_or_default()[..]);
     match answer {
         Ok(r) if r.status().is_success() => Posted::Taken,
         Ok(r) => Posted::Refused(r.status().as_u16()),

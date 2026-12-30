@@ -52,14 +52,16 @@ cargo xtask release --nightly --notes notes.md   # --reuse-dist, --unsigned as f
 `publish`). A desktop on main may call anything the server's main has. `--server-behind` publishes anyway, for when every
 route the build needs that production lacks reads a 404 as "not available yet".
 
-Once the new nightly is out and served back, `release --nightly` takes the older nightlies' folders out of production's
-feed (each about 111 MB; 110 of them filled the server's disk on 2026-12-14). The newest 10 nightlies, in version order,
-stay. So do the version `nightly.json` offers installs (the one *Nightly offered to users* holds them on), the newest,
-stable's, and every version `channels.json` names (withdrawn, and both sides of each `--back-to`). Stable versions'
-folders, `models`, `macos`, `studio` and the release files are never touched. Only folder names that are exactly a
-nightly version are taken, over the same ssh as `publish`, and the release output lists each one. When something cannot
-be read, or the removal fails, the release says so and still succeeds; the next release tries again. GitHub keeps every
-installer. The development feed already keeps its own last 8 versions (`publish --dev`).
+Once a version is out, served back and on GitHub, `release` and `publish` take the older ones off production's server
+(the owner, 2026-12-30). For each platform and each channel, the version out and the one before it stay. So do the
+nightly *Nightly offered to users* holds installs on, every version `channels.json` names, and a version newer than the
+feed's (being published). An older one goes only when each of its files is on its GitHub release with the same size and
+SHA-256; its address then redirects there. The server's own `scripts/deploy/keep-desktop-releases.py` does it, over the
+same ssh as `publish`; without `--apply` it only says what would go. `OrbitersSetup.exe`, `models`, `studio` and the feeds'
+release files are never touched. When something cannot be read, nothing goes, the release still succeeds, and the next one
+tries again. An older version's signed `<channel>.json` goes with it: `channels --back-to` can name the version before
+the one out, and for an older one its files must be put back on the server first.
+The development feed already keeps its own last 8 versions (`publish --dev`).
 
 **Which nightly installs are offered.** The website's Admin → N4N0, *Nightly offered to users*, decides: with *Offer every
 new nightly automatically* on (the default), each nightly `release` publishes is offered at once; off, installs stay on
@@ -309,8 +311,8 @@ mount: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --
 |---|---|---|
 | `/downloads/desktop/stable.json`, `nightly.json` | The signed releases that installed apps read, one per channel (`nightly.json` from the backend: the newest, or the version Admin → N4N0 holds installs on; `?newest=1` the newest) | `no-cache` |
 | `/downloads/desktop/channels.json` | The signed channel policy (default channel, withdrawn versions), for every platform | `no-cache` |
-| `/downloads/desktop/<version>/<channel>.json` | Each version's release file, kept for `channels --back-to` | |
-| `/downloads/desktop/<version>/OrbitersSetup-<version>.exe` | Each version's setup | a year, immutable |
+| `/downloads/desktop/<version>/<channel>.json` | The release file of each version kept here, for `channels --back-to` | |
+| `/downloads/desktop/<version>/OrbitersSetup-<version>.exe` | Each version's setup: here for the version out and the one before it, a redirect to its GitHub release for an older one | a year, immutable (a redirect: never kept) |
 | `/downloads/desktop/OrbitersSetup.exe` | The latest stable setup | 5 minutes |
 | `/download/desktop` | The link to give people: redirects to the latest setup | |
 

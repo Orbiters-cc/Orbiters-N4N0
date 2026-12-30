@@ -6,7 +6,7 @@ use super::worlds::interop::{OverlaySide, RenderSide};
 use super::worlds::{pacing::prediction, render};
 use super::worn::drawn::{Board, Headset};
 use super::worn::seen;
-use super::worn::view::{Pane, Thrift};
+use super::worn::view::{Pane, Thrift, Took};
 use anyhow::Context as _;
 use eframe::wgpu;
 use orbiters_character::glam::Vec3;
@@ -117,6 +117,7 @@ impl Stage3d {
         });
         let per_metre = headset.fine.min(finest) * self.thrift.fine() / SHEET_AHEAD;
         let Some((start, need)) = pane.takes(at, parts, per_metre, STEP) else { return Ok(false) };
+        self.board.made_for(self.thrift.fine());
         let size = self.board.sized(need, began);
         let Some(slot) = self.board.free(&self.device, &self.render, frame, began)? else { return Ok(false) };
         let (sides, middle, wide) = pane.sides(at, start, size, per_metre);
@@ -172,7 +173,7 @@ impl Stage3d {
         }
         self.ready += (took - self.ready) * 0.1;
         let dropped = timing.is_some_and(|t| t.num_dropped_frames > 0);
-        self.thrift.took(took, 1.0 / f64::from(headset.hz.max(1.0)), dropped, began);
+        self.thrift.took(Took { card: took, own: took, whole: took, frame: 1.0 / f64::from(headset.hz.max(1.0)), size, dropped }, began);
         Ok(true)
     }
 

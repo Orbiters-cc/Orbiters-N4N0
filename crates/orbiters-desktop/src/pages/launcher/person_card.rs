@@ -4,12 +4,13 @@
 //! step ([`LEVELS`]), and what it leaves out is in its "…" menu.
 
 use super::modal::{day_of, language_name, platform};
-use super::{cover_uv, presence_dot, rank_color, rank_name, status_name, Cx, State};
+use super::{cover_uv, flying, rank_color, rank_name, status_name, Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Pos2, Rect, Sense, Ui, Vec2};
 use orbiters_core::launcher::{Decoration, Friend, Profile};
 use orbiters_i18n::tr;
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
+use orbiters_ui::shared::{self, Fit, Picture, Wash};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{paint, widgets};
 
@@ -261,6 +262,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     let ctx = ui.ctx().clone();
     let friend = &profile.friend;
     let p = ui.painter().clone();
+    // What it shares with the row it came out of is drawn once, on its way between the two.
+    let flight = shared::flight(&p);
     let (texture, natural) = picture(state, profile, who, r.width());
     let writes = state.writes_notes() && known(friend);
     let plan = fitting(ui, profile, who, r.width(), natural, r.height(), writes);
@@ -269,19 +272,24 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     widgets::frame(&p, r, RADIUS, theme::surface_soft());
 
     let band = Rect::from_min_size(r.min, vec2(r.width(), band_h));
-    let corners = [RADIUS, RADIUS, 0.0, 0.0].map(theme::squircle);
+    let corners = [RADIUS, RADIUS, 0.0, 0.0];
     let wash = friend.look.banner_colour.map_or_else(|| widgets::name_color(&friend.name), |[r, g, b]| Color32::from_rgb(r, g, b));
     match &texture {
         Some(t) => {
-            let settle = anim::spring_from(&ctx, Id::unique(("person-card-settle", opened.to_bits())), [0.0], [1.0], Spring::SOFT)[0];
-            let uv = cover_uv(t.size_vec2(), band.size());
-            let uv = Rect::from_center_size(uv.center(), uv.size() / (1.0 + 0.05 * (1.0 - settle)));
-            paint::squircle_texture(&p, band, corners, t.id(), uv, Color32::WHITE);
+            // (It settles into its place when it does not come from the row.)
+            let begins = if flight.carries(flying::BAND) { 1.0 } else { 0.0 };
+            let settle = anim::spring_from(&ctx, Id::unique(("person-card-settle", opened.to_bits())), [begins], [1.0], Spring::SOFT)[0];
+            if settle < 1.0 && !flight.carries(flying::BAND) {
+                let uv = cover_uv(t.size_vec2(), band.size());
+                let uv = Rect::from_center_size(uv.center(), uv.size() / (1.0 + 0.05 * (1.0 - settle)));
+                paint::squircle_texture(&p, band, corners.map(theme::squircle), t.id(), uv, Color32::WHITE);
+            } else {
+                flight.picture(flying::BAND, &p, band, Picture::new(t.id(), t.size_vec2(), Fit::Cover, corners));
+            }
         }
-        None => paint::fill_convex(&p, &paint::squircle_points_corners(band, corners), |at| {
-            let k = ((at.x - band.left()) / band.width() * 0.7 + (at.y - band.top()) / band.height() * 0.3).clamp(0.0, 1.0);
-            theme::mix(theme::alpha(wash, 0.6), theme::alpha(theme::mix(wash, theme::VIOLET, 0.5), 0.28), k)
-        }),
+        None => flight.wash(flying::BAND, &p, band, Wash::new(corners, move |q| {
+            theme::mix(theme::alpha(wash, 0.6), theme::alpha(theme::mix(wash, theme::VIOLET, 0.5), 0.28), (q.x * 0.7 + q.y * 0.3).clamp(0.0, 1.0))
+        })),
     }
 
     // (What they wear is read whole only here; until then, the still pictures the lists have.)
@@ -311,12 +319,20 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     let face = (who != Who::Met).then(|| state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id))).flatten();
     let ring = icon.expand(ICON * FRAME);
     let frame = worn(state, &profile.worn.icon_frame, ring.size()).or_else(|| state.picture(&friend.look.icon_frame));
+    let under = flight.with(flying::FACE, icon, icon.expand(4.0));
     orbiters_ui::retro::face(frame.is_some(), || {
-        state.modal.as_ref().map_or_else(orbiters_ui::glass::Pane::default, |m| m.pane.clone()).disc(&p, icon.center(), ICON * 0.5 + 4.0);
-        widgets::avatar(&p, icon, face.as_ref(), &friend.name);
+        state.modal.as_ref().map_or_else(orbiters_ui::glass::Pane::default, |m| m.pane.clone()).disc(&p, under.center(), under.width() * 0.5);
     });
-    if let Some(frame) = frame {
-        p.image(frame.id(), ring, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    flight.part(flying::FACE, &p, |p| {
+        orbiters_ui::retro::face(frame.is_some(), || widgets::avatar(p, icon, face.as_ref(), &friend.name));
+        icon
+    });
+    if let Some(frame) = &frame {
+        if flight.carries(flying::FRAME) {
+            flight.part(flying::FRAME, &p, |p| flying::framed(p, frame, ring));
+        } else {
+            flying::framed(&p, frame, flight.with(flying::FACE, icon, ring));
+        }
     }
 
     // The menu: everything there is to do with them.
@@ -335,19 +351,21 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     let plate = Rect::from_min_size(pos2(r.left() + 8.0, y), vec2(r.width() - 16.0, NAME_H));
     if let Some(d) = &profile.worn.nameplate {
         let art = worn(state, &profile.worn.nameplate, plate.size());
-        nameplate(&p, plate, d.colours, art.as_ref());
+        flight.part(flying::PLATE, &p, |p| {
+            nameplate(p, plate, d.colours, art.as_ref());
+            plate
+        });
     } else if let Some(t) = state.picture(&friend.look.nameplate) {
         widgets::frame(&p, plate, 12.0, theme::surface_strong());
-        super::nameplate_picture(&p, plate, 12.0, &t, 1.0);
+        flight.picture(flying::PLATE, &p, plate, flying::nameplate(&t, 12.0, 1.0));
     }
     let mut name_x = x;
     if !who.stranger() {
-        p.circle_filled(pos2(x + 5.0, plate.center().y), 8.0, theme::alpha(theme::surface_strong(), 0.8));
-        presence_dot(&p, pos2(x + 5.0, plate.center().y), 5.5, friend);
+        flight.part(flying::DOT, &p, |p| flying::dot(p, pos2(x + 5.0, plate.center().y), 5.5, 8.0, theme::alpha(theme::surface_strong(), 0.8), friend));
         name_x += 20.0;
     }
     let name = Txt::new(&friend.name, 20.0).weight(weight::SEMIBOLD).tracking(-0.02).color(rank_color(friend.look.rank));
-    let said = widgets::text_truncated(&p, pos2(name_x, plate.center().y), Align2::LEFT_CENTER, &name, plate.right() - 10.0 - name_x);
+    let said = flight.text(flying::NAME, &p, pos2(name_x, plate.center().y), Align2::LEFT_CENTER, &name, plate.right() - 10.0 - name_x);
     if widgets::text_size(ui, &name).x > said.width() + 1.0 {
         ui.interact(said, Id::unique(("person-card-name", &friend.id)), Sense::hover()).on_hover_text(&friend.name);
     }
@@ -571,7 +589,7 @@ mod tests {
     fn a_nameplate_shows_all_of_its_height_at_the_rows_end() {
         let row = Rect::from_min_size(pos2(20.0, 50.0), vec2(280.0, 56.0));
         for picture in [vec2(1024.0, 256.0), vec2(512.0, 256.0), vec2(4096.0, 256.0)] {
-            let (at, uv) = super::super::nameplate_at(picture, row);
+            let (at, uv) = Picture::new(Default::default(), picture, Fit::End, [12.0; 4]).laid(row);
             assert_eq!((at.right(), at.y_range(), uv.y_range(), uv.right()), (row.right(), row.y_range(), egui::Rangef::new(0.0, 1.0), 1.0), "{picture:?}");
             assert!(at.left() >= row.left() - 0.01, "{picture:?}: {at:?}");
             let (x, y) = (at.width() / (uv.width() * picture.x), at.height() / picture.y);

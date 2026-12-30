@@ -15,7 +15,7 @@ list as `MenuHolder::Dashboard`, so the window's Home and the tab never stop eac
 The old tab's own pages (the recorder and its streams, N4N0's Talk and "Hear yourself", the walk boost page, the T-pose
 calibration with its mirror and hand targets in the play space, the Float button and the floating panel it opened) are
 gone, with their strings and screenshot scenes. What other overlays use (the menus around VRChat's, the wheel, the camera,
-the side tiles, N4N0's menu in the play space, the watch, the strip, the band) is unchanged.
+the side tiles, the watch, the strip, the band) is unchanged.
 
 ## Only the tab's
 

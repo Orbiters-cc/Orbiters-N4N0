@@ -366,6 +366,35 @@ impl Panels {
         host.dirty = true;
     }
 
+    /// The page of the world `id`, on the Worlds sheet; `join`: on its Join page, its instances read.
+    pub(super) fn open_world_sheet(&mut self, id: &str, name: &str, join: bool, snap: &Snapshot) {
+        self.open_sheet(Sheet::Worlds, mark("Worlds in 3D"), snap);
+        let first = !self.worlds_opened;
+        self.worlds_opened = true;
+        let layout = self.stage.host.menu.layout;
+        if let Some(worlds) = self.stage.worlds.as_mut() {
+            worlds.set_moves(!snap.settings.reduce_motion);
+            if first {
+                worlds.open_panel(layout);
+            } else {
+                worlds.come_back(layout);
+            }
+            worlds.open_world(id, name);
+            if join {
+                worlds.open_join(id);
+            }
+        }
+    }
+
+    /// What the pane beside a small 3D view asked for, or the card of a picture just taken: the menu that just opened is on it.
+    pub(super) fn open_pane_ask(&mut self, ask: crate::overlay::worlds::PaneAsk, snap: &Snapshot) {
+        use crate::overlay::worlds::PaneAsk;
+        match ask {
+            PaneAsk::World { id, name, join } => self.open_world_sheet(&id, &name, join, snap),
+            PaneAsk::Share(dir) => self.share_capture(&dir, snap),
+        }
+    }
+
     /// The 3D of the capture in folder `dir`, asked for from VR (batch 1235): now, once the person leaves VR, or not.
     pub(super) fn make_3d(&mut self, dir: std::path::PathBuf, make: panels::Make, snap: &Snapshot) {
         use crate::state::MakeWhen;
@@ -399,6 +428,19 @@ impl Panels {
         host.effects(effects, snap, &self.backend);
         host.dirty = true;
         asked
+    }
+
+    /// VR settings' page where one chooses which of VRChat's menus N4N0 is round is up.
+    pub(super) fn chooses_menus(&self) -> bool {
+        self.facts.sheet == Some(Sheet::Tracking) && self.space_page == panels::SpacePage::Shows
+    }
+
+    /// That page, as it is if it is up already.
+    pub(super) fn open_menus_choice(&mut self, snap: &Snapshot) {
+        if !self.chooses_menus() {
+            self.open_page(Target::Tracking, snap);
+            self.space_page = panels::SpacePage::Shows;
+        }
     }
 
     pub(super) fn open_page(&mut self, target: Target, snap: &Snapshot) {

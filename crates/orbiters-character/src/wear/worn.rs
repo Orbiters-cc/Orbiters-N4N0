@@ -19,6 +19,9 @@ pub const ELBOWS: usize = 6;
 const BLINKS: f32 = 1.5;
 /// Its person has stood straight for this long with their trackers elsewhere, seconds.
 const ELSEWHERE: f32 = 5.0;
+/// A tracker of a calibration of before is where its part is: at most this cost ([`who::costs`]), for this long, seconds.
+const FITS: f32 = 0.6 * who::NOBODY;
+const PROVES: f32 = 0.3;
 
 /// The body a moment ago, and what it was before any tracker had a say.
 pub struct Now<'a> {
@@ -47,6 +50,8 @@ struct One {
     lost: f32,
     alive: Alive,
     costs: [f32; N],
+    /// For how long it has been where the part is that a calibration of before has it on ([`Worn::prove`]), seconds.
+    fits: f32,
     /// How long it has been judged, seconds, and how often its space had hopped then.
     judged: f32,
     hops: u32,
@@ -59,6 +64,8 @@ struct Moment {
     /// 0 to 1: how likely they stood just so.
     good: f32,
     done: bool,
+    /// One of before, taken up: nobody has said since that they wear the trackers.
+    recalled: bool,
     /// How high the person's eyes were taken to be.
     eyes: f32,
     own: Vec<(u64, Then)>,
@@ -94,6 +101,19 @@ impl Default for Held {
     }
 }
 
+/// From the play space there is now into the first: level, for both have the same ground.
+#[derive(Clone, Copy, Debug)]
+struct Level {
+    yaw: f32,
+    pose: Pose,
+    back: Pose,
+}
+impl Default for Level {
+    fn default() -> Self {
+        Self { yaw: 0.0, pose: Pose::HERE, back: Pose::HERE }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Worn {
     all: Vec<One>,
@@ -105,6 +125,13 @@ pub struct Worn {
     calibrating: bool,
     /// Calibrations of before that may be taken up.
     earlier: Vec<Kept>,
+    /// The play space as it was first, and what takes a place in the one there is now into it: all of this is worked out in the first. While the person
+    /// walks or turns by their stick, or drags the room, the ground goes under headset and trackers alike, and a second system's shift would be of
+    /// ground that is gone (5 degrees and 4 m walked: 35 cm beside them).
+    first: Option<Pose>,
+    into: Level,
+    /// The devices the driver has lined up, a bit each.
+    lined: u64,
     /// How long the trackers have sat elsewhere than they were calibrated, and how often that ended it.
     elsewhere: f32,
     pub ended: u32,
@@ -112,7 +139,7 @@ pub struct Worn {
     pub finished: u32,
     /// Why each that is on no part is not, as the person calibrates, and as they did.
     why: Vec<(u32, Why)>,
-    pub held: [Held; N],
+    held: [Held; N],
     /// Each part from the hips, for one whose tracker is lost; the hips from the head.
     from_hips: [Pose; N],
     lost: [bool; N],
@@ -136,8 +163,49 @@ impl Worn {
         Someone { eyes: n.eyes, middle: Vec2::new(n.head.at.x, n.head.at.z) - face * ahead, yaw: n.yaw, up: (n.head.at.y / tall).clamp(0.0, 1.1), arms }
     }
 
+    /// Where the play space is now, which trackers the driver has lined up, and by what those have just been put elsewhere, in the play space there
+    /// is now: what is known of where they were goes along.
+    pub fn room(&mut self, ground: Option<Pose>, lined: u64, by: Option<Pose>) {
+        if let Some(ground) = ground.filter(|g| g.at.is_finite() && g.turn.is_finite()) {
+            let first = *self.first.get_or_insert(ground);
+            let now = first.inverse().of(ground);
+            let yaw = facing(now.turn);
+            let pose = Pose::new(now.at.with_y(0.0), Quat::from_rotation_y(yaw));
+            self.into = Level { yaw, pose, back: pose.inverse() };
+        }
+        let which = self.lined | lined;
+        self.lined = lined;
+        let Some(by) = by else { return };
+        let by = self.into.pose.of(by).of(self.into.back);
+        let goes = |id: u32| id < 64 && which & 1 << id != 0;
+        for o in self.all.iter_mut().filter(|o| goes(o.id)) {
+            o.own = by.of(o.own);
+            let leaps = self.lines.iter().find(|l| l.system == o.system).map(|l| l.leaps);
+            if let Some((_, t)) = self.moment.iter_mut().flat_map(|m| &mut m.own).find(|(key, t)| *key == o.key && Some(t.leaps) == leaps) {
+                t.own = by.of(t.own);
+            }
+        }
+        for l in &mut self.lines {
+            if self.all.iter().any(|o| o.system == l.system && goes(o.id)) {
+                l.put_elsewhere();
+            }
+        }
+    }
+
+    /// The person in the first play space.
+    fn inside<'a>(&self, n: &Now<'a>) -> Now<'a> {
+        let to = |p: Vec3| self.into.pose.at + self.into.pose.turn * p;
+        Now { body: n.body, head: self.into.pose.of(n.head), eyes: n.eyes, yaw: wrap(n.yaw + self.into.yaw), elbows: n.elbows.map(to), shoulders: n.shoulders.map(to), speed: n.speed }
+    }
+
+    /// What the trackers have of the body, in the play space there is now.
+    pub fn held(&self) -> [Held; N] {
+        self.held.map(|h| Held { at: self.into.back.of(h.at), ..h })
+    }
+
     /// Goes on by a moment. Fills [`Self::held`].
     pub fn step(&mut self, seen: &[Seen], n: &Now, dt: f32) {
+        let n = &self.inside(n);
         let system = seen.iter().find(|s| s.what == What::Head).map_or(0, |s| s.system);
         for o in &mut self.all {
             o.seen = false;
@@ -157,6 +225,7 @@ impl Worn {
                     lost: 1e3,
                     alive: Alive::default(),
                     costs: [0.0; N],
+                    fits: 0.0,
                     judged: 0.0,
                     hops: 0,
                     role: None,
@@ -166,7 +235,7 @@ impl Worn {
             let o = &mut self.all[i];
             o.said = s.said;
             if let Some(p) = s.pose.filter(|p| p.at.is_finite() && p.turn.is_finite() && p.turn.length_squared() > 0.5) {
-                let p = p.flipped();
+                let p = self.into.pose.of(p.flipped());
                 (o.own, o.seen) = (Pose::new(p.at, p.turn.normalize()), true);
                 o.alive.see(p.at, n.head.at, dt);
             }
@@ -183,6 +252,7 @@ impl Worn {
         }
         let someone = self.someone(n);
         let still = n.speed < 0.08;
+        self.remember();
         self.line_up(system, &someone, n, still, dt);
         self.look += dt;
         if self.look > 0.1 {
@@ -194,6 +264,7 @@ impl Worn {
             self.look = 0.0;
         }
         self.take(n, &someone, dt);
+        self.prove(system, &someone, dt);
         self.put(n, dt);
         self.holds(&someone, n, dt);
     }
@@ -226,7 +297,12 @@ impl Worn {
             let room = pose(t.at);
             (t.key, Then { own: room, role: who::index(t.role), room, leaps: u32::MAX, view: pose(t.view), yaw: t.yaw, elbows: t.elbows })
         };
-        self.moment = Some(Moment { good: 1.0, done: true, eyes: best.eyes, own: best.trackers.iter().map(then).collect() });
+        let mut own: Vec<(u64, Then)> = best.trackers.iter().map(then).collect();
+        for (system, yaw, shift) in &best.spaces {
+            let of = |key: u64| self.all.iter().any(|o| o.key == key && o.system == *system);
+            unshift(&mut own, of, Space { yaw: *yaw, shift: *shift }, best.eyes);
+        }
+        self.moment = Some(Moment { good: 1.0, done: true, recalled: true, eyes: best.eyes, own });
         self.elsewhere = 0.0;
         self.pin();
     }
@@ -244,6 +320,18 @@ impl Worn {
         });
         let spaces = self.lines.iter().filter(|l| l.sure()).map(|l| (l.system, l.space().yaw, l.space().shift));
         Some(Kept { eyes: m.eyes, trackers: trackers.collect(), spaces: spaces.collect() }).filter(|k| !k.trackers.is_empty())
+    }
+
+    /// Where the calibrated trackers were in the room, as well as their space has become known since: once the play space is set anew that is all
+    /// there is to go by.
+    fn remember(&mut self) {
+        let Some(m) = self.moment.as_mut().filter(|m| m.done) else { return };
+        for (key, t) in &mut m.own {
+            let Some(o) = self.all.iter().find(|o| o.key == *key) else { continue };
+            if let Some(l) = self.lines.iter().find(|l| l.system == o.system && l.leaps == t.leaps && l.good()) {
+                t.room = l.now.pose().of(t.own);
+            }
+        }
     }
 
     /// Where a tracker was in the room at its moment: by its space as that is known now, or as it was.
@@ -376,6 +464,7 @@ impl Worn {
                 self.lines.push(Line::new(o.system));
             }
         }
+        let calibrated: Vec<Option<usize>> = self.all.iter().map(|o| self.calibrated(o.key)).collect();
         self.as_lined_up(system, s);
         for l in &mut self.lines {
             if l.system == system {
@@ -383,13 +472,19 @@ impl Worn {
             }
             let mut waist = None;
             let mut on = vec![];
-            for o in self.all.iter().filter(|o| o.seen && o.system == l.system && o.said != Some(Role::Other)) {
+            let mut lined = true;
+            for (o, is) in self.all.iter().zip(&calibrated).filter(|(o, is)| o.seen && o.system == l.system && (o.said != Some(Role::Other) || is.is_some())) {
+                // (What lies somewhere while the person moves says nothing of where they are.)
+                if is.is_none() && o.alive.lies(o.role.is_none_or(|r| r == FEET || r == FEET + 1), o.role.is_some()) > 0.5 {
+                    continue;
+                }
+                lined &= o.id < 64 && self.lined & 1 << o.id != 0;
                 if o.role == Some(WAIST) || (waist.is_none() && o.role == Some(CHEST)) {
                     waist = Some(on.len());
                 }
-                on.push(Own { id: o.id, pose: o.own, said: o.said.and_then(who::index), alive: o.alive, known: o.said.is_some() || o.role.is_some() });
+                on.push(Own { id: o.id, pose: o.own, said: o.said.and_then(who::index), is: *is, alive: o.alive, known: o.said.is_some() || o.role.is_some() });
             }
-            l.step(&on, s, n.head.at, waist, still, dt);
+            l.step(&on, s, n.head.at, waist, still, lined, dt);
         }
     }
 
@@ -451,8 +546,8 @@ impl Worn {
                 let foot = r == FEET || r == FEET + 1;
                 *c = c.min(30.0);
                 if let Some(said) = said {
-                    // SteamVR's word counts, unless it is nowhere near the person.
-                    *c = if r == said { (*c * 0.3).min(who::NOBODY * 0.8) + if *c >= 30.0 { 30.0 } else { 0.0 } } else { 30.0 };
+                    // SteamVR's word is a hint: it is often of another day.
+                    *c = if r == said { *c * 0.6 } else { *c + 1.5 };
                 }
                 // What lies still is on nobody; a trunk that never moved is not one yet.
                 *c += 30.0 * o.alive.lies(foot, known);
@@ -549,7 +644,7 @@ impl Worn {
         };
         // (Calibrated, those on no part are nobody's until the next time.)
         let there = |o: &&One| if done { o.lost <= BLINKS } else { o.seen };
-        Moment { good, done, eyes: n.eyes, own: self.all.iter().filter(there).map(|o| (o.key, then(o))).collect() }
+        Moment { good, done, recalled: false, eyes: n.eyes, own: self.all.iter().filter(there).map(|o| (o.key, then(o))).collect() }
     }
 
     /// Where the bone of each part was at that moment, by how people stand.
@@ -596,6 +691,29 @@ impl Worn {
         }
     }
 
+    /// A calibration of before is of trackers that were worn then: today one of them may lie on a desk, and one alone was taken for a foot 82 cm beside its
+    /// person (2026-12-30). Each is on its part once it has been where that is for a moment. One alone of a tracking system that nobody has lined up is
+    /// drawn to the person by their own place, so that says nothing before they have walked with it.
+    fn prove(&mut self, home: u64, s: &Someone, dt: f32) {
+        if !self.moment.as_ref().is_some_and(|m| m.done && m.recalled) {
+            return;
+        }
+        for i in 0..self.all.len() {
+            let o = &self.all[i];
+            let Some(role) = self.calibrated(o.key).filter(|_| o.seen && o.fits < PROVES) else { continue };
+            let lined = o.id < 64 && self.lined & 1 << o.id != 0;
+            let alone = self.all.iter().filter(|x| x.seen && x.system == o.system).count() < 2;
+            let there = self.lines.iter().find(|l| l.system == o.system).is_some_and(|l| l.good() && (o.system == home || lined || !alone || l.proven()));
+            let fits = there && who::costs(self.space(o.system).at(o.own.at), s)[role] < FITS;
+            self.all[i].fits = if fits { o.fits + dt } else { 0.0 };
+        }
+    }
+
+    /// It is taken for its part: there is no doubt that it is worn.
+    fn worn(&self, o: &One) -> bool {
+        o.fits >= PROVES || !self.moment.as_ref().is_some_and(|m| m.done && m.recalled && m.own.iter().any(|t| t.0 == o.key))
+    }
+
     /// Where the trackers put the body now.
     fn put(&mut self, n: &Now, dt: f32) {
         let mut at: [Option<(Pose, bool)>; N] = [None; N];
@@ -608,7 +726,7 @@ impl Worn {
                 let sits = there.inverse().of(self.stood(m, then, n.body, role, there));
                 // (One that was taken off and lies there: its part rests, and it is on it again once it moves with them.)
                 let off = m.done && o.alive.lies(role == FEET || role == FEET + 1, true) > 0.5;
-                if line.good() && !off {
+                if line.good() && !off && self.worn(o) {
                     at[role] = Some((space.of(o.own).of(sits), o.seen));
                 }
             }
@@ -676,15 +794,21 @@ impl Worn {
         out.clear();
         out.extend(self.all.iter().filter(|o| o.seen || o.lost < 1e3).map(|o| Tracked {
             id: o.id,
-            role: o.role.map(|r| who::ROLES[r]),
-            why: self.why.iter().find(|w| o.role.is_none() && w.0 == o.id).map(|w| w.1),
+            role: o.role.filter(|_| self.worn(o)).map(|r| who::ROLES[r]),
+            why: if o.role.is_some() { (!self.worn(o)).then_some(Why::Far) } else { self.why.iter().find(|w| w.0 == o.id).map(|w| w.1) },
             seen: o.lost <= BLINKS,
-            at: self.space(o.system).pose().of(o.own),
+            at: self.into.back.of(self.space(o.system).pose().of(o.own)),
             part: None,
         }));
     }
 
     /// How many SteamVR has that were not tracked since it is worn: nobody knows where they are.
+    /// Calibrated, and a few steps would put it right still: a waist or a chest of another tracking system, by which walking tells.
+    pub fn wants_steps(&self) -> bool {
+        let trunk = [WAIST, CHEST].into_iter().find_map(|r| self.on(r)).filter(|o| o.seen);
+        self.done() && trunk.and_then(|o| self.lines.iter().find(|l| l.system == o.system)).is_some_and(|l| l.wants_steps())
+    }
+
     pub fn away(&self) -> usize {
         self.all.iter().filter(|o| o.lost >= 1e3).count()
     }
@@ -702,6 +826,7 @@ impl Worn {
     }
     pub fn finish(&mut self, n: &Now) {
         if self.calibrating {
+            let n = &self.inside(n);
             // As they stand now, not as they did a tenth of a second ago.
             self.by_place(&self.someone(n));
             self.moment = Some(self.now(n, 1.0, true));
@@ -722,6 +847,30 @@ impl Worn {
         }
         self.calibrating = false;
         self.why.clear();
+    }
+}
+
+/// A calibration of before 2026-12-30 may have trackers that the driver had lined up drawn beside where SteamVR had them, by a space that was the
+/// avatar's own mistake. Where they fit the person plainly better without it, they were there.
+fn unshift(own: &mut [(u64, Then)], of: impl Fn(u64) -> bool, by: Space, eyes: f32) {
+    let back = by.pose().inverse();
+    let cost = |t: &Then, at: Vec3| {
+        // (Under the neck, as near as is known without a body.)
+        let ahead = Vec2::new(t.yaw.sin(), t.yaw.cos()) * 0.09 * eyes / 1.6;
+        let s = Someone { eyes, middle: Vec2::new(t.view.at.x, t.view.at.z) - ahead, yaw: t.yaw, up: (t.view.at.y / eyes).clamp(0.0, 1.1), arms: t.elbows };
+        t.role.map_or(0.0, |r| who::costs(at, &s)[r].min(30.0))
+    };
+    let (mut with, mut without, mut n) = (0.0, 0.0, 0.0);
+    for (_, t) in own.iter().filter(|t| of(t.0)) {
+        with += cost(t, t.room.at);
+        without += cost(t, back.of(t.room).at);
+        n += 1.0;
+    }
+    if n > 0.0 && without + 1.5 * n < with {
+        for (_, t) in own.iter_mut().filter(|t| of(t.0)) {
+            t.room = back.of(t.room);
+            t.own = t.room;
+        }
     }
 }
 

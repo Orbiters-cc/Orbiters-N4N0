@@ -36,7 +36,7 @@ struct Person {
     walk: HomeWalk,
     now: Instant,
     m: Moment,
-    /// Where the head looks, in the standing universe.
+    /// Where the head is and looks in its room, as the standing universe had it before anything here.
     looks: Matrix34,
 }
 
@@ -53,7 +53,7 @@ impl Person {
         // The room lies turned in the raw space, as a headset's usually does.
         let saved = Setup { standing: turned(0.8, [1.0, 0.0, -2.0]), seated: None, bounds: Vec::new() };
         let room = Room { working: saved.clone(), saved, preview: None };
-        let m = Moment { on: true, blocked: false, stick: Some([0.0, 0.0]) };
+        let m = Moment { on: true, blocked: [false; 2], stick: Some([0.0, 0.0]), turn: Some(0.0), steps: false };
         Self { room, drag: SpaceDrag::default(), walk: HomeWalk::default(), now: Instant::now(), m, looks: turned(0.0, [0.0, 1.6, 0.0]) }
     }
 
@@ -61,9 +61,26 @@ impl Person {
         (0..n).fold(false, |_, i| {
             // The loop's turns are never quite a frame long.
             self.now += FRAME + Duration::from_micros(if i % 2 == 0 { 900 } else { 0 }) - Duration::from_micros(if i % 2 == 0 { 0 } else { 900 });
-            let looks = self.looks;
-            self.walk.step(&mut self.room, &mut self.drag, &self.m, || Some(looks), Some(FRAME), self.now)
+            let head = self.raw(&self.looks);
+            self.walk.step(&mut self.room, &mut self.drag, &self.m, || Some(Sees { ahead: head, head }), Some(FRAME), self.now)
         })
+    }
+
+    /// Something that stays where it is in the room, in the raw tracking space.
+    fn raw(&self, at: &Matrix34) -> Matrix34 {
+        compose(&self.room.saved.standing, at)
+    }
+
+    /// The same in the space everyone sees now.
+    fn seen(&mut self, at: &Matrix34) -> Matrix34 {
+        compose(&inverse(&self.room.live_standing().unwrap()), &self.raw(at))
+    }
+
+    /// Which way the head looks in the space everyone sees, in degrees to the right of where it looked at first.
+    fn heading(&mut self) -> f32 {
+        let looks = self.looks;
+        let now = self.seen(&looks);
+        (-now.m[0][2].atan2(now.m[0][0])).to_degrees()
     }
 
     /// Where a headset that never moved in its room is in the space everyone sees, from where it was.
@@ -134,16 +151,16 @@ fn a_push_that_was_a_menus_walks_nobody_until_the_stick_has_been_at_rest() {
     let mut p = Person::new();
     p.turns(2);
     p.m.stick = Some([0.0, 1.0]);
-    p.m.blocked = true;
+    p.m.blocked = [true; 2];
     p.turns(30);
-    p.m.blocked = false;
+    p.m.blocked = [false; 2];
     assert!(!p.turns(60) && p.room.preview.is_none(), "still the menu's push");
     p.m.stick = Some([0.0, 0.0]);
     p.turns(2);
     p.m.stick = Some([0.0, 1.0]);
     assert!(p.turns(10));
     // A menu opened while walking stops it at once and leaves the person where they are.
-    p.m.blocked = true;
+    p.m.blocked = [true; 2];
     let there = p.went();
     assert!(!p.turns(30) && near(there, p.went(), 1e-6));
 }
@@ -196,4 +213,139 @@ fn a_picture_drawn_while_walking_stands_where_it_was_drawn_for() {
     let (was, is) = (compose(&then, &at), compose(&now, &as_it_stands(&at, &then, &now)));
     assert!(was.m.as_flattened().iter().zip(is.m.as_flattened()).all(|(a, b)| (a - b).abs() < 1e-5));
     assert_eq!(as_it_stands(&at, &then, &then), at);
+}
+
+/// The owner: turning outside VRChat, "like in VRChat". As fast as VRChat turns, about the head, which stays where it is.
+#[test]
+fn the_other_stick_turns_the_person_about_their_head_as_fast_as_vrchat() {
+    let turns = |push: f32| {
+        let mut p = Person::new();
+        // Away from the middle of the room, as one stands: a turn about that would take them along.
+        p.looks = turned(0.3, [1.4, 1.6, -0.9]);
+        let looks = p.looks;
+        p.turns(3);
+        let (was, from) = (p.seen(&looks), p.heading());
+        p.m.turn = Some(push);
+        // The first only starts the clock.
+        p.turns(1 + 36);
+        let is = p.seen(&looks);
+        assert!((0..3).all(|r| (was.m[r][3] - is.m[r][3]).abs() < 1e-3), "the head stays: {was:?} {is:?}");
+        (p.heading() - from) / (36.0 * FRAME.as_secs_f32())
+    };
+    assert_eq!(turns(0.1), 0.0);
+    assert_eq!(turns(0.45), 0.0, "VRChat turns from half a push on");
+    let near = |push: f32, by: f32| {
+        let is = turns(push);
+        assert!((is - by).abs() < 2.0, "{push}: {is} degrees a second");
+    };
+    near(0.6, 40.0);
+    near(1.0, 200.0);
+    near(-1.0, -200.0);
+}
+
+#[test]
+fn in_steps_a_push_turns_once_and_the_stick_has_to_come_back_first() {
+    let mut p = Person::new();
+    p.m.steps = true;
+    p.turns(3);
+    p.m.turn = Some(1.0);
+    p.turns(60);
+    assert!((p.heading() - 30.0).abs() < 0.05, "{}", p.heading());
+    // Eased and pushed again without having been let go: still the same push.
+    p.m.turn = Some(0.4);
+    p.turns(5);
+    p.m.turn = Some(1.0);
+    p.turns(30);
+    assert!((p.heading() - 30.0).abs() < 0.05);
+    p.m.turn = Some(0.0);
+    p.turns(3);
+    p.m.turn = Some(-0.9);
+    p.turns(30);
+    assert!(p.heading().abs() < 0.05, "{}", p.heading());
+    assert!(p.drag.walks(), "still a play space of ours, to be put back");
+}
+
+/// Walked, turned and walked again: ahead is where they look now, whoever is worn stays in one piece (head, hands and trackers are moved
+/// alike), and an instance finds the play space exactly as it was, to the bit.
+#[test]
+fn walking_and_turning_keep_the_body_together_and_leave_the_play_space_as_it_was() {
+    let mut p = Person::new();
+    p.looks = turned(0.0, [0.7, 1.6, 0.4]);
+    let looks = p.looks;
+    let body = [looks, turned(0.4, [0.4, 1.1, 0.1]), turned(-0.7, [1.0, 1.2, 0.0]), turned(0.1, [0.7, 0.95, 0.45]), turned(0.2, [0.6, 0.1, 0.5]), turned(-0.2, [0.8, 0.1, 0.3])];
+    let pieces = |p: &mut Person| {
+        let head = inverse(&p.seen(&looks));
+        body.map(|part| compose(&head, &p.seen(&part)))
+    };
+    p.turns(3);
+    let was = pieces(&mut p);
+    let place = |p: &mut Person| {
+        let m = p.seen(&looks);
+        [m.m[0][3], m.m[1][3], m.m[2][3]]
+    };
+    let mut from = place(&mut p);
+    // Ahead, to the right, back, and to the right again: the third turn is to the left.
+    for (push, x, z) in [(1.0, 0.0, -1.0), (1.0, 1.0, 0.0), (-1.0, 0.0, 1.0), (-1.0, 1.0, 0.0)] {
+        p.m.stick = Some([0.0, 1.0]);
+        p.turns(73);
+        p.m.stick = Some([0.0, 0.0]);
+        p.turns(12);
+        let to = place(&mut p);
+        assert!(near([to[0] - from[0], to[1] - from[1], to[2] - from[2]], [3.9 * x, 0.0, 3.9 * z], 0.3), "{from:?} {to:?}");
+        // A quarter in three steps.
+        p.m.steps = true;
+        for _ in 0..3 {
+            p.m.turn = Some(push);
+            p.turns(3);
+            p.m.turn = Some(0.0);
+            p.turns(3);
+        }
+        assert!(near(place(&mut p), to, 2e-3));
+        from = to;
+    }
+    // Both at once, for a minute: what is worked out step by step stays a play space.
+    p.m.steps = false;
+    (p.m.stick, p.m.turn) = (Some([0.3, 0.9]), Some(0.8));
+    p.turns(72 * 60);
+    for (a, b) in was.iter().zip(&pieces(&mut p)) {
+        assert!(a.m.as_flattened().iter().zip(b.m.as_flattened()).all(|(a, b)| (a - b).abs() < 2e-3), "{a:?} {b:?}");
+    }
+    let live = p.room.live_standing().unwrap();
+    let up = [live.m[0][1], live.m[1][1], live.m[2][1]];
+    assert!(near(up, [0.0, 1.0, 0.0], 1e-4) && (live.m[1][3] - p.room.saved.standing.m[1][3]).abs() < 1e-2, "the floor stays the floor: {live:?}");
+    p.m.on = false;
+    p.turns(1);
+    assert!(p.room.preview.is_none() && p.room.live_standing() == Some(p.room.saved.standing));
+}
+
+/// Each stick on its own: the one that a menu scrolls with turns nobody while the other walks, and its push there turns nobody after it.
+#[test]
+fn a_stick_something_else_has_turns_nobody_while_the_other_walks() {
+    let mut p = Person::new();
+    p.turns(2);
+    p.m.blocked = [false, true];
+    (p.m.stick, p.m.turn) = (Some([0.0, 1.0]), Some(1.0));
+    assert!(p.turns(40) && p.heading().abs() < 1e-2 && p.went()[2] < -1.0);
+    p.m.blocked = [false; 2];
+    p.turns(20);
+    assert!(p.heading().abs() < 1e-2, "still the menu's push");
+    p.m.turn = Some(0.0);
+    p.turns(2);
+    p.m.turn = Some(1.0);
+    p.turns(20);
+    assert!(p.heading() > 20.0);
+    // The other way round: turning goes on, walking stops.
+    p.m.blocked = [true, false];
+    p.turns(1);
+    let looks = p.looks;
+    let (was, from) = (p.seen(&looks), p.heading());
+    p.turns(10);
+    let is = p.seen(&looks);
+    assert!((0..3).all(|r| (was.m[r][3] - is.m[r][3]).abs() < 1e-3) && (p.heading() - from).abs() > 10.0);
+}
+
+#[test]
+fn steamvrs_own_home_turns_by_itself() {
+    assert!(turns_by_itself("D:\\SteamVR\\steamtours.exe") && when::leaves_room("steamtours.exe"), "walked in, and not turned twice");
+    assert!(!turns_by_itself("VRChat.exe") && !turns_by_itself("vrcompositor.exe"));
 }

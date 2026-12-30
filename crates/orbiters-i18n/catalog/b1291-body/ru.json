@@ -7,5 +7,6 @@
   "Orange ring: this tracker is too far from you.": "Оранжевое кольцо: этот трекер слишком далеко от тебя.",
   "Switched on, but not found by SteamVR yet: {count}": "Включены, но SteamVR их ещё не нашёл: {count}",
   "Trackers in place: {taken} of {all}": "Трекеры на месте: {taken} из {all}",
+  "Walk in a small circle until this line goes away.": "Пройдись по небольшому кругу, пока эта строка не исчезнет.",
   "Your trackers sit elsewhere than before. Calibrate them again when you are ready.": "Трекеры теперь сидят не там, где раньше. Откалибруй их снова, когда будет удобно."
 }

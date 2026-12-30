@@ -1,7 +1,6 @@
-//! The panel's pages and the capture's bar with stand-in captures and VRChat worlds (a search, VRChat's lists, the
+//! The panel's pages with stand-in captures and VRChat worlds (a search, VRChat's lists, the
 //! worlds visited, a world without a capture), for the offline review (`--world-view <out>
-//! --panel-only`, `--screenshot <out> --only worlds-overlay`): `panel-<page>.png`, `bar-<state>.png`, and
-//! `with-bar-<page>.png` (the panel with the bar under it, as they hang in the play space).
+//! --panel-only`, `--screenshot <out> --only worlds-overlay`): `panel-<page>.png`.
 
 use super::*;
 use crate::overlay::Canvas;
@@ -322,7 +321,7 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     paint("loading", &entries, &detail, &downloading, &feedback, 5.0)?;
     let batch = ("786k", "6.4");
     let shown = Status { current: Some(10), shown: true, stats: Some(tr!("{count} splats · {ms} ms a batch · {pixels} px", count = batch.0, ms = batch.1, pixels = 1024)), ..Default::default() };
-    let detail_shown = paint("shown", &entries, &detail, &shown, &feedback, 5.0)?;
+    paint("shown", &entries, &detail, &shown, &feedback, 5.0)?;
     let liking = Panel { hover: Some(Target::Like), ..detail.clone() };
     paint("shown-like-hover", &entries, &liking, &shown, &feedback, 5.0)?;
     // Not read yet: the listing's numbers, what the member gave unknown.
@@ -354,6 +353,10 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     paint("carousel-pointing-capture", &entries, &Panel { pointer: Some(super::VR_HERO.center()), ..vr_detail.clone() }, &middle, &feedback, 5.0)?;
     paint("carousel-pointing-band", &entries, &Panel { pointer: Some(egui::pos2(985.0, 140.0)), hover: Some(Target::FlipNext), ..vr_detail.clone() }, &middle, &feedback, 5.0)?;
     paint("carousel-near", &entries, &vr_detail, &Status { small_near: true, ..middle.clone() }, &feedback, 5.0)?;
+    // Batch 1295: around the person, with what the bar under the older menu did: See VRChat, Recenter, how sharp.
+    let around = Status { small: false, small_docked: false, ..middle.clone() };
+    paint("around", &entries, &vr_detail, &around, &feedback, 5.0)?;
+    paint("around-see-through", &entries, &Panel { hover: Some(Target::Recenter), ..vr_detail.clone() }, &Status { see_through: true, quality: Quality::High, ..around.clone() }, &feedback, 5.0)?;
     let first = Panel { selected: Some(10), ..vr_detail.clone() };
     paint("carousel-first", &entries, &first, &Status { current: Some(10), ..middle.clone() }, &feedback, 5.0)?;
     let mut flipping = Panel { moves: true, ..vr_detail.clone() };
@@ -424,7 +427,7 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     paint("pictures", &entries, &pictures_page, &shown, &feedback, 5.0)?;
     let picture_open = Panel { page: Page::Pictures, selected: Some(10), picture: Some(2), ..base.clone() };
     paint("picture", &entries, &picture_open, &shown, &feedback, 5.0)?;
-    let browse_shown = paint("browse-shown", &entries, &base, &shown, &feedback, 5.0)?;
+    paint("browse-shown", &entries, &base, &shown, &feedback, 5.0)?;
     // Every world: a search (VRChat's answer, the captures it found badged 3D and first), VRChat's lists, the worlds
     // visited, a world without a capture and its page.
     let cat = stand_in_worlds(&[
@@ -543,30 +546,6 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
         paint("go-more-coming", &rooftop_list, &Panel { go_page: 1, ..chooser.clone() }, &go(GoView { list: partial, more_loading: true, ..Default::default() }), &stand_in_feedback(true), 5.0)?;
         paint("go-pages", &rooftop_list, &Panel { go_page: 1, ..chooser.clone() }, &go(GoView { list: list(many, 0), ..Default::default() }), &stand_in_feedback(true), 5.0)?;
     }
-    // The chip under N4N0's menu (no capture).
-    let mut chip_canvas = Canvas::new(CHIP_PX[0], CHIP_PX[1]);
-    for (name, hover) in [("chip", false), ("chip-hover", true)] {
-        chip_canvas.paint(1.0, |p| draw_chip(p, &Status::default(), None, hover, false, 1.0));
-        super::super::shots::write_png(&out.join(format!("panel-{name}.png")), CHIP_PX[0], CHIP_PX[1], &straight(chip_canvas.pixels()))?;
-    }
-    // The bar, whatever the panel shows: loading, shown, See VRChat on with Sharp hovered, an error.
-    let mut bar_canvas = Canvas::new(BAR_PX[0], BAR_PX[1]);
-    let see = Status { see_through: true, quality: Quality::High, ..shown.clone() };
-    let answer = "Orbiters answered 503"; // i18n: not shown (a stand-in server answer, English like the real one)
-    let broken = Status { current: Some(10), error: Some(tr!("Could not download it: {text}", text = answer)), ..Default::default() };
-    let mut bars = HashMap::new();
-    for (name, status, hover) in [
-        ("loading", &downloading, None),
-        ("shown", &shown, None),
-        ("see-through", &see, Some(Target::Quality(Quality::Balanced))),
-        ("hover-open", &shown, Some(Target::Open)),
-        ("error", &broken, None),
-    ] {
-        bar_canvas.paint(1.0, |p| draw_bar(p, status, Some("VRChat Home"), hover, None, 1.0));
-        let rgba = straight(bar_canvas.pixels());
-        super::super::shots::write_png(&out.join(format!("bar-{name}.png")), BAR_PX[0], BAR_PX[1], &rgba)?;
-        bars.insert(name, rgba);
-    }
     // Batch 1215: what the person's own history knows of each world. VRChat Home entered and looked at, Autumn fragrance
     // looked at only, Silent Dawn entered only: the filter's "Not visited yet" on (pointed at), the results without the
     // worlds entered, and the details pane's labels (both, then Seen alone).
@@ -586,17 +565,6 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     paint("b1215-detail-seen", &known, &Panel { page: Page::Detail, selected: Some(12), ..base.clone() }, &Status { current: Some(12), ..shown.clone() }, &feedback, 5.0)?;
     // In a headset, over the capture seen through the hole.
     paint("b1215-carousel-visited-seen", &known, &Panel { selected: Some(10), ..vr_detail.clone() }, &Status { current: Some(10), ..middle.clone() }, &feedback, 5.0)?;
-    // The panel with the bar under it, as in the play space (the bar 12 mm under the menu): the capture's page open,
-    // and the results (its page closed).
-    let gap = 20u32;
-    for (name, panel_rgba) in [("detail", &detail_shown), ("browse", &browse_shown)] {
-        let (w, h) = (WIDTH as u32, HEIGHT as u32 + gap + BAR_PX[1]);
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
-        rgba[..panel_rgba.len()].copy_from_slice(panel_rgba);
-        let at = ((HEIGHT as u32 + gap) * w * 4) as usize;
-        rgba[at..at + bars["shown"].len()].copy_from_slice(&bars["shown"]);
-        super::super::shots::write_png(&out.join(format!("with-bar-{name}.png")), w, h, &rgba)?;
-    }
     Ok(())
 }
 

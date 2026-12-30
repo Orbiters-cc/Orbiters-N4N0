@@ -358,13 +358,17 @@ pub fn glass(f: &mut Frame, p: Place, full: f32, slosh: Vec3, k: f32) {
     f.props.extend(at_chest(p, vec![rim, stem]));
     f.fx.push(Fx::Sprite(Sprite { add: 0.9, ..sprite(Anchor::On(Part::UpperChest, p.point(vec3(0.020, 0.158, 0.036))), 0.030, vec4(1.0, 1.0, 1.0, 0.40 * k), Dot::Soft) }));
 }
+/// How far its front edge goes over its middle, and that has to stay under the lips.
+const UNDER: f32 = 0.049;
 /// `swing`: how far its ends are swung, in degrees to its own right and ahead.
 pub fn worn_scarf(f: &mut Frame, ctx: &Ctx, swing: (f32, f32)) {
     let r = &crate::measure::Body::REFERENCE;
     let k = (ctx.body.shoulder_half / r.shoulder_half).clamp(0.7, 1.5);
     let t = things();
     let at = ctx.at_chest(Vec3::ZERO) + vec3(0.0, ctx.body.shoulders_up + 0.070 * k, 0.0);
-    let at = vec3(0.0, at.y, 0.004);
+    // Under the chin, however low that is on it: as far under as on the body it was made for. What it goes down it goes out over the chest.
+    let low = (at.y + UNDER - mouth(ctx).y).clamp(0.0, 0.09);
+    let at = vec3(0.0, at.y - low, 0.004 + 0.5 * low);
     let mut put = |m: &Arc<Mesh>, p: Vec3, q: Quat, key: u64| f.meshes.push(MeshProp { size: Vec3::splat(k), ..MeshProp::new(m, at + p * k, q).worn(Part::Clothes).keyed(key) });
     put(&t.scarf, Vec3::ZERO, Quat::IDENTITY, 78);
     let knot = vec3(0.045, -0.046, (ctx.body.chest_front + 0.012) / k);

@@ -229,6 +229,8 @@ pub struct Rig {
     /// What they are like, one for each.
     pub(crate) tail_shapes: Vec<crate::tail::Shape>,
     ears: [Option<usize>; 2],
+    /// Where they begin, on an avatar whose ears have bones and no shapes.
+    ear_turns: [Option<usize>; 2],
     /// Bones the humanoid map moves: no PhysBone takes them.
     pub human: Vec<bool>,
     /// Neutral world rotation of every bone.
@@ -364,6 +366,7 @@ impl Rig {
             crate::tail::Shape { along, thick, hangs: crate::tail::at_rest(&at, seen), seen }
         });
         let tail_shapes = tail_shapes.collect();
+        let faces = Faces::find(c);
         let rig = Self {
             unit,
             tail_shapes,
@@ -381,14 +384,15 @@ impl Rig {
             arm_clearance: m.arm_clearance,
             legs,
             tails: bones.tails,
-            ears: bones.ears,
+            ears: bones.ears.map(|e| e.map(|e| e.1)),
+            ear_turns: if faces.has_ears() { [None; 2] } else { bones.ears.map(|e| e.map(|e| e.0)) },
             human,
             n,
             rest_world: w,
             view,
             eye_mid: m.eye_mid,
             mouth: m.mouth,
-            faces: Faces::find(c),
+            faces,
             eye_reach: [ang(look.up), ang(look.down), ang(look.left), ang(look.right)],
             look,
         };
@@ -457,6 +461,10 @@ impl Rig {
             let b = &self.arms[k].b;
             [b.shoulder, Some(b.upper), Some(b.fore), Some(b.hand)]
         })
+    }
+    /// The bones its ears are laid back, let down and pricked up with, where its face has no shapes for that.
+    pub(crate) fn ear_turns(&self) -> impl Iterator<Item = usize> + '_ {
+        self.ear_turns.iter().flatten().copied()
     }
     /// The bones at the tips of its ears.
     pub(crate) fn ear_tips(&self) -> [Option<usize>; 2] {
@@ -583,6 +591,7 @@ impl Rig {
             dh *= joint(p.neck + p.head + l);
         }
         self.turn(s, self.head, dh);
+        self.ears_to(s, &f.face);
         let lids = self.eyes(s, f, dh);
 
         // Tail, before the PhysBones take over.
@@ -1118,6 +1127,20 @@ impl Rig {
         }
         if let Some(i) = self.faces.lids[2].filter(|_| pitch < -0.5) {
             out.push((i, (-pitch / down.max(1.0)).min(1.0)));
+        }
+    }
+
+    /// The ears by their bones, about the head's own axes.
+    fn ears_to(&self, s: &mut Skeleton, f: &crate::pose::Face) {
+        let head = s.world_rot[self.head] * self.n[self.head].inverse();
+        for (k, [back, down, up]) in [[f.ear_back_l, f.ear_down_l, f.ear_up_l], [f.ear_back_r, f.ear_down_r, f.ear_up_r]].into_iter().enumerate() {
+            let Some(b) = self.ear_turns[k] else { continue };
+            s.local_rot[b] = s.rest_rot[b];
+            s.update_from(b);
+            let [back, down, up] = [back, down, up].map(|v| v.clamp(0.0, 1.0));
+            let out = if k == 0 { 1.0 } else { -1.0 };
+            let turn = Quat::from_rotation_z(deg(out * (38.0 * down - 7.0 * up))) * Quat::from_rotation_x(deg(9.0 * up - 36.0 * back - 10.0 * down));
+            s.set_world_rot(b, head * turn * head.inverse() * s.world_rot[b]);
         }
     }
 

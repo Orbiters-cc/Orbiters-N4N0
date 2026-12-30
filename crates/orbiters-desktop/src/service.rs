@@ -205,6 +205,13 @@ impl Service {
                 rest.wait(Some(svc.keeper_rests()));
             }
         })?;
+        // SteamVR is seen as it begins, and not at the next look at the processes, up to 3 s later.
+        let ctl = Arc::downgrade(&self.ctl);
+        crate::steamvr_start::on_begin("steamvr-begins", move || {
+            if let Some(ctl) = ctl.upgrade() {
+                ctl.steamvr_begins();
+            }
+        });
         // Windows' default sound devices while SteamVR runs (Settings, "When SteamVR starts").
         controller::vr_audio::schedule(&self.ctl);
         // Bottom-right desktop notification cards on every notification sound (click brings window to front on target).
@@ -421,7 +428,8 @@ impl Service {
             }
             return;
         }
-        let Some(session) = crate::steamvr_start::ready_session().filter(|s| Some(s.0) == snap.steamvr.pid) else { return };
+        // (However young: the overlay waits itself until SteamVR may be asked, and gets ready meanwhile.)
+        let Some(session) = crate::steamvr_start::current_session().filter(|s| Some(s.0) == snap.steamvr.pid) else { return };
         drop(links);
         let mut overlay = self.overlay.locked();
         let mut errors = 0;

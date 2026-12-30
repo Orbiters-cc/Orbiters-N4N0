@@ -1407,23 +1407,59 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 /// One non-launching runtime connection, admitted after bounded passive process observation.
 /// Overlay APIs use that same Background client: no probe/drop/Overlay Init window.
 pub(crate) fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
+    Ok(match ask_steamvr()? {
+        Asked::Answers(client) => Some(client),
+        Asked::NotYet | Asked::Gone => None,
+    })
+}
+
+enum Asked {
+    Answers(vr::Client),
+    /// Its server is there and takes nobody yet.
+    NotYet,
+    Gone,
+}
+
+/// The SteamVR that runs, once it takes this overlay: one that has just begun is waited for here, where the graphics card and the avatar are made
+/// ready at the same time, and not by one overlay after the other.
+fn await_steamvr() -> anyhow::Result<Option<vr::Client>> {
     if stand_in_bench::on() {
-        return vr::Client::connect_stand_in().map(Some).map_err(steamvr_refused);
+        return connect_steamvr();
+    }
+    let Some(server) = crate::steamvr_start::arrives(Duration::ZERO) else { return Ok(None) };
+    std::thread::sleep(crate::steamvr_start::admission(server));
+    let began = Instant::now();
+    loop {
+        match ask_steamvr()? {
+            Asked::Answers(client) => return Ok(Some(client)),
+            Asked::NotYet if began.elapsed() < TAKES_US_WITHIN => std::thread::sleep(Duration::from_millis(250)),
+            Asked::NotYet | Asked::Gone => return Ok(None),
+        }
+    }
+}
+
+/// After this another overlay is started for it, as for one that ended.
+const TAKES_US_WITHIN: Duration = Duration::from_secs(20);
+
+fn ask_steamvr() -> anyhow::Result<Asked> {
+    if stand_in_bench::on() {
+        return vr::Client::connect_stand_in().map(Asked::Answers).map_err(steamvr_refused);
     }
     let identity = crate::steamvr_start::ready_session();
-    let Some(identity) = identity else { return Ok(None) };
+    let Some(identity) = identity else { return Ok(Asked::Gone) };
     match vr::Client::connect_overlay_without_launch() {
         Ok(client) => {
             let quitting = std::iter::from_fn(|| client.poll_event()).any(|e| e.event_type == vr::event::QUIT);
             if quitting {
                 client.acknowledge_quit();
-                return Ok(None);
+                return Ok(Asked::Gone);
             }
-            if crate::steamvr_start::current_session() != Some(identity) { return Ok(None); }
-            return Ok(Some(client));
+            if crate::steamvr_start::current_session() != Some(identity) { return Ok(Asked::Gone); }
+            Ok(Asked::Answers(client))
         }
-        Err(e) if e.not_running() => return Ok(None),
-        Err(e) => return Err(steamvr_refused(e)),
+        Err(e) if e.shuts_down() => Ok(Asked::Gone),
+        Err(e) if e.not_running() => Ok(Asked::NotYet),
+        Err(e) => Err(steamvr_refused(e)),
     }
 }
 
@@ -1717,7 +1753,7 @@ impl Drop for Teardown<'_> {
 fn session(args: &[String]) -> anyhow::Result<Ended> {
     let endpoint = Endpoint::from_args(args).context("--overlay needs --service <port> <token>")?;
     // SteamVR first: an overlay that finds it gone leaves before the app ever counts it connected.
-    let Some(steamvr) = connect_steamvr()? else { return Ok(Ended::Retry) };
+    let Some(steamvr) = await_steamvr()? else { return Ok(Ended::Retry) };
     orbiters_core::start_trace::stage("steamvr");
     worn::before_all(&steamvr);
     // Before anything else: what an overlay that died left in SteamVR's settings comes back.

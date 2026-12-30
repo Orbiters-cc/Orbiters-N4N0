@@ -323,7 +323,12 @@ pub enum Error {
 impl Error {
     /// SteamVR is not running, or is shutting down (what a background application is told instead of starting it).
     pub fn not_running(&self) -> bool {
-        matches!(self, Error::Init(121) | Error::Init(119))
+        matches!(self, Error::Init(121)) || self.shuts_down()
+    }
+
+    /// It is on its way out: nobody waits for this one.
+    pub fn shuts_down(&self) -> bool {
+        matches!(self, Error::Init(119))
     }
 }
 

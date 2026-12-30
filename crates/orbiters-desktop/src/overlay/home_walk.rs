@@ -1,14 +1,17 @@
 //! Walking in SteamVR before VRChat has an instance (batch 1291; the owner: "make it so the vrchat walking joystick (the same used for fast
 //! walk) allows the user to walk in the SteamVR playspace until he is into a vrchat instance"): SteamVR's home, no game at all, VRChat starting
 //! or loading. The stick that walks in VRChat, the hand it is on, its dead zone and what "ahead" means are fast walk's own ([`super::walk`]).
+//! The other stick turns them (batch 1295), about where their head is, smoothly or in steps as they have it in VRChat, and the hands are those of
+//! VRChat's own binding where that can be read ([`sticks`]).
 //!
-//! It moves the play space, so it goes through the one that owns our part of it ([`super::space_drag::SpaceDrag::walk`]): a preview that is
+//! It moves the play space, so it goes through the one that owns our part of it ([`super::space_drag::SpaceDrag::go`]): a preview that is
 //! never saved, seen by every application alike, the avatar worn here included. In an instance the walking is VRChat's: the way walked is taken
 //! back as VRChat joins it, before it puts anybody into it, and as the switch goes off, a game of another's takes the scene, the headset comes
 //! off or this process ends.
 //!
-//! It stands still while something else has the stick (our menus, a capture, SteamVR's dashboard, lining the trackers up), and the stick has to
-//! come to rest once before it walks again: the push that chose on the wheel takes nobody away from it. While another application moves the play
+//! It stands still while something else has the stick (our menus, a capture, SteamVR's dashboard, lining the trackers up), and each stick has to
+//! come to rest once before it does anything again: the push that chose on the wheel takes nobody away from it. SteamVR's own home turns with
+//! the sticks by itself, and is left to. While another application moves the play
 //! space (OVR Advanced Settings' drag) it waits until that has been quiet a moment, and goes on from there.
 
 use super::floating::space::{compose, inverse};
@@ -16,10 +19,13 @@ use super::space_drag::{SpaceDrag, Walked};
 use super::walk::{self, same_place, PlaySpace};
 use super::worn::when;
 use crate::state::Snapshot;
-use orbiters_core::settings::{Follow, Hand, WalkBoostSettings};
+use orbiters_core::settings::{Follow, WalkBoostSettings};
 use orbiters_openvr::{self as vr, Matrix34, Universe};
+use orbiters_translate::motion::{TurnStick, TURN_REST, TURN_STEP};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+mod sticks;
 
 /// VRChat's running speed, the stick pushed all the way (m/s).
 const SPEED: f32 = walk::RUN_SPEED;
@@ -39,10 +45,32 @@ const OLD_FOR: Duration = Duration::from_secs(15);
 pub struct Moment {
     /// Its switch, a headset that is worn, and no instance and no other game to be in.
     pub on: bool,
-    /// Something else has the stick, or the room is to stay where it is.
-    pub blocked: bool,
+    /// Something else has the stick that walks, or the one that turns, or the room is to stay where it is.
+    pub blocked: [bool; 2],
     /// The walking stick, where it could be read.
     pub stick: Option<[f32; 2]>,
+    /// The turning one, to the right.
+    pub turn: Option<f32>,
+    /// It turns in steps.
+    pub steps: bool,
+}
+
+/// Where a step starts from, in the raw tracking space: what it does to the play space does not move these.
+#[derive(Clone, Copy, Debug)]
+pub struct Sees {
+    /// The head, or the hand the stick's "ahead" is taken from.
+    pub ahead: Matrix34,
+    pub head: Matrix34,
+}
+
+/// The program that has the scene.
+#[derive(Clone, Copy, Debug)]
+struct Scene {
+    pid: u32,
+    /// A game of another's.
+    game: bool,
+    /// SteamVR's own home, which turns the person with the same sticks.
+    turns: bool,
 }
 
 #[derive(Default)]
@@ -50,12 +78,13 @@ pub struct HomeWalk {
     /// In the standing universe, m/s.
     speed: [f32; 3],
     last: Option<Instant>,
-    /// The stick was at rest since something else had it.
-    rested: bool,
+    /// Each stick, the walking and the turning one, was at rest since something else had it.
+    rested: [bool; 2],
+    turner: TurnStick,
+    sticks: sticks::Sticks,
     /// Where another application has the play space, and since when.
     other: Option<(Matrix34, Instant)>,
-    /// Which program has the scene, and whether that is a game of another's.
-    scene: Option<(u32, bool)>,
+    scene: Option<Scene>,
     looked: Option<Instant>,
     joined: Joined,
     /// The switch and where the person is let them walk.
@@ -92,35 +121,58 @@ impl HomeWalk {
         self.here
     }
 
-    /// Once a turn of the overlay's loop, before fast walk's. Whether the room moved, which wants the next frame at once.
+    /// The hands (0 left, 1 right) whose stick walks and whose stick turns.
+    pub fn hands(&self, settings: &WalkBoostSettings) -> [usize; 2] {
+        self.sticks.hands(settings.hand)
+    }
+
+    /// Once a turn of the overlay's loop, before fast walk's: `blocked` and `sticks` are the walking and the turning hand's ([`HomeWalk::hands`]).
+    /// Whether the room moved, which wants the next frame at once.
     #[allow(clippy::too_many_arguments)]
-    pub fn update(&mut self, steamvr: &vr::Client, snap: &Snapshot, drag: &mut SpaceDrag, worn: Option<bool>, blocked: bool, stick: Option<[f32; 2]>, frame: Option<Duration>) -> bool {
+    pub fn update(&mut self, steamvr: &vr::Client, snap: &Snapshot, drag: &mut SpaceDrag, worn: Option<bool>, blocked: [bool; 2], sticks: [Option<[f32; 2]>; 2], frame: Option<Duration>) -> bool {
         let now = Instant::now();
         let here = snap.settings.vr_space.walk && worn == Some(true) && !self.joined.step(snap, now);
         if here && self.looked.is_none_or(|l| now.saturating_duration_since(l) >= LOOKS_EVERY) {
             self.looked = Some(now);
             self.scene = scene(steamvr, snap, self.scene);
         }
-        self.here = here && !self.scene.is_some_and(|s| s.1);
-        let m = Moment { on: self.here, blocked, stick };
-        let pushed = stick.is_some_and(|s| walk::push(s) > 0.0);
-        // Nothing of SteamVR's is asked while nobody walks.
-        if !drag.walks() && (!m.on || m.blocked || !pushed) {
-            self.still(&m, pushed);
+        let was = std::mem::replace(&mut self.here, here && !self.scene.is_some_and(|s| s.game));
+        if self.here {
+            if !was {
+                self.sticks.again();
+            }
+            self.sticks.read(steamvr, now);
+        }
+        let hand = self.hands(&snap.settings.walk_boost)[0];
+        let blocked = [blocked[0], blocked[1] || self.sticks.pads || self.scene.is_some_and(|s| s.turns)];
+        let m = Moment { on: self.here, blocked, stick: sticks[0], turn: sticks[1].map(|s| s[0]), steps: self.sticks.steps };
+        // Nothing of SteamVR's is asked while nobody walks or turns.
+        if !drag.walks() && (!m.on || !self.rest(&m).contains(&true)) {
+            self.still(&m);
             return false;
         }
         let Ok(mut play) = steamvr.chaperone_setup() else { return false };
-        self.step(&mut play, drag, &m, || ahead(steamvr, &snap.settings.walk_boost), frame, now)
+        self.step(&mut play, drag, &m, || sees(steamvr, &snap.settings.walk_boost, hand), frame, now)
     }
 
-    fn still(&mut self, m: &Moment, pushed: bool) {
+    /// Which of the two sticks are pushed and heard, each having been at rest since something else had it.
+    fn rest(&mut self, m: &Moment) -> [bool; 2] {
+        let pushed = [m.stick.is_some_and(|s| walk::push(s) > 0.0), m.turn.is_some_and(|x| x.is_finite() && x.abs() >= TURN_REST)];
+        std::array::from_fn(|i| {
+            self.rested[i] = m.on && !m.blocked[i] && (self.rested[i] || !pushed[i]);
+            self.rested[i] && pushed[i]
+        })
+    }
+
+    fn still(&mut self, m: &Moment) {
         self.speed = [0.0; 3];
         self.last = None;
-        self.rested = if m.on && !m.blocked { self.rested || !pushed } else { false };
+        self.turner = TurnStick::default();
+        self.rest(m);
     }
 
-    /// One turn at `now`; `ahead`: the head, or the hand that walks, in the standing universe.
-    pub fn step(&mut self, play: &mut dyn PlaySpace, drag: &mut SpaceDrag, m: &Moment, ahead: impl FnOnce() -> Option<Matrix34>, frame: Option<Duration>, now: Instant) -> bool {
+    /// One turn at `now`; `sees` is only asked where a stick is pushed.
+    pub fn step(&mut self, play: &mut dyn PlaySpace, drag: &mut SpaceDrag, m: &Moment, sees: impl FnOnce() -> Option<Sees>, frame: Option<Duration>, now: Instant) -> bool {
         drag.show_again(play, now);
         if !m.on {
             let walked = drag.walks();
@@ -128,14 +180,15 @@ impl HomeWalk {
             if walked {
                 self.said(None, "taken back"); // i18n: not shown (a log's word)
             }
-            self.still(m, false);
+            self.still(m);
             return walked;
         }
-        let stick = m.stick.filter(|_| !m.blocked).unwrap_or_default();
-        let pushed = walk::push(stick) > 0.0;
-        if m.blocked || !self.rested {
-            self.still(m, pushed);
-            return false;
+        let pushed = self.rest(m);
+        if !self.rested[0] {
+            self.speed = [0.0; 3];
+        }
+        if !pushed[1] {
+            self.turner = TurnStick::default();
         }
         if let Some((at, since)) = self.other {
             match play.live_standing() {
@@ -147,10 +200,21 @@ impl HomeWalk {
             self.last = None;
             return false;
         }
-        let wants = if pushed { ahead().map_or([0.0; 3], |at| walk::direction(stick, &at).map(|v| v * SPEED)) } else { [0.0; 3] };
+        if !pushed.contains(&true) && self.speed == [0.0; 3] {
+            if self.last.take().is_some() {
+                self.said(None, "stands"); // i18n: not shown (a log's word)
+            }
+            return false;
+        }
         let Some(last) = self.last.replace(now) else {
             // Its first turn: how long a turn is comes with the next.
-            return pushed;
+            return true;
+        };
+        let Some(live) = play.live_standing() else { return false };
+        let sees = if pushed.contains(&true) { sees() } else { None };
+        let wants = match (sees, m.stick) {
+            (Some(sees), Some(stick)) if pushed[0] => walk::direction(stick, &compose(&inverse(&live), &sees.ahead)).map(|v| v * SPEED),
+            _ => [0.0; 3],
         };
         let mut dt = now.saturating_duration_since(last).as_secs_f32();
         if let Some(f) = frame.map(|f| f.as_secs_f32()).filter(|f| *f > 0.0) {
@@ -162,17 +226,21 @@ impl HomeWalk {
         let long = short.iter().map(|x| x * x).sum::<f32>().sqrt();
         let part = if long > GATHERS * dt { GATHERS * dt / long } else { 1.0 };
         self.speed = std::array::from_fn(|i| self.speed[i] + short[i] * part);
-        if self.speed == [0.0; 3] {
-            self.last = None;
-            self.said(None, "stands"); // i18n: not shown (a log's word)
-            return false;
+        // As VRChat does, at once: a turn that is gathered and lost goes on after the thumb has stopped, which is what makes one unwell.
+        let turn = match (sees, m.turn) {
+            (Some(_), Some(push)) if pushed[1] => self.turner.step_by(push, dt, m.steps, sticks::PER_S, TURN_STEP, sticks::FULL_FROM),
+            _ => 0.0,
+        };
+        if self.speed == [0.0; 3] && turn == 0.0 {
+            // A stick that is held turns again within a frame where it does so smoothly, and not before it is let go where in steps.
+            return pushed[1] && !m.steps;
         }
-        let Some(live) = play.live_standing() else { return false };
         // Into the raw space, the play space's own turn on it.
         let by = [0, 1, 2].map(|r| (0..3).map(|c| live.m[r][c] * self.speed[c]).sum::<f32>() * dt);
-        match drag.walk(play, by, now) {
+        let head = sees.map_or([0.0; 3], |s| [0, 1, 2].map(|r| s.head.m[r][3]));
+        match drag.go(play, by, turn, head, now) {
             Walked::Went => {
-                self.said(Some(now), "walks"); // i18n: not shown (a log's word)
+                self.said(Some(now), "walks or turns"); // i18n: not shown (a log's word)
                 true
             }
             Walked::Stood => false,
@@ -201,28 +269,34 @@ impl HomeWalk {
     }
 }
 
-/// Where the stick's "ahead" is taken from, as fast walk's setting has it.
-fn ahead(steamvr: &vr::Client, settings: &WalkBoostSettings) -> Option<Matrix34> {
+/// The head, and where the stick's "ahead" is taken from, as fast walk's setting has it: that, or the `hand` that walks.
+fn sees(steamvr: &vr::Client, settings: &WalkBoostSettings, hand: usize) -> Option<Sees> {
     let device = match settings.follow {
         Follow::Head => 0,
-        Follow::Hand => {
-            let role = if settings.hand == Hand::Left { vr::ControllerRole::LeftHand } else { vr::ControllerRole::RightHand };
-            steamvr.controller_index(role).unwrap_or(0)
-        }
+        Follow::Hand => steamvr.controller_index(if hand == 0 { vr::ControllerRole::LeftHand } else { vr::ControllerRole::RightHand }).unwrap_or(0),
     };
     let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
-    steamvr.poses(Universe::Standing, &mut poses);
-    poses.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute)
+    steamvr.poses(Universe::Raw, &mut poses);
+    let at = |device: u32| poses.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+    Some(Sees { ahead: at(device)?, head: at(0)? })
 }
 
-/// Which program has the scene, and whether that is a game of another's. `known`: the last answer.
-fn scene(steamvr: &vr::Client, snap: &Snapshot, known: Option<(u32, bool)>) -> Option<(u32, bool)> {
+/// Which program has the scene. `known`: the last answer.
+fn scene(steamvr: &vr::Client, snap: &Snapshot, known: Option<Scene>) -> Option<Scene> {
     let pid = steamvr.compositor().ok()?.scene_focus_process();
     if pid == 0 || Some(pid) == snap.vrchat.pid {
         return None;
     }
     // (One whose name cannot be read is a game for all it is known.)
-    Some(known.filter(|k| k.0 == pid).unwrap_or_else(|| (pid, !super::worn::program(pid).is_some_and(|p| when::leaves_room(&p)))))
+    Some(known.filter(|k| k.pid == pid).unwrap_or_else(|| {
+        let program = super::worn::program(pid);
+        Scene { pid, game: !program.as_deref().is_some_and(when::leaves_room), turns: program.as_deref().is_some_and(turns_by_itself) }
+    }))
+}
+
+/// SteamVR's home environment: its own bindings turn the person in steps with either stick (its `cfg/bindings_*.json`, TurnLeft and TurnRight).
+fn turns_by_itself(program: &str) -> bool {
+    program.rsplit(['\\', '/']).next().unwrap_or(program).to_ascii_lowercase().trim_end_matches(".exe") == "steamtours"
 }
 
 /// Where the standing universe is now for every application, in the raw tracking space: read by whoever draws for a place in it on a thread of

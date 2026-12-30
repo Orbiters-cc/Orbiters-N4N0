@@ -214,6 +214,9 @@ pub enum Look {
     SpaceButton { icon: &'static str, label: &'static str, main: bool },
     SpaceChoice { label: &'static str, on: bool },
     SpaceSwitch(bool),
+    /// One of the two ways of calibrating ([`crate::vr_space::ways`]), and the avatar's fitting before them.
+    SpaceWay(usize),
+    SpaceFit,
     /// A smoothing slider.
     SmoothingBar(Smoothed),
     /// A stop of the FPS booster's slider.
@@ -930,9 +933,10 @@ pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static 
     }
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
     // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
-    if facts.before.is_some() {
-        small.retain(|(action, ..)| !crate::overlay::orbit::before::needs_vrchat(*action));
-        // What one comes for with the avatar worn and no game: the first of them (batch 1291).
+    if let Some(shown) = facts.before {
+        // The VR settings are in the row under the page, on every page: not here a second time (batch 1295).
+        small.retain(|(action, ..)| !crate::overlay::orbit::before::needs_vrchat(*action) && !(shown.row && *action == Action::Page(Target::Tracking)));
+        // What one comes for with the avatar worn and no game: the first of them (batch 1291). (Round the wheel, where there is no row.)
         if let Some(at) = small.iter().position(|(action, ..)| *action == Action::Page(Target::Tracking)) {
             small[..=at].rotate_right(1);
         }
@@ -1442,7 +1446,9 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             for (i, row) in small.chunks(per_row).enumerate() {
                 let y = top + i as f32 * (small_h + small_gap);
                 for (c, (action, icon, label)) in row.iter().enumerate() {
-                    out.push(Item { action: *action, rect: r(x1 + c as f32 * (w + small_gap), y, w, small_h), look: Look::Small { icon, label, tint: tool_tint(*action) } });
+                    // With our own menus their number is odd at times: the last one takes the empty places after it, its edges on the grid.
+                    let takes = if facts.before.is_some() && c + 1 == row.len() { per_row - c } else { 1 } as f32;
+                    out.push(Item { action: *action, rect: r(x1 + c as f32 * (w + small_gap), y, w * takes + small_gap * (takes - 1.0), small_h), look: Look::Small { icon, label, tint: tool_tint(*action) } });
                 }
             }
             out
@@ -1602,6 +1608,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             SpacePage::Cards => space_sheet::items(facts),
             SpacePage::Strengths => tracking_items(facts),
             SpacePage::Buttons => space_buttons::items(facts),
+            SpacePage::Ways => ways_sheet::items(facts),
         },
         Sheet::Mics => mic_items(facts),
         Sheet::Booster => booster_items(facts),

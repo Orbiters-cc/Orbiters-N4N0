@@ -503,6 +503,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1264-menus") {
         return orbit::b1264_menus::shots(&out);
     }
+    if only.as_deref() == Some("b1295-menus") {
+        return orbit::b1295_menus::shots(&out);
+    }
     if only.as_deref() == Some("b1264-update") {
         return orbit::b1264_menus::update_shots(&out);
     }

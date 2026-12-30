@@ -670,6 +670,10 @@ impl Panels {
             }
             panels::Pick::Space(pick) => match pick {
                 panels::SpacePick::Ask(ask) => {
+                    // Chosen where one chooses: how it goes is on the settings' first page.
+                    if self.space_page == panels::SpacePage::Ways {
+                        self.space_page = panels::SpacePage::Cards;
+                    }
                     self.backend.vr_space(ask);
                     return;
                 }
@@ -846,6 +850,13 @@ impl Panels {
             return;
         }
         match action {
+            // What there is to calibrate, to choose from.
+            Action::Before(super::before::Pick::Trackers) => {
+                self.open_page(Target::Tracking, snap);
+                // (While one of them is under way the first page guides it.)
+                self.space_page = if snap.steamvr.space.can_shake() { panels::SpacePage::Ways } else { panels::SpacePage::Cards };
+                out.clicked = true;
+            }
             Action::Before(pick) => {
                 self.before_picked.push(pick);
                 out.clicked = true;

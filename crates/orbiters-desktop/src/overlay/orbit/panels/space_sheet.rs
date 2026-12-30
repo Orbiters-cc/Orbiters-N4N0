@@ -31,6 +31,8 @@ pub enum SpacePage {
     Strengths,
     /// What drags and turns the space.
     Buttons,
+    /// What there is to calibrate ([`super::ways_sheet`]).
+    Ways,
 }
 
 /// What the sheet draws beside the smoothing's own facts.
@@ -104,18 +106,18 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
     let places = places(facts);
     let space = &facts.space;
     if let (Some(card), Some(view)) = (places.calibration, space.status.view()) {
-        let buttons: Vec<_> = view.main.into_iter().map(|b| (b, view.calls())).chain(view.other.map(|b| (b, false))).collect();
-        if !buttons.is_empty() {
+        for (up, buttons) in foot(&view).into_iter().enumerate() {
             let shares: Vec<f32> = if buttons.len() == 2 { vec![1.5, 1.0] } else { vec![1.0] };
-            for (rect, ((ask, icon, label), main)) in row(card, 0, &shares).into_iter().zip(buttons) {
+            for (rect, ((ask, icon, label), main)) in row(card, up, &shares).into_iter().zip(buttons) {
                 out.push(Item { action: pick(SpacePick::Ask(ask)), rect, look: Look::SpaceButton { icon, label, main } });
             }
         }
-        for (i, (ask, icon, label)) in view.second.into_iter().chain(view.tool).enumerate() {
-            out.push(Item { action: pick(SpacePick::Ask(ask)), rect: row(card, i + 1, &[1.0])[0], look: Look::SpaceButton { icon, label, main: false } });
+        let stack = stack(card, &view);
+        if let Some(rect) = stack.follow {
+            out.push(Item { action: pick(SpacePick::Follow(!space.settings.follow)), rect, look: Look::SpaceSwitch(space.settings.follow) });
         }
-        if view.follow {
-            out.push(Item { action: pick(SpacePick::Follow(!space.settings.follow)), rect: follow_rect(card, rows(&view)), look: Look::SpaceSwitch(space.settings.follow) });
+        for (which, (rect, way)) in stack.ways.into_iter().flatten().zip(vr_space::ways()).enumerate() {
+            out.push(Item { action: pick(SpacePick::Ask(way.ask)), rect, look: Look::SpaceWay(which) });
         }
     }
     if let Some((on, ..)) = &facts.tracking {
@@ -162,14 +164,34 @@ fn beside_its_words(card: Rect) -> Rect {
     r(card.right() - PAD - 206.0, card.top() + 70.0, 206.0, HIGH)
 }
 
-/// Rows of buttons over the first one.
-fn rows(view: &vr_space::View) -> usize {
-    usize::from(view.second.is_some()) + usize::from(view.tool.is_some())
+type Button = (Ask, &'static str, &'static str);
+
+/// The calibration's rows of buttons, the lowest first: what is to be done or taken back, and Space Calibrator's own switch.
+fn foot(view: &vr_space::View) -> Vec<Vec<(Button, bool)>> {
+    let first = view.main.into_iter().map(|b| (b, view.calls())).chain(view.other.map(|b| (b, false))).collect();
+    [first, view.tool.into_iter().map(|b| (b, false)).collect::<Vec<_>>()].into_iter().filter(|r| !r.is_empty()).collect()
 }
 
-/// Over the card's buttons.
-fn follow_rect(card: Rect, rows: usize) -> Rect {
-    r(card.right() - 104.0, card.bottom() - PAD - HIGH - 74.0 - rows as f32 * (HIGH + 10.0), 96.0, 58.0)
+/// What stands over those rows, from the foot up: "Keep them lined up", the two ways side by side; and where the words end.
+struct Stack {
+    follow: Option<Rect>,
+    ways: Option<[Rect; 2]>,
+    over: f32,
+}
+
+fn stack(card: Rect, view: &vr_space::View) -> Stack {
+    let rows = foot(view).len();
+    let mut y = card.bottom() - PAD + 4.0 - rows as f32 * (HIGH + 10.0);
+    let follow = view.follow.then(|| {
+        y -= 70.0;
+        r(card.right() - 104.0, y + 4.0, 96.0, 58.0)
+    });
+    let ways = view.ways.then(|| {
+        let (high, wide) = (if rows > 1 { 156.0 } else { 178.0 }, (card.width() - 2.0 * PAD - 10.0) / 2.0);
+        y -= high + 6.0;
+        [0.0, 1.0].map(|k| r(card.left() + PAD + k * (wide + 10.0), y, wide, high))
+    });
+    Stack { follow, ways, over: y - 8.0 }
 }
 
 pub(super) fn inks() -> Inks {
@@ -182,6 +204,16 @@ pub(super) fn lines(p: &Painter, at: Pos2, text: &str, size: f32, strength: f32,
     let mut job = egui::text::LayoutJob::simple(text.to_string(), look::font(size, strength), color, width);
     job.wrap.max_rows = rows;
     let galley = p.layout_job(job);
+    let height = galley.size().y;
+    p.galley(at, galley, color);
+    at.y + height
+}
+
+/// Text wrapped in what room there is, in the first of these sizes that fits it; where it ended.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn in_room(p: &Painter, at: Pos2, text: &str, sizes: [f32; 3], strength: f32, color: Color32, room: egui::Vec2) -> f32 {
+    let made = |size: f32| p.layout_job(egui::text::LayoutJob::simple(text.to_string(), look::font(size, strength), color, room.x));
+    let galley = sizes.into_iter().map(made).reduce(|a, b| if a.size().y <= room.y { a } else { b }).expect("three sizes");
     let height = galley.size().y;
     p.galley(at, galley, color);
     at.y + height
@@ -206,18 +238,33 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
     }
     if let (Some(card), Some(view)) = (places.calibration, facts.space.status.view()) {
         let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
-        let size = [204.0, 138.0, 96.0][rows(&view)] + if rows(&view) == 2 && !view.follow { 42.0 } else { 0.0 };
-        let art = Rect::from_center_size(pos2(card.center().x, card.top() + 18.0 + size * 0.5), vec2(size, size));
+        let stack = stack(card, &view);
+        // The ways have pictures of their own: what stands is told by a small one beside the words, once there is something to show.
+        let small = view.ways.then_some(!matches!(view.art, Art::Resting));
+        let art = match small {
+            None => Rect::from_center_size(pos2(card.center().x, card.top() + 18.0 + 102.0), vec2(204.0, 204.0)),
+            Some(_) => r(card.right() - PAD - 76.0, card.top() + 14.0, 76.0, 76.0),
+        };
         // Pictures here are made as things change: the pair goes along with what has been measured.
         let t = match view.art {
             Art::Moving { done, .. } | Art::Shaking { done, .. } => done as f64 * 14.0 + 0.6,
             _ => 0.0,
         };
-        vr_space::paint_art(p, art, view.art, t, inks());
-        let y = lines(p, pos2(x, art.bottom() + 14.0), view.title, 25.0, weight::BOLD, look::label(), width, 2);
-        lines(p, pos2(x, y + 6.0), &view.line, 17.0, weight::MEDIUM, look::muted(), width, if view.follow { 4 } else { 6 });
-        if view.follow {
-            let at = follow_rect(card, rows(&view));
+        if small != Some(false) {
+            vr_space::paint_art(p, art, view.art, t, inks());
+        }
+        match small {
+            None => {
+                let y = lines(p, pos2(x, art.bottom() + 14.0), view.title, 25.0, weight::BOLD, look::label(), width, 2);
+                lines(p, pos2(x, y + 6.0), &view.line, 17.0, weight::MEDIUM, look::muted(), width, 6);
+            }
+            Some(beside) => {
+                let width = if beside { width - 88.0 } else { width };
+                let y = in_room(p, pos2(x, card.top() + 14.0), view.title, [24.0, 21.0, 18.0], weight::BOLD, look::label(), vec2(width, 60.0));
+                in_room(p, pos2(x, y + 5.0), &view.line, [17.0, 15.5, 14.0], weight::MEDIUM, look::muted(), vec2(width, stack.over - y - 5.0));
+            }
+        }
+        if let Some(at) = stack.follow {
             let (name, what) = vr_space::follow_words();
             let room = at.left() - 8.0 - x;
             let (name, font) = fitted(p, name, 19.0, weight::SEMIBOLD, room, 14.0);
@@ -364,7 +411,8 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
         SpacePick::Page(SpacePage::Cards) => (tr(vr_space::TITLE), tr("Trackers, headset and space")),
         SpacePick::Page(SpacePage::Buttons) => (tr("Change the buttons"), tr("Which button drags your space, and which one turns it")),
         SpacePick::Ask(Ask::PutBack) => (tr("Put my space back"), tr("Everything returns to where it was before you moved it")),
-        SpacePick::Ask(Ask::Shake) => (tr("Shake each tracker"), tr("Take each one in the hand with a controller and shake it for a second")),
+        SpacePick::Page(SpacePage::Ways) => (tr(before_draw::CALIBRATE), tr("Your avatar, or your trackers' space")),
+        SpacePick::Ask(ask @ (Ask::Calibrate | Ask::Shake)) => vr_space::ways().iter().find(|w| w.ask == ask).map(|w| (w.name, w.line))?,
         SpacePick::Ask(Ask::UndoJump) => (tr("Undo"), tr("Your space goes back to where the jump left it")),
         SpacePick::Ask(Ask::QuickShake) => (tr("Quick calibration"), tr("Shake one tracker")),
         SpacePick::Ask(Ask::DisableOther) => (tr("Disable Space Calibrator"), tr("Closes it, takes its correction off now, and keeps it off when SteamVR starts")),
@@ -422,6 +470,29 @@ mod tests {
                 assert!(a.rect.top() >= 0.0 && a.rect.bottom() <= 576.0 && a.rect.right() <= 1024.0, "{a:?}");
                 assert!(items[i + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{a:?}");
             }
+        }
+    }
+
+    /// The two ways stand side by side, each a large button of the same size, and nothing the card says runs into them, in every language.
+    #[test]
+    fn the_two_ways_stand_side_by_side_under_words_that_fit() {
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for facts in all() {
+                    let items = items(&facts);
+                    let at = |ask| items.iter().find(|i| i.action == pick(SpacePick::Ask(ask)) && matches!(i.look, Look::SpaceWay(_))).map(|i| i.rect);
+                    let (eight, shake) = (at(Ask::Calibrate), at(Ask::Shake));
+                    let offered = facts.space.status.can_shake();
+                    assert_eq!((eight.is_some(), shake.is_some()), (offered, offered), "{:?}", facts.space.status.calibration);
+                    let (Some(eight), Some(shake)) = (eight, shake) else { continue };
+                    assert!(eight.size() == shake.size() && eight.top() == shake.top() && eight.right() < shake.left());
+                    let view = facts.space.status.view().unwrap();
+                    let width = LEFT.width() - 2.0 * PAD - if matches!(view.art, Art::Resting) { 0.0 } else { 88.0 };
+                    let high = |text: &str, size: f32, strength: f32| measure_wrapped(text, &look::font(size, strength), width);
+                    let words = high(view.title, 18.0, weight::BOLD).max(26.0) + 5.0 + high(&view.line, 14.0, weight::MEDIUM);
+                    assert!(LEFT.top() + 14.0 + words <= eight.top(), "{language:?} {:?}: {words} over {eight:?}", facts.space.status.calibration);
+                }
+            });
         }
     }
 

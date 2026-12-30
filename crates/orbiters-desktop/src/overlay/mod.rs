@@ -2126,21 +2126,24 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         part = Instant::now();
         // Outside an instance the stick that walks in VRChat walks through SteamVR's play space; that is taken back before fast walk's turn.
         let walking = {
-            let hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
-            let stick = actions.walk.filter(|_| t.home_walk.listens() && input_read).and_then(|walk| {
+            // The hand that walks, and the one that turns.
+            let hands = t.home_walk.hands(&snap.settings.walk_boost);
+            let read = actions.walk.filter(|_| t.home_walk.listens() && input_read);
+            let sticks = hands.map(|hand| {
+                let walk = read.as_ref()?;
                 let stick = steamvr.input().ok()?.analog(if hand == 0 { walk.left } else { walk.right }).ok()?;
                 stick.active.then_some([stick.x, stick.y])
             });
             let blocked = dashboard
                 || t.menu.host.menu.open
-                || actions.sticks_taken()[hand]
                 || t.worn.mirror_held()
                 || snap.quit_all.state.under_way()
                 || t.menu.worlds.small_showing()
                 || t.lines.measuring()
                 || t.orbit.as_ref().is_some_and(|o| o.holds_the_person());
             let frame = refresh_hz.filter(|hz| *hz > 1.0).map(|hz| Duration::from_secs_f32(1.0 / hz));
-            t.home_walk.update(&steamvr, &snap, &mut t.space, worn, blocked, stick, frame)
+            let taken = actions.sticks_taken();
+            t.home_walk.update(&steamvr, &snap, &mut t.space, worn, hands.map(|hand| blocked || taken[hand]), sticks, frame)
         };
         t.walk.update(&steamvr, &moment);
         if let Some(path) = t.walk.path_changed() {

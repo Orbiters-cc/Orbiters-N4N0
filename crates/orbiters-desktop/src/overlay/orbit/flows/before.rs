@@ -17,7 +17,7 @@ fn own_turn(p: &mut Person, open: Open, worn: Worn, page: Page) {
     };
     own_places(open, &snap.settings.orbit, &mut places);
     let first = p.panels.open_menu() != menu;
-    p.panels.set_before(Some(Shown { worn, page, lit: None }));
+    p.panels.set_before(Some(Shown { worn, page, lit: None, row: matches!(open, Open::QuickMenu(_)), ways: snap.steamvr.space.calibrates() }));
     p.panels.way_back(menu, &mut places);
     p.panels.takeover_place = Some(sized(Zone::Takeover, 1.0));
     p.panels.back_place = Some(sized(Zone::SheetBack, 1.0));
@@ -136,13 +136,104 @@ fn our_quick_menu_opens_on_home_with_the_vr_settings_one_press_away() {
     assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher));
     press_home(&mut p, "All tools");
     assert_eq!(p.panels.facts.sheet, Some(Sheet::All));
-    // And there the VR settings come before every other accessory, as one reads them.
-    let tools = &p.panels.takeover.as_ref().unwrap().items;
-    let place = |action: Action| tools.iter().find(|i| i.action == action).map(|i| (i.rect.top() as i32, i.rect.left() as i32));
-    let settings = place(Action::Page(Target::Tracking)).expect("VR settings in All tools");
-    for other in [Action::Page(Target::States), Action::Page(Target::Suggest), Action::PublicAvatars, Action::Settings] {
-        assert!(place(other).is_none_or(|at| settings < at), "{other:?} at {:?}, VR settings at {settings:?}", place(other));
+}
+
+/// What stands in the row under the page.
+fn row(p: &Person) -> Vec<Action> {
+    p.panels.all().find(|p| p.zone == Zone::QmBefore && p.shown).expect("the row").items.iter().map(|i| i.action).collect()
+}
+
+/// The laser on a button of the row under the page.
+fn press_row(p: &mut Person, action: Action) {
+    let snap = p.snap.clone();
+    let on = p.panels.all().position(|p| p.zone == Zone::QmBefore).and_then(|panel| {
+        let item = p.panels.all().nth(panel)?.items.iter().find(|i| i.action == action)?;
+        Some((panel, item.rect.center()))
+    });
+    p.panels.hover(Some(on.unwrap_or_else(|| panic!("no {action:?} in the row"))));
+    assert!(p.panels.press(&snap).clicked, "{action:?}");
+    p.panels.release();
+    p.panels.run_pending(&snap);
+    p.panels.hover(None);
+    for _ in 0..3 {
+        own_turn(p, Open::QuickMenu(0), TRACKERS, Page::First);
     }
+}
+
+/// Batch 1295 (the owner: "The VR settings tab is still not reachable easily"): the VR settings stand in the row under the page, right of the
+/// mirror and the calibration, whatever page is open, and are not in All tools' grid a second time. The wheel has no such row: its All tools keeps them.
+#[test]
+fn the_vr_settings_are_one_press_away_from_every_page() {
+    let mut p = headset();
+    let settings = Action::Page(Target::Tracking);
+    for page in [None, Some(Action::All), Some(Action::Pictures), Some(Action::Settings), Some(settings)] {
+        for _ in 0..3 {
+            own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+        }
+        if let Some(page) = page {
+            let snap = p.snap.clone();
+            p.panels.act(page, &snap, &mut super::super::Pressed::default());
+            for _ in 0..3 {
+                own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+            }
+        }
+        assert_eq!(row(&p).last(), Some(&settings), "on {page:?}");
+        if page == Some(Action::All) {
+            let tools = &p.panels.takeover.as_ref().unwrap().items;
+            assert!(!tools.is_empty() && !tools.iter().any(|i| i.action == settings), "once is enough");
+        }
+        press_row(&mut p, settings);
+        assert_eq!((p.panels.facts.sheet, p.panels.facts.space.page), (Some(Sheet::Tracking), super::super::panels::SpacePage::Cards), "from {page:?}");
+    }
+    let mut p = headset();
+    for _ in 0..3 {
+        own_turn(&mut p, Open::Wheel(1), TRACKERS, Page::First);
+    }
+    let snap = p.snap.clone();
+    p.panels.act(Action::All, &snap, &mut super::super::Pressed::default());
+    for _ in 0..3 {
+        own_turn(&mut p, Open::Wheel(1), TRACKERS, Page::First);
+    }
+    assert!(p.panels.takeover.as_ref().is_some_and(|t| t.items.iter().any(|i| i.action == settings)));
+}
+
+/// "Calibrate trackers" is where the three calibrations are chosen from, and only the avatar's own where the trackers' space has none to do. A way
+/// chosen there is asked for, and the page that guides it is the one there is.
+#[test]
+fn calibrate_trackers_opens_the_choice_and_a_way_chosen_there_begins() {
+    use super::super::panels::{SpacePage, SpacePick};
+    use crate::vr_space::{Ask, Calibration};
+    let mut p = headset();
+    Arc::make_mut(&mut p.snap).steamvr.space.calibration = Calibration::Ready;
+    for ask in [Ask::Calibrate, Ask::Shake] {
+        for _ in 0..3 {
+            own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+        }
+        press_row(&mut p, Action::Before(Pick::Trackers));
+        assert_eq!((p.panels.facts.sheet, p.panels.facts.space.page), (Some(Sheet::Tracking), SpacePage::Ways));
+        assert!(p.panels.before_picked.is_empty(), "nothing is calibrated by opening it");
+        let way = |p: &Person| p.panels.takeover.as_ref().unwrap().items.iter().find(|i| matches!(i.action, Action::Set(super::super::panels::Pick::Space(SpacePick::Ask(a))) if a == ask)).map(|i| i.action);
+        let chosen = way(&p).unwrap_or_else(|| panic!("no {ask:?}"));
+        let snap = p.snap.clone();
+        p.panels.act(chosen, &snap, &mut super::super::Pressed::default());
+        for _ in 0..3 {
+            own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+        }
+        assert_eq!(p.panels.facts.space.page, SpacePage::Cards, "where it is guided");
+    }
+    // One under way: the same button leads to it, and not to another choice.
+    Arc::make_mut(&mut p.snap).steamvr.space.calibration = Calibration::Looking;
+    own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+    press_row(&mut p, Action::Before(Pick::Trackers));
+    assert_eq!(p.panels.facts.space.page, SpacePage::Cards);
+    // Nothing of a second system there: the row's button fits the avatar at once, by that name.
+    Arc::make_mut(&mut p.snap).steamvr.space.calibration = Calibration::OneSystem;
+    for _ in 0..3 {
+        own_turn(&mut p, Open::QuickMenu(0), TRACKERS, Page::First);
+    }
+    assert!(!row(&p).contains(&Action::Before(Pick::Trackers)));
+    press_row(&mut p, Action::Before(Pick::Calibrate));
+    assert_eq!(p.panels.before_picked, [Pick::Calibrate]);
 }
 
 /// The stick scrolls Home as every other page, wherever the laser is; and once the menus have been closed a while nothing of Home is kept.

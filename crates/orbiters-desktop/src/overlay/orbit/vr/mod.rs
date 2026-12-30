@@ -3127,7 +3127,8 @@ impl OrbitVr {
             _ => self.before.wheel = None,
         }
         let (page, lit) = self.before.wheel.map(|(_, w)| (w.page, w.lit)).unwrap_or_default();
-        self.panels.set_before(Some(Shown { worn, page, lit }));
+        let row = matches!(self.buttons.open(), Open::QuickMenu(_));
+        self.panels.set_before(Some(Shown { worn, page, lit, row, ways: cx.snap.steamvr.space.calibrates() }));
     }
 
     fn before_chosen(&mut self, pick: super::before::Pick, worn: super::before::Worn) {
@@ -3141,7 +3142,7 @@ impl OrbitVr {
                 // Nothing stands between the person and their avatar.
                 self.buttons.reset_because("the trackers are lined up"); // i18n: not shown (a menu mismatch report's line)
             }
-            Pick::Calibrate | Pick::Options | Pick::Back => {}
+            Pick::Calibrate | Pick::Trackers | Pick::VrSettings | Pick::Options | Pick::Back => {}
         }
     }
 

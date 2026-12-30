@@ -70,7 +70,7 @@ pub fn page_px() -> [u32; 2] {
 /// Our own Quick Menu as it opens: Home on its page (`home`: its picture, of [`page_px`]).
 pub fn on_home(out: &Path, name: &str, worn: Worn, hand: usize, home: &[u8]) -> anyhow::Result<()> {
     let facts = Facts {
-        before: Some(Shown { worn, page: Page::First, lit: None }),
+        before: Some(Shown { worn, page: Page::First, lit: None, row: true, ways: true }),
         recent: recent(),
         n4n0: true,
         vr_close: true,
@@ -83,7 +83,7 @@ pub fn on_home(out: &Path, name: &str, worn: Worn, hand: usize, home: &[u8]) -> 
     quick_menu_with(out, name, &facts, hand, None, Some(home))
 }
 
-fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>, home: Option<&[u8]>) -> anyhow::Result<()> {
+pub(super) fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>, home: Option<&[u8]>) -> anyhow::Result<()> {
     let mut parts = vr::quick_menu_places(hand);
     vr::own_places(Open::QuickMenu(hand), &OrbitSettings::default(), &mut parts);
     parts.retain(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts));
@@ -232,7 +232,7 @@ pub fn measured(out: &Path, tag: &str) -> anyhow::Result<()> {
 
 pub fn shots(out: &Path) -> anyhow::Result<()> {
     let facts = |worn: Worn, page: Page, lit: Option<Pick>| Facts {
-        before: Some(Shown { worn, page, lit }),
+        before: Some(Shown { worn, page, lit, row: true, ways: true }),
         recent: recent(),
         n4n0: true,
         vr_close: true,

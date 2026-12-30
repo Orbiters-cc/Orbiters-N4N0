@@ -15,7 +15,10 @@ const TO: f32 = 97.0;
 const STANDS: f32 = 67.0;
 
 pub const MIRROR: &str = mark("Mirror");
+/// What there is to calibrate: opens the choice ([`super::ways_sheet`]).
 pub const CALIBRATE: &str = mark("Calibrate trackers");
+/// The avatar's own: nothing of the trackers' space moves.
+pub const FIT: &str = mark("Fit my avatar");
 /// What YouTube is good for before there is a world with a player.
 pub const FIND_A_VIDEO: &str = mark("Find a video and copy its link");
 /// While the trackers are lined up ([`crate::overlay::worn::lining_up`]).
@@ -24,7 +27,9 @@ pub const STAND_STRAIGHT: &str = mark("Stand straight, line up with your avatar,
 pub fn name(pick: Pick) -> &'static str {
     match pick {
         Pick::Mirror => tr(MIRROR),
-        Pick::Calibrate => tr(CALIBRATE),
+        Pick::Calibrate => tr(FIT),
+        Pick::Trackers => tr(CALIBRATE),
+        Pick::VrSettings => tr(crate::vr_space::TITLE),
         Pick::Options => tr("Options"),
         Pick::Back => tr("Back"),
     }
@@ -34,6 +39,8 @@ pub fn icon(pick: Pick) -> &'static str {
     match pick {
         Pick::Mirror => icons::FLIP_HORIZONTAL,
         Pick::Calibrate => icons::PERSON_ARMS_SPREAD,
+        Pick::Trackers => icons::CROSSHAIR,
+        Pick::VrSettings => icons::VIRTUAL_REALITY,
         Pick::Options => icons::GEAR_SIX,
         Pick::Back => icons::ARROW_LEFT,
     }
@@ -42,13 +49,42 @@ pub fn icon(pick: Pick) -> &'static str {
 pub fn tint(pick: Pick) -> Color32 {
     match pick {
         Pick::Mirror => theme::CYAN,
-        Pick::Calibrate => theme::VIOLET,
+        Pick::Calibrate | Pick::Trackers => theme::VIOLET,
+        Pick::VrSettings => tool_tint(Action::Page(Target::Tracking)),
         Pick::Options | Pick::Back => look::accent(),
     }
 }
 
-pub fn on(pick: Pick, shown: &Shown) -> bool {
-    pick == Pick::Mirror && shown.worn.mirror
+/// The mirror is open, or the page of it is the one there is.
+pub fn on(pick: Pick, facts: &Facts) -> bool {
+    let (vr, choosing) = (facts.sheet == Some(Sheet::Tracking), facts.space.page == SpacePage::Ways);
+    match pick {
+        Pick::Mirror => facts.before.is_some_and(|shown| shown.worn.mirror),
+        Pick::Trackers => vr && choosing,
+        Pick::VrSettings => vr && !choosing,
+        _ => false,
+    }
+}
+
+/// What a press on it asks.
+fn asks(pick: Pick) -> Action {
+    if pick == Pick::VrSettings { Action::Page(Target::Tracking) } else { Action::Before(pick) }
+}
+
+/// The row's words' size, and what a button is wider than its words.
+const ROW_FONT: f32 = 14.0;
+const ROW_ROUND: f32 = 58.0;
+
+/// The buttons of a row `w` wide: each as wide as the other while the widest one's words let them, else each as its own words want.
+pub fn row_widths(picks: &[Pick], w: f32, gap: f32) -> Vec<f32> {
+    let room = w - gap * (picks.len() - 1) as f32;
+    let want: Vec<f32> = picks.iter().map(|p| measure(name(*p), &look::font(ROW_FONT, weight::SEMIBOLD)) + ROW_ROUND).collect();
+    let each = want.iter().fold(158.0f32, |a, b| a.max(*b));
+    if each * picks.len() as f32 <= room {
+        return vec![each; picks.len()];
+    }
+    let less = (room / want.iter().sum::<f32>()).min(1.0);
+    want.iter().map(|w| w * less).collect()
 }
 
 pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Vec<Item> {
@@ -58,11 +94,19 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         let stands = |at: f32| Rect::from_center_size(pos2(w / 2.0, h / 2.0) + zones::polar(STANDS, at), Vec2::splat(side));
         return shown.page.picks(&shown.worn).into_iter().map(|(at, pick)| Item { action: Action::Before(pick), rect: stands(at), look: Look::BeforePlace(pick) }).collect();
     }
-    // The row: each as wide as the other, together in the middle.
-    let picks: &[Pick] = if shown.worn.trackers { &[Pick::Mirror, Pick::Calibrate] } else { &[Pick::Mirror] };
-    let (wide, gap) = (158.0f32, 8.0);
-    let from = (w - wide * picks.len() as f32 - gap * (picks.len() - 1) as f32) / 2.0;
-    picks.iter().enumerate().map(|(i, pick)| Item { action: Action::Before(*pick), rect: Rect::from_min_size(pos2(from + (wide + gap) * i as f32, 0.0), vec2(wide, h)), look: Look::BeforeButton(*pick) }).collect()
+    // The row, together in the middle.
+    let (picks, gap) = (shown.row(), 8.0);
+    let widths = row_widths(&picks, w, gap);
+    let mut x = (w - widths.iter().sum::<f32>() - gap * (picks.len() - 1) as f32) / 2.0;
+    picks
+        .into_iter()
+        .zip(widths)
+        .map(|(pick, wide)| {
+            let rect = Rect::from_min_size(pos2(x, 0.0), vec2(wide, h));
+            x += wide + gap;
+            Item { action: asks(pick), rect, look: Look::BeforeButton(pick) }
+        })
+        .collect()
 }
 
 /// The wheel's own ground: a disc as large as VRChat's, its empty places and its middle.
@@ -105,7 +149,7 @@ pub fn place(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool, 
     let c = half.to_pos2();
     let wide = shown.page.wide();
     let Some(at) = shown.page.picks(&shown.worn).into_iter().find(|(_, k)| *k == pick).map(|(at, _)| at) else { return };
-    let (tint, lit, on) = (tint(pick), hovered || shown.lit == Some(pick), on(pick, &shown));
+    let (tint, lit, on) = (tint(pick), hovered || shown.lit == Some(pick), on(pick, facts));
     let fill = if on { look::solid(tint, look::tone(lit, pressed)) } else { theme::mix(look::cell_near(), tint, if pressed { 0.66 } else if lit { 0.5 } else if look::retro() { 0.0 } else { 0.18 }) };
     band(p, c, at, wide, fill);
     if lit {
@@ -161,8 +205,7 @@ pub fn sentences(p: &Painter, size: Vec2, lines: &[String]) {
 
 /// A button of the row under the page.
 pub fn button(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool, pressed: bool) {
-    let Some(shown) = facts.before else { return };
-    let (tint, on, tone) = (tint(pick), on(pick, &shown), look::tone(hovered, pressed));
+    let (tint, on, tone) = (tint(pick), on(pick, facts), look::tone(hovered, pressed));
     let radius = look::radius(rect.height() / 2.0);
     // Nothing lies under it but the room: its colour on the pages' own ground.
     p.tile_filled(rect, radius, look::opaque());
@@ -171,9 +214,38 @@ pub fn button(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool,
         p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, if on { theme::mix(tint, Color32::WHITE, 0.65) } else { look::bright(tint) }), egui::StrokeKind::Middle);
     }
     let (ink, words) = if on { (look::on(tint), look::on(tint)) } else { (look::bright(tint), look::label()) };
-    let (label, font) = fitted(p, name(pick), 14.0, weight::SEMIBOLD, rect.width() - 50.0, 10.0);
+    let (label, font) = fitted(p, name(pick), ROW_FONT, weight::SEMIBOLD, rect.width() - 50.0, 10.0);
     let wide = p.layout_no_wrap(label.clone(), font.clone(), words).size().x;
     let from = rect.center().x - (wide + 26.0) / 2.0;
     widgets::icon(p, pos2(from + 9.0, rect.center().y), icon(pick), 19.0, ink);
     p.text(pos2(from + 26.0, rect.center().y), Align2::LEFT_CENTER, label, font, words);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overlay::orbit::before::Worn;
+
+    /// One line whatever the language: no button's words are cut or smaller than a headset reads, and all of it within the row.
+    #[test]
+    fn the_row_stays_one_line_in_every_language() {
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for (trackers, ways) in [(true, true), (true, false), (false, false)] {
+                    let facts = Facts { before: Some(Shown { worn: Worn { trackers, ..Default::default() }, row: true, ways, ..Default::default() }), ..Default::default() };
+                    let size = Zone::QmBefore.units().size();
+                    let row = items(Zone::QmBefore, size.x, size.y, &facts);
+                    assert_eq!(row.len(), if trackers { 3 } else { 2 });
+                    assert_eq!(row.last().map(|i| i.action), Some(Action::Page(Target::Tracking)), "the VR settings, right of the others");
+                    for (i, item) in row.iter().enumerate() {
+                        let Look::BeforeButton(pick) = item.look else { panic!("{item:?}") };
+                        let words = measure(name(pick), &look::font(12.0, weight::SEMIBOLD));
+                        assert!(words <= item.rect.width() - 50.0, "{language:?}: {} is cut in {:?}", name(pick), item.rect);
+                        assert!(item.rect.left() >= 0.0 && item.rect.right() <= size.x && item.rect.height() == size.y, "{language:?}: {item:?}");
+                        assert!(row.get(i + 1).is_none_or(|next| next.rect.left() >= item.rect.right() + 6.0));
+                    }
+                }
+            });
+        }
+    }
 }

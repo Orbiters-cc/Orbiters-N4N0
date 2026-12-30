@@ -33,7 +33,11 @@ pub enum Ask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pick {
     Mirror,
+    /// The avatar fitted to the trackers the person wears.
     Calibrate,
+    /// What there is to calibrate, to choose from: that, and the two ways of calibrating the trackers' space.
+    Trackers,
+    VrSettings,
     Options,
     Back,
 }
@@ -79,6 +83,18 @@ pub struct Shown {
     pub page: Page,
     /// What the thumb is on.
     pub lit: Option<Pick>,
+    /// The row under the page is there: our own Quick Menu, and not the wheel.
+    pub row: bool,
+    /// The trackers' space can be calibrated here, so there is something to choose.
+    pub ways: bool,
+}
+
+impl Shown {
+    /// What stands in the row under the page, on every page of it.
+    pub fn row(&self) -> Vec<Pick> {
+        let trackers = self.worn.trackers.then_some(if self.ways { Pick::Trackers } else { Pick::Calibrate });
+        [Some(Pick::Mirror), trackers, Some(Pick::VrSettings)].into_iter().flatten().collect()
+    }
 }
 
 /// The thumb is on the wheel's middle until the stick goes this far.
@@ -244,6 +260,14 @@ mod tests {
         }
         assert_eq!(under_the_thumb(Page::First, &ALL, at(240.0, 0.2)), None, "a thumb at rest is on nothing");
         assert_eq!(under_the_thumb(Page::First, &NO_TRACKERS, at(120.0, 1.0)), None, "nothing to line up, nothing there");
+    }
+
+    #[test]
+    fn the_row_has_the_vr_settings_last_and_a_choice_only_where_there_is_one() {
+        let row = |worn, ways| Shown { worn, ways, row: true, ..Shown::default() }.row();
+        assert_eq!(row(ALL, true), [Pick::Mirror, Pick::Trackers, Pick::VrSettings]);
+        assert_eq!(row(ALL, false), [Pick::Mirror, Pick::Calibrate, Pick::VrSettings]);
+        assert_eq!(row(NO_TRACKERS, true), [Pick::Mirror, Pick::VrSettings]);
     }
 
     #[test]

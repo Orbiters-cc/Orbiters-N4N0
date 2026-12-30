@@ -55,6 +55,7 @@ pub use mic_sheet::{loops_back, picked as mic_picked, MicTile, MicUse};
 use mic_sheet::{draw_mics, mic_items};
 mod space_buttons;
 mod space_sheet;
+mod ways_sheet;
 pub use space_sheet::{SpaceFacts, SpacePage, SpacePick};
 mod tracking_sheet;
 pub use tracking_sheet::{smoothing_at, Smoothed};
@@ -2189,6 +2190,7 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
             SpacePage::Cards => space_sheet::draw_page(p, facts),
             SpacePage::Strengths => draw_tracking(p, facts),
             SpacePage::Buttons => space_buttons::draw_page(p, facts),
+            SpacePage::Ways => ways_sheet::draw_page(p, facts),
         }
     }
     if sheet == Sheet::Booster {

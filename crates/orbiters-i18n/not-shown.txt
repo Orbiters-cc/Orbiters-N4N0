@@ -282,3 +282,5 @@ crates/orbiters-fireworks
 # Batch 1292: the video on the avatar's own screen: Direct3D's calls for the log, and a developer's recording (`--hand-screen-record`).
 crates/orbiters-desktop/src/overlay/orbit/desktop/hand.rs
 crates/orbiters-desktop/src/overlay/orbit/desktop/hand_record.rs
+# A page and a window made up for the tests of what opens from what.
+crates/orbiters-ui/src/shared_tests.rs

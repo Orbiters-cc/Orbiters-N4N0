@@ -7,6 +7,7 @@ use super::kept::News;
 use super::on_card::{Arrival, Marks};
 use super::on_time::OnTime;
 use super::seen::{self, Device};
+use super::since;
 use super::timing::{Of, Timing};
 use crate::overlay::space_lines::{LinedUp, Put};
 use super::view::{self, Eye, Pane, Thrift, Took, Usual};
@@ -27,7 +28,7 @@ use orbiters_core::locks::*;
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34, OverlayHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Under the menus (from 4), and the body over its mirror.
 const BODY_ORDER: u32 = 2;
@@ -509,7 +510,7 @@ fn until_along(hz: f32, since: f32) -> Duration {
     Duration::from_secs_f32(if left < 0.0005 { left + period } else { left }.max(0.0005))
 }
 
-/// Of the trackers, for the log: SteamVR's places for them, parts of the body and centimetres.
+/// For the log: of the trackers SteamVR's places for them, parts of the body and centimetres; seconds.
 struct Fits(String);
 
 impl std::fmt::Display for Fits {
@@ -588,6 +589,9 @@ fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
     let Some(mut it) = Running::new(&s, luid, &wardrobe, how, face, &key, shared)? else { return Ok(()) };
     it.dress.wearer.recall(recall);
     let ended = it.go(&s, &wardrobe, shared);
+    if let Some(took) = it.took.take() {
+        took.log(false);
+    }
     let last = it.kept(true, &[], Instant::now());
     shared.told.locked().news.extend(last);
     it.cost.log(it.thrift.fine(), it.hz);
@@ -651,6 +655,8 @@ struct Running {
     face: Option<Box<dyn Teller>>,
     /// The one asked for cannot be had, and why: this one fades away.
     refused: Option<anyhow::Error>,
+    /// How it got ready, until that is said.
+    took: Option<GotReady>,
     /// How late the last turn was woken, seconds, and when the one before ended.
     overslept: f32,
     ended: Option<Instant>,
@@ -710,6 +716,39 @@ struct Running {
     palettes: [Vec<orbiters_character::glam::Mat4>; 2],
     light: Light,
     cost: Cost,
+}
+
+/// How long each part of getting ready took.
+struct GotReady {
+    all: Duration,
+    boards: Duration,
+    card: Duration,
+    sides: Duration,
+    avatar: Duration,
+    /// This process's graphics memory then, bytes.
+    memory: u64,
+}
+
+impl GotReady {
+    /// Said as the person sees the avatar first, with how long that was from SteamVR's start on; or once it goes unseen.
+    fn log(&self, seen: bool) {
+        let since = if seen {
+            since::mark(since::Mark::Seen, SystemTime::now());
+            since::told().unwrap_or_default()
+        } else {
+            "; it was not seen".into() // i18n: not shown (the log)
+        };
+        log_info!(
+            "worn avatar: ready after {all} ms: {boards} its overlays, {card} waiting for the card's device, {sides} what SteamVR's pictures go through, {avatar} waiting for the avatar; this process has {memory} MB of graphics memory{since}", // i18n: not shown (the log)
+            all = self.all.as_millis(),
+            boards = self.boards.as_millis(),
+            card = self.card.as_millis(),
+            sides = self.sides.as_millis(),
+            avatar = self.avatar.as_millis(),
+            memory = self.memory >> 20,
+            since = Fits(since)
+        );
+    }
 }
 
 /// Where the body's picture stands (Unity's space) and how wide it is, where the head was as it was drawn, and where the play space stood.
@@ -782,16 +821,9 @@ impl Running {
         if let Some(f) = &mut face {
             f.wears(dress.shapes.clone());
         }
-        let mb = |bytes: u64| bytes >> 20;
-        log_info!(
-            "worn avatar: ready after {all} ms: {boards} its overlays, {card} waiting for the card's device, {sides} what SteamVR's pictures go through, {avatar} waiting for the avatar; this process has {memory} MB of graphics memory", // i18n: not shown (the log)
-            all = began.elapsed().as_millis(),
-            boards = placed.as_millis(),
-            card = (opened - placed).as_millis(),
-            sides = (shared_with - opened).as_millis(),
-            avatar = (began.elapsed() - shared_with).as_millis(),
-            memory = mb(held(&card.adapter))
-        );
+        let all = began.elapsed();
+        since::mark(since::Mark::Wanted, SystemTime::now() - all);
+        let took = GotReady { all, boards: placed, card: opened - placed, sides: shared_with - opened, avatar: all - shared_with, memory: held(&card.adapter) };
         let Ok(boards) = <[Board; 2]>::try_from(boards.keep()) else { unreachable!("two were made") };
         let (times, arrival) = (Marks::new(&card.device, &card.queue), Arrival::new(&card.device));
         Ok(Some(Self {
@@ -799,6 +831,7 @@ impl Running {
             dress,
             face,
             refused: None,
+            took: Some(took),
             overslept: 0.0,
             ended: None,
             times,
@@ -1210,6 +1243,9 @@ impl Running {
             Some(Err(code)) => return Err(fault(OVERLAY_ERROR, Some(code as i64), OVERLAY_ERROR)),
         }
         self.fade(s);
+        if let Some(took) = self.took.take_if(|_| self.alpha > 0.0) {
+            took.log(true);
+        }
         self.ready.push(all);
         let frame = 1.0 / f64::from(headset.hz.max(1.0));
         let whole = began.elapsed().as_secs_f64();

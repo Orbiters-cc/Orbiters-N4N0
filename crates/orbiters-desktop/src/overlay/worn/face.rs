@@ -13,7 +13,7 @@ mod sight;
 use super::Cx;
 pub use crate::worn_face::{FaceFrom, FaceHelp};
 #[cfg(windows)]
-pub use ports::vrchat_runs;
+pub use ports::vrchat_runs_for;
 use ear::{Facts, Found, Listener, Shows};
 use orbiters_character::face::Faces;
 use orbiters_character::format::Character;

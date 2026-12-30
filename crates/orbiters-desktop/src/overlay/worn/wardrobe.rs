@@ -3,6 +3,7 @@
 //! One taken off is kept as well.
 use super::card::{self, Card};
 use super::face::Shapes;
+use super::since;
 use orbiters_character::format::Character;
 use orbiters_character::rig::Rig;
 use orbiters_character::stage::worn::Worn;
@@ -58,6 +59,8 @@ struct Inner {
     /// The one worn last is the last.
     ready: Vec<Dress>,
     failed: Vec<(String, anyhow::Error)>,
+    /// How else the one that is being made is had, should this way fail ([`Wardrobe::or_else`]).
+    other_way: Option<(String, Load)>,
     /// What nobody needs any more: let go of by its thread, which may wait for the driver.
     gone: Vec<Dress>,
     /// The one worn, and the one they want to wear.
@@ -117,6 +120,20 @@ impl Wardrobe {
         if !i.wants.is_empty() && !i.works {
             let it = self.clone();
             i.works = std::thread::Builder::new().name("worn-wardrobe".into()).spawn(move || it.work()).is_ok();
+        }
+        drop(i);
+        self.bell.notify_all();
+    }
+
+    /// More is known of `avatar` than when it was asked for (the service has said which other computer has it): where the way it was asked for then
+    /// failed, or fails still, it is had this way.
+    pub fn or_else(&self, avatar: &str, load: Load) {
+        let mut i = self.inner.locked();
+        if let Some(k) = i.failed.iter().position(|f| f.0 == avatar) {
+            i.failed.remove(k);
+            i.wants.insert(0, (avatar.to_string(), load));
+        } else if i.making.as_ref().is_some_and(|m| m.avatar == avatar) {
+            i.other_way = Some((avatar.to_string(), load));
         }
         drop(i);
         self.bell.notify_all();
@@ -215,8 +232,10 @@ impl Wardrobe {
             AT_WORK.store(false, Ordering::Relaxed);
             let mut i = self.inner.locked();
             i.making = None;
+            let other_way = i.other_way.take().filter(|o| o.0 == avatar);
             match made {
                 Ok(Some((dress, took))) => {
+                    since::mark(since::Mark::Avatar, std::time::SystemTime::now());
                     let (all, bytes) = (i.ready.len() + 1, i.bytes() + dress.bytes);
                     log_info!(
                         "worn avatar: one is ready for the headset after {all_of} ms (waited for: {first}): {read} reading, {card} waiting for the card's device, {stage} on it, {sent} sent there; {bytes} MB; {n} wait to be worn, {together} MB", // i18n: not shown (the log)
@@ -241,7 +260,10 @@ impl Wardrobe {
                 Ok(None) => {}
                 // (Told to stop it says so as well.)
                 Err(_) if stop.load(Ordering::Relaxed) => {}
-                Err(e) => i.failed.push((avatar, e)),
+                Err(e) => match other_way {
+                    Some(other) => i.wants.insert(0, other),
+                    None => i.failed.push((avatar, e)),
+                },
             }
             drop(i);
             self.bell.notify_all();
@@ -372,6 +394,39 @@ pub fn card_s_fault(e: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last worn avatar is asked for before the service is there. One that only another computer has cannot be read then: it is once that is known,
+    /// whether the first try has failed by then or does so later, and never shown as one that cannot be had.
+    #[test]
+    fn an_avatar_not_found_before_the_service_spoke_is_looked_for_again() {
+        // (The device is asked for with it.)
+        let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let nowhere = || -> Load { Box::new(|_| Err(anyhow::anyhow!("no project of this computer has it"))) };
+        for late in [false, true] {
+            let w = Wardrobe::new(None);
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let mut first: Option<Load> = Some(if late { Box::new(move |_| { let _ = wait.recv(); Err(anyhow::anyhow!("no project of this computer has it")) }) } else { nowhere() });
+            w.want(&["theirs"], |_| first.take().unwrap());
+            let until = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < until && !(if late { w.inner.locked().making.is_some() } else { !w.inner.locked().failed.is_empty() }) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let (tell, told) = std::sync::mpsc::channel();
+            w.or_else("theirs", Box::new(move |_| { let _ = tell.send(()); Err(anyhow::anyhow!("asked the other way")) }));
+            drop(go);
+            told.recv_timeout(Duration::from_secs(20)).expect("it is had the other way");
+            let e = loop {
+                match w.take("theirs") {
+                    Some(Err(e)) => break e.to_string(),
+                    Some(Ok(_)) => panic!("there is none"),
+                    None if Instant::now() < until => w.wait(Duration::from_millis(5)),
+                    None => panic!("nothing was said"),
+                }
+            };
+            assert_eq!(e, "asked the other way", "the first failure is nobody's any more (late: {late})");
+            w.close();
+        }
+    }
 
     #[test]
     fn requesting_the_prefetch_finishes_it_without_loading_again() {

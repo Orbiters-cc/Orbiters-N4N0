@@ -2677,9 +2677,13 @@ fn no_file_here_holds_what_was_read_through_another_computer() {
     let (dir, now_kept) = (orbiters_core::vrchat_through::dir(), |of: Picture| crate::worlds::at_once::kept(&of, 1.0).is_some());
     let of = Scope::of(&b.ctl.view());
     let avatar = || Picture::Avatar { scope: of.clone(), avatar_id: MARKED_AVATAR.into(), url: marked_picture(2) };
+    // Count the four real reads in this frame, as in a_kept_picture_is_in_the_frame_that_asks.
+    // Time spent waiting for a CPU must not spend the frame's budget before the next picture is tried.
     crate::worlds::at_once::start_again();
+    crate::worlds::at_once::charge_each(Some(Duration::from_millis(1)));
     assert!(now_kept(avatar()) && now_kept(Picture::World { scope: of.clone(), world_id: MARKED_WORLD.into(), url: marked_picture(3) }));
     assert!(now_kept(Picture::Profile { scope: of.clone(), url: marked_picture(1), user: Some(MARKED_FRIEND.into()) }) && now_kept(Picture::Wide { scope: of.clone(), url: marked_picture(4) }));
+    crate::worlds::at_once::charge_each(None);
     let known = b.ctl.vrchat_data(of.clone(), Request::Wearing { ids: vec![MARKED_AVATAR.into()], ask: false });
     assert!(matches!(known, Ok(Response::Wearing(l)) if l.iter().any(|a| a.id == MARKED_AVATAR && a.known && !a.picture.is_empty())), "nor is VRChat asked what it is called again");
     assert!(orbiters_core::vrchat_through::wearing(&dir).is_some_and(|w| w.user == VRCHAT && !w.list.is_empty()), "for the first picture of Home");

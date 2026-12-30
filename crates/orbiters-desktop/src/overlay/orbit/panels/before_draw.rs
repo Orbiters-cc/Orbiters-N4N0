@@ -152,6 +152,24 @@ fn arc(p: &Painter, c: Pos2, radius: f32, from: f32, to: f32, wide: f32, color: 
     p.add(Shape::line(line, Stroke::new(wide, color)));
 }
 
+/// The first page's words, where nothing makes them smaller, and what they have where the band is narrow, under a picture.
+const FIRST_TEXT: f32 = 11.5;
+const NARROW: f32 = 46.0;
+/// Words over their picture begin this far above the wheel's middle.
+const WORDS_UNDER: f32 = 90.0;
+
+/// Straight up the band is narrow at its foot and wide at its edge. A longer name stands there, over its picture, in one line this large (as the
+/// ring's own at the top does); `None` where the picture is over the words.
+fn over_the_picture(pick: Pick, at: f32, large: bool) -> Option<f32> {
+    let words = measure(name(pick), &look::font(FIRST_TEXT, weight::SEMIBOLD));
+    (large && at < 1.0 && words > NARROW).then(|| FIRST_TEXT * (words_room(FIRST_TEXT) / words).min(1.0))
+}
+
+/// How wide the band is at the foot of a line of `font` there.
+fn words_room(font: f32) -> f32 {
+    2.0 * (WORDS_UNDER - 1.4 * font) * (Page::First.wide() / 2.0 - 1.6).to_radians().tan() - 5.0
+}
+
 /// One thing on the wheel. The wheel's middle is that of the part it is drawn on, `size` units large.
 pub fn place(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool, pressed: bool) {
     let Some(shown) = facts.before else { return };
@@ -169,10 +187,17 @@ pub fn place(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool, 
     let ink = if on { look::on(tint) } else if lit { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) };
     let words = if on { look::on(tint) } else { look::label() };
     let large = shown.page == Page::First;
-    let (glyph, font) = if large { (27.0, 11.5) } else { (21.0, 9.5) };
+    let (glyph, font) = if large { (27.0, FIRST_TEXT) } else { (21.0, 9.5) };
+    if let Some(font) = over_the_picture(pick, at, large) {
+        let galley = p.layout_no_wrap(name(pick).to_string(), look::font(font, weight::SEMIBOLD), words);
+        let (top, high) = (c.y - WORDS_UNDER, galley.size().y);
+        p.galley(pos2(c.x - galley.size().x / 2.0, top), galley, words);
+        widgets::icon(p, pos2(c.x, top + high + 3.0 + glyph / 2.0), icon(pick), glyph, ink);
+        return;
+    }
     // Its longest word fits where its place is narrowest, low on the wheel's side.
     let wide = |size: f32| name(pick).split_whitespace().map(|w| p.layout_no_wrap(w.to_string(), look::font(size, weight::SEMIBOLD), words).size().x).fold(0.0, f32::max);
-    let font = font * (if large { 46.0 } else { 35.0 } / wide(font).max(1.0)).clamp(0.7, 1.0);
+    let font = font * (if large { NARROW } else { 35.0 } / wide(font).max(1.0)).clamp(0.7, 1.0);
     let mut job = egui::text::LayoutJob::simple(name(pick).to_string(), look::font(font, weight::SEMIBOLD), words, rect.width() + 4.0);
     job.wrap.max_rows = 2;
     job.wrap.overflow_character = Some('\u{2026}');
@@ -235,6 +260,27 @@ pub fn button(p: &Painter, rect: Rect, pick: Pick, facts: &Facts, hovered: bool,
 mod tests {
     use super::*;
     use crate::overlay::orbit::before::Worn;
+
+    /// The name straight up on our wheel stays on its own ground: "VR settings" ran over both edges where the band is narrow, in most languages.
+    #[test]
+    fn the_name_at_the_wheel_s_top_stays_on_its_ground_in_every_language() {
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for pick in [Pick::VrSettings, Pick::Options] {
+                    let wide = |font: f32| measure(name(pick), &look::font(font, weight::SEMIBOLD));
+                    let Some(font) = over_the_picture(pick, 0.0, true) else {
+                        assert!(wide(FIRST_TEXT) <= NARROW);
+                        continue;
+                    };
+                    assert!(font >= 9.0, "{language:?}: {} at {font}", name(pick));
+                    let half = wide(font) / 2.0;
+                    assert!(half <= words_room(font) / 2.0, "{language:?}: {}", name(pick));
+                    assert!(half.hypot(WORDS_UNDER) <= TO + 2.0, "{language:?}: {} at the band's round edge", name(pick));
+                }
+            });
+        }
+        assert_eq!(over_the_picture(Pick::VrSettings, 120.0, true), None);
+    }
 
     /// One line whatever the language: no button's words are cut or smaller than a headset reads, and all of it within the row.
     #[test]

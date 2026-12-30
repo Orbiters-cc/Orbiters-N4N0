@@ -28,7 +28,7 @@ use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::feedback::{CommentRow, FeedbackAsk, FeedbackView, LabelCount, WorldFeedback};
 use orbiters_n4n0_core::menu::{FieldCursor, KeyAction, KeyInput, KeyboardLayout};
 use orbiters_ui::theme::{self, weight, Txt};
-use super::super::orbit::panels::look as orbit_look;
+use super::super::orbit::panels::{self as orbit_panels, look as orbit_look};
 use orbit_look::Tiles as _;
 use orbiters_ui::{icons, widgets};
 use std::collections::HashMap;
@@ -795,9 +795,24 @@ fn over_the_controls(rect: Rect) -> Rect {
     Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y.min(VR_AROUND_FOOT)))
 }
 
-fn sharp_choices() -> [(Quality, Rect); 3] {
-    let wide = VR_SHARP.width() / 3.0;
-    [Quality::Performance, Quality::Balanced, Quality::High].map(|q| (q, Rect::from_min_size(pos2(VR_SHARP.min.x + wide * q as usize as f32, VR_SHARP.min.y), vec2(wide, VR_SHARP.height()))))
+/// How sharp: a segment each, as wide as its words ask, and the one size all three are written in.
+fn sharp_choices() -> ([(Quality, Rect); 3], f32) {
+    // Beside a segment's words: its gap to the others and the round of its ends.
+    const ROUND: f32 = 24.0;
+    let all = [Quality::Performance, Quality::Balanced, Quality::High];
+    let words = all.map(|q| orbit_panels::measure(q.shown_label(), &orbit_look::font(SEGMENT_TEXT, weight::MEDIUM)));
+    let (sum, room) = (words.iter().sum::<f32>().max(1.0), VR_SHARP.width() - 3.0 * ROUND);
+    let less = (room / sum).min(1.0);
+    let spare = (room - sum * less) / 3.0;
+    let mut x = VR_SHARP.min.x;
+    let mut at = 0;
+    let rects = all.map(|q| {
+        let wide = words[at] * less + ROUND + spare;
+        let rect = Rect::from_min_size(pos2(x, VR_SHARP.min.y), vec2(wide, VR_SHARP.height()));
+        (at, x) = (at + 1, x + wide);
+        (q, rect)
+    });
+    (rects, SEGMENT_TEXT * less)
 }
 
 fn vr_small_back() -> Rect {
@@ -1869,7 +1884,7 @@ impl Panel {
                     if around(status, e.id) {
                         out.push((Target::SeeThrough, VR_SEE_THROUGH));
                         out.push((Target::Recenter, VR_RECENTER));
-                        out.extend(sharp_choices().map(|(q, r)| (Target::Quality(q), r)));
+                        out.extend(sharp_choices().0.map(|(q, r)| (Target::Quality(q), r)));
                     }
                 } else {
                     out.push((Target::Show, if go_ok { VR_SHOW } else { VR_SHOW_WIDE }));
@@ -3043,7 +3058,7 @@ impl Panel {
                     if q == Quality::Performance {
                         p.tile_filled(VR_SHARP, CornerRadius::same((VR_SHARP.height() / 2.0) as u8), fade(raised(), rest));
                     }
-                    segment(p, rect.shrink(4.0), q.shown_label(), status.quality == q, h, pr, rest);
+                    segment_in(p, rect.shrink(4.0), q.shown_label(), sharp_choices().1, status.quality == q, h, pr, rest);
                 }
                 Target::SmallBack => pill_button(p, *rect, Some(icons::ARROW_U_UP_LEFT), tr("Back here"), orbit_look::accent(), orbit_look::on_accent(), h, pr, rest),
                 Target::Join => {
@@ -3584,12 +3599,18 @@ fn chip_button(p: &Painter, rect: Rect, glyph: &str, label: &str, bg: Color32, f
 
 /// One choice of a segmented control (the order, how sharp).
 fn segment(p: &Painter, rect: Rect, label: &str, on: bool, hover: bool, pressed: bool, alpha: f32) {
+    // Its words inside it, whatever the language: smaller when they are longer.
+    let size = segment_size(p, label, rect.width() - if pressed { 4.0 } else { 2.0 });
+    segment_in(p, rect, label, size, on, hover, pressed, alpha);
+}
+
+/// The same with its words as large as the caller has them.
+#[allow(clippy::too_many_arguments)]
+fn segment_in(p: &Painter, rect: Rect, label: &str, size: f32, on: bool, hover: bool, pressed: bool, alpha: f32) {
     let bg = if on { theme::fg() } else if hover { raised() } else { surface() };
     let fg = if on { page_ground() } else { theme::fg_2() };
     let r = if pressed { rect.shrink(2.0) } else { rect.shrink(1.0) };
     p.tile_filled(r, CornerRadius::same((r.height() / 2.0) as u8), fade(bg, alpha));
-    // Its words inside it, whatever the language: smaller when they are longer.
-    let size = segment_size(p, label, r.width());
     text(p, r.center(), Align2::CENTER_CENTER, orbit_look::txt(label, size).weight(weight::MEDIUM).color(fade(fg, alpha)));
 }
 
@@ -4994,6 +5015,21 @@ mod tests {
             let d = data(&entries, &other, &feedback, &facts);
             let targets = panel.targets(&d);
             assert!(!targets.iter().any(|(t, _)| controls.contains(t)), "none while it is {why}");
+        }
+    }
+
+    /// The three are written in one size, large enough for a headset, with no words cut in any language.
+    #[test]
+    fn how_sharp_is_written_in_one_size_in_every_language() {
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let (choices, size) = sharp_choices();
+                assert!(size >= 13.0, "{language:?}: {size}");
+                for (q, rect) in choices {
+                    let words = orbit_panels::measure(q.shown_label(), &orbit_look::font(size, weight::MEDIUM));
+                    assert!(words <= rect.width() - 20.0 && VR_SHARP.expand(0.1).contains_rect(rect), "{language:?}: {} in {rect:?}", q.shown_label());
+                }
+            });
         }
     }
 

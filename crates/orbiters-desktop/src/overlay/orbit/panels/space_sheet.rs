@@ -473,6 +473,19 @@ mod tests {
         }
     }
 
+    /// What walking outside VRChat does is said whole, in its two lines, in every language: five of them were cut.
+    #[test]
+    fn walking_outside_vrchat_is_said_whole_in_every_language() {
+        let font = look::font(13.5, weight::MEDIUM);
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let room = places(&all()[0]).walk.width() - PAD - 112.0;
+                let words = vr_space::walk_words().1;
+                assert!(measure_wrapped(words, &font, room) <= 2.2 * measure_wrapped("Ag", &font, room), "{language:?}: {words}");
+            });
+        }
+    }
+
     /// The two ways stand side by side, each a large button of the same size, and nothing the card says runs into them, in every language.
     #[test]
     fn the_two_ways_stand_side_by_side_under_words_that_fit() {

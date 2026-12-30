@@ -273,7 +273,7 @@ fn walking_and_turning_keep_the_body_together_and_leave_the_play_space_as_it_was
     p.looks = turned(0.0, [0.7, 1.6, 0.4]);
     let looks = p.looks;
     let body = [looks, turned(0.4, [0.4, 1.1, 0.1]), turned(-0.7, [1.0, 1.2, 0.0]), turned(0.1, [0.7, 0.95, 0.45]), turned(0.2, [0.6, 0.1, 0.5]), turned(-0.2, [0.8, 0.1, 0.3])];
-    let mut pieces = |p: &mut Person| {
+    let pieces = |p: &mut Person| {
         let head = inverse(&p.seen(&looks));
         body.map(|part| compose(&head, &p.seen(&part)))
     };

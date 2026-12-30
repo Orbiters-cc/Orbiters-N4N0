@@ -221,8 +221,9 @@ fn what_its_wearer_sees_of_it() {
     assert!(covered(&p) > 5000);
 }
 
-/// What three rooms look like, by where one looks: SteamVR's own grey one, purple curtains with a bluer light on one side, and a bright day.
-fn rooms() -> [(&'static str, fn(Vec3) -> [u8; 3]); 3] {
+/// What some rooms look like, by where one looks: SteamVR's own grey one, purple curtains with a bluer light on one side, a bright day, a dark blue one with
+/// a magenta glow low in one corner, a red one and a warm one.
+fn rooms() -> [(&'static str, fn(Vec3) -> [u8; 3]); 6] {
     [
         ("default", |w| [(70.0 + 45.0 * w.y) as u8; 3].map(|c| c.max(30))),
         ("purple", |w| {
@@ -235,6 +236,13 @@ fn rooms() -> [(&'static str, fn(Vec3) -> [u8; 3]); 3] {
             let sky = if w.y > 0.0 { [120.0, 170.0, 225.0] } else { [150.0, 135.0, 105.0] };
             sky.map(|c| (c + 220.0 * sun).min(255.0) as u8)
         }),
+        ("blue", |w| {
+            let up = (w.y * 0.5 + 0.5).clamp(0.0, 1.0);
+            let glow = ((w.dot(Vec3::new(-0.75, -0.25, -0.6).normalize()) - 0.72) / 0.28).max(0.0);
+            [170.0 * glow, 8.0 + 26.0 * up + 6.0 * glow, 25.0 + 60.0 * up + 120.0 * glow].map(|c| c as u8)
+        }),
+        ("red", |w| [(120.0 + 30.0 * w.y) as u8, 22, 20]),
+        ("warm", |w| if w.y < -0.3 { [110, 88, 62] } else { [205, 175, 130] }),
     ]
 }
 

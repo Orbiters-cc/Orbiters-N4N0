@@ -57,6 +57,8 @@ const KEPT_OFF: f32 = 0.005;
 /// fast it goes, for what `Light::follow` does.
 const GLASS_SIDE: f32 = 25.0;
 const OWN_SIDE: f32 = 100.0;
+/// The room is looked at so long after the last menu was gone: SteamVR's own fades.
+const UNCOVERED: Duration = Duration::from_millis(1200);
 const LIGHT_GOES: f32 = 0.4;
 /// Pictures change their size by this many pixels.
 const STEP: u32 = 64;
@@ -111,6 +113,8 @@ pub struct Ask {
     pub hands: [HandInput; 2],
     pub headset: Option<Headset>,
     pub shows: bool,
+    /// Menus of ours or SteamVR's are open: they are before the room.
+    pub covered: bool,
     /// Where the mirror stands (Unity's space) and how large it is, metres; none: it is closed.
     pub mirror: Option<(Pose, Vec2)>,
     /// How much of a screen behind the mirror shows through the avatar in it, 0 to 1.
@@ -752,6 +756,8 @@ struct Running {
     from: Option<f32>,
     around: Around,
     surround: Option<Surround>,
+    /// When a menu was last before the room: what is seen of it then, and while that fades, is the menu's colors.
+    covered: Instant,
     cost: Cost,
 }
 
@@ -915,6 +921,7 @@ impl Running {
             lit: Light::default(),
             from: None,
             around: Around::default(),
+            covered: Instant::now(),
             surround: None,
             cost: Cost::default(),
         }))
@@ -942,7 +949,8 @@ impl Running {
         // (It is no lamp on their head: they turn a good deal before it goes along.)
         let turned = self.from.is_none_or(|f| ((side - f + 180.0).rem_euclid(360.0) - 180.0).abs() > most);
         let first = self.from.is_none();
-        let seen = self.surround.as_ref().and_then(Surround::seen);
+        // (A menu that opened since is in it.)
+        let seen = self.surround.as_ref().and_then(|s| s.seen().filter(|_| s.since().is_some_and(|l| l > self.covered)));
         if turned {
             self.from = Some(side);
         }
@@ -954,7 +962,7 @@ impl Running {
             self.light = self.lit;
         }
         self.light.follow(self.lit.nearest(&self.light), dt * LIGHT_GOES);
-        if self.alpha >= 1.0 && self.surround.as_ref().is_some_and(|r| r.due(self.around.unknown(ahead), now)) && s.overlays.with(|o| o.is_dashboard_visible()) == Some(false) {
+        if self.alpha >= 1.0 && now.saturating_duration_since(self.covered) >= UNCOVERED && self.surround.as_ref().is_some_and(|r| r.due(self.around.unknown(ahead), now)) && s.overlays.with(|o| o.is_dashboard_visible()) == Some(false) {
             let [body, _] = body_looks(head, eyes);
             let look = surround::Look { eye: eyes[0].0, sides: eyes[0].1, body: self.dress.worn.seen(&body).map(|b| (head.turn, b)), glass };
             self.surround.as_mut().unwrap().look(look, now);
@@ -989,6 +997,9 @@ impl Running {
             let (devices, hands, headset, shows, mirror, calibrate, end, other) = {
                 let mut a = shared.ask.locked();
                 (self.ink, self.clear, self.hung, self.outlines) = (a.ink, a.clear, a.hung, a.outlines);
+                if a.covered {
+                    self.covered = Instant::now();
+                }
                 // (The files of the one that has a stand-in may have come.)
                 let same = a.avatar == self.dress.avatar;
                 let other = (!same || self.dress.stands_in).then(|| (a.avatar.clone(), a.since.filter(|_| !same)));
@@ -1739,7 +1750,7 @@ mod tests {
         let hz = 72.0;
         let waved = |t: f32| {
             use orbiters_character::glam::Quat;
-            let (w, k) = (6.0, (t / 0.5).min(1.0));
+            let (w, k) = (7.3, (t / 0.5).min(1.0));
             // (As fast as that where it is fastest: a swing of a third of a metre, and of 30 degrees.)
             let turn = Quat::from_rotation_y(0.52 * k * (w * t).sin()) * Quat::from_rotation_x(0.35 * k * (0.8 * w * t).cos());
             (Pose::new(still.at + Vec3::new(0.24 * (w * t).sin(), 0.10 * (1.3 * w * t).sin(), 0.23 * (w * t).cos()) * k, still.turn * turn), size)

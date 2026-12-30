@@ -466,6 +466,7 @@ impl WornHost {
             if let Some(hands) = hands {
                 a.hands = hands;
             }
+            a.covered = cx.covered;
             (a.shows, a.mirror, a.clear, a.hung) = (say == Say::Shows, self.glass.at(), self.glass.clear(), self.glass.hung());
         });
     }

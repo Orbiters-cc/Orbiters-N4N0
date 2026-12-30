@@ -77,9 +77,9 @@ impl Surround {
             for look in asked {
                 let began = Instant::now();
                 match see(from, &look, &stops) {
-                    Ok(Some(all)) => {
+                    Ok(Some((all, waited))) => {
                         if !std::mem::replace(&mut said, true) {
-                            log_info!("worn avatar: its light is of what is round the person, a look takes {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
+                            log_info!("worn avatar: its light is of what is round the person, a look takes {ms} ms on a thread of its own, {waited} of them waiting for SteamVR to draw it", ms = began.elapsed().as_millis(), waited = waited.as_millis()); // i18n: not shown (the log)
                         }
                         if seen.send(all).is_err() {
                             return;
@@ -106,6 +106,11 @@ impl Surround {
         }
     }
 
+    /// When the last look was asked for.
+    pub fn since(&self) -> Option<Instant> {
+        self.last
+    }
+
     /// What was seen since.
     pub fn seen(&self) -> Option<Seen> {
         self.looks.try_recv().ok()
@@ -124,9 +129,10 @@ impl Drop for Surround {
 }
 
 /// None: there was nothing in the picture, or it is wanted no more. The picture SteamVR draws into for this is let go of again at once.
-fn see(from: Sight, look: &Look, stop: &AtomicBool) -> Result<Option<Seen>, String> {
+fn see(from: Sight, look: &Look, stop: &AtomicBool) -> Result<Option<(Seen, Duration)>, String> {
     let reader = EyeReader::new(from.1)?;
     let [w, h] = reader.read_part(from.0, Eye::Left, Some([0, 0, 16, 2]))?.whole;
+    let began = Instant::now();
     for _ in 0..3 {
         let since = Instant::now();
         while since.elapsed() < DRAWN_IN {
@@ -135,6 +141,7 @@ fn see(from: Sight, look: &Look, stop: &AtomicBool) -> Result<Option<Seen>, Stri
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        let waited = began.elapsed();
         let (mut all, mut light) = (Vec::with_capacity(ROWS.len() * PLACES as usize), false);
         for y in ROWS {
             let row = reader.read_part(from.0, Eye::Left, Some([0, (y * h as f32) as u32, w, 1]))?;
@@ -146,7 +153,7 @@ fn see(from: Sight, look: &Look, stop: &AtomicBool) -> Result<Option<Seen>, Stri
             }
         }
         if light {
-            return Ok(Some(all));
+            return Ok(Some((all, waited)));
         }
     }
     Ok(None)
@@ -169,7 +176,9 @@ mod tests {
         look.body = Some((turn, [-0.4, 0.4, -1.2, -0.6]));
         look.glass = Some((Pose::new(Vec3::new(3.0, 1.7, 2.0), turn), Vec2::new(1.0, 1.6)));
         assert!(look.way(0.5, 0.95).is_none() && look.way(0.05, 0.95).is_some());
-        assert!(look.way(0.5, 1.0 / 2.2).is_none() && look.way(0.7, 1.0 / 2.2).is_none() && look.way(0.85, 1.0 / 2.2).is_some());
+        // (A place 0.62 across is 0.48 m beside its middle there, one 0.68 across 0.72 m: that is the room again.)
+        assert!(look.way(0.68, 1.0 / 2.2).is_some());
+        assert!(look.way(0.5, 1.0 / 2.2).is_none() && look.way(0.62, 1.0 / 2.2).is_none() && look.way(0.85, 1.0 / 2.2).is_some());
         // Behind them it is before nothing.
         look.glass = Some((Pose::new(Vec3::new(-1.0, 1.7, 2.0), turn), Vec2::new(1.0, 1.6)));
         assert!(look.way(0.5, 1.0 / 2.2).is_some());

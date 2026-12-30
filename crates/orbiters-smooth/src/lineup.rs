@@ -588,7 +588,8 @@ impl LineUp {
             }
             Some(found) => {
                 if let Some(end) = self.shake_on(now, devices, &mut s, found) {
-                    let (hand, tracker) = (self.since(found.a, s.since), self.since(found.b, s.since));
+                    // (The tracker from as far before as it was measured from: a shake played again is as long.)
+                    let (hand, tracker) = (self.since(found.a, s.since), self.since(found.b, s.since - 0.2));
                     self.reports.push(Report { end, seconds: now - s.since, shook: s.shook.take().map(|x| x.1), hand, tracker });
                     s.is = Shaking { held: None, done: 0.0, loose: false, last: Some(end), so_far: None, ..s.is };
                     (s.found, s.from) = (None, now);

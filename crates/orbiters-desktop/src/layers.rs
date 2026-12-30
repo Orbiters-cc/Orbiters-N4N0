@@ -114,7 +114,7 @@ const LAYERS: &[(&str, &[&str])] = &[
         // The program itself (program.rs): it calls the library's `main` and nothing else.
         "program"]),
     // What developers run.
-    ("developer", &["vr_idle_bench", "background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",]),
+    ("developer", &["vr_idle_bench", "headset_run", "background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",]),
 ];
 
 const BESIDE: (&str, &str) = ("overlay", "pages");

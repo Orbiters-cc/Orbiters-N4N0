@@ -828,6 +828,7 @@ impl Panels {
             can_light: menu.light.is_some(),
             vr_close: self.sharp > 1.0,
             mac: self.mac,
+            mac_headset: self.mac_headset,
             mac_camera: self.mac && snap.launcher.camera,
             picture_mode: self.facts.picture_mode,
             bloomed: self.facts.bloomed,

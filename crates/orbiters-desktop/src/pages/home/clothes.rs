@@ -1,9 +1,12 @@
-//! "Customize" (batch 1260): the avatar's parts, each to switch off and on again, so that one takes off a jacket or an accessory, or
-//! puts on what is off in the game or starts off (`orbiters_character::starts_off`): those come below, and are read when they are switched on.
-//! A small panel beside the character, under whose feet its button is; what the pointer is over in the list is lit on the avatar.
-//! What is switched is kept for each avatar on this computer (`crate::home_character`), and changes nothing of the avatar itself.
+//! "Customize": all of the avatar and of the animation that plays that a person can change, in one small window beside the character,
+//! under whose feet its button is. First what of the animation can be theirs ([`super::own`]), where there is something; then (batch
+//! 1260) the avatar's parts, each to switch off and on again, so that one takes off a jacket or an accessory, or puts on what is off in
+//! the game or starts off (`orbiters_character::starts_off`): those come below, and are read when they are switched on. What the pointer
+//! is over in the list is lit on the avatar. What is switched is kept for each avatar on this computer (`crate::home_character`), and
+//! changes nothing of the avatar itself.
 
 use super::super::Cx;
+use super::own::{self, Kind};
 use crate::home_character::view::Lane;
 use crate::home_character::{Host, Part};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
@@ -26,6 +29,7 @@ const GROUP: f32 = 34.0;
 pub const TITLE: &str = mark("What your avatar wears here");
 pub const BUTTON: &str = mark("Customize");
 pub const SAYS: &str = mark("Show or hide parts of your avatar");
+pub const SAYS_BOTH: &str = mark("Show or hide parts of your avatar, and change this animation");
 const ALL: &str = mark("Undo my changes");
 /// (Off in the game, or off until it is put on here: true of both, whatever is on now.)
 const OFF: &str = mark("More parts");
@@ -37,6 +41,9 @@ const UNNAMED: &str = mark("A part without a name");
 pub struct State {
     open: bool,
     closing: bool,
+    pub own: own::State,
+    /// How tall what is in it was.
+    tall: f32,
 }
 
 impl State {
@@ -44,13 +51,18 @@ impl State {
         self.open
     }
     pub fn open(&mut self) {
-        (self.open, self.closing) = (true, false);
+        (self.open, self.closing, self.tall) = (true, false, 0.0);
     }
     pub fn close(&mut self, host: &mut Host) {
         if std::mem::take(&mut self.open) {
             self.closing = true;
             host.point_at(None);
+            self.own.settle(host);
         }
+    }
+    fn gone(&mut self, host: &mut Host) {
+        self.closing = false;
+        self.own.show(None, host);
     }
 }
 
@@ -60,30 +72,56 @@ pub fn offers(host: &Host) -> bool {
     parts.len() > 1 || parts.iter().any(|p| !p.worn)
 }
 
-/// The open panel, over the content beside the character. `anchor`: its button.
-pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, lane: Lane, anchor: Rect) {
-    if state.open && !offers(host) {
-        state.close(host);
+/// What the button does, in full, where the animation that plays has `kind` to change.
+pub fn says(host: &Host, kind: Option<Kind>) -> &'static str {
+    match kind {
+        None => tr(SAYS),
+        Some(_) if offers(host) => tr(SAYS_BOTH),
+        Some(kind) => kind.says(),
     }
+}
+
+/// A small heading over a group.
+fn heading(ui: &mut Ui, words: &str) {
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP), Sense::hover());
+    let words = Txt::new(words, 12.5).weight(weight::MEDIUM).color(theme::fg_3());
+    widgets::text_truncated(ui.painter(), pos2(line.left() + 2.0, line.bottom() - 14.0), Align2::LEFT_CENTER, &words, line.width() - 4.0);
+}
+
+/// The open panel, over the content beside the character. `kind`: what of the animation that plays can be changed; `anchor`: its button.
+#[allow(clippy::too_many_arguments)]
+pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, lane: Lane, kind: Option<Kind>, anchor: Option<Rect>) {
+    let ctx = ui.ctx().clone();
+    state.own.take(&ctx, host);
+    let Some(anchor) = anchor else {
+        // Nothing to change any more, or another animation has nothing.
+        state.close(host);
+        state.gone(host);
+        return;
+    };
     if !state.open && !state.closing {
         return;
     }
-    let ctx = ui.ctx().clone();
     let on = state.open;
+    if on {
+        state.own.show(kind, host);
+    }
     let area = Rect::from_min_max(pos2(lane.right, page.top() + cx.top), page.max);
     // (Each stays in its group, wherever its switch is: a row that is pressed does not run away.)
     let of = |worn: bool| host.parts().iter().filter(move |p| p.worn == worn).map(|p| (p.clone(), host.is_on(p)));
-    let parts: Vec<(Part, bool)> = of(true).chain(of(false)).collect();
+    let parts: Vec<(Part, bool)> = if offers(host) { of(true).chain(of(false)).collect() } else { vec![] };
     let others = parts.iter().position(|p| !p.0.worn);
-    let foot = if host.is_changed() { FOOT } else { 0.0 };
-    let all = parts.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP + if others.is_some() { GROUP } else { 0.0 };
-    let list = all.min(area.height() - 24.0 - 2.0 * PAD - HEAD - foot);
+    let foot = if !parts.is_empty() && host.is_changed() { FOOT } else { 0.0 };
+    let all = parts.len() as f32 * (ROW_H + ROW_GAP) + if others.is_some() { GROUP } else { 0.0 };
+    let most = area.height() - 24.0 - 2.0 * PAD - HEAD - foot;
+    // (What it is in all is known once it was drawn.)
+    let list = (if state.tall > 0.0 { state.tall } else { all + if kind.is_some() { 150.0 } else { 0.0 } }).min(most);
     let size = vec2((WIDE + 2.0 * PAD).min(area.width() - 16.0), 2.0 * PAD + HEAD + list + foot);
     let base = Rect::from_min_size(pos2(area.left() + 6.0, (area.bottom() - 12.0 - size.y).max(area.top() + 8.0).round()), size);
     let id = Id::unique("home-clothes");
     let pop = orbiters_ui::popup::popover(&ctx, id, anchor, base, on);
     if !on && (pop.gone || pop.opacity < 0.02) {
-        state.closing = false;
+        state.gone(host);
         return;
     }
     let (mut close, mut switch, mut everything, mut over) = (false, None, false, None);
@@ -97,19 +135,28 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
         pane.outline(ui.painter(), pop.rect, theme::squircle(22.0));
         let _words = theme::wear(&pane.tokens());
         let inner = pop.rect.shrink(PAD);
-        let title = Txt::new(tr(TITLE), 17.0).weight(weight::SEMIBOLD).tracking(-0.01);
+        // (One group is named over the window, two over each.)
+        let both = kind.is_some() && !parts.is_empty();
+        let named = if both { tr(BUTTON) } else { kind.map_or(tr(TITLE), Kind::title) };
+        let title = Txt::new(named, 17.0).weight(weight::SEMIBOLD).tracking(-0.01);
         widgets::text_truncated(ui.painter(), pos2(inner.left() + 2.0, inner.top() + 12.0), Align2::LEFT_CENTER, &title, inner.width() - 44.0);
         let corner = Rect::from_center_size(pos2(inner.right() - 13.0, inner.top() + 12.0), vec2(30.0, 30.0));
         close = widgets::activated(&IconButton::new(icons::X, mark("Close")).size(30.0, 13.0).id_salt("home-clothes-close").show_at(ui, corner));
         let rows = Rect::from_min_max(pos2(inner.left(), inner.top() + HEAD), pos2(inner.right(), inner.bottom() - foot));
         let mut rows_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows).id_salt("home-clothes-rows"));
-        egui::ScrollArea::vertical().id_salt("home-clothes-rows").auto_shrink([false, false]).max_height(rows.height()).show(&mut rows_ui, |ui| {
+        let drawn = egui::ScrollArea::vertical().id_salt("home-clothes-rows").auto_shrink([false, false]).max_height(rows.height()).show(&mut rows_ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            if both {
+                heading(ui, kind.map_or("", Kind::title));
+            }
+            state.own.rows(ui, host, most, on);
+            if both {
+                ui.add_space(8.0);
+                heading(ui, tr(TITLE));
+            }
             for (i, (part, is_on)) in parts.iter().enumerate() {
                 if others == Some(i) {
-                    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP), Sense::hover());
-                    let words = Txt::new(tr(OFF), 12.5).weight(weight::MEDIUM).color(theme::fg_3());
-                    widgets::text_truncated(ui.painter(), pos2(line.left() + 2.0, line.bottom() - 14.0), Align2::LEFT_CENTER, &words, line.width() - 4.0);
+                    heading(ui, tr(OFF));
                 }
                 let (hovered, pressed) = row(ui, id.with(i), i, part, *is_on);
                 if hovered {
@@ -118,9 +165,16 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
                 if pressed {
                     switch = Some(i);
                 }
-                ui.add_space(ROW_GAP);
+                if i + 1 < parts.len() {
+                    ui.add_space(ROW_GAP);
+                }
             }
         });
+        let tall = drawn.content_size.y.ceil();
+        if tall != state.tall {
+            state.tall = tall;
+            ctx.request_repaint();
+        }
         if foot > 0.0 {
             let line = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 32.0), inner.max);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(line).id_salt("home-clothes-foot"));
@@ -137,8 +191,9 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
             host.switch(None, true);
             ctx.request_repaint();
         }
+        state.own.follow(&ctx, host);
         close |= ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        close |= ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p) && !anchor.contains(p) && p.x > lane.right));
+        close |= !state.own.draws() && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p) && !anchor.contains(p)));
     }
     if close {
         state.close(host);

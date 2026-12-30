@@ -131,7 +131,8 @@ impl HomeWalk {
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, steamvr: &vr::Client, snap: &Snapshot, drag: &mut SpaceDrag, worn: Option<bool>, blocked: [bool; 2], sticks: [Option<[f32; 2]>; 2], frame: Option<Duration>) -> bool {
         let now = Instant::now();
-        let here = snap.settings.vr_space.walk && worn == Some(true) && !self.joined.step(snap, now);
+        // (A Mac's headset has no play space to move: the stick is not even read for it.)
+        let here = orbiters_core::here::HERE.steam_vr && snap.settings.vr_space.walk && worn == Some(true) && !self.joined.step(snap, now);
         if here && self.looked.is_none_or(|l| now.saturating_duration_since(l) >= LOOKS_EVERY) {
             self.looked = Some(now);
             self.scene = scene(steamvr, snap, self.scene);
@@ -284,7 +285,8 @@ fn sees(steamvr: &vr::Client, settings: &WalkBoostSettings, hand: usize) -> Opti
 /// Which program has the scene. `known`: the last answer.
 pub(super) fn scene(steamvr: &vr::Client, snap: &Snapshot, known: Option<Scene>) -> Option<Scene> {
     let pid = steamvr.compositor().ok()?.scene_focus_process();
-    if pid == 0 || Some(pid) == snap.vrchat.pid {
+    // (A Mac's headset names no process, and shows no game but the engine's.)
+    if cfg!(target_os = "macos") || pid == 0 || Some(pid) == snap.vrchat.pid {
         return None;
     }
     // (One whose name cannot be read is a game for all it is known.)

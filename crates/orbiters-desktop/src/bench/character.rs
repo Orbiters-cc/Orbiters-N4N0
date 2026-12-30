@@ -49,7 +49,7 @@ pub(super) fn run(draw: &Drawing, options: &Options, file: &str, warmup: usize, 
             let index = match c.materials[piece.material].alpha {
                 Alpha::Opaque => 0,
                 Alpha::Cutout => 1,
-                Alpha::Blend => 2,
+                _ => 2,
             };
             counts[index] += piece.count as usize / 3;
         }

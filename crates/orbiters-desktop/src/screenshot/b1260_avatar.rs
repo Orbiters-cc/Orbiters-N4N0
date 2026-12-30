@@ -25,7 +25,7 @@ const ELSEWHERE: [(&str, Line); 8] = [
 ];
 
 /// (`b1310-no-files`: the figure that stands in for an avatar without files here.)
-const SCENES: [&str; 17] = ["b1310-no-files", "b1310-no-files-light", "b1260-forced", "b1260-resting", "b1260-resting-first", "b1260-reading", "b1260-nowhere", "b1260-which-project", "b1260-which-avatar", "b1260-customize", "b1260-customize-light", "b1260-customize-retro", "b1260-stares", "b1260-cross-eyed", "b1260-customize-long", "b1260-customize-long-light", "b1260-customize-long-retro"];
+const SCENES: [&str; 19] = ["b1310-no-files", "b1310-no-files-light", "b1260-forced", "b1260-resting", "b1260-resting-first", "b1260-reading", "b1260-nowhere", "b1260-which-project", "b1260-which-avatar", "b1260-customize", "b1260-customize-light", "b1260-customize-retro", "b1260-stares", "b1260-cross-eyed", "b1260-customize-long", "b1260-customize-long-light", "b1260-customize-long-retro", "b1260-customize-draw", "b1260-customize-draw-retro"];
 
 const NO_FILES: &str = "b1310-no-files";
 
@@ -67,7 +67,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
             if name.starts_with(NO_FILES) {
                 return app.home_mut().character_mut().stage_blank(ctx);
             }
-            app.home_mut().character_mut().give(ctx, worn, if with_mouse(name) { "too-cool" } else { orbiters_character::ANIMATIONS[0].id });
+            app.home_mut().character_mut().give(ctx, worn, if with_mouse(name) { "too-cool" } else if name.contains("-draw") { "hello-in-there" } else { orbiters_character::ANIMATIONS[0].id });
         } else {
             b1252_home::stage(ctx, app, name);
         }
@@ -122,7 +122,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snapshot.settings.home.force_show = name == "b1260-forced";
         // (It looks at the mouse only where it moves.)
         snapshot.settings.reduce_motion &= !with_mouse(name);
-        snapshot.settings.appearance = b1252_figure::look(&name.replace("b1260-customize", "b1252-figure").replace(NO_FILES, "b1252-figure").replace("-long", ""), snapshot.settings.appearance.clone());
+        snapshot.settings.appearance = b1252_figure::look(&name.replace("b1260-customize", "b1252-figure").replace(NO_FILES, "b1252-figure").replace("-long", "").replace("-draw", ""), snapshot.settings.appearance.clone());
         scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: if name == "b1260-resting" || with_mouse(name) { 900 } else if stands(name) { 520 } else { 90 }, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
 }

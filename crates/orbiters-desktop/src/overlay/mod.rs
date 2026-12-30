@@ -47,6 +47,9 @@ pub mod list_scroll;
 pub mod offer_card;
 pub mod orbit;
 pub mod tab;
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod headset;
 pub mod translate;
 pub(crate) mod calcheck_guide;
 pub(crate) mod camera_shift;
@@ -87,7 +90,7 @@ pub(crate) const KEY: &str = "cc.orbiters.desktop";
 /// Identifies an established overlay ending because SteamVR quit or disappeared.
 /// It does not permanently suppress retries: every connection is non-launching.
 /// ("ST": no runtime exits with it, unlike 3, which is the C runtime's `abort`.)
-pub const EXIT_STEAMVR_GONE: i32 = 0x5354;
+pub const EXIT_STEAMVR_GONE: i32 = if cfg!(windows) { 0x5354 } else { 0x54 };
 /// SteamVR's server can end without a quit event (a crash): once the service has not seen it this long, the overlay
 /// ends too, and the next SteamVR gets a new one.
 const STEAMVR_GONE_AFTER: Duration = Duration::from_secs(5);
@@ -1405,6 +1408,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     }
 }
 
+/// On a Mac: the memory its headset's overlay is in, from this process's arguments.
+#[cfg(target_os = "macos")]
+static HEADSET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// One non-launching runtime connection, admitted after bounded passive process observation.
 /// Overlay APIs use that same Background client: no probe/drop/Overlay Init window.
 pub(crate) fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
@@ -1427,6 +1434,11 @@ enum Asked {
 /// `expected`: there is none yet, but there will be ([`EXPECTED`]).
 fn await_steamvr(expected: bool) -> anyhow::Result<Option<vr::Client>> {
     if stand_in_bench::on() {
+        return connect_steamvr();
+    }
+    // (A Mac's headset has no SteamVR to wait for: its memory is there before this process.)
+    #[cfg(target_os = "macos")]
+    if HEADSET.get().is_some() {
         return connect_steamvr();
     }
     let Some(server) = crate::steamvr_start::arrives(if expected { COMES_WITHIN } else { Duration::ZERO }) else { return Ok(None) };
@@ -1457,6 +1469,10 @@ const TAKES_US_WITHIN: Duration = Duration::from_secs(20);
 fn ask_steamvr() -> anyhow::Result<Asked> {
     if stand_in_bench::on() {
         return vr::Client::connect_stand_in().map(Asked::Answers).map_err(steamvr_refused);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(memory) = HEADSET.get() {
+        return vr::Client::connect_headset(memory).map(Asked::Answers).map_err(steamvr_refused);
     }
     let identity = crate::steamvr_start::ready_session();
     let Some(identity) = identity else { return Ok(Asked::Gone) };
@@ -1766,8 +1782,28 @@ impl Drop for Teardown<'_> {
     }
 }
 
+/// A look at a Mac's headset: Home gives way to a start in VR, whose words the engine shows until the game's pictures come; and an overlay it does not show is said, once.
+#[cfg(target_os = "macos")]
+fn headset_turn(snap: &crate::state::Snapshot, said: &mut Option<(String, u32)>) {
+    if HEADSET.get().is_none() {
+        return;
+    }
+    vr::headset::game_comes(vr::headset::game() != Some(true) && headset::game_has_it(snap, 0));
+    let refused = vr::headset::refused();
+    if refused != *said {
+        if let Some((key, why)) = &refused {
+            vr_log::line(&format!("the headset does not show {key}: {why}")); // i18n: not shown (a log's line)
+        }
+        *said = refused;
+    }
+}
+
 fn session(args: &[String]) -> anyhow::Result<Ended> {
     let endpoint = Endpoint::from_args(args).context("--overlay needs --service <port> <token>")?;
+    #[cfg(target_os = "macos")]
+    if let Some(memory) = args.iter().position(|a| a == headset::FILE).and_then(|at| args.get(at + 1)) {
+        let _ = HEADSET.set(memory.clone());
+    }
     let early = worn::before_steamvr();
     // SteamVR first: an overlay that finds it gone leaves before the app ever counts it connected.
     let Some(steamvr) = await_steamvr(args.iter().any(|a| a == EXPECTED))? else { return Ok(Ended::Retry) };
@@ -1793,19 +1829,23 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut startup_attempt = Instant::now();
     let mut startup_seen = backend.view().settings.startup.clone();
     let mut settling = crate::backend::Settling::default();
-    if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
+    // SteamVR's own start-up list and switches, which nothing else has.
+    let steamvr_itself = !cfg!(target_os = "macos");
+    if let Some(startup) = steamvr_itself.then(|| crate::startup::reconcile(&steamvr, &startup_seen)).flatten() {
         client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"startup": startup}) });
     }
     // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
     let vr = backend.view().settings.vr_start.clone();
     let mut vr_start_seen = vr.steamvr_pending.clone();
-    let (headset, told) = crate::vr_start::on_steamvr(&steamvr, &vr);
+    let (headset, told) = if steamvr_itself { crate::vr_start::on_steamvr(&steamvr, &vr) } else { Default::default() };
     if headset.is_some() || !told.is_empty() {
         client.send(&crate::ipc::ToService::VrStartReport { headset, told });
     }
     // A background connection is known to SteamVR by its program's name, not as the application: the bindings it then
     // reads are that name's, an old save without the menus' buttons (0.3.5-dev.42 and dev.43: no menu ever opened in VR).
-    crate::startup::keep_known(&steamvr);
+    if steamvr_itself {
+        crate::startup::keep_known(&steamvr);
+    }
     let identified = steamvr.is_application_installed(orbiters_update::STEAMVR_APP_KEY).then(|| steamvr.identify_application(orbiters_update::STEAMVR_APP_KEY));
     vr_log::line(&format!("SteamVR knows this overlay as {:?} (told it who it is: {identified:?})", steamvr.own_application_key())); // i18n: not shown (a log's line)
     let overlay = steamvr.overlay().context("SteamVR has no overlay interface")?; // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
@@ -1819,21 +1859,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // Home scrolls: the laser's thumbstick or touchpad is its wheel.
     let _ = overlay.set_flag(main, vr::overlay_flag::SEND_VR_SMOOTH_SCROLL_EVENTS, true);
 
-    /// Lazily allocated dashboard tab rendering surface (egui context + CPU Software framebuffer), created only
-    /// when the user opens the Orbiters dashboard tab and dropped after `TAB_EVICT_AFTER` hidden.
-    struct TabSurface {
-        ctx: egui::Context,
-        repaint: Arc<tab::Repaint>,
-        painter: Software,
-    }
-    impl TabSurface {
-        fn new() -> Self {
-            let ctx = egui::Context::default();
-            orbiters_ui::install(&ctx);
-            let repaint = tab::Repaint::of(&ctx);
-            Self { ctx, repaint, painter: painter() }
-        }
-    }
+    // The tab's surface: made when the person opens the tab, dropped after `TAB_EVICT_AFTER` hidden.
+    use tab::Surface as TabSurface;
     const TAB_EVICT_AFTER: Duration = Duration::from_secs(20);
     let mut tab_surface: Option<TabSurface> = None;
     let mut tab_hidden_since: Option<Instant> = None;
@@ -1854,7 +1881,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut presenter = Presenter::new(&steamvr);
     // What of the dashboard tab's picture SteamVR has taken: its laser's events are taken only while its picture is current.
     let mut tab_presented = crate::overlay::presented::Presented::default();
-    if let Some(icon) = thumbnail() {
+    // (The bar it stands in is SteamVR's.)
+    if let Some(icon) = steamvr_itself.then(thumbnail).flatten() {
         presenter.show(&overlay, thumb, &icon, 128, 128);
     }
     let mut bindings = actions::BindingWatch::default();
@@ -1873,12 +1901,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut sounds = Sounds::start();
     // The floating panel is an addition: without its overlays the tab and the rest work as before.
     let floating = floating::Floating::new(&overlay, KEY).map_err(|e| log_warn!("floating panel unavailable: {e}", e = e)).ok();
-    let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
+    let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map(|o| o.on_a_mac(cfg!(target_os = "macos"))).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
     // Let go of right after it, and before the graphics and SteamVR's client.
     let _saved = crate::ipc::Saved;
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), asks: Default::default(), outside: Default::default(), worlds, coverage, quit_veil: quit_veil::QuitVeil::default(), launching: Default::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn_ahead, thanks: Default::default(), lining_up: Default::default(), space_live: Default::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: if cfg!(target_os = "macos") { tab::Tab::default().in_headset() } else { tab::Tab::default() }, walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), asks: Default::default(), outside: Default::default(), worlds, coverage, quit_veil: quit_veil::QuitVeil::default(), launching: Default::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn_ahead, thanks: Default::default(), lining_up: Default::default(), space_live: Default::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -1938,6 +1966,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut quiet_gate = quiet::Gate::default();
     // What was asked of VR settings before this overlay is not done again.
     let mut space_turn = space_turn::SpaceTurn::new(&backend);
+    #[cfg(target_os = "macos")]
+    let mut headset_said = None;
     loop {
         let turn = Instant::now();
         #[cfg(windows)]
@@ -2054,14 +2084,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         backend.shown(settling.turn(snap.n4n0.account_epoch, Instant::now()), orbiters_n4n0::Surface::Overlay);
         if snap.settings.vr_start.steamvr_pending != vr_start_seen {
             vr_start_seen = snap.settings.vr_start.steamvr_pending.clone();
-            if !vr_start_seen.is_empty() {
+            if steamvr_itself && !vr_start_seen.is_empty() {
                 if let Some(told) = crate::vr_start::on_steamvr_switches(&steamvr, &snap.settings.vr_start) {
                     client.send(&crate::ipc::ToService::VrStartReport { headset: None, told });
                 }
             }
         }
         // The runtime can accept our connection before its applications service is ready.
-        if snap.settings.startup != startup_seen || (startup_seen.steamvr_pending && startup_attempt.elapsed() >= Duration::from_secs(30)) {
+        if steamvr_itself && (snap.settings.startup != startup_seen || (startup_seen.steamvr_pending && startup_attempt.elapsed() >= Duration::from_secs(30))) {
             startup_attempt = Instant::now();
             startup_seen = snap.settings.startup.clone();
             if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
@@ -2075,6 +2105,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         crate::flight::set_wanted(snap.settings.flight_recorder);
         // The calibration check follows its switch; it ends by itself after two minutes and turns the switch off, saying its file.
         calcheck.follow(&snap, &backend, &steamvr);
+        #[cfg(target_os = "macos")]
+        headset_turn(&snap, &mut headset_said);
         // SteamVR's server can end without a quit event: its process is watched here, and by the service.
         if snap.steamvr.running {
             steamvr_seen = Instant::now();
@@ -2100,7 +2132,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if vrchat_read.is_none_or(|r| r.elapsed() >= Duration::from_millis(100)) {
             vrchat_read = Some(Instant::now());
             let compositor = steamvr.compositor().ok();
-            vrchat_shows = compositor.as_ref().is_some_and(|c| snap.vrchat.pid.is_some_and(|pid| c.scene_focus_process() == pid) && !c.is_scene_loading());
+            // (On a Mac the game is the engine's, and the only one its headset ever shows.)
+            #[cfg(target_os = "macos")]
+            let has_scene = |c: &vr::compositor::Compositor| c.scene_focus_process() != 0;
+            #[cfg(not(target_os = "macos"))]
+            let has_scene = |c: &vr::compositor::Compositor| snap.vrchat.pid.is_some_and(|pid| c.scene_focus_process() == pid);
+            vrchat_shows = compositor.as_ref().is_some_and(|c| has_scene(c) && !c.is_scene_loading());
             vrchat_scene = vrchat_shows && snap.vrchat.world.in_world;
         }
         // From the press on Play until VRChat shows its own picture (overlay/launching.rs).
@@ -2291,7 +2328,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 }
             }
             if t.orbit.is_none() {
-                t.orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).ok();
+                t.orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map(|o| o.on_a_mac(cfg!(target_os = "macos"))).ok();
                 if t.orbit.is_some() {
                     log_info!("panels around VRChat's menus: made after all"); // i18n: not shown (the log)
                 }
@@ -2678,15 +2715,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             last_frame = Some(Instant::now());
             let s = tab_surface.get_or_insert_with(TabSurface::new);
             orbiters_ui::anim::set_live(&s.ctx, !snap.settings.reduce_motion);
-            let mut input = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), tab::SIZE)),
-                time: Some(started.elapsed().as_secs_f64()),
-                events: std::mem::take(&mut events),
-                ..Default::default()
-            };
-            input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(tab::PPP), focused: Some(true), ..Default::default() });
-            orbiters_ui::follow(&s.ctx);
-            let mut full = s.ctx.run_ui(input, |ui| t.tab.show(ui, &snap, &backend));
+            let mut full = s.run(&mut t.tab, &snap, &backend, std::mem::take(&mut events), started.elapsed().as_secs_f64());
             if std::mem::take(&mut remind_on_tab) {
                 if let Some(unavailable) = bindings.warning {
                     use crate::controller::{Notice, NoticeKind};
@@ -2706,16 +2735,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 Some(tab::KeyboardCall::Hide) => overlay.hide_keyboard(),
                 None => {}
             }
-            s.painter.set_textures(&mut full.textures_delta);
-            let primitives = s.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
             // Only what changed is painted, and only that part sent; a frame like the last one costs no upload.
-            s.painter.paint(&primitives, full.pixels_per_point, orbiters_ui::theme::ink_950());
+            s.paint(&mut full);
             let damage = s.painter.damage();
             tab_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(&overlay, main, s.painter.pixels(), WIDTH, HEIGHT, r));
-            s.painter.free_textures(&mut full.textures_delta);
-            // egui says when the next frame is due (animations, springs; `Duration::MAX`: nothing to repaint); the background's
-            // picture being made brings one when it is there.
-            let delay = full.viewport_output.get(&ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(Duration::MAX);
+            // The next frame is due when egui says; the background's picture being made brings one when it is there.
+            let delay = TabSurface::delay(&full);
             next_frame = if delay < Duration::from_secs(3600) {
                 Some(Instant::now() + delay.max(min_frame))
             } else if t.tab.backdrop_coming() {

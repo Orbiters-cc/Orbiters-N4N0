@@ -10,7 +10,7 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 /// Of the file: one more whenever a field changes. A file of another version is made again.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const MAGIC: &[u8; 8] = b"ORBCHAR\0";
 /// The most a file may hold.
 pub const MOST_BYTES: usize = 512 << 20;
@@ -90,6 +90,20 @@ pub enum Alpha {
     Opaque,
     Cutout,
     Blend,
+    /// Light laid over what is behind: black is nothing.
+    Add,
+    /// The same, less where it is bright behind.
+    Screen,
+    /// What is behind times its colour, and twice that: white, or the middle grey, is nothing.
+    Multiply,
+    Twice,
+}
+
+impl Alpha {
+    /// What is behind it is seen through it.
+    pub fn through(self) -> bool {
+        !matches!(self, Self::Opaque | Self::Cutout)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +145,47 @@ pub enum Shading {
     Unlit,
 }
 
+/// How a rim's colour is laid on the surface's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RimBlend {
+    #[default]
+    Add,
+    Replace,
+    Multiply,
+    /// The surface's own and its product with the rim's.
+    Mixed,
+    Screen,
+}
+
+/// The most rims a material has.
+pub const RIMS: usize = 2;
+
+/// Light a toon shader lays along the edges as one sees them. How much there is of it is a ramp over a measure of the surface: 0 where it
+/// is seen from the side and 1 where it faces the eye, or the other way round, to a power.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rim {
+    /// Linear RGB, may be brighter than white; how much of it is laid at most.
+    pub color: [f32; 4],
+    /// Times that colour, and times how much.
+    pub picture: Option<usize>,
+    pub blend: RimBlend,
+    /// How much its colour is multiplied by the surface's.
+    pub of_base: f32,
+    /// How much of it takes the light with the surface, and how strongly it glows by itself.
+    pub laid: f32,
+    pub glow: f32,
+    /// The measure is 1 at the edge.
+    pub outward: bool,
+    pub power: f32,
+    /// Where on the measure it begins and where it is whole.
+    pub begins: f32,
+    pub whole: f32,
+    /// The ramp is an S and not a line.
+    pub smooth: bool,
+    /// How much it counts whether the key light gets there; where on that measure (0 turned away, 1 towards it) it begins and is whole.
+    pub light: [f32; 3],
+}
+
 /// The fields and their meaning are `orbiters_projects::preview::Material`'s; pictures are indices in
 /// [`Character::pictures`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,6 +219,8 @@ pub struct Material {
     /// How much of what is behind the whole body shows through it, 0 to 1; nothing of its own insides does. (The same.)
     #[serde(skip)]
     pub clear: f32,
+    /// At most [`RIMS`].
+    pub rims: Vec<Rim>,
 }
 
 impl Default for Material {
@@ -190,7 +247,15 @@ impl Default for Material {
             shade_blur: 0.1,
             seen: Seen::Everywhere,
             clear: 0.0,
+            rims: vec![],
         }
+    }
+}
+
+impl Material {
+    /// Every picture it shows.
+    pub fn pictures(&self) -> impl Iterator<Item = usize> + '_ {
+        [self.picture, self.normal_picture, self.surface_picture, self.emission_picture].into_iter().chain(self.rims.iter().map(|r| r.picture)).flatten()
     }
 }
 
@@ -284,7 +349,8 @@ impl Character {
             anyhow::ensure!(m.shapes.iter().flat_map(|x| &x.offsets).all(|o| (o.0 as usize) < v), "{}: a shape outside", m.name);
         }
         for m in &self.materials {
-            anyhow::ensure!([m.picture, m.surface_picture, m.normal_picture, m.emission_picture].iter().flatten().all(|p| *p < self.pictures.len()), "{}: a picture outside", m.name);
+            anyhow::ensure!(m.rims.len() <= RIMS, "{}: too many rims", m.name);
+            anyhow::ensure!(m.pictures().all(|p| p < self.pictures.len()), "{}: a picture outside", m.name);
         }
         let shape = |s: &ShapeAt| self.meshes.get(s.0).is_some_and(|m| s.1 < m.shapes.len());
         anyhow::ensure!(self.eyelids.iter().chain(&self.visemes).flatten().all(shape), "a face's shape outside");

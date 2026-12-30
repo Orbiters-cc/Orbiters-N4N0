@@ -2149,6 +2149,15 @@ case "$1 $2" in
 "vr status")
     is() { [ -e "$root/$1" ] && echo true || echo false; }
     echo "{\"event\":\"vr_status\",\"pack\":{\"installed\":$(is vr-parts),\"update\":$(is vr-old),\"bytes\":60000000},\"tools\":{\"installed\":$(is vr-parts)},\"headset\":{\"state\":\"ready\",\"model\":\"Quest Pro\"},\"app\":{\"installed\":$(is vr-app)},\"links\":[\"cable\",\"wifi\"],\"wifi\":{\"paired\":[$(cat "$root/vr-paired" 2>/dev/null)]},\"running\":false}" ;;
+"vr lobby")
+    if [ -e "$root/lobby-fails" ]; then echo '{"event":"error","code":"vr_busy","message":"m"}'; exit 1; fi
+    trap 'echo "{\"event\":\"vr\",\"state\":\"ended\"}"; touch "$root/lobby-ended"; exit 0' TERM
+    echo '{"event":"vr","state":"starting"}'; echo '{"event":"vr","state":"open_the_app"}'
+    while [ ! -e "$root/lobby-headset" ]; do sleep 0.02; done
+    echo '{"event":"vr","state":"connected"}'
+    while [ -e "$root/lobby-headset" ]; do sleep 0.02; done
+    echo '{"event":"vr","state":"lost"}'
+    while :; do sleep 0.02; done ;;
 "vr install")
     echo '{"event":"progress","phase":"vr","done":30,"total":60}'
     while [ -e "$root/pause-vr" ]; do sleep 0.02; done
@@ -2226,6 +2235,7 @@ esac
         vr_link: Default::default(),
         vr_quality: Default::default(),
         vr_stops: Default::default(),
+        lobby: Arc::new(crate::controller::headset_lobby::Lobby::beside(&root.join("tools"))),
     }
 }
 
@@ -2454,6 +2464,243 @@ fn the_picture_chosen_goes_with_a_start_in_the_headset() {
     assert!(line.contains(" --vr --vr-quality sharp -- "), "{line}");
     let line = start(LaunchMode::Desktop);
     assert!(!line.contains("--vr"), "{line}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// N4N0's overlay in the headset: an engine that shows it is given its memory with a start in VR and with the headset without a game, an older one hears nothing of it, a
+/// desktop start neither. A service that starts again beside the game still has the overlay.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_overlay_s_memory_goes_to_an_engine_that_shows_it() {
+    use crate::controller::headset_memory;
+    use orbiters_core::mac_vr::{Link, Lobby};
+    let _one = headset_memory::ONE_TEST.locked();
+    headset_memory::over();
+    let (root, machine, c) = with_a_headset("vr-overlay", true);
+    let asked = |what: &str| std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with(what)).unwrap().to_owned();
+    let engine = |features: &str| {
+        std::fs::write(root.join("options"), format!(r#","play_options":["--no-saved-arguments","--vr","--vr-link"],"vr_features":[{features}]"#)).unwrap();
+        *machine.host_options.lock().unwrap() = None;
+        c.launcher_game(machine.as_ref());
+    };
+    let mut session = 0;
+    let mut start = |mode, beside: &dyn Fn()| {
+        assert!(matches!(c.launcher_play(Errand::plain(mode, Some(0))), Notice::Sent { .. }));
+        eventually(|| machine.play.newest().is_some_and(|l| l.running));
+        c.launcher_game(machine.as_ref());
+        beside();
+        session += 1;
+        let stop = root.join(format!("stop-5e551011-0000-4000-8000-00000000000{session}"));
+        std::fs::write(&stop, "").unwrap();
+        eventually(|| machine.play.attached().is_none() && !stop.exists());
+        c.launcher_game(machine.as_ref());
+        asked("steam play")
+    };
+    let wants = |c: &Shared, on: bool| c.view().launcher.vr.wants_overlay(&c.view().launcher.game, on);
+
+    engine(r#""words","panel""#);
+    let line = start(LaunchMode::Vr, &|| assert!(!wants(&c, true)));
+    assert!(!line.contains("--panel") && !headset_memory::left(), "{line}");
+
+    engine(r#""overlay""#);
+    let line = start(LaunchMode::Desktop, &|| assert!(!wants(&c, true)));
+    assert!(!line.contains("--panel"), "{line}");
+    let line = start(LaunchMode::Vr, &|| {
+        assert!(wants(&c, true) && !wants(&c, false), "the person's switch");
+        let mut settings = Settings::default();
+        settings.launch.mac_vr = true;
+        let again = Controller::new(settings);
+        again.launcher_machine(machine.clone());
+        again.launcher_game(machine.as_ref());
+        assert!(wants(&again, true), "a service that started again");
+    });
+    let memory = headset_memory::panel().unwrap();
+    assert!(memory.starts_with("shm:/n4n0-") && line.contains(&format!(" --panel {memory} ")), "{line}");
+    assert!(!wants(&c, true), "the game is over");
+
+    // Without a game: the same memory, and no file of the one panel's.
+    std::fs::write(root.join("vr-parts"), "").unwrap();
+    std::fs::write(root.join("vr-paired"), r#"{"id":"h1","name":"Quest Pro"}"#).unwrap();
+    std::fs::write(root.join("lobby-headset"), "").unwrap();
+    c.update(|s| {
+        s.settings.launch.mac_vr_link = Some(Link::Wifi);
+        s.settings.launch.mac_vr_lobby = true;
+    });
+    engine(r#""panel","overlay""#);
+    c.launcher_look_vr();
+    eventually(|| {
+        c.keep_headset_lobby();
+        c.view().launcher.vr.lobby == Some(Lobby::Connected)
+    });
+    assert!(asked("vr lobby").starts_with(&format!("vr lobby --panel {memory} ")));
+    assert_eq!((c.keep_headset_lobby(), machine.lobby.file().exists(), wants(&c, false)), ((true, None), false, true));
+    c.launcher_end_lobby();
+    eventually(|| !machine.lobby.runs());
+    headset_memory::over();
+    drop(c);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// obelisk-cli 0.1.20, which everybody has: all that is new for the headset switched on (by a newer engine that is gone again), and it is asked for what it was asked before,
+/// word for word; no headset without a game, no overlay, no row in Settings that offers either, no word of a failure. With the newer one's words the same switches do it.
+#[test]
+#[cfg(target_os = "macos")]
+fn an_engine_without_the_panel_is_asked_and_offered_what_it_was_before() {
+    use crate::controller::headset_memory;
+    use crate::pages::settings_registry::Gate;
+    use orbiters_core::mac_vr::Link;
+    let _one = headset_memory::ONE_TEST.locked();
+    headset_memory::over();
+    let (root, machine, c) = with_a_headset("vr-0.1.20", true);
+    let engine = |more_options: &str, features: &str| {
+        let options = format!(r#","play_options":["--steam-id","--render-percent","--no-saved-arguments","--free-pointer","--shared-textures","--vr","--vr-link","--vr-quality"{more_options}]{features}"#);
+        std::fs::write(root.join("options"), options).unwrap();
+        *machine.host_options.lock().unwrap() = None;
+        c.launcher_game(machine.as_ref());
+    };
+    std::fs::write(root.join("vr-parts"), "").unwrap();
+    std::fs::write(root.join("vr-paired"), r#"{"id":"h1","name":"Quest Pro"}"#).unwrap();
+    c.update(|s| {
+        s.settings.launch.mac_vr_link = Some(Link::Wifi);
+        (s.settings.launch.mac_vr_lobby, s.settings.steamvr_overlay) = (true, true);
+    });
+    engine("", "");
+    c.launcher_look_vr();
+    eventually(|| c.view().launcher.vr.status.as_ref().is_some_and(|s| !s.wifi.paired.is_empty()));
+    let offers = |gate| crate::pages::settings::open_of(&c.view(), None).lets(gate);
+    assert_eq!([Gate::MacVrLobby, Gate::MacInHeadset, Gate::MacVrQuality, Gate::MacVrPaired].map(offers), [false, false, true, true]);
+
+    assert!(matches!(c.launcher_play(Errand::plain(LaunchMode::Vr, Some(0))), Notice::Sent { .. }));
+    eventually(|| machine.play.newest().is_some_and(|l| l.running));
+    c.launcher_game(machine.as_ref());
+    for _ in 0..20 {
+        assert_eq!(c.keep_headset_lobby(), (false, None));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let view = c.view();
+    assert!(!view.launcher.vr.wants_overlay(&view.launcher.game, true) && view.launcher.vr.lobby_failed.is_none());
+    let asked = std::fs::read_to_string(root.join("asked")).unwrap();
+    let start = asked.lines().rfind(|l| l.starts_with("steam play")).unwrap();
+    assert!(start.contains(" --vr --vr-link wifi --vr-quality balanced ") && !start.contains("--panel") && !start.contains("--vr-words"), "{start}");
+    assert!(!asked.contains("vr lobby") && !headset_memory::left() && !root.join("headset-words.json").exists());
+    std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
+    eventually(|| machine.play.attached().is_none());
+
+    engine(r#","--vr-words","--panel""#, r#","vr_features":["words","panel","overlay"]"#);
+    assert!(offers(Gate::MacVrLobby) && c.view().launcher.vr.knows_overlay);
+    c.launcher_end_lobby();
+    headset_memory::over();
+    drop(c);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The headset without a game opens a port of this Mac: it is there only by the person's own switch, on an engine that does it, for a paired headset; and it goes with the
+/// switch, before what it runs on is changed, and as N4N0 quits. Play in VR goes to the one that runs, and one that fails is not asked again and again.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_headset_without_a_game_is_there_only_by_the_person_s_switch() {
+    use orbiters_core::mac_vr::{Link, Lobby, Quality};
+    let (root, machine, c) = with_a_headset("vr-lobby", true);
+    let put = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    let engine = |features: &str| {
+        put("options", &format!(r#","play_options":["--no-saved-arguments","--vr","--vr-link","--vr-quality"],"vr_features":[{features}]"#));
+        *machine.host_options.lock().unwrap() = None;
+        c.launcher_game(machine.as_ref());
+    };
+    let made = || std::fs::read_to_string(root.join("asked")).unwrap().lines().filter(|l| l.starts_with("vr lobby")).count();
+    let lobby = || c.view().launcher.vr.lobby;
+    let switch = |on: bool| drop(c.update(|s| s.settings.launch.mac_vr_lobby = on));
+    // Looked at over and over, as the service does.
+    let comes = |done: &dyn Fn() -> bool| eventually(|| { c.keep_headset_lobby(); done() });
+    let never = || {
+        for _ in 0..20 {
+            assert_eq!(c.keep_headset_lobby(), (false, None));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!((made(), machine.lobby.runs()), (0, false));
+    };
+    put("vr-parts", "");
+    c.update(|s| s.settings.launch.mac_vr_link = Some(Link::Wifi));
+    // Everything but the switch; the switch without an engine that does it; and both without a headset that is paired.
+    put("vr-paired", r#"{"id":"h1","name":"Quest Pro"}"#);
+    engine(r#""words","panel""#);
+    c.launcher_look_vr();
+    eventually(|| c.view().launcher.vr.status.as_ref().is_some_and(|s| !s.wifi.paired.is_empty()));
+    assert!(c.view().launcher.vr.knows_panel);
+    never();
+    switch(true);
+    engine(r#""words""#);
+    never();
+    engine(r#""words","panel""#);
+    c.update(|s| s.settings.launch.mac_vr_link = Some(Link::Cable));
+    never();
+    c.update(|s| {
+        s.settings.launch.mac_vr_link = Some(Link::Wifi);
+        s.launcher.vr.status.as_mut().unwrap().wifi.paired.clear();
+    });
+    never();
+
+    // All of it: one, with the words and a panel nobody else reads; a headset comes and goes.
+    c.launcher_look_vr();
+    // (It is waited for from its start on, a moment before the engine says what it was asked.)
+    comes(&|| lobby() == Some(Lobby::Waiting) && made() == 1);
+    let file = root.join("headset/panel");
+    let line = std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with("vr lobby")).unwrap().to_owned();
+    assert_eq!(line, format!("vr lobby --panel {} --link wifi --words {} --quality balanced", file.display(), root.join("headset-words.json").display()));
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+    put("lobby-headset", "");
+    comes(&|| lobby() == Some(Lobby::Connected));
+    assert_eq!(c.keep_headset_lobby(), (true, Some(file.clone())));
+
+    // Play in VR goes to it, with its picture and not one chosen meanwhile: the same one is there before, during and after the game.
+    c.update(|s| s.settings.launch.mac_vr_quality = Quality::Sharp);
+    c.launcher_game(machine.as_ref());
+    assert!(matches!(c.launcher_play(Errand::plain(LaunchMode::Vr, Some(0))), Notice::Sent { .. }));
+    comes(&|| machine.play.newest().is_some_and(|l| l.running));
+    c.launcher_game(machine.as_ref());
+    c.keep_headset_lobby();
+    assert!(std::fs::read_to_string(root.join("asked")).unwrap().contains(" --vr --vr-link wifi --vr-quality balanced "));
+    put("stop-5e551011-0000-4000-8000-000000000001", "");
+    comes(&|| machine.play.attached().is_none());
+    assert_eq!((made(), lobby(), root.join("lobby-ended").exists()), (1, Some(Lobby::Connected), false));
+    // After the game the other picture is there, in a lobby made with it.
+    c.launcher_game(machine.as_ref());
+    comes(&|| made() == 2 && lobby() == Some(Lobby::Connected));
+    assert!(std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with("vr lobby")).unwrap().ends_with(" --quality sharp"));
+    std::fs::remove_file(root.join("lobby-ended")).unwrap();
+
+    // Held: it has ended once `hold` is back, and none comes until that is let go.
+    let held = machine.lobby.hold();
+    assert!(root.join("lobby-ended").exists() && !machine.lobby.runs());
+    c.keep_headset_lobby();
+    assert_eq!(made(), 2);
+    drop(held);
+    comes(&|| lobby() == Some(Lobby::Connected));
+    assert_eq!(made(), 3);
+    switch(false);
+    comes(&|| lobby().is_none());
+    assert!(!machine.lobby.runs() && !file.exists());
+
+    // One that ends by itself: said, and left alone for a while; not said any more once the switch is off.
+    put("lobby-fails", "");
+    switch(true);
+    comes(&|| c.view().launcher.vr.lobby_failed.is_some());
+    for _ in 0..50 {
+        c.keep_headset_lobby();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(made(), 4);
+    switch(false);
+    comes(&|| c.view().launcher.vr.lobby_failed.is_none());
+    std::fs::remove_file(root.join("lobby-fails")).unwrap();
+
+    // N4N0 quits: it ends, and none comes after it.
+    switch(true);
+    comes(&|| lobby() == Some(Lobby::Connected));
+    c.launcher_end_lobby();
+    comes(&|| !machine.lobby.runs() && lobby().is_none());
+    assert_eq!(made(), 5);
+    drop(c);
     let _ = std::fs::remove_dir_all(&root);
 }
 

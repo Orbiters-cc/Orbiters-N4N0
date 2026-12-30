@@ -543,6 +543,14 @@ fn led_otherwise(steamvr: &vr::Client, leads: &riding::Leads, device: u32) -> Op
 }
 
 impl OrbitVr {
+    /// In a Mac's headset, where some tools have nothing to work on.
+    pub fn on_a_mac(mut self, yes: bool) -> Self {
+        if yes {
+            self.panels.in_a_macs_headset();
+        }
+        self
+    }
+
     pub fn new(overlay: &vr::Overlay, key: &str, backend: Ctl) -> anyhow::Result<Self> {
         let now = Instant::now();
         Ok(Self {

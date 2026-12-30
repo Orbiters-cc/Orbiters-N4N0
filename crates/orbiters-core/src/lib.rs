@@ -34,6 +34,7 @@ pub mod tool_origin;
 pub mod vrc_search;
 pub mod group_events;
 pub mod groups;
+pub mod games;
 pub mod friend_bios;
 pub mod friend_graph;
 pub mod group_explore;

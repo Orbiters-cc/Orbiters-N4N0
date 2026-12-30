@@ -1,5 +1,5 @@
 //! `b1284-*` scenes (batch 1284): the bar under the avatar's feet on Home, its three parts at rest, with its avatar out, under the
-//! mouse, on a light picture and in Retro, with what an animation adds under it, and while a game runs. Any size, any language.
+//! mouse, beside a game, on a light picture and in Retro, with what an animation adds under it, and while the headset has it. Any size, any language.
 //! Made-up avatars only.
 
 use super::{b1252_figure, b1252_home, Scenario};
@@ -8,7 +8,7 @@ use egui::{pos2, Rect};
 use orbiters_character::made_up::{character, dressed, Build};
 use std::sync::Arc;
 
-const SCENES: [&str; 9] = ["b1284-bar", "b1284-bar-on", "b1284-bar-hover", "b1284-bar-light", "b1284-bar-on-light", "b1284-bar-retro", "b1284-bar-own", "b1284-bar-on-game", "b1284-bar-fell"];
+const SCENES: [&str; 10] = ["b1284-bar", "b1284-bar-on", "b1284-bar-hover", "b1284-bar-light", "b1284-bar-on-light", "b1284-bar-retro", "b1284-bar-own", "b1284-bar-on-game", "b1284-bar-fell", "b1284-bar-on-play"];
 
 /// Before frame `f` of a scene.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
@@ -40,7 +40,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snapshot.settings.home.on_desktop = out;
         snapshot.buddy.stage = if out { crate::state::BuddyStage::Out } else { crate::state::BuddyStage::In };
         snapshot.buddy.fell = name.ends_with("fell");
-        snapshot.vrchat.running = name.ends_with("game");
+        // (In the headset; and beside a game on the display.)
+        snapshot.steamvr.running = name.ends_with("game");
+        snapshot.buddy.game = name.ends_with("game") || name.ends_with("play");
+        snapshot.vrchat.running = snapshot.buddy.game;
         let look = if name.ends_with("light") { "b1252-figure-light" } else if name.ends_with("retro") { "b1252-figure-retro" } else { "b1252-figure-glass" };
         snapshot.settings.appearance = b1252_figure::look(look, snapshot.settings.appearance.clone());
         scenarios.push(Scenario { name, page: super::Page::Home, snapshot, frames: 520, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });

@@ -77,6 +77,8 @@ struct Since {
 }
 pub struct Rehearsal {
     mouse: Option<P>,
+    /// The button is down on it, beside a game: its window is told where the pointer goes.
+    down: bool,
     aim: Option<(P, P, f32, f32)>,
     cues: Vec<Cue>,
     t: f32,
@@ -142,7 +144,7 @@ impl Rehearsal {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            Self { mouse: None, aim: None, cues: read(script), t: 0.0, out: out.into(), glides: vec![], strip: None, since: None, others }
+            Self { mouse: None, down: false, aim: None, cues: read(script), t: 0.0, out: out.into(), glides: vec![], strip: None, since: None, others }
         }
     }
 
@@ -152,6 +154,13 @@ impl Rehearsal {
             *t += dt;
             let k = (*t / *secs).min(1.0);
             self.mouse = Some(*from + (*to - *from) * k);
+        }
+        if let (true, Some(q), Some(me)) = (self.down, self.mouse, a.touched()) {
+            let mut q = POINT { x: q.x as i32, y: q.y as i32 };
+            unsafe {
+                ScreenToClient(me, &mut q);
+                PostMessageW(me, WM_MOUSEMOVE, 1, ((q.y as u16 as isize) << 16) | q.x as u16 as isize);
+            }
         }
         for g in &mut self.glides {
             g.t += dt;
@@ -206,13 +215,17 @@ impl Rehearsal {
                 self.aim = Some((self.mouse.unwrap_or(to), to, 0.0, n(3).max(1e-3)));
             }
             "to" => self.aim = Some((self.mouse.unwrap_or(p(n(1), n(2))), p(n(1), n(2)), 0.0, n(3).max(1e-3))),
-            "down" => say(if send(WM_LBUTTONDOWN, self.mouse.expect("a mouse"), a.window()) { "pressed: on the avatar" } else { "pressed: went through to what is under it" }),
+            "down" => {
+                self.down = send(WM_LBUTTONDOWN, self.mouse.expect("a mouse"), a.touched().unwrap_or(a.window()));
+                say(if self.down { "pressed: on the avatar" } else { "pressed: went through to what is under it" });
+            }
             "up" => {
-                send(WM_LBUTTONUP, self.mouse.expect("a mouse"), a.window());
+                self.down = false;
+                send(WM_LBUTTONUP, self.mouse.expect("a mouse"), a.touched().unwrap_or(a.window()));
             }
             // Its menu is the app's: that it is asked for is said.
             "menu" => {
-                send(WM_RBUTTONUP, self.mouse.expect("a mouse"), a.window());
+                send(WM_RBUTTONUP, self.mouse.expect("a mouse"), a.touched().unwrap_or(a.window()));
             }
             "state" => {
                 let b = a.buddy.as_ref().expect("it is out");
@@ -242,6 +255,12 @@ impl Rehearsal {
             "normal" => unsafe {
                 ShowWindowAsync(test_window(n(1)), SW_SHOWNOACTIVATE);
             },
+            // A game runs, or no more; and how often Windows was asked about others so far.
+            "beside" => {
+                a.does(Ask::Game(n(1) > 0.0));
+                say(if n(1) > 0.0 { "a game runs" } else { "no game runs" });
+            }
+            "calls" => say(&format!("Windows was asked about others {} times", desk::calls())),
             // A game over the whole first display, and gone again.
             "game" => {
                 let h = test_window(n(1));

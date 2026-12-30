@@ -10,5 +10,6 @@
   "Push windows": "Przesuwaj okna",
   "Moves your windows a little now and then. They go back when it goes home.": "Od czasu do czasu lekko przesuwa okna. Wracają na miejsce, gdy awatar wraca do domu.",
   "Put windows back": "Przywróć okna na miejsce",
-  "Bring your avatar home to change this.": "Zawołaj awatara do domu, aby to zmienić."
+  "Bring your avatar home to change this.": "Zawołaj awatara do domu, aby to zmienić.",
+  "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "Gdy działa gra, zostaje na pasku zadań i nie rusza twoich okien ani myszy."
 }

@@ -130,6 +130,7 @@ mod b1219_tools;
 mod b1233_tools;
 pub(crate) mod b1233_groups_3d;
 pub(crate) mod b1260_graph;
+mod b1299_morph;
 mod b1233_rows;
 mod b1234_rows;
 mod b1219_social_player;
@@ -3810,6 +3811,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1264_worn::append(&mut scenarios);
     b1282_new_year::append(&mut scenarios);
     b1282_new_year::over_any(&mut scenarios);
+    b1299_morph::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4186,6 +4188,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         input.events.extend(b1233_groups_3d::act(sc.name, f, size));
         b1260_graph::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         input.events.extend(b1260_graph::act(sc.name, f, size));
+        b1299_morph::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        input.events.extend(b1299_morph::act(&ctx, sc.name, f));
         b1214_events::stage(&mut app, sc.name, f);
         b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
@@ -4234,7 +4238,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         // Batch 1260: a "Sign in" or the Explorer points pressed where they were drawn.
-        if let Some(p) = b1260_people::press(&ctx, sc.name, f).or_else(|| b1261_logo::press(&ctx, sc.name, f)) {
+        if let Some(p) = b1260_people::press(&ctx, sc.name, f).or_else(|| b1261_logo::press(&ctx, sc.name, f)).or_else(|| b1299_morph::press(&ctx, sc.name, f)) {
             input.events.push(Event::PointerMoved(p));
             input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
             release = Some(p);

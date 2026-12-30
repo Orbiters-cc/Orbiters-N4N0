@@ -1979,12 +1979,12 @@ pub(super) mod tests {
             open: true,
             eligible: set(&[FINCH, service_id]),
             sent: vec![
-                PlayIntent::of(FINCH.into(), 1_700_000_000),
-                PlayIntent::of(STRANGER.into(), 1_700_000_000 - 40 * 86_400),
+                PlayIntent::of(FINCH, 1_700_000_000),
+                PlayIntent::of(STRANGER, 1_700_000_000 - 40 * 86_400),
             ],
             received: vec![
-                PlayIntent::of(WREN.into(), 1_700_000_000 - 22 * 86_400),
-                PlayIntent::of(STRANGER.into(), 1_700_000_000 - 38 * 86_400),
+                PlayIntent::of(WREN, 1_700_000_000 - 22 * 86_400),
+                PlayIntent::of(STRANGER, 1_700_000_000 - 38 * 86_400),
             ],
             ..Default::default()
         };
@@ -2011,7 +2011,7 @@ pub(super) mod tests {
     /// summary was read (the first one failed), and the friends list has not brought that person yet in the second case.
     #[test]
     fn who_wants_to_play_is_in_the_row_with_the_notice() {
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         ctl.update(|s| {
             let mut friend = orbiters_core::launcher::Friend { id: WREN.into(), name: "Wren".into(), ..Default::default() };
             friend.look.icon = "https://files.example.com/wren".into();

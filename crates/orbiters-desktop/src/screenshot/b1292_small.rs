@@ -9,6 +9,8 @@ use orbiters_n4n0::hand::HandStatus;
 
 const VIDEO: &str = "aqz-KE-bpKQ";
 const TITLE: &str = "Big Buck Bunny";
+/// The Explorer points' window before Orbiters' very first answer.
+const POINTS: &str = "b1292-points-first";
 
 /// What asks for less motion in each scene (`here`, `system`, `battery`), and whether on a Mac.
 const STILL: [(&str, [bool; 3], bool); 8] = [
@@ -23,6 +25,9 @@ const STILL: [(&str, [bool; 3], bool); 8] = [
 ];
 
 pub(super) fn append_still(scenarios: &mut Vec<Scenario>) {
+    if let Some(waiting) = scenarios.iter().find(|s| s.name == "launcher-points-waiting").map(|s| s.snapshot.clone()) {
+        scenarios.push(Scenario { name: POINTS, page: Page::Home, snapshot: waiting, frames: 130, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     let Some(home) = scenarios.iter().find(|s| s.name == "b1252-lane").map(|s| s.snapshot.clone()) else { return };
     for (name, ..) in STILL {
         let mut snapshot = home.clone();
@@ -51,7 +56,25 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     (bare.n4n0.prop_sync, bare.n4n0.player, bare.n4n0.hand) = (None, false, None);
     let mut osc = desktop.clone();
     osc.osc.vrchat_silent = true;
-    for (name, snapshot) in [("b1292-player-desktop", desktop), ("b1292-player-world", world), ("b1292-player-no-n4n0", bare), ("b1292-player-osc", osc)] {
+    let mut osc_here = desktop.clone();
+    osc_here.settings.osc.enabled = false;
+    let mut closed = desktop.clone();
+    closed.n4n0.player_open = false;
+    let mut vr = desktop.clone();
+    (vr.n4n0.desktop_mode, vr.steamvr.running) = (false, true);
+    let mut mac = desktop.clone();
+    mac.launcher.desktop_game = Some(1);
+    let scenes = [
+        ("b1292-player-desktop", desktop),
+        ("b1292-player-world", world),
+        ("b1292-player-no-n4n0", bare),
+        ("b1292-player-osc", osc),
+        ("b1292-player-osc-here", osc_here),
+        ("b1292-player-closed", closed),
+        ("b1292-player-vr", vr),
+        ("b1292-player-mac", mac),
+    ];
+    for (name, snapshot) in scenes {
         scenarios.push(Scenario {
             name,
             page: Page::Home,
@@ -68,8 +91,13 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     }
 }
 
-/// Before frame `f` of a `b1292-still-*` scene: a made-up avatar stands there, waited for, and what asks for less motion holds.
+/// Before frame `f`: the points' window is opened; in a `b1292-still-*` scene a made-up avatar stands there, waited for, and what asks for less motion holds.
 pub(super) fn still(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
+    if name == POINTS && f == 30 {
+        let window = app.explorer_window_mut();
+        window.stand_in(Some(Vec::new()), Default::default());
+        window.pressed(egui::Rect::from_min_size(egui::pos2(900.0, 7.0), egui::vec2(130.0, 30.0)));
+    }
     let Some((_, [here, system, battery], mac)) = STILL.into_iter().find(|s| s.0 == name) else { return };
     if f == 0 {
         still_line::stage(ctx, still_line::Facts { by: StillBy { here, system, battery }, mac });
@@ -83,6 +111,7 @@ pub(super) fn still(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     }
 }
 
-pub(super) fn stage(app: &mut App) {
+pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
+    crate::hand_player::place::stage(ctx, name.ends_with("-mac"));
     app.home_mut().show_a_player(VIDEO, TITLE);
 }

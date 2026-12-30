@@ -31,7 +31,11 @@ pub const NEEDS_VRCHAT_OSC: &str = mark("Orbiters cannot reach your avatar. Turn
 /// Whether what is asked for plays over the avatar's own screen: in VR through SteamVR, on an avatar with the hand player. The part of Orbiters
 /// beside SteamVR lays it there; without it nothing would play anywhere.
 pub fn in_headset(snap: &Snapshot) -> bool {
-    !cfg!(target_os = "macos") && snap.vrchat.running && snap.steamvr.running && !snap.n4n0.desktop_mode && snap.n4n0.player
+    !cfg!(target_os = "macos") && worn_in_vr(snap)
+}
+
+fn worn_in_vr(snap: &Snapshot) -> bool {
+    snap.vrchat.running && snap.steamvr.running && !snap.n4n0.desktop_mode && snap.n4n0.player
 }
 
 /// What the person can do about where it is seen.
@@ -88,19 +92,32 @@ impl Place {
     }
 }
 
+fn staged_id() -> egui::Id {
+    egui::Id::unique("hand-player-place-mac")
+}
+
+/// Said as on a Mac, or as on Windows, whatever this computer is (the screenshot review).
+pub fn stage(ctx: &egui::Context, mac: bool) {
+    ctx.data_mut(|d| d.insert_temp(staged_id(), mac));
+}
+
 /// Where `video`, played in Orbiters' window, is seen.
-pub fn of(snap: &Snapshot, video: &str) -> Place {
+pub fn of(ctx: &egui::Context, snap: &Snapshot, video: &str) -> Place {
+    on(snap, video, ctx.data(|d| d.get_temp(staged_id())).unwrap_or(cfg!(target_os = "macos")))
+}
+
+fn on(snap: &Snapshot, video: &str, mac: bool) -> Place {
     let n4n0 = &snap.n4n0;
-    #[cfg(target_os = "macos")]
-    let running = snap.launcher.desktop_game.is_some();
-    #[cfg(not(target_os = "macos"))]
-    let running = snap.vrchat.running;
+    let running = if mac { snap.launcher.desktop_game.is_some() } else { snap.vrchat.running };
     if !running {
         return Place::only(tr("Plays in this window only: VRChat is not running."), &[]);
     }
     if let Some(off) = osc_off_of(snap) {
-        let (_, how) = osc_off_words(off);
-        let line = format!("{} {how}", tr("Plays in this window only: Orbiters cannot reach your avatar."));
+        let line = match off {
+            OscOff::Vrchat => format!("{} {}", tr("Plays in this window."), tr(NEEDS_VRCHAT_OSC)),
+            OscOff::Orbiters => format!("{} {}", tr("Plays in this window."), tr(NEEDS_ORBITERS_OSC)),
+            OscOff::VrchatPortTaken(_) => format!("{} {}", tr("Plays in this window only: Orbiters cannot reach your avatar."), osc_off_words(off).1),
+        };
         return Place::only(line, if off == OscOff::Orbiters { &[Step::Osc] } else { &[] });
     }
     if n4n0.avatar_id.is_none() || !n4n0.avatar_read {
@@ -112,7 +129,7 @@ pub fn of(snap: &Snapshot, video: &str) -> Place {
     if !n4n0.player {
         return Place::only(tr("Plays in this window only: the N4N0 on your avatar is from before the hand player."), &[Step::Projects]);
     }
-    if cfg!(target_os = "macos") {
+    if mac {
         return Place::only(tr("Plays in this window only: on a Mac, Orbiters cannot show it on your avatar's screen yet."), &[]);
     }
     let Some(hand) = n4n0.hand.as_ref().filter(|h| h.video == video) else {
@@ -129,7 +146,7 @@ pub fn of(snap: &Snapshot, video: &str) -> Place {
             Place::only(tr("Your avatar's screen shows what this world's video player plays, in worlds that share its picture. To see this video there, paste its link in that player."), &[Step::CopyLink, Step::OwnVideo])
         };
     }
-    let first = if in_headset(snap) {
+    let first = if worn_in_vr(snap) {
         tr("Plays in this window and on your avatar's screen.")
     } else if n4n0.desktop_mode {
         tr("You see the video in this window. In desktop mode, the screen on your avatar shows you a code instead.")
@@ -142,8 +159,8 @@ pub fn of(snap: &Snapshot, video: &str) -> Place {
         (None, true, n) => tr_n("{count} person near you watches it there, in VR.", "{count} people near you watch it there, in VR.", u64::from(n)),
         (None, false, _) => tr("Connecting to Orbiters, so that people near you can watch it.").to_string(),
     };
-    let mut place = Place::only(format!("{first} {people}"), if in_headset(snap) { &[] } else { &[Step::WorldVideo] });
-    if hand.alone.is_some() && matches!(snap.account, AccountState::SignedOut | AccountState::Expired { .. }) {
+    let mut place = Place::only(format!("{first} {people}"), if worn_in_vr(snap) { &[] } else { &[Step::WorldVideo] });
+    if hand.alone.is_some() && matches!(snap.account.state, AccountState::SignedOut | AccountState::Expired { .. }) {
         place.steps.push(Step::SignIn);
     }
     place
@@ -162,7 +179,6 @@ mod tests {
     const VIDEO: &str = "aqz-KE-bpKQ";
 
     /// VRChat in desktop mode, an avatar whose N4N0 has the hand player, its screen open on `VIDEO`.
-    #[cfg(not(target_os = "macos"))]
     fn on_desktop() -> Snapshot {
         let mut s = Snapshot::new(orbiters_core::settings::Settings::default());
         s.settings.osc.enabled = true;
@@ -174,61 +190,58 @@ mod tests {
     }
 
     /// Batch 1292: a person in desktop mode read that it played on their avatar's screen while it played in the window alone.
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn in_desktop_mode_it_never_says_the_video_is_on_the_avatar_s_screen() {
         let mut s = on_desktop();
         for viewers in [0, 1, 3] {
             s.n4n0.hand.as_mut().unwrap().viewers = viewers;
-            let place = of(&s, VIDEO);
+            let place = on(&s, VIDEO, false);
             assert!(place.line.starts_with("You see the video in this window.") && place.line.contains("a code instead"), "{}", place.line);
             assert_eq!(place.steps, [Step::WorldVideo], "the way that shows a video there in desktop mode");
         }
-        assert!(!in_headset(&s));
+        assert!(!worn_in_vr(&s));
         s.steamvr.running = true;
-        assert!(!in_headset(&s), "SteamVR open beside a desktop VRChat");
+        assert!(!worn_in_vr(&s), "SteamVR open beside a desktop VRChat");
         // The world's video chosen: only what is known of it.
         s.n4n0.hand.as_mut().unwrap().mine = false;
-        assert_eq!(of(&s, VIDEO).steps, [Step::CopyLink, Step::OwnVideo]);
+        assert_eq!(on(&s, VIDEO, false).steps, [Step::CopyLink, Step::OwnVideo]);
         s.n4n0.world_video = Some((link(VIDEO), None, None));
-        assert!(of(&s, VIDEO).line.starts_with("This world's video player plays it"));
-        assert_eq!(of(&s, VIDEO).steps, [Step::OwnVideo]);
+        assert!(on(&s, VIDEO, false).line.starts_with("This world's video player plays it"));
+        assert_eq!(on(&s, VIDEO, false).steps, [Step::OwnVideo]);
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_missing_step_is_named_with_its_button() {
         let ready = on_desktop();
         let with = |change: &dyn Fn(&mut Snapshot)| {
             let mut s = ready.clone();
             change(&mut s);
-            of(&s, VIDEO)
+            on(&s, VIDEO, false)
         };
         assert!(with(&|s| s.vrchat.running = false).line.contains("VRChat is not running"));
         let osc = with(&|s| s.settings.osc.enabled = false);
         assert!(osc.line.contains("Settings") && osc.steps == [Step::Osc], "{osc:?}");
         let silent = with(&|s| s.osc.vrchat_silent = true);
-        assert!(silent.line.contains("Action Menu, Options, OSC") && silent.steps.is_empty(), "VRChat's own switch: said how, no button here can do it");
+        assert!(silent.line.contains("Turn on OSC in VRChat: Action Menu, Options, OSC") && silent.steps.is_empty(), "VRChat's own switch: said how, no button here can do it");
         assert!(with(&|s| s.n4n0.avatar_read = false).line.contains("which avatar"));
         assert_eq!(with(&|s| s.n4n0.prop_sync = None).steps, [Step::Projects]);
         assert_eq!(with(&|s| s.n4n0.player = false).steps, [Step::Projects]);
         assert!(with(&|s| s.n4n0.player_open = false).line.contains("Action Menu, N4N0, More, Hand player"));
-        for change in [&(|s: &mut Snapshot| s.n4n0.prop_sync = None) as &dyn Fn(&mut Snapshot), &|s| s.n4n0.player = false, &|s| s.n4n0.player_open = false, &|s| s.osc.vrchat_silent = true] {
+        for change in [&(|s: &mut Snapshot| s.n4n0.prop_sync = None) as &dyn Fn(&mut Snapshot), &|s| s.n4n0.player = false, &|s| s.n4n0.player_open = false] {
             assert!(with(change).line.starts_with("Plays in this window only"), "{}", with(change).line);
         }
     }
 
     /// In VR the avatar's screen takes it only where the part beside SteamVR is there to lay it: otherwise nothing played at all.
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn in_vr_it_goes_to_the_avatar_s_screen_only_with_steamvr() {
         let mut s = on_desktop();
         s.n4n0.desktop_mode = false;
-        assert!(!in_headset(&s) && of(&s, VIDEO).line.contains("SteamVR"));
+        assert!(!worn_in_vr(&s) && on(&s, VIDEO, false).line.contains("SteamVR"));
         s.steamvr.running = true;
-        assert!(in_headset(&s));
-        assert_eq!(of(&s, VIDEO).line, "Plays in this window and on your avatar's screen. People near you who are in VR with N4N0 can watch it there. Nobody does yet.");
+        assert!(worn_in_vr(&s));
+        assert_eq!(on(&s, VIDEO, false).line, "Plays in this window and on your avatar's screen. People near you who are in VR with N4N0 can watch it there. Nobody does yet.");
         s.n4n0.player = false;
-        assert!(!in_headset(&s), "an avatar without the hand player");
+        assert!(!worn_in_vr(&s), "an avatar without the hand player");
     }
 }

@@ -147,7 +147,7 @@ pub(super) fn hand_player_section(ui: &mut Ui, cx: &Cx, player: &mut (crate::han
         if did.design {
             crate::pages::settings_n4n0::change_design(cx);
         }
-        where_it_shows(ui, &crate::hand_player::place::of(cx.snap, &session.video_id), acts);
+        where_it_shows(ui, &crate::hand_player::place::of(ui.ctx(), cx.snap, &session.video_id), acts);
     });
 }
 
@@ -158,6 +158,7 @@ fn where_it_shows(ui: &mut Ui, place: &crate::hand_player::place::Place, acts: &
     let (note, _) = ui.allocate_exact_size(vec2(ui.available_width(), line.size().y), Sense::hover());
     ui.painter().galley(note.min, line, theme::fg_2());
     if place.steps.is_empty() {
+        ui.add_space(8.0);
         return;
     }
     ui.add_space(10.0);
@@ -170,6 +171,7 @@ fn where_it_shows(ui: &mut Ui, place: &crate::hand_player::place::Place, acts: &
             }
         }
     });
+    ui.add_space(8.0);
 }
 
 pub(super) fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<TextureId>, copied: Option<&str>, playing: Option<&str>, acts: &mut Vec<Act>) {

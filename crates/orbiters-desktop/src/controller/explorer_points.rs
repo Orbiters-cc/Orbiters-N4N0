@@ -70,9 +70,9 @@ impl Reading {
         *self = Self { whose, ask: self.ask + 1, ..Default::default() };
     }
 
-    /// The card opened, or a share changed them: asked at the next look, unless a request is out.
-    fn soon(&mut self, now: Instant, fresh: Duration) {
-        if !self.out && self.asked.is_some_and(|at| now.saturating_duration_since(at) >= fresh) {
+    /// The card opened: asked at the next look, unless a request is out or was answered a moment ago.
+    fn soon(&mut self, now: Instant) {
+        if !self.out && self.asked.is_some_and(|at| now.saturating_duration_since(at) >= FRESH) {
             self.asked = None;
         }
     }
@@ -225,12 +225,13 @@ impl super::Controller {
             keep(member, &points);
         }
         self.points_show(Some(points));
-        s.soon(Instant::now(), Duration::ZERO);
+        // (A request that is out was asked before the share: its answer would take these away again.)
+        (s.ask, s.out, s.asked) = (s.ask + 1, false, None);
     }
 
     /// The card of the points was opened.
     pub(super) fn points_card_opened(&self) {
-        self.explorer.locked().points.soon(Instant::now(), FRESH);
+        self.explorer.locked().points.soon(Instant::now());
         self.rests.wake("explorer");
     }
 
@@ -353,13 +354,13 @@ mod tests {
     fn opening_the_card_asks_again() {
         let now = Instant::now();
         let mut s = Reading { asked: Some(now), ..Default::default() };
-        s.soon(now + Duration::from_secs(1), FRESH);
+        s.soon(now + Duration::from_secs(1));
         assert!(!s.rest(now + Duration::from_secs(1)).is_zero(), "said a second ago");
         s.out = true;
-        s.soon(now + Duration::from_secs(8), FRESH);
+        s.soon(now + Duration::from_secs(8));
         assert!(s.asked.is_some(), "one is out");
         s.out = false;
-        s.soon(now + Duration::from_secs(8), FRESH);
+        s.soon(now + Duration::from_secs(8));
         assert!(s.rest(now + Duration::from_secs(8)).is_zero());
     }
 
@@ -389,11 +390,11 @@ mod tests {
         let ctl = Controller::new(Settings::default());
         let rank = Some(orbiters_core::explorer::Rank { place: 4, of: 90 });
         ctl.points_show(Some(Explorer { rank, ..at(10.0) }));
-        let mut s = Reading { whose: Some("share-1".into()), asked: Some(Instant::now()), ..Default::default() };
+        let mut s = Reading { whose: Some("share-1".into()), asked: Some(Instant::now()), out: true, ask: 7, ..Default::default() };
         ctl.points_after_share(&mut s, &at(11.0));
         assert_eq!(ctl.view().explorer.points, Some(Explorer { rank, ..at(11.0) }));
         assert_eq!(Kept::read(&kept_path()).of("share-1"), Some(Explorer { rank, ..at(11.0) }));
-        assert_eq!(s.asked, None, "read again now");
+        assert!(s.rest(Instant::now()).is_zero() && s.ask != 7, "read again now, and what was asked before the share is not taken");
     }
 
     #[test]

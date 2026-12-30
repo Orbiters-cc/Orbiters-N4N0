@@ -301,7 +301,7 @@ impl State {
         let room = if snap.settings.home.force_show && self.character.plays() { room.map(figure::Place::over_switch) } else { room };
         // (And why it stands still, where it does: right under its feet.)
         let there = self.character.ready() && !self.character.stands_still();
-        let room = room.map(|at| at.raised(self.still.follow(ui, snap, at.lane, there)));
+        let room = room.map(|at| at.raised(self.still.follow(ui, snap, at.lane, page.left(), there)));
         match room {
             // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
             Some(at) => {

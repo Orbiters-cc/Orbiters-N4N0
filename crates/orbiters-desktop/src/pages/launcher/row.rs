@@ -839,8 +839,8 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
             if state.picking {
                 state.picked = Some(friend.id.clone());
             } else {
-                state.open_profile(&ctx, &friend.id, cell);
-                state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
+                // (Not in the list yet: their window says what is known of them, not nothing.)
+                state.open_person(&ctx, cx, &friend.id, &friend.name, cell);
             }
         }
     }

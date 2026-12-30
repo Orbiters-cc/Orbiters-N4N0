@@ -11,7 +11,7 @@ use orbiters_core::social::{Entry, Kind, Read, SeenVideo, Seen, Visit, Way};
 use crate::pages::social_composer::Way as Way3;
 use std::collections::BTreeMap;
 
-pub(super) const NAMES: [&str; 46] = [
+pub(super) const NAMES: [&str; 47] = [
     "launcher-social-n4n0",
     "launcher-social-friend",
     "launcher-social-friend-sending",
@@ -67,7 +67,7 @@ pub(super) const NAMES: [&str; 46] = [
     "launcher-social-play-fading",
     "launcher-social-play-modal",
     "launcher-social-group-photo-notice",
-    "launcher-social-play-notice",
+    "launcher-social-play-early", "launcher-social-play-notice",
     // Batch 1211 review: the poster's auto-invite pill on a page other than the group's (whole words, Stop).
     "launcher-social-auto-invite-pill",
 ];
@@ -253,6 +253,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 | "launcher-social-play-modal"
                 | "launcher-social-group-photo-notice"
                 | "launcher-social-play-notice"
+                | "launcher-social-play-early"
         ) {
             play_intents.open = true;
             for f in data.friends.iter().take(4) {
@@ -266,6 +267,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 crate::parts::social::PlayIntent::of(data.friends[3].id.clone(), NOW - 31 * 86_400),
             ];
             match name {
+                // Batch 1292: two the friends list has not brought yet, one of whom nobody here can name.
+                "launcher-social-play-early" => {
+                    let new = |n: u32, name: &str| crate::parts::social::PlayIntent { name: name.into(), ..crate::parts::social::PlayIntent::of(format!("usr_00000000-0000-4000-8000-{n:012}"), NOW - i64::from(n % 100)) };
+                    play_intents.received.splice(1.., [new(9001, "Wren"), new(9002, "")]);
+                }
                 "launcher-social-play-lit" | "launcher-social-play-modal" => {
                     play_intents.sent.push(crate::parts::social::PlayIntent::of(friend.id.clone(), NOW - 600));
                 }
@@ -301,12 +307,13 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 sent_count: 3,
             });
         }
-        if name == "launcher-social-play-notice" {
+        if matches!(name, "launcher-social-play-notice" | "launcher-social-play-early") {
+            let early = name.ends_with("-early");
             let now_ms = crate::controller::unix_ms();
             snapshot.social_notice.want_to_play = Some(crate::parts::social_notice::WantToPlayCard {
                 id: 2,
                 from_id: friend.id.clone(),
-                from_name: friend.name.clone(),
+                from_name: if early { "Wren".into() } else { friend.name.clone() },
                 from_icon: String::new(),
                 subtitle: "Rooftop Lounge".into(),
                 can_invite: true,

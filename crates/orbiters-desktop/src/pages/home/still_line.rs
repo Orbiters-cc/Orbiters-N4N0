@@ -174,17 +174,20 @@ pub struct State {
     height: f32,
     up: f32,
     live: bool,
+    /// Where it begins and how wide it is: measured once, so that its rows fold as its height was counted.
+    across: (f32, f32),
 }
 
 impl State {
     /// Once a frame, before the avatar is drawn: how much higher it stands for the line to have its place under it. `there`: it stands
-    /// there itself, not its picture.
-    pub fn follow(&mut self, ui: &Ui, snap: &Snapshot, lane: Lane, there: bool) -> f32 {
+    /// there itself, not its picture. `page`: where the page begins (the lane reaches under the side menu).
+    pub fn follow(&mut self, ui: &Ui, snap: &Snapshot, lane: Lane, page: f32, there: bool) -> f32 {
         let home = &snap.settings.home;
+        self.across = across(page, lane);
         let why = facts(ui.ctx(), snap).holds(home).filter(|w| there && !w.of(&home.still_told));
         if let Some(why) = why {
             self.said = Some(why);
-            let wide = across(ui, lane).1;
+            let wide = self.across.1;
             let rows = if one_row(ui, why, wide) || why.settings().is_none() { ROW } else { 2.0 * ROW + 2.0 };
             self.height = TOP + words(ui, why, wide).size().y + GAP + rows + 2.0;
         }
@@ -204,7 +207,7 @@ impl State {
     pub fn show(&self, ui: &mut Ui, cx: &mut Cx, lane: Lane, shown: f32) {
         let Some(why) = self.said else { return };
         let ctx = ui.ctx().clone();
-        let (left, wide) = across(ui, lane);
+        let (left, wide) = self.across;
         let rect = Rect::from_min_size(pos2(left, lane.floor + TOP), vec2(wide, self.height - TOP));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("home-still-line"));
         ui.multiply_opacity(shown * self.up * self.up);
@@ -247,9 +250,9 @@ impl State {
     }
 }
 
-/// Where the lane's free part begins (it reaches under the side menu), and how wide it is.
-fn across(ui: &Ui, lane: Lane) -> (f32, f32) {
-    let left = lane.left.max(ui.clip_rect().left()) + 4.0;
+/// Where the lane's part on the `page` begins, and how wide it is.
+fn across(page: f32, lane: Lane) -> (f32, f32) {
+    let left = lane.left.max(page) + 4.0;
     (left, (lane.right - 4.0 - left).max(80.0))
 }
 
@@ -287,7 +290,7 @@ mod tests {
     /// another switch, made later, holds again.
     #[test]
     fn it_stands_still_for_a_wish_until_the_person_says_otherwise() {
-        let (mut snap, windows) = (Snapshot::default(), by(false, true, false));
+        let (mut snap, windows) = (Snapshot::new(Settings::default()), by(false, true, false));
         let moving = Moves { still: false, paused: false, sparing: false };
         assert_eq!((moves(&snap, &by(false, false, false), true, false), Facts::default().holds(&snap.settings.home)), (moving, None));
         assert_eq!((moves(&snap, &windows, true, false).still, windows.holds(&snap.settings.home)), (true, Some(Why::Windows)));
@@ -305,7 +308,7 @@ mod tests {
 
     #[test]
     fn a_battery_being_saved_pauses_it_and_a_game_beside_it_as_before() {
-        let (mut snap, saving) = (Snapshot::default(), by(false, false, true));
+        let (mut snap, saving) = (Snapshot::new(Settings::default()), by(false, false, true));
         assert_eq!(moves(&snap, &saving, true, true), Moves { still: false, paused: true, sparing: true });
         snap.settings = snap.settings.patched(&anyway(&saving, true)).0.into();
         assert_eq!(moves(&snap, &saving, true, true), Moves { still: false, paused: false, sparing: true });
@@ -324,11 +327,11 @@ mod tests {
             stage(&ctx, facts);
             anim::set_at_rest(&ctx, true);
             let mut lift = 0.0;
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| lift = State::default().follow(ui, snap, lane, there));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| lift = State::default().follow(ui, snap, lane, 232.0, there));
             output.textures_delta.clear();
             lift
         };
-        let mut snap = Snapshot::default();
+        let mut snap = Snapshot::new(Settings::default());
         assert_eq!(lift(&snap, Facts::default(), true), 0.0);
         assert_eq!(lift(&snap, by(false, true, false), false), 0.0, "its picture stands there, which says why itself");
         let (windows, battery) = (lift(&snap, by(false, true, false), true), lift(&snap, by(false, false, true), true));

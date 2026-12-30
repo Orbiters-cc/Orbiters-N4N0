@@ -4162,7 +4162,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             b1260_wear::stage(&ctx, &mut app, sc.name);
             if sc.name.starts_with("b1292-player") {
-                b1292_small::stage(&mut app);
+                b1292_small::stage(&ctx, &mut app, sc.name);
             }
             if sc.name.starts_with("b1219-") {
                 b1219_social_player::stage(&ctx, &mut app, sc.name);

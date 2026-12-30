@@ -34,7 +34,7 @@ fn materials() -> Vec<Material> {
     };
     let sign = |name: &str, seen| Material { name: name.into(), picture: Some(0), alpha: Alpha::Blend, shading: Shading::Unlit, seen, ..Material::default() };
     vec![
-        plain("Limb", [0.80, 0.82, 0.84], 0.35),
+        plain("Limb", [0.95, 0.96, 0.97], 0.35),
         plain("Joint", [0.27, 0.30, 0.34], 0.45),
         Material { shading: Shading::Flat, ..plain("Eye", [0.16, 0.18, 0.21], 0.6) },
         sign("Sign", Seen::Plainly),

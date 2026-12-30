@@ -3440,7 +3440,9 @@ fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
         assert_eq!(orbit.panels.sheet_open(), matches!(open, Open::QuickMenu(_)), "Home is there with the Quick Menu");
         // The mirror is asked for once, and the menu it was asked from stays.
         orbit.panels.before_picked.push(Pick::Mirror);
-        assert_eq!(turn(&mut orbit, snap, Some(worn), in_game).asks, [Ask::Mirror(true)]);
+        let asked = turn(&mut orbit, snap, Some(worn), in_game);
+        assert_eq!(asked.asks, [Ask::Mirror(true)]);
+        assert!(!asked.clicked, "it clicked as it was pressed, a turn ago");
         assert_eq!(turn(&mut orbit, snap, Some(Worn { mirror: true, ..worn }), in_game).asks, []);
         assert!(orbit.buttons.open() == open && up().iter().any(|k| k.contains(&format!("{part:?}"))), "{open:?} went with the mirror");
         // The trackers are lined up as they arrive: the buttons are the person's again.

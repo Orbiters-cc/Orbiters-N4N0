@@ -501,6 +501,8 @@ struct Before {
     /// Our Quick Menu is up since then, for the log: how long it stood, and what it showed as it closed.
     since: Option<(Instant, Option<super::panels::Sheet>)>,
     asks: Vec<super::before::Ask>,
+    /// What the thumb or a trigger chose with no part of ours pressed clicks with this. (A part pressed has clicked by the turn its ask is said.)
+    clicks: bool,
     /// VRChat's setting that a flick of the stick chooses on its wheel.
     flick: bool,
 }
@@ -1054,6 +1056,7 @@ impl OrbitVr {
         self.panels.stands_alone = self.stands_open();
         self.panels.report_menu();
         turn.asks = std::mem::take(&mut self.before.asks);
+        turn.clicked |= std::mem::take(&mut self.before.clicks);
         turn.wheel_thumb = self.before.wheel.map(|(hand, _)| hand);
         let after = (self.last_shown, self.panels.open_menu(), self.standalone.is_open(), self.buttons.open(), self.buttons.main_menu());
         if before != after {
@@ -3208,6 +3211,7 @@ impl OrbitVr {
             self.buttons.down = held;
             match line.step(triggers, held, worn.calibrating) {
                 Some(asks) => {
+                    self.before.clicks |= asks.first().is_some_and(|a| *a != super::before::Ask::Leave);
                     self.before.asks.extend(asks);
                     self.before.lining_up = None;
                     cx.actions.set_block([false; 2]);
@@ -3230,7 +3234,9 @@ impl OrbitVr {
                 let stick = cx.input_read.then(|| *cx.pads.get_or_insert_with(|| cx.actions.sticks(cx.steamvr))).flatten().map(|pads| [pads.sticks[hand].x, pads.sticks[hand].y]);
                 let flick = self.before.flick;
                 if let Some(pick) = stick.and_then(|stick| self.before.wheel.as_mut()?.1.step(&worn, stick, triggers[hand], flick, Instant::now())) {
+                    let asked = self.before.asks.len();
                     self.before_chosen(pick, worn, cx.snap);
+                    self.before.clicks |= self.before.asks.len() > asked;
                 }
             }
             _ => self.before.wheel = None,

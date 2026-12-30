@@ -1,0 +1,9 @@
+{
+  "Avatar & launch screen": "아바타와 시작 화면",
+  "In SteamVR, until VRChat takes over, and only while a mirror shows your avatar. If your microphone stays silent, N4N0 tries your others. The avatar also takes the colour of its light from a few rows of SteamVR's picture. All of it stays in memory: nothing is recorded or sent.": "SteamVR에서 VRChat이 이어받을 때까지, 거울에 아바타가 보이는 동안에만 작동합니다. 마이크에서 소리가 없으면 N4N0가 다른 마이크를 시도합니다. 아바타가 받는 빛의 색은 SteamVR 화면의 몇 줄에서 가져옵니다. 모두 메모리에만 머물며, 기록하거나 보내지 않습니다.",
+  "Wear the avatar you have selected as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile. If its Unity project is on none of your computers, a plain figure stands in for it.": "헤드셋을 쓰는 순간부터 VRChat이 이어받을 때까지 선택한 아바타를 착용합니다. 그동안 데스크톱 창에서는 사라집니다. 아바타의 Unity 프로젝트가 내 컴퓨터 어디에도 없으면 단순한 모형이 대신 섭니다.",
+  "What you see in SteamVR until VRChat is there": "VRChat이 뜰 때까지 SteamVR에서 보이는 것",
+  "Your avatar's mouth follows your voice in the mirror. Your microphone is open only while the mirror is. Nothing is recorded or sent.": "거울 속 아바타의 입이 내 목소리를 따라 움직입니다. 마이크는 거울이 열려 있는 동안에만 켜집니다. 녹음하거나 보내지 않습니다.",
+  "Your microphone moves your avatar's mouth": "마이크로 아바타의 입 움직이기",
+  "avatar voice microphone mouth SteamVR mirror light picture": "아바타 목소리 마이크 입 SteamVR 거울 빛 화면"
+}

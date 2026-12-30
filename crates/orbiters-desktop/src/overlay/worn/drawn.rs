@@ -631,7 +631,7 @@ fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
 }
 
 /// This process's graphics memory, bytes.
-fn held(adapter: &wgpu::Adapter) -> u64 {
+pub(super) fn held(adapter: &wgpu::Adapter) -> u64 {
     use windows::Win32::Graphics::Dxgi::{DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO};
     let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
     // SAFETY: a read-only query of the adapter's DXGI object, into a valid out parameter.

@@ -1,4 +1,4 @@
-//! The graphics device every avatar in the headset is drawn on, and what draws them: made once, on a thread of its own as the overlay begins, and kept
+//! The graphics device every avatar in the headset is drawn on, and what draws them: made once, on a thread of its own as the overlay begins, before SteamVR answers, and kept
 //! for as long as that runs.
 //!
 //! Making one, and letting go of one even more, waits inside the graphics card's driver for whatever else the computer does: seconds of it on
@@ -6,6 +6,7 @@
 //! at once. So no avatar waits for that again, but the first of an overlay that has only just begun.
 //!
 //! The driver may take it away (its update, a reset): whoever draws ends, and the next that asks has it made anew.
+use super::since;
 use crate::overlay::worlds::render;
 use eframe::wgpu;
 use orbiters_character::stage::worn::Programs;
@@ -91,8 +92,9 @@ impl Card {
         }
         let began = Instant::now();
         wgpu::hal::dx12::next_queue_first();
-        let (adapter, device, queue) = render::device_with(luid, true)?;
+        let (adapter, device, queue) = first(|| render::device_with(luid, true))?;
         let opened = began.elapsed();
+        since::mark(since::Mark::Device, std::time::SystemTime::now());
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
         let lost = Arc::new(AtomicBool::new(false));
         // (No memory left: drawing on what could not be made shows nothing, so that is an end as well.)
@@ -109,6 +111,25 @@ impl Card {
         log_info!("worn avatar: the card's device after {ms} ms", ms = opened.as_millis()); // i18n: not shown (the log)
         Ok(card)
     }
+}
+
+/// `what` done by a thread that Windows lets go before every other of this process's class, and as before after it. With the processor all busy a
+/// device was there in 0.84 s so (0.25 to 2.4, nine times by turns) and in 2.5 s without (0.85 to 3.0); the whole process put first gained nothing.
+fn first<T>(what: impl FnOnce() -> T) -> T {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_HIGHEST};
+    /// What it was: put back however `what` ends.
+    struct Was(i32);
+    impl Drop for Was {
+        fn drop(&mut self) {
+            // SAFETY: this very thread's own priority.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(self.0)) };
+        }
+    }
+    // SAFETY: as above.
+    let was = unsafe { GetThreadPriority(GetCurrentThread()) };
+    // SAFETY: as above.
+    let _was = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) }.is_ok().then_some(Was(was));
+    what()
 }
 
 #[derive(Default)]
@@ -152,6 +173,9 @@ pub fn ahead(luid: Option<u64>) {
         // What it draws by, while the avatar is read: whoever needs one before that makes it there.
         if let Some(card) = card {
             card.programs.ready(&card.device);
+            // What its pictures go to SteamVR through is a device as well, kept from here on: it was made only once the headset was on. (Whoever
+            // needs it says why it cannot be had.)
+            drop(first(|| crate::overlay::worlds::interop::OverlaySide::new(card.luid)));
         }
         // (One that the driver took, or of another adapter: letting go of it may take seconds.)
         drop(was);
@@ -207,6 +231,19 @@ mod tests {
         let next = of(Some(first.luid)).unwrap();
         assert!(!Arc::ptr_eq(&first, &next) && !next.lost());
         assert!(Arc::ptr_eq(&next, &of(None).unwrap()));
+    }
+
+    /// The thread that makes the device goes on compiling: it may not stay in front of the one that draws. Nor after a failure.
+    #[test]
+    fn the_device_s_thread_goes_first_only_while_it_is_made() {
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_HIGHEST};
+        // SAFETY: this very thread's own priority, read.
+        let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+        let before = now();
+        assert_eq!(first(now), THREAD_PRIORITY_HIGHEST.0);
+        assert_eq!(now(), before);
+        assert!(std::panic::catch_unwind(|| first(|| panic!("the driver"))).is_err());
+        assert_eq!(now(), before);
     }
 
     /// What it draws by, made afresh, with its shaders being kept, and with them kept.

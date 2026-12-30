@@ -826,6 +826,9 @@ impl Controller {
         match machine.start(&args) {
             Ok(()) => {
                 crate::vr_start::after_start(self, mode == LaunchMode::Desktop);
+                if mode == LaunchMode::Vr {
+                    self.steamvr_is_expected();
+                }
                 if way == Way::AfterProof {
                     self.launcher_join_after(machine.as_ref(), errand, Vec::new());
                 } else if with_it.is_some() {
@@ -1076,6 +1079,9 @@ impl Controller {
             self.launcher_unclaim(claim);
         } else {
             crate::vr_start::after_start(self, mode == LaunchMode::Desktop);
+            if mode == LaunchMode::Vr {
+                self.steamvr_is_expected();
+            }
         }
         match result {
             Ok(()) => {

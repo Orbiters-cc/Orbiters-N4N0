@@ -660,13 +660,62 @@ const PAGE_ABSENCE_READS: [&str; 4] = ["group page", "group picture", friends::W
 /// A read failure that is a state of the session, not a problem: signed out, another account or a change of what shows
 /// (the window asks again with what shows now), or VRChat's rate limit or its servers' own trouble, waited out; and for a
 /// card's, group page's, or picture's read ([`CARD_READS`], [`PAGE_ABSENCE_READS`]), a group or picture VRChat does not
-/// have or will not show (production 12-14, issues cycle 3; N22 / G78). A line of the log, not a report.
+/// have or will not show (production 12-14, issues cycle 3; N22 / G78). A line of the log, not a report. (No answer in time is
+/// judged by how long it goes on: [`Silences`].)
 fn expected_read_failure(what: &str, failure: Failure) -> bool {
     matches!(
         failure,
         Failure::SignedOut | Failure::AccountChanged | Failure::Offline | Failure::Api(GroupFailure::SignedOut | GroupFailure::RateLimited(_) | GroupFailure::Unavailable)
     ) || ((CARD_READS.contains(&what) || PAGE_ABSENCE_READS.contains(&what))
         && matches!(failure, Failure::Api(GroupFailure::NotFound | GroupFailure::Forbidden)))
+}
+
+/// VRChat's silences: the reads that got no answer in time ([`Failure::TimedOut`]), by what was read. One is a busy moment of VRChat or of the
+/// client, said to the person where it was asked for: a line of the log. It is a report once it goes on for them while VRChat answers other
+/// questions: [`Silences::MANY`] in a row over [`Silences::LONG`], once until that read is answered again (issues of 2026-12-30).
+#[derive(Default)]
+struct Silences {
+    reads: HashMap<&'static str, Silence>,
+    /// VRChat's last answer to anything asked here.
+    heard: Option<Instant>,
+}
+
+struct Silence {
+    since: Instant,
+    last: Instant,
+    count: u32,
+    said: bool,
+}
+
+impl Silences {
+    const MANY: u32 = 5;
+    const LONG: Duration = Duration::from_secs(10 * 60);
+    /// Two silences further apart than this are not the same one going on.
+    const APART: Duration = Duration::from_secs(30 * 60);
+
+    fn answered(&mut self, what: &'static str, now: Instant) {
+        self.reads.remove(what);
+        self.heard = Some(now);
+    }
+
+    /// The `what` read got no answer: whether that is a report now.
+    fn silent(&mut self, what: &'static str, now: Instant) -> bool {
+        if self.reads.get(what).is_some_and(|s| now.saturating_duration_since(s.last) > Self::APART) {
+            self.reads.remove(what);
+        }
+        let s = self.reads.entry(what).or_insert(Silence { since: now, last: now, count: 0, said: false });
+        s.last = now;
+        s.count += 1;
+        let answers_others = self.heard.is_some_and(|at| at >= s.since && now.saturating_duration_since(at) < Self::LONG);
+        let goes_on = s.count >= Self::MANY && now.saturating_duration_since(s.since) >= Self::LONG && answers_others;
+        goes_on && !std::mem::replace(&mut s.said, true)
+    }
+}
+
+/// Whether VRChat answered at all: as asked (`None`), or with a refusal.
+fn vrchat_spoke(failure: Option<Failure>) -> bool {
+    use GroupFailure as G;
+    matches!(failure, None | Some(Failure::Api(G::Forbidden | G::NotFound | G::Invalid | G::RateLimited(_) | G::BadAnswer)))
 }
 
 /// Each card asked, or why it could not be read.
@@ -768,6 +817,7 @@ pub(crate) struct Runtime {
     pub(crate) friends_places: orbiters_core::friend_graph::theirs::Places,
     /// The friends' bios (batch 1260).
     bios: bios::Watch,
+    silences: Silences,
     #[cfg(test)]
     pub(crate) sent_ops: u64,
     /// Requests that reached the controller (the service's admission is tested by it).
@@ -1060,6 +1110,16 @@ impl Controller {
         Ok(Reply::Ledger { entries, unreadable, back })
     }
 
+    /// VRChat answered the `what` read of a page beside the groups ([`Silences`]).
+    pub(super) fn vrchat_answered(&self, what: &'static str) {
+        self.groups.locked().silences.answered(what, Instant::now());
+    }
+
+    /// It did not in time, or could not be reached: whether that goes on for long enough to be a report.
+    pub(super) fn vrchat_silent(&self, what: &'static str) -> bool {
+        self.groups.locked().silences.silent(what, Instant::now())
+    }
+
     /// A read of the signed-in account, the scope checked under the client's lock before and after.
     fn groups_read<T>(&self, scope: &Scope, what: &'static str, f: impl FnOnce(&mut Client) -> Result<T, GroupFailure>) -> Result<T, Failure> {
         self.groups_read_within(scope, READ_WAIT, what, f)
@@ -1089,9 +1149,15 @@ impl Controller {
         }));
         let failure = read_failure(read.as_ref().err(), read.as_ref().ok().and_then(|r| r.as_ref().err()).copied(), self.groups_live(scope));
         match (read, failure) {
-            (Ok(Ok(v)), _) => Ok(v),
+            (Ok(Ok(v)), _) => {
+                self.vrchat_answered(what);
+                Ok(v)
+            }
             (_, failure) => {
                 let failure = failure.unwrap_or(Failure::Api(GroupFailure::BadAnswer));
+                if vrchat_spoke(Some(failure)) {
+                    self.vrchat_answered(what);
+                }
                 // Both named (production 12-13..12-14, 5 accounts: "the … read gave … after 0 ms", a `&str` being `…` in
                 // the log), with what refused it before any request when nothing was asked of VRChat.
                 let mut line = read_failure_line(what, failure, started.elapsed(), || source.refusal(&user, || self.groups_live(scope)));
@@ -1101,7 +1167,8 @@ impl Controller {
                         line.holder = source.lock_holder();
                     }
                 }
-                if expected_read_failure(what, failure) {
+                let quiet = if failure == Failure::TimedOut { !self.vrchat_silent(what) } else { expected_read_failure(what, failure) };
+                if quiet {
                     orbiters_core::log_info!("VRChat groups: {line}", line = line); // i18n: not shown (the log)
                 } else {
                     orbiters_core::log_warn!("VRChat groups: {line}", line = line); // i18n: not shown (the log)

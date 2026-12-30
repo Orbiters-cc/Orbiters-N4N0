@@ -39,6 +39,9 @@ const MAX_COMMAND: usize = 4 << 20;
 /// The window's link waits this long after a snapshot before the next.
 const WINDOW_PACE: Duration = Duration::from_millis(33);
 
+/// [`Service::overlay`]: none for a SteamVR that is only expected.
+type OverlayStarted = (Child, Instant, Option<crate::steamvr_start::Session>, u32, u32);
+
 pub struct Service {
     pub ctl: controller::Shared,
     endpoint: Endpoint,
@@ -58,10 +61,10 @@ pub struct Service {
     /// The app was opened again while it quit: it starts again once it has.
     opened_while_quitting: AtomicBool,
     /// When a window that lost its GPU device was last opened again ([`Service::reopen_window_after_loss`]).
-    reopened: Mutex<Option<Instant>>,
+    reopened: Mutex<Option<(Instant, u8)>>,
     /// The overlay process we started, when, and for which SteamVR (PID and creation time), consecutive failures, and
     /// consecutive starts that ended with an error soon after starting ([`short_errors`], OVERLAY-17).
-    overlay: Mutex<Option<(Child, Instant, Option<crate::steamvr_start::Session>, u32, u32)>>,
+    overlay: Mutex<Option<OverlayStarted>>,
     /// Starts against a SteamVR whose overlay saw it quit, spaced out until another SteamVR runs ([`AfterQuit`], OVERLAY-22).
     overlay_after_quit: Mutex<AfterQuit>,
     /// How long the overlay child that ended had lived, measured when its end was first seen ([`lived_at_exit`]).
@@ -222,6 +225,13 @@ impl Service {
                 rest.wait(Some(svc.keeper_rests()));
             }
         })?;
+        // SteamVR is seen as it begins, and not at the next look at the processes, up to 3 s later.
+        let ctl = Arc::downgrade(&self.ctl);
+        crate::steamvr_start::on_begin("steamvr-begins", move || {
+            if let Some(ctl) = ctl.upgrade() {
+                ctl.steamvr_begins();
+            }
+        });
         // Windows' default sound devices while SteamVR runs (Settings, "When SteamVR starts").
         controller::vr_audio::schedule(&self.ctl);
         // Bottom-right desktop notification cards on every notification sound (click brings window to front on target).
@@ -281,19 +291,23 @@ impl Service {
     }
 
     /// The window `link` lost its GPU device and ends (batch 1209): a new window opens once its link is gone, on the page it
-    /// kept. Not twice within [`REOPEN_APART`]: a device lost again at once (a GPU that keeps failing) leaves the app in the
-    /// tray, from where the person opens it.
+    /// kept. A device lost again within [`REOPEN_APART`] (a graphics card that keeps failing, 60139) opens it on the computer's
+    /// other card; lost there too, the app stays in the tray, from where the person opens it.
     fn reopen_window_after_loss(self: &Arc<Self>, link: u64) {
-        if !reopen_allowed(&mut self.reopened.locked(), Instant::now()) {
-            log_warn!("the window lost its GPU device again within {apart:?}: it stays closed until it is opened", apart = REOPEN_APART);
-            return;
+        let on = reopen_on(&mut self.reopened.locked(), Instant::now());
+        match on {
+            Reopen::Same => log_info!("the window lost its GPU device: a new window opens once it is gone"),
+            Reopen::OtherCard => log_info!("the window lost its GPU device again: a new one opens on the other graphics card"), // i18n: not shown (the log)
+            Reopen::Closed => {
+                log_warn!("the window lost its GPU device again within {apart:?}: it stays closed until it is opened", apart = REOPEN_APART);
+                return;
+            }
         }
-        log_info!("the window lost its GPU device: a new window opens once it is gone");
-        self.reopen_window_once_gone(link);
+        self.reopen_window_once_gone(link, on == Reopen::OtherCard);
     }
 
-    /// A new window opens once the one of `link` is gone, on the page it kept.
-    fn reopen_window_once_gone(self: &Arc<Self>, link: u64) {
+    /// A new window opens once the one of `link` is gone, on the page it kept; `other_gpu`: on the graphics card the settings do not choose.
+    fn reopen_window_once_gone(self: &Arc<Self>, link: u64, other_gpu: bool) {
         let svc = self.clone();
         std::thread::Builder::new().name("window-reopen".into()).spawn(move || {
             let started = Instant::now();
@@ -306,6 +320,9 @@ impl Service {
                 log_info!("the window that was to open again had not left: ended"); // i18n: not shown (the log)
                 svc.forget_window(link);
                 crate::children::end(pid);
+            }
+            if other_gpu && !svc.quitting.load(Ordering::Relaxed) {
+                svc.start_window_if_none(true);
             }
             svc.show_window();
         }).or_log("a thread could not be started");
@@ -421,9 +438,20 @@ impl Service {
             crate::overlay::vr_log::append("overlay-exits.log", Some(crate::overlay::vr_log::ROTATE_AT),
                 format!("{} {} after {} ms\n", orbiters_core::now_utc_iso(), overlay_exit(code), elapsed.as_millis())); // i18n: not shown (local exit journal)
         }
+        let expected = self.ctl.steamvr_expected();
         let links = self.links.locked();
         let connected = links.iter().find(|l| l.role == Role::Overlay);
         if !wanted {
+            // Play in VR was pressed: the graphics card and the avatar worn last get ready while SteamVR starts, for whoever wears one there. An
+            // overlay whose SteamVR does not come ends by itself.
+            if cfg!(windows) && expected && snap.settings.steamvr_overlay && snap.settings.avatar_in_vr && connected.is_none() {
+                drop(links);
+                let mut overlay = self.overlay.locked();
+                if overlay.is_none() || exited.is_some() {
+                    self.start_overlay(&mut overlay, None, 0, 0);
+                }
+                return;
+            }
             if let Some(link) = connected {
                 if !snap.settings.steamvr_overlay {
                     link.mailbox.post(ToClient::Close);
@@ -442,11 +470,16 @@ impl Service {
             }
             return;
         }
-        let Some(session) = crate::steamvr_start::ready_session().filter(|s| Some(s.0) == snap.steamvr.pid) else { return };
+        // (However young: the overlay waits itself until SteamVR may be asked, and gets ready meanwhile.)
+        let Some(session) = crate::steamvr_start::current_session().filter(|s| Some(s.0) == snap.steamvr.pid) else { return };
         drop(links);
         let mut overlay = self.overlay.locked();
         let mut errors = 0;
         if let Some((_, started, steamvr, failures, prior_errors)) = overlay.as_mut() {
+            // (The one that waited for it is this SteamVR's.)
+            if exited.is_none() && steamvr.is_none() {
+                *steamvr = Some(session);
+            }
             let lived = lived_at_exit(&mut self.overlay_lived.locked(), exited.is_some(), started.elapsed());
             errors = if *steamvr == Some(session) { short_errors(*prior_errors, exited, lived) } else { 0 };
             let after_quit = {
@@ -465,8 +498,16 @@ impl Service {
             }
         }
         let failures = overlay.as_ref().filter(|(_, _, prior, _, _)| *prior == Some(session)).map_or(1, |(_, _, _, n, _)| n.saturating_add(1));
+        self.start_overlay(&mut overlay, Some(session), failures, errors);
+    }
+
+    /// Starts the overlay for the SteamVR `session`, or (none) for the one that is expected.
+    fn start_overlay(&self, overlay: &mut Option<OverlayStarted>, session: Option<crate::steamvr_start::Session>, failures: u32, errors: u32) {
         let mut cmd = Command::new(&self.exe);
         cmd.arg("--overlay").args(self.endpoint.args()).stdin(Stdio::null());
+        if session.is_none() {
+            cmd.arg(crate::overlay::EXPECTED);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -476,8 +517,8 @@ impl Service {
             Ok(child) => {
                 crate::perf::keeper().locked().role(child.id(), "overlay");
                 *self.overlay_lived.locked() = None;
-                self.overlay_after_quit.locked().started(Some(session));
-                *overlay = Some((child, Instant::now(), Some(session), failures, errors));
+                self.overlay_after_quit.locked().started(session);
+                *overlay = Some((child, Instant::now(), session, failures, errors));
             }
             // (a start refused because the app quits is no failure)
             Err(e) if crate::children::quitting() => log_info!("the SteamVR overlay not started, the app quits: {e}", e = e), // i18n: not shown (the log)
@@ -1261,7 +1302,7 @@ impl Service {
                     }
                     // A window whose GPU device was lost ends: a new one opens once it is gone.
                     ToService::ReopenWindow if role == Role::Window => self.reopen_window_after_loss(id),
-                    ToService::RemakeWindow if role == Role::Window => self.reopen_window_once_gone(id),
+                    ToService::RemakeWindow if role == Role::Window => self.reopen_window_once_gone(id, false),
                     // The same for a restart: its quit waits too.
                     ToService::Restart { page } => {
                         let svc = self.clone();
@@ -1328,16 +1369,27 @@ impl Service {
     }
 }
 
-/// How long after a window was opened again for a lost GPU device another loss leaves it closed (batch 1209).
+/// How long after a window was opened again for a lost GPU device another loss counts as the same trouble (batch 1209).
 const REOPEN_APART: Duration = Duration::from_secs(60);
 
-/// Whether a window that lost its GPU device opens again at `now` (`last`: when one last did, set when it does).
-fn reopen_allowed(last: &mut Option<Instant>, now: Instant) -> bool {
-    if last.is_some_and(|at| now.saturating_duration_since(at) < REOPEN_APART) {
-        return false;
-    }
-    *last = Some(now);
-    true
+/// Where a window that lost its GPU device opens again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reopen {
+    Same,
+    OtherCard,
+    Closed,
+}
+
+/// [`Reopen`] at `now` (`last`: when one last did, and how many did in that trouble; set when it does).
+fn reopen_on(last: &mut Option<(Instant, u8)>, now: Instant) -> Reopen {
+    let times = last.filter(|(at, _)| now.saturating_duration_since(*at) < REOPEN_APART).map_or(0, |(_, times)| times);
+    let on = match times {
+        0 => Reopen::Same,
+        1 => Reopen::OtherCard,
+        _ => return Reopen::Closed,
+    };
+    *last = Some((now, times + 1));
+    on
 }
 
 /// Removes from `dir` the temporary files of [`orbiters_core::write_atomic`] (`<file>.<pid>-<n>.tmp`) older than
@@ -2545,9 +2597,11 @@ pub(crate) mod tests {
     #[test]
     fn a_window_that_lost_its_gpu_opens_again_but_not_in_a_loop() {
         let (mut last, now) = (None, Instant::now());
-        assert!(reopen_allowed(&mut last, now));
-        assert!(!reopen_allowed(&mut last, now + Duration::from_secs(5)), "lost again at once: it stays closed");
-        assert!(reopen_allowed(&mut last, now + REOPEN_APART), "a loss a minute later is a new one");
+        assert_eq!(reopen_on(&mut last, now), Reopen::Same);
+        let again = now + Duration::from_secs(5);
+        assert_eq!(reopen_on(&mut last, again), Reopen::OtherCard, "lost again at once: the card is what fails (60139)");
+        assert_eq!(reopen_on(&mut last, again + Duration::from_secs(5)), Reopen::Closed, "and there too");
+        assert_eq!(reopen_on(&mut last, again + REOPEN_APART), Reopen::Same, "a loss a minute later is a new one");
     }
 
     /// Batch 1236: only the person's Quit may install the update that waits: the tray's, the window's and Settings'. A restart,

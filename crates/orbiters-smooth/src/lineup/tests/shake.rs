@@ -218,6 +218,56 @@ fn a_bad_shake_says_why_and_changes_nothing() {
     assert_eq!(l.step(), Step::Failed);
 }
 
+/// The controller and the tracker held loosely, by five centimetres: such a shake was taken once it was long enough, and the room was wrong.
+#[test]
+fn two_that_slide_on_each_other_line_nothing_up_however_long() {
+    for seed in 1..=4 {
+        let mut l = LineUp::default();
+        l.start_shakes(0.0, false);
+        let (a, b) = shaken(Play { seconds: 13.0, ..Default::default() }, 5, &mut dice(seed));
+        let mut next = 0;
+        for s in &a {
+            while next < b.len() && b[next].at <= s.at {
+                let t = b[next].at;
+                let slides = Rigid { q: exp([0.0, 0.15 * (6.0 * t).sin(), 0.0]), t: [0.05 * (7.0 * t).sin(), 0.0, 0.03 * (4.3 * t).cos()] };
+                l.feed(5, Seen { at: t, pose: b[next].pose.then(&slides) });
+                next += 1;
+            }
+            l.feed(1, *s);
+            l.turn(s.at, &room());
+            assert!(l.kept().is_none() && now_is(&l).taken == 0, "seed {seed} at {:.1}: {:?}", s.at, l.reports().iter().map(|r| r.to_string()).collect::<Vec<_>>());
+        }
+        // The person is told what to do instead of shaking on in vain.
+        let ends: Vec<Shaken> = l.reports().iter().map(|r| r.end).collect();
+        assert!(ends.contains(&Shaken::Loose), "seed {seed}: {ends:?}");
+    }
+}
+
+/// A tracker that sleeps on the way: what was seen until then lines up only where a whole shake would, and the silence counts for nothing.
+#[test]
+fn a_tracker_that_falls_asleep_is_taken_only_for_what_it_said() {
+    for seed in 1..=6 {
+        for noise in [(0.004, 0.012), (0.01, 0.03)] {
+            let mut l = LineUp::default();
+            l.start_shakes(0.0, false);
+            let (a, b) = shaken(Play { seconds: 7.0, noise, ..Default::default() }, 5, &mut dice(seed));
+            let mut next = 0;
+            for s in &a {
+                while next < b.len() && b[next].at <= s.at.min(1.8) {
+                    l.feed(5, b[next]);
+                    next += 1;
+                }
+                l.feed(1, *s);
+                l.turn(s.at, &room());
+            }
+            let reports = l.reports();
+            println!("seed {seed}, {noise:?}: {:?}, off {:.0} mm", reports.iter().map(|r| r.to_string()).collect::<Vec<_>>(), off(&l, &truth().0) * 1e3);
+            assert!(l.kept().is_none() || off(&l, &truth().0) < 0.05, "seed {seed}, {noise:?}: {}", off(&l, &truth().0));
+            assert!(l.kept().is_some() || reports.iter().all(|r| r.end == Shaken::Lost), "it says why");
+        }
+    }
+}
+
 /// The first evening in a headset (2026-12-30): after a good shake the person went on to something else, and what their steps were taken for was bad
 /// each time. Every one of those kept the shaking going for another minute, and nothing may move the play space meanwhile.
 #[test]

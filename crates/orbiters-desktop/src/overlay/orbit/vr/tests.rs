@@ -3709,6 +3709,8 @@ fn each_of_the_eight_ways_shows_exactly_what_is_on_in_the_headset() {
     let all = Arc::new(snap_of(&Default::default()));
     let none = Arc::new(snap_of(&crate::where_shown::eight().next().unwrap().1));
     for open in [Open::QuickMenu(1), Open::Wheel(0)] {
+        // (Arrived in the instance first: that closes what was up before it.)
+        (0..3).for_each(|_| turn(&mut orbit, &all, None));
         orbit.buttons.open = open;
         (0..3).for_each(|_| turn(&mut orbit, &all, None));
         assert!(orbit.panels.open_menu().is_some() && !orbit.stands_open());

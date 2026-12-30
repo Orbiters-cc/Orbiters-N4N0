@@ -133,6 +133,10 @@ impl Epochs {
         let Some(file) = &self.file else { return };
         let kept = Kept { epoch: self.epoch, identity: self.identity.clone() };
         let written = serde_json::to_vec(&kept).map_err(anyhow::Error::from).and_then(|bytes| {
+            // A first start keeps this before anything else of the account's makes the folder (60142); not kept, an epoch would be given twice.
+            if let Some(folder) = file.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
             let part = file.with_extension("part");
             std::fs::write(&part, bytes)?;
             std::fs::rename(&part, file)?;
@@ -327,6 +331,10 @@ mod tests {
         assert!(Epochs::load(&file).epoch() > 1_000_000);
         std::fs::write(&file, b"not a record").unwrap();
         assert!(Epochs::load(&file).epoch() > 1_000_000, "none of those given before");
+        // A first start, before anything made the folder (60142).
+        let file = dir.join("not made yet").join("identity.json");
+        assert_eq!(Epochs::load(&file).becomes(member(prod, Some("1"), Some("a"))), Moved::To(2));
+        assert_eq!(Epochs::load(&file).epoch(), 2, "kept there too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

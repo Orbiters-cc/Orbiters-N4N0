@@ -388,8 +388,8 @@ pub(super) fn spawn_watchers(ctl: Shared) {
             while !ctl.quitting.load(Ordering::Relaxed) {
                 ctl.blocked_follow(&mut blocked_seen);
                 ctl.say_voices_beside();
-                // VRChat process, every 3 s (first, so the world below knows whether VRChat runs).
-                if tick.is_multiple_of(3) {
+                // VRChat process, every 3 s (first, so the world below knows whether VRChat runs), and as SteamVR begins.
+                if ctl.steamvr_begun() || tick.is_multiple_of(3) {
                     // One Windows inventory (`perf::scan_fresh`) gives names, birth times, and counters, shared with
                     // launcher, perf sampler, and N4N0 footprint (LF-12).
                     // Linux's /proc inventory counts Wine processes without their similarly named threads.

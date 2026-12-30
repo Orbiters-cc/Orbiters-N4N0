@@ -264,7 +264,10 @@ fn a_small_mirror_resolves_its_own_pixels_and_keeps_both_eyes_identical() {
     for (size, rows) in [([256, 448], 448), ([512, 768], 384)] {
         let expected = room.picture(enc(), 0, &looks, size);
         let got = room.picture(enc(), 2, &looks, size);
-        assert!(covered(&got) > 5000 && got == expected, "{size:?}");
+        let off: Vec<u8> = got.0.iter().zip(&expected.0).map(|(a, b)| a.abs_diff(*b)).filter(|by| *by > 0).collect();
+        // (In two parts the card rounds a value in millions the other way: one step, in a pixel or two. In one piece, none.)
+        let most = if rows < size[1] as u64 { 16 } else { 0 };
+        assert!(covered(&got) > 5000 && got.1 == expected.1 && off.len() <= most && off.iter().all(|by| *by == 1), "{size:?}: {} values differ, by {:?} at most", off.len(), off.iter().max());
         assert_eq!(room.worn.sheet_bytes() - body, 36 * u64::from(size[0]) * rows);
     }
     room.worn.rests();

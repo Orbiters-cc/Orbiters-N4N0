@@ -29,7 +29,8 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
         for (hand, rect) in row(card, 0, &[1.0, 1.0]).into_iter().enumerate() {
             let (action, label, chosen) = match place {
                 Where::Wheel => (SpacePick::WheelHand(hand, !shown.hands[hand]), [tr("Left hand"), tr("Right hand")][hand], shown.hands[hand]),
-                _ => (SpacePick::Wrist(hand), [tr("Left wrist"), tr("Right wrist")][hand], shown.wrist == hand),
+                // The card's name says "wrist" already: a language with a long word for it says the side alone.
+                _ => (SpacePick::Wrist(hand), [tr_ctx("on the wrist's card", "Left wrist"), tr_ctx("on the wrist's card", "Right wrist")][hand], shown.wrist == hand),
             };
             out.push(Item { action: pick(action), rect, look: Look::SpaceChoice { label, on: chosen } });
         }

@@ -29,5 +29,7 @@
   "N4N0's own menu shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "El menú propio de N4N0 se muestra en la pantalla de N4N0 de tu avatar si la tiene, y flota frente a ti si no.",
   "N4N0's own menu floats before you, even with an avatar that has N4N0's screen.": "El menú propio de N4N0 flota frente a ti, incluso con un avatar que tenga la pantalla de N4N0.",
   "No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu.": "Ningún botón lo abre hasta que elijas uno en SteamVR: controles de Orbiters, Abrir el menú de N4N0 (Open N4N0's menu).",
-  "Settings › Overlay & VR, Where N4N0 shows: turn off Around the Quick Menu, or Around VRChat's wheel.": "Configuración › Superposición y VR, Dónde se muestra N4N0: desactiva Alrededor del menú rápido, o Alrededor de la rueda de VRChat."
+  "Settings › Overlay & VR, Where N4N0 shows: turn off Around the Quick Menu, or Around VRChat's wheel.": "Configuración › Superposición y VR, Dónde se muestra N4N0: desactiva Alrededor del menú rápido, o Alrededor de la rueda de VRChat.",
+  "on the wrist's card\u0004Left wrist": "Izquierda",
+  "on the wrist's card\u0004Right wrist": "Derecha"
 }

@@ -1453,7 +1453,7 @@ fn where_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool 
                 if on || button {
                     use orbiters_core::settings::Hand;
                     let wrists = [SegOption::new(Hand::Left, tr("Left wrist")), SegOption::new(Hand::Right, tr("Right wrist"))];
-                    widgets::field(ui, tr("Watch on"), None, 220.0, |ui| {
+                    widgets::field(ui, tr("Watch on"), None, widgets::segmented_width(ui, &wrists, true).max(220.0), |ui| {
                         apply |= widgets::segmented(ui, "floating-watch-hand", hand, &wrists, true);
                     });
                 }

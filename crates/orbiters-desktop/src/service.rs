@@ -862,8 +862,13 @@ impl Service {
             }
             ToService::VrStartReport { headset, told } => crate::vr_start::steamvr_report(ctl, headset, &told),
             ToService::PatchSettings { patch } | ToService::EditSettings { patch, .. } => {
+                let was = ctl.view().settings.usage;
                 ctl.patch_settings(&patch);
                 self.follow_usage_switch();
+                let now = ctl.view().settings.usage;
+                if now != was && !now.enabled {
+                    crate::usage::forget_on_orbiters();
+                }
             }
             ToService::Usage { steps } => {
                 self.usage.collecting(ctl.usage_stamp());
@@ -2082,12 +2087,12 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     service.lend_pages();
     crate::controller::member::empty_spool();
 
-    service.usage.open(crate::usage::spool::folder());
+    service.usage.open_for_service(crate::usage::spool::folder(), service.ctl.view().settings.usage.enabled);
     crate::usage::spool::set_current(service.usage.clone());
     let ctl = service.ctl.clone();
     let who = service.ctl.clone();
     service.usage.clone().run(
-        move || ctl.view().settings.usage.enabled,
+        move || ctl.view().settings.usage,
         move || {
             let snap = who.view();
             let known = !matches!(snap.account.state, crate::state::AccountState::Unknown | crate::state::AccountState::Checking { .. });
@@ -2095,11 +2100,11 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         },
     );
     // Diagnostics reports (docs/diagnostics.md): a run of before that ended without quitting is reported now, and what every
-    // process queued goes to Orbiters while the setting is on and once the person was told.
+    // process queued goes to Orbiters while the setting is on and once the person answered.
     let consent = service.ctl.view().settings.diagnostics;
-    orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
-    let usage = service.usage.clone();
-    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir(), move |how| usage.counted("The run before", how)); // i18n: not shown (a name of the statistics)
+    orbiters_core::diagnostics::setting_applied(consent.enabled, consent.answered());
+    let (usage, counting) = (service.usage.clone(), service.ctl.clone());
+    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir(), move |how| usage.counted("The run before", how, counting.view().settings.usage.enabled)); // i18n: not shown (a name of the statistics)
     if pending_quit.load(Ordering::Acquire) {
         log_info!("quit arrived during startup; closing cleanly"); // i18n: not shown (the log)
         service.quit();

@@ -673,7 +673,7 @@ pub fn features(snap: &crate::state::Snapshot) -> Vec<String> {
     add(s.walk_boost.enabled, "fast_walk");
     add(s.tracking.enabled, "smoothing");
     add(s.world_performance, "world_performance");
-    add(s.usage.enabled, "usage_statistics");
+    add(s.usage.on(), "usage_statistics");
     add(s.dolly_streams, "dolly_streams");
     add(s.experimental.vrchat_bridge, "vrchat_bridge");
     add(s.booster.level != orbiters_booster::Level::Off, &format!("booster_{:?}", s.booster.level).to_lowercase());

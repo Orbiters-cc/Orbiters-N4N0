@@ -148,6 +148,10 @@ fn wakes(last: f64, rate: f64, beat: Option<Beat>) -> f64 {
 
 /// On the graphics card.
 struct Made {
+    /// Which avatar's it is ([`View::names`]), whether it has all of its pictures, and which of the person's choices it plays.
+    of: Option<String>,
+    whole: bool,
+    choice: u32,
     stage: Stage,
     player: Player,
     /// Its picture as egui knows it, and which one that is.
@@ -164,6 +168,7 @@ struct Made {
 
 /// On its way: what the worker says, and how to stop it.
 struct Making {
+    of: Option<String>,
     made: Arc<Mutex<Option<(Stage, Player)>>>,
     /// Whether it can stand there, once that is known.
     said: Arc<OnceLock<Result<(), Missing>>>,
@@ -218,8 +223,51 @@ pub struct Parts {
     pub extras: Extras,
 }
 
+/// An avatar as it is on the graphics card, but for the picture it is drawn in: taken off, or made before it is wanted. It stands on the
+/// page from one frame to the next ([`View::put_on`]).
+pub struct Body {
+    pub of: String,
+    stage: Stage,
+    player: Player,
+    pipes: Arc<Pipes>,
+    gpu: Handles,
+    /// The animation it was made with, and which of the person's choices.
+    act: &'static Act,
+    choice: u32,
+}
+
+impl Body {
+    /// How much of the graphics card it holds.
+    pub fn bytes(&self) -> u64 {
+        self.stage.bytes()
+    }
+}
+
+/// Makes a body on a worker, as it would be made for the page now.
+pub struct Maker {
+    pipes: Arc<Pipes>,
+    gpu: Handles,
+    act: &'static Act,
+    choice: u32,
+    extras: Extras,
+}
+
+impl Maker {
+    /// None: told to stop, or it cannot stand (which is found and said once it is wanted).
+    pub fn body(self, of: String, c: &Character, stop: &AtomicBool) -> Option<Body> {
+        let Self { pipes, gpu, act, choice, extras } = self;
+        let (stage, mut player) = Stage::new(&gpu.device, &gpu.queue, pipes.clone(), c, &|| stop.load(Ordering::Relaxed)).ok()??;
+        pipes.ready_for(&gpu.device, act);
+        player.play_ready(act, Ready::new(act, &extras));
+        Some(Body { of, stage, player, pipes, gpu, act, choice })
+    }
+}
+
 /// The character of one window.
 pub struct View {
+    /// Which avatar's the next one given is, and the ones that were taken off for another.
+    name: Option<String>,
+    off: Vec<Body>,
     /// What the avatar is made of, until it is on the graphics card: it is large.
     character: Option<Arc<Character>>,
     act: &'static Act,
@@ -263,6 +311,8 @@ pub struct View {
 impl Default for View {
     fn default() -> Self {
         Self {
+            name: None,
+            off: vec![],
             character: None,
             act: &ACTS[0],
             again: false,
@@ -305,6 +355,83 @@ impl View {
         }
     }
 
+    /// Which avatar's the next one given is: one taken off for another is kept for whoever asks ([`View::taken_off`]).
+    pub fn names(&mut self, avatar: &str) {
+        self.name = Some(avatar.into());
+    }
+
+    /// The avatar on the page, with all of its pictures.
+    pub fn wears(&self) -> Option<&str> {
+        self.made.as_ref().filter(|m| m.whole)?.of.as_deref()
+    }
+
+    /// The one on the page stays: another was on its way, and is not wanted any more.
+    pub fn keeps(&mut self) {
+        (self.making, self.quick, self.whole, self.clothes, self.character) = (None, false, None, None, None);
+        self.name = self.made.as_ref().and_then(|m| m.of.clone());
+        self.stood = self.made.is_some();
+    }
+
+    /// Those that were taken off since this was asked last.
+    pub fn taken_off(&mut self) -> Vec<Body> {
+        std::mem::take(&mut self.off)
+    }
+
+    /// What makes another one ready beside the one on the page.
+    pub fn maker(&mut self, ctx: &Context) -> Option<Maker> {
+        let w = told(ctx)?;
+        let pipes = self.pipes.get_or_insert_with(|| Arc::new(Pipes::new(&w.gpu.device))).clone();
+        Some(Maker { pipes, gpu: w.gpu.clone(), act: self.act, choice: self.choice, extras: self.extras.clone() })
+    }
+
+    /// This one stands there from the next frame on, in the place and at the moment of the one before it.
+    pub fn put_on(&mut self, b: Body) {
+        let time = self.made.as_ref().filter(|_| !self.again).map(|m| m.player.time);
+        self.keeps();
+        let shown = self.put_by();
+        let Body { of, stage, mut player, pipes, gpu, act, choice } = b;
+        let other = act.id != self.act.id || choice != self.choice;
+        match time {
+            Some(t) if other => self.from = t,
+            Some(t) => player.seek(t),
+            None => {}
+        }
+        self.name = Some(of.clone());
+        self.made = Some(Made { of: Some(of), whole: true, choice, stage, player, shown, at: None, drawn: None, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
+        (self.pipes, self.gpu) = (Some(pipes), Some(gpu));
+        (self.stood, self.again, self.held) = (true, self.again || other, None);
+        self.came = self.came.wrapping_add(1);
+    }
+
+    /// The one on the page is taken off, and kept if it is whole and somebody's; its picture's place is given back.
+    fn put_by(&mut self) -> Option<(TextureId, wgpu::Texture)> {
+        let m = self.made.take()?;
+        if let (Some(of), Some(pipes), Some(gpu), true) = (m.of, self.pipes.clone(), self.gpu.clone(), m.whole) {
+            let mut stage = m.stage;
+            stage.rests();
+            let act = m.player.act();
+            self.off.push(Body { of, stage, player: m.player, pipes, gpu, act, choice: m.choice });
+        }
+        m.shown
+    }
+
+    /// Nothing stands there any more; the one that did is kept as [`View::taken_off`].
+    pub fn take_off(&mut self) {
+        self.keeps();
+        self.clear();
+        self.stood = false;
+        // (The page's light is the same for the next one.)
+        let light = self.light;
+        self.sleep();
+        self.light = light;
+    }
+
+    fn clear(&mut self) {
+        if let (Some((id, _)), Some(gpu)) = (self.put_by(), &self.gpu) {
+            gpu.textures.write().free_texture(&id);
+        }
+    }
+
     /// The same with small pictures, until the whole one is there ([`View::complete`]).
     pub fn set_quick(&mut self, ctx: &Context, c: Arc<Character>) {
         self.set_character(ctx, Some(c));
@@ -332,7 +459,7 @@ impl View {
         let Some(made) = self.made.as_mut().filter(|_| self.quick && self.making.is_none()) else { return };
         if let Some(clothes) = self.clothes.as_ref().and_then(|c| c.made.locked().take()) {
             made.stage.wear(clothes);
-            made.drawn = None;
+            (made.whole, made.drawn) = (true, None);
             (self.quick, self.clothes) = (false, None);
             return;
         }
@@ -577,7 +704,7 @@ impl View {
         let pipes = self.pipes.get_or_insert_with(|| Arc::new(Pipes::new(&w.gpu.device))).clone();
         self.gpu = Some(w.gpu.clone());
         let stop = Arc::new(AtomicBool::new(false));
-        let making = Making { made: Arc::default(), said: Arc::default(), stop, act: self.act, choice: self.choice };
+        let making = Making { of: self.name.clone(), made: Arc::default(), said: Arc::default(), stop, act: self.act, choice: self.choice };
         let (act, extras) = (self.act, self.extras.clone());
         let (device, queue, ctx) = (w.gpu.device.clone(), w.gpu.queue.clone(), ctx.clone());
         let (made, said, stop) = (making.made.clone(), making.said.clone(), making.stop.clone());
@@ -621,20 +748,21 @@ impl View {
         if said.is_err() {
             // (What was said stays, for the page.)
             self.stood = false;
-            self.let_go();
+            self.clear();
             return;
         }
         let Some(making) = self.making.take() else { return };
         let Some((stage, mut player)) = making.made.locked().take() else { return };
         // The same avatar saved again goes on where it was; its picture is replaced in place.
         let time = self.made.as_ref().filter(|_| !self.again).map(|m| m.player.time);
-        let shown = self.made.take().and_then(|m| m.shown);
+        let another = self.made.as_ref().is_some_and(|m| m.of != making.of);
+        let shown = if another { self.put_by() } else { self.made.take().and_then(|m| m.shown) };
         // Another one was chosen while it was made: that comes next.
         let other = making.act.id != self.act.id || making.choice != self.choice;
         if let Some(t) = time.filter(|_| !other) {
             player.seek(t);
         }
-        self.made = Some(Made { stage, player, shown, at: None, drawn: None, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
+        self.made = Some(Made { of: making.of.clone(), whole: !self.quick, choice: making.choice, stage, player, shown, at: None, drawn: None, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
         (self.stood, self.again, self.held, self.character) = (true, other, None, None);
         self.came = self.came.wrapping_add(1);
     }
@@ -691,7 +819,7 @@ impl View {
                 // Its tail hangs and swings as that of the one out there does by now.
                 (0..90).rev().for_each(|k| made.player.advance_with(1.0 / 60.0, |ctx| moves::at_home(ctx, moves::clock() - k as f32 / 60.0)));
             }
-            (self.again, self.held, made.posed) = (false, None, false);
+            (self.again, self.held, made.posed, made.choice) = (false, None, false, self.choice);
         }
         // (On its way out or back it is busy: no hand holds it up.)
         let busy = self.told.is_some();

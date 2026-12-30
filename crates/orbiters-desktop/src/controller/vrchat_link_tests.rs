@@ -58,6 +58,7 @@ impl Remote for Fake {
         Ok(self.list())
     }
     fn preview(&self, id: &str) -> anyhow::Result<links::Preview> {
+        self.calls.borrow_mut().push(format!("preview {id}"));
         Ok(links::Preview {
             vrchat_id: id.into(),
             display_name: "Nova".into(),
@@ -146,6 +147,25 @@ fn the_account_played_is_offered_with_a_popup_once_and_not_when_closed_linked_or
     assert!(fake.called().is_empty(), "nothing was linked by looking");
 }
 
+/// The owner, batch 1296: the id of a VRChat account not linked yet goes to Orbiters after Yes, not to put the question. Every read of the
+/// list with the account played, and every other answer, name it to nobody.
+#[test]
+fn an_account_not_linked_is_not_named_to_orbiters_before_yes() {
+    let fake = Fake { open: true, ..Default::default() };
+    let mut l = linker("before-yes", "m");
+    let nova = seen_as(NOVA, true);
+    l.played = Some(NOVA.into());
+    for ask in [Ask::Refresh, Ask::PopupClosed { vrchat_id: NOVA.into() }, Ask::NotNow { vrchat_id: NOVA.into() }, Ask::Never { vrchat_id: NOVA.into() }] {
+        l.read(&fake, Instant::now());
+        l.press(ask, &fake, &still(nova.clone()));
+    }
+    let status = l.status(&nova);
+    assert_eq!(status.manual_offer.unwrap().display_name, "Nova");
+    assert_eq!(fake.called(), Vec::<String>::new());
+    l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(nova));
+    assert_eq!(fake.called(), [format!("preview {NOVA}"), format!("claim {NOVA} Nova")]);
+}
+
 #[test]
 fn yes_links_at_once_without_a_session_and_sends_nothing_from_vrchat() {
     let fake = Fake { open: true, ..Default::default() };
@@ -153,14 +173,14 @@ fn yes_links_at_once_without_a_session_and_sends_nothing_from_vrchat() {
     let nova = seen_as(NOVA, false);
     l.read(&fake, Instant::now());
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(nova.clone()));
-    assert_eq!(fake.called(), [format!("claim {NOVA} Nova")]);
+    assert_eq!(fake.called(), [format!("preview {NOVA}"), format!("claim {NOVA} Nova")]);
     assert_eq!(l.said, Some(Said::Linked { name: "Nova".into(), proven: false }));
     let status = l.status(&nova);
     assert_eq!(status.offer, None);
     assert!(status.accounts.iter().any(|a| a.vrchat_id == NOVA && !a.proven && a.primary));
     // A press for an account that is not the one played does nothing.
     l.press(Ask::Link { vrchat_id: KITE.into() }, &fake, &still(nova));
-    assert_eq!(fake.called().len(), 1);
+    assert_eq!(fake.called().len(), 2);
 }
 
 #[test]
@@ -172,22 +192,22 @@ fn even_with_a_vrchat_session_yes_only_claims_the_played_account() {
     assert_eq!(l.status(&nova).offer.unwrap().image_url, "local");
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(nova.clone()));
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(nova));
-    assert_eq!(fake.called(), [format!("claim {NOVA} Nova")]);
+    assert_eq!(fake.called(), [format!("preview {NOVA}"), format!("claim {NOVA} Nova")]);
     assert_eq!(l.said, Some(Said::Linked { name: "Nova".into(), proven: false }));
 }
 
 #[test]
-fn an_account_linked_elsewhere_is_shown_before_yes_and_never_taken() {
+fn an_account_linked_elsewhere_is_said_after_yes_and_never_taken() {
     let fake = Fake { open: true, elsewhere: vec![NOVA.into()], ..Default::default() };
     let mut l = linker("elsewhere", "m");
     l.played = Some(NOVA.into());
     l.read(&fake, Instant::now());
     let offer = l.status(&seen_as(NOVA, false)).offer.unwrap();
-    assert!(offer.elsewhere);
-    assert_eq!(offer.image_url, "https://example.test/portrait");
+    assert_eq!((offer.display_name.as_str(), offer.elsewhere), ("Nova", false), "asked with what is known here");
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(seen_as(NOVA, true)));
     assert_eq!(l.said, Some(Said::Elsewhere { name: "Nova".into() }));
     assert!(l.status(&seen_as(NOVA, false)).offer.is_none());
+    assert_eq!(fake.called(), [format!("preview {NOVA}")], "held by another member: nothing is claimed");
     // b1203 r3: the account taken elsewhere can be reported from there, once.
     assert_eq!(l.status(&seen_as(NOVA, false)).about.as_deref(), Some(NOVA));
     l.press(Ask::Report { vrchat_id: NOVA.into() }, &fake, &still(Seen::default()));

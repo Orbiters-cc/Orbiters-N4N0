@@ -21,7 +21,7 @@ use std::sync::{Mutex, OnceLock};
 pub use crate::ipc::PublicAvatarsCommand as Command;
 
 /// What the state carries of it, defined below the service (`layers`), the same here.
-pub use crate::parts::public_avatars::{Status, Equip, EquipState, Favorites, FavoriteSaid, FavoriteGroup, Star, Route, Why, Worn, SIGN_IN, GATED, NOT_RUNNING, NOT_LOADED, OTHER_ACCOUNT, CAPTURING, NOT_PUBLIC, DID_NOT_FOLLOW, NOT_ALLOWED, NO_PC_BUILD};
+pub use crate::parts::public_avatars::{Status, Pressed, Equip, EquipState, Favorites, FavoriteSaid, FavoriteGroup, Star, Route, Why, Worn, SIGN_IN, GATED, NOT_RUNNING, NOT_LOADED, OTHER_ACCOUNT, CAPTURING, NOT_PUBLIC, DID_NOT_FOLLOW, NOT_ALLOWED, NO_PC_BUILD};
 
 /// How Equip goes now, else why it cannot: VRChat's sign-in here; VRChat not running (the account's avatar is chosen for
 /// its next start, batch 1216 [14]), or running with that very account (its own log says who plays); no 3D picture being
@@ -205,6 +205,9 @@ impl Controller {
 
     /// Equip (or Undo, `undo_of` the avatar it goes back from): at once in the game that runs, else chosen for the account's
     /// next start; what happened is shown, with the avatar worn before when known.
+    ///
+    /// Pressed while another is on its way, this one takes its place: that one asks nothing more, and this one is asked for once it has
+    /// ended, so that VRChat never has two of them at a time and the last one pressed is the one worn.
     fn public_avatar_equip(self: &Shared, id: String, name: String, undo_of: Option<String>) {
         if !orbiters_core::contracts::avatar_gun::is_avatar_id(&id) {
             return;
@@ -212,9 +215,6 @@ impl Controller {
         let mut serial = 0;
         let mut go = None;
         self.update_if(|s| {
-            if s.public_avatars.equip.as_ref().is_some_and(|e| e.state == EquipState::Busy) {
-                return false;
-            }
             serial = s.public_avatars.equip.as_ref().map_or(1, |e| e.serial + 1);
             let state = match route(s) {
                 Ok(r) => {
@@ -229,6 +229,8 @@ impl Controller {
                 _ => None,
             };
             s.public_avatars.equip = Some(Equip { id: id.clone(), name: name.clone(), state, serial, previous, undo_of: undo_of.clone(), account: account_named(s) });
+            let user = s.vrchat_login.user.as_ref().filter(|_| go != Some(Route::Osc)).map(|u| u.id.clone());
+            s.public_avatars.pressed = Some(Pressed { serial, user, game: s.n4n0.avatar_id.clone() });
             true
         });
         let Some(route) = go else { return };
@@ -238,6 +240,10 @@ impl Controller {
         std::thread::Builder::new()
             .name("public-avatar-equip".into())
             .spawn(move || {
+                let _turn = ctl.equip_turn.locked();
+                if !ctl.equip_is_last(serial) {
+                    return;
+                }
                 log_info!("public avatars: equipping {id} ({route:?}, the person's press)", id = id, route = route); // i18n: not shown (a log's line)
                 let state = orbiters_core::vrchat_api::through::carry::pressed(|| match route {
                     Route::InGame => ctl.public_avatar_wear(&id, serial, account, undo_of.is_some()),
@@ -251,19 +257,27 @@ impl Controller {
                 }
                 ctl.equip_learned(&id, &state);
                 ctl.update_if(|s| {
-                    let Some(e) = s.public_avatars.equip.as_mut().filter(|e| e.serial == serial) else { return false };
-                    e.state = state.clone();
-                    if matches!(state, EquipState::Worn | EquipState::Chosen) {
-                        if let Some(user) = &by {
-                            orbiters_core::vrchat_api::note_wears(user, &id);
-                            s.public_avatars.wears = Some(crate::parts::public_avatars::Wears { user: Some(user.clone()), avatar: id.clone() });
-                        }
+                    // (Put on, it is what is worn, also where another was pressed since: should that one be refused, this one stands.)
+                    let wears = by.as_ref().filter(|_| matches!(state, EquipState::Worn | EquipState::Chosen));
+                    if let Some(user) = wears {
+                        orbiters_core::vrchat_api::note_wears(user, &id);
+                        s.public_avatars.wears = Some(crate::parts::public_avatars::Wears { user: Some(user.clone()), avatar: id.clone() });
                     }
-                    true
+                    let last = s.public_avatars.equip.as_mut().filter(|e| e.serial == serial);
+                    let news = wears.is_some() || last.is_some();
+                    if let Some(e) = last {
+                        e.state = state.clone();
+                    }
+                    news
                 });
                 ctl.wears_kept();
             })
             .ok();
+    }
+
+    /// No other press came after this one.
+    fn equip_is_last(&self, serial: u64) -> bool {
+        self.view().public_avatars.equip.as_ref().is_some_and(|e| e.serial == serial)
     }
 
     /// What this press showed of the avatar, beside N4N0's record of those worn (Home's Wearing): VRChat said it can no longer be
@@ -366,7 +380,7 @@ impl Controller {
             let snap = self.view();
             snap.public_avatars.equip.as_ref().is_some_and(|e| e.serial == serial) && snap.vrchat_login.user.as_ref().map(|u| u.id.clone()) == account && route(&snap) == Ok(Route::InGame)
         };
-        if self.avatar_gun_wear(id, permitted) {
+        if self.avatar_wear_until(id, permitted, || !self.equip_is_last(serial)) {
             EquipState::Worn
         } else if !permitted() {
             // What changed meanwhile says why.
@@ -384,7 +398,7 @@ impl Controller {
             return EquipState::Failed(ready(&snap).err().unwrap_or(Why::DidNotFollow));
         }
         let asked = orbiters_core::clock::now_ns();
-        if self.avatar_wear_by_osc(id, None) {
+        if self.avatar_wear_by_osc(id, None, || !self.equip_is_last(serial)) {
             return EquipState::Worn;
         }
         let snap = self.view();
@@ -814,7 +828,7 @@ mod tests {
         assert_eq!(writes(&g.api), [format!("PUT /avatars/{PICKED}/select")]);
     }
 
-    /// A press that cannot go says why at once and sends nothing; a press while one is under way is ignored.
+    /// A press that cannot go says why at once and sends nothing; so does one while another is under way, which it takes the place of.
     #[test]
     fn a_press_that_cannot_go_says_why_and_sends_nothing() {
         let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
@@ -825,7 +839,59 @@ mod tests {
         assert_eq!(ctl.view().public_avatars.equip.as_ref().map(|e| e.serial), Some(1), "an id that is no avatar's is never sent");
         ctl.update(|s| s.public_avatars.equip.as_mut().unwrap().state = EquipState::Busy);
         ctl.public_avatars_command(Command::Equip { id: "avtr_00000000-0000-4000-8000-000000000002".into(), name: "Other".into() });
-        assert_eq!(ctl.view().public_avatars.equip.as_ref().map(|e| e.serial), Some(1), "one at a time");
+        let e = ctl.view().public_avatars.equip.clone().unwrap();
+        assert_eq!((e.name.as_str(), e.state, e.serial), ("Other", EquipState::Failed(Why::Gated), 2));
+    }
+
+    /// VRChat has not answered yet: the avatar pressed is drawn, and the one worn is still what is kept. Refused, the one worn is drawn.
+    #[test]
+    fn a_press_is_drawn_before_vrchat_answers_and_given_back_when_it_refuses() {
+        use crate::parts::public_avatars::{drawn, worn_now, Wears};
+        let answers = Arc::new(Mutex::new(()));
+        let (ctl, _) = answered_when(&Fake::new(&[]), &answers);
+        ctl.update(|s| s.public_avatars.wears = Some(Wears { user: Some("usr_test".into()), avatar: WORE.into() }));
+        let both = || [drawn(&ctl.view()), worn_now(&ctl.view())].map(|a| a.unwrap_or_default().to_string());
+        for (id, state, then) in [(PRIVATE, EquipState::Failed(Why::NotPublic), WORE), (PICKED, EquipState::Chosen, PICKED)] {
+            let waits = answers.lock().unwrap();
+            ctl.public_avatars_command(Command::Equip { id: id.into(), name: "Paper Robot".into() });
+            assert_eq!(both(), [id, WORE]);
+            drop(waits);
+            assert_eq!(settled(&ctl).state, state);
+            assert_eq!(both(), [then, then]);
+        }
+    }
+
+    /// Another is pressed before VRChat has answered: it is drawn at once, VRChat is asked for it alone, and it is the one worn.
+    #[test]
+    fn the_last_one_pressed_wins() {
+        let (answers, fake) = (Arc::new(Mutex::new(())), Fake::new(&[]));
+        let (ctl, sent) = answered_when(&fake, &answers);
+        let waits = answers.lock().unwrap();
+        for id in [PICKED, WORE, THIRD] {
+            ctl.public_avatars_command(Command::Equip { id: id.into(), name: "Paper Robot".into() });
+            assert_eq!(crate::parts::public_avatars::drawn(&ctl.view()), Some(id));
+        }
+        drop(waits);
+        let e = settled(&ctl);
+        assert_eq!((e.id.as_str(), e.state), (THIRD, EquipState::Chosen));
+        assert_eq!(*fake.worn.lock().unwrap(), THIRD);
+        assert_eq!(writes(&sent), [format!("PUT /avatars/{THIRD}/select")]);
+    }
+
+    /// The same in the game, which was asked for the first one and is still loading it: nobody waits for that any longer.
+    #[test]
+    fn a_second_press_does_not_wait_for_the_first_ones_echo() {
+        let g = Game::new(true, false);
+        g.ctl.avatar_gun.lock().unwrap().change_wait = Some(std::time::Duration::from_secs(60));
+        let press = |id: &str| g.ctl.public_avatars_command(Command::Equip { id: id.into(), name: "Paper Robot".into() });
+        press(PICKED);
+        assert!(until(|| g.asked() == [PICKED]));
+        press(QUEST_ONLY);
+        assert!(until(|| g.asked() == [PICKED, QUEST_ONLY]), "{:?}", g.asked());
+        let said = vec![orbiters_core::osc::OscValue::Text(QUEST_ONLY.into())];
+        g.ctl.osc_values.lock().unwrap().latest.record(orbiters_core::osc::AVATAR_CHANGE.into(), said, orbiters_core::clock::now_ns());
+        let e = settled(&g.ctl);
+        assert_eq!((e.id.as_str(), e.state), (QUEST_ONLY, EquipState::Worn));
     }
 
     use orbiters_core::vrchat_api::{Routed, Sent};
@@ -835,6 +901,7 @@ mod tests {
     const PICKED: &str = "avtr_00000000-0000-4000-8000-000000000012";
     const PRIVATE: &str = "avtr_00000000-0000-4000-8000-000000000013";
     const QUEST_ONLY: &str = "avtr_00000000-0000-4000-8000-000000000014";
+    const THIRD: &str = "avtr_00000000-0000-4000-8000-000000000015";
 
     /// VRChat as these tests have it (nothing reaches it): the account wears `worn`; two avatar lists of two places each,
     /// a third the account may no longer use (VRC+ ended); `held` changes with what is sent.
@@ -903,6 +970,17 @@ mod tests {
         let f = fake.clone();
         let sent = ctl.test_vrchat_routed(Arc::new(move |sent| f.answer(sent)));
         assert!(ctl.view().vrchat_login.user.is_some() && !ctl.view().vrchat.running);
+        (ctl, sent)
+    }
+
+    /// The same, and VRChat answers nothing while `answers` is held.
+    fn answered_when(fake: &Arc<Fake>, answers: &Arc<Mutex<()>>) -> (Shared, Arc<Mutex<Vec<Sent>>>) {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let (f, answers) = (fake.clone(), answers.clone());
+        let sent = ctl.test_vrchat_routed(Arc::new(move |sent| {
+            drop(answers.lock().unwrap());
+            f.answer(sent)
+        }));
         (ctl, sent)
     }
 

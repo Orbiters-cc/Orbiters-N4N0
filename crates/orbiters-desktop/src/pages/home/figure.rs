@@ -359,7 +359,7 @@ pub fn waits(ui: &mut Ui, lane: Lane, under: Option<f32>, words: &str, press: Op
     let mid = (rect.left() + rect.right()) * 0.5;
     let at = pos2(mid, under.map_or(lane.floor + 24.0 - galley.size().y * 0.5, |_| top));
     let end = at.y + galley.size().y;
-    if !orbiters_ui::retro::on() {
+    if !orbiters_ui::retro::on() && !words.is_empty() {
         paint::shadow(p, Rect::from_center_size(at + vec2(0.0, galley.size().y * 0.5), vec2(galley.size().x, galley.size().y - 4.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
     }
     p.galley(at, galley, theme::fg_2());

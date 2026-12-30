@@ -1133,7 +1133,7 @@ impl super::Controller {
     fn calls_rests(&self) -> Option<Duration> {
         const TURN: Duration = Duration::from_secs(2);
         let asked = self.calls_access_wait();
-        let on = self.calls_open() && self.with_settings(|s| s.n4n0.enabled && s.n4n0.calls) && self.account_api().is_some();
+        let on = self.calls_open() && self.with_settings(|s| s.n4n0.enabled && s.n4n0.calls && s.consent.friends) && self.account_api().is_some();
         let available = on && self.calls_available();
         let rt = self.calls.locked();
         if rt.stop || rt.call.is_some() || rt.available_sent.is_some() && !on {
@@ -1165,12 +1165,25 @@ impl super::Controller {
         snap.vrchat.running && snap.n4n0.prop_sync.is_some()
     }
 
+    /// The friends' codes of calls are to go from Orbiters (one list for the member, whichever computer sent it), and this computer leaves. Whether
+    /// Orbiters heard it: it answers also when calls are off for the member.
+    pub(super) fn calls_forget_friends(&self, api: &Api, token: &str) -> bool {
+        self.calls.locked().friends_sent = None;
+        let agent = orbiters_core::http_agent(Some(Duration::from_secs(5)), Some(Duration::from_secs(10)));
+        let answer = agent.delete(&api.url("n4n0/calls/presence?forget=true")).header("Authorization", &format!("Bearer {token}")).call();
+        super::friend_codes::heard(match answer {
+            Ok(r) => r.status().as_u16(),
+            Err(ureq::Error::StatusCode(status)) => status,
+            Err(_) => 0,
+        })
+    }
+
     fn calls_tick(self: &Shared) {
         let settings = self.settings();
         // Whether this account has N4N0 calls, asked again when it is time to (whatever the setting: Call's tile shows it).
         self.calls_access_refresh();
         let open = self.calls_open();
-        let on = open && settings.n4n0.enabled && settings.n4n0.calls;
+        let on = open && settings.n4n0.enabled && settings.n4n0.calls && settings.consent.friends;
         // A phase that lasted too long ends.
         {
             let mut rt = self.calls.locked();
@@ -1273,6 +1286,9 @@ impl super::Controller {
                 .build()
                 .header("Authorization", &format!("Bearer {token}"))
                 .send_json(&body);
+            if friends.is_some() {
+                self.friend_codes_sent();
+            }
             if !self.calls_current(&stamp) {
                 return;
             }
@@ -2646,6 +2662,20 @@ mod tests {
         let rt = ctl.calls.lock().unwrap();
         assert_eq!(rt.contacts.len(), 2, "the state held for another credential is not touched");
         assert!(rt.menu_open);
+    }
+
+    /// Batch 1302: calls switched on send nothing of the friends while their codes may not go.
+    #[test]
+    fn calls_stay_off_without_the_friends_codes() {
+        let ctl = signed_in_controller(true);
+        for (answer, off) in [(true, false), (false, true)] {
+            ctl.update(|s| {
+                (s.settings.n4n0.enabled, s.settings.n4n0.calls) = (true, true);
+                s.settings.consent.friends = answer;
+            });
+            ctl.calls_tick();
+            assert_eq!(ctl.snapshot.lock().unwrap().n4n0.calls.link == crate::state::CallLink::Off, off, "{answer:?}");
+        }
     }
 
     /// Signed out, or the server's word not come yet: closed. A refusal of a call request closes calls at once.

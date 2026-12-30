@@ -154,7 +154,7 @@ impl Host {
                     self.out.left = Some(Instant::now());
                     ctl.buddy(BuddyWord::Leaves { waited: None });
                 }
-                self.empty(ctx);
+                self.empty();
             }
         }
         self.out.away
@@ -178,14 +178,15 @@ impl Host {
     }
 
     /// Nothing of it stays here, nor on the graphics card.
-    fn empty(&mut self, ctx: &egui::Context) {
+    fn empty(&mut self) {
         if std::mem::replace(&mut self.out.away, true) {
             return;
         }
         if self.has.is_some() || self.given.is_some() {
             self.out.chosen = Some(self.parts.len() > 1 || self.parts.iter().any(|p| !p.worn));
         }
-        self.let_go(ctx);
+        self.let_go();
+        self.at_hand.clear();
         (self.given, self.looked_for_file) = (None, self.looked_for_file && !self.by_file);
         self.view.went();
         (self.avatar, self.from, self.working, self.standing, self.since, self.stills) = (None, None, None, None, None, None);

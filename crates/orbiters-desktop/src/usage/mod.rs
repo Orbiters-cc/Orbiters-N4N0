@@ -1,6 +1,7 @@
 //! The beta's usage statistics: which controls are pressed and which way people go through the tool, so that the interface can be
-//! improved from what people do (Enzo, 2026-11-15). On unless turned off in Settings (`settings.usage.enabled`); a one-time notice says
-//! so, and what is never recorded.
+//! improved from what people do (Enzo, 2026-11-15). On unless turned off (`settings.usage.enabled`); what is counted waits on this computer until
+//! the person answered the card about it (`pages/consent.rs`) or moved the switch in Settings (`settings.usage.on()`; Enzo, 2026-12-30), and is
+//! deleted when they say no.
 //!
 //! **What is recorded**, and nothing else: the name of a page or menu entered and of the one it was entered from, the name of a control
 //! pressed and the page it was on, when (to the millisecond), and per session the build, the system, the surface (the app's window,
@@ -8,9 +9,9 @@
 //! ([`stable_name`]: numbers, characters and texts in it are dropped) or a control's English label when it is a text of the catalogs
 //! ([`orbiters_i18n::control_name`]); and which of the app's animations the avatar on Home has: the one picked, and once a day the one
 //! that is on, by the animation's fixed name (`crate::pages::home::counted`). **Never**: anything typed or said, translations, pictures, codes or web addresses, worlds,
-//! instances, people, file paths, the VRChat account. An install is a random id ([`spool`]). Signed in to Orbiters, and once the notice
-//! saying so was shown (`settings.usage.told_account`), what is counted is linked to the Orbiters account: the batch goes with the
-//! account's credential and the server notes whose it is ([`spool::Stamp`]); what was counted before that notice never is.
+//! instances, people, file paths, the VRChat account. An install is a random id ([`spool`]). Signed in to Orbiters, what is counted is
+//! linked to the Orbiters account: the batch goes with the account's credential and the server notes whose it is ([`spool::Stamp`]).
+//! What was counted before the answer goes without the account.
 //!
 //! Each process (window, overlay, desktop panels) notes steps here, into a bounded list behind a mutex: no allocation beyond the
 //! step itself, nothing on the frame's path but that. A thread of the process sends them to the service every few seconds
@@ -101,6 +102,13 @@ fn swap_on(on: bool) -> bool {
 fn swap_on(on: bool) -> bool {
     ON.with(|o| o.replace(on))
 }
+
+/// The person turned the statistics off, or answered no: what waited here is gone already.
+///
+/// PLACE FOR THE CALL that has Orbiters delete what it has of this person (batch 1302): the server's part is made elsewhere and has no address yet, so
+/// nothing is sent from here. It goes with the account's credential, and like the friends' codes (`controller/friend_codes.rs`) it needs a flag in the
+/// settings that is kept until Orbiters heard it.
+pub fn forget_on_orbiters() {}
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)

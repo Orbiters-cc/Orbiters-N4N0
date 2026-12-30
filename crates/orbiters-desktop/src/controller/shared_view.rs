@@ -582,7 +582,7 @@ impl Controller {
 
     fn shared_tick(self: &Shared) {
         let settings = self.settings();
-        let account = settings.n4n0.enabled.then(|| self.account_api()).flatten();
+        let account = (settings.n4n0.enabled && settings.consent.friends).then(|| self.account_api()).flatten();
         let snap = self.view();
         let world = &snap.vrchat.world;
         // Another account (or none, N4N0 switched off): nothing of the last one's shares is kept, and Orbiters hears that
@@ -1069,6 +1069,22 @@ mod tests {
         let order: Vec<(String, Request)> = rx.try_iter().collect();
         assert_eq!(order, vec![(a.clone(), Request::Presence { vrchat_id: "usr_a".into(), here: vec![] }), (a.clone(), Request::Withdraw)]);
         assert_eq!(credential_of(&a), Some(("http://127.0.0.1:1/".to_string(), "orbit-a".to_string())));
+    }
+
+    /// Batch 1302: while the friends' codes may not go the shared view has no identity to send any with.
+    #[test]
+    fn the_shared_view_stays_off_without_the_friends_codes() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        {
+            let mut rt = ctl.account_runtime.lock().unwrap();
+            rt.read = Some((orbiters_core::account::Server::current(), None));
+            rt.account = Some(orbiters_core::account::Account { token: "orbit-test".into(), user: Some("42".into()), username: Some("Juno".into()), avatar_url: None, features: None });
+        }
+        for answer in [true, false] {
+            ctl.update(|s| s.settings.consent.friends = answer);
+            ctl.shared_tick();
+            assert_eq!(ctl.shared_view.lock().unwrap().identity.is_some(), answer);
+        }
     }
 
     /// Verify4 should-fix: N4N0 switched off while in an instance: the shares' own turn withdraws the presence as the

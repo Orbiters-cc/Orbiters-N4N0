@@ -7,6 +7,7 @@
 //! Nothing is read, made or drawn while Home is not in front, while its switch is off, or when no computer has the avatar. A project saved again is followed while Home shows; one that cannot be read leaves Home as it is, with why in the
 //! log.
 
+mod at_hand;
 pub mod copies;
 pub mod ahead;
 pub mod beside;
@@ -21,7 +22,7 @@ pub mod stills;
 pub mod view;
 mod wait;
 
-use crate::parts::on_home::on_home as wanted;
+use crate::parts::on_home::{on_home as wanted, shows};
 use crate::parts::public_avatars::wearer;
 use crate::state::Snapshot;
 use choice::Choice;
@@ -409,6 +410,9 @@ pub struct Host {
     playing: Option<String>,
     /// Out on the desktop, or not.
     out: out::Out,
+    /// Those that stand there from one frame to the next, and the one just pressed on Home, before the service has heard of it.
+    at_hand: at_hand::AtHand,
+    pressed: Option<(String, Instant)>,
     /// Drawn with shapes in the character's place (the screenshot review).
     stand_in: Option<fn(&egui::Painter, Lane)>,
     wait: wait::Wait,
@@ -426,6 +430,9 @@ pub struct Host {
     /// So its picture stands there.
     rests: bool,
     standing: Option<Standing>,
+    /// The picture of another one that was put on, until it is known whether there is one; and the one that stood there before it.
+    arriving: Option<Standing>,
+    before: Option<Standing>,
     /// A copy chosen for an avatar (none: found by the upload again), for the next worker to keep.
     chosen: Option<(String, Option<Source>)>,
     /// The avatar worn could not be read.
@@ -462,7 +469,98 @@ pub fn opening(settings: &HomeSettings, chance: u64) -> &'static str {
     ANIMATIONS[at].id
 }
 
+/// Reads one that was kept and puts it on the graphics card, for a pointer that rests on it. One that was never read takes seconds: that
+/// waits until it is pressed.
+fn made_ready(reader: &Reader, avatar: &str, user: Option<&str>, maker: view::Maker, stop: &Arc<AtomicBool>) -> Option<(at_hand::Known, view::Body)> {
+    let choice = reader.choices.of(avatar).unwrap_or_default();
+    let source = reader.copies.of(avatar).or_else(|| (reader.find)(avatar))?;
+    (reader.files)(&source, &reader.wearing(avatar, user, &choice))?;
+    let answer = reader.read(avatar, user, Some(choice), None, None, stop.clone(), &mut |_| {});
+    let Found::Ready(Dressed { character, parts, choice }) = answer.found else { return None };
+    let body = maker.body(avatar.into(), &character, stop)?;
+    if let Some(Err(e)) = answer.keep.map(character::Keep::write) {
+        log_info!("home character: the avatar could not be kept: {why}", why = e.root_cause().to_string()); // i18n: not shown (the log)
+    }
+    Some((at_hand::Known { from: answer.from, parts, choice }, body))
+}
+
 impl Host {
+    /// This one was pressed on Home, then: it is shown from now on, whatever the service knows of it. None: what the service says.
+    pub fn press(&mut self, pressed: Option<(String, Instant)>) {
+        self.pressed = pressed.filter(|p| orbiters_core::contracts::avatar_gun::is_avatar_id(&p.0));
+    }
+
+    fn to_show(&self, snap: &Snapshot) -> Option<String> {
+        let pressed = self.pressed.as_ref().filter(|_| shows(snap)).map(|p| p.0.clone());
+        pressed.or_else(|| wanted(snap).map(str::to_string))
+    }
+
+    /// The pointer rests on this avatar's card, once a frame: it is made ready beside the one that stands there. None: on no card.
+    pub fn look_ahead(&mut self, ctx: &egui::Context, snap: &Snapshot, avatar: Option<&str>) {
+        let free = !self.rests && self.given.is_none() && self.stand_in.is_none() && self.view.is_drawn() && shows(snap) && !view::is_sparing(ctx);
+        let Some(avatar) = avatar.filter(|a| free && self.avatar.as_deref() != Some(*a)) else { return self.at_hand.wants_none() };
+        if self.working.is_some() && self.from.is_none() {
+            return;
+        }
+        let reader = self.reader.get_or_insert_with(Reader::default).clone();
+        let (view, early) = (&mut self.view, &mut self.early);
+        self.at_hand.wants(avatar, || {
+            let (maker, user, avatar) = (view.maker(ctx)?, wearer(snap), avatar.to_string());
+            early.stop();
+            let ctx = ctx.clone();
+            Some(move |stop: &Arc<AtomicBool>| {
+                let made = made_ready(&reader, &avatar, user.as_deref(), maker, stop);
+                ctx.request_repaint();
+                made
+            })
+        });
+    }
+
+    /// Another is to stand there: what is known of this one is kept, for when it is back.
+    fn note(&mut self) {
+        if let (Some(has), Some(from)) = (self.has.as_ref().filter(|h| self.avatar.as_ref() == Some(*h)), &self.from) {
+            self.at_hand.note(has, at_hand::Known { from: from.clone(), parts: self.parts.clone(), choice: self.choice.clone() });
+        }
+    }
+
+    /// The avatar stands on the page still, or is at hand: it stands there from this frame on, and nothing is read for it.
+    fn at_once(&mut self, avatar: &str) {
+        let stands = self.view.wears() == Some(avatar);
+        let known = if stands {
+            let Some(known) = self.at_hand.known(avatar).cloned() else { return };
+            self.view.keeps();
+            self.wait.stays();
+            known
+        } else {
+            let Some((known, body)) = self.at_hand.take(avatar) else { return };
+            self.view.put_on(body);
+            self.at_hand.hang(self.view.taken_off());
+            self.wait.was_ready();
+            known
+        };
+        self.has = Some(avatar.into());
+        self.reading = known.choice.on().clone();
+        (self.from, self.parts, self.choice) = (Some(known.from), known.parts, known.choice);
+        self.view.set_hidden(self.choice.hidden(&self.parts));
+        // (It may have been saved since: looked at at once, and it stands there meanwhile.)
+        (self.looked, self.since, self.unreadable) = (None, None, false);
+    }
+
+    /// What is at hand goes after a while.
+    fn gives_back(&mut self, ctx: &egui::Context) {
+        match self.at_hand.left() {
+            Some(left) if left.is_zero() => drop(self.at_hand.clear()),
+            Some(left) => ctx.request_repaint_after(left),
+            None => {}
+        }
+    }
+
+    /// No project here has the avatar pressed or worn, and the one before it stands there until there is something to say: a page shows the
+    /// new one's picture in its place.
+    pub fn stands_for_another(&self) -> bool {
+        self.leaves && self.has.is_some() && !self.rests
+    }
+
     /// Home is in front, once a frame: another avatar worn is read, a project saved again is read again, and what came is shown.
     /// `choose` keeps the animation it opened with, when that is another than the one saved.
     pub fn follow(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: impl FnOnce(&'static str)) {
@@ -487,27 +585,40 @@ impl Host {
         }
         self.take(ctx, snap, choose);
         self.wait.look(self.view.came(), self.view.is_drawn(), self.view.is_quick());
-        let want = wanted(snap).map(str::to_string);
+        self.at_hand.take_in();
+        self.gives_back(ctx);
+        let want = self.to_show(snap);
         if want != self.avatar {
+            self.note();
             self.working = None;
             self.avatar = want.clone();
             (self.from, self.unreadable, self.since, self.worn) = (None, false, None, None);
             self.wait.ends();
+            if self.has.is_some() && want.is_some() {
+                self.wait.asked(self.view.came(), self.pressed.as_ref().map_or_else(Instant::now, |p| p.1));
+            }
             self.leaves = false;
             if want.is_none() {
-                self.let_go(ctx);
+                self.let_go();
+                self.at_hand.clear();
             }
         }
         let Some(avatar) = want else { return self.asks.none() };
+        if self.from.is_none() && self.working.is_none() {
+            self.at_once(&avatar);
+        }
+        // (One that VRChat has not said yes to is asked of no other computer.)
+        let sure = self.pressed.is_none() && crate::parts::public_avatars::pressed(snap).is_none();
         let worn = *self.worn.get_or_insert_with(Instant::now);
         match &self.from {
+            Some(f) if f.source.is_none() && !sure => self.worn = None,
             Some(f) if f.source.is_none() => self.asks.turn(ctx, snap, &avatar, worn),
             Some(_) => self.asks.none(),
             // (Being read: what was asked for stands.)
             None => {}
         }
-        if self.leaves && !self.asks.is_open() {
-            self.let_go(ctx);
+        if self.leaves && sure && !self.asks.is_open() {
+            self.let_go();
         }
         // (Something was switched on that is not read yet.)
         let wants = self.wants();
@@ -521,6 +632,11 @@ impl Host {
         if self.view.is_drawn() {
             let reader = self.reader.get_or_insert_with(Reader::default).clone();
             self.early.turn(&avatar, self.spares(ctx), Instant::now(), || early::work(reader, snap.vrchat_login.user.as_ref().map(|u| u.id.clone()), avatar.clone()));
+        }
+        // (Under way since the pointer rested on it.)
+        if self.from.is_none() && self.at_hand.is_coming(&avatar) {
+            self.since.get_or_insert_with(Instant::now);
+            return;
         }
         // Seen again after it let everything go: read once more, from what the reader kept of it.
         if self.has.is_some() && self.view.is_empty() {
@@ -574,6 +690,7 @@ impl Host {
 
     /// What the workers found.
     fn take(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: impl FnOnce(&'static str)) {
+        self.at_hand.hang(self.view.taken_off());
         let answers: Vec<Answer> = self.link.as_ref().map(|(_, rx)| rx.try_iter().collect()).unwrap_or_default();
         let mut choose = Some(choose);
         for answer in answers {
@@ -582,6 +699,7 @@ impl Host {
                 if self.avatar.as_deref() == Some(answer.avatar.as_str()) && self.working.as_ref().is_some_and(|w| w.0 == answer.avatar) && self.from.is_none() {
                     (self.leaves, self.unreadable, self.since) = (false, false, None);
                     let character = self.dress(&answer.avatar, dressed);
+                    self.view.names(&answer.avatar);
                     self.view.set_quick(ctx, character);
                     self.comes(answer.avatar, snap, &mut choose);
                 }
@@ -613,7 +731,7 @@ impl Host {
                     // Caught while Unity was writing it: the one shown stays, and it is looked at again.
                     if !looked_again {
                         self.unreadable = true;
-                        self.let_go(ctx);
+                        self.let_go();
                     }
                 }
                 Found::Ready(dressed) => {
@@ -628,6 +746,7 @@ impl Host {
                     if off > 0 {
                         log_info!("home character: {off} parts of the avatar are off to begin with", off = off); // i18n: not shown (the log)
                     }
+                    self.view.names(&answer.avatar);
                     self.view.complete(ctx, character);
                     self.comes(answer.avatar, snap, &mut choose);
                 }
@@ -635,12 +754,16 @@ impl Host {
         }
     }
 
-    /// An avatar put on comes in; the same one saved again goes on as it was.
+    /// An avatar put on comes in; the same one saved again goes on as it was, and so does another that takes its place: the place is not
+    /// empty for the time it takes to walk in.
     fn comes(&mut self, avatar: String, snap: &Snapshot, choose: &mut Option<impl FnOnce(&'static str)>) {
         if self.has.as_deref() == Some(avatar.as_str()) {
             return;
         }
         self.has = Some(avatar);
+        if self.view.is_drawn() && self.playing.is_some() {
+            return;
+        }
         let id = match self.playing.as_deref() {
             Some(id) => ANIMATIONS.iter().find(|a| a.id == id).map_or(ANIMATIONS[0].id, |a| a.id),
             None => {
@@ -669,7 +792,8 @@ impl Host {
         }
         if !rests {
             // The picture stays until the character stands in its place again.
-            let (worn, drawn) = (self.given.is_none() && self.avatar.as_deref() != wanted(snap), self.view.is_drawn());
+            let (worn, drawn) = (self.given.is_none() && self.avatar != self.to_show(snap), self.view.is_drawn());
+            (self.arriving, self.before) = (None, None);
             let nowhere = self.from.is_some() && self.has.is_none();
             let _ = self.standing.take_if(|_| worn || drawn || nowhere || self.view.failed().is_some());
             return false;
@@ -681,18 +805,19 @@ impl Host {
         let avatar = match &self.given {
             Some(c) => Some(c.avatar_id.clone()),
             None if self.by_file => self.standing.as_ref().map(|s| s.avatar.clone()),
-            None => wanted(snap).map(str::to_string),
+            None => self.to_show(snap),
         };
         if self.given.is_none() && !self.by_file && avatar != self.avatar {
             // Another was put on in the game.
             (self.avatar, self.from, self.unreadable, self.since) = (avatar.clone(), None, false, None);
-            self.let_go(ctx);
+            self.let_go();
         }
         self.working = None;
         // (The one before it stood there still: its picture is not this one's.)
         if self.given.is_none() && !self.by_file && self.has != avatar {
-            self.let_go(ctx);
+            self.let_go();
         }
+        self.at_hand.clear();
         let at_once = view::is_at_once(ctx);
         let tall = self.view.tall();
         match (avatar, self.view.give_up()) {
@@ -701,9 +826,9 @@ impl Host {
                 self.stills = None;
                 self.standing = Some(Standing::of(ctx, &a, parts, tall.unwrap_or(600.0), at_once));
             }
-            (Some(a), _) if self.standing.as_ref().is_none_or(|s| s.avatar != a) => self.standing = Some(Standing::kept(ctx, &a, at_once)),
-            (None, _) => self.standing = None,
-            _ => {}
+            (Some(a), _) if self.standing.as_ref().is_none_or(|s| s.avatar != a) => self.stands_as(ctx, &a, at_once),
+            (None, _) => (self.standing, self.arriving, self.before) = (None, None, None),
+            _ => self.arriving = None,
         }
         if let Some(s) = &mut self.standing {
             s.take(ctx);
@@ -712,6 +837,27 @@ impl Host {
             (self.given, self.looked_for_file) = (None, false);
         }
         true
+    }
+
+    /// Another one's picture is to stand there: the one before it does until it is known whether there is one, and is kept, to be back at
+    /// once.
+    fn stands_as(&mut self, ctx: &egui::Context, avatar: &str, at_once: bool) {
+        if self.before.as_ref().is_some_and(|b| b.avatar == avatar) {
+            std::mem::swap(&mut self.standing, &mut self.before);
+            self.arriving = None;
+            return;
+        }
+        if self.arriving.as_ref().is_none_or(|a| a.avatar != avatar) {
+            self.arriving = Some(Standing::kept(ctx, avatar, at_once));
+        }
+        if let Some(mut a) = self.arriving.take() {
+            a.take(ctx);
+            if a.coming() && self.stands_still() {
+                self.arriving = Some(a);
+            } else {
+                self.before = self.standing.replace(a).filter(Standing::there);
+            }
+        }
     }
 
     /// No other avatar is read ahead: on a battery, or beside a game (it may stand there all the same).
@@ -768,6 +914,7 @@ impl Host {
             let (copies, avatar) = (self.reader.get_or_insert_with(Reader::default).copies.clone(), avatar.to_string());
             orbiters_core::threads::start("home-character-keep", move || copies.choose(&avatar, copy));
         } else {
+            self.at_hand.forget(avatar);
             self.chosen = Some((avatar.into(), copy));
             (self.working, self.from, self.looked, self.unreadable, self.since) = (None, None, None, false, None);
         }
@@ -937,7 +1084,7 @@ impl Host {
 
     /// The avatar worn is being read or made: it will stand there soon.
     pub fn preparing(&self) -> bool {
-        !self.rests && !self.ready() && self.view.failed().is_none() && (self.has.is_some() || (self.working.is_some() && self.from.is_none()))
+        !self.rests && !self.ready() && self.view.failed().is_none() && (self.has.is_some() || (self.from.is_none() && (self.working.is_some() || self.avatar.as_ref().is_some_and(|a| self.at_hand.is_coming(a)))))
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, page: egui::Rect, lane: Lane, ground: &Ground) {
@@ -969,7 +1116,8 @@ impl Host {
     /// Home was left for a while, or the window is not seen (`pages/lifecycle.rs`): what it has on the graphics card goes.
     pub fn unseen(&mut self) -> bool {
         let had = (!self.asleep && self.has.is_some()) || self.standing.is_some();
-        self.standing = None;
+        (self.standing, self.arriving, self.before) = (None, None, None);
+        self.at_hand.clear();
         self.early.stop();
         if had {
             self.asleep = true;
@@ -982,10 +1130,11 @@ impl Host {
         (!self.asleep && self.has.is_some()) || self.standing.is_some()
     }
 
-    fn let_go(&mut self, ctx: &egui::Context) {
+    fn let_go(&mut self) {
         self.leaves = false;
         if self.has.take().is_some() {
-            self.view.set_character(ctx, None);
+            self.view.take_off();
+            self.at_hand.hang(self.view.taken_off());
         }
     }
 
@@ -1458,6 +1607,174 @@ mod tests {
             host.has.as_deref() == Some(id(n).as_str())
         }));
         host
+    }
+
+    /// A page with Home's avatar alone on it, on a graphics card.
+    struct Page {
+        gpu: orbiters_ui::offscreen::Offscreen,
+        ctx: egui::Context,
+        host: Host,
+        loads: Arc<Mutex<Vec<String>>>,
+        dir: PathBuf,
+        t: f64,
+        points: Option<String>,
+    }
+
+    impl Page {
+        /// Every avatar has a project here but the ninth.
+        fn new(name: &str) -> Option<Self> {
+            let gpu = orbiters_ui::offscreen::Offscreen::new().ok()?;
+            let (dir, loads) = (own::tests::folder(name), Arc::new(Mutex::new(vec![])));
+            let reader = Reader {
+                projects: dir.join("projects.json"),
+                own: dir.clone(),
+                folders: Folders::at(dir.join("link")),
+                copies: Arc::new(Copies::new(dir.clone())),
+                choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+                game: None,
+                find: Arc::new(|a| (a != id(9)).then(|| Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
+                files: Arc::new(|_, _| Some(1)),
+                load: {
+                    let (loads, made) = (loads.clone(), Arc::new(orbiters_character::made_up::character(orbiters_character::made_up::Build::HUMAN)));
+                    Arc::new(move |s, _, _, _| {
+                        loads.lock().unwrap().push(s.avatar_id.clone());
+                        Ok(character::Loaded { character: made.clone(), parts: made.parts(), files: Some(1), keep: None })
+                    })
+                },
+            };
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            Some(Self { gpu, ctx, host: Host { reader: Some(reader), ..Host::default() }, loads, dir, t: 0.0, points: None })
+        }
+
+        /// Which avatar is on the page after one more frame.
+        fn frame(&mut self, snap: &Snapshot) -> Option<String> {
+            self.t += 1.0 / 60.0;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 600.0));
+            let mut input = egui::RawInput { screen_rect: Some(screen), time: Some(self.t), ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
+            let window = view::Window { gpu: crate::gpu::Handles::of_offscreen(&self.gpu), still: false, paused: false, sparing: false };
+            let (host, points) = (&mut self.host, self.points.as_deref());
+            let draw = |ui: &mut egui::Ui| {
+                ui.painter().rect_filled(screen, 0.0, egui::Color32::from_rgb(14, 16, 22));
+                orbiters_ui::surroundings::mark(ui.painter(), screen);
+                view::tell(ui.ctx(), window.clone());
+                host.follow(ui.ctx(), snap, |_| {});
+                host.show(ui, screen, Lane { left: 120.0, right: 360.0, floor: 540.0, height: 420.0 }, &Ground::default());
+                host.look_ahead(ui.ctx(), snap, points);
+            };
+            self.gpu.frame(&self.ctx, input, draw, true).expect("a frame");
+            self.host.view.is_drawn().then(|| self.host.view.wears().unwrap_or("small").to_string())
+        }
+        /// Frames until this one is on the page; there is one on it in each of them.
+        fn becomes(&mut self, snap: &Snapshot, n: u8) -> bool {
+            let stood = self.host.view.is_drawn();
+            own::tests::until(|| {
+                let on = self.frame(snap);
+                assert!(!stood || on.is_some(), "the place was empty");
+                on == Some(id(n))
+            })
+        }
+        fn loads(&self) -> usize {
+            self.loads.lock().unwrap().len()
+        }
+    }
+
+    impl Drop for Page {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// `worn` is worn, and `n` was pressed.
+    fn pressed(worn: u8, n: u8, state: crate::parts::public_avatars::EquipState) -> Snapshot {
+        let mut s = wearing(worn);
+        s.public_avatars.equip = Some(crate::parts::public_avatars::Equip { id: id(n), name: String::new(), state, serial: 1, previous: None, undo_of: None, account: None });
+        s
+    }
+
+    /// The one pressed takes the place of the one worn before VRChat has answered, which stands there until then; refused, that one is back
+    /// with the next frame and nothing is read for it, however far the new one had come. After a while nothing of the other one is kept.
+    #[test]
+    fn the_one_pressed_stands_there_and_a_refusal_brings_the_other_back_at_once() {
+        use crate::parts::public_avatars::{EquipState::*, Why};
+        let Some(mut p) = Page::new("pressed") else { return };
+        assert!(p.becomes(&wearing(1), 1));
+        let refused = pressed(1, 2, Failed(Why::DidNotFollow));
+        // Refused while it is read.
+        p.frame(&pressed(1, 2, Busy));
+        assert_eq!(p.frame(&refused), Some(id(1)));
+        let came = p.host.view.came();
+        assert!(own::tests::until(|| {
+            assert_eq!(p.frame(&refused), Some(id(1)));
+            p.host.working.is_none()
+        }));
+        assert_eq!(p.host.view.came(), came);
+        // Refused when it stands there.
+        assert!(p.becomes(&pressed(1, 2, Busy), 2));
+        let loads = p.loads();
+        assert_eq!(p.frame(&refused), Some(id(1)));
+        assert!(own::tests::until(|| {
+            p.frame(&refused);
+            p.host.working.is_none() && p.host.looked.is_some()
+        }));
+        assert_eq!((p.loads(), p.host.has.clone()), (loads, Some(id(1))));
+        // Pressed again: it is still at hand.
+        assert_eq!(p.frame(&pressed(1, 2, Busy)), Some(id(2)));
+        assert_eq!((p.loads(), p.host.at_hand.has()), (loads, vec![id(1).as_str()]));
+        p.host.at_hand.ages();
+        p.frame(&pressed(1, 2, Busy));
+        assert!(p.host.at_hand.has().is_empty() && p.host.view.is_drawn());
+    }
+
+    /// The pointer rests on a card: that avatar is made ready beside the one that stands there, which it does not touch, and pressed it
+    /// is there with the next frame.
+    #[test]
+    fn the_one_the_pointer_rests_on_is_there_with_the_press() {
+        let Some(mut p) = Page::new("points") else { return };
+        assert!(p.becomes(&wearing(1), 1));
+        p.points = Some(id(3));
+        assert!(own::tests::until(|| {
+            assert_eq!(p.frame(&wearing(1)), Some(id(1)));
+            !p.host.at_hand.has().is_empty()
+        }));
+        (0..5).for_each(|_| drop(p.frame(&wearing(1))));
+        assert_eq!(p.loads(), 2, "read once");
+        // (Pressed on Home itself: the service has not heard of it.)
+        p.host.press(Some((id(3), Instant::now())));
+        assert_eq!(p.frame(&wearing(1)), Some(id(3)));
+        assert_eq!(p.loads(), 2);
+        // A pointer left lying on a card holds nothing for ever, and does not have it made again and again.
+        p.host.press(None);
+        assert_eq!(p.frame(&wearing(1)), Some(id(1)));
+        p.points = Some(id(2));
+        assert!(own::tests::until(|| {
+            p.frame(&wearing(1));
+            p.host.at_hand.has().contains(&id(2).as_str())
+        }));
+        p.host.at_hand.ages();
+        (0..5).for_each(|_| drop(p.frame(&wearing(1))));
+        assert!(p.host.at_hand.has().is_empty() && !p.host.at_hand.is_coming(&id(2)));
+        assert_eq!(p.loads(), 3);
+    }
+
+    /// One pressed that no project here has: the page is told that the one before it stands there for another, no other computer is asked
+    /// before VRChat has said yes, and refused, the one before it stands there as itself.
+    #[test]
+    fn one_that_no_project_has_is_not_taken_for_the_one_before_it() {
+        use crate::parts::public_avatars::{EquipState::*, Why};
+        let Some(mut p) = Page::new("nowhere") else { return };
+        assert!(p.becomes(&wearing(1), 1));
+        assert!(own::tests::until(|| {
+            p.frame(&pressed(1, 9, Busy));
+            p.host.stands_for_another()
+        }));
+        assert!(p.host.asks().is_empty());
+        assert_eq!(p.frame(&pressed(1, 9, Failed(Why::DidNotFollow))), Some(id(1)));
+        assert!(!p.host.stands_for_another());
+        // Worn: there is nothing of it to show.
+        assert!(own::tests::until(|| p.frame(&wearing(9)).is_none()));
+        assert_eq!(p.frame(&wearing(1)), Some(id(1)));
     }
 
     /// What was taken off an avatar stays off it, and on every other; two parts of one name are two.

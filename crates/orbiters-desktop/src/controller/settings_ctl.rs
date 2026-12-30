@@ -127,7 +127,7 @@ impl Controller {
             // Diagnostics reports follow the person's choice at once, in every process, before anything else is sent or kept
             // (orbiters_core::diagnostics::spool's consent; a turn off or on starts a new generation).
             if previous.diagnostics != s.settings.diagnostics {
-                orbiters_core::diagnostics::setting_applied(s.settings.diagnostics.enabled, s.settings.diagnostics.told);
+                orbiters_core::diagnostics::setting_applied(s.settings.diagnostics.enabled, s.settings.diagnostics.answered());
             }
             // The VR motion recorder follows its switch at once: turned off, nothing more is written (flight.rs).
             if previous.flight_recorder != s.settings.flight_recorder {

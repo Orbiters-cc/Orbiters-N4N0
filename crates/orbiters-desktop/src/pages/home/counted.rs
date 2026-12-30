@@ -1,13 +1,13 @@
 //! Which animations are liked, for the beta's usage statistics (`crate::usage`, under its switch): the one somebody picks, and once
 //! a day and session the one that is on while the avatar stands on Home. By the animations' own fixed names
 //! (`orbiters_character::ANIMATIONS`) and nothing else: no avatar, no model in the hat, no drawing. Nothing at all before the
-//! notice that says what is counted was closed.
+//! card that says what is counted was answered.
 use crate::state::Snapshot;
 use crate::usage;
 
 /// `id` was picked in the gallery.
 pub fn picked(snap: &Snapshot, id: &'static str) {
-    if snap.settings.usage.told_all() {
+    if snap.settings.usage.answered() {
         usage::press(&format!("HomeAnimation.Picked.{id}")); // i18n: not shown (a name in the statistics)
     }
 }
@@ -15,7 +15,7 @@ pub fn picked(snap: &Snapshot, id: &'static str) {
 /// The avatar stands on Home, once a frame, and `playing` is on: chosen by somebody, another each time, or the one it starts with,
 /// which nobody touched.
 pub fn stands(snap: &Snapshot, playing: &str) {
-    if !snap.settings.usage.told_all() {
+    if !snap.settings.usage.answered() {
         return;
     }
     let Some(on) = orbiters_character::ANIMATIONS.iter().find(|a| a.id == playing) else { return };
@@ -37,7 +37,7 @@ mod tests {
 
     fn told() -> Snapshot {
         let mut s = Snapshot::default();
-        (s.settings.usage.told, s.settings.usage.told_perf, s.settings.usage.told_account) = (true, true, true);
+        s.settings.usage = orbiters_core::settings::UsageSettings::answer(true);
         s
     }
 
@@ -74,11 +74,11 @@ mod tests {
     }
 
     #[test]
-    fn nothing_counts_before_the_notice_is_answered_or_while_it_is_off() {
+    fn nothing_counts_before_the_card_is_answered_or_while_it_is_off() {
         usage::reset();
         usage::set_enabled(true);
         let mut s = told();
-        s.settings.usage.told_account = false;
+        s.settings.usage = Default::default();
         picked(&s, "red-dot");
         stands(&s, "red-dot");
         assert!(controls().is_empty());

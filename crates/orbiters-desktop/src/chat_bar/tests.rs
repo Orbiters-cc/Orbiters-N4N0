@@ -355,13 +355,11 @@ impl Backend for Recorder {
     fn quit(&self) {}
 }
 
-/// A signed-in member, the assistant on, the usage and diagnostics notices already closed.
+/// A signed-in member, the assistant on, every question answered.
 fn ready() -> Snapshot {
     let mut s = Snapshot::new(Settings::default());
-    s.settings.usage.told = true;
-    s.settings.usage.told_perf = true;
-    s.settings.usage.told_account = true;
-    s.settings.diagnostics.told = true;
+    s.settings.usage = orbiters_core::settings::UsageSettings::answer(true);
+    s.settings.diagnostics = orbiters_core::settings::DiagnosticsSettings::answer(true);
     s.settings.n4n0.enabled = true;
     s.settings.n4n0.assistant = true;
     s.account.state = AccountState::SignedIn { username: "Sample".into() };
@@ -935,9 +933,7 @@ fn a_sheet_or_a_notice_over_the_page_owns_the_keyboard() {
     assert!(!w.chat().shows() && !w.focused(), "the chat stood aside");
     assert_eq!(w.chat().draft(), "kept");
     // The first-use notice over the page: the same.
-    snap.settings.usage.told = false;
-    snap.settings.usage.told_perf = false;
-    snap.settings.usage.told_account = false;
+    snap.settings.usage = Default::default();
     let mut w = Window::new(snap, 1280.0);
     w.key(Key::J, Modifiers::COMMAND);
     w.settle();

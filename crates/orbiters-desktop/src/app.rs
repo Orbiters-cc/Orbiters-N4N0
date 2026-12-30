@@ -104,10 +104,8 @@ pub struct App {
     wallpaper: crate::appearance::Wallpaper,
     /// The page (and Home's feature) last told to the usage statistics.
     usage_here: Option<(Page, Option<orbiters_n4n0_core::menu::Page>)>,
-    /// The usage statistics' notice was closed here (the service's settings say so a moment later).
-    usage_told: bool,
-    /// The diagnostics reports' notice was answered here (the service's settings say so a moment later).
-    diagnostics_told: bool,
+    /// What is said about what is sent by itself (batch 1302).
+    consent: pages::consent::Consent,
     /// What's new (batch 1216 [6]): the dialog up, and whether this window already opened it by itself (once a window).
     whats_new: Option<pages::whats_new::WhatsNew>,
     whats_new_at_start: bool,
@@ -274,8 +272,7 @@ impl App {
             logo_waits: false,
             wallpaper: Default::default(),
             usage_here: None,
-            usage_told: false,
-            diagnostics_told: false,
+            consent: Default::default(),
             whats_new: None,
             whats_new_at_start: false,
             #[cfg(target_os = "macos")]
@@ -866,26 +863,13 @@ impl App {
             // From the top of the window: the content scrolls on under the title bar (see `pages::under_top`).
             let page_rect = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
             self.page(ui, &snap, page_rect);
-            let told = self.usage_told || snap.settings.usage.told_all();
-            if let Some(answer) = pages::usage_notice::show(ui, page_rect, told) {
-                self.usage_told = true;
-                self.ctl.patch_settings(serde_json::json!({ "usage": { "told": true, "told_perf": true, "told_account": true } }));
-                if answer == pages::usage_notice::Answer::Settings {
-                    self.open_settings("privacy.usage", now);
-                }
+            // What it says about what it sends by itself: one card a start at most, over no other dialog.
+            let hold = self.whats_new.is_some() || self.consent_held(&ctx);
+            if let Some(target) = self.consent.show(ui, page_rect, &snap, &self.ctl, hold) {
+                self.open_settings(target, now);
             }
-            // Diagnostics reports: their notice once the usage statistics' one is closed, never both at once; nothing is sent
-            // before it is answered (or the switch moved in Settings).
-            let diagnostics = &snap.settings.diagnostics;
-            let diagnostics_told = self.diagnostics_told || diagnostics.told || !diagnostics.enabled;
-            if told {
-                if let Some(answer) = pages::diagnostics_notice::show(ui, page_rect, diagnostics_told) {
-                    self.diagnostics_told = true;
-                    let enabled = answer == pages::diagnostics_notice::Answer::Understood;
-                    self.ctl.patch_settings(serde_json::json!({ "diagnostics": { "told": true, "enabled": enabled } }));
-                }
-            }
-            // The VRChat account played here, once per account (b1203): after the notices, never over them.
+            let asking = self.consent.first(&snap);
+            // The VRChat account played here, once per account (b1203): after the questions, never over them.
             // Its picture, for Home's section too (one frame later there).
             let link_offer = snap.vrchat_link.offer.as_ref();
             let link_picture = link_offer.and_then(|o| {
@@ -893,15 +877,15 @@ impl App {
                 pages::vrchat_link_card::picture(&ctx, pictures, &snap, o)
             });
             pages::vrchat_link_card::keep_picture(&ctx, link_offer, link_picture);
-            if told && diagnostics_told {
+            if !asking {
                 pages::vrchat_link_card::popup(ui, &self.ctl, &snap.vrchat_link, page_rect, link_picture);
             }
-            // What's new (batch 1216 [6]): the new version's notes once the first-use notices are answered, by itself once a
+            // What's new (batch 1216 [6]): the new version's notes once the questions are answered, by itself once a
             // window and never over another dialog; Settings > About opens it on request.
             let middle = Rect::from_center_size(page_rect.center(), vec2(96.0, 40.0));
             if let Some(request) = pages::whats_new::take_request(&ctx) {
                 self.whats_new = pages::whats_new::WhatsNew::on_request(request, &crate::release_notes::running(), middle).or(self.whats_new.take());
-            } else if told && diagnostics_told && !self.whats_new_at_start && self.whats_new.is_none() && !snap.update.whats_new.is_empty() && !self.modal_up(&ctx) {
+            } else if !asking && !self.whats_new_at_start && self.whats_new.is_none() && !snap.update.whats_new.is_empty() && !self.modal_up(&ctx) {
                 self.whats_new_at_start = true;
                 self.whats_new = pages::whats_new::WhatsNew::at_start(&snap.update.whats_new, middle);
             }
@@ -2606,6 +2590,11 @@ impl App {
         self.idle_facts(ctx, snap).iter().all(|(_, idle)| *idle)
     }
 
+    /// Whether something else is up that a card must not come over: a page's dialog, or what holds the foreground (its own card aside).
+    fn consent_held(&self, ctx: &egui::Context) -> bool {
+        !self.consent.up() && self.modal_up(ctx)
+    }
+
     /// Something of the window's holds the foreground (a sheet, a dialog, a viewer, a list, the first-use notice): the
     /// keyboard and the pointer are its own, and N4N0's chat stands aside (verify-r21 major 7). Each says so itself as it
     /// is shown (`orbiters_ui::front`, verify2-r21 M5); what a page holds in its own layer is added at once.
@@ -3004,7 +2993,7 @@ mod tests {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let mut app = App::offline(Arc::new(crate::screenshot::Still));
-        assert!(!app.ctl.view().settings.usage.told_all(), "the notice shows");
+        assert!(!app.ctl.view().settings.usage.answered(), "the card shows");
         app.open_at_rest();
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(0.0), ..Default::default() };
         let mut output = ctx.run_ui(input.clone(), |ui| app.draw(ui));
@@ -3013,13 +3002,14 @@ mod tests {
         let mut enter = 0.0;
         let mut output = ctx.run_ui(input, |ui| {
             anim::set_at_rest(ui.ctx(), false);
-            enter = anim::spring_from(ui.ctx(), Id::unique("orbiters-usage-notice").with("enter"), [0.0], [1.0], Spring::SOFT)[0];
+            enter = anim::spring_from(ui.ctx(), pages::consent::card_id(pages::consent::Card::Start).with("enter"), [0.0], [1.0], Spring::SOFT)[0];
         });
         output.textures_delta.clear();
         assert_eq!(enter, 1.0, "the notice is in at the first frame");
     }
 
-    /// The first run's notices hold no page, and Tab still comes to them first while nothing has the keyboard: Enter closes one, Escape none.
+    /// The first run's card holds no page, and Tab still comes to its first box while nothing has the keyboard; Escape answers nothing, Enter on
+    /// "Got it" does.
     #[test]
     fn tab_comes_to_the_first_run_s_notices_first() {
         use egui::{Event, Key, Modifiers};
@@ -3038,16 +3028,19 @@ mod tests {
             }
         };
         run(&mut app, 60, None);
-        for notice in ["usage", "diagnostics"] {
-            let button = || orbiters_ui::widgets::control(&ctx, "Got it").map(|(r, _)| r);
-            run(&mut app, 60, Some(Key::Escape));
-            let at = button().unwrap_or_else(|| panic!("{notice}: Escape closed it"));
+        let at = |label: &str| orbiters_ui::widgets::control(&ctx, label).map(|(r, _)| r).unwrap_or_else(|| panic!("{label} is not there"));
+        let focused = || ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect);
+        run(&mut app, 3, Some(Key::Tab));
+        let first = at("Usage statistics: which pages and buttons you use, and how the app performs");
+        assert!(focused().is_some_and(|r| first.expand(4.0).contains_rect(r)), "Tab came to {:?}, the first box is at {first:?}", focused());
+        for _ in 0..4 {
             run(&mut app, 3, Some(Key::Tab));
-            let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect);
-            assert!(focused.is_some_and(|r| at.expand(4.0).contains_rect(r)), "{notice}: Tab came to {focused:?}, its button is at {at:?}");
-            run(&mut app, 60, Some(Key::Enter));
         }
-        assert!(app.usage_told && app.diagnostics_told, "Enter closed both");
+        let button = at("Got it");
+        assert!(focused().is_some_and(|r| button.expand(4.0).contains_rect(r)), "Tab came to {:?}, the button is at {button:?}", focused());
+        assert!(app.consent.up());
+        run(&mut app, 3, Some(Key::Enter));
+        assert!(!app.consent.up(), "Enter closed it");
     }
 
     #[cfg(target_os = "macos")]

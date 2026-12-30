@@ -537,7 +537,7 @@ impl super::Controller {
             |s| {
                 let account = super::social::account_of(s);
                 let link = account.map(|id| s.vrchat_link.standing(id));
-                (Part::of(&s.account), account.map(str::to_string), link, s.launcher.everyone().count(), s.launcher.loading, s.launcher.kept.is_none())
+                (Part::of(&s.account), account.map(str::to_string), link, s.launcher.everyone().count(), s.launcher.loading, s.launcher.kept.is_none(), s.settings.consent.friends)
             },
             |ctl| {
                 if ctl.quitting.load(Ordering::Relaxed) {
@@ -599,12 +599,13 @@ impl super::Controller {
             rt.computer && (rt.streaming.is_some() || rt.play_streaming.is_some())
         };
         self.chatgpt_publish(Some(reached));
+        let codes = self.friend_codes_on();
         let (open, reported, reachable, pending, problem, play_account, play) = {
             let rt = self.social_messages.locked();
-            let open = rt.open == Some(true) && rt.identity.is_some();
+            let open = rt.open == Some(true) && rt.identity.is_some() && codes;
             // A service account (Orbiters', Furality's: batch 1205) is never offered Orbiters messages.
             let reachable = rt.contacts.keys().filter(|id| !orbiters_core::service_accounts::is_service(id)).cloned().collect::<BTreeSet<_>>();
-            let play_open = rt.play_open == Some(true) && rt.identity.is_some();
+            let play_open = rt.play_open == Some(true) && rt.identity.is_some() && codes;
             let mut eligible = rt.play_eligible.clone();
             if open && rt.reported == rt.play_account {
                 for id in &reachable {
@@ -708,6 +709,31 @@ impl super::Controller {
         self.messages_publish();
     }
 
+    /// The friends' codes of messages and "Want to play" are to go from Orbiters: this app's row, which both share, goes with its codes and the mail
+    /// that waits for it (both are asked: the first answers only where messages are open). Whether Orbiters heard it. Who never had a key here never sent any.
+    pub(super) fn messages_forget_friends(&self, api: &Api, token: &str) -> bool {
+        let dir = orbiters_core::paths::config_dir().join("messages");
+        #[cfg(test)]
+        let dir = self.social_messages.locked().test_keys.clone().unwrap_or(dir);
+        if !dir.exists() {
+            return true;
+        }
+        let Ok(keys) = self.messages_keys() else { return false };
+        let heard = |answer: Result<(), Refusal>| answer.map_or_else(|r| super::friend_codes::heard(r.status), |()| true);
+        let done = heard(forget(api, token, &keys.device)) & heard(play_forget(api, token, &keys.device));
+        if done {
+            // Still here for ChatGPT: registered anew, without the friends.
+            let mut rt = self.social_messages.locked();
+            (rt.reported, rt.attempt, rt.friends_sent, rt.streaming) = (None, None, None, None);
+            (rt.play_reported, rt.play_attempt, rt.play_friends_sent, rt.play_streaming) = (None, None, None, None);
+            rt.contacts.clear();
+            rt.play_eligible.clear();
+            drop(rt);
+            self.rests.wake(LOOP);
+        }
+        done
+    }
+
     /// The app's key, read or made once (sealed by the system's store where there is one).
     fn messages_keys(&self) -> Result<Arc<Keys>, ()> {
         let mut rt = self.social_messages.locked();
@@ -794,10 +820,14 @@ impl super::Controller {
         let mut rt = self.social_messages.locked();
         rt.test_api = Some((api, token.to_string()));
         rt.test_keys = Some(keys);
+        drop(rt);
+        self.update(|s| s.settings.consent.friends = true);
     }
 
     fn messages_tick(self: &Shared) {
-        let signed = self.messages_signed();
+        // With the friends' codes off nobody could find this app: it does not register, but for ChatGPT, which the person let ask on
+        // this computer (without the friends then: `messages_report`).
+        let signed = self.messages_signed().filter(|_| self.friend_codes_on() || self.chatgpt_switched_on());
         let stamp = signed.as_ref().map(|(api, token)| (api.url(""), token.clone()));
         let held = self.social_messages.locked().identity.clone();
         if held != stamp {
@@ -943,13 +973,13 @@ impl super::Controller {
 
     /// Reports this app when it is due (another account, other friends, ten minutes since).
     fn messages_report(self: &Shared, api: &Api, token: &str, stamp: &Stamp, keys: &Keys, account: &str, friends: &BTreeSet<String>) {
-        let digest = digest(friends);
+        let (digest, codes) = (digest(friends), self.friend_codes_on());
         let (due, with_friends) = {
             let rt = self.social_messages.locked();
             // The friends' hashes go only for an account Orbiters already took as a proven link of this member (Astra 1214
             // SOC-01): another account, or one refused, first goes alone, and its list follows at the next turn.
             let confirmed = rt.reported.as_deref() == Some(account);
-            let changed = rt.friends_sent != Some(digest);
+            let changed = codes && rt.friends_sent != Some(digest);
             // Something not tried yet goes at once; the same again only when its time comes.
             let tried = rt.attempt.as_ref().is_some_and(|(a, d)| a == account && *d == digest);
             (!tried || rt.report_due.is_none_or(|t| Instant::now() >= t), confirmed && changed)
@@ -958,6 +988,9 @@ impl super::Controller {
             return;
         }
         let answer = report(api, token, keys, account, with_friends.then_some(friends));
+        if with_friends {
+            self.friend_codes_sent();
+        }
         if !self.messages_current(stamp) {
             return;
         }
@@ -981,7 +1014,7 @@ impl super::Controller {
                     rt.friends_sent = None;
                 }
                 // The link confirmed without the list: the list follows at the next turn.
-                let follow = !r.friends_known || rt.friends_sent != Some(digest);
+                let follow = codes && (!r.friends_known || rt.friends_sent != Some(digest));
                 rt.report_due = Some(Instant::now() + if follow { TURN } else { REPORT_EVERY });
                 rt.contacts = r.contacts;
                 rt.problem = None;
@@ -1416,12 +1449,12 @@ impl super::Controller {
 
     /// Fallback device/friend-hash registration when `N4N0_MESSAGES` is not enabled on the server.
     fn play_intents_fallback_report(self: &Shared, api: &Api, token: &str, stamp: &Stamp, keys: &Keys, account: &str, friends: &BTreeSet<String>) {
-        let digest = digest(friends);
+        let (digest, codes) = (digest(friends), self.friend_codes_on());
         let (due, with_friends) = {
             let rt = self.social_messages.locked();
             // As for messages: hashes only once Orbiters took this account as a proven link (Astra 1214 SOC-01).
             let confirmed = rt.play_reported.as_deref() == Some(account);
-            let changed = rt.play_friends_sent != Some(digest);
+            let changed = codes && rt.play_friends_sent != Some(digest);
             let tried = rt.play_attempt.as_ref().is_some_and(|(a, d)| a == account && *d == digest);
             (!tried || rt.play_report_due.is_none_or(|t| Instant::now() >= t), confirmed && changed)
         };
@@ -1429,6 +1462,9 @@ impl super::Controller {
             return;
         }
         let answer = play_report_device(api, token, keys, account, with_friends.then_some(friends));
+        if with_friends {
+            self.friend_codes_sent();
+        }
         if !self.messages_current(stamp) {
             return;
         }
@@ -1445,7 +1481,7 @@ impl super::Controller {
                     rt.play_friends_sent = None;
                 }
                 rt.play_eligible = eligible;
-                let follow = !known || rt.play_friends_sent != Some(digest);
+                let follow = codes && (!known || rt.play_friends_sent != Some(digest));
                 rt.play_report_due = Some(Instant::now() + if follow { TURN } else { REPORT_EVERY });
             }
             // Refused for this account (another account is tried at once: `play_attempt` names the account), asked again when
@@ -1917,6 +1953,10 @@ pub(super) mod tests {
                     let device = q("device");
                     self.devices.remove(&device);
                     (200, json!({ "removed": true }))
+                }
+                ("DELETE", "/n4n0/calls/presence") => {
+                    *self.asked.entry(format!("{token} {method} {path}")).or_default() += 1;
+                    (200, json!({ "ok": true }))
                 }
                 ("POST", "/n4n0/play-intents/dismiss") => {
                     let to = body["to_vrchat_id"].as_str().unwrap().to_string();

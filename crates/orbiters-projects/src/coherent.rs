@@ -4,15 +4,16 @@
 //! such version blocks the plan, named with the range it holds, unless the person chooses to remove it too. A folder
 //! of the project's Packages that no repository installed (a package in development) counts with its own
 //! package.json: it is named, with its version and range, and it is never removed, as nothing here could bring it
-//! back. Nothing is written here; `vpm::Change::Plan` applies a solved plan through the usual install path.
+//! back (one of Orbiters' own packages, left from before, is replaced by its newest: [`replaceable`]). Nothing is written
+//! here; `vpm::Change::Plan` applies a solved plan through the usual install path.
 use orbiters_i18n::tr;
 use crate::updates::Step;
 use std::collections::HashMap;
 use std::path::Path;
 use vrc_get_vpm::unity_project::pending_project_changes::PackageChange;
-use vrc_get_vpm::unity_project::AddPackageOperation;
+use vrc_get_vpm::unity_project::{AddPackageOperation, PendingProjectChanges};
 use vrc_get_vpm::version::{PrereleaseAcceptance, Version, VersionRange};
-use vrc_get_vpm::{PackageCollection, PackageInfo, UnityProject, VersionSelector};
+use vrc_get_vpm::{PackageCollection, PackageInfo, PackageManifest, UnityProject, VersionSelector};
 
 /// A package the change would install at a version some installed packages do not accept.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -70,6 +71,11 @@ impl Plan {
     pub fn solved(&self) -> bool {
         self.blockers.is_empty() && self.error.is_none() && !self.steps.is_empty()
     }
+    /// What conflicts, in a line: each package with who accepts which versions of it, or why there is no plan.
+    pub(crate) fn who(&self) -> String {
+        let needs = |c: &Conflict| c.needed_by.iter().map(|n| tr!("{package} {version} accepts {range}", package = n.display_name, version = n.version, range = n.range)).collect::<Vec<_>>().join(", ");
+        self.conflicts.iter().map(|c| format!("{} {} ({})", c.display_name, c.version, needs(c))).chain(self.error.clone()).collect::<Vec<_>>().join("; ")
+    }
 }
 
 /// The conflict of a change `vpm::change` refused, with the plan that solves it: the error the desktop turns into
@@ -80,14 +86,44 @@ pub struct Conflicted {
 }
 impl std::fmt::Display for Conflicted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let names: Vec<&str> = self.plan.conflicts.iter().map(|c| c.name.as_str()).collect();
-        write!(f, "{}", tr!("These package changes conflict with installed packages: {names}. No changes were applied.", names = names.join(", ")))
+        write!(f, "{}", tr!("These package changes conflict with installed packages: {names}. No changes were applied.", names = self.plan.who()))
     }
 }
 impl std::error::Error for Conflicted {}
 
 fn accepts(range: &VersionRange, v: &Version) -> bool {
     range.match_pre(v, if v.is_pre() { PrereleaseAcceptance::Allow } else { PrereleaseAcceptance::Minimum })
+}
+
+/// The folder of the project's Packages with the package `name` that its list does not lock, with its package.json when that reads.
+fn unlocked<'a>(project: &'a UnityProject, name: &str) -> Option<&'a (Box<str>, Option<PackageManifest>)> {
+    project.unlocked_packages().iter().find(|(folder, m)| &**folder == name || m.as_ref().is_some_and(|m| m.name() == name))
+}
+
+/// Whether `new` may take the place of `folder`, which the project's list does not lock: one of Orbiters' own packages, left there from
+/// before (the list was put back or made again without it) or half removed. Never a newer one or a git checkout: somebody works
+/// on it.
+fn replaceable(project: &UnityProject, folder: &(Box<str>, Option<PackageManifest>), new: &PackageInfo<'_>) -> bool {
+    new.name().starts_with("orbiters.") // i18n: not shown (a package's name)
+        && folder.1.as_ref().is_none_or(|m| m.name() == new.name() && m.version() <= new.version())
+        && !project.project_dir().join("Packages").join(&*folder.0).join(".git").exists()
+}
+
+/// The package `changes` would install over what stays in the project's Packages, if there is one: a folder ([`replaceable`]), or a link that
+/// no list locks (the library does not tell of those).
+fn held(project: &UnityProject, changes: &PendingProjectChanges<'_>) -> Option<String> {
+    let held = changes.package_changes().iter().find(|(name, change)| {
+        let Some(new) = change.as_install().and_then(|i| i.install_package()) else { return false };
+        let linked = project.get_locked(name).is_none() && crate::vpm::is_link(&project.project_dir().join("Packages").join(&***name));
+        let folders = changes.conflicts().get(*name).map(|c| c.unlocked_names()).unwrap_or_default();
+        linked || folders.iter().any(|folder| !project.unlocked_packages().iter().find(|(f, _)| f == folder).is_some_and(|f| replaceable(project, f, &new)))
+    });
+    held.map(|(name, _)| name.to_string())
+}
+
+/// Whether `changes` cannot be made as they are. The library also calls a folder of ours it will replace a conflict; that is none.
+pub(crate) fn conflicts(project: &UnityProject, changes: &PendingProjectChanges<'_>) -> bool {
+    held(project, changes).is_some() || changes.conflicts().values().any(|c| !c.conflicting_packages().is_empty() || c.conflicts_with_unity())
 }
 
 /// Solves `requested` (exact versions) for `project`, removing `remove` too. See the module's notes.
@@ -100,8 +136,9 @@ pub async fn solve_with(project: &UnityProject, packages: &impl PackageCollectio
     let unity = project.unity_version();
     // The version in the project: a repository's package from the lock, a folder of Packages from its package.json.
     let current = |c: &str| project.all_packages().find(|p| p.name() == c).map(|p| p.version().to_string()).unwrap_or_default();
+    let stays = |name: &str| Some(tr!("{package} is a folder in this project's Packages, which is never removed here", package = display(name)));
     if let Some(r) = remove.iter().find(|r| project.unlocked_packages().iter().any(|(_, m)| m.as_ref().is_some_and(|m| m.name() == r.as_str()))) {
-        out.error = Some(tr!("{package} is a folder in this project's Packages, which is never removed here", package = display(r)));
+        out.error = stays(r);
         return out;
     }
     for round in 0..12 {
@@ -126,6 +163,10 @@ pub async fn solve_with(project: &UnityProject, packages: &impl PackageCollectio
                 return out;
             }
         };
+        if let Some(name) = held(project, &changes) {
+            out.error = stays(&name);
+            return out;
+        }
         // The versions the plan ends with, and their dependency ranges: what it installs over what is locked.
         let mut planned: HashMap<String, Version> = project.all_packages().map(|l| (l.name().to_string(), l.version().clone())).collect();
         let mut deps: HashMap<String, Vec<(String, VersionRange)>> = project
@@ -219,6 +260,13 @@ pub async fn solve_with(project: &UnityProject, packages: &impl PackageCollectio
                 out.error = Some(tr!("{package} {wanted} needs another Unity version than {unity}", package = display(d), wanted = wanted, unity = unity));
                 return out;
             }
+            // Ours, in no list: the library raises it only when it is asked for.
+            let newest = VersionSelector::latest_for(Some(unity), prerelease);
+            if let Some(p) = unlocked(project, d).filter(|_| !install.iter().any(|(n, _)| n == d)).and_then(|folder| packages.find_package_by_name(d, newest).filter(|p| replaceable(project, folder, p))) {
+                install.push((d.clone(), p.version().to_string()));
+                progress = true;
+                continue;
+            }
             for c in requirers {
                 let current = current(c);
                 let fixed = install.iter().any(|(n, _)| n == c);
@@ -226,7 +274,7 @@ pub async fn solve_with(project: &UnityProject, packages: &impl PackageCollectio
                 let mut candidates: Vec<PackageInfo<'_>> = packages.find_packages(c).filter(|p| selector.satisfies(p.package_json())).collect();
                 candidates.sort_by(|a, b| b.version().cmp(a.version()));
                 // Its newest version accepting every version the plan installs.
-                let fits = |p: &PackageInfo<'_>| p.vpm_dependencies().iter().all(|(dep, range)| planned.get(dep.as_ref()).is_none_or(|v| accepts(range, v)));
+                let fits = |p: &PackageInfo<'_>| unlocked(project, c).is_none_or(|folder| replaceable(project, folder, p)) && p.vpm_dependencies().iter().all(|(dep, range)| planned.get(dep.as_ref()).is_none_or(|v| accepts(range, v)));
                 match candidates.iter().find(|p| fits(p)).filter(|_| !fixed) {
                     Some(p) => {
                         let v = p.version().to_string();

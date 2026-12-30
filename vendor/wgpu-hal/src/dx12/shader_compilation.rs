@@ -253,6 +253,9 @@ fn compile_fxc(
         }
         return Ok(super::CompiledShader::Precompiled(bytes));
     }
+    if kept.is_some() {
+        super::orbiters::compiled_one();
+    }
 
     let mut shader_data = None;
     let mut error = None;

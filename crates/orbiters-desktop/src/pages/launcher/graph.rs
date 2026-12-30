@@ -1,9 +1,10 @@
 //! The friends' graph (batch 1260, owner: "all the friend profile pics from the friend list will smoothly slide into a 3D graph that
 //! represent the social distance / groups of the user's friends using the 'friend in common' data from vrchat").
 //!
-//! - The list's counts have a Graph button ([`button`]). A window grows over the page, the pictures fly from their rows to their places
-//!   in it, one after the other from the top of the list, and back to them when it closes. A friend whose row is not in view comes from
-//!   where the list hides it: its upper or lower edge, or the header they are folded under.
+//! - The list's counts have a Graph button ([`button`]). The list's card grows over the page, and the very pictures of its rows fly to
+//!   their places in it, one after the other from the top of the list; back to them when it closes, and at any moment of either. A row
+//!   whose picture is out has an empty place ([`FriendsGraph::takes`]): the picture is drawn once, by the row or by the graph. A friend
+//!   whose row is not in view comes from where the list hides it: its upper or lower edge, or the header they are folded under.
 //! - Where each stands is [`orbiters_core::friend_graph`]'s. While the window is up it says so to the service every [`ASK`] seconds,
 //!   which reads friends only then (`controller/friends_graph.rs`), and draws what is known; those who came in between ease to their
 //!   places. The window says how far that is, and how many stand aside and why.
@@ -24,6 +25,7 @@ use orbiters_core::group_explore::{self as gx, space::P3, Doing};
 use orbiters_core::launcher::Action;
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::anim::{self, Spring};
+use orbiters_ui::{morph, shared};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, widgets};
 use std::collections::HashMap;
@@ -33,11 +35,16 @@ use std::sync::Arc;
 const ASK: f64 = 5.0;
 /// Until the list is there to be placed, and what others know already has come.
 const ASK_SOON: f64 = 1.0;
-/// A picture's flight, how much later the last one starts than the first, and the same on the way back (seconds).
-const FLIGHT: f64 = 0.95;
-const AFTER: f64 = 0.45;
-const BACK: f64 = 0.6;
-const BACK_AFTER: f64 = 0.2;
+/// What takes a picture to its place and back, how far past it goes (points, once), and how much later the last one starts than the
+/// first (seconds).
+const FLIGHT: Spring = Spring { stiffness: 130.0, damping: 20.0, mass: 0.85 };
+const BACK: Spring = Spring { stiffness: 210.0, damping: 24.0, mass: 0.85 };
+const PAST: f32 = 9.0;
+const PAST_BACK: f32 = 5.0;
+const AFTER: f64 = 0.35;
+const BACK_AFTER: f64 = 0.14;
+/// The panel follows the pictures back this much later, and the first ones out wait for as much of it.
+const PANEL_AFTER: f64 = 0.1;
 /// From where a friend stood to where they stand now that more is known.
 const EASE: f64 = 1.1;
 /// A picture's size beside the room the layout keeps for it, and that of those who stand around.
@@ -56,8 +63,63 @@ pub(super) struct FriendsGraph {
     up: Option<Up>,
 }
 
-/// Where a friend's picture is in the list: its middle, its radius, and whether it is on show there.
-type Seat = (Pos2, f32, bool);
+/// A friend's picture as their row shows it, and what it is drawn with.
+#[derive(Clone)]
+pub(super) struct Shown {
+    pub rect: Rect,
+    pub clip: Rect,
+    pub alpha: f32,
+    pub ring: Color32,
+    pub picture: Option<egui::TextureHandle>,
+    pub frame: Option<egui::TextureHandle>,
+}
+
+/// Where a friend's picture is in the list, and how far it is on its way from there to its place in the graph.
+struct Seat {
+    /// Its middle (at the list's edge while the row is out of view) and its radius; where the row itself is.
+    at: Pos2,
+    r: f32,
+    row_y: f32,
+    /// The row it is of and as it shows it, for one in view.
+    row: Option<(Id, Shown)>,
+    /// The row left its place empty in this pass: the picture is the graph's to draw.
+    empty: bool,
+    /// Its turn, 0 the first to leave, 1 the last.
+    turn: f32,
+    /// 0 in the list, 1 in its place, how fast, and where to.
+    x: f32,
+    v: f32,
+    goal: f32,
+    /// How long its way is (points).
+    way: f32,
+}
+
+impl Seat {
+    fn new(at: Pos2, r: f32, row_y: f32) -> Self {
+        Self { at, r, row_y, row: None, empty: false, turn: 0.0, x: 0.0, v: 0.0, goal: 0.0, way: 600.0 }
+    }
+
+    fn rests(&self) -> bool {
+        self.x == self.goal && self.v == 0.0
+    }
+
+    /// On by `dt` seconds.
+    fn step(&mut self, dt: f32, live: bool) {
+        if !live {
+            (self.x, self.v) = (self.goal, 0.0);
+        }
+        if self.rests() {
+            return;
+        }
+        let (base, past) = if self.goal > 0.5 { (FLIGHT, PAST) } else { (BACK, PAST_BACK) };
+        let s = shared::bouncing(base, (past / self.way.max(1.0)).min(0.1));
+        let (off, v) = s.after(self.x - self.goal, self.v, dt);
+        (self.x, self.v) = (self.goal + off, v);
+        if (self.x - self.goal).abs() * self.way < 0.05 && self.v.abs() * self.way < 2.0 {
+            (self.x, self.v) = (self.goal, 0.0);
+        }
+    }
+}
 
 struct Up {
     opened: f64,
@@ -76,9 +138,13 @@ struct Up {
     shown: Option<Laid>,
     /// Where each stood when more came to be known, by id, and since when they move on.
     from: Option<(Vec<P3>, f64)>,
-    /// By friend id; and since when they fly.
+    /// By friend id; what the list was like when they were looked up; and since when they fly.
     seats: HashMap<String, Seat>,
+    listed: Option<(Rect, f32)>,
     fly: Option<f64>,
+    /// The rows drawn in this pass that show a picture: whose, which row, whether they left its place empty.
+    rows: Vec<(String, Id, bool, Shown)>,
+    last: f64,
     rig: Rig,
     fitted: bool,
     focus: Option<u32>,
@@ -152,16 +218,80 @@ fn soft(t: f64) -> f32 {
 
 impl Up {
     fn new(clock: f64, visit: Option<u64>) -> Self {
-        Self { opened: clock, closing: None, visit, staged: false, asked: None, asking: Job::default(), input: None, failed: false, laying: Job::default(), shown: None, from: None, seats: HashMap::new(), fly: None, rig: Rig::default(), fitted: false, focus: None, names: HashMap::new(), canvas: None }
+        Self { opened: clock, closing: None, visit, staged: false, asked: None, asking: Job::default(), input: None, failed: false, laying: Job::default(), shown: None, from: None, seats: HashMap::new(), listed: None, fly: None, rows: Vec::new(), last: clock, rig: Rig::default(), fitted: false, focus: None, names: HashMap::new(), canvas: None }
     }
 
-    /// How far the picture `turn` (0 the first to leave, 1 the last) is on its way from the list to its place.
-    fn flown(&self, turn: f32, now: f64) -> f32 {
-        let Some(since) = self.fly else { return 0.0 };
-        let there = |at: f64| soft((at - since - AFTER * f64::from(turn)) / FLIGHT);
-        match self.closing {
-            None => there(now),
-            Some(at) => there(at) * (1.0 - soft((now - at - BACK_AFTER * f64::from(turn)) / BACK)),
+    /// How far a friend's picture is on its way from the list to its place.
+    fn flown(&self, id: &str) -> f32 {
+        self.seats.get(id).map_or(if self.closing.is_some() { 0.0 } else { 1.0 }, |s| s.x)
+    }
+
+    /// Whether any is on its way.
+    fn flying(&self) -> bool {
+        self.closing.is_some() || self.seats.values().any(|s| s.x != 1.0 || s.v != 0.0)
+    }
+
+    /// Where the pictures are in the list now, those who left later than others in their turn.
+    fn look(&mut self, found: impl FnOnce() -> HashMap<String, Seat>, listed: Option<(Rect, f32)>) {
+        if self.listed != listed || self.seats.is_empty() {
+            self.listed = listed;
+            let mut old = std::mem::take(&mut self.seats);
+            self.seats = found();
+            let mut order: Vec<(f32, &String)> = self.seats.iter().map(|(id, s)| (s.at.y, id)).collect();
+            order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+            let last = order.len().max(2) as f32;
+            let turns: HashMap<String, f32> = order.into_iter().enumerate().map(|(k, (_, id))| (id.clone(), k as f32 / last)).collect();
+            for (id, seat) in &mut self.seats {
+                seat.turn = turns.get(id).copied().unwrap_or(0.0);
+                if let Some(o) = old.remove(id) {
+                    (seat.row, seat.x, seat.v, seat.goal, seat.way) = (o.row, o.x, o.v, o.goal, o.way);
+                }
+            }
+        }
+        // The rows in view say exactly.
+        for seat in self.seats.values_mut() {
+            seat.empty = false;
+        }
+        let mut seen: HashMap<String, Vec<(Id, bool, Shown)>> = HashMap::new();
+        for (id, row, empty, shown) in self.rows.drain(..) {
+            seen.entry(id).or_default().push((row, empty, shown));
+        }
+        for (id, seat) in &mut self.seats {
+            // (Someone may be in two sections: the row they left from, while it is there.)
+            let mut rows = seen.remove(id).unwrap_or_default();
+            let of = seat.row.as_ref().and_then(|(was, _)| rows.iter().position(|(row, ..)| row == was)).or(if rows.is_empty() { None } else { Some(0) });
+            match of {
+                Some(k) => {
+                    let (row, empty, shown) = rows.swap_remove(k);
+                    (seat.at, seat.r, seat.empty) = (shown.rect.center(), shown.rect.width() * 0.5, empty);
+                    seat.row = Some((row, shown));
+                }
+                // Scrolled out of view on its way: it goes on to its row, and under the list's edge.
+                None if seat.x < 1.0 && self.closing.is_some() => {
+                    if let Some((_, shown)) = &mut seat.row {
+                        seat.at.y = seat.row_y;
+                        (seat.r, seat.empty) = (shown.rect.width() * 0.5, true);
+                        shown.clip = self.listed.map_or(shown.clip, |l| l.0);
+                    }
+                }
+                None => seat.row = None,
+            }
+        }
+    }
+
+    /// The pictures on by what passed since the last frame.
+    fn step(&mut self, now: f64, live: bool) {
+        let dt = (now - self.last).clamp(0.0, 0.05) as f32;
+        self.last = now;
+        let since = match self.closing {
+            Some(at) => Some((at, BACK_AFTER, 0.0)),
+            None => self.fly.map(|at| (at + PANEL_AFTER, AFTER, 1.0)),
+        };
+        for seat in self.seats.values_mut() {
+            if let Some((_, _, goal)) = since.filter(|(at, after, _)| !live || now - at >= after * f64::from(seat.turn)) {
+                seat.goal = goal;
+            }
+            seat.step(dt, live);
         }
     }
 
@@ -218,11 +348,11 @@ impl Up {
         self.shown = Some(laid);
     }
 
-    fn close(&mut self, ctx: &egui::Context, cx: &Cx, scope: &crate::controller::vrchat_data::Scope, seats: HashMap<String, Seat>, now: f64) {
+    fn close(&mut self, ctx: &egui::Context, cx: &Cx, scope: &crate::controller::vrchat_data::Scope, now: f64) {
         if self.closing.is_none() {
             self.closing = Some(now);
             // (The list may have moved meanwhile.)
-            self.seats = seats;
+            self.listed = None;
             if !self.staged {
                 // What it says is no longer waited for.
                 drop(ask(ctx, cx, scope, false));
@@ -240,6 +370,16 @@ fn ask(ctx: &egui::Context, cx: &Cx, scope: &crate::controller::vrchat_data::Sco
     })
 }
 
+impl FriendsGraph {
+    /// Whether the picture of `friend` in `row`, `shown` so, is out in the graph: the row leaves its place empty.
+    pub(super) fn takes(&mut self, friend: &str, row: Id, shown: impl FnOnce() -> Shown) -> bool {
+        let Some(up) = &mut self.up else { return false };
+        let out = up.seats.get(friend).and_then(|s| s.row.as_ref()).is_some_and(|(id, _)| *id == row);
+        up.rows.push((friend.to_owned(), row, out, shown()));
+        out
+    }
+}
+
 impl State {
     /// Whether the friends' graph is up.
     pub(super) fn graph_up(&self) -> bool {
@@ -247,10 +387,13 @@ impl State {
     }
 
     fn open_graph(&mut self, ctx: &egui::Context, visit: Option<u64>) {
-        let mut up = Up::new(anim::time(ctx), visit);
-        up.seats = self.seats();
-        self.graph.up = Some(up);
         ctx.request_repaint();
+        // Still on its way back: it turns round.
+        if let Some(up) = self.graph.up.as_mut().filter(|u| u.closing.is_some() && !u.staged) {
+            (up.closing, up.asked) = (None, None);
+            return;
+        }
+        self.graph.up = Some(Up::new(anim::time(ctx), visit));
     }
 
     /// Pictures of the page, the bench: the graph up with what is known of the friends on show, whoever they are, `pictures` theirs.
@@ -268,9 +411,8 @@ impl State {
 
     /// The same: it closes.
     pub(crate) fn stand_in_graph_close(&mut self, ctx: &egui::Context) {
-        let seats = self.seats();
         if let Some(up) = &mut self.graph.up {
-            (up.closing, up.seats) = (Some(anim::time(ctx)), seats);
+            (up.closing, up.listed) = (Some(anim::time(ctx)), None);
         }
     }
 
@@ -281,15 +423,15 @@ impl State {
         let mut last = None;
         for (row, top) in self.rows.iter().zip(&self.tops) {
             let y = list.top() + top - offset + 0.5 * row.height();
-            let on = (list.top()..=list.bottom()).contains(&y);
             let at = pos2(list.left() + 30.0, y.clamp(list.top(), list.bottom()));
             match row {
                 super::list::Row::Person { friend, .. } => {
                     let Some(f) = self.data.friends.get(*friend) else { continue };
                     // (Someone is in a favourite group and in their section: the one in view.)
-                    let seat = out.entry(f.id.clone()).or_insert((at, 20.0, on));
-                    if on && !seat.2 {
-                        *seat = (at, 20.0, on);
+                    let on = (list.top()..=list.bottom()).contains(&y);
+                    let seat = out.entry(f.id.clone()).or_insert_with(|| Seat::new(at, 20.0, y));
+                    if on && !(list.top()..=list.bottom()).contains(&seat.row_y) {
+                        *seat = Seat::new(at, 20.0, y);
                     }
                 }
                 super::list::Row::Header { folded: true, .. } => last = Some(at),
@@ -298,7 +440,7 @@ impl State {
         }
         let folded = last.unwrap_or(pos2(list.left() + 30.0, list.bottom()));
         for f in &self.data.friends {
-            out.entry(f.id.clone()).or_insert((folded, 8.0, false));
+            out.entry(f.id.clone()).or_insert_with(|| Seat::new(folded, 8.0, folded.y));
         }
         out
     }
@@ -319,7 +461,9 @@ fn label() -> Txt {
 
 pub(super) fn button(ui: &mut Ui, state: &mut State, visit: u64, right: Pos2, w: f32) {
     let r = Rect::from_min_size(pos2(right.x - w, right.y - 12.0), vec2(w, 24.0));
-    let resp = ui.interact(r.expand2(vec2(0.0, 2.0)), Id::unique("launcher-graph"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Your friends in space, by whom they know"));
+    let resp = ui.interact(r.expand2(vec2(0.0, 2.0)), Id::unique("launcher-graph"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    // Nothing is said of it over the graph itself: egui takes a hint away for a click only, not where the graph was opened by a key or by N4N0.
+    let resp = if state.graph.up.is_none() { resp.on_hover_text(tr("Your friends in space, by whom they know")) } else { resp };
     let words = label();
     widgets::note_control(ui.ctx(), &words.text, r, true);
     let hover = anim::toggle(ui.ctx(), resp.id.with("hover"), resp.hovered(), Spring::SNAPPY);
@@ -356,13 +500,10 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
         }
         return;
     }
-    let landed = up.closing.is_some_and(|at| !live || up.fly.is_none() || now - at >= BACK + BACK_AFTER);
-    let t = anim::spring_from(&ctx, Id::unique(("friends-graph-t", up.opened.to_bits())), [0.0], [if up.closing.is_some_and(|at| landed || now - at > 0.35) { 0.0 } else { 1.0 }], Spring::SOFT)[0].clamp(0.0, 1.0);
-    if landed && (t < 0.03 || !live) {
-        return;
-    }
     let Some(scope) = state.scope.clone() else { return };
     up.follow(&ctx, cx, &scope, now);
+    up.look(|| state.seats(), state.listed);
+    up.step(now, live);
 
     let layer = LayerId::new(Order::Middle, Id::unique("friends-graph-layer"));
     // (Opened from the drawer of a narrow window, it is over that.)
@@ -371,25 +512,37 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     }
     orbiters_ui::front::layer(&ctx, layer, up.closing.is_none());
     let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
-    let scrim = over.interact(page, Id::unique("friends-graph-scrim"), Sense::click());
-    let behind = orbiters_ui::glass::page(over.painter(), Id::unique("friends-graph-glass"), ctx.content_rect(), theme::black(0.5 * t), t);
+    orbiters_ui::front::lets_through(&ctx, layer, up.closing.is_some());
+    let scrim = up.closing.is_none().then(|| over.interact(page, Id::unique("friends-graph-scrim"), Sense::click()));
     let rect = Rect::from_min_max(pos2(page.left() + super::GAP, page.top() + cx.top + 4.0), pos2(page.right() - super::GAP, page.bottom() - super::GAP));
+    // The list's card grows into it, and it goes back to being that, once the pictures are on their way.
+    let from = state.column_at.unwrap_or(Rect::NOTHING);
+    let stays = up.closing.is_none_or(|at| live && now - at < PANEL_AFTER);
+    let frame = shared::window(&ctx, Id::unique(("friends-graph-t", up.opened.to_bits())), from, None, rect, theme::CARD_RADIUS, stays).of_a_card();
+    if frame.closed && up.closing.is_some() && up.seats.values().all(|s| s.x == 0.0 && s.v == 0.0) {
+        flights(&over, state, &up, None, rect);
+        return;
+    }
+    let behind = orbiters_ui::glass::page(over.painter(), Id::unique("friends-graph-glass"), ctx.content_rect(), theme::black(0.5 * frame.dim), frame.dim);
     let mut panel = over.new_child(UiBuilder::new().max_rect(rect).id_salt("friends-graph-panel"));
-    panel.set_clip_rect(rect.intersect(ui.clip_rect()));
-    panel.multiply_opacity(t);
-    let pane = behind.panel(panel.painter(), rect, theme::CARD_RADIUS, theme::ink_900(), 1.0);
+    panel.set_clip_rect(frame.rect.intersect(ui.clip_rect()));
+    let pane = frame.paint(over.painter(), behind, theme::ink_900(), None);
+    panel.multiply_opacity(frame.content);
     let _words = theme::wear(&pane.tokens());
 
     let p = panel.painter().clone();
     let body = Rect::from_min_max(pos2(rect.left(), rect.top() + HEAD_H.min(rect.height() * 0.3)), rect.max);
     let resp = panel.interact(rect, Id::unique("friends-graph-stage"), Sense::click_and_drag());
-    let pressed = if up.shown.is_some() { picture(&mut panel, cx, state, &mut up, &scope, &resp, rect, body, now) } else { None };
+    let mut places = None;
+    let pressed = if up.shown.is_some() { picture(&mut panel, cx, state, &mut up, &scope, &resp, rect, body, now, &mut places) } else { None };
 
     // (Its line over what reaches its edge.)
-    pane.outline(&p, rect, theme::squircle(theme::CARD_RADIUS));
+    frame.outline(over.painter(), &pane);
+    flights(&over, state, &up, places.as_ref(), rect);
+    frame.finish(over.painter());
 
     // The head: what it is, the circles found, close.
-    let inner = rect.shrink2(vec2(22.0, 16.0));
+    let inner = rect.translate(frame.shift).shrink2(vec2(22.0, 16.0));
     widgets::text(&p, pos2(inner.left(), inner.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Who knows whom")), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
     widgets::text_truncated(&p, pos2(inner.left(), inner.top() + 38.0), Align2::LEFT_CENTER, &Txt::new(tr("Friends with many friends in common stand close together"), 12.5).color(theme::fg_3()), inner.width() - 60.0);
     let close_r = Rect::from_min_size(pos2(inner.right() - 32.0, inner.top() - 2.0), vec2(32.0, 32.0));
@@ -402,12 +555,12 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     if alone && ctx.input(|i| i.key_pressed(Key::Escape)) {
         if up.focus.is_some() { up.focus = None; up.fitted = false } else { close = true }
     }
-    close |= scrim.clicked() && !rect.contains(ctx.pointer_interact_pos().unwrap_or(rect.center()));
+    close |= scrim.is_some_and(|s| s.clicked()) && !rect.contains(ctx.pointer_interact_pos().unwrap_or(rect.center()));
     if close {
-        up.close(&ctx, cx, &scope, state.seats(), now);
+        up.close(&ctx, cx, &scope, now);
         ctx.request_repaint();
     }
-    if up.closing.is_some() || t < 1.0 {
+    if up.flying() && (up.closing.is_some() || up.fly.is_some()) || !frame.landed {
         ctx.request_repaint();
     }
     state.graph.up = Some(up);
@@ -419,7 +572,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 
 /// The pictures and their links on `rect`, looked at through `body`; whose was pressed, and where they are.
 #[allow(clippy::too_many_arguments)]
-fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::controller::vrchat_data::Scope, resp: &egui::Response, rect: Rect, body: Rect, now: f64) -> Option<(String, Rect)> {
+fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::controller::vrchat_data::Scope, resp: &egui::Response, rect: Rect, body: Rect, now: f64, places: &mut Option<Places>) -> Option<(String, Rect)> {
     let ctx = ui.ctx().clone();
     let live = anim::is_live(&ctx);
     let p = ui.painter().clone();
@@ -427,7 +580,10 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
     let s = up.shown.take()?;
     let n = s.input.friends.len();
     if up.fly.is_none() {
-        up.fly = Some(if live && !up.seats.is_empty() { now } else { now - 60.0 });
+        up.fly = Some(now);
+        if !live || up.seats.is_empty() {
+            up.seats.values_mut().for_each(|s| (s.x, s.goal) = (1.0, 1.0));
+        }
     }
     if !up.fitted || up.rig.camera.is_none() {
         let first = up.rig.camera.is_none();
@@ -447,27 +603,27 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
         0.62 * k * k * (3.0 - 2.0 * k)
     };
 
-    // In the order of the list from its top down: who leaves it first.
-    let mut turn: Vec<(f32, usize)> = s.input.friends.iter().enumerate().map(|(i, id)| (up.seats.get(id).map_or(f32::MAX, |seat| seat.0.y), i)).collect();
-    turn.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut leaves = vec![0.0f32; n];
-    turn.iter().enumerate().for_each(|(k, (_, i))| leaves[*i] = k as f32 / n.max(2) as f32);
-    let flying = up.closing.is_some() || up.fly.is_some_and(|at| now - at < FLIGHT + AFTER);
+    let flying = up.flying();
     moves |= flying;
 
     let seen: Vec<Option<Seen>> = (0..n)
         .map(|i| {
             let there = eye.see(up.place(&s, i, now)).map(|(at, z)| Seen { at: at + origin, z, r: (s.size[i] * eye.focal / z).max(1.5), far: far(z), show: 1.0 });
-            let k = if flying { up.flown(leaves[i], now) } else { 1.0 };
-            if k >= 1.0 {
+            let id = &s.input.friends[i];
+            let k = if flying { up.flown(id) } else { 1.0 };
+            if k == 1.0 {
                 return there;
             }
-            let (seat, r, on) = *up.seats.get(&s.input.friends[i])?;
             let to = there?;
-            let from = seat - rect.min;
+            let seat = up.seats.get_mut(id)?;
+            let from = seat.at - rect.min;
+            seat.way = (to.at - from).length();
+            let near = k.clamp(0.0, 1.0);
             // Out of the list in a curve, over all that stands already.
-            let rise = (k * std::f32::consts::PI).sin() * 46.0 * if i % 2 == 0 { 1.0 } else { -0.55 };
-            Some(Seen { at: from + (to.at - from) * k - vec2(0.0, rise), z: to.z - 1e5 * (1.0 - k), r: r + (to.r - r) * k, far: to.far * k, show: if on { 1.0 } else { (k * 3.0).min(1.0) } })
+            let rise = (near * std::f32::consts::PI).sin() * 46.0 * if i % 2 == 0 { 1.0 } else { -0.55 };
+            // (The row's own picture is over it until it is all but there.)
+            let show = if seat.row.is_some() { morph::smoothstep(0.55, 0.8, k) } else { (k * 3.0).clamp(0.0, 1.0) };
+            Some(Seen { at: from + (to.at - from) * k - vec2(0.0, rise), z: to.z - 1e5 * (1.0 - near), r: seat.r + (to.r - seat.r) * near, far: to.far * near, show })
         })
         .collect();
     let view = Rect::from_min_size(Pos2::ZERO, rect.size());
@@ -504,12 +660,13 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
     let (faces, coming) = canvas.faces(now, live, &wanted);
     moves |= coming;
 
+    let out: Vec<&str> = state.modal.iter().chain(&state.leaving).map(|m| m.id.as_str()).collect();
     let ground = theme::mix(theme::ink_950(), theme::ink_850(), 0.92);
     let grey = theme::mix(theme::fg_4(), ground, 0.35);
     let tint = |i: usize| s.community(i).filter(|_| s.map.standing[i] == Standing::Among).map_or(grey, community_color);
     let behind = |lit: bool| if lit { 0.0 } else { 1e6 };
     let mut marks: Vec<(f32, Mark)> = Vec::with_capacity(n + s.map.graph.links.len() + 1);
-    let shown = |i: usize| if flying { up.flown(leaves[i], now).powi(6) } else { 1.0 };
+    let shown = |i: usize| if flying { up.flown(&s.input.friends[i]).clamp(0.0, 1.0).powi(6) } else { 1.0 };
     for l in &s.map.graph.links {
         let (a, b) = (s.map.graph.nodes[l.a as usize].group as usize, s.map.graph.nodes[l.b as usize].group as usize);
         let (Some(va), Some(vb)) = (&seen[a], &seen[b]) else { continue };
@@ -529,7 +686,7 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
         marks.push((0.5 * (va.z + vb.z) + behind(on), Mark { a: from, b: to, size: [wide(va), wide(vb)], color: [end(va), end(vb)], kind: gpu::LINK, ..Default::default() }));
     }
     for (i, v) in seen.iter().enumerate() {
-        let Some(v) = v.as_ref().filter(|v| inside(v)) else { continue };
+        let Some(v) = v.as_ref().filter(|v| inside(v) && v.show > 0.0) else { continue };
         let clear = ((230.0 - v.r) / 60.0).clamp(0.0, 1.0);
         if clear == 0.0 {
             continue;
@@ -539,10 +696,26 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
         let fade = v.far;
         let color = theme::alpha(theme::mix(tint(i), ground, fade), show);
         let face = faces.get(&i).map_or([0.0; 3], |f| [f[0], f[1], f[2] * (1.0 - 0.75 * fade)]);
+        // Their profile window is out of it: its place is empty.
+        if out.contains(&s.input.friends[i].as_str()) {
+            let at = Rect::from_center_size(rect.min + v.at, Vec2::splat(2.0 * v.r));
+            let who = super::flying::who(&s.input.friends[i]);
+            let texture = friends[i].and_then(|f| state.pictures.get(&f.look.icon)).cloned();
+            let gone = shared::offer(&p, who.with("ball"), Some(who), at, v.r, super::flying::FACE, |p| {
+                ball(p, at.center(), v.r, color, theme::alpha(ground, show * 0.9), texture.as_ref().map(|t| (t.id(), t.size_vec2(), 1.0 - 0.75 * fade)));
+                at
+            });
+            if gone {
+                continue;
+            }
+        }
         marks.push((v.z + behind(lights[i]), Mark { a: v.at.into(), size: [v.r, (v.r * 0.07).clamp(0.6, 2.0)], color: [color.to_array(), theme::alpha(ground, show * 0.9).to_array()], kind: gpu::BALL, face, ..Default::default() }));
         if hit == Some(i) {
             marks.push((v.z - 0.01, Mark { a: v.at.into(), size: [v.r + 5.0, 2.5], color: [theme::fg().to_array(); 2], kind: gpu::HALO, ..Default::default() }));
         }
+    }
+    if flying {
+        *places = Some(seen.iter().enumerate().filter_map(|(i, v)| v.map(|v| (s.input.friends[i].clone(), Place { at: rect.min + v.at, z: v.z, r: v.r, faced: faces.get(&i).map_or(0.0, |f| f[2]) }))).collect());
     }
     marks.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
     if let Some(canvas) = &up.canvas {
@@ -585,6 +758,96 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
     let pressed = hit.filter(|_| resp.clicked() && up.closing.is_none()).and_then(|i| Some((friends[i]?.id.clone(), Rect::from_center_size(rect.min + seen[i]?.at, Vec2::splat(2.0 * seen[i]?.r)))));
     up.shown = Some(s);
     pressed
+}
+
+/// Where a friend's ball is on the screen, how far, its radius, and how much of their picture it has.
+struct Place {
+    at: Pos2,
+    z: f32,
+    r: f32,
+    faced: f32,
+}
+type Places = HashMap<String, Place>;
+
+/// The pictures of the rows in view on their way to their `places` (none yet: in their rows still), over the page: the row's own
+/// drawing, which goes over into the ball under it as it arrives.
+fn flights(ui: &Ui, state: &State, up: &Up, places: Option<&Places>, rect: Rect) {
+    if !up.flying() {
+        return;
+    }
+    let mut all: Vec<(&String, &Seat, &Shown, Option<&Place>)> = up.seats.iter().filter(|(_, s)| s.empty && s.x != 1.0 || s.empty && s.v != 0.0).filter_map(|(id, s)| Some((id, s, &s.row.as_ref()?.1, places.and_then(|p| p.get(id))))).collect();
+    // The farthest first.
+    all.sort_by(|a, b| b.3.map_or(0.0, |p| p.z).total_cmp(&a.3.map_or(0.0, |p| p.z)).then(a.0.cmp(b.0)));
+    let screen = ui.ctx().content_rect().union(rect);
+    for (id, seat, shown, place) in all {
+        let Some(friend) = state.data.friend(id) else { continue };
+        let k = if place.is_some() { seat.x } else { seat.x.min(0.0) };
+        let near = k.clamp(0.0, 1.0);
+        let at = place.map_or_else(|| Rect::from_center_size(seat.at, shown.rect.size()), |p| Rect::from_center_size(p.at, Vec2::splat(2.0 * p.r)));
+        let open = morph::smoothstep(0.0, 0.12, near);
+        let side = |a: f32, b: f32| a + (b - a) * open;
+        let clip = Rect::from_min_max(pos2(side(shown.clip.left(), screen.left()), side(shown.clip.top(), screen.top())), pos2(side(shown.clip.right(), screen.right()), side(shown.clip.bottom(), screen.bottom())));
+        let mut p = ui.painter().with_clip_rect(clip);
+        // (Whoever has no picture is a ball with their letter there.)
+        let faced = if shown.picture.is_some() { place.map_or(0.0, |p| p.faced) } else { 1.0 };
+        p.set_opacity((shown.alpha + (1.0 - shown.alpha) * near) * (1.0 - faced * morph::smoothstep(0.8, 1.0, near)));
+        super::flying::face(&p, at, shown.picture.as_ref(), shown.frame.is_some() && near < 0.5, friend);
+        // What the row has around it goes as it leaves.
+        let around = 1.0 - morph::smoothstep(0.0, 0.3, near);
+        if around > 0.0 {
+            p.set_opacity(shown.alpha * around);
+            super::flying::around(&p, at, shown.frame.as_ref(), friend, shown.ring);
+        }
+    }
+}
+
+/// A ball as the graph's shader draws it (`graph3d/gpu.rs`), by egui: `body` its colour, `ground` that of the ring that parts it from
+/// what is behind it, and how much of its picture shows. What a profile window that opens from it starts as.
+fn ball(p: &egui::Painter, c: Pos2, r: f32, body: Color32, ground: Color32, face: Option<(egui::TextureId, Vec2, f32)>) {
+    const RINGS: usize = 10;
+    const TURN: usize = 48;
+    p.circle_filled(c, r + (r * 0.07).clamp(0.6, 2.0), ground);
+    let round = morph::smoothstep(2.0, 6.0, r);
+    let light = |n: Vec2| {
+        let up = (1.0 - n.length_sq()).max(0.0).sqrt();
+        (n.x * -0.42 + n.y * -0.56 + up * 0.714).max(0.0)
+    };
+    let disc = |radius: f32, texture: egui::TextureId, uv: &dyn Fn(Vec2) -> Pos2, color: &dyn Fn(Vec2) -> Color32| {
+        let mut m = egui::Mesh::with_texture(texture);
+        let f = 0.5 / p.ctx().pixels_per_point();
+        let mut put = |n: Vec2, color: Color32| m.vertices.push(egui::epaint::Vertex { pos: c + n * r, uv: uv(n), color });
+        put(Vec2::ZERO, color(Vec2::ZERO));
+        // (The last ring is the edge's feather.)
+        for ring in 1..=RINGS + 1 {
+            let d = if ring > RINGS { radius + f } else { (radius - f) * ring as f32 / RINGS as f32 } / r;
+            for k in 0..TURN {
+                let n = Vec2::angled(std::f32::consts::TAU * k as f32 / TURN as f32) * d;
+                put(n, if ring > RINGS { Color32::TRANSPARENT } else { color(n) });
+            }
+        }
+        let at = |ring: usize, k: usize| (1 + (ring - 1) * TURN + k % TURN) as u32;
+        for k in 0..TURN {
+            m.add_triangle(0, at(1, k), at(1, k + 1));
+            for ring in 1..=RINGS {
+                m.add_triangle(at(ring, k), at(ring + 1, k), at(ring + 1, k + 1));
+                m.add_triangle(at(ring, k), at(ring + 1, k + 1), at(ring, k + 1));
+            }
+        }
+        p.add(egui::Shape::mesh(m));
+    };
+    disc(r, egui::TextureId::default(), &|_| egui::epaint::WHITE_UV, &|n| {
+        let l = light(n);
+        let (k, shine) = (1.0 + (0.68 + 0.44 * l - 1.0) * round, l.powi(24) * 0.22 * round * f32::from(body.a()));
+        let of = |v: u8| (f32::from(v) * k + shine).min(f32::from(body.a())) as u8;
+        Color32::from_rgba_premultiplied(of(body.r()), of(body.g()), of(body.b()), body.a())
+    });
+    if let Some((texture, size, shows)) = face {
+        let part = super::cover_uv(size, Vec2::splat(1.0));
+        disc(r - (r * 0.11).clamp(1.0, 3.5), texture, &|n| part.center() + n * 0.5 * part.size(), &|n| {
+            let lit = (1.0 + (0.86 + 0.16 * light(n) - 1.0) * round).min(1.0) * 255.0;
+            Color32::from_rgb(lit as u8, lit as u8, lit as u8).gamma_multiply(shows * f32::from(body.a()) / 255.0)
+        });
+    }
 }
 
 /// The names of those who know the most, of those come close to and of those joined to whom is pointed at; whether one still comes.
@@ -839,6 +1102,41 @@ mod tests {
     use crate::app::App;
     use crate::screenshot::{b1233_groups_3d::signed_in, b1260_graph as scene, idle_snapshot, launcher};
     use egui::{pos2, Event, Key, Modifiers, Pos2, RawInput, Rect, ViewportId};
+
+    /// A picture goes past its place once by a few points and is at rest in it, whatever the frame rate; turned back on its way, it
+    /// goes on from where it is, at the speed it has.
+    #[test]
+    fn a_picture_arrives_in_one_small_bounce_and_turns_back_without_a_jump() {
+        for rate in [30.0f32, 60.0, 144.0] {
+            for (goal, past) in [(1.0f32, super::PAST), (0.0, super::PAST_BACK)] {
+                let mut seat = super::Seat::new(pos2(0.0, 0.0), 20.0, 0.0);
+                (seat.x, seat.goal, seat.way) = (1.0 - goal, goal, 700.0);
+                let mut over = Vec::new();
+                while !seat.rests() {
+                    assert!((over.len() as f32) < 1.6 * rate, "it comes to rest");
+                    seat.step(1.0 / rate, true);
+                    over.push((seat.x - goal) * if goal > 0.5 { 700.0 } else { -700.0 });
+                }
+                let most = over.iter().copied().fold(0.0, f32::max);
+                assert!((past * 0.6..past * 1.3).contains(&most), "{rate}: {most} points past, meant {past}");
+                let peak = over.iter().position(|o| *o == most).unwrap();
+                assert!(over[peak..].iter().all(|o| *o > -1.0), "once: {over:?}");
+                assert_eq!((seat.x, seat.v), (goal, 0.0));
+            }
+        }
+        let mut seat = super::Seat::new(pos2(0.0, 0.0), 20.0, 0.0);
+        (seat.goal, seat.way) = (1.0, 700.0);
+        while seat.x < 0.5 {
+            seat.step(1.0 / 60.0, true);
+        }
+        let (x, v) = (seat.x, seat.v);
+        seat.goal = 0.0;
+        seat.step(1.0 / 60.0, true);
+        assert!(v > 0.0 && (seat.x - x).abs() < v / 60.0 + 0.01, "{x} to {}", seat.x);
+        // Without motion it is there.
+        seat.step(1.0 / 60.0, false);
+        assert_eq!((seat.x, seat.v), (0.0, 0.0));
+    }
 
     /// The pictures come to rest and ask for no frame of their own any more; Escape takes them back and leaves nothing of the window.
     #[test]

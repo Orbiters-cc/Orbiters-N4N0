@@ -12,6 +12,7 @@ use orbiters_ui::offscreen::save_png;
 use std::path::{Path, PathBuf};
 
 pub(super) mod b1264_menus;
+pub(super) mod b1295_menus;
 pub(super) mod keyboard;
 
 /// Four recent captures, with stand-in pictures (dusk colours) that `paint` makes textures of.
@@ -4950,10 +4951,10 @@ pub(super) fn b1211_social_shots(out: &Path) -> anyhow::Result<()> {
         eligible.insert(person_id(i));
     }
     let received = vec![
-        PlayIntent { vrchat_id: person_id(0), set_at: now - 1200 },
-        PlayIntent { vrchat_id: person_id(1), set_at: now - 3 * 86_400 },
-        PlayIntent { vrchat_id: person_id(2), set_at: now - 22 * 86_400 },
-        PlayIntent { vrchat_id: person_id(3), set_at: now - 31 * 86_400 },
+        PlayIntent::of(person_id(0), now - 1200),
+        PlayIntent::of(person_id(1), now - 3 * 86_400),
+        PlayIntent::of(person_id(2), now - 22 * 86_400),
+        PlayIntent::of(person_id(3), now - 31 * 86_400),
     ];
 
     // The friend's activity (heatmap merge, 2026-12-10): the button sits with the friend's actions, the activity strip
@@ -4961,11 +4962,11 @@ pub(super) fn b1211_social_shots(out: &Path) -> anyhow::Result<()> {
     let sample = orbiters_core::presence_history::sample_heatmap(&friend_id, orbiters_core::presence_history::Period::Days90, now);
     for (name, sent, play_hover, phase, expanded) in [
         ("overlay-social-play-off", vec![], Some(0usize), 5u8, false),
-        ("overlay-social-play-lit", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 300 }], None, 7u8, false),
-        ("overlay-social-play-fading", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 22 * 86_400 }], None, 11u8, false),
+        ("overlay-social-play-lit", vec![PlayIntent::of(friend_id.clone(), now - 300)], None, 7u8, false),
+        ("overlay-social-play-fading", vec![PlayIntent::of(friend_id.clone(), now - 22 * 86_400)], None, 11u8, false),
         ("overlay-social-play-off-activity", vec![], None, 5u8, true),
-        ("overlay-social-play-lit-activity", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 300 }], None, 7u8, true),
-        ("overlay-social-play-fading-activity", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 22 * 86_400 }], None, 11u8, true),
+        ("overlay-social-play-lit-activity", vec![PlayIntent::of(friend_id.clone(), now - 300)], None, 7u8, true),
+        ("overlay-social-play-fading-activity", vec![PlayIntent::of(friend_id.clone(), now - 22 * 86_400)], None, 11u8, true),
     ] {
         let mut snap = base_snap.clone();
         let mut social_status = (*snap.social).clone();

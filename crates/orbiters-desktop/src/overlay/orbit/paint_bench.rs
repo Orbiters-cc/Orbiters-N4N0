@@ -979,7 +979,7 @@ fn quick_menu_clicks() {
         assert!(check.accept(now, count));
         let before = buttons.open();
         if let Some(verdict) = check.found(count, before == quick) {
-            buttons.apply_look(verdict);
+            buttons.apply_look(verdict, buttons.last_hand());
             if before != buttons.open() {
                 buttons.check_after_change(check, now);
             }
@@ -1004,7 +1004,7 @@ fn quick_menu_clicks() {
     for confirmed in [false, true] {
         let mut b = buttons.clone();
         let mut c = QmCheck::default();
-        b.apply_look(Verdict::Gone);
+        b.apply_look(Verdict::Gone, b.last_hand());
         assert_eq!(b.open(), Open::Closed);
         b.check_after_change(&mut c, at(18300));
         if confirmed { b.main_menu_said(true, at(19000)); }
@@ -1042,7 +1042,7 @@ fn wheel_and_camera() {
     let mut restored = b.clone();
     for ms in [800, 1000] {
         assert!(q.look_now(at(ms)) && q.accept(at(ms), Some(3)));
-        if let Some(v) = q.found(Some(3), false) { restored.apply_look(v); }
+        if let Some(v) = q.found(Some(3), false) { restored.apply_look(v, restored.last_hand()); }
     }
     assert_eq!(restored.open(), Open::QuickMenu(0));
     restored.step([true, false], at(1100));

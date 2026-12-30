@@ -346,6 +346,7 @@ fn what_lies_on_a_desk_is_on_nobody() {
             let mut seen = p.seen();
             let lies = |id, at: Vec3, said| orbiters_character::wear::Seen {
                 id,
+                key: 0,
                 what: orbiters_character::wear::What::Tracker,
                 system: 1,
                 pose: Some(orbiters_character::wear::Pose::new(at + Vec3::new(1e-4, 0.0, 0.0) * (t * 40.0).sin(), any_way(3)).flipped()),
@@ -585,14 +586,14 @@ fn hips_and_feet_go_where_their_trackers_go() {
                 };
                 // They nod about the neck; the eyes go down and ahead with it.
                 let look = turn * Quat::from_rotation_x(pitch.to_radians());
-                let mut seen = vec![Seen { id: 0, what: What::Head, system: 1, pose: Some(Pose::new(at(0) + look * v(0.0, 0.093, -0.134), look)), said: None }];
+                let mut seen = vec![Seen { id: 0, key: 0, what: What::Head, system: 1, pose: Some(Pose::new(at(0) + look * v(0.0, 0.093, -0.134), look)), said: None }];
                 for (i, x) in [-0.35, 0.35].into_iter().enumerate() {
-                    seen.push(Seen { id: 1 + i as u32, what: [What::HandL, What::HandR][i], system: 1, pose: Some(Pose::new(turn * v(x, 1.1, -0.35), turn)), said: None });
+                    seen.push(Seen { id: 1 + i as u32, key: 0, what: [What::HandL, What::HandR][i], system: 1, pose: Some(Pose::new(turn * v(x, 1.1, -0.35), turn)), said: None });
                 }
                 let space = if other { Pose::new(v(1.5, 0.06, -2.0), Quat::from_rotation_y(70f32.to_radians())) } else { Pose::HERE };
                 for (i, role) in [(1, Role::Waist), (2, Role::FootL), (3, Role::FootR)] {
                     let pose = (!(lost && i == 2)).then(|| space.inverse().of(Pose::new(at(i), turn)));
-                    seen.push(Seen { id: 2 + i as u32, what: What::Tracker, system: if other { 2 } else { 1 }, pose, said: (!other).then_some(role) });
+                    seen.push(Seen { id: 2 + i as u32, key: 0, what: What::Tracker, system: if other { 2 } else { 1 }, pose, said: (!other).then_some(role) });
                 }
                 let ankle = |w: &Wearer| w.skeleton().world_pos(w.skeleton().find("Left ankle").unwrap());
                 let before = ankle(w);

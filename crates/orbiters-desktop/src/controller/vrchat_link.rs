@@ -7,7 +7,7 @@
 
 use super::rest::Part;
 use super::Shared;
-pub use crate::parts::vrchat_link::{Ask, Offer, Said, Status, Unread};
+pub use crate::parts::vrchat_link::{Ask, Offer, Said, Standing, Status, Unread};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use orbiters_core::vrchat_links::{self as links, Accounts};
@@ -22,6 +22,10 @@ const EVERY: Duration = Duration::from_secs(5 * 60);
 const GATE_EVERY: Duration = Duration::from_secs(30 * 60);
 /// The longest wait after reads that failed.
 const AFTER_FAILURES_MOST: Duration = Duration::from_secs(30 * 60);
+/// How often the list is read while an account linked here waits for its proof, and for how long after the press. The proof is made on
+/// Orbiters, and what needs it waits for this list (batch 1297).
+const PROOF_EVERY: Duration = Duration::from_secs(30);
+const PROOF_FOR: Duration = Duration::from_secs(10 * 60);
 /// How often a server without linked accounts is asked again: the card updates itself soon after it gains them (b1203).
 const NOT_OFFERED_EVERY: Duration = Duration::from_secs(2 * 60);
 
@@ -131,6 +135,48 @@ pub(crate) fn seen(s: &crate::state::Snapshot) -> Seen {
     Seen { played: playing(s), session: session(s) }
 }
 
+/// How long a VRChat account Orbiters refused as not linked is not named to it again, while nothing about its link changed.
+pub(super) const UNLINKED_EVERY: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 60 * 60 });
+
+/// When what Orbiters takes for a proven link alone may go to it (batch 1297: refused, it was sent again every few minutes for as long
+/// as the app ran). An account the list of linked accounts does not show as proven is never named; one Orbiters refused all the same is
+/// asked for again once what the list says of it changes, for another account, or after [`UNLINKED_EVERY`]. Kept in memory for one
+/// sign-in: another one, or a restart, asks afresh.
+#[derive(Debug, Default)]
+pub(super) struct Unlinked {
+    /// What the list said at the last look.
+    standing: Standing,
+    /// The account last refused, what the list said of it then, and when.
+    refused: Option<(String, Standing, Instant)>,
+}
+
+impl Unlinked {
+    /// How long nothing of `vrchat_id` goes to Orbiters (`None`: it may go now), with what the list says of it.
+    pub fn wait(&mut self, vrchat_id: &str, standing: Standing, now: Instant) -> Option<Duration> {
+        self.standing = standing;
+        if matches!(standing, Standing::Reading | Standing::Unproven) {
+            // (A refusal is of the link there was: one proven after this is asked for at once.)
+            self.refused = None;
+            return Some(UNLINKED_EVERY);
+        }
+        let left = self
+            .refused
+            .as_ref()
+            .filter(|(id, then, _)| id == vrchat_id && *then == standing)
+            .map(|(_, _, at)| UNLINKED_EVERY.saturating_sub(now.saturating_duration_since(*at)))
+            .filter(|left| !left.is_zero());
+        if left.is_none() {
+            self.refused = None;
+        }
+        left
+    }
+
+    /// Orbiters refused `vrchat_id` as not linked.
+    pub fn refused(&mut self, vrchat_id: &str, now: Instant) {
+        self.refused = Some((vrchat_id.to_string(), self.standing, now));
+    }
+}
+
 /// The loop's own state, for the member it works for.
 #[derive(Default)]
 pub(crate) struct Linker {
@@ -149,6 +195,8 @@ pub(crate) struct Linker {
     pub said: Option<Said>,
     /// The account (id, name) the last Link was about: Home's "Report a problem with this link" names it.
     pub about: Option<(String, String)>,
+    /// The account linked here in this run, and when: its proof is looked for ([`PROOF_EVERY`]).
+    pub claimed: Option<(String, Instant)>,
     /// The last account played: another one is read for at once.
     pub played: Option<String>,
     pub preview: Option<links::Preview>,
@@ -188,11 +236,27 @@ impl Linker {
             return Duration::ZERO;
         }
         let every = match (&self.unread, self.failures) {
+            (_, 0) if self.waits_for_proof(now) => PROOF_EVERY,
             (_, 0) => EVERY,
             (Some(Unread::NotOffered), _) => NOT_OFFERED_EVERY,
             _ => (EVERY / 5 * 2u32.saturating_pow(self.failures.min(6))).min(AFTER_FAILURES_MOST),
         };
         self.read_at.map_or(Duration::ZERO, |at| every.saturating_sub(now.saturating_duration_since(at)))
+    }
+
+    fn waits_for_proof(&self, now: Instant) -> bool {
+        let listed = |id: &str| self.accounts.as_ref().and_then(|a| a.find(id));
+        self.claimed.as_ref().is_some_and(|(id, at)| now.saturating_duration_since(*at) < PROOF_FOR && listed(id).is_some_and(|a| !a.proven))
+    }
+
+    /// The person is back ([`Ask::Look`]): the list is due now, unless every account seen here is proven or it was read a moment ago.
+    fn look(&mut self, seen: &Seen, now: Instant) {
+        let accounts = self.accounts.as_ref().map(|a| a.accounts.as_slice()).unwrap_or_default();
+        let proven = |p: &Playing| accounts.iter().any(|a| a.proven && a.vrchat_id.eq_ignore_ascii_case(&p.vrchat_id));
+        let settled = accounts.iter().any(|a| a.proven) && [&seen.played, &seen.session].into_iter().flatten().all(proven);
+        if !settled && self.read_at.is_some_and(|at| now.saturating_duration_since(at) >= PROOF_EVERY) {
+            self.read_at = None;
+        }
     }
 
     /// Reads the gate (when due) and the list.
@@ -284,6 +348,7 @@ impl Linker {
     pub fn press(&mut self, ask: Ask, remote: &dyn Remote, now: &dyn Fn() -> Seen) {
         match ask {
             Ask::Refresh => self.read_at = None,
+            Ask::Look => self.look(&now(), Instant::now()),
             Ask::PopupClosed { vrchat_id } => self.remember(|a| {
                 a.popped.insert(vrchat_id);
             }),
@@ -359,6 +424,7 @@ impl Linker {
         match remote.claim(&p.vrchat_id, &p.name) {
             Ok(accounts) => {
                 self.accounts = Some(accounts);
+                self.claimed = Some((p.vrchat_id.clone(), Instant::now()));
                 Said::Linked { name: p.name.clone(), proven: false }
             }
             Err(e) if links::code_of(&e) == Some(links::LINKED_ELSEWHERE) => Said::Elsewhere { name: p.name.clone() },

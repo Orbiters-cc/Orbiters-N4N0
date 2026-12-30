@@ -3,7 +3,7 @@
 //! there, and the ways on from it. It takes the place of what is read about them, with a way back to where that was; their card
 //! stays beside it. History is one of its buttons.
 
-use super::{access_icon, access_name, cover_uv, modal, region_tag, together, Cx, State};
+use super::{access_icon, access_name, cover_uv, flying, modal, region_tag, together, Cx, State};
 use crate::pages::{history::stay_length, in_dashboard, Go, Job};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Response, Sense, Ui};
 use orbiters_core::launcher::Friend;
@@ -177,7 +177,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &Friend,
     facts.push((icons::USERS, tr("Time together"), together));
     let rows = facts.len().div_ceil(modal::fact_columns(ui.available_width(), facts.len()));
     let (grid, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * 50.0 - 6.0), Sense::hover());
-    modal::fact_grid(ui, grid, &facts);
+    modal::fact_grid(ui, &visit.place.world_id, grid, &facts);
     ui.add_space(20.0);
 
     // Who else was there: friends first, then who stayed the longest.
@@ -259,14 +259,22 @@ pub(super) fn person_chip(ui: &mut Ui, state: &mut State, id: &str, name: &str, 
     widgets::note_control(ui.ctx(), name, r, true);
     let hover = anim::toggle(ui.ctx(), resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
     let p = ui.painter().clone();
-    p.rect_filled(r, theme::radius(CHIP_H * 0.5), theme::white(0.045 + 0.06 * hover));
+    let mut taking = orbiters_ui::shared::source(&p, resp.id, Some(flying::who(id)), r);
+    let fill = theme::white(0.045 + 0.06 * hover);
+    taking.ground(&p, orbiters_ui::shared::Ground { rect: r, radius: CHIP_H * 0.5, fill, round: true }, |p| {
+        p.rect_filled(r, theme::radius(CHIP_H * 0.5), fill);
+    });
     let face = Rect::from_center_size(pos2(r.left() + 5.0 + FACE * 0.5, r.center().y), vec2(FACE, FACE));
     let picture = state.face(icon, id);
-    widgets::avatar(&p, face, picture.as_ref(), name);
+    taking.part(flying::FACE, &p, |p| {
+        widgets::avatar(p, face, picture.as_ref(), name);
+        face
+    });
     if let Some(f) = there {
-        super::presence_dot(&p, face.right_bottom() - vec2(3.5, 3.5), 4.0, f);
+        taking.part(flying::DOT, &p, |p| flying::dot(p, face.right_bottom() - vec2(3.5, 3.5), 4.0, 4.0, Color32::TRANSPARENT, f));
     }
-    widgets::text_truncated(&p, pos2(face.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &txt, w + 1.0);
+    taking.text(flying::NAME, &p, pos2(face.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &txt, w + 1.0);
+    taking.done(&p);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 

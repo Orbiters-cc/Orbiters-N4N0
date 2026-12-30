@@ -38,8 +38,8 @@ pub struct Shown {
     pub clip: Rect,
 }
 impl Shown {
-    pub fn paint(&self, ui: &Ui) {
-        ui.painter().with_clip_rect(self.clip).image(self.id, self.rect, self.uv, Color32::WHITE);
+    pub fn paint(&self, ui: &Ui, clip: Rect) {
+        ui.painter().with_clip_rect(self.clip.intersect(clip)).image(self.id, self.rect, self.uv, Color32::WHITE);
     }
 }
 
@@ -50,6 +50,8 @@ pub struct Beside {
     cards: Vec<turn::Card>,
     /// It is drawn after the page's cards in this frame.
     over: Option<Shown>,
+    /// Where the page begins beside the side menu, as [`Beside::over`] last saw it: what of it reaches further left is always behind the menu.
+    edge: f32,
 }
 
 /// How its places on the page and in the window go together.
@@ -159,15 +161,15 @@ impl Beside {
     /// Its picture: behind what the page draws from here on, or kept for [`Beside::over`].
     pub fn paint(&mut self, ui: &Ui, shown: Shown, frame: &Frame) {
         self.over = (frame.front > 0.5).then_some(shown);
-        if self.over.is_none() {
-            shown.paint(ui);
-        }
+        let behind = if self.over.is_some() { Rect::everything_left_of(self.edge) } else { Rect::EVERYTHING };
+        shown.paint(ui, behind);
     }
 
     /// After the page's cards: itself, where its hand lies on one of them.
     pub fn over(&mut self, ui: &Ui) {
+        self.edge = ui.clip_rect().left();
         if let Some(shown) = self.over.take() {
-            shown.paint(ui);
+            shown.paint(ui, Rect::everything_right_of(self.edge));
         }
     }
 }

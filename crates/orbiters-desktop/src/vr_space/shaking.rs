@@ -32,6 +32,8 @@ pub struct Shaking {
     /// Each tracker's role, and whether it was shaken.
     pub trackers: Vec<(String, bool)>,
     pub within_mm: Option<u16>,
+    /// The same of the shake under way.
+    pub so_far_mm: Option<u16>,
     pub last: Option<Shaken>,
 }
 
@@ -93,7 +95,7 @@ impl Shaking {
         })
     }
 
-    fn taken(&self) -> usize {
+    pub fn taken(&self) -> usize {
         self.trackers.iter().filter(|(_, done)| *done).count()
     }
 
@@ -102,7 +104,12 @@ impl Shaking {
         let hold = tr("Take a tracker in the same hand as a controller, hold both tightly, and shake them for a few seconds.");
         let (title, line): (&str, String) = match (&self.held, self.last) {
             (Some(_), _) if self.loose => (tr("Hold them tighter together"), tr("They are moving apart in your hand.").into()),
-            (Some(role), _) => (tr("Keep shaking"), orbiters_i18n::tr!("{tracker}: turn your wrist while you shake.", tracker = tracker_name(role))),
+            (Some(role), _) => {
+                let how = orbiters_i18n::tr!("{tracker}: turn your wrist while you shake.", tracker = tracker_name(role));
+                // How sure it is, once that says something.
+                let sure = self.so_far_mm.filter(|mm| *mm < 500).map(|mm| orbiters_i18n::tr!("Its place is known within {cm} cm.", cm = mm.div_ceil(10)));
+                (tr("Keep shaking"), sure.map_or(how.clone(), |sure| format!("{how} {sure}")))
+            }
             (None, Some(Shaken::Loose)) => (tr("Shake it again"), tr("The controller and the tracker moved apart. Hold them firmly together and try again.").into()),
             (None, Some(Shaken::Lost)) => (tr("Shake it again"), tr("Tracking was lost on the way. Keep both in sight of your headset and base stations.").into()),
             (None, Some(Shaken::Little)) => (tr("Shake it again"), tr("Shake a little longer, in more than one direction, and turn your wrist.").into()),
@@ -117,7 +124,7 @@ impl Shaking {
         // Enough is for the person to say.
         let main = (!self.quick && self.taken() > 0).then(|| (Ask::ShakesDone, icons::CHECK, tr("Done")));
         let done = if self.held.is_some() { self.done } else if good { 1.0 } else { 0.0 };
-        View { title, line, main, second: None, tool: None, other: Some((Ask::Cancel, icons::X, tr("Cancel"))), art: Art::Shaking { done, warn: self.loose || !good && self.last.is_some() && self.held.is_none(), held: self.held.is_some() }, follow: false }
+        View { title, line, main, ways: false, tool: None, other: Some((Ask::Cancel, icons::X, tr("Cancel"))), art: Art::Shaking { done, warn: self.loose || !good && self.last.is_some() && self.held.is_none(), held: self.held.is_some() }, follow: false }
     }
 }
 
@@ -140,6 +147,8 @@ mod tests {
             assert_eq!(view.other.map(|o| o.0), Some(Ask::Cancel));
             assert_eq!(view.main.is_some(), shaking.trackers[0].1, "done is offered once there is something done");
             titles.insert(view.title);
+            let sure = Shaking { so_far_mm: Some(34), ..shaking.clone() }.view().line;
+            assert_eq!(sure.contains(" 4 cm"), shaking.held.is_some() && !shaking.loose, "how sure it is, while it shakes: {sure}");
             if shaking.last.is_none() && shaking.held.is_none() {
                 let at = |role| view.line.find(tracker_name(role));
                 assert!(at("waist").is_some() && at("waist") < at("left_foot"), "which one to take is said before the first: {}", view.line);

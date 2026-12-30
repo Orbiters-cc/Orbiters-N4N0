@@ -105,12 +105,29 @@ impl Controller {
         let snap = self.view();
         let now = crate::parts::public_avatars::worn_now(&snap).filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id));
         let mut worn = listed(avatar_history::worn_by(user), now, ids, hidden, avatar_history::fact_of, user);
+        // Used through another computer, what VRChat said is kept with the rest that was read that way.
+        let turn = self.kept_turn();
+        let mut through = user.filter(|_| !keeps).map(|user| self.kept_through_wearing(user));
+        if let Some(t) = &through {
+            told(&mut worn, &t.facts, user);
+        }
         if ask_vrchat && source.direct_available() {
             let said = ask(&worn, ids, user, |id| source.avatar_seen(id));
             if keeps && !said.is_empty() {
                 avatar_history::learn(&avatar_history::record_path(), &said);
             }
             told(&mut worn, &said, user);
+            if let Some(t) = through.as_mut() {
+                t.facts.retain(|(id, _)| !said.iter().any(|(s, _)| s == id));
+                t.facts.extend(said);
+            }
+        }
+        if let Some(t) = through.as_mut() {
+            t.facts.retain(|(id, _)| worn.iter().any(|a| a.id == *id));
+            t.list = worn.clone();
+            if user.is_some_and(|user| self.kept_through_wearing(user) != *t) {
+                self.kept_through_wearing_save(turn, t);
+            }
         }
         // Until VRChat or the game said it: the last one worn here.
         if let Some((last, at)) = worn.iter().filter(|a| a.at > 0).max_by_key(|a| a.at).map(|a| (a.id.clone(), a.at)) {

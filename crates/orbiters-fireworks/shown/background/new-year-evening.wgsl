@@ -29,6 +29,20 @@ fn on_page(x: f32, y: f32) -> vec3f {
   let across = S.edge + x / S.wash.z * 0.9326; let up = (y / S.wash.z - 0.5) * 0.9326;
   return S.eye + 50.0 * vec3f(across, 0.2079 + 0.9781 * up, 0.2079 * up - 0.9781);
 }
+/// How much there is of what rises or bursts at `p`: over the side menu as good as nothing, from its first word to its last. Its words are quiet anyway
+/// (`compose.wgsl`), but the strip between them is not, for the year and the mark: a rocket behind the menu was cut off at the strip's edges. (As light.)
+fn beside_the_menu(p: vec3f) -> f32 {
+  let much = min(S.hush.x, S.hush.y);
+  let d = p - S.eye;
+  let deep = dot(d, vec3f(0.0, 0.2079, -0.9781));
+  if (much <= 0.0 || deep <= 0.0) { return 1.0; }
+  // `on_page` backwards, from the page's upper edge.
+  let at = vec2f((d.x / deep - S.edge) / 0.9326, 0.5 - dot(d, vec3f(0.0, 0.9781, 0.2079)) / deep / 0.9326) * S.wash.z;
+  let away = length(max(max(S.quiet[0].xy - at, at - S.quiet[1].zw), vec2f(0.0)));
+  let k = 1.0 - 0.95 * much * (1.0 - ramp(0.0, 44.0, away));
+  return k * k;
+}
+fn aside(q: Spark) -> Spark { var s = q; s.color *= beside_the_menu(s.at); return s; }
 /// When in its passage an orb goes up, and how the evening's two sides take turns.
 fn plan(q: Orb) -> Orb {
   var o = q;
@@ -97,16 +111,18 @@ fn fly(o: Orb, x: f32) -> vec3f {
   let s = 1.0 - pow(1.0 - x, 1.5);
   return mix(o.home, o.at, s) + vec3f(0.0, 9.0 * sin(s * PI) * (0.7 + 0.2 * f32((o.k - FAN) / 2u)), 0.0);
 }
+fn head(o: Orb, part: u32) -> Spark { return aside(orb_spark(o, part)); }
 fn trail(o: Orb, j: u32, n: u32) -> Spark {
   // (The comets have their own.)
   if (o.k >= FAN && o.k < HALO) { return none(); }
   var s = trail_spark(o, j, n);
   if (o.k >= HALO) { s.color *= 0.5; }
-  return s;
+  return aside(s);
 }
 fn flash(o: Orb) -> Puff {
   var f = usual_flash(o);
   if (o.k >= HALO) { f.color *= 0.3; }
+  f.color *= beside_the_menu(f.at);
   return f;
 }
 
@@ -190,8 +206,14 @@ fn year(o: Orb, i: u32) -> Spark {
 }
 
 fn spark(i: u32) -> Spark {
-  if (i < FANS_AT) { return shell(orb(i % 6u), i / 6u, FANS_AT / 6u); }
-  if (i < HALOS_AT) { let j = i - FANS_AT; return comet(orb(FAN + j % 6u), j / 6u, (HALOS_AT - FANS_AT) / 6u); }
-  if (i < YEAR_AT) { let j = i - HALOS_AT; return halo(orb(HALO + j % 2u), j / 2u, (YEAR_AT - HALOS_AT) / 2u); }
+  if (i < FANS_AT) { return aside(shell(orb(i % 6u), i / 6u, FANS_AT / 6u)); }
+  if (i < HALOS_AT) { let j = i - FANS_AT; return aside(comet(orb(FAN + j % 6u), j / 6u, (HALOS_AT - FANS_AT) / 6u)); }
+  if (i < YEAR_AT) {
+    let j = i - HALOS_AT; let o = orb(HALO + j % 2u);
+    let s = halo(o, j / 2u, (YEAR_AT - HALOS_AT) / 2u);
+    // (The mark burns in the menu's strip, as the year does.)
+    if ((o.n / 2u) % PASSAGES == 2u && o.k == HALO) { return s; }
+    return aside(s);
+  }
   return year(orb(WRITES), i - YEAR_AT);
 }

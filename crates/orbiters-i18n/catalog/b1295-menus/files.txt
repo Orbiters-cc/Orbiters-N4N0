@@ -1,0 +1,3 @@
+# Batch 1295: the VR settings in the row under our Quick Menu, the two ways of calibrating the trackers' space beside fitting the avatar, and
+# turning outside VRChat.
+crates/orbiters-desktop/src/overlay/orbit/panels/ways_sheet.rs

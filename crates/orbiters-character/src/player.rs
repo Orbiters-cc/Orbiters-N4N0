@@ -10,9 +10,10 @@ use crate::frame::Frame;
 use crate::gaze::Gaze;
 use crate::mesh::Vertex;
 use crate::physbone::PhysBoneChain;
-use crate::physdata::ColliderSettings;
+use crate::physdata::{ColliderSettings, PhysBoneSettings};
 use crate::rig::{PARTS, Part, Rig, Shaped};
 use crate::skeleton::Skeleton;
+use crate::tail::Living;
 use crate::touch::{self, Hit, Touch};
 use glam::{Mat4, Quat, Vec3};
 use std::collections::VecDeque;
@@ -34,6 +35,11 @@ pub struct Player {
     pub rig: Arc<Rig>,
     pub skel: Skeleton,
     chains: Vec<PhysBoneChain>,
+    /// Which of them are a tail's, and whether each works round the pose it is in on the avatar itself. The last ones of `chains`
+    /// may be ours: a tail without PhysBones swings too.
+    tails: Vec<(usize, bool)>,
+    own: usize,
+    tail: Living,
     /// Every mesh's bones one after another, with their bind poses.
     binds: Vec<(usize, Mat4)>,
     act: &'static Act,
@@ -62,7 +68,8 @@ impl Player {
     /// `binds` are [`crate::mesh::Model`]'s.
     pub fn new(c: &Character, rig: Arc<Rig>, skel: Skeleton, binds: Vec<(usize, Mat4)>, act: &'static Act) -> Self {
         let colliders: Arc<[ColliderSettings]> = c.colliders.clone().into();
-        let chains = c
+        let is_tail = |p: &PhysBoneSettings| rig.tails.iter().any(|t| skel.under(p.root, t[0]) || skel.under(t[0], p.root));
+        let mut chains: Vec<_> = c
             .phys_bones
             .iter()
             .filter(|p| p.enabled)
@@ -76,9 +83,20 @@ impl Player {
                 PhysBoneChain::new(p, colliders.clone(), &skel)
             })
             .collect();
+        let own = chains.len();
+        // One nothing moves would follow like a board.
+        for t in rig.tails.iter().filter(|t| t.len() > 1 && !chains.iter().any(|c| c.moves(t[t.len() / 2]))).collect::<Vec<_>>() {
+            chains.push(PhysBoneChain::new(crate::tail::swings(t[0]), colliders.clone(), &skel));
+        }
+        // What we bend in a tail is what it swings round here, also where VRChat would swing it round the shape it was modelled in.
+        let mut tails = vec![];
+        for (i, c) in chains.iter_mut().enumerate().filter(|(_, c)| is_tail(&c.settings)) {
+            tails.push((i, c.settings.is_animated));
+            c.settings.is_animated = true;
+        }
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
+        Self { rig, skel, chains, tails, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
     }
 
     /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
@@ -91,6 +109,9 @@ impl Player {
         Self {
             rig: self.rig.clone(),
             chains,
+            tails: self.tails.clone(),
+            own: self.own,
+            tail: Living::default(),
             binds: self.binds.clone(),
             act: self.act,
             time: 0.0,
@@ -144,6 +165,12 @@ impl Player {
     pub fn into_parts(self) -> (Arc<Rig>, Skeleton, Vec<PhysBoneChain>, Vec<(usize, Mat4)>) {
         let skel = self.ctx.rest().clone();
         let mut chains = self.chains;
+        // The scene's own, as the scene has them.
+        for (i, animated) in self.tails {
+            chains[i].settings.is_animated = animated;
+            chains[i].meet_nothing();
+        }
+        chains.truncate(self.own);
         chains.iter_mut().for_each(|c| c.reset(&skel));
         (self.rig, skel, chains, self.binds)
     }
@@ -173,6 +200,7 @@ impl Player {
         self.ctx.hangs = None;
         self.ctx.burst = None;
         self.cloth = None;
+        self.tail.forget();
         self.history.clear();
     }
 
@@ -365,6 +393,14 @@ impl Player {
     }
 
     fn step(&mut self, dt: f32) {
+        let (rig, rest) = (&self.rig, self.ctx.rest());
+        // (Without a tail none of this is worked out.)
+        let body = if self.tails.is_empty() { Default::default() } else { crate::tail::body(&rig.body, rig.unit, |p| rig.part(&self.skel, p).0) };
+        // (Under the stage's ground while it is let down there itself.)
+        let ground = self.frame.root.pos.y.min(0.0) * rig.unit;
+        for (i, _) in &self.tails {
+            self.chains[*i].meet(rig.unit, ground, body, |b| rig.thick_at(rest, b).unwrap_or(0.02));
+        }
         for c in &mut self.chains {
             c.step(&mut self.skel, dt);
         }
@@ -469,6 +505,40 @@ impl Act {
         match phase {
             Phase::Intro(t) => (self.intro)(t, ctx),
             Phase::Idle(t) => (self.idle)(t, ctx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::made_up::{Build, character};
+
+    /// Worn in VR a tail does what VRChat makes of the scene's own PhysBones: nothing we add to it here goes along.
+    #[test]
+    fn whoever_moves_it_otherwise_gets_the_tail_of_its_scene() {
+        for has_phys_bone in [true, false] {
+            let mut c = character(Build::DIGITIGRADE);
+            c.phys_bones.retain(|p| has_phys_bone || p.object != "Tail");
+            let (rig, skel) = Rig::new(&c).expect("a body");
+            let mut p = Player::new(&c, Arc::new(rig), skel, vec![], &crate::acts::ACTS[0]);
+            p.seek(1.0);
+            assert_eq!(p.chains().len(), 3, "its ears and its tail swing");
+            let (_, rest, chains, _) = p.into_parts();
+            assert!(chains.iter().map(|c| c.settings.is_animated).eq(c.phys_bones.iter().map(|p| p.is_animated)));
+            // Two metres under our ground: nothing is in its way there.
+            let falls = |mut all: Vec<PhysBoneChain>| {
+                let mut s = rest.clone();
+                for i in 0..40 {
+                    s.reset_pose();
+                    s.local_pos[0] = Vec3::new(0.02 * i as f32, -2.0, 0.0);
+                    s.update_world();
+                    all.iter_mut().for_each(|c| c.step(&mut s, 1.0 / RATE));
+                }
+                s.world_rot
+            };
+            let fresh = chains.iter().map(|a| PhysBoneChain::new(a.settings.clone(), Arc::new([]), &rest)).collect();
+            assert!(falls(chains) == falls(fresh));
         }
     }
 }

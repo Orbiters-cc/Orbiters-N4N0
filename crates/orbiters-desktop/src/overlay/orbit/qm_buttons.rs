@@ -484,7 +484,7 @@ pub struct QmCheck {
     /// Looks in a row that found it gone, or there.
     previous_low: Option<usize>,
     there: u8,
-    /// Openings this session at which a look found it: the looks are believed when they find nothing ([`TRUSTED_AFTER`]).
+    /// Openings this session at which a look found it, known here or not: the looks are believed when they find nothing ([`TRUSTED_AFTER`]).
     trusted: u8,
     /// Only one picture can be in flight. Any new plan invalidates the previous answer.
     awaiting: bool,
@@ -610,6 +610,8 @@ impl QmCheck {
             self.previous_low = None;
             self.there = self.there.saturating_add(1);
             if !open && self.there >= 2 {
+                // Two in a row, at an opening nobody here knew of: these looks see it as well as at any other.
+                self.trusted = self.trusted.saturating_add(1);
                 self.due.clear();
                 return Some(Verdict::There);
             }

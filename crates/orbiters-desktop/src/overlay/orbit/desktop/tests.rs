@@ -613,7 +613,7 @@ fn the_camera_column_at_rest_costs_a_turn_nothing_and_a_change_only_its_parts() 
 #[test]
 fn asking_for_looks_never_waits_for_the_capture() {
     let looker = Looker::start();
-    let ask = Ask { window: 0x7fff_fff0, pid: 0, client: vec2(2560.0, 1440.0), menus: true, menu_every: Duration::ZERO, camera: true, shown: None, open: true };
+    let ask = Ask { window: 0x7fff_fff0, pid: 0, client: vec2(2560.0, 1440.0), menus: true, menu_every: Duration::ZERO, looks: super::super::find_menu::Where::default(), capture: 0, camera: true, shown: None, open: true, hand: None };
     let mut took: Vec<Duration> = (0..15).map(|_| {
         let t = Instant::now();
         looker.ask(Some(ask));
@@ -683,6 +683,28 @@ fn the_mta_left_under_a_frame_pool() {
     let _ = again.Close();
     drop(gpu);
     println!("a frame pool made after the MTA's last member left, and both closed");
+}
+
+/// The video on the avatar's screen covers the whole of VRChat's window, and VRChat keeps every press: Windows sees its window at each point, not ours.
+#[test]
+fn the_video_s_window_leaves_every_press_to_the_game() {
+    let _alone = windows_alone();
+    let Ok(gpu) = Gpu::new() else {
+        eprintln!("no Direct3D device here"); // i18n: not shown (a test's word)
+        return;
+    };
+    let client = vec2(640.0, 360.0);
+    let at = off_screen(client);
+    let game = StandIn::new(at, client);
+    let dcomp = super::super::dcomp::DCompDevice::new(&gpu.device).unwrap();
+    let mut video = super::super::dcomp::DCompWindow::new(&dcomp, &gpu.device, 640, 360, false).unwrap();
+    video.let_the_mouse_through();
+    video.present(&dcomp).unwrap();
+    assert!(video.place(at, 255));
+    for (x, y) in [(5, 5), (320, 180), (630, 350)] {
+        let hit = under(POINT { x: at.x + x, y: at.y + y });
+        assert!(hit == game.0, "{}", whose(hit));
+    }
 }
 
 #[test]
@@ -2059,4 +2081,15 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
     return;
     }
     panic!("the graphics card stood still for ten seconds four times");
+}
+
+/// The Esc that opens VRChat's Quick Menu, held: Windows repeats it, and the mouse's listener notes it for as long as it is down. It is one press (production, 2026-12-29).
+#[test]
+fn a_key_held_is_one_press() {
+    use super::input::pressed_now;
+    assert!(pressed_now(false, true, true), "pressed");
+    assert!(!pressed_now(true, true, true) && !pressed_now(true, true, false), "held, and repeated");
+    assert!(!pressed_now(true, false, true), "let go, its last repeat not read yet");
+    assert!(pressed_now(false, false, true), "a tap between two looks");
+    assert!(!pressed_now(false, false, false));
 }

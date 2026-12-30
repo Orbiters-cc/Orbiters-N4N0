@@ -137,7 +137,7 @@ const FACE_MARK: &str = "orbiters-fonts-face-mark";
 pub fn follow_face(ctx: &egui::Context) {
     // The names are compared only once the font may have changed.
     let mark = crate::faces::mark();
-    if ctx.data(|d| d.get_temp::<u32>(egui::Id::unique(FACE_MARK))) == Some(mark) {
+    if ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(FACE_MARK))) == Some(mark) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACE_MARK), mark));
@@ -882,6 +882,11 @@ impl SystemFallback {
         }
         None
     }
+}
+
+/// The boldest face this computer has for a letter the app's own fonts lack, in a text of `language`.
+pub(crate) fn boldest(c: char, language: &str) -> Option<FontData> {
+    in_preferred_language(language, || SystemFallback { cjk: cjk() }.face(c, 700)).map(|(_, data)| data)
 }
 
 /// The font this computer itself would write `c` with, where it has none of the fonts known by name (every distribution brings its own): fontconfig's

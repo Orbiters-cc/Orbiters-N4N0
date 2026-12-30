@@ -148,6 +148,12 @@ fn cards(facts: &Facts) -> [Vec<Card>; 2] {
     if !facts.mac {
         menus.extend([Row::Motion, Row::Sound, Row::Calibration, Row::Links]);
     }
+    // How the tiles lie and follow is of what is round VRChat's menus: not asked where nothing is (batch 1304).
+    menus.retain(|row| match row {
+        Row::Layout => facts.orbit.around_quick_menu(),
+        Row::Motion => facts.orbit.any(),
+        _ => true,
+    });
     // A Mac's card has no headset in it: named as the window's Settings names the same group (batch 1221 UI pass).
     let menus = if facts.mac {
         Card { icon: icons::STACK, title: tr("Around VRChat's menus"), about: None, rows: menus }

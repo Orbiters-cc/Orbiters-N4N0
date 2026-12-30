@@ -1,0 +1,12 @@
+{
+  "Calibrated. Trackers in place: {taken} of {all}": "보정했습니다. 자리를 찾은 트래커: {all}개 중 {taken}개",
+  "Dashed ring: SteamVR has lost this tracker. Wake it up, or bring it where it can be seen.": "점선 고리: SteamVR이 이 트래커를 놓쳤습니다. 트래커를 깨우거나 보이는 곳으로 옮기세요.",
+  "Orange ring: another tracker is on that part of your body already.": "주황색 고리: 몸의 그 부위에는 이미 다른 트래커가 있습니다.",
+  "Orange ring: no part of your body is where this tracker is.": "주황색 고리: 이 트래커가 있는 곳에는 몸의 부위가 없습니다.",
+  "Orange ring: this tracker is not lined up with your headset yet. Walk a few steps.": "주황색 고리: 이 트래커가 아직 헤드셋과 맞춰지지 않았습니다. 몇 걸음 걸어 보세요.",
+  "Orange ring: this tracker is too far from you.": "주황색 고리: 이 트래커가 몸에서 너무 멀리 있습니다.",
+  "Switched on, but not found by SteamVR yet: {count}": "켜져 있지만 SteamVR이 아직 찾지 못함: {count}",
+  "Trackers in place: {taken} of {all}": "자리를 찾은 트래커: {all}개 중 {taken}개",
+  "Walk in a small circle until this line goes away.": "이 문구가 사라질 때까지 작은 원을 그리며 걸어 보세요.",
+  "Your trackers sit elsewhere than before. Calibrate them again when you are ready.": "트래커 위치가 이전과 다릅니다. 준비되면 다시 보정하세요."
+}

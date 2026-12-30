@@ -63,6 +63,17 @@ pub fn defaults(flow: Flow) -> [Option<AudioEndpoint>; 3] {
     imp::defaults(flow)
 }
 
+/// It hangs on Bluetooth: opening its microphone makes what it plays sound like a telephone. Reads it from Windows: on a worker.
+pub fn by_radio(id: &str) -> bool {
+    #[cfg(windows)]
+    return imp::by_radio(id);
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        false
+    }
+}
+
 /// Makes the device `id` Windows' default for `role` (its flow is the device's own).
 pub fn set_default(id: &str, role: Role) -> Result<(), String> {
     imp::set_default(id, role).map_err(|e| e.to_string())
@@ -484,6 +495,8 @@ mod imp {
         Commit: usize,
     }
 
+    /// `PKEY_Device_EnumeratorName`: what it hangs on, "USB", "HDAUDIO", "BTHHFENUM".
+    const PKEY_DEVICE_ENUMERATOR_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 24 };
     /// `PKEY_Device_FriendlyName`: "Speakers (Valve Index)".
     const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
     const STGM_READ: u32 = 0;
@@ -523,6 +536,17 @@ mod imp {
     }
 
     fn name(device: &IMMDevice) -> Option<String> {
+        said(device, &PKEY_DEVICE_FRIENDLY_NAME)
+    }
+
+    pub fn by_radio(id: &str) -> bool {
+        let Ok(devices) = enumerator() else { return false };
+        // SAFETY: a plain call on Windows' object with a string that lives through it.
+        let device = unsafe { devices.GetDevice(&windows::core::HSTRING::from(id)) };
+        device.ok().and_then(|d| said(&d, &PKEY_DEVICE_ENUMERATOR_NAME)).is_some_and(|n| n.starts_with("BTH"))
+    }
+
+    fn said(device: &IMMDevice, key: &PROPERTYKEY) -> Option<String> {
         let device: DeviceProperties = device.cast().ok()?;
         // SAFETY: the slots as declared above; the store is released when dropped, the value cleared when dropped.
         unsafe {
@@ -533,7 +557,7 @@ mod imp {
             }
             let store = PropertyStore::from_raw(raw);
             let mut value = PROPVARIANT::default();
-            (store.vtable().GetValue)(store.as_raw(), &PKEY_DEVICE_FRIENDLY_NAME, &mut value).ok().ok()?;
+            (store.vtable().GetValue)(store.as_raw(), key, &mut value).ok().ok()?;
             let inner = &value.Anonymous.Anonymous;
             if inner.vt == VT_LPWSTR {
                 inner.Anonymous.pwszVal.to_string().ok()

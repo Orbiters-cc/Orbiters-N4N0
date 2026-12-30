@@ -944,7 +944,8 @@ impl VideoViewer {
         self.window
     }
 
-    fn closing(&self) -> bool {
+    /// Its window goes back into its card.
+    pub fn closing(&self) -> bool {
         self.morph.as_ref().is_some_and(Morph::is_closing)
     }
 
@@ -1057,7 +1058,7 @@ impl VideoViewer {
         let source = self.source.take();
         let mut reopen = false;
         let covers = if self.full.is_some() || on_screen > 0.0 { viewport } else { page };
-        orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing).fixed_pos(covers.min).fade_in(false).show(&ctx, |ui| {
+        orbiters_ui::front::window(&ctx, wid.with("area"), Order::Foreground, closing, if on_screen > 0.0 { viewport } else { f.rect }).fixed_pos(covers.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(covers.size());
             let backdrop = ui.interact(covers, wid.with("backdrop"), Sense::click());
             if on_screen < 0.999 {

@@ -3,21 +3,22 @@
 //! there. A visit of History's timeline flies into the world's page, where pictures are picked and shared on the Orbiters
 //! Map explorer, along with a session's 3D preview. Uploads run in the tray service.
 
-use super::sessions::{badge, cover_uv, mini_stat, minis_tight, overall_progress, stage_label, thumb_shape};
+use super::sessions::{badge, cover_uv, mini_stat, minis_tight, overall_progress, stage_label, thumb_shape, NAME, PICTURE};
 use super::{Cx, Job};
 use crate::controller;
 use crate::state::{UploadKind, UploadState, UploadStatus};
 use crate::worlds::{self, Info, Infos, Picture, Pictures, VisitedWorld, THUMB_WIDTH};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Order, Rect, Sense, TextureHandle, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Order, Rect, Sense, TextureHandle, Ui, UiBuilder};
 use orbiters_core::account::Server;
 use orbiters_core::bundle::SessionSummary;
 use orbiters_core::maps::{world_page_url, MineWorld};
 use orbiters_core::visited::{self, Shot};
 use orbiters_i18n::{fill, mark, tr, tr_n, tr_ctx};
-use orbiters_ui::anim::{self, ease, Spring};
-use orbiters_ui::paint::{self, Gradient};
+use orbiters_ui::anim::{self, Spring};
+use orbiters_ui::paint;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
+use orbiters_ui::shared;
 use orbiters_ui::{format, icons, morph};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,17 +26,24 @@ use std::sync::Arc;
 
 /// Pictures in a world's page are at least this wide.
 const TILE_W: f32 = 200.0;
+/// The world, wherever it is shown: a page whose stay went from the timeline goes back to another of the same world.
+pub(super) fn who(id: &str) -> Id {
+    Id::unique(("orbiters-world", id))
+}
+
 /// Pictures are shown this wide in the viewer.
 const LARGE_W: u32 = 2048;
 
 struct Open {
     id: String,
-    /// The card's picture when it was opened (the flight starts there).
+    /// The picture it was opened from, where that was (the flight starts there).
     origin: Rect,
     serial: u64,
     closing: bool,
     /// The flight's progress (0 the card, 1 the page), as the last frame drew it.
     progress: f32,
+    /// How much of the page itself shows, as the last frame drew it.
+    content: f32,
     hashes: Job<HashMap<PathBuf, Vec<String>>>,
     selected: BTreeSet<PathBuf>,
     /// Pictures just handed to the tray service (shown as sending until its upload shows up).
@@ -65,8 +73,6 @@ pub struct State {
     share_origin: Option<(Rect, f32)>,
     /// Each card's picture as last drawn (by world id).
     card_thumbs: HashMap<String, Rect>,
-    /// Each card as last drawn (by world id): an open world's card rides its picture's flight near its place.
-    card_homes: HashMap<String, Rect>,
     /// Screenshots: the share window opens on a fixture state (made-up friends, a share running), never a real share.
     stage_share: Option<&'static str>,
     loaded: Option<(u64, PathBuf, u64)>,
@@ -187,6 +193,11 @@ impl State {
         self.open.is_some()
     }
 
+    /// Whether the world's page is on its way: the timeline is there under it, with the picture's place empty.
+    pub(super) fn is_flying(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.closing || o.progress < 1.0)
+    }
+
     /// How far the world's page is open (0 none, 1 open), as the last frame drew it.
     pub(super) fn progress(&self) -> f32 {
         self.open.as_ref().map_or(0.0, |o| o.progress)
@@ -268,6 +279,7 @@ impl State {
             serial: self.serial,
             closing: false,
             progress: 0.0,
+            content: 0.0,
             hashes: Job::spawn(ctx, move || worlds::map_hashes(paths)),
             selected: BTreeSet::new(),
             handed: None,
@@ -508,107 +520,6 @@ pub(super) fn card_act(ctx: &egui::Context, cx: &mut Cx, act: CardAct, world: &V
     }
 }
 
-/// One card; returns its picture's rect when clicked, and its response (its right-click menu).
-#[allow(clippy::too_many_arguments)]
-fn world_card(
-    ui: &mut Ui,
-    cx: &Cx,
-    i: usize,
-    w: &VisitedWorld,
-    rect: Rect,
-    tex: Option<&TextureHandle>,
-    info: Option<&Info>,
-    shared: bool,
-    shown: f32,
-    interactive: bool,
-) -> (Option<Rect>, egui::Response) {
-    let ctx = ui.ctx().clone();
-    let id = Id::unique(("world-card", &w.id));
-    let body = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 52.0));
-    let resp = ui.interact(body, id, if interactive { Sense::click() } else { Sense::hover() });
-    let resp = if interactive { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    // Entrance: up and in, 35 ms apart.
-    let delay = 0.05 + i.min(12) as f64 * 0.035;
-    let elapsed = anim::time(&ctx) - cx.entered;
-    if elapsed < delay {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
-    }
-    let enter = anim::spring_from(&ctx, id.with(("enter", cx.visit)), [0.0], [if elapsed >= delay { 1.0 } else { 0.0 }], Spring::SOFT)[0];
-    let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered() && interactive, Spring::SOFT);
-    let press = anim::toggle(&ctx, id.with("press"), resp.is_pointer_button_down_on() && interactive, Spring::SNAPPY);
-    // A share window landing back on its picture bounces it.
-    let landing = morph::bounce(&ctx, Rect::from_min_size(rect.min, vec2(rect.width(), rect.width() * 9.0 / 16.0)));
-    let scale = (0.97 + 0.03 * enter) * (1.0 - 0.03 * press) * landing;
-    let r = Rect::from_center_size(rect.center() + vec2(0.0, 20.0 * (1.0 - enter) - 4.0 * hover), rect.size() * scale);
-    let mut p = ui.painter().clone();
-    p.multiply_opacity(enter.clamp(0.0, 1.0) * shown);
-
-    widgets::frame(&p, r, theme::CARD_RADIUS, theme::surface());
-    let thumb = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0));
-    thumb_shape(&p, thumb, CornerRadius { nw: 20, ne: 20, sw: 0, se: 0 }, tex, 1.0 + 0.06 * ease::out_cubic(hover));
-    let shade = paint::rounded_rect_points_corners(thumb, [20.0, 20.0, 0.0, 0.0]);
-    paint::fill_gradient(
-        &p,
-        &shade,
-        &Gradient::vertical(thumb, &[(0.0, Color32::TRANSPARENT), (0.55, theme::alpha(theme::ink_950(), 0.1)), (1.0, theme::alpha(theme::ink_950(), 0.9))]),
-    );
-    let mut x = thumb.left() + 12.0;
-    if w.reconstructed() > 0 {
-        x += badge(&p, ui, pos2(x, thumb.top() + 12.0), "3D", theme::black(0.55), theme::accent(), false) + 6.0;
-    }
-    if !w.shots.is_empty() {
-        badge(&p, ui, pos2(x, thumb.top() + 12.0), &tr_n("{count} picture", "{count} pictures", w.shots.len() as u64), theme::black(0.55), theme::fg_2(), false);
-    }
-    if shared {
-        badge(&p, ui, pos2(thumb.right() - 12.0, thumb.top() + 12.0), tr("On Orbiters"), theme::alpha(theme::OK, 0.2), theme::OK, true);
-    }
-
-    let x = r.left() + 16.0;
-    widgets::text_truncated(&p, pos2(x, thumb.bottom() + 22.0), Align2::LEFT_CENTER, &Txt::new(&w.name, 15.0).weight(weight::SEMIBOLD), r.width() - 32.0);
-    let when = if w.visits > 0 {
-        tr!("Visited {when}", when = crate::pages::ago(ui.ctx(), w.last, now_secs()))
-    } else {
-        tr!("Last seen {when}", when = crate::pages::ago(ui.ctx(), w.last, now_secs()))
-    };
-    let author = match info {
-        Some(Info::Listed(page)) => page.world.author_name.clone(),
-        _ => None,
-    };
-    let line = match author {
-        Some(author) => tr!("{when} · by {author}", when = when, author = author),
-        None => when,
-    };
-    widgets::text_truncated(
-        &p,
-        pos2(x, thumb.bottom() + 42.0),
-        Align2::LEFT_CENTER,
-        &Txt::new(line, 12.0).color(theme::fg_3()),
-        r.width() - 32.0,
-    );
-    let mut px = x;
-    let py = thumb.bottom() + 68.0;
-    let mut pills: Vec<(Option<&str>, String)> = Vec::new();
-    if w.visits > 0 {
-        pills.push((Some(icons::CLOCK), tr_n("{count} visit", "{count} visits", w.visits as u64)));
-    }
-    if !w.sessions.is_empty() {
-        pills.push((Some(icons::CUBE), tr_n("{count} capture", "{count} captures", w.sessions.len() as u64)));
-    }
-    if let Some(Info::Listed(page)) = info {
-        if let Some(c) = page.world.capacity.filter(|c| *c > 0) {
-            pills.push((Some(icons::USERS), c.to_string()));
-        }
-    }
-    for (glyph, label) in pills {
-        let pw = widgets::pill_at(&p, ui, pos2(px, py), glyph, &label);
-        if px + pw > r.right() - 12.0 {
-            break;
-        }
-        px += pw + 6.0;
-    }
-    (resp.clicked().then_some(thumb), resp)
-}
-
 /// What the world's page shares and how.
 struct Sharing<'a> {
     /// Signed in to Orbiters (or an account saved but not checked yet).
@@ -639,30 +550,17 @@ impl Sharing<'_> {
 
 fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     let ctx = ui.ctx().clone();
-    // The world's card where the grid last drew it: the page's picture flies out of its picture and back.
-    let home = state.open.as_ref().and_then(|o| state.card_homes.get(&o.id)).copied();
     // The Share window over the page takes Escape (drawn after the page, it closes on the same press).
     let share_open = state.sharing.is_some();
     let Some(o) = state.open.as_mut() else { return };
-    if let Some(h) = home {
-        o.origin = Rect::from_min_size(h.min, vec2(h.width(), h.width() * 9.0 / 16.0));
-    }
     let Some(world) = state.worlds.as_ref().and_then(|l| l.iter().find(|w| w.id == o.id)).cloned() else {
         state.open = None;
         return;
     };
     let id = Id::unique(("world-page", o.serial));
-    let travel = morph::travel(&ctx, id.with("flight"), !o.closing, Spring::MORPH);
-    let t = travel.t;
-    o.progress = t;
-    if travel.done {
-        state.open = None;
-        if let Some(p) = state.pictures.as_mut() {
-            p.forget_large();
-        }
-        return;
-    }
-    let content = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
+    // The back button and the page's body come with the head's picture, as the last frame had it.
+    let mut content = o.content;
+    let mut closed = false;
     let info = state.infos.as_mut().and_then(|i| i.get(&world.id));
     let mine = cx.ctl.maps();
     let hashes = o.hashes.poll().cloned();
@@ -709,12 +607,10 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                 // The hero flies in from the card.
                 let hero_h = (w * 0.36).clamp(220.0, 340.0);
                 let (hero_r, _) = ui.allocate_exact_size(vec2(w, hero_h), Sense::hover());
-                let e = t.clamp(0.0, 1.2);
-                let lerp = |a: f32, b: f32| a + (b - a) * e;
-                let flight = Rect::from_min_max(
-                    pos2(lerp(o.origin.left(), hero_r.left()), lerp(o.origin.top(), hero_r.top())),
-                    pos2(lerp(o.origin.right(), hero_r.right()), lerp(o.origin.bottom(), hero_r.bottom())),
-                );
+                let frame = shared::window(&ctx, id.with("flight"), o.origin, Some(who(&world.id)), hero_r, 24.0, !o.closing);
+                let t = frame.t;
+                (o.progress, o.content, closed) = (t, frame.content, frame.closed);
+                content = frame.content;
                 let pictures = state.pictures.as_mut();
                 let (small, large) = match pictures {
                     Some(p) => (
@@ -723,18 +619,10 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                     ),
                     None => (None, None),
                 };
-                // Near its card, the card itself rides under the flying picture, which fades out over it as it lands
-                // (in as it leaves); landed, the card bounces.
-                if let Some(home) = home.filter(|_| morph::source_alpha(t) > 0.001) {
-                    let ride = morph::ride(home, o.origin, flight, travel.landing);
-                    let shared = sharing.mine.is_some_and(|m| m.preview.is_some() || !m.pictures.is_empty());
-                    let mut ru = ui.new_child(UiBuilder::new().max_rect(home).id_salt("riding-card"));
-                    ru.multiply_opacity(morph::source_alpha(t));
-                    ru.with_visual_transform(ride, |ru| world_card(ru, cx, 0, &world, home, small.as_ref(), info.as_ref(), shared, 1.0, false));
-                }
                 let mut hu = ui.new_child(UiBuilder::new().max_rect(ui.max_rect()).id_salt("hero"));
-                hu.multiply_opacity(morph::shape_alpha(t));
-                hero(&mut hu, cx, &world, info.as_ref(), flight, small.as_ref(), large.as_ref(), t, content);
+                frame.under(hu.painter(), None);
+                hero(&mut hu, cx, &world, info.as_ref(), &frame, hero_r, small.as_ref(), large.as_ref());
+                frame.finish(hu.painter());
                 ui.add_space(20.0);
 
                 let mut cu = ui.new_child(UiBuilder::new().max_rect(ui.available_rect_before_wrap()).id_salt("world-body"));
@@ -931,6 +819,15 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
         }
     }
 
+    if closed {
+        // (Drawn once more in its place on the timeline, which draws it itself from the next frame on.)
+        state.open = None;
+        if let Some(p) = state.pictures.as_mut() {
+            p.forget_large();
+        }
+        return;
+    }
+
     // Actions gathered while drawing.
     let Some(o) = state.open.as_mut() else { return };
     if let Some(p) = toggle {
@@ -1037,40 +934,35 @@ fn hero(
     cx: &mut Cx,
     world: &VisitedWorld,
     info: Option<&Info>,
-    rect: Rect,
+    frame: &shared::Frame,
+    place: Rect,
     small: Option<&TextureHandle>,
     large: Option<&TextureHandle>,
-    t: f32,
-    content: f32,
 ) {
     let ctx = ui.ctx().clone();
     let p = ui.painter().clone();
-    let k = t.clamp(0.0, 1.0);
-    let top = 20.0 + 4.0 * k;
-    let bottom = 24.0 * k;
-    let radii = [top, top, bottom, bottom];
-    let r8 = |r: f32| r.round().clamp(0.0, 255.0) as u8;
+    let mut flight = frame.flight();
+    // Laid out where it lands, moved with its middle; its picture and its name come from the timeline, a page opened from
+    // anywhere else grows its picture from there.
+    let carried = flight.carries(PICTURE);
+    let rect = if carried || frame.landed { place.translate(frame.shift) } else { frame.rect };
+    let mut pp = p.clone();
+    pp.multiply_opacity(if carried { 1.0 } else { morph::shape_alpha(frame.t) });
     let fade = anim::toggle(&ctx, Id::unique(("hero-large", &world.id)), large.is_some(), Spring::SOFT);
-    if fade < 0.99 || large.is_none() {
-        thumb_shape(&p, rect, CornerRadius { nw: r8(top), ne: r8(top), sw: r8(bottom), se: r8(bottom) }, small.or(large), 1.0);
+    let shade = [(0.0, theme::alpha(theme::ink_950(), 0.15)), (0.45, Color32::TRANSPARENT), (1.0, theme::alpha(theme::ink_950(), 0.85))];
+    let whole = large.filter(|_| fade > 0.99);
+    let now = flight.at(PICTURE, rect);
+    super::sessions::shared_picture(&mut flight, &pp, rect, [24.0; 4], whole.or(small).or(large), 1.0);
+    if let Some(l) = large.filter(|_| fade > 0.01 && whole.is_none()) {
+        pp.multiply_opacity(fade.clamp(0.0, 1.0));
+        shared::Picture::new(l.id(), l.size_vec2(), shared::Fit::Cover, [24.0; 4]).paint(&pp, now);
     }
-    if let Some(l) = large.filter(|_| fade > 0.01) {
-        let size = l.size_vec2();
-        let uv = cover_uv(rect, size.x / size.y.max(1.0), 1.0);
-        paint::squircle_texture(&p, rect, radii.map(theme::squircle), l.id(), uv, Color32::from_white_alpha((fade.clamp(0.0, 1.0) * 255.0) as u8));
-    }
-    let shade = paint::rounded_rect_points_corners(rect, radii);
-    paint::fill_gradient(
-        &p,
-        &shade,
-        &Gradient::vertical(rect, &[(0.0, theme::alpha(theme::ink_950(), 0.15)), (0.45, Color32::TRANSPARENT), (1.0, theme::alpha(theme::ink_950(), 0.85))]),
-    );
-    if content <= 0.0 {
-        return;
-    }
+    let mut sp = p.clone();
+    sp.multiply_opacity(frame.t.clamp(0.0, 1.0));
+    shared::Wash::down([24.0; 4], &shade).paint(&sp, now);
+    let content = frame.content;
     let mut cp = p.clone();
     cp.multiply_opacity(content);
-    let dy = 14.0 * (1.0 - content);
     let listed = match info {
         Some(Info::Listed(page)) => Some(page),
         _ => None,
@@ -1079,9 +971,10 @@ fn hero(
     let buttons_w = 2.0 * 168.0 + 8.0 + 48.0;
     // Copy name right after the name (REQUEST20 1): its room comes off the name's.
     let copy_room = 32.0 + 8.0 + 72.0;
-    let name_at = widgets::text_truncated(
+    let name_at = flight.text(
+        NAME,
         &cp,
-        pos2(rect.left() + 28.0, rect.bottom() - 58.0 + dy),
+        pos2(rect.left() + 28.0, rect.bottom() - 58.0),
         Align2::LEFT_CENTER,
         &Txt::new(&world.name, 30.0).weight(weight::SEMIBOLD).tracking(-0.015),
         rect.width() - 56.0 - buttons_w - copy_room,
@@ -1104,7 +997,7 @@ fn hero(
     let sub = if sub.is_empty() { world.id.clone() } else { sub.join(" · ") };
     widgets::text_truncated(
         &cp,
-        pos2(rect.left() + 28.0, rect.bottom() - 28.0 + dy),
+        pos2(rect.left() + 28.0, rect.bottom() - 28.0),
         Align2::LEFT_CENTER,
         &Txt::new(sub, 13.0).color(theme::fg_2()),
         rect.width() - 56.0 - buttons_w,
@@ -1113,7 +1006,7 @@ fn hero(
     let mut hu = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("hero-actions"));
     hu.multiply_opacity(content);
     copy_name(&mut hu, &world.id, &world.name, pos2(name_at.right() + 8.0, name_at.center().y));
-    let y = rect.bottom() - 24.0 - 40.0 + dy;
+    let y = rect.bottom() - 24.0 - 40.0;
     let map_r = Rect::from_min_size(pos2(rect.right() - 24.0 - 168.0, y), vec2(168.0, 40.0));
     let vrc_r = Rect::from_min_size(pos2(map_r.left() - 8.0 - 168.0, y), vec2(168.0, 40.0));
     let copy_r = Rect::from_min_size(pos2(vrc_r.left() - 8.0 - 40.0, y), vec2(40.0, 40.0));
@@ -1538,7 +1431,16 @@ fn viewer(ctx: &egui::Context, cx: &mut Cx, state: &mut State, world: &VisitedWo
     let id = Id::unique(("picture-viewer", o.serial, o.viewer_serial));
     // The picture flies out of its tile and back (exactly onto the tile's crop, which then bounces).
     let closing = o.viewer_closing;
-    let travel = morph::travel(ctx, id, !closing, Spring::EXPAND);
+    let tile = o.tiles.get(&index).copied();
+    let window = ctx.content_rect();
+    let area = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
+    let stage = area.shrink2(vec2(88.0, 72.0));
+    let aspect = if shot.info.height > 0 { shot.info.width as f32 / shot.info.height as f32 } else { 16.0 / 9.0 };
+    let (w, h) = if stage.width() / stage.height() > aspect { (stage.height() * aspect, stage.height()) } else { (stage.width(), stage.width() / aspect) };
+    let target = Rect::from_center_size(stage.center(), vec2(w, h));
+    // From its tile (or, scrolled away, a little smaller in the middle, fading), its crop opening to the whole picture.
+    let from = tile.unwrap_or(Rect::from_center_size(target.center(), target.size() * 0.9));
+    let travel = orbiters_ui::shared::travel(ctx, id, !closing, from, target);
     if travel.done {
         o.viewer = None;
         if let Some(p) = state.pictures.as_mut() {
@@ -1548,9 +1450,6 @@ fn viewer(ctx: &egui::Context, cx: &mut Cx, state: &mut State, world: &VisitedWo
     }
     let t = travel.t;
     let k = orbiters_ui::viewer::smoothstep(0.5, 0.95, t);
-    let tile = o.tiles.get(&index).copied();
-    let window = ctx.content_rect();
-    let area = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
     let pictures = state.pictures.as_mut();
     let (large, small) = match pictures {
         Some(p) => (
@@ -1568,12 +1467,7 @@ fn viewer(ctx: &egui::Context, cx: &mut Cx, state: &mut State, world: &VisitedWo
         let (_, backdrop) = ui.allocate_exact_size(area.size(), Sense::click());
         let p = ui.painter().clone();
         p.rect_filled(area, 0.0, theme::alpha(theme::ink_950(), 0.92 * morph::smoothstep(0.05, 0.6, t)));
-        let stage = area.shrink2(vec2(88.0, 72.0));
-        let aspect = if shot.info.height > 0 { shot.info.width as f32 / shot.info.height as f32 } else { 16.0 / 9.0 };
-        let (w, h) = if stage.width() / stage.height() > aspect { (stage.height() * aspect, stage.height()) } else { (stage.width(), stage.width() / aspect) };
-        let target = Rect::from_center_size(stage.center(), vec2(w, h));
-        // From its tile (or, scrolled away, a little smaller in the middle, fading), its crop opening to the whole picture.
-        let from = tile.map(|r| morph::scaled(r, travel.landing)).unwrap_or(Rect::from_center_size(target.center(), target.size() * 0.9));
+        let from = morph::scaled(from, travel.landing);
         let pic = orbiters_ui::viewer::lerp_rect(from, target, t);
         let mut pp = p.clone();
         pp.multiply_opacity(if tile.is_some() { 1.0 } else { morph::shape_alpha(t) });

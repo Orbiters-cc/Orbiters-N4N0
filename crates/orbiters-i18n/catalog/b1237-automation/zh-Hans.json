@@ -1206,5 +1206,9 @@
   "When I press a MIDI pad": "当我按下 MIDI 打击垫时",
   "When I let go of a MIDI pad": "当我松开 MIDI 打击垫时",
   "Automations are set on {device}": "自动化在 {device} 上设置",
-  "{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.": "{device} 已登录 VRChat，因此自动化在那台电脑上设置和运行。要在这台电脑上也运行，请在这里也登录 VRChat。"
+  "{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.": "{device} 已登录 VRChat，因此自动化在那台电脑上设置和运行。要在这台电脑上也运行，请在这里也登录 VRChat。",
+  "osc route\u0004Keep it on": "保持开启",
+  "You can keep it on in Automation, under OSC.": "可以在“自动化”的 OSC 中让它保持开启。",
+  "Stops if it goes in a circle": "形成循环时停止",
+  "When another program sends its messages straight back": "当另一个程序把消息原样发回时"
 }

@@ -39,7 +39,7 @@ const SPEED_FRESH_S: f64 = 0.5;
 /// figures, corrected by re-reading (measured in the sandbox, done4-translate.md).
 pub const TURNS_PER_S: f32 = 1.75;
 pub const TURN_STEP: f32 = std::f32::consts::FRAC_PI_6;
-const TURN_REST: f32 = 0.2;
+pub const TURN_REST: f32 = 0.2;
 const TURN_PUSHED: f32 = 0.7;
 
 /// What [`Locomotion`] follows and with which figures. [`Tuning::before`] is how it followed the world before batch

@@ -53,7 +53,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             Box::new(move |s| match s {
                 Says::Ready => {
                     // (It has a device of its own now, the same one.)
-                    wgpu::hal::dx12::let_go_early_device();
+                    eframe::wgpu::hal::dx12::let_go_early_device();
                     log_info!("the avatar can go out on the desktop after {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
                     ctl.buddy(BuddyWord::Ready);
                 }

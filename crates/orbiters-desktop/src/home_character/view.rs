@@ -1109,7 +1109,8 @@ mod tests {
         page.view.sleep();
         assert!(!page.view.is_quick());
         page.view.complete(&ctx, whole);
-        (0..4).for_each(|_| drop(page.frame(vec![])));
+        // (It comes in from the side: in its first five frames hardly any of it is on the page.)
+        (0..20).for_each(|_| drop(page.frame(vec![])));
         assert!(!page.view.is_quick() && page.view.ready() && red(&page.frame(vec![])) > 5000);
         // Another one that comes in between is not dressed in them.
         page.view.set_quick(&ctx, small.clone());

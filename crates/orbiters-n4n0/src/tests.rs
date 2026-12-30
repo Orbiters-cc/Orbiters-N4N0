@@ -4573,6 +4573,23 @@ fn manual_action_menu_player_open_detects_hand_player_and_bumps_counter() {
     t.shutdown(&n);
 }
 
+/// Batch 1292: after a video was played here and closed, the hand player opened from the Action Menu shows the world's video (all a
+/// person in desktop mode can see on it). It kept the code card of the video that was closed.
+#[test]
+fn opened_by_hand_after_a_close_the_player_shows_the_world_s_video() {
+    use crate::hand::PlayerOrder;
+    let (t, n, _vrchat) = started_on(serde_json::json!({}));
+    n.on_parameter(crate::runtime::PLAYER_OPEN, &OscValue::Bool(false));
+    assert!(until(|| t.view().player));
+    n.player_order(PlayerOrder::Play { video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into(), window_session: None });
+    assert!(n.n4n0.locked().screen.player.wanted.mine, "the card of ours while it plays");
+    n.player_order(PlayerOrder::Close);
+    n.on_parameter(crate::runtime::PLAYER_OPEN, &OscValue::Bool(true));
+    let wanted = n.n4n0.locked().screen.player.wanted.clone();
+    assert!(wanted.open && !wanted.mine, "{wanted:?}");
+    t.shutdown(&n);
+}
+
 /// VRChat's tree for an avatar whose N4N0 has no drone (Orbiters Toolkit's option): the text channel and the hand player, neither
 /// the bot, nor its panel, nor the screen.
 fn tree_without_drone(id: &str) -> serde_json::Value {

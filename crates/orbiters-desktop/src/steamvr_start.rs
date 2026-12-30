@@ -2,7 +2,7 @@
 //! non-launching usability check. No log file is required or read.
 use orbiters_core::locks::*;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Session = (u32, u64);
 /// Every live server is tried after this age, without requiring any optional hint.
@@ -23,6 +23,44 @@ pub fn current_session() -> Option<Session> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().without_tasks());
     system.processes().values().find(|p| p.name().eq_ignore_ascii_case(SERVER)).map(|p| (p.pid().as_u32(), p.start_time()))
+}
+
+/// Calls `begins` as a SteamVR begins, from Windows' own word: its server writes `openvrpaths.vrpath` as the first thing it does (50 ms after the
+/// first line of its log, 2026-12-30), in a folder that is quiet otherwise. One sleeping thread for as long as the process runs. It may come for
+/// another change there: whoever is told looks for the server. False where there is no such word (no SteamVR here, another system).
+pub fn on_begin(name: &str, begins: impl Fn() + Send + 'static) -> bool {
+    let folder = cfg!(windows).then(|| std::env::var_os("LOCALAPPDATA")).flatten().map(|base| std::path::PathBuf::from(base).join("openvr"));
+    // (Without it the folder above would be followed until it is made, and that one is everybody's.)
+    folder.filter(|f| f.join("openvrpaths.vrpath").is_file()).is_some_and(|f| orbiters_core::folder_watch::watch(name, vec![f], begins))
+}
+
+/// The person's SteamVR: the one that runs, or the one that begins `within` this.
+pub fn arrives(within: Duration) -> Option<Session> {
+    let until = Instant::now() + within;
+    let (tell, told) = std::sync::mpsc::channel();
+    if !within.is_zero() {
+        let tell = tell.clone();
+        on_begin("steamvr-arrives", move || drop(tell.send(())));
+    }
+    loop {
+        if let Some(server) = current_session().filter(|_| !sandbox_runs() || sandbox_test_app()) {
+            return Some(server);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        // (`tell` is held here: without Windows' word it is looked for at this pace alone.)
+        let _ = told.recv_timeout(left.min(LOOKS_EVERY));
+    }
+}
+
+/// While SteamVR is waited for and Windows has said nothing.
+const LOOKS_EVERY: Duration = Duration::from_secs(2);
+
+/// How long until `server` may be asked ([`admitted`]).
+pub fn admission(server: Session) -> Duration {
+    (UNIX_EPOCH + Duration::from_secs(server.1 + MAX_STARTUP_WAIT_SECS)).duration_since(SystemTime::now()).unwrap_or_default().min(Duration::from_secs(MAX_STARTUP_WAIT_SECS))
 }
 
 pub fn ready_session() -> Option<Session> {
@@ -87,6 +125,16 @@ mod tests {
         assert!(!sandbox_in_vrpath(persons, vd), "the person's own drivers");
         assert!(!sandbox_in_vrpath(r#"{"runtime":["C:\\Steam"]}"#, manifest), "no external driver");
         assert!(!sandbox_in_vrpath("not json", manifest));
+    }
+    /// Whoever sleeps for so long finds it admitted, and a clock that was put back holds nobody up.
+    #[test]
+    fn the_wait_for_a_young_server_ends_as_it_is_admitted() {
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(admission((7, now() - 60)), Duration::ZERO);
+        assert_eq!(admission((7, now() + 3600)), Duration::from_secs(MAX_STARTUP_WAIT_SECS));
+        let young = (7, now());
+        std::thread::sleep(admission(young));
+        assert!(admitted(young, now()));
     }
     #[test]
     fn no_readiness_hint_safe_mode_missing_unreadable_rotated_logs_are_bounded() {

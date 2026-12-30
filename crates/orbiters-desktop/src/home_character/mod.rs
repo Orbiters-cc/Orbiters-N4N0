@@ -351,7 +351,16 @@ pub const NOWHERE: &str = "no project of this computer has it"; // i18n: not sho
 /// Reads the avatar worn for the headset (`overlay::worn`): what would stand on Home, whatever Home's own switch says, and which of its
 /// meshes are off. For a worker of the caller's; a word of why when there is nothing to wear.
 pub fn for_vr(snap: &Snapshot, avatar: &str) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
-    let (heard, avatar, user) = (elsewhere::heard(snap, avatar), avatar.to_string(), wearer(snap));
+    read_for_vr(avatar.to_string(), wearer(snap), elsewhere::heard(snap, avatar))
+}
+
+/// [`for_vr`] before the service has said anything: from a project of this computer, which is where it is looked for first anyway.
+#[cfg(windows)]
+pub fn for_vr_alone(avatar: &str, user: Option<String>) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
+    read_for_vr(avatar.to_string(), user, None)
+}
+
+fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>>) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
     move |cancel| {
         if let Some(c) = from_file() {
             return Ok((c, vec![]));

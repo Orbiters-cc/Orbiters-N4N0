@@ -137,6 +137,7 @@ impl SpaceTurn {
                     drag.undo_jump(&mut play);
                 }
                 if ask == Some(Ask::PutBack) {
+                    drag.walk_back(&mut play, at);
                     drag.put_back(&mut play);
                 }
                 // The poses are read only while a button of the drag is down.

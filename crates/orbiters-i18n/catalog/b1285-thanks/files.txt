@@ -1,0 +1,6 @@
+# Batch 1285: the thanks message of the new year. Its button lives in pages/appearance.rs and pages/settings_registry.rs, which the settings' own folder covers;
+# the message itself is written in crates/orbiters-fireworks/src/messages.rs, in the eleven languages at once.
+crates/orbiters-core/src/new_year_thanks.rs
+crates/orbiters-desktop/src/overlay/fireworks_stage.rs
+crates/orbiters-desktop/src/overlay/new_year_thanks.rs
+crates/orbiters-ui/src/letters.rs

@@ -56,7 +56,7 @@ thread_local! {
 /// What each read of this thread costs its budget: counted work, not time (batch 1214: thirty kept pictures read in more than
 /// the first frames' 120 ms on a loaded computer, and the test of "in the very frame" failed on the computer's speed).
 #[cfg(test)]
-fn charge_each(cost: Option<Duration>) {
+pub(crate) fn charge_each(cost: Option<Duration>) {
     CHARGE.with(|c| c.set(cost));
 }
 

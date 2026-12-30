@@ -770,6 +770,9 @@ pub struct SteamVrStatus {
     /// The avatar is worn in the headset, before VRChat runs (`overlay::worn`): it is let go of everywhere else.
     #[serde(default)]
     pub avatar_worn: bool,
+    /// Who tells what its face does now.
+    #[serde(default)]
+    pub avatar_face: crate::worn_face::FaceFrom,
     /// The space calibration and the space drag, as the overlay last said.
     #[serde(default)]
     pub space: crate::vr_space::SpaceStatus,

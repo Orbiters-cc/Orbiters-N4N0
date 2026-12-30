@@ -7,6 +7,21 @@
 @group(1) @binding(5) var WIDE: texture_2d<f32>;
 
 //VARIANT//
+/// How much of it shows at a place of the picture (0 to 1, from its top left corner): behind a page's words as good as nothing, so that they stand out
+/// as they do without fireworks, and softly more and more round them. For the picture as the screen has it.
+fn beside_words(uv: vec2f) -> f32 {
+  if (dot(S.hush, vec4f(1.0)) <= 0.0) { return 1.0; }
+  let p = uv * E.rect.zw * S.wash.z / E.rect.w;
+  var k = 1.0;
+  for (var i = 0; i < 4; i++) {
+    let q = S.quiet[i];
+    // (Sooner over and under them than beside: the strip the year burns in is no higher than the year.)
+    let away = max(max(q.xy - p, p - q.zw), vec2f(0.0)) / vec2f(44.0, 20.0);
+    k *= 1.0 - 0.95 * S.hush[i] * (1.0 - ramp(0.0, 1.0, length(away)));
+  }
+  // (Added up as light, half of what the screen has is a good deal less than half.)
+  return select(k * k, k, ENCODE);
+}
 struct Full { @builtin(position) at: vec4f, @location(0) uv: vec2f };
 @vertex fn vs_compose(@builtin(vertex_index) i: u32) -> Full {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
@@ -32,14 +47,22 @@ fn encode(c: vec3f) -> vec3f { return select(1.055 * pow(max(c, vec3f(1e-6)), ve
     let left = 1.0 - ramp(S.secs - 0.6, S.secs, T);
     c *= left; hidden *= left;
   }
+  if (THANKS) {
+    let left = 1.0 - ramp(S.secs - 0.35, S.secs - 0.02, T);
+    c *= left; hidden *= left;
+  }
   let light = shown(c * mix(1.0, 1.5, S.day) * (1.0 - 0.45 * S.calm));
   // Light alone would be lost before a bright sky: where it is bright it hides a little of what is behind it.
   let most = max(max(light.r, light.g), light.b);
   // Over a background it takes the place of what is behind it: added to it, it would lose its colour there.
   let shown_ = finish(light);
   if (CLOSING) { hidden = max(hidden, most * mix(0.3, 0.75, S.day)); }
-  else { hidden = max(hidden, max(max(shown_.r, shown_.g), shown_.b) * 0.9); }
-  return vec4f(shown_, hidden);
+  // So with a message, whose world may be as bright; a little less where it is faint, or a headset that adds the two up as light had smoke round it.
+  else {
+    let full = max(max(shown_.r, shown_.g), shown_.b);
+    hidden = max(hidden, 0.9 * select(full, mix(most, full, 0.88), THANKS));
+  }
+  return vec4f(shown_, hidden) * beside_words(vec2f(v.uv.x, 1.0 - v.uv.y));
 }
 /// By how much a burst brightens the background round it.
 @fragment fn fs_light(v: Full) -> @location(0) vec4f {
@@ -52,7 +75,7 @@ fn encode(c: vec3f) -> vec3f { return select(1.055 * pow(max(c, vec3f(1e-6)), ve
   let w = f * f * (3.0 - 2.0 * f);
   let wide = textureSampleLevel(WIDE, SMOOTH, (i + w) / size, 0.0).rgb * S.share;
   let m = max(max(wide.r, wide.g), max(wide.b, 1e-5));
-  return vec4f(wide / m * (1.0 - exp(-m * 5.0)) * 0.9, 0.0);
+  return vec4f(wide / m * (1.0 - exp(-m * 5.0)) * 0.9 * beside_words(vec2f(v.uv.x, 1.0 - v.uv.y)), 0.0);
 }
 /// Light of any strength as a screen can show it: it keeps its colour, and only what is far too bright turns white.
 fn shown(c: vec3f) -> vec3f {

@@ -1116,7 +1116,7 @@ impl Dialog {
         let mut act: Option<Act> = None;
         let source = self.source.take();
         // Opaque from its first frame (egui fades new areas in): it grows out of its card instead.
-        orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
+        orbiters_ui::front::window(&ctx, wid.with("area"), Order::Foreground, closing, f.rect).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(catcher.size());
             let backdrop = ui.interact(catcher, wid.with("backdrop"), Sense::click());
             let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);

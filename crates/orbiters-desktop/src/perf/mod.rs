@@ -706,12 +706,12 @@ impl Hint {
         let advice = match (self.key.as_str(), self.part.as_deref()) {
             ("reconstruct_gpu", _) => tr("Settings › Capture › Reconstruct while VRChat runs: choose After VRChat."),
             ("translate_memory", _) | (_, Some("translate")) => tr("Turn off Translation, or have an AI app on another computer translate."),
-            ("panels_gpu", _) | (_, Some("orbit")) => tr("Settings › Performance: turn off Around the Quick Menu, or Around the Action Menu's wheel."),
+            ("panels_gpu", _) | (_, Some("orbit")) => tr("Settings › Overlay & VR, Where N4N0 shows: turn off Around the Quick Menu, or Around VRChat's wheel."),
             (_, Some("view3d")) => tr("Close the 3D capture shown in your headset."),
             (_, Some("floating")) => tr("Turn off the watch, or close the floating panel."),
             (_, Some("walk")) => tr("Turn off Fast walk."),
             (_, Some("menu")) => tr("Close N4N0's menu when you do not use it."),
-            ("desktop_cpu", _) | (_, Some("capture")) => tr("Settings › Performance: turn off Around the Quick Menu, or Around the Action Menu's wheel."),
+            ("desktop_cpu", _) | (_, Some("capture")) => tr("Settings › Overlay & VR, Where N4N0 shows: turn off Around the Quick Menu, or Around VRChat's wheel."),
             _ => tr("Make a Performance report in Settings and send it: it says what takes the time."),
         };
         (title.to_string(), advice.to_string())

@@ -55,6 +55,8 @@ pub use mic_sheet::{loops_back, picked as mic_picked, MicTile, MicUse};
 use mic_sheet::{draw_mics, mic_items};
 mod space_buttons;
 mod space_sheet;
+mod ways_sheet;
+mod where_sheet;
 pub use space_sheet::{SpaceFacts, SpacePage, SpacePick};
 mod tracking_sheet;
 pub use tracking_sheet::{smoothing_at, Smoothed};
@@ -1362,6 +1364,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Pictures) => tr("Your pictures and 3D captures."),
         Some(Sheet::Instances) => tr("Where you were lately. Go back with an invite."),
         Some(Sheet::Results) if !facts.offers_hand_player() || facts.player_why.greyed() => tr("Copy a link for the world's player."),
+        Some(Sheet::Results) if facts.player_why != crate::hand_player::PlayerWhy::Can => tr(crate::hand_player::place::RESULTS_ON_DESKTOP),
         Some(Sheet::Results) => tr("Copy a link for the world's player, play it on your avatar, or drop it in the world."),
         Some(Sheet::VideoHistory) => tr(history_sheet::OPEN_WHY),
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),
@@ -1369,6 +1372,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Social) => tr(social_sheet::OPEN_WHY),
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
         Some(Sheet::Closing) => tr(if facts.closing.still { crate::closing_look::STILL } else { crate::closing_look::WHY }),
+        Some(Sheet::Tracking) if facts.space.page == SpacePage::Shows => tr(crate::where_shown::TITLE),
         Some(Sheet::Tracking) => tr("Trackers, headset and space"),
         Some(Sheet::Mics) => tr("Speak: the one that moves is the one hearing you."),
         Some(Sheet::Booster) => tr("Spend what helps your frames. Shows what it really gains."),
@@ -1378,6 +1382,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Problem) => tr(problem_sheet::OPEN_WHY),
         Some(Sheet::FreeSpace) => tr(free_space_sheet::OPEN_WHY),
         Some(Sheet::All) => tr("Everything Orbiters can do from here."),
+        Some(Sheet::Launcher) => tr("Start VRChat, see your friends, and set up your headset."),
         _ => tr("Orbiters, beside VRChat's menu."),
     }
 }
@@ -1391,6 +1396,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Results | Sheet::VideoHistory) => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),
         Some(Sheet::Settings) => (icons::GEAR_SIX, look::label()),
         Some(Sheet::Closing) => (icons::SPARKLE, look::label()),
+        Some(Sheet::Launcher) => (icons::HOUSE, look::label()),
         Some(Sheet::Mics) => (icons::MICROPHONE, look::label()),
         Some(Sheet::Tracking) => (icons::VIRTUAL_REALITY, tool_tint(Action::Page(Target::Tracking))),
         Some(Sheet::Booster) => (icons::GAUGE, look::label()),
@@ -2130,6 +2136,11 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     }
     let _galley_frame = GalleyFrame::enter(p);
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
+    // Home brings its own background with it.
+    if let (Sheet::Launcher, Some(picture)) = (sheet, facts.launcher) {
+        p.image(picture, page, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        return;
+    }
     // Best look (batch 1213): All tools lies on dark frosted glass of the background.
     let frosted = sheet == Sheet::All && super::ground::paint_frosted(p, page, egui::CornerRadius::ZERO, Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET), super::ground::FROST_PAGE_DARK);
     // Clear where a capture is drawn straight to the screen under the page.
@@ -2182,6 +2193,8 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
             SpacePage::Cards => space_sheet::draw_page(p, facts),
             SpacePage::Strengths => draw_tracking(p, facts),
             SpacePage::Buttons => space_buttons::draw_page(p, facts),
+            SpacePage::Ways => ways_sheet::draw_page(p, facts),
+            SpacePage::Shows => where_sheet::draw_page(p, facts),
         }
     }
     if sheet == Sheet::Booster {

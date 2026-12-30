@@ -8,7 +8,8 @@
 //! Nothing is written there of an account used through another of the member's computers (batch 1239): that store is not sealed,
 //! and that account is not signed in on this one. Its list is kept in one sealed file of its own ([`ThroughKept`]), which goes
 //! when VRChat is not used through that computer any more ([`Controller::kept_through_forget`]). The friends' graph of that account is kept
-//! in another beside it (batch 1262: it is a day's reading, and only the person's own), which goes at the same moments.
+//! in another beside it (batch 1262: it is a day's reading, and only the person's own), which goes at the same moments. So do the
+//! pictures read that way and Home's Wearing (`orbiters_core::vrchat_through`): without them every opening asked for them again.
 
 use orbiters_core::locks::*;
 use super::vrchat_data::Scope;
@@ -114,6 +115,10 @@ impl Runtime {
 
     fn friends_file(&self) -> Option<PathBuf> {
         Some(self.root.as_ref()?.with_file_name(THROUGH_FRIENDS))
+    }
+
+    fn pictures_dir(&self) -> Option<PathBuf> {
+        Some(self.root.as_ref()?.with_file_name(orbiters_core::vrchat_through::FOLDER))
     }
 
     /// The account's store, for writing: its folder made if it has none.
@@ -323,19 +328,67 @@ impl Controller {
     /// account): nothing read that way stays on this one. Tried again at the next look when the file would not go.
     pub(super) fn kept_through_forget(&self) {
         let mut rt = self.kept();
-        let (Some(file), Some(friends)) = (rt.through_file(), rt.friends_file()) else { return };
-        if rt.through.is_none() && !file.exists() && !friends.exists() {
+        let (Some(file), Some(friends), Some(pictures)) = (rt.through_file(), rt.friends_file(), rt.pictures_dir()) else { return };
+        if rt.through.is_none() && !file.exists() && !friends.exists() && !pictures.exists() {
             return;
         }
         rt.through = None;
         rt.forgets += 1;
-        for file in [file, friends] {
-            if let Err(e) = std::fs::remove_file(&file) {
+        let gone = [std::fs::remove_file(&file), std::fs::remove_file(&friends), std::fs::remove_dir_all(&pictures)];
+        for gone in gone {
+            if let Err(e) = gone {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     orbiters_core::log_warn!("VRChat: what was read through another device could not be removed ({e})", e = e); // i18n: not shown (the log)
                 }
             }
         }
+    }
+
+    /// The picture at `url` of an account used through another computer: the one kept, else as `read` gives it, kept from then on
+    /// while that computer still is used.
+    pub(super) fn kept_through_picture(&self, url: &str, read: impl FnOnce() -> anyhow::Result<Vec<u8>>) -> anyhow::Result<Vec<u8>> {
+        use orbiters_core::vrchat_through as through;
+        let (dir, turn) = {
+            let rt = self.kept();
+            (rt.pictures_dir(), rt.forgets)
+        };
+        if let Some(kept) = dir.as_deref().and_then(|d| through::picture(d, url)) {
+            return Ok(kept);
+        }
+        let bytes = read()?;
+        if image::guess_format(&bytes).is_ok() {
+            self.keep_through(turn, |dir| through::keep_picture(dir, url, &bytes));
+            // (Every so many: the folder's files are listed for it.)
+            static KEPT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            if let Some(dir) = dir.filter(|_| KEPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64 == 0) {
+                orbiters_core::trim_folder(&dir, through::FILES, through::BYTES);
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Writes into the folder of what is read through another computer, unless its use ended since `turn`: what ends it takes the
+    /// folder away under this same lock.
+    fn keep_through(&self, turn: u64, write: impl FnOnce(&std::path::Path) -> anyhow::Result<()>) {
+        let rt = self.kept();
+        if rt.forgets != turn || self.vrchat_through_held().is_none() {
+            return;
+        }
+        let Some(dir) = rt.pictures_dir() else { return };
+        if let Err(e) = write(&dir) {
+            orbiters_core::log_warn!("VRChat: a picture read through another device could not be kept ({e})", e = e); // i18n: not shown (the log)
+        }
+    }
+
+    /// Home's Wearing of the account `user`, used through another computer, as it was last given.
+    pub(super) fn kept_through_wearing(&self, user: &str) -> orbiters_core::vrchat_through::Wearing {
+        let dir = self.kept().pictures_dir();
+        let kept = dir.and_then(|d| orbiters_core::vrchat_through::wearing(&d)).filter(|w| w.user == user);
+        kept.unwrap_or_else(|| orbiters_core::vrchat_through::Wearing { user: user.into(), ..Default::default() })
+    }
+
+    pub(super) fn kept_through_wearing_save(&self, turn: u64, wearing: &orbiters_core::vrchat_through::Wearing) {
+        self.keep_through(turn, |dir| orbiters_core::vrchat_through::keep_wearing(dir, wearing));
     }
 
     /// The friends' graph kept of `account`, used through another computer.

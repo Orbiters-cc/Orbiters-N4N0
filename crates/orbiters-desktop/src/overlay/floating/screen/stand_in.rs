@@ -168,7 +168,7 @@ mod tests {
         let quad = Quad { transform: space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.1, 1.4, -1.3]), width: 1.6, height: 0.9 };
         let bar = Quad { transform: space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.1, 0.8, -1.3]), width: 0.6, height: 0.3 };
         let mut targets = Targets { bar: Some(bar), bend: 0.1, ..Default::default() };
-        targets.surfaces[PANEL] = Some(Surface { quad, carries: PANEL });
+        targets.surfaces[PANEL] = Some(Surface { quad });
         let under = Under::Keys { labels: super::super::keys::plain_labels(), waiting: Default::default() };
         let grip = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.3, 1.1, -0.2]);
         let lent = |words: &str| {

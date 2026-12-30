@@ -1,8 +1,11 @@
 //! Windows Graphics Capture (`Capture`, `Looker`) and the process-wide shared Direct3D 11 device (`Gpu`).
 
 use orbiters_core::locks::*;
-use super::{is_vrchat_window, Around};
+use super::is_vrchat_window;
 use super::super::detect::{self, Part};
+use super::super::desk_shared::hand::{Card, Target};
+use super::super::find_menu;
+use super::hand::Eye;
 use egui::Vec2;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -38,16 +41,20 @@ pub(super) struct Capture {
     size: (i32, i32),
     staging: Vec<Option<(ID3D11Texture2D, u32, u32)>>,
     buffers: Vec<Vec<u8>>,
+    hand: Eye,
 }
 
 /// Where a part was read from and how: x0, y0, width, height, the bytes of a row.
 type ReadPart = (u32, u32, u32, u32, u32);
 
-/// What a look at a frame found: VRChat's menu and whether its wheel's rim is in place, when the menus were looked for;
-/// its camera panel's place, when that was.
-struct Looked {
-    menu: Option<(Option<Around>, bool)>,
+/// What a look at a frame found: VRChat's menu, when the menus were looked for; its camera panel's place, when that was; the hand player's card.
+pub(super) struct Looked {
+    menu: Option<detect::MenuSight>,
     camera: Option<detect::CameraLook>,
+    /// The card on the avatar's screen, when it was asked for and is there.
+    pub(super) hand: Option<(Target, Card)>,
+    /// When Windows made this picture of the window, 100 ns of the counter.
+    pub(super) made: i64,
 }
 
 /// The process-wide shared Direct3D 11 device used by `Looker`, `DesktopGpuSheet`, and `desk_translate`.
@@ -88,10 +95,19 @@ impl NotMade {
     }
 }
 
+/// A window that is closing is gone by then.
+const GOES_WITHIN: Duration = Duration::from_secs(5);
+
 impl NotMade {
     /// This Windows cannot give a window's picture at all (Windows 10 before 1903, production 12-28): nothing to try again.
     fn never(&self) -> bool {
         self.step == "capture item" && self.code == windows::Win32::Foundation::E_NOINTERFACE.0 // i18n: not shown (a step's name)
+    }
+
+    /// The window went between being found and being asked for (VRChat closes: 60038): the next look finds another, or none. Windows says the
+    /// same of a window it will not capture at all: one still refused after [`GOES_WITHIN`] is not going.
+    fn gone(&self) -> bool {
+        self.step == "capture item" && self.code == windows::Win32::Foundation::E_INVALIDARG.0 // i18n: not shown (a step's name)
     }
 }
 
@@ -194,7 +210,7 @@ pub(in crate::overlay::orbit) fn source_box([x0, y0, width, height]: [u32; 4], o
 
 /// Maps a staging texture for CPU read without holding the shared D3D11 multithread lock across GPU waits:
 /// polls with `D3D11_MAP_FLAG_DO_NOT_WAIT` in 1 ms steps first so `DesktopGpuSheet` can present freely on the main thread.
-fn map_staging_read(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D) -> Option<D3D11_MAPPED_SUBRESOURCE> {
+pub(super) fn map_staging_read(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D) -> Option<D3D11_MAPPED_SUBRESOURCE> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
     for _ in 0..40 {
         // SAFETY: staging texture belongs to this device and is readable by the CPU.
@@ -223,13 +239,14 @@ impl Capture {
         let _ = session.SetIsCursorCaptureEnabled(false);
         let _ = session.SetIsBorderRequired(false);
         session.StartCapture().map_err(|e| text("start", e))?;
-        Ok(Self { device, context, pool, session, item, winrt, size: (size.Width, size.Height), staging: Vec::new(), buffers: Vec::new() })
+        Ok(Self { device, context, pool, session, item, winrt, size: (size.Width, size.Height), staging: Vec::new(), buffers: Vec::new(), hand: Eye::default() })
     }
 
     /// The newest frame's look, for VRChat's `menus`, its `camera` panel or both: `None` when no new frame came.
     /// Batches every `CopySubresourceRegion` into a single GPU flush before mapping any staging texture so 9 camera
     /// parts incur 1 GPU sync instead of 9 sequential stalls.
-    fn look(&mut self, window: HWND, client: Vec2, menus: bool, camera: bool, shown: Option<egui::Rect>, open: bool) -> Option<Looked> {
+    pub(super) fn look(&mut self, window: HWND, ask: &Ask, menus: bool, camera: bool) -> Option<Looked> {
+        let Ask { client, looks, shown, open, .. } = *ask;
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             newest = Some(frame);
@@ -252,8 +269,13 @@ impl Capture {
         unsafe { texture.GetDesc(&mut desc) };
         let frame_size = (desc.Width.min(content.Width.max(0) as u32), desc.Height.min(content.Height.max(0) as u32));
         let (dx, dy) = client_in_frame(window);
+        let made = frame.SystemRelativeTime().map_or(0, |t| t.Duration);
+        let hand = ask.hand.and_then(|target| {
+            let at = source_box([0, 0, client.x as u32, client.y as u32], (dx, dy), frame_size)?;
+            Some((target, self.hand.look((&self.device, &self.context), &texture, at, target)?))
+        });
         // Each part keeps its slot, and so its staging texture, whichever of them a look reads: the menus' two first, the camera's lines after them.
-        let menu_parts = detect::parts(client);
+        let menu_parts = find_menu::parts(client, &looks);
         let camera_parts = detect::camera_parts(client);
         let parts: Vec<Option<egui::Rect>> =
             menu_parts.iter().map(|r| menus.then_some(*r)).chain(camera_parts.iter().map(|r| camera.then_some(*r))).collect();
@@ -301,7 +323,7 @@ impl Capture {
             let (x0, y0, width, height, stride) = read[i]?;
             Some(Part { x0, y0, width, height, stride, bgra: &self.buffers[i] })
         };
-        let menu = if menus { Some((detect::look(&part(0)?, &part(1)?, client), detect::wheel_coming(&part(0)?, client))) } else { None };
+        let menu = if menus { Some(find_menu::look(&part(0)?, &part(1)?, client, &looks)) } else { None };
         let camera = if camera {
             let from = menu_parts.len();
             let lines: Option<Vec<Part<'_>>> = (from..parts.len()).map(part).collect();
@@ -309,7 +331,12 @@ impl Capture {
         } else {
             None
         };
-        Some(Looked { menu, camera })
+        Some(Looked { menu, camera, hand, made })
+    }
+
+    /// The whole of the window's last picture that was looked at for the hand player's card, made smaller and grey.
+    pub(super) fn small_picture(&mut self) -> Option<crate::hand_player::quad5::Luma> {
+        self.hand.whole((&self.device, &self.context))
     }
 
     fn staging_for(&mut self, i: usize, width: u32, height: u32) -> Option<ID3D11Texture2D> {
@@ -358,17 +385,24 @@ pub(super) struct Ask {
     pub(super) client: Vec2,
     pub(super) menus: bool,
     pub(super) menu_every: Duration,
+    /// Which places its menus are looked for in ([`detect::Watcher::looks_at`]).
+    pub(super) looks: find_menu::Where,
+    /// Counted up for a new capture of the same window: its frames stopped ([`detect::Watcher::starved`]).
+    pub(super) capture: u32,
     pub(super) camera: bool,
     /// Where the camera's panel shows, and whether VRChat says its camera is open.
     pub(super) shown: Option<egui::Rect>,
     pub(super) open: bool,
+    /// The hand player's card, looked for in every picture of the window.
+    pub(super) hand: Option<Target>,
 }
 
 /// What a look found, and when its frame was read.
 pub(super) struct Answer {
     pub(super) at: Instant,
-    pub(super) menu: Option<(Option<Around>, bool)>,
+    pub(super) menu: Option<detect::MenuSight>,
     pub(super) camera: Option<detect::CameraLook>,
+    pub(super) hand: Option<(Target, Card)>,
     /// How long the look took, reading the frame's parts back from the GPU included.
     pub(super) took: Duration,
 }
@@ -401,8 +435,10 @@ impl Looker {
                     let _ = RoInitialize(RO_INIT_MULTITHREADED);
                 }
                 let mut gpu: Option<Gpu> = None;
-                let mut capture: Option<(isize, Capture)> = None;
+                let mut capture: Option<((isize, u32), Capture)> = None;
                 let mut never = false;
+                // The window refused as one that goes, since when, and whether it was said that it stays.
+                let mut going: Option<(isize, Instant, bool)> = None;
                 let (mut last_menu, mut last_camera) = (None::<Instant>, None::<Instant>);
                 loop {
                     let ask = {
@@ -424,7 +460,7 @@ impl Looker {
                             guard = cvar.wait_locked(guard);
                         }
                     };
-                    if capture.as_ref().is_none_or(|(w, _)| *w != ask.window) {
+                    if capture.as_ref().is_none_or(|(of, _)| *of != (ask.window, ask.capture)) {
                         // The old window's capture ends before the new one starts.
                         drop(capture.take());
                         if gpu.is_none() {
@@ -438,11 +474,24 @@ impl Looker {
                                 Capture::new(window, g)
                                     .map_err(|e| {
                                         never = e.never();
-                                        if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else { log_warn!("capture: {e}", e = e) } // i18n: not shown (the log)
+                                        if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else if e.gone() { // i18n: not shown (the log)
+                                            let now = Instant::now();
+                                            match going.as_mut().filter(|g| g.0 == ask.window) {
+                                                None => {
+                                                    going = Some((ask.window, now, false));
+                                                    orbiters_core::log_info!("capture: the window goes: {e}", e = e); // i18n: not shown (the log)
+                                                }
+                                                Some((_, since, said)) if !*said && now.duration_since(*since) >= GOES_WITHIN => {
+                                                    *said = true;
+                                                    log_warn!("capture: refused for {seconds} s: {e}", seconds = now.duration_since(*since).as_secs(), e = e); // i18n: not shown (the log)
+                                                }
+                                                Some(_) => {}
+                                            }
+                                        } else { log_warn!("capture: {e}", e = e) } // i18n: not shown (the log)
                                     })
                                     .ok()
                             })
-                            .map(|c| (ask.window, c));
+                            .map(|c| ((ask.window, ask.capture), c));
                         // A device lost (a driver's update, say) is made again next time.
                         if capture.is_none() {
                             gpu = None;
@@ -468,7 +517,7 @@ impl Looker {
                     };
                     let menus = ask.menus && menus_wait.is_zero();
                     let camera = ask.camera && camera_wait.is_zero();
-                    if !menus && !camera {
+                    if !menus && !camera && ask.hand.is_none() {
                         let wait = menus_wait.min(camera_wait).min(Duration::from_millis(200));
                         let (lock, cvar) = &*shared;
                         let guard = lock.locked();
@@ -477,11 +526,16 @@ impl Looker {
                         }
                         continue;
                     }
-                    let Some((window, c)) = capture.as_mut() else { continue };
+                    let Some((_, c)) = capture.as_mut() else { continue };
                     let began = Instant::now();
-                    let looked = c.look(HWND(*window as *mut _), ask.client, menus, camera, ask.shown, ask.open);
+                    let looked = c.look(HWND(ask.window as *mut _), &ask, menus, camera);
                     crate::perf::elsewhere(crate::perf::Part::Capture, began.elapsed());
                     let Some(looked) = looked else {
+                        // The card is followed at the window's own pace: a wait on the condvar may last a whole refresh, this does not.
+                        if ask.hand.is_some() {
+                            std::thread::sleep(Duration::from_millis(1));
+                            continue;
+                        }
                         // No new frame yet: wait briefly on the condvar so a stop/ask-change wakes immediately.
                         let (lock, cvar) = &*shared;
                         let guard = lock.locked();
@@ -496,7 +550,11 @@ impl Looker {
                     if camera {
                         last_camera = Some(now);
                     }
-                    if tx.send(Answer { at: now, menu: looked.menu, camera: looked.camera, took: now.elapsed() }).is_err() {
+                    // (a picture of the window without the card says nothing, and comes many times a second)
+                    if looked.menu.is_none() && looked.camera.is_none() && looked.hand.is_none() {
+                        continue;
+                    }
+                    if tx.send(Answer { at: now, menu: looked.menu, camera: looked.camera, hand: looked.hand, took: now.elapsed() }).is_err() {
                         break;
                     }
                 }

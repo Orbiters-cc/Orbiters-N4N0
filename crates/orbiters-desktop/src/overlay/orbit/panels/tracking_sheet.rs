@@ -79,6 +79,20 @@ fn row(i: usize) -> f32 {
 
 const ROWS: [Smoothed; 5] = [Smoothed::Device(0), Smoothed::Device(1), Smoothed::Device(2), Smoothed::QuickMenu, Smoothed::Wheel];
 
+/// The rows there are now, from the first place under the switch: the devices' with their driver here, the tiles' where the person has tiles
+/// (batch 1304).
+fn rows(facts: &Facts) -> impl Iterator<Item = (usize, Smoothed)> + '_ {
+    ROWS.into_iter()
+        .enumerate()
+        .filter(move |(_, which)| match which {
+            Smoothed::Device(_) => facts.tracking.is_some(),
+            Smoothed::QuickMenu => facts.orbit.around_quick_menu(),
+            Smoothed::Wheel => facts.orbit.around_wheel_in_vr(),
+        })
+        // (The wheel's alone has the Quick Menu's place.)
+        .map(move |(i, which)| (if which == Smoothed::Wheel && !facts.orbit.around_quick_menu() { i } else { i + 1 }, which))
+}
+
 /// The milliseconds at `x` on the page: whole ones, as a laser cannot do better and a value should be exact.
 pub fn smoothing_at(x: f32) -> u16 {
     (((x - X - 12.0) / (BAR_RIGHT - X - 24.0)).clamp(0.0, 1.0) * MAX_MS as f32).round() as u16
@@ -96,10 +110,8 @@ pub(super) fn tracking_items(facts: &Facts) -> Vec<Item> {
             look: Look::Choice { icon, label, on: on == value },
         });
     }
-    for (i, which) in ROWS.into_iter().enumerate() {
-        if facts.tracking.is_some() || !matches!(which, Smoothed::Device(_)) {
-            out.push(Item { action: Action::Set(Pick::SmoothingBar(which)), rect: r(X, row(i + 1) + 4.0, 1000.0 - X, 58.0), look: Look::SmoothingBar(which) });
-        }
+    for (place, which) in rows(facts) {
+        out.push(Item { action: Action::Set(Pick::SmoothingBar(which)), rect: r(X, row(place) + 4.0, 1000.0 - X, 58.0), look: Look::SmoothingBar(which) });
     }
     // The tiles' two back to the values measured to match VRChat, while either is elsewhere (REQUEST21).
     if !reset_done(facts) {
@@ -117,6 +129,9 @@ const RESET: Rect = Rect { min: Pos2 { x: 26.0, y: 484.0 }, max: Pos2 { x: 236.0
 
 /// Whether the tiles' two smoothings are the measured ones, as shown now (a slider held counts as it is shown).
 fn reset_done(facts: &Facts) -> bool {
+    if !facts.orbit.any_in_vr() {
+        return true;
+    }
     let (quick, wheel) = orbiters_core::settings::OrbitSettings::measured_smoothing();
     Smoothed::QuickMenu.value(facts) == quick.round() as u16 && Smoothed::Wheel.value(facts) == wheel.round() as u16
 }
@@ -135,10 +150,8 @@ pub(super) fn draw_tracking(p: &Painter, facts: &Facts) {
     if facts.tracking.is_some() {
         named(0, tr("Smooth tracking"), tr("SteamVR's devices, at once"));
     }
-    for (i, which) in ROWS.into_iter().enumerate() {
-        if facts.tracking.is_some() || !matches!(which, Smoothed::Device(_)) {
-            named(i + 1, which.name(), which.about());
-        }
+    for (place, which) in rows(facts) {
+        named(place, which.name(), which.about());
     }
     let note = facts.tracking.as_ref().map_or(facts.tracking_note.as_str(), |t| t.2.as_str());
     // Right of Reset while it shows.
@@ -253,6 +266,20 @@ mod tests {
         assert_eq!(back.len(), 1, "and the way back to VR settings");
         assert!(items.iter().all(|i| matches!(i.look, Look::SmoothingBar(Smoothed::QuickMenu | Smoothed::Wheel))), "{}", items.len());
         assert_eq!(items.len(), 2);
+    }
+
+    /// Batch 1304: a row for the tiles of what N4N0 is round, and none for a menu it is not.
+    #[test]
+    fn the_tiles_rows_are_those_of_what_is_on() {
+        for (on, settings) in crate::where_shown::eight() {
+            let facts = Facts { tracking: Some((true, [0, 78, 42], String::new())), orbit: OrbitSettings { vr_smoothing_wheel_ms: 64.0, ..settings.orbit }, ..Facts::default() };
+            let items = tracking_items(&facts);
+            let at = |which| items.iter().find(|i| i.action == Action::Set(Pick::SmoothingBar(which))).map(|i| i.rect.top());
+            assert_eq!((at(Smoothed::Wheel).is_some(), at(Smoothed::QuickMenu).is_some()), (on[0], on[1]));
+            assert!((0..3).all(|kind| at(Smoothed::Device(kind)).is_some()));
+            assert_eq!(at(Smoothed::Wheel).or(at(Smoothed::QuickMenu)).is_some(), items.iter().any(|i| i.action == Action::Set(Pick::SmoothingReset)));
+            assert!(items.iter().enumerate().all(|(i, a)| items[i + 1..].iter().all(|b| !a.rect.intersects(b.rect))), "{on:?}");
+        }
     }
 
     #[test]

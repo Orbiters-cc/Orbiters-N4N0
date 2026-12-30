@@ -272,6 +272,11 @@ impl Setup {
         if same_place(&self.standing, live) {
             return self.clone();
         }
+        self.placed(live)
+    }
+
+    /// The same, however little it is from where it was.
+    pub(super) fn placed(&self, live: &Matrix34) -> Setup {
         let moved = compose(live, &inverse(&self.standing));
         let to_new_standing = compose(&inverse(live), &self.standing);
         let corner = |c: [f32; 3]| [0, 1, 2].map(|r| to_new_standing.m[r][0] * c[0] + to_new_standing.m[r][1] * c[1] + to_new_standing.m[r][2] * c[2] + to_new_standing.m[r][3]);
@@ -2115,7 +2120,7 @@ mod tests {
         assert!(!walk.moving() && room.preview.is_none());
         walk.step(&mut room, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), at(1600));
         assert!(walk.moving());
-        // N4N0's menu in the play space, or the owner away: it waits too.
+        // Something else of ours open, or the owner away: it waits too.
         let held = Moment { held: true, ..moment(&s, None) };
         walk.step(&mut room, &held, || FORWARD, || Some(yaw(0.0)), at(1610));
         assert!(!walk.moving());

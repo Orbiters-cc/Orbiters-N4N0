@@ -185,6 +185,7 @@ other sounds are computed by the app.
 | QOI image format (Dominic Szablewski) | Implemented from the specification (qoiformat.org). |
 | OSC 1.0 and OSCQuery | OSC messages through rosc; the OSCQuery service follows the OSCQuery proposal used by VRChat. |
 | KillFrenzy Avatar Text (KillFrenzy / Evan Tran, MIT) | N4N0's text panel speaks its pointer and sync-value protocol under N4N0's parameter names (contracts `Docs/n4n0.md`); the sender is written in Rust from the protocol, no KAT code is included. |
+| Face and eye tracking data | The avatar worn before VRChat runs shows the person's face. The readers (`overlay/worn/face`) are written in Rust from the documented or published layouts, and take each number for what the sender's module for VRCFaceTracking takes it; no code of these is included. VRChat's OSC eye and face tracking messages (VRChat's documentation); Unified Expressions and the parameter names of VRCFaceTracking (benaclejames, Apache-2.0); Virtual Desktop's module (Guy Godin, MIT); Meta's face weights (OpenXR `XR_FB_face_tracking2`, Khronos); Steam Link's OSC addresses (Valve; LinkFT by ykeara, MIT); ALVR's packets (alvr-org, MIT); PICO Connect's packets and the Bigscreen Beyond's shared memory (as their modules read them); Project Babble's OSC addresses. All names are trademarks of their owners. |
 
 VRChat is a trademark of VRChat Inc. Orbiters - N4N0 is not affiliated with or endorsed by VRChat Inc.
 

@@ -24,6 +24,13 @@ pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
         && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate) || desktop_badge_wanted(snap) || snap.senses.frames || crate::senses_view::listens(snap))
 }
 
+/// Whether the desktop follows VRChat's menus at all, by its keys and its window's pictures (batch 1304): with something of ours round one of them, or
+/// for what depends on one being up. Translations are not drawn over a menu; and VRChat's camera, `camera_tools` round it wanted, is looked for as its
+/// menu closes when nothing (`camera_said`, OSC) tells that it opened. Otherwise nothing is read for them.
+pub fn follows_menus(settings: &orbiters_core::settings::Settings, camera_tools: bool, camera_said: Option<bool>) -> bool {
+    settings.orbit.any() || desk_translate_reads(&settings.translate) || camera_tools && camera_said.is_none()
+}
+
 /// A video recording on the desktop is shown by the floating badge, which only the desktop's panels' process shows: while one
 /// starts or records, that process runs whatever the other settings say, and a recording nobody can show never hangs (REC-07).
 pub fn desktop_badge_wanted(snap: &Snapshot) -> bool {

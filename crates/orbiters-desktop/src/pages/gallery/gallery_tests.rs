@@ -1173,6 +1173,63 @@ fn a_clicked_tiles_window_grows_out_of_it_and_goes_back_into_it() {
     }
 }
 
+/// A window on its way back into its tile: another tile pressed beside it opens at once, and the window itself pressed opens again.
+#[test]
+fn a_window_going_back_leaves_the_other_tiles_their_presses() {
+    use egui::{Event, Modifiers, PointerButton};
+    let (mut g, mut state) = Tall::new();
+    for e in state.locals.iter_mut().chain(&mut state.fixture_extra) {
+        e.local = Some(controller::Local::Picture(format!("nonexistent-test-{}.png", e.key).into()));
+    }
+    state.shown_key = None;
+    state.listed = None;
+    g.frames(&mut state, 8);
+    g.wheel(&mut state, -320.0);
+    let press = |g: &mut Tall, state: &mut State, at: egui::Pos2| {
+        for pressed in [true, false] {
+            g.frame(state, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+    };
+    let escape = || Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let shown = |s: &State| s.dialog.as_ref().map(|d| (d.entry.key.clone(), d.closing(), d.window_rect()));
+    let in_view: Vec<(String, Rect)> = state.cards.iter().filter(|(_, r)| r.top() >= 180.0 && r.bottom() <= 680.0).map(|(k, r)| (k.clone(), *r)).collect();
+    let (key, tile) = in_view.iter().min_by(|a, b| a.1.left().total_cmp(&b.1.left())).cloned().expect("a card in view");
+    let (other, beside) = in_view.iter().max_by(|a, b| a.1.left().total_cmp(&b.1.left())).cloned().expect("another");
+    assert!(!tile.intersects(beside));
+
+    // Itself first: pressed where it still is, it is up again.
+    g.frame(&mut state, vec![Event::PointerMoved(tile.center())]);
+    press(&mut g, &mut state, tile.center());
+    g.frames(&mut state, 60);
+    g.frame(&mut state, vec![Event::PointerMoved(tile.center()), escape()]);
+    g.frames(&mut state, 1);
+    let at = shown(&state).filter(|(_, closing, _)| *closing).expect("it goes back").2.center();
+    g.frame(&mut state, vec![Event::PointerMoved(at)]);
+    press(&mut g, &mut state, at);
+    assert_eq!(shown(&state).map(|(k, closing, _)| (k, closing)), Some((key.clone(), false)), "open again");
+
+    // Then the other one, as soon as the window has left it.
+    g.frames(&mut state, 60);
+    g.frame(&mut state, vec![escape()]);
+    g.frame(&mut state, vec![Event::PointerMoved(beside.center())]);
+    for _ in 0..40 {
+        if shown(&state).is_none_or(|(_, _, r)| !r.expand(4.0).contains(beside.center())) {
+            break;
+        }
+        g.frame(&mut state, vec![]);
+    }
+    assert!(shown(&state).is_some_and(|(k, closing, _)| k == key && closing), "the first is still on its way");
+    // (One frame more: which layer takes a press is what the frame before said.)
+    g.frame(&mut state, vec![]);
+    // In the frame of the press too the first one is drawn: its tile's place is empty for it.
+    for pressed in [true, false] {
+        g.frame(&mut state, vec![Event::PointerButton { pos: beside.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        let drawn = g.ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| l.order == egui::Order::Foreground));
+        assert!(drawn, "pressed {pressed}: a window is there");
+    }
+    assert_eq!(shown(&state).map(|(k, closing, _)| (k, closing)), Some((other, false)));
+}
+
 #[test]
 fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
     let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());

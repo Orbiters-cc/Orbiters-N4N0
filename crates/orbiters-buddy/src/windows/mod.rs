@@ -638,7 +638,8 @@ impl App {
         // Its place in the window went while it was on its way, nobody takes it there, or it is there.
         let left = self.taken && self.there <= 0.0 || self.landed.is_some_and(|l| home.is_none() || l.elapsed() > TAKEN_BY);
         let step = if self.taken { -dt / FADES } else { dt / FADES };
-        let there = std::mem::replace(&mut self.there, (self.there + step).clamp(0.0, 1.0));
+        let next = (self.there + step).clamp(0.0, 1.0);
+        let there = std::mem::replace(&mut self.there, next);
         if b.gone || left {
             self.quit = true;
             return (self.says)(Says::Home);

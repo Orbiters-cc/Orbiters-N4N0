@@ -34,7 +34,7 @@ impl Surface {
         let matte = || plain(constant(0.), constant(0.));
         let on = |key| p.f(key, 0.) > 0.5;
         let slot = |key, default| p.f(key, default).round() as usize;
-        if shader.contains("poiyomi") || (shader.is_empty() && p.has("_MochieBRDF")) {
+        if shader.contains("poiyomi") || (shader.is_empty() && p.has("_MochieBRDF") && !crate::scene::material::is_lil_toon(shader, p)) {
             if !on("_MochieBRDF") {
                 return matte();
             }
@@ -49,7 +49,7 @@ impl Surface {
             ]);
         }
         let metal = p.f("_Metallic", 0.);
-        if shader.contains("liltoon") || (shader.is_empty() && p.has("_lilToonVersion")) {
+        if crate::scene::material::is_lil_toon(shader, p) {
             if !on("_UseReflection") {
                 return matte();
             }

@@ -70,6 +70,16 @@ fn glow(c: &Character, x: f32) -> f32 {
 }
 
 #[test]
+fn a_glow_left_over_from_liltoon_does_not_light_a_poiyomi_body() {
+    let floats = "_lilToonVersion: 43, _UseEmission: 1, _EmissionBlend: 1, _EnableEmission: 0, _EmissionStrength: 2, _LightingMode: 6";
+    let white = "_EmissionColor: {r: 1, g: 1, b: 1, a: 1}";
+    let c = load_with(POIYOMI, &[("_MainTex", "5")], floats, white);
+    assert!(glow(&c, 0.5) < 0.01, "{}", glow(&c, 0.5));
+    assert!(close(base(&c, 0.5), RED));
+    assert!(glow(&load_with("lilToon", &[("_MainTex", "5")], floats, white), 0.5) > 0.9);
+}
+
+#[test]
 fn a_glow_keeps_to_its_mask() {
     let glowing = "_EnableEmission: 1, _EmissionStrength: 1";
     let white = "_EmissionColor: {r: 1, g: 1, b: 1, a: 1}";

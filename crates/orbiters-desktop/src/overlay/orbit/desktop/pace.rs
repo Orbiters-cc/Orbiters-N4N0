@@ -53,6 +53,36 @@ struct Counters {
 // SAFETY: a process handle and a function's address, good on any thread.
 unsafe impl Send for Counters {}
 
+/// Why nothing is counted: the step and Windows' code. (A text of ours alone is "…" in the log: production 59984, 60001, 60054, 60078.)
+struct NotCounted {
+    step: &'static str,
+    code: i32,
+}
+
+impl NotCounted {
+    fn at(step: &'static str) -> impl Fn(windows::core::Error) -> Self {
+        move |e| Self { step, code: e.code().0 }
+    }
+
+    /// Windows does not give these counters on this computer: VRChat's process is not opened to us (its anti-cheat, another program's
+    /// protection, VRChat started as administrator), or no graphics card counts for it. The panel does without, and there is nothing to repair.
+    fn refused(&self) -> bool {
+        matches!(self.step, "program" | "counters") // i18n: not shown (the log)
+    }
+}
+
+impl std::fmt::Display for NotCounted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({:#010X})", self.step, self.code)
+    }
+}
+
+impl orbiters_core::app_log::Plain for NotCounted {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
 impl Drop for Counters {
     fn drop(&mut self) {
         // SAFETY: the handle this opened.
@@ -61,12 +91,12 @@ impl Drop for Counters {
 }
 
 impl Counters {
-    fn of(window: HWND) -> Result<Self, String> {
-        let said = |step: &'static str| move |e: windows::core::Error| format!("{step} ({:#010X})", e.code().0); // i18n: not shown (the log)
+    fn of(window: HWND) -> Result<Self, NotCounted> {
+        let said = NotCounted::at;
         // SAFETY: plain queries; gdi32's export of this name has this signature (d3dkmthk.h), and the handle is closed with `Counters`.
         unsafe {
             let gdi = GetModuleHandleA(s!("gdi32.dll")).map_err(said("gdi32"))?; // i18n: not shown (the log)
-            let ask = GetProcAddress(gdi, s!("D3DKMTQueryStatistics")).ok_or("no counters")?; // i18n: not shown (the log)
+            let ask = GetProcAddress(gdi, s!("D3DKMTQueryStatistics")).ok_or(NotCounted { step: "no counters", code: 0 })?; // i18n: not shown (the log)
             let ask: Ask = std::mem::transmute(ask);
             let mut pid = 0;
             GetWindowThreadProcessId(window, Some(&mut pid));
@@ -90,7 +120,7 @@ impl Counters {
                 }
             }
             if !counters.places.iter().any(|p| p.0 == ON_ENGINE) {
-                return Err(format!("counters ({refused:#010X})")); // i18n: not shown (the log)
+                return Err(NotCounted { step: "counters", code: refused }); // i18n: not shown (the log)
             }
             Ok(counters)
         }
@@ -159,7 +189,7 @@ struct Follow {
 }
 
 impl Follow {
-    fn new(window: HWND) -> Result<Self, String> {
+    fn new(window: HWND) -> Result<Self, NotCounted> {
         let counters = Counters::of(window)?;
         let (began, tally, over) = (Instant::now(), Arc::new(Mutex::new(Tally::default())), Arc::new(AtomicBool::new(false)));
         let (counted, done) = (tally.clone(), over.clone());
@@ -174,7 +204,7 @@ impl Follow {
                 }
                 done.store(true, Relaxed);
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| NotCounted { step: "thread", code: e.raw_os_error().unwrap_or_default() })?; // i18n: not shown (the log)
         Ok(Self { window: window.0 as isize, began, tally, over })
     }
 }
@@ -208,7 +238,11 @@ impl Pace {
                 Ok(f) => (self.follow, self.failed) = (Some(f), None),
                 Err(e) => {
                     if self.failed.replace(Instant::now()).is_none() {
-                        orbiters_core::log_warn!("VRChat's frames cannot be counted on the desktop: {e}", e = e); // i18n: not shown (the log)
+                        if e.refused() {
+                            orbiters_core::log_info!("VRChat's frames are not counted on the desktop, Windows refuses: {e}", e = e); // i18n: not shown (the log)
+                        } else {
+                            orbiters_core::log_warn!("VRChat's frames cannot be counted on the desktop: {e}", e = e); // i18n: not shown (the log)
+                        }
                     }
                     return Some(None);
                 }

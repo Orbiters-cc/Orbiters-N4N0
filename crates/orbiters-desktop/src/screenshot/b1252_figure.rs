@@ -9,7 +9,7 @@ use orbiters_character::made_up::{character, Build};
 use orbiters_core::appearance::{AppearanceSettings, Background, WindowTheme};
 use std::sync::Arc;
 
-const SCENES: [&str; 19] = [
+const SCENES: [&str; 22] = [
     "b1252-figure-glass",
     "b1252-figure-light",
     "b1252-figure-warm",
@@ -161,7 +161,7 @@ pub(super) fn painted(name: &str) -> u32 {
         // (Until it stands there, and its picture after it.)
         "b1260-resting" => 120,
         n if n.contains("-gallery") => 60,
-        n if n.starts_with("b1252-figure") || n.starts_with("b1252-real") || n.starts_with("b1284-bar") => 8,
+        n if n.starts_with("b1252-figure") || n.starts_with("b1252-real") || n.starts_with("b1284-bar") || n.starts_with("b1292-still") => 8,
         _ => 0,
     }
 }

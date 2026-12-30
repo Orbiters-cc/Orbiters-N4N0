@@ -163,6 +163,11 @@ impl State {
         self.window.is_some() || self.event.is_some()
     }
 
+    /// One of them is in front of the page: on its way back it leaves the page to its presses ([`orbiters_ui::front::window`]).
+    pub fn in_front(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| !w.closing()) || self.event.as_ref().is_some_and(|w| !w.closing())
+    }
+
     pub fn has_more(&self) -> bool {
         self.feed.next().is_some()
     }
@@ -931,6 +936,11 @@ const WINDOW_PAD: f32 = 24.0;
 const WINDOW_GUTTER: f32 = 24.0;
 
 impl PictureWindow {
+    /// It goes back into its card.
+    pub fn closing(&self) -> bool {
+        self.morph.as_ref().is_some_and(Morph::is_closing)
+    }
+
     pub fn open(_ctx: &egui::Context, list: Vec<community::Picture>, index: usize, origin: Rect, galleries: Option<&Galleries>, event: Option<Card>) -> Self {
         Self {
             index: index.min(list.len().saturating_sub(1)),
@@ -1059,7 +1069,7 @@ impl PictureWindow {
         let event =
             p.event.clone().or(self.event.clone()).map(|brief| gallery.as_ref().and_then(|g| g.event.clone()).filter(|e| e.id == brief.id).unwrap_or(brief));
         let development = cx.snap.settings.development;
-        orbiters_ui::front::area(&ctx, wid.with("area"), order, !closing).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
+        orbiters_ui::front::window(&ctx, wid.with("area"), order, closing, f.rect).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(catcher.size());
             let backdrop = ui.interact(catcher, wid.with("backdrop"), Sense::click());
             let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);

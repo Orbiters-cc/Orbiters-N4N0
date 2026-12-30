@@ -65,6 +65,12 @@ impl Morphs {
         }
         out
     }
+
+    /// Which corners a shape moves, and how far at 1.
+    pub(crate) fn of(&self, shape: &ShapeAt) -> Option<&Vec<(u32, Vec3, Vec3)>> {
+        self.shapes.get(shape)
+    }
+
     /// Offsets of place and normal for every corner that moves, as four floats each.
     pub fn fill(&self, shaped: &[Shaped], out: &mut Vec<[[f32; 4]; 2]>) {
         out.clear();

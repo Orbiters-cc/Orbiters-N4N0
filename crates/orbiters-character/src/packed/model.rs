@@ -119,10 +119,18 @@ fn place_bytes(m: &Mesh, place: &[Span; 3]) -> u8 {
     if f64::from(long) / 65535.0 * 50.0 > usual { 3 } else { 2 }
 }
 
+/// Most corners that all shapes together may move, for the shapes of a person's own face to be sent too.
+const FACE: usize = 1_500_000;
+
 /// The section, and what it comes to unpacked. The pictures' places in it stay, their bytes do not.
 pub fn pack(c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<(Vec<u8>, u32)> {
     c.check()?;
-    let needed = Faces::find(c).needed(c);
+    // A person's own face goes along where it is not most of what is sent: Home has no use for it there.
+    let faces = Faces::find(c);
+    let mut needed = faces.needed(c);
+    if needed.iter().filter_map(|(m, s)| c.meshes.get(*m)?.shapes.get(*s)).map(|s| s.offsets.len()).sum::<usize>() > FACE {
+        needed = faces.by_itself().needed(c);
+    }
     let s = &c.skeleton;
     let mut lists: Vec<Vec<Vec<(u32, Vec3, Vec3)>>> = vec![];
     let mut meshes = vec![];

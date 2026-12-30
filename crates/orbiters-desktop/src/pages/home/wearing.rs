@@ -44,6 +44,9 @@ const REFUSED_FOR: f64 = 12.0;
 /// A press whose answer never came: the card gives the mark back.
 const WAITS_FOR: f64 = 25.0;
 
+/// The pictures not on screen are asked for this long after the list came.
+const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub const EMPTY: &str = mark("The avatars you wear will show up here.");
 pub const PIN: &str = mark("Pin");
 pub const UNPIN: &str = mark("Unpin");
@@ -295,6 +298,12 @@ impl State {
                 self.order.clear();
             }
             self.whose = account;
+            // (Whose it is may be known only after the first answers.)
+            for seen in [super::seen::now(), super::seen::through()] {
+                if self.list.is_none() {
+                    self.begin(seen);
+                }
+            }
         }
         if self.list.is_none() && self.asked_for.is_none() {
             self.begin(super::seen::now());
@@ -319,6 +328,7 @@ impl State {
         let keeps = scope.keeps() && scope.vrchat_user().unwrap_or_default() == self.whose;
         let whose = self.whose.clone();
         let spawned = std::thread::Builder::new().name("home-wearing".into()).spawn(move || {
+            let mut known = None;
             // What is known here first, at once; then with what VRChat says of the rest.
             for ask in [false, true] {
                 if ask && !scope.signed_in() {
@@ -330,6 +340,7 @@ impl State {
                 if keeps {
                     super::seen::change(|s| (s.account, s.worn, s.here) = (whose.clone(), list.clone(), here.clone()));
                 }
+                known = Some(list.clone());
                 let _ = tx.send(Some(Came { scope: scope.clone(), list, here, asked: whole }));
                 ctx.request_repaint();
                 if whole {
@@ -338,6 +349,13 @@ impl State {
             }
             let _ = tx.send(None);
             ctx.request_repaint();
+            // The pictures of the cards further on are there before they are looked at, after those on screen had their turn.
+            if let Some(list) = known.filter(|_| scope.signed_in()) {
+                std::thread::sleep(AHEAD_AFTER);
+                for a in list.iter().filter(|a| !a.picture.is_empty()) {
+                    crate::worlds::keep_avatar_ahead(&ctl, &scope, &a.id, &a.picture);
+                }
+            }
         });
         self.asking = spawned.is_ok();
     }

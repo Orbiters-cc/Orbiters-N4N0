@@ -2,10 +2,12 @@
 //! the latest frame on a local socket in the user's private temporary folder.
 //! Neither UI waits for the other. No images or addresses go to disk or IPC
 //! snapshots. Drop either end to stop the workers.
-use super::still::{Fetch, Still};
+pub use super::picture::Picture;
+use super::picture::{self, hello, Slot, Source, Wire, LIMIT, POLL};
+use super::still::Fetch;
 use orbiters_core::locks::*;
 use orbiters_core::mac_process;
-use orbiters_video::stream::{FrameSource, StreamFrame};
+use orbiters_video::stream::FrameSource;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -14,35 +16,6 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
-
-#[derive(Clone)]
-pub enum Picture {
-    Poster(Arc<Still>),
-    Movie(Arc<StreamFrame>),
-}
-
-impl Picture {
-    pub fn pixels(&self) -> (u32, u32, &[u8]) {
-        match self {
-            Self::Poster(f) => (f.width, f.height, &f.rgba),
-            Self::Movie(f) => (f.width, f.height, &f.rgba),
-        }
-    }
-
-    pub fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Poster(a), Self::Poster(b)) => Arc::ptr_eq(a, b),
-            (Self::Movie(a), Self::Movie(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-}
-
-type Slot = Mutex<Option<Picture>>;
-type Source = Mutex<Option<(Option<FrameSource>, Fetch)>>;
-
-const LIMIT: Duration = Duration::from_millis(500);
-const POLL: Duration = Duration::from_millis(20);
 
 /// The service starts both siblings. An arbitrary instance run by the same
 /// account, even from this same binary, is not a panel or window of ours.
@@ -195,31 +168,22 @@ fn transfer<T>(
     Ok(())
 }
 
-fn write(mut socket: &UnixStream, owner: &Weak<Source>, until: Instant, bytes: &[u8]) -> io::Result<()> {
+fn write<T>(mut socket: &UnixStream, owner: &Weak<T>, until: Instant, bytes: &[u8]) -> io::Result<()> {
     transfer(socket, owner, until, libc::POLLOUT, bytes.len(), |at| socket.write(&bytes[at..]))
 }
 
-fn take(mut socket: &UnixStream, owner: &Weak<Slot>, until: Instant, bytes: &mut [u8]) -> io::Result<()> {
+fn take<T>(mut socket: &UnixStream, owner: &Weak<T>, until: Instant, bytes: &mut [u8]) -> io::Result<()> {
     transfer(socket, owner, until, libc::POLLIN, bytes.len(), |at| socket.read(&mut bytes[at..]))
 }
 
-/// The panel needs at most the largest muxed HD listing. Bound both axes:
-/// the warp expands a tall or wide picture to a 16:9 canvas.
-fn bytes(width: u32, height: u32) -> io::Result<usize> {
-    if !(1..=1920).contains(&width) || !(1..=1080).contains(&height) {
-        return Err(io::ErrorKind::InvalidData.into());
+impl Wire for UnixStream {
+    fn put<T>(&self, owner: &Weak<T>, until: Instant, bytes: &[u8]) -> io::Result<()> {
+        write(self, owner, until, bytes)
     }
-    Ok((width * height * 4) as usize)
-}
 
-fn hello(video: &str, session: u64) -> io::Result<[u8; 19]> {
-    if !super::resolve::is_video_id(video) || session == 0 {
-        return Err(io::ErrorKind::InvalidInput.into());
+    fn fill<T>(&self, owner: &Weak<T>, until: Instant, bytes: &mut [u8]) -> io::Result<()> {
+        take(self, owner, until, bytes)
     }
-    let mut hello = [0; 19];
-    hello[..11].copy_from_slice(video.as_bytes());
-    hello[11..].copy_from_slice(&session.to_le_bytes());
-    Ok(hello)
 }
 
 pub struct Publisher {
@@ -254,41 +218,7 @@ impl Publisher {
 
 fn send(stream: &UnixStream, id: &[u8; 19], slot: &Weak<Source>) -> io::Result<()> {
     stream.set_nonblocking(true)?;
-    write(stream, slot, Instant::now() + LIMIT, id)?;
-    let mut previous: Option<Picture> = None;
-    let mut last = Instant::now();
-    while let Some(current) = slot.upgrade() {
-        let next = current
-            .locked()
-            .as_ref()
-            .and_then(|(frame, still)| frame.as_ref().and_then(FrameSource::latest).map(Picture::Movie).or_else(|| still.ready().map(Picture::Poster)));
-        drop(current);
-        if let Some(frame) = next.filter(|f| previous.as_ref().is_none_or(|old| !f.same(old))) {
-            let (w, h, pixels) = frame.pixels();
-            if pixels.len() != bytes(w, h)? {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let (serial, pts) = match &frame {
-                Picture::Movie(f) => (f.serial, f.pts_s),
-                Picture::Poster(_) => (0, 0.),
-            };
-            let until = Instant::now() + LIMIT;
-            write(stream, slot, until, &w.to_le_bytes())?;
-            write(stream, slot, until, &h.to_le_bytes())?;
-            write(stream, slot, until, &serial.to_le_bytes())?;
-            write(stream, slot, until, &pts.to_le_bytes())?;
-            write(stream, slot, until, pixels)?;
-            previous = Some(frame);
-            last = Instant::now();
-        } else {
-            if last.elapsed() > Duration::from_millis(200) {
-                write(stream, slot, Instant::now() + LIMIT, &[0; 24])?;
-                last = Instant::now();
-            }
-            std::thread::sleep(Duration::from_millis(8));
-        }
-    }
-    Ok(())
+    picture::send(stream, id, slot)
 }
 
 pub struct Reader {
@@ -329,37 +259,7 @@ impl Reader {
 
 fn read(stream: &UnixStream, expected: &[u8; 19], slot: &Weak<Slot>) -> io::Result<()> {
     stream.set_nonblocking(true)?;
-    let mut id = [0; 19];
-    take(stream, slot, Instant::now() + LIMIT, &mut id)?;
-    if &id != expected {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut last = None;
-    while slot.strong_count() > 0 {
-        let mut header = [0; 24];
-        let until = Instant::now() + LIMIT;
-        take(stream, slot, until, &mut header)?;
-        if header == [0; 24] {
-            continue;
-        }
-        let width = u32::from_le_bytes(header[..4].try_into().unwrap());
-        let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
-        let serial = u64::from_le_bytes(header[8..16].try_into().unwrap());
-        let pts_s = f64::from_le_bytes(header[16..24].try_into().unwrap());
-        if !pts_s.is_finite() || pts_s < 0. || (serial == 0 && pts_s != 0.) || last.is_some_and(|n| serial <= n) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut rgba = vec![0; bytes(width, height)?];
-        take(stream, slot, until, &mut rgba)?;
-        let Some(slot) = slot.upgrade() else { break };
-        last = Some(serial);
-        *slot.locked() = Some(if serial == 0 {
-            Picture::Poster(Arc::new(Still { width, height, rgba }))
-        } else {
-            Picture::Movie(Arc::new(StreamFrame { width, height, rgba, serial, pts_s }))
-        });
-    }
-    Ok(())
+    picture::receive(stream, expected, slot)
 }
 
 #[cfg(test)]
@@ -557,7 +457,7 @@ mod tests {
     fn closing_a_full_socket_cancels_the_writer() {
         let (client, _server) = UnixStream::pair().unwrap();
         client.set_nonblocking(true).unwrap();
-        let slot = Arc::new(Mutex::new(None));
+        let slot: Arc<Source> = Arc::new(Mutex::new(None));
         let weak = Arc::downgrade(&slot);
         let worker = std::thread::spawn(move || write(&client, &weak, Instant::now() + LIMIT, &vec![0; 8 << 20]));
         std::thread::sleep(Duration::from_millis(40));

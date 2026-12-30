@@ -346,9 +346,9 @@ pub struct Offers {
 }
 
 /// What the program can do, by its own word (`status`); an error is no answer, not a "nothing".
-pub fn host_options(program: &Path) -> Result<Offers, String> {
+pub fn host_options(program: &Path, limit: Duration) -> Result<Offers, String> {
     let mut options = None;
-    run_for(program, &["status"], Duration::from_secs(5), |line| {
+    run_for(program, &["status"], limit, |line| {
         if let Some(Event::Status { play_options, vr_features, repair, .. }) = obelisk::event(line) {
             let names = |wanted: &str| play_options.iter().any(|option| option == wanted);
             options = Some(Offers { options: obelisk::host_options(&play_options), vr: names(orbiters_core::mac_vr::VR), vr_link: names(orbiters_core::mac_vr::VR_LINK), vr_quality: names(orbiters_core::mac_vr::VR_QUALITY), vr_features, repair });
@@ -1990,19 +1990,18 @@ impl Play {
 }
 
 /// Gets the newest release when `tools` holds an older one (a fix of the engine comes this way): quietly, and a
-/// failure changes nothing. The next start runs the newest release there is.
-pub fn update(tools: &Path, stop: &AtomicBool, progress: &dyn Fn(EngineSetup)) {
+/// failure changes nothing. The next start runs the newest release there is. The version got; an error when it is not known whether there is one, or it was not got.
+pub fn update(tools: &Path, stop: &AtomicBool, progress: &dyn Fn(EngineSetup)) -> Result<Option<String>, ()> {
     static UPDATING: Mutex<()> = Mutex::new(());
     let _updating = UPDATING.locked();
-    let Some(have) = obelisk::program(tools) else { return };
-    let agent = orbiters_core::http_agent(Some(Duration::from_secs(20)), Some(Duration::from_secs(60)));
-    let Some(latest) = text(&agent, obelisk::RELEASES, 4 << 20).ok().and_then(|list| obelisk::latest_download(&list)) else { return };
+    let Some(have) = obelisk::program(tools) else { return Ok(None) };
+    // (Home waits for this answer after its start: it comes soon or not at all.)
+    let agent = orbiters_core::http_agent(Some(Duration::from_secs(5)), Some(Duration::from_secs(15)));
+    let latest = text(&agent, obelisk::RELEASES, 4 << 20).ok().and_then(|list| obelisk::latest_download(&list)).ok_or(())?;
     if have.parent().and_then(|f| f.file_name()).is_some_and(|folder| folder == latest.folder()) || tools.join(latest.folder()).exists() {
-        return;
+        return Ok(None);
     }
-    if let Err(e) = install(tools, progress, stop) {
-        note(&["update"], "download", &format!("{e:#}"));
-    }
+    install(tools, progress, stop).map(|()| Some(latest.version)).map_err(|e| note(&["update"], "download", &format!("{e:#}")))
 }
 
 /// Downloads the newest release into `tools`, checked and whole; `progress` hears the download.

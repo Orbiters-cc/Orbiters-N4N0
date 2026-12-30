@@ -14,6 +14,7 @@ use orbiters_ui::anim::{self, ease, Spring};
 use orbiters_ui::paint::{self, Gradient};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, SegOption, Variant};
+use orbiters_ui::shared::{self, Side};
 use orbiters_ui::{format, icons, logo, morph, toast, trail};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -46,8 +47,6 @@ struct Detail {
     origin: Rect,
     serial: u64,
     closing: bool,
-    /// The morph's progress (0 the card, 1 the detail), as the last frame drew it.
-    progress: f32,
     trail: Job<Vec<[f32; 3]>>,
     confirm_trash: bool,
     /// Reconstruct again's question, over the detail ([`super::reconstruct_again`]).
@@ -74,14 +73,32 @@ enum View {
     Splats,
 }
 
-/// The card and the detail never blink at the swap: near the card, the card is fully drawn under the still opaque
-/// detail, which then fades out (closing) or in (opening) over it; landed, the card bounces ([`morph`]).
-fn card_opacity(progress: f32) -> f32 {
-    morph::source_alpha(progress)
+/// What a card with a picture and the page or window it opens both show ([`orbiters_ui::shared`]): the card is it.
+pub(super) const PICTURE: &str = "picture";
+pub(super) const LOGO: &str = "logo";
+/// What makes the words over the picture readable.
+pub(super) const SHADE: &str = "shade";
+pub(super) const NAME: &str = "name";
+
+/// The picture of such a card, or of what it opens, its `corners` as for quarter circles.
+pub(super) fn shared_picture(side: &mut impl Side, p: &egui::Painter, rect: Rect, corners: [f32; 4], tex: Option<&TextureHandle>, zoom: f32) {
+    match tex {
+        Some(t) => side.shares_picture(PICTURE, p, rect, shared::Picture::new(t.id(), t.size_vec2(), shared::Fit::Cover, corners).zoom(zoom)),
+        None => {
+            side.shares_wash(PICTURE, p, rect, shared::Wash::new(corners, |_| theme::ink_750()));
+            side.shares(LOGO, p, |p| {
+                let at = Rect::from_center_size(rect.center(), logo::size_for_width(40.0));
+                logo::paint(p, at, logo::Look::default());
+                at
+            });
+        }
+    }
 }
 
-fn detail_opacity(progress: f32) -> f32 {
-    morph::shape_alpha(progress)
+/// [`shared_picture`] under its shade, from the top (0) to the bottom (1).
+fn shared_thumb(side: &mut impl Side, p: &egui::Painter, rect: Rect, corners: [f32; 4], tex: Option<&TextureHandle>, zoom: f32, shade: &[(f32, Color32)]) {
+    shared_picture(side, p, rect, corners, tex, zoom);
+    side.shares_wash(SHADE, p, rect, shared::Wash::down(corners, shade));
 }
 
 struct Import {
@@ -277,7 +294,6 @@ impl State {
             origin,
             serial: self.serial,
             closing: false,
-            progress: 0.0,
             trail: Job::spawn(ctx, move || controller::session_trail(&d).unwrap_or_default()),
             confirm_trash: false,
             again: None,
@@ -433,9 +449,8 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
                 match filtered.get(i).and_then(|&k| sessions.get(k)) {
                     Some(s) => {
-                        let shown = state.detail.as_ref().filter(|d| d.dir == s.dir).map_or(1.0, |d| card_opacity(d.progress));
                         let tex = thumbnail(&ctx, &mut state.thumbs, s, now);
-                        if session_card(ui, cx, i, s, r, tex.as_ref(), shown) {
+                        if session_card(ui, cx, i, s, r, tex.as_ref()) {
                             clicked = Some((s.dir.clone(), r));
                         }
                     }
@@ -888,7 +903,7 @@ pub(super) fn thumb_shape(painter: &egui::Painter, rect: Rect, radius: CornerRad
 }
 
 /// One card; returns true when clicked.
-fn session_card(ui: &mut Ui, cx: &Cx, i: usize, s: &SessionSummary, rect: Rect, tex: Option<&TextureHandle>, shown: f32) -> bool {
+fn session_card(ui: &mut Ui, cx: &Cx, i: usize, s: &SessionSummary, rect: Rect, tex: Option<&TextureHandle>) -> bool {
     let ctx = ui.ctx().clone();
     let id = Id::unique(("session-card", &s.dir));
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -901,22 +916,17 @@ fn session_card(ui: &mut Ui, cx: &Cx, i: usize, s: &SessionSummary, rect: Rect, 
     let enter = anim::spring_from(&ctx, id.with(("enter", cx.visit)), [0.0], [if elapsed >= delay { 1.0 } else { 0.0 }], Spring::SOFT)[0];
     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SOFT);
     let press = anim::toggle(&ctx, id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
-    // Its detail landing back on it bounces it.
     let scale = (0.97 + 0.03 * enter) * (1.0 - 0.03 * press) * morph::bounce(&ctx, rect);
     let r = Rect::from_center_size(rect.center() + vec2(0.0, 20.0 * (1.0 - enter) - 4.0 * hover), rect.size() * scale);
     let mut p = ui.painter().clone();
-    p.multiply_opacity(enter.clamp(0.0, 1.0) * shown);
+    p.multiply_opacity(enter.clamp(0.0, 1.0));
 
-    widgets::frame(&p, r, theme::CARD_RADIUS, theme::surface());
+    // The detail is this card, grown: while it is out, its place is empty.
+    let mut taking = shared::source(&p, id, None, rect);
+    taking.ground(&p, shared::Ground { rect: r, radius: theme::CARD_RADIUS, fill: theme::surface(), round: false }, |p| widgets::frame(p, r, theme::CARD_RADIUS, theme::surface()));
     let thumb = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0));
-    let top = CornerRadius { nw: 20, ne: 20, sw: 0, se: 0 };
-    thumb_shape(&p, thumb, top, tex, 1.0 + 0.06 * ease::out_cubic(hover));
-    let shade = paint::rounded_rect_points_corners(thumb, [20.0, 20.0, 0.0, 0.0]);
-    paint::fill_gradient(
-        &p,
-        &shade,
-        &Gradient::vertical(thumb, &[(0.0, Color32::TRANSPARENT), (0.55, theme::alpha(theme::ink_950(), 0.1)), (1.0, theme::alpha(theme::ink_950(), 0.9))]),
-    );
+    let shade = [(0.0, Color32::TRANSPARENT), (0.55, theme::alpha(theme::ink_950(), 0.1)), (1.0, theme::alpha(theme::ink_950(), 0.9))];
+    shared_thumb(&mut taking, &p, thumb, [20.0, 20.0, 0.0, 0.0], tex, 1.0 + 0.06 * ease::out_cubic(hover), &shade);
     let w =
         badge(&p, ui, pos2(thumb.left() + 12.0, thumb.top() + 12.0), &format::duration(s.manifest.stats.duration_s), theme::black(0.55), theme::fg_2(), false);
     let job = cx.snap.run_of(&s.dir);
@@ -946,7 +956,7 @@ fn session_card(ui: &mut Ui, cx: &Cx, i: usize, s: &SessionSummary, rect: Rect, 
     }
 
     let x = r.left() + 16.0;
-    widgets::text_truncated(&p, pos2(x, thumb.bottom() + 22.0), Align2::LEFT_CENTER, &Txt::new(title(s), 15.0).weight(weight::SEMIBOLD), r.width() - 32.0);
+    taking.text(NAME, &p, pos2(x, thumb.bottom() + 22.0), Align2::LEFT_CENTER, &Txt::new(title(s), 15.0).weight(weight::SEMIBOLD), r.width() - 32.0);
     widgets::text(&p, pos2(x, thumb.bottom() + 42.0), Align2::LEFT_CENTER, &Txt::new(crate::pages::ago(ui.ctx(), s.modified, now_secs()), 12.0).color(theme::fg_3()));
     let st = &s.manifest.stats;
     let mut px = x;
@@ -965,6 +975,7 @@ fn session_card(ui: &mut Ui, cx: &Cx, i: usize, s: &SessionSummary, rect: Rect, 
     for (glyph, label) in pills {
         px += widgets::pill_at(&p, ui, pos2(px, py), glyph, &label) + 6.0;
     }
+    taking.done(&p);
     resp.clicked()
 }
 
@@ -1189,17 +1200,6 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         None => None,
     };
     let id = Id::unique(("session-detail", d.serial));
-    let travel = morph::travel(ctx, id.with("morph"), !d.closing, Spring::MORPH);
-    let t = travel.t;
-    d.progress = t;
-    if travel.done {
-        state.detail = None;
-        return;
-    }
-    if travel.landed {
-        morph::land(ctx, d.origin, travel.landing);
-    }
-    let k = t.clamp(0.0, 1.0);
     let target_w = (page.width() - 64.0).min(980.0);
     // What stands under the picture says how high the detail is: its two columns are laid out before it is drawn.
     let ruler = ctx.layer_painter(egui::LayerId::background());
@@ -1232,13 +1232,9 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     // A run that starts or ends while it is open takes a row away or brings one: the detail follows, never jumps.
     let [target_h, head] = anim::spring_from(ctx, id.with("shape"), [target_h, head], [target_h, head], Spring::SNAPPY);
     let target = Rect::from_center_size(page.center(), vec2(target_w, target_h));
-    let lerp = |a: f32, b: f32| a + (b - a) * t;
-    let rect = Rect::from_min_max(
-        pos2(lerp(d.origin.left(), target.left()), lerp(d.origin.top(), target.top())),
-        pos2(lerp(d.origin.right(), target.right()), lerp(d.origin.bottom(), target.bottom())),
-    );
-    let radius = lerp(20.0, 28.0);
-    let content = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
+    // It is the card, on its way to its place and size and back; its picture and its name go with it.
+    let frame = shared::window(ctx, id.with("window"), d.origin, None, target, 28.0, !d.closing);
+    let rect = frame.rect;
     let mut close = false;
     let mut trash = false;
     let mut trim = false;
@@ -1260,31 +1256,23 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         if backdrop.clicked() && !rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) && !asking {
             close = true;
         }
-        // Gone by the time the card shows under the detail.
-        let dimmed = morph::smoothstep(0.1, 0.6, k);
-        let behind = orbiters_ui::glass::page(&ui.painter().with_clip_rect(window), id.with("glass"), window, theme::alpha(theme::ink_950(), 0.7 * dimmed), dimmed);
-        ui.multiply_opacity(detail_opacity(t));
-        let p = ui.painter();
-        let _words = theme::wear(&behind.window(p, rect, radius).tokens());
-        let thumb_h = lerp(d.origin.width() * 9.0 / 16.0, head);
-        let thumb = Rect::from_min_size(rect.min, vec2(rect.width(), thumb_h));
-        let r8 = radius.round().clamp(0.0, 255.0) as u8;
-        thumb_shape(p, thumb, CornerRadius { nw: r8, ne: r8, sw: 0, se: 0 }, tex.as_ref(), 1.0);
-        let shade = paint::rounded_rect_points_corners(thumb, [radius, radius, 0.0, 0.0]);
-        paint::fill_gradient(
-            p,
-            &shade,
-            &Gradient::vertical(thumb, &[(0.0, Color32::TRANSPARENT), (0.6, theme::alpha(theme::ink_750(), 0.2)), (1.0, theme::ink_750())]),
-        );
-        if content <= 0.0 {
-            return;
-        }
-        let mut cp = p.clone();
-        cp.multiply_opacity(content);
-        let dy = 14.0 * (1.0 - content);
-        widgets::text_truncated(
+        let page_p = ui.painter().with_clip_rect(window);
+        let behind = orbiters_ui::glass::page(&page_p, id.with("glass"), window, theme::alpha(theme::ink_950(), 0.7 * frame.dim), frame.dim);
+        let pane = frame.paint(&page_p, behind, theme::surface_strong(), None);
+        let _words = theme::wear(&pane.tokens());
+        // Laid out where it lands, moved with its middle.
+        let at = target.translate(frame.shift);
+        let mut cp = ui.painter().with_clip_rect(rect);
+        cp.multiply_opacity(frame.content);
+        let mut flight = frame.flight();
+        flight.begin(ctx, cp.layer_id());
+        let thumb = Rect::from_min_size(at.min, vec2(at.width(), head));
+        let shade = [(0.0, Color32::TRANSPARENT), (0.6, theme::alpha(theme::ink_750(), 0.2)), (1.0, theme::ink_750())];
+        shared_thumb(&mut flight, &cp, thumb, [28.0, 28.0, 0.0, 0.0], tex.as_ref(), 1.0, &shade);
+        flight.text(
+            NAME,
             &cp,
-            pos2(thumb.left() + 24.0, thumb.bottom() - 40.0 + dy),
+            pos2(thumb.left() + 24.0, thumb.bottom() - 40.0),
             Align2::LEFT_CENTER,
             &Txt::new(title(&session), 26.0).weight(weight::SEMIBOLD).tracking(-0.015),
             thumb.width() - 48.0,
@@ -1292,21 +1280,22 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         let ident = session.manifest.world.as_ref().and_then(|w| w.id.clone()).unwrap_or_else(|| session.dir.display().to_string());
         widgets::text_truncated(
             &cp,
-            pos2(thumb.left() + 24.0, thumb.bottom() - 16.0 + dy),
+            pos2(thumb.left() + 24.0, thumb.bottom() - 16.0),
             Align2::LEFT_CENTER,
             &Txt::new(ident, 11.5).mono().color(theme::fg_3()),
             thumb.width() - 48.0,
         );
 
-        let mut cu = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("detail-body", d.serial)));
-        cu.multiply_opacity(content);
+        let mut cu = ui.new_child(UiBuilder::new().max_rect(at).id_salt(("detail-body", d.serial)));
+        cu.set_clip_rect(rect.intersect(ui.clip_rect()));
+        cu.multiply_opacity(frame.content);
         let close_r = Rect::from_min_size(pos2(thumb.right() - 16.0 - 36.0, thumb.top() + 16.0), vec2(36.0, 36.0));
         if IconButton::new(icons::X, mark("Close")).size(36.0, 18.0).backdrop(theme::black(0.4)).show_at(&mut cu, close_r).clicked() {
             close = true;
         }
 
         // Body: stats and the path on the left, details and actions on the right.
-        let body = Rect::from_min_max(pos2(rect.left() + 24.0, thumb.bottom() + 24.0 + dy), pos2(rect.right() - 24.0, rect.bottom() - 24.0 + dy));
+        let body = Rect::from_min_max(pos2(at.left() + 24.0, thumb.bottom() + 24.0), pos2(at.right() - 24.0, at.bottom() - 24.0));
         let main = Rect::from_min_max(body.min, pos2(body.right() - SIDE_W - 20.0, body.bottom()));
         let side = Rect::from_min_max(pos2(main.right() + 20.0, body.top()), body.max);
         let st = &session.manifest.stats;
@@ -1559,6 +1548,8 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
                 d.confirm_trash = true;
             }
         }
+        shared::Flight::end(ctx, cp.layer_id());
+        frame.finish(&page_p);
         // Asked before anything goes, over the whole detail.
         if let Some(dialog) = d.trim.as_mut() {
             match storage::trim_dialog(ui, dialog, rect, session.capture_bytes) {
@@ -1575,6 +1566,11 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         if !a.show(ctx, cx) {
             d.again = None;
         }
+    }
+    if frame.closed {
+        // (Drawn once more on its card, which draws itself from the next frame on.)
+        state.detail = None;
+        return;
     }
     if asked {
         // A dialog of its own each time (its entrance plays again).

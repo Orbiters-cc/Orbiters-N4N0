@@ -29,6 +29,11 @@ pub fn worn_now(s: &crate::state::Snapshot) -> Option<&str> {
     if let Some(id) = s.n4n0.avatar_id.as_deref().filter(|_| s.vrchat.running) {
         return Some(id);
     }
+    selected(s)
+}
+
+/// What VRChat last said the account signed in wears: before the game that runs has a word of its own.
+pub fn selected(s: &crate::state::Snapshot) -> Option<&str> {
     let w = s.public_avatars.wears.as_ref()?;
     let theirs = match (&w.user, &s.vrchat_login.user) {
         (Some(wore), Some(now)) => *wore == now.id,

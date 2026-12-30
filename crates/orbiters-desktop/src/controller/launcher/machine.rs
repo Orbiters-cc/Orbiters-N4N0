@@ -262,7 +262,7 @@ impl MacMachine {
         self.require_program(|| {
             progress(Some(EngineSetup::Downloading { percent: 0 }));
             if !cfg!(test) {
-                super::super::obelisk_cli::update(&self.tools, &AtomicBool::new(false), &|step| progress(Some(step)));
+                let _ = super::super::obelisk_cli::update(&self.tools, &AtomicBool::new(false), &|step| progress(Some(step)));
             }
             progress(None);
         })
@@ -415,17 +415,20 @@ impl MacMachine {
                 options.extend(words.as_deref().into_iter().flat_map(|file| [orbiters_core::mac_vr::VR_WORDS, file]));
             }
         }
-        // (Said, not left out: without it the engine takes the percent kept for the installation.)
-        let percent = if vr.is_some() { Some(100) } else { percent };
+        // (Said, not left out: without it the engine takes the percent kept for the installation. Half on each side for the window beside the headset, which
+        // the headset's picture does not come from.)
+        let percent = if vr.is_some() { Some(50) } else { percent };
         self.play.start_rendered(&program, &self.library, args, percent, steam, &options)
     }
 
     pub(super) fn status(&self, program: &std::path::Path, fresh: bool) -> Result<EngineStatus, String> {
+        // (A start waits for its answer on a busy Mac, and holds nobody up meanwhile: without one it knows of no headset.)
+        let asked = fresh.then(|| super::super::obelisk_cli::host_options(program, STATUS_TO_START));
         let mut said = self.host_options.locked();
         if let Some(status) = said.as_ref().filter(|status| !fresh && status.program == program && status.at.elapsed() < STATUS_FOR) {
             return Ok(status.clone());
         }
-        let super::super::obelisk_cli::Offers { options, vr, vr_link, vr_quality, vr_features, repair } = match super::super::obelisk_cli::host_options(program) {
+        let super::super::obelisk_cli::Offers { options, vr, vr_link, vr_quality, vr_features, repair } = match asked.unwrap_or_else(|| super::super::obelisk_cli::host_options(program, STATUS_LIMIT)) {
             Ok(answer) => answer,
             // No answer is no news: what the same program said before stands, and it is asked again in a while.
             Err(why) => {
@@ -444,8 +447,12 @@ impl MacMachine {
     }
 
     pub(super) fn prepare_engine(&self, program: &std::path::Path, repair: &dyn Fn(Option<Option<u8>>), stop: &AtomicBool) -> Result<EngineStatus, String> {
-        if self.repairing.load(Ordering::Acquire) {
-            return Err(tr("It is being repaired already.").into());
+        // A press during a repair starts the game once that is over.
+        while self.repairing.load(Ordering::Acquire) {
+            if stop.load(Ordering::Relaxed) {
+                return Err(tr("It is being repaired already.").into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
         // (Without an answer now, by the last one.)
         let status = self.status(program, true).or_else(|why| self.host_options.locked().clone().filter(|status| status.program == program).ok_or(why)).unwrap_or_else(|_| EngineStatus {
@@ -502,6 +509,9 @@ impl MacMachine {
 /// How long what the engine's `status` said counts, and when it is asked again after it gave no answer.
 const STATUS_FOR: Duration = Duration::from_secs(60);
 const STATUS_AGAIN: Duration = Duration::from_secs(15);
+/// How long `status` may take beside a start, and before one (a Mac that builds or unpacks something answers late).
+const STATUS_LIMIT: Duration = Duration::from_secs(5);
+const STATUS_TO_START: Duration = Duration::from_secs(30);
 
 /// A code of the engine for the log: those it is known to say, never a text of its own.
 fn code_word(code: &str) -> &'static str {

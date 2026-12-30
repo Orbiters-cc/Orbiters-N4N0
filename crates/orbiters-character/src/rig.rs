@@ -132,10 +132,14 @@ pub struct Rig {
     neck: Option<usize>,
     chest: usize,
     eyes: [Option<usize>; 2],
+    /// The jaw's bone, where it has one.
+    jaw: Option<usize>,
     arms: [ArmRig; 2],
     arm_clearance: f32,
     legs: [LegRig; 2],
     pub tails: Vec<Vec<usize>>,
+    /// What they are like, one for each.
+    pub(crate) tail_shapes: Vec<crate::tail::Shape>,
     ears: [Option<usize>; 2],
     /// Bones the humanoid map moves: no PhysBone takes them.
     pub human: Vec<bool>,
@@ -195,6 +199,7 @@ impl Rig {
     pub fn new(c: &Character) -> Result<(Self, Skeleton), Missing> {
         let mut s = upright(c);
         let bones = Bones::find(c, &s)?;
+        crate::feet::put_down(c, &mut s, &bones);
         close_legs(c, &mut s, &bones);
         let w: Vec<Vec3> = (0..s.len()).map(|i| s.world_pos(i)).collect();
         let mut n: Vec<Quat> = s.world_rot.clone();
@@ -249,8 +254,17 @@ impl Rig {
         let ang = |p: (Quat, Quat)| look.straight.0.angle_between(p.0).max(look.straight.1.angle_between(p.1)).to_degrees();
         let mut human = vec![false; s.len()];
         bones.human().for_each(|b| human[b] = true);
+        let tail_shapes = bones.tails.iter().zip(crate::measure::thick(c, &s, &bones.tails, unit)).map(|(t, (thick, seen))| {
+            let at: Vec<Vec3> = t.iter().map(|&i| w[i] / unit).collect();
+            let mut along: Vec<Vec3> = at.windows(2).map(|p| p[1] - p[0]).collect();
+            // (The last bone's own end: a little less than the piece before it.)
+            along.push(along.last().map_or(-Vec3::Z * 0.05, |v| *v * 0.8));
+            crate::tail::Shape { along, thick, hangs: crate::tail::at_rest(&at, seen), seen }
+        });
+        let tail_shapes = tail_shapes.collect();
         let rig = Self {
             unit,
+            tail_shapes,
             body: m.body,
             floor: m.floor,
             scale: s.rest_scale[0],
@@ -260,6 +274,7 @@ impl Rig {
             head: bones.head,
             neck: bones.neck,
             eyes: bones.eyes,
+            jaw: c.bone(crate::format::HumanBone::Jaw).filter(|b| *b != bones.head && s.under(*b, bones.head)),
             arms,
             arm_clearance: m.arm_clearance,
             legs,
@@ -322,6 +337,11 @@ impl Rig {
             let s = self.legs[k].stand * Vec3::new(width, 1.0, 1.0);
             Foot { hold: 1.0, pos: root.point(s), yaw: root.yaw + if k == 0 { -out } else { out }, roll: 0.0, bank: 0.0, knee_out: 0.0 }
         })
+    }
+
+    /// How thick its tail is where this bone or what hangs from it is, hip heights; none: it is not of a tail.
+    pub(crate) fn thick_at(&self, s: &Skeleton, bone: usize) -> Option<f32> {
+        self.tails.iter().zip(&self.tail_shapes).find_map(|(t, shape)| t.iter().rposition(|&b| s.under(bone, b)).map(|k| shape.thick[k]))
     }
 
     /// The bone its head hangs from: hair, ears and hats too.
@@ -464,30 +484,11 @@ impl Rig {
         let lids = self.eyes(s, f, dh);
 
         // Tail, before the PhysBones take over.
-        for tail in &self.tails {
+        for (tail, shape) in self.tails.iter().zip(&self.tail_shapes) {
             let mut dt = base * joint(p.pelvis);
-            let n = tail.len();
-            // A long straight bind tail already points straight back. A lift
-            // authored on a hanging tail would otherwise curl through the
-            // head. Spend the first part of the lift reaching horizontal.
-            let span = self.rest_world[tail[n - 1]] - self.rest_world[tail[0]];
-            let angle = (-span.y).atan2(-span.z).to_degrees();
-            let straight = (-span.z / self.unit - 0.25).clamp(0., 0.5) * (1. - angle.abs() / 40.).max(0.);
-            let lift = p.tail.lift - straight * p.tail.lift.max(0.);
+            let rests = crate::tail::Rests::of(dt);
             for (i, &b) in tail.iter().enumerate() {
-                let along = i as f32 / (n.max(2) - 1) as f32;
-                let at = along * 7.0;
-                let (i0, fr) = (at.floor() as usize, at.fract());
-                let a = p.tail.parts[i0.min(7)];
-                let c = p.tail.parts[(i0 + 1).min(7)];
-                let share = 8.0 / n as f32;
-                let (mut up, mut right) = ((a[0] + (c[0] - a[0]) * fr) * share, (a[1] + (c[1] - a[1]) * fr) * share);
-                up += p.tail.curl / n as f32;
-                right += p.tail.sway / n as f32;
-                if i == 0 {
-                    up += lift;
-                    right += p.tail.side;
-                }
+                let [up, right] = p.tail.turn_at(shape, rests, i);
                 dt *= Quat::from_rotation_y(-deg(right)) * Quat::from_rotation_x(deg(up));
                 self.turn(s, b, dt);
             }
@@ -944,6 +945,18 @@ impl Rig {
         }
         if let Some(i) = self.faces.lids[2].filter(|_| pitch < -0.5) {
             out.push((i, (-pitch / down.max(1.0)).min(1.0)));
+        }
+    }
+
+    /// The mouth opened by the jaw's bone, 0 to 1.
+    pub(crate) fn jaw_to(&self, s: &mut Skeleton, open: f32) {
+        const OPEN: f32 = 13.0;
+        let Some(b) = self.jaw else { return };
+        s.local_rot[b] = s.rest_rot[b];
+        s.update_from(b);
+        if open > 0.0 {
+            let across = s.world_rot[self.head] * self.n[self.head].inverse() * Vec3::X;
+            s.set_world_rot(b, Quat::from_axis_angle(across.normalize_or(Vec3::X), deg(OPEN * open.min(1.0))) * s.world_rot[b]);
         }
     }
 

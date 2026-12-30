@@ -4,7 +4,7 @@ use orbiters_core::frame_progress::{self, Work};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
@@ -37,10 +37,79 @@ impl Progress {
 
 pub(super) struct Watch(Arc<AtomicU64>);
 
+/// The loop's thread, and when its last turn began, in ms of [`since_start`].
+static LOOP: AtomicU32 = AtomicU32::new(0);
+static TURNED: AtomicU64 = AtomicU64::new(0);
+
+fn since_start() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
 impl Watch {
     pub(super) fn turn(&self) {
         self.0.fetch_add(1, Relaxed);
+        TURNED.store(since_start(), Relaxed);
     }
+}
+
+/// The app quits and the loop has not come to its end: where it stands, in the log and the reports (60027, 60053 said "its own thread held", and
+/// not by what). Read later with the release's symbols.
+fn say_where() {
+    let thread = LOOP.load(Relaxed);
+    if thread == 0 {
+        return;
+    }
+    let still = since_start().saturating_sub(TURNED.load(Relaxed));
+    let step = orbiters_core::app_log::Word(super::orbit::block::step_now());
+    orbiters_core::log_warn!("quitting: the overlay's loop stands still for {still} ms in \"{step}\": {at}", still = still, step = step, at = stack::Calls::of(thread)); // i18n: not shown (the log)
+}
+
+/// The desktop's panels' loop stands: where, in the log and the reports.
+fn say_where_panels() {
+    let thread = LOOP.load(Relaxed);
+    if thread != 0 {
+        let still = since_start().saturating_sub(TURNED.load(Relaxed));
+        orbiters_core::log_warn!("the desktop panels' loop stands still for {still} ms: {at}", still = still, at = stack::Calls::of(thread)); // i18n: not shown (the log)
+    }
+}
+
+/// How many looks, a second apart, see the desktop's panels' loop in one and the same turn before their process ends. A turn there is of
+/// milliseconds, some hundred while windows are made; a driver that starts anew takes a few seconds.
+const PANELS_STAND: u32 = 20;
+
+/// Watches the loop of the panels beside VRChat's window, which is this thread. One that stands still never came back (60141: VRChat had been closed
+/// for 163 s, at which its process leaves by itself, and it was still there at Quit): it says where it stands and ends, and the service starts
+/// another while the panels are wanted.
+pub(super) fn watch_panels() -> Watch {
+    let turns = Arc::new(AtomicU64::new(0));
+    let watch = Watch(turns.clone());
+    // (A test's loop shares its process with the other tests.)
+    if cfg!(test) {
+        return watch;
+    }
+    // SAFETY: returns this thread's id, no handle.
+    LOOP.store(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }, Relaxed);
+    TURNED.store(since_start(), Relaxed);
+    crate::ipc::when_held_say(say_where_panels);
+    let _ = std::thread::Builder::new().name("panels-watch".into()).spawn(move || {
+        let (mut last, mut looks) = (0, 0);
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let turn = turns.load(Relaxed);
+            if turn == u64::MAX {
+                break;
+            }
+            looks = if turn != 0 && turn == last { looks + 1 } else { 0 };
+            last = turn;
+            if looks >= PANELS_STAND {
+                say_where_panels();
+                orbiters_core::app_log::flush(Duration::from_millis(500));
+                crate::ipc::end_here(1);
+            }
+        }
+    });
+    watch
 }
 
 impl Drop for Watch {
@@ -54,6 +123,9 @@ pub(super) fn watch() -> Watch {
     let watch = Watch(turns.clone());
     // SAFETY: returns the id of this (render) thread without taking a handle.
     let render = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    LOOP.store(render, Relaxed);
+    TURNED.store(since_start(), Relaxed);
+    crate::ipc::when_held_say(say_where);
     // Never join a diagnostic worker that could itself be waiting for the graphics driver.
     let _ = std::thread::Builder::new().name("overlay-watch".into()).spawn(move || {
         let mut progress = Progress::default();
@@ -176,6 +248,61 @@ mod stack {
         let n = unsafe { GetModuleFileNameW(Some(module), &mut path) } as usize;
         let path = String::from_utf16_lossy(&path[..n]);
         format!("{}+{:x}", path.rsplit('\\').next().unwrap_or_default(), address - module.0 as usize)
+    }
+
+    /// The programs a report names: Windows' own, SteamVR's, the graphics drivers' and ours. Any other (a program that puts itself into others) is
+    /// one the person chose to run: "other", with no more of it.
+    const NAMED: [&str; 28] = [
+        "ntdll.dll", "kernelbase.dll", "kernel32.dll", "win32u.dll", "user32.dll", "gdi32full.dll", "combase.dll", "rpcrt4.dll", "ws2_32.dll", "mswsock.dll", "ucrtbase.dll",
+        "vcruntime140.dll", "d3d11.dll", "d3d12.dll", "d3d12core.dll", "dxgi.dll", "dxcore.dll", "d3dcompiler_47.dll", "directxdatabasehelper.dll", "nvwgf2umx.dll", "nvldumdx.dll", "nvapi64.dll",
+        "amdxx64.dll", "amdxc64.dll", "igd10iumd64.dll", "igd12umd64.dll", "vrclient_x64.dll", "openvr_api.dll",
+    ];
+    /// Calls said in a report: past these it is the loop's own way in.
+    const SAID: usize = 24;
+
+    /// A thread's calls as a report may have them.
+    pub(super) struct Calls(String);
+
+    impl Calls {
+        pub(super) fn of(thread: u32) -> Self {
+            let ours = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
+            let (at, n) = calls(thread);
+            Self(at[..n.min(SAID)].iter().map(|a| reported(&named(*a), ours.as_deref())).collect::<Vec<_>>().join(" "))
+        }
+    }
+
+    fn reported(call: &str, ours: Option<&str>) -> String {
+        let (module, offset) = call.rsplit_once('+').unwrap_or((call, ""));
+        let module = module.to_ascii_lowercase();
+        if ours == Some(module.as_str()) {
+            return format!("app+{offset}"); // i18n: not shown (the log)
+        }
+        match NAMED.iter().find(|n| **n == module) {
+            Some(name) => format!("{}+{offset}", name.trim_end_matches(".dll")),
+            None => "other".into(), // i18n: not shown (the log)
+        }
+    }
+
+    impl std::fmt::Display for Calls {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl orbiters_core::app_log::Plain for Calls {
+        fn plain(&self) -> String {
+            self.0.clone()
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_report_names_no_program_of_the_persons() {
+        let ours = Some("orbiters - n4n0.exe");
+        assert_eq!(reported("NTDLL.DLL+9d4a4", ours), "ntdll+9d4a4");
+        assert_eq!(reported("Orbiters - N4N0.exe+1a2b", ours), "app+1a2b");
+        assert_eq!(reported("SomebodysOverlay64.dll+77", ours), "other");
+        assert_eq!(reported("?", ours), "other");
     }
 
     pub(super) fn of(thread: u32) -> String {

@@ -20,7 +20,7 @@ use orbiters_i18n::tr;
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
-use orbiters_ui::{icons, paint};
+use orbiters_ui::{feedback, icons, paint};
 use std::collections::HashMap;
 
 const WIDTH: f32 = 440.0;
@@ -127,12 +127,13 @@ pub struct Window {
 }
 
 impl Window {
-    /// The pill at `anchor` was pressed: the window grows out of it, or goes back.
-    pub fn pressed(&mut self, anchor: Rect) {
+    /// The pill at `anchor` was pressed: the window grows out of it, or goes back. Whether it opened.
+    pub fn pressed(&mut self, anchor: Rect) -> bool {
         match self.grown.as_mut().filter(|g| g.is_open()) {
             Some(grown) => grown.close(),
             None => self.grown = Some(Grown::new(Id::unique("explorer-window"), anchor, WIDTH, TALL)),
         }
+        self.is_open()
     }
 
     /// Where the pill is now (it moves with the title bar's room).
@@ -184,8 +185,9 @@ fn content(ui: &mut Ui, snap: &Snapshot, chip: Option<&Chip>, uploads: &mut Uplo
     let mut act = None;
     let (title, line) = match chip {
         Some(Chip::Standing { title, points, next, .. }) => (title.clone(), [Some(points.as_str()), next.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
-        _ => (None, tr("Shown once Orbiters has said them").to_string()),
+        _ => (None, String::new()),
     };
+    let top = ui.cursor().min;
     widgets::section_header(ui, icons::COMPASS, title.as_deref().unwrap_or(tr(ex::EXPLORER_POINTS)), Some(&line));
     if let Some(e) = snap.explorer.points.as_ref() {
         if let Some(rank) = e.rank.filter(|r| r.place > 0 && r.of >= r.place) {
@@ -197,6 +199,11 @@ fn content(ui: &mut Ui, snap: &Snapshot, chip: Option<&Chip>, uploads: &mut Uplo
             ui.add_space(14.0);
             ladder(ui, &rungs);
         }
+    } else {
+        // Before Orbiters' very first answer: where the points and the titles come, quietly.
+        feedback::shimmer(ui.painter(), Rect::from_min_size(top + vec2(48.0, 25.0), vec2(132.0, 10.0)), 5.0);
+        ui.add_space(14.0);
+        ladder_to_come(ui);
     }
     ui.add_space(16.0);
     widgets::separator(ui);
@@ -271,6 +278,21 @@ fn ladder(ui: &mut Ui, rungs: &[Rung]) {
         };
         let left = x + 20.0;
         widgets::text_truncated(&p, pos2(left, c.y), Align2::LEFT_CENTER, &Txt::new(rung.name.as_str(), 13.5).weight(w).color(color), taken.left() - left - 12.0);
+    }
+}
+
+/// The titles Orbiters has today, as many lines, before it said them: the window keeps its height when they come.
+const RUNGS_TO_COME: usize = 5;
+
+/// The way through the titles while nothing of it is known yet.
+fn ladder_to_come(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), RUNGS_TO_COME as f32 * RUNG_H), Sense::hover());
+    let p = ui.painter();
+    for i in 0..RUNGS_TO_COME {
+        let c = pos2(rect.left() + 18.0, rect.top() + (i as f32 + 0.5) * RUNG_H);
+        p.circle_stroke(c, 7.0, egui::Stroke::new(2.0, theme::white(0.1)));
+        let width = [84.0, 96.0, 104.0, 92.0, 136.0][i];
+        feedback::shimmer(p, Rect::from_min_size(pos2(c.x + 20.0, c.y - 5.0), vec2(width, 10.0)), 5.0);
     }
 }
 
@@ -412,6 +434,23 @@ mod tests {
             texts = super::super::super::rest::texts(&out);
         }
         texts
+    }
+
+    /// Before Orbiters' very first answer nothing is written where the points come, and the window has its height already.
+    #[test]
+    fn before_the_first_answer_it_waits_without_a_sentence() {
+        orbiters_i18n::in_language(orbiters_i18n::Language::En, || {
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            let mut snap = Snapshot::new(orbiters_core::settings::Settings::default());
+            snap.account.state = crate::state::AccountState::SignedIn { username: "Sample".into() };
+            let mut window = Window::default();
+            window.stand_in(Some(Vec::new()), HashMap::new());
+            assert!(window.pressed(Rect::from_min_size(pos2(500.0, 6.0), vec2(120.0, 28.0))), "it opened: the points are asked for");
+            let texts = drawn(&mut window, &ctx, &snap);
+            assert!(texts.contains("Explorer points") && !texts.contains("Shown once"), "{texts}");
+            assert!(!window.pressed(Rect::from_min_size(pos2(500.0, 6.0), vec2(120.0, 28.0))), "it goes back");
+        });
     }
 
     /// The window says every title; the place among the others only when Orbiters said one (it does not yet); with no capture on

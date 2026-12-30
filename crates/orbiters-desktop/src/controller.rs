@@ -93,6 +93,7 @@ pub struct Controller {
     subscribers: Mutex<Vec<Arc<Mailbox>>>,
     /// The waits of the service's loops.
     rests: rest::Rests,
+    steamvr_comes: steamvr_comes::Comes,
     /// Shared cooperative scheduler for background loops (`ctl-local`, `ctl-io-0`, `ctl-io-1`).
     scheduler: scheduler::Scheduler,
     /// Held while a snapshot is taken and handed out: they go out in the order they were taken.
@@ -436,6 +437,7 @@ mod automations_book;
 mod midi;
 pub mod osc_routes;
 mod senses;
+mod steamvr_comes;
 pub mod flows;
 pub mod chatgpt;
 mod flows_moves;
@@ -503,6 +505,7 @@ mod picture_scan;
 pub mod video_rec;
 pub mod vr_audio;
 pub mod explorer;
+pub mod explorer_points;
 mod shared_view;
 pub mod shared_inbox;
 mod flows_mine;
@@ -529,7 +532,7 @@ pub mod notice_switch;
 pub mod public_avatars;
 mod wearing;
 pub mod avatar_cache;
-pub use account::open_url;
+pub use account::{open_motion_settings, open_url};
 /// What a person reads for a failure of a Mac's engine (a picture's).
 pub(crate) fn engine_words(code: &str) -> String {
     obelisk_cli::words(code, "")
@@ -574,6 +577,7 @@ impl Controller {
             repaint: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
             rests: Default::default(),
+            steamvr_comes: Default::default(),
             scheduler: Default::default(),
             publishing: Mutex::new(()),
             calibration: Mutex::new(calibration),

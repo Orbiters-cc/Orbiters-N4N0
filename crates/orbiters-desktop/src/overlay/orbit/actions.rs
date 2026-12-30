@@ -167,6 +167,9 @@ impl Panels {
                 worlds.hover_alone(worlds_hover);
             }
         }
+        if let (Some(Sheet::Launcher), Some(page)) = (sheet, self.launcher.as_mut()) {
+            page.point(self.sheet_pointer.filter(|_| !stale));
+        }
         // A second ring blooms from its cell.
         let was = self.bloom.open();
         let group = self.bloom.step(on_zone, Instant::now());
@@ -296,6 +299,13 @@ impl Panels {
                         return out;
                     }
                 }
+            }
+            // Home: its own buttons, pressed as the laser is on them now.
+            Some(Sheet::Launcher) if self.sheet_pointer.is_some() => {
+                if let Some(page) = self.launcher.as_mut() {
+                    page.press();
+                }
+                return out;
             }
             // YouTube's History on its search (REQUEST19 2): not one of the menu's elements, the overlay's own.
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::history_sheet::ON_MENU) => {
@@ -660,6 +670,10 @@ impl Panels {
             }
             panels::Pick::Space(pick) => match pick {
                 panels::SpacePick::Ask(ask) => {
+                    // Chosen where one chooses: how it goes is on the settings' first page.
+                    if self.space_page == panels::SpacePage::Ways {
+                        self.space_page = panels::SpacePage::Cards;
+                    }
                     self.backend.vr_space(ask);
                     return;
                 }
@@ -670,6 +684,13 @@ impl Panels {
                 panels::SpacePick::Preset(preset) => preset.patch(),
                 panels::SpacePick::Press(which, press) => crate::vr_space::buttons::choose(&snap.settings.vr_space, which, press),
                 panels::SpacePick::Drag(on) => serde_json::json!({ "vr_space": { "drag": on } }),
+                panels::SpacePick::Walk(on) => serde_json::json!({ "vr_space": { "walk": on } }),
+                panels::SpacePick::Show(place, on) => place.patch(&snap.settings, on),
+                panels::SpacePick::WheelHand(hand, on) => snap.settings.orbit.wheel_hand_patch(hand, on),
+                panels::SpacePick::Wrist(hand) => {
+                    use orbiters_core::settings::Hand;
+                    serde_json::json!({ "floating": { "watch_hand": if hand == 0 { Hand::Left } else { Hand::Right } } })
+                }
                 panels::SpacePick::Follow(on) => serde_json::json!({ "vr_space": { "follow": on } }),
             },
             panels::Pick::Smoothing(on) => serde_json::json!({ "tracking": { "enabled": on } }),
@@ -764,6 +785,7 @@ impl Panels {
             Sheet::FreeSpace => Action::FreeSpace,
             Sheet::Problem => Action::Problem,
             Sheet::Closing => Action::Closing,
+            Sheet::Launcher => Action::Launcher,
         })
     }
 
@@ -834,6 +856,13 @@ impl Panels {
             return;
         }
         match action {
+            // What there is to calibrate, to choose from.
+            Action::Before(super::before::Pick::Trackers) => {
+                self.open_page(Target::Tracking, snap);
+                // (While one of them is under way the first page guides it.)
+                self.space_page = if snap.steamvr.space.can_shake() { panels::SpacePage::Ways } else { panels::SpacePage::Cards };
+                out.clicked = true;
+            }
             Action::Before(pick) => {
                 self.before_picked.push(pick);
                 out.clicked = true;
@@ -889,6 +918,7 @@ impl Panels {
                 }
             }
             Action::All => self.open_sheet(Sheet::All, mark("All tools"), snap),
+            Action::Launcher => self.open_sheet(Sheet::Launcher, super::launcher::TITLE, snap),
             Action::QuitCancel => {
                 self.armed = None;
             }
@@ -1448,19 +1478,7 @@ impl Panels {
                 if !self.worlds_here {
                     return;
                 }
-                self.open_sheet(Sheet::Worlds, mark("Worlds in 3D"), snap);
-                let first = !self.worlds_opened;
-                self.worlds_opened = true;
-                let layout = self.stage.host.menu.layout;
-                if let Some(worlds) = self.stage.worlds.as_mut() {
-                    worlds.set_moves(!snap.settings.reduce_motion);
-                    if first {
-                        worlds.open_panel(layout);
-                    } else {
-                        worlds.come_back(layout);
-                    }
-                    worlds.open_world(&id, &name);
-                }
+                self.open_world_sheet(&id, &name, false, snap);
             }
             // A world's star (batch 1129 D): put in the first VRChat favorite list with room, or taken out; what it did is said on the sheet.
             // Its list of the person's favorite lists to choose from, or, in one already, the way out (batch 1206): the star itself changes nothing.
@@ -1608,19 +1626,7 @@ impl Panels {
                 match cited {
                     // Its page on the 3D worlds sheet, where Go there lists its instances (as a previous instance's world opens).
                     Cited::World { id, name, .. } => {
-                        self.open_sheet(Sheet::Worlds, mark("Worlds in 3D"), snap);
-                        let first = !self.worlds_opened;
-                        self.worlds_opened = true;
-                        let layout = self.stage.host.menu.layout;
-                        if let Some(worlds) = self.stage.worlds.as_mut() {
-                            worlds.set_moves(!snap.settings.reduce_motion);
-                            if first {
-                                worlds.open_panel(layout);
-                            } else {
-                                worlds.come_back(layout);
-                            }
-                            worlds.open_world(&id, &name);
-                        }
+                        self.open_world_sheet(&id, &name, false, snap);
                     }
                     // An invite to it, as a previous instance's chip sends one.
                     Cited::Instance { location, world } => {
@@ -2416,6 +2422,9 @@ impl Panels {
 
     pub fn release(&mut self) {
         self.backspace_held = None;
+        if let Some(page) = self.launcher.as_mut() {
+            page.release();
+        }
         if let Some(web) = self.web.as_mut() {
             web.release();
         }

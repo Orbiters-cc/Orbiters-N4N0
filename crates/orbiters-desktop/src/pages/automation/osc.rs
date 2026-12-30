@@ -359,11 +359,12 @@ fn entry(ui: &mut Ui, i: usize, shown: &Shown, live: Option<&Live>, all_muted: b
     let (says, ink, passes) = how(shown, live, all_muted);
     let wrong = ink == theme::DANGER;
     let wide = width >= 560.0;
-    // What helps now: another port where this one is taken, else Mute.
+    // What helps now: another port where this one is taken, to keep it on where it turned itself off, else Mute.
     let free = match &shown.state { Goes::Taken { free: Some(free), .. } => Some(*free), _ => None };
     let label = free.map(|p| orbiters_i18n::tr!("Use port {port}", port = p));
     let button = match &label {
         Some(label) => Some(Button::new(label).variant(Variant::Secondary).id_salt(("route-port", r.id))),
+        None if r.circled => Some(Button::new(tr_ctx("osc route", "Keep it on")).variant(Variant::Secondary).id_salt(("route-keep-on", r.id))),
         None if wide && r.on && shown.state.runs() => Some(Button::new(if r.muted { tr_ctx("osc route", "Unmute") } else { tr_ctx("osc route", "Mute") }).icon(if r.muted { icons::SPEAKER_HIGH } else { icons::SPEAKER_X }).variant(Variant::Secondary).enabled(!all_muted).id_salt(("route-mute", r.id))),
         None => None,
     };
@@ -425,6 +426,7 @@ fn entry(ui: &mut Ui, i: usize, shown: &Shown, live: Option<&Live>, all_muted: b
             if widgets::activated_fresh(&b.show_at(ui, Rect::from_min_size(at, vec2(button_w, 36.0)))) {
                 todo.push(match (free, &r.from) {
                     (Some(port), From::Port { others, only, .. }) => Do::Ask(Command::Save { route: Box::new(Route { from: From::Port { port, others: *others, only: *only }, ..r.clone() }), token: 0 }),
+                    _ if r.circled => Do::Ask(Command::KeepOn(r.id)),
                     _ => Do::Ask(Command::Mute { id: r.id, muted: !r.muted }),
                 });
             }
@@ -506,8 +508,11 @@ fn body(ui: &mut Ui, shown: &Shown, live: Option<&Live>, todo: &mut Vec<Do>) {
             let resp = ui.interact(rect, ui.scope_id().with(("route-block", c, k)), Sense::click());
             widgets::note_control(ui.ctx(), &says.0, rect, true);
             let hover = anim::toggle(ui.ctx(), resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
-            widgets::frame(ui.painter(), rect, 18.0, theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.8));
+            let mut taking = orbiters_ui::shared::source(ui.painter(), resp.id, None, rect);
+            let fill = theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.8);
+            taking.ground(ui.painter(), orbiters_ui::shared::Ground { rect, radius: 18.0, fill, round: false }, |p| widgets::frame(p, rect, 18.0, fill));
             draw::block(ui.painter(), rect, glyph, &says.0, &says.1, if !r.on { Tint::Off } else if c == 0 { Tint::Accent } else { Tint::Plain });
+            taking.done(ui.painter());
             if widgets::activated(&resp) {
                 todo.push(Do::Edit(Box::new(r.clone()), rect, Some(block)));
             }

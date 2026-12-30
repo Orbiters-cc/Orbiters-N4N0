@@ -14,8 +14,10 @@
 
 use super::rest::{sooner, until, Part};
 use super::social_seal::{self as seal, Keys, Plain};
+use super::vrchat_link::{Unlinked, UNLINKED_EVERY};
 use super::Shared;
 use crate::parts::social::{Pending, PlayIntent, PlayIntents, ORBITERS_TEXT_MAX};
+use crate::parts::vrchat_link::Standing;
 use orbiters_core::account::Api;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -102,6 +104,9 @@ pub(super) struct Runtime {
     current: Option<String>,
     /// When each message of the queue was written or tried again (its op).
     queued: BTreeMap<String, Instant>,
+    /// Whether the account may be named to Orbiters at all (a proven link), and that the last turn stopped for it.
+    unlinked: Unlinked,
+    link_waits: bool,
     /// The account was refused (not a proven link): why, in the person's language.
     problem: Option<String>,
     /// The friends who can get messages now, with their apps.
@@ -130,6 +135,8 @@ pub(super) struct Runtime {
     play_sync_at: Option<Instant>,
     play_sync_now: bool,
     play_received: Vec<PlayIntent>,
+    /// What the stream brought since the last summary was asked for: that answer may be from before them.
+    play_news: Vec<PlayIntent>,
     play_sent: Vec<PlayIntent>,
     play_eligible: BTreeSet<String>,
     play_busy: Option<String>,
@@ -373,6 +380,27 @@ pub fn play_forget(api: &Api, token: &str, device: &str) -> Result<(), Refusal> 
     delete(api, token, &format!("n4n0/play-intents/device?device={device}")).map(|_| ())
 }
 
+/// How soon a summary that did not come is asked for again.
+const PLAY_RETRY: Duration = Duration::from_secs(15);
+
+/// The name and the picture's address of `id`, as this computer knows them now.
+fn known_as(snap: &crate::state::Snapshot, id: &str) -> Option<(String, String)> {
+    let friend = snap.launcher.friend(id).filter(|f| !f.name.is_empty()).map(|f| (f.name.clone(), f.look.icon.clone()));
+    friend.or_else(|| snap.social.names.get(id).filter(|n| !n.is_empty()).map(|n| (n.clone(), String::new())))
+}
+
+/// `received` with what the stream said since: each of `news` once, the newest first.
+fn with_news(mut received: Vec<PlayIntent>, news: &[PlayIntent]) -> Vec<PlayIntent> {
+    for n in news {
+        if received.iter().any(|p| p.vrchat_id == n.vrchat_id && p.set_at >= n.set_at) {
+            continue;
+        }
+        received.retain(|p| p.vrchat_id != n.vrchat_id);
+        received.insert(0, n.clone());
+    }
+    received
+}
+
 /// Summary returned by `GET /n4n0/play-intents?vrchat_id=...`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlaySummary {
@@ -388,7 +416,7 @@ fn parse_play_list(v: &Value, id_field: &str) -> Vec<PlayIntent> {
                 .filter_map(|item| {
                     let id = item[id_field].as_str().filter(|id| orbiters_core::vrchat_accounts::is_user_id(id))?;
                     let set_at = item["set_at"].as_str().and_then(unix_of)?;
-                    Some(PlayIntent { vrchat_id: id.to_string(), set_at })
+                    Some(PlayIntent::of(id.to_string(), set_at))
                 })
                 .collect()
         })
@@ -429,7 +457,7 @@ pub fn play_summary(api: &Api, token: &str, account: &str) -> Result<PlaySummary
 pub fn play_set(api: &Api, token: &str, from: &str, to: &str) -> Result<PlayIntent, Refusal> {
     let v = with_body(api, token, false, "n4n0/play-intents", &json!({ "from_vrchat_id": from, "to_vrchat_id": to }))?;
     let set_at = v["set_at"].as_str().and_then(unix_of).unwrap_or_else(now);
-    Ok(PlayIntent { vrchat_id: to.to_string(), set_at })
+    Ok(PlayIntent::of(to.to_string(), set_at))
 }
 
 /// Explicitly stops/clears our own "Want to play with you" toward `to`.
@@ -483,13 +511,34 @@ pub fn accept(keys: &Keys, e: &Envelope, account: &str, friends: &BTreeSet<Strin
 
 // ---- The thread ---------------------------------------------------------------------------------------------------------
 
+/// Orbiters is told that this app is gone for the member of `stamp` (with their credential), on a thread of its own.
+fn registration_gone((base, token): Stamp, device: String) {
+    std::thread::Builder::new()
+        .name("social-messages-leave".into())
+        .spawn(move || {
+            let api = Api::at(&base);
+            // Messages off on the server answer 404 there: the "Want to play with you" route removes it then.
+            let gone = forget(&api, &token, &device).or_else(|r| if r.status == 404 { play_forget(&api, &token, &device) } else { Err(r) });
+            match gone {
+                Err(r) if super::streak::passing_status(r.status) => orbiters_core::log_info!("messages: Orbiters could not be told this app left ({status})", status = r.status), // i18n: not shown (the log)
+                Err(r) => orbiters_core::log_warn!("messages: Orbiters could not be told this app left ({status})", status = r.status), // i18n: not shown (the log)
+                Ok(_) => {}
+            }
+        })
+        .or_log("a thread could not be started");
+}
+
 impl super::Controller {
     /// Starts the messages loop cooperatively on the I/O lane (it does nothing while nobody is signed in or Orbiters does not carry them).
     pub(super) fn start_social_messages(self: &Shared) {
         self.schedule(
             super::scheduler::Lane::Io,
             LOOP,
-            |s| (Part::of(&s.account), super::social::account_of(s).map(str::to_string), s.launcher.everyone().count(), s.launcher.loading, s.launcher.kept.is_none()),
+            |s| {
+                let account = super::social::account_of(s);
+                let link = account.map(|id| s.vrchat_link.standing(id));
+                (Part::of(&s.account), account.map(str::to_string), link, s.launcher.everyone().count(), s.launcher.loading, s.launcher.kept.is_none())
+            },
             |ctl| {
                 if ctl.quitting.load(Ordering::Relaxed) {
                     return super::scheduler::Step::Done;
@@ -619,21 +668,44 @@ impl super::Controller {
             (stamp, keys, reported)
         };
         self.messages_publish();
-        let (Some((base, token)), Some(keys), true) = (stamp, keys, reported) else { return };
-        let device = keys.device.clone();
-        std::thread::Builder::new()
-            .name("social-messages-leave".into())
-            .spawn(move || {
-                let api = Api::at(&base);
-                // Messages off on the server answer 404 there: the "Want to play with you" route removes it then.
-                let gone = forget(&api, &token, &device).or_else(|r| if r.status == 404 { play_forget(&api, &token, &device) } else { Err(r) });
-                match gone {
-                    Err(r) if super::streak::passing_status(r.status) => orbiters_core::log_info!("messages: Orbiters could not be told this app left ({status})", status = r.status), // i18n: not shown (the log)
-                    Err(r) => orbiters_core::log_warn!("messages: Orbiters could not be told this app left ({status})", status = r.status), // i18n: not shown (the log)
-                    Ok(_) => {}
+        if let (Some(stamp), Some(keys), true) = (stamp, keys, reported) {
+            registration_gone(stamp, keys.device.clone());
+        }
+    }
+
+    /// The account on show is no proven link as far as is known ([`Unlinked::wait`]): nothing of it goes to Orbiters for `wait`, or
+    /// until its link changes, and what this app was registered as before (an account whose link went, or another one) is removed.
+    fn messages_wait_for_link(&self, stamp: &Stamp, device: &str, standing: Standing, wait: Duration) {
+        let at = Instant::now() + wait;
+        let (registered, why) = {
+            let mut rt = self.social_messages.locked();
+            rt.link_waits = true;
+            (rt.report_due, rt.play_report_due) = (Some(at), Some(at));
+            if standing == Standing::Reading {
+                // Read within a moment, which wakes this thread: what is on its way keeps waiting.
+                (false, None)
+            } else {
+                let registered = rt.reported.is_some() || rt.play_reported.is_some();
+                (rt.reported, rt.play_reported) = (None, None);
+                (rt.friends_sent, rt.play_friends_sent) = (None, None);
+                rt.contacts.clear();
+                rt.play_eligible.clear();
+                (rt.streaming, rt.play_streaming) = (None, None);
+                // (Synced at once when it is taken.)
+                (rt.play_open, rt.play_sync_now) = (Some(false), true);
+                if standing == Standing::Unproven || rt.problem.is_none() {
+                    rt.problem = Some(tr("Messages require a verified VRChat link.").to_string());
                 }
-            })
-            .or_log("a thread could not be started");
+                (registered, rt.problem.clone().filter(|_| rt.open == Some(true)))
+            }
+        };
+        if registered {
+            registration_gone(stamp.clone(), device.to_string());
+        }
+        if let Some(why) = why {
+            self.messages_settle(&why);
+        }
+        self.messages_publish();
     }
 
     /// The app's key, read or made once (sealed by the system's store where there is one).
@@ -716,6 +788,9 @@ impl super::Controller {
     /// Tests: this controller's messages go to `api` with `token`, its key in `keys`.
     #[cfg(test)]
     pub(super) fn messages_for_tests(&self, api: Api, token: &str, keys: std::path::PathBuf) {
+        // The list of linked accounts is another worker's, which does not run here: not offered, so Orbiters' answer to a report says
+        // whether the account is linked. (A test of the list sets it after this.)
+        self.update(|s| s.vrchat_link.unread = Some(crate::parts::vrchat_link::Unread::NotOffered));
         let mut rt = self.social_messages.locked();
         rt.test_api = Some((api, token.to_string()));
         rt.test_keys = Some(keys);
@@ -754,7 +829,8 @@ impl super::Controller {
                 Err(r) => {
                     // A refused credential is the account's one path (batch 1209), not this feature's warning.
                     if r.status != 401 {
-                        if MESSAGES_GATE.warns_answer(r.status, r.offline) {
+                        // (0: not reached. The page says so, and it is asked again.)
+                        if r.status != 0 && MESSAGES_GATE.warns_answer(r.status, r.offline) {
                             orbiters_core::log_warn!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
                         } else {
                             orbiters_core::log_info!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
@@ -804,6 +880,7 @@ impl super::Controller {
         // again, never for telling Orbiters who the friends are or for taking a message in. Mail waits on Orbiters meanwhile.
         let live = view.launcher.kept.is_none() && !(view.launcher.friends.is_empty() && view.launcher.loading);
         let friends: BTreeSet<String> = view.launcher.everyone().map(|f| f.id.clone()).filter(|id| id != &account).collect();
+        let standing = view.vrchat_link.standing(&account);
         drop(view);
         self.social_messages.locked().for_vrchat = !live;
         if !live {
@@ -827,6 +904,17 @@ impl super::Controller {
                 if rt.play_streaming.take().is_some() {
                     rt.play_stream_retry_at = None;
                 }
+            }
+        }
+        // Orbiters takes messages and "Want to play with you" for a proven link alone: any other account is not named to it.
+        let wait = self.social_messages.locked().unlinked.wait(&account, standing, Instant::now());
+        if let Some(wait) = wait {
+            return self.messages_wait_for_link(&stamp, &keys.device, standing, wait);
+        }
+        {
+            let mut rt = self.social_messages.locked();
+            if std::mem::take(&mut rt.link_waits) {
+                (rt.report_due, rt.play_report_due) = (None, None);
             }
         }
         if messages_open {
@@ -902,7 +990,9 @@ impl super::Controller {
                 rt.reported = None;
                 rt.contacts.clear();
                 rt.streaming = None;
-                rt.report_due = Some(Instant::now() + REPORT_EVERY);
+                rt.unlinked.refused(account, Instant::now());
+                rt.link_waits = true;
+                rt.report_due = Some(Instant::now() + UNLINKED_EVERY);
                 rt.problem = Some(if r.message.trim().is_empty() { tr("Messages require a verified VRChat link.").to_string() } else { r.words() });
             }
             Err(r) if r.status == 404 => {
@@ -1359,7 +1449,7 @@ impl super::Controller {
                 rt.play_report_due = Some(Instant::now() + if follow { TURN } else { REPORT_EVERY });
             }
             // Refused for this account (another account is tried at once: `play_attempt` names the account), asked again when
-            // due, so a link made later opens it (Astra 1214 SOC-06).
+            // due or once its link changes, so a link made later opens it (Astra 1214 SOC-06).
             Err(r) if r.status == 404 => {
                 rt.play_open = Some(false);
                 rt.play_reported = None;
@@ -1370,7 +1460,9 @@ impl super::Controller {
                 rt.play_open = Some(false);
                 rt.play_reported = None;
                 rt.play_eligible.clear();
-                rt.play_report_due = Some(Instant::now() + REPORT_EVERY);
+                rt.unlinked.refused(account, Instant::now());
+                rt.link_waits = true;
+                rt.play_report_due = Some(Instant::now() + UNLINKED_EVERY);
             }
             Err(_) => {
                 rt.play_report_due = Some(Instant::now() + REPORT_RETRY);
@@ -1449,17 +1541,25 @@ impl super::Controller {
             let mut rt = self.social_messages.locked();
             rt.play_sync_now = false;
             rt.play_sync_at = Some(Instant::now());
+            rt.play_news.clear();
         }
         let answer = play_summary(api, token, account);
         if !self.messages_current(stamp) {
             return;
         }
+        let snap = self.view();
         let mut rt = self.social_messages.locked();
         match answer {
             Ok(summary) => {
                 rt.play_open = Some(true);
                 rt.play_account = Some(account.to_string());
-                rt.play_received = summary.received;
+                let mut received = with_news(summary.received, &rt.play_news);
+                for p in &mut received {
+                    (p.name, p.icon) = known_as(&snap, &p.vrchat_id)
+                        .or_else(|| rt.play_received.iter().find(|was| was.vrchat_id == p.vrchat_id).map(|was| (was.name.clone(), was.icon.clone())))
+                        .unwrap_or_default();
+                }
+                rt.play_received = received;
                 rt.play_sent = summary.sent;
                 rt.play_eligible = summary.eligible;
             }
@@ -1471,6 +1571,9 @@ impl super::Controller {
                 rt.play_eligible.clear();
             }
             Err(r) => {
+                // Asked again in a moment, not at the next look (ten minutes with a live stream): what the feature shows waits for it.
+                let every = if rt.streaming.is_some() || rt.play_streaming.is_some() { INBOX_ANYWAY } else { INBOX_EVERY };
+                rt.play_sync_at = Instant::now().checked_sub(every.saturating_sub(PLAY_RETRY));
                 if r.status == 401 {
                     drop(rt);
                     self.credential_refused(token, Instant::now());
@@ -1479,7 +1582,8 @@ impl super::Controller {
         }
     }
 
-    /// Handles live SSE `"play_intent"` and `"play_intent_sync"` events from Orbiters.
+    /// Handles live SSE `"play_intent"` and `"play_intent_sync"` events from Orbiters. The person is in the friends list's row as
+    /// their notice comes (batch 1292): the event itself puts them there, whatever was read of the rest.
     fn handle_play_sse(&self, event: &str, data: &str) {
         if event == "play_intent_sync" {
             self.social_messages.locked().play_sync_now = true;
@@ -1497,27 +1601,33 @@ impl super::Controller {
         let to = v["to"].as_str().unwrap_or_default();
         let set_at = v["set_at"].as_str().and_then(unix_of).unwrap_or_else(now);
         let should_notify = v["notify"].as_bool().unwrap_or(true);
+        let snap = self.view();
+        let (name, icon) = known_as(&snap, from).unwrap_or_default();
         let for_current = {
             let mut rt = self.social_messages.locked();
             rt.play_sync_now = true;
             let matches_current = rt.current.as_deref() == Some(to);
             if matches_current {
-                rt.play_received.retain(|p| p.vrchat_id != from);
-                rt.play_received.insert(0, PlayIntent { vrchat_id: from.to_string(), set_at });
+                // Orbiters sends it only to an account it takes: no summary has to say so first. (None did where the first one failed,
+                // and the row stayed away while the notice was up.)
+                if rt.play_account.as_deref() != Some(to) {
+                    (rt.play_received, rt.play_sent, rt.play_eligible) = Default::default();
+                    rt.play_account = Some(to.to_string());
+                }
+                rt.play_open = Some(true);
+                let intent = PlayIntent { name: name.clone(), icon: icon.clone(), ..PlayIntent::of(from, set_at) };
+                rt.play_received = with_news(std::mem::take(&mut rt.play_received), std::slice::from_ref(&intent));
+                rt.play_news.push(intent);
             }
             matches_current
         };
         self.messages_publish();
         self.rests.wake(LOOP);
         if for_current && should_notify {
-            let snap = self.view();
-            let friend = snap.launcher.friends.iter().find(|f| f.id == from);
-            let name = friend
-                .map(|f| f.name.clone())
-                .or_else(|| snap.social.names.get(from).cloned())
-                .unwrap_or_else(|| from.chars().take(12).collect());
-            let icon = friend.map(|f| f.look.icon.clone()).unwrap_or_default();
-            let world = friend
+            let name = if name.is_empty() { tr("A friend").to_string() } else { name };
+            let world = snap
+                .launcher
+                .friend(from)
                 .and_then(|f| match &f.whereabouts {
                     orbiters_core::launcher::Whereabouts::World(p) if !p.world_name.is_empty() => Some(p.world_name.clone()),
                     _ => None,
@@ -1590,12 +1700,12 @@ pub(super) mod tests {
         }
         assert!(rests() > Duration::from_secs(500), "no VRChat account: until the gate, {:?}", rests());
         {
-            // An account Orbiters refused: its report again in REPORT_EVERY, the play sync never before it is taken.
+            // An account Orbiters refused: its report again in UNLINKED_EVERY, the play sync never before it is taken.
             let mut rt = ctl.social_messages.locked();
             rt.for_vrchat = false;
             rt.current = Some(WREN.into());
             rt.reported = None;
-            rt.report_due = Some(Instant::now() + REPORT_EVERY);
+            rt.report_due = Some(Instant::now() + UNLINKED_EVERY);
         }
         assert!(rests() > TURN + Duration::from_millis(500), "not linked: until its next report, {:?}", rests());
         // Taken: the inbox and the play sync are read at once (a turn at the most).
@@ -1938,12 +2048,12 @@ pub(super) mod tests {
             open: true,
             eligible: set(&[FINCH, service_id]),
             sent: vec![
-                PlayIntent { vrchat_id: FINCH.into(), set_at: 1_700_000_000 },
-                PlayIntent { vrchat_id: STRANGER.into(), set_at: 1_700_000_000 - 40 * 86_400 },
+                PlayIntent::of(FINCH, 1_700_000_000),
+                PlayIntent::of(STRANGER, 1_700_000_000 - 40 * 86_400),
             ],
             received: vec![
-                PlayIntent { vrchat_id: WREN.into(), set_at: 1_700_000_000 - 22 * 86_400 },
-                PlayIntent { vrchat_id: STRANGER.into(), set_at: 1_700_000_000 - 38 * 86_400 },
+                PlayIntent::of(WREN, 1_700_000_000 - 22 * 86_400),
+                PlayIntent::of(STRANGER, 1_700_000_000 - 38 * 86_400),
             ],
             ..Default::default()
         };
@@ -1959,6 +2069,55 @@ pub(super) mod tests {
         assert!((active[0].1 - 0.5).abs() < 1e-4, "day 22 is half-faded");
         pi.open = false;
         assert!(!pi.is_eligible(FINCH), "closed play intents hides button for everyone");
+    }
+
+    fn event(ctl: &Shared, from: &str, to: &str, at: &str) {
+        ctl.handle_play_sse("play_intent", &json!({ "from": from, "to": to, "set_at": at, "notify": true }).to_string());
+    }
+
+    /// Batch 1292 (owner: "I got a "want to play with you" from this friend but his profile took a while to appear here"): in the
+    /// very state that carries the notice, the friends list's row has them too, with the name and the picture the notice shows. No
+    /// summary was read (the first one failed), and the friends list has not brought that person yet in the second case.
+    #[test]
+    fn who_wants_to_play_is_in_the_row_with_the_notice() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        ctl.update(|s| {
+            let mut friend = orbiters_core::launcher::Friend { id: WREN.into(), name: "Wren".into(), ..Default::default() };
+            friend.look.icon = "https://files.example.com/wren".into();
+            s.launcher.friends = vec![friend];
+            let mut social = (*s.social).clone();
+            social.account = Some(FINCH.into());
+            social.names.insert(STRANGER.into(), "Robin".into());
+            s.social.set(social);
+        });
+        {
+            let mut rt = ctl.social_messages.locked();
+            rt.identity = Some(("http://127.0.0.1:1/".into(), "orbit-test".into()));
+            rt.current = Some(FINCH.into());
+        }
+        event(&ctl, WREN, FINCH, "2026-12-29T17:21:38Z");
+        let s = ctl.view();
+        assert_eq!(s.social_notice.want_to_play.as_ref().map(|c| (c.from_id.as_str(), c.from_name.as_str())), Some((WREN, "Wren")), "the notice");
+        let in_row = |s: &crate::state::Snapshot| s.social.play_intents.received.iter().map(|p| (p.vrchat_id.clone(), p.name.clone(), p.icon.clone())).collect::<Vec<_>>();
+        assert!(s.social.play_intents.open);
+        assert_eq!(in_row(&s), [(WREN.to_string(), "Wren".to_string(), "https://files.example.com/wren".to_string())], "and the row");
+        // Someone the friends list has not brought yet: by the name their conversation keeps.
+        event(&ctl, STRANGER, FINCH, "2026-12-29T17:22:00Z");
+        assert_eq!(in_row(&ctl.view())[0], (STRANGER.to_string(), "Robin".to_string(), String::new()));
+        // For another of the member's accounts: neither.
+        event(&ctl, WREN, STRANGER, "2026-12-29T17:23:00Z");
+        assert_eq!(in_row(&ctl.view()).len(), 2);
+    }
+
+    /// An answer asked for before the event does not take them out of the row again; a newer one of theirs, and a dismissal in an
+    /// answer asked for after it, count.
+    #[test]
+    fn a_summary_from_before_the_event_keeps_who_came_since() {
+        let (old, new) = (PlayIntent::of(FINCH, 100), PlayIntent { name: "Wren".into(), ..PlayIntent::of(WREN, 200) });
+        assert_eq!(with_news(vec![old.clone()], std::slice::from_ref(&new)), [new.clone(), old.clone()]);
+        assert_eq!(with_news(vec![PlayIntent::of(WREN, 50), old.clone()], std::slice::from_ref(&new)), [new.clone(), old.clone()], "each once");
+        assert_eq!(with_news(vec![PlayIntent::of(WREN, 200)], std::slice::from_ref(&new)), [PlayIntent::of(WREN, 200)]);
+        assert_eq!(with_news(vec![old.clone()], &[]), [old]);
     }
 
     #[test]

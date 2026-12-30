@@ -361,7 +361,7 @@ pub(super) fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut Sta
     let mut close = false;
     let mut open_link = None;
     let mut retry = false;
-    let area = orbiters_ui::front::area(ctx, id, Order::Foreground, !closing).fixed_pos(rect.min).fade_in(false).show(ctx, |ui| {
+    let area = orbiters_ui::front::area(ctx, id, Order::Foreground, !closing).fixed_pos(rect.min).fade_in(false).interactable(!closing).show(ctx, |ui| {
         ui.set_min_size(rect.size());
         ui.multiply_opacity(kk);
         let p = ui.painter().clone();

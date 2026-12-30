@@ -3,12 +3,13 @@
 use orbiters_character::glam::{Mat3, Quat, Vec3};
 use orbiters_character::wear::{Pose, Role, Seen, What};
 use orbiters_openvr as vr;
-use std::hash::{Hash, Hasher};
 
 /// A device that is part of the person, or may be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Device {
     pub id: u32,
+    /// Of its serial number: the same tomorrow, and nobody reads the number out of it.
+    pub key: u64,
     pub what: What,
     pub system: u64,
     pub said: Option<Role>,
@@ -30,6 +31,11 @@ fn role(name: &str) -> Option<Role> {
     })
 }
 
+/// A name as a number, the same in every version of this (it is kept on disk): FNV-1a.
+fn told(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
 pub fn devices(steamvr: &vr::Client) -> Vec<Device> {
     (0..vr::MAX_DEVICES as u32)
         .filter(|i| steamvr.is_connected(*i))
@@ -42,10 +48,9 @@ pub fn devices(steamvr: &vr::Client) -> Vec<Device> {
                 (vr::DeviceClass::GenericTracker, _) => What::Tracker,
                 _ => return None,
             };
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            steamvr.string_property(id, vr::prop::TRACKING_SYSTEM_NAME).unwrap_or_default().hash(&mut hash);
+            let named = |prop| steamvr.string_property(id, prop).map_or(0, |s| told(&s));
             let said = (what == What::Tracker).then(|| role(&vr::role_name(class, hand, steamvr.string_property(id, vr::prop::CONTROLLER_TYPE).as_deref()))).flatten();
-            Some(Device { id, what, system: hash.finish(), said })
+            Some(Device { id, key: named(vr::prop::SERIAL_NUMBER), what, system: named(vr::prop::TRACKING_SYSTEM_NAME), said })
         })
         .collect()
 }
@@ -71,7 +76,7 @@ pub fn places(devices: &[Device], poses: &[vr::Pose; vr::MAX_DEVICES], out: &mut
     out.extend(devices.iter().map(|d| {
         let p = &poses[d.id as usize];
         let sure = p.pose_is_valid && (d.what == What::Head || p.tracking_result == RUNNING);
-        Seen { id: d.id, what: d.what, system: d.system, pose: sure.then(|| pose(&p.device_to_absolute)), said: d.said }
+        Seen { id: d.id, key: d.key, what: d.what, system: d.system, pose: sure.then(|| pose(&p.device_to_absolute)), said: d.said }
     }));
 }
 
@@ -88,7 +93,7 @@ mod tests {
 
     #[test]
     fn a_tracker_that_is_lost_has_no_place() {
-        let device = |id, what| Device { id, what, system: 1, said: None };
+        let device = |id, what| Device { id, key: 0, what, system: 1, said: None };
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
         poses[..3].iter_mut().for_each(|p| (p.pose_is_valid, p.tracking_result, p.device_to_absolute) = (true, 201, vr::Matrix34::IDENTITY));
         poses[2].tracking_result = RUNNING;

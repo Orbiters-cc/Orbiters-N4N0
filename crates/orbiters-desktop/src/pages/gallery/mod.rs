@@ -420,6 +420,14 @@ impl State {
             || self.requests.is_out()
     }
 
+    /// A window of the page is in front of its cards. One on its way back leaves them their presses ([`orbiters_ui::front::window`]).
+    fn in_front(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|d| !d.closing())
+            || self.video_viewer.as_ref().is_some_and(|v| !v.closing())
+            || self.instance.as_ref().is_some_and(|i| !i.closing)
+            || self.community.in_front()
+    }
+
     /// The photo editor is open: what was done in it is not saved yet.
     pub fn editing(&self) -> bool {
         self.editor.is_some()

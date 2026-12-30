@@ -628,6 +628,12 @@ impl Painter {
         if !capture
             && let Some(at) = self.surfaces.get(&viewport_id).and_then(|s| s.again_at)
         {
+            // (batch 1305: the app says so when it is asked whether the window is there.)
+            if viewport_id == ViewportId::ROOT
+                && let Some(on_stage) = &self.config.on_stage
+            {
+                on_stage("refused");
+            }
             self.context.request_repaint_after_for(
                 at.saturating_duration_since(web_time::Instant::now()),
                 viewport_id,

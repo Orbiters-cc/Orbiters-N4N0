@@ -581,6 +581,16 @@ impl Core {
         self.show_consent();
     }
 
+    /// A page the add-on is on was opened: whether the server is asked again now ([`Grant::page_opened`]).
+    pub(super) fn page_opened(&self, now: Instant) -> bool {
+        self.inner.locked().grant.page_opened(now)
+    }
+
+    /// Another credential: the server is asked again at the next look.
+    pub(super) fn ask_again(&self) {
+        self.inner.locked().grant.ask_again();
+    }
+
     fn ask_server(&self, ctl: &Shared) {
         if self.asking.swap(true, Ordering::Relaxed) {
             return;

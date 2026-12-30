@@ -5,6 +5,9 @@
 //! and 1700 x 600 its centre is 0.1556 of the height right of the window's middle and 0.1583 below it, and its radius 0.139 of the height: all ten came out with an
 //! unbroken rim (`detect::wheel_seen` on those frames). So 2.46 radii are free below it in any window, and sideways at any shape from square up.
 //!
+//! (All of that with VRChat's own field of view, 60 degrees. Another one moves both menus: on a screen they are looked for, and ours laid round where they are found:
+//! [`super::find_menu`], [`layout_at`].)
+//!
 //! **Around the wheel Orbiters is a second wheel:** one ring of six equal cells, each as wide as a slice of VRChat's and on the same angles, so that VRChat's spokes run on
 //! through its gaps (Enzo: "more circular [...] so it feels more like an extension of it"; the first judges: capture must not own it). A cell can bloom a second, outer ring
 //! ([`Group`]): the 3D pictures' choices, the music's controls.
@@ -64,11 +67,15 @@ pub const WHEEL_SHOW: Ring = Ring { from: -42.0, to: 42.0, inner: RING_INNER, ou
 
 /// The wheel's "Show Orbiters" while its ring is hidden ([`WHEEL_SHOW`]): around VRChat's window of `client` pixels on a screen, or in the wheel's units (a headset).
 pub fn wheel_show(client: Option<Vec2>) -> Option<Placed> {
+    wheel_show_at(client.map(|client| (client, frame(Around::Wheel, client))))
+}
+
+/// The same round a wheel whose centre and unit in the window are these.
+pub fn wheel_show_at(on_screen: Option<(Vec2, (Pos2, f32))>) -> Option<Placed> {
     let bounds = WHEEL_SHOW.bounds();
-    match client {
+    match on_screen {
         None => Some(Placed { zone: Zone::WheelHide, rect: bounds, center: pos2(0.0, 0.0), unit: 1.0 }),
-        Some(client) => {
-            let (center, unit) = frame(Around::Wheel, client);
+        Some((client, (center, unit))) => {
             let rect = Rect::from_min_max(center + bounds.min.to_vec2() * unit, center + bounds.max.to_vec2() * unit);
             let rect = Rect::from_min_max(rect.min.round(), rect.max.round());
             Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE).contains_rect(rect).then_some(Placed { zone: Zone::WheelHide, rect, center, unit })
@@ -534,7 +541,7 @@ impl Zone {
             // VRChat's wheel, rim and all.
             Zone::WheelMenu => r(-102.0, -102.0, 102.0, 102.0),
             // Where VRChat's tabs would be, clear of the page's foot.
-            Zone::QmBefore => r(-170.0, 206.0, 170.0, 242.0),
+            Zone::QmBefore => r(-280.0, 206.0, 280.0, 242.0),
             // As tall as My Profile and as wide, beside it.
             // As tall as My Profile and as wide, beside it.
             Zone::WingName => r(362.0, -150.0, 524.0, -120.0),
@@ -992,7 +999,7 @@ pub fn place(zone: Zone, client: Vec2) -> Option<Placed> {
 }
 
 /// The same around a menu whose centre and unit are `(center, unit)`.
-fn place_in(zone: Zone, client: Vec2, (center, unit): (Pos2, f32)) -> Option<Placed> {
+pub fn place_in(zone: Zone, client: Vec2, (center, unit): (Pos2, f32)) -> Option<Placed> {
     let window = Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE);
     let bleed = if zone.on_the_wing_backing() { WING_BLEED } else { 0.0 };
     let at = |units: Rect| {
@@ -1049,7 +1056,11 @@ pub fn show_pill_units(width: f32, height: f32) -> Rect {
 /// The "Show Orbiters" pill placed in a desktop window of `client` pixels: uses [`show_pill_units`] and clamps
 /// horizontally inside the window on unusually narrow windows while staying above VRChat's Quick Menu group.
 pub fn show_pill_on_screen(client: Vec2, width: f32, height: f32) -> Option<Placed> {
-    let (center, unit) = quick_menu(client);
+    show_pill_at(client, quick_menu(client), width, height)
+}
+
+/// The same over a Quick Menu whose centre and unit in the window are these.
+pub fn show_pill_at(client: Vec2, (center, unit): (Pos2, f32), width: f32, height: f32) -> Option<Placed> {
     let window = Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE);
     let mut units = show_pill_units(width, height);
     let max_x = (window.right() - center.x) / unit;
@@ -1071,9 +1082,15 @@ pub fn show_pill_on_screen(client: Vec2, width: f32, height: f32) -> Option<Plac
 
 /// The page and its head where they go around VRChat's window, at the page's size chosen.
 pub fn sheet_places(client: Vec2, page: f32) -> (Option<Placed>, Option<Placed>) {
-    let take = place(Zone::Takeover, client);
+    sheet_places_at(client, quick_menu(client), page)
+}
+
+/// The same in front of a Quick Menu whose centre and unit in the window are these; in front of its usual place where they do not fit there.
+pub fn sheet_places_at(client: Vec2, menu: (Pos2, f32), page: f32) -> (Option<Placed>, Option<Placed>) {
+    let both = |menu| place_in(Zone::Takeover, client, menu).zip(place_in(Zone::SheetBack, client, menu)).map(|(take, back)| (Some(take), Some(back)));
+    let (take, back) = both(menu).unwrap_or_else(|| (place(Zone::Takeover, client), place(Zone::SheetBack, client)));
     let anchor = take.map(|p| p.rect.center_bottom());
-    (page_scaled(take, page, anchor, client), page_scaled(place(Zone::SheetBack, client), page, anchor, client))
+    (page_scaled(take, page, anchor, client), page_scaled(back, page, anchor, client))
 }
 
 /// A zone in its menu's own units, no window to fit in: in the headset, where a plane says what a unit is ([`super::vr`]).
@@ -1085,8 +1102,7 @@ pub fn in_units(zone: Zone) -> Placed {
 const STRIP_CAPTION_BESIDE: Rect = Rect { min: pos2(250.0, 210.0), max: pos2(524.0, 262.0) };
 
 /// The strip's words, under it, or where else they fit.
-fn strip_caption(client: Vec2) -> Option<Placed> {
-    let (center, unit) = frame(Around::QuickMenu, client);
+fn strip_caption(client: Vec2, (center, unit): (Pos2, f32)) -> Option<Placed> {
     let window = Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE);
     let at = |units: Rect| Rect::from_min_max(center + units.min.to_vec2() * unit, center + units.max.to_vec2() * unit);
     [Zone::QmCaption.fallback()?, STRIP_CAPTION_BESIDE].into_iter().map(at).find(|r| window.contains_rect(*r)).map(|rect| Placed { zone: Zone::QmCaption, rect: Rect::from_min_max(rect.min.round(), rect.max.round()), center, unit })
@@ -1094,28 +1110,44 @@ fn strip_caption(client: Vec2) -> Option<Placed> {
 
 /// Every zone that fits around a menu, the Quick Menu's as chosen: the strip when `strip`, and in any case where the wing does not fit.
 pub fn layout_as(around: Around, client: Vec2, strip: bool) -> Vec<Placed> {
-    if strip && around == Around::QuickMenu {
-        if let Some(row) = place(Zone::QmStrip, client) {
-            return std::iter::once(row).chain(strip_caption(client)).collect();
-        }
+    laid(around, client, strip, frame(around, client))
+}
+
+/// The same around a menu of VRChat's whose centre and unit are not where [`frame`] has them, where it was found (`find_menu`). A part that has no room round the Quick
+/// Menu there, a few pixels from its usual place, puts them all round the usual one: nobody loses a tile for it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn layout_at(around: Around, client: Vec2, strip: bool, menu: (Pos2, f32)) -> Vec<Placed> {
+    let there = laid(around, client, strip, menu);
+    if around != Around::QuickMenu || menu == frame(around, client) {
+        return there;
     }
-    layout(around, client)
+    let usual = layout_as(around, client, strip);
+    if usual.iter().all(|p| there.iter().any(|q| q.zone == p.zone)) { there } else { usual }
 }
 
 /// Every zone that fits around a wheel of VRChat's whose centre and radius are not where [`wheel`] has them: on a Mac's picture, where it was found
 /// (`desktop_mac::wheel`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn layout_wheel_at(client: Vec2, center: Pos2, radius: f32) -> Vec<Placed> {
-    Zone::around(Around::Wheel).iter().filter_map(|z| place_in(*z, client, (center, radius / 100.0))).collect()
+    laid(Around::Wheel, client, false, (center, radius / 100.0))
 }
 
 /// Every zone that fits around a menu.
 pub fn layout(around: Around, client: Vec2) -> Vec<Placed> {
-    let mut out: Vec<Placed> = Zone::around(around).iter().filter_map(|z| place(*z, client)).collect();
+    layout_as(around, client, false)
+}
+
+fn laid(around: Around, client: Vec2, strip: bool, menu: (Pos2, f32)) -> Vec<Placed> {
+    if strip && around == Around::QuickMenu {
+        if let Some(row) = place_in(Zone::QmStrip, client, menu) {
+            return std::iter::once(row).chain(strip_caption(client, menu)).collect();
+        }
+    }
+    let mut out: Vec<Placed> = Zone::around(around).iter().filter_map(|z| place_in(*z, client, menu)).collect();
     // No room for the wing, all of it or none: a strip that covers none of VRChat's panels.
     if around == Around::QuickMenu && !Zone::WING.iter().all(|z| out.iter().any(|p| p.zone == *z)) {
         out.retain(|p| !Zone::WING.contains(&p.zone) && p.zone != Zone::QmUpdate);
-        out.extend(place(Zone::QmStrip, client));
+        out.extend(place_in(Zone::QmStrip, client, menu));
     }
     out
 }

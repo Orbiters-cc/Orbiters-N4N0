@@ -71,6 +71,16 @@ pub fn layer(ctx: &Context, layer: LayerId, holds: bool) -> LayerId {
     layer
 }
 
+/// [`layer`] of a window on its way back (`yes`) lets everything through: a press and the pointer reach what lies under it, whatever it
+/// still draws there. Call it in every frame. (egui knows only of an `Area` whether it does, so there is an empty one of the layer's name.)
+pub fn lets_through(ctx: &Context, layer: LayerId, yes: bool) {
+    let known = Id::unique(("orbiters-front-through", layer));
+    if yes || ctx.data(|d| d.get_temp::<bool>(known)).is_some() {
+        ctx.data_mut(|d| d.insert_temp(known, yes));
+        Area::new(layer.id).order(layer.order).fixed_pos(egui::Pos2::ZERO).constrain(false).fade_in(false).interactable(!yes).show(ctx, |_| {});
+    }
+}
+
 /// A painter on a layer drawn without an area, which takes neither a press nor a key (a tooltip, a band drawn round pictures): the only
 /// way one is made. egui does not name such a layer when it is asked for its layers, so the theme is told of it.
 pub fn painter(ctx: &Context, layer: LayerId) -> egui::Painter {
@@ -151,6 +161,32 @@ mod tests {
         // A sheet of the page's own layer.
         frame(&ctx, |ui| hold(ui.ctx(), Id::unique("panel")));
         assert!(held(&ctx));
+    }
+
+    /// A window on its way back lies over a row, with buttons of its own there: the press is the row's. Open again, it is the window's.
+    #[test]
+    fn a_window_on_its_way_back_lets_the_press_through() {
+        let (ctx, mut t) = (Context::default(), 0.0);
+        let at = pos2(50.0, 50.0);
+        let place = Rect::from_center_size(at, vec2(80.0, 40.0));
+        let mut press = |back: bool| {
+            let (mut under, mut over) = (0, 0);
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![]] {
+                t += 1.0 / 60.0;
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))), time: Some(t), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    under += usize::from(ui.interact(place, Id::unique("row"), Sense::click()).clicked());
+                    let l = layer(ui.ctx(), LayerId::new(Order::Foreground, Id::unique("window")), !back);
+                    lets_through(ui.ctx(), l, back);
+                    let window = ui.new_child(egui::UiBuilder::new().layer_id(l).max_rect(place));
+                    over += usize::from(window.interact(place, Id::unique("inside"), Sense::click()).clicked());
+                });
+                out.textures_delta.clear();
+            }
+            (under, over)
+        };
+        assert_eq!([press(false), press(true), press(true), press(false)], [(0, 1), (1, 0), (1, 0), (0, 1)]);
     }
 
     /// Owner, 2026-12-22: the boop emojis of a friend's profile opened behind the profile. The profile is drawn into a layer of

@@ -171,21 +171,6 @@ impl<'a> DriverMessageHeader<'a> {
 
   #[inline]
   #[allow(non_snake_case)]
-  pub fn message_as_update_tracker_battery(&self) -> Option<UpdateTrackerBattery<'a>> {
-    if self.message_type() == DriverMessage::UpdateTrackerBattery {
-      self.message().map(|t| {
-       // Safety:
-       // Created from a valid Table for this object
-       // Which contains a valid union in this slot
-       unsafe { UpdateTrackerBattery::init_from_table(t) }
-     })
-    } else {
-      None
-    }
-  }
-
-  #[inline]
-  #[allow(non_snake_case)]
   pub fn message_as_update_tracker_position(&self) -> Option<UpdateTrackerPosition<'a>> {
     if self.message_type() == DriverMessage::UpdateTrackerPosition {
       self.message().map(|t| {
@@ -214,21 +199,6 @@ impl<'a> DriverMessageHeader<'a> {
     }
   }
 
-  #[inline]
-  #[allow(non_snake_case)]
-  pub fn message_as_bone_battery_update(&self) -> Option<BoneBatteryUpdate<'a>> {
-    if self.message_type() == DriverMessage::BoneBatteryUpdate {
-      self.message().map(|t| {
-       // Safety:
-       // Created from a valid Table for this object
-       // Which contains a valid union in this slot
-       unsafe { BoneBatteryUpdate::init_from_table(t) }
-     })
-    } else {
-      None
-    }
-  }
-
 }
 
 impl flatbuffers::Verifiable for DriverMessageHeader<'_> {
@@ -248,10 +218,8 @@ impl flatbuffers::Verifiable for DriverMessageHeader<'_> {
           DriverMessage::AddTrackerRequest => v.verify_union_variant::<flatbuffers::ForwardsUOffset<AddTrackerRequest>>("DriverMessage::AddTrackerRequest", pos),
           DriverMessage::AddTrackerResponse => v.verify_union_variant::<flatbuffers::ForwardsUOffset<AddTrackerResponse>>("DriverMessage::AddTrackerResponse", pos),
           DriverMessage::UpdateTrackerStatus => v.verify_union_variant::<flatbuffers::ForwardsUOffset<UpdateTrackerStatus>>("DriverMessage::UpdateTrackerStatus", pos),
-          DriverMessage::UpdateTrackerBattery => v.verify_union_variant::<flatbuffers::ForwardsUOffset<UpdateTrackerBattery>>("DriverMessage::UpdateTrackerBattery", pos),
           DriverMessage::UpdateTrackerPosition => v.verify_union_variant::<flatbuffers::ForwardsUOffset<UpdateTrackerPosition>>("DriverMessage::UpdateTrackerPosition", pos),
           DriverMessage::SkeletonUpdate => v.verify_union_variant::<flatbuffers::ForwardsUOffset<SkeletonUpdate>>("DriverMessage::SkeletonUpdate", pos),
-          DriverMessage::BoneBatteryUpdate => v.verify_union_variant::<flatbuffers::ForwardsUOffset<BoneBatteryUpdate>>("DriverMessage::BoneBatteryUpdate", pos),
           _ => Ok(()),
         }
      })?
@@ -362,13 +330,6 @@ impl core::fmt::Debug for DriverMessageHeader<'_> {
             ds.field("message", &"InvalidFlatbuffer: Union discriminant does not match value.")
           }
         },
-        DriverMessage::UpdateTrackerBattery => {
-          if let Some(x) = self.message_as_update_tracker_battery() {
-            ds.field("message", &x)
-          } else {
-            ds.field("message", &"InvalidFlatbuffer: Union discriminant does not match value.")
-          }
-        },
         DriverMessage::UpdateTrackerPosition => {
           if let Some(x) = self.message_as_update_tracker_position() {
             ds.field("message", &x)
@@ -378,13 +339,6 @@ impl core::fmt::Debug for DriverMessageHeader<'_> {
         },
         DriverMessage::SkeletonUpdate => {
           if let Some(x) = self.message_as_skeleton_update() {
-            ds.field("message", &x)
-          } else {
-            ds.field("message", &"InvalidFlatbuffer: Union discriminant does not match value.")
-          }
-        },
-        DriverMessage::BoneBatteryUpdate => {
-          if let Some(x) = self.message_as_bone_battery_update() {
             ds.field("message", &x)
           } else {
             ds.field("message", &"InvalidFlatbuffer: Union discriminant does not match value.")

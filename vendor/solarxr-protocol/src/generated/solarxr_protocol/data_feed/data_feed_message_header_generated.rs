@@ -60,21 +60,6 @@ impl<'a> DataFeedMessageHeader<'a> {
   }
   #[inline]
   #[allow(non_snake_case)]
-  pub fn message_as_poll_data_feed(&self) -> Option<PollDataFeed<'a>> {
-    if self.message_type() == DataFeedMessage::PollDataFeed {
-      self.message().map(|t| {
-       // Safety:
-       // Created from a valid Table for this object
-       // Which contains a valid union in this slot
-       unsafe { PollDataFeed::init_from_table(t) }
-     })
-    } else {
-      None
-    }
-  }
-
-  #[inline]
-  #[allow(non_snake_case)]
   pub fn message_as_start_data_feed(&self) -> Option<StartDataFeed<'a>> {
     if self.message_type() == DataFeedMessage::StartDataFeed {
       self.message().map(|t| {
@@ -103,21 +88,6 @@ impl<'a> DataFeedMessageHeader<'a> {
     }
   }
 
-  #[inline]
-  #[allow(non_snake_case)]
-  pub fn message_as_data_feed_config(&self) -> Option<DataFeedConfig<'a>> {
-    if self.message_type() == DataFeedMessage::DataFeedConfig {
-      self.message().map(|t| {
-       // Safety:
-       // Created from a valid Table for this object
-       // Which contains a valid union in this slot
-       unsafe { DataFeedConfig::init_from_table(t) }
-     })
-    } else {
-      None
-    }
-  }
-
 }
 
 impl flatbuffers::Verifiable for DataFeedMessageHeader<'_> {
@@ -129,10 +99,8 @@ impl flatbuffers::Verifiable for DataFeedMessageHeader<'_> {
     v.visit_table(pos)?
      .visit_union::<DataFeedMessage, _>("message_type", Self::VT_MESSAGE_TYPE, "message", Self::VT_MESSAGE, false, |key, v, pos| {
         match key {
-          DataFeedMessage::PollDataFeed => v.verify_union_variant::<flatbuffers::ForwardsUOffset<PollDataFeed>>("DataFeedMessage::PollDataFeed", pos),
           DataFeedMessage::StartDataFeed => v.verify_union_variant::<flatbuffers::ForwardsUOffset<StartDataFeed>>("DataFeedMessage::StartDataFeed", pos),
           DataFeedMessage::DataFeedUpdate => v.verify_union_variant::<flatbuffers::ForwardsUOffset<DataFeedUpdate>>("DataFeedMessage::DataFeedUpdate", pos),
-          DataFeedMessage::DataFeedConfig => v.verify_union_variant::<flatbuffers::ForwardsUOffset<DataFeedConfig>>("DataFeedMessage::DataFeedConfig", pos),
           _ => Ok(()),
         }
      })?
@@ -187,13 +155,6 @@ impl core::fmt::Debug for DataFeedMessageHeader<'_> {
     let mut ds = f.debug_struct("DataFeedMessageHeader");
       ds.field("message_type", &self.message_type());
       match self.message_type() {
-        DataFeedMessage::PollDataFeed => {
-          if let Some(x) = self.message_as_poll_data_feed() {
-            ds.field("message", &x)
-          } else {
-            ds.field("message", &"InvalidFlatbuffer: Union discriminant does not match value.")
-          }
-        },
         DataFeedMessage::StartDataFeed => {
           if let Some(x) = self.message_as_start_data_feed() {
             ds.field("message", &x)
@@ -203,13 +164,6 @@ impl core::fmt::Debug for DataFeedMessageHeader<'_> {
         },
         DataFeedMessage::DataFeedUpdate => {
           if let Some(x) = self.message_as_data_feed_update() {
-            ds.field("message", &x)
-          } else {
-            ds.field("message", &"InvalidFlatbuffer: Union discriminant does not match value.")
-          }
-        },
-        DataFeedMessage::DataFeedConfig => {
-          if let Some(x) = self.message_as_data_feed_config() {
             ds.field("message", &x)
           } else {
             ds.field("message", &"InvalidFlatbuffer: Union discriminant does not match value.")

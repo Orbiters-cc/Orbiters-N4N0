@@ -22,6 +22,9 @@ const ELSEWHERE: f32 = 5.0;
 /// A tracker of a calibration of before is where its part is: at most this cost ([`who::costs`]), for this long, seconds.
 const FITS: f32 = 0.6 * who::NOBODY;
 const PROVES: f32 = 0.3;
+/// The driver follows the headset by steps no larger than this (metres, radians) from one picture to the next: where the trackers go is right,
+/// and what is known of how they sit stays. Anything larger is another line-up.
+const FOLLOWS: (f32, f32) = (0.01, 0.0175);
 
 /// The body a moment ago, and what it was before any tracker had a say.
 pub struct Now<'a> {
@@ -178,12 +181,18 @@ impl Worn {
         let Some(by) = by else { return };
         let by = self.into.pose.of(by).of(self.into.back);
         let goes = |id: u32| id < 64 && which & 1 << id != 0;
+        // (Told at the trackers: a turn about a place far away is a long way there.)
+        let mut far = 0.0_f32;
         for o in self.all.iter_mut().filter(|o| goes(o.id)) {
-            o.own = by.of(o.own);
+            let was = std::mem::replace(&mut o.own, by.of(o.own));
+            far = far.max(was.at.distance(o.own.at));
             let leaps = self.lines.iter().find(|l| l.system == o.system).map(|l| l.leaps);
             if let Some((_, t)) = self.moment.iter_mut().flat_map(|m| &mut m.own).find(|(key, t)| *key == o.key && Some(t.leaps) == leaps) {
                 t.own = by.of(t.own);
             }
+        }
+        if far < FOLLOWS.0 && Quat::IDENTITY.angle_between(by.turn) < FOLLOWS.1 {
+            return;
         }
         for l in &mut self.lines {
             if self.all.iter().any(|o| o.system == l.system && goes(o.id)) {

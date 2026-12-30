@@ -49,6 +49,9 @@ cargo xtask <command>
 
   keygen [--force]             a new release key: the private half in ~/.orbiters-release, the public half in
                                crates/orbiters-update/update-key.pub (commit it)
+  sign-trackers <file>         signs a list of what SlimeVR's server needs (crates/orbiters-slimevr/parts.json with a higher
+                               `number`) with the release key, into slimevr-parts.json beside it: to be uploaded where
+                               installed apps look for one (docs/trackers.md)
   bump <version>               sets the workspace's version (Cargo.toml, Cargo.lock)
   bump --nightly                the next nightly build's version (0.3.2-nightly.1 after 0.3.1, then nightly.2 ...;
                                after 0.3.13-dev.67, 0.3.13-nightly.68). --dev is the same
@@ -433,6 +436,18 @@ fn inherited_from_cargo_run(name: &str) -> bool {
         || matches!(name, "CARGO_MANIFEST_DIR" | "CARGO_MANIFEST_PATH" | "CARGO_MANIFEST_LINKS" | "CARGO_CRATE_NAME" | "CARGO_PRIMARY_PACKAGE")
 }
 
+/// Installed apps take it only if it reads as their own list does, and its number is higher.
+fn sign_trackers(config: &Config, file: &Path) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
+    let list: serde_json::Value = serde_json::from_str(&text).context("not JSON")?;
+    anyhow::ensure!(list["what"] == "n4n0-slimevr-parts", "not a list of what SlimeVR's server needs");
+    let to = file.with_file_name("slimevr-parts.json");
+    anyhow::ensure!(to != file, "the signed one is called slimevr-parts.json: give the list another name");
+    std::fs::write(&to, serde_json::to_vec_pretty(&orbiters_update::SignedRelease::sign_text(&text, &private_key(config)?)?)?)?;
+    println!("{} (number {})", to.display(), list["number"]);
+    Ok(())
+}
+
 /// The release key's private half (PKCS#8), checked against the public half the apps are built with: a release they
 /// would refuse is never made.
 pub fn private_key(config: &Config) -> anyhow::Result<Vec<u8>> {
@@ -530,6 +545,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
     };
     match args.first().map(String::as_str) {
         Some("keygen") => keygen(&Config::load()?, flag(rest, "--force")),
+        Some("sign-trackers") => sign_trackers(&Config::load()?, Path::new(rest.first().context("cargo xtask sign-trackers <file>")?)),
         Some("bump") if flag(rest, "--dev") || flag(rest, "--nightly") => bump(&next_dev_version(&release_version()?, newest_stable().as_deref())?),
         Some("bump") => bump(rest.first().context("cargo xtask bump <version>")?),
         Some("dist") if flag(rest, "--build-only") => dist::build_only(&Config::load()?, Profile::of(rest).for_version(&version()?)?),

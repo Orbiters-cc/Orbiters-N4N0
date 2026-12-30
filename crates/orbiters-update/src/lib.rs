@@ -289,6 +289,20 @@ impl SignedRelease {
         Ok(Self { release: json, signature: base64::engine::general_purpose::STANDARD.encode(signature.as_ref()) })
     }
 
+    /// Another file of ours under the same key, which says itself what it is of (never a [`Release`]: that says [`PRODUCT`]).
+    pub fn sign_text(text: &str, private_key: &[u8]) -> anyhow::Result<Self> {
+        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(private_key).map_err(|e| anyhow::anyhow!("not an Ed25519 private key: {e}"))?; // i18n: not shown (signing, run by `cargo xtask`)
+        Ok(Self { release: text.into(), signature: base64::engine::general_purpose::STANDARD.encode(pair.sign(text.as_bytes()).as_ref()) })
+    }
+
+    /// The text of [`SignedRelease::sign_text`], if `key` signed it. What it is of is the reader's to check.
+    pub fn text(bytes: &[u8], key: &[u8; 32]) -> Option<String> {
+        let signed: SignedRelease = serde_json::from_slice(bytes).ok()?;
+        let signature = base64::engine::general_purpose::STANDARD.decode(signed.signature.trim()).ok()?;
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(signed.release.as_bytes(), &signature).ok()?;
+        Some(signed.release)
+    }
+
     /// The release in a published file, once its signature checks out against `key` and it is of [`PRODUCT`] and
     /// `channel` (a release of another channel served in its place is refused, as is anything unsigned).
     pub fn open(bytes: &[u8], key: &[u8; 32], channel: &str) -> anyhow::Result<Release> {
@@ -602,6 +616,10 @@ mod tests {
         tampered.release = tampered.release.replace("1.2.3/", "9.9.9/");
         assert!(SignedRelease::open(&serde_json::to_vec(&tampered).unwrap(), &public, STABLE).is_err(), "changed after signing");
         assert!(SignedRelease::open(b"{\"product\":\"orbiters-desktop\"}", &public, STABLE).is_err(), "unsigned");
+
+        let list = serde_json::to_vec(&SignedRelease::sign_text("{\"what\":\"a list\"}", &private).unwrap()).unwrap();
+        assert_eq!(SignedRelease::text(&list, &public).as_deref(), Some("{\"what\":\"a list\"}"));
+        assert!(SignedRelease::text(&list, &other).is_none() && SignedRelease::open(&list, &public, STABLE).is_err());
     }
 
     #[test]

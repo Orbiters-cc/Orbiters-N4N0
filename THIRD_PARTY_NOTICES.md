@@ -140,6 +140,17 @@ Use `scripts/player_tools.py --mac` to check the Mac pins.
 | yt-dlp (`yt-dlp_win.zip`, the unpacked Windows build, yt-dlp/yt-dlp): finds a video's stream addresses, as VRChat's own players do | Unlicense (public domain); its bundled Python runtime and libraries keep their own licences, listed in the archive's `_internal` folder |
 | Deno (`deno-x86_64-pc-windows-msvc.zip`, denoland/deno): the JavaScript runtime yt-dlp needs for YouTube | MIT (Copyright 2018-2026 the Deno authors); its bundled V8 and other components keep their own licences, listed in Deno's repository |
 
+## Programs downloaded when SlimeVR trackers are added (a Mac), not distributed with the app
+
+Downloaded only after the person presses "Add SlimeVR trackers", checked by size and SHA-256 (`crates/orbiters-slimevr/parts.json`) and run as
+a program of their own. Orbiters changed nothing in SlimeVR's server; the Java runtime is Eclipse Temurin's, cut down with its own `jlink`
+(`scripts/trackers/make_runtime.py`; `SOURCE.txt` in it says from which release).
+
+| Program | License |
+|---|---|
+| SlimeVR Server v22.0.0-rc.7 (`slimevr.jar`), the SlimeVR contributors, https://github.com/SlimeVR/SlimeVR-Server, from its own release | MIT OR Apache-2.0 |
+| Eclipse Temurin 25.0.5.1+2 (OpenJDK), the Eclipse Adoptium project, https://adoptium.net, its source beside its release at https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.5.1%2B2 | GPL-2.0 with the Classpath Exception; the texts are in the runtime's `legal` folder |
+
 ## Backgrounds
 
 | Component | License |

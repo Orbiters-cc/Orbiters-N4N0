@@ -1,0 +1,24 @@
+{
+  "what": "n4n0-slimevr-parts",
+  "number": 1,
+  "made_for": "v22.0.0-rc.7",
+  "server": {
+    "url": "https://github.com/SlimeVR/SlimeVR-Server/releases/download/v22.0.0-rc.7/slimevr.jar",
+    "size": 36425473,
+    "sha256": "562518845815053a3b1698d2b1ec0a43b58a99e1faf35f8d8b0032767612b96e"
+  },
+  "java": {
+    "macos-aarch64": {
+      "url": "https://github.com/Orbiters-cc/Orbiters-N4N0/releases/download/trackers/java-25.0.5.1_2-macos-aarch64.tar.gz",
+      "size": 27233838,
+      "sha256": "13681728beb2f3ab6a5c850bc91db0c999eff638554f02eedc3f77c07c8ecbcc",
+      "folder": "java-25.0.5.1_2-macos-aarch64"
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/Orbiters-cc/Orbiters-N4N0/releases/download/trackers/java-25.0.5.1_2-windows-x86_64.tar.gz",
+      "size": 28245028,
+      "sha256": "1148343f46954f5f5452804575a352e94495405dbd0e079b727e7aeeb5f525a0",
+      "folder": "java-25.0.5.1_2-windows-x86_64"
+    }
+  }
+}

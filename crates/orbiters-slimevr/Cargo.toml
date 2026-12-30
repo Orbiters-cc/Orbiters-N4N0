@@ -10,6 +10,7 @@ orbiters-trackers = { workspace = true }
 # SlimeVR's own messages, as its server of the pinned version has them (vendor/solarxr-protocol/ORBITERS.md). Nothing of them leaves
 # this crate.
 solarxr_protocol = { path = "../../vendor/solarxr-protocol" }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

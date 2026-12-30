@@ -8,6 +8,7 @@
 mod child;
 pub mod folder;
 mod link;
+pub mod parts;
 mod server;
 mod wire;
 

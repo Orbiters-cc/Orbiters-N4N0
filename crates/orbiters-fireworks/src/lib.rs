@@ -27,16 +27,6 @@ pub const LONGEST: f32 = 3.0;
 /// A thanks message, from its first rocket to its last spark.
 pub const MESSAGE: [f32; 2] = [14.0, 18.5];
 
-/// So many parts of a background can be quiet at once.
-pub const QUIETS: usize = 4;
-
-/// A part of a background that is quiet, for the page's words lie right on it: left, top, right and bottom in the page's points, and how quiet, 0 to 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Quiet {
-    pub at: [f32; 4],
-    pub much: f32,
-}
-
 /// What a menu shows as one piece, where it stood as it closed. Metres; the picture's part in 0 to 1 (x, y from the top, width, height).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -78,8 +68,6 @@ pub struct Moment {
     pub coarse: f32,
     /// Of a background: how high the page over it is, in the page's own points; its side menu is as large as ever in a larger window.
     pub high: f32,
-    /// Of a background: where the page has words right on it.
-    pub quiet: [Quiet; QUIETS],
     /// Of a background: the colours of what it is laid over, linear, as [`vivid`] makes them.
     pub tones: [[f32; 3]; 3],
 }
@@ -87,7 +75,7 @@ pub struct Moment {
 impl Moment {
     /// As one is usually seen: whole, in the dark, in the app's own colours.
     pub fn plain(t: f32, seed: u32, eye: [f32; 3]) -> Self {
-        Self { t, seed, eye, ahead: [0.0, 0.0, -1.0], day: 0.0, calm: 0.0, share: 1.0, wash: 0.0, coarse: 0.0, high: 820.0, quiet: [Quiet::default(); QUIETS], tones: [[0.1, 1.0, 0.45], [0.55, 0.2, 1.0], [0.15, 0.6, 1.0]] }
+        Self { t, seed, eye, ahead: [0.0, 0.0, -1.0], day: 0.0, calm: 0.0, share: 1.0, wash: 0.0, coarse: 0.0, high: 820.0, tones: [[0.1, 1.0, 0.45], [0.55, 0.2, 1.0], [0.15, 0.6, 1.0]] }
     }
 }
 

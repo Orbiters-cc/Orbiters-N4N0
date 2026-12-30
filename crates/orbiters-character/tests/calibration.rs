@@ -175,6 +175,30 @@ fn it_is_taken_up_again_by_the_next_avatar() {
     }
 }
 
+/// Another avatar from one picture to the next, and one that was on somebody else before: every tracker is on its part in the first picture, and
+/// nothing is calibrated again.
+#[test]
+fn another_avatar_goes_on_where_the_last_one_was() {
+    let (mut p, mut w, mut t) = (dressed(1, (0.0, Vec3::ZERO)), wearer(Build::HUMAN, how()), 0.0);
+    stand(&mut p, &mut w, &mut t, 1.0);
+    calibrate(&mut p, &mut w, &mut t);
+    let (all, before) = (w.calibration().clone(), feet_off(&p, &w));
+    let mut other = wearer(Build::DIGITIGRADE, How::default());
+    let mut somebody = dressed(1, (2.0, Vec3::new(3.0, 0.0, 3.0)));
+    stand(&mut somebody, &mut other, &mut 0.0, 1.0);
+    other.goes_on(&w);
+    stand(&mut p, &mut other, &mut t, 0.9 * DT);
+    assert_eq!([10, 11, 12].map(|id| role(&other, id)), [Some(Role::Waist), Some(Role::FootL), Some(Role::FootR)]);
+    let is = other.calibration();
+    assert_eq!((is.known, is.finished, is.ended), (Known::Done, all.finished, all.ended));
+    stand(&mut p, &mut other, &mut t, 0.5);
+    // Back to the first: as if it had never been off.
+    w.goes_on(&other);
+    stand(&mut p, &mut w, &mut t, 0.9 * DT);
+    let off = feet_off(&p, &w);
+    assert!(off.0 < before.0 + 0.03 && off.1 < before.1 + 0.1, "{off:?}, was {before:?}");
+}
+
 /// One goes to sleep for minutes: its foot rests, the others go on, and it has its foot again as it was, mounted as it was. Another tracker lies about
 /// all the while.
 #[test]

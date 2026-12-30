@@ -627,6 +627,8 @@ pub struct Stage {
     bones: usize,
     morphs: Morphs,
     shines: bool,
+    /// Of the graphics card, what is the avatar's own.
+    bytes: u64,
     pub rich: Rich,
     /// The avatar's meshes that are not shown (none said: shown), and one that is pointed at: it is seen through everything of its
     /// own place, shown or not.
@@ -833,7 +835,11 @@ impl Stage {
             Cut { piece: *p, cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole }
         };
         let pieces = model.pieces.iter().map(cut).collect();
-        let stage = Self::with(d, q, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
+        // (A picture and its smaller ones are a third more.)
+        let seen = |v: &wgpu::TextureView| u64::from(v.texture().width()) * u64::from(v.texture().height()) * 16 / 3;
+        let bytes = pictures.iter().flatten().map(seen).sum::<u64>() + vertices.size() + indices.size();
+        let mut stage = Self::with(d, q, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
+        stage.bytes = bytes;
         drop(t);
         let _t = takes("stage: player");
         let mut player = Player::new(c, Arc::new(rig), skeleton, model.binds, &crate::acts::ACTS[0]);
@@ -846,6 +852,11 @@ impl Stage {
         if c.materials.len() == self.materials.len() {
             (self.materials, self.shines) = (c.materials, c.shines);
         }
+    }
+
+    /// How much of the graphics card its pictures and corners take, bytes.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     /// Another one of the same avatar, for pictures of it beside this one: what it is made of is shared, what a moment needs is its
@@ -903,6 +914,7 @@ impl Stage {
             bones: a.bones,
             morphs: a.morphs,
             shines: a.shines,
+            bytes: 0,
             rich: Rich::default(),
             hidden: vec![],
             pointed: None,

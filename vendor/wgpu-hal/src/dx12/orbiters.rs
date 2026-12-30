@@ -25,6 +25,22 @@ pub struct AdapterDesc {
     /// DXGI_ADAPTER_FLAG_SOFTWARE (WARP).
     pub software: bool,
     pub name: String,
+    /// DXGI's number of it while the computer runs, the high part above the low one.
+    pub luid: u64,
+}
+
+std::thread_local! {
+    static FIRST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// The next device this thread opens has a queue of high priority: its pictures come before what else the programs' ordinary queues ask of the card
+/// (one device only: it takes the wish).
+pub fn next_queue_first() {
+    FIRST.with(|f| f.set(true));
+}
+
+pub(super) fn take_queue_first() -> bool {
+    FIRST.with(|f| f.replace(false))
 }
 
 static ROOM_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -53,6 +69,7 @@ pub(super) fn describe(raw: &crate::auxil::dxgi::factory::DxgiAdapter) -> Option
         revision: desc.Revision,
         software: Dxgi::DXGI_ADAPTER_FLAG(desc.Flags as i32).contains(Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE),
         name: String::from_utf16_lossy(&desc.Description[..len]),
+        luid: (u64::from(desc.AdapterLuid.HighPart as u32) << 32) | u64::from(desc.AdapterLuid.LowPart),
     })
 }
 

@@ -197,7 +197,7 @@ impl Glass {
             return;
         }
         if self.parts.is_none() && !self.refused {
-            self.parts = Parts::new(overlay, presenter).map_err(|e| log_warn!("the mirror's handle: {e}", e = e)).ok(); // i18n: not shown (the log)
+            self.parts = Parts::new(overlay).map_err(|e| log_warn!("the mirror's handle: {e}", e = e)).ok(); // i18n: not shown (the log)
             self.refused = self.parts.is_none();
         }
         let Some(parts) = &mut self.parts else { return };
@@ -331,7 +331,7 @@ impl Glass {
         }
         match presenter {
             Some(presenter) => {
-                [parts.glass, parts.handle].map(|h| presenter.forget(h));
+                [parts.glass, parts.handle].into_iter().for_each(|h| presenter.forget(h));
                 parts.lasers.destroy_with(overlay, presenter);
             }
             None => parts.lasers.destroy(overlay),
@@ -341,7 +341,7 @@ impl Glass {
 }
 
 impl Parts {
-    fn new(overlay: &vr::Overlay, presenter: &mut Presenter) -> anyhow::Result<Self> {
+    fn new(overlay: &vr::Overlay) -> anyhow::Result<Self> {
         let key = |what: &str| format!("{}.worn-mirror.{what}", crate::overlay::KEY);
         let made = |what: &str, order: u32| -> anyhow::Result<OverlayHandle> {
             let h = slots::create(overlay, &key(what), "Orbiters mirror").map_err(|c| slots::failed("the mirror: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)

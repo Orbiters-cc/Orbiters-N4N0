@@ -567,6 +567,25 @@ impl Wearer {
         self.worn.cancel();
     }
 
+    /// It is put on, now or once more: of whatever was before it knows nothing.
+    pub fn begin(&mut self, how: How) {
+        self.skel.reset_pose();
+        self.skel.update_world();
+        (self.how, self.tall, self.begun, self.view) = (how, Tall::new(&how), false, Pose::HERE);
+        (self.joints, self.stand, self.arms) = (Joints::default(), Stand::default(), Default::default());
+        (self.hands, self.fingers) = ([(Pose::HERE, 0.0); 2], [Fingers::RELAXED; 2]);
+        (self.worn, self.armed, self.asked, self.calibration) = (Worn::default(), false, false, Calibration::default());
+        (self.told, self.living) = (None, face::Living::default());
+        self.shaped.clear();
+    }
+
+    /// It is put on in place of `was`: where the person's trackers sit, how tall they are and what their hands do is theirs, and goes on.
+    pub fn goes_on(&mut self, was: &Self) {
+        self.begin(was.how);
+        (self.worn, self.tall, self.hands, self.fingers) = (was.worn.clone(), was.tall, was.hands, was.fingers);
+        (self.armed, self.asked, self.calibration) = (was.armed, was.asked, was.calibration.clone());
+    }
+
     /// The person's calibration, to be taken up again later; none while there is none.
     pub fn kept(&self) -> Option<Kept> {
         self.worn.kept()

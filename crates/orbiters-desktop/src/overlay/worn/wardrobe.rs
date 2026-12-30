@@ -1,0 +1,314 @@
+//! The avatars that are ready for the headset: read and put on the graphics card by a thread of its own, so that one is put on from one picture to the
+//! next. The one asked for comes first; then those they are likely to change to (the last ones worn, the pinned ones), while there is room for them.
+//! One taken off is kept as well.
+use super::card::{self, Card};
+use super::face::Shapes;
+use orbiters_character::format::Character;
+use orbiters_character::rig::Rig;
+use orbiters_character::stage::worn::Worn;
+use orbiters_character::stage::Stage;
+use orbiters_character::wear::{How, Wearer};
+use orbiters_core::app_log::fault_of;
+use orbiters_core::locks::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+pub type Load = Box<dyn FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send>;
+
+/// At most so many wait to be put on, and take so much of the card.
+const AT_MOST: usize = 4;
+const BYTES: u64 = 400 << 20;
+/// None is made ahead where the card has less than this left for everybody.
+const LEFT: u64 = 1536 << 20;
+/// One that has waited for this long may be another by now.
+const GOOD_FOR: Duration = Duration::from_secs(1800);
+
+/// An avatar on the card, and the body it has on the person.
+pub struct Dress {
+    pub avatar: String,
+    pub card: Arc<Card>,
+    pub worn: Worn,
+    pub wearer: Wearer,
+    pub rig: Arc<Rig>,
+    /// How large its hips' bone is where it was not made as large as the person.
+    pub rest: f32,
+    /// What of its face can be told.
+    pub shapes: Shapes,
+    bytes: u64,
+    made: Instant,
+}
+
+/// One that is being made; told to stop here.
+struct Making {
+    avatar: String,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct Inner {
+    luid: Option<u64>,
+    /// In the order they are wanted.
+    wants: Vec<(String, Load)>,
+    making: Option<Making>,
+    /// The one worn last is the last.
+    ready: Vec<Dress>,
+    failed: Vec<(String, anyhow::Error)>,
+    /// What nobody needs any more: let go of by its thread, which may wait for the driver.
+    gone: Vec<Dress>,
+    /// The one worn, and the one they want to wear.
+    out: Option<String>,
+    first: String,
+    works: bool,
+    closed: bool,
+}
+
+#[derive(Default)]
+pub struct Wardrobe {
+    inner: Mutex<Inner>,
+    bell: Condvar,
+}
+
+impl Wardrobe {
+    pub fn new(luid: Option<u64>) -> Arc<Self> {
+        let it = Self::default();
+        it.inner.locked().luid = luid;
+        Arc::new(it)
+    }
+
+    /// These are wanted, the first now. `how` they are had is asked for those that are not there yet.
+    pub fn want(self: &Arc<Self>, avatars: &[&str], mut how: impl FnMut(&str) -> Load) {
+        let mut i = self.inner.locked();
+        if i.closed {
+            return;
+        }
+        i.first = avatars.first().map_or(String::new(), |a| a.to_string());
+        // (An avatar can be made anew while another is worn: one that has waited for long is read once more.)
+        let first = i.first.clone();
+        let (stay, go) = std::mem::take(&mut i.ready).into_iter().partition(|d: &Dress| !d.card.lost() && (d.avatar == first || d.made.elapsed() < GOOD_FOR));
+        i.ready = stay;
+        i.gone.extend::<Vec<Dress>>(go);
+        i.wants.retain(|w| avatars.contains(&w.0.as_str()));
+        i.failed.retain(|f| avatars.contains(&f.0.as_str()));
+        if let Some(m) = i.making.as_ref().filter(|m| !avatars.contains(&m.avatar.as_str()) || (m.avatar != i.first && !i.has(&i.first))) {
+            // (Another one is waited for: the card is that one's now.)
+            m.stop.store(true, Ordering::Relaxed);
+        }
+        for a in avatars {
+            let known = i.has(a) || i.making.as_ref().is_some_and(|m| m.avatar == *a && !m.stop.load(Ordering::Relaxed)) || i.wants.iter().any(|w| w.0 == *a) || i.failed.iter().any(|f| f.0 == *a);
+            if !known {
+                let load = how(a);
+                i.wants.push((a.to_string(), load));
+            }
+        }
+        i.wants.sort_by_key(|w| avatars.iter().position(|a| *a == w.0));
+        if !i.wants.is_empty() && !i.works {
+            let it = self.clone();
+            i.works = std::thread::Builder::new().name("worn-wardrobe".into()).spawn(move || it.work()).is_ok();
+        }
+        drop(i);
+        self.bell.notify_all();
+    }
+
+    /// The one asked for: it is worn from now on. None: it is on its way. An error: it cannot be had.
+    pub fn take(&self, avatar: &str) -> Option<anyhow::Result<Dress>> {
+        let mut i = self.inner.locked();
+        if let Some(k) = i.ready.iter().position(|d| d.avatar == avatar && !d.card.lost()) {
+            i.out = Some(avatar.to_string());
+            return Some(Ok(i.ready.remove(k)));
+        }
+        let k = i.failed.iter().position(|f| f.0 == avatar)?;
+        Some(Err(i.failed.remove(k).1))
+    }
+
+    /// The one that is worn.
+    #[cfg(test)]
+    pub fn wears(&self) -> Option<String> {
+        self.inner.locked().out.clone()
+    }
+
+    /// Something changed, or so long has passed.
+    pub fn wait(&self, long: Duration) {
+        drop(self.bell.wait_timeout(self.inner.locked(), long));
+    }
+
+    /// One that is worn no more: kept while there is room.
+    pub fn give_back(&self, mut dress: Dress) {
+        dress.worn.rests();
+        let mut i = self.inner.locked();
+        if i.out.as_deref() == Some(dress.avatar.as_str()) {
+            i.out = None;
+        }
+        if i.closed || !i.works || dress.card.lost() {
+            let closed = std::mem::take(&mut i.gone);
+            drop(i);
+            let card = dress.card.clone();
+            drop((dress, closed));
+            let _ = card.device.poll(eframe::wgpu::PollType::Poll);
+            return;
+        }
+        i.ready.push(dress);
+        i.make_room(None);
+        drop(i);
+        self.bell.notify_all();
+    }
+
+    /// The avatars are let go of, and none is made any more.
+    pub fn close(&self) {
+        let mut i = self.inner.locked();
+        i.closed = true;
+        i.wants.clear();
+        if let Some(m) = &i.making {
+            m.stop.store(true, Ordering::Relaxed);
+        }
+        let all = std::mem::take(&mut i.ready);
+        i.gone.extend(all);
+        drop(i);
+        self.bell.notify_all();
+    }
+
+    fn work(&self) {
+        loop {
+            let (avatar, load, stop, luid, first) = {
+                let mut i = self.inner.locked();
+                loop {
+                    let gone = std::mem::take(&mut i.gone);
+                    if !gone.is_empty() {
+                        drop(i);
+                        let card = gone[0].card.clone();
+                        drop(gone);
+                        // (wgpu lets go of what it drew with when it is asked next.)
+                        let _ = card.device.poll(eframe::wgpu::PollType::Poll);
+                        i = self.inner.locked();
+                        continue;
+                    }
+                    if i.closed {
+                        i.works = false;
+                        return;
+                    }
+                    if i.room_for_next() {
+                        break;
+                    }
+                    i = self.bell.wait(i).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                let (avatar, load) = i.wants.remove(0);
+                let first = avatar == i.first;
+                let stop = Arc::new(AtomicBool::new(false));
+                i.making = Some(Making { avatar: avatar.clone(), stop: stop.clone() });
+                (avatar, load, stop, i.luid, first)
+            };
+            let made = dress(&avatar, load, luid, &stop);
+            let mut i = self.inner.locked();
+            i.making = None;
+            match made {
+                Ok(Some((dress, took))) => {
+                    let (all, bytes) = (i.ready.len() + 1, i.bytes() + dress.bytes);
+                    log_info!(
+                        "worn avatar: one is ready for the headset after {all_of} ms (waited for: {first}): {read} reading, {card} waiting for the card's device, {stage} on it, {sent} sent there; {bytes} MB; {n} wait to be worn, {together} MB", // i18n: not shown (the log)
+                        all_of = took[4].as_millis(),
+                        first = first,
+                        read = took[0].as_millis(),
+                        card = took[1].as_millis(),
+                        stage = took[2].as_millis(),
+                        sent = took[3].as_millis(),
+                        bytes = dress.bytes >> 20,
+                        n = all,
+                        together = bytes >> 20
+                    );
+                    if i.closed {
+                        i.gone.push(dress);
+                    } else {
+                        // (In front: the one worn last stays longest.)
+                        i.ready.insert(0, dress);
+                        i.make_room(Some(&avatar));
+                    }
+                }
+                Ok(None) => {}
+                // (Told to stop it says so as well.)
+                Err(_) if stop.load(Ordering::Relaxed) => {}
+                Err(e) => i.failed.push((avatar, e)),
+            }
+            drop(i);
+            self.bell.notify_all();
+        }
+    }
+}
+
+impl Inner {
+    fn has(&self, avatar: &str) -> bool {
+        self.out.as_deref() == Some(avatar) || self.ready.iter().any(|d| d.avatar == avatar && !d.card.lost())
+    }
+
+    fn bytes(&self) -> u64 {
+        self.ready.iter().map(|d| d.bytes).sum()
+    }
+
+    /// There is one to make: one that is waited for, or one more for which there is room.
+    fn room_for_next(&self) -> bool {
+        if self.wants.is_empty() {
+            return false;
+        }
+        // (The one they wait for has room, whatever goes for it.)
+        self.wants[0].0 == self.first || (self.ready.len() < AT_MOST && self.bytes() < BYTES && card::there().is_none_or(|c| left(&c)))
+    }
+
+    /// Lets go of the ones worn longest ago until there is room, but never of `but`.
+    fn make_room(&mut self, but: Option<&str>) {
+        while self.ready.len() > AT_MOST || self.bytes() > BYTES {
+            let Some(k) = (0..self.ready.len()).find(|k| but != Some(self.ready[*k].avatar.as_str())).filter(|_| self.ready.len() > 1) else { return };
+            let gone = self.ready.remove(k);
+            self.gone.push(gone);
+        }
+    }
+}
+
+/// The card has room for more than what is worn: a game needs it more.
+fn left(card: &Card) -> bool {
+    use windows::Win32::Graphics::Dxgi::{DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO};
+    let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+    // SAFETY: a read-only query of the adapter's DXGI object, into a valid out parameter.
+    unsafe { card.adapter.as_hal::<eframe::wgpu::hal::api::Dx12>().and_then(|a| a.as_raw().QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).ok()) };
+    info.Budget.saturating_sub(info.CurrentUsage) > LEFT
+}
+
+/// Reads the avatar and puts it on the card. What took how long: reading, the card's device, on it, sent, all. None: not wanted any more.
+fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>) -> anyhow::Result<Option<(Dress, [Duration; 5])>> {
+    let began = Instant::now();
+    let gone = || stop.load(Ordering::Relaxed);
+    card::ahead(luid);
+    // (The projects' reader has its own word for stopping.)
+    let (character, hidden) = load(stop.clone())?;
+    let read = began.elapsed();
+    if gone() {
+        return Ok(None);
+    }
+    let card = card::of(luid)?;
+    let opened = began.elapsed();
+    let made = Stage::told(&card.device, &card.queue, card.programs.pipes(), &character, &gone).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let Some((stage, player)) = made else { return Ok(None) };
+    let shapes = Shapes::of(&character);
+    drop(character);
+    let bytes = stage.bytes();
+    let (rig, skel, chains, binds) = player.into_parts();
+    let mut worn = Worn::by(&card.device, stage, card.programs.clone());
+    worn.hide(hidden);
+    // (The mirror's too: it opens at once.)
+    worn.ready(&card.device, false);
+    worn.ready(&card.device, true);
+    let staged = began.elapsed();
+    // What it is made of is on its way now, and not with the first picture.
+    let sent = card.queue.submit([]);
+    let _ = card.device.poll(eframe::wgpu::PollType::Wait { submission_index: Some(sent), timeout: Some(Duration::from_secs(20)) });
+    if card.lost() {
+        return Err(orbiters_core::app_log::fault(card::LOST, None, card::LOST));
+    }
+    let all = began.elapsed();
+    let rest = skel.world[rig.hips].x_axis.length();
+    let wearer = Wearer::new(rig.clone(), skel, chains, binds, How::default());
+    Ok(Some((Dress { avatar: avatar.to_string(), card, worn, wearer, rig, rest, shapes, bytes, made: Instant::now() }, [read, opened - read, staged - opened, all - staged, all])))
+}
+
+/// It could not be had because the driver took the card's device: not the avatar's fault.
+pub fn card_s_fault(e: &anyhow::Error) -> bool {
+    fault_of(e).is_some_and(|f| f.what == card::LOST)
+}

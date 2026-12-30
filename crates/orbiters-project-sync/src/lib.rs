@@ -76,8 +76,9 @@ impl Reason {
             // What the app itself makes and keeps: the copy's packages put back, its place in the gallery, its own journal and book, and a
             // recovery that had to leave files beside the project.
             Self::Restore | Self::Registration | Self::Recovery | Self::SavedBeside => true,
-            // A file's read or write failed for a reason no other name here covers: nothing else would tell of it.
-            Self::Disk => true,
+            // A file's read or write refused, for a reason no other name here covers: the copy waits, its row says so, and the log has Windows'
+            // own number for it ([`refused`]).
+            Self::Disk => false,
             // The project as it is: its folders, names, links and package files (`Package`: one missing, unreadable or of another place),
             // or not of a Unity project's shape (`Invalid`).
             Self::Package | Self::Invalid | Self::Name | Self::Collision | Self::Link | Self::TooLarge | Self::PackageConflict | Self::Changed => false,
@@ -87,6 +88,16 @@ impl Reason {
     }
 }
 type Result<T> = std::result::Result<T, Reason>;
+
+thread_local! {
+    static REFUSED: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// The system's number of the last [`Reason::Disk`] of this thread since it was last asked for, for the log (0: none known).
+fn refused() -> i32 {
+    REFUSED.take()
+}
+
 impl From<std::io::Error> for Reason {
     fn from(e: std::io::Error) -> Self {
         if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) {
@@ -95,6 +106,7 @@ impl From<std::io::Error> for Reason {
         if e.kind() == std::io::ErrorKind::StorageFull {
             Self::NoSpace
         } else {
+            REFUSED.set(e.raw_os_error().unwrap_or(0));
             Self::Disk
         }
     }
@@ -283,13 +295,14 @@ pub use templates::Exclusions;
 mod reported {
     use super::Reason;
 
-    /// "project copy paused (Package)" and "(Invalid)" were reports of projects as their people keep them; what this app failed to put
-    /// back, or to write, still is one.
+    /// "project copy paused (Package)", "(Invalid)" and "(Disk)" were reports of projects and disks as their people keep them; what this
+    /// app failed to put back still is one.
     #[test]
     fn a_project_s_own_state_is_no_report() {
         let room = Reason::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
-        assert!([Reason::Package, Reason::Invalid, Reason::Offline, room].iter().all(|r| !r.ours()));
-        let failed = Reason::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-        assert!([Reason::Restore, Reason::Registration, Reason::Recovery, failed].iter().all(|r| r.ours()));
+        let refused = Reason::from(std::io::Error::from_raw_os_error(5));
+        assert_eq!((refused, super::refused(), super::refused()), (Reason::Disk, 5, 0), "the log can say what the disk said");
+        assert!([Reason::Package, Reason::Invalid, Reason::Offline, room, refused].iter().all(|r| !r.ours()));
+        assert!([Reason::Restore, Reason::Registration, Reason::Recovery, Reason::SavedBeside].iter().all(|r| r.ours()));
     }
 }

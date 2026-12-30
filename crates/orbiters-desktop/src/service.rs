@@ -61,7 +61,7 @@ pub struct Service {
     /// The app was opened again while it quit: it starts again once it has.
     opened_while_quitting: AtomicBool,
     /// When a window that lost its GPU device was last opened again ([`Service::reopen_window_after_loss`]).
-    reopened: Mutex<Option<Instant>>,
+    reopened: Mutex<Option<(Instant, u8)>>,
     /// The overlay process we started, when, and for which SteamVR (PID and creation time), consecutive failures, and
     /// consecutive starts that ended with an error soon after starting ([`short_errors`], OVERLAY-17).
     overlay: Mutex<Option<OverlayStarted>>,
@@ -270,19 +270,23 @@ impl Service {
     }
 
     /// The window `link` lost its GPU device and ends (batch 1209): a new window opens once its link is gone, on the page it
-    /// kept. Not twice within [`REOPEN_APART`]: a device lost again at once (a GPU that keeps failing) leaves the app in the
-    /// tray, from where the person opens it.
+    /// kept. A device lost again within [`REOPEN_APART`] (a graphics card that keeps failing, 60139) opens it on the computer's
+    /// other card; lost there too, the app stays in the tray, from where the person opens it.
     fn reopen_window_after_loss(self: &Arc<Self>, link: u64) {
-        if !reopen_allowed(&mut self.reopened.locked(), Instant::now()) {
-            log_warn!("the window lost its GPU device again within {apart:?}: it stays closed until it is opened", apart = REOPEN_APART);
-            return;
+        let on = reopen_on(&mut self.reopened.locked(), Instant::now());
+        match on {
+            Reopen::Same => log_info!("the window lost its GPU device: a new window opens once it is gone"),
+            Reopen::OtherCard => log_info!("the window lost its GPU device again: a new one opens on the other graphics card"), // i18n: not shown (the log)
+            Reopen::Closed => {
+                log_warn!("the window lost its GPU device again within {apart:?}: it stays closed until it is opened", apart = REOPEN_APART);
+                return;
+            }
         }
-        log_info!("the window lost its GPU device: a new window opens once it is gone");
-        self.reopen_window_once_gone(link);
+        self.reopen_window_once_gone(link, on == Reopen::OtherCard);
     }
 
-    /// A new window opens once the one of `link` is gone, on the page it kept.
-    fn reopen_window_once_gone(self: &Arc<Self>, link: u64) {
+    /// A new window opens once the one of `link` is gone, on the page it kept; `other_gpu`: on the graphics card the settings do not choose.
+    fn reopen_window_once_gone(self: &Arc<Self>, link: u64, other_gpu: bool) {
         let svc = self.clone();
         std::thread::Builder::new().name("window-reopen".into()).spawn(move || {
             let started = Instant::now();
@@ -295,6 +299,9 @@ impl Service {
                 log_info!("the window that was to open again had not left: ended"); // i18n: not shown (the log)
                 svc.forget_window(link);
                 crate::children::end(pid);
+            }
+            if other_gpu && !svc.quitting.load(Ordering::Relaxed) {
+                svc.start_window_if_none(true);
             }
             svc.show_window();
         }).or_log("a thread could not be started");
@@ -1207,7 +1214,7 @@ impl Service {
                     }
                     // A window whose GPU device was lost ends: a new one opens once it is gone.
                     ToService::ReopenWindow if role == Role::Window => self.reopen_window_after_loss(id),
-                    ToService::RemakeWindow if role == Role::Window => self.reopen_window_once_gone(id),
+                    ToService::RemakeWindow if role == Role::Window => self.reopen_window_once_gone(id, false),
                     // The same for a restart: its quit waits too.
                     ToService::Restart { page } => {
                         let svc = self.clone();
@@ -1274,16 +1281,27 @@ impl Service {
     }
 }
 
-/// How long after a window was opened again for a lost GPU device another loss leaves it closed (batch 1209).
+/// How long after a window was opened again for a lost GPU device another loss counts as the same trouble (batch 1209).
 const REOPEN_APART: Duration = Duration::from_secs(60);
 
-/// Whether a window that lost its GPU device opens again at `now` (`last`: when one last did, set when it does).
-fn reopen_allowed(last: &mut Option<Instant>, now: Instant) -> bool {
-    if last.is_some_and(|at| now.saturating_duration_since(at) < REOPEN_APART) {
-        return false;
-    }
-    *last = Some(now);
-    true
+/// Where a window that lost its GPU device opens again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reopen {
+    Same,
+    OtherCard,
+    Closed,
+}
+
+/// [`Reopen`] at `now` (`last`: when one last did, and how many did in that trouble; set when it does).
+fn reopen_on(last: &mut Option<(Instant, u8)>, now: Instant) -> Reopen {
+    let times = last.filter(|(at, _)| now.saturating_duration_since(*at) < REOPEN_APART).map_or(0, |(_, times)| times);
+    let on = match times {
+        0 => Reopen::Same,
+        1 => Reopen::OtherCard,
+        _ => return Reopen::Closed,
+    };
+    *last = Some((now, times + 1));
+    on
 }
 
 /// Removes from `dir` the temporary files of [`orbiters_core::write_atomic`] (`<file>.<pid>-<n>.tmp`) older than
@@ -2491,9 +2509,11 @@ pub(crate) mod tests {
     #[test]
     fn a_window_that_lost_its_gpu_opens_again_but_not_in_a_loop() {
         let (mut last, now) = (None, Instant::now());
-        assert!(reopen_allowed(&mut last, now));
-        assert!(!reopen_allowed(&mut last, now + Duration::from_secs(5)), "lost again at once: it stays closed");
-        assert!(reopen_allowed(&mut last, now + REOPEN_APART), "a loss a minute later is a new one");
+        assert_eq!(reopen_on(&mut last, now), Reopen::Same);
+        let again = now + Duration::from_secs(5);
+        assert_eq!(reopen_on(&mut last, again), Reopen::OtherCard, "lost again at once: the card is what fails (60139)");
+        assert_eq!(reopen_on(&mut last, again + Duration::from_secs(5)), Reopen::Closed, "and there too");
+        assert_eq!(reopen_on(&mut last, again + REOPEN_APART), Reopen::Same, "a loss a minute later is a new one");
     }
 
     /// Batch 1236: only the person's Quit may install the update that waits: the tray's, the window's and Settings'. A restart,

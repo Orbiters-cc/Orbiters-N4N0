@@ -175,7 +175,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut last_cursor = cursor_at();
     let mut idle_since: Option<Instant> = None;
     let mut idle_evicted = false;
+    let watch = crate::overlay::stall::watch_panels();
     loop {
+        watch.turn();
         let turn = Instant::now();
         let dt = turn.duration_since(last_turn).as_secs_f32();
         last_turn = turn;

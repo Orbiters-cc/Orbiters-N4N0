@@ -93,6 +93,11 @@ impl NotMade {
     fn never(&self) -> bool {
         self.step == "capture item" && self.code == windows::Win32::Foundation::E_NOINTERFACE.0 // i18n: not shown (a step's name)
     }
+
+    /// The window went between being found and being asked for (VRChat closes: 60038): the next look finds another, or none.
+    fn gone(&self) -> bool {
+        self.step == "capture item" && self.code == windows::Win32::Foundation::E_INVALIDARG.0 // i18n: not shown (a step's name)
+    }
 }
 
 impl std::fmt::Display for NotMade {
@@ -443,7 +448,7 @@ impl Looker {
                                 Capture::new(window, g)
                                     .map_err(|e| {
                                         never = e.never();
-                                        if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else { log_warn!("capture: {e}", e = e) } // i18n: not shown (the log)
+                                        if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else if e.gone() { orbiters_core::log_info!("capture: the window is gone: {e}", e = e) } else { log_warn!("capture: {e}", e = e) } // i18n: not shown (the log)
                                     })
                                     .ok()
                             })

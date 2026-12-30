@@ -966,7 +966,7 @@ mod tests {
     fn at_rest_it_looks_seldom_and_still_sees_a_jump_at_once() {
         let (mut e, b) = (Engine::new(None, 0.0), block());
         let by = Rigid { q: exp([0.0, 0.8, 0.0]), t: [0.9, 0.0, -0.5] };
-        let (mut t, mut looks, mut told) = (1.0, 0, None);
+        let (mut t, mut looks, mut told) = (1.0_f64, 0, None);
         while t < 23.0 && told.is_none() {
             let home = |at: [f64; 3]| if t > 21.0 { by.then(&Rigid { t: at, ..Rigid::IDENTITY }) } else { Rigid { t: at, ..Rigid::IDENTITY } };
             // (Readings shake by half a millimetre.)

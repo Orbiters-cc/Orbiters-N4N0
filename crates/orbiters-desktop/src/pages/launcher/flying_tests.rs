@@ -58,7 +58,7 @@ impl Home {
                     return;
                 }
                 match s {
-                    Shape::Text(t) if t.galley.job.text == "Your friends in space, by whom they know" && t.opacity_factor > 0.0 => seen.hint = true,
+                    Shape::Text(t) if t.galley.job.text == "Your friends in space, by whom they know" && t.opacity_factor > 0.0 => seen.hint = true, // i18n: not shown (looked for in what is drawn)
                     Shape::Mesh(m) if m.texture_id == self.face && m.vertices.iter().any(|v| v.color.a() > 0) => seen.faces.push(at),
                     Shape::Text(t) if t.galley.job.text == self.name && t.opacity_factor > 0.0 => seen.names.push(at),
                     _ => {}

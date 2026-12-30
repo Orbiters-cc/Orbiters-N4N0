@@ -61,7 +61,7 @@ fn unheld() -> u16 {
 fn who_holds(port: u16) -> String {
     let there: Vec<_> = crate::roster::udp_held().into_iter().filter(|h| h.port == port).map(|h| (h.at, h.pid)).collect();
     let asked = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).map(|_| ());
-    format!("this is {}, at {port}: {there:?}, asked: {asked:?}", std::process::id())
+    format!("this is {}, at {port}: {there:?}, asked: {asked:?}", std::process::id()) // i18n: not shown (a failed test's words)
 }
 
 /// Our sockets on `port` are closed by now. A busy Windows may still refuse the port for a moment after that; one that is held stays

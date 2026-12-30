@@ -168,7 +168,10 @@ impl Around {
         let rim = |off: f32, pitch: f32| {
             let there = color(toward(key_yaw + off, pitch), 5.0);
             let l = luma(light_of(there));
-            dyed(one.lerp(deep(there), 0.15 + 0.70 * lit(there)), 0.80, 0.34) * (1.9 + 2.9 * l.sqrt()) * (l / page).clamp(0.5, 1.6).sqrt()
+            // (With the key far to one side one of them stands before them: no edge is lit from there, but a dark chest was, all of it.)
+            let behind = ((key_yaw + off - from + 180.0).rem_euclid(360.0) - 180.0).abs();
+            let edge = 0.15 + 0.85 * smooth((behind - 60.0) / 60.0);
+            dyed(one.lerp(deep(there), 0.15 + 0.70 * lit(there)), 0.80, 0.34) * (1.9 + 2.9 * l.sqrt()) * (l / page).clamp(0.5, 1.6).sqrt() * edge
         };
         Light {
             above: dyed(color_of(&felt[2 * SIDES..]), 0.38, 0.20) * (level * 0.74 * share(above)).max(0.44),

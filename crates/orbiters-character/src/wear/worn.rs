@@ -33,6 +33,8 @@ const PUT: f32 = 0.06;
 /// still all along; and for no more than this cost, the second again for one that has not moved.
 const JOINS: (f32, f32) = (0.9, 1.8);
 const NEAR: (f32, f32) = (4.0, 2.2);
+/// A part is free once its own has not been on it for so long, seconds: a while after [`BLINKS`] where that is lost, or [`PROVES`] where it lies elsewhere.
+const FREE: f32 = 0.4;
 /// Until they stand in a way that tells how it sits on them it is waited for so much longer, seconds.
 const STANDS: f32 = 0.6;
 /// The one that part was calibrated for has it again once it went about on them, metres, for so long, seconds.
@@ -847,7 +849,7 @@ impl Worn {
         self.comes_back(&at, dt);
         at.retain(|a| self.calibrated(self.all[a.0].key).is_none());
         for (_, c) in &mut at {
-            c.iter_mut().zip(self.without).filter(|(_, w)| *w <= BLINKS).for_each(|(c, _)| *c = f32::INFINITY);
+            c.iter_mut().zip(self.without).filter(|(_, w)| *w <= FREE).for_each(|(c, _)| *c = f32::INFINITY);
         }
         let (new, _) = who::assign(&at.iter().map(|a| a.1).collect::<Vec<_>>());
         for ((i, _), r) in at.iter().zip(&new) {
@@ -934,7 +936,7 @@ impl Worn {
             let key = self.all[*i].key;
             let Some(r) = self.moment.as_ref().and_then(|m| m.own.iter().find(|t| t.0 == key && t.1.rests)?.1.role) else { continue };
             // (Beside a good one, only what goes about with them: it may be lying where they changed the two.)
-            let good = self.without[r] <= BLINKS;
+            let good = self.without[r] <= FREE;
             let o = &mut self.all[*i];
             let fits = c[r].is_finite() && (!good || o.about > ABOUT);
             o.fits = if fits { o.fits + dt } else { 0.0 };

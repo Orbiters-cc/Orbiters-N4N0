@@ -125,7 +125,7 @@ impl Previews {
                 Ok(Ok(engine)) => (self.engine, self.making) = (Some(engine), None),
                 Err(TryRecvError::Empty) => return self.version != before,
                 failed => {
-                    let e = if let Ok(Err(e)) = failed { e } else { "it stopped".into() };
+                    let e = if let Ok(Err(e)) = failed { e } else { "it stopped".into() }; // i18n: not shown (a log's line)
                     log_warn!("closing effect previews: {e}", e = e); // i18n: not shown (a log's line)
                     (self.failed, self.making) = (true, None);
                     return self.version != before;
@@ -293,7 +293,7 @@ impl Engine {
         // SAFETY: valid out parameters.
         unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_FLAG(0), None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)) }
             .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
-        let renderer = Renderer::new(device.ok_or("no device")?, context.ok_or("no context")?)?;
+        let renderer = Renderer::new(device.ok_or("no device")?, context.ok_or("no context")?)?; // i18n: not shown (a log's line)
         let sharp = px as f32 / SIZE[0];
         let at = MENU.map(|v| (v * sharp).round() as u32);
         let picture = [at[2], at[3]];

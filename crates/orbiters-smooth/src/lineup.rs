@@ -1,7 +1,7 @@
 //! Lining two tracking systems up, from the poses the driver reports to where the second system goes: the steps a person sees,
 //! and keeping it right afterwards with a tracker that stays on the headset. Arithmetic only: no SteamVR, no clock of its own.
 
-use crate::calibrate::{alike, angle, covered, done, exp, fit_late, held_together, length, pairs, quat_mul, rotate, space_at, turn, Fit, Pair, Rigid, Seen};
+use crate::calibrate::{alike, angle, covered, done, exp, fit_late, fit_later, held_together, length, pairs, quat_mul, rotate, space_at, turn, Fit, Pair, Rigid, Seen};
 use crate::shake::{self, Prior, Shake, Shook};
 use std::collections::{HashMap, VecDeque};
 
@@ -731,10 +731,18 @@ impl LineUp {
         let part = turned.min(seconds / 10.0).clamp(0.0, 1.0);
         // Most are sure long before the ten seconds: the ring goes by that.
         let shown = part.max(0.8 * (turned / SOON_TURNED).min(seconds / SOON).clamp(0.0, 1.0));
-        let line = (part > 0.35 || turned > 0.35 && seconds > SOON - SOON_STAYED.1 - 0.6).then(|| self.fit_since(&found, from)).flatten();
+        // (The delay is looked for once; from there on it only gets finer.)
+        let known = self.so_far.is_some();
+        let fit = || {
+            let (a, b) = (self.since(found.a, from), self.since(found.b, from - 0.2));
+            let (late, line) = if known { fit_later(&a, &b, found.late, RATE, &[0.003, 0.0015]) } else { fit_late(&a, &b, found.late, RATE) }?;
+            Some((Found { late, ..found }, line))
+        };
+        let line = (part > 0.35 || turned > 0.35 && seconds > SOON - SOON_STAYED.1 - 0.6).then(fit).flatten();
         let mut stayed = false;
         match line.as_ref().filter(|(_, fit)| !leans(&fit.space)) {
-            Some((_, fit)) => {
+            Some((found, fit)) => {
+                self.found = Some(*found);
                 self.so_far = Some((fit.space, shown));
                 stayed = self.stays(now, &fit.space, pair[pair.len() - 1].b.t);
             }

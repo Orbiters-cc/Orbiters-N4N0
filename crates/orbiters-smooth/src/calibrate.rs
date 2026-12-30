@@ -424,12 +424,17 @@ pub fn fit(pairs: &[Pair]) -> Option<Fit> {
 /// The pairs of two tracks and their fit, with how late `b` is told to the millisecond: turning speeds only say it roughly, the
 /// fit itself is best at the true one.
 pub fn fit_late(a: &[Seen], b: &[Seen], late: f64, rate: f64) -> Option<(f64, Fit)> {
+    fit_later(a, b, late, rate, &[0.012, 0.006, 0.003, 0.0015])
+}
+
+/// [`fit_late`], by these steps to either side: where the delay is known already, small ones are enough.
+pub fn fit_later(a: &[Seen], b: &[Seen], late: f64, rate: f64, steps: &[f64]) -> Option<(f64, Fit)> {
     let miss = |late: f64| -> f64 {
         let pairs = pairs(a, b, late, rate);
         fit_once(&pairs).map_or(f64::INFINITY, |(space, x)| misses(&pairs, &space, x).iter().map(|m| m.min(0.03)).sum::<f64>() / pairs.len() as f64)
     };
     let mut best = (late, miss(late));
-    for step in [0.012, 0.006, 0.003, 0.0015] {
+    for step in steps {
         for to in [best.0 - step, best.0 + step] {
             let m = miss(to);
             if m < best.1 {

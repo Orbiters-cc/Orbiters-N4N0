@@ -21,6 +21,7 @@ pub mod gpu;
 pub mod input;
 pub mod stand_in;
 pub mod seen;
+pub mod session;
 #[cfg(windows)]
 pub mod mirror;
 #[cfg(windows)]
@@ -28,6 +29,7 @@ pub mod stream;
 #[cfg(not(windows))]
 #[path = "mirror_absent.rs"]
 pub mod mirror;
+use session::{For, Session};
 use std::cell::OnceCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
@@ -592,7 +594,7 @@ impl SettingsHandle {
 /// Polls only device zero. Client teardown waits for an in-flight call and closes the handle.
 pub struct HeadPoseSource {
     system: *const usize,
-    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+    connected: std::sync::Arc<Session>,
 }
 
 // SAFETY: the OpenVR system table may be called on any thread; connected fences Cleanup.
@@ -600,8 +602,7 @@ unsafe impl Send for HeadPoseSource {}
 
 impl HeadPoseSource {
     pub fn current(&self) -> Option<Matrix34> {
-        let connected = self.connected.lock().ok()?;
-        if !*connected || self.system.is_null() { return None; }
+        let _inside = self.connected.enter(For::Poses).filter(|_| !self.system.is_null())?;
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         let mut head = Pose::default();
         // SAFETY: IVRSystem_026 entry 12, device zero is the HMD. The guard keeps the table alive.
@@ -611,8 +612,7 @@ impl HeadPoseSource {
 
     /// The headset now in the raw tracking space and in the standing one: what separates them is the play space everyone is given.
     pub fn head_in_both(&self) -> Option<[Matrix34; 2]> {
-        let connected = self.connected.lock().ok()?;
-        if !*connected || self.system.is_null() { return None; }
+        let _inside = self.connected.enter(For::Poses).filter(|_| !self.system.is_null())?;
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         let mut out = [Matrix34::IDENTITY; 2];
         for (universe, to) in [Universe::Raw, Universe::Standing].into_iter().zip(&mut out) {
@@ -628,10 +628,7 @@ impl HeadPoseSource {
     /// Every device's pose `seconds` from now (negative: as it was, from SteamVR's own pose history), standing universe.
     /// False when SteamVR is gone.
     pub fn poses_at(&self, seconds: f32, out: &mut [Pose; MAX_DEVICES]) -> bool {
-        let Ok(connected) = self.connected.lock() else { return false };
-        if !*connected || self.system.is_null() {
-            return false;
-        }
+        let Some(_inside) = self.connected.enter(For::Poses).filter(|_| !self.system.is_null()) else { return false };
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         // SAFETY: IVRSystem_026 entry 12 (GetDeviceToAbsoluteTrackingPose) fills `MAX_DEVICES` poses. The guard keeps the
         // table alive.
@@ -641,10 +638,7 @@ impl HeadPoseSource {
 
     /// [`Client::time_since_vsync`].
     pub fn time_since_vsync(&self) -> Option<f32> {
-        let connected = self.connected.lock().ok()?;
-        if !*connected || self.system.is_null() {
-            return None;
-        }
+        let _inside = self.connected.enter(For::Poses).filter(|_| !self.system.is_null())?;
         type F = unsafe extern "system" fn(*mut f32, *mut u64) -> bool;
         let (mut seconds, mut frame) = (0f32, 0u64);
         // SAFETY: entry 6 is GetTimeSinceLastVsync; both out parameters are valid. The guard keeps the table alive.
@@ -654,7 +648,7 @@ impl HeadPoseSource {
 
 /// A connection to SteamVR. Dropping it disconnects (`IVRClientCore::Cleanup`) and unloads the client.
 pub struct Client {
-    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+    connected: std::sync::Arc<Session>,
     core: *mut c_void,
     system: *const usize,
     overlay: Option<*const usize>,
@@ -731,7 +725,7 @@ impl Client {
         }
         let mut client = Client {
             core,
-            connected: std::sync::Arc::new(std::sync::Mutex::new(true)),
+            connected: std::sync::Arc::new(Session::new()),
             system: std::ptr::null(),
             overlay: None,
             input_table: OnceCell::new(),
@@ -1077,7 +1071,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        *self.connected.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.connected.end();
         // SAFETY: live core; nothing uses the interfaces afterwards.
         unsafe { (Self::vtbl(self.core).cleanup)(self.core) }
     }
@@ -1098,7 +1092,7 @@ pub struct Overlay<'a> {
 pub struct OverlaySource {
     table: *const usize,
     frames: Option<compositor::MirrorSource>,
-    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+    connected: std::sync::Arc<Session>,
 }
 
 // SAFETY: SteamVR's overlay table may be called on any thread; `connected` fences Cleanup.
@@ -1107,14 +1101,14 @@ unsafe impl Send for OverlaySource {}
 impl OverlaySource {
     /// `f` with the overlays; none once SteamVR is gone. Not for a call that waits.
     pub fn with<R>(&self, f: impl FnOnce(&Overlay) -> R) -> Option<R> {
-        let connected = self.connected.lock().ok()?;
-        connected.then(|| f(&Overlay { table: self.table, client: None, frames: self.frames }))
+        let _inside = self.connected.enter(For::Overlays)?;
+        Some(f(&Overlay { table: self.table, client: None, frames: self.frames }))
     }
 
     /// The compositor's latest frame.
     pub fn frame_timing(&self) -> Option<compositor::FrameTiming> {
-        let connected = self.connected.lock().ok()?;
-        connected.then(|| self.frames.and_then(|f| f.frame_timing())).flatten()
+        let _inside = self.connected.enter(For::Overlays)?;
+        self.frames.and_then(|f| f.frame_timing())
     }
 }
 
@@ -1507,7 +1501,7 @@ mod tests {
             assert_eq!(unsafe { init(core, kind as i32, c"".as_ptr()) }, 0);
             Ok(Client {
                 core,
-                connected: std::sync::Arc::new(std::sync::Mutex::new(true)),
+                connected: std::sync::Arc::new(Session::new()),
                 system: std::ptr::null(),
                 overlay: None,
                 input_table: OnceCell::new(),

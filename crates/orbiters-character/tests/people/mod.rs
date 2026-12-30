@@ -4,11 +4,12 @@
 use orbiters_character::ctx::Ctx;
 use orbiters_character::frame::{Frame, Root};
 use orbiters_character::glam::{Mat4, Quat, Vec3};
+use orbiters_character::format::Character;
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::pose::{Arm, j};
 use orbiters_character::rig::{Part, Rig};
 use orbiters_character::skeleton::Skeleton;
-use orbiters_character::wear::{HandInput, How, Input, Pose, Role, Seen, Wearer, What};
+use orbiters_character::wear::{HandInput, How, Input, Known, Pose, Role, Seen, Wearer, What};
 use std::sync::Arc;
 
 /// Eyes of someone this tall, as the made-up avatar's view point sees them.
@@ -170,10 +171,51 @@ impl Person {
 }
 
 pub fn wearer(build: Build, how: How) -> Wearer {
-    let c = character(build);
-    let (rig, skel) = Rig::new(&c).unwrap();
-    let model = orbiters_character::mesh::Model::new(&c, &skel, &rig.faces, rig.floor).unwrap();
+    wearer_of(&character(build), how)
+}
+pub fn wearer_of(c: &Character, how: How) -> Wearer {
+    let (rig, skel) = Rig::new(c).unwrap();
+    let model = orbiters_character::mesh::Model::new(c, &skel, &rig.faces, rig.floor).unwrap();
     Wearer::new(Arc::new(rig), skel, vec![], model.binds, how)
+}
+
+/// Somebody of 1.75 m in this pose for a few seconds and the avatar on them: by head and hands alone, or with trackers on waist and feet of which
+/// the waist's is `off` by so much since they calibrated.
+pub fn worn_in(avatar: &Character, off: Option<Vec3>, pose: fn(&Person, f32) -> Frame) -> (Person, Wearer) {
+    let mut p = Person::new(Build::HUMAN, 1.75);
+    if off.is_some() {
+        for (k, on) in [Role::Waist, Role::FootL, Role::FootR].into_iter().enumerate() {
+            p.wear(10 + k as u32, on, Quat::from_rotation_y(0.7 + k as f32), 2, (0.0, Vec3::ZERO));
+        }
+    }
+    let mut w = wearer_of(avatar, How { height: Some(1.75), ..How::default() });
+    let mut step = |p: &mut Person, w: &mut Wearer, f: &Frame| {
+        p.pose(f);
+        let seen = p.seen();
+        w.room(Some(Pose::HERE), 0b111 << 10, None);
+        w.step(&Input { seen: &seen, hands: p.hands, dt: 1.0 / 72.0 });
+    };
+    let stand = poses()[0].1;
+    for i in 0..160 {
+        if off.is_some() && i == 60 {
+            w.start_calibrating();
+        }
+        if off.is_some() && i == 100 {
+            w.finish_calibrating();
+        }
+        let f = stand(&p, 0.0);
+        step(&mut p, &mut w, &f);
+    }
+    if let Some(off) = off {
+        assert_eq!(w.calibration().known, Known::Done);
+        p.worn[0].mount.at += off;
+    }
+    for i in 0..420 {
+        let k = (i as f32 / 90.0).min(1.0);
+        let f = pose(&p, k * k * (3.0 - 2.0 * k));
+        step(&mut p, &mut w, &f);
+    }
+    (p, w)
 }
 
 /// The controller whose hand is there: SteamVR's own hand on it, the other way round.
@@ -187,6 +229,28 @@ fn controller(k: usize, wrist: Pose, _h: &HandInput) -> Pose {
 
 fn arm(fwd: f32, side: f32, twist: f32, elbow: f32, forearm: f32) -> Arm {
     Arm { fwd, side, twist, elbow, forearm, ..Arm::default() }
+}
+
+/// The made-up avatars, and those of the files `CHARACTERS` names.
+pub fn bodies() -> Vec<(String, Character)> {
+    let made_up = [("human", Build::HUMAN), ("small", Build::SMALL), ("paws", Build::DIGITIGRADE)].map(|(n, b)| (n.to_string(), character(b)));
+    let files = std::env::var("CHARACTERS").unwrap_or_default();
+    let files = files.split(';').filter(|f| !f.is_empty()).filter_map(|f| {
+        let name = std::path::Path::new(f).file_stem()?.to_string_lossy().into_owned();
+        Some((name, Character::read(&std::fs::read(f).ok()?[..]).map_err(|e| println!("{f}: {e}")).ok()?))
+    });
+    made_up.into_iter().chain(files).collect()
+}
+
+/// Down to something that lies on the ground, knees a little bent.
+pub fn reaches_down(p: &Person, k: f32) -> Frame {
+    let mut f = p.frame();
+    f.pose = orbiters_character::anim::stand::relaxed().torso(j(48.0 * k, 0.0, 0.0)).gaze(j(6.0 * k, 0.0, 0.0));
+    f.pose.pelvis.pitch = 52.0 * k;
+    f.pose.hips = Vec3::new(0.0, -0.20, -0.30) * k;
+    let a = arm(95.0, 4.0, 0.0, 8.0, 0.0);
+    (f.pose.arm_l, f.pose.arm_r) = (f.pose.arm_l.mix(a, k), f.pose.arm_r.mix(a, k));
+    f
 }
 
 /// Somebody's poses by name, each from the standing one (`k` 0) to all of it (1).

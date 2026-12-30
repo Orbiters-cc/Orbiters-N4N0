@@ -1504,6 +1504,7 @@ pub(crate) mod tests {
             ("hand-place-tests", "a test's"),
             ("window-crop-tests", "a test's"),
             ("vr-idle-bench", "a measurement's, never the app's"),
+            ("headset-overlay-run", "a measurement's, never the app's"),
             ("link-e2e-served", "a test's"),
             ("notice-switch-tests", "a test's"),
             ("u6-stand-ins", "the screenshot harness's, under the folders it gives itself"),

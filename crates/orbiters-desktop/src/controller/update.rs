@@ -1009,7 +1009,7 @@ impl Controller {
                 Err(e) => {
                     // Offline, a timeout, a restart (production 12-12..12-14: "updates: …: HTTP 503", "os 11001"): a line of
                     // the log; a warning once that lasted, or for anything else (a signature that does not check out).
-                    if UPDATES_FEED.warns(&e) {
+                    if UPDATES_FEED.warns_late(&e) {
                         log_warn!("updates: {file}: {e:#}", file = file, e = e);
                     } else {
                         log_info!("updates: {file}: {e:#}", file = file, e = e);
@@ -1224,7 +1224,8 @@ impl Controller {
                     return;
                 }
                 // Where it failed, and what (production 574: "updates: NotFound (os 2)" said no step).
-                if download_failure_is_new(&mut DOWNLOADS_SAID.locked(), &version, step.0, &orbiters_core::app_log::Plain::plain(&e)) {
+                // (A computer without a network goes on from the part at the next look: 60222, 60246.)
+                if !super::streak::offline(&e) && download_failure_is_new(&mut DOWNLOADS_SAID.locked(), &version, step.0, &orbiters_core::app_log::Plain::plain(&e)) {
                     log_warn!("updates: {step}, HTTP {status}, {have}/{size} bytes, partial {partial}, resumed {resumed}, {asked}, {ms} ms: {e:#}",
                         step = orbiters_core::app_log::Word(step.0), status = transfer.status.unwrap_or(0), have = transfer.received, size = release.installer.size,
                         partial = transfer.partial, resumed = transfer.resumed, asked = AskedOf(&transfer.asked), ms = started.elapsed().as_millis(), e = e);

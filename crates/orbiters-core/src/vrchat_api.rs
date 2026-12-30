@@ -376,6 +376,14 @@ pub fn set_session_end_sink(sink: Option<EndSink>) {
     *end_sink().locked() = sink;
 }
 
+/// When VRChat last answered anything, whatever it said.
+static ANSWERED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether VRChat answered within `lately`: this computer reaches others then.
+pub fn answered_within(lately: Duration) -> bool {
+    ANSWERED.locked().is_some_and(|at| at.elapsed() < lately)
+}
+
 /// `GET /users/usr_…/friends?n=1` → `GET /users/:id/friends`: what the call was, with nothing of whom.
 pub fn call_shape(method: &str, url: &str) -> String {
     let path = url.split_once("/api/1").map(|(_, p)| p).or_else(|| url.split_once("://").map(|(_, r)| r.split_once('/').map_or("", |(_, p)| p))).unwrap_or("");
@@ -1347,6 +1355,7 @@ impl Http {
     }
     /// `asker_s`: the time given was the asker's deadline (a timeout reading the body is that deadline).
     fn answer(response: ureq::http::Response<ureq::Body>, asker_s: bool) -> Result<Response> {
+        *ANSWERED.locked() = Some(Instant::now());
         let status = response.status().as_u16();
         let cookies = response.headers().get_all("set-cookie").iter().filter_map(|h| h.to_str().ok().map(str::to_owned)).collect();
         let retry_after = response.headers().get("retry-after").and_then(|h| h.to_str().ok()).map(str::to_owned);

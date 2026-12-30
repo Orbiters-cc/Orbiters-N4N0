@@ -17,6 +17,9 @@ const DOWNLOAD_ATTEMPTS: usize = 3;
 /// Short stop-aware backoffs between in-attempt Range resume retries.
 const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
+/// How many times longer the wait is where the server's name was not found.
+const NO_NAME_WAITS: u32 = 5;
+
 /// How long one request of a download may take for its bytes. A connection that froze ends there, and one that is only slow
 /// goes on from what it has with the next request (a `Range`). Production 12-18..12-21: one install's downloads each brought
 /// 24 KB and froze, and every try waited half an hour, three times over: 90 minutes for a failure.
@@ -346,6 +349,11 @@ fn retryable_ureq(e: &ureq::Error) -> bool {
     }
 }
 
+/// Whether the name of the server was not found, by an error of the network itself (Windows' "no such host" and "try again").
+fn no_name(e: &ureq::Error) -> bool {
+    matches!(e, ureq::Error::HostNotFound) || matches!(e, ureq::Error::Io(io) if matches!(io.raw_os_error(), Some(11001 | 11002)))
+}
+
 /// Sleeps for `delay` in short slices, returning `false` immediately if `stop` is raised.
 fn wait_retry(delay: Duration, stop: &AtomicBool) -> bool {
     let started = Instant::now();
@@ -461,6 +469,15 @@ fn download_with_policy(
             Err(e) => {
                 if let ureq::Error::StatusCode(status) = &e {
                     transfer.status = Some(*status);
+                }
+                // The network went (60246: with 25 of 148 MB there) or is not back yet (60222: 6 ms after the computer woke): a little later, and
+                // of no other address.
+                if no_name(&e) && attempt + 1 < max_attempts {
+                    if !wait_retry(delay * NO_NAME_WAITS, stop) {
+                        *step = STOPPED;
+                        anyhow::bail!("stopped"); // i18n: not shown (the log)
+                    }
+                    continue 'attempts;
                 }
                 if retryable_ureq(&e) && again(attempt + 1 < max_attempts, &mut url, &mut whole_only, &mut turned, transfer) {
                     if !wait_retry(delay, stop) {

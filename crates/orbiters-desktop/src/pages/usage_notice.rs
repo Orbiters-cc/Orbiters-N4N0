@@ -1,11 +1,12 @@
 //! The beta's one notice about its usage statistics (`crate::usage`): a card at the bottom of the window, over nothing that matters,
-//! until it is closed. Recording is on from the start (Enzo, 2026-11-15); the card says plainly what is and is not recorded, that it is
-//! linked to the Orbiters account when one is signed in, who sees it (the team, never the public: Enzo, 2026-11-19), and where it is
-//! turned off. It never stops anything: the page under it works as it does. Each time what it says grows, it shows once more
+//! until it is answered. Nothing is recorded or sent before (Enzo, 2026-12-30: "We need to wait for the user to click \"Got it\" or
+//! explicitly enable it"); the card says plainly what is and is not recorded, that it is linked to the Orbiters account when one is
+//! signed in, who sees it (the team, never the public: Enzo, 2026-11-19), and that "Got it" turns it on. It never stops anything: the
+//! page under it works as it does. Each time what it says grows, it shows once more, and an earlier answer does not count
 //! (`settings.usage.told_all`).
 
 use egui::{pos2, vec2, Id, Order, Rect, Sense, Ui};
-use orbiters_i18n::{mark, tr};
+use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, widgets};
@@ -16,17 +17,17 @@ pub const WIDTH: f32 = 760.0;
 /// What the person did with the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// Closed: never shown again.
+    /// "Got it": the statistics are on from now on.
     Understood,
-    /// To Settings, where the switch is (closed as well).
-    Settings,
+    /// The statistics stay off.
+    TurnOff,
 }
 
-pub const TITLE: &str = mark("This beta counts which pages and buttons you use, and how the app performs");
-pub const BODY: &str = mark("Their names, in what order and when, with this version of the app; and every few seconds how much processor, graphics card and memory the app, VRChat and the whole computer use, VRChat's frame rate in VR, and the basic hardware (processor and graphics card models, memory size, headset and its refresh rate). When you are signed in, it is linked to your Orbiters account and deleted with it. Only the Orbiters team sees it, to make the app easier and lighter; it is never shared publicly. Never what you type or say, pictures, links, worlds or people.");
-pub const OFF: &str = mark("You can turn it off at any time in Settings › Beta usage statistics.");
+pub const TITLE: &str = mark("This beta would like to count which pages and buttons you use, and how the app performs");
+pub const BODY: &str = mark("Their names, in what order and when, with this version of the app; and every few seconds how much processor, graphics card and memory the app, VRChat and the whole computer use, VRChat's frame rate in VR, and the basic hardware (processor and graphics card models, memory size, headset and its refresh rate). When you are signed in, it is linked to your Orbiters account and deleted with it, after 25 months at the latest. Only the Orbiters team sees it, to make the app easier and lighter; it is never shared publicly. Never what you type or say, pictures, links, worlds or people.");
+pub const OFF: &str = mark("“Got it” turns this on. Nothing is counted or sent before. You can change it at any time in Settings › Beta usage statistics.");
 
-/// Shows the card in `page` (the page's area, right of the sidebar) while `told` is false (any version of it not closed yet).
+/// Shows the card in `page` (the page's area, right of the sidebar) while `told` is false (any version of it not answered yet).
 pub fn show(ui: &mut Ui, page: Rect, told: bool) -> Option<Answer> {
     if told {
         return None;
@@ -68,15 +69,15 @@ pub fn show(ui: &mut Ui, page: Rect, told: bool) -> Option<Answer> {
         y += bg.size().y + 6.0;
         p.galley(pos2(x, y), og.clone(), theme::fg_3());
         y += og.size().y + 14.0;
-        let ok = widgets::Button::new(tr("Got it")).variant(widgets::Variant::Primary).size(widgets::Size::Sm);
+        let ok = widgets::Button::new(tr_ctx("notice", "Got it")).variant(widgets::Variant::Primary).size(widgets::Size::Sm);
         let ok_w = ok.desired_width(ui);
         if ok.show_at(ui, Rect::from_min_size(pos2(x, y), vec2(ok_w, buttons_h))).clicked() {
             answer = Some(Answer::Understood);
         }
-        let settings = widgets::Button::new(tr("Open Settings")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm);
-        let settings_w = settings.desired_width(ui);
-        if settings.show_at(ui, Rect::from_min_size(pos2(x + ok_w + 8.0, y), vec2(settings_w, buttons_h))).clicked() {
-            answer = Some(Answer::Settings);
+        let off = widgets::Button::new(tr("Turn off")).variant(widgets::Variant::Secondary).size(widgets::Size::Sm).id_salt("usage-off");
+        let off_w = off.desired_width(ui);
+        if off.show_at(ui, Rect::from_min_size(pos2(x + ok_w + 8.0, y), vec2(off_w, buttons_h))).clicked() {
+            answer = Some(Answer::TurnOff);
         }
     });
     answer

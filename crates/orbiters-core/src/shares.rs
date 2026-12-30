@@ -744,19 +744,69 @@ impl Api {
     pub fn shared_status(&self, token: &str) -> anyhow::Result<SharedStatus> {
         json(self.agent().get(&self.url("captures/shared/status")).header("Authorization", &format!("Bearer {token}")).call()?)
     }
-    pub fn capture_presence(&self, token: &str, world_id: &str, instance_id: &str, display_name: &str) -> anyhow::Result<serde_json::Value> {
+    /// Where the member is in VRChat, as hashes ([`Place`]). An Orbiters older than 2026-12-30 wanted the ids and the name, and
+    /// answers this with 400: they are never sent in its stead.
+    pub fn capture_presence(&self, token: &str, place: &Place) -> anyhow::Result<serde_json::Value> {
         json(
             self.agent()
                 .post(&self.url("captures/vrchat/presence"))
                 .header("Authorization", &format!("Bearer {token}"))
-                .send_json(serde_json::json!({"worldId":world_id,"instanceId":instance_id,"displayName":display_name}))?,
+                .send_json(serde_json::json!({ "place": place }))?,
         )
+    }
+    /// Orbiters forgets where the member is.
+    pub fn forget_presence(&self, token: &str) -> anyhow::Result<()> {
+        json::<serde_json::Value>(self.agent().delete(&self.url("captures/vrchat/presence")).header("Authorization", &format!("Bearer {token}")).call()?).map(|_| ())
+    }
+}
+
+/// The hash Orbiters knows a world, an instance or a VRChat account by (its `services/captures/places.js` `placeHash`): the same words on both
+/// sides. Orbiters keys it once more with a secret of its own before it keeps it.
+fn place_hash(kind: &str, text: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(format!("orbiters-presence:{kind}:{text}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Where the member is in VRChat, as Orbiters hears it: hashes, so that nothing readable leaves this computer or waits in a database. It
+/// hides nothing from whoever tries a world or an instance they know: no text may call it anonymous (Enzo, 2026-12-30).
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Place {
+    world: String,
+    instance: String,
+    /// The account played, `null` when it is not certain which.
+    account: Option<String>,
+}
+
+impl Place {
+    /// `instance`: the instance's own part of the location, whole. `account`: the VRChat user id.
+    pub fn of(world_id: &str, instance: &str, account: Option<&str>) -> Self {
+        let world = world_id.to_lowercase();
+        Self {
+            instance: place_hash("instance", &format!("{world}:{instance}")),
+            account: account.map(|id| place_hash("account", &id.to_lowercase())),
+            world: place_hash("world", &world),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same three are in the server's test/captureDelivery.test.js: change both or neither.
+    #[test]
+    fn a_place_goes_as_the_hashes_orbiters_expects() {
+        let place = Place::of("wrld_4432EA9B-729c-46e3-8eaf-846aa0a37fdd", "12345~region(eu)", Some("usr_00000000-0000-4000-8000-000000000002"));
+        assert_eq!(
+            serde_json::to_value(&place).unwrap(),
+            serde_json::json!({
+                "world": "f9ef6d3a12d057dd6ea89af6dcd714124bcb8d506ae80a7168df33bbc5291a5c",
+                "instance": "3fe50849f33cc0c64926523ca3eda08643eaf4a60c9b2d0a2eeff86fc9ded8a6",
+                "account": "f2482ed9a0dab736539f66f35c675e5b4e15f987023acca704bccdbe50a9b9ce",
+            })
+        );
+        assert_eq!(serde_json::to_value(Place::of("wrld_a", "1", None)).unwrap()["account"], serde_json::Value::Null);
+    }
 
     /// A stand-in Orbiters answering each request in turn with (status, body).
     fn answering(answers: Vec<(u16, String)>) -> Api {

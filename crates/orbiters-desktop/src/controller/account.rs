@@ -398,6 +398,8 @@ impl Controller {
         }
         let stamp = (Api::new(server).url(""), token);
         self.calls_leave(Some(stamp.clone()));
+        // Where they are in VRChat (with their credential, still valid now).
+        self.presence_leave(&stamp);
         // Orbiters messages: this app leaves the member's apps (with their credential, still valid now).
         self.messages_leave(Some(stamp));
         true
@@ -885,7 +887,7 @@ impl Controller {
 
     /// Whom what the usage statistics count now is for: linked to the signed-in account only once the notice saying so was shown.
     pub fn usage_stamp(&self) -> crate::usage::spool::Stamp {
-        let told = self.view().settings.usage.told_account;
+        let told = self.view().settings.usage.on();
         crate::usage::spool::Stamp::now(told, if told { self.usage_account().map(|s| (s.account, s.base)) } else { None })
     }
 

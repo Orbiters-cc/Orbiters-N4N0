@@ -250,28 +250,56 @@ What it does **not** do:
 
 ### Privacy and network use
 
-**Stays on your computer**: recordings and GPU 3D reconstructions, VRChat log reading, local speech transcription (NVIDIA Parakeet via sherpa-onnx), friends/history read from VRCX/VRCX-0/VRCNext, Explore groups graph cache, History SQLite backups, unshared photos and captures, Unity projects, and optional local VR motion logs (`logs\flight`, off by default).
+**Stays on your computer**: recordings and GPU 3D reconstructions, VRChat's log files (what is read from them and sent is in the table: a code of your world, codes of your friends), local speech transcription (NVIDIA Parakeet via sherpa-onnx), friends/history read from VRCX/VRCX-0/VRCNext, Explore groups graph cache, History SQLite backups, unshared photos and captures, Unity projects, and optional local VR motion logs (`logs\flight`, off by default).
+
+**Codes.** Where the table says "code", N4N0 sends a hash (SHA-256) instead of the readable text, and Orbiters hashes it again with a secret key before it stores or compares it. This protects you if Orbiters' database leaks. It does not protect you from Orbiters: with the key, one could test whether a code stands for a particular world, instance or person.
 
 <details>
 <summary>Everything that leaves this computer, and when</summary>
 
-| Destination | What is sent | When |
+**To Orbiters** (`orbiters.cc`, `api.orbiters.cc`). Its server log keeps each request's time, kind and a shortened IP address for at most 30 days. Database backups are kept for 30 days.
+
+| | What is sent | When, and how to turn it off | How long Orbiters keeps it |
+|---|---|---|---|
+| **World sharing** | Codes of the world, the instance and the VRChat account you play, so that private 3D captures you may see appear inside VRChat. While one is shown to you, the list VRChat's world reads names you and that world, and anyone can read that list | Signed in and in a VRChat world: at each change, then every 5 minutes. **On by default**; turn it off in Settings › Privacy | Only the latest place. Deleted when you leave, sign out or turn it off, and at the latest 24 hours after it was last sent |
+| **Messages and "Want to play"** | Your VRChat ID, a public key, and codes of your VRChat friends, so that Orbiters knows who can write to whom. Messages are encrypted for the other person's app; Orbiters sees who writes to whom and when | Signed in to Orbiters and to VRChat in the app: every 10 minutes. Signing out of either stops it | Friends' codes: 30 days after the app was last used. Messages: until delivered, at most 30 days. "Want to play": 37 days |
+| **Shared 3D views** | Your VRChat ID and codes of the friends in your instance, so that you can show them a small 3D view | Signed in and in an instance, with N4N0 on: every 30 seconds. Turning N4N0 off or signing out stops it | 2 minutes, in memory only |
+| **Calls** | Your VRChat ID and codes of your VRChat friends; the call's connection data | **Off by default** (N4N0's settings): every minute while on | Presence 2 minutes, in memory; friends' codes 30 days |
+| **VRChat account link** | The ID of the VRChat account you play, to offer linking it to your Orbiters account; its name once you say yes | When you play an account that is not linked yet | The link until you remove it |
+| **Usage statistics** | Which pages and buttons are used and in what order, processor/graphics card/memory use, VRChat's frame rate in VR, hardware models, a random installation ID. Never typed/spoken text, pictures, links, worlds, or people. Linked to your Orbiters account when signed in | **Nothing is counted or sent before you press "Got it"** or switch it on in Settings › Privacy. Turning it off deletes what was waiting | With your account: at most 25 months, or until the account closes. Without: at most 400 days. The installation ID is replaced after 13 months at the latest |
+| **Diagnostics** | Masked warnings, errors, crash records, and recent app log lines (VRChat IDs, names, IPs, and JSON values stripped); your account when signed in | **Nothing is sent before you answer its notice**; turn it off in Settings › Privacy, which deletes what was waiting ([docs/diagnostics.md](docs/diagnostics.md)) | As long as they help to fix problems; closing your account removes it from them |
+| **Frame rate per world** | World ID, FPS, worn avatar, player count, avatar names (never who the players are), hardware models | **Off by default**; Settings › Privacy | 180 days |
+| **Players, drops and avatars around you** | A code of your instance, to find what others there share; what you share there: a video or link, your VRChat ID | In an instance, for the hand player, drops and the avatar gun; each has its switch in N4N0's settings | In memory only; drops 10 minutes |
+| **Captures and photos** | Captures and photos you share, with the world and the instance they were taken in; likes, labels, comments. Your app also asks every minute whether something was shared with you | On use; the question while signed in | Until you delete them or close the account |
+| **Worlds, events and galleries** | The IDs of the worlds, avatars, events and galleries shown, to load their details and pictures; what you search, like, comment or create | When a page or menu shows them | What you create: until you delete it or close the account |
+| **Invites** | The world and the instance you ask to be invited to, readable, and passed on to VRChat | Only when you press "Invite me" | Not stored |
+| **Assistant and translation** | What you say or type to N4N0, the conversation so far, a short description of the moment (such as the world, the avatar, the last video) and its tools' results; text to translate if you chose Orbiters for it. **Orbiters passes these to an AI provider**, named on [orbiters.cc/legal/ai](https://orbiters.cc/legal/ai); with your own key, to the one you chose | Only when you use them | Not kept by Orbiters; the provider has its own terms |
+| **World search** | Your search words, passed on to VRC Search (search.vrcwwt.com) without your account | When you or the assistant search | Answers for up to 12 hours, in memory |
+| **Account and app** | Browser-paired sign-in (nothing typed in the app), which features your account has, the app's language, whether your feedback has an answer | Signed in: every few minutes to every hour | With your account |
+| **Device sync** | Encrypted settings and lists for your other computers | Only where Orbiters offers it; has its switch in Settings | Until you delete them |
+| **Automations and assets** | Automations you publish, get or let ChatGPT start, and their results; asset lists and what you like | On use | Until you delete them or close the account |
+| **Projects** | Package and asset numbers, to find packages, updates and pictures; the avatar IDs in your Unity projects when you are not signed in to VRChat | On the Unity projects pages | Not stored |
+| **Reports and ideas** | What their form shows; a performance or menu report carries no account | Only when you send one | Performance and menu reports 400 days; a problem's technical lines and picture until 90 days after it is closed, at most 400 days |
+| **Updates** | The app's version and system, to find and download updates | 5 seconds after start, then every 30 minutes | Not stored |
+| **VRChat bridge** | The version of the add-on, to update it | Only for accounts that have it | Not stored |
+
+**To others**, from this computer directly. They see your IP address.
+
+| To | What is sent | When |
 |---|---|---|
-| Orbiters (`orbiters.cc`) | Browser-paired sign-in (nothing typed in app), update feed, and installers | Sign-in when used; update checks always |
-| Orbiters | Captures and photos you choose to share, world likes/labels/comments, explorer points, events, and galleries | Only when you use those features |
-| Orbiters | Sentences addressed to N4N0 (typed or locally transcribed) and its replies; never watched video links | Only when the assistant is on and invoked |
-| Orbiters | **Beta usage statistics**: which pages and buttons are used and in what order, CPU/GPU/memory use, VRChat VR frame rate, hardware models. Never typed/spoken text, pictures, links, worlds, or people. Linked to Orbiters account when signed in. | **On by default** during beta; notice shown first; turning off in Settings deletes queued data |
-| Orbiters | **Diagnostics reports**: masked warnings, errors, crash records, and recent app log lines (VRChat IDs, names, IPs, and JSON values stripped) | **On by default** during beta; notice shown first; turning off in Settings stops collection immediately and deletes queued reports ([docs/diagnostics.md](docs/diagnostics.md)) |
-| Orbiters | **Frame rate per world**: world ID, FPS, worn avatar, player count, and avatar names (never player identities) | Off by default; opt-in in Settings › Privacy |
-| Orbiters | Avatar IDs from local Unity projects for thumbnail lookup | Only when not signed in to VRChat |
-| VRChat media servers | Public image downloads (worlds, avatars, profiles) without cookies | When displayed |
 | VRChat (`api.vrchat.cloud`, `files.vrchat.cloud`, `assets.vrchat.com`) | Requests with your own VRChat session | Only if you signed in to VRChat in the app |
-| YouTube (`youtube.com`, `suggestqueries.google.com`, `i.ytimg.com`) | Search queries; titles and thumbnails for video history | When searching or opening History / YouTube |
-| Orbiters, GitHub releases (k2-fsa), Hugging Face | Optional speech, OCR, and local translation models (byte-verified) | Only when installing those models |
-| Chosen translation provider | Visible text to translate (including other players' chat in view): local AI app, LAN server, or Orbiters | Only while live translation is turned on |
+| VRChat's media servers | Public image downloads (worlds, avatars, profiles) without cookies | When displayed |
+| VRChat's status page (`status.vrchat.com`) | Nothing about you | Every 5 minutes while a window or overlay shows |
+| YouTube (`youtube.com`, `suggestqueries.google.com`, `i.ytimg.com`) | Search words; the addresses of videos, for their titles and pictures | When searching, **and by itself for videos VRChat's log says were played**, for their titles |
+| Avatar databases (avtr.icu, avtrdb.com) | Search words | When you search for avatars |
+| GitHub, Hugging Face, Orbiters | Downloads of optional speech, OCR and translation models and tools (byte-verified); pictures of package owners | When installing them; when a package list shows |
+| Unity (`services.api.unity.com`, `public-cdn.cloud.unity3d.com`, `packages.unity.com`) | Downloads of Unity and its packages | When installing them |
 | VPM package repositories | Package listings and downloads | On the Unity projects page |
-| Target URL of a scanned QR code or chosen camera link | Standard web request (private off-screen view in VR; default browser on desktop) | Only when you open a scanned code or link |
-| Discord webhook (Nightly) | Message configured in an Automation flow | Only when that flow runs |
+| Chosen translation provider | Visible text to translate (including other players' chat in view): local AI app, LAN server, or Orbiters | Only while live translation is turned on |
+| The address in a scanned QR code or chosen camera link | Standard web request (private off-screen view in VR; default browser on desktop) | Only when you open it |
+| Discord webhook (Nightly) | The message set in an Automation flow | Only when that flow runs |
+
+Every request to Orbiters is in [docs/what-is-sent.txt](docs/what-is-sent.txt), each with its row above; a test fails when the app gains one that is not. The private VRChat bridge add-on is not part of this repository and not covered by it. The website's [privacy notice](https://orbiters.cc/legal/privacy) covers the rest.
 
 </details>
 
@@ -338,7 +366,7 @@ After dependency changes, regenerate third-party licences with `python scripts/t
 
 Releases are built locally with `cargo xtask release`, tagged `desktop-v<version>`, and published on the [GitHub releases page](https://github.com/Orbiters-cc/Orbiters-N4N0/releases) and orbiters.cc ([docs/releasing.md](docs/releasing.md)).
 
-- **Signed updates**: installed apps check for updates 45 seconds after start and every 4 hours, download in the background (with HTTP Range resume), and install without interrupting recordings, reconstructions, or uploads. Each release manifest is signed with an Ed25519 release key whose public key (`crates/orbiters-update/update-key.pub`) is built into the app; size and SHA-256 are verified before installing. The update server holds no signing key.
+- **Signed updates**: installed apps check for updates 5 seconds after start and every 30 minutes, download in the background (with HTTP Range resume), and install without interrupting recordings, reconstructions, or uploads. Each release manifest is signed with an Ed25519 release key whose public key (`crates/orbiters-update/update-key.pub`) is built into the app; size and SHA-256 are verified before installing. The update server holds no signing key.
 - **Self-checking installer**: verifies every unpacked file's size and SHA-256 before moving files into place, rolling back on failure.
 - **Authenticode**: binaries and installers are not Authenticode-signed yet; verify downloads against GitHub's SHA-256 digest with `Get-FileHash OrbitersSetup-<version>.exe`.
 

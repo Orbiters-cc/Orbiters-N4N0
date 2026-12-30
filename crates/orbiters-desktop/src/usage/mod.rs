@@ -1,15 +1,15 @@
 //! The beta's usage statistics: which controls are pressed and which way people go through the tool, so that the interface can be
-//! improved from what people do (Enzo, 2026-11-15). On unless turned off in Settings (`settings.usage.enabled`); a one-time notice says
-//! so, and what is never recorded.
+//! improved from what people do (Enzo, 2026-11-15). On once the person answered the one-time notice that says what is
+//! recorded and what never is, or moved the switch in Settings (`settings.usage.on()`; Enzo, 2026-12-30). Until then nothing is noted,
+//! kept or sent.
 //!
 //! **What is recorded**, and nothing else: the name of a page or menu entered and of the one it was entered from, the name of a control
 //! pressed and the page it was on, when (to the millisecond), and per session the build, the system, the surface (the app's window,
 //! the VR overlay, the panels beside VRChat in desktop mode) and the language. Names are the app's own: an enum's name in code
 //! ([`stable_name`]: numbers, characters and texts in it are dropped) or a control's English label when it is a text of the catalogs
 //! ([`orbiters_i18n::control_name`]). **Never**: anything typed or said, translations, pictures, codes or web addresses, worlds,
-//! instances, people, file paths, the VRChat account. An install is a random id ([`spool`]). Signed in to Orbiters, and once the notice
-//! saying so was shown (`settings.usage.told_account`), what is counted is linked to the Orbiters account: the batch goes with the
-//! account's credential and the server notes whose it is ([`spool::Stamp`]); what was counted before that notice never is.
+//! instances, people, file paths, the VRChat account. An install is a random id ([`spool`]). Signed in to Orbiters, what is counted is linked to the Orbiters account: the batch goes with the
+//! account's credential and the server notes whose it is ([`spool::Stamp`]); what an earlier version counted before the notice that says so never is.
 //!
 //! Each process (window, overlay, desktop panels) notes steps here, into a bounded list behind a mutex: no allocation beyond the
 //! step itself, nothing on the frame's path but that. A thread of the process sends them to the service every few seconds
@@ -263,7 +263,7 @@ pub fn forward(ctl: crate::backend::Ctl) {
     static LINK: Mutex<Option<crate::backend::Ctl>> = Mutex::new(None);
     static STARTED: std::sync::Once = std::sync::Once::new();
     orbiters_ui::widgets::on_press(widget_pressed);
-    set_enabled(ctl.view().settings.usage.enabled);
+    set_enabled(ctl.view().settings.usage.on());
     *LINK.locked() = Some(ctl);
     #[cfg(all(target_os = "macos", not(test)))]
     WAKE.notify_one();
@@ -300,7 +300,7 @@ pub fn forward(ctl: crate::backend::Ctl) {
 
 /// Sends what waits now (also as a process leaves).
 pub fn flush(ctl: &crate::backend::Ctl) {
-    set_enabled(ctl.view().settings.usage.enabled);
+    set_enabled(ctl.view().settings.usage.on());
     let steps = take();
     if enabled() && !steps.is_empty() {
         ctl.usage(steps);

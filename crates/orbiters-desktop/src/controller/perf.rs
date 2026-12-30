@@ -132,7 +132,7 @@ fn usage_sample(ctl: &Controller, snap: &crate::state::Snapshot, line: Option<&p
     use crate::usage::perf as up;
     let (gpu, readings) = ctl.recorder.locked().since_last_sample();
     let Some(spool) = crate::usage::spool::current() else { return };
-    let enabled = snap.settings.usage.enabled;
+    let enabled = snap.settings.usage.on();
     spool.origin(up::agent_driving(snap));
     spool.collecting(ctl.usage_stamp());
     if !enabled {

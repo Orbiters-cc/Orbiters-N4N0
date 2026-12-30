@@ -1,0 +1,13 @@
+{
+  "This beta would like to count which pages and buttons you use, and how the app performs": "此测试版希望统计你使用了哪些页面和按钮，以及应用的性能表现",
+  "“Got it” turns this on. Nothing is counted or sent before. You can change it at any time in Settings › Beta usage statistics.": "选择“知道了”即开启。在此之前不会统计或发送任何内容。可随时在“设置 › 测试版使用统计”中更改。",
+  "What N4N0 sends to Orbiters by itself, and what for": "N4N0 会自行向 Orbiters 发送什么，以及用途",
+  "Share the world I am in": "分享我所在的世界",
+  "For the private captures you may see inside VRChat. Orbiters gets codes of the world and the instance, not their names, and deletes them within 24 hours.": "用于你可以在 VRChat 中查看的私密捕捉。Orbiters 收到的是世界和房间的代码，而不是名称，并会在 24 小时内删除。",
+  "presence location instance private captures privacy": "在线状态 位置 房间 私密 捕捉 隐私",
+  "Everything that is sent": "发送的所有内容",
+  "Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.": "消息和共享 3D 视图还会发送你的 VRChat 好友的代码，以便你们找到彼此。完整列表在 N4N0 的 GitHub 页面上。",
+  "privacy data network requests friends list README": "隐私 数据 网络 请求 好友 列表 README",
+  "notice\u0004Got it": "知道了",
+  "See the list": "查看列表"
+}

@@ -19,54 +19,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-/// The sharing contract keeps the member's world captures wanted while they are in VRChat. Screenshots do not
-/// start the controller, so they never send presence. Failed calls back off; a world change is sent on the next tick.
-pub(super) fn spawn_presence(ctl: super::Shared) {
-    let mut last = None;
-    // "Five minutes ago", or the clock's start when the computer started less than five minutes ago: an `Instant`
-    // before the boot cannot be made, and `now - 300 s` killed this thread after a cold boot (REL-5).
-    let mut sent = ago(std::time::Duration::from_secs(300));
-    let mut attempted = sent;
-    let mut failed = false;
-    ctl.schedule(
-        super::scheduler::Lane::Io,
-        "presence",
-        |s| (s.vrchat.running, super::rest::Part::of(&s.vrchat.world), super::rest::Part::of(&s.account), s.settings.development),
-        move |ctl| {
-            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-                return super::scheduler::Step::Done;
-            }
-            let snapshot = ctl.view();
-            let world = &snapshot.vrchat.world;
-            let location = world
-                .world_id
-                .as_ref()
-                .zip(world.instance.as_ref())
-                .zip(world.local_player.as_ref())
-                .filter(|_| snapshot.vrchat.running && world.in_world)
-                .map(|((w, i), n)| (snapshot.settings.development, w.clone(), i.clone(), n.clone(), format!("{:?}", snapshot.account.state)));
-            if let Some(ref location) = location {
-                if (last.as_ref() != Some(location) || sent.elapsed().as_secs() >= 300) && (!failed || attempted.elapsed().as_secs() >= 60) {
-                    attempted = std::time::Instant::now();
-                    failed = true;
-                    if let Some((api, token)) = ctl.account_api() {
-                        if api.capture_presence(&token, &location.1, &location.2, &location.3).is_ok() {
-                            failed = false;
-                            last = Some(location.clone());
-                            sent = std::time::Instant::now();
-                        }
-                    }
-                }
-            } else {
-                last = None;
-            }
-            // Nothing of it changes but with the world, the account, or the time it is said again.
-            let (since, every) = if failed { (attempted, 60) } else { (sent, 300) };
-            super::scheduler::Step::Wait(location.map(|_| super::rest::until(Some(since), std::time::Duration::from_secs(every)).max(std::time::Duration::from_secs(1))))
-        },
-    );
-}
-
 /// `since` before now, or the clock's start when the computer started less recently than that (`Instant - Duration`
 /// panics before the boot, which is the clock's zero on Windows).
 pub(crate) fn ago(since: std::time::Duration) -> Instant {

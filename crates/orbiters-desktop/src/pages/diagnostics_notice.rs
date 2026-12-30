@@ -5,7 +5,7 @@
 //! card itself. It never stops anything: the page under it works as it does.
 
 use egui::{pos2, vec2, Id, Order, Rect, Sense, Ui};
-use orbiters_i18n::{mark, tr};
+use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, widgets};
@@ -81,7 +81,7 @@ pub fn show(ui: &mut Ui, page: Rect, told: bool) -> Option<Answer> {
         }
         y += detail_h + 12.0;
         use widgets::{Button, Size, Variant};
-        let ok = Button::new(tr("Got it")).variant(Variant::Primary).size(Size::Sm);
+        let ok = Button::new(tr_ctx("notice", "Got it")).variant(Variant::Primary).size(Size::Sm);
         let ok_w = ok.desired_width(ui);
         if ok.show_at(ui, Rect::from_min_size(pos2(x, y), vec2(ok_w, buttons_h))).clicked() {
             answer = Some(Answer::Understood);

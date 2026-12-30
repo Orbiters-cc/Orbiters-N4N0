@@ -1689,10 +1689,17 @@ fn feedback_card(ui: &mut Ui, cx: &Cx, index: usize) -> Option<orbiters_core::fe
     pressed
 }
 
-/// What N4N0 shares of how VRChat runs, and of how the app is used.
+/// The README's table of all that is sent, when, and how long it is kept.
+const SENT_LIST: &str = "https://github.com/Orbiters-cc/Orbiters-N4N0#privacy-and-network-use";
+
+/// What N4N0 sends to Orbiters by itself: where the person is, how VRChat runs, how the app is used, and its problems.
 fn privacy_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     let mut apply = false;
-    section(ui, cx, index, icons::SHIELD_CHECK, tr(registry::CARD_PRIVACY), Some(tr("What leaves this computer, and only when it is on")), |ui| {
+    section(ui, cx, index, icons::SHIELD_CHECK, tr(registry::CARD_PRIVACY), Some(tr("What N4N0 sends to Orbiters by itself, and what for")), |ui| {
+        widgets::field(ui, tr("Share the world I am in"), Some(tr("For the private captures you may see inside VRChat. Orbiters gets codes of the world and the instance, not their names, and deletes them within 24 hours.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "world-sharing", &mut draft.world_sharing);
+        });
+        widgets::separator(ui);
         if orbiters_core::here::HERE.steam_vr {
             widgets::field(
                 ui,
@@ -1708,10 +1715,15 @@ fn privacy_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
         widgets::field(
             ui,
             tr("Beta usage statistics"),
-            Some(tr("Counts which pages and buttons of Orbiters - N4N0 you use, in what order and when, and every few seconds how much processor, graphics card and memory the app, VRChat and the whole computer use, VRChat's frame rate in VR, and the basic hardware (processor and graphics card models, memory size, headset and its refresh rate). When you are signed in, it is linked to your Orbiters account and deleted with it. Only the Orbiters team sees it, to make the app easier and lighter; it is never shared publicly. Never what you type or say, pictures, links, worlds or people. Turned off, nothing more is counted and what was waiting to be sent is deleted.")),
+            Some(tr("Counts which pages and buttons of Orbiters - N4N0 you use, in what order and when, and every few seconds how much processor, graphics card and memory the app, VRChat and the whole computer use, VRChat's frame rate in VR, and the basic hardware (processor and graphics card models, memory size, headset and its refresh rate). When you are signed in, it is linked to your Orbiters account and deleted with it, after 25 months at the latest. Only the Orbiters team sees it, to make the app easier and lighter; it is never shared publicly. Never what you type or say, pictures, links, worlds or people. Turned off, nothing more is counted and what was waiting to be sent is deleted.")),
             48.0,
             |ui| {
-                apply |= widgets::toggle(ui, "usage-statistics", &mut draft.usage.enabled);
+                // Off until the notice is answered; a choice made here is an answer to it.
+                let mut on = draft.usage.on();
+                if widgets::toggle(ui, "usage-statistics", &mut on) {
+                    draft.usage = orbiters_core::settings::UsageSettings::answered(on);
+                    apply = true;
+                }
             },
         );
         widgets::separator(ui);
@@ -1720,6 +1732,12 @@ fn privacy_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 // A choice made here is an answer to the notice.
                 draft.diagnostics.told = true;
                 apply = true;
+            }
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Everything that is sent"), Some(tr("Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.")), 110.0, |ui| {
+            if Button::new(tr("See the list")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                crate::controller::open_url(SENT_LIST).or_log("settings: open the list of what is sent"); // i18n: not shown (a log's line)
             }
         });
     });

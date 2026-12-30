@@ -1,0 +1,13 @@
+{
+  "This beta would like to count which pages and buttons you use, and how the app performs": "このベータ版で、使ったページとボタン、そしてアプリの動作状況を記録させてください",
+  "“Got it” turns this on. Nothing is counted or sent before. You can change it at any time in Settings › Beta usage statistics.": "「わかりました」を押すとオンになります。それまでは何も数えず、送りません。設定 › ベータ版の利用統計 でいつでも変更できます。",
+  "What N4N0 sends to Orbiters by itself, and what for": "N4N0 が自動で Orbiters に送るものと、その目的",
+  "Share the world I am in": "いるワールドを共有",
+  "For the private captures you may see inside VRChat. Orbiters gets codes of the world and the instance, not their names, and deletes them within 24 hours.": "VRChat の中で見られる非公開のキャプチャのためのものです。Orbiters が受け取るのはワールドとインスタンスのコードで、名前ではありません。24時間以内に削除されます。",
+  "presence location instance private captures privacy": "プレゼンス 場所 インスタンス 非公開 キャプチャ プライバシー",
+  "Everything that is sent": "送信されるすべてのもの",
+  "Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.": "メッセージと共有3Dビューも、お互いを見つけられるように VRChat のフレンドのコードを送ります。すべての一覧は N4N0 の GitHub ページにあります。",
+  "privacy data network requests friends list README": "プライバシー データ ネットワーク リクエスト フレンド 一覧 README",
+  "notice\u0004Got it": "わかりました",
+  "See the list": "一覧を見る"
+}

@@ -694,7 +694,7 @@ impl Service {
     fn follow_usage_switch(&self) {
         // The notice of the account just closed, or the account changed: what is counted from now on is stamped anew.
         self.usage.collecting(self.ctl.usage_stamp());
-        if !self.ctl.view().settings.usage.enabled {
+        if !self.ctl.view().settings.usage.on() {
             self.usage.forget();
         }
     }
@@ -819,7 +819,7 @@ impl Service {
             }
             ToService::Usage { steps } => {
                 self.usage.collecting(ctl.usage_stamp());
-                self.usage.steps(link, steps, ctl.view().settings.usage.enabled);
+                self.usage.steps(link, steps, ctl.view().settings.usage.on());
             }
             ToService::PatchSmoothing { id, patch } => {
                 ctl.patch_settings(&patch);
@@ -1186,7 +1186,7 @@ impl Service {
         drop(work);
         mailbox.close();
         self.usage.collecting(self.ctl.usage_stamp());
-        self.usage.unlinked(id, self.ctl.view().settings.usage.enabled);
+        self.usage.unlinked(id, self.ctl.view().settings.usage.on());
         // (a window that hung is no longer listed: another one is there or on its way)
         let listed = {
             let mut links = self.links.locked();
@@ -2014,7 +2014,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let ctl = service.ctl.clone();
     let who = service.ctl.clone();
     service.usage.clone().run(
-        move || ctl.view().settings.usage.enabled,
+        move || ctl.view().settings.usage.on(),
         move || {
             let snap = who.view();
             let known = !matches!(snap.account.state, crate::state::AccountState::Unknown | crate::state::AccountState::Checking { .. });
@@ -3047,6 +3047,16 @@ pub(crate) mod tests {
     fn a_links_usage_becomes_a_session_and_the_switch_forgets_it() {
         use crate::usage::{Kind, Step};
         let service = service();
+        // Before the notice was answered: nothing is kept, though the switch was never turned off.
+        assert!(service.ctl.view().settings.usage.enabled);
+        {
+            let window = linked(&service, Role::Window);
+            window.send(&ToService::Usage { steps: vec![Step { at: crate::usage::now_ms(), kind: Kind::Enter, screen: "Home".into(), from: None, control: None }] });
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(service.usage.waiting().is_empty(), "nothing kept before an answer");
+            window.send(&ToService::PatchSettings { patch: serde_json::json!({ "usage": orbiters_core::settings::UsageSettings::answered(true) }) });
+            assert!(until(|| service.ctl.view().settings.usage.on()));
+        }
         let (window, between) = linked_through(&service, Role::Window);
         let step = |kind, screen: &str, control: Option<&str>| Step { at: crate::usage::now_ms(), kind, screen: screen.into(), from: None, control: control.map(Into::into) };
         window.send(&ToService::Usage { steps: vec![step(Kind::Enter, "Home", None), step(Kind::Press, "Home", Some("Open Settings")), step(Kind::Enter, "Settings", None)] });

@@ -1,0 +1,13 @@
+{
+  "This beta would like to count which pages and buttons you use, and how the app performs": "Cette bêta aimerait compter les pages et les boutons que tu utilises, et comment l’app se comporte",
+  "“Got it” turns this on. Nothing is counted or sent before. You can change it at any time in Settings › Beta usage statistics.": "« Compris » l’active. Rien n’est compté ni envoyé avant. Tu peux changer d’avis à tout moment dans Paramètres › Statistiques d’utilisation de la bêta.",
+  "What N4N0 sends to Orbiters by itself, and what for": "Ce que N4N0 envoie de lui-même à Orbiters, et pourquoi",
+  "Share the world I am in": "Partager le monde où je suis",
+  "For the private captures you may see inside VRChat. Orbiters gets codes of the world and the instance, not their names, and deletes them within 24 hours.": "Pour les captures privées que tu peux voir dans VRChat. Orbiters reçoit des codes du monde et de l’instance, pas leurs noms, et les supprime sous 24 heures.",
+  "presence location instance private captures privacy": "présence position instance captures privées confidentialité",
+  "Everything that is sent": "Tout ce qui est envoyé",
+  "Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.": "Les messages et les vues 3D partagées envoient aussi des codes de tes amis VRChat, pour que vous puissiez vous trouver. La liste complète est sur la page GitHub de N4N0.",
+  "privacy data network requests friends list README": "confidentialité données réseau requêtes amis liste README",
+  "notice\u0004Got it": "Compris",
+  "See the list": "Voir la liste"
+}

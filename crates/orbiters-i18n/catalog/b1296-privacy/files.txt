@@ -1,0 +1,2 @@
+# Batch 1296 (2026-12-30): what N4N0 sends by itself. Its texts are in pages/usage_notice.rs, pages/diagnostics_notice.rs, pages/settings.rs and
+# pages/settings_registry.rs, which the settings' own areas cover; this folder is their words.

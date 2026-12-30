@@ -9,7 +9,7 @@ use super::super::Cx;
 use super::bar::{self, Part};
 use super::clothes;
 use super::counted;
-use super::own::{self, Kind};
+use super::own::Kind;
 use super::still_line;
 use crate::home_character::view::{Ground, Lane};
 use crate::home_character::Host;
@@ -190,27 +190,12 @@ fn is_open(ctx: &egui::Context) -> bool {
 /// What stands under its feet to press.
 pub struct Buttons {
     pub change: Rect,
-    /// Under the bar, where the animation that plays has something a person can make theirs.
-    pub own: Option<(Kind, Rect)>,
-    /// Where there is something to take off.
+    /// What of the animation that plays a person can make theirs.
+    pub own: Option<Kind>,
+    /// Where there is something to change of it or of the avatar.
     pub clothes: Option<Rect>,
     /// Where all of it ends.
     pub bottom: f32,
-}
-
-/// A button under the bar. Whether it was pressed.
-fn chip(ui: &Ui, rect: Rect, id: &str, glyph: &str, words: &Txt, on: bool) -> (egui::Response, bool) {
-    let ctx = ui.ctx();
-    let p = ui.painter();
-    let resp = ui.interact(rect, Id::unique(id), Sense::click());
-    let hover = anim::toggle(ctx, resp.id.with("hover"), resp.hovered() || resp.has_focus() || on, Spring::SNAPPY).clamp(0.0, 1.0);
-    let r = Rect::from_center_size(rect.center(), rect.size() * orbiters_ui::morph::bounce(ctx, rect));
-    let ink = theme::mix(theme::fg_2(), theme::fg(), hover);
-    p.rect_filled(r, theme::radius(12.0), theme::mix(theme::alpha(theme::control(), 0.82), theme::ink_600(), hover));
-    widgets::icon(p, pos2(r.left() + 16.0, r.center().y), glyph, 13.5, ink);
-    widgets::text_truncated(p, pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &words.clone().color(ink), r.width() - 38.0);
-    let pressed = widgets::activated(&resp);
-    (resp.on_hover_cursor(CursorIcon::PointingHand), pressed)
 }
 
 /// Over it (`card`: its picture stands there instead): what the avatar is called. `top`: where the page's title bar ends.
@@ -235,11 +220,11 @@ pub fn called(ui: &mut Ui, lane: Lane, top: f32, card: bool, name: &str, shown: 
     widgets::text_truncated(p, at, Align2::CENTER_CENTER, &title, most);
 }
 
-/// Under its feet: the bar ([`bar`]) with the other animations, the switch that lets it out on the desktop (Windows) and what it
-/// wears; and where the animation shows something a person can make theirs (a drawing, a model), the button for that under it.
-pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wears: &mut clothes::State, lane: Lane, shown: f32) -> Buttons {
+/// Under its feet: the bar ([`bar`]) with the other animations, the switch that lets it out on the desktop (Windows), and what a
+/// person can change of the avatar and of the animation that plays.
+pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, wears: &mut clothes::State, lane: Lane, shown: f32) -> Buttons {
     let ctx = ui.ctx().clone();
-    let kind = Kind::of(host.playing(&cx.snap.settings.home)).filter(|_| !host.is_out());
+    let kind = Kind::of(host.playing(&cx.snap.settings.home));
     let mid = (lane.left + lane.right) * 0.5;
     // (The lane begins under the side menu; what stands here does not.)
     let left = lane.left.max(ui.clip_rect().left()) + 4.0;
@@ -252,8 +237,8 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
         parts.push(Part { id: "home-on-desktop", glyph: icons::DESKTOP, word: tr(DESKTOP), says: tr(DESKTOP_SAYS), open: false, switch: Some(out), on: true, rests: "" });
     }
     // (Its bar stays as it is while it is away.)
-    if if away { host.could_be_dressed() } else { clothes::offers(host) } {
-        parts.push(Part { id: "home-clothes-button", glyph: icons::T_SHIRT, word: tr(clothes::BUTTON), says: tr(clothes::SAYS), open: wears.is_open(), switch: None, on: !away, rests: tr(OUT_RESTS) });
+    if kind.is_some() || if away { host.could_be_dressed() } else { clothes::offers(host) } {
+        parts.push(Part { id: "home-clothes-button", glyph: icons::T_SHIRT, word: tr(clothes::BUTTON), says: clothes::says(host, kind), open: wears.is_open(), switch: None, on: !away, rests: tr(OUT_RESTS) });
     }
     let (whole, drawn) = bar::show(&mut ui, pos2(mid, lane.floor + TOES), left, most, &parts);
     let part = |id: &str| parts.iter().zip(&drawn).find(|(part, _)| part.id == id).map(|(_, drawn)| drawn);
@@ -273,29 +258,10 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
             wears.close(host);
         } else {
             open(&ctx, false);
-            own.close(host);
             wears.open();
         }
     }
-    let add = kind.map(|kind| {
-        let (word, full) = kind.words();
-        let words = Txt::new(word, 12.0).weight(weight::MEDIUM);
-        let wide = (widgets::text_size(&ui, &words).x + 42.0).min(most);
-        let rect = Rect::from_min_size(pos2((whole.center().x - wide * 0.5).max(left), whole.bottom() + 5.0), vec2(wide, 24.0));
-        widgets::note_control(&ctx, full, rect, true);
-        let (resp, pressed) = chip(&ui, rect, "home-own-choice", kind.glyph(), &words, own.is_open());
-        if pressed && own.is_open() {
-            own.close(host);
-        } else if pressed {
-            own.open(kind, host);
-        }
-        if !own.is_open() {
-            resp.on_hover_text(full);
-        }
-        (kind, rect)
-    });
-    let bottom = add.map_or(whole, |a| a.1).bottom();
-    Buttons { change, own: add, clothes: part("home-clothes-button").map(|d| d.rect), bottom }
+    Buttons { change, own: kind.filter(|_| !away), clothes: part("home-clothes-button").map(|d| d.rect), bottom: whole.bottom() }
 }
 
 /// The mouse is by a part of the bar within so much of it.

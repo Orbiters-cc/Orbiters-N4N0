@@ -119,6 +119,8 @@ pub struct Touch {
     /// Shoulders, upper arms, forearms and hands, and whether any is still behind.
     arms: [[Heavy; 4]; 2],
     behind: bool,
+    /// How far the upper arms are turned about themselves for forearms that are behind, radians ([`Rig::rolls`]).
+    rolled: [f32; 2],
     /// Thrown off its feet a moment ago: seconds left of that, and what is still to be told to them.
     stagger: f32,
     thrown: Option<Vec3>,
@@ -549,6 +551,21 @@ impl Touch {
                     s.update_from(fore);
                     joints[2].stopped(s.local_rot[fore], dt);
                 }
+            }
+            // Nor would it always be in front of its upper arm: that turns about itself until it is, which moves nothing else.
+            if let [_, Some(upper), Some(fore), _] = bones
+                && (first.is_some() || self.rolled[side] != 0.0)
+            {
+                let round = |x: f32| x - std::f32::consts::TAU * (x / std::f32::consts::TAU).round();
+                let want = if first.is_some() { rig.rolls(s, side) } else { 0.0 };
+                let rolled = &mut self.rolled[side];
+                *rolled = round(*rolled + round(want - *rolled).clamp(-60.0 * dt, 60.0 * dt));
+                self.behind |= *rolled != 0.0;
+                let kept = s.world_rot[fore];
+                rig.roll(s, side, *rolled);
+                s.update_from(upper);
+                s.set_world_rot(fore, kept);
+                s.update_from(fore);
             }
             // (And with the forearm behind and the hand not, or the other way round, no wrist is wrung.)
             if let ([.., Some(hand)], true) = (bones, first.is_some())

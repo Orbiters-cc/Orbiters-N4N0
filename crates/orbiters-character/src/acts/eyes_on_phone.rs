@@ -1,6 +1,8 @@
 //! Walks in with its eyes on the phone and straight into the edge of the page. Says sorry to it. Back to the phone.
 use super::kit::*;
 use super::recycled;
+use crate::screen;
+use crate::thing::MeshProp;
 
 const IDLE: f32 = 15.0;
 const INTRO: f32 = 6.0;
@@ -9,8 +11,10 @@ const STEPS: u32 = 5;
 const START: f32 = -1.24;
 /// Meets the page.
 const BONK: f32 = 1.72;
+/// Just before it shows you the screen ([`crate::extras::shows_at`]).
+pub const SHOWS: f32 = INTRO + 8.2;
 
-pub const ACT: Act = Act { id: "eyes-on-phone", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.95, high: 2.1 }, intro, idle };
+pub const ACT: Act = Act { id: "eyes-on-phone", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Screen, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.95, high: 2.1 }, intro, idle };
 const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::HandR, 0.5)], temper: Temper::Busy, reactions: OWN };
 
 /// Its nose at the page's edge.
@@ -31,13 +35,13 @@ fn stance(ctx: &Ctx) -> [Foot; 2] {
 
 /// The screen looks to -z, its back to +z.
 fn phone() -> Vec<Prop> {
-    let (w, h, d) = (0.088, 0.172, 0.012);
+    let (w, h, d) = (0.088, 0.172, THICK);
     let case = vec3(0.045, 0.15, 0.135);
     let lit = vec3(0.03, 0.22, 0.16);
     let dot = |x: f32, y: f32, s: Vec3, c: Vec3| part(Solid::Box, vec3(x, y, -d * 0.5 - 0.0022), s, Vec3::ZERO).glowing(c);
     vec![
         part(Solid::Box, Vec3::ZERO, vec3(w, h, d), case).metal(0.1, 0.4),
-        part(Solid::Box, vec3(0.0, 0.0, -d * 0.5), vec3(w * 0.9, h * 0.93, 0.002), Vec3::splat(0.01)).glowing(lit),
+        part(Solid::Box, vec3(0.0, 0.0, -d * 0.5), vec3(screen::ACROSS, screen::TALL, 0.002), Vec3::splat(0.01)).glowing(lit),
         // A face on the screen: whoever wrote is smiling.
         dot(-0.017, 0.022, vec3(0.010, 0.022, 0.001), Vec3::splat(1.6)),
         dot(0.017, 0.022, vec3(0.010, 0.022, 0.001), Vec3::splat(1.6)),
@@ -53,6 +57,20 @@ fn phone() -> Vec<Prop> {
             .turned(0.0, 90.0, 0.0)
             .metal(0.9, 0.1),
     ]
+}
+const THICK: f32 = 0.012;
+/// Which of its parts are the face on the screen.
+const SMILES: std::ops::Range<usize> = 2..7;
+/// The phone there, with the person's own picture on it where there is one.
+fn put(f: &mut Frame, ctx: &Ctx, at: Place, seen: f32) {
+    let mut parts = phone();
+    if let Some(own) = ctx.ready.screen() {
+        parts.drain(SMILES);
+        let mut shows = MeshProp::new(&own.mesh, at.point(vec3(0.0, 0.0, -THICK * 0.5 - 0.0022)), at.turn).worn(Part::UpperChest).keyed(5);
+        shows.opacity = seen;
+        f.meshes.push(shows);
+    }
+    f.props = faded(worn(at.put(parts), Part::UpperChest), seen);
 }
 /// Read at the side of the chest; in front while it walks; shown to you.
 fn reading(ctx: &Ctx) -> Place {
@@ -258,7 +276,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     .blink(0.35 * (1.0 - smooth((t - BONK) / 0.05)))
     .blink(blink_at(t, 2.42).max(blink_at(t, 3.4)).max(blink_at(t, 4.5)))
     .blink(0.3 * smooth((t - 4.6) / 0.3));
-    f.props = faded(worn(phone_at(ctx, t).put(phone()), Part::UpperChest), smooth(t / 0.4));
+    put(&mut f, ctx, phone_at(ctx, t), smooth(t / 0.4));
     // The page takes it well: its edge lights up where it was hit.
     let glow = Ease::Out.over(t, BONK, BONK + 0.06) * (1.0 - smooth((t - BONK - 0.1) / 0.7));
     if glow > 0.0 {
@@ -346,7 +364,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.look.at = at.lerp(ctx.pointer, 0.8 * ctx.attention);
     f.look.eyes = 1.0;
     f.look.head = 0.55 * show(t) + 0.35 * ctx.attention * (1.0 - show(t)) * (1.0 - laugh(t));
-    f.props = worn(p.put(phone()), Part::UpperChest);
+    put(&mut f, ctx, p, 1.0);
     f
 }
 

@@ -38,6 +38,8 @@ pub struct Player {
     /// Which of them are a tail's, and whether each works round the pose it is in on the avatar itself. The last ones of `chains`
     /// may be ours: a tail without PhysBones swings too.
     tails: Vec<(usize, bool)>,
+    /// And which are an ear's that the face moves.
+    ears: Vec<(usize, bool)>,
     own: usize,
     tail: Living,
     /// Every mesh's bones one after another, with their bind poses.
@@ -94,9 +96,15 @@ impl Player {
             tails.push((i, c.settings.is_animated));
             c.settings.is_animated = true;
         }
+        // The same with ears that its face moves by their bones.
+        let mut ears = vec![];
+        for (i, c) in chains.iter_mut().enumerate().filter(|(_, c)| rig.ear_turns().any(|e| skel.under(c.settings.root, e) || skel.under(e, c.settings.root))) {
+            ears.push((i, c.settings.is_animated));
+            c.settings.is_animated = true;
+        }
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, tails, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
+        Self { rig, skel, chains, tails, ears, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
     }
 
     /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
@@ -110,6 +118,7 @@ impl Player {
             rig: self.rig.clone(),
             chains,
             tails: self.tails.clone(),
+            ears: self.ears.clone(),
             own: self.own,
             tail: Living::default(),
             binds: self.binds.clone(),
@@ -169,6 +178,9 @@ impl Player {
         for (i, animated) in self.tails {
             chains[i].settings.is_animated = animated;
             chains[i].meet_nothing();
+        }
+        for (i, animated) in self.ears {
+            chains[i].settings.is_animated = animated;
         }
         chains.truncate(self.own);
         chains.iter_mut().for_each(|c| c.reset(&skel));

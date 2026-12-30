@@ -22,7 +22,7 @@ use std::sync::{Mutex, PoisonError};
 /// speak only when theirs is the same.
 pub const FORMAT: u32 = 1;
 /// One more when what is packed changes and its form does not (another blend shape the engine moves): packed again where it is from.
-pub const PACKER: u32 = 2;
+pub const PACKER: u32 = 3;
 const MAGIC: &[u8; 8] = b"N4N0AVTR";
 const HEAD: usize = MAGIC.len() + 8;
 

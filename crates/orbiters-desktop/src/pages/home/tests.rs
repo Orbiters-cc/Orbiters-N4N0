@@ -3187,7 +3187,7 @@ fn once_sent_it_says_so_and_the_next_starts_anew() {
     assert!(h.texts().contains("Everybody can read it in the Idea Box, with your name."));
 }
 
-/// Under the avatar's feet, for the two animations that have it: a pad to draw on, whose drawing the avatar takes once the hand
+/// Behind Customize under the avatar's feet, for the animations that have it: a pad to draw on, whose drawing the avatar takes once the hand
 /// rests, with undo, clear and its own drawing again; and a model from a file, or the shark. All of it with the keyboard too.
 #[test]
 fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
@@ -3234,11 +3234,19 @@ fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
     press_on(&mut h, "Clear");
     assert_eq!(strokes(&h), drawn);
     press_on(&mut h, own::BUILT_IN);
-    assert!(strokes(&h).is_empty() && h.state.own.is_open());
+    assert!(strokes(&h).is_empty() && h.state.clothes.is_open());
     h.frame(vec![key(Key::Escape, Modifiers::NONE, true)]);
     h.settle();
-    assert!(!h.state.own.is_open() && there(&h, own::BUILT_IN).is_none() && h.page() == Page::Home);
-    // Another animation: the other panel, which goes with it.
+    assert!(!h.state.clothes.is_open() && there(&h, own::BUILT_IN).is_none() && h.page() == Page::Home);
+    // A press anywhere beside it closes it, on the avatar too (which stands right beside it).
+    press_on(&mut h, own::DRAW);
+    let lane = h.state.standing.unwrap().0.lane;
+    let beside = pos2((lane.left + lane.right) * 0.5, 200.0);
+    h.press(beside);
+    h.release(beside);
+    h.settle();
+    assert!(!h.state.clothes.is_open());
+    // Another animation: what it has in the same place.
     h.state.character.stand_in(|_, _| {}, "best-friend");
     h.settle();
     press_on(&mut h, own::MODEL);
@@ -3254,10 +3262,9 @@ fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
     }
     press_on(&mut h, own::SHARK);
     assert_eq!(h.state.character.own().name(Whose::Friend), None);
-    // The hat: three files dropped on the window go into it, one of them no model; it is taken out again.
+    // The hat, in the window that is open: three files go into it, one of them no model; it is taken out again.
     h.state.character.stand_in(|_, _| {}, "magic-hat");
     h.settle();
-    press_on(&mut h, own::HAT);
     assert!(h.texts().contains("Stars, a bow and a heart") && there(&h, own::TAKE_OUT).is_none());
     let hat = |h: &Harness| [0, 1, 2].map(|i| h.state.character.own().name(Whose::Hat(i)).is_some());
     for path in [files::model(&dir), dir.join("none.glb"), files::model(&dir)] {
@@ -3271,6 +3278,6 @@ fn a_person_draws_for_the_avatar_and_chooses_who_it_holds() {
     assert_eq!(hat(&h).iter().filter(|p| **p).count(), 1);
     h.state.character.stand_in(|_, _| {}, "first-sip");
     h.settle();
-    assert!(!h.state.own.is_open() && there(&h, own::YOURS).is_none());
+    assert!(!h.state.clothes.is_open() && there(&h, own::YOURS).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -32,5 +32,6 @@
   "{computer} couldn't read its Unity project.": "На {computer} не удалось прочитать его проект Unity.",
   "{computer} has it. It comes when the game there is over.": "Он есть на {computer}. Появится, когда игра там закончится.",
   "Force show": "Всё равно показывать",
-  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "Показывает аватар здесь, даже пока запущен VRChat. Немного нагружает видеокарту."
+  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "Показывает аватар здесь, даже пока запущен VRChat. Немного нагружает видеокарту.",
+  "Show or hide parts of your avatar, and change this animation": "Показать или скрыть части аватара и изменить эту анимацию"
 }

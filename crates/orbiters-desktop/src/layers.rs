@@ -147,7 +147,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("pages/home/mod.rs", "menu_host", 1),
     ("pages/home/tiles.rs", "overlay", 1),
     ("pages/launcher/destinations.rs", "overlay", 4),
-    ("pages/launcher/vr_start.rs", "overlay", 4),
+    ("pages/launcher/vr_start.rs", "overlay", 3),
     ("pages/projects/preview_gpu.rs", "overlay", 1),
     ("pages/states.rs", "overlay", 1),
     ("pages/world_detail.rs", "overlay", 6),

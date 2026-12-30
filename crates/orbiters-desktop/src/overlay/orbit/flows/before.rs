@@ -249,13 +249,15 @@ fn calibrate_trackers_opens_the_choice_and_a_way_chosen_there_begins() {
 #[test]
 fn home_scrolls_with_the_stick_and_goes_with_the_menus() {
     let mut p = on_home();
+    // Somebody signed in: Where, Play and the profile stand over the features. (Without them the whole of Home fits since batch 1308.)
+    Arc::make_mut(&mut p.snap).launcher = orbiters_core::launcher::sample().into();
+    home_turns(&mut p, 40);
     let place = |p: &Person| p.panels.launcher.as_ref().unwrap().control("All tools").map(|r| r.top());
     let before = place(&p).expect("All tools");
     let snap = p.snap.clone();
     p.panels.stick(-1.0, 0.1, &snap);
     home_turns(&mut p, 20);
-    // (Without VR settings the whole of Home may fit: nothing to scroll.)
-    assert!(!orbiters_core::here::HERE.driver || place(&p).is_none_or(|now| now < before - 20.0), "pulled, what is lower comes: {before} then {:?}", place(&p));
+    assert!(place(&p).is_none_or(|now| now < before - 20.0), "pulled, what is lower comes: {before} then {:?}", place(&p));
     p.panels.set_open(None, Vec::new(), &snap);
     p.panels.evict_idle_caches(false);
     assert!(p.panels.launcher.is_none(), "its picture, its fonts and its page are given back");

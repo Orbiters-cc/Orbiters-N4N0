@@ -15,7 +15,9 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     // then the account's own profile, changed where it shows (REQUEST15 7).
     // Where VRChat starts into (REQUEST20 2), above the Play buttons it goes with.
     let kept = if first.is_none() { look_w + 8.0 } else { 0.0 };
-    first = super::super::launcher::destinations::row(ui, cx, launcher, 1, kept).or(first);
+    let place = super::super::launcher::destinations::row(ui, cx, launcher, 1, kept);
+    // (The topmost of the two: at the other's end stands that heading's own button.)
+    first = first.or(place);
     super::super::launcher::hero(ui, cx, launcher, 1);
     super::super::launcher::options_dialog(ui, cx, launcher);
     super::super::launcher::mine_card(ui, cx, launcher, 3);

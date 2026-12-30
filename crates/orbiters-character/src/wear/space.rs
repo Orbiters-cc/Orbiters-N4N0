@@ -2,7 +2,7 @@
 //! way is down. Told first from how a body stands (feet on the ground, waist under the head, both facing as it does), then from how
 //! it moves: waist and head walk and turn together. Where the two agree already, nothing is changed. (The driver's line-up,
 //! `orbiters-smooth`, is the exact one.)
-use super::Pose;
+use super::{LinedBy, Pose};
 use super::solve::wrap;
 use super::who::{self, N, NOBODY, Someone};
 use crate::anim::smooth;
@@ -339,6 +339,10 @@ pub struct Line {
     hopped: f32,
     /// How often that has been.
     pub hops: u32,
+    /// How often its trackers were hidden to be somewhere else at once.
+    pub moves: u32,
+    /// The driver says it has lined it up.
+    lined: bool,
     /// How often its trackers were all somewhere else at once: what was seen of them before is in a space that is gone.
     pub leaps: u32,
 }
@@ -390,6 +394,8 @@ impl Line {
             blind: 0.0,
             hopped: 1e3,
             hops: 0,
+            moves: 0,
+            lined: false,
             leaps: 0,
         }
     }
@@ -397,6 +403,17 @@ impl Line {
     /// Lined up before, and so still as far as is seen: it goes on from there, and movement puts right what is off.
     pub fn known(system: u64, space: Space) -> Self {
         Self { now: space, goal: space, told: Told::Swaying, sure: 0.6, settled: true, recalled: true, ..Self::new(system) }
+    }
+
+    /// By what it is lined up; none: it is the headset's own.
+    pub fn by(&self) -> Option<LinedBy> {
+        (!self.home).then(|| match (self.settled, self.same && self.lined, self.lined, self.recalled) {
+            (false, ..) => LinedBy::Nobody,
+            (_, true, ..) => LinedBy::Driver,
+            (_, _, true, _) => LinedBy::NotDriver,
+            (.., true) => LinedBy::Before,
+            _ => LinedBy::Itself,
+        })
     }
 
     pub fn space(&self) -> Space {
@@ -421,7 +438,7 @@ impl Line {
     /// The driver has put its trackers elsewhere: what was seen of them before is of a place that is gone. (Whoever says so has moved what was kept.)
     pub fn put_elsewhere(&mut self) {
         if !self.home {
-            *self = Self { now: self.now, hops: self.hops, leaps: self.leaps, ..Self::new(self.system) };
+            *self = Self { now: self.now, hops: self.hops, moves: self.moves, leaps: self.leaps, ..Self::new(self.system) };
         }
     }
 
@@ -489,10 +506,12 @@ impl Line {
         if all.is_empty() {
             return;
         }
+        self.lined = lined;
         if lined && !self.home && !self.is_absurd(all, s, dt) {
             if !self.same || self.now != Space::SAME || self.blind > 0.0 {
-                *self = Self { hops: self.hops, leaps: self.leaps, ..Self::new(self.system) };
+                *self = Self { hops: self.hops, moves: self.moves, leaps: self.leaps, ..Self::new(self.system) };
             }
+            self.lined = true;
             (self.same, self.proven, self.settled, self.sure, self.agrees) = (true, true, true, 1.0, 1.0);
             self.before = all.iter().map(|o| (o.id, o.pose.at)).collect();
             self.seen += dt;
@@ -511,7 +530,7 @@ impl Line {
         // All of them somewhere else at once: the space was moved under them (a line-up was applied, a room set up anew).
         let leapt = all.iter().filter_map(|o| self.before.iter().find(|b| b.0 == o.id).map(|b| b.1.distance(o.pose.at))).fold(f32::INFINITY, f32::min);
         if !self.home && leapt.is_finite() && leapt > 0.25 + 8.0 * dt {
-            *self = Self { now: self.now, hops: self.hops, leaps: self.leaps + 1, absurd: self.absurd, ..Self::new(self.system) };
+            *self = Self { now: self.now, hops: self.hops, moves: self.moves, leaps: self.leaps + 1, absurd: self.absurd, ..Self::new(self.system) };
         }
         self.before = all.iter().map(|o| (o.id, o.pose.at)).collect();
         for o in all {
@@ -887,6 +906,7 @@ impl Line {
         let turn = wrap(self.goal.yaw - self.now.yaw);
         if (turn.abs() > 0.5 || to.distance(from) > 0.35) && self.hopped > HOPS_EVERY {
             (self.blind, self.hopped) = (0.45, 0.0);
+            self.moves += 1;
             return;
         }
         let k = 1.0 - (-dt / 0.5).exp();

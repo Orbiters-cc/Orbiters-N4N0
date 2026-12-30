@@ -195,9 +195,26 @@ pub enum Why {
     Apart,
 }
 
+/// By what a tracking system that is not the headset's is lined up with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinedBy {
+    /// Nothing yet.
+    Nobody,
+    /// The driver (Virtual Desktop), and its trackers are on the person so.
+    Driver,
+    /// The avatar itself, though the driver says it has: its trackers were nowhere near the person so.
+    NotDriver,
+    /// A calibration of before.
+    Before,
+    /// The avatar itself, by how the person stands and moves.
+    Itself,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Calibration {
     pub known: Known,
+    /// Each tracking system that is not the headset's, and how often it had to be put somewhere else at once since it is there.
+    pub second: Vec<(LinedBy, u32)>,
     /// All there are, those that are not tracked now where they were last.
     pub trackers: Vec<Tracked>,
     /// And those SteamVR has that were not tracked yet: nobody knows where.
@@ -514,6 +531,7 @@ impl Wearer {
         self.calibration.known = self.worn.known();
         let c = &mut self.calibration;
         (c.ended, c.finished, c.away, c.wants_steps) = (self.worn.ended, self.worn.finished, self.worn.away(), self.worn.wants_steps());
+        self.worn.second(&mut self.calibration.second);
         self.worn.list(&mut self.calibration.trackers);
         for t in &mut self.calibration.trackers {
             t.part = t.role.map(|r| self.joints.at[self.body.part(r)]);
@@ -634,6 +652,12 @@ impl Wearer {
     /// Those of before, the likeliest first: the one that knows most of the trackers that are there is taken up as soon as one of them is, and holds
     /// until the person calibrates again, or the trackers turn out to sit elsewhere.
     pub fn recall(&mut self, kept: Vec<Kept>) {
+        // So high their eyes were the last time: whoever puts the headset on sitting is as tall. (Until they stand; and where VRChat was told another
+        // height since, that is theirs.)
+        let told = self.how.height;
+        if let Some(k) = kept.first().filter(|k| !self.tall.seen && told.is_none_or(|h| (0.95..1.08).contains(&(k.eyes / (h * EYES))))) {
+            (self.tall.eyes, self.tall.seen) = (k.eyes, told.is_none());
+        }
         self.worn.recall(kept);
     }
 

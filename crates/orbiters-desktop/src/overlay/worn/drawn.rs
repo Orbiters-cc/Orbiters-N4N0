@@ -22,7 +22,7 @@ use eframe::wgpu;
 use orbiters_character::glam::{Vec2, Vec3};
 use orbiters_character::light::Light;
 use orbiters_character::stage::worn::{Look, Stance};
-use orbiters_character::wear::{Calibration, HandInput, How, Input, Kept, Known, Point, Pose, Seen};
+use orbiters_character::wear::{Calibration, HandInput, How, Input, Kept, Known, LinedBy, Point, Pose, Seen};
 use orbiters_core::app_log::{fault, fault_of};
 use orbiters_core::locks::*;
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34, OverlayHandle};
@@ -46,6 +46,8 @@ const MUCH_MORE: u64 = 512 << 20;
 const MARKS_FADE: f32 = 0.18;
 /// What is known of where the trackers sit is looked at again this often, and said where it is off by more than this, metres.
 const KEPT_EVERY: Duration = Duration::from_secs(10);
+/// What is told of a second tracking system changes in the log no more often than this.
+const LINED_EVERY: Duration = Duration::from_secs(10);
 const KEPT_OFF: f32 = 0.005;
 /// Pictures change their size by this many pixels.
 const STEP: u32 = 64;
@@ -677,6 +679,8 @@ struct Running {
     /// The calibration as it was said last, when, and how often one was ended and made then.
     kept: Option<Kept>,
     kept_at: Instant,
+    /// How each second tracking system was said to be lined up, and when.
+    lined_said: (Vec<(LinedBy, u32)>, Instant),
     counts: (u32, u32),
     thrift: Thrift,
     /// Seconds a picture takes from its poses to the card having it: the usual one, for the moment the next is drawn for. (By their mean, one that the
@@ -845,6 +849,7 @@ impl Running {
             ink: Vec3::ONE,
             kept: None,
             kept_at: began,
+            lined_said: (vec![], began),
             counts: (0, 0),
             thrift: Thrift::default(),
             ready: Usual::default(),
@@ -985,6 +990,10 @@ impl Running {
         let c = self.dress.wearer.calibration();
         let counts = (c.ended, c.finished);
         let was = std::mem::replace(&mut self.counts, counts);
+        if !last && c.known != Known::None && c.second != self.lined_said.0 && now.duration_since(self.lined_said.1) >= LINED_EVERY {
+            self.lined_said = (c.second.clone(), now);
+            self.log_calibration(devices);
+        }
         if counts.0 != was.0 {
             self.log_calibration(devices);
             return self.kept.take().map(News::Ended);
@@ -1018,7 +1027,7 @@ impl Running {
             }
         });
         let each = each.collect::<Vec<_>>().join("; ");
-        log_info!("worn avatar: the trackers are {known}, calibrated {times} times here and let go of {ended} times: {each}; {away} more that were never tracked", known = Fits(format!("{:?}", c.known)), times = c.finished, ended = c.ended, each = Fits(each), away = c.away); // i18n: not shown (the log)
+        log_info!("worn avatar: the trackers are {known}, calibrated {times} times here and let go of {ended} times: {each}; {away} more that were never tracked; a second tracking system is lined up by, and was put elsewhere: {second}", known = Fits(format!("{:?}", c.known)), times = c.finished, ended = c.ended, each = Fits(each), away = c.away, second = Fits(format!("{:?}", c.second))); // i18n: not shown (the log)
     }
 
     /// Direct3D 11 destroys one of the pictures let go of at a flush, and only once the card is done with it (the render device lets go of its side as

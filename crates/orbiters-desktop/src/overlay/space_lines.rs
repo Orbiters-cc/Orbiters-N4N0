@@ -446,6 +446,8 @@ impl Engine {
             Turn::Nobody => self.trying = None,
             _ => {}
         }
+        // (Its own from now on, ours is taken off this turn: nothing depends on what it adds any more.)
+        let ours = Ours { on: ours.on && turn != Turn::Theirs, ..ours };
         self.looks = self.trying.is_some() || self.beside.looks(now, theirs, ours, self.aside.adds());
         turn
     }

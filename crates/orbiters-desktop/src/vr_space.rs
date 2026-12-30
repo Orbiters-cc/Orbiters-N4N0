@@ -677,7 +677,7 @@ mod tests {
             let status = at(calibration.clone());
             assert_eq!(status.view().unwrap().ways, offered, "{calibration:?}");
             assert_eq!(status.can_shake(), offered, "{calibration:?}");
-            assert_eq!(status.calibrates(), !matches!(calibration, Calibration::OneSystem | Calibration::NoTracker | Calibration::Restart), "{calibration:?}");
+            assert_eq!(status.calibrates(), !matches!(calibration, Calibration::OneSystem | Calibration::NoTracker | Calibration::OtherMoves | Calibration::Restart), "{calibration:?}");
         }
     }
 

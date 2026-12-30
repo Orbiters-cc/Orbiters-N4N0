@@ -228,6 +228,7 @@ fn the_tracked_points_are_in_the_room_and_in_the_mirror() {
         part: (how == Taken::Yes).then_some(at + Vec3::new(0.0, -0.7, 0.1)),
         how,
         head: false,
+        outline: false,
     });
     let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
     let mirror = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.4, 1.6)).unwrap());
@@ -239,10 +240,19 @@ fn the_tracked_points_are_in_the_room_and_in_the_mirror() {
         keep(&format!("points-{name}.png"), &with);
         assert!(differ(&with, &without), "{name}: the points are there");
 
-        let own = [Point { at, part: None, how: Taken::Yes, head: true }];
+        let own = [Point { at, part: None, how: Taken::Yes, head: true, outline: false }];
         room.worn.mark(&room.d, &room.q, &own, ink, 1.0);
         let own = room.draw(&looks).unwrap();
         assert_eq!(differ(&own, &without), name == "glass", "{name}: the person's own headset");
+
+        // The avatar simply worn, no game running: a ring at the tracker, and nothing from there to its part.
+        let ring = |part| [Point { part, outline: true, ..points[0] }];
+        room.worn.mark(&room.d, &room.q, &ring(points[0].part), ink, 1.0);
+        let outlined = room.draw(&looks).unwrap();
+        keep(&format!("outlines-{name}.png"), &outlined);
+        assert!(differ(&outlined, &without), "{name}: the outline is there");
+        room.worn.mark(&room.d, &room.q, &ring(None), ink, 1.0);
+        assert!(!differ(&room.draw(&looks).unwrap(), &outlined), "{name}: and no line to its part");
 
         room.worn.mark(&room.d, &room.q, &[], ink, 0.0);
         assert!(!differ(&room.draw(&looks).unwrap(), &without), "{name}: nothing of them is left");

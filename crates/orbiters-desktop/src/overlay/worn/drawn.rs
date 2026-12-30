@@ -108,6 +108,8 @@ pub struct Ask {
     /// What hangs there with the picture in it.
     pub hung: Option<Hung>,
     pub calibrate: Option<Calibrate>,
+    /// The trackers' outlines are to be seen, not only while the person calibrates.
+    pub outlines: bool,
     /// The colour of a tracked point that is taken, the screen's values.
     pub ink: Vec3,
     /// Fade, and end.
@@ -686,7 +688,8 @@ struct Running {
     /// What hangs there with its picture, and what that was as it was placed last, as large.
     hung: Option<Hung>,
     hangs: Option<(Hung, Vec2)>,
-    /// The tracked points, and how much of them is seen: as the person calibrates.
+    /// The tracked points, and how much of them is seen: as the person calibrates, and the trackers' outlines alone while no game runs.
+    outlines: bool,
     points: Vec<Point>,
     marks: f32,
     ink: Vec3,
@@ -862,6 +865,7 @@ impl Running {
             glass: None,
             hung: None,
             hangs: None,
+            outlines: false,
             points: vec![],
             marks: 0.0,
             ink: Vec3::ONE,
@@ -936,7 +940,7 @@ impl Running {
         loop {
             let (devices, hands, headset, shows, mirror, calibrate, end, other) = {
                 let mut a = shared.ask.locked();
-                (self.ink, self.hung) = (a.ink, a.hung);
+                (self.ink, self.hung, self.outlines) = (a.ink, a.hung, a.outlines);
                 let other = (a.avatar != self.dress.avatar).then(|| (a.avatar.clone(), a.since));
                 (a.devices.clone(), a.hands, a.headset, a.shows, a.mirror, a.calibrate.take(), a.end, other)
             };
@@ -1135,11 +1139,11 @@ impl Running {
             self.unseen(GLASS, began);
         }
         let calibrates = self.dress.wearer.calibration().known == Known::Calibrating;
-        self.marks = (self.marks + (if calibrates { dt } else { -dt }) / MARKS_FADE).clamp(0.0, 1.0);
-        if self.marks > 0.0 {
-            self.dress.wearer.points(&mut self.points);
-        } else {
-            self.points.clear();
+        self.marks = (self.marks + (if calibrates || self.outlines { dt } else { -dt }) / MARKS_FADE).clamp(0.0, 1.0);
+        match self.marks {
+            m if m <= 0.0 => self.points.clear(),
+            _ if calibrates => self.dress.wearer.points(&mut self.points),
+            _ => self.dress.wearer.outlines(&mut self.points),
         }
         let gone: usize = self.boards.iter_mut().map(|b| b.tidy(frame, began)).sum();
         if gone > 0 {
@@ -1168,14 +1172,18 @@ impl Running {
             self.dress.wearer.palette(k == 1, p);
         }
         self.dress.worn.stands([&self.palettes[0], &self.palettes[1]]);
+        self.dress.worn.mark(&self.card.device, &self.card.queue, &self.points, self.ink, view::eased(self.marks));
         let eyes = headset.eyes.map(|e| (head.of(e.at).flipped(), e.sides));
         // Its face is in the mirror alone.
         let glass = self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every());
         let in_view = |l: &Look| self.dress.worn.seen(l).is_some();
         let body = body_looks(head.flipped(), eyes).iter().any(in_view);
         let mirrored = glass && self.glass.is_some_and(|(at, large)| eyes.iter().filter_map(|e| Look::mirror(e.0.at, at, large)).any(|l| in_view(&l)));
-        // (The tracked points are placed as they are drawn.)
-        if !body && !mirrored && self.points.is_empty() {
+        if !body && !mirrored {
+            if !self.points.is_empty() {
+                // (Where they are was written for nothing: it goes to the card, and does not pile up.)
+                self.card.queue.submit([]);
+            }
             self.dress.worn.unseen(dt);
             self.unseen(BODY, began);
             self.drawn[BODY] = Some(this);
@@ -1197,7 +1205,6 @@ impl Running {
         }
         let stance = Stance { palettes: [&self.palettes[0], &self.palettes[1]], shaped: glass.then(|| self.dress.wearer.shaped()), hips: skel.world_pos(self.dress.rig.hips), unit };
         self.dress.worn.pose(&self.card.queue, &mut enc, &self.card.device, &stance, &self.light, dt);
-        self.dress.worn.mark(&self.card.device, &self.card.queue, &self.points, self.ink, view::eased(self.marks));
         let fine = headset.fine * self.thrift.fine();
         if self.thrift.fine() < self.boards[BODY].fine {
             self.dress.worn.fits_again();

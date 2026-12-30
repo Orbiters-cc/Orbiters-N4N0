@@ -398,6 +398,8 @@ impl WornHost {
         let ink = super::orbit::panels::look::bright(super::orbit::panels::look::accent());
         d.ask(|a| {
             a.ink = orbiters_character::glam::Vec3::new(f32::from(ink.r()), f32::from(ink.g()), f32::from(ink.b())) / 255.0;
+            // (A game has its own way of showing them, or none: they are not to be in it.)
+            a.outlines = !cx.snap.vrchat.running;
             if let Some((devices, headset)) = read {
                 (a.devices, a.headset) = (devices, Some(headset));
             }

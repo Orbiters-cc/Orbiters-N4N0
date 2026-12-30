@@ -188,3 +188,16 @@ fn feet_go_along_with_who_walks_by_the_stick() {
     }
     assert!(bad.is_empty(), "{}:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// While the avatar is simply worn, the outlines are the trackers' alone: no head, no hands, and none for one that is lost.
+#[test]
+fn the_outlines_are_of_the_trackers_that_are_there() {
+    let mut s = Scene::new(WITH_KNEES, Frames::Even);
+    let mut points = vec![];
+    s.w.outlines(&mut points);
+    assert!(points.len() == WITH_KNEES.len() && points.iter().all(|p| p.outline && !p.head), "{points:?}");
+    s.p.worn.pop();
+    (0..90).for_each(|_| _ = s.step(|p, _| stands(p)));
+    s.w.outlines(&mut points);
+    assert_eq!(points.len(), WITH_KNEES.len() - 1);
+}

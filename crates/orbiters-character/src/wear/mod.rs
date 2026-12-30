@@ -290,6 +290,8 @@ pub struct Point {
     pub how: Taken,
     /// The headset: nobody sees their own but in a mirror.
     pub head: bool,
+    /// Only its outline is drawn, and nothing to its part.
+    pub outline: bool,
 }
 
 /// The avatar on the person.
@@ -665,15 +667,24 @@ impl Wearer {
     /// What is tracked, to be shown as the person calibrates: each point, and the place on the avatar it is for.
     pub fn points(&self, out: &mut Vec<Point>) {
         out.clear();
-        out.push(Point { at: self.view.at, part: None, how: Taken::Yes, head: true });
+        out.push(Point { at: self.view.at, part: None, how: Taken::Yes, head: true, outline: false });
         for (k, (hand, there)) in self.hands.iter().enumerate().filter(|(_, h)| h.0 != Pose::HERE) {
             let how = if *there >= 1.0 { Taken::Yes } else { Taken::Lost };
-            out.push(Point { at: hand.at, part: Some(self.joints.at[body::arm(k) + 3]).filter(|_| *there >= 1.0), how, head: false });
+            out.push(Point { at: hand.at, part: Some(self.joints.at[body::arm(k) + 3]).filter(|_| *there >= 1.0), how, head: false, outline: false });
         }
         out.extend(self.calibration.trackers.iter().map(|t| {
             let how = if !t.seen { Taken::Lost } else if t.role.is_some() { Taken::Yes } else { Taken::No };
-            Point { at: t.at.at, part: t.part.filter(|_| t.seen), how, head: false }
+            Point { at: t.at.at, part: t.part.filter(|_| t.seen), how, head: false, outline: false }
         }));
+    }
+
+    /// The trackers alone, to be shown while the avatar is simply worn: where each is, and whether it is tracked and taken for a part.
+    pub fn outlines(&self, out: &mut Vec<Point>) {
+        self.points(out);
+        out.drain(..out.len() - self.calibration.trackers.len());
+        // (Where a lost one was last is nothing to look at all day.)
+        out.retain(|p| p.how != Taken::Lost);
+        out.iter_mut().for_each(|p| p.outline = true);
     }
 }
 

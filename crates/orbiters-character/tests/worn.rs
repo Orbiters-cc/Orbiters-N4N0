@@ -257,6 +257,7 @@ fn the_light_of_the_room_is_on_it() {
     };
     let files = std::env::var("CHARACTERS").unwrap_or_default();
     let more = files.split(';').filter(|f| !f.is_empty()).map(|f| Character::read(&std::fs::read(f).unwrap()[..]).unwrap());
+    let mut wrong = vec![];
     let mut dark = character(Build::HUMAN);
     dark.materials.iter_mut().for_each(|m| m.color = [0.03, 0.03, 0.035, 1.0]);
     for (who, c) in [character(Build::HUMAN), character(Build::DIGITIGRADE), dark].into_iter().chain(more).enumerate() {
@@ -278,10 +279,13 @@ fn the_light_of_the_room_is_on_it() {
                 beside(&format!("light-{who}-{name}-{view}.png"), &before, &after, room);
                 let (b, a) = (bright(&before), bright(&after));
                 println!("{who} {name} {view}: {b:.1} before, {a:.1} after");
-                assert!(a > 0.85 * b && a < 1.45 * b + 8.0, "{who} {name} {view}: {b} before, {a} after");
+                if !(a > 0.85 * b && a < 1.45 * b + 8.0) {
+                    wrong.push(format!("{who} {name} {view}: {b} before, {a} after"));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Two pictures beside each other, each before this room.

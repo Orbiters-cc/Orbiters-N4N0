@@ -159,6 +159,8 @@ impl Around {
         let sure = (side.length() * 1.4).min(1.0) * (luma(bright) / (page + 0.01) - 1.0).clamp(0.0, 1.0);
         // From behind it would leave them dark to whoever looks: from there it is the edges' to show.
         let beside = (side.x.atan2(side.z).to_degrees() - from + 180.0).rem_euclid(360.0) - 180.0;
+        // (The more it is behind them the less of the key goes there: a glow at their back lit a black chest from the side.)
+        let sure = sure * (1.0 - 0.8 * smooth((beside.abs() - FARTHEST) / 45.0));
         let key_yaw = from + BESIDE + (beside.clamp(-FARTHEST, FARTHEST) - BESIDE) * sure;
         let up = side.y.atan2(side.x.hypot(side.z)).to_degrees().clamp(22.0, 65.0);
         let share = |c: Vec3| (luma(c) / page).clamp(0.4, 2.0).sqrt();
@@ -170,7 +172,7 @@ impl Around {
             let l = luma(light_of(there));
             // (With the key far to one side one of them stands before them: no edge is lit from there, but a dark chest was, all of it.)
             let behind = ((key_yaw + off - from + 180.0).rem_euclid(360.0) - 180.0).abs();
-            let edge = 0.15 + 0.85 * smooth((behind - 60.0) / 60.0);
+            let edge = 0.15 + 0.85 * smooth((behind - 60.0) / 90.0);
             dyed(one.lerp(deep(there), 0.15 + 0.70 * lit(there)), 0.80, 0.34) * (1.9 + 2.9 * l.sqrt()) * (l / page).clamp(0.5, 1.6).sqrt() * edge
         };
         Light {

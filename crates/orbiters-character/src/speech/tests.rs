@@ -79,19 +79,20 @@ fn a_quiet_room_and_a_muted_microphone_leave_the_mouth_closed() {
 #[test]
 fn a_knock_and_a_loud_room_do_not_shut_the_mouth() {
     let vowel = || voice([730.0, 1090.0, 2440.0], 120.0, 0.01, 0.3);
+    let open = |e: &Ear| e.visemes().iter().zip(OPENS).map(|(v, o)| v * o).sum::<f32>();
     let mut e = Ear::new();
     e.hear(std::iter::repeat_n(0.0, RATE as usize));
     e.hear(hiss(100.0, 7000.0, 0.6, 0.06));
     e.hear(std::iter::repeat_n(0.0, RATE as usize / 4));
     e.hear(vowel());
-    assert!(e.visemes()[AA] > 0.4 && e.visemes()[PP] < 0.2, "{:.2?}", e.visemes());
-    // A fan for half a minute, and a voice twelve decibels over it.
+    assert!(open(&e) > 0.6 && e.visemes()[PP] < 0.2, "{:.2?}", e.visemes());
+    // A fan for half a minute, and a voice twelve decibels over it. (Which vowel that is the fan makes uncertain: it opens the mouth all the same.)
     let mut e = Ear::new();
     let fan = hiss(100.0, 7000.0, 0.0025, 1.0);
     (0..30).for_each(|_| _ = e.hear(fan.iter().copied()));
-    assert!(!e.speaks());
+    assert!(!e.speaks() && open(&e) < 0.05, "{:.2?}", e.visemes());
     e.hear(vowel().iter().zip(&fan).map(|(a, b)| a + b));
-    assert!(e.speaks() && e.visemes()[AA] > 0.4, "{:.2?}", e.visemes());
+    assert!(e.speaks() && open(&e) > 0.6, "{:.2?}", e.visemes());
 }
 
 #[test]

@@ -248,7 +248,8 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     ui.multiply_opacity(shown);
     let (out, away) = (cx.snap.settings.home.on_desktop, host.is_out());
     let mut parts = vec![Part { id: "home-change-animation", glyph: icons::FILM_STRIP, word: tr(ANIMATION), says: tr(CHANGE), open: is_open(&ctx), switch: None, on: !away, rests: tr(OUT_RESTS) }];
-    if ON_DESKTOP {
+    // (A stand-in stays at home.)
+    if ON_DESKTOP && !host.is_blank() {
         parts.push(Part { id: "home-on-desktop", glyph: icons::DESKTOP, word: tr(DESKTOP), says: tr(DESKTOP_SAYS), open: false, switch: Some(out), on: true, rests: "" });
     }
     // (Its bar stays as it is while it is away.)

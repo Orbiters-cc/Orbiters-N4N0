@@ -1,7 +1,9 @@
 //! The made-up figures as the person who wears them sees them, on the graphics card and off screen. With `ORBITERS_CHARACTER_PICTURES`
 //! naming a folder it leaves the pictures there to look at.
 use orbiters_character::glam::{Quat, Vec2, Vec3};
+use orbiters_character::format::{Character, Picture};
 use orbiters_character::light::{Around, Light};
+use orbiters_character::made_up::armature::{SIGN_SHAPE, armature};
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::rig::Part;
 use orbiters_character::stage::worn::{Look, Stance, WORN, Worn, sized};
@@ -48,9 +50,13 @@ impl Room {
     }
 
     fn with_stage(d: wgpu::Device, q: wgpu::Queue, build: Build, worn: bool) -> Self {
+        Self::of(d, q, &character(build), worn)
+    }
+
+    fn of(d: wgpu::Device, q: wgpu::Queue, c: &Character, worn: bool) -> Self {
         let pipes = Arc::new(Pipes::new(&d));
         let make = if worn { Stage::told } else { Stage::new };
-        let (stage, player) = make(&d, &q, pipes, &character(build), &|| false).unwrap().unwrap();
+        let (stage, player) = make(&d, &q, pipes, c, &|| false).unwrap().unwrap();
         Self::ready(d, q, stage, player)
     }
 
@@ -242,7 +248,7 @@ fn the_light_of_the_room_is_on_it() {
         all.iter().sum::<f32>() / all.len() as f32
     };
     let files = std::env::var("CHARACTERS").unwrap_or_default();
-    let more = files.split(';').filter(|f| !f.is_empty()).map(|f| orbiters_character::format::Character::read(&std::fs::read(f).unwrap()[..]).unwrap());
+    let more = files.split(';').filter(|f| !f.is_empty()).map(|f| Character::read(&std::fs::read(f).unwrap()[..]).unwrap());
     let mut dark = character(Build::HUMAN);
     dark.materials.iter_mut().for_each(|m| m.color = [0.03, 0.03, 0.035, 1.0]);
     for (who, c) in [character(Build::HUMAN), character(Build::DIGITIGRADE), dark].into_iter().chain(more).enumerate() {
@@ -286,6 +292,54 @@ fn beside(name: &str, a: &(Vec<u8>, [u32; 2]), b: &(Vec<u8>, [u32; 2]), room: fn
     }
     std::fs::create_dir_all(&folder).unwrap();
     image::save_buffer(folder.join(name), &page, 2 * w, h, image::ExtendedColorType::Rgb8).unwrap();
+}
+
+/// The figure that stands in for an avatar without files here has its sentence on its chest, which reads from left to right before it and in the mirror.
+/// With `ORBITERS_SIGN` naming a picture, that is on it in the pictures kept.
+#[test]
+fn what_a_stand_in_says_reads_the_same_way_in_the_mirror() {
+    let Some((d, q)) = card() else { return };
+    let (w, h) = (200, (200.0 * SIGN_SHAPE) as u32);
+    let png = |p: image::RgbaImage| {
+        let mut data = std::io::Cursor::new(vec![]);
+        p.write_to(&mut data, image::ImageFormat::Png).unwrap();
+        Picture { width: p.width(), height: p.height(), linear: false, data: data.into_inner() }
+    };
+    // Red before green, and blue under both.
+    let plain = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba(if y > h * 3 / 4 { [0, 0, 255, 255] } else if x < w / 2 { [255, 0, 0, 255] } else { [0, 255, 0, 255] }));
+    let theirs = std::env::var_os("ORBITERS_SIGN").map(|f| image::open(f).unwrap().into_rgba8());
+    for (sign, checked) in [(Some(plain), true), (theirs, false)] {
+        let Some(sign) = sign else { continue };
+        let mut room = Room::of(d.clone(), q.clone(), &armature(png(sign)), true);
+        let at = room.eyes;
+        let ahead = [Look::eye(Pose::new(at + Vec3::new(0.0, -0.2, 1.3), Quat::from_rotation_y(180f32.to_radians())), [-0.5, 0.5, -1.2, 0.5]).with_head(true)];
+        let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 0.7), Quat::IDENTITY);
+        let mirror = [Look::mirror(at, glass, Vec2::new(1.4, 1.9)).unwrap()];
+        for (name, looks) in [("ahead", ahead), ("mirror", mirror)] {
+            let p = room.draw(&looks).unwrap();
+            if !checked {
+                keep(&format!("stand-in-{name}.png"), &p);
+                continue;
+            }
+            // The middle of each colour.
+            let middle = |k: usize| {
+                let (mut n, mut sum) = (0.0f32, Vec2::ZERO);
+                for (i, c) in p.0.chunks_exact(4).enumerate() {
+                    if (0..3).all(|j| if j == k { c[j] > 120 } else { c[j] < 60 }) {
+                        n += 1.0;
+                        sum += Vec2::new((i as u32 % p.1[0]) as f32, (i as u32 / p.1[0]) as f32);
+                    }
+                }
+                assert!(n > 100.0, "{name}: colour {k} is there: {n}");
+                sum / n
+            };
+            let [red, green, blue] = [0, 1, 2].map(middle);
+            assert!(red.x + 10.0 < green.x && blue.y > red.y + 5.0 && blue.y > green.y + 5.0, "{name}: {red} {green} {blue}");
+        }
+        if !checked {
+            keep("stand-in-down.png", &room.draw(&eyes(at, 60.0, 0.0)).unwrap());
+        }
+    }
 }
 
 /// While they calibrate, a person's tracked points lie over the body, in the room and in the mirror; their own headset's in the mirror alone;

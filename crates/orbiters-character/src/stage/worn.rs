@@ -413,7 +413,7 @@ impl Worn {
         });
         pass.set_bind_group(0, &st.bind_shadow, &[]);
         let pipes = &st.pipes;
-        st.body(&mut pass, 1, |c| {
+        st.body(&mut pass, 1, false, |c| {
             let (p, cull) = pipe_for(Some(Pipe::Shadow), c, true);
             pipes.get(d, p, cull)
         });
@@ -572,7 +572,7 @@ impl Worn {
                 if wide > 0 && to > from {
                     pass.set_scissor_rect(x, from - top, wide, to - from);
                     pass.set_bind_group(0, &self.views[first + k].1, &[]);
-                    self.stage.body(&mut pass, u32::from(look.head), |c| self.programs.pipe(d, Self::pipe_of(c), look.mirrored));
+                    self.stage.body(&mut pass, u32::from(look.head), look.mirrored, |c| self.programs.pipe(d, Self::pipe_of(c), look.mirrored));
                     if let Some(m) = &self.marks {
                         let of = usize::from(look.head);
                         pass.set_pipeline(&m.pipe);
@@ -652,12 +652,12 @@ pub(super) fn without_head(model: &mut Model, pieces: &mut [Cut], head: &[bool],
 }
 
 impl Stage {
-    /// Every piece that is shown, by the pipeline each takes, with bones and looks number `i`.
-    fn body<'p>(&self, pass: &mut wgpu::RenderPass, i: u32, pipe: impl Fn(&Cut) -> &'p wgpu::RenderPipeline) {
+    /// Every piece that is shown (`mirrored`: in a mirror), by the pipeline each takes, with bones and looks number `i`.
+    fn body<'p>(&self, pass: &mut wgpu::RenderPass, i: u32, mirrored: bool, pipe: impl Fn(&Cut) -> &'p wgpu::RenderPipeline) {
         pass.set_bind_group(1, &self.avatar, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for c in self.pieces.iter().filter(|c| !self.hidden.get(c.piece.mesh).is_some_and(|h| *h)) {
+        for c in self.pieces.iter().filter(|c| c.seen.shows(mirrored) && !self.hidden.get(c.piece.mesh).is_some_and(|h| *h)) {
             let [first, count] = if i == 0 { c.eyes } else { [c.piece.first, c.piece.count] };
             if count == 0 {
                 continue;
@@ -680,7 +680,7 @@ mod tests {
         let neck = Vertex { weights: [65534, 1, 0, 0], ..head };
         let original = vec![3, 0, 1, 0, 1, 2, 1, 2, 3];
         let mut model = Model { vertices: vec![head, head, head, neck], indices: original.clone(), ..Default::default() };
-        let cut = |first, count| Cut { piece: Piece { first, count, material: 0, mesh: 0 }, eyes: [first, count], cull: 2, through: true, whole: false };
+        let cut = |first, count| Cut { piece: Piece { first, count, material: 0, mesh: 0 }, eyes: [first, count], cull: 2, through: true, whole: false, seen: Default::default() };
         let mut cuts = [cut(0, 9), cut(3, 3), cut(6, 3)];
         without_head(&mut model, &mut cuts, &[false, true], 100);
         assert_eq!(cuts.map(|c| c.eyes), [[9, 6], [3, 0], [6, 3]]);

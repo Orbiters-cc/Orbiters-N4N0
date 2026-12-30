@@ -4,6 +4,10 @@
 //! There is no learnt model in it. A vowel is known by where the mouth resonates: the published averages of the first three formants of
 //! American English vowels (Peterson and Barney, 1952), for four lengths of a throat, make the spectra the sound is compared with
 //! ([`Ear::new`]); a hiss is known by how high it is, and closed lips by how little is left of a voice between two vowels.
+//!
+//! Whether anybody speaks at all is known by the pitch: a voice repeats itself, eighty to four hundred times a second, and a breath, a fan and a key
+//! that is pressed do not. A hiss is a part of speech only right beside that. How loud it has to be, and how far it opens the mouth, goes by how loud
+//! this person usually is ([`Ear::usual`]), and never by what was loudest of late: that made a word of every breath in a quiet room (2026-12-30).
 use crate::format::{Character, HumanBone, ShapeAt};
 use crate::rig::Shaped;
 use std::f32::consts::PI;
@@ -19,7 +23,8 @@ const DD: usize = 4;
 const CH: usize = 6;
 const SS: usize = 7;
 const NN: usize = 8;
-const RR: usize = 9;
+/// This one and those after it open the mouth: they are vowels, or nearly.
+pub const RR: usize = 9;
 pub const AA: usize = 10;
 const E: usize = 11;
 const IH: usize = 12;
@@ -82,11 +87,14 @@ pub struct Ear {
     cosines: Vec<[f32; VOICE]>,
     known: Vec<Known>,
     work: Vec<[f32; 2]>,
-    /// Decibels: the room's own noise, and the voice at its loudest of late.
+    /// Decibels: the room's own noise, and this person's voice as it usually is; and in how many looks a voice was heard for that.
     floor: f32,
-    peak: f32,
-    /// How many looks in a row it was far under that, and still no silence.
-    under: u8,
+    usual: f32,
+    seen: u32,
+    /// How many looks in a row had a pitch, that pitch (samples from one to the next; 0 for none), and how many are left until the talk is over.
+    voiced: u8,
+    pitch: usize,
+    left: u8,
     /// And now.
     level: f32,
     /// How well each throat fits this voice, and what the microphone adds to every sound.
@@ -103,6 +111,20 @@ impl Default for Ear {
 
 /// Under this many decibels there is no room at all.
 const NOTHING: f32 = -90.0;
+/// Under this many nobody speaks; nor so little over the room's own noise.
+const NOBODY: f32 = -58.0;
+const OVER: f32 = 5.0;
+/// Before anybody was heard: how loud a voice may usually be. One is heard so far under what is usual: far while that is a guess, and less once it is
+/// known, after [`KNOWN`] looks with a voice (a second).
+const USUAL: f32 = -26.0;
+const UNDER: [f32; 2] = [32.0, 18.0];
+const KNOWN: u32 = 100;
+/// So much of a sound repeats itself where it is a voice; and so many looks in a row have it before the mouth opens.
+const VOICED: f32 = 0.75;
+const LOOKS: u8 = 2;
+/// Looks a talk goes on without a voice, for the hisses and the closed lips between two vowels; and the last of them, in which it goes out.
+const GOES_ON: u8 = 20;
+const ENDS: u8 = 8;
 
 fn logistic(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
@@ -145,8 +167,11 @@ impl Ear {
             known: vec![],
             work: vec![[0.0; 2]; LONG],
             floor: -60.0,
-            peak: -35.0,
-            under: 0,
+            usual: USUAL,
+            seen: 0,
+            voiced: 0,
+            pitch: 0,
+            left: 0,
             level: -100.0,
             throats: [0.0; 4],
             colour: [0.0; SHAPE],
@@ -189,6 +214,14 @@ impl Ear {
         anew
     }
 
+    /// How loud this person's voice usually is here, decibels, once enough of it was heard: for the next ear at the same microphone.
+    pub fn usual(&self) -> Option<f32> {
+        (self.seen >= KNOWN).then_some(self.usual)
+    }
+    pub fn knows(&mut self, usual: f32) {
+        (self.usual, self.seen) = (usual, KNOWN);
+    }
+
     /// How much of each viseme there is now: together one, less where the voice is quiet.
     pub fn visemes(&self) -> &[f32; VISEMES] {
         &self.visemes
@@ -222,26 +255,50 @@ impl Ear {
             self.floor = if level > self.floor { level.min(self.floor + 0.02) } else { self.floor + (level - self.floor) * 0.3 }.max(-75.0);
         }
         self.level = level;
-        // (A knock on the microphone is louder than any voice, and over before it counts for much.)
-        self.peak = level.min(self.peak + 0.6).max(self.peak - 0.03);
-        let gate = ((level - (self.floor + 4.0).max(self.peak - 40.0)) / 6.0).clamp(0.0, 1.0);
-        // Lips close for a moment. What stays that quiet is a voice that is quiet, and not lips.
-        self.under = if gate > 0.3 && level < self.peak - 20.0 { self.under.saturating_add(1) } else { self.under.saturating_sub(3) };
-        if self.under > 12 {
-            self.peak -= 0.3;
-        }
         let mut q = [0.0; VISEMES];
-        if gate > 0.0 {
-            q = self.heard(level, gate);
-            let loud = ((level - self.peak + 32.0) / 20.0).clamp(0.55, 1.0);
-            q.iter_mut().skip(RR).for_each(|q| *q *= loud);
-            q.iter_mut().for_each(|q| *q *= gate);
+        q[SIL] = 1.0;
+        let loud = level > NOBODY.max(self.floor + OVER);
+        if loud || self.left > 0 {
+            let (bands, voiced, pitch) = self.hears();
+            let under = UNDER[0] + (UNDER[1] - UNDER[0]) * (self.seen as f32 / KNOWN as f32).min(1.0);
+            let theirs = loud && level > self.usual - under;
+            // (Somebody else, or they themselves much quieter from now on: that is believed only after a while.)
+            if loud && !theirs && voiced > 0.8 {
+                self.usual += (level - self.usual) * 0.0006;
+            }
+            // (The pitch of a voice glides, one that is found in a noise jumps.)
+            let glides = self.pitch == 0 || (pitch as f32 / self.pitch as f32).ln().abs() < 0.25;
+            self.pitch = pitch;
+            self.voiced = match theirs {
+                true if voiced > VOICED => if glides { self.voiced.saturating_add(1) } else { 1 },
+                true if voiced > 0.5 => self.voiced.saturating_sub(1),
+                _ => 0,
+            };
+            if self.voiced >= LOOKS {
+                self.left = GOES_ON;
+                self.seen = self.seen.saturating_add(1);
+                let quick = if level > self.usual { 0.02f32 } else { 0.0015 };
+                self.usual += (level - self.usual) * quick.max(1.0 / (self.seen as f32 + 4.0));
+            } else {
+                self.left = self.left.saturating_sub(1);
+            }
+            if self.left > 0 {
+                q = self.heard(&bands, voiced, theirs);
+                // Loud speech opens it further than soft.
+                let far = ((level - self.usual + 22.0) / 22.0).clamp(0.35, 1.0);
+                q.iter_mut().skip(RR).for_each(|q| *q *= far);
+                let goes = (f32::from(self.left) / f32::from(ENDS)).min(1.0);
+                q.iter_mut().for_each(|q| *q *= goes);
+                q[SIL] += 1.0 - goes;
+            }
+        } else {
+            (self.voiced, self.pitch) = (0, 0);
         }
-        q[SIL] += 1.0 - gate;
         self.visemes = q;
     }
 
-    fn heard(&mut self, level: f32, gate: f32) -> [f32; VISEMES] {
+    /// What the last samples are made of: how loud each band is, decibels, how much of it repeats itself, and after how many samples.
+    fn hears(&mut self) -> ([f32; BANDS], f32, usize) {
         for i in 0..LONG {
             self.work[i] = [if i < LOOK { self.last[(self.at + i) % LOOK] * self.window[i] } else { 0.0 }, 0.0];
         }
@@ -252,16 +309,26 @@ impl Ear {
             *p = (re * re + im * im) * rising(k as f32 * BIN);
         }
         let bands = self.banded(&power, 1e-7);
-        // Below 1500 Hz a voice repeats itself, between 80 and 400 times a second.
-        self.back((1500.0 / BIN) as usize);
+        // Below 1500 Hz a voice repeats itself, between 80 and 400 times a second. (Of what rises: a rumble is no voice.)
+        let to = (1500.0 / BIN) as usize;
+        for (w, p) in self.work.iter_mut().zip(&power[..to]) {
+            *w = [p.sqrt(), 0.0];
+        }
+        self.back(to);
         let all = self.work[0][0].max(1e-6);
-        let voiced = (40..200).map(|k| self.work[k][0] / self.own[k]).fold(0.0, f32::max) / all;
+        let (much, pitch) = (40..200).map(|k| (self.work[k][0] / self.own[k], k)).fold((0.0, 40), |a, b| if b.0 > a.0 { b } else { a });
+        (bands, much / all, pitch)
+    }
 
+    /// What a mouth does for it. `theirs`: as loud as the person speaks; what is quieter between their vowels is closed lips.
+    fn heard(&mut self, bands: &[f32; BANDS], voiced: f32, theirs: bool) -> [f32; VISEMES] {
+        // As loud as their vowels are.
+        let (level, full) = (self.level, self.usual + 4.0);
         let mean = |b: &[f32]| db(b.iter().map(|b| 10f32.powf(b / 10.0)).sum::<f32>() / b.len() as f32);
         let (low, middle, high) = (mean(&bands[..10]), mean(&bands[13..18]), mean(&bands[20..]));
         let hiss = logistic((middle.max(high) - low - 3.0 - 24.0 * (voiced.clamp(0.0, 1.0) - 0.5)) / 1.5);
 
-        let shape = self.shape(&bands);
+        let shape = self.shape(bands);
         let weight = |i: usize| if i == 0 { 0.1 } else { (-0.05 * i as f32).exp() };
         let mut best = [f32::NEG_INFINITY; VISEMES];
         let mut fits = [f32::NEG_INFINITY; 4];
@@ -269,7 +336,7 @@ impl Ear {
         for (j, k) in self.known.iter().enumerate() {
             let far: f32 = (0..SHAPE).map(|i| ((shape[i] - self.colour[i] - k.of[i]) * weight(i)).powi(2)).sum::<f32>() / SHAPE as f32;
             // (What comes through the nose is quieter than a vowel.)
-            let nose = if k.viseme == NN { -2.5 - 0.3 * (level - self.peak + 8.0) } else { 0.0 };
+            let nose = if k.viseme == NN { -2.5 - 0.3 * (level - full + 8.0) } else { 0.0 };
             let like = -far / 50.0 + self.throats[k.throat] + nose;
             best[k.viseme] = best[k.viseme].max(like);
             fits[k.throat] = fits[k.throat].max(like);
@@ -277,19 +344,19 @@ impl Ear {
                 nearest = (like, j);
             }
         }
-        let mut q = best.map(|b| (b - nearest.0).exp() * (1.0 - hiss));
+        let mut q = best.map(|b| (b - nearest.0).exp());
         let sum: f32 = q.iter().sum::<f32>().max(1e-9);
         q.iter_mut().for_each(|q| *q *= (1.0 - hiss) / sum);
-        let (sharp, weak) = (logistic((high - middle) / 1.5), logistic((self.peak - 22.0 - level) / 2.0));
+        let (sharp, weak) = (logistic((high - middle) / 1.5), logistic((full - 22.0 - level) / 2.0));
         q[FF] += hiss * weak * 0.7;
         q[DD] += hiss * weak * 0.3;
         q[SS] += hiss * (1.0 - weak) * sharp;
         q[CH] += hiss * (1.0 - weak) * (1.0 - sharp);
-        let lips = logistic((self.peak - 24.0 - level) / 1.5) * (1.0 - hiss);
+        let lips = if theirs { logistic((full - 26.0 - level) / 1.5) * (1.0 - hiss) } else { 1.0 };
         q.iter_mut().for_each(|q| *q *= 1.0 - lips);
         q[PP] += lips;
 
-        if gate > 0.5 && hiss < 0.3 && lips < 0.3 {
+        if self.voiced >= LOOKS && hiss < 0.3 && lips < 0.3 {
             for (t, f) in self.throats.iter_mut().zip(fits) {
                 *t += (f - nearest.0 - *t) * 0.02;
             }

@@ -41,7 +41,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             Arc::new(move |stop| {
                 let snap = ctl.view();
                 let avatar = wanted(&snap).context("no avatar is worn")?.to_string(); // i18n: not shown (the log)
-                crate::home_character::for_vr(&snap, &avatar)(stop)
+                crate::home_character::for_vr(&snap, &avatar, false)(stop)
             })
         },
         door: {

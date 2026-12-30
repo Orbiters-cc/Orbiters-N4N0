@@ -134,6 +134,27 @@ fn a_jaw_that_talks_is_not_opened_twice() {
     }
 }
 
+/// A jaw that talked is believed while they are silent: neither a breath nor their next word opens the mouth beside it. Where it stands still for good
+/// while they talk, the voice has the mouth again.
+#[test]
+fn a_jaw_that_talked_is_believed_until_they_talk_without_it() {
+    let mut o = own(&with(&["jawOpen"]));
+    let mut f = FaceTold::default();
+    let mut said = |o: &mut Own, seconds: f32, jaw: &dyn Fn(f32) -> f32, says: bool| {
+        (0..(seconds * 100.0) as usize).fold(0.0f32, |most, i| {
+            let mut seen = Seen { mouth: true, ..Default::default() };
+            seen.told[Key::JawOpen] = jaw(i as f32 * 0.01);
+            o.face(0.01, Some(seen), Some(&if says { aa() } else { [0.0; VISEMES] }), &mut f);
+            most.max(of(&f, (0, 1)))
+        })
+    };
+    let talks = |t: f32| 0.1 - 0.1 * (t * std::f32::consts::TAU * 3.0).cos();
+    said(&mut o, 2.0, &talks, true);
+    assert_eq!(said(&mut o, 20.0, &|_| 0.004, false), 0.0);
+    assert_eq!(said(&mut o, 0.1, &|_| 0.004, true) + said(&mut o, 1.0, &talks, true), 0.0, "the first word again");
+    assert!(said(&mut o, 5.0, &|_| 0.004, true) > 0.9, "it stands still while they talk");
+}
+
 #[test]
 fn a_look_and_a_tremble_are_smooth_and_not_late() {
     let mut o = own(&with(&["jawOpen"]));

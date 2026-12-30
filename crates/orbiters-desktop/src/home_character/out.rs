@@ -100,7 +100,7 @@ impl Host {
     /// Home is in front, once a frame, `lane` its place there. Whether it is out.
     pub fn goes_out(&mut self, ctx: &egui::Context, snap: &Snapshot, ctl: &Ctl, lane: Option<Lane>) -> bool {
         // (A page looked at without a process of its own never has one out.)
-        let on = snap.settings.home.on_desktop && super::wanted(snap).is_some() && self.stand_in.is_none() && (self.given.is_none() || self.by_file);
+        let on = snap.settings.home.on_desktop && super::wanted(snap).is_some() && self.stand_in.is_none() && !self.is_blank() && (self.given.is_none() || self.by_file);
         let stage = snap.buddy.stage;
         if !on && stage == BuddyStage::In {
             self.door(ctl, lane.filter(|_| snap.buddy.ahead).and_then(|l| place(ctx, l)));

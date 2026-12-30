@@ -336,7 +336,7 @@ impl WornHost {
                 }
             }
         }
-        wardrobe.want(&all, |id| Box::new(crate::home_character::for_vr(snap, id)));
+        wardrobe.want(&all, |id, stands_in| Box::new(crate::home_character::for_vr(snap, id, stands_in)));
         wardrobe
     }
 
@@ -491,7 +491,7 @@ pub(in crate::overlay) fn before_steamvr() -> Early {
         // (A developer's file is worn in place of any.)
         if let Some(last) = history::last(&history::record_path()).filter(|_| std::env::var_os("ORBITERS_SHOW_CHARACTER").is_none()) {
             let wardrobe = wardrobe::Wardrobe::new(luid);
-            wardrobe.want(&[last.avatar.as_str()], |id| Box::new(crate::home_character::for_vr_alone(id, last.user.clone())));
+            wardrobe.want(&[last.avatar.as_str()], |id, _| Box::new(crate::home_character::for_vr_alone(id, last.user.clone())));
             return Early { wardrobe: Some((luid, wardrobe)) };
         }
     }
@@ -552,7 +552,7 @@ pub(in crate::overlay) fn ahead(steamvr: &vr::Client, snap: &Snapshot, early: Ea
             // (By the wardrobe too, which waits for reading first.)
             card::ahead(luid);
             if let Some(w) = &host.wardrobe {
-                w.or_else(avatar, Box::new(crate::home_character::for_vr(snap, avatar)));
+                w.or_else(avatar, Box::new(crate::home_character::for_vr(snap, avatar, true)));
             }
             host.stocks(luid, snap, avatar, now);
         }

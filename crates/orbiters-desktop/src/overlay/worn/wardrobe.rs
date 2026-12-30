@@ -22,6 +22,8 @@ const AT_MOST: usize = 4;
 const BYTES: u64 = 400 << 20;
 /// None is made ahead where the card has less than this left for everybody.
 const LEFT: u64 = 1536 << 20;
+/// Files of an avatar that has a stand-in are looked for this often.
+const LOOKS_AGAIN: Duration = Duration::from_secs(5);
 /// One that has waited for this long may be another by now.
 const GOOD_FOR: Duration = Duration::from_secs(1800);
 
@@ -39,6 +41,8 @@ pub struct Dress {
     pub rest: f32,
     /// What of its face can be told.
     pub shapes: Shapes,
+    /// It is the plain figure that says there are no files of this avatar here.
+    pub stands_in: bool,
     bytes: u64,
     made: Instant,
 }
@@ -66,6 +70,8 @@ struct Inner {
     /// The one worn, and the one they want to wear.
     out: Option<String>,
     first: String,
+    /// The one worn is a stand-in for this one, whose files were looked for then.
+    blank: Option<(String, Instant)>,
     works: bool,
     closed: bool,
 }
@@ -83,8 +89,9 @@ impl Wardrobe {
         Arc::new(it)
     }
 
-    /// These are wanted, the first now. `how` they are had is asked for those that are not there yet.
-    pub fn want(self: &Arc<Self>, avatars: &[&str], mut how: impl FnMut(&str) -> Load) {
+    /// These are wanted, the first now. `how` they are had is asked for those that are not there yet, and whether a stand-in will do where there are no
+    /// files: only for the one that is to be worn now, and only until it wears one.
+    pub fn want(self: &Arc<Self>, avatars: &[&str], mut how: impl FnMut(&str, bool) -> Load) {
         let mut i = self.inner.locked();
         if i.closed {
             return;
@@ -96,7 +103,12 @@ impl Wardrobe {
         i.ready = stay;
         i.gone.extend::<Vec<Dress>>(go);
         i.wants.retain(|w| avatars.contains(&w.0.as_str()));
-        i.failed.retain(|f| avatars.contains(&f.0.as_str()));
+        i.failed.retain(|f| avatars.contains(&f.0.as_str()) && !(f.0 == first && is_nowhere(&f.1)));
+        let blank = i.blank.as_ref().is_some_and(|b| b.0 == first);
+        if blank && i.blank.as_ref().is_some_and(|b| b.1.elapsed() > LOOKS_AGAIN) && i.making.is_none() && i.wants.is_empty() && i.ready.iter().all(|d| d.avatar != first) {
+            i.blank = Some((first.clone(), Instant::now()));
+            i.wants.push((first.clone(), how(&first, false)));
+        }
         if let Some(m) = &i.making {
             if !avatars.contains(&m.avatar.as_str()) || (m.avatar != i.first && !i.has(&i.first)) {
                 m.stop.store(true, Ordering::Relaxed);
@@ -112,7 +124,7 @@ impl Wardrobe {
         for a in avatars {
             let known = i.has(a) || i.making.as_ref().is_some_and(|m| m.avatar == *a && !m.stop.load(Ordering::Relaxed)) || i.wants.iter().any(|w| w.0 == *a) || i.failed.iter().any(|f| f.0 == *a);
             if !known {
-                let load = how(a);
+                let load = how(a, *a == first);
                 i.wants.push((a.to_string(), load));
             }
         }
@@ -143,10 +155,13 @@ impl Wardrobe {
     pub fn take(&self, avatar: &str) -> Option<anyhow::Result<Dress>> {
         let mut i = self.inner.locked();
         if let Some(k) = i.ready.iter().position(|d| d.avatar == avatar && !d.card.lost()) {
+            let dress = i.ready.remove(k);
             i.out = Some(avatar.to_string());
-            return Some(Ok(i.ready.remove(k)));
+            i.blank = dress.stands_in.then(|| (avatar.to_string(), Instant::now()));
+            return Some(Ok(dress));
         }
-        let k = i.failed.iter().position(|f| f.0 == avatar)?;
+        // (Made ahead, or before the service spoke, it was only not found: a stand-in is on its way, see [`Self::want`].)
+        let k = i.failed.iter().position(|f| f.0 == avatar && !is_nowhere(&f.1))?;
         Some(Err(i.failed.remove(k).1))
     }
 
@@ -165,8 +180,9 @@ impl Wardrobe {
     pub fn give_back(&self, mut dress: Dress) {
         dress.worn.rests();
         let mut i = self.inner.locked();
-        if i.out.as_deref() == Some(dress.avatar.as_str()) {
-            i.out = None;
+        // (Not when its files came, and it is worn itself now.)
+        if i.out.as_deref() == Some(dress.avatar.as_str()) && dress.stands_in == i.blank.is_some() {
+            (i.out, i.blank) = (None, None);
         }
         if i.closed || !i.works || dress.card.lost() {
             let closed = std::mem::take(&mut i.gone);
@@ -176,8 +192,12 @@ impl Wardrobe {
             let _ = card.device.poll(eframe::wgpu::PollType::Poll);
             return;
         }
-        i.ready.push(dress);
-        i.make_room(None);
+        if dress.stands_in {
+            i.gone.push(dress);
+        } else {
+            i.ready.push(dress);
+            i.make_room(None);
+        }
         drop(i);
         self.bell.notify_all();
     }
@@ -260,6 +280,8 @@ impl Wardrobe {
                 Ok(None) => {}
                 // (Told to stop it says so as well.)
                 Err(_) if stop.load(Ordering::Relaxed) => {}
+                // (Its stand-in stays on.)
+                Err(_) if i.blank.as_ref().is_some_and(|b| b.0 == avatar) => {}
                 Err(e) => match other_way {
                     Some(other) => i.wants.insert(0, other),
                     None => i.failed.push((avatar, e)),
@@ -361,7 +383,7 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
     let Some((stage, player)) = made else {
         return Err(orbiters_core::app_log::fault(card::LOST, None, card::LOST));
     };
-    let shapes = Shapes::of(&character);
+    let (shapes, stands_in) = (Shapes::of(&character), orbiters_character::made_up::armature::is(&character));
     drop(character);
     let bytes = stage.bytes();
     let (rig, skel, chains, binds) = player.into_parts();
@@ -383,7 +405,12 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
     let all = began.elapsed();
     let rest = skel.world[rig.hips].x_axis.length();
     let wearer = Wearer::new(rig.clone(), skel, chains, binds, How::default());
-    Ok(Some((Dress { avatar: avatar.to_string(), card, worn, wearer, rig, rest, shapes, bytes, made: Instant::now() }, [read, opened - read, staged - opened, all - staged, all])))
+    Ok(Some((Dress { avatar: avatar.to_string(), card, worn, wearer, rig, rest, shapes, stands_in, bytes, made: Instant::now() }, [read, opened - read, staged - opened, all - staged, all])))
+}
+
+/// Nothing is wrong with it: it has no files on this computer.
+fn is_nowhere(e: &anyhow::Error) -> bool {
+    fault_of(e).is_some_and(|f| f.what == crate::home_character::NOWHERE)
 }
 
 /// It could not be had because the driver took the card's device: not the avatar's fault.
@@ -406,7 +433,7 @@ mod tests {
             let w = Wardrobe::new(None);
             let (go, wait) = std::sync::mpsc::channel::<()>();
             let mut first: Option<Load> = Some(if late { Box::new(move |_| { let _ = wait.recv(); Err(anyhow::anyhow!("no project of this computer has it")) }) } else { nowhere() });
-            w.want(&["theirs"], |_| first.take().unwrap());
+            w.want(&["theirs"], |_, _| first.take().unwrap());
             let until = Instant::now() + Duration::from_secs(20);
             while Instant::now() < until && !(if late { w.inner.locked().making.is_some() } else { !w.inner.locked().failed.is_empty() }) {
                 std::thread::sleep(Duration::from_millis(1));
@@ -428,6 +455,71 @@ mod tests {
         }
     }
 
+    /// One without files here is a plain figure at once; its files are looked for again now and then, and it is worn itself as soon as they are there. The
+    /// figure is kept for nobody.
+    #[test]
+    fn one_without_files_has_a_stand_in_until_they_are_there() {
+        use orbiters_character::made_up::{character, Build};
+        use orbiters_core::app_log::fault;
+        let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let w = Wardrobe::new(None);
+        let (there, tries) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
+        let how = |id: &str, stands_in: bool| -> Load {
+            let (there, tries, id) = (there.clone(), tries.clone(), id.to_string());
+            Box::new(move |_| {
+                tries.locked().push((id, stands_in));
+                let nowhere = crate::home_character::NOWHERE;
+                match (there.load(Ordering::Relaxed), stands_in) {
+                    (true, _) => Ok((Arc::new(character(Build::HUMAN)), vec![])),
+                    (_, true) => Ok((crate::home_character::stand_in::character(), vec![])),
+                    _ => Err(fault(nowhere, None, nowhere)),
+                }
+            })
+        };
+        let until = |what: &str, is: &mut dyn FnMut() -> bool| {
+            let since = Instant::now();
+            while !is() {
+                assert!(since.elapsed() < Duration::from_secs(30), "{what}");
+                w.wait(Duration::from_millis(5));
+            }
+        };
+        // Before the service spoke it is not found, which is nothing to say of it once it is asked for.
+        let mut worn = None;
+        w.want(&["theirs"], |id, _| how(id, false));
+        until("it was tried", &mut || w.inner.locked().failed.len() == 1);
+        assert!(w.take("theirs").is_none());
+        w.want(&["theirs"], how);
+        until("a stand-in", &mut || {
+            worn = w.take("theirs");
+            worn.is_some()
+        });
+        let Some(Ok(plain)) = worn.take() else { return w.close() };
+        assert!(plain.stands_in && w.wears().as_deref() == Some("theirs"));
+        // Not looked for again at once; later, and there is nothing still.
+        let n = tries.locked().len();
+        w.want(&["theirs"], how);
+        assert!(w.inner.locked().wants.is_empty());
+        let later = || w.inner.locked().blank.as_mut().unwrap().1 = Instant::now().checked_sub(LOOKS_AGAIN * 2).unwrap();
+        later();
+        w.want(&["theirs"], how);
+        until("looked for again", &mut || tries.locked().len() == n + 1 && w.inner.locked().making.is_none());
+        assert!(w.take("theirs").is_none() && w.inner.locked().failed.is_empty());
+        // Now there is.
+        there.store(true, Ordering::Relaxed);
+        later();
+        w.want(&["theirs"], how);
+        until("it itself", &mut || {
+            worn = w.take("theirs");
+            worn.is_some()
+        });
+        let it = worn.take().unwrap().unwrap();
+        w.give_back(plain);
+        assert!(!it.stands_in && w.wears().as_deref() == Some("theirs") && w.inner.locked().ready.iter().all(|d| !d.stands_in) && w.inner.locked().blank.is_none());
+        w.give_back(it);
+        assert!(w.wears().is_none());
+        w.close();
+    }
+
     #[test]
     fn requesting_the_prefetch_finishes_it_without_loading_again() {
         let w = Wardrobe::new(None);
@@ -438,11 +530,11 @@ mod tests {
             i.out = Some("worn".into());
             i.making = Some(Making { avatar: "next".into(), stop: stop.clone(), urgent: urgent.clone() });
         }
-        w.want(&["next", "worn"], |_| panic!("already in progress"));
+        w.want(&["next", "worn"], |_, _| panic!("already in progress"));
         assert!(urgent.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed));
-        w.want(&["worn", "next"], |_| panic!("both known"));
+        w.want(&["worn", "next"], |_, _| panic!("both known"));
         assert!(!urgent.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed));
-        w.want(&["worn"], |_| panic!("still worn"));
+        w.want(&["worn"], |_, _| panic!("still worn"));
         assert!(stop.load(Ordering::Relaxed));
     }
 }

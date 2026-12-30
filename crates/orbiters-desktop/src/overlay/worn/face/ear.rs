@@ -5,7 +5,7 @@
 //! has it ([`Hunt`]); from then on it is that one alone.
 use crate::audio_devices::{self, AudioEndpoint, Flow};
 use orbiters_audio::{capture_packets, AudioSource, Ended, Options};
-use orbiters_character::speech::{Ear, RATE, VISEMES};
+use orbiters_character::speech::{Ear, PP, RATE, RR, VISEMES};
 use orbiters_core::app_log::Word;
 use orbiters_core::locks::*;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -180,6 +180,8 @@ struct Heard {
     /// Decibels: now, and at its loudest since it was opened.
     level: AtomicU32,
     most: AtomicU32,
+    /// How loud their voice usually is; 0 while that is not known.
+    usual: AtomicU32,
 }
 
 /// Under this many decibels nothing comes at all.
@@ -188,7 +190,7 @@ const NOTHING: f32 = -88.0;
 impl Heard {
     fn new() -> Self {
         let none = || AtomicU32::new(f32::to_bits(-100.0));
-        Self { began: Instant::now(), at: AtomicU64::new(0), visemes: Default::default(), voice: AtomicBool::new(false), gone: AtomicBool::new(false), level: none(), most: none() }
+        Self { began: Instant::now(), at: AtomicU64::new(0), visemes: Default::default(), voice: AtomicBool::new(false), gone: AtomicBool::new(false), level: none(), most: none(), usual: AtomicU32::new(0) }
     }
     fn tell(&self, v: &[f32; VISEMES]) {
         self.visemes.iter().zip(v).for_each(|(a, v)| a.store(v.to_bits(), Ordering::Relaxed));
@@ -241,11 +243,11 @@ struct Open {
     stop: Arc<AtomicBool>,
 }
 impl Open {
-    fn new(microphone: Option<String>, heard: Arc<Heard>) -> Option<Self> {
+    fn new(microphone: Option<String>, heard: Arc<Heard>, found: Found) -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let ends = stop.clone();
         // i18n: not shown (a thread's name)
-        std::thread::Builder::new().name("worn-ear".into()).spawn(move || listen(&microphone, &ends, &heard)).ok()?;
+        std::thread::Builder::new().name("worn-ear".into()).spawn(move || listen(&microphone, &ends, &heard, &found)).ok()?;
         Some(Self { stop })
     }
 }
@@ -263,8 +265,24 @@ pub struct Shows {
     pub jaw: bool,
 }
 
-/// The one the voice came from, and what was known then: the next mirror begins with it.
-pub type Found = Arc<Mutex<Option<(Facts, String)>>>;
+/// The one the voice came from, and what was known then: the next mirror begins with it. And how loud the person usually is at each one, decibels: a
+/// microphone (none: Windows' own) that was open already is not learnt anew.
+#[derive(Default)]
+pub struct Remembers {
+    which: Mutex<Option<(Facts, String)>>,
+    usual: Mutex<Vec<(Option<String>, f32)>>,
+}
+pub type Found = Arc<Remembers>;
+impl Remembers {
+    fn usual(&self, microphone: &Option<String>) -> Option<f32> {
+        self.usual.locked().iter().find(|u| u.0 == *microphone).map(|u| u.1)
+    }
+    fn learns(&self, microphone: &Option<String>, usual: f32) {
+        let mut all = self.usual.locked();
+        all.retain(|u| u.0 != *microphone);
+        all.push((microphone.clone(), usual));
+    }
+}
 
 /// What the avatar did since it was asked last, at its most: for the log. (A picture's that comes between is lost.)
 #[derive(Default)]
@@ -274,14 +292,17 @@ struct Shown {
     /// How far the jaw a headset sees went, and who tells it.
     jaw: AtomicU32,
     who: AtomicU8,
+    /// It is the person's own: the voice stands back.
+    real: AtomicBool,
 }
 impl Shown {
     fn most(of: &AtomicU32, now: f32) {
         of.store(now.max(f32::from_bits(of.load(Ordering::Relaxed))).to_bits(), Ordering::Relaxed);
     }
-    fn picture(&self, open: f32, shapes: usize, jaw: Option<f32>, who: u8) {
+    fn picture(&self, open: f32, shapes: usize, jaw: Option<(f32, bool)>, who: u8) {
         Self::most(&self.open, open);
-        Self::most(&self.jaw, jaw.unwrap_or(0.0));
+        Self::most(&self.jaw, jaw.map_or(0.0, |j| j.0));
+        self.real.store(jaw.is_some_and(|j| j.1), Ordering::Relaxed);
         self.shapes.fetch_max(shapes, Ordering::Relaxed);
         self.who.store(who, Ordering::Relaxed);
     }
@@ -292,10 +313,11 @@ struct Tally {
     seconds: f32,
     most: f32,
     voice: f32,
+    usual: f32,
     visemes: [f32; VISEMES],
 }
 impl Tally {
-    const NEW: Self = Self { seconds: 0.0, most: -100.0, voice: 0.0, visemes: [0.0; VISEMES] };
+    const NEW: Self = Self { seconds: 0.0, most: -100.0, voice: 0.0, usual: 0.0, visemes: [0.0; VISEMES] };
     /// Every so many seconds, and for a mirror that was there for less than that, from so many on.
     const EVERY: f32 = 10.0;
     const LEAST: f32 = 2.0;
@@ -306,6 +328,7 @@ impl Tally {
         self.seconds += dt;
         let Some(visemes) = of.now() else { return };
         self.most = self.most.max(f32::from_bits(of.level.load(Ordering::Relaxed)));
+        self.usual = f32::from_bits(of.usual.load(Ordering::Relaxed));
         self.voice += if of.voice.load(Ordering::Relaxed) { dt } else { 0.0 };
         self.visemes.iter_mut().zip(visemes).for_each(|(s, v)| *s += v * dt);
     }
@@ -319,10 +342,11 @@ impl Tally {
         let t = std::mem::replace(self, Self::NEW);
         let [open, jaw] = [&shown.open, &shown.jaw].map(|a| f32::from_bits(a.swap(0, Ordering::Relaxed)));
         let shapes = shown.shapes.swap(0, Ordering::Relaxed);
+        let of = |v: std::ops::Range<usize>| t.visemes[v].iter().sum::<f32>();
         if t.seconds < Self::LEAST || t.most < Self::SOUND {
             return;
         }
-        log_info!("worn avatar's mouth, {s:.0} s: microphone {on} had {db:.0} dB at most and a voice for {voice:.1} s, most of all viseme {viseme}; the voice opened it {open:.2} at most by {shapes} shapes at once; face told by {who}, its jaw went {jaw:.2}", s = t.seconds, on = on + 1, db = t.most, voice = t.voice, viseme = t.viseme(), open = open, shapes = shapes, who = shown.who.load(Ordering::Relaxed), jaw = jaw); // i18n: not shown (the log)
+        log_info!("worn avatar's mouth, {s:.0} s: microphone {on} had {db:.0} dB at most, the voice is usually {usual:.0} dB there; a voice for {voice:.1} s, {vowels:.1} s vowels, {lips:.1} closed lips, {hisses:.1} between, most of all viseme {viseme}; the voice opened it {open:.2} at most by {shapes} shapes at once; face told by {who}, its jaw went {jaw:.2} and is believed: {real}", s = t.seconds, on = on + 1, db = t.most, usual = t.usual, voice = t.voice, vowels = of(RR..VISEMES), lips = of(PP..PP + 1), hisses = of(PP + 1..RR), viseme = t.viseme(), open = open, shapes = shapes, who = shown.who.load(Ordering::Relaxed), jaw = jaw, real = shown.real.load(Ordering::Relaxed)); // i18n: not shown (the log)
     }
 }
 
@@ -355,8 +379,9 @@ impl Listener {
         self.follows.all[self.follows.on.load(Ordering::Relaxed)].try_lock().ok()?.now()
     }
 
-    /// Once a picture, what became of it: how far the voice opened the mouth and by how many shapes, and how far the jaw went that `who` sees.
-    pub fn shown(&self, open: f32, shapes: usize, jaw: Option<f32>, who: u8) {
+    /// Once a picture, what became of it: how far the voice opened the mouth and by how many shapes, and how far the jaw went that `who` sees, and
+    /// whether it is believed.
+    pub fn shown(&self, open: f32, shapes: usize, jaw: Option<(f32, bool)>, who: u8) {
         self.follows.shown.picture(open, shapes, jaw, who);
     }
 }
@@ -383,7 +408,7 @@ fn follow(facts: &Facts, found: &Found, shows: Shows, stop: &AtomicBool, to: &Fo
     while !ended() {
         let there = list();
         let mut all = there.clone();
-        let known = found.locked().clone().filter(|f| f.0 == *facts).and_then(|f| all.iter().position(|a| a.0.as_ref() == Some(&f.1)));
+        let known = found.which.locked().clone().filter(|f| f.0 == *facts).and_then(|f| all.iter().position(|a| a.0.as_ref() == Some(&f.1)));
         if let Some(k) = known {
             let it = all.remove(k);
             all.insert(0, it);
@@ -396,7 +421,7 @@ fn follow(facts: &Facts, found: &Found, shows: Shows, stop: &AtomicBool, to: &Fo
                 if hunt.opens(i) && o.is_none() {
                     let heard = Arc::new(Heard::new());
                     *to.all[i].locked() = heard.clone();
-                    *o = Open::new(all[i].0.clone(), heard);
+                    *o = Open::new(all[i].0.clone(), heard, found.clone());
                 } else if !hunt.opens(i) {
                     *o = None;
                 }
@@ -416,7 +441,7 @@ fn follow(facts: &Facts, found: &Found, shows: Shows, stop: &AtomicBool, to: &Fo
                 tally.say(hunt.on, &to.shown);
             }
             if now {
-                *found.locked() = all[hunt.on].0.clone().map(|id| (facts.clone(), id));
+                *found.which.locked() = all[hunt.on].0.clone().map(|id| (facts.clone(), id));
                 said = true;
                 log_info!("worn avatar: its mouth follows {which}, number {k} of {n} microphones, where a voice came from after {s} s, {db} dB at most; it speaks by {shapes} shapes, by its jaw's bone: {jaw}", which = which, k = hunt.on + 1, n = all.len(), s = began.elapsed().as_secs(), db = on.most().round(), shapes = shows.shapes, jaw = shows.jaw); // i18n: not shown (the log)
             } else if !said && began.elapsed() > Duration::from_secs(10) {
@@ -436,8 +461,11 @@ fn follow(facts: &Facts, found: &Found, shows: Shows, stop: &AtomicBool, to: &Fo
     }
 }
 
-fn listen(microphone: &Option<String>, stop: &AtomicBool, heard: &Heard) {
+fn listen(microphone: &Option<String>, stop: &AtomicBool, heard: &Heard, found: &Remembers) {
     let (mut ear, mut lively) = (Ear::new(), Lively::NEW);
+    if let Some(usual) = found.usual(microphone) {
+        ear.knows(usual);
+    }
     while !stop.load(Ordering::Acquire) {
         let options = Options { rate: Some(RATE), pro_audio: false, follow_default: true, ..Options::default() };
         let ended = capture_packets(
@@ -455,11 +483,15 @@ fn listen(microphone: &Option<String>, stop: &AtomicBool, heard: &Heard) {
                     heard.gone.store(false, Ordering::Relaxed);
                     let moves = lively.step(ear.loud(), p.frames.min(RATE) as f32 / RATE as f32);
                     heard.loud(ear.loud(), moves && ear.speaks());
+                    heard.usual.store(ear.usual().unwrap_or(0.0).to_bits(), Ordering::Relaxed);
                     heard.tell(ear.visemes());
                 }
                 Ok(())
             },
         );
+        if let Some(usual) = ear.usual() {
+            found.learns(microphone, usual);
+        }
         match ended {
             Ok((_, Ended::DefaultChanged)) => continue,
             Ok((_, Ended::Stopped)) => return,
@@ -578,12 +610,23 @@ mod tests {
         h.tell(&std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }));
         t.step(3.0, &h);
         assert_eq!((t.seconds, t.most, t.voice, t.viseme()), (4.5, -23.0, 0.5, 10));
-        shown.picture(0.6, 3, Some(0.02), 1);
+        shown.picture(0.6, 3, Some((0.02, false)), 1);
         shown.picture(0.2, 1, None, 1);
         assert_eq!((f32::from_bits(shown.open.load(Ordering::Relaxed)), shown.shapes.load(Ordering::Relaxed)), (0.6, 3));
         // (Said, and begun anew.)
         t.say(0, &shown);
         assert!(t.seconds == 0.0 && shown.shapes.load(Ordering::Relaxed) == 0 && shown.open.load(Ordering::Relaxed) == 0);
+    }
+
+    /// The next mirror knows how loud they are at this microphone, and at another nothing.
+    #[test]
+    fn how_loud_they_are_is_kept_for_each_microphone() {
+        let r = Remembers::default();
+        let desk = Some("desk".to_string());
+        r.learns(&desk, -20.0);
+        r.learns(&None, -31.0);
+        r.learns(&desk, -14.0);
+        assert_eq!((r.usual(&desk), r.usual(&None), r.usual(&Some("other".into()))), (Some(-14.0), Some(-31.0), None));
     }
 
     /// A fan is loud and says nothing.

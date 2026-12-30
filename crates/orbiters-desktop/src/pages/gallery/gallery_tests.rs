@@ -1221,7 +1221,12 @@ fn a_window_going_back_leaves_the_other_tiles_their_presses() {
     assert!(shown(&state).is_some_and(|(k, closing, _)| k == key && closing), "the first is still on its way");
     // (One frame more: which layer takes a press is what the frame before said.)
     g.frame(&mut state, vec![]);
-    press(&mut g, &mut state, beside.center());
+    // In the frame of the press too the first one is drawn: its tile's place is empty for it.
+    for pressed in [true, false] {
+        g.frame(&mut state, vec![Event::PointerButton { pos: beside.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        let drawn = g.ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| l.order == egui::Order::Foreground));
+        assert!(drawn, "pressed {pressed}: a window is there");
+    }
     assert_eq!(shown(&state).map(|(k, closing, _)| (k, closing)), Some((other, false)));
 }
 

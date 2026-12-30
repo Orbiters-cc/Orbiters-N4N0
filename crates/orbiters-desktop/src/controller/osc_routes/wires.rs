@@ -28,7 +28,8 @@ pub(super) type Takes = Arc<dyn Fn(Ipv4Addr, &[u8]) + Send + Sync>;
 struct Peer {
     id: u64,
     to: SyncSender<Vec<u8>>,
-    stream: TcpStream,
+    /// Shared, never copied: a program started at that moment would keep the connection up ([`orbiters_core::osc::OscService`]).
+    stream: Arc<TcpStream>,
 }
 
 struct State {
@@ -151,13 +152,14 @@ impl State {
     }
 
     /// Reads until the other side is gone; a thread of its own writes.
-    fn serves(self: &Arc<Self>, mut stream: TcpStream, from: SocketAddr) {
+    fn serves(self: &Arc<Self>, stream: TcpStream, from: SocketAddr) {
         let IpAddr::V4(from) = from.ip() else { return };
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(WRITES));
         // One that is gone without a word is noticed all the same.
         let _ = orbiters_core::osc::notices_the_end(&stream);
-        let (Ok(kept), Ok(mut writes)) = (stream.try_clone(), stream.try_clone()) else { return };
+        let stream = Arc::new(stream);
+        let (kept, writes) = (stream.clone(), stream.clone());
         let (to, waits) = sync_channel::<Vec<u8>>(WAITS);
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         // How the other side speaks, once it did: 1 with lengths, 2 with marks.
@@ -166,7 +168,7 @@ impl State {
         let writer = std::thread::Builder::new().name("osc-route-tcp-out".into()).spawn(move || {
             while let Ok(packet) = waits.recv() {
                 let slip = match says.load(Ordering::Relaxed) { 0 => state.slip.load(Ordering::Relaxed), n => n == 2 };
-                if writes.write_all(&packed(&packet, slip)).is_err() {
+                if (&*writes).write_all(&packed(&packet, slip)).is_err() {
                     let _ = writes.shutdown(Shutdown::Both);
                     return;
                 }
@@ -179,7 +181,7 @@ impl State {
         let mut cutter = Cutter::default();
         let mut buf = vec![0u8; 16_384];
         while !self.stopped() {
-            match stream.read(&mut buf) {
+            match (&*stream).read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
                     let read = cutter.take(&buf[..n], |packet| (self.takes)(from, packet));

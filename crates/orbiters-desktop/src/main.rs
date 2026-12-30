@@ -340,6 +340,8 @@ pub fn main() -> anyhow::Result<()> {
         #[cfg(windows)]
         Some("--orbit-bench") => overlay::orbit::desktop::bench(&args[1..]),
         #[cfg(windows)]
+        Some("--hand-screen-record") => overlay::orbit::desktop::hand_record::run(&args[1..]),
+        #[cfg(windows)]
         Some("--orbit-paint-bench") => overlay::orbit::paint_bench::run(&args[1..]),
         #[cfg(all(windows, feature = "scroll-bench"))]
         Some("--orbit-scroll-bench") => overlay::orbit::scroll_bench::run(&args[1..], screenshot::idle_snapshot, std::sync::Arc::new(screenshot::Still)),

@@ -176,6 +176,28 @@ pub fn open_url(url: &str) -> anyhow::Result<()> {
 /// which takes any path or protocol, only web addresses get here.
 #[cfg(windows)]
 fn open_with_browser(url: &str) -> anyhow::Result<()> {
+    let code = shell_open(url);
+    anyhow::ensure!(code > 32, "{}", tr!("Could not open the browser (error {code}).", code = code));
+    Ok(())
+}
+
+/// Opens the system's own settings where it says how much moves; false when they did not open.
+pub fn open_motion_settings() -> bool {
+    #[cfg(windows)]
+    {
+        // (Windows 10 has "Show animations in Windows" among its display's.)
+        let eleven = orbiters_core::diagnostics::send::windows_version().is_none_or(|(_, _, build)| build >= 22000);
+        shell_open(if eleven { "ms-settings:easeofaccess-visualeffects" } else { "ms-settings:easeofaccess-display" }) > 32
+    }
+    #[cfg(target_os = "macos")]
+    return std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Display").spawn().is_ok();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    false
+}
+
+/// The shell's "open": what it answers, above 32 when it did.
+#[cfg(windows)]
+fn shell_open(what: &str) -> usize {
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -184,14 +206,12 @@ fn open_with_browser(url: &str) -> anyhow::Result<()> {
     unsafe {
         // The shell may hand the address to COM handlers: initialise COM on this thread when it is not yet.
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        let result = ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        let result = ShellExecuteW(None, w!("open"), &HSTRING::from(what), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
         if com.is_ok() {
             CoUninitialize();
         }
-        // Values above 32 mean success.
-        anyhow::ensure!(result.0 as usize > 32, "{}", tr!("Could not open the browser (error {code}).", code = result.0 as usize));
+        result.0 as usize
     }
-    Ok(())
 }
 
 /// How often the account's file is looked at where the system does not tell of its changes, and the shortest time between two looks.
@@ -217,6 +237,8 @@ impl Controller {
         let server = Server::current();
         self.account_runtime.locked().starting = true;
         if let Ok(saved) = account::read_saved(server) {
+            // First of all that is asked: the points are on the window's first frame.
+            self.points_at_launch(server, saved.as_ref());
             self.account_saved_at_launch(server, saved);
         }
         self.schedule(super::scheduler::Lane::Io, "account", |_| (), move |ctl| {
@@ -398,6 +420,8 @@ impl Controller {
         }
         let stamp = (Api::new(server).url(""), token);
         self.calls_leave(Some(stamp.clone()));
+        // Where they are in VRChat (with their credential, still valid now).
+        self.presence_leave(&stamp);
         // Orbiters messages: this app leaves the member's apps (with their credential, still valid now).
         self.messages_leave(Some(stamp));
         true
@@ -885,7 +909,7 @@ impl Controller {
 
     /// Whom what the usage statistics count now is for: linked to the signed-in account only once the notice saying so was shown.
     pub fn usage_stamp(&self) -> crate::usage::spool::Stamp {
-        let told = self.view().settings.usage.told_account;
+        let told = self.view().settings.usage.on();
         crate::usage::spool::Stamp::now(told, if told { self.usage_account().map(|s| (s.account, s.base)) } else { None })
     }
 
@@ -1283,8 +1307,8 @@ mod tests {
         ctl.account_runtime.lock().unwrap().account = Some(Account { token: "orbit-secret".into(), user: Some("42".into()), username: Some("Juno".into()), avatar_url: None, features: None });
         ctl.update(|s| s.account.state = AccountState::SignedIn { username: "Juno".into() });
         assert_eq!(ctl.usage_account().map(|s| (s.account, s.token)), Some(("42".into(), "orbit-secret".into())));
-        assert!(ctl.usage_stamp().is_none(), "signed in, but the old notice only: nothing is linked to the account");
-        ctl.update(|s| s.settings.usage.told_account = true);
+        assert!(ctl.usage_stamp().is_none(), "signed in, but the latest notice is not answered: nothing is linked to the account");
+        ctl.update(|s| s.settings.usage = orbiters_core::settings::UsageSettings::answer(true));
         assert_eq!(ctl.usage_stamp(), crate::usage::spool::Stamp { told: true, account: Some("42".into()), server: Some(Api::new(Server::current()).url("")) });
         for state in [AccountState::Checking { username: Some("Juno".into()) }, AccountState::Expired { username: Some("Juno".into()) }, AccountState::SignedOut] {
             ctl.update(|s| s.account.state = state.clone());

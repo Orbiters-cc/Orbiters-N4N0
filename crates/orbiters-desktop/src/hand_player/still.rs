@@ -53,6 +53,11 @@ impl Fetch {
         fetch
     }
 
+    #[cfg(test)]
+    pub(super) fn of(still: Still) -> Self {
+        Self(Arc::new(Mutex::new(Some(Arc::new(still)))))
+    }
+
     pub fn ready(&self) -> Option<Arc<Still>> {
         self.0.locked().clone()
     }

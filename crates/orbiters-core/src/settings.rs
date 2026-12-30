@@ -144,6 +144,10 @@ pub struct Settings {
     pub n4n0: N4n0Settings,
     /// Share VRChat's frame rate in each world with Orbiters, a summary a minute (contracts `Docs/world-performance.md`).
     pub world_performance: bool,
+    /// Orbiters hears where the person is in VRChat, as hashes, so that private captures appear inside it (`controller/presence.rs`). On until
+    /// turned off, and nothing goes before the notice about it was seen: [`Settings::world_sharing_on`].
+    pub world_sharing: bool,
+    pub consent: ConsentSettings,
     /// Walk boost: the play space moves along with the movement stick, so walking in VRChat goes faster.
     pub walk_boost: WalkBoostSettings,
     /// The FPS booster's slider: remembered, and acting only while VRChat has the scene.
@@ -360,10 +364,12 @@ pub struct MismatchSettings {
 }
 
 /// The beta's usage statistics (`orbiters-desktop`'s `usage`): the names of the pages and controls used and performance figures, never what
-/// is typed, said or seen; linked to the Orbiters account when one is signed in and the notice saying so was shown (`told_account`).
+/// is typed, said or seen; linked to the Orbiters account when one is signed in. What is counted before the person answered waits on this
+/// computer ([`UsageSettings::on`] says whether it goes, never `enabled` alone) and is deleted when they say no.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageSettings {
+    /// The person's choice once they made one, on until then: counted, not sent ([`UsageSettings::on`]).
     pub enabled: bool,
     /// The notice that says what is recorded was shown (closed by the person).
     pub told: bool,
@@ -374,18 +380,39 @@ pub struct UsageSettings {
     /// "identify the usages by user"): shown again once to everyone who closed an earlier one. Only what is counted after this is
     /// linked to an account; what was counted under the earlier notice never is (`orbiters-desktop`'s `usage::spool::Stamp`).
     pub told_account: bool,
+    /// Answered on the card of batch 1302 (`pages/consent.rs`), or with the switch in Settings. Never in a file of before: see
+    /// [`OLD_NOTICES_COUNT`].
+    pub chosen: bool,
 }
+
+/// Whether "Got it" on the notices of before batch 1302 is an answer to its card too: those people do not see it, and what they send goes on.
+/// THE ONE LINE that decides it: `false`, and everybody sees the card once.
+pub const OLD_NOTICES_COUNT: bool = true;
 
 impl Default for UsageSettings {
     fn default() -> Self {
-        Self { enabled: true, told: false, told_perf: false, told_account: false }
+        Self { enabled: true, told: false, told_perf: false, told_account: false, chosen: false }
     }
 }
 
 impl UsageSettings {
-    /// Every version of the notice was shown and closed: the card is not drawn any more.
+    /// Every version of the notice was shown and answered.
     pub fn told_all(&self) -> bool {
         self.told && self.told_perf && self.told_account
+    }
+
+    pub fn answered(&self) -> bool {
+        self.chosen || OLD_NOTICES_COUNT && self.told_all()
+    }
+
+    /// What is counted may go to Orbiters.
+    pub fn on(&self) -> bool {
+        self.enabled && self.answered()
+    }
+
+    /// The person's answer: the card's box, or the switch in Settings.
+    pub fn answer(on: bool) -> Self {
+        Self { enabled: on, told: true, told_perf: true, told_account: true, chosen: true }
     }
 }
 
@@ -401,6 +428,10 @@ pub struct HomeSettings {
     pub different_each_time: bool,
     /// The avatar stands there while VRChat runs too, instead of its picture.
     pub force_show: bool,
+    /// It moves although this asks for less motion.
+    pub moves_anyway: StillBy,
+    /// The line that says it stands still for this was closed.
+    pub still_told: StillBy,
     /// The avatars pinned in Wearing, by VRChat account.
     pub pins: Vec<AccountPins>,
     /// The worlds pinned in Where, in the order pinned: this computer's, whatever account plays (a world is anyone's to go to).
@@ -409,8 +440,20 @@ pub struct HomeSettings {
 
 impl Default for HomeSettings {
     fn default() -> Self {
-        Self { character: true, animation: "headphones-on".into(), different_each_time: false, force_show: false, pins: Vec::new(), worlds: Vec::new() }
+        Self { character: true, animation: "headphones-on".into(), different_each_time: false, force_show: false, moves_anyway: StillBy::default(), still_told: StillBy::default(), pins: Vec::new(), worlds: Vec::new() }
     }
+}
+
+/// What can keep the avatar on Home still.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StillBy {
+    /// The system asks for less motion: Windows' Animation effects are off, a Mac's Reduce motion is on.
+    pub system: bool,
+    /// Reduce motion, among these settings.
+    pub here: bool,
+    /// The computer saves its battery.
+    pub battery: bool,
 }
 
 /// The avatars one VRChat account pinned, in the order pinned.
@@ -484,18 +527,69 @@ impl HomeSettings {
 }
 
 /// Diagnostics reports (`orbiters_core::diagnostics`, `docs/diagnostics.md`): the app's warnings, errors and crashes, with the log
-/// lines before them and a few milestones, masked, sent to Orbiters' Issues page. On unless turned off (Enzo, 2026-12-02: the
-/// beta reports by default); nothing is sent before the person was told once (`told`: the notice answered, or the switch moved).
+/// lines before them and a few milestones, masked, sent to Orbiters' Issues page. As the statistics: before the person answered they
+/// wait on this computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiagnosticsSettings {
     pub enabled: bool,
+    /// The notice of before batch 1302 was answered.
     pub told: bool,
+    /// As [`UsageSettings::chosen`].
+    pub chosen: bool,
 }
 
 impl Default for DiagnosticsSettings {
     fn default() -> Self {
-        Self { enabled: true, told: false }
+        Self { enabled: true, told: false, chosen: false }
+    }
+}
+
+impl DiagnosticsSettings {
+    /// As [`UsageSettings::answered`].
+    pub fn answered(&self) -> bool {
+        self.chosen || OLD_NOTICES_COUNT && self.told
+    }
+
+    pub fn on(&self) -> bool {
+        self.enabled && self.answered()
+    }
+
+    /// As [`UsageSettings::answer`].
+    pub fn answer(on: bool) -> Self {
+        Self { enabled: on, told: true, chosen: true }
+    }
+}
+
+/// What batch 1302 keeps about where the person is and who their friends are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConsentSettings {
+    /// The notice that private 3D captures show in VRChat was on screen, or the person moved its switch.
+    pub world_told: bool,
+    /// The codes of the person's VRChat friends may go to Orbiters (messages, "Want to play", shared views, calls): on until turned off.
+    pub friends: bool,
+    /// Orbiters has still to hear that the friends' codes it holds are to go (`controller/friend_codes.rs`).
+    pub friends_to_forget: bool,
+}
+
+impl Default for ConsentSettings {
+    fn default() -> Self {
+        Self { world_told: false, friends: true, friends_to_forget: false }
+    }
+}
+
+impl ConsentSettings {
+    /// The switch in Settings. Turned off, Orbiters is to forget what it holds too.
+    pub fn with_friends(self, on: bool) -> Self {
+        Self { friends: on, friends_to_forget: !on, ..self }
+    }
+}
+
+impl Settings {
+    /// Orbiters may hear where the person is: on, and they were told (`controller/presence.rs` also waits for a private capture to show).
+    pub fn world_sharing_on(&self) -> bool {
+        self.world_sharing && self.consent.world_told
     }
 }
 
@@ -1431,6 +1525,9 @@ pub struct N4n0Settings {
     pub player_light_strength: u8,
     /// Match the headset picture to the light around the hand player.
     pub player_adapt_light: bool,
+    /// In VRChat's desktop mode on Windows, lay the video over the avatar's own screen in VRChat's window (batch 1292). No page offers it:
+    /// it stays off until it has been seen in VRChat.
+    pub player_on_desktop: bool,
 }
 
 impl N4n0Settings {
@@ -1613,6 +1710,7 @@ impl Default for N4n0Settings {
             player_room_light: false,
             player_light_strength: 100,
             player_adapt_light: true,
+            player_on_desktop: false,
         }
     }
 }
@@ -1698,6 +1796,8 @@ impl Default for Settings {
             steamvr_overlay: true,
             n4n0: N4n0Settings::default(),
             world_performance: false,
+            world_sharing: true,
+            consent: ConsentSettings::default(),
             walk_boost: WalkBoostSettings::default(),
             booster: BoosterSettings::default(),
             photo_3d: Photo3dLength::default(),
@@ -1830,6 +1930,9 @@ impl Settings {
         if dropped.iter().any(|d| d == "usage" || d == "usage.enabled" || d == "(not JSON)") {
             settings.usage.enabled = false;
         }
+        if dropped.iter().any(|d| d == "world_sharing" || d == "(not JSON)") {
+            settings.world_sharing = false;
+        }
         if dropped.iter().any(|d| d == "diagnostics" || d == "diagnostics.enabled" || d == "(not JSON)") {
             settings.diagnostics.enabled = false;
         }
@@ -1917,6 +2020,7 @@ impl Settings {
     fn unread() -> Self {
         let mut s = Self::default();
         s.usage.enabled = false;
+        s.world_sharing = false;
         s.diagnostics.enabled = false;
         s.devices.sync = false;
         s.video.microphone = false;
@@ -2565,8 +2669,8 @@ mod tests {
         let loaded = Settings::load_from(&path);
         assert_eq!(
             loaded,
-            Settings { usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, devices: DevicesSettings { sync: false, ..Default::default() }, video: crate::video::VideoSettings { microphone: false, ..Default::default() }, ..Default::default() },
-            "unreadable: the defaults for now, statistics, diagnostics reports, the sync of devices and the videos' microphone off"
+            Settings { world_sharing: false, usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, devices: DevicesSettings { sync: false, ..Default::default() }, video: crate::video::VideoSettings { microphone: false, ..Default::default() }, ..Default::default() },
+            "unreadable: the defaults for now, the sharing of the world, statistics, diagnostics reports, the sync of devices and the videos' microphone off"
         );
         let changed = Settings { dolly_streams: true, n4n0: N4n0Settings { wake_word: !N4n0Settings::default().wake_word, ..loaded.n4n0.clone() }, ..loaded };
         assert!(changed.save_to(&path).is_err(), "not written while it cannot be read");
@@ -2667,7 +2771,7 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    /// PRIV-12: a statistics switch that did not read is off, not on by default.    /// PRIV-12: a statistics switch that did not read is off, not on by default.
+    /// PRIV-12: a statistics switch that did not read is off, not on by default.
     #[test]
     fn statistics_that_did_not_read_are_off() {
         let dir = std::env::temp_dir().join(format!("orbiters-settings-usage-{}", uuid::Uuid::new_v4()));
@@ -2677,7 +2781,40 @@ mod tests {
         let s = Settings::load_from(&path);
         assert!(!s.usage.enabled && s.storage_limit_gb == 3.0);
         std::fs::write(&path, r#"{"storage_limit_gb": 3}"#).unwrap();
-        assert!(Settings::load_from(&path).usage.enabled, "absent from a file of before: today's default");
+        let s = Settings::load_from(&path);
+        assert!(!s.usage.on() && s.usage.enabled && s.world_sharing, "absent from a file of before: today's defaults, the statistics waiting for an answer");
+        std::fs::write(&path, r#"{"world_sharing": "maybe"}"#).unwrap();
+        assert!(!Settings::load_from(&path).world_sharing, "the sharing of the world that did not read: off");
+        // Of the notices of before, only the latest is an answer: whoever closed it is not asked, and what they chose goes on.
+        std::fs::write(&path, r#"{"usage": {"enabled": true, "told": true, "told_perf": true}}"#).unwrap();
+        let earlier = Settings::load_from(&path).usage;
+        assert!(!earlier.on() && !earlier.answered());
+        for enabled in [true, false] {
+            std::fs::write(&path, format!(r#"{{"usage": {{"enabled": {enabled}, "told": true, "told_perf": true, "told_account": true}}, "diagnostics": {{"enabled": {enabled}, "told": true}}}}"#)).unwrap();
+            let s = Settings::load_from(&path);
+            assert_eq!((s.usage.answered(), s.diagnostics.answered()), (OLD_NOTICES_COUNT, OLD_NOTICES_COUNT));
+            assert_eq!((s.usage.on(), s.diagnostics.on()), (enabled && OLD_NOTICES_COUNT, enabled && OLD_NOTICES_COUNT));
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Batch 1302: a file of before shares nothing of where the person is until they were told; the friends' codes go on; and what is turned off
+    /// stays off.
+    #[test]
+    fn a_file_of_before_waits_for_the_notice_and_an_off_lasts() {
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-consent-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"storage_limit_gb": 3}"#).unwrap();
+        let mut s = Settings::load_from(&path);
+        assert!(s.world_sharing && !s.world_sharing_on() && s.consent.friends && !s.consent.friends_to_forget);
+        s.consent.world_told = true;
+        assert!(s.world_sharing_on());
+        s.world_sharing = false;
+        s.consent = s.consent.with_friends(false);
+        s.save_to(&path).unwrap();
+        let s = Settings::load_from(&path);
+        assert!(!s.world_sharing_on() && !s.consent.friends && s.consent.friends_to_forget);
         std::fs::remove_dir_all(dir).ok();
     }
 

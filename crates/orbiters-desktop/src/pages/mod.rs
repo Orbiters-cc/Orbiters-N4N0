@@ -76,8 +76,7 @@ pub mod splats;
 pub mod states;
 pub mod storage;
 pub mod uninstall_offer;
-pub mod usage_notice;
-pub mod diagnostics_notice;
+pub mod consent;
 pub mod video_viewer;
 pub mod videos;
 pub mod vrchat_cache_card;
@@ -599,9 +598,18 @@ pub fn heading(ui: &Ui, rect: Rect, title: &str, sub: Option<&str>) {
 pub fn heading_in(ui: &Ui, rect: Rect, title: &str, sub: Option<&str>, room: f32) {
     let p = ui.painter();
     let title_y = if sub.is_some() { rect.top() + 18.0 } else { rect.center().y };
-    widgets::text(p, pos2(rect.left(), title_y), Align2::LEFT_CENTER, &header::title_text(title));
+    let mut words = widgets::text(p, pos2(rect.left(), title_y), Align2::LEFT_CENTER, &header::title_text(title));
     if let Some(sub) = sub {
-        widgets::text_truncated(p, pos2(rect.left(), rect.top() + 46.0), Align2::LEFT_CENTER, &Txt::new(sub, 13.0).color(theme::fg_3()), room);
+        words = words.union(widgets::text_truncated(p, pos2(rect.left(), rect.top() + 46.0), Align2::LEFT_CENTER, &Txt::new(sub, 13.0).color(theme::fg_3()), room));
+    }
+    on_background(ui, words);
+}
+
+/// A page's heading lies right on the window's background at `words`: New Year's fireworks keep away from behind what of it is in view.
+pub(super) fn on_background(ui: &Ui, words: Rect) {
+    let seen = words.intersect(ui.clip_rect());
+    if seen.is_positive() {
+        orbiters_ui::background::words_at(ui.ctx(), orbiters_ui::background::Words::Heading, seen);
     }
 }
 

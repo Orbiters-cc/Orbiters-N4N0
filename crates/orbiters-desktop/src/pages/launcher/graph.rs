@@ -113,13 +113,8 @@ impl Seat {
         }
         let (base, past) = if self.goal > 0.5 { (FLIGHT, PAST) } else { (BACK, PAST_BACK) };
         let s = shared::bouncing(base, (past / self.way.max(1.0)).min(0.1));
-        let mut left = dt;
-        while left > 0.0 {
-            let h = left.min(1.0 / 240.0);
-            left -= h;
-            self.v += (-s.stiffness * (self.x - self.goal) - s.damping * self.v) / s.mass * h;
-            self.x += self.v * h;
-        }
+        let (off, v) = s.after(self.x - self.goal, self.v, dt);
+        (self.x, self.v) = (self.goal + off, v);
         if (self.x - self.goal).abs() * self.way < 0.05 && self.v.abs() * self.way < 2.0 {
             (self.x, self.v) = (self.goal, 0.0);
         }
@@ -466,7 +461,9 @@ fn label() -> Txt {
 
 pub(super) fn button(ui: &mut Ui, state: &mut State, visit: u64, right: Pos2, w: f32) {
     let r = Rect::from_min_size(pos2(right.x - w, right.y - 12.0), vec2(w, 24.0));
-    let resp = ui.interact(r.expand2(vec2(0.0, 2.0)), Id::unique("launcher-graph"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Your friends in space, by whom they know"));
+    let resp = ui.interact(r.expand2(vec2(0.0, 2.0)), Id::unique("launcher-graph"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    // Nothing is said of it over the graph itself: egui takes a hint away for a click only, not where the graph was opened by a key or by N4N0.
+    let resp = if state.graph.up.is_none() { resp.on_hover_text(tr("Your friends in space, by whom they know")) } else { resp };
     let words = label();
     widgets::note_control(ui.ctx(), &words.text, r, true);
     let hover = anim::toggle(ui.ctx(), resp.id.with("hover"), resp.hovered(), Spring::SNAPPY);
@@ -515,6 +512,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     }
     orbiters_ui::front::layer(&ctx, layer, up.closing.is_none());
     let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
+    orbiters_ui::front::lets_through(&ctx, layer, up.closing.is_some());
     let scrim = up.closing.is_none().then(|| over.interact(page, Id::unique("friends-graph-scrim"), Sense::click()));
     let rect = Rect::from_min_max(pos2(page.left() + super::GAP, page.top() + cx.top + 4.0), pos2(page.right() - super::GAP, page.bottom() - super::GAP));
     // The list's card grows into it, and it goes back to being that, once the pictures are on their way.

@@ -5,11 +5,12 @@
 //! Pressed, it grows into a small window with the way through every title and the latest captures ([`super::explorer_window`]), whose
 //! button goes to Settings, where the points live with the switch for the notice in worlds without a 3D picture.
 //!
-//! Signed out of Orbiters there are no points to show (as in Settings): no chip. Signed in before Orbiters said them
-//! (or while it cannot be reached): the chip names Explorer points and waits, without a number.
+//! Signed out of Orbiters there are no points to show (as in Settings): no chip. What Orbiters said last is kept on this computer
+//! ([`crate::controller::explorer_points`]) and shows from the first frame; only before its very first answer the chip is the
+//! compass alone, without a number.
 
 use crate::controller::explorer as ex;
-use crate::state::{AccountState, Snapshot};
+use crate::state::Snapshot;
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, Sense, Ui};
 use orbiters_core::explorer::Explorer;
 use orbiters_i18n::{mark, tr};
@@ -24,7 +25,7 @@ pub const HOW_EARNED: &str = mark("Earned by sharing the first public 3D picture
 /// What the chip shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Chip {
-    /// Signed in, Orbiters has not said them yet (or cannot be reached).
+    /// Signed in, Orbiters never said them on this computer.
     Waiting,
     /// Where the member stands: the title (in the language now), the points in words, what the next title takes, and how
     /// far along the way to it (0 to 1).
@@ -33,8 +34,7 @@ pub enum Chip {
 
 /// The chip for this snapshot: none while signed out of Orbiters (Settings shows the points only signed in, too).
 pub fn chip(snap: &Snapshot) -> Option<Chip> {
-    let signed_in = matches!(snap.account.state, AccountState::SignedIn { .. } | AccountState::Offline { username: Some(_) });
-    if !signed_in {
+    if !crate::controller::explorer_points::member_shown(&snap.account.state) {
         return None;
     }
     Some(match snap.explorer.points.as_ref() {
@@ -66,7 +66,7 @@ impl Chip {
     /// What its hover says.
     pub(crate) fn hint(&self) -> String {
         match self {
-            Chip::Waiting => format!("{}\n{}", tr(ex::EXPLORER_POINTS), tr("Shown once Orbiters has said them")),
+            Chip::Waiting => format!("{}\n{}", tr(ex::EXPLORER_POINTS), tr(HOW_EARNED)),
             Chip::Standing { .. } => format!("{}: {}\n{}", tr(ex::EXPLORER_POINTS), self.line(), tr(HOW_EARNED)),
         }
     }
@@ -181,6 +181,7 @@ pub fn top_bar(ui: &mut Ui, chip: &Chip, left_min: f32, right: f32, top: f32, le
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::AccountState;
     use orbiters_core::explorer::{Next, Title};
 
     fn snap(state: AccountState, points: Option<Explorer>) -> Snapshot {
@@ -207,6 +208,9 @@ mod tests {
             assert_eq!(chip(&snap(signed_in(), None)), Some(Chip::Waiting), "signed in, not said yet");
             assert_eq!(chip(&snap(AccountState::Offline { username: Some("Sample".into()) }, None)), Some(Chip::Waiting), "offline keeps the account");
             assert_eq!(chip(&snap(signed_in(), None)).unwrap().line(), "Explorer points");
+            let checking = || AccountState::Checking { username: Some("Sample".into()) };
+            assert_eq!(chip(&snap(checking(), Some(Explorer { points: 3.0, ..Default::default() }))).unwrap().line(), "3 points", "the app just started: as kept, while the account is checked");
+            assert_eq!(chip(&snap(AccountState::Checking { username: None }, None)), None);
 
             let titles = vec![title("explorer", 10.0), title("navigator", 50.0)];
             let zero = Explorer { points: 0.0, next: Some(Next { key: "explorer".into(), points: 10.0, name: "Explorer".into(), remaining: 10.0 }), titles: titles.clone(), ..Default::default() };

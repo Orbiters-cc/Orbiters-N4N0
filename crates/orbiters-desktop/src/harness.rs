@@ -6,7 +6,7 @@ use crate::link_smoke::Scratch;
 
 pub const PRIVATE: &[&str] = &[
     "--screenshot", "--gpu-bench", "--idle-frames", "--idle-service", "--publish-cost", "--link-smoke",
-    "--orbit-bench", "--orbit-paint-bench", "--orbit-scroll-bench", "--ram-study", "--n4n0-menu", "--world-view", "--world-bench", "--world-timing", "--world-sequence",
+    "--orbit-bench", "--hand-screen-record", "--orbit-paint-bench", "--orbit-scroll-bench", "--ram-study", "--n4n0-menu", "--world-view", "--world-bench", "--world-timing", "--world-sequence",
     "--n4n0-menu-strings", "--eye-picture", "--orbit-lab", "--overlay-soak", "--hand-player-test", "--vr-idle-bench", "--headset-overlay-run",
 ];
 

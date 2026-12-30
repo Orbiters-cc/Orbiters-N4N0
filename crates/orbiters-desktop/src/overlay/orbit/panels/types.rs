@@ -1094,6 +1094,8 @@ pub struct Facts {
     pub vr_close: bool,
     /// On a Mac's screen: nothing of a headset is offered, and no 3D picture is taken but with `mac_camera` ([`super::Panels::on_a_mac`]).
     pub mac: bool,
+    /// In a Mac's headset, which has no play space to move and no picture of what is seen ([`super::Panels::in_a_macs_headset`]).
+    pub mac_headset: bool,
     /// On a Mac: its engine gives VRChat's stream camera.
     pub mac_camera: bool,
 }

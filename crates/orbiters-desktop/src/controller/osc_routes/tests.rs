@@ -57,6 +57,13 @@ fn unheld() -> u16 {
     free_port(|port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
+/// Who the system says is at `port`, and what it says to one who asks for it: for a test that did not get it.
+fn who_holds(port: u16) -> String {
+    let there: Vec<_> = crate::roster::udp_held().into_iter().filter(|h| h.port == port).map(|h| (h.at, h.pid)).collect();
+    let asked = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).map(|_| ());
+    format!("this is {}, at {port}: {there:?}, asked: {asked:?}", std::process::id()) // i18n: not shown (a failed test's words)
+}
+
 /// Our sockets on `port` are closed by now. A busy Windows may still refuse the port for a moment after that; one that is held stays
 /// refused.
 fn is_let_go(port: u16) {
@@ -320,7 +327,7 @@ fn a_circle_through_another_program_stops_and_is_said() {
         k.ctl.osc_routes_look();
         k.state(id).runs()
     });
-    assert!(runs, "{:?}", k.state(id));
+    assert!(runs, "{:?}, {}", k.state(id), who_holds(listens));
     let again = app(&k.dir);
     again.osc_routes.rt.locked().load();
     assert_eq!(again.osc_routes.rt.locked().ours(), [route]);

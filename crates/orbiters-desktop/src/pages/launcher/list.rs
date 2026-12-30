@@ -16,6 +16,7 @@
 
 use orbiters_core::friend_bios::Bios;
 use orbiters_core::launcher::{Friend, FriendGroup, GroupKind, InviteKind, LauncherState, Place, Presence, Whereabouts};
+use orbiters_i18n::tr;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -423,13 +424,23 @@ pub fn with_received(state: &LauncherState, query: &str, folded: &HashSet<String
     out
 }
 
+/// Who `p` is, for their picture in the row: the friend of the list, or, while the list does not have them, what their notice said.
+pub fn play_person(state: &LauncherState, p: &crate::parts::social::PlayIntent) -> Friend {
+    state.friend(&p.vrchat_id).cloned().unwrap_or_else(|| {
+        let name = if p.name.is_empty() { tr("A friend").to_string() } else { p.name.clone() };
+        let mut friend = Friend { id: p.vrchat_id.clone(), name, ..Default::default() };
+        friend.look.icon = p.icon.clone();
+        friend
+    })
+}
+
 /// "Want to play with you" section rows above the friend list (empty when nobody active matches).
 pub fn play_intent_rows(state: &LauncherState, received: &[crate::parts::social::PlayIntent], query: &str, now: i64) -> Vec<Row> {
     let query = plain(query);
     let active: Vec<(String, i64)> = received
         .iter()
         .filter(|p| orbiters_core::social::play_intent_brightness(p.set_at, now) > 0.0)
-        .filter(|p| state.friend(&p.vrchat_id).is_some_and(|f| matches(f, &query)))
+        .filter(|p| matches(&play_person(state, p), &query))
         .map(|p| (p.vrchat_id.clone(), p.set_at))
         .collect();
     if active.is_empty() {
@@ -531,6 +542,24 @@ mod tests {
                 Row::PlayIntentRow { row, items } => format!("<play-row {row} {}>", items.len()),
             })
             .collect()
+    }
+
+    /// Batch 1292: whoever wants to play is in the row even while the friends list is still coming in, by what their notice said.
+    #[test]
+    fn who_wants_to_play_does_not_wait_for_the_friends_list() {
+        use crate::parts::social::PlayIntent;
+        let (now, someone) = (1_798_000_000, "usr_1b8c9d0e-0000-4000-8000-000000000009");
+        let intent = PlayIntent { name: "Wren".into(), icon: "https://files.example.com/wren".into(), ..PlayIntent::of(someone, now - 5) };
+        let empty = LauncherState::default();
+        let rows = |query: &str| play_intent_rows(&empty, std::slice::from_ref(&intent), query, now);
+        assert_eq!(people(&rows(""), &empty), ["<play-head 1>", "<play-row 0 1>"]);
+        assert!(rows("robin").is_empty() && !rows("wre").is_empty(), "searched by the name shown");
+        let shown = play_person(&empty, &intent);
+        assert_eq!((shown.id.as_str(), shown.name.as_str(), shown.look.icon.as_str()), (someone, "Wren", "https://files.example.com/wren"));
+        // Listed: the list's own, newer than what the notice said.
+        let mut listed = LauncherState::default();
+        listed.friends.push(Friend { id: someone.into(), name: "Wren of today".into(), ..Default::default() });
+        assert_eq!(play_person(&listed, &intent).name, "Wren of today");
     }
 
     fn headers(rows: &[Row]) -> Vec<(String, Section, usize)> {

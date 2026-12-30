@@ -1001,6 +1001,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         // On: lit, and it says how to turn it off (batch 1203: a friend could not tell it was on, nor how to stop it).
         Action::FastWalk if facts.fast_walk => tr("On: press to turn it off"),
         Action::FastWalk => tr("Walk faster than VRChat lets you."),
+        Action::Page(Target::Tracking) if facts.mac_headset => tr("Around the wheel, the Quick Menu, or on your wrist"),
         Action::Page(Target::Tracking) => tr("Steadier tracking, your space"),
         Action::Page(Target::Call) if facts.calls_soon => tr(orbiters_n4n0_core::menu::CALLS_SOON),
         Action::Page(Target::Call) => tr("Talk with a friend, anywhere"),
@@ -1364,6 +1365,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Pictures) => tr("Your pictures and 3D captures."),
         Some(Sheet::Instances) => tr("Where you were lately. Go back with an invite."),
         Some(Sheet::Results) if !facts.offers_hand_player() || facts.player_why.greyed() => tr("Copy a link for the world's player."),
+        Some(Sheet::Results) if facts.player_why != crate::hand_player::PlayerWhy::Can => tr(crate::hand_player::place::RESULTS_ON_DESKTOP),
         Some(Sheet::Results) => tr("Copy a link for the world's player, play it on your avatar, or drop it in the world."),
         Some(Sheet::VideoHistory) => tr(history_sheet::OPEN_WHY),
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),

@@ -177,7 +177,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &Friend,
     facts.push((icons::USERS, tr("Time together"), together));
     let rows = facts.len().div_ceil(modal::fact_columns(ui.available_width(), facts.len()));
     let (grid, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * 50.0 - 6.0), Sense::hover());
-    modal::fact_grid(ui, grid, &facts);
+    modal::fact_grid(ui, &visit.place.world_id, grid, &facts);
     ui.add_space(20.0);
 
     // Who else was there: friends first, then who stayed the longest.

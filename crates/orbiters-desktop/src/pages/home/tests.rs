@@ -849,6 +849,36 @@ fn avatar_state_shows_detected_locomotion_and_toggles_keep_pose() {
     );
 }
 
+/// The list on its way out lets the press through to its button, which has it up again: it turns round and stays.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn previous_instances_pressed_while_it_closes_is_up_again() {
+    orbiters_ui::widgets::watch_controls();
+    let mut h = Harness::new();
+    let l = h.state.launcher_mut();
+    l.set_data(Arc::new(orbiters_core::launcher::sample()));
+    l.stand_in(1_795_000_000, "");
+    l.places.stand_in(Some(crate::pages::launcher::destinations::HistoryView::default()), Vec::new(), None, true);
+    l.places.previous.stand_in_rows(Vec::new());
+    h.settle();
+    let at = orbiters_ui::widgets::control(&h.ctx, "Previous instances").expect("its button is drawn").0.center();
+    let press = |h: &mut Harness| {
+        h.press(at);
+        h.release(at);
+    };
+    let up = |h: &mut Harness| h.state.launcher_mut().places.previous.is_up();
+    press(&mut h);
+    h.settle();
+    assert!(up(&mut h));
+    h.frame(vec![key(Key::Escape)]);
+    h.frame(Vec::new());
+    assert!(!up(&mut h), "it closes");
+    press(&mut h);
+    assert!(up(&mut h), "up again");
+    h.settle();
+    assert!(up(&mut h), "and it stays");
+}
+
 /// REQUEST21 7: Where's Previous instances. Opening the list sends nothing; a row chosen is asked of VRChat (whether
 /// it is still open), and only an open one becomes Where's choice, Play then starting VRChat in that very instance;
 /// one VRChat says is closed offers a new instance of its world, which Play makes first and starts in; Escape puts the

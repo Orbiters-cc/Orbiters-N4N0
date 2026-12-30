@@ -547,7 +547,12 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
             publish::publish_to(&PathBuf::from(value(rest, "--to").unwrap_or_default()), &release_version()?, &channel, flag(rest, "--force"))
         }
         Some("publish") if flag(rest, "--dev") => publish::publish_dev(&Config::load()?, &release_version()?, &channel, flag(rest, "--force"))?.served(),
-        Some("publish") => publish::publish(&Config::load()?, &release_version()?, &channel, flag(rest, "--force"))?.served(),
+        Some("publish") => {
+            let config = Config::load()?;
+            publish::publish(&config, &release_version()?, &channel, flag(rest, "--force"))?.served()?;
+            publish::keep_newest(&config);
+            Ok(())
+        }
         Some("release") if flag(rest, "--allow-dirty") => {
             anyhow::bail!("a release is a commit: there is no --allow-dirty (cargo xtask dist builds what is not committed)")
         }
@@ -887,7 +892,12 @@ fn put_out(config: &Config, source: &commit::Source, run: &Run<'_>, version: &st
         Feed::Development => publish::publish_dev_expecting(config, version, channel, false, expected.as_ref())?,
     };
     let github = publish::github_expecting(version, notes, unsigned, expected.as_ref());
-    after_feed(version, channel, feed, github, published.served(), &run.resume)
+    after_feed(version, channel, feed, github, published.served(), &run.resume)?;
+    // Out, served back and on GitHub: only now do the older versions leave the server.
+    if feed == Feed::Production {
+        publish::keep_newest(config);
+    }
+    Ok(())
 }
 
 /// What the end of a release says once the feed changed: the GitHub release and the feed's read-back, each failure as
@@ -1090,8 +1100,6 @@ fn release_nightly(config: &Config, run: &Run<'_>, reuse_dist: bool, unsigned: b
         None => make(config, &source, unsigned, channel, notes.clone(), None, Profile::Dev)?,
     };
     put_out(config, &source, run, &version, &notes, unsigned, Feed::Production)?;
-    // Out and served back: the oldest nightlies' folders go (each 111 MB; GitHub keeps them all).
-    publish::prune_production(config, &version);
     println!("\nOrbiters - N4N0 {version} is out on nightly ({}) and on GitHub's releases (a pre-release), from {}.", dist.display(), source.commit);
     mirror_to_development(config, &version, channel);
     Ok(())

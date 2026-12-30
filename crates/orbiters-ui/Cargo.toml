@@ -38,6 +38,9 @@ windows = { workspace = true, features = [
     "Win32_UI_HiDpi",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+
 [dev-dependencies]
 # The backdrop blur's shader is parsed and validated in its tests (the version wgpu itself uses).
 naga = { version = "30", features = ["wgsl-in"] }

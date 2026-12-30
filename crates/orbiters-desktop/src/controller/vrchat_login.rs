@@ -301,7 +301,8 @@ fn vrcx_session() -> Option<orbiters_core::vrchat_api::Borrowed> {
 }
 /// How often Orbiters is asked again whether this Orbiters account may use its VRChat sign-in (r20: was three hours, with
 /// the session dropped and read again each time; b1203: 30 minutes, now 5, so a rule changed in Admin › Features reaches
-/// a running app within minutes either way; a no is asked again every 30 seconds, `Grant::RETRY`).
+/// a running app within minutes either way; a no waits as long since batch 1297, and is asked again at once when a page it is
+/// on opens: [`Grant::page_opened`]).
 const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
 /// What Orbiters' last answer was, for the log: yes, no, or not answered (unreachable, or not asked yet).
 fn feature_said(grant: &Grant, now: Instant) -> &'static str {
@@ -896,6 +897,12 @@ impl Controller {
         }
         self.account_recheck_now();
         self.rests.wake(super::scheduler::FIRST);
+    }
+    /// A page the VRChat sign-in is on was opened: whether Orbiters is asked again now ([`Grant::page_opened`]).
+    pub(super) fn vrchat_page_opened(&self, now: Instant) -> bool {
+        let mut rt = self.vrchat_login.locked();
+        let Some(id) = rt.identity.clone() else { return false };
+        rt.grants.get_mut(&id).is_some_and(|grant| grant.page_opened(now))
     }
     /// The identity's grant holds: the gate goes on (pushed to the proof's end), or a new one takes the session over.
     fn vrchat_keep_grant(&self, rt: &mut Runtime, remaining: Duration) {
@@ -1870,8 +1877,8 @@ mod picture_wire_tests {
 mod tests {
     use super::*;
 
-    /// b1203: how a rule changed in Admin › Features reaches a running app. A no is asked again within 30 seconds (a grant
-    /// made now shows by then), a yes within five minutes (a switch-off reaches it), and nothing of either survives the
+    /// b1203: how a rule changed in Admin › Features reaches a running app. A no is asked again within five minutes (batch 1297;
+    /// at once when a page it is on opens), a yes too (a switch-off reaches it), and nothing of either survives the
     /// process: a restart asks at once, whatever the last run was told. Nothing is kept on disk.
     #[test]
     fn a_change_in_admin_reaches_a_running_app_within_minutes_and_a_restart_asks_at_once() {
@@ -1881,8 +1888,9 @@ mod tests {
         assert_eq!(feature_said(&grant, start), "nothing yet");
         grant.answered(&Ok(false), start);
         assert_eq!(feature_said(&grant, start), "no");
-        assert!(!grant.due(start + Duration::from_secs(29)) && grant.due(start + Duration::from_secs(30)), "a no is asked again after 30 s");
-        let granted = start + Duration::from_secs(30);
+        assert!(!grant.due(start + Duration::from_secs(299)) && grant.due(start + Duration::from_secs(300)), "a no is asked again after 5 min");
+        assert!(grant.page_opened(start + Duration::from_secs(40)) && grant.due(start + Duration::from_secs(40)), "at once when its page opens");
+        let granted = start + Duration::from_secs(40);
         grant.answered(&Ok(true), granted);
         assert_eq!(feature_said(&grant, granted), "yes");
         assert!(grant.allowed(granted) && !grant.due(granted + Duration::from_secs(299)) && grant.due(granted + Duration::from_secs(300)), "a yes is asked again after 5 min");

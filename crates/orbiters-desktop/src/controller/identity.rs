@@ -156,17 +156,22 @@ impl Controller {
     pub(super) fn install_account<R>(&self, install: impl FnOnce(&mut super::account::AccountRuntime) -> R) -> R {
         // Before the account's lock: what acts holds this and asks for the account (orbiters_n4n0's `fence`).
         let paused = self.n4n0.pause_effects();
-        let (out, moved, epoch, known, left, now) = {
+        let (out, moved, epoch, known, left, now, signed_in) = {
             let mut rt = self.account_runtime.locked();
             let before = rt.signed_as();
             let left = rt.epochs.identity.clone();
+            let credential = rt.account.as_ref().map(|a| a.token.clone());
             let out = install(&mut rt);
+            let signed_in = rt.account.as_ref().is_some_and(|a| credential.as_ref() != Some(&a.token));
             let moved = rt.identity().map_or(Moved::Same, |next| rt.epochs.becomes(next));
             if let Moved::To(epoch) = moved {
                 self.identity_epoch.store(epoch, Ordering::SeqCst);
             }
-            (out, moved, rt.epochs.epoch(), before != rt.signed_as(), left, rt.epochs.identity.clone())
+            (out, moved, rt.epochs.epoch(), before != rt.signed_as(), left, rt.epochs.identity.clone(), signed_in)
         };
+        if signed_in {
+            self.features_signed_in();
+        }
         // First what names the devices of the one before, and what was done for them: at once, whatever still runs of theirs.
         if let Moved::To(_) = moved {
             self.devices_unshown();
@@ -352,12 +357,12 @@ mod tests {
             ("avatar_gun.rs", "account_api()", 1, "the stream's own member, read with its identity's epoch: what a hit may still do is checked against it as it leaves, and answered as it"),
             ("calls.rs", "account_api()", 6, "the calls' own identity: every request is stamped with it and checked as it goes (verify3 of calls); and whether somebody is signed in, for how long the calls' loop rests (XCT-23)"),
             ("devices.rs", "account_api()", 1, "My devices' own member, read with its identity's epoch, and the stream ends when the epoch moves"),
-            ("explorer.rs", "account_api()", 1, "reading the points shown"),
             ("maps.rs", "account_api()", 2, "reading My maps, kept by whose they are"),
             ("n4n0.rs", "c.account_api()", 1, "Host::account: whether somebody is signed in (tests_identity holds its uses)"),
             ("shared_view.rs", "account_api()", 3, "its own identity, stamped on every request and checked as it goes"),
             ("shared_inbox.rs", "account_api()", 2, "its own identity with its epoch, stamped on the status read and checked again under that epoch's fence as it lands (batch 1129 H)"),
-            ("shares.rs", "account_api()", 1, "this computer's own presence"),
+            ("presence.rs", "account_api()", 1, "this computer's own presence, kept with whose it is: another member, or none, has the one before forgotten"),
+            ("private_captures.rs", "account_api()", 1, "reading whether a private capture could show, kept with whose it is: another member, or none, starts from no"),
             ("social_messages.rs", "account_api()", 1, "the messages' own identity, stamped on every request and checked as each answer lands; a message is taken only under the epoch it was written with, and another member drops everything that waits (batch 1204)"),
             ("shares.rs", "account::read(", 2, "Whose::saved: one read of who it is and their records, for what has no surface (the bridge, a developer's command), and a listing"),
             ("translate.rs", "account_api()", 1, "a line of the player's own, translated as it is asked"),

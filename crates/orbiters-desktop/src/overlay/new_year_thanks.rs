@@ -463,6 +463,15 @@ mod speaker {
                         std::thread::sleep(Duration::from_millis(2));
                     }
                     let (pixels, size) = it.stage.board.read(&it.stage.overlay_side).unwrap();
+                    // (With `ORBITERS_NEW_YEAR_PICTURES=<folder>` they are kept, to be looked at.)
+                    if let Some(folder) = std::env::var_os("ORBITERS_NEW_YEAR_PICTURES").map(std::path::PathBuf::from).filter(|_| light) {
+                        std::fs::create_dir_all(&folder).unwrap();
+                        // Over a dark world and over a bright one.
+                        for (world, over) in [("dark", [0.0; 3]), ("bright", [214.0, 222.0, 232.0])] {
+                            let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [0, 1, 2].map(|k| (f32::from(p[k]) + over[k] * (1.0 - f32::from(p[3]) / 255.0)).min(255.0) as u8)).collect();
+                            image::save_buffer(folder.join(format!("thanks-{}-{t:.0}-{world}.png", if calm { "calm" } else { "fireworks" })), &rgb, size[0], size[1], image::ExtendedColorType::Rgb8).unwrap();
+                        }
+                    }
                     // Letters are among the brightest there is, and stand in the middle of what each eye sees.
                     let half = size[0] / 2;
                     let bright = [0, 1].map(|e| (0..size[1]).flat_map(|y| (0..half).map(move |x| ((y * size[0] + e * half + x) * 4) as usize)).filter(|o| pixels[*o..*o + 3].iter().all(|v| *v > 150)).count());

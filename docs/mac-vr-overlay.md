@@ -126,6 +126,7 @@ What became different from the first proposal:
 | Before VRChat has a world, the menu buttons open N4N0's own wheel and Quick Menu | the same: the headset names no program to us, and shows no game but the engine's, so a game there is always VRChat |
 | The Quick Menu check in the eye's picture | at first by the button alone: a menu VRChat closes by itself can leave our tiles up until the next press, their close button or the time limit |
 | Trackers, smoothing driver, Space Calibrator, SteamVR settings | nothing to act on; not shown |
+| Fast walk, Translation, the space's and the trackers' settings in N4N0's menus | not offered in the headset; VR settings opens on where N4N0 shows |
 | Other programs' overlays | none |
 | Fast walk, walking before VRChat, dragging and turning the space | no chaperone. vrhost could move the room it tells the game; a decision of its own, later |
 | Sharpness and delay | everything passes the video to the headset: small words are softer, and hands and lasers trail by that way |

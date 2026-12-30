@@ -20,6 +20,10 @@ struct Home {
 struct Seen {
     faces: Vec<Rect>,
     names: Vec<Rect>,
+    /// The hint of the graph's button.
+    hint: bool,
+    /// Two things that can be pointed at have one name (egui says so in a debug build).
+    twice: bool,
 }
 
 impl Home {
@@ -27,7 +31,10 @@ impl Home {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         orbiters_ui::widgets::watch_controls();
-        let snapshot = signed_in(&idle_snapshot(&Default::default(), &[]));
+        let mut snapshot = signed_in(&idle_snapshot(&Default::default(), &[]));
+        // (The first run's notices are closed: one that shows has the keyboard.)
+        let told = &mut snapshot.settings;
+        (told.usage.told, told.usage.told_perf, told.usage.told_account, told.diagnostics.told) = (true, true, true, true);
         let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         ctl.set_snapshot(snapshot.clone());
         let mut app = App::offline(std::sync::Arc::new(crate::backend::Local::new(ctl)));
@@ -56,6 +63,8 @@ impl Home {
                     return;
                 }
                 match s {
+                    Shape::Text(t) if t.galley.job.text == "Your friends in space, by whom they know" && t.opacity_factor > 0.0 => seen.hint = true, // i18n: not shown (looked for in what is drawn)
+                    Shape::Text(t) if t.galley.job.text.contains("use of widget ID") => seen.twice = true,
                     Shape::Mesh(m) if m.texture_id == self.face && m.vertices.iter().any(|v| v.color.a() > 0) => seen.faces.push(at),
                     Shape::Text(t) if t.galley.job.text == self.name && t.opacity_factor > 0.0 => seen.names.push(at),
                     _ => {}
@@ -101,7 +110,8 @@ fn near(a: Rect, b: Rect, by: f32) -> bool {
     (a.min - b.min).length() <= by && (a.max - b.max).length() <= by
 }
 
-/// Once in every frame, and never further from where it was than `most` points; `what` it is.
+/// Once in every frame, and never further from where it was than `most` points (its fastest frame: a seventh of the way, which is longest on
+/// a Mac's Home); `what` it is.
 fn once(what: &str, all: &[Seen], most: f32) {
     for (i, s) in all.iter().enumerate() {
         assert_eq!((s.faces.len(), s.names.len()), (1, 1), "{what}, frame {i}: {s:?}");
@@ -124,14 +134,14 @@ fn a_row_is_the_window_that_opens_from_it_and_is_the_row_again() {
 
     let opening = home.press(row.center(), 90);
     assert!(home.open());
-    once("opening", &opening, 110.0);
+    once("opening", &opening, 135.0);
     assert!(near(opening[0].faces[0], still.faces[0], 0.05) && near(opening[0].names[0], still.names[0], 0.05), "the press moves nothing: {:?} {still:?}", opening[0]);
     let (last, rest) = (opening.last().unwrap(), home.frame(vec![]));
     assert!(near(last.faces[0], rest.faces[0], 0.05) && near(last.names[0], rest.names[0], 0.05), "it is at rest: {last:?} {rest:?}");
     assert!(rest.faces[0].width() > still.faces[0].width() * 1.5 && rest.names[0].height() > still.names[0].height(), "in the window: {rest:?}");
 
     let closing = home.escape(100);
-    once("closing", &closing, 110.0);
+    once("closing", &closing, 135.0);
     let after = home.frame(vec![]);
     for s in [closing.last().unwrap(), &after] {
         assert!(near(s.faces[0], still.faces[0], 0.05) && near(s.names[0], still.names[0], 0.05), "the row again: {s:?} {still:?}");
@@ -149,14 +159,79 @@ fn a_window_on_its_way_back_turns_round_when_its_row_is_pressed() {
     let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     all.extend(home.run(1, vec![Event::PointerMoved(at), button(true)]));
     all.extend(home.run(90, vec![button(false)]));
-    once("there and back", &all, 130.0);
+    once("there and back", &all, 150.0);
     assert!(home.open(), "open again");
     // And closed before it was ever there.
     let mut all = home.escape(100);
     all.extend(home.press(at, 7));
     all.extend(home.escape(100));
-    once("hardly open", &all, 130.0);
+    once("hardly open", &all, 150.0);
     assert!(!home.open());
+}
+
+/// Someone else's row pressed while a window goes back: theirs opens, and nothing of the two has the other's name.
+#[test]
+fn another_row_opens_while_a_window_goes_back() {
+    let mut home = Home::new();
+    let row = home.row();
+    home.press(row.center(), 90);
+    let mut all = home.escape(6);
+    let others = scene::list(223).friends;
+    let of = |name: &str| orbiters_ui::widgets::control(&home.ctx, name).map(|(r, _)| r).filter(|r| r.top() > row.bottom() && r.bottom() < 780.0);
+    let (other, at) = others.iter().skip(1).find_map(|f| Some((f.id.clone(), of(&f.name)?.center()))).expect("another row in view");
+    all.extend(home.run(4, vec![Event::PointerMoved(at)]));
+    assert!(home.app.home_mut().launcher_mut().modal.is_some(), "the first is on its way still");
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    all.extend(home.run(1, vec![button(true)]));
+    // (A row opens as it is let go.)
+    all.extend(home.run(1, vec![button(false)]));
+    assert!(home.app.home_mut().launcher_mut().leaving.is_some(), "both at once");
+    all.extend(home.run(90, vec![]));
+    assert!(home.app.home_mut().launcher_mut().modal.as_ref().is_some_and(|m| m.id == other && m.closing.is_none()));
+    assert_eq!(all.iter().filter(|s| s.twice).count(), 0, "a name twice");
+}
+
+/// The graph on its way back lets the press through to the button it came from, which opens it again.
+#[test]
+fn the_graph_s_button_opens_it_again_while_it_closes() {
+    let mut home = Home::new();
+    let at = orbiters_ui::widgets::control(&home.ctx, "Graph").expect("its button is over the list").0.center();
+    home.press(at, 60);
+    assert!(home.app.home_mut().launcher_mut().graph_up());
+    home.escape(4);
+    assert!(!home.app.home_mut().launcher_mut().graph_up(), "it closes");
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    home.run(1, vec![button(true)]);
+    home.run(60, vec![button(false)]);
+    assert!(home.app.home_mut().launcher_mut().graph_up(), "open again");
+}
+
+/// The pointer rests on the graph's button, its hint there: pressed or by a key, the graph opens and the hint is gone with the next frame.
+#[test]
+fn the_graph_opens_and_its_button_s_hint_goes() {
+    for by_key in [false, true] {
+        let mut home = Home::new();
+        let at = orbiters_ui::widgets::control(&home.ctx, "Graph").expect("its button is over the list").0.center();
+        assert!(home.run(40, vec![Event::PointerMoved(at)]).last().is_some_and(|s| s.hint), "by a key {by_key}: its hint, after a moment");
+        let on = |pressed| {
+            if by_key {
+                Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }
+            } else {
+                Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+            }
+        };
+        if by_key {
+            let id = egui::Id::unique("launcher-graph");
+            home.ctx.memory_mut(|m| m.request_focus(id));
+            home.run(2, vec![]);
+        }
+        let focus = home.ctx.memory(|m| m.focused());
+        home.run(1, vec![on(true)]);
+        assert!(home.app.home_mut().launcher_mut().graph_up(), "by a key {by_key}: it opens (the keyboard was at {focus:?}, then {:?})", home.ctx.memory(|m| m.focused()));
+        let after = home.run(90, vec![on(false)]);
+        assert!(home.app.home_mut().launcher_mut().graph_up(), "by a key {by_key}: it is open");
+        assert_eq!(after.iter().filter(|s| s.hint).count(), 0, "by a key {by_key}");
+    }
 }
 
 #[test]

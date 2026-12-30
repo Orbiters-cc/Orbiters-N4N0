@@ -127,17 +127,21 @@ fn our_quick_menu_opens_on_home_with_the_vr_settings_one_press_away() {
     let mut p = on_home();
     assert!(p.panels.launcher.is_some(), "the page is Home");
     let page = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 576.0));
-    for label in ["VR settings", "All tools"] {
+    // (On a computer without SteamVR's driver Home has no VR settings.)
+    let vr_settings = orbiters_core::here::HERE.driver;
+    for label in ["VR settings", "All tools"].into_iter().filter(|label| vr_settings || *label != "VR settings") {
         let at = p.panels.launcher.as_ref().and_then(|home| home.control(label)).unwrap_or_else(|| panic!("{label} is on it"));
         assert!(page.contains_rect(at), "{label} is seen at once: {at:?}");
     }
-    press_home(&mut p, "VR settings");
-    assert_eq!(p.panels.facts.sheet, Some(Sheet::Tracking), "straight on the VR settings");
-    // Closed and opened again, the menu starts on Home.
-    let snap = p.snap.clone();
-    p.panels.set_open(None, Vec::new(), &snap);
-    home_turns(&mut p, 40);
-    assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher));
+    if vr_settings {
+        press_home(&mut p, "VR settings");
+        assert_eq!(p.panels.facts.sheet, Some(Sheet::Tracking), "straight on the VR settings");
+        // Closed and opened again, the menu starts on Home.
+        let snap = p.snap.clone();
+        p.panels.set_open(None, Vec::new(), &snap);
+        home_turns(&mut p, 40);
+        assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher));
+    }
     press_home(&mut p, "All tools");
     assert_eq!(p.panels.facts.sheet, Some(Sheet::All));
 }
@@ -246,12 +250,13 @@ fn calibrate_trackers_opens_the_choice_and_a_way_chosen_there_begins() {
 #[test]
 fn home_scrolls_with_the_stick_and_goes_with_the_menus() {
     let mut p = on_home();
-    let place = |p: &Person| p.panels.launcher.as_ref().unwrap().control("VR settings").map(|r| r.top());
-    let before = place(&p).expect("VR settings");
+    let place = |p: &Person| p.panels.launcher.as_ref().unwrap().control("All tools").map(|r| r.top());
+    let before = place(&p).expect("All tools");
     let snap = p.snap.clone();
     p.panels.stick(-1.0, 0.1, &snap);
     home_turns(&mut p, 20);
-    assert!(place(&p).is_none_or(|now| now < before - 20.0), "pulled, what is lower comes: {before} then {:?}", place(&p));
+    // (Without VR settings the whole of Home may fit: nothing to scroll.)
+    assert!(!orbiters_core::here::HERE.driver || place(&p).is_none_or(|now| now < before - 20.0), "pulled, what is lower comes: {before} then {:?}", place(&p));
     p.panels.set_open(None, Vec::new(), &snap);
     p.panels.evict_idle_caches(false);
     assert!(p.panels.launcher.is_none(), "its picture, its fonts and its page are given back");
@@ -357,4 +362,31 @@ fn our_own_menus_are_those_the_person_has_n4n0_round() {
     own_places(Open::QuickMenu(0), &mut quick);
     assert_eq!(quick.last().map(|p| p.zone), Some(Zone::QmBefore));
     assert_eq!(quick.len(), quick_menu_places(0).len() + 1);
+}
+
+/// In a Mac's headset nothing is offered that cannot do anything there: no Fast walk and no Translation, round VRChat's menus and in All tools, and the VR settings are the page of
+/// where N4N0 shows, with no way from it to what only SteamVR has.
+#[test]
+fn a_macs_headset_offers_no_tool_that_does_nothing_there() {
+    for mac in [false, true] {
+        let mut p = headset();
+        if mac {
+            p.panels.in_a_macs_headset();
+        }
+        let snap = p.snap.clone();
+        p.panels.set_open(Some(Around::QuickMenu), quick_menu_places(0), &snap);
+        p.panels.takeover_place = Some(sized(Zone::Takeover, 1.0));
+        p.panels.follow(&snap, 0);
+        assert_eq!(p.find(Action::FastWalk).is_some(), !mac, "beside the Quick Menu");
+        assert_eq!(p.find(Action::Talk).is_some(), mac, "what stands there instead");
+        let tools: Vec<Action> = super::super::panels::items(Zone::Takeover, Zone::Takeover.units().size(), &super::super::panels::Facts { sheet: Some(Sheet::All), ..p.panels.facts.clone() }).into_iter().map(|i| i.action).collect();
+        assert_eq!(tools.contains(&Action::FastWalk), !mac);
+        assert!(!mac || !tools.contains(&Action::Translate));
+        for _ in 0..3 {
+            own_turn(&mut p, Open::QuickMenu(0), Worn::default(), Page::First);
+        }
+        press_row(&mut p, Action::Page(Target::Tracking));
+        let space: Vec<Action> = p.panels.takeover.as_ref().unwrap().items.iter().map(|i| i.action).filter(|a| matches!(a, Action::Set(super::super::panels::Pick::Space(super::super::panels::SpacePick::Page(_) | super::super::panels::SpacePick::Drag(_) | super::super::panels::SpacePick::Walk(_))))).collect();
+        assert_eq!(space.is_empty(), mac, "{space:?}");
+    }
 }

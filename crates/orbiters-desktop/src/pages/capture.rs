@@ -1768,6 +1768,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct Recorder {
         pub said: Mutex<Vec<String>>,
+        /// How many times a page the account's features are on was said to open.
+        pub features_opened: std::sync::atomic::AtomicUsize,
     }
 
     impl Recorder {
@@ -1777,6 +1779,9 @@ pub(crate) mod tests {
     }
 
     impl Backend for Recorder {
+        fn features_page_opened(&self) {
+            self.features_opened.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         fn n4n0(&self, command: crate::ipc::N4n0Command) {
             self.push(format!("{command:?}"));
         }

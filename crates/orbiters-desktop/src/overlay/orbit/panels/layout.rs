@@ -648,13 +648,13 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingInstances => tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false),
         Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false),
         // In a headset, Fast walk (Enzo, 2026-12-01: "replace the 'Assistant' tile by a 'fast walk' tile"; Ask N4N0 stays on the head's tabs and in All tools).
-        // On the desktop, where Fast walk cannot work, Ask N4N0 as before.
+        // On the desktop and in a Mac's headset, where Fast walk cannot work, Ask N4N0 as before.
         // (Before VRChat there is nobody to walk: [`before_draw::side`].)
         Zone::WingTalk if facts.before.is_some() => {
             let (action, icon, label) = before_draw::side(&facts.before.unwrap_or_default());
             tile(action, icon, label, false)
         }
-        Zone::WingTalk if !facts.desktop => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
+        Zone::WingTalk if !facts.desktop && !facts.mac_headset => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
         Zone::WingTalk => with_assistant_switch(vec![Item { action: Action::Talk, rect: whole, look: Look::Talk }], facts),
         Zone::WingAll => tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false),
         Zone::WingPlaying => {
@@ -917,7 +917,9 @@ pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static 
         small.push((Action::Page(Target::Light), icons::LIGHTBULB, tr_ctx("lamp", "Light")));
     }
     if !facts.desktop {
-        small.push((Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk")));
+        if !facts.mac_headset {
+            small.push((Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk")));
+        }
         small.push((Action::Page(Target::Tracking), icons::VIRTUAL_REALITY, tr(crate::vr_space::TITLE)));
     }
     small.push((Action::Page(Target::WorldFeedback), icons::HEART, tr("World feedback")));
@@ -926,7 +928,7 @@ pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static 
     // Public avatars to wear (batch 1201 E).
     small.push((Action::PublicAvatars, icons::PERSON_ARMS_SPREAD, tr(crate::public_avatars::TITLE)));
     // What the headset shows, or VRChat's window on the desktop (REQUEST15 item 2), is read on this computer.
-    if orbiters_core::here::HERE.reads() {
+    if orbiters_core::here::HERE.reads() && !facts.mac_headset {
         small.push((Action::Translate, icons::GLOBE, tr("Translation")));
     }
     // Only while the worn avatar has the gun: no page that could do nothing.
@@ -1063,7 +1065,7 @@ fn with_measuring_fonts<R>(f: impl FnOnce(&egui::Context, &MeasureCache) -> R) -
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     thread_local! {
-        static FONTS: (egui::Context, Cell<Option<(orbiters_i18n::Language, u32)>>, MeasureCache) = {
+        static FONTS: (egui::Context, Cell<Option<(orbiters_i18n::Language, u64)>>, MeasureCache) = {
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);
             (ctx, Cell::new(None), RefCell::new(HashMap::new()))
@@ -1071,7 +1073,7 @@ fn with_measuring_fonts<R>(f: impl FnOnce(&egui::Context, &MeasureCache) -> R) -
     }
     FONTS.with(|(ctx, seen, cache)| {
         // Fonts are there after a first frame, and a language's own (Japanese's) after one in it.
-        let now = (orbiters_i18n::language(), orbiters_ui::faces::generation());
+        let now = (orbiters_i18n::language(), orbiters_ui::faces::mark());
         if seen.get() != Some(now) {
             orbiters_ui::follow(ctx);
             // Nothing is painted from it: its fonts' atlas is let go.
@@ -1295,7 +1297,7 @@ pub(super) fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false, at(2.0)),
         tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false, at(3.0)),
         // The wing's fifth tile: Fast walk in a headset, Ask N4N0 on the desktop ([`items`], `Zone::WingTalk`).
-        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else if let Some((action, icon, label)) = facts.before.as_ref().map(before_draw::side) { tile(action, icon, label, false, at(4.0)) } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
+        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else if let Some((action, icon, label)) = facts.before.as_ref().map(before_draw::side) { tile(action, icon, label, false, at(4.0)) } else if facts.mac_headset { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
         tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false, at(5.0)),
     ];
     if facts.music.is_some() {

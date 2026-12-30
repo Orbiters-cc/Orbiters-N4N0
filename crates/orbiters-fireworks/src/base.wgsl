@@ -18,7 +18,7 @@ struct Scene {
   wash: vec4f,
   // Where the page has words right on the background: left, top, right, bottom in its points, and how quiet it is behind them (0 as elsewhere, 1 as
   // good as nothing).
-  quiet: array<vec4f, 2>, hush: vec4f,
+  quiet: array<vec4f, 4>, hush: vec4f,
 };
 struct Eye {
   at: vec3f, per: f32,

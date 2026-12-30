@@ -33,7 +33,7 @@ impl Motion {
     }
 }
 
-/// Whether the system asks for less motion (Windows' Animation effects off). Read at most every five seconds.
+/// Whether the system asks for less motion (Windows' Animation effects off, a Mac's Reduce motion on). Read at most every five seconds.
 pub fn system_reduces_motion() -> bool {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
@@ -61,7 +61,12 @@ fn read_system_motion() -> bool {
     read.is_ok() && !animates.as_bool()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn read_system_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_system_motion() -> bool {
     false
 }

@@ -635,6 +635,8 @@ pub enum ToService {
     },
     /// VRChat's picture folder looked at in the background: a surface opened Move.
     LookPictures,
+    /// A page the account's features are on was opened: those Orbiters said no to are asked again now (batch 1297).
+    FeaturesPageOpened,
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (batch 1201 C).
     QuitEverything(crate::parts::quit_all::Selection),
     InstallVideoCacher,
@@ -2083,6 +2085,7 @@ pub(crate) mod tests {
         s.camera_tools.demo = crate::controller::camera_tools::Demo::Busy;
         s.camera_tools.qr_generation = 3;
         s.explorer.points = Some(orbiters_core::explorer::Explorer { points: 12.5, half_points: Some(25), ..Default::default() });
+        s.private_captures = true;
         s.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(true), unseen: 2, latest: 41, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((orbiters_core::shares::Kind::Capture, 12)), automations: crate::controller::shared_inbox::Automations { unseen: 1, latest: 3, newest: Some(crate::controller::shared_inbox::Newest { item: 8, by: "Pixel Fox".into(), title: "Karaoke night".into() }) } };
         s.feedback = orbiters_core::feedback::mine::Waiting { unread: 1, latest: 913 };
         s.projects_changed = 5;

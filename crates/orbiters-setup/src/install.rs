@@ -769,6 +769,7 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("avatar-thumbnails", Kind::Folder),
     ("world-thumbnails", Kind::Folder),
     ("explorer-worlds.json", Kind::File),
+    ("explorer-points.json", Kind::File),
     ("camera-panel-fit.json", Kind::File),
     // The VRChat groups page: what was uploaded, drafted and kept for each group.
     ("group-uploads", Kind::Folder),

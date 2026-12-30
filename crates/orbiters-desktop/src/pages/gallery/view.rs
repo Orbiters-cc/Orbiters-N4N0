@@ -191,11 +191,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     let mut asset_clicked: Option<(String, Rect)> = None;
     // (By key: an entry held in the grid's frame costs the main thread's stack.)
     let mut menu_picked: Option<(String, Rect, Menu)> = None;
-    let modal = state.dialog.is_some()
-        || state.video_viewer.is_some()
-        || state.delete_confirm.is_some()
-        || state.instance.is_some()
-        || state.community.is_open();
+    let modal = state.in_front() || state.delete_confirm.is_some();
     state.select.begin(development);
     let mut background = None;
     let selecting = state.select.any();
@@ -757,6 +753,24 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         (e, thumb)
     }));
     if let Some((e, thumb)) = clicked {
+        // One's window still on its way back is drawn in this frame too: the grid left its card's place empty for it, and the other
+        // window comes with the next one.
+        if state.from_card && window_key.as_ref() != Some(&e.key) {
+            let home = window_card.take().filter(|(c, _)| c.home.intersects(page)).map(|(c, _)| c);
+            if let Some(mut old) = state.dialog.take() {
+                if let Some(c) = home {
+                    old.set_origin(c.picture);
+                    old.source = Some(c);
+                }
+                old.show(ui, cx);
+            } else if let Some(mut old) = state.video_viewer.take() {
+                if let Some(c) = home {
+                    old.set_origin(c.picture);
+                    old.source = Some(c);
+                }
+                old.show(ui, cx, &mut |_, _| None);
+            }
+        }
         if e.is_video() {
             state.dialog = None;
             state.video_viewer = Some(state.open_video(&ctx, e, false).from(thumb, picture_radius(layout)));

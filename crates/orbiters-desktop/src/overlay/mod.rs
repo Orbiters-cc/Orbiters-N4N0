@@ -1897,7 +1897,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut sounds = Sounds::start();
     // The floating panel is an addition: without its overlays the tab and the rest work as before.
     let floating = floating::Floating::new(&overlay, KEY).map_err(|e| log_warn!("floating panel unavailable: {e}", e = e)).ok();
-    let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
+    let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map(|o| o.on_a_mac(cfg!(target_os = "macos"))).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
     // Let go of right after it, and before the graphics and SteamVR's client.
@@ -2313,7 +2313,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 }
             }
             if t.orbit.is_none() {
-                t.orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).ok();
+                t.orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map(|o| o.on_a_mac(cfg!(target_os = "macos"))).ok();
                 if t.orbit.is_some() {
                     log_info!("panels around VRChat's menus: made after all"); // i18n: not shown (the log)
                 }

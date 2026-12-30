@@ -36,6 +36,7 @@ pub mod copies;
 mod elsewhere_line;
 pub mod figure;
 pub mod own;
+pub mod still_line;
 mod tiles;
 mod views;
 mod vr_settings;
@@ -148,6 +149,8 @@ enum Act {
     PlayVideo(String, String),
     /// The hand player closed.
     ClosePlayer,
+    /// What the hand player's line offers about where its video is seen (batch 1292).
+    PlayerStep(crate::hand_player::place::Step),
     /// Public Avatars opened (batch 1201 E).
     Avatars,
 }
@@ -208,6 +211,8 @@ pub struct State {
     own: own::State,
     /// Where they take off what it wears.
     clothes: clothes::State,
+    /// Why it stands still, under its feet (batch 1292).
+    still: still_line::State,
 }
 
 impl State {
@@ -289,6 +294,9 @@ impl State {
         let room = figure::place(page, self.launcher.shown());
         // (While a game runs and it is shown all the same, the switch for that stands under its buttons.)
         let room = if snap.settings.home.force_show && self.character.plays() { room.map(figure::Place::over_switch) } else { room };
+        // (And why it stands still, where it does: right under its feet.)
+        let there = self.character.ready() && !self.character.stands_still();
+        let room = room.map(|at| at.raised(self.still.follow(ui, snap, at.lane, page.left(), there)));
         match room {
             // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
             Some(at) => {
@@ -421,6 +429,14 @@ impl State {
                 self.said.window(session.window_session);
                 session.to_panel(snap.launcher.desktop_game.filter(|_| snap.n4n0.player && snap.settings.osc.remote.typed.is_none()));
             }
+            #[cfg(windows)]
+            {
+                let game = crate::hand_player::desktop_game(snap);
+                if game.is_some() {
+                    self.said.window(session.window_session);
+                }
+                session.to_panel(game);
+            }
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if !snap.n4n0.player || (cfg!(target_os = "macos") && !crate::hand_player::MAC_TRACKED_PICTURE) {
@@ -455,6 +471,11 @@ impl State {
         let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
         let volume = self.player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
         self.player = Some(Box::new((crate::hand_player::Session::start(video_id, title, 0.0, volume, repaint), Default::default())));
+    }
+
+    /// The hand player as it is while it looks for its video, asking nobody: for the screenshots.
+    pub fn show_a_player(&mut self, video_id: &str, title: &str) {
+        self.player.get_or_insert_with(|| Box::new((crate::hand_player::Session::still_looking(video_id, title), Default::default())));
     }
 
     /// Home itself, its Groups section in view (N4N0's assistant: "open my groups"; REQUEST22 1).
@@ -614,7 +635,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, own, clothes } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, own, clothes, still } = state;
     // The avatar worn stands beside Home itself alone.
     let standing = standing.filter(|_| holder.is_none());
     let host = wired(&ctx, cx, host, launcher, *holder);
@@ -797,7 +818,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             own.close(character);
             clothes.close(character);
         } else {
-            let buttons = figure::controls(ui, cx, character, own, clothes, at.lane, moved);
+            still.show(ui, cx, at.lane, moved);
+            let under = crate::home_character::view::Lane { floor: at.lane.floor + still.lift(), ..at.lane };
+            let buttons = figure::controls(ui, cx, character, own, clothes, under, moved);
             if character.plays() {
                 figure::force(ui, cx, at.lane, buttons.clothes.unwrap_or(buttons.change).bottom() + 6.0, moved);
             }
@@ -856,9 +879,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             Act::DropWaits => cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, DropWhy::NoAvatarYet.says()),
             Act::PlayOnHandPlayer(i) => {
                 if let Some(video) = host.menu.page_results().get(i) {
-                    if !cfg!(target_os = "macos") && cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
+                    if crate::hand_player::place::in_headset(cx.snap) {
                         cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { window_session: None, video: video.id.clone(), title: video.title.clone() } });
-                        cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
+                        cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr(crate::hand_player::place::OPENING));
                     } else {
                         let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
                         let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
@@ -867,9 +890,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
             Act::PlayVideo(id, title) => {
-                if !cfg!(target_os = "macos") && cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
+                if crate::hand_player::place::in_headset(cx.snap) {
                     cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { window_session: None, video: id, title } });
-                    cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
+                    cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr(crate::hand_player::place::OPENING));
                 } else {
                     let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
                     let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
@@ -877,6 +900,28 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
             Act::ClosePlayer => *player = None,
+            Act::PlayerStep(step) => {
+                use crate::hand_player::place::{self, Step};
+                match step {
+                    Step::Projects => cx.go = Some(super::Go::Projects),
+                    Step::Osc => cx.go = Some(super::Go::Settings("capture.osc")),
+                    Step::SignIn => cx.go = Some(super::Go::Settings("account.orbiters")),
+                    Step::CopyLink => {
+                        if let Some((session, _)) = player.as_deref() {
+                            ctx.copy_text(place::link(&session.video_id));
+                            cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Copied"));
+                        }
+                    }
+                    Step::WorldVideo | Step::OwnVideo => {
+                        let mine = step == Step::OwnVideo;
+                        cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Mode { mine } });
+                        // The world's player has the word now: two sounds at once help nobody.
+                        if let Some((session, _)) = player.as_deref_mut().filter(|_| !mine) {
+                            session.pause();
+                        }
+                    }
+                }
+            }
             Act::Avatars => *avatars_open = true,
         }
     }

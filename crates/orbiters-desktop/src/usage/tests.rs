@@ -118,7 +118,7 @@ fn what_the_service_counts_goes_with_the_window_s_session() {
     let spool = Spool::default();
     spool.linked(1, Role::Overlay);
     spool.linked(2, Role::Window);
-    spool.counted("The run before", "the computer slept");
+    spool.counted("The run before", "the computer slept", true);
     assert!(spool.waiting().is_empty(), "no session of its own");
     spool.steps(1, vec![step(Kind::Enter, "qm", None, None)], true);
     spool.steps(2, vec![step(Kind::Enter, "Home", None, None)], true);
@@ -401,4 +401,48 @@ fn performance_windows_are_split_by_whom_they_were_counted_for() {
     assert_eq!(sent[1]["authorization"], "Bearer orbit-secret");
     assert!(sent.iter().all(|r| r["perf"][0].get("who").is_none()), "{sent:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Before the answer what is counted waits on this computer, over a new start too; "Got it" sends it, a no deletes it.
+#[test]
+fn what_is_counted_before_the_answer_waits_for_it() {
+    use orbiters_core::settings::UsageSettings;
+    for yes in [true, false] {
+        let dir = temp_dir(if yes { "waits-yes" } else { "waits-no" });
+        filled(&dir);
+        let spool = Spool::default();
+        spool.open_for_service(dir.clone(), UsageSettings::default().enabled);
+        let waiting = spool.waiting().len();
+        assert!(waiting > 0);
+        let (api, seen) = crate::controller::shares::tests::stand_in(vec![("POST /n4n0/metrics", 200, "{}".into())]);
+        let minute = |settings: UsageSettings| spool.minute(|| settings, || Some((false, None)), || api.clone());
+        minute(UsageSettings::default());
+        assert_eq!((spool.waiting().len(), seen.lock().unwrap().len()), (waiting, 0), "not a word before the answer");
+        minute(UsageSettings::answer(yes));
+        assert!(spool.waiting().is_empty());
+        assert_eq!(seen.lock().unwrap().is_empty(), !yes);
+        assert_eq!(dir.join("waiting.jsonl").exists() && std::fs::read_to_string(dir.join("waiting.jsonl")).is_ok_and(|t| !t.trim().is_empty()), false);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// The install's id is replaced after less than 13 months, and with no session of its own kept: a run that finds an old one makes a new one.
+#[test]
+fn an_install_keeps_its_id_for_less_than_thirteen_months() {
+    let dir = temp_dir("install-life");
+    let id = |dir: &std::path::Path| filled(dir).install_id_for_test();
+    let first = id(&dir);
+    assert_eq!(id(&dir), first, "the next run: the same");
+    let file = dir.join("install-id-2");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
+    let day = std::time::Duration::from_secs(24 * 3600);
+    let now = std::time::SystemTime::now();
+    assert!(!super::spool::outlived(&file, now + 389 * day) && super::spool::outlived(&file, now + 391 * day));
+    let old = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    old.set_modified(now - 391 * day).unwrap();
+    drop(old);
+    let second = id(&dir);
+    assert_ne!(second, first, "outlived: a new one");
+    assert_eq!(id(&dir), second);
+    std::fs::remove_dir_all(dir).ok();
 }

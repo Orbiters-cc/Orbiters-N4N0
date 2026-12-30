@@ -129,6 +129,7 @@ fn one(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
     // The whole window dims (the sidebar too): one thing at a time.
     orbiters_ui::front::layer(&ctx, layer(), closing.is_none());
     let mut over = ui.new_child(UiBuilder::new().max_rect(screen).layer_id(layer()));
+    orbiters_ui::front::lets_through(&ctx, layer(), closing.is_some());
     over.set_clip_rect(screen);
     // (On its way back it holds nothing up: what lies under it can be pressed.)
     let scrim = closing.is_none().then(|| over.interact(screen, Id::unique("launcher-profile-scrim"), Sense::click()));
@@ -348,12 +349,12 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
         });
     }
     if !profile.links.is_empty() {
-        entrance.section(ui, 34.0, &mut |ui, r| links(ui, r, &profile.links));
+        entrance.section(ui, 34.0, &mut |ui, r| links(ui, &friend.id, r, &profile.links));
     }
     let facts = facts(state, profile);
     if !facts.is_empty() {
         let rows = facts.len().div_ceil(fact_columns(ui.available_width(), facts.len()));
-        entrance.section(ui, rows as f32 * 50.0 - 6.0, &mut |ui, r| fact_grid(ui, r, &facts));
+        entrance.section(ui, rows as f32 * 50.0 - 6.0, &mut |ui, r| fact_grid(ui, &friend.id, r, &facts));
     }
     if who == Who::Friend {
         together(ui, state, friend, who, entrance);
@@ -643,7 +644,7 @@ fn shimmer(ui: &mut Ui, r: Rect) {
     }
 }
 
-fn links(ui: &mut Ui, r: Rect, links: &[String]) {
+fn links(ui: &mut Ui, who: &str, r: Rect, links: &[String]) {
     let mut x = r.left();
     for link in links.iter().take(4) {
         let host = link.split("://").nth(1).unwrap_or(link).split('/').next().unwrap_or(link).trim_start_matches("www.").to_string();
@@ -653,7 +654,7 @@ fn links(ui: &mut Ui, r: Rect, links: &[String]) {
             break;
         }
         let chip = Rect::from_min_size(pos2(x, r.top() + 2.0), vec2(w, 30.0));
-        let id = Id::unique(("launcher-link", link));
+        let id = Id::unique(("launcher-link", who, link));
         let resp = ui.interact(chip, id, Sense::click());
         let h = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
         let p = ui.painter();
@@ -729,7 +730,7 @@ pub(super) fn fact_columns(width: f32, count: usize) -> usize {
     if most > 2 && count % most == 1 { most - 1 } else { most }
 }
 
-pub(super) fn fact_grid(ui: &mut Ui, r: Rect, facts: &[(&'static str, &'static str, String)]) {
+pub(super) fn fact_grid(ui: &mut Ui, who: &str, r: Rect, facts: &[(&'static str, &'static str, String)]) {
     let p = ui.painter().clone();
     let gap = 12.0;
     let columns = fact_columns(r.width(), facts.len());
@@ -742,7 +743,7 @@ pub(super) fn fact_grid(ui: &mut Ui, r: Rect, facts: &[(&'static str, &'static s
         let said = Txt::new(value, 13.0).weight(weight::MEDIUM);
         let at = widgets::text_truncated(&p, pos2(cell.left() + 36.0, cell.top() + 30.0), Align2::LEFT_CENTER, &said, w - 44.0);
         if widgets::text_size(ui, &said).x > w - 44.0 {
-            ui.interact(at, Id::unique(("launcher-fact", i)), Sense::hover()).on_hover_text(value);
+            ui.interact(at, Id::unique(("launcher-fact", who, i)), Sense::hover()).on_hover_text(value);
         }
     }
 }

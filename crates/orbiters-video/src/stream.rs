@@ -270,12 +270,12 @@ impl Drop for StreamPlayer {
 }
 
 /// Access to the latest frame without keeping the decoder or its audio alive.
-/// The Mac panel worker can read it even when the app window is occluded.
-#[cfg(target_os = "macos")]
+/// The desktop panels' worker can read it even when the app window is occluded.
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone)]
 pub struct FrameSource(Arc<Mailbox>);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 impl FrameSource {
     pub fn latest(&self) -> Option<Arc<StreamFrame>> {
         let frame = self.0.frame.lock().ok()?.clone()?;
@@ -284,7 +284,7 @@ impl FrameSource {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 impl StreamPlayer {
     pub fn frame_source(&self) -> FrameSource {
         FrameSource(self.mailbox.clone())

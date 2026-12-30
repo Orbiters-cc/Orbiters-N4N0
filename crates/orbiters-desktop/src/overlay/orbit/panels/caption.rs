@@ -211,6 +211,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::Music) => (tr("Now playing").into(), tr("What your computer plays, and its volume.").into()),
         Action::Page(Target::Light) => (tr_ctx("lamp", "Light").into(), tr("N4N0 as a light that follows you.").into()),
         Action::Page(Target::States) => (tr("Avatar state").into(), tr("Your avatar's saved states and carried pose.").into()),
+        Action::Page(Target::Tracking) if facts.mac_headset => (tr(crate::vr_space::TITLE).into(), tr("Around the wheel, the Quick Menu, or on your wrist").into()),
         Action::Page(Target::Tracking) => (tr(crate::vr_space::TITLE).into(), tr("Smooth tracking, and moving your space with your hands.").into()),
         Action::Page(Target::WorldFeedback) => (tr("World feedback").into(), tr("Like this world, label it, comment on it.").into()),
         Action::Page(Target::Qr) => (tr("QR code").into(), tr("Open a link shown in the world, through VRChat's camera.").into()),

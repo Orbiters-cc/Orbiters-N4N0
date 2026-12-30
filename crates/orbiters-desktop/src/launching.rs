@@ -73,6 +73,8 @@ pub struct Facts<'a> {
     pub press: Option<(i64, LaunchMode)>,
     /// VRChat shows its own picture where this one is.
     pub shows: bool,
+    /// It lies over the page, which says on its own what is wrong: that is never covered.
+    pub over_page: bool,
     /// Everything is being closed.
     pub quitting: bool,
     pub now: Instant,
@@ -82,7 +84,7 @@ pub struct Facts<'a> {
 impl<'a> Facts<'a> {
     /// As it is now. `shows`: VRChat shows its own picture where this one is.
     pub fn of(snap: &'a crate::state::Snapshot, shows: bool, now: Instant) -> Self {
-        Self { launcher: &snap.launcher, press: last_press(), shows, quitting: snap.quit_all.state.under_way(), now, now_ms: now_ms() }
+        Self { launcher: &snap.launcher, press: last_press(), shows, over_page: false, quitting: snap.quit_all.state.under_way(), now, now_ms: now_ms() }
     }
 }
 
@@ -97,7 +99,7 @@ struct Instead {
 
 impl Instead {
     fn of(l: &LauncherState) -> Self {
-        Self { why: l.notice.clone().filter(|n| matches!(n, Notice::Error(_))), held: l.start_held.clone(), setup: l.engine_setup.is_some() }
+        Self { why: l.notice.clone().filter(|n| matches!(n, Notice::Error(_))), held: l.start_held.clone(), setup: l.engine_setup.is_some() || l.start_trouble.is_some() || l.engine_trouble.is_some() }
     }
 
     /// Whether `self` says something `before` did not.
@@ -220,7 +222,7 @@ impl Show {
         match self.phase {
             Phase::Off => {}
             Phase::Failed { until } => {
-                if now >= until || f.quitting || f.shows || !idle {
+                if now >= until || f.quitting || f.shows || !idle || f.over_page && f.launcher.start_held.is_some() {
                     self.leave(now);
                 }
             }
@@ -237,9 +239,16 @@ impl Show {
         if self.shows_since.is_some_and(|s| now.saturating_duration_since(s) >= STEADY) || f.quitting || age >= HARD || !self.known && (age >= PRESS_WAITS || Instead::of(f.launcher).since(&self.before)) {
             return self.leave(now);
         }
+        // (Easy Anti-Cheat's card stands on the page, with its own buttons: ours does not go over it.)
+        if f.over_page && f.launcher.start_held.is_some() && f.launcher.start_held != self.before.held {
+            return self.leave(now);
+        }
         let failed = f.launcher.last_start.as_ref().filter(|s| self.known && s.at_ms == self.of).and_then(|s| s.failed.clone());
         if let Some(why) = failed {
             return if why.is_empty() { self.leave(now) } else { self.fail(why, now) };
+        }
+        if f.over_page && Instead::of(f.launcher).since(&self.before) {
+            return self.leave(now);
         }
         match f.launcher.game {
             Game::Running(_) => {
@@ -394,18 +403,19 @@ mod tests {
         press: Option<(i64, LaunchMode)>,
         shows: bool,
         quitting: bool,
+        over_page: bool,
         show: Show,
     }
 
     impl World {
         fn new() -> Self {
-            Self { t: Instant::now(), ms: T0, launcher: LauncherState::default(), press: None, shows: false, quitting: false, show: Show::new(LaunchMode::Vr) }
+            Self { t: Instant::now(), ms: T0, launcher: LauncherState::default(), press: None, shows: false, quitting: false, over_page: false, show: Show::new(LaunchMode::Vr) }
         }
 
         fn look(&mut self, after_ms: u64) -> Frame {
             self.t += Duration::from_millis(after_ms);
             self.ms += after_ms as i64;
-            self.show.step(&Facts { launcher: &self.launcher, press: self.press, shows: self.shows, quitting: self.quitting, now: self.t, now_ms: self.ms })
+            self.show.step(&Facts { launcher: &self.launcher, press: self.press, shows: self.shows, over_page: self.over_page, quitting: self.quitting, now: self.t, now_ms: self.ms })
         }
 
         fn asked(&mut self, mode: LaunchMode) {
@@ -569,6 +579,38 @@ mod tests {
         w.look(10);
         w.launcher.notice = Some(Notice::Error("Made-up".into()));
         assert!(!w.look(10).pictures);
+    }
+
+    /// Over the page, an error that comes while VRChat starts, or Easy Anti-Cheat's card, is seen at once: the show goes, and has no card over theirs. In the
+    /// headset, where no page is, the reason is on its card.
+    #[test]
+    fn over_the_page_nothing_that_is_said_there_is_covered() {
+        let held = || Some(StartHeld { why: None, starts_at: None });
+        for (over_page, says) in [(true, None), (false, Some(Says::Failed("Made-up reason".into())))] {
+            let mut w = World::new();
+            w.over_page = over_page;
+            w.asked(LaunchMode::Vr);
+            assert!(w.look(6_000).pictures);
+            w.launcher.start_held = held();
+            w.fails("Made-up reason");
+            let f = w.look(10);
+            assert_eq!((f.pictures, f.says), (false, says));
+        }
+        for late in [false, true] {
+            let mut w = World::new();
+            w.over_page = true;
+            w.asked(LaunchMode::Vr);
+            w.look(100);
+            if late {
+                w.fails("Made-up reason");
+                assert!(w.look(10).says.is_some());
+                w.launcher.start_held = held();
+            } else {
+                w.launcher.notice = Some(Notice::Error("Made-up".into()));
+            }
+            let f = w.look(10);
+            assert!(!f.pictures && f.says.is_none());
+        }
     }
 
     /// Hidden so soon that the service had not said the start: its word of it brings nothing back. A second press while it starts takes nothing from it.

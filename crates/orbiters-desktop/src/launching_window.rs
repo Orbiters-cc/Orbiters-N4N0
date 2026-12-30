@@ -77,8 +77,8 @@ impl LaunchingWindow {
         let now = Instant::now();
         let there = self.vrchat_is_there(snap, now);
         // (The headset has a start in VR as soon as the overlay is in it; it says there what comes of it.)
-        let desktop = self.desktop.step(&Facts::of(snap, there, now));
-        let vr = self.vr.step(&Facts::of(snap, there || snap.steamvr.overlay, now));
+        let desktop = self.desktop.step(&Facts { over_page: true, ..Facts::of(snap, there, now) });
+        let vr = self.vr.step(&Facts { over_page: true, ..Facts::of(snap, there || snap.steamvr.overlay, now) });
         let (frame, in_vr) = if desktop.ground > 0.0 || desktop.says.is_some() { (desktop, false) } else { (vr, true) };
         if !home || frame.ground <= 0.0 && frame.says.is_none() {
             // (Back on Home while it still starts, the pictures come again.)

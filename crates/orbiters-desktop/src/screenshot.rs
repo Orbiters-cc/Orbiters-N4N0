@@ -135,6 +135,7 @@ pub(crate) mod b1260_graph;
 mod b1299_morph;
 mod b1233_rows;
 mod b1234_rows;
+mod b1292_small;
 mod b1219_social_player;
 mod b1220_desktop_polish;
 mod b1222_desktop_ux_trim;
@@ -3694,6 +3695,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1219_tools::append(&mut scenarios);
     // Batch 1219 (social-player): dedicated desktop World view, Social friend list, Home hand-player gating.
     b1219_social_player::append(&mut scenarios);
+    // Batch 1292: under the hand player, where its video is seen.
+    b1292_small::append(&mut scenarios);
     // Batch 1220 (desktop-polish): immediate Update feedback, recording toast + gallery highlight, Home idle Close all, VRChat link UX.
     b1220_desktop_polish::append(&mut scenarios);
     b1222_desktop_ux_trim::append(&mut scenarios);
@@ -3814,6 +3817,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1260: the people of the friends list.
     b1260_people::append(&mut scenarios);
     b1260_avatar::append(&mut scenarios);
+    b1292_small::append_still(&mut scenarios);
     // Batch 1260: an avatar put on with no VRChat sign-in.
     b1260_wear::append(&mut scenarios);
     // Batch 1261: the N4N0 mark's animations.
@@ -4168,6 +4172,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 b1252_home::stage(&ctx, &mut app, sc.name);
             }
             b1260_wear::stage(&ctx, &mut app, sc.name);
+            if sc.name.starts_with("b1292-player") {
+                b1292_small::stage(&ctx, &mut app, sc.name);
+            }
             if sc.name.starts_with("b1219-") {
                 b1219_social_player::stage(&ctx, &mut app, sc.name);
             }
@@ -4193,6 +4200,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
         b1252_home::wait(&ctx, &mut app, sc.name, f);
         b1260_avatar::stage(&ctx, &mut app, sc.name, f);
+        b1292_small::still(&ctx, &mut app, sc.name, f);
         b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);

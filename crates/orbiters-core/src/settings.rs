@@ -401,6 +401,10 @@ pub struct HomeSettings {
     pub different_each_time: bool,
     /// The avatar stands there while VRChat runs too, instead of its picture.
     pub force_show: bool,
+    /// It moves although this asks for less motion.
+    pub moves_anyway: StillBy,
+    /// The line that says it stands still for this was closed.
+    pub still_told: StillBy,
     /// The avatars pinned in Wearing, by VRChat account.
     pub pins: Vec<AccountPins>,
     /// The worlds pinned in Where, in the order pinned: this computer's, whatever account plays (a world is anyone's to go to).
@@ -409,8 +413,20 @@ pub struct HomeSettings {
 
 impl Default for HomeSettings {
     fn default() -> Self {
-        Self { character: true, animation: "headphones-on".into(), different_each_time: false, force_show: false, pins: Vec::new(), worlds: Vec::new() }
+        Self { character: true, animation: "headphones-on".into(), different_each_time: false, force_show: false, moves_anyway: StillBy::default(), still_told: StillBy::default(), pins: Vec::new(), worlds: Vec::new() }
     }
+}
+
+/// What can keep the avatar on Home still.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StillBy {
+    /// The system asks for less motion: Windows' Animation effects are off, a Mac's Reduce motion is on.
+    pub system: bool,
+    /// Reduce motion, among these settings.
+    pub here: bool,
+    /// The computer saves its battery.
+    pub battery: bool,
 }
 
 /// The avatars one VRChat account pinned, in the order pinned.
@@ -1431,6 +1447,9 @@ pub struct N4n0Settings {
     pub player_light_strength: u8,
     /// Match the headset picture to the light around the hand player.
     pub player_adapt_light: bool,
+    /// In VRChat's desktop mode on Windows, lay the video over the avatar's own screen in VRChat's window (batch 1292). No page offers it:
+    /// it stays off until it has been seen in VRChat.
+    pub player_on_desktop: bool,
 }
 
 impl N4n0Settings {
@@ -1613,6 +1632,7 @@ impl Default for N4n0Settings {
             player_room_light: false,
             player_light_strength: 100,
             player_adapt_light: true,
+            player_on_desktop: false,
         }
     }
 }

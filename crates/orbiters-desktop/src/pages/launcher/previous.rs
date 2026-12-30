@@ -572,8 +572,8 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     }
     let layer = LayerId::new(Order::Foreground, Id::unique("where-previous-layer"));
     orbiters_ui::front::layer(&ctx, layer, closing.is_none());
-    orbiters_ui::front::lets_through(&ctx, layer, closing.is_some());
     let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
+    orbiters_ui::front::lets_through(&ctx, layer, closing.is_some());
     let scrim = over.interact(page, Id::unique("where-previous-scrim"), Sense::click());
     let behind = orbiters_ui::glass::page(over.painter(), Id::unique("where-previous-glass"), ctx.content_rect(), theme::black(0.5 * t.clamp(0.0, 1.0)), t);
     let area = Rect::from_min_max(pos2(page.left(), page.top() + cx.top), page.max);

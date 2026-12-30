@@ -128,8 +128,8 @@ fn one(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
 
     // The whole window dims (the sidebar too): one thing at a time.
     orbiters_ui::front::layer(&ctx, layer(), closing.is_none());
-    orbiters_ui::front::lets_through(&ctx, layer(), closing.is_some());
     let mut over = ui.new_child(UiBuilder::new().max_rect(screen).layer_id(layer()));
+    orbiters_ui::front::lets_through(&ctx, layer(), closing.is_some());
     over.set_clip_rect(screen);
     // (On its way back it holds nothing up: what lies under it can be pressed.)
     let scrim = closing.is_none().then(|| over.interact(screen, Id::unique("launcher-profile-scrim"), Sense::click()));

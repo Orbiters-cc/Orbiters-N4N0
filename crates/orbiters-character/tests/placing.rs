@@ -22,7 +22,7 @@ struct Scene {
     ground: Pose,
     lined: bool,
     /// One that lies in the room.
-    lies: Option<Vec3>,
+    lies: Option<(u32, u64, Vec3)>,
     /// How the driver puts the trackers (over where their system has them), and by what that has just changed.
     put: Pose,
     by: Option<Pose>,
@@ -45,9 +45,9 @@ fn scene(worn: &[(Role, Option<Role>)], space: (f32, Vec3)) -> Scene {
 impl Scene {
     fn seen(&mut self) -> Vec<Seen> {
         let mut seen = self.p.seen();
-        if let Some(at) = self.lies {
+        if let Some((id, key, at)) = self.lies {
             let pose = Some(Pose::new(at, Quat::from_rotation_x(0.4)));
-            seen.push(Seen { id: 40, key: 99, what: What::Tracker, system: 2, pose: pose.map(Pose::flipped), said: None });
+            seen.push(Seen { id, key, what: What::Tracker, system: 2, pose: pose.map(Pose::flipped), said: None });
         }
         let back = self.ground.inverse();
         for s in &mut seen {
@@ -278,7 +278,7 @@ fn on_the_body_by_common_sense_within_a_second() {
         let (mut worst, mut later) = (0.0f32, 0.0f32);
         for space in far {
             let mut s = scene(worn, space);
-            s.lies = lies;
+            s.lies = lies.map(|at| (40, 99, at));
             let check = |s: &Scene, worst: &mut f32| {
                 *worst = worst.max(s.away());
                 // And as high above the ground as it is.
@@ -329,4 +329,39 @@ fn it_is_light() {
     let without = run(&mut s, &seen[..3]);
     println!("a frame with three trackers of another system {with:.1} us, with none {without:.1} us");
     assert!(with - without < 400.0, "{with} {without}");
+}
+
+/// Calibrated the day before, and today one of the three trackers is switched on, and lies beside them: it is on nobody, and the leg is their own
+/// (the third start of 2026-12-30: a right foot 82 cm beside its person). Put on, it is their foot again.
+#[test]
+fn one_tracker_of_yesterday_that_lies_there_is_no_foot() {
+    let mut s = scene(&STALE, (0.0, Vec3::ZERO));
+    s.lined = true;
+    s.stand(1.0);
+    s.calibrate();
+    let kept: Vec<Kept> = s.w.kept().into_iter().collect();
+    assert_eq!(kept.len(), 1);
+    for lined in [true, false] {
+        for lies in [Vec3::new(0.82, 0.05, 0.1), Vec3::new(0.5, 0.74, 0.6)] {
+            let mut s = scene(&STALE, (0.0, Vec3::ZERO));
+            let (foot, key) = (s.p.worn.pop().unwrap(), 0x5e41 + 12);
+            s.p.worn.clear();
+            (s.lined, s.lies) = (lined, Some((12, key, lies)));
+            s.w.recall(kept.clone());
+            for _ in 0..(6.0 / DT) as usize {
+                let f = s.stands();
+                s.step(&f);
+                assert!(s.feet_off() < 0.10, "lined up {lined}, at {lies}: {}", s.feet_off());
+            }
+            let c = s.w.calibration();
+            assert_eq!(c.trackers[0].role, None, "{:?}", c.trackers[0]);
+            if lined {
+                s.lies = None;
+                s.p.worn.push(foot);
+                s.stand(1.5);
+                assert_eq!(s.roles(), [Some(Role::FootR)]);
+                assert!(s.feet_off() < 0.05, "put on: {}", s.feet_off());
+            }
+        }
+    }
 }

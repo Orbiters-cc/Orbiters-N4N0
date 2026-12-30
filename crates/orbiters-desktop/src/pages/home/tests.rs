@@ -2971,7 +2971,7 @@ fn in_steamvr_s_menus_home_plays_in_vr_alone() {
     let mut h = where_signed_in(Vec::new());
     let at = |h: &Harness, name: &str| orbiters_ui::widgets::control(&h.ctx, name).map(|(r, _)| r);
     let (vr, desk) = (at(&h, "Play in VR").expect("in VR"), at(&h, "Play in Desktop").expect("on the desktop"));
-    crate::pages::on_dashboard(|| h.settle());
+    crate::pages::on_dashboard(false, || h.settle());
     assert_eq!(at(&h, "Play in Desktop"), None);
     assert!((at(&h, "Play in VR").expect("in VR").width() - vr.union(desk).width()).abs() < 1.0, "across both places");
     assert!(!h.texts().contains("Keyboard and mouse, no headset"));

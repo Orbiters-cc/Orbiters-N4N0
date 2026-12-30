@@ -185,6 +185,20 @@ pub fn ahead(luid: Option<u64>) {
     }
 }
 
+/// It goes, and what it draws by: another game has the headset, or nobody is to wear an avatar there any more. On a thread of its own, as that waits
+/// inside the driver; the next avatar has it made anew.
+pub fn let_go() {
+    let mut state = CARD.locked();
+    if let State::There(card) = &*state {
+        let card = card.clone();
+        *state = State::None;
+        drop(state);
+        log_info!("worn avatar: the card's device is let go of"); // i18n: not shown (the log)
+        // (Without a thread it goes here.)
+        let _ = std::thread::Builder::new().name("worn-card-goes".into()).spawn(move || drop(card));
+    }
+}
+
 /// It, if it is there already.
 pub fn there() -> Option<Arc<Card>> {
     match &*CARD.locked() {
@@ -231,6 +245,24 @@ mod tests {
         let next = of(Some(first.luid)).unwrap();
         assert!(!Arc::ptr_eq(&first, &next) && !next.lost());
         assert!(Arc::ptr_eq(&next, &of(None).unwrap()));
+    }
+
+    /// Another game has the headset: nothing of it stays, and it is there again for whoever asks.
+    #[test]
+    fn it_is_let_go_of_and_made_anew() {
+        let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let Ok(first) = of(None) else { return };
+        let gone = Arc::downgrade(&first);
+        drop(first);
+        let_go();
+        assert!(there().is_none());
+        let_go();
+        let since = Instant::now();
+        while gone.upgrade().is_some() && since.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone.upgrade().is_none());
+        assert!(!of(None).unwrap().lost());
     }
 
     /// The thread that makes the device goes on compiling: it may not stay in front of the one that draws. Nor after a failure.

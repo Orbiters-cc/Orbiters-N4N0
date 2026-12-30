@@ -133,8 +133,10 @@ pub struct Settings {
     pub close_minimized_window: bool,
     /// Show Orbiters in SteamVR's dashboard while SteamVR runs.
     pub steamvr_overlay: bool,
-    /// The avatar selected is worn in SteamVR until VRChat has the person in an instance (batch 1264). Off unless turned on.
+    /// The avatar selected is worn in SteamVR until VRChat has the person in an instance (batch 1264). On unless turned off (batch 1311).
     pub avatar_in_vr: bool,
+    /// What that is by default where these settings were saved: a file without it is from when it was off for everybody ([`earlier_avatar_in_vr`]).
+    pub avatar_in_vr_default: bool,
     /// Its mouth follows the microphone, and its face what a headset sees of the person's (batch 1291). On, for whoever wears it.
     pub avatar_in_vr_speaks: bool,
     pub avatar_in_vr_face: bool,
@@ -1887,7 +1889,8 @@ impl Default for Settings {
             calibration_check: false,
             calibration_check_last: None,
             splat_timings: false,
-            avatar_in_vr: false,
+            avatar_in_vr: true,
+            avatar_in_vr_default: true,
             avatar_in_vr_speaks: true,
             avatar_in_vr_face: true,
             new_year: Default::default(),
@@ -1933,6 +1936,10 @@ impl Settings {
         }
         settings.devices.sync &= !off;
         settings.microphone_told_beside(path);
+        if migrated && !chose_avatar_in_vr(&text) && wore_it(path) {
+            // They had it on, wore it, and turned it off: it stays off.
+            settings.avatar_in_vr = false;
+        }
         known_until_unreadable(path, &settings);
         if !dropped.is_empty() {
             let aside = crate::keep_aside(path);
@@ -1978,6 +1985,9 @@ impl Settings {
         }
         if dropped.iter().any(|d| d == "devices" || d == "devices.automatic_sync" || d == "(not JSON)") {
             settings.devices.sync = false;
+        }
+        if dropped.iter().any(|d| d == "avatar_in_vr") {
+            settings.avatar_in_vr = false;
         }
         if dropped.iter().any(|d| d == "video" || d == "video.microphone" || d == "(not JSON)") {
             settings.video.microphone = false;
@@ -2064,6 +2074,7 @@ impl Settings {
         s.diagnostics.enabled = false;
         s.devices.sync = false;
         s.video.microphone = false;
+        s.avatar_in_vr = false;
         s
     }
 
@@ -2232,7 +2243,32 @@ fn migrate_fields(value: &mut serde_json::Value) -> bool {
     let grab = fields.get_mut("orbit").is_some_and(earlier_grab_reposition);
     let look = fields.get_mut("appearance").is_some_and(earlier_appearance);
     let mic = fields.get_mut("video").is_some_and(earlier_microphone);
-    moved || rendered || held || grab || look || mic
+    let avatar = earlier_avatar_in_vr(fields);
+    moved || rendered || held || grab || look || mic || avatar
+}
+
+/// The avatar in SteamVR saved while it was off by default (before batch 1311, no `avatar_in_vr_default`): today's default, on, once. Every file
+/// said off, chosen or not; who had turned it on and off again is told by what wearing it left ([`wore_it`]). From then on an off is a choice.
+fn earlier_avatar_in_vr(fields: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    if fields.contains_key("avatar_in_vr_default") {
+        return false;
+    }
+    fields.insert("avatar_in_vr".into(), true.into());
+    fields.insert("avatar_in_vr_default".into(), true.into());
+    true
+}
+
+/// Whether the settings in `text` say of themselves what is wanted of the avatar in SteamVR: it is on, or they are from after it was made on for everybody.
+fn chose_avatar_in_vr(text: &str) -> bool {
+    let saved: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    saved.get("avatar_in_vr_default").is_some() || saved.get("avatar_in_vr") == Some(&true.into())
+}
+
+/// The avatar was worn in SteamVR here before: its trackers' calibrations, kept beside the settings of whoever wore it, or the headset's graphics card, noted
+/// at every start of SteamVR's with it on.
+fn wore_it(settings: &Path) -> bool {
+    let card = || settings == crate::paths::settings_file() && crate::paths::cache_dir().join("headset-card").exists();
+    settings.with_file_name("vr-calibrations.json").exists() || card()
 }
 
 /// Beside the settings: the person was told of their videos' microphone, and has it `on` or `off`.
@@ -2337,6 +2373,8 @@ const MIGRATED: &[&str] = &[
     "appearance.font",
     "appearance.background",
     "appearance.background_colors",
+    // Batch 1311: the avatar in SteamVR is on for everybody who never chose.
+    "avatar_in_vr",
 ];
 
 #[cfg(test)]
@@ -2532,6 +2570,32 @@ mod tests {
         let today = serde_json::to_value(OrbitSettings::default()).unwrap();
         let (changed, orbit) = migrated(today);
         assert!(!changed && orbit == OrbitSettings::default());
+    }
+
+    #[test]
+    fn the_avatar_in_steamvr_is_on_for_everyone_who_never_turned_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let read = |saved: &str| {
+            crate::write_atomic(&file, saved.as_bytes()).unwrap();
+            Settings::load_from(&file)
+        };
+        assert!(Settings::default().avatar_in_vr);
+        // A file from before says off, whether anybody touched it or not.
+        let first = read(r#"{ "avatar_in_vr": false }"#);
+        assert!(first.avatar_in_vr && first.avatar_in_vr_default);
+        assert!(Settings::load_from(&file).avatar_in_vr, "and it was written so");
+        assert!(read("{}").avatar_in_vr);
+        // Turned off from now on: it stays off.
+        let mut off = Settings::load_from(&file);
+        off.avatar_in_vr = false;
+        off.save_to(&file).unwrap();
+        assert!(!Settings::load_from(&file).avatar_in_vr);
+        // Worn once, and off in a file from before: they turned it off themselves. On, it stays on.
+        crate::write_atomic(&dir.path().join("vr-calibrations.json"), b"[]").unwrap();
+        assert!(!read(r#"{ "avatar_in_vr": false }"#).avatar_in_vr);
+        assert!(!Settings::load_from(&file).avatar_in_vr, "for good");
+        assert!(read(r#"{ "avatar_in_vr": true }"#).avatar_in_vr);
     }
 
     #[test]

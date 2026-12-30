@@ -1269,6 +1269,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("vr.walk-driver", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("vr.avatar-speaks", vec![("avatar on", |h| h.snap.settings.avatar_in_vr = true, None), ("avatar off", |h| h.snap.settings.avatar_in_vr = false, Some("Shown when Your avatar in SteamVR is on"))]),
         ("vr.avatar-face", vec![("avatar on", |h| h.snap.settings.avatar_in_vr = true, None), ("avatar off", |h| h.snap.settings.avatar_in_vr = false, Some("Shown when Your avatar in SteamVR is on"))]),
+        ("privacy.steamvr-microphone", vec![("avatar on", |h| h.snap.settings.avatar_in_vr = true, None), ("avatar off", |h| h.snap.settings.avatar_in_vr = false, Some("Shown when Your avatar in SteamVR is on"))]),
         ("capture.voice-mic", vec![("voice on", |h| h.snap.settings.performance.record_mic = true, None), ("voice off", |h| h.snap.settings.performance.record_mic = false, Some("Shown when Your voice is on"))]),
         ("vrchat.priority", vec![("options on", |h| h.snap.settings.launch.performance = true, None), ("options off", |h| h.snap.settings.launch.performance = false, Some("Shown when Performance launch options is on"))]),
         ("vrchat.main-thread", vec![("options on", |h| h.snap.settings.launch.performance = true, None), ("options off", |h| h.snap.settings.launch.performance = false, Some("Shown when Performance launch options is on"))]),

@@ -10,7 +10,7 @@ use orbiters_openvr as vr;
 use std::time::{Duration, Instant};
 
 /// The program that has the scene is looked at this often.
-const LOOKS_EVERY: Duration = Duration::from_millis(500);
+const LOOKS_EVERY: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Place {

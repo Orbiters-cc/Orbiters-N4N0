@@ -1814,6 +1814,12 @@ fn privacy_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
             );
             widgets::separator(ui);
         }
+        if orbiters_core::here::HERE.steam_vr && draft.avatar_in_vr {
+            widgets::field(ui, tr(registry::MICROPHONE), Some(tr(registry::MICROPHONE_ABOUT)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "avatar-in-vr-microphone", &mut draft.avatar_in_vr_speaks);
+            });
+            widgets::separator(ui);
+        }
         widgets::field(
             ui,
             tr("Beta usage statistics"),

@@ -686,6 +686,8 @@ impl Panels {
                 panels::SpacePick::Drag(on) => serde_json::json!({ "vr_space": { "drag": on } }),
                 panels::SpacePick::Walk(on) => serde_json::json!({ "vr_space": { "walk": on } }),
                 panels::SpacePick::Launching(on) => serde_json::json!({ "vr_space": { "launching": on } }),
+                panels::SpacePick::Avatar(on) => serde_json::json!({ "avatar_in_vr": on }),
+                panels::SpacePick::AvatarSpeaks(on) => serde_json::json!({ "avatar_in_vr_speaks": on }),
                 panels::SpacePick::Show(place, on) => place.patch(&snap.settings, on),
                 panels::SpacePick::WheelHand(hand, on) => snap.settings.orbit.wheel_hand_patch(hand, on),
                 panels::SpacePick::Wrist(hand) => {

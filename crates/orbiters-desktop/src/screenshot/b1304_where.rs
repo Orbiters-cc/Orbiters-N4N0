@@ -44,6 +44,14 @@ pub(super) fn sheets(out: &Path) -> anyhow::Result<()> {
         for n in 0..8u8 {
             let mut settings = Settings::default();
             with(&mut settings, [n & 1 != 0, n & 2 != 0, n & 4 != 0]);
+            if n == 7 {
+                // Batch 1311: the avatar in SteamVR and the launch screen, on, and the avatar off.
+                for (name, avatar) in [("on", true), ("off", false)] {
+                    let mut facts = page(SpacePage::Avatar, Calibration::Ready, &settings);
+                    facts.space.avatar = [avatar, true];
+                    orbit::qm_scene(&format!("b1311-avatar-{name}-{tag}"), out, hd, &facts, None, Some(Sheet::Tracking))?;
+                }
+            }
             orbit::qm_scene(&format!("b1304-where-{n}-{tag}"), out, hd, &page(SpacePage::Shows, Calibration::Ready, &settings), None, Some(Sheet::Tracking))?;
         }
         for (name, calibration) in [("ready", Calibration::Ready), ("absent", Calibration::Absent)] {

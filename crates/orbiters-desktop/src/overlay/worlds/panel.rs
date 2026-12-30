@@ -797,17 +797,19 @@ fn over_the_controls(rect: Rect) -> Rect {
 
 /// How sharp: a segment each, as wide as its words ask, and the one size all three are written in.
 fn sharp_choices() -> ([(Quality, Rect); 3], f32) {
-    // Beside a segment's words: its gap to the others and the round of its ends.
-    const ROUND: f32 = 24.0;
+    // Beside a segment's words: its gap to the others and the round of its ends. Long words have a little of it before they are written smaller.
+    const ROUND: std::ops::RangeInclusive<f32> = 21.0..=24.0;
     let all = [Quality::Performance, Quality::Balanced, Quality::High];
     let words = all.map(|q| orbit_panels::measure(q.shown_label(), &orbit_look::font(SEGMENT_TEXT, weight::MEDIUM)));
-    let (sum, room) = (words.iter().sum::<f32>().max(1.0), VR_SHARP.width() - 3.0 * ROUND);
+    let sum = words.iter().sum::<f32>().max(1.0);
+    let round = ((VR_SHARP.width() - sum) / 3.0).clamp(*ROUND.start(), *ROUND.end());
+    let room = VR_SHARP.width() - 3.0 * round;
     let less = (room / sum).min(1.0);
     let spare = (room - sum * less) / 3.0;
     let mut x = VR_SHARP.min.x;
     let mut at = 0;
     let rects = all.map(|q| {
-        let wide = words[at] * less + ROUND + spare;
+        let wide = words[at] * less + round + spare;
         let rect = Rect::from_min_size(pos2(x, VR_SHARP.min.y), vec2(wide, VR_SHARP.height()));
         (at, x) = (at + 1, x + wide);
         (q, rect)
@@ -5018,19 +5020,31 @@ mod tests {
         }
     }
 
-    /// The three are written in one size, large enough for a headset, with no words cut in any language.
+    /// The three are written in one size, large enough for a headset, with no words cut: in any language, and in any font the app brings (its own
+    /// look's is not the system's).
     #[test]
     fn how_sharp_is_written_in_one_size_in_every_language() {
-        for language in orbiters_i18n::Language::ALL {
-            orbiters_i18n::in_language(language, || {
-                let (choices, size) = sharp_choices();
-                assert!(size >= 13.0, "{language:?}: {size}");
-                for (q, rect) in choices {
-                    let words = orbit_panels::measure(q.shown_label(), &orbit_look::font(size, weight::MEDIUM));
-                    assert!(words <= rect.width() - 20.0 && VR_SHARP.expand(0.1).contains_rect(rect), "{language:?}: {} in {rect:?}", q.shown_label());
-                }
-            });
+        use orbiters_ui::faces;
+        let mut wrong = Vec::new();
+        for face in std::iter::once("").chain(faces::BUNDLED.iter().map(|b| b.id)) {
+            for language in orbiters_i18n::Language::ALL {
+                faces::in_face(face, || {
+                    orbiters_i18n::in_language(language, || {
+                        let (choices, size) = sharp_choices();
+                        if size < 13.0 {
+                            wrong.push(format!("{face} {language:?}: {size}"));
+                        }
+                        for (q, rect) in choices {
+                            let words = orbit_panels::measure(q.shown_label(), &orbit_look::font(size, weight::MEDIUM));
+                            if words > rect.width() - 20.0 || !VR_SHARP.expand(0.1).contains_rect(rect) {
+                                wrong.push(format!("{face} {language:?}: {} is {words} in {rect:?}", q.shown_label()));
+                            }
+                        }
+                    })
+                });
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

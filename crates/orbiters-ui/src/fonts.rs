@@ -137,7 +137,7 @@ const FACE_MARK: &str = "orbiters-fonts-face-mark";
 pub fn follow_face(ctx: &egui::Context) {
     // The names are compared only once the font may have changed.
     let mark = crate::faces::mark();
-    if ctx.data(|d| d.get_temp::<u32>(egui::Id::unique(FACE_MARK))) == Some(mark) {
+    if ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(FACE_MARK))) == Some(mark) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACE_MARK), mark));

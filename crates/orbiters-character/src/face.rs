@@ -124,6 +124,11 @@ impl Faces {
         Self { shapes, lids: c.eyelids, told }
     }
 
+    /// Which shape shows which part of a face, and how far, for a look at it.
+    pub fn picks(&self) -> impl Iterator<Item = (String, ShapeAt, f32)> + '_ {
+        self.shapes.iter().map(|(f, s, k)| (format!("{f:?}"), *s, *k))
+    }
+
     /// Without what only a person's own face moves: nobody tells the avatar on Home one, and every shape kept takes memory.
     pub fn by_itself(mut self) -> Self {
         self.told.clear();

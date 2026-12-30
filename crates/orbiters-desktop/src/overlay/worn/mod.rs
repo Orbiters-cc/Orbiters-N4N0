@@ -258,15 +258,21 @@ impl WornHost {
             return;
         }
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
-        cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
+        // (Where the hands are a frame from now: what is made of it is seen no sooner.)
+        let ahead = cx.hz.filter(|hz| *hz > 1.0).map_or(0.0, f32::recip);
+        cx.steamvr.predicted_poses(vr::Universe::Standing, ahead, &mut poses);
         let at = |d: u32| poses[d as usize].pose_is_valid.then_some(poses[d as usize].device_to_absolute);
         let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|r| cx.steamvr.controller_index(r));
-        let (tips, triggers, grabs) = (cx.actions.lasers(cx.steamvr, 0.0), cx.actions.triggers(), cx.actions.grabs(cx.steamvr));
+        let (tips, triggers, grabs) = (cx.actions.lasers(cx.steamvr, ahead), cx.actions.triggers(), cx.actions.grabs(cx.steamvr));
         let hands = std::array::from_fn(|h| devices[h].and_then(at).map(|grip| HandIn { grip, tip: tips[h].unwrap_or(grip), trigger: triggers[h], grab: grabs[h] }));
         let sticks = if grabs.contains(&true) || triggers.contains(&true) { cx.actions.sticks(cx.steamvr) } else { None };
         let sticks = sticks.map_or([[0.0; 2]; 2], |p| std::array::from_fn(|h| [p.sticks[h].x, p.sticks[h].y]));
         let calibrates = self.calibration().known == orbiters_character::wear::Known::Calibrating;
-        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates };
+        #[cfg(windows)]
+        let carried = self.drawn.as_ref().is_some_and(|d| d.carries_mirror());
+        #[cfg(not(windows))]
+        let carried = false;
+        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates, carried };
         self.glass.update(overlay, presenter, at(0), hands, devices, sticks, may, dt);
     }
 
@@ -398,7 +404,7 @@ impl WornHost {
             if let Some(hands) = hands {
                 a.hands = hands;
             }
-            (a.shows, a.mirror) = (say == Say::Shows, self.glass.at());
+            (a.shows, a.mirror, a.hung) = (say == Say::Shows, self.glass.at(), self.glass.hung());
         });
     }
 

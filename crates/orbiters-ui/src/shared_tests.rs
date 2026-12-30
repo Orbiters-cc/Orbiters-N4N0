@@ -183,6 +183,26 @@ fn every_part_is_drawn_once_from_the_frame_before_to_the_frame_after() {
     assert!((one(&closing[closing.len() - 2]).0 .0 - face.0).length() < 0.25);
 }
 
+/// The window draws its parts where it is at the moment; they are seen where the way has brought them, on one line from the row to their place.
+#[test]
+fn every_part_is_where_the_way_has_brought_it() {
+    let mut page = Page::new();
+    let (face, name) = one(&page.frame());
+    page.open = Some(true);
+    let opening = page.run();
+    let (rest, words) = one(&page.frame());
+    page.open = Some(false);
+    let closing = page.run();
+    for s in opening.iter().chain(&closing) {
+        let (f, n) = one(s);
+        let at = face.0.lerp(rest.0, s.t);
+        assert!((f.0 - at).length() < 0.5 && (f.1 - lerp(face.1, rest.1, s.t)).abs() < 0.5, "{}: {f:?}, not {at:?}", s.t);
+        // (Words by their left end; what they are high is their letters'.)
+        let (left, line) = (lerp(name.0.left(), words.0.left(), s.t), lerp(name.0.center().y, words.0.center().y, s.t));
+        assert!((n.0.left() - left).abs() < 3.0 && (n.0.center().y - line).abs() < 3.0, "{}: {:?}, not {left} {line}", s.t, n.0);
+    }
+}
+
 #[test]
 fn it_goes_past_its_place_once_by_a_few_points_both_ways() {
     for step in [1.0 / 30.0, 1.0 / 60.0, 1.0 / 144.0] {

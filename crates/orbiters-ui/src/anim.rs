@@ -17,7 +17,7 @@ pub struct Spring {
 impl Spring {
     /// Where something `off` its goal with speed `v` is `dt` seconds later, and its speed: the spring's own motion, so it goes the same way
     /// at every picture rate. (Stepped at up to 240 a second it bounced by a different amount at 60, 72 and 144 Hz.)
-    fn after(&self, off: f32, v: f32, dt: f32) -> (f32, f32) {
+    pub fn after(&self, off: f32, v: f32, dt: f32) -> (f32, f32) {
         let omega = (self.stiffness / self.mass).sqrt();
         let zeta = self.damping / (2.0 * (self.stiffness * self.mass).sqrt());
         let still = (-zeta * omega * dt).exp();

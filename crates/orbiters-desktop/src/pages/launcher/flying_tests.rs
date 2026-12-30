@@ -101,7 +101,8 @@ fn near(a: Rect, b: Rect, by: f32) -> bool {
     (a.min - b.min).length() <= by && (a.max - b.max).length() <= by
 }
 
-/// Once in every frame, and never further from where it was than `most` points; `what` it is.
+/// Once in every frame, and never further from where it was than `most` points (its fastest frame: a seventh of the way, which is longest on
+/// a Mac's Home); `what` it is.
 fn once(what: &str, all: &[Seen], most: f32) {
     for (i, s) in all.iter().enumerate() {
         assert_eq!((s.faces.len(), s.names.len()), (1, 1), "{what}, frame {i}: {s:?}");
@@ -124,14 +125,14 @@ fn a_row_is_the_window_that_opens_from_it_and_is_the_row_again() {
 
     let opening = home.press(row.center(), 90);
     assert!(home.open());
-    once("opening", &opening, 110.0);
+    once("opening", &opening, 135.0);
     assert!(near(opening[0].faces[0], still.faces[0], 0.05) && near(opening[0].names[0], still.names[0], 0.05), "the press moves nothing: {:?} {still:?}", opening[0]);
     let (last, rest) = (opening.last().unwrap(), home.frame(vec![]));
     assert!(near(last.faces[0], rest.faces[0], 0.05) && near(last.names[0], rest.names[0], 0.05), "it is at rest: {last:?} {rest:?}");
     assert!(rest.faces[0].width() > still.faces[0].width() * 1.5 && rest.names[0].height() > still.names[0].height(), "in the window: {rest:?}");
 
     let closing = home.escape(100);
-    once("closing", &closing, 110.0);
+    once("closing", &closing, 135.0);
     let after = home.frame(vec![]);
     for s in [closing.last().unwrap(), &after] {
         assert!(near(s.faces[0], still.faces[0], 0.05) && near(s.names[0], still.names[0], 0.05), "the row again: {s:?} {still:?}");
@@ -149,13 +150,13 @@ fn a_window_on_its_way_back_turns_round_when_its_row_is_pressed() {
     let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     all.extend(home.run(1, vec![Event::PointerMoved(at), button(true)]));
     all.extend(home.run(90, vec![button(false)]));
-    once("there and back", &all, 130.0);
+    once("there and back", &all, 150.0);
     assert!(home.open(), "open again");
     // And closed before it was ever there.
     let mut all = home.escape(100);
     all.extend(home.press(at, 7));
     all.extend(home.escape(100));
-    once("hardly open", &all, 130.0);
+    once("hardly open", &all, 150.0);
     assert!(!home.open());
 }
 

@@ -9,6 +9,7 @@ use super::on_card::{Arrival, Marks};
 use super::on_time::OnTime;
 use super::seen::{self, Device};
 use super::since;
+use super::surround::{self, Surround};
 use super::timing::{Of, Timing};
 use crate::overlay::space_lines::{LinedUp, Put};
 use super::view::{self, Eye, Pane, Thrift, Took, Usual};
@@ -21,7 +22,7 @@ use crate::overlay::worlds::interop::{Face, OverlaySide, RenderSide};
 use crate::overlay::worlds::pacing::prediction;
 use eframe::wgpu;
 use orbiters_character::glam::{Vec2, Vec3};
-use orbiters_character::light::Light;
+use orbiters_character::light::{Around, Light};
 use orbiters_character::stage::worn::{Look, Stance};
 use orbiters_character::wear::{Calibration, HandInput, How, Input, Kept, Known, LinedBy, Point, Pose, Seen};
 use orbiters_core::app_log::{fault, fault_of};
@@ -50,6 +51,11 @@ const KEPT_EVERY: Duration = Duration::from_secs(10);
 /// What is told of a second tracking system changes in the log no more often than this.
 const LINED_EVERY: Duration = Duration::from_secs(10);
 const KEPT_OFF: f32 = 0.005;
+/// The light on it goes to another side once whoever looks at it, by their mirror or by themselves, is so far from where they were, degrees; and how
+/// fast it goes, for what `Light::follow` does.
+const GLASS_SIDE: f32 = 25.0;
+const OWN_SIDE: f32 = 100.0;
+const LIGHT_GOES: f32 = 0.4;
 /// Pictures change their size by this many pixels.
 const STEP: u32 = 64;
 /// Where the sheet stands that the body's picture is on, before the eyes: about where the hands and the chest are, so that they are the least off
@@ -156,6 +162,8 @@ pub struct Start {
     pub lined: LinedUp,
     /// SteamVR's keys for its overlays begin with this.
     pub key: String,
+    /// What the headset shows, for the light of what is round the person.
+    pub sight: Option<surround::Sight>,
 }
 
 pub struct Drawn {
@@ -599,10 +607,11 @@ impl Cost {
 }
 
 fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
-    let Start { overlays, poses, luid, avatar: _, wardrobe, how, recall, face, lined, key } = s;
+    let Start { overlays, poses, luid, avatar: _, wardrobe, how, recall, face, lined, key, sight } = s;
     let s = Link { overlays, poses, lined };
     let Some(mut it) = Running::new(&s, luid, &wardrobe, how, face, &key, shared)? else { return Ok(()) };
     it.dress.wearer.recall(recall);
+    it.surround = sight.and_then(|f| Surround::start(f).ok());
     let ended = it.go(&s, &wardrobe, shared);
     if let Some(took) = it.took.take() {
         took.log(false);
@@ -737,7 +746,12 @@ struct Running {
     guessed: Box<seen::Guessed>,
     seen: Vec<Seen>,
     palettes: [Vec<orbiters_character::glam::Mat4>; 2],
+    /// The light on it, what that goes to, from which side they are looked at (degrees), and what is known of the room.
     light: Light,
+    lit: Light,
+    from: Option<f32>,
+    around: Around,
+    surround: Option<Surround>,
     cost: Cost,
 }
 
@@ -897,6 +911,10 @@ impl Running {
             seen: vec![],
             palettes: Default::default(),
             light: Light::default(),
+            lit: Light::default(),
+            from: None,
+            around: Around::default(),
+            surround: None,
             cost: Cost::default(),
         }))
     }
@@ -914,8 +932,37 @@ impl Running {
         log_info!("worn avatar: another one is worn {ms} ms after it was asked for, {here} of them here", ms = since.map_or(0, |s| s.elapsed().as_millis()), here = began.elapsed().as_millis()); // i18n: not shown (the log)
     }
 
+    /// The light of what is round the person, as their headset shows it; from beside their mirror while that is there, else from beside themselves.
+    fn lights(&mut self, s: &Link, head: Pose, eyes: [(Pose, [f32; 4]); 2], now: Instant, dt: f32) {
+        let yaw = |v: Vec3| v.x.atan2(v.z).to_degrees();
+        let ahead = head.turn * Vec3::Z;
+        let glass = self.glass.filter(|_| self.glass_alpha > 0.0);
+        let (side, most) = glass.map_or((yaw(ahead), OWN_SIDE), |(at, _)| (yaw(at.at - head.at), GLASS_SIDE));
+        // (It is no lamp on their head: they turn a good deal before it goes along.)
+        let turned = self.from.is_none_or(|f| ((side - f + 180.0).rem_euclid(360.0) - 180.0).abs() > most);
+        let first = self.from.is_none();
+        let seen = self.surround.as_ref().and_then(Surround::seen);
+        if turned {
+            self.from = Some(side);
+        }
+        if turned || seen.is_some() {
+            self.around.look(seen.into_iter().flatten());
+            self.lit = self.around.light(self.from.unwrap_or(side));
+        }
+        if first {
+            self.light = self.lit;
+        }
+        self.light.follow(self.lit.nearest(&self.light), dt * LIGHT_GOES);
+        if self.alpha >= 1.0 && self.surround.as_ref().is_some_and(|r| r.due(self.around.unknown(ahead), now)) && s.overlays.with(|o| o.is_dashboard_visible()) == Some(false) {
+            let [body, _] = body_looks(head, eyes);
+            let look = surround::Look { eye: eyes[0].0, sides: eyes[0].1, body: self.dress.worn.seen(&body).map(|b| (head.turn, b)), glass };
+            self.surround.as_mut().unwrap().look(look, now);
+        }
+    }
+
     /// Its overlays are SteamVR's no more. Answers the avatar.
     fn end(mut self, s: &Link) -> Dress {
+        self.surround = None;
         let _ = s.overlays.with(|o| {
             for b in &self.boards {
                 b.destroy(o);
@@ -1197,6 +1244,7 @@ impl Running {
             }
             return self.go_with(s, head.flipped().at, self.stood);
         }
+        self.lights(s, head.flipped(), eyes, began, dt);
         let skel = self.dress.wearer.skeleton();
         let unit = self.dress.rig.unit * skel.world[self.dress.rig.hips].x_axis.length() / self.dress.rest.max(1e-6);
         let mut enc = self.card.device.create_command_encoder(&Default::default());
@@ -1890,7 +1938,7 @@ mod tests {
             }
         };
         all.want(&["first"], &mut load);
-        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, avatar: "first".into(), wardrobe: all.clone(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.six".into() });
+        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, avatar: "first".into(), wardrobe: all.clone(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.six".into(), sight: None });
         let (devices, headset) = (seen::devices(&client), headset(&client));
         d.ask(|a| (a.devices, a.headset, a.shows, a.mirror) = (devices, Some(headset), true, glass()));
         let wait = |what: &str, is: &dyn Fn() -> bool| {
@@ -1945,7 +1993,7 @@ mod tests {
         let client = vr::Client::connect_stand_in().unwrap();
         stand(65.0);
         let all = wardrobe("made up", made_up());
-        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, avatar: "made up".into(), wardrobe: all.clone(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.two".into() });
+        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, avatar: "made up".into(), wardrobe: all.clone(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.two".into(), sight: None });
         let (devices, headset) = (seen::devices(&client), headset(&client));
         d.ask(|a| (a.devices, a.headset, a.shows) = (devices, Some(headset), true));
         let wait = |what: &str, is: &dyn Fn() -> bool| {

@@ -2,6 +2,7 @@
 //! stands in the window's own picture.
 use crate::linear;
 use glam::{Vec2, Vec3};
+use std::f32::consts::PI;
 
 linear! {
     /// Linear colors. From everywhere (`above`, `around`, `below`): 1 shows a surface's own color as it is. From a direction
@@ -20,6 +21,8 @@ linear! {
         /// How dark its shadow on the ground is, and where its feet touch it.
         pub shadow: f32,
         pub contact: f32,
+        /// How much what a toon shader draws evenly darkens away from the key: 0 for not at all.
+        pub depth: f32,
         /// The page behind the character's place: top left, top right, bottom left, bottom right in the picture.
         pub behind: [Vec3; 4],
     }
@@ -39,6 +42,7 @@ impl Default for Light {
             rim_r: Vec3::new(0.62, 1.0, 0.82) * 1.8,
             shadow: 0.8,
             contact: 0.9,
+            depth: 0.0,
             behind: [Vec3::splat(0.012); 4],
         }
     }
@@ -49,6 +53,118 @@ impl Light {
     pub fn follow(&mut self, to: Light, dt: f32) {
         let k = 1.0 - (-dt.max(0.0) * 3.5).exp();
         *self = std::mem::take(self).mix(to, k);
+    }
+
+    /// The same light, its key's side told so that who goes there from `from` goes the short way round.
+    pub fn nearest(mut self, from: &Light) -> Light {
+        self.key_yaw += 360.0 * ((from.key_yaw - self.key_yaw) / 360.0).round();
+        self
+    }
+}
+
+const SIDES: usize = 12;
+/// The middles of what is told apart up and down, degrees.
+const HEIGHTS: [f32; 3] = [-42.0, 0.0, 42.0];
+/// Fewer pixels of a direction than these say nothing of it.
+const ENOUGH: f32 = 12.0;
+/// The key stands so far beside whoever looks at them, and never farther.
+const BESIDE: f32 = 38.0;
+const FARTHEST: f32 = 75.0;
+
+/// What is round somebody, wherever they are: its colours by where in the room they lie, as they were seen look by look.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Around {
+    seen: [[Option<Vec3>; SIDES]; HEIGHTS.len()],
+}
+
+fn side_of(way: Vec3) -> usize {
+    let turn = way.x.atan2(way.z) / (2.0 * PI);
+    ((turn.rem_euclid(1.0) * SIDES as f32).round() as usize) % SIDES
+}
+fn toward(yaw: f32, pitch: f32) -> Vec3 {
+    let ((s, c), (up, flat)) = (yaw.to_radians().sin_cos(), pitch.to_radians().sin_cos());
+    Vec3::new(s * flat, up, c * flat)
+}
+
+impl Around {
+    /// One more look: which way each pixel lies in the room, and its color as the screen has it. What was seen there before counts still.
+    pub fn look(&mut self, pixels: impl IntoIterator<Item = (Vec3, [u8; 3])>) {
+        let mut now = [[(Vec3::ZERO, 0.0f32); SIDES]; HEIGHTS.len()];
+        for (way, c) in pixels {
+            let way = way.normalize_or_zero();
+            let up = way.y.clamp(-1.0, 1.0).asin().to_degrees();
+            let row = if up < -21.0 { 0 } else if up > 21.0 { 2 } else { 1 };
+            let sum = &mut now[row][side_of(way)];
+            sum.0 += Vec3::from(c.map(linear_of));
+            sum.1 += 1.0;
+        }
+        for (was, now) in self.seen.iter_mut().flatten().zip(now.iter().flatten()).filter(|(_, n)| n.1 >= ENOUGH) {
+            let c = now.0 / now.1;
+            *was = Some(was.map_or(c, |w| w.lerp(c, 0.5)));
+        }
+    }
+
+    /// Nobody looked that way yet.
+    pub fn unknown(&self, way: Vec3) -> bool {
+        self.seen[1][side_of(way)].is_none()
+    }
+
+    /// The light there on somebody who is looked at from `from` (degrees, as a key's side): a soft key from where it is brightest, else from beside
+    /// whoever looks; the edges and what comes from everywhere in the colors round them. However dark or deep these are, the avatar is seen: it gets
+    /// no less light than in the quiet studio, but for a little less in the shade.
+    pub fn light(&self, from: f32) -> Light {
+        let quiet = Light { key_yaw: from + BESIDE, depth: 1.0, ..Light::default() };
+        let known: Vec<(Vec3, Vec3)> = self.seen.iter().zip(HEIGHTS).flat_map(|(row, up)| row.iter().enumerate().filter_map(move |(k, c)| Some((toward(360.0 * k as f32 / SIDES as f32, up), (*c)?)))).collect();
+        // What was not seen is as what is beside it.
+        let color = |way: Vec3, tight: f32| {
+            let (sum, all) = known.iter().fold((Vec3::ZERO, 0.0), |(s, a), (w, c)| {
+                let near = (tight * (w.dot(way) - 1.0)).exp();
+                (s + *c * near, a + near)
+            });
+            sum / all.max(1e-9)
+        };
+        let whole: Vec<(Vec3, Vec3)> = HEIGHTS.iter().flat_map(|up| (0..SIDES).map(move |k| toward(360.0 * k as f32 / SIDES as f32, *up))).map(|w| (w, color(w, 8.0))).collect();
+        let mean = whole.iter().map(|(_, c)| *c).sum::<Vec3>() / whole.len() as f32;
+        let page = luma(mean).clamp(0.0, 1.0);
+        if known.is_empty() || page < 1e-3 {
+            return quiet;
+        }
+        let level = 0.46 + 0.50 * page.powf(0.45);
+        let (mut pull, mut strong, mut bright) = (Vec3::ZERO, 0.0, Vec3::ZERO);
+        for (w, c) in &whole {
+            let over = (luma(*c) - 1.05 * page).max(0.0);
+            pull += *w * over;
+            strong += over;
+            bright += *c * over;
+        }
+        let (side, bright) = if strong > 1e-6 { (pull / strong, bright / strong) } else { (Vec3::ZERO, mean) };
+        let sure = (side.length() * 1.4).min(1.0) * (luma(bright) / (page + 0.01) - 1.0).clamp(0.0, 1.0);
+        // From behind it would leave them dark to whoever looks: from there it is the edges' to show.
+        let beside = (side.x.atan2(side.z).to_degrees() - from + 180.0).rem_euclid(360.0) - 180.0;
+        let key_yaw = from + BESIDE + (beside.clamp(-FARTHEST, FARTHEST) - BESIDE) * sure;
+        let up = side.y.atan2(side.x.hypot(side.z)).to_degrees().clamp(22.0, 65.0);
+        let share = |c: Vec3| (luma(c) / page).clamp(0.4, 2.0).sqrt();
+        let row = |k: usize| whole[k * SIDES..][..SIDES].iter().map(|w| w.1).sum::<Vec3>() / SIDES as f32;
+        let (below, above) = (row(0), row(2));
+        // Where the edges' light stands (`stage::worn` puts them so to the key), and what is there.
+        let rim = |off: f32, pitch: f32| {
+            let c = color(toward(key_yaw + off, pitch), 5.0);
+            tinted(c.lerp(bright, 0.25), (1.9 + 2.9 * luma(c).sqrt()) * (luma(c) / page).clamp(0.5, 1.6).sqrt(), 0.92, 0.12)
+        };
+        Light {
+            above: toned(above, (level * 0.74 * share(above)).max(0.44), 0.62),
+            around: toned(mean, (level * 0.50).max(0.35), 0.62),
+            below: toned(below, (level * 0.44 * share(below)).max(0.20), 0.62),
+            key: toned(mean.lerp(bright, 0.65), 1.0, 0.48) * (0.90 + 0.40 * level) * PI,
+            key_yaw,
+            key_pitch: 42.0 + (up - 42.0) * sure,
+            rim_l: rim(-174.0, 28.0),
+            rim_r: rim(108.0, 22.0),
+            shadow: 0.82,
+            contact: 0.9,
+            depth: 1.0,
+            behind: [mean; 4],
+        }
     }
 }
 
@@ -162,6 +278,7 @@ impl Surroundings {
             rim_r: rim(l, r),
             shadow: 0.55 + 0.4 * page.sqrt(),
             contact: 0.9,
+            depth: 0.0,
             behind: behind.map(Sum::mean),
         }
     }
@@ -201,6 +318,61 @@ mod tests {
         let l = light(|x, y| if (x - 0.9).hypot(y - 0.3) < 0.12 { [90, 140, 255] } else { [12, 14, 20] });
         assert!(l.key_yaw < 0.0, "{}", l.key_yaw);
         assert!(l.rim_l.z > l.rim_l.x);
+    }
+
+    /// A room of these colors, looked at all round.
+    fn room(f: impl Fn(Vec3) -> [u8; 3]) -> Around {
+        let mut a = Around::default();
+        a.look((0..180).flat_map(|y| (-40..=40).map(move |p| toward(2.0 * y as f32, 2.0 * p as f32))).map(|w| (w, f(w))));
+        a
+    }
+    /// What a white surface toward the key and one away from it have of it.
+    fn lit(l: &Light) -> [Vec3; 2] {
+        [l.around + l.key / PI, l.around]
+    }
+
+    #[test]
+    fn the_room_gives_its_colors_and_its_bright_side_the_key() {
+        // Purple curtains all round: purple light, from beside whoever looks.
+        let l = room(|_| [120, 30, 140]).light(180.0);
+        assert!((l.key_yaw - 218.0).abs() < 1.0, "{}", l.key_yaw);
+        for c in [l.around, l.key, l.rim_l, l.rim_r] {
+            assert!(c.z > 1.1 * c.y && c.x > 1.1 * c.y && c.min_element() > 0.1 * c.max_element(), "{c}");
+        }
+        // A warm window at their left, a blue room.
+        let window = |w: Vec3| if w.x > 0.8 { [255, 200, 120] } else { [20, 30, 60] };
+        let l = room(window).light(45.0);
+        assert!((60.0..115.0).contains(&l.key_yaw) && l.key.x > 1.15 * l.key.z && l.around.z > l.around.x * 0.8, "{l:?}");
+        // The same seen from the other side: the key stays on the side of whoever looks.
+        let l = room(window).light(-90.0);
+        assert!((l.key_yaw + 90.0).abs() <= FARTHEST + 0.1, "{}", l.key_yaw);
+    }
+
+    #[test]
+    fn whoever_wears_a_dark_avatar_sees_it_in_every_room() {
+        let quiet = lit(&Light::default()).map(luma);
+        for c in [[3, 3, 4], [12, 12, 14], [60, 0, 80], [0, 0, 255], [128; 3], [255; 3]] {
+            let l = room(|_| c).light(0.0);
+            let now = lit(&l).map(luma);
+            assert!(now[0] > 0.97 * quiet[0] && now[1] > 0.78 * quiet[1] && luma(l.rim_l).min(luma(l.rim_r)) > 1.5, "{c:?}: {now:?} for {quiet:?}");
+            assert!(now[0] < 1.6 * quiet[0], "{c:?}: {now:?}");
+        }
+        // Nothing seen, or a black picture: the quiet studio.
+        for a in [Around::default(), room(|_| [0; 3])] {
+            assert_eq!(a.light(10.0), Light { key_yaw: 48.0, depth: 1.0, ..Light::default() });
+        }
+    }
+
+    #[test]
+    fn a_part_of_the_room_is_enough_and_the_key_goes_the_short_way() {
+        let mut a = Around::default();
+        assert!(a.unknown(Vec3::Z));
+        a.look((0..400).map(|k| (toward(k as f32 * 0.1 - 20.0, 0.0), [200, 40, 40])));
+        assert!(!a.unknown(Vec3::Z) && a.unknown(Vec3::NEG_Z));
+        let l = a.light(0.0);
+        assert!(l.around.x > l.around.y && l.rim_l.x > l.rim_l.y, "{l:?}");
+        let from = Light { key_yaw: 170.0, ..Light::default() };
+        assert_eq!(Light { key_yaw: -170.0, ..Light::default() }.nearest(&from).key_yaw, 190.0);
     }
 
     #[test]

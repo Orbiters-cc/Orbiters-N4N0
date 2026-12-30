@@ -13,7 +13,7 @@ struct Globals {
     rim_l: vec4<f32>,
     rim_r_dir: vec4<f32>,
     rim_r: vec4<f32>,
-    // What comes from everywhere: above, around, below.
+    // What comes from everywhere: above, around, below. The first's w: how much what is drawn evenly darkens away from the key.
     above: vec4<f32>,
     around: vec4<f32>,
     below: vec4<f32>,

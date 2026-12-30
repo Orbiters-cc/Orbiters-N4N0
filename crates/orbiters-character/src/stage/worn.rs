@@ -397,7 +397,7 @@ impl Worn {
             rim_l: light.rim_l.extend(0.0),
             rim_r_dir: turned(light.key_yaw + 108.0, 22.0).extend(0.0),
             rim_r: light.rim_r.extend(0.0),
-            above: light.above.extend(0.0),
+            above: light.above.extend(light.depth),
             around: light.around.extend(0.0),
             below: light.below.extend(0.0),
             root: Vec3::new(s.hips.x, 0.0, s.hips.z).extend(u),

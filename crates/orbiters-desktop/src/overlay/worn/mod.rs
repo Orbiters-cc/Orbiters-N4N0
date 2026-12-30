@@ -23,6 +23,8 @@ mod on_card;
 #[cfg(windows)]
 mod on_time;
 #[cfg(windows)]
+mod surround;
+#[cfg(windows)]
 mod since;
 #[cfg(windows)]
 mod timing;
@@ -380,6 +382,7 @@ impl WornHost {
                 face: self.face.teller(),
                 lined: cx.lined.clone(),
                 key: super::KEY.to_string(),
+                sight: cx.steamvr.compositor().ok().map(|c| (c.mirror_source(), cx.steamvr.dxgi_adapter_index())),
             }));
             self.devices_read = None;
             if std::env::var_os("ORBITERS_WORN_MIRROR").is_some() && !self.glass.is_open() {

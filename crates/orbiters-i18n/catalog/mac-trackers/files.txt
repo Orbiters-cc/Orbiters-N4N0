@@ -1,0 +1,3 @@
+# Body trackers of the person's own (SlimeVR's), on a Mac first: the card in VR settings, the line under Play in VR, and what a game's notice says of them.
+crates/orbiters-desktop/src/body_trackers.rs
+crates/orbiters-desktop/src/pages/home/trackers.rs

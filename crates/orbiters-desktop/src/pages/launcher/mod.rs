@@ -15,6 +15,7 @@ pub(crate) mod hero;
 pub mod list;
 pub mod mine;
 pub mod mac_vr;
+mod trackers_line;
 mod modal;
 pub(crate) mod options;
 mod person_card;

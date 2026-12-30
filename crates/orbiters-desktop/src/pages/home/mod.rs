@@ -38,6 +38,7 @@ pub mod figure;
 pub mod own;
 mod tiles;
 mod views;
+mod trackers;
 mod vr_settings;
 pub mod seen;
 pub mod wearing;
@@ -91,8 +92,8 @@ fn menu_text(text: Text) -> &'static str {
 
 /// The window's features, as All tools shows them: every tile of the avatar's Home, then previous instances and the QR
 /// code scanner (More's, on the avatar's screen).
-fn features() -> impl Iterator<Item = (Target, Icon, Text, Tint)> {
-    HOME_TILES.into_iter().chain(MORE_CARDS_QR.into_iter().filter(|t| matches!(t.0, Target::Instances | Target::Qr))).filter(|t| available(t.0))
+fn features(snap: &crate::state::Snapshot) -> impl Iterator<Item = (Target, Icon, Text, Tint)> + use<'_> {
+    HOME_TILES.into_iter().chain(MORE_CARDS_QR.into_iter().filter(|t| matches!(t.0, Target::Instances | Target::Qr))).filter(move |t| available(t.0, snap))
 }
 
 /// The features Home itself shows (REQUEST21 6: "remove all the tiles except: Call, Suggest, Tracking"), in the owner's
@@ -100,18 +101,18 @@ fn features() -> impl Iterator<Item = (Target, Icon, Text, Tint)> {
 /// Performance, the 3D picture in Photos & captures' capture bar, previous instances in Where.
 const HOME_ONLY: [Target; 3] = [Target::Call, Target::Suggest, Target::Tracking];
 
-fn home_tiles() -> impl Iterator<Item = (Target, Icon, Text, Tint)> {
+fn home_tiles(snap: &crate::state::Snapshot) -> impl Iterator<Item = (Target, Icon, Text, Tint)> + use<'_> {
     // (In a headset VR settings lead the page, over all this: `tiles::home`.)
-    HOME_ONLY.into_iter().filter(|target| *target != Target::Tracking || !super::in_dashboard()).filter_map(|target| features().find(|t| t.0 == target))
+    HOME_ONLY.into_iter().filter(|target| *target != Target::Tracking || !super::in_dashboard()).filter_map(move |target| features(snap).find(|t| t.0 == target))
 }
 
 /// Whether a feature can work here: fast walk moves SteamVR's play space, Tracking smooths SteamVR's devices through its
-/// driver, and a 3D picture and the QR code scanner read VRChat's camera over Spout (on a Mac, once its engine gives it). Everything else goes over OSC or the web.
-fn available(target: Target) -> bool {
+/// driver or has the person's own trackers, and a 3D picture and the QR code scanner read VRChat's camera over Spout (on a Mac, once its engine gives it). Everything else goes over OSC or the web.
+fn available(target: Target, snap: &crate::state::Snapshot) -> bool {
     use orbiters_core::here::HERE;
     match target {
         Target::FastWalk => HERE.steam_vr,
-        Target::Tracking => HERE.driver,
+        Target::Tracking => HERE.driver || crate::body_trackers::offered(snap),
         Target::Photo | Target::Qr => orbiters_core::here::camera_frames(),
         _ => true,
     }

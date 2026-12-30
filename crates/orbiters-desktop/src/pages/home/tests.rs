@@ -239,10 +239,15 @@ fn key(key: Key) -> Event {
     Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
 }
 
+/// Somebody with nothing set up.
+fn nobody() -> Snapshot {
+    Snapshot::new(Settings::default())
+}
+
 /// The middle of a feature's card on All tools at the default window: four to a row, wherever the features this
 /// computer has put it.
 fn card_of(target: Target) -> Pos2 {
-    let at = features().position(|t| t.0 == target).expect("a feature here");
+    let at = features(&nobody()).position(|t| t.0 == target).expect("a feature here");
     pos2(147.0 + 250.0 * (at % 4) as f32, 232.0 + 144.0 * (at / 4) as f32)
 }
 
@@ -446,11 +451,11 @@ fn a_song_going_on_changes_the_music_page_only() {
 #[test]
 fn home_keeps_call_suggest_and_tracking_and_all_tools_has_the_rest() {
     widgets::watch_controls();
-    let names = |targets: &[Target]| -> Vec<&'static str> { targets.iter().map(|t| features().find(|f| f.0 == *t).map(|f| menu_text(f.2)).expect("a feature")).collect() };
+    let names = |targets: &[Target]| -> Vec<&'static str> { targets.iter().map(|t| features(&nobody()).find(|f| f.0 == *t).map(|f| menu_text(f.2)).expect("a feature")).collect() };
     let kept = names(&[Target::Call, Target::Suggest, Target::Tracking]);
     let moved = names(&[Target::FastWalk, Target::YouTube, Target::Photo, Target::Music, Target::Light, Target::States, Target::Instances, Target::Qr]);
-    assert_eq!(home_tiles().map(|t| t.0).collect::<Vec<_>>(), HOME_ONLY, "the three, in the owner's order");
-    assert_eq!(features().count(), 11, "All tools keeps every one");
+    assert_eq!(home_tiles(&nobody()).map(|t| t.0).collect::<Vec<_>>(), HOME_ONLY, "the three, in the owner's order");
+    assert_eq!(features(&nobody()).count(), 11, "All tools keeps every one");
     for launcher in [false, true] {
         let mut h = Harness::new();
         if launcher {
@@ -583,8 +588,8 @@ fn where_chooses_the_place_play_starts_vrchat_in() {
 #[test]
 fn a_mac_shows_no_feature_that_needs_vrchat_on_it() {
     let hidden = [Target::FastWalk, Target::Photo, Target::Tracking, Target::Qr];
-    assert_eq!(features().any(|t| hidden.contains(&t.0)), orbiters_core::osc::VRCHAT_RUNS_HERE);
-    assert!(features().any(|t| t.0 == Target::States) && features().any(|t| t.0 == Target::Light), "what goes over OSC stays");
+    assert_eq!(features(&nobody()).any(|t| hidden.contains(&t.0)), orbiters_core::osc::VRCHAT_RUNS_HERE);
+    assert!(features(&nobody()).any(|t| t.0 == Target::States) && features(&nobody()).any(|t| t.0 == Target::Light), "what goes over OSC stays");
 }
 
 #[test]

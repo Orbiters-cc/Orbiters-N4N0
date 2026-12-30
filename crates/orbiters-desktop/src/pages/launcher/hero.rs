@@ -91,7 +91,8 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         return super::super::block(ui, cx, index, LINE_H, |ui, rect| picture_lost(ui, cx, state, rect, &session));
     }
     // A VRChat in the headset: where that is.
-    if super::mac_vr::line(ui, cx, state, index) {
+    let said = super::mac_vr::line(ui, cx, state, index);
+    if super::trackers_line::show(ui, cx, index, running && matches!(state.data.game, Game::Running(LaunchMode::Vr)), said) || said {
         return;
     }
     // A Mac whose engine's files no game starts on: said under the Play button, with what ends it.

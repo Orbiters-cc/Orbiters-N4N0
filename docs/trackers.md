@@ -1,8 +1,37 @@
 # Body trackers
 
-Two crates, not used by the app yet. `orbiters-trackers` is pure: the model, the synced records, what the game gets. `orbiters-slimevr` runs
-SlimeVR's server (`MADE_FOR`, v22.0.0-rc.7) without a window and turns what it says into that model. Another kind (base stations on a Mac)
-gets a crate of its own beside it.
+Two crates and the app's part of it. `orbiters-trackers` is pure but for `memory` (a Mac's shared memory): the model, the synced records, what the
+game gets. `orbiters-slimevr` runs SlimeVR's server (`MADE_FOR`, v22.0.0-rc.7) without a window and turns what it says into that model. Another
+kind (base stations on a Mac) gets a crate of its own beside it. On a Mac only for now: nothing of it shows or runs on Windows (`body_trackers::offered`).
+
+## In the app
+
+- `body_trackers.rs`: what the service says (`Status`, `Snapshot::trackers`), what a surface asks (`Ask`, `Backend::trackers`), all words. The window's
+  card in VR settings (`pages/home/trackers.rs`), the line under Play (`pages/launcher/trackers_line.rs`) and a game's notices use the same ones. A
+  headset's sheet can too: its "Reset trackers" is `Ask::Reset`.
+- `controller/trackers.rs`: one thread, "body-trackers", which is not there for somebody who added none. The server runs while a game in the headset
+  runs, or while the card is shown (it says so every `LOOK_EVERY`), and a moment longer. `flow.rs` is the first time step by step, `keep.rs` what stays on
+  this computer and meets the sync, `parts.rs` the download, `session.rs` the memory of a game.
+- **One way per session**, chosen at a VR start from the engine's `status` (`vr_features`): `trackers` gives the block, `overlay` alone gives VRChat's own
+  OSC trackers, neither gives none, and the card says so once the game runs.
+- **The memory** is the overlay's (`--panel shm:/n4n0-<8 bytes of SHA-256 of the data folder>`): head and hands are read from it, the block lies in it
+  after them. Whoever comes first makes it; only the one who made it takes it away. A start gives `--panel` once.
+- Those that call are accepted by themselves in the first time's first two steps only. At any other time the person says whose they are.
+- The sync writes under the same switch and account gate as My devices. The last change wins, item by item. A missing item never means "taken away".
+- Everything is in `<data folder>/Trackers/`. Nothing in it but `kept.json` is worth a backup.
+
+## What is downloaded
+
+`crates/orbiters-slimevr/parts.json` pins SlimeVR's jar (its own release) and a small Java runtime (ours) by address, size and SHA-256. Both are got
+only after "Add SlimeVR trackers", checked before they are put in place and once more before a start.
+
+- The runtime: `python3 scripts/trackers/make_runtime.py --jdk <JDK> --jmods <jmods> --platform macos-aarch64|windows-x86_64 --out <folder>`, from
+  Eclipse Temurin's JDK and the jmods of the platform. The same input gives the same bytes. Temurin's signatures stay as they are. `SOURCE.txt` in it
+  says what it was made from; its licences (GPL-2.0 with the Classpath Exception) are in `legal/`, and `THIRD_PARTY_NOTICES.md` names both programs.
+- It is hosted at our releases under the tag `trackers`. A file there is never replaced: a new one gets a new name and a new line in `parts.json`.
+- A newer list without a new N4N0: raise `number`, `cargo xtask sign-trackers <parts.json>`, put `slimevr-parts.json` beside the runtimes. It is signed with
+  the key of our releases; one with a wrong signature, a lower number or another shape is not used.
+- Pictures: `--screenshot <folder> --only mac-trackers`.
 
 ## Synced records
 

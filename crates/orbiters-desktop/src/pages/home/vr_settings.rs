@@ -1,4 +1,4 @@
-//! VR settings (batch 1233), where the Tracking page was: the space calibration across the top, then tracking smoothing and the
+//! VR settings (batch 1233), where the Tracking page was: the body trackers and the space calibration across the top, then tracking smoothing and the
 //! space drag beside each other. What they say is `crate::vr_space`'s, the headset's sheet's too.
 
 use super::*;
@@ -8,7 +8,13 @@ use orbiters_core::settings::{SpaceButton, SpaceHand, SpacePress, VrSpaceSetting
 use orbiters_ui::popup;
 
 pub(super) fn page(ui: &mut Ui, cx: &Cx, menu: &Menu, acts: &mut Vec<Act>) {
-    top(ui, cx, tr(vr_space::TITLE), tr("Trackers, headset and space"), acts);
+    // Without SteamVR (a Mac) there is no space of its to move and no driver to smooth with.
+    let steam_vr = orbiters_core::here::HERE.driver;
+    top(ui, cx, tr(vr_space::TITLE), if steam_vr { tr("Trackers, headset and space") } else { tr("What you wear while you play") }, acts);
+    super::trackers::card(ui, cx, inks());
+    if !steam_vr {
+        return;
+    }
     let space = cx.snap.steamvr.space.now(cx.snap.steamvr.running && cx.snap.steamvr.overlay);
     if let Some(view) = space.view() {
         calibration(ui, cx, view);

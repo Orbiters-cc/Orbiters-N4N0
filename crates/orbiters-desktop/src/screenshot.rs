@@ -124,6 +124,7 @@ mod mac_b1221_ui2;
 mod mac_b1222;
 mod mac_b1253_vr;
 mod mac_b1268_vr_wifi;
+mod mac_trackers;
 mod b1227_guide;
 mod b1218_link;
 mod capture_3d_window;
@@ -3810,6 +3811,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1261_logo::append(&mut scenarios);
     b1264_worn::append(&mut scenarios);
     b1282_new_year::append(&mut scenarios);
+    mac_trackers::append(&mut scenarios);
     b1282_new_year::over_any(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.

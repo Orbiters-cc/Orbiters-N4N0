@@ -65,6 +65,53 @@ fn say_where() {
     orbiters_core::log_warn!("quitting: the overlay's loop stands still for {still} ms in \"{step}\": {at}", still = still, step = step, at = stack::Calls::of(thread)); // i18n: not shown (the log)
 }
 
+/// The desktop's panels' loop stands: where, in the log and the reports.
+fn say_where_panels() {
+    let thread = LOOP.load(Relaxed);
+    if thread != 0 {
+        let still = since_start().saturating_sub(TURNED.load(Relaxed));
+        orbiters_core::log_warn!("the desktop panels' loop stands still for {still} ms: {at}", still = still, at = stack::Calls::of(thread)); // i18n: not shown (the log)
+    }
+}
+
+/// How many looks, a second apart, see the desktop's panels' loop in one and the same turn before their process ends. A turn there is of
+/// milliseconds, some hundred while windows are made; a driver that starts anew takes a few seconds.
+const PANELS_STAND: u32 = 20;
+
+/// Watches the loop of the panels beside VRChat's window, which is this thread. One that stands still never came back (60141: VRChat had been closed
+/// for 163 s, at which its process leaves by itself, and it was still there at Quit): it says where it stands and ends, and the service starts
+/// another while the panels are wanted.
+pub(super) fn watch_panels() -> Watch {
+    let turns = Arc::new(AtomicU64::new(0));
+    let watch = Watch(turns.clone());
+    // (A test's loop shares its process with the other tests.)
+    if cfg!(test) {
+        return watch;
+    }
+    // SAFETY: returns this thread's id, no handle.
+    LOOP.store(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }, Relaxed);
+    TURNED.store(since_start(), Relaxed);
+    crate::ipc::when_held_say(say_where_panels);
+    let _ = std::thread::Builder::new().name("panels-watch".into()).spawn(move || {
+        let (mut last, mut looks) = (0, 0);
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let turn = turns.load(Relaxed);
+            if turn == u64::MAX {
+                break;
+            }
+            looks = if turn != 0 && turn == last { looks + 1 } else { 0 };
+            last = turn;
+            if looks >= PANELS_STAND {
+                say_where_panels();
+                orbiters_core::app_log::flush(Duration::from_millis(500));
+                crate::ipc::end_here(1);
+            }
+        }
+    });
+    watch
+}
+
 impl Drop for Watch {
     fn drop(&mut self) {
         self.0.store(u64::MAX, Relaxed);

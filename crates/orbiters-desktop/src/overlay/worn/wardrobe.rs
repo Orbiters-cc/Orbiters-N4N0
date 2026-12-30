@@ -24,6 +24,9 @@ const LEFT: u64 = 1536 << 20;
 /// One that has waited for this long may be another by now.
 const GOOD_FOR: Duration = Duration::from_secs(1800);
 
+/// One is being read and put on the card now.
+pub static AT_WORK: AtomicBool = AtomicBool::new(false);
+
 /// An avatar on the card, and the body it has on the person.
 pub struct Dress {
     pub avatar: String,
@@ -197,7 +200,9 @@ impl Wardrobe {
                 i.making = Some(Making { avatar: avatar.clone(), stop: stop.clone() });
                 (avatar, load, stop, i.luid, first)
             };
+            AT_WORK.store(true, Ordering::Relaxed);
             let made = dress(&avatar, load, luid, &stop);
+            AT_WORK.store(false, Ordering::Relaxed);
             let mut i = self.inner.locked();
             i.making = None;
             match made {

@@ -19,6 +19,10 @@ mod card;
 #[cfg(windows)]
 pub(in crate::overlay) mod drawn;
 #[cfg(windows)]
+mod on_card;
+#[cfg(windows)]
+mod timing;
+#[cfg(windows)]
 mod wardrobe;
 
 use crate::backend::Ctl;

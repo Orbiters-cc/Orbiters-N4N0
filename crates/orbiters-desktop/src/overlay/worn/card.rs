@@ -42,7 +42,7 @@ impl Card {
         }
         let began = Instant::now();
         wgpu::hal::dx12::next_queue_first();
-        let (adapter, device, queue) = render::device(luid)?;
+        let (adapter, device, queue) = render::device_with(luid, true)?;
         let opened = began.elapsed();
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
         let lost = Arc::new(AtomicBool::new(false));

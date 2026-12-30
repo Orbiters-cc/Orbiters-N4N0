@@ -107,7 +107,17 @@ pub fn set_gpu_class(class: GpuClass) -> anyhow::Result<()> {
         let status = set(GetCurrentProcess(), class as i32);
         anyhow::ensure!(status == 0, "D3DKMTSetProcessSchedulingPriorityClass({class:?}): NTSTATUS {status:#x}"); // i18n: not shown (the log)
     }
+    BEHIND.store((class as i32) < GpuClass::Normal as i32, std::sync::atomic::Ordering::Relaxed);
     Ok(())
+}
+
+#[cfg(windows)]
+static BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// All this process has the card do comes after what others do now ([`set_gpu_class`]).
+#[cfg(windows)]
+pub fn behind() -> bool {
+    BEHIND.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(not(windows))]

@@ -4,7 +4,9 @@
 use super::card::{self, Card};
 use super::face::Teller;
 use super::kept::News;
+use super::on_card::Marks;
 use super::seen::{self, Device};
+use super::timing::{Of, Timing};
 use crate::overlay::space_lines::{LinedUp, Put};
 use super::view::{self, Eye, Pane, Thrift};
 use super::wardrobe::{card_s_fault, Dress, Wardrobe};
@@ -452,6 +454,7 @@ struct Cost {
     most: [u32; 2],
     dropped: u32,
     held: Held,
+    timing: Timing,
 }
 
 /// Graphics memory at its most, bytes: what everything is drawn in, the pictures SteamVR reads, and all of this process's as Windows counts it.
@@ -511,6 +514,7 @@ impl Cost {
     fn too_late(&mut self, frames: u32, by: usize) {
         self.late += frames;
         self.late_by[by] += frames;
+        self.timing.late(frames);
     }
 
     /// How many of the headset's frames with something of it in view had a new picture, 0 to 1.
@@ -573,6 +577,7 @@ fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
     let last = it.kept(true, &[], Instant::now());
     shared.told.locked().news.extend(last);
     it.cost.log(it.thrift.fine(), it.hz);
+    it.cost.timing.log(Instant::now());
     // (Whatever failed first, a card that is gone is why. It says so a moment later.)
     let since = Instant::now();
     while ended.is_err() && !it.card.lost() && since.elapsed() < Duration::from_millis(300) {
@@ -621,8 +626,11 @@ struct Running {
     face: Option<Box<dyn Teller>>,
     /// The one asked for cannot be had, and why: this one fades away.
     refused: Option<anyhow::Error>,
-    /// How late the last turn was woken, seconds.
+    /// How late the last turn was woken, seconds, and when the one before ended.
     overslept: f32,
+    ended: Option<Instant>,
+    /// The card's own times.
+    times: Option<Marks>,
     render: RenderSide,
     overlay_side: OverlaySide,
     /// The body's, the mirror's.
@@ -757,12 +765,15 @@ impl Running {
             memory = mb(held(&card.adapter))
         );
         let Ok(boards) = <[Board; 2]>::try_from(boards.keep()) else { unreachable!("two were made") };
+        let times = Marks::new(&card.device, &card.queue);
         Ok(Some(Self {
             card,
             dress,
             face,
             refused: None,
             overslept: 0.0,
+            ended: None,
+            times,
             render,
             overlay_side,
             boards,
@@ -834,6 +845,8 @@ impl Running {
 
     fn go(&mut self, s: &Link, wardrobe: &Wardrobe, shared: &Shared) -> anyhow::Result<()> {
         let timer = HighResTimer::new();
+        // (What it asked SteamVR for so far is of no picture.)
+        vr::session::took();
         loop {
             let (devices, hands, headset, shows, mirror, calibrate, end, other) = {
                 let mut a = shared.ask.locked();
@@ -873,7 +886,7 @@ impl Running {
             let shows = shows && !end && self.refused.is_none();
             let Some(headset) = headset.filter(|_| shows || self.alpha > 0.0) else {
                 // The headset lies on the desk: nothing is worked out until it is back.
-                self.last = None;
+                (self.last, self.ended) = (None, None);
                 self.flush_one();
                 let a = shared.ask.locked();
                 if !a.end && !a.shows && !shared.drop.load(Ordering::Relaxed) {
@@ -884,8 +897,16 @@ impl Running {
             let since = s.poses.time_since_vsync().unwrap_or(0.0);
             let (asleep, long) = (Instant::now(), next_turn(headset.hz, since, self.last.map(|l| l.elapsed().as_secs_f32())));
             timer.sleep(long, true);
-            self.overslept = asleep.elapsed().saturating_sub(long).as_secs_f32();
+            let slept = asleep.elapsed().saturating_sub(long);
+            self.overslept = slept.as_secs_f32();
+            if let Some(ended) = self.ended {
+                let t = &mut self.cost.timing;
+                t.add(Of::Between, asleep.saturating_duration_since(ended).as_secs_f64());
+                t.add(Of::Asleep, long.as_secs_f64());
+                t.add(Of::Woken, slept.as_secs_f64());
+            }
             self.picture(s, &devices, hands, &headset, shows, mirror)?;
+            self.ended = Some(Instant::now());
             let news = self.kept(false, &devices, Instant::now());
             let mut told = shared.told.locked();
             told.stands = self.alpha > 0.0;
@@ -996,6 +1017,7 @@ impl Running {
         let toward = |a: f32, on: bool| if on { (a + step).min(1.0) } else { (a - step).max(0.0) };
 
         let since = s.poses.time_since_vsync().unwrap_or(0.0);
+        self.cost.timing.add(Of::Phase, f64::from(since));
         let ahead = prediction(self.ready, 0.0, headset.hz, since, headset.photons, 0.0);
         self.stood = home_walk::stands(&s.poses);
         if !s.poses.poses_at(ahead, &mut self.poses) {
@@ -1057,6 +1079,9 @@ impl Running {
         let skel = self.dress.wearer.skeleton();
         let unit = self.dress.rig.unit * skel.world[self.dress.rig.hips].x_axis.length() / self.dress.rest.max(1e-6);
         let mut enc = self.card.device.create_command_encoder(&Default::default());
+        if let Some(m) = &self.times {
+            m.begins(&mut enc);
+        }
         // Its face is in the mirror alone.
         let glass = self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every());
         let stance = Stance { palettes: [&self.palettes[0], &self.palettes[1]], shaped: glass.then(|| self.dress.wearer.shaped()), hips: skel.world_pos(self.dress.rig.hips), unit };
@@ -1085,7 +1110,14 @@ impl Running {
             }
             return self.go_with(s, head.flipped().at, self.stood);
         }
-        self.card.queue.submit([enc.finish()]);
+        if let Some(m) = &self.times {
+            m.ends(&mut enc);
+        }
+        let commands = enc.finish();
+        if let Some(m) = &mut self.times {
+            m.sent(&self.card.queue);
+        }
+        self.card.queue.submit([commands]);
         let recorded = began.elapsed().as_secs_f64();
         self.card.device.poll(wgpu::PollType::wait_indefinitely()).context("the card")?; // i18n: not shown (the log)
         let all = began.elapsed().as_secs_f64();
@@ -1125,7 +1157,17 @@ impl Running {
         let whole = began.elapsed().as_secs_f64();
         let parts = [posed, recorded - posed, all - recorded, whole - all];
         self.longest = longest(parts, frame);
+        let drew = self.times.as_mut().and_then(|m| m.read(&self.card.device));
         let c = &mut self.cost;
+        for (what, took) in [(Of::Turn, whole), (Of::Pose, posed), (Of::Record, parts[1]), (Of::Card, parts[2]), (Of::Hand, parts[3])] {
+            c.timing.add(what, took);
+        }
+        if let Some((queued, drew)) = drew {
+            c.timing.add(Of::Drew, drew);
+            queued.into_iter().for_each(|q| c.timing.add(Of::Queued, q));
+        }
+        c.timing.steam(&vr::session::took());
+        c.timing.picture(began);
         c.frames += 1;
         if c.frames > 1 {
             c.too_late(missed, late_for);

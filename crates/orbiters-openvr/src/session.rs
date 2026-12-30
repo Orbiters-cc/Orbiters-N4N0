@@ -17,14 +17,6 @@ pub enum For {
 
 impl For {
     pub const ALL: [For; 3] = [For::Poses, For::Overlays, For::Buttons];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            For::Poses => "poses", // i18n: not shown (the log)
-            For::Overlays => "overlays", // i18n: not shown (the log)
-            For::Buttons => "buttons", // i18n: not shown (the log)
-        }
-    }
 }
 
 /// A call that takes longer than this is one that waited, seconds: who else was in SteamVR as it began is told.

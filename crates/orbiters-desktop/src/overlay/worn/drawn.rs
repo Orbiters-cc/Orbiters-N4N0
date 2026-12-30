@@ -5,6 +5,7 @@ use super::card::{self, Card};
 use super::face::Teller;
 use super::kept::News;
 use super::on_card::Marks;
+use super::on_time::OnTime;
 use super::seen::{self, Device};
 use super::timing::{Of, Timing};
 use crate::overlay::space_lines::{LinedUp, Put};
@@ -154,7 +155,7 @@ impl Drawn {
         shared.ask.locked().avatar = s.avatar.clone();
         let to = shared.clone();
         let thread = std::thread::Builder::new().name("worn-avatar".into()).spawn(move || {
-            first_in_line();
+            let _on_time = OnTime::new();
             if let Err(e) = run(s, &to) {
                 to.told.locked().lost = card_s_fault(&e);
                 // (Someone else's avatar is worn, as often: nothing went wrong.)
@@ -196,14 +197,6 @@ impl Drawn {
     pub fn ended(&self) -> bool {
         self.thread.as_ref().is_none_or(|t| t.is_finished())
     }
-}
-
-/// Its turn comes once a frame and is over in a few milliseconds: it is let run before what else the computer does. (Woken too late it was, more often
-/// than anything else, with programs being built beside it: 2026-12-30.)
-fn first_in_line() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
-    // SAFETY: this thread's own handle, and its own priority.
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
 
 /// Its overlays' keys end in these.

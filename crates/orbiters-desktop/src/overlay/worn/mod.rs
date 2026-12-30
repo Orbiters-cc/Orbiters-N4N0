@@ -21,6 +21,8 @@ pub(in crate::overlay) mod drawn;
 #[cfg(windows)]
 mod on_card;
 #[cfg(windows)]
+mod on_time;
+#[cfg(windows)]
 mod timing;
 #[cfg(windows)]
 mod wardrobe;

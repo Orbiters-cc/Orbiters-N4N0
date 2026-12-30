@@ -172,7 +172,7 @@ impl Stage3d {
         }
         self.ready += (took - self.ready) * 0.1;
         let dropped = timing.is_some_and(|t| t.num_dropped_frames > 0);
-        self.thrift.took(took, 1.0 / f64::from(headset.hz.max(1.0)), dropped, began);
+        self.thrift.took(took, took, 1.0 / f64::from(headset.hz.max(1.0)), dropped, began);
         Ok(true)
     }
 

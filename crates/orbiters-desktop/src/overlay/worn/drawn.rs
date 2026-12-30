@@ -4,6 +4,7 @@
 use super::face::Teller;
 use super::kept::News;
 use super::seen::{self, Device};
+use crate::overlay::space_lines::{LinedUp, Put};
 use super::view::{self, Eye, Pane, Thrift};
 use super::when::FADE;
 use crate::overlay::home_walk;
@@ -131,6 +132,7 @@ pub struct Start {
     /// Calibrations of before, the likeliest first.
     pub recall: Vec<Kept>,
     pub face: Option<Box<dyn Teller>>,
+    pub lined: LinedUp,
     /// SteamVR's keys for its overlays begin with this.
     pub key: String,
 }
@@ -538,8 +540,8 @@ impl Cost {
 }
 
 fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
-    let Start { overlays, poses, luid, load, how, recall, face, key } = s;
-    let s = Link { overlays, poses };
+    let Start { overlays, poses, luid, load, how, recall, face, lined, key } = s;
+    let s = Link { overlays, poses, lined };
     let Some(mut it) = Running::new(&s, luid, load, how, face, &key, shared)? else { return Ok(()) };
     it.wearer.recall(recall);
     let ended = it.go(&s, shared);
@@ -577,6 +579,7 @@ fn gone_on(at: Pose, was: Vec3, head: Vec3, then: Option<Matrix34>, now: Option<
 struct Link {
     overlays: vr::OverlaySource,
     poses: vr::HeadPoseSource,
+    lined: LinedUp,
 }
 
 struct Running {
@@ -618,6 +621,8 @@ struct Running {
     sheet: Option<Sheet>,
     /// Where the play space stood as the last poses were read.
     stood: Option<Matrix34>,
+    /// What the driver had lined up then.
+    lined: Put,
     /// There was no picture free to draw into.
     waits: bool,
     hz: f32,
@@ -741,6 +746,7 @@ impl Running {
             drawn: [None; 2],
             sheet: None,
             stood: None,
+            lined: Put::default(),
             waits: false,
             hz: 90.0,
             weighed: began,
@@ -932,6 +938,9 @@ impl Running {
         if let Some(f) = &mut self.face {
             f.now(dt, self.glass_alpha > 0.0 || mirror.is_some(), self.wearer.face_told());
         }
+        let put = *s.lined.locked();
+        let by = moved_by(&std::mem::replace(&mut self.lined, put), &put, self.stood.as_ref(), head);
+        self.wearer.room(self.stood.as_ref().map(seen::pose), put.devices, by);
         self.wearer.step(&Input { seen: &self.seen, hands, dt });
         self.glass = mirror.or(self.glass);
         self.glass_alpha = toward(self.glass_alpha, mirror.is_some() && shows);
@@ -1126,6 +1135,25 @@ impl Running {
     }
 }
 
+/// By what the driver has put the trackers elsewhere, in the standing universe. `stood`: where that is in the headset's own space; `head`: where it
+/// has the headset.
+fn moved_by(was: &Put, is: &Put, stood: Option<&Matrix34>, head: Pose) -> Option<Pose> {
+    if was.place == is.place {
+        return None;
+    }
+    let rigid = |r: &orbiters_smooth::calibrate::Rigid| {
+        let [w, x, y, z] = r.q.map(|v| v as f32);
+        Pose::new(Vec3::from_array(r.t.map(|v| v as f32)), orbiters_character::glam::Quat::from_xyzw(x, y, z, w).normalize())
+    };
+    let by = rigid(&is.place.then(&was.place.inverse()));
+    // The driver adds fast walk to every device after that, so the turn is about a place that has gone along.
+    let stands = seen::pose(stood?);
+    let walked = is.head.map_or(Vec3::ZERO, |h| stands.of(head).at - Vec3::from_array(h.map(|v| v as f32)));
+    let walked = if walked.length() < 0.05 { Vec3::ZERO } else { walked };
+    let by = Pose::new(by.at + walked - by.turn * walked, by.turn);
+    Some(stands.inverse().of(by).of(stands))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1253,7 +1281,7 @@ mod tests {
     fn each_eye_s_picture_is_where_the_body_is() {
         let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
-        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
+        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), lined: LinedUp::default() };
         let shared = Shared::default();
         stand(65.0);
         let Ok(it) = Running::new(&link, None, made_up(), How::default(), None, "test.one", &shared) else { return };
@@ -1305,7 +1333,7 @@ mod tests {
     fn every_frame_of_the_headset_has_its_picture_whatever_the_scene_does() {
         let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
-        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
+        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), lined: LinedUp::default() };
         stand(65.0);
         let Ok(it) = Running::new(&link, None, made_up(), How::default(), None, "test.four", &Shared::default()) else { return };
         let mut it = it.unwrap();
@@ -1332,7 +1360,7 @@ mod tests {
     fn a_frame_without_a_picture_takes_the_body_along() {
         let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
-        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
+        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), lined: LinedUp::default() };
         stand(65.0);
         let Ok(it) = Running::new(&link, None, made_up(), How::default(), None, "test.five", &Shared::default()) else { return };
         let mut it = it.unwrap();
@@ -1379,7 +1407,7 @@ mod tests {
     fn it_holds_little_however_they_look_about() {
         let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
-        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
+        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), lined: LinedUp::default() };
         stand(65.0);
         let Ok(it) = Running::new(&link, None, made_up(), How::default(), None, "test.three", &Shared::default()) else { return };
         let mut it = it.unwrap();
@@ -1431,7 +1459,7 @@ mod tests {
             let _ = held.recv();
             Err(anyhow!("let go of"))
         });
-        let hangs = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load, how: How::default(), recall: vec![], face: None, key: crate::overlay::KEY.into() });
+        let hangs = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load, how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: crate::overlay::KEY.into() });
         let mut host = crate::overlay::worn::WornHost { drawn: Some(hangs), ..Default::default() };
         host.leaves();
         host.destroy(&overlay);
@@ -1445,7 +1473,7 @@ mod tests {
         let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
         stand(65.0);
-        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load: made_up(), how: How::default(), recall: vec![], face: None, key: "test.two".into() });
+        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load: made_up(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.two".into() });
         let (devices, headset) = (seen::devices(&client), headset(&client));
         d.ask(|a| (a.devices, a.headset, a.shows) = (devices, Some(headset), true));
         let wait = |what: &str, is: &dyn Fn() -> bool| {

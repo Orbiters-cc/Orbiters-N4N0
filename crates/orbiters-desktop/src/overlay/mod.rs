@@ -2531,7 +2531,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.add(crate::perf::Part::Translate, began);
         orbit::block::step("the avatar worn"); // i18n: not shown (a log's word)
         let over_it = dashboard || menus_up || t.menu.host.menu.open;
-        t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it }, &overlay, &mut presenter, Instant::now());
+        t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it, lined: t.lines.lined_up() }, &overlay, &mut presenter, Instant::now());
         let known = (t.worn.active() || t.lining_up.up()).then(|| t.worn.calibration());
         t.lining_up.update(&overlay, &steamvr, &mut presenter, known.as_ref(), frame_ms as f32 / 1000.0);
         orbit::block::step("the trackers being lined up"); // i18n: not shown (a log's word)

@@ -14,6 +14,9 @@ crates/orbiters-desktop/src/link_between.rs
 # The link between a member's own devices (sync 1130 L): its error texts go to logs; a page that tells a person about a
 # transfer or a device words each case itself in the catalog.
 crates/orbiters-link
+# Body trackers and SlimeVR's server: names on wires, in records and in its files, and errors for the log. The page words each case itself.
+crates/orbiters-trackers
+crates/orbiters-slimevr
 # Stream P's crate (sync 1130): its texts are errors mapped to the app's own words, and logs.
 crates/orbiters-pictures
 # The headless test device of My devices (batch 1201 H): a developer's tool, never in the installer; its console output only.

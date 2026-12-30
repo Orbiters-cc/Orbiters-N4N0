@@ -44,6 +44,7 @@ every crate built into the programs, and of the native libraries next to them, a
 | zune-jpeg, zune-core (N4N0's thumbnails) | MIT OR Apache-2.0 OR Zlib |
 | ort, ort-sys (ONNX Runtime bindings; the reconstruction's face detector) | MIT OR Apache-2.0 |
 | rosc | MIT OR Apache-2.0 |
+| solarxr_protocol (SlimeVR's messages, by the SlimeVR contributors, vendored in `vendor/solarxr-protocol`), flatbuffers, uds_windows (`orbiters-slimevr`) | MIT OR Apache-2.0, Apache-2.0, MIT |
 | mdns-sd | Apache-2.0 OR MIT |
 | sysinfo | MIT |
 | trash | MIT |

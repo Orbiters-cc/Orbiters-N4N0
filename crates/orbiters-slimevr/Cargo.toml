@@ -1,0 +1,20 @@
+[package]
+name = "orbiters-slimevr"
+description = "SlimeVR's server as Orbiters - N4N0's quiet child: starting and ending it, and speaking to it as the headset's driver."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiters-trackers = { workspace = true }
+# SlimeVR's own messages, as its server of the pinned version has them (vendor/solarxr-protocol/ORBITERS.md). Nothing of them leaves
+# this crate.
+solarxr_protocol = { path = "../../vendor/solarxr-protocol" }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"
+windows = { workspace = true, features = ["Win32_System_JobObjects"] }
+
+[dev-dependencies]
+tempfile = "3"

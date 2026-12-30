@@ -325,6 +325,7 @@ After dependency changes, regenerate third-party licences with `python scripts/t
 | `crates/orbiters-n4n0`, `orbiters-n4n0-core` | N4N0 runtime, menu, assistant client, saved states, automation flows and OSC routes |
 | `crates/orbiters-voice`, `orbiters-audio`, `orbiters-sound` | Local CPU speech recognition (sherpa-onnx), WASAPI microphones and process audio, UI sounds |
 | `crates/orbiters-openvr`, `orbiters-smooth`, `orbiters-smooth-driver` | Minimal SteamVR client, tracking smoothing, fast walk, and play space / tracker calibration driver |
+| `crates/orbiters-trackers`, `orbiters-slimevr` | Body trackers: the shared model, synced records and what the game gets; SlimeVR's server as a quiet child |
 | `crates/orbiters-booster` | FPS booster logic and undo journal |
 | `crates/orbiters-qr`, `orbiters-translate`, `orbiters-web` | QR reading, live translation (OCR + placement), private off-screen web views |
 | `crates/orbiters-projects` | Unity projects, VPM packages, templates, thumbnail studio, avatar setup |

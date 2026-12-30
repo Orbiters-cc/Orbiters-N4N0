@@ -109,18 +109,18 @@ impl Faces {
             shapes.extend(viseme(*k).map(|s| (*f, s, 1.0)));
         }
         // By what they do, not by their name alone: an avatar may have its viewer's left in it, and one that shuts both eyes is no wink.
-        let sides = [FaceField::BlinkL, FaceField::BlinkR].map(|f| shapes.iter().filter(|s| s.0 == f).map(|s| side(c, s.1)).fold(0.0, |a: f32, b| if b.abs() > a.abs() { b } else { a }));
-        if sides[0] > ONE_SIDE && sides[1] < -ONE_SIDE {
+        // Where that cannot be told the names say it, unless a blink does move: a packed file has no movement of what was left out here.
+        let sides = [FaceField::BlinkL, FaceField::BlinkR]
+            .map(|f| shapes.iter().filter(|s| s.0 == f).filter_map(|s| side(c, s.1)).reduce(|a, b| if b.abs() > a.abs() { b } else { a }));
+        let blinks = c.eyelids[0].map_or_else(|| named(BLINK).cloned().unwrap_or_default(), |s| vec![s]);
+        if matches!(sides, [Some(l), Some(r)] if l > ONE_SIDE && r < -ONE_SIDE) {
             shapes.iter_mut().for_each(|s| s.0 = match s.0 { FaceField::BlinkL => FaceField::BlinkR, FaceField::BlinkR => FaceField::BlinkL, f => f });
-        } else if sides.iter().any(|s| s.abs() < ONE_SIDE) {
+        } else if sides.iter().any(|s| s.map_or_else(|| blinks.iter().any(|b| side(c, *b).is_some()), |s| s.abs() < ONE_SIDE)) {
             shapes.retain(|s| !matches!(s.0, FaceField::BlinkL | FaceField::BlinkR));
         }
         if !(has(&shapes, FaceField::BlinkL) && has(&shapes, FaceField::BlinkR)) {
             shapes.retain(|s| !matches!(s.0, FaceField::BlinkL | FaceField::BlinkR));
-            match c.eyelids[0] {
-                Some(s) => shapes.push((FaceField::Blink, s, 1.0)),
-                None => shapes.extend(named(BLINK).into_iter().flatten().map(|s| (FaceField::Blink, *s, 1.0))),
-            }
+            shapes.extend(blinks.into_iter().map(|s| (FaceField::Blink, s, 1.0)));
         }
         if has(&shapes, FaceField::SmileL) || has(&shapes, FaceField::SmileR) {
             shapes.retain(|s| s.0 != FaceField::Smile);
@@ -187,12 +187,13 @@ impl Faces {
 
 /// More than this share of a movement on one side is that side's.
 const ONE_SIDE: f32 = 0.4;
-/// Which side of the body a shape moves: -1 all of it on its left, 1 on its right, about 0 both, or none that can be told.
-pub fn side(c: &Character, (m, i): ShapeAt) -> f32 {
-    let Some((mesh, shape)) = c.meshes.get(m).and_then(|m| Some((m, m.shapes.get(i)?))) else { return 0.0 };
+/// Which side of the body a shape moves: -1 all of it on its left, 1 on its right, about 0 both. None where it cannot be told: nothing moves, or no bone
+/// of it is found.
+pub fn side(c: &Character, (m, i): ShapeAt) -> Option<f32> {
+    let mesh = c.meshes.get(m)?;
     let world = |b: usize| c.skeleton.world[b];
     let (mut by, mut all) = (0.0, 0.0);
-    for (v, offset, _) in &shape.offsets {
+    for (v, offset, _) in &mesh.shapes.get(i)?.offsets {
         let v = *v as usize;
         // Where its corner is as the avatar stands, by the bone that holds most of it.
         let most = (0..4).max_by(|a, b| mesh.weights[v][*a].total_cmp(&mesh.weights[v][*b])).unwrap_or(0);
@@ -202,7 +203,7 @@ pub fn side(c: &Character, (m, i): ShapeAt) -> f32 {
         by += offset.length() * x.signum();
         all += offset.length();
     }
-    if all > 0.0 { by / all } else { 0.0 }
+    (all > 0.0).then(|| by / all)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,7 +326,7 @@ mod tests {
         let (_, f) = face(&[("Blink_L", "Blink_R"), ("Blink_R", "Blink_L")], |_| {});
         assert_eq!((goes(&f, &wink, l, None), goes(&f, &wink, r, None)), (0.95, 0.0));
         // One that shuts both eyes is no wink: they stay open in one, and shut once in a blink.
-        let (_, f) = face(&[("Blink_R", "blink")], |c| {
+        let (mut c, f) = face(&[("Blink_R", "blink")], |c| {
             let mut both = c.meshes[l.0].shapes[l.1].clone();
             both.offsets.extend(c.meshes[r.0].shapes[r.1].offsets.clone());
             both.name = "Blink_R".into();
@@ -333,6 +334,12 @@ mod tests {
         });
         assert_eq!((goes(&f, &wink, l, None), goes(&f, &wink, r, None)), (0.0, 0.0));
         assert_eq!(goes(&f, &Face::default().blink(1.0), r, None), 1.0);
+        // And so it is in a packed file, where such a wink is left with its name alone.
+        let needed = f.by_itself().needed(&c);
+        for (m, mesh) in c.meshes.iter_mut().enumerate() {
+            mesh.shapes.iter_mut().enumerate().filter(|(i, _)| !needed.contains(&(m, *i))).for_each(|(_, s)| s.offsets.clear());
+        }
+        assert_eq!(goes(&Faces::find(&c), &Face::default().blink(1.0), r, None), 1.0);
     }
 
     #[test]

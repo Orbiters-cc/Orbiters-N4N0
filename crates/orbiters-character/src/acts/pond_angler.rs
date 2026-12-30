@@ -194,8 +194,8 @@ fn push_bobber(f: &mut Frame, pos: Vec3, scale: f32) {
     f.props.push(Prop::new(Solid::Cylinder, pos + vec3(0.0, r * 1.15, 0.0), vec3(r * 0.16, r * 0.55, r * 0.16)).color(vec3(0.95, 0.85, 0.25)).metal(0.0, 0.4));
 }
 
-/// Fishing line ribbon connecting the exact rod tip to the bobber.
-fn push_line(f: &mut Frame, tip: Vec3, bobber: Vec3, slack: f32, alpha: f32) {
+/// Fishing line from the tip of the rod as it is drawn, `at` in the hand's axes, to the bobber.
+fn push_line(f: &mut Frame, tip: Vec3, at: Vec3, bobber: Vec3, slack: f32, alpha: f32) {
     if alpha <= 0.01 {
         return;
     }
@@ -207,7 +207,7 @@ fn push_line(f: &mut Frame, tip: Vec3, bobber: Vec3, slack: f32, alpha: f32) {
         let p = tip.lerp(bobber, u) - vec3(0.0, sag, 0.0);
         points.push((p, 0.0045, col));
     }
-    f.fx.push(Fx::Ribbon(Ribbon { points, add: 0.45, weave: Weave::Soft, time: 0.0 }));
+    f.fx.push(Fx::Line(Ribbon { points, add: 0.45, weave: Weave::Soft, time: 0.0 }, Part::HandR, at));
 }
 
 fn set_hand_along_rod(f: &mut Frame, r_pos: Vec3, dir: Vec3, l_hold: f32, l_pos: Vec3, r_hold: f32) {
@@ -340,7 +340,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         let bob_y = if t < splash_t { tip.y.mix(0.015, cast_u) + arc_y } else { 0.015 - 0.028 * wobble(t - splash_t, 2.2, 0.35) };
         let bob_p = if t < splash_t { vec3(tip.x.mix(pool.x, cast_u), bob_y, tip.z.mix(pool.z, cast_u)) } else { vec3(pool.x, bob_y, pool.z) };
         push_bobber(&mut f, bob_p, 1.0);
-        push_line(&mut f, tip, bob_p + vec3(0.0, 0.06, 0.0), 0.04 * (1.0 - cast_u) + 0.015, 1.0);
+        push_line(&mut f, tip, rod_tip_local(ctx, 0.60 * flick), bob_p + vec3(0.0, 0.06, 0.0), 0.04 * (1.0 - cast_u) + 0.015, 1.0);
     }
 
     if t >= splash_t {
@@ -485,7 +485,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         hang_it(&mut f, thing, bob_p, t, tug_pull);
     }
     push_bobber(&mut f, bob_p, 1.0);
-    push_line(&mut f, tip, bob_p + vec3(0.0, 0.06, 0.0), 0.022 * (1.0 - tug_pull * 0.85), 1.0);
+    push_line(&mut f, tip, rod_tip_local(ctx, 0.80 * tug_pull), bob_p + vec3(0.0, 0.06, 0.0), 0.022 * (1.0 - tug_pull * 0.85), 1.0);
 
     // Out of the water, and what was on the hook into it again.
     for (at, seed) in [(2.86, 202), (6.42, 203)].into_iter().take(if own.is_some() { 2 } else { 1 }).filter(|(at, _)| (0.0..=1.24).contains(&(t - at))) {

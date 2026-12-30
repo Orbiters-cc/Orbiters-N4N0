@@ -241,7 +241,7 @@ impl Plain {
                 None => self.floats.push((h.by, Spring { x: to, v: Vec3::ZERO })),
             }
         }
-        let tip = f.fx.iter().find_map(|x| if let Fx::Ribbon(r) = x { r.points.first().map(|p| p.0) } else { None });
+        let tip = f.fx.iter().find_map(|x| if let Fx::Ribbon(r) | Fx::Line(r, ..) = x { r.points.first().map(|p| p.0) } else { None });
         let ways: Vec<_> = hangs
             .iter()
             .filter(|h| h.how != How::Own)
@@ -342,7 +342,7 @@ impl Plain {
             match x {
                 Fx::Sprite(s) => anchored(&mut s.at),
                 Fx::Emit(e) => anchored(&mut e.at),
-                Fx::Ribbon(r) if !ways.is_empty() => {
+                Fx::Ribbon(r) | Fx::Line(r, ..) if !ways.is_empty() => {
                     let n = r.points.len().max(2) - 1;
                     for (i, p) in r.points.iter_mut().enumerate() {
                         if let Some((to, _)) = told(p.0, 1.0 - i as f32 / n as f32) {

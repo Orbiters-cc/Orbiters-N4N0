@@ -72,7 +72,7 @@ impl Expand<'_> {
                     self.dot(at, s.size * 0.5 * self.u, s.angle, s.stretch * self.u, s.color, [s.dot as i32 as f32, s.add, s.seed, 0.0]);
                 }
                 Fx::Emit(m) => self.emit(m),
-                Fx::Ribbon(r) => {
+                Fx::Ribbon(r) | Fx::Line(r, ..) => {
                     let pts: Vec<_> = r.points.iter().map(|p| (p.0 * self.u, p.1 * self.u, p.2)).collect();
                     self.band(&pts, r.add, r.weave, r.time);
                 }

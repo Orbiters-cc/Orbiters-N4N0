@@ -46,6 +46,7 @@ pub struct Dress {
 struct Making {
     avatar: String,
     stop: Arc<AtomicBool>,
+    urgent: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -93,9 +94,17 @@ impl Wardrobe {
         i.gone.extend::<Vec<Dress>>(go);
         i.wants.retain(|w| avatars.contains(&w.0.as_str()));
         i.failed.retain(|f| avatars.contains(&f.0.as_str()));
-        if let Some(m) = i.making.as_ref().filter(|m| !avatars.contains(&m.avatar.as_str()) || (m.avatar != i.first && !i.has(&i.first))) {
-            // (Another one is waited for: the card is that one's now.)
-            m.stop.store(true, Ordering::Relaxed);
+        if let Some(m) = &i.making {
+            if !avatars.contains(&m.avatar.as_str()) || (m.avatar != i.first && !i.has(&i.first)) {
+                m.stop.store(true, Ordering::Relaxed);
+            }
+            // If they ask for the one already being prepared, finish it now without starting over.
+            let now = m.avatar == i.first;
+            if m.urgent.swap(now, Ordering::AcqRel) != now || m.stop.load(Ordering::Relaxed) {
+                if let Some(card) = card::there() {
+                    card.wake_wardrobe();
+                }
+            }
         }
         for a in avatars {
             let known = i.has(a) || i.making.as_ref().is_some_and(|m| m.avatar == *a && !m.stop.load(Ordering::Relaxed)) || i.wants.iter().any(|w| w.0 == *a) || i.failed.iter().any(|f| f.0 == *a);
@@ -172,7 +181,7 @@ impl Wardrobe {
 
     fn work(&self) {
         loop {
-            let (avatar, load, stop, luid, first) = {
+            let (avatar, load, stop, luid, first, urgent) = {
                 let mut i = self.inner.locked();
                 loop {
                     let gone = std::mem::take(&mut i.gone);
@@ -197,11 +206,12 @@ impl Wardrobe {
                 let (avatar, load) = i.wants.remove(0);
                 let first = avatar == i.first;
                 let stop = Arc::new(AtomicBool::new(false));
-                i.making = Some(Making { avatar: avatar.clone(), stop: stop.clone() });
-                (avatar, load, stop, i.luid, first)
+                let urgent = Arc::new(AtomicBool::new(first));
+                i.making = Some(Making { avatar: avatar.clone(), stop: stop.clone(), urgent: urgent.clone() });
+                (avatar, load, stop, i.luid, first, urgent)
             };
             AT_WORK.store(true, Ordering::Relaxed);
-            let made = dress(&avatar, load, luid, &stop);
+            let made = dress(&avatar, load, luid, &stop, &urgent);
             AT_WORK.store(false, Ordering::Relaxed);
             let mut i = self.inner.locked();
             i.making = None;
@@ -276,8 +286,22 @@ fn left(card: &Card) -> bool {
     info.Budget.saturating_sub(info.CurrentUsage) > LEFT
 }
 
+/// Stay responsive to cancellation even when the previous batch is still behind a delayed frame.
+fn finished(card: &Card, sent: eframe::wgpu::SubmissionIndex, stop: &AtomicBool) -> bool {
+    use eframe::wgpu::{PollError, PollType};
+    let began = Instant::now();
+    while !stop.load(Ordering::Relaxed) && !card.lost() {
+        match card.device.poll(PollType::Wait { submission_index: Some(sent.clone()), timeout: Some(Duration::from_millis(10)) }) {
+            Ok(_) => return !card.lost(),
+            Err(PollError::Timeout) if began.elapsed() < Duration::from_secs(20) => {}
+            Err(_) => break,
+        }
+    }
+    false
+}
+
 /// Reads the avatar and puts it on the card. What took how long: reading, the card's device, on it, sent, all. None: not wanted any more.
-fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>) -> anyhow::Result<Option<(Dress, [Duration; 5])>> {
+fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, urgent: &AtomicBool) -> anyhow::Result<Option<(Dress, [Duration; 5])>> {
     let began = Instant::now();
     let gone = || stop.load(Ordering::Relaxed);
     card::ahead(luid);
@@ -289,8 +313,32 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>) ->
     }
     let card = card::of(luid)?;
     let opened = began.elapsed();
-    let made = Stage::told(&card.device, &card.queue, card.programs.pipes(), &character, &gone).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    let Some((stage, player)) = made else { return Ok(None) };
+    let mut last: Option<eframe::wgpu::SubmissionIndex> = None;
+    let made = if urgent.load(Ordering::Acquire) {
+        Stage::told(&card.device, &card.queue, card.programs.pipes(), &character, &gone)
+    } else {
+        Stage::ahead(&card.device, card.programs.pipes(), &character, &gone, |commands, _bytes| {
+            if gone() || card.lost() {
+                return false;
+            }
+            // Even when the card stalls past the idle timeout, never stack speculative copies.
+            if !urgent.load(Ordering::Acquire) && last.take().is_some_and(|sent| !finished(&card, sent, stop)) {
+                return false;
+            }
+            card.before_upload(urgent, stop);
+            if gone() || card.lost() {
+                return false;
+            }
+            last = Some(card.queue.submit([commands]));
+            true
+        })
+    }.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    if gone() {
+        return Ok(None);
+    }
+    let Some((stage, player)) = made else {
+        return Err(orbiters_core::app_log::fault(card::LOST, None, card::LOST));
+    };
     let shapes = Shapes::of(&character);
     drop(character);
     let bytes = stage.bytes();
@@ -302,9 +350,12 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>) ->
     worn.ready(&card.device, true);
     let staged = began.elapsed();
     // What it is made of is on its way now, and not with the first picture.
-    let sent = card.queue.submit([]);
-    let _ = card.device.poll(eframe::wgpu::PollType::Wait { submission_index: Some(sent), timeout: Some(Duration::from_secs(20)) });
-    if card.lost() {
+    let sent = last.unwrap_or_else(|| card.queue.submit([]));
+    let completed = finished(&card, sent, stop);
+    if gone() {
+        return Ok(None);
+    }
+    if !completed {
         return Err(orbiters_core::app_log::fault(card::LOST, None, card::LOST));
     }
     let all = began.elapsed();
@@ -316,4 +367,27 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>) ->
 /// It could not be had because the driver took the card's device: not the avatar's fault.
 pub fn card_s_fault(e: &anyhow::Error) -> bool {
     fault_of(e).is_some_and(|f| f.what == card::LOST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requesting_the_prefetch_finishes_it_without_loading_again() {
+        let w = Wardrobe::new(None);
+        let stop = Arc::new(AtomicBool::new(false));
+        let urgent = Arc::new(AtomicBool::new(false));
+        {
+            let mut i = w.inner.locked();
+            i.out = Some("worn".into());
+            i.making = Some(Making { avatar: "next".into(), stop: stop.clone(), urgent: urgent.clone() });
+        }
+        w.want(&["next", "worn"], |_| panic!("already in progress"));
+        assert!(urgent.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed));
+        w.want(&["worn", "next"], |_| panic!("both known"));
+        assert!(!urgent.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed));
+        w.want(&["worn"], |_| panic!("still worn"));
+        assert!(stop.load(Ordering::Relaxed));
+    }
 }

@@ -43,8 +43,17 @@ struct Room {
 
 impl Room {
     fn new(d: wgpu::Device, q: wgpu::Queue, build: Build) -> Self {
+        Self::with_stage(d, q, build, true)
+    }
+
+    fn with_stage(d: wgpu::Device, q: wgpu::Queue, build: Build, worn: bool) -> Self {
         let pipes = Arc::new(Pipes::new(&d));
-        let (stage, player) = Stage::new(&d, &q, pipes, &character(build), &|| false).unwrap().unwrap();
+        let make = if worn { Stage::told } else { Stage::new };
+        let (stage, player) = make(&d, &q, pipes, &character(build), &|| false).unwrap().unwrap();
+        Self::ready(d, q, stage, player)
+    }
+
+    fn ready(d: wgpu::Device, q: wgpu::Queue, stage: Stage, player: orbiters_character::player::Player) -> Self {
         let (rig, skel, chains, binds) = player.into_parts();
         let eyes = [Part::EyeL, Part::EyeR].map(|p| rig.part(&skel, p).0);
         let (hips, unit) = (skel.world_pos(rig.hips), rig.unit);
@@ -66,11 +75,11 @@ impl Room {
         let each: Vec<_> = looks.iter().zip(parts).map(|(l, p)| sized(p, l.sides, FINE, 32)).collect();
         let size = each.iter().fold([0; 2], |a: [u32; 2], (_, s)| [a[0].max(s[0]), a[1].max(s[1])]);
         let looks: Vec<Look> = looks.iter().zip(&each).map(|(l, (s, _))| l.within([s[0], s[0] + size[0] as f32 / FINE, s[2], s[2] + size[1] as f32 / FINE])).collect();
-        Some(self.picture(enc, &looks, size))
+        Some(self.picture(enc, 0, &looks, size))
     }
 
     /// Of these, just so.
-    fn picture(&mut self, mut enc: wgpu::CommandEncoder, looks: &[Look], size: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
+    fn picture(&mut self, mut enc: wgpu::CommandEncoder, first: usize, looks: &[Look], size: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
         let [w, h] = [size[0] * looks.len() as u32, size[1]];
         let texture = self.d.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -82,7 +91,7 @@ impl Room {
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        self.worn.draw(&self.d, &self.q, &mut enc, 0, looks, size, &texture);
+        self.worn.draw(&self.d, &self.q, &mut enc, first, looks, size, &texture);
         let row = (w * 4).next_multiple_of(256);
         let b = self.d.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * h), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         enc.copy_texture_to_buffer(
@@ -111,6 +120,60 @@ fn covered(p: &(Vec<u8>, [u32; 2])) -> usize {
 fn eyes(at: Vec3, down: f32, yaw: f32) -> [Look; 2] {
     let turn = Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(down.to_radians());
     [-0.032, 0.032].map(|x| Look::eye(Pose::new(at + turn * Vec3::X * x, turn), EYE))
+}
+
+/// A full texture, down to mips with padded rows, and meshes cross the upload boundary.
+/// A cancelled upload must never produce a wearable avatar.
+#[test]
+fn preparing_ahead_sends_small_batches_and_keeps_every_pixel() {
+    let Some((d, q)) = card() else { return };
+    let pipes = Arc::new(Pipes::new(&d));
+    let mut c = character(Build::DIGITIGRADE);
+    let shirt = &mut c.pictures[0];
+    let enlarged = image::load_from_memory(&shirt.data).unwrap().resize_exact(1024, 1024, image::imageops::FilterType::Nearest);
+    let mut png = std::io::Cursor::new(Vec::new());
+    enlarged.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    (shirt.data, shirt.width, shirt.height) = (png.into_inner(), 1024, 1024);
+    let mut batches = vec![];
+    let (a, p) = Stage::ahead(&d, pipes.clone(), &c, &|| false, |commands, bytes| {
+        batches.push(bytes);
+        q.submit([commands]);
+        true
+    }).unwrap().unwrap();
+    assert!(batches.len() >= 2 && batches[0] == 4 << 20 && batches.iter().all(|n| *n <= 4 << 20), "{batches:?}");
+    let mut ahead = Room::ready(d.clone(), q.clone(), a, p);
+    let (b, p) = Stage::told(&d, &q, pipes.clone(), &c, &|| false).unwrap().unwrap();
+    let mut now = Room::ready(d.clone(), q.clone(), b, p);
+    let at = now.eyes;
+    let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
+    let mirror = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.4, 1.6)).unwrap());
+    for pair in [eyes(at, 62.0, 0.0), mirror] {
+        let expected = now.draw(&pair).unwrap();
+        assert!(covered(&expected) > 5000 && ahead.draw(&pair).unwrap() == expected, "{pair:?}");
+    }
+    let mut attempted = 0;
+    let cancelled = Stage::ahead(&d, pipes, &c, &|| false, |_, _| {
+        attempted += 1;
+        false
+    }).unwrap();
+    assert!(cancelled.is_none() && attempted == 1);
+}
+
+/// The ordinary stage submits all triangles. Its head collapses in the eyes alone. Both eyes, the
+/// full reflection and the light falling on the body must agree down to the last byte.
+#[test]
+fn omitting_the_head_changes_no_pixel() {
+    let Some((d, q)) = card() else { return };
+    let mut full = Room::with_stage(d.clone(), q.clone(), Build::DIGITIGRADE, false);
+    let mut worn = Room::new(d, q, Build::DIGITIGRADE);
+    let at = worn.eyes;
+    let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
+    let mirror = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.4, 1.6)).unwrap());
+    for pair in [eyes(at, 62.0, 0.0), eyes(at, 77.0, 30.0), mirror] {
+        let expected = full.draw(&pair).unwrap();
+        let got = worn.draw(&pair).unwrap();
+        assert!(covered(&expected) > 5000 && got == expected, "{pair:?}");
+    }
 }
 
 /// Looking down there is a body and no head before the eyes; straight ahead nothing of one; and the mirror has it whole.
@@ -186,6 +249,28 @@ fn the_tracked_points_are_in_the_room_and_in_the_mirror() {
     }
 }
 
+#[test]
+fn a_small_mirror_resolves_its_own_pixels_and_keeps_both_eyes_identical() {
+    let Some((d, q)) = card() else { return };
+    let mut room = Room::new(d, q, Build::DIGITIGRADE);
+    let at = room.eyes;
+    let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
+    let looks = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.0, 1.8)).unwrap());
+    room.draw(&eyes(at, 62.0, 0.0)).unwrap();
+    let device = room.d.clone();
+    let enc = || device.create_command_encoder(&Default::default());
+    room.picture(enc(), 0, &looks, [1344, 704]);
+    let body = room.worn.sheet_bytes();
+    for (size, rows) in [([256, 448], 448), ([512, 768], 384)] {
+        let expected = room.picture(enc(), 0, &looks, size);
+        let got = room.picture(enc(), 2, &looks, size);
+        assert!(covered(&got) > 5000 && got == expected, "{size:?}");
+        assert_eq!(room.worn.sheet_bytes() - body, 36 * u64::from(size[0]) * rows);
+    }
+    room.worn.rests();
+    assert_eq!(room.worn.sheet_bytes(), 0);
+}
+
 /// A mirror shows nothing beyond its edges, however much larger the picture is that it has: from ahead, from the side, and small as it is.
 #[test]
 fn the_mirror_ends_at_its_edges() {
@@ -201,7 +286,7 @@ fn the_mirror_ends_at_its_edges() {
         // Half as large again to every side.
         let (w, h) = ((r - l) * 0.5, (t - b) * 0.5);
         let px = [512, 768];
-        let (all, _) = room.picture(room.d.create_command_encoder(&Default::default()), &[look.within([l - w, r + w, b - h, t + h])], px);
+        let (all, _) = room.picture(room.d.create_command_encoder(&Default::default()), 2, &[look.within([l - w, r + w, b - h, t + h])], px);
         let (mut inside, mut outside) = (0, 0);
         for y in 0..px[1] {
             for x in 0..px[0] {

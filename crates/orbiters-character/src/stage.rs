@@ -24,6 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod worn;
+mod upload;
+use upload::Upload;
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// What the page gets.
@@ -564,6 +566,8 @@ struct Shape {
 #[derive(Clone, Copy)]
 struct Cut {
     piece: Piece,
+    /// First index and count when seen by the wearer, without their own head.
+    eyes: [u32; 2],
     cull: usize,
     /// One can see through it.
     through: bool,
@@ -650,10 +654,7 @@ pub(crate) fn buffer(d: &wgpu::Device, label: &str, size: usize, usage: wgpu::Bu
     })
 }
 fn filled(d: &wgpu::Device, q: &wgpu::Queue, label: &str, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-    let b = buffer(d, label, data.len(), usage);
-    let whole = data.len() & !3;
-    q.write_buffer(&b, 0, &data[..whole]);
-    b
+    Upload::Now(q).filled(d, label, data, usage)
 }
 pub(crate) fn bound(d: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, resources: &[wgpu::BindingResource]) -> wgpu::BindGroup {
     let entries: Vec<_> = resources.iter().enumerate().map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() }).collect();
@@ -723,7 +724,7 @@ fn material_uniform(m: &Material, has: [bool; 4]) -> [f32; 28] {
 }
 
 /// The pictures some material of it shows, on the graphics card.
-fn sent(d: &wgpu::Device, q: &wgpu::Queue, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Vec<Option<wgpu::TextureView>> {
+fn sent(d: &wgpu::Device, upload: &Upload, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Vec<Option<wgpu::TextureView>> {
     let pictures: Vec<Mutex<Option<wgpu::TextureView>>> = c.pictures.iter().map(|_| Mutex::default()).collect();
     let used = c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
     let mut wanted: Vec<usize> = used.flat_map(|m| [m.picture, m.normal_picture, m.surface_picture, m.emission_picture]).flatten().filter(|i| *i < c.pictures.len()).collect();
@@ -741,7 +742,7 @@ fn sent(d: &wgpu::Device, q: &wgpu::Queue, c: &Character, stop: &(dyn Fn() -> bo
         let pixels = decoded(&p.data);
         drop(t);
         let _t = takes("  a picture made smaller and sent");
-        let made = pixels.map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
+        let made = pixels.map(|(pixels, size)| upload.picture(d, "character picture", pixels, size, format));
         *pictures[wanted[i]].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made;
     });
     pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect()
@@ -756,16 +757,17 @@ pub struct Clothes {
 impl Clothes {
     /// Takes a while, as [`Stage::new`] does; `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: &Pipes, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Option<Self> {
-        let pictures = sent(d, q, c, stop);
-        (!stop()).then(|| Self::of(d, q, pipes, c, &pictures))
+        let upload = Upload::Now(q);
+        let pictures = sent(d, &upload, c, stop);
+        (!stop()).then(|| Self::of(d, &upload, pipes, c, &pictures))
     }
 
-    fn of(d: &wgpu::Device, q: &wgpu::Queue, pipes: &Pipes, c: &Character, pictures: &[Option<wgpu::TextureView>]) -> Self {
-        let white = pictures::upload(d, q, "character white", vec![255; 4], (1, 1), wgpu::TextureFormat::Rgba8Unorm);
+    fn of(d: &wgpu::Device, upload: &Upload, pipes: &Pipes, c: &Character, pictures: &[Option<wgpu::TextureView>]) -> Self {
+        let white = upload.picture(d, "character white", vec![255; 4], (1, 1), wgpu::TextureFormat::Rgba8Unorm);
         let one = |m: &Material| {
             let find = |i: Option<usize>| pictures.get(i?)?.as_ref();
             let all = [m.picture, m.normal_picture, m.surface_picture, m.emission_picture].map(find);
-            let uniform = filled(d, q, "character material", bytemuck::cast_slice(&material_uniform(m, all.map(|x| x.is_some()))), wgpu::BufferUsages::UNIFORM);
+            let uniform = upload.filled(d, "character material", bytemuck::cast_slice(&material_uniform(m, all.map(|x| x.is_some()))), wgpu::BufferUsages::UNIFORM);
             let [picture, normal, surface, emission] = all.map(|x| wgpu::BindingResource::TextureView(x.unwrap_or(&white)));
             bound(d, "character material", &pipes.material, &[uniform.as_entire_binding(), picture, wgpu::BindingResource::Sampler(&pipes.repeat), normal, surface, emission])
         };
@@ -776,15 +778,15 @@ impl Clothes {
 impl Stage {
     /// The avatar's buffers and pictures, and what plays it. Takes a while: on a worker. `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
-        Self::made(d, q, pipes, c, false, stop)
+        Self::made(d, &Upload::Now(q), pipes, c, false, stop)
     }
 
     /// The same for whoever wears it: its face can be told ([`crate::wear::FaceTold`]).
     pub fn told(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
-        Self::made(d, q, pipes, c, true, stop)
+        Self::made(d, &Upload::Now(q), pipes, c, true, stop)
     }
 
-    fn made(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, told: bool, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
+    fn made(d: &wgpu::Device, upload: &Upload, pipes: Arc<Pipes>, c: &Character, told: bool, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
         use wgpu::BufferUsages as U;
         // What its materials ask for: their pictures and the pipelines are made while its corners are.
         let used = || c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
@@ -796,7 +798,7 @@ impl Stage {
                 let _t = takes("  pipelines");
                 pipes.ready(d, culls)
             });
-            let pictures = s.spawn(|| sent(d, q, c, stop));
+            let pictures = s.spawn(|| sent(d, upload, c, stop));
             let _t = takes("  rig and corners");
             let (mut rig, skeleton) = Rig::new(c)?;
             if !told {
@@ -806,13 +808,13 @@ impl Stage {
             drop(_t);
             Ok::<_, Missing>((rig, skeleton, model, pictures.join().unwrap_or_default()))
         });
-        let (rig, skeleton, model, pictures) = made?;
+        let (rig, skeleton, mut model, pictures) = made?;
         if stop() {
             return Ok(None);
         }
         drop(t);
         let t = takes("stage: buffers");
-        let Clothes { materials, shines } = Clothes::of(d, q, &pipes, c, &pictures);
+        let Clothes { materials, shines } = Clothes::of(d, upload, &pipes, c, &pictures);
         let bones = model.binds.len();
         let boxes = |least: u16| {
             let mut boxes: Vec<Option<[Vec3; 2]>> = vec![None; bones];
@@ -828,17 +830,21 @@ impl Stage {
             boxes
         };
         let (reach, casts) = (boxes(13_000), boxes(0));
-        let (vertices, indices) = (filled(d, q, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), filled(d, q, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
         let cut = |p: &Piece| {
             let m = &c.materials[p.material];
             let whole = m.alpha == Alpha::Opaque;
-            Cut { piece: *p, cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole }
+            Cut { piece: *p, eyes: [p.first, p.count], cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole }
         };
-        let pieces = model.pieces.iter().map(cut).collect();
+        let mut pieces: Vec<_> = model.pieces.iter().map(cut).collect();
+        if told {
+            let head: Vec<_> = model.binds.iter().map(|(b, _)| skeleton.under(*b, rig.head_bone())).collect();
+            worn::without_head(&mut model, &mut pieces, &head, d.limits().max_buffer_size / 4);
+        }
+        let (vertices, indices) = (upload.filled(d, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), upload.filled(d, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
         // (A picture and its smaller ones are a third more.)
         let seen = |v: &wgpu::TextureView| u64::from(v.texture().width()) * u64::from(v.texture().height()) * 16 / 3;
         let bytes = pictures.iter().flatten().map(seen).sum::<u64>() + vertices.size() + indices.size();
-        let mut stage = Self::with(d, q, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
+        let mut stage = Self::with(d, upload, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
         stage.bytes = bytes;
         drop(t);
         let _t = takes("stage: player");
@@ -873,17 +879,17 @@ impl Stage {
             morphs: self.morphs.clone(),
             shines: self.shines,
         };
-        let mut again = Self::with(d, q, self.pipes.clone(), avatar);
+        let mut again = Self::with(d, &Upload::Now(q), self.pipes.clone(), avatar);
         (again.rich, again.hidden) = (self.rich, self.hidden.clone());
         again
     }
 
-    fn with(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, a: Avatar) -> Self {
+    fn with(d: &wgpu::Device, upload: &Upload, pipes: Arc<Pipes>, a: Avatar) -> Self {
         use wgpu::BufferUsages as U;
         let globals = buffer(d, "character frame", size_of::<Globals>(), U::UNIFORM);
         let shadow = target(d, "character shadow", [SHADOW, SHADOW], 1, DEPTH).create_view(&Default::default());
         let palette = buffer(d, "character bones", a.bones * size_of::<Mat4>() * (1 + ECHOES), U::STORAGE);
-        let morph = filled(d, q, "character face", &vec![0; (a.morphs.slots + 1) * 32], U::STORAGE);
+        let morph = upload.filled(d, "character face", &vec![0; (a.morphs.slots + 1) * 32], U::STORAGE);
         let skins = buffer(d, "character skins", size_of::<SkinU>() * (2 + ECHOES), U::STORAGE);
         let things = buffer(d, "character things", size_of::<ThingU>() * THINGS, U::STORAGE);
         let card = d.adapter_info();
@@ -1565,7 +1571,7 @@ mod tests {
     /// Without holes and with nothing of the body gone, a piece is drawn by what never leaves a pixel out; everything else as before.
     #[test]
     fn which_pipeline_a_piece_takes() {
-        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, cull: 2, through, whole };
+        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, eyes: [0, 3], cull: 2, through, whole };
         let (opaque, holes, clear) = (cut(true, false), cut(false, false), cut(false, true));
         let all = |kind, entire| [&opaque, &holes, &clear].map(|c| pipe_for(kind, c, entire).0);
         assert_eq!(all(None, true), [Pipe::SolidWhole, Pipe::Solid, Pipe::Through]);

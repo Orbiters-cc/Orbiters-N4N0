@@ -1172,6 +1172,7 @@ impl Running {
         let sent = self.card.queue.submit([commands]);
         // (This picture alone is waited for: what is sent from here on is not.)
         let sent = if self.arrival.as_mut().is_some_and(|a| a.sent(&self.card.queue)) { None } else { Some(sent) };
+        self.card.after_picture();
         let recorded = began.elapsed().as_secs_f64();
         if !self.arrives(s, headset, sent) {
             self.cost.too_late(missed, late_for);

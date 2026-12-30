@@ -14,7 +14,7 @@ use orbiters_core::app_log::fault;
 use orbiters_core::locks::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Whoever drew on a device the driver took away ends with this.
 pub const LOST: &str = "the graphics card was reset"; // i18n: not shown (the log)
@@ -27,9 +27,58 @@ pub struct Card {
     /// The adapter's number while the computer runs.
     pub luid: u64,
     lost: Arc<AtomicBool>,
+    uploads: Turns,
+}
+
+/// One wardrobe worker. A picture lets one waiting batch through, never a credit for a later one.
+#[derive(Default)]
+struct Turns {
+    picture: Mutex<Option<Instant>>,
+    bell: Condvar,
+}
+
+impl Turns {
+    fn after_picture(&self) {
+        // The drawing thread never waits for the worker or does its submission.
+        if let Some(mut picture) = self.picture.try_locked() {
+            *picture = Some(Instant::now());
+            self.bell.notify_one();
+        }
+    }
+
+    fn wait(&self, urgent: &AtomicBool, stop: &AtomicBool) {
+        const IDLE: Duration = Duration::from_millis(50);
+        let mut picture = self.picture.locked();
+        let began = Instant::now();
+        while !urgent.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) {
+            // A worker woken late could otherwise put its copies in front of the next eye.
+            if picture.is_some_and(|at| at > began && at.elapsed() < Duration::from_millis(2)) {
+                return;
+            }
+            // With the headset on the desk or nothing in view, allow one batch per idle interval.
+            if began.elapsed() >= IDLE && picture.is_none_or(|at| at.elapsed() >= IDLE) {
+                return;
+            }
+            picture = self.bell.wait_timeout(picture, IDLE).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
 }
 
 impl Card {
+    pub fn after_picture(&self) {
+        self.uploads.after_picture();
+    }
+
+    pub fn before_upload(&self, urgent: &AtomicBool, stop: &AtomicBool) {
+        self.uploads.wait(urgent, stop);
+    }
+
+    /// An avatar was requested or cancelled while its next batch was waiting.
+    pub fn wake_wardrobe(&self) {
+        let _held = self.uploads.picture.locked();
+        self.uploads.bell.notify_one();
+    }
+
     /// The driver took it away, or it has no memory left.
     pub fn lost(&self) -> bool {
         self.lost.load(Ordering::Relaxed)
@@ -56,7 +105,7 @@ impl Card {
             }
         });
         let programs = Arc::new(Programs::new(Arc::new(Pipes::new(&device))));
-        let card = Self { adapter, device, queue, programs, luid, lost };
+        let card = Self { adapter, device, queue, programs, luid, lost, uploads: Turns::default() };
         log_info!("worn avatar: the card's device after {ms} ms", ms = opened.as_millis()); // i18n: not shown (the log)
         Ok(card)
     }

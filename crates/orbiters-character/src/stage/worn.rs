@@ -263,6 +263,9 @@ pub struct Worn {
     stage: Stage,
     views: [(wgpu::Buffer, wgpu::BindGroup); LOOKS],
     sheet: Option<Sheet>,
+    /// The mirror is usually much smaller. DX12 resolves the entire surface even when scissored.
+    mirror: Option<Sheet>,
+    reflected: f32,
     /// What the last pose's pictures needed of it, and since when that is much less than there is.
     needs: [u32; 2],
     roomy: Option<f32>,
@@ -297,18 +300,20 @@ impl Worn {
             (b, bind)
         });
         let casts = stage.casts.clone();
-        Self { stage, views, sheet: None, needs: [0; 2], roomy: None, programs, globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0, marks: None, moved: Default::default() }
+        Self { stage, views, sheet: None, mirror: None, reflected: 0.0, needs: [0; 2], roomy: None, programs, globals: bytemuck::Zeroable::zeroed(), casts, clock: 0.0, marks: None, moved: Default::default() }
     }
 
     /// It is worn in place of `was`: what that was drawn in is this one's.
     pub fn takes_over(&mut self, was: &mut Self) {
         (self.sheet, self.needs, self.roomy) = (was.sheet.take(), was.needs, None);
+        (self.mirror, self.reflected) = (was.mirror.take(), self.clock);
         (was.needs, was.roomy) = ([0; 2], None);
     }
 
     /// It is worn no more, and kept: without what it was drawn in.
     pub fn rests(&mut self) {
         (self.sheet, self.needs, self.roomy) = (None, [0; 2], None);
+        self.mirror = None;
     }
 
     /// Its next pictures are coarser: what they are drawn in is made as large as they are, and not kept for the larger ones of before.
@@ -338,6 +343,9 @@ impl Worn {
     /// Time goes on, and nothing of it is in view: what it was drawn in goes after a while. (Every pose begins with this.)
     pub fn unseen(&mut self, dt: f32) {
         self.clock += dt;
+        if self.clock - self.reflected > 1.5 {
+            self.mirror = None;
+        }
         let area = |s: [u32; 2]| u64::from(s[0]) * u64::from(s[1]);
         if self.sheet.as_ref().is_some_and(|s| 2 * area(s.size) > 3 * area(self.needs)) {
             if self.clock - *self.roomy.get_or_insert(self.clock) > 1.5 {
@@ -507,18 +515,28 @@ impl Worn {
     }
 
     /// Draws the pose as each of `looks` sees it, each `size` pixels, beside one another into `onto`, from its corner on. `first` is how many
-    /// of this pose were drawn before.
+    /// of this pose were drawn before. Slots 0 and 1 are the body's, 2 and 3 the mirror's even when the body was out of view.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, d: &wgpu::Device, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, first: usize, looks: &[Look], size: [u32; 2], onto: &wgpu::Texture) {
-        let need = [size[0], size[1].min(ROWS)];
-        self.needs = [self.needs[0].max(need[0]), self.needs[1].max(need[1])];
-        let has = self.sheet.as_ref().map(|s| s.size);
-        if has.is_none_or(|s| s[0] < need[0] || s[1] < need[1]) {
-            // (The old one's memory first.)
-            self.sheet = None;
-            self.sheet = Some(Sheet::new(d, has.map_or(need, |s| [s[0].max(need[0]), s[1].max(need[1])])));
-        }
-        let sheet = self.sheet.as_ref().expect("just made");
+        let sheet = if first >= 2 {
+            self.reflected = self.clock;
+            // The overlay already keeps its size steady. Split a tall mirror evenly over the same
+            // number of passes so even the last pass has almost no empty rows to resolve.
+            let need = [size[0], size[1].div_ceil(size[1].div_ceil(ROWS).max(1))];
+            if self.mirror.as_ref().is_some_and(|s| s.size != need) {
+                self.mirror = None;
+            }
+            self.mirror.get_or_insert_with(|| Sheet::new(d, need))
+        } else {
+            let need = [size[0], size[1].min(ROWS)];
+            self.needs = [self.needs[0].max(need[0]), self.needs[1].max(need[1])];
+            let has = self.sheet.as_ref().map(|s| s.size);
+            if has.is_some_and(|s| s[0] < need[0] || s[1] < need[1]) {
+                self.sheet = None;
+            }
+            self.sheet.get_or_insert_with(|| Sheet::new(d, has.map_or(need, |s| [s[0].max(need[0]), s[1].max(need[1])])))
+        };
+        let band = sheet.size[1].max(1);
         for (k, look) in looks.iter().take(LOOKS.saturating_sub(first)).enumerate() {
             let whole = Vec4::new(0.0, 0.0, size[0] as f32, size[1] as f32);
             let g = Globals {
@@ -532,8 +550,8 @@ impl Worn {
                 ..self.globals
             };
             q.write_buffer(&self.views[first + k].0, 0, bytemuck::bytes_of(&g));
-            for top in (0..size[1]).step_by(ROWS as usize) {
-                let rows = (size[1] - top).min(ROWS);
+            for top in (0..size[1]).step_by(band as usize) {
+                let rows = (size[1] - top).min(band);
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("worn avatar"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -574,7 +592,7 @@ impl Worn {
 
     /// What it draws in takes this much of the card's memory: samples, their depth, and the picture.
     pub fn sheet_bytes(&self) -> u64 {
-        self.sheet.as_ref().map_or(0, |s| u64::from(s.size[0]) * u64::from(s.size[1]) * u64::from(8 * SAMPLES + 4))
+        self.sheet.iter().chain(&self.mirror).map(|s| u64::from(s.size[0]) * u64::from(s.size[1]) * u64::from(8 * SAMPLES + 4)).sum()
     }
 }
 
@@ -599,6 +617,39 @@ impl Sheet {
     }
 }
 
+/// Wearer::palette collapses all of these bones to the same point. Keep any triangle with even one corner
+/// influenced by another bone. Only mixed pieces need extra indices, in the original order even for glass.
+/// The original list stays intact for the shadow and mirror.
+pub(super) fn without_head(model: &mut Model, pieces: &mut [Cut], head: &[bool], limit: u64) {
+    let gone: Vec<_> = model.vertices.iter().map(|v| v.joints.iter().zip(v.weights).all(|(&j, w)| w == 0 || head[j as usize])).collect();
+    let indices = &mut model.indices;
+    let limit = limit.min(u64::from(u32::MAX)) as usize & !3;
+    for c in pieces {
+        let [first, count] = c.eyes;
+        let start = first as usize;
+        let end = start + count as usize;
+        let hidden = |t: &[u32]| t.iter().all(|&i| gone[i as usize]);
+        let mut triangles = indices[start..end].chunks_exact(3);
+        let Some(skip) = triangles.position(hidden) else { continue };
+        if triangles.all(hidden) {
+            c.eyes[1] = skip as u32 * 3;
+            continue;
+        }
+        // Even a model near the device's limit can still be worn using its full list.
+        let at = indices.len();
+        if at + count as usize > limit {
+            continue;
+        }
+        indices.extend_from_within(start..start + skip * 3);
+        for i in (start + (skip + 1) * 3..end).step_by(3) {
+            if !hidden(&indices[i..i + 3]) {
+                indices.extend_from_within(i..i + 3);
+            }
+        }
+        c.eyes = [at as u32, (indices.len() - at) as u32];
+    }
+}
+
 impl Stage {
     /// Every piece that is shown, by the pipeline each takes, with bones and looks number `i`.
     fn body<'p>(&self, pass: &mut wgpu::RenderPass, i: u32, pipe: impl Fn(&Cut) -> &'p wgpu::RenderPipeline) {
@@ -606,9 +657,13 @@ impl Stage {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         for c in self.pieces.iter().filter(|c| !self.hidden.get(c.piece.mesh).is_some_and(|h| *h)) {
+            let [first, count] = if i == 0 { c.eyes } else { [c.piece.first, c.piece.count] };
+            if count == 0 {
+                continue;
+            }
             pass.set_pipeline(pipe(c));
             pass.set_bind_group(2, &self.materials[c.piece.material], &[]);
-            pass.draw_indexed(c.piece.first..c.piece.first + c.piece.count, 0, i..i + 1);
+            pass.draw_indexed(first..first + count, 0, i..i + 1);
         }
     }
 }
@@ -616,6 +671,21 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_at_the_neck_keeps_its_order_and_even_the_smallest_weight() {
+        use crate::mesh::Vertex;
+        let head = Vertex { joints: [1, 0, 0, 0], weights: [65535, 0, 0, 0], ..Default::default() };
+        let neck = Vertex { weights: [65534, 1, 0, 0], ..head };
+        let original = vec![3, 0, 1, 0, 1, 2, 1, 2, 3];
+        let mut model = Model { vertices: vec![head, head, head, neck], indices: original.clone(), ..Default::default() };
+        let cut = |first, count| Cut { piece: Piece { first, count, material: 0, mesh: 0 }, eyes: [first, count], cull: 2, through: true, whole: false };
+        let mut cuts = [cut(0, 9), cut(3, 3), cut(6, 3)];
+        without_head(&mut model, &mut cuts, &[false, true], 100);
+        assert_eq!(cuts.map(|c| c.eyes), [[9, 6], [3, 0], [6, 3]]);
+        assert_eq!(&model.indices[..9], original.as_slice());
+        assert_eq!(&model.indices[9..], &[3, 0, 1, 1, 2, 3]);
+    }
 
     fn on(look: &Look, p: Vec3) -> Vec3 {
         let v = look.vp() * p.extend(1.0);

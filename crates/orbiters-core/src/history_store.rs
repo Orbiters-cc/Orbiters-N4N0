@@ -24,6 +24,7 @@ use crate::vrchat_accounts;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// An open history (for crates that do not name SQLite themselves).
 pub type Store = Connection;
@@ -156,7 +157,42 @@ fn pragmas(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4096; PRAGMA mmap_size = 0;") // i18n: not shown (SQL)
 }
 
-fn is_busy(e: &rusqlite::Error) -> bool {
+/// The writes of ours that may take long say here which they are: SQLite tells one that waits only that another writes.
+static HELD: std::sync::Mutex<Held> = std::sync::Mutex::new(Held { now: None, last: None });
+
+struct Held {
+    now: Option<(&'static str, Instant)>,
+    /// The last that took a second or more: how long, and when it ended.
+    last: Option<(&'static str, Duration, Instant)>,
+}
+
+/// One such write, from its lock to its end.
+pub(crate) struct Holds;
+
+pub(crate) fn holds(work: &'static str) -> Holds {
+    HELD.locked().now = Some((work, Instant::now()));
+    Holds
+}
+
+impl Drop for Holds {
+    fn drop(&mut self) {
+        let mut held = HELD.locked();
+        if let Some((work, since)) = held.now.take().filter(|n| n.1.elapsed() >= Duration::from_secs(1)) {
+            held.last = Some((work, since.elapsed(), Instant::now()));
+        }
+    }
+}
+
+/// Which write of this process held a store until now or within the last ten seconds, and for how long; none: another program's, or a
+/// disk that stands still.
+pub fn held_by() -> Option<(&'static str, Duration)> {
+    let held = HELD.locked();
+    let now = held.now.map(|(work, since)| (work, since.elapsed()));
+    now.or_else(|| held.last.filter(|l| l.2.elapsed() < Duration::from_secs(10)).map(|l| (l.0, l.1)))
+}
+
+/// Another writes: the same write may go through later.
+pub fn is_busy(e: &rusqlite::Error) -> bool {
     matches!(
         e,
         rusqlite::Error::SqliteFailure(err, _)
@@ -190,6 +226,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
 /// store waits, and a failure leaves the old version for the next start.
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE;")?; // i18n: not shown (SQL)
+    let _holds = holds("a new version of the store"); // i18n: not shown (the log)
     let done = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).and_then(|now| { // i18n: not shown (SQL)
         if now >= VERSION {
             return Ok(());
@@ -593,6 +630,7 @@ fn apply_live_ref(conn: &mut Connection, pending: &Pending) -> rusqlite::Result<
         return Ok(0);
     }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let _holds = holds("the live list"); // i18n: not shown (the log)
     let mut rows = 0usize;
     {
         let src = Source::N4n0 as i64;
@@ -818,6 +856,7 @@ pub fn apply_external_unless_imported(conn: &mut Connection, account: &str, sour
 
 fn apply_external_if(conn: &mut Connection, account: &str, source: Source, ext: &ExternalAll, at: i64, unless_imported: bool) -> rusqlite::Result<Option<usize>> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let _holds = holds("another program's history"); // i18n: not shown (the log)
     if unless_imported {
         let key = source.key();
         if meta(&tx, &format!("imported:{key}")).is_some() || meta(&tx, &format!("import_run:{key}")).is_some_and(|v| !v.is_empty()) { // i18n: not shown (SQL and the store's own keys)
@@ -1081,6 +1120,7 @@ pub fn take_in_legacy(conn: &mut Connection, account: &str, legacy: &Path) -> ru
     drop(old);
     let now = crate::launcher_seen::now();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let _holds = holds("the older store taken in"); // i18n: not shown (the log)
     let src = Source::N4n0 as i64;
     let mut watched: Vec<Interval> = Vec::new();
     let mut seen: HashMap<String, Vec<Interval>> = HashMap::new();

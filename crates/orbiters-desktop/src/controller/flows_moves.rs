@@ -5,7 +5,7 @@
 //! read once at a sign-in with a flow on, then only while the page's tab is on show; and before a flow that came from there runs, its
 //! date is looked at, so that a copy put back does not have both act. A task looks whether VRCNext was closed only while a move waits.
 
-use super::flows::title;
+use super::flows::{title, PATIENCE};
 use super::{unix_ms, Controller, NoticeKind, Shared};
 use crate::automations_view::{Moving, Old, Ours as OursView, Own, Reads, Theirs, Vrcnext};
 use orbiters_core::automation_store as store;
@@ -121,7 +121,8 @@ impl World for There<'_> {
         let gone = self.ctl.flows_gone();
         let rt = self.ctl.automations.locked();
         let Some(conn) = rt.conn.as_ref().filter(|_| rt.account.as_deref() == Some(self.account)) else { return Ours::default() };
-        let rows = store::flows(conn).unwrap_or_default();
+        let mut rows = store::flows(conn).unwrap_or_default();
+        rt.with_waiting(&mut rows);
         let ran = store::recent_flows(conn, store::LOG_KEPT as usize).unwrap_or_default();
         let ran = ran.iter().filter_map(|j| serde_json::from_str::<flows::Ran>(j).ok()).map(|r| r.flow);
         let moved = rt.moves.list.iter().flat_map(|m| m.ours.iter().map(|f| f.id));
@@ -133,6 +134,7 @@ impl World for There<'_> {
     fn keep(&self, change: &Change) -> Result<(), String> {
         {
             let mut rt = self.ctl.automations.locked();
+            rt.write_waiting(PATIENCE).map_err(|_| Controller::not_saved())?;
             let put: Vec<(u64, String)> = change.put.iter().map(|f| (f.id, serde_json::to_string(&Flow { kind: f.needs(), ..f.clone() }).unwrap_or_default())).collect();
             let mut kept = vec![(MOVES, serde_json::to_string(&change.moves).unwrap_or_default())];
             if let Some(on) = &change.switches {

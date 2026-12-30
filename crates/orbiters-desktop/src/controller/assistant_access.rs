@@ -47,8 +47,12 @@ impl AssistantAccess {
         }
         let before = self.grant.allowed(now);
         self.asking = false;
-        // No answer is no yes, for this one: what it lets be done goes out as the person.
-        self.grant.answered(&Ok(matches!(answer, Ok(true))), now);
+        self.grant.answered(answer, now);
+        if !matches!(answer, Ok(true)) {
+            // No answer is no yes, for this one: what it lets be done goes out as the person. (Asked again within seconds all the
+            // same; a no waits its five minutes: batch 1297.)
+            self.grant.end();
+        }
         before != self.grant.allowed(now)
     }
 
@@ -86,6 +90,32 @@ impl Controller {
         });
         if started.is_err() {
             self.assistant_access.locked().asking = false;
+        }
+    }
+
+    /// A page the account's features are on was opened (Home, Social, Settings): each one Orbiters said no to is asked again now, so
+    /// a switch an administrator just made shows as the person looks for it ([`Grant::page_opened`]; batch 1297: by itself a no is
+    /// asked again every five minutes).
+    pub fn features_page_opened(&self) {
+        let now = Instant::now();
+        let assistant = self.assistant_access.locked().grant.page_opened(now);
+        let core = self.addon_host.locked().clone();
+        let addon = core.is_some_and(|core| core.page_opened(now));
+        let sign_in = self.vrchat_page_opened(now);
+        for (asked, worker) in [(assistant, "account"), (addon, "addon-host"), (sign_in, super::scheduler::FIRST)] {
+            if asked {
+                self.rests.wake(worker);
+            }
+        }
+    }
+
+    /// Another credential was installed (a sign-in, the same member's again after a refused one included): what the last one was
+    /// refused is asked again now. (Another member starts from nothing; the VRChat sign-in's answers are each credential's own.)
+    pub(super) fn features_signed_in(&self) {
+        self.assistant_access.locked().grant.ask_again();
+        let core = self.addon_host.locked().clone();
+        if let Some(core) = core {
+            core.ask_again();
         }
     }
 
@@ -144,6 +174,8 @@ mod tests {
         assert!(a.allowed(3, now + GOOD_FOR - Duration::from_secs(1)) && !a.allowed(3, now + GOOD_FOR), "an old yes ends");
         assert!(a.answered(3, &Err(anyhow::anyhow!("offline")), now) && !a.allowed(3, now), "no answer is not a yes, held or not");
         assert!(a.grant.due(now + Duration::from_secs(31)), "asked again soon");
+        a.answered(3, &Ok(false), now);
+        assert!(!a.grant.due(now + ASK_EVERY - Duration::from_secs(1)) && a.grant.due(now + ASK_EVERY), "a no waits its time (batch 1297)");
         a.answered(3, &Ok(true), now);
         assert!(a.answered(3, &Ok(false), now) && !a.allowed(3, now));
         a.answered(3, &Ok(true), now);
@@ -192,6 +224,33 @@ mod tests {
             ctl.assistant_answer_for_test(&answer, Instant::now());
             assert!(!asked(), "{answer:?}");
         }
+    }
+
+    /// Batch 1297: by itself a no is asked again after five minutes; signing in again and opening a page ask it at once (a page
+    /// opened just after the answer does not).
+    #[test]
+    fn a_no_is_asked_again_at_once_after_a_sign_in_and_when_its_page_opens() {
+        let Some(long_ago) = Instant::now().checked_sub(Duration::from_secs(60)) else { return };
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.sign_in_for_test("1");
+        let due = || ctl.assistant_access.lock().unwrap().grant.due(Instant::now());
+        ctl.assistant_answer_for_test(&Ok(false), Instant::now());
+        ctl.features_page_opened();
+        assert!(!due(), "told a moment ago");
+        ctl.assistant_answer_for_test(&Ok(false), long_ago);
+        assert!(!due(), "a minute after a no");
+        ctl.features_page_opened();
+        assert!(due(), "its page was opened");
+        ctl.assistant_answer_for_test(&Ok(false), long_ago);
+        ctl.install_account(|rt| {
+            if let Some(account) = rt.account.as_mut() {
+                account.token.push_str("-renewed");
+            }
+        });
+        assert!(due(), "the same member signed in again");
+        ctl.assistant_answer_for_test(&Ok(false), long_ago);
+        ctl.install_account(|_| ());
+        assert!(!due(), "the same sign-in looked at again changes nothing");
     }
 
     /// The controller: off by default, and it goes with the member.

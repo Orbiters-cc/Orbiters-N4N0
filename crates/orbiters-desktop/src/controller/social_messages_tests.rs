@@ -11,6 +11,7 @@
 
 use super::social_messages::report_pause;
 use super::social_messages::tests::{serve_fake, Fake};
+use super::vrchat_link::UNLINKED_EVERY;
 use super::*;
 use crate::controller::social::Command;
 use std::path::PathBuf;
@@ -349,6 +350,105 @@ fn no_friend_hash_leaves_before_orbiters_takes_the_account_as_linked() {
     forget_logs(&w.ids);
 }
 
+/// The list of linked accounts as Orbiters would answer it: `account`, proven or only claimed.
+fn linked(ctl: &Shared, account: &str, proven: bool) {
+    let account = orbiters_core::vrchat_links::Linked { vrchat_id: account.to_string(), proven, ..Default::default() };
+    ctl.update(|s| s.vrchat_link = crate::parts::vrchat_link::Status { read: true, open: true, max: 5, accounts: vec![account], ..Default::default() });
+}
+
+/// Batch 1297, with messages on and with "Want to play with you" alone: an account the list of linked accounts does not show as
+/// proven is never named to Orbiters, whatever is due and whoever comes to its friends list, and the reason is shown; its link proven,
+/// it is reported at once; its link gone, the app's registration is removed once and nothing more goes.
+#[test]
+fn an_account_without_a_proven_link_is_never_named_and_a_link_made_is_reported_at_once() {
+    for (messages_off, device) in [(false, "/n4n0/messages/device"), (true, "/n4n0/play-intents/device")] {
+        let w = world(false);
+        let fake = w.fake.clone().unwrap();
+        let [a_id, b_id, c_id] = w.ids.clone();
+        forget_logs(&w.ids);
+        fake.lock().unwrap().messages_off = messages_off;
+        let a_keys = Scratch::new("a");
+        let friend = |id: &str| orbiters_core::launcher::Friend { id: id.to_string(), name: "Sample".into(), ..Default::default() };
+        // The list says nothing yet (its first read is under way) as the thread starts.
+        let a = Controller::new(Settings::default());
+        a.messages_for_tests(w.api.clone(), &w.tokens[0], a_keys.0.clone());
+        a.update(|s| {
+            s.vrchat_link = Default::default();
+            s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: a_id.clone(), name: "Sample".into() };
+            s.launcher.friends = vec![friend(&b_id)];
+            let mut social = (*s.social).clone();
+            social.account = Some(a_id.clone());
+            s.social.set(social);
+        });
+        a.start_social_messages();
+        let wren = w.tokens[0].as_str();
+        let named = || fake.lock().unwrap().seen.iter().filter(|b| b.contains(&a_id)).count();
+        let reports = || asked(&w, wren, &format!("PUT {device}"));
+        until("the gate was asked", 30, || asked(&w, wren, "GET /n4n0/messages") >= 1);
+        turns_with_all_due(&a);
+        assert_eq!(named(), 0, "the list is not read yet");
+        assert_eq!(a.view().social.orbiters.problem, None, "nothing is known against it");
+        // Claimed only.
+        linked(&a, &a_id, false);
+        turns_with_all_due(&a);
+        a.update(|s| s.launcher.friends = vec![friend(&b_id), friend(&c_id)]);
+        turns_with_all_due(&a);
+        assert_eq!((named(), reports()), (0, 0), "never named, whoever comes");
+        assert_eq!(a.view().social.orbiters.problem.is_some(), !messages_off, "the reason is shown where messages are on");
+        assert!(!a.view().social.play_intents.open);
+        // Proven: at once, then the friends.
+        linked(&a, &a_id, true);
+        until("the list reaches Orbiters", 10, || fake.lock().unwrap().hashes_of(&a_id) == 2);
+        until("open", 10, || a.view().social.play_intents.open && a.view().social.orbiters.problem.is_none());
+        assert!(early_hashes(&w).is_empty(), "{:?}", early_hashes(&w));
+        // The link went.
+        linked(&a, &a_id, false);
+        let gone = || asked(&w, wren, "DELETE /n4n0/play-intents/device") + if messages_off { 0 } else { asked(&w, wren, "DELETE /n4n0/messages/device") };
+        until("removed", 10, || gone() == 1);
+        turns(&a, 1, || ());
+        let before = (named(), reports());
+        turns_with_all_due(&a);
+        assert_eq!((named(), reports(), gone()), (before.0, before.1, 1), "nothing more of it, and removed once");
+        assert_eq!(fake.lock().unwrap().hashes_of(&a_id), 0);
+        stop(&a);
+        forget_logs(&w.ids);
+    }
+}
+
+/// Batch 1297: the list of linked accounts not known, Orbiters' refusal is taken for its time, not for ten minutes or until the next
+/// change of the friends list; another account is asked for at once.
+#[test]
+fn a_refused_account_waits_whoever_comes_to_its_friends_list() {
+    let w = world(false);
+    let fake = w.fake.clone().unwrap();
+    let [a_id, b_id, c_id] = w.ids.clone();
+    forget_logs(&w.ids);
+    fake.lock().unwrap().unlinked.insert(a_id.clone());
+    let a_keys = Scratch::new("a");
+    let a = app(&w, &w.tokens[0], &a_id, &[], &a_keys);
+    let wren = w.tokens[0].as_str();
+    let reports = || asked(&w, wren, "PUT /n4n0/messages/device");
+    until("refused", 30, || reports() >= 1);
+    let (began, before) = (Instant::now(), reports());
+    for n in 0..6 {
+        a.update(|s| s.launcher.friends.push(orbiters_core::launcher::Friend { id: made_up_id(), name: format!("Sample {n}"), ..Default::default() }));
+        turns_with_all_due(&a);
+    }
+    let allowed = 1 + (began.elapsed().as_secs() / UNLINKED_EVERY.as_secs()) as usize;
+    assert!(reports() - before <= allowed, "{} reports in {:?}, {allowed} at most", reports() - before, began.elapsed());
+    a.update(|s| {
+        s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: c_id.clone(), name: "Sample".into() };
+        s.launcher.friends = vec![orbiters_core::launcher::Friend { id: b_id.clone(), name: "Sample".into(), ..Default::default() }];
+        let mut social = (*s.social).clone();
+        social.account = Some(c_id.clone());
+        s.social.set(social);
+    });
+    until("the other account", 10, || fake.lock().unwrap().hashes_of(&c_id) == 1);
+    assert!(early_hashes(&w).is_empty(), "{:?}", early_hashes(&w));
+    stop(&a);
+    forget_logs(&w.ids);
+}
+
 /// Astra 1214 SOC-01 and SOC-06 with messages off on the server: a gate that does not answer starts nothing; Orbiters'
 /// "off" goes to "Want to play with you" alone, which sends no hashes for an unlinked account, opens once it is linked
 /// later, and is removed again at sign-out.
@@ -377,7 +477,7 @@ fn want_to_play_alone_waits_for_the_link_reopens_after_it_and_leaves_at_sign_out
     }
     a.messages_ask_gate_now();
     until("refused", 30, || asked(&w, wren, "PUT /n4n0/play-intents/device") >= 1);
-    // Linked later: asked again when due (2 s in tests), and it opens.
+    // Linked later: asked again when due (4 s in tests), and it opens.
     fake.lock().unwrap().unlinked.clear();
     until("open after the link", 30, || a.view().social.play_intents.open);
     until("the list reaches Orbiters", 30, || fake.lock().unwrap().hashes_of(&a_id) == 1);

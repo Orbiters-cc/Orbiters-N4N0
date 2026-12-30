@@ -334,6 +334,10 @@ impl App {
             self.page = page;
             self.page_since = now;
             self.visit += 1;
+            // Where the VRChat sign-in, what N4N0 does from the account and the add-on show: what Orbiters said no to is asked again.
+            if matches!(page, Page::Home | Page::Social | Page::Settings) {
+                self.ctl.features_page_opened();
+            }
         }
     }
 
@@ -3359,6 +3363,20 @@ mod tests {
             image.pixels.iter().any(|p| p.r() != 0 || p.g() != 0 || p.b() != 0),
             "restored frame renders non-empty pixels cleanly"
         );
+    }
+
+    /// Batch 1297: a visit to Home, Social or Settings asks again for what Orbiters said no to; staying on one, or a visit to
+    /// another page, does not.
+    #[test]
+    fn opening_a_page_of_the_accounts_features_has_them_asked_again() {
+        let recorder = Arc::new(pages::capture::tests::Recorder::default());
+        let opened = || recorder.features_opened.load(std::sync::atomic::Ordering::Relaxed);
+        let mut app = App::offline(recorder.clone());
+        use Page::*;
+        for (page, times) in [(Home, 1), (Home, 1), (Projects, 1), (Social, 2), (Settings, 3), (Settings, 3), (History, 3), (Home, 4)] {
+            app.set_page(page, 1.0);
+            assert_eq!(opened(), times, "{page:?}");
+        }
     }
 
     /// Batch 1220 item 1: clicking the sidebar Update pill transitions immediately on the click frame to "Updating…"

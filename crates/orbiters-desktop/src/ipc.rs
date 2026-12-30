@@ -633,6 +633,8 @@ pub enum ToService {
     },
     /// VRChat's picture folder looked at in the background: a surface opened Move.
     LookPictures,
+    /// A page the account's features are on was opened: those Orbiters said no to are asked again now (batch 1297).
+    FeaturesPageOpened,
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (batch 1201 C).
     QuitEverything(crate::parts::quit_all::Selection),
     InstallVideoCacher,

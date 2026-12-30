@@ -15,9 +15,9 @@ or when leaving Settings. Errors stay in the card, with retry/removal actions wh
 
 - `Api::vrchat_login_feature(token)` calls `GET /features/mine?names=n4n0-vrchat-login` with only the
   Orbiters bearer credential. Each answer is kept in memory per Orbiters identity (its server's address and
-  credential) as an `orbiters_core::features::Grant`: asked again every 30 minutes; a no (or a refused
-  credential) ends it at once; a server out of reach ends it only once the last yes is 12 hours old. A missing,
-  malformed or false flag never enables VRChat sign-in, and an identity never answered for has no grant.
+  credential) as an `orbiters_core::features::Grant`: asked again every 5 minutes, and a no at once when
+  Home, Social or Settings opens; a no (or a refused credential) ends it at once; a server out of reach ends it
+  only once the last yes is 12 hours old. A missing, malformed or false flag never enables VRChat sign-in, and an identity never answered for has no grant.
 - `orbiters_core::vrchat_api::Client` owns a separate HTTP agent and private cookie state. It does not
   use the Orbiters `Api`. Its User-Agent is `Orbiters-N4N0/<version> <contact address>`.
 - Only `auth` and `twoFactorAuth` cookies are persisted, encrypted by current-user Windows DPAPI in

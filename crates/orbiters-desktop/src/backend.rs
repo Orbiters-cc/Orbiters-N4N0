@@ -275,6 +275,8 @@ pub trait Backend: Send + Sync {
     fn move_pictures(&self, _shown: Option<std::path::PathBuf>, _destination: std::path::PathBuf) {}
     /// VRChat's picture folder looked at in the background, a surface having opened Move (controller/move_pictures.rs).
     fn look_pictures(&self) {}
+    /// A page the account's features are on was opened: those Orbiters said no to are asked again now (controller/assistant_access.rs).
+    fn features_page_opened(&self) {}
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
     fn quit_everything(&self, _selection: crate::parts::quit_all::Selection) {}
     fn install_video_cacher(&self) {}
@@ -743,6 +745,9 @@ impl Backend for Remote {
     fn look_pictures(&self) {
         self.0.send(&ToService::LookPictures);
     }
+    fn features_page_opened(&self) {
+        self.0.send(&ToService::FeaturesPageOpened);
+    }
     fn quit_everything(&self, selection: crate::parts::quit_all::Selection) {
         self.0.send(&ToService::QuitEverything(selection));
     }
@@ -1123,6 +1128,9 @@ impl Backend for Local {
     }
     fn look_pictures(&self) {
         self.ctl.look_pictures();
+    }
+    fn features_page_opened(&self) {
+        self.ctl.features_page_opened();
     }
     fn quit_everything(&self, selection: crate::parts::quit_all::Selection) {
         self.ctl.quit_everything(selection);

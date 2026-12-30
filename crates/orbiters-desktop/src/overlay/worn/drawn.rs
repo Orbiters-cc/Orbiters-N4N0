@@ -4,7 +4,7 @@
 use super::card::{self, Card};
 use super::face::Teller;
 use super::kept::News;
-use super::on_card::Marks;
+use super::on_card::{Arrival, Marks};
 use super::on_time::OnTime;
 use super::seen::{self, Device};
 use super::timing::{Of, Timing};
@@ -17,7 +17,6 @@ use crate::overlay::orbit::pacing::{HighResTimer, AFTER_VSYNC};
 use crate::overlay::slots::held_elsewhere;
 use crate::overlay::worlds::interop::{Face, OverlaySide, RenderSide};
 use crate::overlay::worlds::pacing::prediction;
-use anyhow::Context;
 use eframe::wgpu;
 use orbiters_character::glam::{Vec2, Vec3};
 use orbiters_character::light::Light;
@@ -64,6 +63,11 @@ const LONG_ENOUGH: Duration = Duration::from_millis(25);
 pub(in crate::overlay) const KEPT_FOR: Duration = Duration::from_millis(80);
 /// SteamVR's count of its frames says nothing once it has not moved for this long: it does not count, or shows none.
 const STANDS_STILL: Duration = Duration::from_millis(250);
+/// While the card is busy the last picture goes along with the head so long before each of the headset's vsyncs: in time for the frame SteamVR makes
+/// for it, and after most pictures are there.
+const ALONG_BEFORE: Duration = Duration::from_micros(4500);
+/// A picture the card has not made by then is not waited for any more: the next is of where the person is.
+const GIVEN_UP: Duration = Duration::from_secs(1);
 /// Nobody's head goes farther than this between two pictures, metres.
 const STEP_MOST: f32 = 0.25;
 
@@ -488,6 +492,14 @@ fn next_turn(hz: f32, since: f32, ago: Option<f32>) -> Duration {
     Duration::from_secs_f32(if wait + ago < period / 2.0 { wait + period } else { wait })
 }
 
+/// How long until the last picture goes along, `since` the headset's vsync.
+fn until_along(hz: f32, since: f32) -> Duration {
+    let period = 1.0 / if hz.is_finite() { hz.clamp(30.0, 240.0) } else { 90.0 };
+    let left = period - since.rem_euclid(period) - ALONG_BEFORE.as_secs_f32();
+    // (It just went.)
+    Duration::from_secs_f32(if left < 0.0005 { left + period } else { left }.max(0.0005))
+}
+
 /// Of the trackers, for the log: SteamVR's places for them, parts of the body and centimetres.
 struct Fits(String);
 
@@ -630,6 +642,8 @@ struct Running {
     ended: Option<Instant>,
     /// The card's own times.
     times: Option<Marks>,
+    /// What waits for a picture.
+    arrival: Option<Arrival>,
     render: RenderSide,
     overlay_side: OverlaySide,
     /// The body's, the mirror's.
@@ -764,7 +778,7 @@ impl Running {
             memory = mb(held(&card.adapter))
         );
         let Ok(boards) = <[Board; 2]>::try_from(boards.keep()) else { unreachable!("two were made") };
-        let times = Marks::new(&card.device, &card.queue);
+        let (times, arrival) = (Marks::new(&card.device, &card.queue), Arrival::new(&card.device));
         Ok(Some(Self {
             card,
             dress,
@@ -773,6 +787,7 @@ impl Running {
             overslept: 0.0,
             ended: None,
             times,
+            arrival,
             render,
             overlay_side,
             boards,
@@ -1116,9 +1131,16 @@ impl Running {
         if let Some(m) = &mut self.times {
             m.sent(&self.card.queue);
         }
-        self.card.queue.submit([commands]);
+        let sent = self.card.queue.submit([commands]);
+        // (This picture alone is waited for: what is sent from here on is not.)
+        let sent = if self.arrival.as_mut().is_some_and(|a| a.sent(&self.card.queue)) { None } else { Some(sent) };
         let recorded = began.elapsed().as_secs_f64();
-        self.card.device.poll(wgpu::PollType::wait_indefinitely()).context("the card")?; // i18n: not shown (the log)
+        if !self.arrives(s, headset, sent) {
+            self.cost.too_late(missed, late_for);
+            self.longest = 2;
+            self.fade(s);
+            return Ok(());
+        }
         let all = began.elapsed().as_secs_f64();
         // The head once more, for the moment the picture is seen: it was foreseen from before all this, and a step begun or ended since then would
         // show the body beside the person until the next picture.
@@ -1155,7 +1177,14 @@ impl Running {
         let whole = began.elapsed().as_secs_f64();
         let parts = [posed, recorded - posed, all - recorded, whole - all];
         self.longest = longest(parts, frame);
-        let drew = self.times.as_mut().and_then(|m| m.read(&self.card.device));
+        // (And wgpu lets go of what the picture was made with.)
+        let drew = match &mut self.times {
+            Some(m) => m.read(&self.card.device),
+            None => {
+                let _ = self.card.device.poll(wgpu::PollType::Poll);
+                None
+            }
+        };
         let c = &mut self.cost;
         for (what, took) in [(Of::Turn, whole), (Of::Pose, posed), (Of::Record, parts[1]), (Of::Card, parts[2]), (Of::Hand, parts[3])] {
             c.timing.add(what, took);
@@ -1184,6 +1213,30 @@ impl Running {
         c.card += all - recorded;
         c.most = [c.most[0].max(self.boards[BODY].size[0]), c.most[1].max(self.boards[BODY].size[1])];
         Ok(())
+    }
+
+    /// Until the picture that was just sent is there (`sent`: by wgpu's own waiting). Something else may have the card for several of the headset's
+    /// frames: in each of them the last picture goes on with the head and the play space, and does not stay behind in the room. False: it is given up.
+    fn arrives(&mut self, s: &Link, headset: &Headset, sent: Option<wgpu::SubmissionIndex>) -> bool {
+        let since = Instant::now();
+        loop {
+            let long = until_along(headset.hz, s.poses.time_since_vsync().unwrap_or(0.0));
+            let done = match (&self.arrival, &sent) {
+                (Some(a), None) => a.within(long),
+                _ => self.card.device.poll(wgpu::PollType::Wait { submission_index: sent.clone(), timeout: Some(long) }).is_ok(),
+            };
+            if done || self.card.lost() {
+                return done;
+            }
+            if since.elapsed() > GIVEN_UP {
+                self.cost.timing.gave_up();
+                return false;
+            }
+            if let (_, Some(head)) = head_next(s, headset) {
+                let _ = self.go_with(s, head, home_walk::stands(&s.poses));
+                self.cost.timing.along();
+            }
+        }
     }
 
     /// A frame without a new picture: the body goes with the head all the same, as far as a picture of a moment ago can. (Its turn is SteamVR's to put
@@ -1368,6 +1421,26 @@ mod tests {
         assert!(run(0.0145, 0.0).0 >= 60, "{:?}", run(0.0145, 0.0));
         assert_eq!(longest([0.001, 0.003, 0.02, 0.001], period as f64), 2);
         assert_eq!(longest([0.001, 0.003, 0.002, 0.001], period as f64), BETWEEN);
+    }
+
+    /// Whatever the card is busy with, the last picture goes along once in every frame of the headset, late enough and not too late.
+    #[test]
+    fn while_the_card_is_busy_every_frame_takes_the_last_picture_along() {
+        for hz in [72.0f32, 90.0, 120.0, 144.0] {
+            let period = 1.0 / hz;
+            for start in [0.001, 0.004, 0.4 * period, 0.9 * period] {
+                let (mut now, mut frames) = (start, vec![]);
+                for _ in 0..20 {
+                    now += until_along(hz, now.rem_euclid(period)).as_secs_f32();
+                    let left = period - now.rem_euclid(period);
+                    assert!((0.0035..0.0046).contains(&left), "{hz} Hz: {left} s before the vsync");
+                    frames.push((now / period) as i32);
+                    // What it takes to do so.
+                    now += 0.0002;
+                }
+                assert!(frames.windows(2).all(|w| w[1] == w[0] + 1), "{hz} Hz from {start}: {frames:?}");
+            }
+        }
     }
 
     /// With `ORBITERS_CHARACTER_PICTURES` naming a folder, what SteamVR has is kept there to look at.

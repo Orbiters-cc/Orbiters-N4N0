@@ -1,9 +1,13 @@
-//! What the card does with one picture of the avatar's, as the card itself times it.
+//! What the card does with one picture of the avatar's: when it is done with it, and how the card itself times it.
+use crate::overlay::orbit::pacing::HighResTimer;
 use eframe::wgpu;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Graphics::Direct3D12::{ID3D12Fence, D3D12_FENCE_FLAG_NONE};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Threading::CreateEventW;
 
 /// The card's clock is held against the computer's again this often.
 const CLOCKS_EVERY: Duration = Duration::from_secs(5);
@@ -14,6 +18,66 @@ fn ticks() -> i64 {
     // SAFETY: a valid out parameter.
     let _ = unsafe { QueryPerformanceCounter(&mut now) };
     now
+}
+
+/// Waits for one picture and for nothing sent after it, and no longer than asked, to half a millisecond. (wgpu's own waiting with a limit goes by the
+/// system's clock: up to 15.6 ms more.)
+pub struct Arrival {
+    fence: ID3D12Fence,
+    bell: HANDLE,
+    timer: HighResTimer,
+    /// The last picture's number.
+    sent: u64,
+    /// Let go of last: the fence lives in the library that goes with the last of wgpu's ([`RenderSide`](crate::overlay::worlds::interop::RenderSide)).
+    _wgpu: wgpu::Device,
+}
+
+impl Arrival {
+    pub fn new(d: &wgpu::Device) -> Option<Self> {
+        // SAFETY: the device behind a DX12 wgpu device, asked for a fence of its own.
+        let fence = unsafe { d.as_hal::<wgpu::hal::api::Dx12>().and_then(|d| d.raw_device().CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()) }?;
+        // SAFETY: an unnamed event of this struct's own, closed in `Drop`.
+        let bell = unsafe { CreateEventW(None, false, false, None) }.ok()?;
+        Some(Self { fence, bell, timer: HighResTimer::new(), sent: 0, _wgpu: d.clone() })
+    }
+
+    /// Everything sent to the card so far is what is waited for. False: it cannot be.
+    pub fn sent(&mut self, q: &wgpu::Queue) -> bool {
+        let next = self.sent + 1;
+        // SAFETY: the queue behind a DX12 wgpu queue (which may be used from any thread), and a fence of the same device.
+        let told = unsafe { q.as_hal::<wgpu::hal::api::Dx12>().is_some_and(|q| q.as_raw().Signal(&self.fence, next).is_ok()) };
+        self.sent += u64::from(told);
+        told
+    }
+
+    /// It is done, or `long` is over.
+    pub fn within(&self, long: Duration) -> bool {
+        let until = Instant::now() + long;
+        loop {
+            // (A device the driver took has all its fences passed.)
+            // SAFETY: a plain question to a live fence.
+            if unsafe { self.fence.GetCompletedValue() } >= self.sent {
+                return true;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            // SAFETY: a live event; one picture's ring that comes late only has this look once more.
+            let left = if unsafe { self.fence.SetEventOnCompletion(self.sent, self.bell) }.is_ok() { left } else { left.min(Duration::from_millis(1)) };
+            self.timer.sleep_unless(left, self.bell);
+        }
+    }
+}
+
+impl Drop for Arrival {
+    fn drop(&mut self) {
+        // (What is still on its way would ring a bell that is gone, or is another's by now: that one stays.)
+        if self.within(Duration::from_secs(1)) {
+            // SAFETY: its own, once.
+            let _ = unsafe { CloseHandle(self.bell) };
+        }
+    }
 }
 
 /// When the card began with a picture and when it was done, in its own time.

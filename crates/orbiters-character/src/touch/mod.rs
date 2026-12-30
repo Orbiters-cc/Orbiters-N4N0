@@ -514,7 +514,7 @@ impl Touch {
         // (Long arms are as heavy as they are long.)
         let k = 0.85 / rig.body.arm.max(0.4);
         self.behind = false;
-        for (joints, bones) in self.arms.iter_mut().zip(rig.arm_bones()) {
+        for (side, (joints, bones)) in self.arms.iter_mut().zip(rig.arm_bones()).enumerate() {
             // As far as an elbow folds, or where it is going if that is farther.
             let bend = |s: &Skeleton| match bones {
                 [_, Some(upper), Some(fore), Some(hand)] => {
@@ -549,6 +549,12 @@ impl Touch {
                     s.update_from(fore);
                     joints[2].stopped(s.local_rot[fore], dt);
                 }
+            }
+            // (And with the forearm behind and the hand not, or the other way round, no wrist is wrung.)
+            if let ([.., Some(hand)], true) = (bones, first.is_some())
+                && rig.unwrung(s, side).is_some()
+            {
+                s.update_from(hand);
             }
         }
     }

@@ -210,7 +210,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         f.hands = [on(0, 0.6 * lift).held(k), on(1, lift).held(k * (1.0 - free))];
         if t > SLAP - 0.42 && t < SLAP + 0.62 {
             let slap = Ease::InOut.over(t, SLAP - 0.42, SLAP - 0.12) * (1.0 - Ease::InOut.over(t, SLAP + 0.28, SLAP + 0.62));
-            f.hands[1] = palm_on_nose(ctx, Ease::InOut.over(t, SLAP - 0.14, SLAP)).held(slap);
+            f.hands[1] = palm_on_nose(ctx, Ease::InOut.over(t, SLAP - 0.24, SLAP)).held(slap);
             f.hand_space[1] = Space::Head;
         }
     }

@@ -278,6 +278,10 @@ impl Player {
         stares(&mut self.frame, &self.ctx, stare);
         self.touch.without(&self.rig, &self.skel, &self.gaze, &self.frame, dt);
         self.touch.step(&mut self.frame, &self.ctx, &self.rig, &self.skel, &mut self.chains, dt);
+        if !self.tails.is_empty() {
+            let held = self.tails.iter().any(|(i, _)| self.chains[*i].is_held());
+            self.tail.step(&mut self.frame, f32::from(u8::from(held)), dt);
+        }
         let gaze = &mut self.gaze;
         self.shaped = self.rig.apply_with(&mut self.skel, &self.frame, |want| gaze.step(want, dt));
         self.touch.weigh(&self.rig, &mut self.skel, dt);

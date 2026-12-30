@@ -67,7 +67,9 @@ pub fn turned_over(a: (Vec3, Vec3), b: (Vec3, Vec3), k: f32) -> (Vec3, Vec3) {
 /// A hand on the hip of its side.
 pub fn hand_on_hip(ctx: &Ctx, k: usize) -> Hand {
     let (s, b) = (if k == 0 { -1.0 } else { 1.0 }, ctx.body);
-    let h = hand(ctx, k, Space::Hips, vec3(s * 0.14, 0.075, 0.03), vec3(-s * 0.35, -0.45, 0.8), vec3(-s, -0.15, 0.1), vec3(s, 0.0, -0.45));
+    // (A long arm has its elbow farther back, not farther out.)
+    let back = 0.45 + 5.0 * (b.arm / 0.85 - 1.0).max(0.0);
+    let h = hand(ctx, k, Space::Hips, vec3(s * 0.14, 0.075, 0.03), vec3(-s * 0.35, -0.45, 0.8), vec3(-s, -0.15, 0.1), vec3(s, 0.0, -back));
     Hand { pos: vec3(s * (b.waist_side.max(b.hip_side * 0.92) + 0.028), 0.075, 0.03), ..h }
 }
 impl Held for Hand {

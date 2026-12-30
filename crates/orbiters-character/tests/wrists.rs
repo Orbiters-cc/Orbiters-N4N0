@@ -82,6 +82,9 @@ fn hands_stay_the_right_way_round() {
     for (name, b) in [("human", Build::HUMAN), ("digitigrade", Build::DIGITIGRADE), ("small", Build::SMALL), ("long arms", Build { arms: 1.35, scale: 1.7, chest: false, fingers: false, ..Build::HUMAN })] {
         found.extend(all(name, &character(b)));
     }
+    if std::env::var("ONLY").is_ok() {
+        found.extend(all("broad", &character(Build { girth: 1.4, shoulders: 1.2, arms_down: 0.9, ..Build::HUMAN })));
+    }
     for f in std::env::var("CHARACTERS").unwrap_or_default().split(';').filter(|f| !f.is_empty()) {
         found.extend(all(f, &Character::read(&std::fs::read(f).unwrap()[..]).unwrap()));
     }

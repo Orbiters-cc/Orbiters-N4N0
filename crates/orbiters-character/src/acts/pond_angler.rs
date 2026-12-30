@@ -389,7 +389,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     // Action 1 (2.2..4.8 s): Bobber dips twice, excited rod tug + splash, sheepish laugh.
     let bite_dip1 = window(t, 2.15, 2.55, 0.10);
     let bite_dip2 = window(t, 2.52, 2.92, 0.10);
-    let tug_pull = track(t, &[(2.70, 0.0, Ease::Linear), (3.10, 1.0, Ease::Over(0.10)), (3.55, 0.72, Ease::InOut), (4.35, 0.0, Ease::InOut)]);
+    let tug_pull = track(t, &[(2.62, 0.0, Ease::Linear), (3.12, 1.0, Ease::InOut), (3.55, 0.72, Ease::InOut), (4.35, 0.0, Ease::InOut)]);
     let sheepish = window(t, 3.70, 4.95, 0.28);
 
     // Action 2 (7.4..10.6 s): Rests rod upward against right shoulder briefly while peeking curiously at Home.
@@ -399,7 +399,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     let sway = wave(t, IDLE, 1, 0.0);
 
     let body_at = |u: f32| -> Pose {
-        let tp = track(u, &[(2.70, 0.0, Ease::Linear), (3.10, 1.0, Ease::Over(0.10)), (3.55, 0.72, Ease::InOut), (4.35, 0.0, Ease::InOut)]);
+        let tp = track(u, &[(2.62, 0.0, Ease::Linear), (3.12, 1.0, Ease::InOut), (3.55, 0.72, Ease::InOut), (4.35, 0.0, Ease::InOut)]);
         let sh = window(u, 7.40, 10.60, 0.55);
         let sw = wave(u, IDLE, 1, 0.0);
         let mut p = rest_pose(ctx) + stand::shift(0.26 * sw + 0.40 * sh);

@@ -36,7 +36,7 @@ mod tests {
     use super::*;
 
     fn told() -> Snapshot {
-        let mut s = Snapshot::default();
+        let mut s = Snapshot::new(Default::default());
         s.settings.usage = orbiters_core::settings::UsageSettings::answer(true);
         s
     }

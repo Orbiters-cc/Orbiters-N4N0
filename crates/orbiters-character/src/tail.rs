@@ -173,7 +173,7 @@ pub(crate) fn body(b: &crate::measure::Body, unit: f32, at: impl Fn(Part) -> Vec
 const LATE: f32 = 0.075;
 
 /// How far aside a hanging tail is at least, degrees.
-const BESIDE: f32 = 34.0;
+const BESIDE: f32 = 40.0;
 
 /// Follows without a jerk and does not swing over.
 #[derive(Clone, Copy, Debug, Default)]
@@ -258,7 +258,8 @@ impl Living {
         let has = t.side + 0.5 * t.sway - (turn - 360.0 * (turn / 360.0).round());
         let first = self.hips.is_none();
         let ease = |x: &mut f32, to: f32, secs: f32| *x += (to - *x) * if first { 1.0 } else { 1.0 - (-dt / secs).exp() };
-        ease(&mut self.has, has, 0.7);
+        // (Over longer than a swing takes: one that swings wide would else be on the other side with each.)
+        ease(&mut self.has, has, 2.2);
         let speed = self.hips.filter(|(was, _)| dt > 0.0 && was.distance(at) < 0.3).map_or(0.0, |(was, _)| { let go = at - was; go.x.hypot(go.z) / dt });
         ease(&mut self.walks, smooth((speed - 0.25) / 0.35), 0.35);
         if self.has * self.keeps < if first { 0.0 } else { -9.0 } {
@@ -266,7 +267,9 @@ impl Living {
         }
         // (One that is up shows over the hips, and who lies or leans far has it elsewhere.)
         let hangs = smooth((46.0 - t.lift) / 24.0) * smooth(((f.root.rot() * Vec3::Y).y - 0.5) / 0.3) * (1.0 - self.walks) * (1.0 - held);
-        let more = (BESIDE - self.has * self.keeps).max(0.0) * self.keeps * hangs;
+        // (What swings toward the legs swings less far, so that it does not come between them.)
+        let inward = ((self.has - has) * self.keeps).clamp(0.0, 40.0) * 0.8;
+        let more = ((BESIDE - self.has * self.keeps).max(0.0) + inward) * self.keeps * hangs;
         if first {
             self.aside = Eases { x: more, v: 0.0 };
         } else {

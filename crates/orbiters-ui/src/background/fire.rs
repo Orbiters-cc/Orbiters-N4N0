@@ -470,11 +470,11 @@ mod tests {
         let words = Rect::from_min_max(egui::pos2(0.0, 32.0), egui::pos2(232.0, WINDOW.y));
         let variant = orbiters_fireworks::shown::backgrounds().first().expect("one");
         let mut t = 0.0;
-        let mut picture = |at: f32, quiet: bool| {
+        let mark = |r: Rect| Quiet { at: [r.left(), r.top(), r.right(), r.bottom()], much: 1.0 };
+        let (all_quiet, none) = ([mark(words), Quiet::default(), Quiet::default()], [Quiet::default(); QUIETS]);
+        let mut picture = |at: f32, quiet: [Quiet; QUIETS]| {
             t += 0.01;
-            let much = if quiet { 1.0 } else { 0.0 };
-            let mark = Quiet { at: [words.left(), words.top(), words.right(), words.bottom()], much };
-            let fire = Fire { variant, seed: 77, t: at, share: 1.0, colors: [Color32::from_rgb(90, 220, 140), Color32::from_rgb(162, 89, 247), Color32::from_rgb(79, 137, 255)], bright: 0.0, high: WINDOW.y, quiet: [mark, Quiet::default(), Quiet::default()] };
+            let fire = Fire { variant, seed: 77, t: at, share: 1.0, colors: [Color32::from_rgb(90, 220, 140), Color32::from_rgb(162, 89, 247), Color32::from_rgb(79, 137, 255)], bright: 0.0, high: WINDOW.y, quiet };
             let draw = |ui: &mut egui::Ui| {
                 let all = Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
                 ui.painter().rect_filled(all, 0.0, ground);
@@ -492,7 +492,7 @@ mod tests {
         let usual = look::contrast(Color32::from_gray(170), ground);
         let (mut lit_there, mut lit_beside) = (false, false);
         for at in [37.0, 38.5, 40.0, 42.0, 44.0, 47.0] {
-            let (with, without) = (picture(at, true), picture(at, false));
+            let (with, without) = (picture(at, all_quiet), picture(at, none));
             let there = part(&with, words);
             let mean = there.iter().sum::<f32>() / there.len() as f32;
             assert!(mean > 0.96 * usual && there[there.len() / 200] > 0.85 * usual, "at {at} s: {mean:.2}, the worst places {:.2}, of {usual:.2}", there[there.len() / 200]);
@@ -503,6 +503,21 @@ mod tests {
         }
         assert!(lit_there, "there would have been some behind them");
         assert!(lit_beside, "and there are, beside them");
+
+        // A menu with a free strip in it, where the year burns (its middle is 318 points over the lower edge): nothing else is seen in the strip.
+        let strip = Rect::from_min_max(egui::pos2(0.0, 46.0), egui::pos2(232.0, 158.0));
+        let menu = [mark(Rect::from_min_max(egui::pos2(0.0, 32.0), strip.right_top())), mark(Rect::from_min_max(strip.left_bottom(), egui::pos2(232.0, WINDOW.y))), Quiet::default()];
+        let mut crossed = false;
+        for at in [37.0, 38.5, 40.0, 42.0, 44.0, 47.0, 49.5, 52.0] {
+            let there = part(&picture(at, menu), strip);
+            assert!(there[there.len() / 200] > 0.85 * usual, "at {at} s: {:.2} of {usual:.2}", there[there.len() / 200]);
+            crossed |= part(&picture(at, none), strip)[there.len() / 200] < 0.6 * usual;
+        }
+        assert!(crossed, "there would have been some");
+        for at in [61.0, 62.0] {
+            let there = part(&picture(at, menu), strip);
+            assert!(there[there.len() / 50] < 0.6 * usual, "the year, at {at} s: {:.2} of {usual:.2}", there[there.len() / 50]);
+        }
     }
 
     /// A page's words come and go: the fireworks give way softly, and are back once they are gone.

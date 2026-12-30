@@ -163,7 +163,8 @@ pub(crate) fn connect(
             }
         }
     })?;
-    let mut reader = Reader { out: out.clone(), numbers: numbers.clone(), clock, tell, sensors: Vec::new(), calling: None, can: None, added: 0 };
+    let mut reader =
+        Reader { out: out.clone(), numbers: numbers.clone(), clock, tell, changed: changed.clone(), sensors: Vec::new(), calling: None, can: None, added: 0 };
     std::thread::Builder::new().name("slimevr-in".into()).spawn(move || {
         let ended = reader.run(&reading);
         let _ = reading.shutdown(std::net::Shutdown::Both);
@@ -295,6 +296,7 @@ struct Reader<C, T> {
     numbers: Numbers,
     clock: C,
     tell: T,
+    changed: Changed,
     sensors: Vec<Sensor>,
     calling: Option<Vec<String>>,
     can: Option<(bool, bool)>,
@@ -393,6 +395,10 @@ impl<C: Fn() -> i64, T: FnMut(Event)> Reader<C, T> {
                 ResetLifecycle::CANCELED => Step::Cancelled,
                 _ => Step::Failed,
             };
+            if step == Step::Done {
+                // What it found is written down from now on, not from when it was asked for.
+                *self.changed.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+            }
             (self.tell)(Event::Reset { kind, step });
         }
     }

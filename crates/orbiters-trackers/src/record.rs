@@ -5,7 +5,8 @@
 //! computer or one room. A serial is the person's own: only in the sealed items, never in a log.
 //!
 //! **Versions.** Every record has `v`. A newer computer may add fields without raising it, and all that is not known here is kept as it
-//! came. A record with a higher `v` is used where it can be read and never written back ([`change`]).
+//! came. A record with a higher `v` is still used where it can be read ([`read`]), but for how a tracker sits and how long the bones are: those
+//! may mean something else by then, and would put a leg wrong. It is never written back ([`change`]).
 
 use crate::{Part, Source};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -144,9 +145,16 @@ impl Default for Choices {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Newer;
 
-/// A record as it is used here: none where its fields mean something else by now.
+/// A record as it is used here, never to be written back: that is [`change`]'s. One with a higher `v` is used too, without its `mounting`
+/// and its `bones`, as if nobody had said them. None: it cannot be read.
 pub fn read<T: DeserializeOwned>(stored: &Value) -> Option<T> {
-    serde_json::from_value(stored.clone()).ok()
+    let mut stored = stored.clone();
+    if stored["v"].as_u64().is_some_and(|v| v > V.into()) {
+        let fields = stored.as_object_mut()?;
+        fields.remove("mounting");
+        fields.remove("bones");
+    }
+    serde_json::from_value(stored).ok()
 }
 
 /// The new body of an item, made on what is stored now (`fresh` if nothing is): give the sync the version that was read
@@ -198,7 +206,11 @@ mod tests {
 
         let mut newer = theirs.clone();
         newer["v"] = json!(2);
-        assert!(read::<Tracker>(&newer).is_some(), "it is still used");
+        let used = read::<Tracker>(&newer).unwrap();
+        assert!(used.accepted && used.part.is_some() && used.mounting.is_none(), "it is still used, but a leg may not be put wrong: {used:?}");
+        // Whatever they are by then.
+        let body = read::<Body>(&json!({ "v": 2, "eyes": 1.6, "bones": [["upper_leg", 40]] })).unwrap();
+        assert_eq!((body.eyes, body.bones.len()), (Some(1.6), 0));
         assert_eq!(change(Some(&newer), Tracker::new("", Source::Slime), |_| ()), Err(Newer));
         assert_eq!(change(Some(&json!({ "eyes": 1.6 })), Body::default(), |_| ()), Err(Newer), "no version: not ours to change");
         assert_eq!(change(None, Body::default(), |b| b.eyes = Some(1.5)).unwrap(), json!({ "v": 1, "eyes": 1.5 }));

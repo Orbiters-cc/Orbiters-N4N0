@@ -347,8 +347,8 @@ fn a_made_up_person() {
     *link.lock().unwrap() = None;
 
     // The other computer: only the records reach it, and it knows them all.
-    let records = folder::take(&setup.folder).unwrap();
-    assert_eq!(records.trackers.len(), 6, "{records:?}");
+    let records = folder::take(&setup.folder, &folder::Records::default()).unwrap();
+    assert_eq!((records.trackers.len(), &records.body), (6, &None), "nobody was measured: {records:?}");
     assert!(records.trackers.iter().all(|t| t.accepted) && records.trackers[0].name.as_deref() == Some("Hüfte"), "{records:?}");
     let other = Setup { folder: root.join("b"), ..setup };
     folder::put(&other, &records, &[]).unwrap();

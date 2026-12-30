@@ -121,8 +121,9 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
             if owner {
                 widgets::field(ui, tr(NEW_YEAR_TRIAL), Some(tr(NEW_YEAR_TRIAL_ABOUT)), 48.0, |ui| changed |= widgets::toggle(ui, "new-year-trial", &mut days.trial));
                 widgets::separator(ui);
-                widgets::field(ui, tr(NEW_YEAR_THANKS), Some(tr(NEW_YEAR_THANKS_ABOUT)), 48.0, |ui| {
-                    if Button::new(tr(NEW_YEAR_THANKS_SHOW)).icon(icons::SPARKLE).variant(Variant::Secondary).size(Size::Sm).id_salt("new-year-thanks").show(ui).clicked() {
+                let show = Button::new(tr(NEW_YEAR_THANKS_SHOW)).icon(icons::SPARKLE).variant(Variant::Secondary).size(Size::Sm).id_salt("new-year-thanks");
+                widgets::field(ui, tr(NEW_YEAR_THANKS), Some(tr(NEW_YEAR_THANKS_ABOUT)), show.desired_width(ui), |ui| {
+                    if show.show(ui).clicked() {
                         days.thanks_asked = days.thanks_asked.wrapping_add(1);
                         changed = true;
                     }

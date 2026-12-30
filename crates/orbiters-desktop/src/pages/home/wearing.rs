@@ -486,7 +486,8 @@ impl Row {
 
 /// The section, at `index` among Home's blocks; nothing without an account or a history. `said`: what
 /// there is to say of the avatar worn that does not stand on Home (`crate::home_character`), quietly beside its name.
-pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: Said) {
+/// `kept`: what its heading leaves free at its end. Where that is, by its right edge and its middle, when the section shows.
+pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: Said, kept: f32) -> Option<egui::Pos2> {
     let ctx = ui.ctx().clone();
     let now = anim::time(&ctx);
     let pointed = state.points.take();
@@ -510,7 +511,7 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
     // (The one worn is in it: where one is known, its place is there before the list is.)
     let will_be = loading && drawn(cx.snap).is_some();
     if list.is_empty() && !will_be && (signed_out || !cx.snap.vrchat_login.allowed) {
-        return;
+        return None;
     }
     let scope = Scope::of(cx.snap);
     let worn = state.shown_worn(cx.snap).map(str::to_string);
@@ -541,10 +542,11 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
     let mut asked = None;
     let mut sign_in = false;
     let mut again = false;
+    let end_of_head = ui.available_rect_before_wrap().right_top() + vec2(0.0, HEAD_H / 2.0);
     super::super::block(ui, cx, index, HEAD_H + HEAD_GAP + card_h + hint_room, |ui, rect| {
         let p = ui.painter().clone();
         // The heading: Wearing, and which.
-        let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
+        let head = Rect::from_min_size(rect.min, vec2(rect.width() - kept, HEAD_H));
         let title = widgets::text(&p, pos2(head.left(), head.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr_ctx("home", "Wearing")), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
         let arrows_w = if pages > 1 { 2.0 * 30.0 + 52.0 } else { 0.0 };
         let mut end = title.right() + 14.0;
@@ -690,6 +692,7 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
         }
         None => {}
     }
+    Some(end_of_head)
 }
 
 /// One avatar's card; what was asked of it (wear it, or its pin).

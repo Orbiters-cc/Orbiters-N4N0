@@ -246,15 +246,27 @@ fn card_of(target: Target) -> Pos2 {
     pos2(147.0 + 250.0 * (at % 4) as f32, 232.0 + 144.0 * (at / 4) as f32)
 }
 
-/// Enzo (batch 1209) circled them: Home's heading is its title, with no "N4N0 menu" over it and no "Pick a feature,
-/// or talk to N4N0..." under it. Other pages keep their caption.
+/// Enzo (batch 1308): "Remove the vr settings tile and Home title at the top on the home page". Home begins with what is on it, and Customize
+/// stands at the end of its first heading, whichever that is. (Batch 1209 had taken the "N4N0 menu" over the title and the hint under it.)
 #[test]
-fn home_s_heading_is_its_title_alone() {
+fn home_has_no_title_and_customize_ends_its_first_heading() {
+    widgets::watch_controls();
     let mut h = Harness::new();
     h.settle();
     let texts = h.texts();
-    assert!(texts.lines().any(|l| l.trim() == "Home"), "Home's title shows:
+    assert!(!texts.lines().any(|l| l.trim() == "Home"), "no title:
 {texts}");
+    let row = |h: &Harness| [("Customize", 0.0), ("All tools", 0.0)].map(|(n, _)| widgets::control(&h.ctx, n).unwrap_or_else(|| panic!("{n} on Home")).0);
+    let [look, tools] = row(&h);
+    assert!((look.center().y - tools.center().y).abs() < 2.0 && look.right() < tools.left(), "alone, in the features' own line: {look:?} {tools:?}");
+    let mut data = orbiters_core::launcher::LauncherState::default();
+    data.possible.play = true;
+    h.state.launcher_mut().set_data(Arc::new(data));
+    h.settle();
+    if h.texts().lines().any(|l| l.trim() == "Where") {
+        let [look, tools] = row(&h);
+        assert!(look.bottom() < tools.top() && (look.right() - tools.right()).abs() < 3.0, "over the features, at the page's right edge: {look:?} {tools:?}");
+    }
     let lower = texts.to_lowercase();
     assert!(!lower.contains("n4n0 menu"), "no eyebrow over Home's title:
 {texts}");
@@ -439,17 +451,17 @@ fn a_song_going_on_changes_the_music_page_only() {
     assert!(music_shown(&playing(10), false) != music_shown(&louder, false));
 }
 
-/// REQUEST21 6: Home keeps Call, Suggest and Tracking, side by side in one row (compact beside the launcher, cards
+/// REQUEST21 6, batch 1308: Home keeps Call and Suggest, side by side in one row (compact beside the launcher, cards
 /// alone); every other feature is under All tools, one press
 /// away, and still opens its page there; All tools' Home (or Escape) goes back.
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn home_keeps_call_suggest_and_tracking_and_all_tools_has_the_rest() {
+fn home_keeps_call_and_suggest_and_all_tools_has_the_rest() {
     widgets::watch_controls();
     let names = |targets: &[Target]| -> Vec<&'static str> { targets.iter().map(|t| features().find(|f| f.0 == *t).map(|f| menu_text(f.2)).expect("a feature")).collect() };
-    let kept = names(&[Target::Call, Target::Suggest, Target::Tracking]);
-    let moved = names(&[Target::FastWalk, Target::YouTube, Target::Photo, Target::Music, Target::Light, Target::States, Target::Instances, Target::Qr]);
-    assert_eq!(home_tiles().map(|t| t.0).collect::<Vec<_>>(), HOME_ONLY, "the three, in the owner's order");
+    let kept = names(&[Target::Call, Target::Suggest]);
+    let moved = names(&[Target::FastWalk, Target::YouTube, Target::Photo, Target::Music, Target::Light, Target::States, Target::Tracking, Target::Instances, Target::Qr]);
+    assert_eq!(home_tiles().map(|t| t.0).collect::<Vec<_>>(), HOME_ONLY, "the two, in the owner's order");
     assert_eq!(features().count(), 11, "All tools keeps every one");
     for launcher in [false, true] {
         let mut h = Harness::new();
@@ -463,7 +475,7 @@ fn home_keeps_call_suggest_and_tracking_and_all_tools_has_the_rest() {
         let rects: Vec<Rect> = kept.iter().map(|n| widgets::control(&h.ctx, n).unwrap_or_else(|| panic!("{n} on Home")).0).collect();
         // One row, the page's width shared.
         assert!(rects.iter().all(|r| (r.top() - rects[0].top()).abs() < 0.5 && (r.width() - rects[0].width()).abs() < 0.5), "{rects:?}");
-        assert!(rects[0].left() < rects[1].left() && rects[1].left() < rects[2].left());
+        assert!(rects[0].left() < rects[1].left());
         for n in &moved {
             // (Previous instances is also Where's button, over Play: not a tile of the row.)
             if let Some((r, _)) = widgets::control(&h.ctx, n) {

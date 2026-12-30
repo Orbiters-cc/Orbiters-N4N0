@@ -97,14 +97,13 @@ fn features() -> impl Iterator<Item = (Target, Icon, Text, Tint)> {
     HOME_TILES.into_iter().chain(MORE_CARDS_QR.into_iter().filter(|t| matches!(t.0, Target::Instances | Target::Qr))).filter(|t| available(t.0))
 }
 
-/// The features Home itself shows (REQUEST21 6: "remove all the tiles except: Call, Suggest, Tracking"), in the owner's
-/// order. The others are one press away, under All tools, and each also where it belongs: fast walk in Settings'
+/// The features Home itself shows (REQUEST21 6: "remove all the tiles except: Call, Suggest, Tracking"; batch 1308 took the last, the VR
+/// settings), in the owner's order. The others are one press away, under All tools, and each also where it belongs: fast walk in Settings'
 /// Performance, the 3D picture in Photos & captures' capture bar, previous instances in Where.
-const HOME_ONLY: [Target; 3] = [Target::Call, Target::Suggest, Target::Tracking];
+const HOME_ONLY: [Target; 2] = [Target::Call, Target::Suggest];
 
 fn home_tiles() -> impl Iterator<Item = (Target, Icon, Text, Tint)> {
-    // (In a headset VR settings lead the page, over all this: `tiles::home`.)
-    HOME_ONLY.into_iter().filter(|target| *target != Target::Tracking || !super::in_dashboard()).filter_map(|target| features().find(|t| t.0 == target))
+    HOME_ONLY.into_iter().filter_map(|target| features().find(|t| t.0 == target))
 }
 
 /// Whether a feature can work here: fast walk moves SteamVR's play space, Tracking smooths SteamVR's devices through its

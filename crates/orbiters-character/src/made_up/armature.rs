@@ -18,7 +18,7 @@ const OVER: f32 = 0.0022;
 /// Its picture's height by its width.
 pub const SIGN_SHAPE: f32 = 0.74;
 /// How much of what is behind it shows through the body. (The words on it are whole.)
-const CLEAR: f32 = 0.28;
+const CLEAR: f32 = 0.40;
 
 pub fn is(c: &Character) -> bool {
     c.avatar_id == ID
@@ -34,7 +34,7 @@ fn materials() -> Vec<Material> {
     };
     let sign = |name: &str, seen| Material { name: name.into(), picture: Some(0), alpha: Alpha::Blend, shading: Shading::Unlit, seen, ..Material::default() };
     vec![
-        plain("Limb", [0.80, 0.82, 0.84], 0.35),
+        plain("Limb", [0.95, 0.96, 0.97], 0.35),
         plain("Joint", [0.27, 0.30, 0.34], 0.45),
         Material { shading: Shading::Flat, ..plain("Eye", [0.16, 0.18, 0.21], 0.6) },
         sign("Sign", Seen::Plainly),

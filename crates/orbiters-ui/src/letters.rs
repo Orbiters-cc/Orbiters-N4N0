@@ -1,6 +1,6 @@
-//! Letters as pictures of their own, for a text that sparks are to become (`orbiters_fireworks::Words`): Montserrat's extra bold, whose strokes end
-//! square and whose corners are sharp. For Russian, Japanese, Korean and Chinese the app brings the signs of the New Year's message alone, as strong
-//! and as sharp (`scripts/thanks_letters.py`); for any other sign there is the boldest of the system's fonts for its script.
+//! Letters as pictures of their own, for a text that sparks are to become (`orbiters_fireworks::Words`): Montserrat, whose strokes end square and whose
+//! corners are sharp, extra bold for a single word and lighter for lines to read. For Russian, Japanese, Korean and Chinese the app brings the signs of the New Year's message alone, as
+//! strong and as sharp (`scripts/thanks_letters.py`); for any other sign there is the boldest of the system's fonts for its script.
 
 use egui::FontData;
 use orbiters_fireworks::{Drawn, Face};
@@ -10,7 +10,9 @@ use skrifa::prelude::{FontRef, MetadataProvider};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-const WEIGHT: f32 = 800.0;
+/// How strong the letters of a large word are, and of the lines that are read.
+pub const WORD: f32 = 800.0;
+pub const LINES: f32 = 500.0;
 /// Each dot is so many by so many while a letter is filled: its edge is then known to a fraction of a dot.
 const FINER: u32 = 3;
 
@@ -32,6 +34,7 @@ fn has(d: &FontData, c: char) -> bool {
 /// The letters a text in `language` (a tag, `pt-BR`) is written with.
 pub struct Letters {
     language: String,
+    weight: f32,
     /// The app's own, the first that has a letter writes it.
     own: Vec<FontData>,
     /// By letter: the system's face for one that those do not have.
@@ -39,10 +42,10 @@ pub struct Letters {
 }
 
 impl Letters {
-    pub fn of(language: &str) -> Option<Self> {
+    pub fn of(language: &str, weight: f32) -> Option<Self> {
         let first = crate::faces::BUNDLED.iter().find(|b| b.id == "montserrat")?.bytes();
         let own = [Some(first), more(language)].into_iter().flatten().map(FontData::from_static).collect();
-        Some(Self { language: language.into(), own, others: Mutex::default() })
+        Some(Self { language: language.into(), weight, own, others: Mutex::default() })
     }
 
     /// Whether some font here has it: one that none has would be an empty box, or nothing.
@@ -54,7 +57,7 @@ impl Letters {
     fn with<R>(&self, c: char, f: impl FnOnce(&FontRef, &Location) -> R) -> Option<R> {
         let go = |d: &FontData| {
             let font = FontRef::from_index(d.bytes(), d.index).ok()?;
-            let at = font.axes().location([("wght", WEIGHT)]);
+            let at = font.axes().location([("wght", self.weight)]);
             Some(f(&font, &at))
         };
         if let Some(own) = self.own.iter().find(|d| has(d, c)) {
@@ -123,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_letter_stands_on_its_line_and_is_filled() {
-        let l = Letters::of("en").unwrap();
+        let l = Letters::of("en", WORD).unwrap();
         let h = l.letter('H', 100.0);
         assert!((60.0..80.0).contains(&h.top) && (h.high as f32 - h.top).abs() <= 1.0, "from the line up: {} of {}", h.top, h.high);
         assert!(l.step('H', 100.0) > h.wide as f32 && l.step('i', 100.0) < l.step('m', 100.0));
@@ -138,17 +141,27 @@ mod tests {
     #[test]
     fn every_sign_of_the_message_is_the_app_s_own() {
         for tag in orbiters_fireworks::messages::TAGS {
-            let (l, m) = (Letters::of(tag).unwrap(), orbiters_fireworks::messages::message(tag));
+            let (l, m) = (Letters::of(tag, LINES).unwrap(), orbiters_fireworks::messages::message(tag));
             let missing: String = m.lines.iter().chain([&m.word]).flat_map(|t| t.chars()).filter(|c| !c.is_whitespace() && *c != '\u{200b}' && !l.own.iter().any(|d| has(d, *c))).collect();
             assert!(missing.is_empty(), "{tag}: {missing}");
+        }
+    }
+
+    /// In every script the lines are lighter than the word: the app's own faces have both.
+    #[test]
+    fn lines_are_lighter_than_the_word() {
+        for (tag, c) in [("en", 'H'), ("ru", '\u{43f}'), ("ja", '\u{3042}'), ("ko", '\u{ace0}'), ("zh-Hans", '\u{8c22}')] {
+            let ink = |weight| Letters::of(tag, weight).unwrap().letter(c, 240.0).covers.iter().map(|v| u64::from(*v)).sum::<u64>() as f32;
+            assert!(ink(LINES) < 0.92 * ink(WORD), "{tag}: {} of {}", ink(LINES), ink(WORD));
         }
     }
 
     /// A stroke is as wide to its very end, and its corners are filled: nothing rounds them, neither the letters nor how they are drawn.
     #[test]
     fn corners_are_sharp() {
-        for (tag, signs) in [("en", "HTNiIk4"), ("pl", "\u{17c}z"), ("ru", "\u{41d}\u{43f}"), ("ko", "\u{ace0}")] {
-            let l = Letters::of(tag).unwrap();
+        let some = [("en", "HTEiIL4"), ("pl", "\u{17c}z"), ("ru", "\u{41d}\u{43f}"), ("ko", "\u{ace0}")];
+        for ((tag, signs), weight) in some.into_iter().flat_map(|s| [(s, WORD), (s, LINES)]) {
+            let l = Letters::of(tag, weight).unwrap();
             for c in signs.chars() {
                 let d = l.letter(c, 240.0);
                 // The leftmost of its lowest or highest rows: over a rounded end a stroke is narrower there than a little further in.
@@ -169,7 +182,7 @@ mod tests {
         let Ok(gpu) = crate::offscreen::Offscreen::new() else { return };
         let (d, q) = (gpu.device(), gpu.queue());
         let engine = Engine::new(d, q, &[(wgpu::TextureFormat::Rgba8Unorm, 1)]);
-        let words = Words::new(&Letters::of("en").unwrap(), &messages::message("en"));
+        let words = Words::new(&Letters::of("en", WORD).unwrap(), &Letters::of("en", LINES).unwrap(), &messages::message("en"));
         let written = engine.write(&words);
         let whole = wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 1 };
         let to = d.create_texture(&wgpu::TextureDescriptor { label: None, size: whole, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
@@ -181,7 +194,7 @@ mod tests {
             let (u, v) = (at(x, 92.0, wide), at(y, 52.0, high));
             if u < 0 || v < 0 || u >= wide as i32 || v >= high as i32 { -1.0 } else { f32::from(words.picture[(v as usize * wide as usize + u as usize) * 4 + text]) / 127.5 - 1.0 }
         };
-        let read = [(false, Some(0), 5.7), (false, Some(1), 8.3), (false, Some(1), 16.8), (true, Some(0), 2.6), (true, Some(1), 10.5)];
+        let read = [(false, Some(0), 5.7), (false, Some(1), 8.3), (false, Some(1), 12.0), (false, Some(1), 16.8), (true, Some(0), 2.6), (true, Some(1), 10.5)];
         let bare = [(false, None, 3.6), (false, None, 17.6), (true, None, 0.4), (true, None, 4.7), (true, None, 16.1)];
         for (calm, text, t) in read.into_iter().chain(bare) {
             let show = engine.make(shown::thanks(calm).unwrap()).unwrap();
@@ -201,18 +214,30 @@ mod tests {
                 assert!(dark < Some(26), "calm {calm}, {t} s: {dark:?} of 255 darker without a letter");
                 continue;
             };
-            let (mut letters, mut beside) = (Vec::new(), Vec::new());
+            let (mut letters, mut beside, mut inside) = (Vec::new(), Vec::new(), Vec::new());
             for (x, y) in (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y))) {
                 let from = from_edge(x, y, text);
                 let o = (y * row + x * 4) as usize;
                 let on = |k: usize, world: f32| (f32::from(data[o + k]) + world * (1.0 - f32::from(data[o + 3]) / 255.0)).min(255.0) as u8;
                 let light = || crate::look::luminance(egui::Color32::from_rgb(on(0, 214.0), on(1, 222.0), on(2, 232.0)));
+                if from > 0.35 {
+                    inside.push([0, 1, 2].map(|k| data[o + k]));
+                }
                 if from > 0.15 { letters.push(light()) } else if from < -0.25 && from > -0.95 { beside.push(light()) }
             }
             letters.sort_by(f32::total_cmp);
             beside.sort_by(f32::total_cmp);
             let contrast = (letters[letters.len() / 2] + 0.05) / (beside[beside.len() * 3 / 4] + 0.05);
             assert!(contrast >= 4.5, "calm {calm}, {t} s: {contrast:.1}");
+            // And they are of one colour from top to bottom and from edge to edge, once they stand.
+            if ![8.3, 16.8].contains(&t) {
+                for k in 0..3 {
+                    let mut of: Vec<u8> = inside.iter().map(|p| p[k]).collect();
+                    of.sort_unstable();
+                    let (low, high) = (of[of.len() / 50], of[of.len() * 49 / 50]);
+                    assert!(high - low <= 8, "calm {calm}, {t} s: colour {k} from {low} to {high}");
+                }
+            }
         }
     }
 }

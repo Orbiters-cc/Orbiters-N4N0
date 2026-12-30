@@ -55,6 +55,7 @@ pub use mic_sheet::{loops_back, picked as mic_picked, MicTile, MicUse};
 use mic_sheet::{draw_mics, mic_items};
 mod space_buttons;
 mod space_sheet;
+mod avatar_sheet;
 mod ways_sheet;
 mod where_sheet;
 pub use space_sheet::{SpaceFacts, SpacePage, SpacePick};
@@ -1374,6 +1375,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
         Some(Sheet::Closing) => tr(if facts.closing.still { crate::closing_look::STILL } else { crate::closing_look::WHY }),
         Some(Sheet::Tracking) if facts.space.page == SpacePage::Shows => tr(crate::where_shown::TITLE),
+        Some(Sheet::Tracking) if facts.space.page == SpacePage::Avatar => tr(avatar_sheet::TITLE),
         Some(Sheet::Tracking) => tr("Trackers, headset and space"),
         Some(Sheet::Mics) => tr("Speak: the one that moves is the one hearing you."),
         Some(Sheet::Booster) => tr("Spend what helps your frames. Shows what it really gains."),
@@ -2195,6 +2197,7 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
             SpacePage::Strengths => draw_tracking(p, facts),
             SpacePage::Buttons => space_buttons::draw_page(p, facts),
             SpacePage::Ways => ways_sheet::draw_page(p, facts),
+            SpacePage::Avatar => avatar_sheet::draw_page(p, facts),
             SpacePage::Shows => where_sheet::draw_page(p, facts),
         }
     }

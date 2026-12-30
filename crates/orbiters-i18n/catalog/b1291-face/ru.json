@@ -1,6 +1,5 @@
 {
   "Mouth moves as you speak": "Рот двигается, когда вы говорите",
-  "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "В зеркале рот аватара повторяет вашу речь: звук берётся с микрофона, который использует N4N0. Ничего не записывается и не отправляется. Пока микрофон выключен, рот закрыт.",
   "Your face on your avatar": "Ваше лицо на аватаре",
   "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "Если шлем видит ваши глаза и лицо, аватар показывает их в зеркале. Отслеживание лица в VRChat остаётся как есть.",
   "From {app}.": "Из {app}.",

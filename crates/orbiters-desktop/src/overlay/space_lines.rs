@@ -7,7 +7,9 @@
 
 use crate::vr_space::shaking::{Shaken, Shaking};
 use super::space_aside::{Aside, Both};
+use super::space_beside::{Beside, Ours, Turn};
 use super::space_live::{self, Live};
+use super::space_profile::{self, Profile, Theirs};
 use crate::vr_space::{Advice, Ask, Calibration, Follow, Other, SpaceStatus};
 use orbiters_core::locks::*;
 use orbiters_openvr as vr;
@@ -36,6 +38,9 @@ const BLIND_EVERY: Duration = Duration::from_millis(250);
 const STILL: (f64, f64) = (0.005, 0.01);
 /// Nothing of another calibrator's found this long after its driver was turned off: there is none.
 const NONE_LEFT: f64 = 20.0;
+
+/// How often the other calibrator's own calibration is read: sooner than what it adds can be measured, so that a new one is known for one.
+const PROFILE_EVERY: f64 = 0.5;
 
 /// A device as SteamVR has it now.
 #[derive(Clone, Copy, Debug)]
@@ -95,7 +100,8 @@ struct SavedHead {
 /// What the driver was told last, for whoever takes SteamVR's poses for true: a turn and a shift the trackers have had from it already.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Put {
-    /// The devices it is for, a bit each; none: nothing is lined up, or it is known to be off.
+    /// The devices that are where SteamVR has them, a bit each: by this place, or by another calibrator that has them to itself (then there is no
+    /// place). None: nothing is lined up, or it is known to be off.
     pub devices: u64,
     pub place: Rigid,
     /// Where the headset's own system had it just then: what the driver adds to every device (fast walk) is what it is shown beside that.
@@ -116,22 +122,25 @@ struct Saved {
     within: f64,
     #[serde(default)]
     on_head: Option<SavedHead>,
+    /// The calibration of another program this one was made over (its mark): as long as that has no newer one, this is what counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    over: Option<u64>,
 }
 
-fn saved(kept: &Kept) -> Saved {
+fn saved(kept: &Kept, over: Option<u64>) -> Saved {
     let on_head = kept.on_head.clone().map(|h| SavedHead { serial: h.serial, sits: h.sits.into(), late: h.late });
-    Saved { systems: kept.systems.clone(), space: kept.space.into(), within: kept.within, on_head }
+    Saved { systems: kept.systems.clone(), space: kept.space.into(), within: kept.within, on_head, over }
 }
 
-fn read(path: &std::path::Path) -> Option<Kept> {
+fn read(path: &std::path::Path) -> Option<(Kept, Option<u64>)> {
     let s: Saved = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let on_head = s.on_head.map(|h| OnHead { serial: h.serial, sits: h.sits.into(), late: h.late });
-    Some(Kept { systems: s.systems, space: s.space.into(), within: s.within, on_head }).filter(|k| k.space.finite() && k.within.is_finite() && k.on_head.as_ref().is_none_or(|h| h.sits.finite()))
+    Some(Kept { systems: s.systems, space: s.space.into(), within: s.within, on_head }).filter(|k| k.space.finite() && k.within.is_finite() && k.on_head.as_ref().is_none_or(|h| h.sits.finite())).map(|k| (k, s.over))
 }
 
-fn write(path: &std::path::Path, kept: Option<&Kept>) {
+fn write(path: &std::path::Path, kept: Option<&Kept>, over: Option<u64>) {
     let done = match kept {
-        Some(kept) => serde_json::to_vec_pretty(&saved(kept)).map_err(std::io::Error::other).and_then(|bytes| orbiters_core::write_atomic(path, &bytes)),
+        Some(kept) => serde_json::to_vec_pretty(&saved(kept, over)).map_err(std::io::Error::other).and_then(|bytes| orbiters_core::write_atomic(path, &bytes)),
         None => std::fs::remove_file(path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
     };
     if let Err(e) = done {
@@ -203,6 +212,14 @@ struct Engine {
     /// Since when nothing of another calibrator's was found.
     nothing: Option<f64>,
     trying: Option<Trying>,
+    beside: Beside,
+    /// What it has of its own for these devices.
+    theirs: Theirs,
+    /// What SteamVR shows is to be known, for what it adds.
+    looks: bool,
+    /// Its calibration that ours was made over, and as that is written down.
+    over: Option<u64>,
+    over_kept: Option<u64>,
     /// Another calibrator had the trackers since this began: what it left is measured before ours goes on.
     had: bool,
     /// Where the trackers are thought to be while something is measured, for the eyes.
@@ -223,11 +240,13 @@ impl orbiters_core::app_log::Plain for Numbers {
     }
 }
 
-/// N4N0's line-up tried while another calibrator runs: not written down, and what there was before comes back.
+/// N4N0's line-up made while another calibrator runs: undone, what there was before comes back.
 struct Trying {
     before: Option<Kept>,
     /// Nothing was measured to its end yet: the other's stays on until then.
     first: bool,
+    /// The last one asked for is measured.
+    ended: bool,
 }
 
 /// What a tick goes by.
@@ -237,6 +256,7 @@ struct Now<'a> {
     follow: bool,
     mend: bool,
     other: Other,
+    profile: &'a Profile,
     shown: &'a [Shown],
     asks: &'a [Ask],
 }
@@ -247,26 +267,54 @@ fn two_systems(devices: &[Device]) -> bool {
     home.is_some() && devices.iter().any(|d| d.kind != Kind::Fixed && Some(d.system.as_str()) != home)
 }
 
+/// Those of another system than the headset's, a bit each; base stations are none.
+fn others(devices: &[Device]) -> u64 {
+    let home = devices.iter().find(|d| d.kind == Kind::Head).map(|d| d.system.as_str());
+    devices.iter().filter(|d| d.kind != Kind::Fixed && Some(d.system.as_str()) != home && d.index < 64).fold(0, |m, d| m | 1 << d.index)
+}
+
 impl Engine {
     fn new(path: Option<PathBuf>, now: f64) -> Self {
-        let kept = path.as_deref().and_then(read);
-        Self { line: LineUp::new(kept.clone()), path, began: now, given: None, lined: LinedUp::default(), kept, written: now, follow_told: false, watch: Watch::default(), watched: f64::MIN, rest: Rest::default(), jumps: Vec::new(), other: Other::None, aside: Aside::default(), nothing: None, trying: None, had: false, live: None }
+        let (kept, over) = path.as_deref().and_then(read).map_or((None, None), |(kept, over)| (Some(kept), over));
+        Self { line: LineUp::new(kept.clone()), path, began: now, given: None, lined: LinedUp::default(), kept, written: now, follow_told: false, watch: Watch::default(), watched: f64::MIN, rest: Rest::default(), jumps: Vec::new(), other: Other::None, aside: Aside::default(), nothing: None, trying: None, beside: Beside::default(), theirs: Theirs::Unknown, looks: false, over, over_kept: over, had: false, live: None }
     }
 
     /// One tick; how soon it wants the next.
-    fn tick(&mut self, now: f64, block: &SpaceBlock, Now { devices, follow, mend, other, shown, asks }: Now<'_>) -> Duration {
+    fn tick(&mut self, now: f64, block: &SpaceBlock, Now { devices, follow, mend, other, profile, shown, asks }: Now<'_>) -> Duration {
         self.is_there(other);
-        let on = other.on();
+        if other.on() && !two_systems(devices) {
+            // One system: there is nothing of anybody's to line up.
+            self.line.cancel();
+            self.looks = false;
+            self.leave(now, block, 0);
+            block.looking.store(0, std::sync::atomic::Ordering::Release);
+            return Duration::from_millis(500);
+        }
+        let turn = if other.on() { self.beside_turn(now, profile.theirs(devices)) } else { Turn::Nobody };
+        // It is there, and may have the trackers.
+        let on = turn != Turn::Nobody;
         for ask in asks {
-            if on && matches!(ask, Ask::Calibrate | Ask::Shake | Ask::QuickShake) && self.trying.is_none() {
-                self.trying = Some(Trying { before: self.line.kept().cloned(), first: true });
+            let calibrate = matches!(ask, Ask::Calibrate | Ask::Shake | Ask::QuickShake);
+            if calibrate && on && self.moves_by_itself(now) {
+                continue; // Ours would be corrected away.
+            }
+            if calibrate && on && self.trying.is_none() {
+                self.trying = Some(Trying { before: self.line.kept().cloned(), first: !self.beside.ours(), ended: false });
+            }
+            if let Some(trying) = self.trying.as_mut().filter(|_| calibrate) {
+                trying.ended = false;
             }
             match ask {
                 Ask::Calibrate => self.line.start(now),
                 Ask::Shake => self.line.start_shakes(now, false),
                 Ask::QuickShake => self.line.start_shakes(now, true),
-                Ask::Cancel if self.trying.as_ref().is_some_and(|t| t.first) => self.end_trying(),
-                Ask::Undo if on => self.end_trying(),
+                Ask::Cancel if self.trying.as_ref().is_some_and(|t| t.first) => self.stop_trying(),
+                Ask::Undo if on => {
+                    // The other one's is what counts again.
+                    self.over = None;
+                    self.beside.let_go();
+                    self.stop_trying();
+                }
                 Ask::ShakesDone => self.line.end_shakes(),
                 Ask::Cancel => self.line.cancel(),
                 Ask::Undo => self.line.undo(),
@@ -278,13 +326,16 @@ impl Engine {
             self.follow_told = follow;
             self.line.set_follow(follow);
         }
-        if on && self.trying.is_none() {
+        if turn == Turn::Theirs && self.trying.is_none() {
             // Two would add up: it has the trackers, and this holds nothing.
             self.line.cancel();
-            self.live = None;
-            self.give(now, block, None);
-            block.looking.store(0, std::sync::atomic::Ordering::Release);
-            return Duration::from_millis(500);
+            self.leave(now, block, others(devices));
+            self.keep(now, false);
+            block.looking.store(u32::from(self.looks), std::sync::atomic::Ordering::Release);
+            if self.looks {
+                self.look_at_theirs(now, block, devices, shown);
+            }
+            return Duration::from_millis(if self.looks { 20 } else { 500 });
         }
         let poses = self.line.needs_poses();
         let watching = mend && !on && two_systems(devices);
@@ -307,8 +358,12 @@ impl Engine {
         }
         self.line.turn(now, devices);
         self.keep_shakes();
-        if let Some(trying) = self.trying.as_mut().filter(|_| !self.line.measures() && matches!(self.line.step(), Step::Lined { .. })) {
-            trying.first = false;
+        if let Some(trying) = self.trying.as_mut().filter(|t| !t.ended && !self.line.measures() && matches!(self.line.step(), Step::Lined { .. })) {
+            (trying.first, trying.ended) = (false, true);
+            // Newer than what the other one has now.
+            if let Theirs::Calibrated(mark) = self.theirs {
+                self.over = Some(mark);
+            }
         }
         if theirs {
             self.look_at_theirs(now, block, devices, shown);
@@ -324,6 +379,10 @@ impl Engine {
             }
         }
         self.give(now, block, place);
+        if self.given.is_none() {
+            // (Not known yet whose they are: as SteamVR has them.)
+            self.lined.locked().devices = if on { others(devices) } else { 0 };
+        }
         self.keep(now, false);
         if watching && !poses && !theirs && self.live.is_none() {
             return self.rest.next(now);
@@ -366,14 +425,61 @@ impl Engine {
         if was && !is {
             // Ours is what there is now: what was tried stays, and is written down.
             self.trying = None;
+            self.looks = false;
+        }
+        if is != was {
+            self.beside = Beside::default();
         }
     }
 
-    fn can_undo(&self) -> bool {
-        if self.other.on() { self.trying.as_ref().is_some_and(|t| !t.first) } else { self.line.can_undo() }
+    /// Whose the trackers are now, by what the other one has of its own for them.
+    fn beside_turn(&mut self, now: f64, theirs: Theirs) -> Turn {
+        if self.beside.is_another(theirs) {
+            self.aside.anew(now);
+        }
+        self.theirs = theirs;
+        let ours = Ours { made: self.trying.as_ref().is_some_and(|t| !t.first), over: self.over, on: self.given.is_some() };
+        let turn = self.beside.turn(now, theirs, ours, self.aside.adds());
+        match turn {
+            Turn::Anew(new) => self.made_anew(&new),
+            // Nothing of theirs is there: what was made here is as any other.
+            Turn::Nobody => self.trying = None,
+            _ => {}
+        }
+        self.looks = self.trying.is_some() || self.beside.looks(now, theirs, ours, self.aside.adds());
+        turn
     }
 
-    fn end_trying(&mut self) {
+    /// It was calibrated with ours on, and measured the trackers through it: what the two come to is what holds from now on.
+    fn made_anew(&mut self, theirs: &Rigid) {
+        let Some(((_, place), kept)) = self.given.zip(self.line.kept().cloned()) else { return };
+        // (One followed by a tracker on the headset goes by that tracker.)
+        if self.line.follow().is_none() {
+            self.line = LineUp::new(Some(Kept { space: theirs.then(&place), ..kept }));
+            self.follow_told = false;
+        }
+        self.trying = None;
+        self.over = if let Theirs::Calibrated(mark) = self.theirs { Some(mark) } else { None };
+        log_info!("the other calibrator was calibrated anew with N4N0's line-up on: the two together are kept"); // i18n: not shown (the log)
+    }
+
+    /// It corrects the trackers all the time: nothing measured here would stay.
+    fn moves_by_itself(&self, now: f64) -> bool {
+        self.other.on() && !self.beside.nobody() && (self.theirs == Theirs::Continuous || self.aside.changes(now))
+    }
+
+    /// Nothing of ours is on; `devices` are where SteamVR has them all the same, for the avatar.
+    fn leave(&mut self, now: f64, block: &SpaceBlock, devices: u64) {
+        self.live = None;
+        self.give(now, block, None);
+        self.lined.locked().devices = devices;
+    }
+
+    fn can_undo(&self) -> bool {
+        if self.other.on() && !self.beside.nobody() { self.trying.as_ref().is_some_and(|t| !t.first) || self.beside.ours() } else { self.line.can_undo() }
+    }
+
+    fn stop_trying(&mut self) {
         if let Some(trying) = self.trying.take() {
             self.line = LineUp::new(trying.before);
             self.follow_told = false;
@@ -383,7 +489,7 @@ impl Engine {
     /// Whether what SteamVR shows is to be known: what another calibrator's driver adds is measured by it.
     fn wants_shown(&self) -> bool {
         match self.other {
-            Other::On | Other::Refused => self.trying.is_some(),
+            Other::On | Other::Refused => self.looks,
             Other::Off => self.nothing.is_none_or(|since| since > f64::MIN),
             Other::None | Other::Waits => false,
         }
@@ -431,10 +537,9 @@ impl Engine {
             (mask != 0).then(|| (mask, theirs.inverse().then(&space)))
         };
         match self.other {
-            Other::On | Other::Refused => match (&self.trying, theirs) {
-                (Some(Trying { first: false, .. }), Some(theirs)) => ours.and_then(|o| over(Some(o), theirs)),
-                _ => None,
-            },
+            Other::On | Other::Refused if self.beside.nobody() => ours,
+            // As that was when ours went on: one that corrects all the time is not chased.
+            Other::On | Other::Refused => self.beside.over().and_then(|theirs| ours.and_then(|o| over(Some(o), theirs))),
             Other::Off => match theirs {
                 Some(theirs) => over(ours, theirs),
                 None if self.had => None,
@@ -449,7 +554,7 @@ impl Engine {
         match self.other {
             Other::None | Other::Waits => Some(Rigid::IDENTITY),
             Other::Off => self.aside.is().copied().or((!self.had).then_some(Rigid::IDENTITY)),
-            Other::On | Other::Refused => None,
+            Other::On | Other::Refused => self.beside.nobody().then_some(Rigid::IDENTITY),
         }
     }
 
@@ -529,28 +634,33 @@ impl Engine {
 
     /// Writes the line-up: at once when it is another one, now and then while it is followed.
     fn keep(&mut self, now: f64, last: bool) {
-        if self.other.on() {
-            return;
+        if self.other.on() && !self.beside.nobody() && (self.over.is_none() && self.over_kept.is_none() || self.trying.as_ref().is_some_and(|t| t.first)) {
+            return; // Nothing says that it is newer than the other one's.
         }
         let is = self.line.kept();
-        if is == self.kept.as_ref() {
+        if is == self.kept.as_ref() && self.over == self.over_kept {
             return;
         }
         let same = |a: &Kept, b: &Kept| a.systems == b.systems && a.on_head == b.on_head && a.within == b.within;
-        if !last && now - self.written < WRITE_EVERY && is.zip(self.kept.as_ref()).is_some_and(|(a, b)| same(a, b)) {
+        if !last && self.over == self.over_kept && now - self.written < WRITE_EVERY && is.zip(self.kept.as_ref()).is_some_and(|(a, b)| same(a, b)) {
             return;
         }
-        self.kept = is.cloned();
+        (self.kept, self.over_kept) = (is.cloned(), self.over);
         self.written = now;
         if let Some(path) = &self.path {
-            write(path, self.kept.as_ref());
+            write(path, self.kept.as_ref(), self.over);
         }
     }
 
     fn calibration(&self, now: f64, driver: bool, devices: &[Device], roles: &[(u32, String)]) -> Calibration {
         let home = devices.iter().find(|d| d.kind == Kind::Head).map(|d| d.system.as_str());
         let others = devices.iter().any(|d| d.kind != Kind::Fixed && Some(d.system.as_str()) != home);
-        if self.other.on() && self.trying.is_none() {
+        let beside = self.other.on() && !self.beside.nobody();
+        if beside && others && self.moves_by_itself(now) && !self.line.measures() {
+            return Calibration::OtherMoves;
+        }
+        let newer = matches!(self.theirs, Theirs::Calibrated(mark) if self.over == Some(mark));
+        if beside && self.trying.is_none() && !(others && (newer || self.beside.ours())) {
             return Calibration::OtherCalibrator;
         }
         if !driver {
@@ -599,8 +709,8 @@ impl Engine {
                 lineup::Follow::Steady { within } => Follow::Steady { within_mm: mm(within) },
                 lineup::Follow::Slipped => Follow::Slipped,
             }),
-            (Step::Lined { .. }, None) if self.other.on() && self.given.is_none() => Calibration::Settling,
-            (Step::Lined { within, .. }, None) if self.other.on() => Calibration::Trying { within_mm: mm(within), changing: self.aside.changes(now) },
+            (Step::Lined { .. }, None) if beside && self.given.is_none() => Calibration::Settling,
+            (Step::Lined { within, .. }, None) if beside => Calibration::Trying { within_mm: mm(within), kept: newer },
             // Kept, but for another headset or other trackers than those here now.
             (Step::Lined { .. }, None) if self.given.is_none() => Calibration::Ready,
             (Step::Lined { within, .. }, None) => Calibration::Lined { within_mm: mm(within) },
@@ -827,6 +937,7 @@ fn run(shared: &Shared) {
         let mut engine = Engine::new(Some(orbiters_core::paths::config_dir().join("vr-space.json")), now());
         engine.lined = shared.lined.clone();
         let mut wait = Duration::ZERO;
+        let (mut profile, mut profile_read) = (Profile::Unknown, f64::MIN);
         loop {
             let (devices, roles, follow, mend, other, shown, asks, end) = {
                 let mut told = shared.told.locked();
@@ -839,8 +950,11 @@ fn run(shared: &Shared) {
                 break;
             }
             engine.read(std::mem::take(&mut *reader.read.locked()));
+            if other.on() && now() - profile_read >= PROFILE_EVERY && two_systems(&devices) {
+                (profile, profile_read) = (space_profile::read(), now());
+            }
             // Nothing to say of a room whose devices were not read yet.
-            wait = if devices.is_empty() { Duration::from_millis(250) } else { engine.tick(now(), link.block(), Now { devices: &devices, follow, mend, other, shown: &shown, asks: &asks }) };
+            wait = if devices.is_empty() { Duration::from_millis(250) } else { engine.tick(now(), link.block(), Now { devices: &devices, follow, mend, other, profile: &profile, shown: &shown, asks: &asks }) };
             let read = if engine.line.measures() { devices.iter().filter(|d| d.kind != Kind::Fixed && d.index < 64).fold(0, |m, d| m | 1 << d.index) } else { 0 };
             if reader.devices.swap(read, std::sync::atomic::Ordering::Relaxed) == 0 && read != 0 {
                 reading.thread().unpark();
@@ -850,7 +964,7 @@ fn run(shared: &Shared) {
             {
                 let mut jumps = shared.jumps.locked();
                 jumps.0.append(&mut engine.jumps);
-                jumps.1 = mend && !other.on() && link.driver() && two_systems(&devices);
+                jumps.1 = mend && (!other.on() || engine.beside.nobody()) && link.driver() && two_systems(&devices);
             }
             *shared.live.locked() = engine.live.clone().map(|live| space_live::Told { live, now: now(), at: Instant::now() });
             *shared.said.locked() = (said, engine.can_undo());
@@ -862,6 +976,7 @@ fn run(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay::space_profile::made_up;
     use orbiters_smooth::calibrate::{exp, length, quat_mul};
     use std::sync::atomic::Ordering;
 
@@ -871,7 +986,7 @@ mod tests {
     }
 
     fn now<'a>(devices: &'a [Device], follow: bool, other: bool, asks: &'a [Ask]) -> Now<'a> {
-        Now { devices, follow, mend: false, other: if other { Other::On } else { Other::None }, shown: &[], asks }
+        Now { devices, follow, mend: false, other: if other { Other::On } else { Other::None }, profile: &Profile::Unknown, shown: &[], asks }
     }
 
     fn truth() -> Rigid {
@@ -1007,7 +1122,7 @@ mod tests {
             b.saw(1, Some(&home(hand)), us);
             b.saw(2, Some(&home(Rigid { t: [0.4, 1.0, 0.0], ..Rigid::IDENTITY })), us);
             b.saw(5, Some(&truth().inverse().then(&hand).then(&sits.inverse())), us);
-            e.tick(t, &b, Now { devices: &room, follow: false, mend: true, other: Other::None, shown: &[], asks });
+            e.tick(t, &b, Now { devices: &room, follow: false, mend: true, other: Other::None, profile: &Profile::Unknown, shown: &[], asks });
         };
         let mut t = 1.0;
         say(&mut e, t, shake(t), false, &[Ask::Shake]);
@@ -1128,7 +1243,7 @@ mod tests {
             let at = them.then(&b.place_of(5).map_or(raw, |p| p.then(&raw)));
             let speed = if still { 0.0 } else { 0.5 };
             let shown = [Shown { device: 0, at: head, speed: 0.0, spin: 0.0 }, Shown { device: 5, at, speed, spin: speed }];
-            e.tick(t, &b, Now { devices: &room, follow: false, mend: false, other, shown: &shown, asks });
+            e.tick(t, &b, Now { devices: &room, follow: false, mend: false, other, profile: &Profile::Unknown, shown: &shown, asks });
             let miss = |r: Rigid| length(std::array::from_fn(|k| at.t[k] - r.then(&raw).t[k]));
             (miss(truth()), miss(theirs), e.calibration(t, true, &room, &[]))
         };
@@ -1145,7 +1260,7 @@ mod tests {
         for _ in 0..100 {
             last = say(&mut e, true, Other::On, theirs, &[]);
         }
-        assert!(last.0 < 0.01 && last.1 > 0.02 && matches!(last.2, Calibration::Trying { changing: false, .. }) && e.can_undo(), "{last:?}");
+        assert!(last.0 < 0.01 && last.1 > 0.02 && matches!(last.2, Calibration::Trying { kept: false, .. }) && e.can_undo(), "{last:?}");
         assert!(!path.exists(), "what is only tried is not written down");
         // Theirs again, untouched.
         say(&mut e, true, Other::On, theirs, &[Ask::Undo]);
@@ -1185,7 +1300,7 @@ mod tests {
             shown_at = theirs.then(&b.place_of(5).map_or(raw, |p| p.then(&raw)));
             let shown = [Shown { device: 0, at: head, speed: 0.0, spin: 0.0 }, Shown { device: 5, at: shown_at, speed: 0.0, spin: 0.0 }];
             let other = if i < 20 { Other::On } else { Other::Off };
-            e.tick(t, &b, Now { devices: &room, follow: false, mend: false, other, shown: &shown, asks: &[] });
+            e.tick(t, &b, Now { devices: &room, follow: false, mend: false, other, profile: &Profile::Unknown, shown: &shown, asks: &[] });
         }
         assert!(length(std::array::from_fn(|k| shown_at.t[k] - raw.t[k])) < 0.001);
         assert_eq!(e.calibration(6.0, true, &room, &[]), Calibration::Ready);
@@ -1203,6 +1318,266 @@ mod tests {
         // Turned off, this one's holds again.
         e.tick(t + 1.0, &b, now(&room(), false, false, &[]));
         assert!(b.moves_any());
+    }
+
+    /// Space Calibrator beside ours: its driver adds `adds` after ours, its profile is `profile`, and the person stands still.
+    struct Two {
+        b: Box<SpaceBlock>,
+        room: Vec<Device>,
+        profile: Profile,
+        adds: Rigid,
+        t: f64,
+        e: Engine,
+    }
+
+    impl Two {
+        fn new(path: Option<PathBuf>, profile: &str, adds: Rigid) -> Self {
+            Self { b: block(), room: room(), profile: made_up::profile(profile), adds, t: 0.0, e: Engine::new(path, 0.0) }
+        }
+
+        /// Where the tracker is, as the headset's system would have it, and as its own has it.
+        fn real() -> Rigid {
+            Rigid { q: exp([0.2, 0.1, 0.0]), t: [0.4, 0.9, 0.3] }
+        }
+        fn raw() -> Rigid {
+            truth().inverse().then(&Self::real())
+        }
+
+        fn shown(&self) -> Rigid {
+            self.adds.then(&self.b.place_of(5).map_or(Self::raw(), |p| p.then(&Self::raw())))
+        }
+
+        /// How far SteamVR shows it from there.
+        fn off(&self, from: &Rigid) -> f64 {
+            length(std::array::from_fn(|k| self.shown().t[k] - from.t[k]))
+        }
+
+        fn ask(&mut self, asks: &[Ask]) {
+            self.t += 0.05;
+            let us = (self.t * 1e6) as u64;
+            let head = Rigid { t: [0.0, 1.7, 0.0], ..Rigid::IDENTITY };
+            self.b.saw(0, Some(&head), us);
+            self.b.saw(5, Some(&Self::raw()), us);
+            let shown = [Shown { device: 0, at: head, speed: 0.0, spin: 0.0 }, Shown { device: 5, at: self.shown(), speed: 0.0, spin: 0.0 }];
+            // (As the overlay does: only while it is asked for.)
+            let shown = if self.e.wants_shown() { &shown[..] } else { &[] };
+            self.e.tick(self.t, &self.b, Now { devices: &self.room, follow: false, mend: false, other: Other::On, profile: &self.profile, shown, asks });
+        }
+
+        fn stand(&mut self, seconds: f64) {
+            let until = self.t + seconds;
+            while self.t < until {
+                self.ask(&[]);
+            }
+        }
+
+        fn says(&self) -> Calibration {
+            self.e.calibration(self.t, true, &self.room, &[])
+        }
+
+        fn mark(&self) -> Option<u64> {
+            match self.profile.theirs(&self.room) {
+                Theirs::Calibrated(mark) => Some(mark),
+                _ => None,
+            }
+        }
+    }
+
+    fn a_file(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("orbiters-vr-space-{name}-{}.json", std::process::id()))
+    }
+
+    fn ours() -> Kept {
+        Kept { systems: ["headset".into(), "stations".into()], space: truth(), within: 0.004, on_head: None }
+    }
+
+    /// Its line-up, some centimetres off, so that whose is shown can be told.
+    fn sc() -> Rigid {
+        Rigid { q: exp([0.0, 2.05, 0.0]), t: [1.06, 0.0, -2.0] }
+    }
+
+    /// The owner: "make sure it doesn't screw up or override a manual calibration from space calibrator. A manual calibration from N4N0 can override
+    /// a manual calibration from space calibrator." Whose the trackers are, for all there can be of theirs and of ours.
+    #[test]
+    fn beside_space_calibrator_the_trackers_are_whose_calibration_it_is() {
+        #[derive(Debug, PartialEq)]
+        enum Whose {
+            /// Nothing is moved, and the avatar takes them where SteamVR has them.
+            Its,
+            /// Nothing is moved, and the avatar lines them up by itself, roughly.
+            Rough,
+            /// SteamVR shows them by our own calibration, once.
+            Ours,
+        }
+        use Whose::*;
+        let made = made_up::text("headset", "stations", 117.5, "");
+        let older = r#"[{"reference_tracking_system":"headset","target_tracking_system":"stations","roll":0,"yaw":90,"pitch":0,"x":1,"y":2,"z":3}]"#;
+        let all_the_time = made_up::text("headset", "stations", 117.5, r#","autostart_continuous_calibration":true"#);
+        let another = made_up::text("another", "stations", 117.5, "");
+        let (none, path) = (Rigid::IDENTITY, a_file("whose"));
+        // What it is, its profile, what it adds, whether we have one: `Some(true)`: made over just this one of theirs.
+        for (what, profile, adds, have, whose) in [
+            ("never calibrated", "", none, None, Rough),
+            ("calibrated for another headset", &another, none, None, Rough),
+            ("calibrated", &made, sc(), None, Its),
+            ("calibrated by an old version", older, sc(), None, Its),
+            ("calibrated, and not used", &made, none, None, Rough),
+            ("not to be read", "[{", none, None, Its),
+            ("not to be read, and it corrects", "[{", sc(), None, Its),
+            ("corrects with nothing written down", "", sc(), None, Its),
+            ("all the time", &all_the_time, sc(), None, Its),
+            ("never calibrated, ours is", "", none, Some(false), Ours),
+            ("both, nobody knows which is newer", &made, sc(), Some(false), Its),
+            ("both, ours is newer", &made, sc(), Some(true), Ours),
+            ("both, ours is newer and its is not used", &made, none, Some(true), Ours),
+            ("all the time, ours is there", &all_the_time, sc(), Some(true), Its),
+            ("not to be read, ours is there", "[{", sc(), Some(true), Its),
+        ] {
+            let _ = std::fs::remove_file(&path);
+            let mark = Two::new(None, &made, none).mark();
+            if let Some(newer) = have {
+                write(&path, Some(&ours()), mark.filter(|_| newer));
+            }
+            let was = std::fs::read(&path).ok();
+            let mut two = Two::new(Some(path.clone()), profile, adds);
+            // From the first moment nothing is on top of its correction.
+            while two.t < 90.0 {
+                two.ask(&[]);
+                assert!(two.off(&adds.then(&Two::raw())) < 1e-9 || two.off(&Two::real()) < 0.01, "{what}: at {:.2} s it is shown where neither has it", two.t);
+            }
+            let is = if two.b.moves_any() { Ours } else if two.e.lined.locked().devices == 1 << 5 { Its } else { Rough };
+            assert_eq!(is, whose, "{what}");
+            match is {
+                Ours => assert!(two.off(&Two::real()) < 0.01 && matches!(two.says(), Calibration::Lined { .. } | Calibration::Trying { kept: true, .. }), "{what}: {:?}", two.says()),
+                Rough => assert_eq!(two.says(), Calibration::Ready, "{what}"),
+                Its if what.starts_with("all the time") => assert_eq!(two.says(), Calibration::OtherMoves, "{what}"),
+                Its => assert_eq!(two.says(), Calibration::OtherCalibrator, "{what}"),
+            }
+            assert_eq!(std::fs::read(&path).ok(), was, "{what}: ours stays written down as it was");
+        }
+        // One tracking system: nothing at all, whatever it has.
+        let mut two = Two::new(None, &made, none);
+        two.room.iter_mut().for_each(|d| d.system = "headset".into());
+        two.stand(90.0);
+        assert!(!two.b.moves_any() && two.e.lined.locked().devices == 0 && two.b.looking.load(Ordering::Relaxed) == 0 && !two.e.wants_shown());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Ours over its own, then calibrated in Space Calibrator once more: it measured the trackers through ours, so what it made is right only with ours
+    /// left as it is. It is what holds then, in the next session too.
+    #[test]
+    fn a_new_calibration_of_its_own_is_what_holds_and_nothing_moves_while_it_is_made() {
+        let path = a_file("anew");
+        let first = made_up::text("headset", "stations", 117.5, "");
+        let mark = Two::new(None, &first, sc()).mark();
+        write(&path, Some(&ours()), mark);
+        let mut two = Two::new(Some(path.clone()), &first, sc());
+        two.stand(10.0);
+        let held = two.b.place_of(5).expect("ours is on");
+        // Read just as it is being written: ours stays, and is no other one after that.
+        let known = std::mem::replace(&mut two.profile, made_up::profile("[{"));
+        two.ask(&[]);
+        two.profile = known;
+        two.stand(5.0);
+        assert_eq!((two.b.place_of(5), two.e.line.kept()), (Some(held), Some(&ours())));
+        // It takes its own part off, and measures for a while.
+        two.adds = Rigid::IDENTITY;
+        two.stand(40.0);
+        assert_eq!(two.b.place_of(5), Some(held), "moved while it measured");
+        // What the person made of it: a hand's width from where ours had it.
+        let wanted = Rigid { t: [0.5, 0.9, 0.3], ..Two::real() };
+        two.adds = wanted.then(&held.then(&Two::raw()).inverse());
+        two.profile = made_up::profile(&made_up::text("headset", "stations", 33.0, ""));
+        for _ in 0..200 {
+            two.ask(&[]);
+            assert!(two.off(&wanted) < 1e-6, "{}", two.off(&wanted));
+        }
+        // SteamVR starts again: both are on, and it is there again.
+        let mut next = Two::new(Some(path.clone()), "", two.adds);
+        next.profile = two.profile.clone();
+        next.stand(10.0);
+        assert!(next.b.moves_any() && next.off(&wanted) < 0.012, "{}", next.off(&wanted));
+        // Made while N4N0 was not there: it is right by itself, and ours is the older one.
+        let mut alone = Two::new(Some(path.clone()), &made_up::text("headset", "stations", 90.0, ""), truth());
+        alone.stand(40.0);
+        assert!(!alone.b.moves_any() && alone.says() == Calibration::OtherCalibrator);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Never calibrated by it, ours on: its first calibration is made through ours, and the two together are right.
+    #[test]
+    fn its_first_calibration_made_over_ours_stays_right() {
+        let path = a_file("first");
+        write(&path, Some(&ours()), None);
+        let mut two = Two::new(Some(path.clone()), "", Rigid::IDENTITY);
+        two.stand(20.0);
+        assert!(two.off(&Two::real()) < 0.01);
+        let wanted = Rigid { t: [0.43, 0.9, 0.3], ..Two::real() };
+        two.adds = wanted.then(&two.shown().inverse());
+        two.profile = made_up::profile(&made_up::text("headset", "stations", 1.0, ""));
+        two.stand(40.0);
+        assert!(two.off(&wanted) < 1e-6, "{}", two.off(&wanted));
+        let mut next = Two::new(Some(path.clone()), "", two.adds);
+        next.profile = two.profile.clone();
+        next.stand(40.0);
+        assert!(next.off(&wanted) < 0.012, "{}", next.off(&wanted));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The orchestrator's: "our inverse must not chase a continuous correction with visible wobble". It moves what is shown; ours lies still under it.
+    #[test]
+    fn a_correction_that_never_rests_is_not_chased_and_the_sheet_says_so() {
+        let path = a_file("restless");
+        let made = made_up::text("headset", "stations", 117.5, "");
+        let mark = Two::new(None, &made, sc()).mark();
+        write(&path, Some(&ours()), mark);
+        let mut two = Two::new(Some(path.clone()), &made, sc());
+        two.stand(10.0);
+        let held = two.b.place_of(5).unwrap();
+        for k in 0..12 {
+            two.adds = Rigid { t: [1.06 + 0.03 * f64::from(k % 3), 0.0, -2.0], ..sc() };
+            two.stand(3.0);
+            assert_eq!(two.b.place_of(5), Some(held));
+        }
+        assert_eq!(two.says(), Calibration::OtherMoves);
+        // Asked for all the same, nothing is begun; undone, all of it is its own.
+        two.ask(&[Ask::Shake]);
+        assert_eq!(two.says(), Calibration::OtherMoves);
+        two.ask(&[Ask::Undo]);
+        two.stand(1.0);
+        assert!(!two.b.moves_any());
+        assert_eq!(read(&path).unwrap().1, None);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Made here beside it, a line-up is still what counts after SteamVR restarts, and a measure that was left changes nothing of it.
+    #[test]
+    fn made_here_beside_it_a_line_up_outlives_a_restart() {
+        let path = a_file("outlives");
+        let _ = std::fs::remove_file(&path);
+        let made = made_up::text("headset", "stations", 117.5, "");
+        let mut two = Two::new(Some(path.clone()), &made, sc());
+        two.stand(5.0);
+        two.ask(&[Ask::Calibrate]);
+        // (Moved by the hand that holds it: SteamVR's side stays unmeasured meanwhile.)
+        let from = two.t;
+        while two.t < from + 30.0 && !matches!(two.e.line.step(), Step::Lined { .. }) {
+            two.t += 0.01;
+            wave(&two.b, two.t);
+            two.e.tick(two.t, &two.b, Now { devices: &two.room, follow: false, mend: false, other: Other::On, profile: &two.profile, shown: &[], asks: &[] });
+            assert!(!two.b.moves_any(), "its own stays on until ours is measured");
+        }
+        two.stand(5.0);
+        assert!(two.off(&Two::real()) < 0.012 && matches!(two.says(), Calibration::Trying { kept: true, .. }) && two.e.can_undo(), "{} {:?}", two.off(&Two::real()), two.says());
+        let mut next = Two::new(Some(path.clone()), &made, sc());
+        next.ask(&[Ask::Calibrate]);
+        next.ask(&[Ask::Cancel]);
+        next.stand(5.0);
+        assert!(next.off(&Two::real()) < 0.012 && next.e.can_undo(), "{}", next.off(&Two::real()));
+        next.ask(&[Ask::Undo]);
+        next.stand(5.0);
+        assert!(!next.b.moves_any() && next.says() == Calibration::OtherCalibrator);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

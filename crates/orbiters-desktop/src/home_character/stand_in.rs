@@ -19,7 +19,7 @@ const FREE: f32 = 12.0;
 const LARGEST: f32 = 196.0;
 const SMALLEST: f32 = 60.0;
 /// (As dark as it gets: the chest is in the shade now and then.)
-const LETTERS: Color32 = Color32::from_rgb(6, 7, 9);
+const LETTERS: Color32 = Color32::from_rgb(0, 0, 0);
 
 /// It, with its sentence in the language the app is in now. The first time in a language takes a moment.
 pub fn character() -> Arc<Character> {

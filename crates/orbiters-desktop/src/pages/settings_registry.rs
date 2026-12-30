@@ -346,12 +346,9 @@ fn every_nightly_unmet(s: &crate::state::Snapshot) -> Option<&'static str> {
     }
 }
 
-/// The avatar worn before VRChat runs (overlay/worn), off by default (batch 1264).
-pub const AVATAR_IN_VR: &str = mark("Your avatar in SteamVR");
-pub const AVATAR_IN_VR_ABOUT: &str = mark("Wear the avatar you have selected in VR as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile. Its Unity project has to be on this computer.");
-/// Its mouth and its face, shown with that one on (batch 1291).
-pub const AVATAR_SPEAKS: &str = mark("Mouth moves as you speak");
-pub const AVATAR_SPEAKS_ABOUT: &str = mark("Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.");
+// The avatar in SteamVR's own words are said in the headset too (overlay/orbit/panels/avatar_sheet.rs).
+pub use crate::vr_space::{AVATAR_IN_VR, AVATAR_IN_VR_ABOUT, AVATAR_SPEAKS, AVATAR_SPEAKS_ABOUT, MICROPHONE, MICROPHONE_ABOUT};
+/// Its face, shown with that one on (batch 1291).
 pub const AVATAR_FACE: &str = mark("Your face on your avatar");
 pub const AVATAR_FACE_ABOUT: &str = mark("With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.");
 fn needs_avatar_in_vr(s: &crate::state::Snapshot) -> Option<&'static str> {
@@ -817,6 +814,8 @@ pub static ENTRIES: &[Entry] = &[
     e("privacy.world-sharing", Privacy, CARD_PRIVACY, consent::WORLD_SETTING, consent::WORLD_DETAIL, mark("presence location instance private captures privacy")).controls(&["world-sharing"]),
     e("privacy.friend-codes", Privacy, CARD_PRIVACY, consent::FRIENDS_SETTING, consent::FRIENDS_DETAIL, mark("friends messages calls want to play privacy")).controls(&["friend-codes"]),
     e("privacy.world-performance", Privacy, CARD_PRIVACY, mark("Share my frame rate per world"), mark("In VR, a summary a minute: the world, your FPS, your avatar, how many people were there and the names of their avatars, never who they are, plus your graphics card, processor and headset. It shows which worlds run well on the Map explorer."), mark("FPS statistics share world Map explorer")).gate(Gate::SteamVr).controls(&["world-performance"]),
+    e("privacy.steamvr-microphone", Privacy, CARD_PRIVACY, MICROPHONE, MICROPHONE_ABOUT, mark("avatar voice microphone mouth SteamVR mirror light picture"))
+        .gate(Gate::SteamVr).needs("vr.avatar", needs_avatar_in_vr).controls(&["avatar-in-vr-microphone"]),
     e("privacy.usage", Privacy, CARD_PRIVACY, mark("Beta usage statistics"), mark("Counts which pages and buttons of Orbiters - N4N0 you use and which animation your avatar has on Home, in what order and when, and every few seconds how much processor, graphics card and memory the app, VRChat and the whole computer use, VRChat's frame rate in VR, and the basic hardware (processor and graphics card models, memory size, headset and its refresh rate). When you are signed in, it is linked to your Orbiters account and deleted with it, after 25 months at the latest. Only the Orbiters team sees it, to make the app easier and lighter; it is never shared publicly. Never what you type or say, pictures, links, worlds or people. Turned off, nothing more is counted and what was waiting to be sent is deleted."), mark("telemetry analytics statistics data tracking")).controls(&["usage-statistics"]),
     e("privacy.diagnostics", Privacy, CARD_PRIVACY, consent::ERRORS_SETTING, consent::ERRORS_DETAIL, mark("diagnostics errors crash bug report logs")).controls(&["diagnostics-reports"]),
     e("privacy.sent", Privacy, CARD_PRIVACY, mark("Everything that is sent"), mark("Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page."), mark("privacy data network requests friends list README")).controls(&[mark("See the list")]),

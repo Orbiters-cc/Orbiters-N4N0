@@ -1,6 +1,5 @@
 {
   "Mouth moves as you speak": "说话时嘴会动",
-  "Your avatar's mouth follows your voice in the mirror, from the microphone N4N0 uses. Nothing is recorded or sent. While you are muted it stays closed.": "在镜子里，虚拟形象的嘴会跟着你的声音动，使用 N4N0 所用的麦克风。不会录音，也不会发送。静音时嘴保持闭合。",
   "Your face on your avatar": "把你的表情带到虚拟形象上",
   "With a headset that sees your eyes and face, your avatar shows them in the mirror. Face tracking in VRChat stays as it is.": "如果头显能识别你的眼睛和面部，虚拟形象会在镜子里显示出来。VRChat 的面部追踪保持不变。",
   "From {app}.": "来自 {app}。",

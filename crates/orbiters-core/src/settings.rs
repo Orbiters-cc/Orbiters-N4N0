@@ -133,8 +133,10 @@ pub struct Settings {
     pub close_minimized_window: bool,
     /// Show Orbiters in SteamVR's dashboard while SteamVR runs.
     pub steamvr_overlay: bool,
-    /// The avatar selected is worn in SteamVR until VRChat has the person in an instance (batch 1264). Off unless turned on.
+    /// The avatar selected is worn in SteamVR until VRChat has the person in an instance (batch 1264). On unless turned off (batch 1311).
     pub avatar_in_vr: bool,
+    /// What that is by default where these settings were saved: a file without it is from when it was off for everybody ([`earlier_avatar_in_vr`]).
+    pub avatar_in_vr_default: bool,
     /// Its mouth follows the microphone, and its face what a headset sees of the person's (batch 1291). On, for whoever wears it.
     pub avatar_in_vr_speaks: bool,
     pub avatar_in_vr_face: bool,
@@ -1887,7 +1889,8 @@ impl Default for Settings {
             calibration_check: false,
             calibration_check_last: None,
             splat_timings: false,
-            avatar_in_vr: false,
+            avatar_in_vr: true,
+            avatar_in_vr_default: true,
             avatar_in_vr_speaks: true,
             avatar_in_vr_face: true,
             new_year: Default::default(),
@@ -1900,7 +1903,29 @@ impl Settings {
     /// Reads the settings: a field that does not fit (hand-edited, or written by a newer version) gets its default
     /// and every other keeps its value ([`crate::json_lenient`]). Such a file is first kept beside as
     /// `settings.json.bad-<time>`, so that the next save loses nothing for good. No file gives the defaults.
+    ///
+    /// A file of an earlier version is read as today's and stays as it is: the window, the overlay and the helper programs read it within a
+    /// second of the service, which alone saves it ([`Settings::load_to_keep`]), and a reader's write could take a change saved meanwhile.
     pub fn load_from(path: &Path) -> Self {
+        Self::read_from(path).0
+    }
+
+    /// [`Settings::load_from`], for the one process that saves these settings (the service, one at a time): a file of an earlier version is
+    /// written at once under today's names, before anything else here saves.
+    pub fn load_to_keep(path: &Path) -> Self {
+        let (settings, migrated) = Self::read_from(path);
+        // Not after a read that failed: what this process holds is the defaults still, and a save here would be taken for what it holds, so that
+        // its next one put those defaults over the person's settings (batch 1311). The next save or start writes today's names.
+        if migrated && was_loaded_unreadable(path).is_none() {
+            if let Err(e) = settings.save_to(path) {
+                eprintln!("settings: {}: {e:#}", path.display());
+            }
+        }
+        settings
+    }
+
+    /// The settings, and whether the file is of an earlier version.
+    fn read_from(path: &Path) -> (Self, bool) {
         // Older versions rewrite the JSON without automatic_sync. A separate
         // opt-out survives that rewrite and also a temporarily absent file.
         let off = path.with_extension("device-sync-off").try_exists().unwrap_or(true);
@@ -1910,8 +1935,9 @@ impl Settings {
                 let mut settings = Self::default();
                 settings.devices.sync &= !off;
                 settings.microphone_told_beside(path);
+                settings.avatar_chosen_before("", path);
                 known_until_unreadable(path, &settings);
-                return settings;
+                return (settings, false);
             }
             Err(e) => {
                 // Unreadable for now: the defaults, until a save, which puts its changes on the file as it reads then
@@ -1919,7 +1945,7 @@ impl Settings {
                 eprintln!("settings: {}: {e}", path.display());
                 crate::keep_aside(path);
                 loaded_unreadable(path);
-                return Self::unread();
+                return (Self::unread(), false);
             }
         };
         // A later read that works does NOT end the unreadable state: what this process holds (the service's live
@@ -1933,18 +1959,30 @@ impl Settings {
         }
         settings.devices.sync &= !off;
         settings.microphone_told_beside(path);
+        settings.avatar_chosen_before(&text, path);
         known_until_unreadable(path, &settings);
         if !dropped.is_empty() {
             let aside = crate::keep_aside(path);
             eprintln!("settings: {} left at their default ({}), the file kept as {:?}", dropped.join(", "), path.display(), aside);
         }
-        if migrated {
-            // Written again at once under today's names: the earlier one is read this once only.
-            if let Err(e) = settings.save_to(path) {
-                eprintln!("settings: {}: {e:#}", path.display());
-            }
+        (settings, migrated)
+    }
+
+    /// The avatar in SteamVR where `text` was written by a version that had it off for everybody. Such a version may be older than one that ran
+    /// here and leaves out that it is on by default since: the choice made then is kept beside, and an off after it is a choice. Without that,
+    /// an off is a choice of whoever wore it before ([`wore_it`]).
+    fn avatar_chosen_before(&mut self, text: &str, path: &Path) {
+        if text.contains("\"avatar_in_vr_default\"") {
+            return;
         }
-        settings
+        let beside = crate::read_text(&path.with_extension(AVATAR_CHOSEN)).ok().flatten();
+        let saved = serde_json::from_str::<serde_json::Value>(text).ok().and_then(|v| v.get("avatar_in_vr").cloned());
+        self.avatar_in_vr &= match saved {
+            Some(serde_json::Value::Bool(on)) => on || (beside.is_none() && !wore_it(path)),
+            // (nothing that reads as a switch: off, as one that did not read is)
+            Some(_) => false,
+            None => beside.is_none_or(|kept| kept.trim() == "on"),
+        };
     }
 
     /// An older version writes the settings without what the person was told of their videos' microphone and what they chose then: both are kept
@@ -1957,6 +1995,11 @@ impl Settings {
 
     pub fn load() -> Self {
         Self::load_from(&crate::paths::settings_file())
+    }
+
+    /// [`Settings::load_to_keep`], of this computer's settings: the service's.
+    pub fn load_as_service() -> Self {
+        Self::load_to_keep(&crate::paths::settings_file())
     }
 
     /// The settings in `text` as [`crate::json_lenient`] reads them, a statistics switch that did not read off, never on
@@ -1978,6 +2021,9 @@ impl Settings {
         }
         if dropped.iter().any(|d| d == "devices" || d == "devices.automatic_sync" || d == "(not JSON)") {
             settings.devices.sync = false;
+        }
+        if dropped.iter().any(|d| d == "avatar_in_vr") {
+            settings.avatar_in_vr = false;
         }
         if dropped.iter().any(|d| d == "video" || d == "video.microphone" || d == "(not JSON)") {
             settings.video.microphone = false;
@@ -2021,7 +2067,8 @@ impl Settings {
                         eprintln!("settings: {} kept as {} before the first save onto it", path.display(), aside.display());
                         set_kept_aside(path);
                     }
-                    let (on_disk, _, _) = Self::parse(&text);
+                    let (mut on_disk, _, _) = Self::parse(&text);
+                    on_disk.avatar_chosen_before(&text, path);
                     rebased = self.changes_onto(on_disk, &baseline(path));
                     &rebased
                 }
@@ -2042,6 +2089,12 @@ impl Settings {
             crate::write_atomic(&opt_out, b"off")?;
         }
         crate::write_atomic(path, serde_json::to_string_pretty(settings)?.as_bytes())?;
+        let (beside, now) = (path.with_extension(AVATAR_CHOSEN), if settings.avatar_in_vr { "on" } else { "off" });
+        if settings.avatar_in_vr_default && crate::read_text(&beside).ok().flatten().as_deref() != Some(now) {
+            if let Err(e) = crate::write_atomic(&beside, now.as_bytes()) {
+                crate::log_warn!("settings: could not keep the choice about the avatar in SteamVR ({e})", e = e); // i18n: not shown (diagnostic)
+            }
+        }
         // Only a switch back on can clear it, and only after the save succeeds.
         if settings.devices.sync && self.devices.sync && KNOWN.locked().get(path).is_some_and(|s| !s.devices.sync) {
             match std::fs::remove_file(opt_out) {
@@ -2064,6 +2117,7 @@ impl Settings {
         s.diagnostics.enabled = false;
         s.devices.sync = false;
         s.video.microphone = false;
+        s.avatar_in_vr = false;
         s
     }
 
@@ -2232,8 +2286,30 @@ fn migrate_fields(value: &mut serde_json::Value) -> bool {
     let grab = fields.get_mut("orbit").is_some_and(earlier_grab_reposition);
     let look = fields.get_mut("appearance").is_some_and(earlier_appearance);
     let mic = fields.get_mut("video").is_some_and(earlier_microphone);
-    moved || rendered || held || grab || look || mic
+    let avatar = earlier_avatar_in_vr(fields);
+    moved || rendered || held || grab || look || mic || avatar
 }
+
+/// The avatar in SteamVR saved while it was off by default (before batch 1311, no `avatar_in_vr_default`): today's default, on, once. Every file
+/// said off, chosen or not; who had turned it on and off again is told by what wearing it left ([`wore_it`]). From then on an off is a choice.
+fn earlier_avatar_in_vr(fields: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    if fields.contains_key("avatar_in_vr_default") {
+        return false;
+    }
+    fields.insert("avatar_in_vr".into(), true.into());
+    fields.insert("avatar_in_vr_default".into(), true.into());
+    true
+}
+
+/// The avatar was worn in SteamVR here before: its trackers' calibrations, kept beside the settings of whoever wore it, or the headset's graphics card, noted
+/// at every start of SteamVR's with it on.
+fn wore_it(settings: &Path) -> bool {
+    let card = || settings == crate::paths::settings_file() && crate::paths::cache_dir().join("headset-card").exists();
+    settings.with_file_name("vr-calibrations.json").exists() || card()
+}
+
+/// Beside the settings: the avatar in SteamVR is `on` or `off`, since it is on by default.
+const AVATAR_CHOSEN: &str = "avatar-in-vr";
 
 /// Beside the settings: the person was told of their videos' microphone, and has it `on` or `off`.
 const MICROPHONE_TOLD: &str = "video-mic-told";
@@ -2337,6 +2413,8 @@ const MIGRATED: &[&str] = &[
     "appearance.font",
     "appearance.background",
     "appearance.background_colors",
+    // Batch 1311: the avatar in SteamVR is on for everybody who never chose.
+    "avatar_in_vr",
 ];
 
 #[cfg(test)]
@@ -2469,7 +2547,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         std::fs::write(&path, earlier).unwrap();
-        assert!(today(&Settings::load_from(&path).appearance));
+        assert!(today(&Settings::load_to_keep(&path).appearance));
         let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(written["appearance"]["version"], 2);
         assert!(!Settings::parse(&std::fs::read_to_string(&path).unwrap()).2, "nothing left to move");
@@ -2515,7 +2593,7 @@ mod tests {
     #[test]
     fn reposition_on_grab_is_on_by_default_and_an_old_off_takes_it_once() {
         let migrated = |saved: serde_json::Value| {
-            let mut value = serde_json::json!({ "orbit": saved });
+            let mut value = serde_json::json!({ "orbit": saved, "avatar_in_vr_default": true });
             let changed = migrate_fields(&mut value);
             (changed, serde_json::from_value::<Settings>(value).unwrap().orbit)
         };
@@ -2532,6 +2610,118 @@ mod tests {
         let today = serde_json::to_value(OrbitSettings::default()).unwrap();
         let (changed, orbit) = migrated(today);
         assert!(!changed && orbit == OrbitSettings::default());
+    }
+
+    #[test]
+    fn the_avatar_in_steamvr_is_on_for_everyone_who_never_turned_it_off() {
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-avatar-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        let read = |saved: &str| {
+            let _ = std::fs::remove_file(file.with_extension(AVATAR_CHOSEN)); // (never had this version)
+            crate::write_atomic(&file, saved.as_bytes()).unwrap();
+            Settings::load_to_keep(&file)
+        };
+        assert!(Settings::default().avatar_in_vr);
+        // A file from before says off, whether anybody touched it or not.
+        let first = read(r#"{ "avatar_in_vr": false }"#);
+        assert!(first.avatar_in_vr && first.avatar_in_vr_default);
+        assert!(Settings::load_from(&file).avatar_in_vr, "and it was written so");
+        assert!(read("{}").avatar_in_vr);
+        // Turned off from now on: it stays off.
+        let mut off = Settings::load_from(&file);
+        off.avatar_in_vr = false;
+        off.save_to(&file).unwrap();
+        assert!(!Settings::load_from(&file).avatar_in_vr);
+        // Worn once, and off in a file from before: they turned it off themselves. On, it stays on.
+        crate::write_atomic(&dir.join("vr-calibrations.json"), b"[]").unwrap();
+        assert!(!read(r#"{ "avatar_in_vr": false }"#).avatar_in_vr);
+        assert!(!Settings::load_from(&file).avatar_in_vr, "for good");
+        assert!(read(r#"{ "avatar_in_vr": true }"#).avatar_in_vr);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Back to an older version for a while, which writes the file without what it does not know: the choice about the avatar stays.
+    #[test]
+    fn the_choice_about_the_avatar_survives_an_older_version() {
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-avatar-older-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        // What the older version saves: everything it reads, without the fields it has not.
+        let older = |without: &[&str], change: &dyn Fn(&mut serde_json::Value)| {
+            let mut file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            file.as_object_mut().unwrap().retain(|name, _| !without.contains(&name.as_str()));
+            change(&mut file);
+            std::fs::write(&path, file.to_string()).unwrap();
+        };
+        for on in [true, false] {
+            Settings { avatar_in_vr: on, storage_limit_gb: 7.0, ..Default::default() }.save_to(&path).unwrap();
+            older(&["avatar_in_vr_default"], &|_| {});
+            let read = Settings::load_to_keep(&path);
+            assert_eq!((read.avatar_in_vr, read.storage_limit_gb), (on, 7.0));
+            // One from before there was an avatar.
+            older(&["avatar_in_vr_default", "avatar_in_vr"], &|_| {});
+            assert_eq!(Settings::load_from(&path).avatar_in_vr, on);
+            // Changed in the older version: that is the choice then.
+            older(&["avatar_in_vr_default"], &|file| file["avatar_in_vr"] = (!on).into());
+            assert_eq!(Settings::load_to_keep(&path).avatar_in_vr, !on);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window, the overlay and the helpers read a file of an earlier version while the service writes it as today's and saves a change.
+    #[test]
+    fn readers_beside_the_service_take_no_change_from_a_file_of_an_earlier_version() {
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-together-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{ "storage_limit_gb": 7, "avatar_in_vr": false }"#).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(Settings::load_from(&path).avatar_in_vr);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "a reader writes nothing");
+        assert!(!path.with_extension(AVATAR_CHOSEN).exists());
+        let over = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                        assert_eq!(Settings::load_from(&path).storage_limit_gb, 7.0);
+                    }
+                });
+            }
+            let mut live = Settings::load_to_keep(&path);
+            live.avatar_in_vr = false;
+            live.save_to(&path).unwrap();
+            for n in 0..20 {
+                live.picture_folders = vec![PathBuf::from(format!("I:/{n}"))];
+                live.save_to(&path).unwrap();
+            }
+            over.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let after = Settings::load_from(&path);
+        assert_eq!((after.avatar_in_vr, after.storage_limit_gb, after.picture_folders), (false, 7.0, vec![PathBuf::from("I:/19")]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file from before that could not be read at the start: who had turned the avatar off keeps it off, also through the save that comes then.
+    #[cfg(windows)]
+    #[test]
+    fn an_avatar_turned_off_stays_off_after_a_file_that_could_not_be_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-avatar-locked-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{ "storage_limit_gb": 7, "avatar_in_vr": false }"#).unwrap();
+        std::fs::write(dir.join("vr-calibrations.json"), "[]").unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let mut live = Settings::load_from(&path);
+        drop(lock);
+        live.dolly_streams = true;
+        live.save_to(&path).unwrap();
+        let after = Settings::load_from(&path);
+        assert!(after.dolly_streams && after.storage_limit_gb == 7.0);
+        assert!(!after.avatar_in_vr && after.avatar_in_vr_default);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2630,7 +2820,9 @@ mod tests {
             "{{\"storage_limit_gb\": 7, \"{LEGACY_N4N0_KEY}\": {{\"wake_word\": true, \"afk_message\": \"Back soon\", \"menu\": {{\"keyboard\": \"azerty\"}}}}}}"
         );
         std::fs::write(&path, &earlier).unwrap();
-        let s = Settings::load_from(&path);
+        assert_eq!(Settings::load_from(&path), Settings::load_from(&path));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), earlier, "a reader writes nothing");
+        let s = Settings::load_to_keep(&path);
         assert!(s.n4n0.wake_word, "N4N0's settings kept");
         assert_eq!((s.n4n0.afk_message.as_str(), s.n4n0.menu.keyboard, s.storage_limit_gb), ("Back soon", KeyboardLayout::Azerty, 7.0));
         // Saved again under today's key at once.
@@ -2662,7 +2854,7 @@ mod tests {
         let path = dir.join("settings.json");
         let read = |text: &str| {
             std::fs::write(&path, text).unwrap();
-            Settings::load_from(&path).launch.mac_render_percent
+            Settings::load_to_keep(&path).launch.mac_render_percent
         };
         assert_eq!(Settings::default().launch.mac_render_percent, 45);
         assert_eq!(read(r#"{"launch": {"fps": 72}}"#), 45, "never saved");
@@ -2709,8 +2901,8 @@ mod tests {
         let loaded = Settings::load_from(&path);
         assert_eq!(
             loaded,
-            Settings { world_sharing: false, usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, devices: DevicesSettings { sync: false, ..Default::default() }, video: crate::video::VideoSettings { microphone: false, ..Default::default() }, ..Default::default() },
-            "unreadable: the defaults for now, the sharing of the world, statistics, diagnostics reports, the sync of devices and the videos' microphone off"
+            Settings { world_sharing: false, usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, devices: DevicesSettings { sync: false, ..Default::default() }, video: crate::video::VideoSettings { microphone: false, ..Default::default() }, avatar_in_vr: false, ..Default::default() },
+            "unreadable: the defaults for now, the sharing of the world, statistics, diagnostics reports, the sync of devices, the videos' microphone and the avatar in SteamVR off"
         );
         let changed = Settings { dolly_streams: true, n4n0: N4n0Settings { wake_word: !N4n0Settings::default().wake_word, ..loaded.n4n0.clone() }, ..loaded };
         assert!(changed.save_to(&path).is_err(), "not written while it cannot be read");
@@ -2720,6 +2912,7 @@ mod tests {
         assert_eq!((after.picture_folders.clone(), after.storage_limit_gb), (real.picture_folders.clone(), 7.0), "the real settings kept");
         assert!(after.dolly_streams && after.n4n0.wake_word != N4n0Settings::default().wake_word, "and the change made meanwhile");
         assert!(after.usage.enabled, "the statistics off for that run only: the file's own choice kept");
+        assert!(after.avatar_in_vr, "the avatar too");
         assert!(after.devices.sync && !path.with_extension("device-sync-off").exists(), "the sync of devices off for that run only, no choice of the person written");
         std::fs::remove_dir_all(dir).ok();
     }

@@ -1353,12 +1353,13 @@ mod tests {
         let was = hips(&page);
         page.frame(vec![Event::PointerMoved(chest)]);
         page.frame(vec![button(chest, true)]);
+        // (Away from the wall it leans on: into it, it stays.)
         for i in 1..=60 {
-            page.frame(vec![Event::PointerMoved(chest + vec2(3.0 * i as f32, 0.0))]);
+            page.frame(vec![Event::PointerMoved(chest - vec2(3.0 * i as f32, 0.0))]);
         }
         let taken = hips(&page).x - was.x;
         assert!(page.view.held.is_some() && taken > 0.05, "{taken}");
-        page.frame(vec![button(chest + vec2(180.0, 0.0), false)]);
+        page.frame(vec![button(chest - vec2(180.0, 0.0), false)]);
         (0..700).for_each(|_| drop(page.frame(vec![])));
         assert!(page.view.held.is_none() && (hips(&page).x - was.x).abs() < 0.06, "{} {}", hips(&page), was);
     }

@@ -439,7 +439,7 @@ impl Wearer {
         self.asked = false;
         self.worn.step(i.seen, &now, dt);
         let straight = self.worn.calibrating();
-        let held = if straight { [Held::default(); who::N] } else { self.worn.held.map(|h| Held { much: smooth(h.much), ..h }) };
+        let held = if straight { [Held::default(); who::N] } else { self.worn.held().map(|h| Held { much: smooth(h.much), ..h }) };
         let feet = [held[worn::FEET], held[worn::FEET + 1]];
         let hips = held[worn::WAIST];
         let g = self.stand.step(&stand::Known { body: b, head: joint, hands: wrists, hips: (hips.at, hips.much), feet: feet.map(|f| (f.at, f.much)), straight, dt });
@@ -573,6 +573,12 @@ impl Wearer {
     }
     /// Those of before, the likeliest first: the one that knows most of the trackers that are there is taken up as soon as one of them is, and holds
     /// until the person calibrates again, or the trackers turn out to sit elsewhere.
+    /// Where SteamVR's standing universe is now in the space the headset itself is tracked in (none: not known), which devices the driver has lined up
+    /// with the headset (a bit each), and by what it has just put those elsewhere, in the standing universe. All as SteamVR gives places.
+    pub fn room(&mut self, ground: Option<Pose>, lined: u64, by: Option<Pose>) {
+        self.worn.room(ground.map(Pose::flipped), lined, by.map(Pose::flipped));
+    }
+
     pub fn recall(&mut self, kept: Vec<Kept>) {
         self.worn.recall(kept);
     }

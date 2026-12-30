@@ -22,7 +22,8 @@ mod tests {
             let image = crate::svg_glyph::rasterize(SVG, n, n).expect("an SVG that reads");
             let ink = |x: f32, y: f32| image.pixels[(y / 256.0 * n as f32) as usize * n as usize + (x / 256.0 * n as f32) as usize].a();
             assert!(ink(64.0, 100.0) > 120 && ink(192.0, 100.0) > 120, "{n}: the frame's sides");
-            assert!(ink(88.0, 140.0) < 90 && ink(168.0, 60.0) < 90, "{n}: clear glass");
+            // (Between the frame and the light on the glass, a whole pixel from both at 20.)
+            assert!(ink(84.0, 96.0) < 30 && ink(172.0, 108.0) < 30, "{n}: clear glass");
             assert!(ink(128.0, 200.0) > 120 && ink(100.0, 224.0) > 120, "{n}: its stand");
             assert!(ink(40.0, 200.0) == 0 && ink(216.0, 40.0) == 0, "{n}: nothing beside it");
         }

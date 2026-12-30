@@ -492,13 +492,9 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.new-year-trial", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_TRIAL, appearance::NEW_YEAR_TRIAL_ABOUT, mark("new year fireworks preview try early owner"))
         .gate(Gate::NewYearTrial)
         .controls(&["new-year-trial"]),
-    e("appearance.new-year-thanks", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_THANKS, appearance::NEW_YEAR_THANKS_ABOUT, mark("new year thanks message headset fireworks preview try owner"))
+    e("appearance.new-year-thanks", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_THANKS, appearance::NEW_YEAR_THANKS_ABOUT, mark("new year thanks thank you message card headset fireworks preview test try owner"))
         .gate(Gate::NewYearTrial)
         .controls(&[appearance::NEW_YEAR_THANKS_SHOW]),
-    e("appearance.new-year-only", Appearance, appearance::NEW_YEAR, appearance::NEW_YEAR_ONLY, appearance::NEW_YEAR_ONLY_ABOUT, mark("new year fireworks closing in turn bubbles paper planes peony dragon eggs try owner"))
-        .needs("appearance.new-year-trial", appearance::needs_new_year_trial)
-        .gate(Gate::NewYearTrial)
-        .controls(&["new-year-only"]),
     e("appearance.background-colors", Appearance, appearance::BACKGROUND, mark("Background's colors"), mark("The colors the background is drawn in."), mark("wallpaper palette color"))
         .needs("appearance.background", appearance::needs_background)
         .controls(&["appearance-background-colors"]),
@@ -654,7 +650,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.size", Vr, CARD_AROUND, mark("Panels' size in VR"), mark("If they sit too near or too far from VRChat's menu in your headset."), mark("scale bigger smaller distance")).gate(Gate::Headset).controls(&["orbit-vr-size"]),
     e("vr.motion", Vr, CARD_AROUND, mark("How they follow your hand in VR"), mark("The tiles around VRChat's menus each follow your hand on a little spring of their own."), mark("spring rigid follow hand")).gate(Gate::Headset).needs("vr.wheel", nothing_around).controls(&["orbit-vr-motion"]),
     e("vr.pages-on-hand", Vr, CARD_AROUND, PAGES_ON_HAND, PAGES_ON_HAND_WHY, mark("smooth smoother page quick menu controller hand headset rate judder")).gate(Gate::Headset).needs("vr.quick-menu", no_quick_menu).controls(&["orbit-vr-pages-on-controller"]),
-    e("vr.closing", Vr, CARD_AROUND, crate::closing_look::TITLE, crate::closing_look::WHY, mark("close dismiss animation effect fire burn dust wind dissolve cells disappear menu")).gate(Gate::ClosingEffects).controls(&["orbit-closing"]),
+    e("vr.closing", Vr, CARD_AROUND, crate::closing_look::TITLE, crate::closing_look::WHY, mark("close dismiss animation effect fire burn dust wind dissolve cells disappear menu new year fireworks bubbles paper planes peony dragon eggs")).gate(Gate::ClosingEffects).controls(&["orbit-closing"]),
     e("vr.closing-color", Vr, CARD_AROUND, crate::closing_look::COLOUR, super::closing_row::COLOUR_WHY, mark("fire burn flame color colour closing effect"))
         .gate(Gate::ClosingEffects)
         .needs("vr.closing", |s| (s.settings.orbit.closing != orbiters_core::settings::ClosingEffect::Fire).then_some(super::closing_row::COLOUR_UNMET))

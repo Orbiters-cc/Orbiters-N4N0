@@ -835,10 +835,26 @@ pub enum ClosingEffect {
     Dust,
     /// It comes apart into cells behind a line of light, in the menus' accent.
     Cells,
+    /// The New Year's fireworks (batch 1310, the owner: "part of the closing effect options"), on any day: [`ClosingEffect::firework`].
+    Bubbles,
+    Planes,
+    Peony,
+    DragonEggs,
 }
 
 impl ClosingEffect {
-    pub const ALL: [Self; 4] = [Self::None, Self::Fire, Self::Dust, Self::Cells];
+    pub const ALL: [Self; 8] = [Self::None, Self::Fire, Self::Dust, Self::Cells, Self::Bubbles, Self::Planes, Self::Peony, Self::DragonEggs];
+
+    /// Which of the fireworks it is, by its place among `orbiters_fireworks::shown::closings`.
+    pub fn firework(self) -> Option<usize> {
+        match self {
+            Self::None | Self::Fire | Self::Dust | Self::Cells => None,
+            Self::Bubbles => Some(0),
+            Self::Planes => Some(1),
+            Self::Peony => Some(2),
+            Self::DragonEggs => Some(3),
+        }
+    }
 }
 
 /// What opens the tool lit around VRChat's wheel on a Mac, where the mouse is pushed to it with no key held and a click is VRChat's.

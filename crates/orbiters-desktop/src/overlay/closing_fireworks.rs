@@ -1,4 +1,4 @@
-//! New Year's Day in the headset: a menu that closes becomes fireworks (`orbiters-fireworks`), whatever effect is chosen. Its tiles draw
+//! A menu that closes in the headset becomes fireworks (`orbiters-fireworks`): on New Year's Day, whatever effect is chosen, and with one of them chosen. Its tiles draw
 //! together into orbs of light, which fly up around the person and burst; three seconds at most, and within a metre of them.
 //!
 //! A thread of its own with a graphics device of its own draws them, each eye's picture for where the head will be, on one overlay before the
@@ -43,6 +43,8 @@ struct Ask {
     close: Option<(u32, Vec<Sent>, Option<usize>)>,
     /// A menu is up again: what plays ends.
     stop: bool,
+    /// The one firework menus close with now: no other is made.
+    only: Option<usize>,
 }
 
 /// What it says.
@@ -107,6 +109,13 @@ impl Fireworks {
 
     pub fn headset(&self, headset: Headset) {
         self.shared.ask.locked().headset = Some(headset);
+    }
+
+    /// Menus close with this one from now on, or with each in turn.
+    pub fn only(&self, only: Option<usize>) {
+        if std::mem::replace(&mut self.shared.ask.locked().only, only) != only {
+            self.shared.bell.notify_one();
+        }
     }
 
     pub fn ready(&self) -> bool {
@@ -244,14 +253,15 @@ impl Running {
                 continue;
             }
             // Those not made yet, the next in turn first: each takes the graphics card some tenths of a second, once.
-            let next = turn();
-            if let Some(k) = (0..of).map(|n| (next + n) % of).find(|k| self.shows[*k].is_none()) {
+            let only = shared.ask.locked().only.filter(|k| *k < of);
+            let wanted: Vec<usize> = only.map_or_else(|| { let next = turn(); (0..of).map(|n| (next + n) % of).collect() }, |k| vec![k]);
+            if let Some(k) = wanted.iter().copied().find(|k| self.shows[*k].is_none()) {
                 // (Not ready meanwhile: a menu that closes then disappears at once, instead of waiting for fireworks that come too late.)
                 shared.told.locked().ready = false;
                 self.make(k);
                 let some = self.shows.iter().any(|s| matches!(s, Some(Some(_))));
                 shared.told.locked().ready = some;
-                if some && self.shows.iter().all(Option::is_some) {
+                if some && wanted.iter().all(|k| self.shows[*k].is_some()) {
                     log_info!("fireworks in the headset: ready after {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
                 }
                 continue;

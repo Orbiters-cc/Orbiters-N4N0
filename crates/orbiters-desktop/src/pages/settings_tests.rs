@@ -486,7 +486,11 @@ fn new_year_s_day_is_there_on_the_day_and_before_it_for_the_owners() {
     h.snap.settings.new_year.trial = false;
     h.open("appearance");
     assert_eq!(controls(&h), ["new-year-trial", "Show it now", "new-year"]);
-    assert_eq!(found(&h), 4);
+    assert_eq!(found(&h), 3);
+    // Their button for the thanks is found by what they are called, in the person's language too.
+    let first = |h: &Harness, words: &str| registry::search(words, &super::open_of(&h.snap, None)).first().map(|f| f.entry.id);
+    assert_eq!(first(&h, "thank you"), Some("appearance.new-year-thanks"));
+    orbiters_i18n::in_language(orbiters_i18n::Language::Fr, || assert_eq!((first(&h, "merci"), first(&h, "thank you")), (Some("appearance.new-year-thanks"), Some("appearance.new-year-thanks"))));
     assert!(!h.snap.new_year().on, "only once it is turned on");
     let before = h.snap.settings.clone();
     h.snap.settings.new_year.trial = true;
@@ -975,8 +979,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 63] = [
-    "appearance.new-year-only",
+const DEPENDENT: [&str; 62] = [
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -1113,10 +1116,6 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
     use orbiters_core::settings::TranslateProvider as P;
     use orbiters_core::appearance::{Background, Fill};
     vec![
-        (
-            "appearance.new-year-only",
-            vec![("tried", |h| h.snap.settings.new_year.trial = true, None), ("not tried", |h| h.snap.settings.new_year.trial = false, Some("Shown when “See it before the day” is on"))],
-        ),
         ("appearance.palette", of_look()),
         ("appearance.accent", of_look()),
         ("appearance.own-accent", of_look()),
@@ -1254,6 +1253,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("fire", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Fire, None),
                 ("none", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::None, Some("Shown when Closing effect is “Fire”")),
                 ("dust", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Dust, Some("Shown when Closing effect is “Fire”")),
+                ("a firework", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Peony, Some("Shown when Closing effect is “Fire”")),
             ],
         ),
         ("vr.camera-grab-reposition", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),

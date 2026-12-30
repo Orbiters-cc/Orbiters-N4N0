@@ -1,7 +1,9 @@
 //! The closing effects shown beside their names in the settings, in the window and in the menus: a small menu drawn by the very shaders that a
 //! menu closes with. Each rests on a picture of its middle; the one pointed at, or just chosen, plays. On a Direct3D device of its own, made when
-//! they are first looked at and gone with the page. Nothing here waits for the card: a picture shows when it is there.
+//! they are first looked at and gone with the page. Nothing here waits for the card: a picture shows when it is there. The fireworks have a device of
+//! another kind, on a thread ([`super::fireworks`]).
 
+use super::fireworks::{Lights, Menu, Said};
 use super::layout::Plane;
 use super::render::{Moment, Picture, Renderer};
 use egui::{Color32, ColorImage};
@@ -17,13 +19,16 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 
 /// The effects there are to see, in the order they are offered: "None" is the small menu itself, still.
-pub const SHOWN: [ClosingEffect; 4] = ClosingEffect::ALL;
+pub const SHOWN: [ClosingEffect; COUNT] = ClosingEffect::ALL;
+const COUNT: usize = ClosingEffect::ALL.len();
 
 /// A picture's size and where the small menu lies in it, in units: room above it for flames, and right of it for dust.
 pub const SIZE: [f32; 2] = [352.0, 216.0];
 const MENU: [f32; 4] = [44.0, 48.0, 224.0, 140.0];
 /// How far each is where it rests, of its length: where it is best told from the others.
 const RESTS_AT: f32 = 0.46;
+/// And a firework: once it burst.
+const BURST_AT: f32 = 0.56;
 /// Between two plays, the small menu whole.
 const WHOLE_FOR: Duration = Duration::from_millis(700);
 /// One just chosen plays this many times by itself.
@@ -57,10 +62,15 @@ pub struct Previews {
     /// The next one, being made: a device takes some tens of milliseconds, which are nobody's frame.
     making: Option<Receiver<Result<Engine, String>>>,
     failed: bool,
+    /// The fireworks' thread, and whose picture is still to come from it, and whether that is where it rests.
+    lights: Option<Lights>,
+    lit: Option<(ClosingEffect, bool)>,
+    /// This computer cannot draw them: their names stand alone.
+    dark: bool,
     asked: Option<(Colours, u32)>,
-    rest: [Option<Arc<ColorImage>>; 4],
+    rest: [Option<Arc<ColorImage>>; COUNT],
     /// Which of them are of the colours asked for now.
-    resting: [bool; 4],
+    resting: [bool; COUNT],
     now: Option<(ClosingEffect, Arc<ColorImage>)>,
     playing: Option<(ClosingEffect, Instant, Option<u32>)>,
     chosen: Option<ClosingEffect>,
@@ -81,10 +91,12 @@ impl Previews {
         if self.asked != Some((colours, px)) {
             // The colour alone changed: the pictures there stay until theirs of the new colour are.
             if !self.asked.is_some_and(|(was, size)| size == px && was.accent == colours.accent) {
-                (self.engine, self.making) = (None, None);
+                (self.engine, self.making, self.lights, self.lit) = (None, None, None, None);
+                self.resting = [false; COUNT];
             }
             self.asked = Some((colours, px));
-            self.resting = [false; 4];
+            // (The fire's colour is the fire's alone.)
+            self.resting = std::array::from_fn(|i| self.resting[i] && SHOWN[i].firework().is_some());
         }
         let before = self.version;
         self.read();
@@ -96,6 +108,11 @@ impl Previews {
             if self.drawn.is_none_or(|t| now.saturating_duration_since(t) >= HELD_FOR) {
                 self.engine = None;
             }
+            return self.version != before;
+        }
+        let Some((effect, at, rests)) = self.next(now) else { return self.version != before };
+        if let Some(k) = effect.firework() {
+            self.light(now, k, (effect, at, rests), colours, px);
             return self.version != before;
         }
         if self.engine.is_none() {
@@ -115,7 +132,7 @@ impl Previews {
                 }
             }
         }
-        self.draw(now, colours);
+        self.draw(now, (effect, at, rests), colours);
         self.version != before
     }
 
@@ -127,7 +144,8 @@ impl Previews {
             self.playing = None;
             return;
         }
-        let pointed = pointed.filter(|e| *e != ClosingEffect::None);
+        let plays = |e: ClosingEffect| e != ClosingEffect::None && !(self.dark && e.firework().is_some());
+        let (pointed, newly) = (pointed.filter(|e| plays(*e)), newly && plays(chosen));
         match (pointed, self.playing) {
             (Some(p), Some((e, ..))) if p == e => {
                 if let Some(playing) = self.playing.as_mut() {
@@ -140,7 +158,7 @@ impl Previews {
                 let done = (now.saturating_duration_since(since).as_secs_f32() / Self::round(e)) as u32;
                 self.playing = Some((e, since, Some(done + 1)));
             }
-            (None, _) if newly && chosen != ClosingEffect::None => self.playing = Some((chosen, now, Some(PLAYS))),
+            (None, _) if newly => self.playing = Some((chosen, now, Some(PLAYS))),
             _ => {}
         }
         if let Some((e, since, Some(plays))) = self.playing {
@@ -158,22 +176,38 @@ impl Previews {
         super::length(effect) + WHOLE_FOR.as_secs_f32()
     }
 
-    fn draw(&mut self, now: Instant, colours: Colours) {
-        let Some(engine) = self.engine.as_mut() else { return };
-        if engine.coming.is_some() || self.drawn.is_some_and(|t| now.saturating_duration_since(t) < EVERY) {
-            return;
-        }
-        // The one that plays, then those whose resting picture is still to come.
-        let next = match self.playing {
+    /// The picture to draw next, its moment, and whether it is where it rests: the one that plays, then those whose resting picture is still to come.
+    fn next(&self, now: Instant) -> Option<(ClosingEffect, f32, bool)> {
+        match self.playing {
             Some((effect, since, _)) => {
                 // The whole menu first, then its end, then whole again.
                 let at = now.saturating_duration_since(since).as_secs_f32() % Self::round(effect) - WHOLE_FOR.as_secs_f32() * 0.35;
                 let at = if at > super::length(effect) + 0.15 { 0.0 } else { at.max(0.0) };
                 Some((effect, at, false))
             }
-            None => self.resting.iter().position(|there| !there).map(|i| (SHOWN[i], super::length(SHOWN[i]) * RESTS_AT, true)),
-        };
-        let Some((effect, at, rests)) = next else { return };
+            None => self.resting.iter().position(|there| !there).map(|i| (SHOWN[i], super::length(SHOWN[i]) * if SHOWN[i].firework().is_some() { BURST_AT } else { RESTS_AT }, true)),
+        }
+    }
+
+    /// Firework `k` is asked of its thread, one picture at a time.
+    fn light(&mut self, now: Instant, k: usize, (effect, at, rests): (ClosingEffect, f32, bool), colours: Colours, px: u32) {
+        if self.lit.is_some() || self.drawn.is_some_and(|t| now.saturating_duration_since(t) < EVERY) {
+            return;
+        }
+        self.drawn = Some(now);
+        self.lit = Some((effect, rests));
+        self.lights.get_or_insert_with(|| {
+            let sharp = px as f32 / SIZE[0];
+            let size = [MENU[2], MENU[3]].map(|v| (v * sharp).round() as u32);
+            Lights::start([px, (SIZE[1] * sharp).round() as u32], Menu { rgba: small_menu(size, sharp, colours.accent), px: size, at: MENU, pieces: pieces(MENU[2], MENU[3]) })
+        }).draw(k, at);
+    }
+
+    fn draw(&mut self, now: Instant, (effect, at, rests): (ClosingEffect, f32, bool), colours: Colours) {
+        let Some(engine) = self.engine.as_mut() else { return };
+        if engine.coming.is_some() || self.drawn.is_some_and(|t| now.saturating_duration_since(t) < EVERY) {
+            return;
+        }
         self.drawn = Some(now);
         let color = if effect == ClosingEffect::Fire { colours.fire } else { colours.accent };
         // The whole small menu is dust that has yet to leave (a fire smoulders at its edge from its first moment).
@@ -189,12 +223,29 @@ impl Previews {
         }
     }
 
-    /// The picture the card has finished, if there is one.
+    /// The pictures the card has finished, if there are any.
     fn read(&mut self) {
+        if let Some(((effect, rests), said)) = self.lit.zip(self.lights.as_ref().and_then(Lights::heard)) {
+            self.lit = None;
+            match said {
+                Said::Picture(image) => self.came(effect, rests, image),
+                Said::Rested => self.lights = None,
+                Said::Refused(e) => {
+                    log_warn!("closing effect previews: no fireworks, {e}", e = e); // i18n: not shown (a log's line)
+                    (self.lights, self.dark) = (None, true);
+                    SHOWN.iter().zip(&mut self.resting).filter(|(e, _)| e.firework().is_some()).for_each(|(_, there)| *there = true);
+                    self.playing.take_if(|(e, ..)| e.firework().is_some());
+                }
+            }
+        }
         let Some(engine) = self.engine.as_mut() else { return };
         let Some((effect, rests)) = engine.coming else { return };
         let Some(image) = engine.read() else { return };
         engine.coming = None;
+        self.came(effect, rests, image);
+    }
+
+    fn came(&mut self, effect: ClosingEffect, rests: bool, image: ColorImage) {
         let image = Arc::new(image);
         if rests {
             if let Some(i) = place(effect) {
@@ -220,7 +271,7 @@ impl Previews {
         !self.failed && (self.playing.is_some() || self.resting.contains(&false))
     }
 
-    /// It still holds its device: another turn after [`HELD_FOR`] lets it go.
+    /// It still holds its device: another turn after [`HELD_FOR`] lets it go. (The fireworks' goes by itself.)
     pub fn holding(&self) -> bool {
         self.engine.is_some()
     }
@@ -300,6 +351,22 @@ impl Engine {
     }
 }
 
+/// The small menu's four tiles, in units: left, top, right, bottom.
+fn cards(w: f32, h: f32) -> [[f32; 4]; 4] {
+    let (gap, top) = (9.0, 38.0);
+    let (tw, th) = ((w - 24.0 - gap) / 2.0, (h - top - 12.0 - gap) / 2.0);
+    std::array::from_fn(|i| {
+        let (x, y) = (12.0 + (i % 2) as f32 * (tw + gap), top + (i / 2) as f32 * (th + gap));
+        [x, y, x + tw, y + th]
+    })
+}
+
+/// What of it becomes a firework each: its head's two parts, and its tiles in halves (a real menu has more of them).
+fn pieces(w: f32, h: f32) -> Vec<[f32; 4]> {
+    let halves = cards(w, h).into_iter().flat_map(|[l, t, r, b]| [[l, t, (l + r) * 0.5, b], [(l + r) * 0.5, t, r, b]]);
+    [[12.0, 11.0, 28.0, 27.0], [36.0, 11.0, 98.0, 27.0]].into_iter().chain(halves).collect()
+}
+
 /// A small menu: its page, its head, four tiles, in the menus' accent.
 fn small_menu(px: [u32; 2], sharp: f32, accent: [u8; 3]) -> Vec<u8> {
     let [w, h] = [px[0] as f32 / sharp, px[1] as f32 / sharp];
@@ -308,14 +375,11 @@ fn small_menu(px: [u32; 2], sharp: f32, accent: [u8; 3]) -> Vec<u8> {
     let light = |v: f32| [v; 3];
     // Left, top, right, bottom, corner, colour; each over the ones before.
     let mut boxes: Vec<([f32; 5], [f32; 3])> = vec![([0.0, 0.0, w, h, 14.0], ink), ([12.0, 11.0, 28.0, 27.0, 5.0], mix(ink, 1.0)), ([36.0, 16.0, 98.0, 22.0, 3.0], light(225.0))];
-    let (gap, top) = (9.0, 38.0);
-    let (tw, th) = ((w - 24.0 - gap) / 2.0, (h - top - 12.0 - gap) / 2.0);
-    for (i, share) in [0.62, 0.26, 0.26, 0.42].into_iter().enumerate() {
-        let (x, y) = (12.0 + (i % 2) as f32 * (tw + gap), top + (i / 2) as f32 * (th + gap));
+    for ([x, y, right, foot], share) in cards(w, h).into_iter().zip([0.62, 0.26, 0.26, 0.42]) {
         let tile = mix([46.0, 48.0, 56.0], share);
-        boxes.push(([x, y, x + tw, y + th, 9.0], tile));
+        boxes.push(([x, y, right, foot, 9.0], tile));
         boxes.push(([x + 9.0, y + 9.0, x + 21.0, y + 21.0, 4.0], light(238.0)));
-        boxes.push(([x + 9.0, y + th - 13.0, x + tw * 0.62, y + th - 8.0, 2.5], tile.map(|v| v + (255.0 - v) * 0.55)));
+        boxes.push(([x + 9.0, foot - 13.0, x + (right - x) * 0.62, foot - 8.0, 2.5], tile.map(|v| v + (255.0 - v) * 0.55)));
     }
     let mut out = Vec::with_capacity(px[0] as usize * px[1] as usize * 4);
     for y in 0..px[1] {
@@ -345,7 +409,9 @@ mod tests {
 
     fn settle(p: &mut Previews, from: Instant, pointed: Option<ClosingEffect>, chosen: ClosingEffect, wanted: impl Fn(&Previews) -> bool) -> Instant {
         let mut now = from;
-        for _ in 0..4000 {
+        // (The fireworks' programs are made meanwhile, on a computer that may be busy.)
+        let until = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < until {
             p.turn(now, pointed, chosen, COLOURS, 1.0, false);
             if p.failed() || wanted(p) {
                 return now;
@@ -366,6 +432,10 @@ mod tests {
             eprintln!("no card: skipped");
             return;
         }
+        if p.dark {
+            eprintln!("no card for the fireworks: skipped"); // i18n: not shown (a test)
+            return;
+        }
         let rests: Vec<_> = SHOWN.iter().map(|e| p.picture(*e).unwrap().clone()).collect();
         assert!(rests.windows(2).all(|two| two[0] != two[1]) && !p.moving());
         // "None" is the small menu and nothing of an effect: beside its plain ground, no grain of dust and no ember.
@@ -379,6 +449,15 @@ mod tests {
         assert!(Arc::ptr_eq(p.picture(ClosingEffect::Fire).unwrap(), &rests[1]), "the others rest");
         let now = settle(&mut p, now, None, ClosingEffect::None, |p| !p.moving());
         assert!(Arc::ptr_eq(p.picture(ClosingEffect::Dust).unwrap(), &rests[2]), "back to its rest");
+        // The fireworks: burst where they rest, over more of the picture than the small menu; each begins with the menu whole, and plays when pointed at.
+        let light = |image: &ColorImage| image.pixels.iter().enumerate().filter(|(i, c)| (i % w < 40 || i % w > 272 || i / w < 44) && u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b()) > 90).count();
+        assert_eq!(light(none), 0);
+        for (e, image) in SHOWN.iter().zip(&rests).filter(|(e, _)| e.firework().is_some()) {
+            assert!(light(image) > w * h / 400, "{e:?}: {} lit round the menu", light(image));
+        }
+        let now = settle(&mut p, now, Some(ClosingEffect::Peony), ClosingEffect::None, |p| p.now.is_some());
+        assert!(!Arc::ptr_eq(p.picture(ClosingEffect::Peony).unwrap(), &rests[6]) && light(p.picture(ClosingEffect::Peony).unwrap()) < w * h / 400);
+        let now = settle(&mut p, now, None, ClosingEffect::None, |p| !p.moving());
         // One just chosen plays by itself, and ends.
         let now = settle(&mut p, now, None, ClosingEffect::Fire, |p| p.now.is_some());
         let now = settle(&mut p, now, None, ClosingEffect::Fire, |p| !p.moving());

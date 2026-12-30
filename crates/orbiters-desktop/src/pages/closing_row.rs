@@ -19,7 +19,7 @@ pub const COLOUR_UNMET: &str = mark("Shown when Closing effect is “Fire”");
 #[derive(Default)]
 pub struct State {
     previews: Previews,
-    textures: [Option<(Arc<ColorImage>, TextureHandle)>; 4],
+    textures: [Option<(Arc<ColorImage>, TextureHandle)>; ClosingEffect::ALL.len()],
     hue: Option<f32>,
     seen: Option<u64>,
 }

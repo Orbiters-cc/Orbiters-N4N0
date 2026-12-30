@@ -7,7 +7,8 @@
 //! milliseconds), so nothing blinks between the two; one that is not there in time is not waited for, and the menu disappears.
 //! A menu that opens again takes its place back at once ([`Closing::end`]).
 //!
-//! On New Year's Day a menu closes into fireworks instead ([`super::closing_fireworks`]), whatever is chosen, and as long as those are ready.
+//! Some of the effects are the New Year's fireworks ([`super::closing_fireworks`]): a menu closes into the one chosen, and on New Year's Day into each in
+//! turn, whatever is chosen; as long as those are ready.
 //!
 //! What rode a hand rides it on: its owner says each turn where each part would be were it still open ([`Closing::follow`]), the picture goes
 //! there, and what flies off it is drawn against that movement ([`moves`]).
@@ -30,25 +31,25 @@ use std::time::{Duration, Instant};
 const FIRST_WITHIN: Duration = Duration::from_millis(70);
 /// A picture that takes this long says the card has no time for it: the effect ends there.
 const LATE: Duration = Duration::from_millis(150);
-/// And for New Year's Day's fireworks, which first take over what the menu shows.
+/// And for the fireworks, which first take over what the menu shows.
 pub(super) const FIRST_FIREWORK_WITHIN: Duration = Duration::from_millis(180);
 
 /// The effect chosen, in its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
+    /// Not the fireworks: "None" where one of those is chosen.
     pub effect: ClosingEffect,
     pub color: [u8; 3],
-    /// New Year's Day: fireworks, whatever the effect.
-    pub new_year: bool,
-    /// And of those this one alone, by its place: an owner tries it.
-    pub only: Option<u8>,
+    /// Fireworks, whatever the effect: one of them is chosen, or it is New Year's Day.
+    pub fireworks: bool,
+    /// The one chosen, by its place ([`ClosingEffect::firework`]); none is each in turn, as that day has them.
+    pub only: Option<usize>,
 }
 
 impl Look {
     /// What the settings ask for, or the day; none with "None" on any other day, and never with Reduce motion.
     pub fn of(snap: &Snapshot) -> Option<Self> {
-        let day = snap.new_year();
-        Self::on(&snap.settings, cfg!(windows) && day.on).map(|look| Self { only: day.only, ..look })
+        Self::on(&snap.settings, cfg!(windows) && snap.new_year().on)
     }
 
     fn on(settings: &Settings, new_year: bool) -> Option<Self> {
@@ -56,7 +57,13 @@ impl Look {
         if settings.reduce_motion || (orbit.closing == ClosingEffect::None && !new_year) {
             return None;
         }
-        Some(Self { effect: orbit.closing, color: color_of(orbit), new_year, only: None })
+        let firework = orbit.closing.firework();
+        Some(Self {
+            effect: if firework.is_some() { ClosingEffect::None } else { orbit.closing },
+            color: color_of(orbit),
+            fireworks: new_year || firework.is_some(),
+            only: firework.filter(|_| !new_year),
+        })
     }
 }
 
@@ -69,7 +76,7 @@ pub struct Part {
     pub alpha: f32,
     /// The controller it rides.
     pub on: Option<u32>,
-    /// Its tiles ([`pieces`]), on New Year's Day.
+    /// Its tiles ([`pieces`]), for fireworks.
     pub pieces: Vec<[f32; 4]>,
 }
 
@@ -166,7 +173,7 @@ pub struct Closing {
     renderer: Option<render::Renderer>,
     #[cfg(windows)]
     playing: Option<Playing>,
-    /// New Year's Day's, while menus are used that day; when a menu's fireworks were asked for, and whether they show yet.
+    /// While menus are used that close with them; when a menu's fireworks were asked for, and whether they show yet.
     #[cfg(windows)]
     fireworks: Option<Fireworks>,
     #[cfg(windows)]
@@ -296,12 +303,12 @@ impl Closing {
 
 #[cfg(windows)]
 impl Closing {
-    /// A menu is up and an effect is chosen, or it is New Year's Day: what it needs is made now, not as the menu closes.
+    /// A menu is up and an effect is chosen, or it is New Year's Day: what that needs is made now, not as the menu closes.
     pub(super) fn prepare(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, steamvr: &vr::Client, look: Look) {
         if look.effect != ClosingEffect::None {
             self.prepare_effect(overlay, presenter);
         }
-        if !look.new_year {
+        if !look.fireworks {
             if self.lit.is_none() {
                 self.fireworks = None;
             }
@@ -319,6 +326,9 @@ impl Closing {
             f.headset(super::worn::headset(steamvr, steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY)));
             self.fireworks = Some(f);
         }
+        if let Some(f) = self.fireworks.as_ref() {
+            f.only(look.only);
+        }
     }
 
     #[cfg(test)]
@@ -326,13 +336,13 @@ impl Closing {
         self.fireworks.as_ref().is_some_and(Fireworks::ready)
     }
 
-    /// [`Closing::prepare`], for what will close with a picture of its owner's ([`Closing::begin_given`]): it is copied on New Year's Day too.
+    /// [`Closing::prepare`], for what will close with a picture of its owner's ([`Closing::begin_given`]): it is copied for fireworks too.
     pub(super) fn prepare_given(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, steamvr: &vr::Client, look: Look) {
         self.prepare(overlay, presenter, steamvr, look);
         self.prepare_effect(overlay, presenter);
     }
 
-    /// The menu made of `parts` closes on New Year's Day, one of them showing `given`'s copy. Whether fireworks come of it.
+    /// The menu made of `parts` closes into fireworks, one of them showing `given`'s copy. Whether fireworks come of it.
     fn light(&mut self, presenter: &mut Presenter, parts: &[Part], given: &mut Option<(Given, render::Copied)>, look: Look, now: Instant) -> bool {
         use windows::core::Interface;
         let (Some(fireworks), Some(gpu)) = (self.fireworks.as_mut().filter(|f| f.ready()), presenter.gpu.as_ref()) else { return false };
@@ -356,7 +366,7 @@ impl Closing {
         if sent.is_empty() {
             return false;
         }
-        let only = look.only.map(usize::from);
+        let only = look.only;
         match given.take() {
             // (Its own parts stay up meanwhile: a turn or two.)
             Some((_, made)) => self.copying = Some(Copying { made, sent, held, only }),
@@ -448,7 +458,7 @@ impl Closing {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn begin_given(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, parts: &[Part], given: Option<Given>, unit_m: f32, look: Look, now: Instant) -> bool {
         self.end(overlay, presenter);
-        let fireworks = look.new_year && self.fireworks.as_ref().is_some_and(Fireworks::ready);
+        let fireworks = look.fireworks && self.fireworks.as_ref().is_some_and(Fireworks::ready);
         if !fireworks && look.effect == ClosingEffect::None {
             return false;
         }
@@ -650,11 +660,15 @@ mod tests {
         let mut s = Settings::default();
         assert_eq!(s.orbit.closing, ClosingEffect::None);
         assert_eq!(Look::on(&s, false), None);
-        assert!(Look::on(&s, true).is_some_and(|l| l.new_year));
+        assert!(Look::on(&s, true).is_some_and(|l| l.fireworks && l.only.is_none()));
         s.orbit.closing = ClosingEffect::Dust;
-        assert!(Look::on(&s, false).is_some_and(|l| !l.new_year && l.effect == ClosingEffect::Dust));
+        assert!(Look::on(&s, false).is_some_and(|l| !l.fireworks && l.effect == ClosingEffect::Dust));
         // What is chosen is still there, for a menu whose fireworks do not come.
-        assert!(Look::on(&s, true).is_some_and(|l| l.new_year && l.effect == ClosingEffect::Dust));
+        assert!(Look::on(&s, true).is_some_and(|l| l.fireworks && l.effect == ClosingEffect::Dust));
+        // One of the fireworks is chosen: that one on any day, and on the day each in turn as everybody has them.
+        s.orbit.closing = ClosingEffect::Peony;
+        assert!(Look::on(&s, false).is_some_and(|l| l.fireworks && l.only == Some(2) && l.effect == ClosingEffect::None));
+        assert!(Look::on(&s, true).is_some_and(|l| l.fireworks && l.only.is_none()));
         s.reduce_motion = true;
         assert_eq!((Look::on(&s, false), Look::on(&s, true)), (None, None));
     }
@@ -695,7 +709,7 @@ mod tests {
         overlay.show(handle).unwrap();
         let at = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, -0.8]] };
         let part = Part { handle, at, width_m: 0.6, alpha: 1.0, on: None, pieces: pieces([], vec2(400.0, 200.0)) };
-        let look = Look { effect: ClosingEffect::None, color: [255; 3], new_year: true, only: None };
+        let look = Look { effect: ClosingEffect::None, color: [255; 3], fireworks: true, only: None };
         let up = |key: &str| stand_in::controls().overlays().iter().any(|(k, up, _)| k.starts_with(key) && *up);
         let mut closing = Closing::new("test.new-year", 12);
         closing.prepare(&overlay, &mut presenter, &client, look);
@@ -752,7 +766,7 @@ mod tests {
         }
         assert_eq!(hid, 2);
         // The day is over: the thread goes with the next menu, and nothing comes of one that closes.
-        let other = Look { new_year: false, ..look };
+        let other = Look { fireworks: false, ..look };
         closing.prepare(&overlay, &mut presenter, &client, other);
         assert!(closing.fireworks.is_none());
         assert!(!closing.begin(&overlay, &mut presenter, &[part], 0.001, other, Instant::now()) && !closing.playing());

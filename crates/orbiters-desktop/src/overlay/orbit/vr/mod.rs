@@ -3049,7 +3049,7 @@ impl OrbitVr {
         let parts: Vec<_> = gone.iter().filter_map(part).collect();
         if gone.is_empty() {
             self.pieces.clear();
-            if look.new_year {
+            if look.fireworks {
                 self.pieces.extend(self.panels.all().filter(|p| up.contains(&p.zone)).map(|p| (p.zone, crate::overlay::closing::pieces(p.items.iter().map(|i| i.rect), p.logical))));
             }
             if up.iter().any(|z| !Zone::CAMERA.contains(z)) {

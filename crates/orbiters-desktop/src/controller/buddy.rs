@@ -9,7 +9,7 @@ pub const ROLE: &str = "desktop-avatar"; // i18n: not shown (a process's role)
 
 /// The avatar that is to be out, or goes as soon as it can: the one Home shows, while the switch is on; or is made ready for that.
 pub fn wanted(snap: &Snapshot) -> Option<&str> {
-    (snap.settings.home.on_desktop || snap.buddy.ahead).then(|| crate::home_character::on_home(snap)).flatten()
+    (snap.settings.home.on_desktop || snap.buddy.ahead).then(|| crate::parts::on_home::on_home(snap)).flatten()
 }
 
 /// Something runs that wants the whole computer, or shows its own avatar: SteamVR and VRChat. (Any other game, and a film, its process
@@ -20,7 +20,7 @@ pub fn rests(s: &Snapshot) -> bool {
 
 /// Whether it can be made ready before it is sent out.
 pub fn may_be_ahead(s: &Snapshot) -> bool {
-    !s.settings.home.on_desktop && !rests(s) && crate::home_character::on_home(s).is_some()
+    !s.settings.home.on_desktop && !rests(s) && crate::parts::on_home::on_home(s).is_some()
 }
 
 impl super::Controller {

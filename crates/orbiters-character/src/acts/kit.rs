@@ -57,6 +57,19 @@ pub fn hand_at(ctx: &Ctx, k: usize, space: Space, pos: Vec3, fingers: Vec3, palm
     let turn = dir.dot(from.cross(to)).atan2(from.dot(to)).to_degrees();
     Hand { hold: 1.0, pos, turn: 0.9, fingers, palm, elbow_out: -s * turn }
 }
+/// A hand's (fingers, palm) some of the way from one to the other, turned the short way round: straight from one to the other they can
+/// pass through nothing, and snap over.
+pub fn turned_over(a: (Vec3, Vec3), b: (Vec3, Vec3), k: f32) -> (Vec3, Vec3) {
+    let q = |(fingers, palm): (Vec3, Vec3)| crate::rig::onto(Vec3::Z, Vec3::Y, fingers, palm);
+    let q = q(a).slerp(q(b), k);
+    (q * Vec3::Z, q * Vec3::Y)
+}
+/// A hand on the hip of its side.
+pub fn hand_on_hip(ctx: &Ctx, k: usize) -> Hand {
+    let (s, b) = (if k == 0 { -1.0 } else { 1.0 }, ctx.body);
+    let h = hand(ctx, k, Space::Hips, vec3(s * 0.14, 0.075, 0.03), vec3(-s * 0.35, -0.45, 0.8), vec3(-s, -0.15, 0.1), vec3(s, 0.0, -0.45));
+    Hand { pos: vec3(s * (b.waist_side.max(b.hip_side * 0.92) + 0.028), 0.075, 0.03), ..h }
+}
 impl Held for Hand {
     fn held(self, hold: f32) -> Self {
         Hand { hold, ..self }

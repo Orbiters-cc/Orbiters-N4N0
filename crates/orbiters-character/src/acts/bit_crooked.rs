@@ -4,7 +4,7 @@ use super::common::*;
 use super::kit::*;
 use super::recycled;
 use crate::ctx::Card;
-use crate::frame::Turned;
+use crate::frame::{Over, Reach, Turned};
 use crate::hangs::Hangs;
 use glam::{Vec2, vec2};
 use std::sync::{Arc, OnceLock};
@@ -68,24 +68,24 @@ fn on(c: &Card, turn: f32, u: f32, v: f32) -> Vec2 {
 fn slips(t: f32, at: f32) -> f32 {
     if t <= at { 0.0 } else { Ease::In.over(t, at, at + 0.10) + 0.55 * wobble(t - at - 0.10, 2.6, 0.16) }
 }
-/// How high on a card's near side it takes hold: as low as it can comfortably.
+/// How high on a card's near side it takes hold: at its lower corner, or as near to that as it comes comfortably.
 fn grip(ctx: &Ctx, c: &Card, lower: f32) -> f32 {
-    ((ctx.body.shoulders - 0.16 - lower - c.mid.y) / c.half.y.max(0.02)).clamp(-0.80, 0.80)
+    let s = ctx.body.shoulders;
+    ((c.mid.y - c.half.y).clamp(s - 0.36 - lower, s + 0.06) - c.mid.y).max(-c.half.y) / c.half.y.max(0.02)
 }
-/// The left hand flat on a card's near corner; `off`: so far before it.
+/// The left hand under a card's near corner, palm up, as one lifts a frame that hangs down on that side; `off`: so far below it.
 fn holds(ctx: &Ctx, c: &Card, turn: f32, v: f32, off: f32) -> Hand {
-    // (Low down the fingers lie across it.)
-    let up = 0.52 - 0.95 * smooth((ctx.body.shoulders - 0.25 - on(c, turn, 1.0, v).y) / 0.30);
     let p = on(c, turn, 1.0, v);
-    let at = vec3(p.x - 0.035, p.y, 0.055 + off);
-    let lean = turn.to_radians();
-    let q = Quat::from_rotation_z(lean);
-    Hand { elbow_out: 16.0, ..hand_at(ctx, 0, Space::Stage, at, q * vec3(-0.80, up, 0.10), q * vec3(-0.12, 0.10, -1.0), vec3(-0.3, -1.0, 0.0)) }
+    let at = vec3(p.x - 0.060, p.y - 0.022 - off, 0.050);
+    // (Low down the fingers point along the arm.)
+    let up = 0.42 - 0.75 * smooth((ctx.body.shoulders - 0.25 - p.y) / 0.30);
+    let q = Quat::from_rotation_z(turn.to_radians());
+    hand_at(ctx, 0, Space::Stage, at, q * vec3(-0.80, up, 0.30), q * vec3(0.20, 0.90, -0.35), vec3(-0.3, -1.0, 0.0))
 }
 /// One fingertip at the same place, from below.
 fn tip(ctx: &Ctx, c: &Card, v: f32, up: f32) -> Hand {
     let p = on(c, 0.0, 1.0, v);
-    Hand { elbow_out: 12.0, ..hand_at(ctx, 0, Space::Stage, vec3(p.x + 0.055, p.y - 0.10 + 0.035 * up, 0.08), vec3(-0.45, 0.80, -0.20), vec3(-0.60, -0.35, -0.70), vec3(-0.55, -1.0, -0.2)) }
+    Hand { elbow_out: 12.0, ..hand_at(ctx, 0, Space::Stage, vec3(p.x + 0.055, p.y - 0.10 + 0.035 * up, 0.08), vec3(-0.40, 0.88, 0.10), vec3(0.75, 0.32, -0.45), vec3(-0.55, -1.0, -0.2)) }
 }
 /// Its own two, where the page has none to give.
 fn panels(f: &mut Frame, h: &Hangs, turns: [f32; 2]) {
@@ -130,15 +130,15 @@ fn thumb(ctx: &Ctx, bob: f32) -> Hand {
     let b = &ctx.body;
     hand_at(ctx, 1, Space::Chest, vec3(0.012, b.eyes - b.shoulders + b.shoulders_up - 0.085 + bob, 0.86 * b.arm), vec3(-0.80, 0.10, 0.60), vec3(-0.62, 0.0, -0.78), vec3(0.75, -1.0, 0.0))
 }
-fn hip(p: &mut Pose, k: usize) {
-    let a = Arm { shrug: 0.0, reach: -4.0, fwd: -13.0, side: 44.0, twist: 40.0, elbow: 98.0, forearm: 40.0, wrist: 42.0, fingers: fingers(0.42), ..Arm::default() };
-    if k == 0 { p.arm_l = a } else { p.arm_r = a }
+/// `much` of the right hand on its hip.
+fn hip(f: &mut Frame, ctx: &Ctx, much: f32) {
+    f.over.push(Over { hand: 1, hold: much, goal: Reach::To(Space::Hips, hand_on_hip(ctx, 1)) });
+    f.pose.arm_r.fingers = f.pose.arm_r.fingers.mix(Fingers { thumb: -0.1, ..fingers(0.22) }, much);
 }
 /// Head to one side, as they hang: hm.
 fn doubts() -> Pose {
     let mut p = stand::relaxed() + stand::shift(0.4);
     p = p.torso(j(2.0, -4.0, -3.0)).gaze(j(-2.0, -4.0, -14.0));
-    hip(&mut p, 1);
     p.tail = Tail { lift: 6.0, side: 6.0, sway: 22.0, curl: 20.0, ..Tail::default() };
     p
 }
@@ -148,8 +148,7 @@ fn at_it(low: f32) -> Pose {
     p.hips = vec3(-0.03 - 0.01 * low, -0.010 - 0.055 * low, 0.02);
     p = p.torso(j(5.0 + 9.0 * low, -5.0, -3.0 - 7.0 * low)).gaze(j(2.0 * low, -3.0, 4.0));
     // (By itself the arm is half way there: a hand turns over on no way.)
-    p.arm_l = Arm { shrug: 5.0, reach: 6.0, fwd: 46.0 - 20.0 * low, side: 26.0, elbow: 84.0 - 44.0 * low, forearm: -10.0, wrist: -22.0, fingers: Fingers { spread: 0.2, ..fingers(0.08) }, ..Arm::default() };
-    hip(&mut p, 1);
+    p.arm_l = Arm { shrug: 5.0, reach: 6.0, fwd: 30.0 - 8.0 * low, side: 26.0, elbow: 84.0 - 44.0 * low, forearm: -55.0, wrist: -14.0, fingers: Fingers { spread: 0.12, ..fingers(0.16) }, ..Arm::default() };
     p.tail = Tail { lift: 10.0, side: 8.0, sway: 22.0, curl: 24.0, ..Tail::default() };
     p
 }
@@ -157,15 +156,12 @@ fn measures() -> Pose {
     let mut p = stand::relaxed() + stand::shift(0.35);
     p = p.torso(j(-3.0, -4.0, 2.0)).gaze(j(2.0, 0.0, 7.0));
     p.arm_r = Arm { shrug: 6.0, fwd: 80.0, elbow: 14.0, fingers: Fingers::THUMB_UP, ..Arm::default() };
-    hip(&mut p, 0);
-    p.tail = Tail { lift: 8.0, side: -8.0, sway: -24.0, curl: 26.0, ..Tail::default() };
+    p.tail = Tail { lift: 8.0, side: 14.0, sway: 24.0, curl: 26.0, ..Tail::default() };
     p
 }
 fn content() -> Pose {
     let mut p = stand::relaxed() + stand::shift(-0.5);
     p = p.torso(j(-3.0, 4.0, 0.0)).gaze(j(-1.0, 2.0, 5.0));
-    hip(&mut p, 0);
-    hip(&mut p, 1);
     p.tail = Tail { lift: 12.0, side: 6.0, sway: 24.0, curl: 30.0, ..Tail::default() };
     p
 }
@@ -232,6 +228,8 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     f.hand_space = [Space::Stage, Space::Chest];
     let out = Ease::InOut.over(t, THUMB - 0.15, THUMB + 0.30) * (1.0 - Ease::InOut.over(t, BACK - 0.42, BACK + 0.02));
     f.hands[1] = thumb(ctx, 0.035 * (t * 6.5).sin() * bobs).held(out);
+    // The other hand on its hip: while it looks and lifts, and when all is well.
+    hip(&mut f, ctx, Ease::InOut.over(t, 1.30, 1.85) * (1.0 - Ease::InOut.over(t, AWAY - 0.15, AWAY + 0.40)) + Ease::InOut.over(t, TIP - 0.55, TIP - 0.02));
     hang(&mut f, &h, Turned { turn: top, ..Turned::default() }, Turned { turn: low, ..Turned::default() }, third);
     // (It is in front of them once it has come past the tabs.)
     f.front = f32::from(t > 1.0);
@@ -310,7 +308,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     let stay = {
         let p = on(&h.top, 0.0, 1.0, v);
         let wag = (t * 11.0).sin() * window(t, STAY - 0.15, STAY + 0.55, 0.12);
-        Hand { elbow_out: 14.0, ..hand_at(ctx, 0, Space::Stage, vec3(p.x + 0.045 + 0.02 * wag, p.y + 0.01, 0.16), vec3(-0.12 + 0.30 * wag, 0.98, 0.0), vec3(-0.75, 0.0, -0.65), vec3(-0.3, -1.0, 0.0)) }
+        Hand { elbow_out: 14.0, ..hand_at(ctx, 0, Space::Stage, vec3(p.x + 0.045 + 0.02 * wag, p.y + 0.01, 0.16), vec3(-0.12 + 0.30 * wag, 0.98, 0.0), vec3(-0.35, 0.0, 0.94), vec3(-0.3, -1.0, 0.0)) }
     };
     let behind = Place { at: r.point(vec3(-0.10, 0.93, -ctx.body.stand_half - 0.10)), turn: r.rot() * place(Vec3::ZERO, 0.0, 20.0, 60.0).turn };
     let over_it = {
@@ -324,20 +322,22 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     let brush = brush.moved_to(brush.at - Vec3::X * 0.11 * (round(DUSTS - 0.62) + round(DUSTED + 0.05)));
     let gets = Ease::InOut.over(t, BLOWS + 1.0, DUSTS - 0.62);
     let has = window(t, DUSTS - 0.64, DUSTED + 0.68, 0.02);
-    let rub = Hand { elbow_out: 16.0, ..hand_at(ctx, 0, Space::Stage, spot(t), vec3(-0.70, 0.66, 0.10), vec3(-0.10, 0.05, -1.0), vec3(-0.3, -1.0, 0.0)) };
+    // (With the backs of its fingers.)
+    let rub = hand_at(ctx, 0, Space::Stage, spot(t) + Vec3::Z * 0.02, vec3(-0.66, 0.74, 0.12), vec3(0.45, 0.25, 0.86), vec3(-0.3, -1.0, 0.0));
     let far = 0.07 * (1.0 - Ease::InOut.over(t, HOLDS - 0.12, HOLDS + 0.04));
     let mut hand = over_to(holds(ctx, &h.top, top, v, far), stay, Ease::InOut.over(t, STAY - 0.50, STAY - 0.12));
-    hand = over_to(hand, grips(brush), gets);
+    hand = over_to(hand, grips(brush, over_it.turn, window(t, DUSTS - 0.45, DUSTED + 0.50, 0.35)), gets);
     hand = over_to(hand, rub, Ease::InOut.over(t, DUSTED + 0.72, RUBS));
     let k = Ease::InOut.over(t, HOLDS - 0.52, HOLDS) * (1.0 - Ease::InOut.over(t, SHINES + 0.05, SHINES + 0.65));
     f.hands[0] = hand.held(k);
     let points = window(t, STAY - 0.45, STAY + 1.0, 0.25);
-    f.pose.arm_l.fingers = f.pose.arm_l.fingers.mix(Fingers::POINT, points).mix(GRIP, window(t, BLOWS + 1.0, DUSTED + 0.95, 0.25));
+    f.pose.arm_l.fingers = f.pose.arm_l.fingers.mix(Fingers::POINT, points).mix(GRIP, window(t, BLOWS + 1.0, DUSTED + 0.95, 0.25)).mix(Fingers { thumb: 0.45, ..fingers(0.62) }, window(t, DUSTED + 1.0, SHINES + 0.35, 0.35));
     if has > 0.01 {
         duster(&mut f, brush, has);
     }
     f.hands[1] = thumb(ctx, 0.03 * (t * 6.5).sin() * window(t, CHECKS + 0.45, CHECKS + 1.5, 0.15)).held(checks(t));
     f.hand_space = [Space::Stage, Space::Chest];
+    hip(&mut f, ctx, 1.0 - Ease::InOut.over(t, CHECKS - 0.10, CHECKS + 0.45) * (1.0 - Ease::InOut.over(t, CHECKS + 1.95, CHECKS + 2.55)));
 
     let dust = 0.9 * Ease::Out.over(t, SLIP + 0.08, SLIP + 0.5) - 0.45 * Ease::InOut.over(t, BLOWS + 0.15, BLOWS + 0.85) - 0.45 * Ease::InOut.over(t, DUSTS + 0.1, DUSTED);
     let shine = span(t, SHINES, SHINES + 0.75);
@@ -443,8 +443,9 @@ fn duster(f: &mut Frame, p: Place, there: f32) {
     f.props[n..].iter_mut().for_each(|p| p.opacity *= there);
 }
 /// Everything here is in the stage's own axes: the edge does not move with it.
-fn grips(p: Place) -> Hand {
-    Hand { hold: 1.0, pos: p.at + p.turn * vec3(-0.012, 0.0, -0.030), turn: 0.9, fingers: p.turn * vec3(0.72, 0.18, 0.62), palm: p.turn * vec3(0.55, 0.0, 0.80), elbow_out: 0.0 }
+fn grips(p: Place, turn: Quat, out: f32) -> Hand {
+    // (Behind its back the hand lies as the arm has it.)
+    Hand { hold: 1.0, pos: p.at + p.turn * vec3(-0.024, 0.0, -0.019), turn: 0.9 * out, fingers: turn * vec3(-0.60, 0.15, 0.75), palm: turn * vec3(0.78, 0.0, 0.62), elbow_out: 0.0 }
 }
 const GRIP: Fingers = Fingers { thumb: 0.5, index: 0.75, middle: 0.8, ring: 0.85, little: 0.88, spread: -0.1 };
 #[allow(clippy::too_many_arguments)]
@@ -500,7 +501,7 @@ fn holds_it(m: &Moment) -> Does {
     let t = m.t;
     let k = window(t, 0.02, 1.95, 0.38);
     let to = m.root.rot().inverse() * (vec3(m.ctx.edge() + 0.0, m.ctx.body.shoulders + 0.06, 0.12) - m.root.pos);
-    let goal = hand_at(m.ctx, 0, Space::Root, to, vec3(-0.40, 0.85, 0.35), vec3(-0.90, 0.0, -0.35), vec3(-0.45, -1.0, 0.0));
+    let goal = hand_at(m.ctx, 0, Space::Root, to, vec3(-0.55, 0.62, 0.35), vec3(0.50, 0.05, 0.80), vec3(-0.45, -1.0, 0.0));
     let scare = window(t, 0.05, 0.9, 0.12);
     let phew = window(t, 1.0, 1.7, 0.18);
     let face = Face { wide: 0.7 * scare, jaw: 0.15 * scare, pucker: 0.6 * phew, ..Face::default() }.brows(0.8 * scare).blink(0.9 * phew).ears(0.4 * scare, 0.0, 0.3 * phew).smile(0.4 * smooth((t - 1.6) / 0.3));

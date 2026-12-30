@@ -92,6 +92,74 @@ fn elbow_at(l1: f32, l2: f32, dist: f32, dir: Vec3, side: Vec3) -> Vec3 {
 fn hinged(up: Quat, way: Vec3) -> Quat {
     up * Quat::from_rotation_x(-(up * -Vec3::Y).angle_between(way))
 }
+/// How far a forearm turns the hand each way from thumb ahead, degrees: palm up, palm down.
+const PALM_UP: f32 = 88.0;
+const PALM_DOWN: f32 = 86.0;
+/// An arm that is almost straight turns at the shoulder too: so much more each way.
+const STRAIGHT_TURNS: f32 = 65.0;
+/// How far a wrist bends: toward the palm or the back of the hand, toward the thumb, toward the little finger.
+const FOLDS: f32 = 66.0;
+const TO_THUMB: f32 = 26.0;
+const TO_LITTLE: f32 = 38.0;
+
+/// A hand on its forearm, degrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wrist {
+    /// Turned about the forearm: 0 with the thumb ahead as the arm hangs, + palm down (back), - palm up (ahead).
+    pub turn: f32,
+    /// Bent toward the palm, - toward the back of the hand.
+    pub fold: f32,
+    /// Bent toward the thumb, - toward the little finger.
+    pub side: f32,
+    /// How straight the arm is: 0 bent, 1 in one line, where the shoulder turns it as well.
+    pub straight: f32,
+}
+impl Wrist {
+    /// The hand `on` a forearm (both as the arm hangs), arm side `sg`.
+    fn of(on: Quat, sg: f32, straight: f32) -> Self {
+        let on = if on.w < 0.0 { -on } else { on };
+        let turn = 2.0 * on.y.atan2(on.w);
+        // (The rest is a turn about an axis across the forearm.)
+        let rest = (Quat::from_rotation_y(-turn) * on).normalize().to_scaled_axis();
+        let a = turn.to_degrees() * -sg;
+        Self { turn: a - 360.0 * ((a - 0.5 * (PALM_DOWN - PALM_UP)) / 360.0).round(), fold: rest.z.to_degrees() * -sg, side: -rest.x.to_degrees(), straight }
+    }
+    fn quat(&self, sg: f32) -> Quat {
+        Quat::from_rotation_y(-sg * deg(self.turn)) * Quat::from_scaled_axis(Vec3::new(-deg(self.side), 0.0, -sg * deg(self.fold)))
+    }
+    fn mix(self, o: Self, k: f32) -> Self {
+        let m = |a: f32, b: f32| a + (b - a) * k;
+        Self { turn: m(self.turn, o.turn), fold: m(self.fold, o.fold), side: m(self.side, o.side), straight: m(self.straight, o.straight) }
+    }
+    /// The nearest a hand comes to it: up to its limits as it is, then softly up to them.
+    fn eased(self) -> Self {
+        let more = STRAIGHT_TURNS * self.straight;
+        let soft = |x: f32, low: f32, high: f32| if x > 0.0 { crate::gaze::soft_limit(x, high) } else { crate::gaze::soft_limit(x, low) };
+        // (Right behind itself it comes from one side and from the other: there it lies between.)
+        let mid = 0.5 * (PALM_DOWN - PALM_UP);
+        let from = (self.turn - mid).abs();
+        let turn = soft(self.turn, PALM_UP + more, PALM_DOWN + more);
+        let turn = mid + (turn - mid) * (1.0 - crate::anim::smooth((from - 128.0) / 52.0));
+        Self { turn, fold: soft(self.fold, FOLDS, FOLDS), side: soft(self.side, TO_LITTLE, TO_THUMB), ..self }
+    }
+    /// How many degrees it is past what an arm does.
+    pub fn over(&self) -> f32 {
+        let more = STRAIGHT_TURNS * self.straight;
+        let past = |x: f32, low: f32, high: f32| (x - high).max(-low - x).max(0.0);
+        past(self.turn, PALM_UP + more, PALM_DOWN + more).max(past(self.fold, FOLDS, FOLDS)).max(past(self.side, TO_LITTLE, TO_THUMB))
+    }
+    /// What it costs to hold it there: nothing in the middle, more and more toward the limits and past them.
+    fn cost(&self) -> f32 {
+        let more = STRAIGHT_TURNS * self.straight;
+        let past = |x: f32, low: f32, high: f32| (x - 0.7 * high).max(-0.7 * low - x).max(0.0);
+        past(self.turn, PALM_UP + more, PALM_DOWN + more).powi(2) + past(self.fold, FOLDS, FOLDS).powi(2) + past(self.side, TO_LITTLE, TO_THUMB).powi(2)
+    }
+}
+/// How straight an arm is whose wrist is `dist` from its shoulder.
+fn straight(l1: f32, l2: f32, dist: f32) -> f32 {
+    crate::anim::smooth((dist / (l1 + l2) - 0.93) / 0.06)
+}
+
 /// What a hand's goals are measured from.
 struct HeldBy {
     chest: Quat,
@@ -524,7 +592,7 @@ impl Rig {
             Space::Head => (s.world_pos(self.head), held.head),
         };
         let goal = o + q * (h.pos * u);
-        let mut d_goal = Quat::IDENTITY;
+        let (mut d_goal, mut hinge) = (Quat::IDENTITY, Quat::IDENTITY);
         // The shoulder follows the elbow, which hangs from the shoulder: each round goes half the way, so that they agree.
         let mut carries = raised(chest.inverse() * (goal - s.world_pos(r.b.upper)).normalize_or(-Vec3::Y));
         for _ in 0..3 {
@@ -548,6 +616,12 @@ impl Rig {
             let hint = chest * (falls + Vec3::new(sg * 0.9, 0.0, 0.35) * against);
             let side = (hint - dir * dir.dot(hint)).normalize_or(chest * -Vec3::Z);
             let side = Quat::from_axis_angle(dir, sg * deg(h.elbow_out) * -1.0) * side;
+            let side = if h.turn > 0.0 {
+                let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
+                self.elbow_for(k, chest, (l1, l2, dist), dir, side, want, h.turn.min(1.0))
+            } else {
+                side
+            };
             let elbow = p0 + elbow_at(l1, l2, dist, dir, side);
             let d_up = onto(-Vec3::Y, -Vec3::Z, elbow - p0, side);
             self.upper_arm(s, k, chest, d_up);
@@ -560,6 +634,8 @@ impl Rig {
                 let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
                 d_hand = turned(own, want, h.turn.min(1.0));
             }
+            d_hand = (d_fo * Wrist::of(d_fo.inverse() * d_hand, sg, straight(l1, l2, dist)).eased().quat(sg)).normalize();
+            hinge = d_fo;
             // The forearm takes half of the hand's twist.
             let rel = d_fo.inverse() * d_hand;
             let tw = Quat::from_xyzw(0.0, rel.y, 0.0, rel.w).normalize();
@@ -568,14 +644,41 @@ impl Rig {
             self.turn(s, r.b.fore, fore);
             self.turn(s, r.b.hand, d_hand);
         }
-        // Nor does a wrist break: on another body than theirs a hand may not lie as flat.
-        let fore = s.world_rot[r.b.fore] * self.n[r.b.fore].inverse();
-        let bent = fore.angle_between(d_hand).to_degrees();
-        if bent > 94.0 {
-            d_hand = fore.slerp(d_hand, 94.0 / bent).normalize();
-            self.turn(s, r.b.hand, d_hand);
+        (d_goal, hinge, d_hand)
+    }
+
+    /// The elbow of an arm whose hand is wanted turned like `want`: where `side` has it, or as far round from there as the wrist needs
+    /// to be at ease. On other arms than those an animation was made with, a hand would else be turned over on its forearm.
+    #[allow(clippy::too_many_arguments)]
+    fn elbow_for(&self, k: usize, chest: Quat, (l1, l2, dist): (f32, f32, f32), dir: Vec3, side: Vec3, want: Quat, much: f32) -> Vec3 {
+        let sg = if k == 0 { -1.0 } else { 1.0 };
+        let line = straight(l1, l2, dist);
+        let (mut sum, mut all) = (0.0, 0.0);
+        for i in -7..=7 {
+            let by = i as f32 * 10.0;
+            let to = Quat::from_axis_angle(dir, deg(by)) * side;
+            let fore = onto(-Vec3::Y, -Vec3::Z, dir * dist - elbow_at(l1, l2, dist, dir, to), to);
+            let own = chest.inverse() * to;
+            // (Not into the ribs, nor over the shoulder.)
+            let bad = (-sg * own.x - 0.25).max(0.0) + (own.y - 0.35).max(0.0);
+            let cost = Wrist::of(fore.inverse() * want, sg, line).cost() * much + 0.10 * by * by + 6000.0 * bad * bad;
+            let w = (-cost / 160.0).max(-60.0).exp();
+            sum += w * by;
+            all += w;
         }
-        (d_goal, fore, d_hand)
+        // (Where nothing is any good it stays.)
+        Quat::from_axis_angle(dir, deg(sum / (all + 1e-12))) * side
+    }
+
+    /// How a hand lies on its forearm now.
+    pub fn wrist(&self, s: &Skeleton, k: usize) -> Wrist {
+        let (r, sg) = (&self.arms[k], if k == 0 { -1.0 } else { 1.0 });
+        let [p0, p1, p2] = [r.b.upper, r.b.fore, r.b.hand].map(|b| s.world_pos(b));
+        let (dir, dist) = ((p2 - p0).normalize_or(-Vec3::Y), (p2 - p0).length());
+        let line = straight((p1 - p0).length(), (p2 - p1).length(), dist);
+        let side = (p1 - p0) - dir * dir.dot(p1 - p0);
+        let fore = onto(-Vec3::Y, -Vec3::Z, p2 - p1, side);
+        Wrist::of(fore.inverse() * (s.world_rot[r.b.hand] * self.n[r.b.hand].inverse()), sg, line)
     }
 
     fn shoulder(&self, s: &mut Skeleton, k: usize, chest: Quat, up: f32, reach: f32) {
@@ -591,7 +694,8 @@ impl Rig {
         ((elbow - s.world_pos(b.upper)).length(), (s.world_pos(b.hand) - elbow).length())
     }
 
-    /// An arm by its angles. `held`: how much goals have of its hand. Answers (upper arm with all of its turn, forearm, hand).
+    /// An arm by its angles. `held`: how much goals have of its hand. Answers (upper arm with all of its turn, forearm with none of its
+    /// own, hand).
     fn arm_by(&self, s: &mut Skeleton, k: usize, a: &Arm, held: f32, chest: Quat) -> (Quat, Quat, Quat) {
         let r = &self.arms[k];
         let sg = if k == 0 { -1.0 } else { 1.0 };
@@ -613,7 +717,7 @@ impl Rig {
         let bend = Quat::from_rotation_z(-sg * deg(a.wrist)) * Quat::from_rotation_x(-deg(a.wrist_side));
         let d_hand = d_el * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
         self.turn(s, r.b.hand, d_hand);
-        (d_up, fore, d_hand)
+        (d_up, d_el, d_hand)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -621,23 +725,27 @@ impl Rig {
         let r = &self.arms[k];
         let sg = if k == 0 { -1.0 } else { 1.0 };
         let chest = held.chest;
-        let (mut d_up, mut fore, mut d_hand) = self.arm_by(s, k, a, h.hold, chest);
+        let (mut d_up, d_el, mut d_hand) = self.arm_by(s, k, a, h.hold, chest);
         if h.hold > 0.0 {
-            // Each against the one before it, the upper arm with all of its turn: between two arms these go the short way.
-            let linked = |up: Quat, fore: Quat, hand: Quat| [chest.inverse() * up, up.inverse() * fore, fore.inverse() * hand];
-            let (posed, carried) = (linked(d_up, fore, d_hand), r.b.shoulder.map(|b| s.local_rot[b]));
-            (d_up, fore, d_hand) = self.reach_for(s, k, a, h, space, d_hand, held);
+            // Each against the one before it, the upper arm with all of its turn: between two arms these go the short way, and the
+            // hand the way a forearm turns.
+            let linked = |up: Quat, el: Quat, hand: Quat| ([chest.inverse() * up, up.inverse() * el], Wrist::of(el.inverse() * hand, sg, 0.0));
+            let (posed, carried) = (linked(d_up, d_el, d_hand), r.b.shoulder.map(|b| s.local_rot[b]));
+            let el;
+            (d_up, el, d_hand) = self.reach_for(s, k, a, h, space, d_hand, held);
             if h.hold < 1.0 {
-                let there = linked(d_up, fore, d_hand);
-                let [up, fo, hand]: [Quat; 3] = std::array::from_fn(|i| posed[i].slerp(there[i], h.hold).normalize());
+                let there = linked(d_up, el, d_hand);
+                let [up, el]: [Quat; 2] = std::array::from_fn(|i| posed.0[i].slerp(there.0[i], h.hold).normalize());
+                let wrist = posed.1.mix(there.1, h.hold);
                 if let (Some(b), Some(q)) = (r.b.shoulder, carried) {
                     s.local_rot[b] = q.slerp(s.local_rot[b], h.hold).normalize();
                     s.update_from(b);
                 }
-                (d_up, fore) = (chest * up, chest * up * fo);
-                d_hand = (fore * hand).normalize();
+                d_up = chest * up;
+                let el = d_up * el;
+                d_hand = (el * wrist.quat(sg)).normalize();
                 self.upper_arm(s, k, chest, d_up);
-                self.turn(s, r.b.fore, fore);
+                self.turn(s, r.b.fore, el * Quat::from_rotation_y(-sg * deg(wrist.turn) * 0.5));
                 self.turn(s, r.b.hand, d_hand);
             }
         }

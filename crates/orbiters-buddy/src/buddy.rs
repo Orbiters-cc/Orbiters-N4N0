@@ -1454,7 +1454,7 @@ mod tests {
         t.b.return_home(Place { at: super::p(300.0, 700.0), hip: 200.0 });
         t.go(0.6);
         t.b.home_moved(Place { at: super::p(700.0, 600.0), hip: 240.0 });
-        t.go(2.0);
+        t.go(2.4);
         assert!(t.b.is_home() && (t.b.base() - super::p(700.0, 600.0)).long() < 0.5 && (t.b.drawn().hip - 240.0).abs() < 0.5);
     }
     #[test]

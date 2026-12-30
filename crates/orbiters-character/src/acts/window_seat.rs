@@ -128,7 +128,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     f.root = w.root.mix(seated(), sat);
     f.feet = w.feet;
     // Feet leave the ground, and from there on the legs hang.
-    let off = Ease::InOut.over(t, UP, UP + 0.16);
+    let off = Ease::InOut.over(t, UP, UP + 0.20);
     for foot in &mut f.feet {
         foot.roll += 34.0 * Ease::In.over(t, UP - 0.12, UP);
         foot.pos.y += 0.16 * Ease::In.over(t, UP, UP + 0.2);

@@ -94,7 +94,11 @@ fn holds(ctx: &Ctx) -> Pose {
 /// A paw flat on its own nose; at 0 a little before it.
 fn palm_on_nose(ctx: &Ctx, on: f32) -> Hand {
     let n = ctx.nose();
-    hand_at(ctx, 1, Space::Head, n + vec3(0.035, -0.045, 0.040 + 0.16 * (1.0 - on)), vec3(-0.45, 0.88, -0.10), vec3(-0.10, 0.10, -1.0), vec3(0.8, -1.0, 0.1))
+    let h = hand_at(ctx, 1, Space::Head, n + vec3(0.035, -0.045, 0.040 + 0.16 * (1.0 - on)), vec3(-0.45, 0.88, -0.10), vec3(-0.10, 0.10, -1.0), vec3(0.8, -1.0, 0.1));
+    // (An arm that only just gets there has it as it comes.)
+    let b = ctx.body;
+    let far = (n + vec3(0.0, b.eyes - b.eyes_up, 0.0)).distance(vec3(b.shoulder_half, b.shoulders, 0.0)) / b.arm;
+    Hand { turn: 0.9 * (1.0 - smooth((far - 0.70) / 0.25)), ..h }
 }
 /// Flat on the floor by a place: hands beside each other, or one on the other.
 fn on_floor(ctx: &Ctx, r: &Root, k: usize, at: Vec3, up: f32) -> Hand {

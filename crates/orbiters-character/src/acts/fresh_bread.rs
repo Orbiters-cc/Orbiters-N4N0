@@ -52,11 +52,12 @@ fn at_teeth(ctx: &Ctx, on: f32) -> Place {
     p.moved_to(mouth(ctx) + vec3(-0.012, -0.030, 0.012) - p.turn * end)
 }
 fn arm(ctx: &Ctx, p: Place) -> Hand {
-    p.grip(ctx, 0, Space::Chest, vec3(0.045, -0.105, 0.096), vec3(0.95, 0.12, 0.10), vec3(0.0, 0.25, -1.0), vec3(-1.0, -0.75, 0.15))
+    // Its forearm round the bag's outer side, the open hand flat on the lower corner in front: it is carried against the body.
+    p.grip(ctx, 0, Space::Chest, vec3(-0.128, -0.120, 0.020), vec3(0.10, -0.12, 1.0), vec3(0.90, 0.42, -0.04), vec3(-0.90, -0.9, -0.2))
 }
 /// The glass: in the fingers that hold the bag, then in the right hand, at its lips, and toward you.
 fn waits(p: Place) -> Place {
-    place(p.point(vec3(0.112, -0.165, 0.128)), 0.0, 0.0, 0.0)
+    place(p.point(vec3(-0.066, -0.200, 0.108)), 0.0, 0.0, 0.0)
 }
 fn held_glass(ctx: &Ctx) -> Place {
     place(ctx.at_chest(vec3(0.185, -0.125, 0.300)), 0.0, 4.0, 3.0)
@@ -99,7 +100,7 @@ fn carries() -> Pose {
     let mut p = stand::relaxed() + stand::shift(-0.4);
     p = p.torso(j(-2.0, 0.0, 2.0)).gaze(j(1.0, 0.0, 0.0));
     p.arm_l = Arm { shrug: 5.0, reach: 5.0, fingers: Fingers { spread: 0.10, ..fingers(0.30) }, ..Arm::default() };
-    p.tail = Tail { lift: 12.0, side: 6.0, sway: 24.0, curl: 24.0, ..Tail::default() };
+    p.tail = Tail { lift: 12.0, side: 26.0, sway: 30.0, curl: 24.0, ..Tail::default() };
     p
 }
 /// Chewing: the jaw's round, 0 to 1.

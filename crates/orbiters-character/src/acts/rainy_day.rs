@@ -523,7 +523,12 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         palm,
         vec3(-0.6, -0.9, 0.0),
     );
-    up = open.mix(up, Ease::InOut.over(t, TOWEL + 0.22, TOWEL + 0.86));
+    let k = Ease::InOut.over(t, TOWEL + 0.22, TOWEL + 0.86);
+    let (from, to) = ((open.fingers, open.palm), (up.fingers, up.palm));
+    up = open.mix(up, k);
+    // (With its thumb up half way: the other way round no forearm turns.)
+    let half = (vec3(0.45, 0.80, 0.35), vec3(0.80, -0.30, -0.10));
+    (up.fingers, up.palm) = turned_over(turned_over(from, half, k), turned_over(half, to, k), k);
     let (kl, kr) = (Ease::InOut.over(t, TOWEL - 0.36, TOWEL - 0.02), Ease::InOut.over(t, OTHER - 0.30, OTHER - 0.02));
     f.hands = [up.held(kl), r.held(kr)];
     f.hand_space = [Space::Chest; 2];

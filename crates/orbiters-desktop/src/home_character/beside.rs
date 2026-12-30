@@ -179,7 +179,7 @@ pub fn dot(ctx: &Context, frame: &Frame, at: &Where) {
     let Some(light) = frame.dot.filter(|l| l.glow > 0.004) else { return };
     let Some(p) = at.sight.at(light.at * at.unit) else { return };
     let p = at.origin + vec2(p.x, p.y) / at.ppp;
-    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("home-character-dot")));
+    let painter = orbiters_ui::front::painter(ctx, LayerId::new(Order::Tooltip, Id::unique("home-character-dot")));
     let glow = light.glow.clamp(0.0, 1.0);
     let red = |a: f32| Color32::from_rgba_unmultiplied(255, 38, 48, (255.0 * a * glow) as u8);
     let mut mesh = egui::Mesh::default();

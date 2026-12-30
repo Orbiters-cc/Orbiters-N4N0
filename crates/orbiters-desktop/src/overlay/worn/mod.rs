@@ -23,6 +23,8 @@ mod on_card;
 #[cfg(windows)]
 mod on_time;
 #[cfg(windows)]
+mod surround;
+#[cfg(windows)]
 mod since;
 #[cfg(windows)]
 mod timing;
@@ -261,16 +263,22 @@ impl WornHost {
             return;
         }
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
-        cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
+        // (Where the hands are a frame from now: what is made of it is seen no sooner.)
+        let ahead = cx.hz.filter(|hz| *hz > 1.0).map_or(0.0, f32::recip);
+        cx.steamvr.predicted_poses(vr::Universe::Standing, ahead, &mut poses);
         let at = |d: u32| poses[d as usize].pose_is_valid.then_some(poses[d as usize].device_to_absolute);
         let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|r| cx.steamvr.controller_index(r));
-        let (tips, triggers, grabs) = (cx.actions.lasers(cx.steamvr, 0.0), cx.actions.triggers(), cx.actions.grabs(cx.steamvr));
+        let (tips, triggers, grabs) = (cx.actions.lasers(cx.steamvr, ahead), cx.actions.triggers(), cx.actions.grabs(cx.steamvr));
         let hands = std::array::from_fn(|h| devices[h].and_then(at).map(|grip| HandIn { grip, tip: tips[h].unwrap_or(grip), trigger: triggers[h], grab: grabs[h] }));
         let sticks = if grabs.contains(&true) || triggers.contains(&true) { cx.actions.sticks(cx.steamvr) } else { None };
         let sticks = sticks.map_or([[0.0; 2]; 2], |p| std::array::from_fn(|h| [p.sticks[h].x, p.sticks[h].y]));
         let calibrates = self.calibration().known == orbiters_character::wear::Known::Calibrating;
         let screen = *orbiters_core::locks::Locked::locked(&super::floating::screen::PLACED);
-        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates, menus: cx.menus, least: if cx.dashboard { glass::DASHBOARD_M } else { 0.0 }, screen };
+        #[cfg(windows)]
+        let carried = self.drawn.as_ref().is_some_and(|d| d.carries_mirror());
+        #[cfg(not(windows))]
+        let carried = false;
+        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates, menus: cx.menus, least: if cx.dashboard { glass::DASHBOARD_M } else { 0.0 }, screen, carried };
         self.glass.update(overlay, presenter, at(0), hands, devices, sticks, may, dt);
     }
 
@@ -378,6 +386,7 @@ impl WornHost {
                 face: self.face.teller(),
                 lined: cx.lined.clone(),
                 key: super::KEY.to_string(),
+                sight: cx.steamvr.compositor().ok().map(|c| (c.mirror_source(), cx.steamvr.dxgi_adapter_index())),
             }));
             self.devices_read = None;
             if std::env::var_os("ORBITERS_WORN_MIRROR").is_some() && !self.glass.is_open() {
@@ -396,13 +405,15 @@ impl WornHost {
         let ink = super::orbit::panels::look::bright(super::orbit::panels::look::accent());
         d.ask(|a| {
             a.ink = orbiters_character::glam::Vec3::new(f32::from(ink.r()), f32::from(ink.g()), f32::from(ink.b())) / 255.0;
+            // (A game has its own way of showing them, or none: they are not to be in it.)
+            a.outlines = !cx.snap.vrchat.running;
             if let Some((devices, headset)) = read {
                 (a.devices, a.headset) = (devices, Some(headset));
             }
             if let Some(hands) = hands {
                 a.hands = hands;
             }
-            (a.shows, a.mirror, a.clear) = (say == Say::Shows, self.glass.at(), self.glass.clear());
+            (a.shows, a.mirror, a.clear, a.hung) = (say == Say::Shows, self.glass.at(), self.glass.clear(), self.glass.hung());
         });
     }
 

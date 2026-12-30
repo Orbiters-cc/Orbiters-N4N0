@@ -3,11 +3,13 @@
 //! it, and the mirror's every second time.
 use super::card::{self, Card};
 use super::face::Teller;
+use super::glass::Hung;
 use super::kept::News;
 use super::on_card::{Arrival, Marks};
 use super::on_time::OnTime;
 use super::seen::{self, Device};
 use super::since;
+use super::surround::{self, Surround};
 use super::timing::{Of, Timing};
 use crate::overlay::space_lines::{LinedUp, Put};
 use super::view::{self, Eye, Pane, Thrift, Took, Usual};
@@ -20,7 +22,7 @@ use crate::overlay::worlds::interop::{Face, OverlaySide, RenderSide};
 use crate::overlay::worlds::pacing::prediction;
 use eframe::wgpu;
 use orbiters_character::glam::{Vec2, Vec3};
-use orbiters_character::light::Light;
+use orbiters_character::light::{Around, Light};
 use orbiters_character::stage::worn::{Look, Stance};
 use orbiters_character::wear::{Calibration, HandInput, How, Input, Kept, Known, LinedBy, Point, Pose, Seen};
 use orbiters_core::app_log::{fault, fault_of};
@@ -51,6 +53,11 @@ const KEPT_EVERY: Duration = Duration::from_secs(10);
 /// What is told of a second tracking system changes in the log no more often than this.
 const LINED_EVERY: Duration = Duration::from_secs(10);
 const KEPT_OFF: f32 = 0.005;
+/// The light on it goes to another side once whoever looks at it, by their mirror or by themselves, is so far from where they were, degrees; and how
+/// fast it goes, for what `Light::follow` does.
+const GLASS_SIDE: f32 = 25.0;
+const OWN_SIDE: f32 = 100.0;
+const LIGHT_GOES: f32 = 0.4;
 /// Pictures change their size by this many pixels.
 const STEP: u32 = 64;
 /// Where the sheet stands that the body's picture is on, before the eyes: about where the hands and the chest are, so that they are the least off
@@ -108,7 +115,11 @@ pub struct Ask {
     pub mirror: Option<(Pose, Vec2)>,
     /// How much of a screen behind the mirror shows through the avatar in it, 0 to 1.
     pub clear: f32,
+    /// What hangs there with the picture in it.
+    pub hung: Option<Hung>,
     pub calibrate: Option<Calibrate>,
+    /// The trackers' outlines are to be seen, not only while the person calibrates.
+    pub outlines: bool,
     /// The colour of a tracked point that is taken, the screen's values.
     pub ink: Vec3,
     /// Fade, and end.
@@ -121,6 +132,8 @@ pub struct Told {
     /// It is there to be seen.
     pub stands: bool,
     pub calibration: Calibration,
+    /// A picture is in the mirror, and what hangs there with it goes with that.
+    mirror: bool,
     /// It ended because the driver took the card's device.
     lost: bool,
     /// Of the calibration, until it is taken ([`Drawn::news`]).
@@ -153,6 +166,8 @@ pub struct Start {
     pub lined: LinedUp,
     /// SteamVR's keys for its overlays begin with this.
     pub key: String,
+    /// What the headset shows, for the light of what is round the person.
+    pub sight: Option<surround::Sight>,
 }
 
 pub struct Drawn {
@@ -176,7 +191,8 @@ impl Drawn {
                     log_warn!("the avatar in the headset: {e}", e = e);
                 }
             }
-            to.told.locked().stands = false;
+            let mut told = to.told.locked();
+            (told.stands, told.mirror) = (false, false);
         });
         let thread = thread.map_err(|e| log_warn!("the avatar in the headset: {e}", e = e)).ok();
         Self { shared, thread }
@@ -189,6 +205,11 @@ impl Drawn {
 
     pub fn stands(&self) -> bool {
         self.shared.told.locked().stands
+    }
+
+    /// It places what hangs with the mirror's picture ([`Hung`]).
+    pub fn carries_mirror(&self) -> bool {
+        self.shared.told.locked().mirror
     }
 
     pub fn calibration(&self) -> Calibration {
@@ -590,10 +611,11 @@ impl Cost {
 }
 
 fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
-    let Start { overlays, poses, luid, avatar: _, wardrobe, how, recall, face, lined, key } = s;
+    let Start { overlays, poses, luid, avatar: _, wardrobe, how, recall, face, lined, key, sight } = s;
     let s = Link { overlays, poses, lined };
     let Some(mut it) = Running::new(&s, luid, &wardrobe, how, face, &key, shared)? else { return Ok(()) };
     it.dress.wearer.recall(recall);
+    it.surround = sight.and_then(|f| Surround::start(f).ok());
     let ended = it.go(&s, &wardrobe, shared);
     if let Some(took) = it.took.take() {
         took.log(false);
@@ -676,7 +698,11 @@ struct Running {
     boards: [Board; 2],
     /// Where the mirror stands (Unity's space) and how large it is, while it is open or going.
     glass: Option<(Pose, Vec2)>,
-    /// The tracked points, and how much of them is seen: as the person calibrates.
+    /// What hangs there with its picture, and what that was as it was placed last, as large.
+    hung: Option<Hung>,
+    hangs: Option<(Hung, Vec2)>,
+    /// The tracked points, and how much of them is seen: as the person calibrates, and the trackers' outlines alone while no game runs.
+    outlines: bool,
     points: Vec<Point>,
     marks: f32,
     ink: Vec3,
@@ -721,9 +747,16 @@ struct Running {
     /// The scene's last frame.
     scene: Option<u32>,
     poses: Box<[vr::Pose; vr::MAX_DEVICES]>,
+    /// Since when SteamVR only guesses where each is.
+    guessed: Box<seen::Guessed>,
     seen: Vec<Seen>,
     palettes: [Vec<orbiters_character::glam::Mat4>; 2],
+    /// The light on it, what that goes to, from which side they are looked at (degrees), and what is known of the room.
     light: Light,
+    lit: Light,
+    from: Option<f32>,
+    around: Around,
+    surround: Option<Surround>,
     cost: Cost,
 }
 
@@ -849,6 +882,9 @@ impl Running {
             overlay_side,
             boards,
             glass: None,
+            hung: None,
+            hangs: None,
+            outlines: false,
             points: vec![],
             marks: 0.0,
             ink: Vec3::ONE,
@@ -877,9 +913,14 @@ impl Running {
             said_held: 0,
             scene: None,
             poses: Box::new([vr::Pose::default(); vr::MAX_DEVICES]),
+            guessed: Box::new([f32::INFINITY; vr::MAX_DEVICES]),
             seen: vec![],
             palettes: Default::default(),
             light: Light::default(),
+            lit: Light::default(),
+            from: None,
+            around: Around::default(),
+            surround: None,
             cost: Cost::default(),
         }))
     }
@@ -897,8 +938,37 @@ impl Running {
         log_info!("worn avatar: another one is worn {ms} ms after it was asked for, {here} of them here", ms = since.map_or(0, |s| s.elapsed().as_millis()), here = began.elapsed().as_millis()); // i18n: not shown (the log)
     }
 
+    /// The light of what is round the person, as their headset shows it; from beside their mirror while that is there, else from beside themselves.
+    fn lights(&mut self, s: &Link, head: Pose, eyes: [(Pose, [f32; 4]); 2], now: Instant, dt: f32) {
+        let yaw = |v: Vec3| v.x.atan2(v.z).to_degrees();
+        let ahead = head.turn * Vec3::Z;
+        let glass = self.glass.filter(|_| self.glass_alpha > 0.0);
+        let (side, most) = glass.map_or((yaw(ahead), OWN_SIDE), |(at, _)| (yaw(at.at - head.at), GLASS_SIDE));
+        // (It is no lamp on their head: they turn a good deal before it goes along.)
+        let turned = self.from.is_none_or(|f| ((side - f + 180.0).rem_euclid(360.0) - 180.0).abs() > most);
+        let first = self.from.is_none();
+        let seen = self.surround.as_ref().and_then(Surround::seen);
+        if turned {
+            self.from = Some(side);
+        }
+        if turned || seen.is_some() {
+            self.around.look(seen.into_iter().flatten());
+            self.lit = self.around.light(self.from.unwrap_or(side));
+        }
+        if first {
+            self.light = self.lit;
+        }
+        self.light.follow(self.lit.nearest(&self.light), dt * LIGHT_GOES);
+        if self.alpha >= 1.0 && self.surround.as_ref().is_some_and(|r| r.due(self.around.unknown(ahead), now)) && s.overlays.with(|o| o.is_dashboard_visible()) == Some(false) {
+            let [body, _] = body_looks(head, eyes);
+            let look = surround::Look { eye: eyes[0].0, sides: eyes[0].1, body: self.dress.worn.seen(&body).map(|b| (head.turn, b)), glass };
+            self.surround.as_mut().unwrap().look(look, now);
+        }
+    }
+
     /// Its overlays are SteamVR's no more. Answers the avatar.
     fn end(mut self, s: &Link) -> Dress {
+        self.surround = None;
         let _ = s.overlays.with(|o| {
             for b in &self.boards {
                 b.destroy(o);
@@ -923,7 +993,7 @@ impl Running {
         loop {
             let (devices, hands, headset, shows, mirror, calibrate, end, other) = {
                 let mut a = shared.ask.locked();
-                (self.ink, self.clear) = (a.ink, a.clear);
+                (self.ink, self.clear, self.hung, self.outlines) = (a.ink, a.clear, a.hung, a.outlines);
                 let other = (a.avatar != self.dress.avatar).then(|| (a.avatar.clone(), a.since));
                 (a.devices.clone(), a.hands, a.headset, a.shows, a.mirror, a.calibrate.take(), a.end, other)
             };
@@ -960,6 +1030,7 @@ impl Running {
             let Some(headset) = headset.filter(|_| shows || self.alpha > 0.0) else {
                 // The headset lies on the desk: nothing is worked out until it is back.
                 (self.last, self.ended) = (None, None);
+                shared.told.locked().mirror = false;
                 self.flush_one();
                 let a = shared.ask.locked();
                 if !a.end && !a.shows && !shared.drop.load(Ordering::Relaxed) {
@@ -982,7 +1053,7 @@ impl Running {
             self.ended = Some(Instant::now());
             let news = self.kept(false, &devices, Instant::now());
             let mut told = shared.told.locked();
-            told.stands = self.alpha > 0.0;
+            (told.stands, told.mirror) = (self.alpha > 0.0, self.carries());
             told.news.extend(news);
             if told.calibration != *self.dress.wearer.calibration() {
                 told.calibration = self.dress.wearer.calibration().clone();
@@ -1100,7 +1171,7 @@ impl Running {
         if !s.poses.poses_at(ahead, &mut self.poses) {
             return Err(fault(GONE, None, GONE));
         }
-        seen::places(devices, &self.poses, &mut self.seen);
+        seen::places(devices, &self.poses, &mut self.guessed, dt, &mut self.seen);
         let Some(head) = self.seen.iter().find(|s| s.what == orbiters_character::wear::What::Head).and_then(|s| s.pose) else {
             // It has no place without the headset's.
             self.alpha = toward(self.alpha, false);
@@ -1121,11 +1192,11 @@ impl Running {
             self.unseen(GLASS, began);
         }
         let calibrates = self.dress.wearer.calibration().known == Known::Calibrating;
-        self.marks = (self.marks + (if calibrates { dt } else { -dt }) / MARKS_FADE).clamp(0.0, 1.0);
-        if self.marks > 0.0 {
-            self.dress.wearer.points(&mut self.points);
-        } else {
-            self.points.clear();
+        self.marks = (self.marks + (if calibrates || self.outlines { dt } else { -dt }) / MARKS_FADE).clamp(0.0, 1.0);
+        match self.marks {
+            m if m <= 0.0 => self.points.clear(),
+            _ if calibrates => self.dress.wearer.points(&mut self.points),
+            _ => self.dress.wearer.outlines(&mut self.points),
         }
         let gone: usize = self.boards.iter_mut().map(|b| b.tidy(frame, began)).sum();
         if gone > 0 {
@@ -1154,14 +1225,18 @@ impl Running {
             self.dress.wearer.palette(k == 1, p);
         }
         self.dress.worn.stands([&self.palettes[0], &self.palettes[1]]);
+        self.dress.worn.mark(&self.card.device, &self.card.queue, &self.points, self.ink, view::eased(self.marks));
         let eyes = headset.eyes.map(|e| (head.of(e.at).flipped(), e.sides));
         // Its face is in the mirror alone.
         let glass = self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every());
         let in_view = |l: &Look| self.dress.worn.seen(l).is_some();
         let body = body_looks(head.flipped(), eyes).iter().any(in_view);
         let mirrored = glass && self.glass.is_some_and(|(at, large)| eyes.iter().filter_map(|e| Look::mirror(e.0.at, at, large)).any(|l| in_view(&l)));
-        // (The tracked points are placed as they are drawn.)
-        if !body && !mirrored && self.points.is_empty() {
+        if !body && !mirrored {
+            if !self.points.is_empty() {
+                // (Where they are was written for nothing: it goes to the card, and does not pile up.)
+                self.card.queue.submit([]);
+            }
             self.dress.worn.unseen(dt);
             self.unseen(BODY, began);
             self.drawn[BODY] = Some(this);
@@ -1175,6 +1250,7 @@ impl Running {
             }
             return self.go_with(s, head.flipped().at, self.stood);
         }
+        self.lights(s, head.flipped(), eyes, began, dt);
         let skel = self.dress.wearer.skeleton();
         let unit = self.dress.rig.unit * skel.world[self.dress.rig.hips].x_axis.length() / self.dress.rest.max(1e-6);
         let mut enc = self.card.device.create_command_encoder(&Default::default());
@@ -1183,7 +1259,6 @@ impl Running {
         }
         let stance = Stance { palettes: [&self.palettes[0], &self.palettes[1]], shaped: glass.then(|| self.dress.wearer.shaped()), hips: skel.world_pos(self.dress.rig.hips), unit };
         self.dress.worn.pose(&self.card.queue, &mut enc, &self.card.device, &stance, &self.light, dt);
-        self.dress.worn.mark(&self.card.device, &self.card.queue, &self.points, self.ink, view::eased(self.marks));
         let fine = headset.fine * self.thrift.fine();
         if self.thrift.fine() < self.boards[BODY].fine {
             self.dress.worn.fits_again();
@@ -1236,6 +1311,7 @@ impl Running {
         let now = now.unwrap_or(was);
         let (stood, stands) = (self.stood, home_walk::stands(&s.poses));
         let mut righted = 0.0;
+        let (hung, mut hangs) = (self.hung.zip(self.glass), self.hangs.take());
         let shown = s.overlays.with(|o| -> Result<(), i32> {
             for p in &placed {
                 let b = &mut self.boards[p.board];
@@ -1243,10 +1319,15 @@ impl Running {
                 // (The mirror stands in the room, wherever the person goes.)
                 let (at, by) = if p.board == BODY { gone_on(p.at, was, now, stood, stands) } else { (p.at, 0.0) };
                 b.place(o, at, p.wide)?;
+                if let Some((h, at)) = hung.filter(|_| p.board == GLASS) {
+                    // (One that is gone meanwhile is the overlay's loop's to know.)
+                    hangs = h.place(o, at, hangs != Some((h, at.1))).is_ok().then_some((h, at.1));
+                }
                 righted = by.max(righted);
             }
             Ok(())
         });
+        self.hangs = hangs;
         match placed.iter().find(|p| p.board == BODY) {
             Some(p) => self.sheet = Some(Sheet { at: p.at, wide: p.wide, head: was, stood }),
             // (The mirror had a picture free, the body none.)
@@ -1304,6 +1385,12 @@ impl Running {
         c.card += all - recorded;
         c.most = [c.most[0].max(self.boards[BODY].size[0]), c.most[1].max(self.boards[BODY].size[1])];
         Ok(())
+    }
+
+    /// What hangs with the mirror's picture is where that was drawn for, and stays there until the next. (While there is no picture in it, the overlay's
+    /// loop places it.)
+    fn carries(&self) -> bool {
+        self.hangs.is_some() && self.hung == self.hangs.map(|h| h.0) && self.boards[GLASS].shows()
     }
 
     /// Until the picture that was just sent is there (`sent`: by wgpu's own waiting). Something else may have the card for several of the headset's
@@ -1378,6 +1465,8 @@ impl Running {
         self.boards[board].leave(Some(self.turn), now);
         if board == BODY {
             self.sheet = None;
+        } else {
+            self.hangs = None;
         }
         None
     }
@@ -1633,6 +1722,66 @@ mod tests {
         assert!(!stand_in::controls().overlays().iter().any(|(k, up, _)| k.contains("test.one") && *up));
     }
 
+    /// A hand waves the mirror about, up to 2 m/s and half a turn a second. Its glass is right behind the avatar's picture all the while, at every corner
+    /// of that: wherever it was before it, SteamVR showed the glass and not the avatar, up to a straight line (2026-12-30).
+    #[test]
+    fn a_mirror_that_is_waved_about_never_hides_its_picture() {
+        let _alone = alone();
+        let client = vr::Client::connect_stand_in().unwrap();
+        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), lined: LinedUp::default() };
+        stand(10.0);
+        let Some(mut it) = running(&link, "test.seven") else { return };
+        let (devices, headset) = (seen::devices(&client), headset(&client));
+        let made = |what: &str| link.overlays.with(|o| o.create(&format!("test.seven.{what}"), what)).unwrap().unwrap();
+        let hung = Hung::of(made("glass"), made("handle"));
+        let at = |key: &str| {
+            let all = stand_in::controls().overlays();
+            all.iter().find(|(k, ..)| k.ends_with(&format!("test.seven.{key}"))).and_then(|o| o.2).map(|(_, m)| seen::pose(&m))
+        };
+        let (still, size) = glass().unwrap();
+        let hz = 72.0;
+        let waved = |t: f32| {
+            use orbiters_character::glam::Quat;
+            let (w, k) = (6.0, (t / 0.5).min(1.0));
+            // (As fast as that where it is fastest: a swing of a third of a metre, and of 30 degrees.)
+            let turn = Quat::from_rotation_y(0.52 * k * (w * t).sin()) * Quat::from_rotation_x(0.35 * k * (0.8 * w * t).cos());
+            (Pose::new(still.at + Vec3::new(0.24 * (w * t).sin(), 0.10 * (1.3 * w * t).sin(), 0.23 * (w * t).cos()) * k, still.turn * turn), size)
+        };
+        // How far a place of the room is before a glass there, metres.
+        let before = |glass: Pose, p: Vec3| (glass.inverse().turn * (p - glass.at)).z;
+        let (mut seen_in, mut hidden, mut fast) = (0, 0.0f32, 0.0f32);
+        for turn in 0..216 {
+            let since = Instant::now();
+            let t = turn as f32 / hz;
+            let mirror = waved(t);
+            fast = fast.max(waved(t + 0.5 / hz).0.at.distance(waved(t - 0.5 / hz).0.at) * hz);
+            // The overlay's loop, which knows sooner where the hand is.
+            if !it.carries() {
+                link.overlays.with(|o| hung.place(o, mirror, true)).unwrap().unwrap();
+            }
+            it.hung = Some(hung);
+            it.picture(&link, &devices, Default::default(), &headset, true, Some(mirror)).unwrap();
+            if it.boards[GLASS].shows() && it.carries() {
+                seen_in += 1;
+                let (sheet, glass) = (at("worn-mirror").unwrap(), at("glass").unwrap());
+                let b = &it.boards[GLASS];
+                let half = Vec2::new(b.wide, b.wide * b.size[1] as f32 / b.size[0] as f32) * 0.5;
+                for corner in [Vec2::ONE, Vec2::NEG_ONE, Vec2::new(1.0, -1.0), Vec2::new(-1.0, 1.0)] {
+                    let p = sheet.of(Pose { at: (half * corner).extend(0.0), ..Pose::HERE }).at;
+                    let far = before(glass, p);
+                    assert!((far - 0.006).abs() < 0.0015, "turn {turn}: the picture is {far} m before its glass");
+                    // Where the hand is by the next frame, and the glass used to be with it.
+                    hidden = hidden.max(-before(waved(t + 1.0 / hz).0.flipped(), p));
+                }
+            }
+            std::thread::sleep(Duration::from_secs_f32(1.0 / hz).saturating_sub(since.elapsed()));
+        }
+        println!("{seen_in} of 216 turns with a picture, {fast:.1} m/s at most; a glass that went ahead was {:.0} mm before it", hidden * 1000.0);
+        assert!(seen_in > 180 && fast > 1.8 && hidden > 0.02, "{seen_in} {fast} {hidden}");
+        it.end(&link);
+        link.overlays.with(|o| hung.both().map(|h| o.destroy(h))).unwrap().into_iter().for_each(|r| r.unwrap());
+    }
+
     /// SteamVR's own room makes every second of the headset's frames, and a game that loads makes none: the avatar and its mirror have a new picture
     /// in every one all the same. (They had one for each of the scene's: 36 a second in a headset of 72 Hz, and a step sideways was choppy.)
     #[test]
@@ -1795,7 +1944,7 @@ mod tests {
             }
         };
         all.want(&["first"], &mut load);
-        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, avatar: "first".into(), wardrobe: all.clone(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.six".into() });
+        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, avatar: "first".into(), wardrobe: all.clone(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.six".into(), sight: None });
         let (devices, headset) = (seen::devices(&client), headset(&client));
         d.ask(|a| (a.devices, a.headset, a.shows, a.mirror) = (devices, Some(headset), true, glass()));
         let wait = |what: &str, is: &dyn Fn() -> bool| {
@@ -1850,7 +1999,7 @@ mod tests {
         let client = vr::Client::connect_stand_in().unwrap();
         stand(65.0);
         let all = wardrobe("made up", made_up());
-        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, avatar: "made up".into(), wardrobe: all.clone(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.two".into() });
+        let d = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, avatar: "made up".into(), wardrobe: all.clone(), how: How::default(), recall: vec![], face: None, lined: LinedUp::default(), key: "test.two".into(), sight: None });
         let (devices, headset) = (seen::devices(&client), headset(&client));
         d.ask(|a| (a.devices, a.headset, a.shows) = (devices, Some(headset), true));
         let wait = |what: &str, is: &dyn Fn() -> bool| {

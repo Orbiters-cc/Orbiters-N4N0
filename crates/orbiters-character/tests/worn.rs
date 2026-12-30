@@ -1,7 +1,7 @@
 //! The made-up figures as the person who wears them sees them, on the graphics card and off screen. With `ORBITERS_CHARACTER_PICTURES`
 //! naming a folder it leaves the pictures there to look at.
 use orbiters_character::glam::{Quat, Vec2, Vec3};
-use orbiters_character::light::Light;
+use orbiters_character::light::{Around, Light};
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::rig::Part;
 use orbiters_character::stage::worn::{Look, Stance, WORN, Worn, sized};
@@ -39,6 +39,7 @@ struct Room {
     hips: Vec3,
     unit: f32,
     eyes: Vec3,
+    light: Light,
 }
 
 impl Room {
@@ -58,7 +59,7 @@ impl Room {
         let eyes = [Part::EyeL, Part::EyeR].map(|p| rig.part(&skel, p).0);
         let (hips, unit) = (skel.world_pos(rig.hips), rig.unit);
         let worn = Worn::new(&d, stage);
-        Self { d, q, worn, wearer: Wearer::new(rig, skel, chains, binds, How::default()), hips, unit, eyes: (eyes[0] + eyes[1]) * 0.5 }
+        Self { d, q, worn, wearer: Wearer::new(rig, skel, chains, binds, How::default()), hips, unit, eyes: (eyes[0] + eyes[1]) * 0.5, light: Light::default() }
     }
 
     /// The pixels of what these see, rows from the top, and how large each is.
@@ -67,7 +68,7 @@ impl Room {
         palettes.iter_mut().enumerate().for_each(|(head, p)| self.wearer.palette(head == 1, p));
         let mut enc = self.d.create_command_encoder(&Default::default());
         let stance = Stance { palettes: [&palettes[0], &palettes[1]], shaped: Some(self.wearer.shaped()), hips: self.hips, unit: self.unit };
-        self.worn.pose(&self.q, &mut enc, &self.d, &stance, &Light::default(), 0.011);
+        self.worn.pose(&self.q, &mut enc, &self.d, &stance, &self.light, 0.011);
         let parts: Vec<[f32; 4]> = looks.iter().filter_map(|l| self.worn.seen(l)).collect();
         if parts.len() < looks.len() {
             return None;
@@ -214,6 +215,79 @@ fn what_its_wearer_sees_of_it() {
     assert!(covered(&p) > 5000);
 }
 
+/// What three rooms look like, by where one looks: SteamVR's own grey one, purple curtains with a bluer light on one side, and a bright day.
+fn rooms() -> [(&'static str, fn(Vec3) -> [u8; 3]); 3] {
+    [
+        ("default", |w| [(70.0 + 45.0 * w.y) as u8; 3].map(|c| c.max(30))),
+        ("purple", |w| {
+            let fold = 0.75 + 0.25 * (w.x.atan2(w.z) * 26.0).sin();
+            let near = (w.dot(Vec3::new(-0.8, 0.3, 0.5).normalize()) * 0.5 + 0.5).powi(4);
+            if w.y < -0.3 { [28, 16, 40] } else { [(60.0 + 130.0 * near) * fold, (14.0 + 40.0 * near) * fold, (80.0 + 165.0 * near) * fold].map(|c| c as u8) }
+        }),
+        ("bright", |w| {
+            let sun = (w.dot(Vec3::new(0.75, 0.55, 0.35).normalize()).max(0.0)).powi(24);
+            let sky = if w.y > 0.0 { [120.0, 170.0, 225.0] } else { [150.0, 135.0, 105.0] };
+            sky.map(|c| (c + 220.0 * sun).min(255.0) as u8)
+        }),
+    ]
+}
+
+/// The avatar has the light of the room it is in, and whoever wears a dark one sees it there as well as before. (With `ORBITERS_CHARACTER_PICTURES`:
+/// before and after beside each other, in the mirror and from their eyes, each before its room.)
+#[test]
+fn the_light_of_the_room_is_on_it() {
+    let Some((d, q)) = card() else { return };
+    let bright = |p: &(Vec<u8>, [u32; 2])| {
+        let all: Vec<f32> = p.0.chunks_exact(4).filter(|p| p[3] > 250).map(|p| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])).collect();
+        all.iter().sum::<f32>() / all.len() as f32
+    };
+    let files = std::env::var("CHARACTERS").unwrap_or_default();
+    let more = files.split(';').filter(|f| !f.is_empty()).map(|f| orbiters_character::format::Character::read(&std::fs::read(f).unwrap()[..]).unwrap());
+    let mut dark = character(Build::HUMAN);
+    dark.materials.iter_mut().for_each(|m| m.color = [0.03, 0.03, 0.035, 1.0]);
+    for (who, c) in [character(Build::HUMAN), character(Build::DIGITIGRADE), dark].into_iter().chain(more).enumerate() {
+        let (stage, player) = Stage::told(&d, &q, Arc::new(Pipes::new(&d)), &c, &|| false).unwrap().unwrap();
+        let mut it = Room::ready(d.clone(), q.clone(), stage, player);
+        let at = it.eyes;
+        let tall = at.y * 1.25;
+        let glass = Pose::new(Vec3::new(at.x, 0.5 * tall, at.z + 0.8 * tall), Quat::IDENTITY);
+        for (name, room) in rooms() {
+            let mut around = Around::default();
+            around.look((0..128).flat_map(|y| (0..64).map(move |p| Quat::from_rotation_y(y as f32 / 128.0 * std::f32::consts::TAU) * Quat::from_rotation_x((p as f32 / 63.0 - 0.5) * 3.0) * Vec3::Z)).map(|w| (w, room(w))));
+            let mirror = [Look::mirror(at, glass, Vec2::new(0.9 * tall, 1.05 * tall)).unwrap()];
+            let down = [eyes(at, 58.0, 0.0)[0]];
+            for (view, looks) in [("mirror", &mirror), ("own", &down)] {
+                it.light = Light::default();
+                let Some(before) = it.draw(looks) else { continue };
+                it.light = around.light(0.0);
+                let after = it.draw(looks).unwrap();
+                beside(&format!("light-{who}-{name}-{view}.png"), &before, &after, room);
+                let (b, a) = (bright(&before), bright(&after));
+                println!("{who} {name} {view}: {b:.1} before, {a:.1} after");
+                assert!(a > 0.85 * b && a < 1.45 * b + 8.0, "{who} {name} {view}: {b} before, {a} after");
+            }
+        }
+    }
+}
+
+/// Two pictures beside each other, each before this room.
+fn beside(name: &str, a: &(Vec<u8>, [u32; 2]), b: &(Vec<u8>, [u32; 2]), room: fn(Vec3) -> [u8; 3]) {
+    let Some(folder) = std::env::var_os("ORBITERS_CHARACTER_PICTURES").map(std::path::PathBuf::from) else { return };
+    let [w, h] = a.1;
+    let mut page = vec![0u8; (2 * w * h * 3) as usize];
+    for (k, p) in [a, b].into_iter().enumerate() {
+        for (i, c) in p.0.chunks_exact(4).enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            // (In the mirror they see what is behind themselves.)
+            let back = room(Vec3::new((x as f32 / w as f32 - 0.5) * 1.1, 0.5 - y as f32 / h as f32, -1.0).normalize());
+            let to = 3 * (y * 2 * w + k as u32 * w + x) as usize;
+            (0..3).for_each(|n| page[to + n] = c[n].saturating_add((u32::from(back[n]) * (255 - u32::from(c[3])) / 255) as u8));
+        }
+    }
+    std::fs::create_dir_all(&folder).unwrap();
+    image::save_buffer(folder.join(name), &page, 2 * w, h, image::ExtendedColorType::Rgb8).unwrap();
+}
+
 /// While they calibrate, a person's tracked points lie over the body, in the room and in the mirror; their own headset's in the mirror alone;
 /// and nothing of them is left after.
 #[test]
@@ -228,6 +302,7 @@ fn the_tracked_points_are_in_the_room_and_in_the_mirror() {
         part: (how == Taken::Yes).then_some(at + Vec3::new(0.0, -0.7, 0.1)),
         how,
         head: false,
+        outline: false,
     });
     let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
     let mirror = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.4, 1.6)).unwrap());
@@ -239,10 +314,19 @@ fn the_tracked_points_are_in_the_room_and_in_the_mirror() {
         keep(&format!("points-{name}.png"), &with);
         assert!(differ(&with, &without), "{name}: the points are there");
 
-        let own = [Point { at, part: None, how: Taken::Yes, head: true }];
+        let own = [Point { at, part: None, how: Taken::Yes, head: true, outline: false }];
         room.worn.mark(&room.d, &room.q, &own, ink, 1.0);
         let own = room.draw(&looks).unwrap();
         assert_eq!(differ(&own, &without), name == "glass", "{name}: the person's own headset");
+
+        // The avatar simply worn, no game running: a ring at the tracker, and nothing from there to its part.
+        let ring = |part| [Point { part, outline: true, ..points[0] }];
+        room.worn.mark(&room.d, &room.q, &ring(points[0].part), ink, 1.0);
+        let outlined = room.draw(&looks).unwrap();
+        keep(&format!("outlines-{name}.png"), &outlined);
+        assert!(differ(&outlined, &without), "{name}: the outline is there");
+        room.worn.mark(&room.d, &room.q, &ring(None), ink, 1.0);
+        assert!(!differ(&room.draw(&looks).unwrap(), &outlined), "{name}: and no line to its part");
 
         room.worn.mark(&room.d, &room.q, &[], ink, 0.0);
         assert!(!differ(&room.draw(&looks).unwrap(), &without), "{name}: nothing of them is left");

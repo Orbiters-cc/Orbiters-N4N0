@@ -4,6 +4,7 @@ mod people;
 use orbiters_character::frame::{Frame, Root};
 use orbiters_character::glam::{Quat, Vec3};
 use orbiters_character::light::Light;
+use orbiters_character::format::Character;
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::player::Player;
 use orbiters_character::skeleton::Skeleton;
@@ -23,6 +24,9 @@ struct Eye {
 }
 impl Eye {
     fn new(b: Build) -> Option<Self> {
+        Self::of(&character(b))
+    }
+    fn of(c: &Character) -> Option<Self> {
         let backends = if cfg!(windows) { wgpu::Backends::DX12 } else if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
         let i = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
@@ -35,7 +39,7 @@ impl Eye {
         let a = pollster::block_on(i.request_adapter(&o)).ok()?;
         let (d, q) = pollster::block_on(a.request_device(&wgpu::DeviceDescriptor { required_limits: a.limits(), ..Default::default() })).ok()?;
         let pipes = Arc::new(Pipes::new(&d));
-        let (stage, player) = Stage::new(&d, &q, pipes, &character(b), &|| false).unwrap().unwrap();
+        let (stage, player) = Stage::new(&d, &q, pipes, c, &|| false).unwrap().unwrap();
         Some(Self { d, q, stage, player })
     }
 
@@ -222,4 +226,29 @@ fn fingers() {
         rows[1].push(eye.near(s, -90.0, shot(wrist.z)));
     }
     sheet(&rows, &to.join("fingers.png"));
+}
+
+/// The back from the side: the person, then the avatar by head and hands, by a waist's tracker in its place, and by one that is off. `CHARACTERS`:
+/// files of other avatars, each on a sheet of its own.
+#[test]
+fn backs_from_the_side() {
+    let Some(to) = folder() else { return };
+    for (body, avatar) in bodies() {
+        let (Some(mut real_eye), Some(mut eye)) = (Eye::new(Build::HUMAN), Eye::of(&avatar)) else { return };
+        let (real_hips, hips) = (real_eye.player.rig.hips, eye.player.rig.hips);
+        let mut rows = vec![];
+        for (_, pose) in poses().into_iter().filter(|p| ["stand", "look down", "lean", "crouch", "sit on a chair"].contains(&p.0)).chain([("reach down", reaches_down as fn(&Person, f32) -> Frame)]) {
+            let mut row = vec![];
+            for off in [None, Some(Vec3::ZERO), Some(Vec3::new(0.0, 0.0, 0.15)), Some(Vec3::new(0.0, 0.0, -0.15)), Some(Vec3::new(0.0, 0.10, 0.0))] {
+                let (p, w) = worn_in(&avatar, off, pose);
+                if row.is_empty() {
+                    row.push(real_eye.see(on_stage(&p.skel, real_hips, p.size), 90.0));
+                }
+                let size = w.skeleton().local_scale[0].x / w.skeleton().rest_scale[0].x;
+                row.push(eye.see(on_stage(w.skeleton(), hips, size), 90.0));
+            }
+            rows.push(row);
+        }
+        sheet(&rows, &to.join(format!("backs-{body}.png")));
+    }
 }

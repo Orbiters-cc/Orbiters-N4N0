@@ -228,6 +228,8 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         if (mode < 1.5) {
             light *= mix(material.shade.rgb, vec3<f32>(1.0), toon_band(dot(surf.n, g.key_dir.xyz), material.shade.w, material.toon.x));
         }
+        // As in a film: round toward the light, a little deeper away from it, and no brighter than its colours were chosen for.
+        light *= mix(1.0, mix(0.74, 1.08, smoothstep(0.1, 0.9, dot(surf.n, g.key_dir.xyz) * 0.5 + 0.5)), g.above.w);
         c = surf.albedo * light;
         var matte = surf;
         matte.rough = 0.9;

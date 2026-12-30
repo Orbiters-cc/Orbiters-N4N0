@@ -164,7 +164,7 @@ fn marks(points: &[Point], ink: Vec3, mirror: bool, much: f32) -> Vec<Mark> {
     let mark = |from: Vec3, to: Vec3, r: f32, kind: f32, c: Vec3, a: f32| Mark { from: from.extend(r).to_array(), to: to.extend(kind).to_array(), ink: c.extend(a * much).to_array() };
     let mut out = vec![];
     // The lines first: the balls lie over them.
-    for p in points.iter().filter(|p| p.how == Taken::Yes) {
+    for p in points.iter().filter(|p| p.how == Taken::Yes && !p.outline) {
         if let Some(part) = p.part.filter(|q| q.distance(p.at) > 1.5 * BALL) {
             out.push(mark(p.at, part, LINE, STROKE, ink, 0.95));
             out.push(mark(part, part, BALL * 0.75, RING, ink, 0.95));
@@ -172,6 +172,7 @@ fn marks(points: &[Point], ink: Vec3, mirror: bool, much: f32) -> Vec<Mark> {
     }
     for p in points.iter().filter(|p| mirror || !p.head) {
         out.push(match p.how {
+            Taken::Yes if p.outline => mark(p.at, p.at, BALL * 1.35, RING, ink, 0.9),
             Taken::Yes => mark(p.at, p.at, BALL, FULL, ink, 1.0),
             Taken::No => mark(p.at, p.at, BALL * 1.35, RING, not, 1.0),
             Taken::Lost => mark(p.at, p.at, BALL * 1.35, DASHES, lost, 0.8),
@@ -181,7 +182,7 @@ fn marks(points: &[Point], ink: Vec3, mirror: bool, much: f32) -> Vec<Mark> {
     out
 }
 
-/// What draws them, made as the person calibrates and gone with that.
+/// What draws them, made as they are shown first and gone with them.
 struct Marks {
     pipe: wgpu::RenderPipeline,
     /// The eyes', the mirror's.
@@ -396,7 +397,7 @@ impl Worn {
             rim_l: light.rim_l.extend(0.0),
             rim_r_dir: turned(light.key_yaw + 108.0, 22.0).extend(0.0),
             rim_r: light.rim_r.extend(0.0),
-            above: light.above.extend(0.0),
+            above: light.above.extend(light.depth),
             around: light.around.extend(0.0),
             below: light.below.extend(0.0),
             root: Vec3::new(s.hips.x, 0.0, s.hips.z).extend(u),

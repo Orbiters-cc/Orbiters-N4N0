@@ -75,6 +75,42 @@ pub struct May<'a> {
     pub least: f32,
     /// The computer's screen in the room, while it is seen.
     pub screen: Option<Quad>,
+    /// Its glass goes with the avatar's picture in it ([`Hung`]), and is placed by whoever places that.
+    pub carried: bool,
+}
+
+/// What hangs in the room with the avatar's picture in the mirror: its glass right behind that, and its handle.
+///
+/// They are placed by the thread that draws the picture, where that was drawn for and in the same moment. SteamVR shows an overlay before another by
+/// which is nearer, however faint it is: the glass that went with the hand at once was before a picture that came some frames later, and hid what of
+/// the avatar was behind it, up to a straight line (2026-12-30, whenever the mirror was moved).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hung {
+    glass: OverlayHandle,
+    handle: OverlayHandle,
+}
+
+impl Hung {
+    #[cfg(test)]
+    pub(in crate::overlay) fn of(glass: OverlayHandle, handle: OverlayHandle) -> Self {
+        Self { glass, handle }
+    }
+    #[cfg(test)]
+    pub(in crate::overlay) fn both(&self) -> [OverlayHandle; 2] {
+        [self.glass, self.handle]
+    }
+
+    /// `sized`: its size is not what it was told last.
+    pub(in crate::overlay) fn place(&self, overlay: &vr::Overlay, at: (Pose, Vec2), sized: bool) -> Result<(), i32> {
+        let face = quad(at);
+        if sized {
+            let _ = overlay.set_width_in_meters(self.glass, face.width);
+            // (Its picture is stretched to the mirror's shape, which stays the same.)
+            let _ = overlay.set_texel_aspect(self.glass, face.width / face.height * GLASS_PX[1] as f32 / GLASS_PX[0] as f32);
+        }
+        let glass = overlay.set_transform_absolute(self.glass, &space::offset(&face.transform, [0.0, 0.0, -BEHIND]));
+        glass.and(overlay.set_transform_absolute(self.handle, &beside(&face, HANDLE).transform))
+    }
 }
 
 #[derive(Default)]
@@ -119,8 +155,7 @@ struct Hold {
 }
 
 struct Parts {
-    glass: OverlayHandle,
-    handle: OverlayHandle,
+    hung: Hung,
     lasers: Lasers,
     /// What SteamVR was told: where and how large; the alphas; whether the handle is lit.
     at: Option<(Matrix34, Vec2)>,
@@ -231,6 +266,11 @@ impl Glass {
         self.clear = if behind { (self.clear + dt / FADE_S).min(1.0) } else { (self.clear - dt / FADE_S).max(0.0) };
     }
 
+    /// For whoever places that picture.
+    pub fn hung(&self) -> Option<Hung> {
+        self.parts.as_ref().map(|p| p.hung)
+    }
+
     pub(in crate::overlay) fn face(&self) -> Option<Quad> {
         self.at().filter(|_| self.was).map(quad)
     }
@@ -264,7 +304,7 @@ impl Glass {
             self.refused = self.parts.is_none();
         }
         let Some(parts) = &mut self.parts else { return };
-        parts.show(overlay, presenter, at, [self.glass, self.handle], now.lit, (now.held.is_some() || now.near, self.clear > 0.5));
+        parts.show(overlay, presenter, at, [self.glass, self.handle], now.lit, (now.held.is_some() || now.near, self.clear > 0.5), may.carried);
         let face = quad(at);
         for hand in 0..2 {
             let laser = now.lasers[hand].zip(hands[hand]).zip(devices[hand]).map(|((hit, h), device)| Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(&head), end: hit.point, surface: face.transform, pressed: h.trigger || h.grab });
@@ -389,12 +429,12 @@ impl Glass {
 
     pub(in crate::overlay) fn let_go(&mut self, overlay: &vr::Overlay, presenter: Option<&mut Presenter>) {
         let Some(parts) = self.parts.take() else { return };
-        for h in [parts.glass, parts.handle] {
+        for h in [parts.hung.glass, parts.hung.handle] {
             let _ = overlay.destroy(h);
         }
         match presenter {
             Some(presenter) => {
-                [parts.glass, parts.handle].into_iter().for_each(|h| presenter.forget(h));
+                [parts.hung.glass, parts.hung.handle].into_iter().for_each(|h| presenter.forget(h));
                 parts.lasers.destroy_with(overlay, presenter);
             }
             None => parts.lasers.destroy(overlay),
@@ -423,29 +463,27 @@ impl Parts {
             let _ = overlay.destroy(glass);
         })?;
         let _ = overlay.set_width_in_meters(handle, HANDLE.x);
-        Ok(Self { glass, handle, lasers, at: None, alphas: [0.0; 2], lit: None, framed: None })
+        Ok(Self { hung: Hung { glass, handle }, lasers, at: None, alphas: [0.0; 2], lit: None, framed: None })
     }
 
-    fn show(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, at: (Pose, Vec2), alphas: [f32; 2], lit: bool, framed: (bool, bool)) {
-        let face = quad(at);
-        if self.at.is_none_or(|(m, size)| size != at.1 || !space::near(&m, &face.transform, 0.0003, 1e-5)) {
-            let _ = overlay.set_width_in_meters(self.glass, face.width);
-            // (Its picture is stretched to the mirror's shape, which stays the same.)
-            let _ = overlay.set_texel_aspect(self.glass, face.width / face.height * GLASS_PX[1] as f32 / GLASS_PX[0] as f32);
-            let told = overlay.set_transform_absolute(self.glass, &space::offset(&face.transform, [0.0, 0.0, -BEHIND])).and(overlay.set_transform_absolute(self.handle, &beside(&face, HANDLE).transform));
-            self.at = told.is_ok().then_some((face.transform, at.1));
+    fn show(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, at: (Pose, Vec2), alphas: [f32; 2], lit: bool, framed: (bool, bool), carried: bool) {
+        let to = quad(at).transform;
+        if carried {
+            self.at = None;
+        } else if self.at.is_none_or(|(m, size)| size != at.1 || !space::near(&m, &to, 0.0003, 1e-5)) {
+            self.at = self.hung.place(overlay, at, true).is_ok().then_some((to, at.1));
         }
         if self.lit != Some(lit) {
             self.lit = Some(lit);
             let mut canvas = Canvas::new(HANDLE_PX[0], HANDLE_PX[1]);
-            presenter.show(overlay, self.handle, canvas.paint(0.0, |p| paint_handle(p, lit)), HANDLE_PX[0], HANDLE_PX[1]);
+            presenter.show(overlay, self.hung.handle, canvas.paint(0.0, |p| paint_handle(p, lit)), HANDLE_PX[0], HANDLE_PX[1]);
         }
         if self.framed != Some(framed) {
             self.framed = Some(framed);
             let mut canvas = Canvas::new(GLASS_PX[0], GLASS_PX[1]);
-            presenter.show(overlay, self.glass, canvas.paint(0.0, |p| paint_glass(p, framed.0, framed.1)), GLASS_PX[0], GLASS_PX[1]);
+            presenter.show(overlay, self.hung.glass, canvas.paint(0.0, |p| paint_glass(p, framed.0, framed.1)), GLASS_PX[0], GLASS_PX[1]);
         }
-        for (k, h) in [self.glass, self.handle].into_iter().enumerate() {
+        for (k, h) in [self.hung.glass, self.hung.handle].into_iter().enumerate() {
             let (was, alpha) = (self.alphas[k], alphas[k]);
             if was != alpha {
                 self.alphas[k] = alpha;
@@ -491,7 +529,7 @@ mod tests {
     use super::*;
 
     const DT: f32 = 0.02;
-    const MAY: May = May { shown: true, from_afar: true, triggers: true, menus: &[], least: 0.0, screen: None };
+    const MAY: May = May { shown: true, from_afar: true, triggers: true, menus: &[], least: 0.0, screen: None, carried: false };
 
     fn head() -> Matrix34 {
         space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0])

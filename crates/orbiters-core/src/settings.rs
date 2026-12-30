@@ -386,9 +386,15 @@ impl Default for UsageSettings {
 }
 
 impl UsageSettings {
-    /// Every version of the notice was shown and answered: the card is not drawn any more.
+    /// Every version of the notice was shown and answered.
     pub fn told_all(&self) -> bool {
         self.told && self.told_perf && self.told_account
+    }
+
+    /// The notice waits for an answer: its card is drawn. Never for who turned the statistics off already: that is their answer, and a "Got it"
+    /// meant to close the card would undo it.
+    pub fn asks(&self) -> bool {
+        self.enabled && !self.told_all()
     }
 
     /// The statistics are on: chosen, with the latest notice answered. An answer to an earlier notice said yes to less.
@@ -2643,7 +2649,9 @@ mod tests {
         assert!(!Settings::load_from(&path).world_sharing, "the sharing of the world that did not read: off");
         // Only the latest notice counts as an answer.
         std::fs::write(&path, r#"{"usage": {"enabled": true, "told": true, "told_perf": true}}"#).unwrap();
-        assert!(!Settings::load_from(&path).usage.on());
+        let earlier = Settings::load_from(&path).usage;
+        assert!(!earlier.on() && earlier.asks());
+        assert!(!UsageSettings { enabled: false, ..earlier }.asks(), "turned off under an earlier notice: not asked again");
         std::fs::write(&path, r#"{"usage": {"enabled": true, "told": true, "told_perf": true, "told_account": true}}"#).unwrap();
         assert!(Settings::load_from(&path).usage.on(), "who answered keeps their choice");
         assert!(UsageSettings::answered(true).on() && !UsageSettings::answered(false).on() && UsageSettings::answered(false).told_all());

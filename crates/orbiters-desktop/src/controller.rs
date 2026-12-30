@@ -1149,6 +1149,8 @@ impl Controller {
         crate::quit_times::step("the friends list kept"); // i18n: not shown (the log)
         self.calls_stop();
         crate::quit_times::step("Orbiters told of calls"); // i18n: not shown (the log)
+        self.presence_stop();
+        crate::quit_times::step("Orbiters told to forget the world"); // i18n: not shown (the log)
         self.stop_avatar_gun();
         self.stop_devices();
         self.scheduler.close();

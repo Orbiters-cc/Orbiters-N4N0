@@ -6,8 +6,10 @@
 //! - a text that begins as one of Orbiters' paths (`n4n0/…`, with a first part the list knows), wherever it is written;
 //! - a call whose path is made elsewhere, `api.url(path)`: the list names the file and what stands in the brackets.
 //!
-//! What it cannot see: a path under a first part no request had before, handed to a call of the third kind; and the private VRChat bridge
-//! add-on, which is not in this repository.
+//! - in a file with such a call, every text that looks like a path, whatever it begins with: a new kind of request is made there first.
+//!
+//! What it cannot see: a path under a first part no request had before, written in one file and handed to a call of the third kind in
+//! another; and the private VRChat bridge add-on, which is not in this repository.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -61,6 +63,14 @@ fn quoted(s: &str) -> Option<&str> {
     Some(&s[..s.find('"')?])
 }
 
+/// Whether `first`/`rest` reads as a path of Orbiters' API: small letters, figures and hyphens, and no file's or media type's name.
+fn like_a_path(first: &str, rest: &str) -> bool {
+    first.starts_with(|c: char| c.is_ascii_lowercase())
+        && first.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !["application", "image", "text", "audio", "video"].contains(&first)
+        && rest.chars().all(|c| c.is_ascii_alphanumeric() || "{}_-/?=&.:".contains(c))
+}
+
 /// What stands in the brackets that open before `s`.
 fn inside(s: &str) -> String {
     let mut deep = 0;
@@ -82,6 +92,7 @@ fn requests(firsts: &BTreeSet<String>) -> BTreeMap<String, BTreeSet<String>> {
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
         let text = code(&text);
         let name = file.strip_prefix(root.join("crates")).unwrap().to_string_lossy().replace('\\', "/");
+        let mut made_elsewhere = false;
         for (at, _) in text.match_indices(".url(") {
             let rest = &text[at + 5..];
             match quoted(rest) {
@@ -92,6 +103,7 @@ fn requests(firsts: &BTreeSet<String>) -> BTreeMap<String, BTreeSet<String>> {
                     let what = inside(rest);
                     // `git2`'s and `vrc-get`'s `url()` take nothing.
                     if !what.is_empty() {
+                        made_elsewhere = true;
                         found.entry(format!("{name}: {what}")).or_default().insert(name.clone());
                     }
                 }
@@ -99,7 +111,7 @@ fn requests(firsts: &BTreeSet<String>) -> BTreeMap<String, BTreeSet<String>> {
         }
         for piece in text.split('"').skip(1) {
             let Some((first, rest)) = piece.split_once(['/', '?']) else { continue };
-            if firsts.contains(first) && !rest.is_empty() && !piece.contains(char::is_whitespace) {
+            if (firsts.contains(first) || made_elsewhere && like_a_path(first, rest)) && !rest.is_empty() && !piece.contains(char::is_whitespace) {
                 found.entry(piece.to_string()).or_default().insert(name.clone());
             }
         }

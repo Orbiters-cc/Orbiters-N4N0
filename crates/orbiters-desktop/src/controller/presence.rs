@@ -21,6 +21,8 @@ const EVERY: Duration = Duration::from_secs(300);
 const AGAIN: Duration = Duration::from_secs(60);
 /// VRChat runs but the person is in no world: a change of world takes less than this.
 const LEFT: Duration = Duration::from_secs(60);
+/// The longest a quit waits for Orbiters to hear that the place is to be forgotten.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 /// Whose place it is: the API's address and the credential. In memory only.
 type Who = (String, String);
@@ -31,6 +33,8 @@ pub(super) struct Presence {
     /// The switch, as the last turn saw it.
     on: Option<bool>,
     said: Option<(Who, Place, Instant)>,
+    /// Whose place Orbiters may know: from when it is first said, whatever became of the call (one that timed out may have arrived).
+    known: Option<Who>,
     /// What could not be said, and when that was tried.
     failed: Option<(Who, Place, Instant)>,
     /// Since when VRChat runs with the person in no world.
@@ -54,11 +58,10 @@ impl Presence {
     fn turn(&mut self, now: Instant, on: bool, running: bool, place: Option<Place>, who: Option<Who>) -> Option<Act> {
         let turned_off = self.on.replace(on) == Some(true) && !on;
         // Another account, or none: what was said for the one before goes.
-        if self.said.as_ref().is_some_and(|(w, ..)| Some(w) != who.as_ref()) {
+        if self.known.is_some() && self.known != who {
             self.leave();
         }
         if !on {
-            self.failed = None;
             self.leave();
             // Also what an earlier run of the app said and never took back.
             if turned_off && self.owed.is_none() {
@@ -70,9 +73,10 @@ impl Presence {
             if !same(&self.said, EVERY) && !same(&self.failed, AGAIN) {
                 // What it says next takes the place of what was to be forgotten.
                 self.owed = self.owed.take().filter(|(w, _)| *w != who);
+                self.known = Some(who.clone());
                 return Some(Act::Say(who, place));
             }
-        } else if self.said.is_some() {
+        } else if self.known.is_some() {
             let since = *self.away.get_or_insert(now);
             if !running || passed(now, since, LEFT) {
                 self.leave();
@@ -85,7 +89,9 @@ impl Presence {
     /// The person is not there any more: what was said has to be forgotten.
     fn leave(&mut self) {
         self.away = None;
-        if let Some((who, ..)) = self.said.take() {
+        self.said = None;
+        self.failed = None;
+        if let Some(who) = self.known.take() {
             self.owed = Some((who, None));
         }
     }
@@ -94,6 +100,8 @@ impl Presence {
         match act {
             Act::Say(who, place) if done => {
                 self.failed = None;
+                // Known again if they left while it was on its way: it is forgotten at the next turn.
+                self.known = Some(who.clone());
                 self.said = Some((who, place, now));
             }
             Act::Say(who, place) => self.failed = Some((who, place, now)),
@@ -116,8 +124,10 @@ impl Presence {
 
     /// Whom to ask Orbiters to forget now, as nothing comes after: the app quits, or (`only`) that account leaves.
     fn last_word(&mut self, only: Option<&Who>) -> Option<Who> {
-        self.leave();
-        self.failed = None;
+        // Another account's place stays as it is.
+        if only.is_none_or(|w| self.known.as_ref() == Some(w)) {
+            self.leave();
+        }
         self.owed.take_if(|(who, _)| only.is_none_or(|w| w == who)).map(|(who, _)| who)
     }
 }
@@ -139,11 +149,8 @@ pub(super) fn spawn(ctl: Shared) {
         },
         |ctl| {
             if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-                // Quitting: Orbiters hears it at once.
-                let owed = ctl.presence.locked().last_word(None);
-                if let Some(who) = owed {
-                    forget_briefly(&who);
-                }
+                // Said while the app was already quitting (`Controller::presence_stop` went before): forgotten all the same.
+                ctl.presence_stop();
                 return Step::Done;
             }
             ctl.presence_tick();
@@ -162,6 +169,11 @@ fn forget_briefly((base, token): &Who) {
 
 impl Controller {
     fn presence_tick(&self) {
+        self.presence_turn(self.account_api().map(|(api, token)| (api.url(""), token)));
+    }
+
+    /// One turn for `who`, the account signed in.
+    fn presence_turn(&self, who: Option<Who>) {
         let snapshot = self.view();
         let world = &snapshot.vrchat.world;
         let place = world.world_id.as_ref().zip(world.instance.as_ref()).filter(|_| snapshot.vrchat.running && world.in_world).map(|(world, instance)| {
@@ -169,7 +181,6 @@ impl Controller {
             let account = super::vrchat_link::playing(&snapshot).map(|p| p.vrchat_id);
             Place::of(world, instance, account.as_deref())
         });
-        let who = self.account_api().map(|(api, token)| (api.url(""), token));
         let act = self.presence.locked().turn(Instant::now(), snapshot.settings.world_sharing, snapshot.vrchat.running, place, who);
         let Some(act) = act else { return };
         let done = match &act {
@@ -181,6 +192,17 @@ impl Controller {
             },
         };
         self.presence.locked().answered(act, done, Instant::now());
+    }
+
+    /// The app quits: Orbiters is asked to forget the place. Quitting never waits long on the network ([`QUIT_WAIT`]).
+    pub(super) fn presence_stop(&self) {
+        let Some(who) = self.presence.locked().last_word(None) else { return };
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("presence-stop".into()).spawn(move || {
+            forget_briefly(&who);
+            let _ = done.send(());
+        }).or_log("a thread could not be started");
+        let _ = wait.recv_timeout(QUIT_WAIT);
     }
 
     /// The account `who` leaves (`Controller::leave_unless_same`): its place is forgotten with its own credential, still good now.
@@ -282,5 +304,85 @@ mod tests {
         // Said again before it was heard: there is nothing to forget any more.
         assert!(matches!(goes(&mut p, t + S(122), true, true, place(1), who("a")), Some(Act::Say(..))));
         assert!(goes(&mut p, t + S(300), true, true, place(1), who("a")).is_none());
+    }
+
+    /// The whole way against a stand-in Orbiters on this computer: what goes is codes, and each way out asks to forget them at once.
+    #[test]
+    fn orbiters_hears_codes_and_is_asked_to_forget_them_at_every_way_out() {
+        let (api, seen) = crate::controller::shares::tests::stand_in(Vec::new());
+        let me: Who = (api.url(""), "orbit-test".into());
+        let (world, instance) = ("wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd", "12345~private(usr_00000000-0000-4000-8000-000000000002)~region(eu)");
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let enter = |ctl: &Shared| {
+            ctl.update(|s| {
+                s.settings.world_sharing = true;
+                s.vrchat.running = true;
+                s.vrchat.world.in_world = true;
+                s.vrchat.world.world_id = Some(world.into());
+                s.vrchat.world.world_name = Some("The Black Cat".into());
+                s.vrchat.world.instance = Some(instance.into());
+                s.vrchat.world.local_player = Some("Nova".into());
+            });
+            ctl.presence_turn(Some(me.clone()));
+        };
+        // What it was asked since the last look, once `n` came.
+        let asked = |n: usize| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while seen.lock().unwrap().len() < n && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::mem::take(&mut *seen.lock().unwrap())
+        };
+        const SAID: &str = "POST /captures/vrchat/presence";
+        const FORGET: &str = "DELETE /captures/vrchat/presence";
+        let only = |requests: Vec<(String, Vec<u8>)>, what: &str| assert_eq!(requests.into_iter().map(|(r, _)| r).collect::<Vec<_>>(), [what]);
+
+        enter(&ctl);
+        let requests = asked(1);
+        let body = String::from_utf8(requests[0].1.clone()).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap(), serde_json::json!({ "place": Place::of(world, instance, None) }));
+        assert!(!["wrld_", "usr_", "12345", "region", "Nova", "Black Cat"].iter().any(|readable| body.contains(readable)), "{body}");
+        only(requests, SAID);
+
+        // The switch turned off while in the world.
+        ctl.update(|s| s.settings.world_sharing = false);
+        ctl.presence_turn(Some(me.clone()));
+        only(asked(1), FORGET);
+        ctl.presence_turn(Some(me.clone()));
+        assert!(asked(0).is_empty(), "off: silent");
+
+        // VRChat closed.
+        enter(&ctl);
+        only(asked(1), SAID);
+        ctl.update(|s| s.vrchat.running = false);
+        ctl.presence_turn(Some(me.clone()));
+        only(asked(1), FORGET);
+
+        // Signed out.
+        enter(&ctl);
+        only(asked(1), SAID);
+        ctl.presence_leave(&me);
+        only(asked(1), FORGET);
+
+        // The app quits: Orbiters heard it before the quit goes on.
+        enter(&ctl);
+        only(asked(1), SAID);
+        ctl.presence_stop();
+        only(asked(0), FORGET);
+    }
+
+    /// A call that got no answer may have arrived: leaving asks to forget it as well.
+    #[test]
+    fn what_may_have_arrived_is_forgotten_too() {
+        let (mut p, t) = (Presence::default(), Instant::now());
+        let act = p.turn(t, true, true, place(1), who("a")).unwrap();
+        p.answered(act, false, t);
+        assert!(p.turn(t + S(1), true, false, None, who("a")) == Some(Act::Forget(who("a").unwrap())));
+        // Signed out, or quit, while it was on its way: asked now, and once more when it turns out to have arrived.
+        let mut p = Presence::default();
+        let act = p.turn(t, true, true, place(1), who("a")).unwrap();
+        assert_eq!(p.last_word(None), who("a"));
+        p.answered(act, true, t);
+        assert_eq!(p.last_word(None), who("a"));
     }
 }

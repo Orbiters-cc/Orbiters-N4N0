@@ -151,7 +151,6 @@ pub(crate) struct Linker {
     pub about: Option<(String, String)>,
     /// The last account played: another one is read for at once.
     pub played: Option<String>,
-    pub preview: Option<links::Preview>,
     pub store: Option<PathBuf>,
 }
 
@@ -206,11 +205,6 @@ impl Linker {
         }
         match remote.accounts() {
             Ok(accounts) => {
-                self.preview = self
-                    .played
-                    .as_deref()
-                    .filter(|id| self.open == Some(true) && accounts.find(id).is_none() && accounts.accounts.len() < accounts.max)
-                    .and_then(|id| remote.preview(id).ok().filter(|p| p.vrchat_id == id));
                 self.accounts = Some(accounts);
                 self.failures = 0;
                 self.unread = None;
@@ -246,15 +240,13 @@ impl Linker {
         let asked = self.asked();
         let open = self.open == Some(true);
         let room = open && self.accounts.is_some() && accounts.accounts.len() < accounts.max.max(1);
-        let candidate = seen.played.as_ref().filter(|p| room && accounts.find(&p.vrchat_id).is_none()).map(|p| {
-            let preview = self.preview.as_ref().filter(|x| x.vrchat_id == p.vrchat_id);
-            Offer {
-                vrchat_id: p.vrchat_id.clone(),
-                display_name: preview.map(|x| &x.display_name).filter(|n| !n.is_empty()).unwrap_or(&p.name).clone(),
-                image_url: preview.map(|x| &x.image_url).filter(|s| !s.is_empty()).unwrap_or(&p.picture).clone(),
-                elsewhere: preview.is_some_and(|x| x.elsewhere) || matches!(self.said, Some(Said::Elsewhere { .. })),
-                popup: !asked.popped.contains(&p.vrchat_id),
-            }
+        // Asked with what is known here: Orbiters hears of the account only after Yes ([`Self::link`]).
+        let candidate = seen.played.as_ref().filter(|p| room && accounts.find(&p.vrchat_id).is_none()).map(|p| Offer {
+            vrchat_id: p.vrchat_id.clone(),
+            display_name: p.name.clone(),
+            image_url: p.picture.clone(),
+            elsewhere: matches!(self.said, Some(Said::Elsewhere { .. })),
+            popup: !asked.popped.contains(&p.vrchat_id),
         });
         let (offer, manual_offer) = match candidate {
             Some(mut o) if asked.never.contains(&o.vrchat_id) || self.not_now.contains(&o.vrchat_id) => {
@@ -355,7 +347,13 @@ impl Linker {
 
     // Owner decision 2026-12-16: presence plus Yes is enough. Deliberately unverified.
     // Keep this one press. Do not add a verification step without the owner's explicit word.
+    //
+    // The look-up comes after Yes too (the owner, batch 1296: the id of an account not linked yet goes to Orbiters only then). One that
+    // fails says nothing: the claim right after it says why, in Orbiters' words.
     fn link(&mut self, p: &Playing, remote: &dyn Remote) -> Said {
+        if remote.preview(&p.vrchat_id).is_ok_and(|x| x.vrchat_id == p.vrchat_id && x.elsewhere) {
+            return Said::Elsewhere { name: p.name.clone() };
+        }
         match remote.claim(&p.vrchat_id, &p.name) {
             Ok(accounts) => {
                 self.accounts = Some(accounts);
@@ -434,7 +432,6 @@ impl super::Controller {
             l.played = played.as_ref().map(|p| p.vrchat_id.clone());
             if changed {
                 l.read_at = None;
-                l.preview = None;
                 l.said = None;
                 l.about = None;
             }

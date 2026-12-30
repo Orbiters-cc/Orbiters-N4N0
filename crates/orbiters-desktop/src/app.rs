@@ -859,7 +859,7 @@ impl App {
             // From the top of the window: the content scrolls on under the title bar (see `pages::under_top`).
             let page_rect = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
             self.page(ui, &snap, page_rect);
-            let told = self.usage_told || snap.settings.usage.told_all();
+            let told = self.usage_told || !snap.settings.usage.asks();
             if let Some(answer) = pages::usage_notice::show(ui, page_rect, told) {
                 self.usage_told = true;
                 let on = answer == pages::usage_notice::Answer::Understood;

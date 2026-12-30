@@ -2009,7 +2009,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     service.lend_pages();
     crate::controller::member::empty_spool();
 
-    service.usage.open(crate::usage::spool::folder());
+    service.usage.open_for_service(crate::usage::spool::folder(), service.ctl.view().settings.usage.on());
     crate::usage::spool::set_current(service.usage.clone());
     let ctl = service.ctl.clone();
     let who = service.ctl.clone();
@@ -2025,8 +2025,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // process queued goes to Orbiters while the setting is on and once the person was told.
     let consent = service.ctl.view().settings.diagnostics;
     orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
-    let usage = service.usage.clone();
-    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir(), move |how| usage.counted("The run before", how)); // i18n: not shown (a name of the statistics)
+    let (usage, counting) = (service.usage.clone(), service.ctl.clone());
+    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir(), move |how| usage.counted("The run before", how, counting.view().settings.usage.on())); // i18n: not shown (a name of the statistics)
     if pending_quit.load(Ordering::Acquire) {
         log_info!("quit arrived during startup; closing cleanly"); // i18n: not shown (the log)
         service.quit();

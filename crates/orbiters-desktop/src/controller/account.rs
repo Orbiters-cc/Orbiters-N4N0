@@ -1285,8 +1285,8 @@ mod tests {
         ctl.account_runtime.lock().unwrap().account = Some(Account { token: "orbit-secret".into(), user: Some("42".into()), username: Some("Juno".into()), avatar_url: None, features: None });
         ctl.update(|s| s.account.state = AccountState::SignedIn { username: "Juno".into() });
         assert_eq!(ctl.usage_account().map(|s| (s.account, s.token)), Some(("42".into(), "orbit-secret".into())));
-        assert!(ctl.usage_stamp().is_none(), "signed in, but the old notice only: nothing is linked to the account");
-        ctl.update(|s| s.settings.usage.told_account = true);
+        assert!(ctl.usage_stamp().is_none(), "signed in, but the latest notice is not answered: nothing is linked to the account");
+        ctl.update(|s| s.settings.usage = orbiters_core::settings::UsageSettings::answered(true));
         assert_eq!(ctl.usage_stamp(), crate::usage::spool::Stamp { told: true, account: Some("42".into()), server: Some(Api::new(Server::current()).url("")) });
         for state in [AccountState::Checking { username: Some("Juno".into()) }, AccountState::Expired { username: Some("Juno".into()) }, AccountState::SignedOut] {
             ctl.update(|s| s.account.state = state.clone());

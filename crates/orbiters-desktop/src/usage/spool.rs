@@ -181,6 +181,15 @@ impl Spool {
         load(&mut inner);
     }
 
+    /// [`Spool::open`] as the service starts. While the statistics are off (the notice not answered yet too), what an earlier version left
+    /// there is forgotten before anything else: "Got it" pressed a moment later says yes to what is counted from then on, not to that.
+    pub fn open_for_service(&self, dir: PathBuf, enabled: bool) {
+        self.open(dir);
+        if !enabled {
+            self.forget();
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0.locked()
     }
@@ -192,8 +201,12 @@ impl Spool {
     }
 
     /// The service counts `what` of `screen` once, as if it had been pressed there: it goes with the next steps of a window's session (a
-    /// session of its own would be one more in the statistics). Lost when no window opens in this run.
-    pub fn counted(&self, screen: &str, what: &str) {
+    /// session of its own would be one more in the statistics). Lost when no window opens in this run. Nothing is kept while the statistics
+    /// are off.
+    pub fn counted(&self, screen: &str, what: &str, enabled: bool) {
+        if !enabled {
+            return;
+        }
         self.lock().counted.push(Step { at: super::now_ms(), kind: Kind::Press, screen: screen.into(), from: None, control: Some(what.into()) });
     }
 
@@ -283,6 +296,7 @@ impl Spool {
     pub fn forget(&self) {
         let mut inner = self.lock();
         inner.waiting.clear();
+        inner.counted.clear();
         inner.perf.clear();
         inner.windows = Default::default();
         inner.install = None;

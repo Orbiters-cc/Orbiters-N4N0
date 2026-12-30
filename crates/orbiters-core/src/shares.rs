@@ -756,7 +756,12 @@ impl Api {
     }
     /// Orbiters forgets where the member is.
     pub fn forget_presence(&self, token: &str) -> anyhow::Result<()> {
-        json::<serde_json::Value>(self.agent().delete(&self.url("captures/vrchat/presence")).header("Authorization", &format!("Bearer {token}")).call()?).map(|_| ())
+        let response = self.agent().delete(&self.url("captures/vrchat/presence")).header("Authorization", &format!("Bearer {token}")).call()?;
+        // Done, with a body or without one.
+        if response.status().is_success() {
+            return Ok(());
+        }
+        json::<serde_json::Value>(response).map(|_| ())
     }
 }
 

@@ -6,8 +6,9 @@
 //! points come in halves, a total can go down and below zero, and a title can be lost. Thresholds are never written here:
 //! they come with every answer (`titles`).
 //!
-//! The world question is asked by world id only, without the Authorization header: the answer is the same for everyone
-//! and says nothing of who asks or where they are (no instance, no account).
+//! Which worlds have a public 3D picture is read as the whole public list, without the Authorization header, and looked up here: it is
+//! asked by itself on arriving in a world, and the world a person is in leaves this computer as a code only (Enzo, 2026-12-30;
+//! `shares::Place`). The question by world id of before (`GET /maps/worlds/:id/public-capture`) is not asked any more.
 
 use crate::account::Api;
 use serde::{Deserialize, Serialize};
@@ -118,31 +119,42 @@ impl WorldPictures {
     }
 }
 
-/// `GET /maps/worlds/:worldId/public-capture`.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct WorldAnswer {
-    has_public_capture: Option<bool>,
-    /// How many public 3D pictures it has (the server says 0, 1, 2, or 3 for three and more). Read leniently under the
-    /// names the contract may use.
-    #[serde(rename = "publicCaptures")]
-    public_count: Option<u64>,
-    /// What a new public 3D picture of this world would earn now: 1, 0.5 or 0 (from the ranks already used).
-    next_earns: Option<f64>,
+/// The worlds with public 3D pictures and how many each has, by id in lower case, from the public list the N4N0 world reads
+/// (`GET /maps/vrchat/previews`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PublicCaptures(std::collections::HashMap<String, u64>);
+
+impl PublicCaptures {
+    fn parse(list: &serde_json::Value) -> Option<Self> {
+        let mut worlds = std::collections::HashMap::new();
+        for capture in list["previews"].as_array()? {
+            // One shared with people of an instance is no public one.
+            if capture["shared"].as_bool() == Some(true) {
+                continue;
+            }
+            if let Some(world) = capture["worldId"].as_str() {
+                *worlds.entry(world.to_ascii_lowercase()).or_default() += 1;
+            }
+        }
+        Some(Self(worlds))
+    }
+
+    /// What the list says of `world_id`.
+    pub fn of(&self, world_id: &str) -> WorldLookup {
+        let pictures = WorldPictures::of(self.0.get(&world_id.to_ascii_lowercase()).copied().unwrap_or(0));
+        WorldLookup { has_public: pictures != WorldPictures::None, next_earns: pictures.would_earn() }
+    }
 }
 
-/// What a world lookup says.
+/// What the list says of a world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldLookup {
     pub has_public: bool,
-    /// None when the server does not say how many.
-    pub pictures: Option<WorldPictures>,
-    /// What a new public 3D picture here would earn, when the server says (it knows ranks used by pictures unshared
-    /// since, which the count does not show).
-    pub next_earns: Option<f64>,
+    /// What a new public 3D picture here would earn by how many it has. A hint: the server also knows ranks used by pictures unshared since.
+    pub next_earns: f64,
 }
 
-/// Whether `id` is a VRChat world id (`wrld_` and a UUID), the only thing ever sent about a world.
+/// Whether `id` is a VRChat world id (`wrld_` and a UUID).
 pub fn is_world_id(id: &str) -> bool {
     let Some(uuid) = id.strip_prefix("wrld_") else { return false };
     uuid.len() == 36
@@ -150,26 +162,15 @@ pub fn is_world_id(id: &str) -> bool {
 }
 
 impl Api {
-    /// Whether world `world_id` has a public 3D picture on Orbiters (and how many, when the server says): asked without
-    /// signing in. `Ok(None)` when the answer is not known (a refusal, a rate limit, a server error): nothing is said
-    /// then.
-    pub fn world_public_capture(&self, world_id: &str) -> anyhow::Result<Option<WorldLookup>> {
-        anyhow::ensure!(is_world_id(world_id), "not a VRChat world id"); // i18n: not shown (a programming error's text)
-        let response = self.agent().get(&self.url(&format!("maps/worlds/{world_id}/public-capture"))).call()?;
+    /// The worlds with public 3D pictures, asked without signing in and without saying which one is meant. `Ok(None)` when the answer is not
+    /// known (a refusal, a rate limit, a server error): nothing is said then.
+    pub fn public_captures(&self) -> anyhow::Result<Option<PublicCaptures>> {
+        let response = self.agent().get(&self.url("maps/vrchat/previews")).call()?;
         if !response.status().is_success() {
             return Ok(None);
         }
-        let answer: WorldAnswer = Api::json(response)?;
-        let pictures = answer.public_count.map(WorldPictures::of);
-        let has_public = match (answer.has_public_capture, answer.public_count) {
-            (Some(has), _) => has,
-            (None, Some(n)) => n > 0,
-            (None, None) => return Ok(None),
-        };
-        // A count that contradicts the yes or no is not believed.
-        let pictures = pictures.filter(|p| (*p != WorldPictures::None) == has_public);
-        let next_earns = answer.next_earns.filter(|e| [0.0, 0.5, 1.0].contains(e)).or_else(|| pictures.map(WorldPictures::would_earn));
-        Ok(Some(WorldLookup { has_public, pictures, next_earns }))
+        let text = response.into_body().with_config().limit(16 << 20).read_to_string()?;
+        Ok(PublicCaptures::parse(&serde_json::from_str(&text)?))
     }
 
     /// The member's Explorer points and title.
@@ -278,27 +279,26 @@ mod tests {
 
     const WORLD: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
 
+    /// Asked by itself on arriving in a world: the request names no world, no instance and nobody.
     #[test]
-    fn a_world_is_asked_by_its_id_alone_and_without_signing_in() {
-        let (api, server) = serve(vec![
-            (200, r#"{"worldId":"wrld_x","hasPublicCapture":false}"#),
-            (200, r#"{"worldId":"wrld_x","hasPublicCapture":true,"publicCaptures":2,"nextEarns":0.5}"#),
-            (429, r#"{"error":"Too many"}"#),
-            (503, "Bad gateway"),
-            (200, r#"{"hasPublicCapture":false,"publicCaptures":3}"#),
-        ]);
-        assert_eq!(api.world_public_capture(WORLD).unwrap(), Some(WorldLookup { has_public: false, pictures: None, next_earns: None }));
-        assert_eq!(api.world_public_capture(WORLD).unwrap(), Some(WorldLookup { has_public: true, pictures: Some(WorldPictures::Two), next_earns: Some(0.5) }));
-        assert_eq!(api.world_public_capture(WORLD).unwrap(), None, "a rate limit says nothing");
-        assert_eq!(api.world_public_capture(WORLD).unwrap(), None, "a server error says nothing");
-        assert_eq!(api.world_public_capture(WORLD).unwrap(), Some(WorldLookup { has_public: false, pictures: None, next_earns: None }), "a contradicting count is not believed");
-        let asked = server.join().unwrap();
-        for request in &asked {
-            assert!(request.starts_with(&format!("GET /maps/worlds/{WORLD}/public-capture ")), "{request}");
-            assert!(!request.to_ascii_lowercase().contains("authorization"), "no sign-in: {request}");
-            assert!(!request.contains('~') && !request.contains("instance"), "nothing of the instance: {request}");
+    fn the_worlds_with_a_public_picture_are_read_without_saying_where_one_is() {
+        let list = serde_json::json!({ "slots": 10000, "previews": [
+            { "worldId": WORLD, "slot": 1 }, { "worldId": WORLD.to_uppercase().replace("WRLD", "wrld"), "slot": null },
+            { "worldId": "wrld_shared", "slot": 2, "shared": true, "for": ["Nova"] },
+        ] })
+        .to_string();
+        let list: &'static str = Box::leak(list.into_boxed_str());
+        let (api, server) = serve(vec![(200, list), (429, r#"{"error":"Too many"}"#), (503, "Bad gateway"), (200, r#"{"error":"odd"}"#)]);
+        let captures = api.public_captures().unwrap().unwrap();
+        assert_eq!(captures.of(WORLD), WorldLookup { has_public: true, next_earns: 0.5 });
+        assert_eq!(captures.of("wrld_shared"), WorldLookup { has_public: false, next_earns: 1.0 }, "shared with somebody is not public");
+        for unknown in ["a rate limit", "a server error", "an answer without a list"] {
+            assert_eq!(api.public_captures().unwrap(), None, "{unknown} says nothing");
         }
-        assert!(api.world_public_capture("wrld_x:1234~private(usr_a)").is_err(), "an instance is never sent");
+        for request in server.join().unwrap() {
+            assert!(request.starts_with("GET /maps/vrchat/previews ") && !request.contains("wrld_"), "{request}");
+            assert!(!request.to_ascii_lowercase().contains("authorization"), "no sign-in: {request}");
+        }
     }
 
     #[test]

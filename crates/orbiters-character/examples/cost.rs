@@ -3,14 +3,16 @@
 //! two runs are held against each other at the same clock.
 //!
 //! `cost --character <file|human|digitigrade> [--gpu integrated|graphics-card] [--acts a,b|all] [--tall 1000] [--page 1920x1280]
-//! [--seconds 20] [--pictures <folder>]`; `WGPU_BACKEND` as elsewhere. Times are medians in milliseconds.
+//! [--seconds 20] [--hand pulls] [--pictures <folder>]`; `WGPU_BACKEND` as elsewhere. Times are medians in milliseconds.
 use anyhow::{Context as _, Result, ensure};
 use orbiters_character::acts::{ACTS, Act, act};
 use orbiters_character::extras::{Extras, Ready};
 use orbiters_character::format::Character;
 use orbiters_character::light::{Light, Surroundings};
 use orbiters_character::made_up::{Build, character};
+use orbiters_character::glam::Vec3;
 use orbiters_character::player::Player;
+use orbiters_character::touch::Spot;
 use orbiters_character::stage::{Pipes, Shot, Stage};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -38,10 +40,22 @@ struct Asked {
     page: [f32; 2],
     seconds: f32,
     pictures: Option<PathBuf>,
+    hand: bool,
+}
+
+/// A hand takes one of its own, pulls it aside and lets go, once in every second and a half.
+fn pulled(player: &mut Player, n: u32) {
+    let hold = player.aim(Spot::HandR);
+    match n {
+        5 => player.press(hold),
+        6..60 => player.drag(hold.at + Vec3::new(0.25, 0.1, 0.1) * player.rig.unit),
+        60 => player.let_go(),
+        _ => {}
+    }
 }
 
 fn asked() -> Result<Asked> {
-    let mut a = Asked { file: "human".into(), integrated: false, acts: vec![&ACTS[0]], tall: 1000.0, page: [1920.0, 1280.0], seconds: 20.0, pictures: None };
+    let mut a = Asked { file: "human".into(), integrated: false, acts: vec![&ACTS[0]], tall: 1000.0, page: [1920.0, 1280.0], seconds: 20.0, pictures: None, hand: false };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let v = it.next().with_context(|| format!("{k} what?"))?;
@@ -56,6 +70,7 @@ fn asked() -> Result<Asked> {
                 a.page = [w.parse()?, h.parse()?];
             }
             "--seconds" => a.seconds = v.parse()?,
+            "--hand" => a.hand = v == "pulls",
             "--pictures" => a.pictures = Some(v.into()),
             _ => anyhow::bail!("{k}?"),
         }
@@ -152,12 +167,18 @@ fn main() -> Result<()> {
         player.seek(a.intro_len + 0.5);
         let mut took: BTreeMap<&'static str, Vec<f32>> = BTreeMap::new();
         let mut areas = BTreeMap::<[u32; 2], usize>::new();
+        let mut moved: Vec<f32> = vec![];
         let began = Instant::now();
         let warm = (asked.seconds * 0.2).min(3.0);
         let mut n = 0;
         while began.elapsed().as_secs_f32() < asked.seconds {
             // The same moments whatever the speed: a second and a half of its idle again and again.
+            let moment = Instant::now();
+            if asked.hand {
+                pulled(&mut player, n % 90);
+            }
             player.advance(1.0 / 60.0);
+            moved.push(moment.elapsed().as_secs_f32() * 1000.0);
             n += 1;
             if n % 90 == 0 {
                 player.seek(a.intro_len + 0.5);
@@ -213,7 +234,8 @@ fn main() -> Result<()> {
             v.sort_by(f32::total_cmp);
             line += &format!(" {k}={:.4}", v[v.len() / 2]);
         }
-        println!("{line} sizes={areas:?}");
+        moved.sort_by(f32::total_cmp);
+        println!("{line} processor={:.4} processor_worst={:.4} sizes={areas:?}", moved[moved.len() / 2], moved[moved.len() * 99 / 100]);
     }
     let mb = d.generate_allocator_report().map_or(0.0, |r| r.total_allocated_bytes as f64 / 1e6);
     println!("allocated_mb={mb:.2}");

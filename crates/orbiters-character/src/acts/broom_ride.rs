@@ -6,6 +6,7 @@
 //! out of that, and leans into it a moment later.
 //!
 //! Reactions (for live touch): it ducks and winks, sways like on a scooter, hops ahead, pats the handle, holds against a pull.
+use super::common::over_to;
 use super::kit::*;
 use super::recycled;
 
@@ -418,11 +419,11 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         ],
     );
     let (grabs, offers) = (vec3(-0.25, 0.10, 0.96).normalize(), vec3(-0.10, 0.58, 0.81).normalize());
-    let faces = grabs.lerp(offers, shows).normalize();
-    let reach = hand_at(ctx, 1, Space::Stage, palm_at, vec3(-0.10, 0.97, 0.16).lerp(vec3(-0.12, 0.80, -0.55), shows).normalize(), faces, vec3(0.42, -1.0, -0.25));
+    let (points, faces) = turned_over((vec3(-0.10, 0.97, 0.16), grabs), (vec3(-0.12, 0.80, -0.55), offers), shows);
+    let reach = hand_at(ctx, 1, Space::Stage, palm_at, points, faces, vec3(0.42, -1.0, -0.25));
     let hi = (t * 9.5).sin() * waves(t);
     let wave_hand = hand_at(ctx, 1, Space::Stage, vec3(b.shoulder_half + 0.25 + 0.035 * hi, b.shoulders + 0.10, 0.22), vec3(0.18 + 0.32 * hi, 0.95, 0.05).normalize(), vec3(0.0, -0.05, 1.0), vec3(0.5, -1.0, -0.1));
-    let goal = reach.mix(wave_hand, waves(t));
+    let goal = over_to(reach, wave_hand, waves(t));
     f.over.push(Over { hand: 1, hold: off, goal: Reach::To(Space::Stage, goal) });
     let closed = (snap * window(t, 4.9, 5.6, 0.18)).max(window(t, CATCH - 0.08, 7.05, 0.14));
     let open = Fingers { thumb: 0.05, index: 0.10, middle: 0.12, ring: 0.16, little: 0.20, spread: 0.55 };

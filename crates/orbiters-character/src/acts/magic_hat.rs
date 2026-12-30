@@ -57,12 +57,14 @@ struct Right {
     wand: f32,
     /// The elbow raised to the side, as over a deep bag.
     high: f32,
+    /// How far the wand leans in it from across the palm toward where the fingers point, degrees.
+    leans: f32,
 }
 impl Right {
     fn to(self, o: Self, k: f32) -> Self {
         // Turned the short way round: straight from one to the other it could pass through nothing, and snap.
         let q = self.turn().slerp(o.turn(), k);
-        Self { at: self.at.lerp(o.at, k), fingers: q * Vec3::Z, palm: q * Vec3::Y, curl: self.curl.mix(o.curl, k), wand: self.wand + (o.wand - self.wand) * k, high: self.high + (o.high - self.high) * k }
+        Self { at: self.at.lerp(o.at, k), fingers: q * Vec3::Z, palm: q * Vec3::Y, curl: self.curl.mix(o.curl, k), wand: self.wand + (o.wand - self.wand) * k, high: self.high + (o.high - self.high) * k, leans: self.leans + (o.leans - self.leans) * k }
     }
     fn turn(&self) -> Quat {
         let z = self.fingers.normalize_or(Vec3::Z);
@@ -72,18 +74,29 @@ impl Right {
     fn by(self, by: Vec3) -> Self {
         Self { at: self.at + by, ..self }
     }
+    /// Which way the wand in it points.
+    fn way(&self) -> Vec3 {
+        let q = self.turn();
+        q * (Vec3::Z * self.leans.to_radians().sin() + Vec3::Y.cross(Vec3::Z) * self.leans.to_radians().cos())
+    }
     /// With the wand pointing one way and the knuckles about the other.
     fn wand_along(at: Vec3, dir: Vec3, fingers: Vec3) -> Self {
         let z = dir.normalize_or(Vec3::Z);
         let fingers = (fingers - z * fingers.dot(z)).normalize_or(-Vec3::Y);
-        Self { fingers, palm: fingers.cross(z), ..Self::wand(at, dir) }
+        Self { at, fingers, palm: fingers.cross(z), curl: HOLDS_WAND, wand: 1.0, high: 0.0, leans: 0.0 }
     }
-    /// With the wand pointing that way.
-    fn wand(at: Vec3, dir: Vec3) -> Self {
-        let z = dir.normalize_or(Vec3::Z);
-        let want = vec3(-0.78, 0.44, -0.25);
-        let palm = (want - z * want.dot(z)).normalize_or(-Vec3::X);
-        Self { at, fingers: z.cross(palm).normalize_or(-Vec3::Y), palm, curl: HOLDS_WAND, wand: 1.0, high: 0.0 }
+    /// With the wand pointing that way, and the hand along the forearm: between its fingers the wand leans as far as that needs.
+    fn wand(ctx: &Ctx, root: &Root, at: Vec3, dir: Vec3) -> Self {
+        let (b, z) = (ctx.body, dir.normalize_or(Vec3::Z));
+        let elbow = root.point(vec3(b.shoulder_half + 0.06, b.shoulders - 0.47 * b.arm, 0.02));
+        let arm = ((at - elbow).normalize_or(Vec3::Z) + root.rot() * vec3(0.0, -0.22, 0.30)).normalize_or(Vec3::Z);
+        // (Across the palm where the arm is across it.)
+        let leans = 90.0 - arm.angle_between(z).to_degrees();
+        let leans = (0.5 * (leans + (leans * leans + 100.0).sqrt())).min(58.0);
+        let across = (arm - z * arm.dot(z)).normalize_or(-Vec3::Y);
+        let (s, c) = leans.to_radians().sin_cos();
+        let fingers = z * s + across * c;
+        Self { at, fingers, palm: fingers.cross((z - fingers * s) / c), curl: HOLDS_WAND, wand: 1.0, high: 0.0, leans }
     }
 }
 /// From key to key, each reached by its own time.
@@ -122,7 +135,7 @@ fn hat_rest(ctx: &Ctx, root: &Root) -> Place {
 /// Where the right hand catches the wand: beside the shoulder, the wand upright.
 fn wand_up(ctx: &Ctx, root: &Root) -> Right {
     let b = ctx.body;
-    Right::wand(root.point(vec3(b.shoulder_half + 0.13, b.shoulders - 0.12, b.chest_front + 0.20)), root.rot() * vec3(0.08, 0.94, 0.30))
+    Right::wand(ctx, root, root.point(vec3(b.shoulder_half + 0.13, b.shoulders - 0.12, b.chest_front + 0.20)), root.rot() * vec3(0.08, 0.94, 0.30))
 }
 /// The empty hand that waits for it.
 fn waits(ctx: &Ctx, root: &Root) -> Right {
@@ -140,8 +153,7 @@ fn wand_back(ctx: &Ctx, root: &Root, hat: &Place, t: f32, c: f32, rest: Right) -
         let k = span(t, c, caught);
         let (from, way) = (hat.point(Vec3::Y * make::MOUTH), hat.turn * Vec3::Y);
         let at = from.lerp(wait.at, 0.5 * (smooth(k) + k)) + Vec3::Y * 4.0 * 0.62 * k * (1.0 - k);
-        let end = up.fingers.cross(up.palm) * -1.0;
-        let end = if end.y < 0.0 { -end } else { end };
+        let end = up.way();
         let way = Quat::from_axis_angle(root.rot() * Vec3::Z, std::f32::consts::TAU * smooth(k)) * way.lerp(end, k).normalize_or(Vec3::Y);
         return (Right { curl: wait.curl.mix(HOLDS_WAND, close), ..wait }, (t > c).then_some(Loose { at, way, size: 0.4 + 0.6 * smooth(k * 4.0) }), glow);
     }
@@ -150,7 +162,7 @@ fn wand_back(ctx: &Ctx, root: &Root, hat: &Place, t: f32, c: f32, rest: Right) -
 }
 fn wand_rest(ctx: &Ctx, root: &Root) -> Right {
     let b = ctx.body;
-    Right::wand(root.point(vec3(b.waist_side * 1.10 + 0.05, 1.07, b.chest_front + 0.20)), root.rot() * vec3(-0.40, 0.10, 0.90))
+    Right::wand(ctx, root, root.point(vec3(b.waist_side * 1.10 + 0.05, 1.07, b.chest_front + 0.20)), root.rot() * vec3(-0.40, 0.10, 0.90))
 }
 
 /// Puts it all into the frame. `left`: how much the left hand holds the hat, `right`: how much the right hand is where it says.
@@ -175,11 +187,11 @@ fn set(f: &mut Frame, ctx: &Ctx, s: &Scene, left: f32, right: f32, seen: f32) {
     f.meshes.push(hat);
     let size = ctx.reach();
     if s.right.wand > 0.02 {
-        let mut w = MeshProp::new(&m.wand, vec3(-0.016, -0.010, 0.0) * size, Quat::IDENTITY).worn(Part::HandR).keyed(2);
+        let mut w = MeshProp::new(&m.wand, vec3(-0.016, -0.010, 0.0) * size, Quat::from_rotation_x(s.right.leans.to_radians())).worn(Part::HandR).keyed(2);
         (w.size, w.opacity) = (Vec3::splat(size), (seen * right).min(1.0) * smooth(s.right.wand * 4.0));
         f.meshes.push(w);
         if s.glow > 0.02 {
-            let tip = Anchor::On(Part::HandR, vec3(-0.016, -0.010, make::TIP) * size);
+            let tip = Anchor::On(Part::HandR, (vec3(-0.016, -0.010, 0.0) + Quat::from_rotation_x(s.right.leans.to_radians()) * Vec3::Z * make::TIP) * size);
             for (r, c) in [(0.15, vec4(1.6, 1.15, 0.45, 0.42)), (0.055, vec4(3.0, 2.6, 1.6, 0.9))] {
                 f.fx.push(Fx::Sprite(Sprite { at: tip, size: r * (0.6 + 0.4 * s.glow), color: c * vec4(1.0, 1.0, 1.0, s.glow * right), dot: Dot::Soft, ..Sprite::default() }));
             }
@@ -343,7 +355,7 @@ fn scene(ctx: &Ctx, root: &Root, t: f32) -> Scene {
     // (Longer arms have a longer wand: the hand is as much further off.)
     let held = |at: Vec3, way: Vec3| {
         let way = turn * way.normalize();
-        Right { high: (2.3 * (ctx.reach() - 1.0)).clamp(0.0, 0.8), ..Right::wand(at - way * make::TIP * (ctx.reach() - 1.0), way) }
+        Right { high: (2.3 * (ctx.reach() - 1.0)).clamp(0.0, 0.8), ..Right::wand(ctx, root, at - way * make::TIP * (ctx.reach() - 1.0), way) }
     };
     let aims = held(over, vec3(-0.80, -0.22, 0.10));
     let taps = held(over - Vec3::Y * 0.075, vec3(-0.80, -0.52, 0.06));
@@ -352,13 +364,13 @@ fn scene(ctx: &Ctx, root: &Root, t: f32) -> Scene {
         keys.push((at, taps, Ease::In));
         keys.push((at + 0.20, aims, Ease::Out));
     }
-    let raise = Right::wand(on(b.shoulder_half + 0.17, b.shoulders - 0.02, b.chest_front + 0.18), turn * vec3(-0.10, 0.90, 0.35));
+    let raise = Right::wand(ctx, root, on(b.shoulder_half + 0.17, b.shoulders - 0.02, b.chest_front + 0.18), turn * vec3(-0.10, 0.90, 0.35));
 
     // The hand over the hat and in it.
     let mouth = hat.point(Vec3::Y * make::MOUTH);
-    let into = |deep: f32, curl: Fingers| Right { at: mouth + up * (0.105 - 0.72 * deep), fingers: -up, palm: turn * vec3(-0.75, 0.0, -0.65), curl, wand: 0.0, high: 1.0 };
+    let into = |deep: f32, curl: Fingers| Right { at: mouth + up * (0.105 - 0.72 * deep), fingers: -up, palm: turn * vec3(-0.75, 0.0, -0.65), curl, wand: 0.0, high: 1.0, leans: 0.0 };
     // Flat under a thing beside the chest.
-    let offer = Right { at: on(b.shoulder_half + 0.125, b.shoulders - 0.25, b.chest_front + 0.25), fingers: turn * vec3(-0.30, 0.18, 0.93), palm: turn * vec3(0.05, 0.97, -0.18), curl: OFFERS, wand: 0.0, high: 0.0 };
+    let offer = Right { at: on(b.shoulder_half + 0.125, b.shoulders - 0.25, b.chest_front + 0.25), fingers: turn * vec3(-0.30, 0.18, 0.93), palm: turn * vec3(0.05, 0.97, -0.18), curl: OFFERS, wand: 0.0, high: 0.0, leans: 0.0 };
     // The wand let fall into the hat, and thrown back by it.
     let slides = (up * 0.82 + turn * vec3(0.52, 0.0, 0.10)).normalize();
     let drops = Right { high: 0.4, ..Right::wand_along(mouth + slides * 0.27, -slides, turn * vec3(-0.62, 0.15, 0.75)) };
@@ -459,17 +471,17 @@ fn scene(ctx: &Ctx, root: &Root, t: f32) -> Scene {
                     let top = Right { at: at + up * (th.rises.half.y * size * 0.82 + 0.02), ..into(0.0, PINCHES) };
                     // Round its front from below, palm to the chest.
                     let h = way.half;
-                    let front = Right { at: at + turn * vec3(0.45 * h.x + 0.02, -0.42 * h.y, h.z + 0.028), fingers: turn * vec3(-0.86, 0.42, 0.10), palm: turn * vec3(-0.12, 0.12, -0.98), curl: Fingers { thumb: 0.1, index: 0.30, middle: 0.32, ring: 0.34, little: 0.36, spread: 0.2 }, wand: 0.0, high: 0.0 };
+                    let front = Right { at: at + turn * vec3(0.45 * h.x + 0.02, -0.42 * h.y, h.z + 0.028), fingers: turn * vec3(-0.86, 0.42, 0.10), palm: turn * vec3(-0.12, 0.12, -0.98), curl: Fingers { thumb: 0.1, index: 0.30, middle: 0.32, ring: 0.34, little: 0.36, spread: 0.2 }, wand: 0.0, high: 0.0, leans: 0.0 };
                     let k = io.over(u, LOOSE + 0.12, 5.75) * (1.0 - back);
                     let top = into(0.195, PINCHES).to(top, io.over(u, 4.86, 5.04));
                     let to = top.to(front, k).by(turn * vec3(0.10, 0.0, 0.05) * 4.0 * k * (1.0 - k));
                     // Two pats on the brim once it is in.
-                    let pat = Right { at: hat.point(vec3(0.15, make::MOUTH + 0.055 + 0.03 * ((u - 10.0) * 14.0).cos(), 0.05)), fingers: turn * vec3(-0.85, -0.10, 0.5), palm: -up, curl: OFFERS, wand: 0.0, high: 0.0 };
+                    let pat = Right { at: hat.point(vec3(0.15, make::MOUTH + 0.055 + 0.03 * ((u - 10.0) * 14.0).cos(), 0.05)), fingers: turn * vec3(-0.85, -0.10, 0.5), palm: -up, curl: OFFERS, wand: 0.0, high: 0.0, leans: 0.0 };
                     keys = vec![(0.0, to.to(pat, io.over(u, 9.75, 10.05)), io)];
                 }
             }
             if u >= 10.18 {
-                let pat = Right { at: hat.point(vec3(0.15, make::MOUTH + 0.06, 0.05)), fingers: turn * vec3(-0.85, -0.10, 0.5), palm: -up, curl: OFFERS, wand: 0.0, high: 0.0 };
+                let pat = Right { at: hat.point(vec3(0.15, make::MOUTH + 0.06, 0.05)), fingers: turn * vec3(-0.85, -0.10, 0.5), palm: -up, curl: OFFERS, wand: 0.0, high: 0.0, leans: 0.0 };
                 keys = vec![(10.18, pat, io), (10.58, waits(ctx, root), io), (10.6, waits(ctx, root), io)];
             }
             comes = Some(10.50);
@@ -483,7 +495,7 @@ fn scene(ctx: &Ctx, root: &Root, t: f32) -> Scene {
             // The wand leads: where it points, the thing goes.
             let (at, ..) = centre(u.clamp(LIFTS, DIVES));
             let hand = raise.at + (at - raise.at) * 0.16;
-            let leads = Right::wand(hand, (at - hand).normalize_or(Vec3::Y).lerp(Vec3::Y, 0.50));
+            let leads = Right::wand(ctx, root, hand, (at - hand).normalize_or(Vec3::Y).lerp(Vec3::Y, 0.50));
             let mut show = raise;
             if u > LIFTS {
                 show = raise.to(leads, io.over(u, LIFTS, LIFTS + 0.5));
@@ -498,7 +510,7 @@ fn scene(ctx: &Ctx, root: &Root, t: f32) -> Scene {
             keys.push((11.6, rest, io));
         }
         (Trick::Bow, _) => {
-            let wide = Right::wand(on(b.shoulder_half + 0.24, b.shoulders + 0.02, 0.14), turn * vec3(0.45, 0.80, 0.30));
+            let wide = Right::wand(ctx, root, on(b.shoulder_half + 0.24, b.shoulders + 0.02, 0.14), turn * vec3(0.45, 0.80, 0.30));
             keys.extend([(3.55, raise, io), (4.35, wide, io), (6.45, wide, io), (7.6, rest, io)]);
         }
         (Trick::Heart, _) => keys.extend([(3.2, rest.by(turn * vec3(0.0, 0.03, 0.0)), io), (5.9, rest.by(turn * vec3(0.0, 0.03, 0.0)), io), (6.4, rest.by(turn * vec3(0.05, 0.12, 0.03)), io), (8.2, rest, io)]),

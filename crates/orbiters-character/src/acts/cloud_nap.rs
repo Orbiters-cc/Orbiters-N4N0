@@ -141,15 +141,17 @@ fn apply_perch_hands(f: &mut Frame, ctx: &Ctx, left_hold: f32, right_hold: f32, 
     let p_knee = vec3(-0.35, -0.82, -0.45).normalize();
     let f_cup = vec3(-0.42, 0.35, 0.84).normalize();
     let p_cup = vec3(-0.20, 0.92, -0.32).normalize();
-    let cup_blend = wisp_reach.max(wisp_hold);
+    // (It picks the wisp with its thumb to it, and turns it up into its palm.)
+    let picks = turned_over((f_knee, p_knee), (vec3(-0.30, 0.80, 0.50), vec3(-0.85, 0.0, -0.50)), wisp_reach);
+    let (fingers, palm) = turned_over(picks, (f_cup, p_cup), wisp_hold);
 
     f.hand_space[1] = Space::Root;
     f.hands[1] = Hand {
         hold: right_hold,
         pos: r_pos,
         turn: 1.0,
-        fingers: f_knee.lerp(f_cup, cup_blend).normalize(),
-        palm: p_knee.lerp(p_cup, cup_blend).normalize(),
+        fingers,
+        palm,
         elbow_out: -16.0,
     };
 }

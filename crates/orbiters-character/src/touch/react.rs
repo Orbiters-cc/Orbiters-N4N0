@@ -786,9 +786,7 @@ fn wonders(m: &Moment) -> Does {
 
 /// A hand on the hip of its side.
 fn on_hip(m: &Moment, k: usize) -> Hand {
-    let (s, b) = (sg(k), m.ctx.body);
-    let h = hand(m.ctx, k, Space::Hips, vec3(s * 0.14, 0.075, 0.03), vec3(-s * 0.35, -0.45, 0.8), vec3(-s, -0.15, 0.1), vec3(s, 0.0, -0.45));
-    Hand { pos: vec3(s * (b.waist_side.max(b.hip_side * 0.92) + 0.028), 0.075, 0.03), ..h }
+    crate::acts::kit::hand_on_hip(m.ctx, k)
 }
 
 fn hands_on_hips(m: &Moment) -> Does {

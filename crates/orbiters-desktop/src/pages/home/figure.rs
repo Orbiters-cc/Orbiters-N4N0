@@ -82,7 +82,7 @@ pub fn name(id: &str) -> &'static str {
         "cloud-nap" => tr("Cloud nap"),
         "magic-hat" => tr("Magic hat"),
         "broom-ride" => tr("Broom ride"),
-        "fresh-bread" => tr("Fresh bread"),
+        "fresh-bread" => tr("Frenchy"),
         "red-dot" => tr("Red dot"),
         "bit-crooked" => tr("Bit crooked"),
         _ => tr("Headphones on"),

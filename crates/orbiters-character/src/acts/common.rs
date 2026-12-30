@@ -97,7 +97,11 @@ pub fn sprite(on: Anchor, size: f32, color: Vec4, dot: Dot) -> Sprite {
 /// From one hold to another without the elbow going round the long way.
 pub fn over_to(a: Hand, mut b: Hand, k: f32) -> Hand {
     b.elbow_out -= 360.0 * ((b.elbow_out - a.elbow_out) / 360.0).round();
-    a.mix(b, k)
+    let mut h = a.mix(b, k);
+    if a.turn > 0.0 && b.turn > 0.0 {
+        (h.fingers, h.palm) = super::kit::turned_over((a.fingers, a.palm), (b.fingers, b.palm), k);
+    }
+    h
 }
 /// One foot set over from one place to another between two moments: it peels off, goes over, and lands before it stands still.
 pub fn stepped(a: Foot, b: Foot, t: f32, from: f32, to: f32, lift: f32) -> Foot {

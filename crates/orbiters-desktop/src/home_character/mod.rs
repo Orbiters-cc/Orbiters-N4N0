@@ -21,6 +21,7 @@ pub mod stills;
 pub mod view;
 mod wait;
 
+use crate::parts::on_home::on_home as wanted;
 use crate::parts::public_avatars::wearer;
 use crate::state::Snapshot;
 use choice::Choice;
@@ -459,24 +460,6 @@ pub fn opening(settings: &HomeSettings, chance: u64) -> &'static str {
         false => saved,
     };
     ANIMATIONS[at].id
-}
-
-/// The avatar Home shows, for the process that takes it out on the desktop.
-pub fn on_home(snap: &Snapshot) -> Option<&str> {
-    wanted(snap)
-}
-
-/// The avatar whose character Home shows: the one worn, unless it is switched off or drawn plainly (Optimized).
-fn wanted(snap: &Snapshot) -> Option<&str> {
-    if !snap.settings.home.character || snap.settings.orbit.rendering.is_optimized() {
-        return None;
-    }
-    // (The one of [`from_file`] is worn by nobody, and goes out on the desktop all the same.)
-    static BY_FILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *BY_FILE.get_or_init(|| orbiters_home::developer_switches() && std::env::var_os("ORBITERS_SHOW_CHARACTER").is_some()) {
-        return Some("avtr_00000000-0000-0000-0000-000000000000");
-    }
-    crate::parts::public_avatars::worn_now(snap).filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id))
 }
 
 impl Host {

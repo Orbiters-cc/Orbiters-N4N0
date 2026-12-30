@@ -1006,6 +1006,7 @@ mod tests {
                 tell(ui.ctx(), window.clone());
                 view.prepare(ui.ctx());
                 view.show(ui, screen, LANE, &Ground::default());
+                view.over(ui);
                 if let Some(over) = over {
                     *pressed += usize::from(ui.interact(over, Id::unique("over"), Sense::click()).clicked());
                 }

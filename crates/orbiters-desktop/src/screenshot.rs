@@ -77,6 +77,7 @@ mod b1260_avatar;
 mod b1260_wear;
 mod b1261_logo;
 mod b1284_desktop;
+mod b1306_hand;
 mod b1264_worn;
 mod b1282_new_year;
 mod b1291_menus;
@@ -3824,6 +3825,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1261: the N4N0 mark's animations.
     b1261_logo::append(&mut scenarios);
     b1284_desktop::append(&mut scenarios);
+    b1306_hand::append(&mut scenarios);
     b1264_worn::append(&mut scenarios);
     b1282_new_year::append(&mut scenarios);
     b1282_new_year::over_any(&mut scenarios);
@@ -4203,6 +4205,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1252_home::wait(&ctx, &mut app, sc.name, f);
         b1260_avatar::stage(&ctx, &mut app, sc.name, f);
         b1284_desktop::stage(&ctx, &mut app, sc.name, f);
+        b1306_hand::stage(&ctx, &mut app, sc.name, f);
+        input.events.extend(b1306_hand::events(&ctx, sc.name, f));
         b1292_small::still(&ctx, &mut app, sc.name, f);
         b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);

@@ -3,13 +3,14 @@
 //! `orbiters_core::http_tls` there); plain HTTP is allowed to this computer only (a test feed). The release is trusted
 //! for its signature, the setup for the size and SHA-256 the release gives.
 
-use crate::{every_nightly, feed, offer_url, release_url, Artifact, Release, SignedRelease};
+use crate::{every_nightly, feed, offer_url, release_url, Artifact, Release, SignedRelease, DEFAULT_FEED};
 use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use ureq::unversioned::transport::{Buffers, ConnectionDetails, Connector, NextTimeout, Transport};
 
 /// Maximum HTTP attempts in a single download call before reporting failure (N17-resume / G44).
 const DOWNLOAD_ATTEMPTS: usize = 3;
@@ -20,7 +21,10 @@ const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_sec
 /// goes on from what it has with the next request (a `Range`). Production 12-18..12-21: one install's downloads each brought
 /// 24 KB and froze, and every try waited half an hour, three times over: 90 minutes for a failure.
 const DOWNLOAD_SLICE: Duration = Duration::from_secs(120);
-/// The same for a server that sends the file whole whatever is asked: it is never cut to start over.
+/// A connection that brings nothing at all for this long is cut, however much of its time is left (production 60176: each try
+/// got 74 KB and then nothing, for the whole of [`DOWNLOAD_SLICE`]).
+const NOTHING_FOR: Duration = Duration::from_secs(30);
+/// [`DOWNLOAD_SLICE`] for a server that sends the file whole whatever is asked: it is never cut to start over.
 const DOWNLOAD_WHOLE: Duration = Duration::from_secs(30 * 60);
 /// A request that brought this much got somewhere: it does not count among [`DOWNLOAD_ATTEMPTS`].
 const GOT_SOMEWHERE: u64 = 256 * 1024;
@@ -31,21 +35,70 @@ const DOWNLOAD_REQUESTS: usize = 120;
 const MAX_RELEASE: u64 = 256 * 1024;
 
 fn agent() -> ureq::Agent {
+    agent_waiting(NOTHING_FOR)
+}
+
+/// [`agent`], cutting a body that brings nothing for `quiet`.
+fn agent_waiting(quiet: Duration) -> ureq::Agent {
+    use ureq::unversioned::{
+        resolver::DefaultResolver,
+        transport::DefaultConnector,
+    };
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let tls = if cfg!(any(target_os = "android", target_os = "linux")) {
         TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).build()
     } else {
         TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build()
     };
-    ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .tls_config(tls)
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         // Long enough for a slow connection, never forever: a download cut short goes on from there next time.
         .timeout_recv_body(Some(Duration::from_secs(30 * 60)))
         .user_agent(format!("Orbiters-N4N0/{}", orbiters_version::get()))
-        .build()
-        .new_agent()
+        .build();
+    ureq::Agent::with_parts(config, DefaultConnector::new().chain(Impatient(quiet)), DefaultResolver::default())
+}
+
+/// ureq's connections, with no wait of a body longer than this one: ureq has a limit for a whole body only.
+#[derive(Debug)]
+struct Impatient(Duration);
+
+#[derive(Debug)]
+struct ImpatientTransport<T>(T, Duration);
+
+impl<T: Transport> Connector<T> for Impatient {
+    type Out = ImpatientTransport<T>;
+
+    fn connect(&self, _: &ConnectionDetails, chained: Option<T>) -> Result<Option<Self::Out>, ureq::Error> {
+        Ok(chained.map(|t| ImpatientTransport(t, self.0)))
+    }
+}
+
+impl<T: Transport> Transport for ImpatientTransport<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.0.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.0.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, mut timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        if timeout.reason == ureq::Timeout::RecvBody {
+            timeout.after = self.1.min(*timeout.after).into();
+        }
+        self.0.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.0.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.0.is_tls()
+    }
 }
 
 /// Whether an address may be fetched: `https://`, or `http://` to this computer.
@@ -226,6 +279,51 @@ pub struct Transfer {
     pub partial: u64,
     pub resumed: bool,
     pub received: u64,
+    /// Every address asked, in turn: the last one is where it ended.
+    pub asked: Vec<Asked>,
+}
+
+/// An address a download was asked of, and what answered there last: whose silence it was (production 60176: a feed that
+/// answers everybody else). Only words of ours, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// "the feed" or "GitHub".
+    pub from: &'static str,
+    /// The kind of server that signed its answer; "no answer" before one came.
+    pub server: &'static str,
+    /// Whether the answer came through Cloudflare (its `cf-ray`), as the feed's does unless something stands before it.
+    pub ray: bool,
+    /// Bytes it brought.
+    pub brought: u64,
+}
+
+impl Asked {
+    fn new(from: &'static str) -> Self {
+        Self { from, server: "no answer", ray: false, brought: 0 } // i18n: not shown (the log)
+    }
+
+    fn answered(&mut self, headers: &ureq::http::HeaderMap) {
+        let server = headers.get("server").and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
+        // i18n: not shown (the log)
+        self.server = match ["cloudflare", "azure", "github", "nginx", "apache", "squid", "zscaler"].into_iter().find(|known| server.contains(known)) {
+            Some(known) => known,
+            None if server.is_empty() => "unnamed",
+            None => "another",
+        };
+        self.ray = headers.contains_key("cf-ray");
+    }
+}
+
+/// The same file in our release on GitHub, for a release on orbiters.cc: `cargo xtask release` puts the same bytes there. No
+/// other feed (a test's, the development environment's) nor another program's file has one.
+fn on_github(artifact: &Artifact, feed: &str) -> Option<String> {
+    let (folder, file) = artifact.url.rsplit_once('/')?;
+    let version = folder.strip_prefix("macos/").unwrap_or(folder);
+    let ours = feed.trim_end_matches('/') == DEFAULT_FEED
+        && version.starts_with(|c: char| c.is_ascii_digit())
+        && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        && (file == format!("OrbitersSetup-{version}.exe") || file == crate::mac_archive_name(version));
+    ours.then(|| format!("https://github.com/Orbiters-cc/Orbiters-N4N0/releases/download/desktop-v{version}/{file}"))
 }
 
 pub fn download_traced(artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step, transfer: &mut Transfer) -> anyhow::Result<()> {
@@ -267,12 +365,15 @@ pub fn part_of(to: &Path) -> std::path::PathBuf {
 }
 
 fn download_with(client: ureq::Agent, artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step, transfer: &mut Transfer) -> anyhow::Result<()> {
-    download_with_policy(client, artifact, to, progress, stop, step, transfer, DOWNLOAD_ATTEMPTS, &RETRY_BACKOFF, DOWNLOAD_SLICE)
+    let second = on_github(artifact, &feed());
+    download_with_policy(client, artifact, second, to, progress, stop, step, transfer, DOWNLOAD_ATTEMPTS, &RETRY_BACKOFF, DOWNLOAD_SLICE)
 }
 
 fn download_with_policy(
     client: ureq::Agent,
     artifact: &Artifact,
+    // Where the same file is too, asked once the tries at its own address brought nothing.
+    mut second: Option<String>,
     to: &Path,
     mut progress: impl FnMut(u64, u64),
     stop: &AtomicBool,
@@ -283,7 +384,8 @@ fn download_with_policy(
     slice: Duration,
 ) -> anyhow::Result<()> {
     *transfer = Transfer::default();
-    let url = artifact.resolve(&feed());
+    let mut url = artifact.resolve(&feed());
+    transfer.asked.push(Asked::new("the feed")); // i18n: not shown (the log)
     *step = Step("checking the address"); // i18n: not shown (the log)
     anyhow::ensure!(allowed(&url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
     *step = Step("making the updates folder"); // i18n: not shown (the log)
@@ -326,11 +428,23 @@ fn download_with_policy(
     let max_attempts = attempts.max(1);
     // Requests in a row that got nowhere, and whether the server only ever sends the file whole.
     let (mut attempt, mut whole_only) = (0, false);
+    // The other address was just turned to: its tries are its own.
+    let mut turned = false;
     let mut asked_at = have;
     let got_somewhere = |have: u64, asked_at: u64, whole_only: bool| !whole_only && have >= asked_at.saturating_add(GOT_SOMEWHERE);
+    // Whether to ask again after a try that broke off: the same address while it has tries left, then the other one.
+    let mut again = |tries_left: bool, url: &mut String, whole_only: &mut bool, turned: &mut bool, transfer: &mut Transfer| {
+        if tries_left {
+            return true;
+        }
+        let Some(other) = second.take() else { return false };
+        (*url, *whole_only, *turned) = (other, false, true);
+        transfer.asked.push(Asked::new("GitHub"));
+        true
+    };
     'attempts: for nth in 0..DOWNLOAD_REQUESTS {
         if nth > 0 {
-            attempt = if got_somewhere(have, asked_at, whole_only) { 0 } else { attempt + 1 };
+            attempt = if std::mem::take(&mut turned) || got_somewhere(have, asked_at, whole_only) { 0 } else { attempt + 1 };
         }
         if have >= artifact.size || attempt >= max_attempts {
             break;
@@ -348,7 +462,7 @@ fn download_with_policy(
                 if let ureq::Error::StatusCode(status) = &e {
                     transfer.status = Some(*status);
                 }
-                if retryable_ureq(&e) && attempt + 1 < max_attempts {
+                if retryable_ureq(&e) && again(attempt + 1 < max_attempts, &mut url, &mut whole_only, &mut turned, transfer) {
                     if !wait_retry(delay, stop) {
                         *step = STOPPED;
                         anyhow::bail!("stopped"); // i18n: not shown (the log)
@@ -360,6 +474,9 @@ fn download_with_policy(
         };
         let status = response.status().as_u16();
         transfer.status = Some(status);
+        if let Some(asked) = transfer.asked.last_mut() {
+            asked.answered(response.headers());
+        }
         anyhow::ensure!(status == 200 || status == 206, "{url}: HTTP {status}");
         let resumed = have > 0 && status == 206;
         transfer.resumed = resumed;
@@ -387,7 +504,8 @@ fn download_with_policy(
                     // Flush & sync `.part` so any bytes already hashed are durable before a Range retry.
                     let synced = file.flush().and_then(|()| file.get_ref().sync_all());
                     drop(file);
-                    if retryable && synced.is_ok() && (attempt + 1 < max_attempts || got_somewhere(have, asked_at, whole_only)) {
+                    let tries_left = attempt + 1 < max_attempts || got_somewhere(have, asked_at, whole_only);
+                    if retryable && synced.is_ok() && again(tries_left, &mut url, &mut whole_only, &mut turned, transfer) {
                         going(step)?;
                         if !wait_retry(delay, stop) {
                             *step = STOPPED;
@@ -403,6 +521,9 @@ fn download_with_policy(
             }
             have += n as u64;
             transfer.received = have;
+            if let Some(asked) = transfer.asked.last_mut() {
+                asked.brought += n as u64;
+            }
             if have > artifact.size {
                 drop(file);
                 let _ = std::fs::remove_file(&part);
@@ -415,7 +536,8 @@ fn download_with_policy(
         }
         *step = Step("saving the part"); // i18n: not shown (the log)
         file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        if have < artifact.size && (attempt + 1 < max_attempts || got_somewhere(have, asked_at, whole_only)) {
+        let tries_left = attempt + 1 < max_attempts || got_somewhere(have, asked_at, whole_only);
+        if have < artifact.size && again(tries_left, &mut url, &mut whole_only, &mut turned, transfer) {
             going(step)?;
             if !wait_retry(delay, stop) {
                 *step = STOPPED;
@@ -583,7 +705,7 @@ mod tests {
         let stalled = Artifact { url: "stall".into(), ..release.installer.clone() };
         let mut step = Step("");
         let stopped = dir.join("stalled");
-        assert!(download_with_policy(agent(), &stalled, &stopped, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer, 1, &[], Duration::from_millis(300)).is_err());
+        assert!(download_with_policy(agent(), &stalled, None, &stopped, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer, 1, &[], Duration::from_millis(300)).is_err());
         assert_eq!((step, transfer.status, transfer.received), (Step("receiving"), Some(200), 16));
         assert!(!stopped.exists());
         assert_eq!(std::fs::read(dir.join("stalled.part")).unwrap(), setup[..16]);
@@ -774,6 +896,7 @@ mod tests {
         let res = download_with_policy(
             agent(),
             &artifact,
+            None,
             &to,
             |_, _| {},
             &AtomicBool::new(false),
@@ -802,6 +925,7 @@ mod tests {
         let res = download_with_policy(
             agent(),
             &artifact,
+            None,
             &to,
             |_, _| {},
             &stop,
@@ -818,37 +942,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A server that sends `each` bytes of what is asked, then holds the connection open and sends nothing more.
+    fn freezing(file: Vec<u8>, each: usize, requests: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (file, requests) = (file.clone(), requests.clone());
+                std::thread::spawn(move || {
+                    let mut from = None;
+                    for line in BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()) {
+                        if let Some(range) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                            from = range.trim_end_matches('-').parse::<usize>().ok();
+                        }
+                    }
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    let status = if from.is_some() { "206 Partial Content" } else { "200 OK" };
+                    let rest = &file[from.unwrap_or(0)..];
+                    let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nServer: cloudflare\r\nContent-Length: {}\r\n\r\n", rest.len()).as_bytes());
+                    let _ = stream.write_all(&rest[..each.min(rest.len())]);
+                    std::thread::sleep(Duration::from_secs(60));
+                });
+            }
+        });
+        format!("http://{address}/setup.exe")
+    }
+
+    /// Production 60176: a feed whose every connection brings 74 KB and then nothing. Each is cut long before its time is
+    /// over, and the other address goes on from what came.
+    #[test]
+    fn a_feed_that_goes_silent_is_left_for_the_same_file_elsewhere() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+        const EACH: usize = 74 * 1024;
+        let file: Vec<u8> = (0..1_500_000u32).map(|i| (i % 251) as u8).collect();
+        let dir = std::env::temp_dir().join(format!("orbiters-update-silent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (feed, other) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let artifact = Artifact { url: freezing(file.clone(), EACH, feed.clone()), sha256: hex(&Sha256::digest(&file)), size: file.len() as u64 };
+        let second = Some(freezing(file.clone(), usize::MAX, other.clone()));
+        let (to, (done, ended)) = (dir.join("setup"), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            let mut transfer = Transfer::default();
+            let client = agent_waiting(Duration::from_millis(300));
+            let got = download_with_policy(client, &artifact, second, &to, |_, _| {}, &AtomicBool::new(false), &mut Step(""), &mut transfer, DOWNLOAD_ATTEMPTS, &[Duration::from_millis(5); 2], DOWNLOAD_SLICE);
+            let _ = done.send((got.map_err(|e| format!("{e:#}")), transfer));
+        });
+        let (got, transfer) = ended.recv_timeout(Duration::from_secs(20)).expect("a silent connection is cut");
+        got.unwrap();
+        assert_eq!((feed.load(Ordering::SeqCst), other.load(Ordering::SeqCst)), (DOWNLOAD_ATTEMPTS, 1));
+        let brought = (DOWNLOAD_ATTEMPTS * EACH) as u64;
+        let asked = |from, brought| Asked { from, server: "cloudflare", ray: false, brought };
+        assert_eq!(transfer.asked, [asked("the feed", brought), asked("GitHub", file.len() as u64 - brought)]);
+        assert_eq!(std::fs::read(dir.join("setup")).unwrap(), file);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_release_on_the_default_feed_is_on_github_too() {
+        let at = |url: &str, feed: &str| on_github(&Artifact { url: url.into(), sha256: String::new(), size: 1 }, feed);
+        let ours = "https://github.com/Orbiters-cc/Orbiters-N4N0/releases/download/desktop-v";
+        assert_eq!(at("0.3.18/OrbitersSetup-0.3.18.exe", DEFAULT_FEED), Some(format!("{ours}0.3.18/OrbitersSetup-0.3.18.exe")));
+        let mac = "0.3.19-nightly.11/Orbiters-N4N0-0.3.19-nightly.11-macos-arm64.zip";
+        assert_eq!(at(&format!("macos/{mac}"), DEFAULT_FEED), Some(format!("{ours}{mac}")));
+        assert_eq!(at("0.3.18/OrbitersSetup-0.3.18.exe", crate::DEVELOPMENT_FEED), None);
+        assert_eq!(at("https://github.com/someone/tool/releases/download/1.0/tool.exe", DEFAULT_FEED), None);
+    }
+
     /// Production 12-18..12-21 (39 reports, 5,405 s each): a network whose every connection brings 24 KB and freezes. Each
     /// request ends after its slice, three that got nowhere end the download, and a connection that freezes later but
     /// brings something every time goes on to the end, however many requests it takes.
     #[test]
     fn a_frozen_connection_ends_and_a_slow_one_goes_on() {
         use std::sync::{atomic::AtomicUsize, Arc};
-        // A server that sends `each` bytes of what is asked, then holds the connection open and sends nothing more.
-        fn freezing(file: Vec<u8>, each: usize, requests: Arc<AtomicUsize>) -> String {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let address = listener.local_addr().unwrap();
-            std::thread::spawn(move || {
-                for mut stream in listener.incoming().flatten() {
-                    let (file, requests) = (file.clone(), requests.clone());
-                    std::thread::spawn(move || {
-                        let mut from = None;
-                        for line in BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()) {
-                            if let Some(range) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
-                                from = range.trim_end_matches('-').parse::<usize>().ok();
-                            }
-                        }
-                        requests.fetch_add(1, Ordering::SeqCst);
-                        let status = if from.is_some() { "206 Partial Content" } else { "200 OK" };
-                        let rest = &file[from.unwrap_or(0)..];
-                        let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", rest.len()).as_bytes());
-                        let _ = stream.write_all(&rest[..each.min(rest.len())]);
-                        std::thread::sleep(Duration::from_secs(60));
-                    });
-                }
-            });
-            format!("http://{address}/setup.exe")
-        }
         let file: Vec<u8> = (0..1_500_000u32).map(|i| (i % 251) as u8).collect();
         let dir = std::env::temp_dir().join(format!("orbiters-update-frozen-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -858,7 +1023,7 @@ mod tests {
             let (to, (done, ended)) = (dir.join(name), std::sync::mpsc::channel());
             std::thread::spawn(move || {
                 let mut transfer = Transfer::default();
-                let got = download_with_policy(agent(), &artifact, &to, |_, _| {}, &AtomicBool::new(false), &mut Step(""), &mut transfer, DOWNLOAD_ATTEMPTS, &[Duration::from_millis(5); 2], Duration::from_millis(700));
+                let got = download_with_policy(agent(), &artifact, None, &to, |_, _| {}, &AtomicBool::new(false), &mut Step(""), &mut transfer, DOWNLOAD_ATTEMPTS, &[Duration::from_millis(5); 2], Duration::from_millis(700));
                 let _ = done.send((got.is_ok(), transfer.received));
             });
             let (ok, received) = ended.recv_timeout(Duration::from_secs(40)).expect("the download ends");

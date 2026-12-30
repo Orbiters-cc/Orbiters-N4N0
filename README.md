@@ -294,6 +294,7 @@ What it does **not** do:
 | VRChat's status page (`status.vrchat.com`, and its graphs on `d31qqo63tn8lj0.cloudfront.net`) | Nothing about you | Every 5 minutes while a window or overlay shows |
 | YouTube (`youtube.com`, `suggestqueries.google.com`, `i.ytimg.com`) | Search words; which videos, for their titles and pictures | When searching or showing videos, **and by itself, without a press, for each YouTube video VRChat's log says was played near you**, for its title |
 | Avatar databases (avtr.icu, avtrdb.com) | Search words | When you search for avatars |
+| GitHub (`github.com`, `release-assets.githubusercontent.com`) | A request for the same public N4N0 release file, without your account | Only when an update's download from Orbiters keeps stopping |
 | GitHub, Hugging Face, Orbiters | Downloads of optional speech, OCR and translation models and tools (byte-verified); pictures of package owners | When installing them; when a package list shows |
 | Unity (`services.api.unity.com`, `public-cdn.cloud.unity3d.com`, `packages.unity.com`) | Downloads of Unity and its packages | When installing them |
 | VPM package repositories and their websites | Package listings and downloads; the sites' icons | On the Unity projects page |

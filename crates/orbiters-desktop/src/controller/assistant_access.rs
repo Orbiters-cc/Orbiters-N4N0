@@ -102,6 +102,7 @@ impl Controller {
         let core = self.addon_host.locked().clone();
         let addon = core.is_some_and(|core| core.page_opened(now));
         let sign_in = self.vrchat_page_opened(now);
+        self.vrchat_link(super::vrchat_link::Ask::Look);
         for (asked, worker) in [(assistant, "account"), (addon, "addon-host"), (sign_in, super::scheduler::FIRST)] {
             if asked {
                 self.rests.wake(worker);

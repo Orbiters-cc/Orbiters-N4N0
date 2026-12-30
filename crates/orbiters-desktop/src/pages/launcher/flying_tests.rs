@@ -160,6 +160,21 @@ fn a_window_on_its_way_back_turns_round_when_its_row_is_pressed() {
     assert!(!home.open());
 }
 
+/// The graph on its way back lets the press through to the button it came from, which opens it again.
+#[test]
+fn the_graph_s_button_opens_it_again_while_it_closes() {
+    let mut home = Home::new();
+    let at = orbiters_ui::widgets::control(&home.ctx, "Graph").expect("its button is over the list").0.center();
+    home.press(at, 60);
+    assert!(home.app.home_mut().launcher_mut().graph_up());
+    home.escape(4);
+    assert!(!home.app.home_mut().launcher_mut().graph_up(), "it closes");
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    home.run(1, vec![button(true)]);
+    home.run(60, vec![button(false)]);
+    assert!(home.app.home_mut().launcher_mut().graph_up(), "open again");
+}
+
 #[test]
 fn the_pictures_of_the_list_are_those_of_the_graph() {
     let mut home = Home::new();

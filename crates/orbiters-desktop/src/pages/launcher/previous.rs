@@ -182,6 +182,11 @@ impl Previous {
     }
 
     fn open(&mut self, clock: f64) {
+        // Still on its way out: it turns round where it is.
+        if let Some((_, closing @ Some(_))) = &mut self.up {
+            *closing = None;
+            return;
+        }
         self.up = Some((clock, None));
         self.query.clear();
         if !self.staged {
@@ -567,6 +572,7 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     }
     let layer = LayerId::new(Order::Foreground, Id::unique("where-previous-layer"));
     orbiters_ui::front::layer(&ctx, layer, closing.is_none());
+    orbiters_ui::front::lets_through(&ctx, layer, closing.is_some());
     let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
     let scrim = over.interact(page, Id::unique("where-previous-scrim"), Sense::click());
     let behind = orbiters_ui::glass::page(over.painter(), Id::unique("where-previous-glass"), ctx.content_rect(), theme::black(0.5 * t.clamp(0.0, 1.0)), t);

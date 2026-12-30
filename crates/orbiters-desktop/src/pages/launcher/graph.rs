@@ -509,6 +509,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
         ctx.move_to_top(layer);
     }
     orbiters_ui::front::layer(&ctx, layer, up.closing.is_none());
+    orbiters_ui::front::lets_through(&ctx, layer, up.closing.is_some());
     let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
     let scrim = up.closing.is_none().then(|| over.interact(page, Id::unique("friends-graph-scrim"), Sense::click()));
     let rect = Rect::from_min_max(pos2(page.left() + super::GAP, page.top() + cx.top + 4.0), pos2(page.right() - super::GAP, page.bottom() - super::GAP));

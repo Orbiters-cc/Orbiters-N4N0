@@ -71,11 +71,11 @@ impl Room {
         let each: Vec<_> = looks.iter().zip(parts).map(|(l, p)| sized(p, l.sides, FINE, 32)).collect();
         let size = each.iter().fold([0; 2], |a: [u32; 2], (_, s)| [a[0].max(s[0]), a[1].max(s[1])]);
         let looks: Vec<Look> = looks.iter().zip(&each).map(|(l, (s, _))| l.within([s[0], s[0] + size[0] as f32 / FINE, s[2], s[2] + size[1] as f32 / FINE])).collect();
-        Some(self.picture(enc, &looks, size))
+        Some(self.picture(enc, 0, &looks, size))
     }
 
     /// Of these, just so.
-    fn picture(&mut self, mut enc: wgpu::CommandEncoder, looks: &[Look], size: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
+    fn picture(&mut self, mut enc: wgpu::CommandEncoder, first: usize, looks: &[Look], size: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
         let [w, h] = [size[0] * looks.len() as u32, size[1]];
         let texture = self.d.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -87,7 +87,7 @@ impl Room {
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        self.worn.draw(&self.d, &self.q, &mut enc, 0, looks, size, &texture);
+        self.worn.draw(&self.d, &self.q, &mut enc, first, looks, size, &texture);
         let row = (w * 4).next_multiple_of(256);
         let b = self.d.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * h), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         enc.copy_texture_to_buffer(
@@ -208,6 +208,28 @@ fn the_tracked_points_are_in_the_room_and_in_the_mirror() {
     }
 }
 
+#[test]
+fn a_small_mirror_resolves_its_own_pixels_and_keeps_both_eyes_identical() {
+    let Some((d, q)) = card() else { return };
+    let mut room = Room::new(d, q, Build::DIGITIGRADE);
+    let at = room.eyes;
+    let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
+    let looks = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.0, 1.8)).unwrap());
+    room.draw(&eyes(at, 62.0, 0.0)).unwrap();
+    let device = room.d.clone();
+    let enc = || device.create_command_encoder(&Default::default());
+    room.picture(enc(), 0, &looks, [1344, 704]);
+    let body = room.worn.sheet_bytes();
+    for (size, rows) in [([256, 448], 448), ([512, 768], 384)] {
+        let expected = room.picture(enc(), 0, &looks, size);
+        let got = room.picture(enc(), 2, &looks, size);
+        assert!(covered(&got) > 5000 && got == expected, "{size:?}");
+        assert_eq!(room.worn.sheet_bytes() - body, 36 * u64::from(size[0]) * rows);
+    }
+    room.worn.rests();
+    assert_eq!(room.worn.sheet_bytes(), 0);
+}
+
 /// A mirror shows nothing beyond its edges, however much larger the picture is that it has: from ahead, from the side, and small as it is.
 #[test]
 fn the_mirror_ends_at_its_edges() {
@@ -223,7 +245,7 @@ fn the_mirror_ends_at_its_edges() {
         // Half as large again to every side.
         let (w, h) = ((r - l) * 0.5, (t - b) * 0.5);
         let px = [512, 768];
-        let (all, _) = room.picture(room.d.create_command_encoder(&Default::default()), &[look.within([l - w, r + w, b - h, t + h])], px);
+        let (all, _) = room.picture(room.d.create_command_encoder(&Default::default()), 2, &[look.within([l - w, r + w, b - h, t + h])], px);
         let (mut inside, mut outside) = (0, 0);
         for y in 0..px[1] {
             for x in 0..px[0] {

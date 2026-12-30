@@ -739,6 +739,8 @@ pub struct Capture {
 pub struct Changes {
     pub split: usize,
     pub to: Vec<[f32; 3]>,
+    /// When the wave between them is where.
+    pub pace: orbiters_reconstruct::change_gpu::Pace,
 }
 
 /// The splats of `g` in the order `order` says (a distance and an index each), with what draws them alone: what is for training and for editing (whether a splat is sky, its
@@ -773,7 +775,8 @@ impl Capture {
     pub fn changing(g: Gaussians, from: SkyMap, to: SkyMap, split: usize) -> Self {
         let farthest = g.means.iter().map(|m| stereo::length(*m)).fold(1.0, f32::max);
         let view = StartView { position: [0.0, stereo::DEFAULT_EYE_HEIGHT, 0.0], target: [0.0, stereo::DEFAULT_EYE_HEIGHT, -1.0], floor: Some(0.0), eye_height: None };
-        Self { distances: vec![farthest; g.len()], gaussians: g, sky: Some(from), view, small_reach: None, first: false, change: Some(Changes { split, to: to.rgb }) }
+        let pace = orbiters_reconstruct::change_gpu::Pace::of([0.0; 3], stereo::DEFAULT_EYE_HEIGHT, [(&g, 0..split), (&g, split..g.len())]);
+        Self { distances: vec![farthest; g.len()], gaussians: g, sky: Some(from), view, small_reach: None, first: false, change: Some(Changes { split, to: to.rgb, pace }) }
     }
 
     /// What to show of it small, from what it holds: what makes a scene of a capture is what stands up in it, and a fixed

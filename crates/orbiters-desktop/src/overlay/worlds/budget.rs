@@ -157,7 +157,12 @@ pub struct Budget {
     pub by_motion_on: bool,
     /// The lowest density, against the chosen quality's.
     floor: f32,
+    /// What a batch may take at most (ms), whatever is left free ([`Budget::beside_a_start`]).
+    most_ms: Option<f64>,
 }
+
+/// What a batch of the show while VRChat starts may take before it is drawn less finely: one takes 9 ms on a GeForce RTX 4080 with nothing beside it.
+const START_MOST_MS: f64 = 13.0;
 
 impl Default for Budget {
     fn default() -> Self {
@@ -175,6 +180,7 @@ impl Default for Budget {
             by_budget_on: true,
             by_motion_on: true,
             floor: FLOOR,
+            most_ms: None,
         }
     }
 }
@@ -220,6 +226,9 @@ impl Budget {
 
     /// The GPU time a batch around the person is held at (ms), with a headset frame of `frame_ms`.
     pub fn budget_ms(&self, frame_ms: f64) -> f64 {
+        if let Some(most) = self.most_ms {
+            return most;
+        }
         let free = self.headroom.free(frame_ms).unwrap_or(1.0);
         (FREE_SHARE * free * frame_ms).max(MIN_BUDGET_MS)
     }
@@ -333,6 +342,18 @@ impl Budget {
         Self { by_budget_on: false, by_motion_on: false, ..Self::default() }
     }
 
+    /// For pictures that show while VRChat starts: SteamVR has no frames of a game yet to say what is left of the GPU, and VRChat's start comes before them.
+    /// Their density gives way once batches go on taking more than [`START_MOST_MS`]; one alone that took long is waited out ([`Budget::rest`]).
+    pub fn beside_a_start() -> Self {
+        Self { by_motion_on: false, most_ms: Some(START_MOST_MS), ..Self::default() }
+    }
+
+    /// How long nothing is drawn after a batch that took `gpu_ms`, beside a start: a frame or two of the change let go, never more than a glance.
+    pub fn rest(&self, gpu_ms: f64) -> Option<Duration> {
+        let most = self.most_ms?;
+        (gpu_ms > most * 1.2).then(|| Duration::from_secs_f64((2.0 * gpu_ms).min(90.0) / 1000.0))
+    }
+
     /// Off, or with one method only (`budget`, `motion`): the bench's comparisons.
     pub fn with(budget: bool, motion: bool) -> Self {
         Self { on: budget || motion, by_budget_on: budget, by_motion_on: motion, ..Self::default() }
@@ -340,8 +361,8 @@ impl Budget {
 
     pub fn reset(&mut self) {
         let headroom = std::mem::take(&mut self.headroom);
-        let (on, by_budget_on, by_motion_on, floor) = (self.on, self.by_budget_on, self.by_motion_on, self.floor);
-        *self = Self { headroom, on, by_budget_on, by_motion_on, floor, ..Self::default() };
+        let (on, by_budget_on, by_motion_on, floor, most_ms) = (self.on, self.by_budget_on, self.by_motion_on, self.floor, self.most_ms);
+        *self = Self { headroom, on, by_budget_on, by_motion_on, floor, most_ms, ..Self::default() };
     }
 }
 
@@ -379,6 +400,30 @@ mod tests {
         let frames: Vec<FrameTiming> = (0..40).map(|i| frame(i, game_gpu, interval, late)).collect();
         h.observe(&frames);
         h
+    }
+
+    /// The show while VRChat starts: full density at what a batch costs alone, less once they go on being dear, and a frame let go after a single one.
+    #[test]
+    fn beside_a_start_the_pictures_give_way() {
+        let frame_ms = 1000.0 / 72.0;
+        let run = |ms: f64| {
+            let mut b = Budget::beside_a_start();
+            b.preset(super::super::view::Quality::Performance.wide_per_tan());
+            for _ in 0..40 {
+                b.batch(ms, true);
+                b.next_scale(Instant::now(), frame_ms, false);
+            }
+            b
+        };
+        assert_eq!(run(9.0).scale(), 1.0);
+        assert!(run(25.0).scale() < 0.9);
+        let mut dear = run(25.0);
+        dear.reset();
+        assert_eq!((dear.scale(), dear.most_ms), (1.0, Some(START_MOST_MS)), "a new picture: as before, still held");
+        let b = run(9.0);
+        assert_eq!((b.rest(9.0), b.rest(32.0)), (None, Some(Duration::from_millis(64))));
+        assert!(b.rest(500.0).unwrap() < Duration::from_millis(100));
+        assert_eq!(Budget::shipped().rest(500.0), None, "a picture somebody looks at is never held back");
     }
 
     #[test]

@@ -32,6 +32,10 @@ downloaded or later while VRChat does not run. Nothing is downloaded for the sho
 - Turned off, none is made of the pictures kept from before; one downloaded meanwhile still gets its copy, so that there are some when it is turned on.
 - The public list is read once a session where there are copies: one whose picture is not in it for everyone any more is deleted.
 - With none there is the night alone; with one, it takes turns with the night.
+- The wave takes 3 s, from the feet to where 98 % of the splats are (400 m at most). It runs in the logarithm of the distance, so that every place takes as long to change, and
+  slower where more is seen (`Pace`): a room fills the same time as open ground. No step of 1/30 s changes more than 12 % of the whole difference.
+- It gives way to VRChat's start: a batch of over 13 ms on the graphics card is less fine from then on, and after one of over 16 ms nothing is drawn for twice as long; the wave
+  waits meanwhile (`Budget::beside_a_start`).
 - Reduced motion: no wave and no lean, each picture fades through the dark.
 
 ## Looking at it

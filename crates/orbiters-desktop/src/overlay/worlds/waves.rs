@@ -55,6 +55,7 @@ pub(super) fn film(device: &wgpu::Device, queue: &wgpu::Queue, start: &Matrix34,
         println!("change {n}: {} splats, joined in {:.0} ms, on the graphics card in {:.0} ms, {:?} MB there", capture.gaussians.len(), joined.as_secs_f32() * 1e3, (since.elapsed() - joined).as_secs_f32() * 1e3, vram());
         let placement = Placement::at(&capture.view, start);
         let splats = capture.gaussians.len();
+        let pace = capture.change.as_ref().map(|c| c.pace).ok_or_else(|| anyhow::anyhow!("no change in it"))?;
         let frames = (CHANGE.as_secs_f32() * rate).round() as usize;
         // A second of the picture that was, then the wave, then a second of the new one (as still as the head: one frame repeated).
         for i in 0..=frames {
@@ -63,7 +64,7 @@ pub(super) fn film(device: &wgpu::Device, queue: &wgpu::Queue, start: &Matrix34,
             for round in 0..if i == 0 { 2 } else { 1 } {
                 let work = if round == 0 && i == 0 { Work::Faces((0..6).map(|f| (f, 0)).collect()) } else { Work::Wide { cameras, faces: (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 0)).collect() } };
                 let since = Instant::now();
-                renderer.change(Some(&Wave::at(t, [0.0; 3], capture.farthest(), crate::overlay::launching::wave_light())));
+                renderer.change(Some(&Wave::at(t, &pace, crate::overlay::launching::wave_light())));
                 view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work, count: splats, clip: None, opening: None }, &refs)?;
                 let wall = since.elapsed().as_secs_f64() * 1e3;
                 let gpu = if timed { renderer.take_times().map(|t| t.busy_ms) } else { None };

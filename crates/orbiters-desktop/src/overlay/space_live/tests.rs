@@ -121,6 +121,22 @@ fn a_line_says_what_is_left_between_the_tracker_and_its_controller() {
     assert_eq!(lay(&live, 2.0, &raw[1..], &stands, &mut last), Laid::default());
 }
 
+/// One picture for every line: as high as the line is long, its dashes four centimetres apart up to the length it was drawn for.
+#[test]
+fn the_line_is_as_long_as_it_is_with_one_picture() {
+    for long in [0.02f32, 0.3, 1.0, 1.6, 3.0, 7.0] {
+        let (part, aspect) = line_shows(long);
+        let high = LINE * (LINE_PX[1] as f32 * part) / LINE_PX[0] as f32 / aspect;
+        assert!((high - long).abs() < 1e-3 * long.max(1.0), "{long}: {high}");
+        let apart = high / (part * DASHES as f32);
+        assert!(long > 1.6 || (apart - DASH).abs() < 1e-3, "{long}: {apart}");
+    }
+    let px = Canvas::new(LINE_PX[0], LINE_PX[1]).paint(0.0, paint_line).to_vec();
+    let on = (0..LINE_PX[1]).map(|y| px[(4 * (y * LINE_PX[0] + LINE_PX[0] / 2) + 3) as usize] > 100).collect::<Vec<_>>();
+    let dashes = on.windows(2).filter(|w| w[0] && !w[1]).count();
+    assert!((DASHES - 2..=DASHES + 1).contains(&dashes), "{dashes} dashes, each to be told from the next");
+}
+
 /// Drawn as it is turned: from its side it is flat, from over it round; and no larger than its picture.
 #[test]
 fn a_tracker_is_drawn_as_it_is_turned() {

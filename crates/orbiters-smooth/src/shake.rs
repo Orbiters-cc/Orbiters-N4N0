@@ -83,6 +83,13 @@ impl Shake {
         self.a.last().zip(self.a.first()).map_or(0.0, |(l, f)| l.at - f.at)
     }
 
+    /// How long both were seen: what the controller did while the tracker was silent is no part of the shake.
+    pub fn seen(&self) -> f64 {
+        let Some((first, last)) = self.a.first().zip(self.a.last()) else { return 0.0 };
+        let (from, to) = (first.at + self.late, last.at + self.late);
+        self.b.windows(2).filter(|w| w[1].at - w[0].at < GAP).map(|w| (w[1].at.min(to) - w[0].at.max(from)).max(0.0)).sum()
+    }
+
     /// Its first or its second half.
     fn half(&self, second: bool) -> Self {
         let middle = self.a.len() / 2;
@@ -532,7 +539,7 @@ fn open(sums: &Sums) -> Option<f64> {
 }
 
 /// How far two spaces part around the hand (metres).
-fn part(a: &Rigid, b: &Rigid, there: [f64; 3]) -> f64 {
+pub(crate) fn part(a: &Rigid, b: &Rigid, there: [f64; 3]) -> f64 {
     let here = a.apply(there);
     AROUND.into_iter().map(|arm| length(sub(b.apply(a.inverse().apply(add(here, arm))), add(here, arm)))).fold(0.0, f64::max)
 }

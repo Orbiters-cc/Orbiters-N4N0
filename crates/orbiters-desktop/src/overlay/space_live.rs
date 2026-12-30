@@ -139,13 +139,15 @@ const HALF: f32 = 0.013;
 /// The line's picture is this wide; nearer to each other than this the two have none.
 const LINE: f32 = 0.03;
 const NEAR: f32 = 0.13;
-const PER_METRE: f32 = 700.0;
-/// The longest line's picture; a longer one's is that, stretched.
-const LONGEST: f32 = 5.0;
-/// A line this much longer or shorter than it was drawn is drawn again; until then its picture stretches.
-const STRETCHES: f32 = 0.08;
-/// A tracker turned this much from how it was drawn is drawn again (the sine of it).
+/// The line has one picture, drawn once: so many dashes, this far apart. A shorter line shows as much of it as it is long, a longer one all of
+/// it, stretched. (Drawn anew for each length it asked for a texture of another size a few times a second, and for memory that was never given back.)
+const DASHES: usize = 40;
+const DASH: f32 = 0.04;
+pub const LINE_PX: [u32; 2] = [21, 344];
+/// A tracker turned this much from how it was drawn is drawn again (the sine of it), and no more often than this: the one in the hand, which is
+/// looked at, and the others.
 const TURNS: f32 = 0.05;
+const AGAIN: [Duration; 2] = [Duration::from_millis(30), Duration::from_millis(60)];
 const FADE: f32 = 0.2;
 const ORDER: u32 = 24;
 
@@ -230,15 +232,17 @@ pub fn paint_mark(p: &Painter, seen: &Seen) {
     face(dot, shade(0.3), Stroke::NONE);
 }
 
-/// How large the picture of a line this long is.
-pub fn line_px(long: f32) -> [u32; 2] {
-    [LINE, long.min(LONGEST)].map(|m| (m * PER_METRE).round().max(4.0) as u32)
+/// How much of its picture a line this long shows, from the bottom, and how wide a texel of it is against its height
+/// ([`vr::Overlay::set_texel_aspect`]): as high as the line is long, whatever that is.
+fn line_shows(long: f32) -> (f32, f32) {
+    let part = (long / (DASHES as f32 * DASH)).clamp(0.01, 1.0);
+    (part, LINE * LINE_PX[1] as f32 / LINE_PX[0] as f32 * part / long.max(1e-3))
 }
 
 /// From the controller (at the bottom) to the tracker thought to be there.
-pub fn paint_line(p: &Painter, px: [u32; 2]) {
-    let (w, h) = (px[0] as f32, px[1] as f32);
-    let step = 0.04 * PER_METRE;
+pub fn paint_line(p: &Painter) {
+    let (w, h) = (LINE_PX[0] as f32, LINE_PX[1] as f32);
+    let step = h / DASHES as f32;
     let mut y = h - step * 0.4;
     while y > step * 0.3 {
         let dash = [pos2(w / 2.0, y), pos2(w / 2.0, (y - step * 0.5).max(0.0))];
@@ -295,8 +299,10 @@ pub fn lay(live: &Live, now: f64, raw: &[(u32, Matrix34)], stands: &Matrix34, la
 
 struct Board {
     handle: OverlayHandle,
-    seen: Option<Seen>,
-    long: Option<f32>,
+    /// What its picture shows, and when that was drawn.
+    seen: Option<(Seen, Instant)>,
+    /// The line's picture is there.
+    drawn: bool,
     told: Option<(Matrix34, f32)>,
     visible: bool,
 }
@@ -308,29 +314,36 @@ impl Board {
         let _ = overlay.set_width_in_meters(handle, wide);
         let _ = overlay.set_sort_order(handle, order);
         let _ = overlay.set_alpha(handle, alpha);
-        Some(Self { handle, seen: None, long: None, told: None, visible: false })
+        Some(Self { handle, seen: None, drawn: false, told: None, visible: false })
     }
 
     fn mark(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, canvas: &mut Canvas, at: &Matrix34, seen: &Seen) {
-        if self.seen.as_ref().is_none_or(|was| !was.like(seen)) {
+        let now = Instant::now();
+        let again = |(was, at): &(Seen, Instant)| was.held != seen.held || !was.like(seen) && now.saturating_duration_since(*at) >= AGAIN[usize::from(!seen.held)];
+        if self.seen.as_ref().is_none_or(again) {
             canvas.resize(PX, PX, 1.0);
             presenter.show(overlay, self.handle, canvas.paint(0.0, |p| paint_mark(p, seen)), PX, PX);
-            self.seen = Some(*seen);
+            self.seen = Some((*seen, now));
         }
         self.stand(overlay, at, 0.0);
     }
 
     fn line(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, canvas: &mut Canvas, at: &Matrix34, long: f32) {
-        let picture = long.min(LONGEST);
-        if self.long.is_none_or(|l| (picture - l).abs() > STRETCHES * l) {
-            let px = line_px(long);
-            canvas.resize(px[0], px[1], 1.0);
-            presenter.show(overlay, self.handle, canvas.paint(0.0, |p| paint_line(p, px)), px[0], px[1]);
-            self.long = Some(picture);
-            self.told = None;
+        let [w, h] = LINE_PX;
+        if !self.drawn {
+            canvas.resize(w, h, 1.0);
+            presenter.show(overlay, self.handle, canvas.paint(0.0, paint_line), w, h);
+            self.drawn = true;
         }
+        let was = self.told.map(|(_, l)| line_shows(l));
+        let is = line_shows(long);
         if self.told.is_none_or(|(_, l)| (l - long).abs() > 0.001) {
-            let _ = overlay.set_texel_aspect(self.handle, self.long.unwrap_or(long) / long);
+            if was.is_none_or(|w| w.0 != is.0) {
+                let _ = overlay.set_texture_bounds(self.handle, 0.0, 1.0 - is.0, 1.0, 1.0);
+            }
+            if was.is_none_or(|w| (w.1 / is.1 - 1.0).abs() > 1e-4) {
+                let _ = overlay.set_texel_aspect(self.handle, is.1);
+            }
         }
         self.stand(overlay, at, long);
     }
@@ -463,8 +476,10 @@ pub fn pictures(laid: &Laid) -> Vec<(Vec<u8>, [u32; 2], [V3; 4])> {
     let corners = |at: &Matrix34, wide: f32, high: f32| [[-wide, high, 0.0], [wide, high, 0.0], [wide, -high, 0.0], [-wide, -high, 0.0]].map(|c| space::apply(at, c.map(|x| x / 2.0)));
     let mut out = Vec::new();
     if let Some((at, long)) = &laid.line {
-        let px = line_px(*long);
-        out.push((Canvas::new(px[0], px[1]).paint(0.0, |p| paint_line(p, px)).to_vec(), px, corners(at, LINE, *long)));
+        let [w, h] = LINE_PX;
+        let rows = ((h as f32 * line_shows(*long).0).round() as u32).clamp(1, h);
+        let whole = Canvas::new(w, h).paint(0.0, paint_line).to_vec();
+        out.push((whole[(4 * w * (h - rows)) as usize..].to_vec(), [w, rows], corners(at, LINE, *long)));
     }
     for (at, seen) in laid.ring.iter().map(|at| (at, &RING)).chain(laid.trackers.iter().map(|t| (&t.1, &t.2))) {
         out.push((Canvas::new(PX, PX).paint(0.0, |p| paint_mark(p, seen)).to_vec(), [PX; 2], corners(at, WIDE, WIDE)));

@@ -10,10 +10,10 @@
 /// How much of it shows at a place of the picture (0 to 1, from its top left corner): behind a page's words as good as nothing, so that they stand out
 /// as they do without fireworks, and softly more and more round them. For the picture as the screen has it.
 fn beside_words(uv: vec2f) -> f32 {
-  if (S.hush.x + S.hush.y + S.hush.z <= 0.0) { return 1.0; }
+  if (dot(S.hush, vec4f(1.0)) <= 0.0) { return 1.0; }
   let p = uv * E.rect.zw * S.wash.z / E.rect.w;
   var k = 1.0;
-  for (var i = 0; i < 3; i++) {
+  for (var i = 0; i < 4; i++) {
     let q = S.quiet[i];
     // (Sooner over and under them than beside: the strip the year burns in is no higher than the year.)
     let away = max(max(q.xy - p, p - q.zw), vec2f(0.0)) / vec2f(44.0, 20.0);
@@ -56,8 +56,12 @@ fn encode(c: vec3f) -> vec3f { return select(1.055 * pow(max(c, vec3f(1e-6)), ve
   let most = max(max(light.r, light.g), light.b);
   // Over a background it takes the place of what is behind it: added to it, it would lose its colour there.
   let shown_ = finish(light);
-  if (CLOSING || THANKS) { hidden = max(hidden, most * mix(0.3, 0.75, S.day)); }
-  else { hidden = max(hidden, max(max(shown_.r, shown_.g), shown_.b) * 0.9); }
+  if (CLOSING) { hidden = max(hidden, most * mix(0.3, 0.75, S.day)); }
+  // So with a message, whose world may be as bright; a little less where it is faint, or a headset that adds the two up as light had smoke round it.
+  else {
+    let full = max(max(shown_.r, shown_.g), shown_.b);
+    hidden = max(hidden, 0.9 * select(full, mix(most, full, 0.88), THANKS));
+  }
   return vec4f(shown_, hidden) * beside_words(vec2f(v.uv.x, 1.0 - v.uv.y));
 }
 /// By how much a burst brightens the background round it.

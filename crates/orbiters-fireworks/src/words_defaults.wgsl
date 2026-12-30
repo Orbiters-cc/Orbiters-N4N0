@@ -3,6 +3,8 @@
 fn extra(i: u32) -> Spark { return usual_extra(i); }
 // How dark it is behind the word (x) and the lines (y).
 fn breath() -> vec2f { return vec2f(hump(TIMES.x - 0.7, TIMES.x, TIMES.y, TIMES.y + 0.6, T), hump(TIMES.z - 0.7, TIMES.z, TIMES.w, TIMES.w + 0.8, T)); }
+// And how much darker close to their letters (x, y as before): with the letters, or the words would stand there in black without them.
+fn close_by() -> vec2f { return vec2f(hump(TIMES.x - 0.5, TIMES.x, TIMES.y + 0.1, TIMES.y + 0.6, T), hump(TIMES.z - 1.0, TIMES.z - 0.35, TIMES.w + 0.1, TIMES.w + 0.5, T)); }
 // What kind of burst a shell is, and which drawing a FIGURE shows.
 fn kind(o: Orb) -> u32 { return (o.k * 5u + 1u) % 9u; }
 fn figure(o: Orb) -> u32 { return HEART; }

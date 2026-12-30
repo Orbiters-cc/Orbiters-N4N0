@@ -126,4 +126,52 @@ mod tests {
             assert!(missing.is_empty() || cfg!(target_os = "linux"), "{tag}: {missing}");
         }
     }
+
+    /// Its letters stand out from a bright world, as they stand and until they are half gone: the dark behind them outlasts them. (No graphics card, no test.)
+    #[test]
+    fn the_message_stands_out_from_a_bright_world() {
+        use egui_wgpu::wgpu;
+        use orbiters_fireworks::{messages, shown, Engine, Eye, Moment, Targets, Words};
+        const SIDE: u32 = 1200;
+        let Ok(gpu) = crate::offscreen::Offscreen::new() else { return };
+        let (d, q) = (gpu.device(), gpu.queue());
+        let engine = Engine::new(d, q, &[(wgpu::TextureFormat::Rgba8Unorm, 1)]);
+        let words = Words::new(&Letters::of("en").unwrap(), &messages::message("en"));
+        let written = engine.write(&words);
+        let whole = wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 1 };
+        let to = d.create_texture(&wgpu::TextureDescriptor { label: None, size: whole, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
+        // How far a pixel is from an edge of the word (0) or the lines (1), from -1 well outside to 1: their plane is 92 by 52 cm, a metre away.
+        let (wide, high) = (words.size[0] as f32, words.size[1] as f32);
+        let per = SIDE as f32 * 0.5 / 25f32.to_radians().tan() / 100.0;
+        let from_edge = |x: u32, y: u32, text: usize| {
+            let at = |p: u32, long: f32, dots: f32| (((p as f32 + 0.5 - SIDE as f32 * 0.5) / per / long + 0.5) * dots) as i32;
+            let (u, v) = (at(x, 92.0, wide), at(y, 52.0, high));
+            if u < 0 || v < 0 || u >= wide as i32 || v >= high as i32 { -1.0 } else { f32::from(words.picture[(v as usize * wide as usize + u as usize) * 4 + text]) / 127.5 - 1.0 }
+        };
+        for (calm, text, t) in [(false, 0, 5.7), (false, 1, 12.5), (true, 0, 2.6), (true, 0, 4.4), (true, 1, 5.15), (true, 1, 10.5), (true, 1, 15.8)] {
+            let show = engine.make(shown::thanks(calm).unwrap()).unwrap();
+            let eye = [0.0, 1.6, 0.0];
+            let mut enc = d.create_command_encoder(&Default::default());
+            engine.draw_message(&mut enc, &show, &mut Targets::default(), &Moment { day: 0.35, ..Moment::plain(t, 77, eye) }, &written, &[Eye::plain([SIDE; 2], eye, 0.0, 0.0, 50.0)], &to.create_view(&Default::default()), [SIDE; 2]);
+            let row = (SIDE * 4).next_multiple_of(256);
+            let copy = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * SIDE), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            enc.copy_texture_to_buffer(to.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &copy, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } }, whole);
+            q.submit([enc.finish()]);
+            copy.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let data = copy.slice(..).get_mapped_range().unwrap();
+            let (mut letters, mut beside) = (Vec::new(), Vec::new());
+            for (x, y) in (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y))) {
+                let from = from_edge(x, y, text);
+                let o = (y * row + x * 4) as usize;
+                let on = |k: usize, world: f32| (f32::from(data[o + k]) + world * (1.0 - f32::from(data[o + 3]) / 255.0)).min(255.0) as u8;
+                let light = || crate::look::luminance(egui::Color32::from_rgb(on(0, 214.0), on(1, 222.0), on(2, 232.0)));
+                if from > 0.15 { letters.push(light()) } else if from < -0.25 && from > -0.95 { beside.push(light()) }
+            }
+            letters.sort_by(f32::total_cmp);
+            beside.sort_by(f32::total_cmp);
+            let contrast = (letters[letters.len() / 2] + 0.05) / (beside[beside.len() * 3 / 4] + 0.05);
+            assert!(contrast >= 4.5, "calm {calm}, {t} s: {contrast:.1}");
+        }
+    }
 }

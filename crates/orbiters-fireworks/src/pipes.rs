@@ -524,7 +524,7 @@ impl Engine {
                 tones: m.tones.map(|[r, g, b]| [r, g, b, 1.0]),
                 wash: [m.wash, m.coarse, m.high, 0.0],
                 quiet: m.quiet.map(|q| q.at),
-                hush: [m.quiet[0].much, m.quiet[1].much, m.quiet[2].much, 0.0],
+                hush: m.quiet.map(|q| q.much),
             }),
         );
         if !tiles.is_empty() {

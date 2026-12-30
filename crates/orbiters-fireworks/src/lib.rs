@@ -28,7 +28,7 @@ pub const LONGEST: f32 = 3.0;
 pub const MESSAGE: [f32; 2] = [14.0, 18.5];
 
 /// So many parts of a background can be quiet at once.
-pub const QUIETS: usize = 3;
+pub const QUIETS: usize = 4;
 
 /// A part of a background that is quiet, for the page's words lie right on it: left, top, right and bottom in the page's points, and how quiet, 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

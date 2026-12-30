@@ -2949,6 +2949,16 @@ mod tests {
             let at = said.iter().find(|(text, _)| text == words).expect(words).1;
             assert!(quiet.iter().any(|q| q.contains(at)), "{words} at {at:?}: {quiet:?}");
         }
+        // Nor from behind a page's title and what stands right under it: both "Accounts" of Settings, in its list and over its cards.
+        app.set_page(Page::Settings, 1.0);
+        for time in [1.0, 3.0, 3.1] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(time), ..Default::default() };
+            output = ctx.run_ui(input, |ui| app.draw(ui));
+            output.textures_delta.clear();
+        }
+        let quiet: Vec<Rect> = orbiters_ui::background::words_now(&ctx).into_iter().flatten().collect();
+        let titles: Vec<egui::Pos2> = output.shapes.iter().filter_map(|s| match &s.shape { egui::epaint::Shape::Text(t) if t.galley.text() == "Accounts" => Some(t.visual_bounding_rect().center()), _ => None }).collect();
+        assert!(titles.len() >= 2 && titles.iter().all(|at| quiet.iter().any(|q| q.contains(*at))), "{titles:?}: {quiet:?}");
     }
 
     /// Batch 1261: the mark's opening plays once for a window, from when its first frames are over: the window waits for none of it. It does

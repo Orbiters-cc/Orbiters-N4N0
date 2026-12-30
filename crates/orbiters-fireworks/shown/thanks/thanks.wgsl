@@ -82,8 +82,8 @@ fn word_ink(s: Spot) -> vec3f { return mix(GOLD * 2.7, vec3f(2.5, 2.1, 1.5), s.l
 /// Every letter of a line alike, the "<3" and the ":D" as well.
 fn line_ink(s: Spot) -> vec3f { return mix(CORAL, select(vec3f(2.75, 2.60, 2.42), vec3f(2.88, 2.18, 1.56), s.line == 0.0), ramp(0.0, 0.36, s.deep)) * shine(s); }
 
-/// The dark behind the lines goes with them.
-fn breath() -> vec2f { return vec2f(hump(TIMES.x - 0.7, TIMES.x, TIMES.y, TIMES.y + 0.6, T), hump(TIMES.z - 0.7, TIMES.z, TIMES.w, TIMES.w + 0.42, T)); }
+/// The dark is there before the first letter and goes after the last one.
+fn breath() -> vec2f { return vec2f(hump(TIMES.x - 0.7, TIMES.x - 0.15, TIMES.y + 0.45, TIMES.y + 1.0, T), hump(TIMES.z - 1.5, TIMES.z - 0.9, TIMES.w + 0.4, TIMES.w + 0.85, T)); }
 
 fn spark(i: u32) -> Spark {
   let r = rnd4(i, 40u);

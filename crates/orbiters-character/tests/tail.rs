@@ -1,5 +1,6 @@
 //! Where a tail hangs: whoever stands has it beside the legs, seen from the front, and not between them.
-use orbiters_character::acts::ACTS;
+use orbiters_character::acts::{Act, ACTS};
+use orbiters_character::format::Character;
 use orbiters_character::made_up::{character, Build};
 use orbiters_character::mesh::Model;
 use orbiters_character::player::Player;
@@ -41,22 +42,61 @@ fn between(p: &mut Player) -> f32 {
     seen as f32 / all as f32
 }
 
+/// The one built here, and with `CHARACTERS=a;b` those files too.
+fn bodies() -> Vec<(String, Character)> {
+    let mut all = vec![("digitigrade".to_owned(), character(Build::DIGITIGRADE))];
+    for f in std::env::var("CHARACTERS").unwrap_or_default().split(';').filter(|f| !f.is_empty()) {
+        all.push((f.to_owned(), Character::read(&std::fs::read(f).unwrap()[..]).unwrap()));
+    }
+    all
+}
+
+/// What `look` says of each animation on each body.
+fn each<T: Send>(acts: impl Fn(&Act) -> bool, look: impl Fn(&mut Player) -> T + Sync) -> Vec<(String, T)> {
+    let mut found = vec![];
+    for (name, c) in bodies() {
+        let (rig, skel) = Rig::new(&c).unwrap();
+        if rig.tails.is_empty() {
+            continue;
+        }
+        let model = Model::new(&c, &skel, &rig.faces, rig.floor).unwrap();
+        let (rig, look) = (Arc::new(rig), &look);
+        found.extend(std::thread::scope(|s| {
+            let all: Vec<_> = ACTS
+                .iter()
+                .filter(|a| acts(a))
+                .map(|a| {
+                    let mut p = Player::new(&c, rig.clone(), skel.clone(), model.binds.clone(), a);
+                    s.spawn(move || look(&mut p))
+                })
+                .collect();
+            let ids = ACTS.iter().filter(|a| acts(a)).map(|a| format!("{name}, {}", a.id));
+            ids.zip(all.into_iter().map(|h| h.join().unwrap())).collect::<Vec<_>>()
+        }));
+    }
+    found
+}
+
 #[test]
 fn a_tail_hangs_beside_the_legs() {
-    let c = character(Build::DIGITIGRADE);
-    let (rig, skel) = Rig::new(&c).unwrap();
-    let model = Model::new(&c, &skel, &rig.faces, rig.floor).unwrap();
-    let rig = Arc::new(rig);
-    let found: Vec<String> = std::thread::scope(|s| {
-        let all: Vec<_> = ACTS
-            .iter()
-            .filter(|a| !SITS.contains(&a.id))
-            .map(|a| {
-                let mut p = Player::new(&c, rig.clone(), skel.clone(), model.binds.clone(), a);
-                s.spawn(move || (a.id, between(&mut p)))
-            })
-            .collect();
-        all.into_iter().map(|h| h.join().unwrap()).inspect(|(id, k)| println!("{id}: {:.0} %", k * 100.0)).filter(|(_, k)| *k > 0.15).map(|(id, k)| format!("{id}: {:.0} % of the time", k * 100.0)).collect()
-    });
+    let all = each(|a| !SITS.contains(&a.id), between);
+    all.iter().for_each(|(who, k)| println!("{who}: {:.0} %", k * 100.0));
+    let found: Vec<String> = all.iter().filter(|(_, k)| *k > 0.12).map(|(who, k)| format!("{who}: {:.0} % of the time", k * 100.0)).collect();
     assert!(found.is_empty(), "the tail shows between the legs\n{}", found.join("\n"));
+}
+
+/// An idle that begins again is the same one, and the tail's own life goes on: without it the tail would be where it was.
+#[test]
+fn a_tail_has_a_life_of_its_own() {
+    let all = each(|_| true, |p| {
+        let (from, long) = (p.act().intro_len + 1.0, p.act().idle_len);
+        let tail = |p: &Player| p.frame.pose.tail.parts.map(|t| t[1]);
+        p.seek(from);
+        let first = tail(p);
+        let steps = (long * 60.0).round() as u32;
+        (0..steps).for_each(|_| p.advance(long / steps as f32));
+        first.iter().zip(tail(p)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    });
+    let dead: Vec<_> = all.iter().filter(|(_, off)| *off < 0.5).collect();
+    assert!(dead.is_empty(), "the tail does only what the animation says: {dead:?}");
 }

@@ -15,6 +15,8 @@
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::rest::Part;
+use super::vrchat_link::Unlinked;
+use crate::parts::vrchat_link::Standing;
 use super::{Controller, NoticeKind, Shared};
 use crate::ipc::SharedViewCommand;
 use crate::state::{CallContact, ShareOffer, ShareOut, ShareOutPhase, ShareStart, ShareWatching, SharedViewStatus};
@@ -32,7 +34,7 @@ static SHARED_VIEW_PRESENCE: super::streak::Quiet = super::streak::Quiet::new("s
 
 /// The presence goes again after this, or at once when the friends here change.
 const PRESENCE_EVERY: Duration = Duration::from_secs(30);
-/// After a refusal (not linked, the server without the routes), the presence waits this long.
+/// After a refusal (the server without the routes), the presence waits this long. (Not linked: [`Unlinked`].)
 const PRESENCE_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// The contract's most friends here.
 const HERE_MOST: usize = 80;
@@ -106,6 +108,10 @@ pub struct SharedRuntime {
     /// The friends here last told Orbiters, and when; a refusal's pause.
     here_sent: Option<(Vec<String>, Instant)>,
     backoff_until: Option<Instant>,
+    /// Whether the VRChat account may be named to Orbiters at all (a proven link).
+    unlinked: Unlinked,
+    /// The account whose presence Orbiters last took: the friends here go for it alone.
+    taken_for: Option<String>,
     /// The presence is up on Orbiters (a withdrawal is owed when it stops).
     present: bool,
     /// Orbiters took it (its answer came): only then does the calls' stream carry offers for it. A refusal takes it back,
@@ -381,13 +387,17 @@ impl SharedRuntime {
         self.offers.len() != before
     }
 
-    /// The friends here changed or it is time: the presence to send (`None`: nothing to send). `here`: the friends'
-    /// hashes, sorted.
-    fn presence(&mut self, vrchat_id: Option<&str>, here: Vec<String>, now: Instant) -> Option<Request> {
-        let Some(vrchat_id) = vrchat_id else { return self.withdraw() };
+    /// The friends here changed or it is time: the presence to send (`None`: nothing to send). `account`: the VRChat account in the
+    /// instance, with what the list of linked accounts says of it: one without a proven link has no presence. `here`: the friends'
+    /// hashes, sorted. They go only once Orbiters took the account's presence, which first goes without them (batch 1297: a
+    /// refused one had sent them all the same), and they follow at the next turn.
+    fn presence(&mut self, account: Option<(&str, Standing)>, here: Vec<String>, now: Instant) -> Option<Request> {
+        let account = account.filter(|(id, standing)| self.unlinked.wait(id, *standing, now).is_none());
+        let Some((vrchat_id, _)) = account else { return self.withdraw() };
         if self.backoff_until.is_some_and(|t| now < t) {
             return None;
         }
+        let here = if self.taken_for.as_deref() == Some(vrchat_id) { here } else { Vec::new() };
         let due = self.here_sent.as_ref().is_none_or(|(sent, at)| *sent != here || now.duration_since(*at) >= PRESENCE_EVERY);
         if !due {
             return None;
@@ -407,24 +417,28 @@ impl SharedRuntime {
         Some(Request::Withdraw)
     }
 
-    /// Orbiters took the presence.
-    fn taken(&mut self) {
+    /// Orbiters took the presence of `vrchat_id`.
+    fn taken(&mut self, vrchat_id: &str) {
         self.accepted = true;
+        self.taken_for = Some(vrchat_id.to_string());
         self.backoff_until = None;
     }
 
-    /// Orbiters did not take it (`answered`: it refused it, rather than not answering): asked again after
-    /// [`PRESENCE_BACKOFF`], the friends it named go. `unlinked`: this VRChat account is not the member's verified link, and
-    /// Orbiters removed the presence itself, so no withdrawal is owed either.
-    fn refused(&mut self, answered: bool, unlinked: bool, now: Instant) {
-        self.backoff_until = Some(now + PRESENCE_BACKOFF);
+    /// Orbiters did not take that of `vrchat_id` (`answered`: it refused it, rather than not answering): asked again after
+    /// [`PRESENCE_BACKOFF`], the friends it named go. `unlinked`: this VRChat account is not the member's verified link: asked again
+    /// once that changes ([`Unlinked`]), and Orbiters removed the presence itself, so no withdrawal is owed either.
+    fn refused(&mut self, vrchat_id: &str, answered: bool, unlinked: bool, now: Instant) {
         self.here_sent = None;
         self.targets.clear();
         if answered {
             self.accepted = false;
+            self.taken_for = None;
         }
         if unlinked {
             self.present = false;
+            self.unlinked.refused(vrchat_id, now);
+        } else {
+            self.backoff_until = Some(now + PRESENCE_BACKOFF);
         }
     }
 
@@ -586,7 +600,8 @@ impl Controller {
             });
             let mut rt = self.shared_view.locked();
             let expired = rt.expire(now_ms());
-            let request = rt.presence(account_id.as_ref().map(|(id, _)| id.as_str()), here.unwrap_or_default(), Instant::now());
+            let account = account_id.as_ref().map(|(id, _)| (id.as_str(), snap.vrchat_link.standing(id)));
+            let request = rt.presence(account, here.unwrap_or_default(), Instant::now());
             if request == Some(Request::Withdraw) {
                 rt.forget();
             }
@@ -683,6 +698,8 @@ impl Controller {
             let before = std::mem::replace(&mut rt.identity, now);
             let owed = rt.withdraw().is_some();
             let forgot = rt.forget();
+            // What the last member was refused, or had taken, says nothing of this one.
+            (rt.unlinked, rt.taken_for, rt.backoff_until) = (Unlinked::default(), None, None);
             let departed = before.filter(|_| owed);
             // Behind whatever of that identity is already queued or on its way (a presence update): the requests' thread
             // sends in order, so Orbiters hears the withdrawal last and the presence stays withdrawn. Without a queue,
@@ -792,13 +809,13 @@ impl Controller {
                             SHARED_VIEW_PRESENCE.answered();
                             let Some(mut rt) = self.shared_for(&stamp) else { continue };
                             rt.targets = targets;
-                            rt.taken();
+                            rt.taken(&vrchat_id);
                             drop(rt);
                             self.shared_publish();
                         }
                         Err(e) => {
                             // Not linked is the member's state, which the gallery's Shared tab explains beside the Accounts button:
-                            // not a failure to report every five minutes.
+                            // not a failure to report.
                             let unlinked = super::calls::not_linked(&e);
                             // A 502 while Orbiters' server restarts is said only when it lasts; a refused credential is the
                             // account's one path (batch 1209).
@@ -808,7 +825,7 @@ impl Controller {
                             // (Too many requests is no refusal of the presence: what Orbiters took stays taken.)
                             let answered = e.downcast_ref::<ApiError>().is_some_and(|a| (400..500).contains(&a.status) && a.status != 429);
                             let Some(mut rt) = self.shared_for(&stamp) else { continue };
-                            rt.refused(answered, unlinked, Instant::now());
+                            rt.refused(&vrchat_id, answered, unlinked, Instant::now());
                             drop(rt);
                             self.shared_publish();
                         }
@@ -889,6 +906,7 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controller::vrchat_link::UNLINKED_EVERY;
 
     /// Production, 2026-12-02 (a new member whose VRChat account was not linked yet): Orbiters refused the presence with
     /// 403 `not_linked`, yet the presence stayed "up" here, so the calls' stream was asked for every minute and refused every
@@ -896,27 +914,88 @@ mod tests {
     /// no withdrawal, and the presence is asked again only after the pause.
     #[test]
     fn a_refused_presence_wants_no_stream_and_waits() {
+        // (The list of linked accounts could not be read: Orbiters' answer alone says it.)
+        let me = Some(("usr_a", Standing::Unknown));
         let mut rt = SharedRuntime::default();
         let t0 = Instant::now();
-        assert!(matches!(rt.presence(Some("usr_a"), vec![], t0), Some(Request::Presence { .. })));
+        assert!(matches!(rt.presence(me, vec![], t0), Some(Request::Presence { .. })));
         assert!(!rt.wants_stream(), "not before Orbiters took it");
-        rt.taken();
+        rt.taken("usr_a");
         assert!(rt.wants_stream());
         // Not linked: refused and removed by Orbiters.
-        assert!(rt.presence(Some("usr_a"), vec!["x".into()], t0).is_some());
-        rt.refused(true, true, t0);
+        assert!(rt.presence(me, vec!["x".into()], t0).is_some());
+        rt.refused("usr_a", true, true, t0);
         assert!(!rt.wants_stream() && !rt.present);
         assert_eq!(rt.withdraw(), None, "Orbiters removed it itself");
-        assert_eq!(rt.presence(Some("usr_a"), vec![], t0 + Duration::from_secs(60)), None, "nothing during the pause");
-        assert!(rt.presence(Some("usr_a"), vec![], t0 + PRESENCE_BACKOFF).is_some(), "asked again after it");
+        assert_eq!(rt.presence(me, vec!["y".into()], t0 + UNLINKED_EVERY - Duration::from_millis(1)), None, "nothing during the pause, whoever comes");
+        assert!(rt.presence(me, vec![], t0 + UNLINKED_EVERY).is_some(), "asked again after it");
         assert!(!rt.wants_stream(), "still not before it is taken again");
-        // A presence Orbiters took, then a request that never got an answer: what it took stays taken.
-        rt.taken();
-        rt.refused(false, false, t0);
+        // A presence Orbiters took, then a request that never got an answer: what it took stays taken, and is sent again after its pause.
+        rt.taken("usr_a");
+        rt.refused("usr_a", false, false, t0);
         assert!(rt.wants_stream());
+        assert_eq!(rt.presence(me, vec![], t0 + PRESENCE_BACKOFF - Duration::from_secs(1)), None);
+        assert!(rt.presence(me, vec![], t0 + PRESENCE_BACKOFF).is_some());
         // Leaving: nothing wanted any more.
         assert!(rt.withdraw().is_some());
         assert!(!rt.wants_stream());
+    }
+
+    /// Batch 1297: what Orbiters would refuse is not sent. An account without a proven link has no presence at all; the friends here go
+    /// only for an account whose presence was taken; a link made is asked with at once, one that went withdraws once.
+    #[test]
+    fn only_a_proven_link_is_named_and_the_friends_here_only_once_it_is_taken() {
+        let t = Instant::now();
+        let friends = || vec!["a".to_string(), "b".to_string()];
+        let sent = |rt: &mut SharedRuntime, id: &str, standing: Standing| rt.presence(Some((id, standing)), friends(), t);
+        let with = |id: &str, here: Vec<String>| Some(Request::Presence { vrchat_id: id.into(), here });
+        let mut rt = SharedRuntime::default();
+        for standing in [Standing::Reading, Standing::Unproven] {
+            assert_eq!(sent(&mut rt, "usr_a", standing), None, "{standing:?}");
+            assert_eq!(rt.presence(Some(("usr_a", standing)), friends(), t + UNLINKED_EVERY * 3), None, "{standing:?}, however long");
+        }
+        // Proven now: at once, alone first, then with the friends here.
+        assert_eq!(sent(&mut rt, "usr_a", Standing::Proven), with("usr_a", vec![]));
+        assert_eq!(sent(&mut rt, "usr_a", Standing::Proven), None, "not again before its answer");
+        rt.taken("usr_a");
+        assert_eq!(sent(&mut rt, "usr_a", Standing::Proven), with("usr_a", friends()));
+        assert_eq!(sent(&mut rt, "usr_a", Standing::Proven), None);
+        // The next instance: the link was taken in this run, so nobody waits a turn for them.
+        assert_eq!(rt.presence(None, vec![], t), Some(Request::Withdraw));
+        assert_eq!(sent(&mut rt, "usr_a", Standing::Proven), with("usr_a", friends()));
+        // The link went: withdrawn once, then nothing.
+        assert_eq!(sent(&mut rt, "usr_a", Standing::Unproven), Some(Request::Withdraw));
+        assert_eq!(sent(&mut rt, "usr_a", Standing::Unproven), None);
+        // Another account: alone first again.
+        assert_eq!(sent(&mut rt, "usr_b", Standing::Proven), with("usr_b", vec![]));
+        // Refused all the same: not again, until its link changed.
+        rt.refused("usr_b", true, true, t);
+        assert_eq!(sent(&mut rt, "usr_b", Standing::Proven), None);
+        assert_eq!(sent(&mut rt, "usr_b", Standing::Unproven), None);
+        assert_eq!(sent(&mut rt, "usr_b", Standing::Proven), with("usr_b", vec![]));
+    }
+
+    /// Batch 1297: another member signed in is asked for at once, whatever the last one was refused.
+    #[test]
+    fn another_member_does_not_wait_for_what_the_last_one_was_refused() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let me = Some(("usr_a", Standing::Unknown));
+        for unlinked in [true, false] {
+            ctl.shared_identity_to(Some("http://127.0.0.1:1/\norbit-a".into()));
+            let now = Instant::now();
+            {
+                let mut rt = ctl.shared_view.lock().unwrap();
+                assert!(rt.presence(me, vec![], now).is_some());
+                rt.refused("usr_a", true, unlinked, now);
+                assert_eq!(rt.presence(me, vec![], now), None);
+            }
+            ctl.shared_identity_to(None);
+            ctl.shared_identity_to(Some("http://127.0.0.1:1/\norbit-b".into()));
+            let mut rt = ctl.shared_view.lock().unwrap();
+            assert_eq!(rt.presence(me, vec!["x".into()], now), Some(Request::Presence { vrchat_id: "usr_a".into(), here: vec![] }), "alone first");
+            drop(rt);
+            ctl.shared_identity_to(None);
+        }
     }
 
     #[test]
@@ -1207,11 +1286,13 @@ mod tests {
     fn the_presence_goes_when_the_friends_here_change_and_withdraws_once() {
         let mut rt = SharedRuntime::default();
         let t = Instant::now();
+        let me = Some(("usr_me", Standing::Proven));
         assert!(rt.presence(None, vec![], t).is_none(), "nothing to withdraw yet");
-        assert!(matches!(rt.presence(Some("usr_me"), vec!["a".into()], t), Some(Request::Presence { .. })));
-        assert!(rt.presence(Some("usr_me"), vec!["a".into()], t + Duration::from_secs(5)).is_none());
-        assert!(rt.presence(Some("usr_me"), vec!["a".into(), "b".into()], t + Duration::from_secs(6)).is_some(), "someone came");
-        assert!(rt.presence(Some("usr_me"), vec!["a".into(), "b".into()], t + Duration::from_secs(40)).is_some(), "its time");
+        rt.taken("usr_me");
+        assert!(matches!(rt.presence(me, vec!["a".into()], t), Some(Request::Presence { .. })));
+        assert!(rt.presence(me, vec!["a".into()], t + Duration::from_secs(5)).is_none());
+        assert!(rt.presence(me, vec!["a".into(), "b".into()], t + Duration::from_secs(6)).is_some(), "someone came");
+        assert!(rt.presence(me, vec!["a".into(), "b".into()], t + Duration::from_secs(40)).is_some(), "its time");
         assert_eq!(rt.presence(None, vec![], t + Duration::from_secs(41)), Some(Request::Withdraw));
         assert!(rt.presence(None, vec![], t + Duration::from_secs(42)).is_none(), "once");
     }

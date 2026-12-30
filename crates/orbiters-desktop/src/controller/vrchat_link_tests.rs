@@ -216,6 +216,46 @@ fn settings_unlinks_and_chooses_the_primary() {
     assert!(fake.called().ends_with(&[format!("primary {KITE}"), format!("remove {NOVA}")]));
 }
 
+/// Batch 1297: what the list says of an account, for what Orbiters takes for a proven link alone.
+#[test]
+fn an_accounts_standing_is_what_the_list_says_of_it() {
+    let account = |id: &str, proven: bool| Linked { vrchat_id: id.into(), proven, ..Default::default() };
+    let of = |status: &Status| [NOVA, KITE].map(|id| status.standing(id));
+    assert_eq!(of(&Status::default()), [Standing::Reading; 2], "the first read is under way");
+    assert_eq!(of(&Status { unread: Some(Unread::Unreachable), ..Default::default() }), [Standing::Unknown; 2]);
+    assert_eq!(of(&Status { read: true, ..Default::default() }), [Standing::Unproven; 2], "nothing is linked");
+    let status = Status { read: true, accounts: vec![account(&NOVA.to_uppercase(), true), account(KITE, false)], ..Default::default() };
+    assert_eq!(of(&status), [Standing::Proven, Standing::Unproven], "a claim is not proven");
+}
+
+/// Batch 1297: an account without a proven link is never named; one refused all the same waits an hour, or until its link changes or
+/// another account is on show.
+#[test]
+fn a_refused_account_is_asked_for_again_when_its_link_changes_or_after_an_hour() {
+    let start = Instant::now();
+    let mut u = Unlinked::default();
+    assert!(u.wait(NOVA, Standing::Reading, start).is_some() && u.wait(NOVA, Standing::Unproven, start).is_some());
+    assert!(u.wait(NOVA, Standing::Unproven, start + UNLINKED_EVERY * 10).is_some(), "however long");
+    for standing in [Standing::Unknown, Standing::Proven] {
+        let mut u = Unlinked::default();
+        assert_eq!(u.wait(NOVA, standing, start), None);
+        u.refused(NOVA, start);
+        assert_eq!(u.wait(NOVA, standing, start), Some(UNLINKED_EVERY));
+        assert_eq!(u.wait(NOVA, standing, start + UNLINKED_EVERY), None, "after its time");
+        u.refused(NOVA, start);
+        assert_eq!(u.wait(KITE, standing, start), None, "another account");
+    }
+    // The list came, and shows it proven.
+    let mut u = Unlinked::default();
+    assert_eq!(u.wait(NOVA, Standing::Unknown, start), None);
+    u.refused(NOVA, start);
+    assert_eq!(u.wait(NOVA, Standing::Proven, start), None);
+    // Refused with a list that was behind: the link went, then was made again.
+    u.refused(NOVA, start);
+    assert!(u.wait(NOVA, Standing::Proven, start).is_some() && u.wait(NOVA, Standing::Unproven, start).is_some());
+    assert_eq!(u.wait(NOVA, Standing::Proven, start), None);
+}
+
 #[test]
 fn another_member_starts_from_nothing() {
     let fake = Fake { open: true, ..Default::default() };

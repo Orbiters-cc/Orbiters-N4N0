@@ -7,7 +7,7 @@
 
 use super::rest::Part;
 use super::Shared;
-pub use crate::parts::vrchat_link::{Ask, Offer, Said, Status, Unread};
+pub use crate::parts::vrchat_link::{Ask, Offer, Said, Standing, Status, Unread};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use orbiters_core::vrchat_links::{self as links, Accounts};
@@ -129,6 +129,48 @@ fn session(s: &crate::state::Snapshot) -> Option<Playing> {
 
 pub(crate) fn seen(s: &crate::state::Snapshot) -> Seen {
     Seen { played: playing(s), session: session(s) }
+}
+
+/// How long a VRChat account Orbiters refused as not linked is not named to it again, while nothing about its link changed.
+pub(super) const UNLINKED_EVERY: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 60 * 60 });
+
+/// When what Orbiters takes for a proven link alone may go to it (batch 1297: refused, it was sent again every few minutes for as long
+/// as the app ran). An account the list of linked accounts does not show as proven is never named; one Orbiters refused all the same is
+/// asked for again once what the list says of it changes, for another account, or after [`UNLINKED_EVERY`]. Kept in memory for one
+/// sign-in: another one, or a restart, asks afresh.
+#[derive(Debug, Default)]
+pub(super) struct Unlinked {
+    /// What the list said at the last look.
+    standing: Standing,
+    /// The account last refused, what the list said of it then, and when.
+    refused: Option<(String, Standing, Instant)>,
+}
+
+impl Unlinked {
+    /// How long nothing of `vrchat_id` goes to Orbiters (`None`: it may go now), with what the list says of it.
+    pub fn wait(&mut self, vrchat_id: &str, standing: Standing, now: Instant) -> Option<Duration> {
+        self.standing = standing;
+        if matches!(standing, Standing::Reading | Standing::Unproven) {
+            // (A refusal is of the link there was: one proven after this is asked for at once.)
+            self.refused = None;
+            return Some(UNLINKED_EVERY);
+        }
+        let left = self
+            .refused
+            .as_ref()
+            .filter(|(id, then, _)| id == vrchat_id && *then == standing)
+            .map(|(_, _, at)| UNLINKED_EVERY.saturating_sub(now.saturating_duration_since(*at)))
+            .filter(|left| !left.is_zero());
+        if left.is_none() {
+            self.refused = None;
+        }
+        left
+    }
+
+    /// Orbiters refused `vrchat_id` as not linked.
+    pub fn refused(&mut self, vrchat_id: &str, now: Instant) {
+        self.refused = Some((vrchat_id.to_string(), self.standing, now));
+    }
 }
 
 /// The loop's own state, for the member it works for.

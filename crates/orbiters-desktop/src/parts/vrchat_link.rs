@@ -67,6 +67,32 @@ pub struct Status {
     pub unread: Option<Unread>,
 }
 
+/// What the list of linked accounts says of one VRChat account. Orbiters takes what touches other people (messages, "Want to play with
+/// you", a 3D picture looked at together) for a proven link alone, and refuses it for any other account (403 `not_linked`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Standing {
+    /// The first read is under way, or nobody is signed in.
+    #[default]
+    Reading,
+    /// The list could not be read yet: only Orbiters' own answer to a request says it.
+    Unknown,
+    /// Not in the list, or a claim not proven yet.
+    Unproven,
+    Proven,
+}
+
+impl Status {
+    /// What the list says of `vrchat_id`.
+    pub fn standing(&self, vrchat_id: &str) -> Standing {
+        match self.accounts.iter().find(|a| a.vrchat_id.eq_ignore_ascii_case(vrchat_id)) {
+            Some(account) if account.proven => Standing::Proven,
+            _ if self.read => Standing::Unproven,
+            _ if self.unread.is_some() => Standing::Unknown,
+            _ => Standing::Reading,
+        }
+    }
+}
+
 /// What a surface asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {

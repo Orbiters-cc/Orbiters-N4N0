@@ -564,6 +564,8 @@ struct Shape {
 #[derive(Clone, Copy)]
 struct Cut {
     piece: Piece,
+    /// First index and count when seen by the wearer, without their own head.
+    eyes: [u32; 2],
     cull: usize,
     /// One can see through it.
     through: bool,
@@ -806,7 +808,7 @@ impl Stage {
             drop(_t);
             Ok::<_, Missing>((rig, skeleton, model, pictures.join().unwrap_or_default()))
         });
-        let (rig, skeleton, model, pictures) = made?;
+        let (rig, skeleton, mut model, pictures) = made?;
         if stop() {
             return Ok(None);
         }
@@ -828,13 +830,17 @@ impl Stage {
             boxes
         };
         let (reach, casts) = (boxes(13_000), boxes(0));
-        let (vertices, indices) = (filled(d, q, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), filled(d, q, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
         let cut = |p: &Piece| {
             let m = &c.materials[p.material];
             let whole = m.alpha == Alpha::Opaque;
-            Cut { piece: *p, cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole }
+            Cut { piece: *p, eyes: [p.first, p.count], cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole }
         };
-        let pieces = model.pieces.iter().map(cut).collect();
+        let mut pieces: Vec<_> = model.pieces.iter().map(cut).collect();
+        if told {
+            let head: Vec<_> = model.binds.iter().map(|(b, _)| skeleton.under(*b, rig.head_bone())).collect();
+            worn::without_head(&mut model, &mut pieces, &head, d.limits().max_buffer_size / 4);
+        }
+        let (vertices, indices) = (filled(d, q, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), filled(d, q, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
         // (A picture and its smaller ones are a third more.)
         let seen = |v: &wgpu::TextureView| u64::from(v.texture().width()) * u64::from(v.texture().height()) * 16 / 3;
         let bytes = pictures.iter().flatten().map(seen).sum::<u64>() + vertices.size() + indices.size();
@@ -1565,7 +1571,7 @@ mod tests {
     /// Without holes and with nothing of the body gone, a piece is drawn by what never leaves a pixel out; everything else as before.
     #[test]
     fn which_pipeline_a_piece_takes() {
-        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, cull: 2, through, whole };
+        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, eyes: [0, 3], cull: 2, through, whole };
         let (opaque, holes, clear) = (cut(true, false), cut(false, false), cut(false, true));
         let all = |kind, entire| [&opaque, &holes, &clear].map(|c| pipe_for(kind, c, entire).0);
         assert_eq!(all(None, true), [Pipe::SolidWhole, Pipe::Solid, Pipe::Through]);

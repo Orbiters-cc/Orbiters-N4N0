@@ -43,8 +43,13 @@ struct Room {
 
 impl Room {
     fn new(d: wgpu::Device, q: wgpu::Queue, build: Build) -> Self {
+        Self::with_stage(d, q, build, true)
+    }
+
+    fn with_stage(d: wgpu::Device, q: wgpu::Queue, build: Build, worn: bool) -> Self {
         let pipes = Arc::new(Pipes::new(&d));
-        let (stage, player) = Stage::new(&d, &q, pipes, &character(build), &|| false).unwrap().unwrap();
+        let make = if worn { Stage::told } else { Stage::new };
+        let (stage, player) = make(&d, &q, pipes, &character(build), &|| false).unwrap().unwrap();
         let (rig, skel, chains, binds) = player.into_parts();
         let eyes = [Part::EyeL, Part::EyeR].map(|p| rig.part(&skel, p).0);
         let (hips, unit) = (skel.world_pos(rig.hips), rig.unit);
@@ -111,6 +116,23 @@ fn covered(p: &(Vec<u8>, [u32; 2])) -> usize {
 fn eyes(at: Vec3, down: f32, yaw: f32) -> [Look; 2] {
     let turn = Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(down.to_radians());
     [-0.032, 0.032].map(|x| Look::eye(Pose::new(at + turn * Vec3::X * x, turn), EYE))
+}
+
+/// The ordinary stage submits all triangles. Its head collapses in the eyes alone. Both eyes, the
+/// full reflection and the light falling on the body must agree down to the last byte.
+#[test]
+fn omitting_the_head_changes_no_pixel() {
+    let Some((d, q)) = card() else { return };
+    let mut full = Room::with_stage(d.clone(), q.clone(), Build::DIGITIGRADE, false);
+    let mut worn = Room::new(d, q, Build::DIGITIGRADE);
+    let at = worn.eyes;
+    let glass = Pose::new(Vec3::new(at.x, 0.95, at.z + 1.2), Quat::IDENTITY);
+    let mirror = [-0.032, 0.032].map(|x| Look::mirror(at + Vec3::X * x, glass, Vec2::new(1.4, 1.6)).unwrap());
+    for pair in [eyes(at, 62.0, 0.0), eyes(at, 77.0, 30.0), mirror] {
+        let expected = full.draw(&pair).unwrap();
+        let got = worn.draw(&pair).unwrap();
+        assert!(covered(&expected) > 5000 && got == expected, "{pair:?}");
+    }
 }
 
 /// Looking down there is a body and no head before the eyes; straight ahead nothing of one; and the mirror has it whole.

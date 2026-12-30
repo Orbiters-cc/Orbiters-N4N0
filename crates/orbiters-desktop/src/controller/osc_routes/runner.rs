@@ -68,7 +68,8 @@ struct Ear {
     others: bool,
     /// The groups it is in (sACN's universes, of the network).
     groups: Vec<Ipv4Addr>,
-    socket: UdpSocket,
+    /// Its thread's too: shared, never copied, or a program started at that moment keeps the port ([`orbiters_core::osc::OscService`]).
+    socket: Arc<UdpSocket>,
     at: SocketAddr,
     thread: Option<JoinHandle<()>>,
 }
@@ -427,9 +428,9 @@ impl Running {
             Door::Osc(port) => port,
             Door::Lights(how) => light_port(self.shared.engine.locked().ports, how),
         };
-        let socket = route_listener(port, others)?;
+        let socket = Arc::new(route_listener(port, others)?);
         let stop = Arc::new(AtomicBool::new(false));
-        let (shared, stopped, listens) = (self.shared.clone(), stop.clone(), socket.try_clone()?);
+        let (shared, stopped, listens) = (self.shared.clone(), stop.clone(), socket.clone());
         let thread = std::thread::Builder::new().name("osc-route-port".into()).spawn(move || shared.listen(door, &listens, &stopped))?;
         self.ears.insert(door, Ear { stop, others, groups: Vec::new(), socket, at: SocketAddr::from((Ipv4Addr::LOCALHOST, port)), thread: Some(thread) });
         Ok(())

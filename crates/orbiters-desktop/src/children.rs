@@ -527,6 +527,19 @@ pub fn blocked_by_windows(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(4551 | 4580..=4583 | 1260 | 225))
 }
 
+/// Starts `cmd`, a program written to the disk a moment ago, asked again for as long as `within` while the system denies it: an antivirus that
+/// still looks at a new program has Windows answer "access denied" for it (production 60064: an update's setup, not started and the old
+/// version kept).
+pub(crate) fn start_new(cmd: &mut Command, within: Duration) -> std::io::Result<Child> {
+    let begun = Instant::now();
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && begun.elapsed() < within => std::thread::sleep(Duration::from_millis(250)),
+            started => return started,
+        }
+    }
+}
+
 /// An app that is not the person's own: a sandboxed one (its own account folders), a harness's or a test's.
 pub(crate) fn sandboxed() -> bool {
     std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some() || sandboxed_service().is_some() || orbiters_core::paths::roots().is_some()
@@ -566,6 +579,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let _ = child.wait();
+    }
+
+    /// Production 60064: a setup denied for a moment is started all the same; one denied for good says so once its time is over.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_program_denied_for_a_moment_is_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("orbiters-new-program-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("setup");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        let denied = start_new(&mut Command::new(&program), Duration::from_millis(300)).unwrap_err();
+        assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+        let allowed = program.clone();
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            std::fs::set_permissions(&allowed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        assert!(start_new(&mut Command::new(&program), Duration::from_secs(20)).unwrap().wait().unwrap().success());
+        later.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A program that does not leave by itself is ended by Quit, by its own handle, after its moment (and before it, nothing

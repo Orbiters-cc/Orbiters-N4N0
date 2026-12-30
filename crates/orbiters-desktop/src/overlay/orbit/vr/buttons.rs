@@ -120,6 +120,9 @@ pub(super) struct Press {
     pub(super) used: bool,
     /// It began in the same frame of VRChat's as the other hand's press: VRChat saw only that one (both buttons together, twice in the sandbox).
     pub(super) unseen: bool,
+    /// Taken as begun over nothing, and the eye's picture has VRChat's Quick Menu up on this hand: its release is over that menu. Until then nothing of
+    /// ours comes up for it: it is about to go.
+    pub(super) over: Option<usize>,
 }
 
 /// A short press began this soon after the release of a short press on the same hand is a double tap: with its setting on, VRChat opens its Main Menu
@@ -380,7 +383,8 @@ impl MenuButtons {
     }
 
     /// The same decision path for the live eye reader and the recorded menu replay.
-    pub(in crate::overlay::orbit) fn apply_look(&mut self, verdict: crate::overlay::orbit::qm_buttons::Verdict) {
+    /// `hand`: where the look was, which a press begun since does not change.
+    pub(in crate::overlay::orbit) fn apply_look(&mut self, verdict: crate::overlay::orbit::qm_buttons::Verdict, hand: Option<usize>) {
         use crate::overlay::orbit::qm_buttons::Verdict;
         match (verdict, self.open) {
             (Verdict::Gone, Open::QuickMenu(_)) => self.main_menu_opened(),
@@ -389,7 +393,7 @@ impl MenuButtons {
                 self.reset_because("two trusted looks found VRChat's Quick Menu gone"); // i18n: not shown (a menu mismatch report's line)
             }
             (Verdict::There, Open::Closed | Open::Wheel(_)) => {
-                if let Some(hand) = self.last_hand() {
+                if let Some(hand) = hand {
                     self.seen_open(hand);
                 }
             }
@@ -707,7 +711,21 @@ impl MenuButtons {
                 }
             }
             Event::SeenOpen(hand) => {
-                if !(self.said_by_person || self.main_menu == Some(MainMenu::Confirmed) || self.pressing()) {
+                if self.said_by_person || self.main_menu == Some(MainMenu::Confirmed) {
+                    return;
+                }
+                if self.pressing() {
+                    // VRChat answers a tap at its release: what the picture shows was up before this press, and the press is on it. (60106: the
+                    // correction was dropped for a press 3 ms old, whose release then opened ours as VRChat's closed, and every press after it.)
+                    let over_nothing = self.open == Open::Closed && self.presses.iter().flatten().all(|p| p.found == Found::Nothing && !p.used && !p.second_tap);
+                    if over_nothing {
+                        for (h, press) in self.presses.iter_mut().enumerate() {
+                            if let Some(press) = press {
+                                (press.over, press.found) = (Some(hand), if h == hand { Found::QuickMenuHere } else { Found::QuickMenuThere });
+                            }
+                        }
+                    }
+                } else {
                     self.main_menu = None;
                     self.open = Open::QuickMenu(hand);
                     self.second_wheel = false;
@@ -825,7 +843,7 @@ impl MenuButtons {
                 // Both buttons together: VRChat saw the first only (twice in the sandbox, 2 and 6 ms apart, its right hand's both times).
                 let unseen = self.presses[1 - hand].is_some_and(|other| !other.unseen && began.saturating_duration_since(other.began) < self.frame);
                 let second_tap = self.double_tap && self.last_short.is_some_and(|(h, released)| h == hand && began.saturating_duration_since(released) <= DOUBLE_TAP);
-                self.presses[hand] = Some(Press { began, found: self.found(hand), second_tap, used: false, unseen });
+                self.presses[hand] = Some(Press { began, found: self.found(hand), second_tap, used: false, unseen, over: None });
                 if !unseen {
                     self.last = Some(hand);
                     self.began = Some(began);
@@ -839,7 +857,7 @@ impl MenuButtons {
         for hand in [1, 0] {
             let Some(mut press) = self.presses[hand] else { continue };
             let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu() && !self.wheel_on(hand);
-            if read[hand].down && !press.unseen && !press.used && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) && free && now.saturating_duration_since(press.began) >= wheel_at {
+            if read[hand].down && !press.unseen && !press.used && press.over.is_none() && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) && free && now.saturating_duration_since(press.began) >= wheel_at {
                 self.wheel(hand);
                 press.used = true;
                 self.presses[hand] = Some(press);
@@ -853,6 +871,10 @@ impl MenuButtons {
             if !press.unseen {
                 self.releases = self.releases.wrapping_add(1);
                 if !press.used {
+                    if let Some(there) = press.over {
+                        (self.open, self.second_wheel, self.main_menu) = (Open::QuickMenu(there), false, None);
+                        self.presses.iter_mut().flatten().for_each(|p| p.over = None);
+                    }
                     self.release(hand, press, long);
                 }
                 // Only a tap that found nothing up (it opened the Quick Menu) begins a double tap: seven quick taps in the sandbox gave the Quick Menu, its Main

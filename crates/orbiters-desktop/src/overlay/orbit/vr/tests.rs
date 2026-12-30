@@ -1592,6 +1592,32 @@ fn a_disagreement_does_not_outlive_the_next_tap() {
     assert_eq!(b.open(), Open::QuickMenu(1));
 }
 
+/// Production 60106 ("Menu opening when i close vrc menu"): VRChat's Quick Menu was up with ours taken as closed, the look that found it came 3 ms into the
+/// press that closed it, and was dropped for that press: its release opened ours over nothing, and each press after it kept them opposite for ten seconds.
+#[test]
+fn a_menu_seen_as_a_press_begins_is_what_that_press_closes() {
+    use crate::overlay::orbit::qm_buttons::Verdict;
+    let t0 = Instant::now();
+    let seen_at_press = |hand: usize, ms: u64| {
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(1, 100, 200), (1, 1000, 1100)], 1200), Open::Closed);
+        let down = std::array::from_fn(|h| h == hand);
+        b.step(down, at(t0, 2400));
+        b.apply_look(Verdict::There, Some(1));
+        assert_eq!(b.open(), Open::Closed, "nothing of ours flashes up for the length of the press");
+        b.step(down, at(t0, 2400 + ms - 1));
+        assert_eq!(b.open(), Open::Closed, "nor a wheel: VRChat opens none over its Quick Menu");
+        b.step([false; 2], at(t0, 2400 + ms));
+        b
+    };
+    let mut b = seen_at_press(1, 150);
+    assert_eq!(b.open(), Open::Closed, "that press closed VRChat's");
+    assert_eq!(run(&mut b, t0, &[(1, 4000, 4100)], 4200), Open::QuickMenu(1), "and the next one opens both");
+    assert_eq!(seen_at_press(1, 1000).open(), Open::Closed, "held: closed at the release");
+    assert_eq!(seen_at_press(0, 150).open(), Open::QuickMenu(0), "the other hand's: it moves there");
+    assert_eq!(seen_at_press(0, 1000).open(), Open::QuickMenu(1), "the other hand's, held: VRChat leaves it where it is");
+}
+
 /// Batch 1130 L, item 2: "Menu should be off" closes ours at once, and VRChat's state is taken anew so that nothing comes back wrongly: a look at the eye's
 /// picture does not bring the Quick Menu's parts back before the next press, and with VRChat's Main Menu up (its log) the next press closes it and opens
 /// nothing of ours, as VRChat does.

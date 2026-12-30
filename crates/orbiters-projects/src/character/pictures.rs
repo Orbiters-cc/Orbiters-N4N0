@@ -122,6 +122,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             shade: m.shade,
             shade_border: m.shade_border,
             shade_blur: m.shade_blur,
+            seen: Default::default(),
         };
         if paints.add(i, look.paint, &mut mat, &look.main_texture, side) {
             mat.picture = picture(look.main_texture, false, side);

@@ -22,7 +22,7 @@ pub const REAL_DATA: &str = "--real-data";
 
 /// Production subprocesses/control commands, not developer harnesses. They must retain normal installed behavior.
 const RUNTIME: &[&str] = &[
-    "--window", "--overlay", "--orbit-desktop", "--prepare-upload", "--keep-projects", "--pack-avatar", "--apply-update",
+    "--window", "--overlay", "--orbit-desktop", "--buddy", "--prepare-upload", "--keep-projects", "--pack-avatar", "--apply-update",
     "--quit", "--show", "--hidden",
     // The window's background painted for the menus beside VRChat (ground_helper).
     "--paint-ground",
@@ -123,7 +123,7 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
         anyhow::ensure!(
             // `--page <name> --sandbox`: a sandboxed service that opens its window at once, as a launch does (the start bench,
             // scripts/start-bench.py).
-            ["--window", "--overlay", "--orbit-desktop", "--hidden", "--page", "--quit", "--show", "--prepare-gpu", "--gpu-bench"].contains(&mode),
+            ["--window", "--overlay", "--orbit-desktop", "--buddy", "--hidden", "--page", "--quit", "--show", "--prepare-gpu", "--gpu-bench"].contains(&mode),
             "--sandbox is only for harness client processes and a sandboxed service"
         );
         let root = args.get(at + 1).ok_or_else(|| anyhow::anyhow!("--sandbox needs a directory"))?;

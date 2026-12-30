@@ -3,7 +3,8 @@
 //! Orbiters takes them at `POST /n4n0/metrics`, a batch every minute. A server that cannot be reached keeps them waiting; one that
 //! refuses them (an older server without the route) has them dropped, without a word: nothing here is ever shown to the person.
 //!
-//! The install is a random id kept beside them, forgotten with them when the statistics are turned off.
+//! The install is a random id kept beside them, forgotten with them when the statistics are turned off and replaced by a new one after
+//! [`INSTALL_LIFE`].
 //!
 //! **Who** (2026-11-19, Enzo: "identify the usages by user"): each step and performance window is stamped when it is counted with a
 //! [`Stamp`]: whether the notice saying "linked to your Orbiters account" had been shown (`settings.usage.told_account`) and, if so,
@@ -16,6 +17,7 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+use orbiters_core::settings::UsageSettings;
 use super::{clean, now_ms, Kind, Step};
 use crate::ipc::Role;
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,9 @@ const PERF_WAITING: &str = "perf-waiting.jsonl";
 const INSTALL: &str = "install-id";
 /// The install's id for what was counted since (a new random one: the server cannot join the two).
 const INSTALL_TOLD: &str = "install-id-2";
+/// How long an install keeps its id: under 13 months, the longest the CNIL gives an identifier on a person's device (Orbiters'
+/// `services/n4n0/usage.js` has the source; the privacy notice says 13 months). Counted from when its file was written, once.
+const INSTALL_LIFE: Duration = Duration::from_secs(390 * 24 * 3600);
 
 /// Under which notice, and for whom, a step or window was counted (see the module's doc). Kept on disk with what waits, never sent.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +129,7 @@ pub fn surface(role: Role) -> &'static str {
         Role::Window => "app",
         Role::Overlay => "vr",
         Role::Orbit => "vrchat-desktop",
+        Role::Buddy => "desktop-avatar",
     }
 }
 
@@ -177,6 +183,14 @@ impl Spool {
         load(&mut inner);
     }
 
+    /// [`Spool::open`] as the service starts. While the statistics are off, what an earlier run left there is forgotten before anything else.
+    pub fn open_for_service(&self, dir: PathBuf, enabled: bool) {
+        self.open(dir);
+        if !enabled {
+            self.forget();
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0.locked()
     }
@@ -188,8 +202,12 @@ impl Spool {
     }
 
     /// The service counts `what` of `screen` once, as if it had been pressed there: it goes with the next steps of a window's session (a
-    /// session of its own would be one more in the statistics). Lost when no window opens in this run.
-    pub fn counted(&self, screen: &str, what: &str) {
+    /// session of its own would be one more in the statistics). Lost when no window opens in this run. Nothing is kept while the statistics
+    /// are off.
+    pub fn counted(&self, screen: &str, what: &str, enabled: bool) {
+        if !enabled {
+            return;
+        }
         self.lock().counted.push(Step { at: super::now_ms(), kind: Kind::Press, screen: screen.into(), from: None, control: Some(what.into()) });
     }
 
@@ -279,6 +297,7 @@ impl Spool {
     pub fn forget(&self) {
         let mut inner = self.lock();
         inner.waiting.clear();
+        inner.counted.clear();
         inner.perf.clear();
         inner.windows = Default::default();
         inner.install = None;
@@ -380,7 +399,7 @@ impl Spool {
         if let Some(id) = slot {
             return id.clone();
         }
-        let read = inner.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(file)).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        let read = inner.dir.as_ref().map(|d| d.join(file)).filter(|f| !outlived(f, std::time::SystemTime::now())).and_then(|f| std::fs::read_to_string(f).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         let id = read.unwrap_or_else(|| {
             let id = uuid::Uuid::new_v4().simple().to_string();
             if let Some(dir) = &inner.dir {
@@ -403,6 +422,11 @@ impl Spool {
         if let Some(dir) = &inner.dir {
             let _ = std::fs::remove_file(dir.join(INSTALL));
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn install_id_for_test(&self) -> String {
+        self.install(true)
     }
 
     /// The longest the first send waits for the account to be known ([`Spool::run`]).
@@ -479,11 +503,11 @@ impl Spool {
         done
     }
 
-    /// Every minute while the app runs, the waiting steps go to Orbiters while `enabled` says so (the first a little after the start).
+    /// Every minute while the app runs, the waiting steps go to Orbiters while the `settings` say so (the first a little after the start).
     /// `origin` says who is using the app now (an agent driving it; the account signed in, with its credential, for the batches
     /// stamped with it), `None` while the account is still being read: a send takes it just before it goes, and the first one waits
     /// for it (at most [`Spool::ORIGIN_WAIT`]), so that the start of a run is not counted as a tester's for want of an answer (PRIV-4).
-    pub fn run(self: std::sync::Arc<Self>, enabled: impl Fn() -> bool + Send + 'static, origin: impl Fn() -> Option<(bool, Option<Signed>)> + Send + 'static) {
+    pub fn run(self: std::sync::Arc<Self>, settings: impl Fn() -> UsageSettings + Send + 'static, origin: impl Fn() -> Option<(bool, Option<Signed>)> + Send + 'static) {
         std::thread::Builder::new().name("usage-upload".into()).spawn(move || {
             let started = std::time::Instant::now();
             std::thread::sleep(Duration::from_secs(20));
@@ -491,30 +515,32 @@ impl Spool {
                 std::thread::sleep(Duration::from_secs(5));
             }
             loop {
-                if enabled() {
-                    // A backlog goes a batch after another; a failure waits for the next minute. Before EACH batch the switch,
-                    // the account signed in and the server are read again: one turned off, signed out or switched meanwhile
-                    // is never the one a later batch goes as.
-                    loop {
-                        if !enabled() {
-                            self.forget();
-                            break;
-                        }
-                        let signed = origin().and_then(|(agent, signed)| {
-                            self.origin(agent);
-                            signed
-                        });
-                        let api = api();
-                        if !matches!(self.send(&api, signed.as_ref()), Sent::Taken(_) | Sent::Dropped(_)) {
-                            break;
-                        }
-                    }
-                } else {
-                    self.forget();
-                }
+                self.minute(&settings, &origin, api);
                 std::thread::sleep(Duration::from_secs(60));
             }
         }).or_log("a thread could not be started");
+    }
+
+    /// One look of [`Spool::run`]. Turned off, what waits is forgotten; not answered yet, it waits.
+    pub(super) fn minute(&self, settings: impl Fn() -> UsageSettings, origin: impl Fn() -> Option<(bool, Option<Signed>)>, api: impl Fn() -> orbiters_core::account::Api) {
+        // A backlog goes a batch after another; a failure waits for the next minute. Before EACH batch the switch, the account signed in
+        // and the server are read again: one turned off, signed out or switched meanwhile is never the one a later batch goes as.
+        loop {
+            let now = settings();
+            if !now.enabled {
+                self.forget();
+            }
+            if !now.on() {
+                return;
+            }
+            let signed = origin().and_then(|(agent, signed)| {
+                self.origin(agent);
+                signed
+            });
+            if !matches!(self.send(&api(), signed.as_ref()), Sent::Taken(_) | Sent::Dropped(_)) {
+                return;
+            }
+        }
     }
 }
 
@@ -530,6 +556,12 @@ pub fn set_current(spool: std::sync::Arc<Spool>) {
 
 pub fn current() -> Option<&'static std::sync::Arc<Spool>> {
     CURRENT.get()
+}
+
+/// Whether the install's id in `file` had its [`INSTALL_LIFE`] by `now`. One whose age cannot be read, or from the future, is not kept either.
+pub(super) fn outlived(file: &std::path::Path, now: std::time::SystemTime) -> bool {
+    let written = std::fs::metadata(file).and_then(|m| m.modified());
+    !written.is_ok_and(|w| now.duration_since(w).map_or_else(|e| e.duration() < Duration::from_secs(24 * 3600), |age| age < INSTALL_LIFE))
 }
 
 /// Where the steps wait: `usage` in the local data folder. A debug build started by the VR sandbox keeps them in the sandbox's folder, as its

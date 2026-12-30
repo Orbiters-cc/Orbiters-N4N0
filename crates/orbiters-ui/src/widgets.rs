@@ -191,6 +191,9 @@ pub fn icon(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Colo
     if glyph == icons::DISCORD_LOGO {
         return crate::discord_logo::glyph(painter, center, size, color);
     }
+    if glyph == icons::MIRROR {
+        return crate::mirror_glass::glyph(painter, center, size, color);
+    }
     paint_icon_cached(painter, center, glyph, size, false, color);
 }
 
@@ -209,12 +212,15 @@ pub fn icon_fill(painter: &Painter, center: Pos2, glyph: &str, size: f32, color:
     if glyph == icons::DISCORD_LOGO {
         return crate::discord_logo::glyph(painter, center, size, color);
     }
+    if glyph == icons::MIRROR {
+        return crate::mirror_glass::glyph(painter, center, size, color);
+    }
     paint_icon_cached(painter, center, glyph, size, true, color);
 }
 
 /// The colour a glyph that is a picture of its own (a logo, made once for each colour) is drawn in: the theme's.
 fn drawn_in(glyph: &str, color: Color32) -> Color32 {
-    if retro::on() && [icons::N4N0, icons::N4N0_MARK, icons::BLENDER].contains(&glyph) {
+    if retro::on() && [icons::N4N0, icons::N4N0_MARK, icons::BLENDER, icons::MIRROR].contains(&glyph) {
         return retro::mapped(color);
     }
     color

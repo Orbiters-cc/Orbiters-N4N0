@@ -31,6 +31,7 @@ pub mod looks;
 pub mod see_through;
 pub mod surface;
 pub mod markdown;
+pub mod mirror_glass;
 mod meter;
 pub mod morph;
 pub mod n4n0_face;
@@ -52,6 +53,7 @@ pub mod text_audit;
 pub mod theme;
 pub mod toast;
 pub mod trail;
+pub mod turn;
 pub mod viewer;
 pub mod widgets;
 

@@ -136,6 +136,8 @@ pub enum Role {
     Overlay,
     /// The panels around VRChat's menus in desktop mode (`overlay::orbit::desktop`).
     Orbit,
+    /// The worn avatar out on the desktop (`crate::buddy`).
+    Buddy,
 }
 
 /// Service → client.
@@ -398,6 +400,10 @@ pub enum ToService {
     /// What the panels around VRChat's menus last said of themselves, for Settings.
     Orbit {
         status: crate::state::OrbitStatus,
+    },
+    /// The avatar out on the desktop, or Home's place for it.
+    Buddy {
+        word: crate::state::BuddyWord,
     },
     /// Settings: macOS is asked for what those panels need there.
     OrbitAllow {
@@ -1290,6 +1296,8 @@ fn leave_within(role: Role, in_loop: bool) -> Duration {
     match role {
         Role::Overlay if in_loop => TURNS_WITHIN,
         Role::Orbit => Duration::from_millis(500),
+        // (Windows it moved go back first.)
+        Role::Buddy => Duration::from_secs(1),
         Role::Window | Role::Overlay => LEAVE_AFTER,
     }
 }
@@ -2082,6 +2090,7 @@ pub(crate) mod tests {
         s.camera_tools.demo = crate::controller::camera_tools::Demo::Busy;
         s.camera_tools.qr_generation = 3;
         s.explorer.points = Some(orbiters_core::explorer::Explorer { points: 12.5, half_points: Some(25), ..Default::default() });
+        s.private_captures = true;
         s.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(true), unseen: 2, latest: 41, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((orbiters_core::shares::Kind::Capture, 12)), automations: crate::controller::shared_inbox::Automations { unseen: 1, latest: 3, newest: Some(crate::controller::shared_inbox::Newest { item: 8, by: "Pixel Fox".into(), title: "Karaoke night".into() }) } };
         s.feedback = orbiters_core::feedback::mine::Waiting { unread: 1, latest: 913 };
         s.projects_changed = 5;
@@ -2240,6 +2249,7 @@ pub(crate) mod tests {
             s.osc_routes_live = vec![Live { id: 3, count: 9, rate: 2, values: vec![Value { address: "/knob".into(), came: "0.5".into(), ..Default::default() }], more: 1, waits: false }];
         }
         s.new_year_trial = true;
+        s.buddy = crate::state::BuddyStatus { left: true, waited: Some(0.5), ahead: true, ..Default::default() };
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
         s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();
         s

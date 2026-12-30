@@ -277,6 +277,10 @@ crates/orbiters-character/src/format.rs
 crates/orbiters-character
 # The avatar's drawing bench (batch 1263): a developer's command, numbers in the console.
 crates/orbiters-desktop/src/bench/character.rs
+# Tests of turned cards, in a file of their own.
+crates/orbiters-ui/src/turn_tests.rs
+# The avatar on the desktop: what it is doing, by name, for the films of it; its errors go to the log (`service/buddy.rs`).
+crates/orbiters-buddy
 # Batch 1282: the fireworks engine, GPU labels and what is wrong with a variant (the log, and the sandbox they are made in).
 crates/orbiters-fireworks
 # Batch 1292: the video on the avatar's own screen: Direct3D's calls for the log, and a developer's recording (`--hand-screen-record`).

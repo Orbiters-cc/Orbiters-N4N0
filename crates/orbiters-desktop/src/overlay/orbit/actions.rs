@@ -924,7 +924,7 @@ impl Panels {
             }
             Action::QuitStage(stage) => {
                 if self.armed.is_some_and(|(a, at)| a == Action::QuitAll && at.elapsed() < ARM_FOR)
-                    && (stage != crate::parts::quit_all::Stage::VirtualDesktop || snap.virtual_desktop_active)
+                    && panels::quit_expand::running_in_headset(snap).has(stage)
                 {
                     self.quit_selection.toggle(stage);
                     self.armed = Some((Action::QuitAll, Instant::now()));
@@ -936,12 +936,12 @@ impl Panels {
                 if snap.quit_all.state.can_cancel() {
                     self.backend.cancel_quit();
                 } else if second {
-                    self.quit_selection.virtual_desktop &= snap.virtual_desktop_active;
+                    self.quit_selection = self.quit_selection.within(panels::quit_expand::running_in_headset(snap));
                     if self.quit_selection.any() {
                         self.backend.quit_everything(self.quit_selection);
                     }
                 } else if !snap.quit_all.state.under_way() {
-                    self.quit_selection = crate::parts::quit_all::Selection::all(snap.virtual_desktop_active);
+                    self.quit_selection = panels::quit_expand::running_in_headset(snap);
                     self.armed = Some((action, Instant::now()));
                 }
             }

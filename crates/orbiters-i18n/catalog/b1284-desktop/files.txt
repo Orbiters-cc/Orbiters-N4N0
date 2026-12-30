@@ -1,0 +1,2 @@
+# The avatar out on the desktop: its menu there. (Its part of Home's bar is with Home, in `b1252-home`.)
+crates/orbiters-desktop/src/buddy/menu.rs

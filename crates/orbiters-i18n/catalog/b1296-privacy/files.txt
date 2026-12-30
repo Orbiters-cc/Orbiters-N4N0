@@ -1,0 +1,2 @@
+# What N4N0 sends by itself (batches 1296 and 1302). Its texts are in pages/consent.rs, pages/settings.rs and pages/settings_registry.rs, which
+# the settings' own area covers; this folder is their words.

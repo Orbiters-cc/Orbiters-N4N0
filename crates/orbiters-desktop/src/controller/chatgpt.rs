@@ -132,6 +132,11 @@ impl Controller {
         self.chatgpt.locked().on()
     }
 
+    /// The person's own switch, whatever Orbiters says.
+    pub(super) fn chatgpt_switched_on(&self) -> bool {
+        self.chatgpt.locked().kept.on
+    }
+
     /// The state's own word on it stays (pictures).
     pub(crate) fn chatgpt_stand_in(&self) {
         self.chatgpt.locked().given = true;

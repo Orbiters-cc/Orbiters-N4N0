@@ -12,6 +12,8 @@ extern crate orbiters_core;
 mod addon;
 mod addon_ask;
 mod app;
+#[cfg(windows)]
+mod buddy;
 mod automation_open;
 mod disk_full;
 mod appearance;
@@ -327,6 +329,8 @@ pub fn main() -> anyhow::Result<()> {
         Some("--link-smoke") => link_smoke::run(&args[1..]),
         Some("--window") => window::run(&args[1..]),
         Some("--overlay") => overlay::run(&args[1..]),
+        #[cfg(windows)]
+        Some("--buddy") => buddy::run(&args[1..]),
         #[cfg(windows)]
         Some("--orbit-desktop") => overlay::orbit::desktop::run(&args[1..]),
         #[cfg(target_os = "macos")]

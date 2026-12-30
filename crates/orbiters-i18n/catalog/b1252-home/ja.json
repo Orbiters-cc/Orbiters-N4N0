@@ -67,5 +67,18 @@
   "That model is too detailed: {count} triangles at most.": "このモデルは細かすぎます。三角形は{count}個までです。",
   "That model is compressed in a way that can't be read here. Export it again without compression.": "このモデルの圧縮方式は読み込めません。圧縮なしで書き出し直してください。",
   "There is nothing to see in that file.": "このファイルには表示できるものがありません。",
-  "That file could not be read. It may be damaged.": "このファイルを読み込めませんでした。壊れている可能性があります。"
+  "That file could not be read. It may be damaged.": "このファイルを読み込めませんでした。壊れている可能性があります。",
+  "Magic hat": "魔法の帽子",
+  "Broom ride": "ほうきでひと飛び",
+  "Frenchy": "Frenchy",
+  "Red dot": "赤い点",
+  "Bit crooked": "ちょっと傾いてる",
+  "home\u0004Models": "モデル",
+  "Choose what comes out of the hat": "帽子から出てくるものを選ぶ",
+  "What comes out of the hat": "帽子から出てくるもの",
+  "Add a 3D model": "3Dモデルを追加",
+  "Take it out of the hat": "帽子から取り出す",
+  "The hat is full": "帽子がいっぱいです",
+  "Stars, a bow and a heart": "星とリボンとハート",
+  "Up to {count}, which come out in turn.": "{count}個まで。順番に出てきます。"
 }

@@ -37,7 +37,7 @@ pub fn name(pick: Pick) -> &'static str {
 
 pub fn icon(pick: Pick) -> &'static str {
     match pick {
-        Pick::Mirror => icons::FLIP_HORIZONTAL,
+        Pick::Mirror => icons::MIRROR,
         Pick::Calibrate => icons::PERSON_ARMS_SPREAD,
         Pick::Trackers => icons::CROSSHAIR,
         Pick::VrSettings => icons::VIRTUAL_REALITY,

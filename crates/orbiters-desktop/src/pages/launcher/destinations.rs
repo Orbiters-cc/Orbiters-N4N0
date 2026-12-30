@@ -1138,12 +1138,13 @@ fn showing(play: PlayState) -> bool {
 
 /// Where, as block `index` of Home, above the Play buttons; then the Play heading. Nothing while VRChat runs on the
 /// profile chosen (the Play part says so, and an invite's card offers Join there), nor while nothing can be started.
-pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
+/// `kept`: what its heading leaves free at its end. Where that is, by its right edge and its middle, when the row shows.
+pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, kept: f32) -> Option<egui::Pos2> {
     state.places.showing = false;
     if !state.shown() {
         state.places.desk.hidden();
         state.places.previous.stand_in_close();
-        return;
+        return None;
     }
     let offered = super::states::profiles(&state.data, state.added_profile);
     let next = super::states::next_here(&offered, state.chosen_profile);
@@ -1154,7 +1155,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         // that waits for an answer.
         state.places.desk.hidden();
         state.places.previous.stand_in_close();
-        return;
+        return None;
     }
     state.places.showing = true;
     let ctx = ui.ctx().clone();
@@ -1210,10 +1211,11 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let offer_new = state.places.notice.is_none() && super::previous::alternatives(&state.places);
     let mut take_new = false;
     let height = HEAD_H + HEAD_GAP + card_h + if hint.is_some() { HINT_H + 4.0 } else { 0.0 } + PLAY_HEAD_GAP + PLAY_HEAD_H;
+    let end_of_head = ui.available_rect_before_wrap().right_top() + vec2(0.0, HEAD_H / 2.0);
     super::super::block(ui, cx, index, height, |ui, rect| {
         // The heading: Where, and what is chosen.
         let p = ui.painter().clone();
-        let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
+        let head = Rect::from_min_size(rect.min, vec2(rect.width() - kept, HEAD_H));
         let title = widgets::text(&p, pos2(head.left(), head.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr_ctx("launch", "Where")), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
         // A new instance says its kind with the name (the card's line no longer has room for it).
         let chosen_card = state.places.desk.selection().destination().key().and_then(|k| shown_cards.iter().find(|s| s.key == k));
@@ -1253,11 +1255,11 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
                 break;
             }
             let r = Rect::from_min_size(pos2(rect.left() + slot as f32 * (card_w + CARD_GAP), top), vec2(card_w, card_h));
-            match shown_cards.get(i) {
+            orbiters_ui::turn::card(ui, Id::unique(("where-hangs", slot, state.places.page)), r, RADIUS, |ui| match shown_cards.get(i) {
                 Some(card) => card_ui(ui, cx, state, r, pic_h, card, can_create, clock),
                 None if loading => stand_in_card(ui, r, pic_h),
                 None => empty_card(ui, r),
-            }
+            });
         }
         if let Some((text, tone)) = &hint {
             let y = top + card_h + 4.0 + HINT_H * 0.5;
@@ -1312,6 +1314,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     if state.places.notice.as_ref().is_some_and(|(_, at)| clock - at < NOTICE_FOR) {
         super::super::frame_in(&ctx, NOTICE_FOR - (clock - state.places.notice.as_ref().map_or(clock, |n| n.1)));
     }
+    Some(end_of_head)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

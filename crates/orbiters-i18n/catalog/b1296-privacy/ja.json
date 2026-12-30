@@ -1,0 +1,22 @@
+{
+  "What N4N0 sends to Orbiters by itself, and what for": "N4N0 が自動で Orbiters に送るものと、その目的",
+  "presence location instance private captures privacy": "プレゼンス 場所 インスタンス 非公開 キャプチャ プライバシー",
+  "Everything that is sent": "送信されるすべてのもの",
+  "Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.": "メッセージと共有3Dビューも、お互いを見つけられるように VRChat のフレンドのコードを送ります。すべての一覧は N4N0 の GitHub ページにあります。",
+  "privacy data network requests friends list README": "プライバシー データ ネットワーク リクエスト フレンド 一覧 README",
+  "notice\u0004Got it": "わかりました",
+  "See the list": "一覧を見る",
+  "Help make the beta better": "ベータ版の改善に協力してください",
+  "Nothing is sent before you press \"Got it\". What is checked then goes to Orbiters, with what was noted until now; the rest is deleted. You can change it at any time in Settings.": "「わかりました」を押すまで何も送信されません。押すと、チェックが入っているものが、これまでに記録した分も含めて Orbiters に送られ、残りは削除されます。設定でいつでも変更できます。",
+  "Usage statistics: which pages and buttons you use, and how the app performs": "利用統計：使ったページとボタン、アプリの動作状況",
+  "Error reports: the app's errors and crashes": "エラー報告：アプリのエラーとクラッシュ",
+  "If you have bugs or issues, I might not be able to investigate it": "バグや問題が起きても、調査できないかもしれません",
+  "Private 3D captures show in VRChat": "非公開の3Dキャプチャは VRChat に表示されます",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update.": "表示できるものがある間、誰でも読める公開リストに、あなたの VRChat の名前と今いるワールドが載ります。最後の更新から最長30分間です。",
+  "Show private 3D captures in VRChat": "非公開の3Dキャプチャを VRChat に表示する",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update. Orbiters gets codes of the world, the instance and your VRChat account, not their names, and deletes them within 24 hours. Hand players, avatar drops and the avatar gun have their own switches: they send a code of your instance even with this off.": "表示できるものがある間、誰でも読める公開リストに、あなたの VRChat の名前と今いるワールドが載ります。最後の更新から最長30分間です。Orbiters が受け取るのはワールド、インスタンス、VRChat アカウントのコードで、名前ではありません。24時間以内に削除されます。ハンドプレイヤー、アバターのドロップ、アバターガンにはそれぞれのスイッチがあり、これがオフでもインスタンスのコードを送ります。",
+  "Let my VRChat friends find me": "VRChat のフレンドが自分を見つけられるようにする",
+  "For messages, \"Want to play\", shared views and calls. Orbiters compares codes of your friend list with theirs. Turned off, all four stop on this computer, and Orbiters is asked at once to delete the codes this computer sent. Each of your computers has its own switch.": "メッセージ、「遊びたい」、共有ビュー、通話のためのものです。Orbiters はあなたのフレンドリストのコードを相手のものと照合します。オフにすると、このパソコンでは4つとも止まり、このパソコンが送ったコードを削除するよう Orbiters にすぐ依頼します。スイッチはパソコンごとにあります。",
+  "Refuse all": "すべて拒否",
+  "friends messages calls want to play privacy": "フレンド メッセージ 通話 遊びたい プライバシー"
+}

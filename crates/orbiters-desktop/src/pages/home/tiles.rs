@@ -1,49 +1,23 @@
 use super::*;
 use crate::overlay::menu_ui;
 
-/// The height of Home's heading: the title's line, nothing over or under it (batch 1209).
-pub(super) const HOME_HEADING_H: f32 = 40.0;
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &mut super::super::network::State, launcher: &mut super::super::launcher::State, wearing: &mut super::wearing::State, said: crate::home_character::Said, acts: &mut Vec<Act>) {
-    let mut customize = false;
-    // The title alone (Enzo, batch 1209: no "N4N0 menu" over it, no hint under it); while N4N0 listens, its state beside it.
-    block(ui, cx, 0, HOME_HEADING_H, |ui, rect| {
-        // Where the page's look is chosen, in sight (batch 1129 E2): Settings' Appearance.
-        let b = Button::new(tr("Customize")).icon(icons::PALETTE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-customize").hint(tr("The colors, the font and the background of Home and every page"));
-        let bw = b.desired_width(ui);
-        let mid = rect.top() + HOME_HEADING_H / 2.0;
-        customize = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, mid - 16.0), vec2(bw, 32.0))).clicked();
-        let title = super::super::header::title_text(tr("Home"));
-        let title_w = widgets::text_size(ui, &title).x;
-        let p = ui.painter();
-        widgets::text(p, pos2(rect.left(), mid), Align2::LEFT_CENTER, &title);
-        if menu.listening {
-            // N4N0 listens: its dot breathes, after the title.
-            let x = rect.left() + title_w + 18.0;
-            widgets::status_dot(p, pos2(x + 5.0, mid + 2.0), Tone::Ok, true);
-            let line = Txt::new(layout::text(menu, Content::Status), 13.0).color(theme::accent());
-            widgets::text_truncated(p, pos2(x + 18.0, mid + 2.0), Align2::LEFT_CENTER, &line, (rect.right() - bw - 16.0 - x - 18.0).max(0.0));
-        }
-    });
-    if customize {
-        cx.go = Some(super::super::Go::Settings("appearance"));
-    }
-
-    // In a headset, VR settings first of all (batch 1291, the owner: "make the VR settings menu easier to access"): under the rest of Home
-    // they were below what shows, and lining the trackers up is what one comes for there.
-    if let Some(tile) = features().find(|t| t.0 == Target::Tracking).filter(|_| super::super::in_dashboard()) {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_H), Sense::hover());
-        feature_compact(ui, cx, HOME_ONLY.len(), tile, rect, menu, copied, acts);
-    }
+    // Home begins with what is on it: no title (batch 1308, the owner: "Remove the vr settings tile and Home title at the top on the home page").
+    // Where the page's look is chosen (batch 1129 E2: Settings' Appearance) stands at the end of the first heading there is.
+    let look = || Button::new(tr("Customize")).icon(icons::PALETTE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-customize").hint(tr("The colors, the font and the background of Home and every page"));
+    let look_w = look().desired_width(ui);
 
     // The avatars worn lately, and which one now (batch 1252).
-    super::wearing::section(ui, cx, wearing, 1, said);
+    let mut first = super::wearing::section(ui, cx, wearing, 1, said, look_w + 8.0);
 
     // Play in VR, Play in Desktop (always, with the VRChat profile they start on), an invite received with both in it;
     // then the account's own profile, changed where it shows (REQUEST15 7).
     // Where VRChat starts into (REQUEST20 2), above the Play buttons it goes with.
-    super::super::launcher::destinations::row(ui, cx, launcher, 1);
+    let kept = if first.is_none() { look_w + 8.0 } else { 0.0 };
+    let place = super::super::launcher::destinations::row(ui, cx, launcher, 1, kept);
+    // (The topmost of the two: at the other's end stands that heading's own button.)
+    first = first.or(place);
     super::super::launcher::hero(ui, cx, launcher, 1);
     super::super::launcher::options_dialog(ui, cx, launcher);
     super::super::launcher::mine_card(ui, cx, launcher, 3);
@@ -58,12 +32,12 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     let w = ui.available_width();
     // With the launcher beside them (Play, the account's profile, friends), the features take a compact row: they
     // matter more in game and in the overlay than in this window (REQUEST15 7c). Alone on Home, their cards. Home keeps
-    // three of them (REQUEST21 6), side by side, and All tools, at the caption's end, has every one.
+    // two of them (REQUEST21 6, batch 1308), side by side, and All tools, at the caption's end, has every one.
     let compact = launcher.shown();
     {
         let p = ui.painter().clone();
         let (cap, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
-        widgets::text(&p, pos2(cap.left() + 2.0, cap.center().y), Align2::LEFT_CENTER, &Txt::caps(tr("N4N0's features")));
+        let said = widgets::text(&p, pos2(cap.left() + 2.0, cap.center().y), Align2::LEFT_CENTER, &Txt::caps(tr("N4N0's features")));
         let more = Button::new(tr("All tools")).icon(icons::SQUARES_FOUR).variant(Variant::Ghost).size(Size::Sm).id_salt("home-all-tools").hint(tr("Every tool of N4N0's menu: fast walk, YouTube, the 3D picture, music, the light, saved states, previous instances, the QR code scanner"));
         let mw = more.desired_width(ui);
         if more.show_at(ui, Rect::from_min_size(pos2(cap.right() - mw, cap.top() - 1.0), vec2(mw, 32.0))).clicked() {
@@ -74,6 +48,22 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
         let aw = avatars.desired_width(ui);
         if avatars.show_at(ui, Rect::from_min_size(pos2(cap.right() - mw - 8.0 - aw, cap.top() - 1.0), vec2(aw, 32.0))).clicked() {
             acts.push(Act::Avatars);
+        }
+        let mut end = cap.right() - mw - 8.0 - aw;
+        // (With no avatars and no launcher over it, this is the first heading.)
+        let at = first.unwrap_or_else(|| {
+            end -= 8.0 + look_w;
+            pos2(end + look_w, cap.top() + 15.0)
+        });
+        if look().show_at(ui, Rect::from_min_size(pos2(at.x - look_w, at.y - 16.0), vec2(look_w, 32.0))).clicked() {
+            cx.go = Some(super::super::Go::Settings("appearance"));
+        }
+        if menu.listening {
+            // N4N0 listens: its dot breathes, after its features' name.
+            let x = said.right() + 16.0;
+            widgets::status_dot(&p, pos2(x + 5.0, cap.center().y), Tone::Ok, true);
+            let line = Txt::new(layout::text(menu, Content::Status), 13.0).color(theme::accent());
+            widgets::text_truncated(&p, pos2(x + 18.0, cap.center().y), Align2::LEFT_CENTER, &line, (end - 12.0 - x - 18.0).max(0.0));
         }
         ui.add_space(-10.0);
     }
@@ -90,11 +80,13 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     let cell = |i: usize| area.min + vec2((i % cols) as f32 * (card_w + gap), (i / cols) as f32 * (card_h + gap));
     for (i, tile) in tiles.into_iter().enumerate() {
         let rect = Rect::from_min_size(cell(i), vec2(card_w, card_h));
-        if compact {
-            feature_compact(ui, cx, i, tile, rect, menu, copied, acts);
-        } else {
-            feature(ui, cx, i, tile, rect, menu, copied, acts);
-        }
+        orbiters_ui::turn::card(ui, Id::unique(("feature-hangs", i)), rect, if compact { 14.0 } else { theme::CARD_RADIUS }, |ui| {
+            if compact {
+                feature_compact(ui, cx, i, tile, rect, menu, copied, acts);
+            } else {
+                feature(ui, cx, i, tile, rect, menu, copied, acts);
+            }
+        });
     }
     // (What N4N0 says no longer shows here: the assistant lives in Social, batch 1201 C round 4; All tools keeps it in its grid.)
     // "Import database" (batch 1214): a card for each recorder found here whose history is not in the app's own yet.

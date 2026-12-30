@@ -67,5 +67,18 @@
   "That model is too detailed: {count} triangles at most.": "该模型太精细：最多 {count} 个三角形。",
   "That model is compressed in a way that can't be read here. Export it again without compression.": "该模型的压缩方式无法在这里读取。请不压缩重新导出。",
   "There is nothing to see in that file.": "该文件里没有可显示的内容。",
-  "That file could not be read. It may be damaged.": "无法读取该文件。它可能已损坏。"
+  "That file could not be read. It may be damaged.": "无法读取该文件。它可能已损坏。",
+  "Magic hat": "魔术帽",
+  "Broom ride": "扫帚飞行",
+  "Frenchy": "Frenchy",
+  "Red dot": "红点",
+  "Bit crooked": "有点歪",
+  "home\u0004Models": "模型",
+  "Choose what comes out of the hat": "选择从帽子里出来的东西",
+  "What comes out of the hat": "从帽子里出来的东西",
+  "Add a 3D model": "添加 3D 模型",
+  "Take it out of the hat": "从帽子里取出",
+  "The hat is full": "帽子已经满了",
+  "Stars, a bow and a heart": "星星、蝴蝶结和爱心",
+  "Up to {count}, which come out in turn.": "最多 {count} 个，会轮流出来。"
 }

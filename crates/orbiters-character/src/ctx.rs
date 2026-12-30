@@ -1,10 +1,12 @@
 //! What an animation is given: the moment, and what it may know of the body and the page.
+use crate::chase::Chase;
 use crate::extras::Ready;
+use crate::hangs::Hangs;
 use crate::frame::{Foot, Frame, Root, Space};
 use crate::measure::Body;
 use crate::rig::{Part, Rig};
 use crate::skeleton::Skeleton;
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use std::sync::Arc;
 
 /// Seconds since the intro began, or since what follows it began (0 to its length).
@@ -12,6 +14,24 @@ use std::sync::Arc;
 pub enum Phase {
     Intro(f32),
     Idle(f32),
+}
+
+/// A card of the page's beside it: its middle and half its size as it lies when it is straight, hip heights, in the plane the
+/// character stands in (z = 0; +x is the picture's left).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Card {
+    pub mid: Vec2,
+    pub half: Vec2,
+    /// How far it may be turned, degrees: a wide one runs into its neighbours sooner.
+    pub most: f32,
+}
+/// What the page tells of itself, before every frame.
+#[derive(Clone, Debug, Default)]
+pub struct Around {
+    /// The person's pointer, anywhere on the page ([`crate::stage::Sight::place`]); none: it is not there.
+    pub dot: Option<Vec3>,
+    /// The two or three nearest beside its lane, top one first. They may come and go from one frame to the next; none: it has its own.
+    pub cards: Vec<Card>,
 }
 
 /// The same for the same moment, in any order.
@@ -29,6 +49,13 @@ pub struct Ctx {
     pub near: Vec3,
     pub stare: f32,
     pub cross: f32,
+    pub around: Around,
+    /// The last time a click burst its bubble ([`crate::frame::Bubble`]): seconds since, and how large that was.
+    pub burst: Option<(f32, f32)>,
+    /// How it takes the pointer, where that is the light it chases: [`crate::chase`].
+    pub chase: Chase,
+    /// The cards beside it as it knows them: [`Ctx::hangs`].
+    pub hangs: Option<Hangs>,
     /// What a person chose for the animation, and what takes too long to make in a frame.
     pub ready: Ready,
 }
@@ -44,6 +71,10 @@ impl Ctx {
             near: Vec3::new(0.0, 1.5, 1.0),
             stare: 0.0,
             cross: 0.0,
+            around: Around::default(),
+            burst: None,
+            chase: Chase::default(),
+            hangs: None,
             ready: Ready::default(),
         }
     }
@@ -117,6 +148,15 @@ impl Ctx {
     pub fn at_chest(&self, p: Vec3) -> Vec3 {
         let (b, r) = (&self.body, &Body::REFERENCE);
         Vec3::new(p.x * (b.shoulder_half / r.shoulder_half).clamp(0.6, 1.6), self.fit(Space::Chest, p).y, p.z + b.chest_front - r.chest_front)
+    }
+
+    /// The cards beside it: the page's, or its own.
+    pub fn hangs(&self) -> Hangs {
+        self.hangs.unwrap_or_else(|| {
+            let mut h = Hangs::default();
+            h.step(&self.around.cards, self.edge(), &self.body, 0.0);
+            h
+        })
     }
 
     /// Where Home's content begins beside it: the edge of its lane, which is as wide for every avatar.

@@ -554,8 +554,9 @@ fn wanted(snap: &Snapshot, news: bool) -> Option<&str> {
         return Some(if file.exists() { "file again" } else { "file" }); // i18n: not shown (which file)
     }
     let of_this_run = !snap.vrchat.running || (news && snap.vrchat.world.local_avatar_id.is_some());
-    let worn = if of_this_run { crate::parts::public_avatars::worn_now(snap) } else { crate::parts::public_avatars::selected(snap) };
-    worn.filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id))
+    let worn = || if of_this_run { crate::parts::public_avatars::worn_now(snap) } else { crate::parts::public_avatars::selected(snap) };
+    // (One just pressed is put on before VRChat has said yes: the one before it waits in the wardrobe.)
+    crate::parts::public_avatars::pressed(snap).or_else(worn).filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id))
 }
 
 /// Which program has the scene, and whether that is a game of another's. `known`: the last answer.

@@ -115,19 +115,25 @@ struct Harness {
     notice: Option<fn(&mut egui::Ui, Rect)>,
 }
 
-/// The first run's notices, while they are open: the wheel over the page is the page's, and so are the words typed in its search.
+fn notice(ui: &mut egui::Ui, page: Rect, s: Snapshot) {
+    let ctl: Ctl = Arc::new(Recorder::default());
+    let _ = crate::pages::consent::Consent::default().show(ui, page, &s, &ctl, false);
+}
+
+/// The first run's cards, while they are open: the wheel over the page is the page's, and so are the words typed in its search.
 #[test]
 fn the_notices_leave_settings_its_wheel_and_its_search() {
-    for diagnostics in [false, true] {
+    // (The first card, and the one about private captures.)
+    for world in [false, true] {
         let mut harness = Harness::new();
-        harness.notice = Some(if diagnostics {
+        harness.notice = Some(if world {
             |ui, page| {
-                crate::pages::diagnostics_notice::show(ui, page, false);
+                let mut s = Snapshot::new(Settings::default());
+                (s.settings.usage, s.settings.diagnostics, s.private_captures) = (orbiters_core::settings::UsageSettings::answer(true), orbiters_core::settings::DiagnosticsSettings::answer(true), true);
+                notice(ui, page, s);
             }
         } else {
-            |ui, page| {
-                crate::pages::usage_notice::show(ui, page, false);
-            }
+            |ui, page| notice(ui, page, Snapshot::new(Settings::default()))
         });
         harness.open("n4n0");
         // (A row of the page's middle, the only one of its name: over the card at its foot the wheel is the card's.)
@@ -146,7 +152,7 @@ fn the_notices_leave_settings_its_wheel_and_its_search() {
         let scrolled = harness.row(&label).center().y < before.y - 80.0;
         harness.press(pos2(1000.0, 70.0));
         harness.frame(vec![Event::Text("fps".into())]);
-        assert_eq!((scrolled, harness.state.query.as_str()), (true, "fps"), "diagnostics {diagnostics}: the wheel, and the search");
+        assert_eq!((scrolled, harness.state.query.as_str()), (true, "fps"), "world {world}: the wheel, and the search");
     }
 }
 

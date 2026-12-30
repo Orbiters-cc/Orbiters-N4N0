@@ -395,7 +395,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             (offer.label.into(), offer.tip.clone())
         }
         Action::QuitStage(stage) => quit_expand::stage_caption(stage, facts),
-        Action::QuitAll if quit_expand::expanded(facts) && facts.corner.quit_selection.any() => {
+        Action::QuitAll if quit_expand::expanded(facts) && quit_expand::chosen(facts).any() => {
             (tr_ctx("tile", "Press again").into(), quit_expand::armed_line(facts))
         }
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),

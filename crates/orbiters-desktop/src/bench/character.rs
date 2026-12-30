@@ -68,7 +68,7 @@ pub(super) fn run(draw: &Drawing, options: &Options, file: &str, warmup: usize, 
     let mut settings = Settings::default();
     settings.appearance.background = if options.moving { Background::AeroShards2 } else { Background::None };
     settings.appearance.animate = options.moving;
-    (settings.usage.told, settings.usage.told_perf, settings.usage.told_account, settings.diagnostics.told) = (true, true, true, true);
+    (settings.usage, settings.diagnostics) = (orbiters_core::settings::UsageSettings::answer(true), orbiters_core::settings::DiagnosticsSettings::answer(true));
     let ctl = Controller::new(settings.clone());
     ctl.set_snapshot(crate::screenshot::b1233_groups_3d::signed_in(&crate::screenshot::idle_snapshot(&settings, &[])));
     let backend: Ctl = Arc::new(Local::new(ctl));

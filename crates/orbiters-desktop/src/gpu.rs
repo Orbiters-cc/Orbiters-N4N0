@@ -395,6 +395,20 @@ pub fn make_device_early(gpu: WindowGpu) {
     let _ = gpu;
 }
 
+/// The same for the avatar out on the desktop (`crate::buddy`), a process of its own that draws on the strongest GPU: its device is begun
+/// while the avatar is read, that GPU alone is listed, and what the window compiled for Home is not compiled again.
+#[cfg(windows)]
+pub fn for_the_buddy() {
+    wgpu::hal::dx12::keep_compiled_shaders(orbiters_core::paths::cache_dir().join("shaders"));
+    let seen = Seen::load();
+    let one = [wgpu::DeviceType::DiscreteGpu, wgpu::DeviceType::IntegratedGpu].into_iter().find_map(|kind| Seen::to_list(&seen, kind)).cloned();
+    if let Some(one) = one {
+        let listed = one.clone();
+        wgpu::hal::dx12::expose_only_once(move |d| !d.software && d.vendor == listed.vendor && d.device == listed.device);
+        wgpu::hal::dx12::make_device_early(move |d| d.vendor == one.vendor && d.device == one.device);
+    }
+}
+
 /// Tells the start's trace how many shaders were compiled for the first time so far: before the stage they were compiled in is said.
 pub fn say_what_was_compiled() {
     #[cfg(windows)]

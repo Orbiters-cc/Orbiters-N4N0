@@ -21,6 +21,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod buddy;
 mod window_watch;
 
 struct Link {
@@ -71,6 +72,8 @@ pub struct Service {
     overlay_lived: Mutex<Option<Duration>>,
     /// The process of the panels around VRChat's menus in desktop mode, and when it started.
     orbit: Mutex<Option<(Child, Instant)>>,
+    /// The avatar's process out on the desktop.
+    buddy: Mutex<buddy::Buddy>,
     /// The SteamVR (its `vrserver` PID and creation time) whose start of the app was looked at ([`Service::keep_steamvr_start`]).
     steamvr_start_seen: Mutex<Option<crate::steamvr_start::Session>>,
     /// Tracking smoothing's driver, kept in step with the settings ([`Service::keep_tracking`]).
@@ -128,6 +131,7 @@ impl Service {
             overlay_after_quit: Mutex::new(AfterQuit::default()),
             overlay_lived: Mutex::new(None),
             orbit: Mutex::new(None),
+            buddy: Mutex::default(),
             steamvr_start_seen: Mutex::new(None),
             smoothing: Mutex::new(Default::default()),
             talk: Mutex::new(TalkHolder::default()),
@@ -174,6 +178,9 @@ impl Service {
     /// The service's own looks, each on a thread: the overlay and the panels' processes, tracking smoothing, Windows' sound
     /// devices while SteamVR runs, a recording's coverage on the desktop.
     pub(crate) fn keep(self: &Arc<Self>) -> std::io::Result<()> {
+        // (A sandboxed one too: it stays on that desktop, and touches no game.)
+        #[cfg(windows)]
+        self.keep_buddy()?;
         // A sandboxed service starts nothing that reaches a game or the computer's sound (`run`).
         if crate::children::sandboxed_service().is_some() {
             return Ok(());
@@ -232,7 +239,7 @@ impl Service {
     fn keeper_rests(&self) -> Duration {
         let snap = self.ctl.view();
         let game = snap.vrchat.running || snap.steamvr.running || snap.launcher.desktop_game.is_some();
-        let linked = self.links.locked().iter().any(|l| l.role != Role::Window);
+        let linked = self.links.locked().iter().any(|l| !matches!(l.role, Role::Window | Role::Buddy));
         let overlay = self.overlay.locked().as_mut().is_some_and(|(child, ..)| matches!(child.try_wait(), Ok(None)));
         let orbit = self.orbit.locked().as_mut().is_some_and(|(child, _)| matches!(child.try_wait(), Ok(None)));
         if game || linked || overlay || orbit { Duration::from_secs(2) } else { Duration::from_secs(60) }
@@ -855,8 +862,13 @@ impl Service {
             }
             ToService::VrStartReport { headset, told } => crate::vr_start::steamvr_report(ctl, headset, &told),
             ToService::PatchSettings { patch } | ToService::EditSettings { patch, .. } => {
+                let was = ctl.view().settings.usage;
                 ctl.patch_settings(&patch);
                 self.follow_usage_switch();
+                let now = ctl.view().settings.usage;
+                if now != was && !now.enabled {
+                    crate::usage::forget_on_orbiters();
+                }
             }
             ToService::Usage { steps } => {
                 self.usage.collecting(ctl.usage_stamp());
@@ -967,6 +979,7 @@ impl Service {
                 crate::desktop_notify::push(crate::desktop_notify::preview_notice(cue));
             }
             ToService::Orbit { status } => self.ctl.set_orbit_status(status),
+            ToService::Buddy { word } => self.buddy_said(role, word),
             // Asked by this process, the app macOS names: the panels' own is its child, and has what it has.
             #[cfg(target_os = "macos")]
             ToService::OrbitAllow { needs } => match needs {
@@ -1114,7 +1127,11 @@ impl Service {
         // The window gets the state about 30 times a second at most (the service can publish faster: a voice's level,
         // an answer arriving, the avatar's speed): the newest waits in the mailbox meanwhile. The overlay, in the
         // headset, gets every one it can read.
-        let pace = (role == Role::Window).then_some(WINDOW_PACE);
+        let pace = match role {
+            Role::Window => Some(WINDOW_PACE),
+            // (What is new to it is rare, and it hears that at once; it sleeps through the rest.)
+            Role::Buddy | Role::Overlay | Role::Orbit => None,
+        };
         #[cfg(test)]
         let writes = Arc::new(AtomicU64::new(0));
         #[cfg(test)]
@@ -1123,12 +1140,14 @@ impl Service {
             // The state this link last wrote: the next one goes as what changed since (`ipc::write_state`), whatever
             // states the mailbox replaced in between. None yet, or the client lost step: the whole state.
             let mut sent: Option<Arc<crate::state::Snapshot>> = None;
+            let mut last = Instant::now();
             while let Some((messages, snapshot)) = out.take() {
+                let snapshot = snapshot.filter(|s| role != Role::Buddy || sent.as_ref().is_none_or(|was| last.elapsed() > buddy::AT_LEAST || buddy::is_news(was, s)));
                 let paced = pace.filter(|_| snapshot.is_some());
                 let written = snapshot
                     .map_or(Ok(()), |s| {
                         let written = ipc::write_state(&mut writer, sent.as_ref(), &s);
-                        sent = Some(s);
+                        (sent, last) = (Some(s), Instant::now());
                         written
                     })
                     .and_then(|_| messages.iter().try_for_each(|m| ipc::write_line(&mut writer, m)));
@@ -1148,7 +1167,10 @@ impl Service {
         // Subscribed before it is listed: the snapshot is in its mailbox before anything else can be (a Show).
         self.ctl.subscribe(mailbox.clone());
         let id = self.next_link.fetch_add(1, Ordering::Relaxed);
-        self.usage.linked(id, role);
+        // (The avatar on the desktop is no use of the interface.)
+        if role != Role::Buddy {
+            self.usage.linked(id, role);
+        }
         self.links.locked().push(Link { id, role, pid, mailbox: mailbox.clone(),
             #[cfg(test)]
             writes,
@@ -1161,7 +1183,7 @@ impl Service {
                 }
             }
             Role::Overlay => self.ctl.set_overlay_connected(true),
-            Role::Orbit => {}
+            Role::Orbit | Role::Buddy => {}
         }
         // The link's file work (Send to Mixer, Trash, a reconstruction...) is done on a thread of its own, in the order
         // it came: a Stop, a Talk release or a settings change read after it is not held behind a PLY being written
@@ -1228,7 +1250,9 @@ impl Service {
         drop(work);
         mailbox.close();
         self.usage.collecting(self.ctl.usage_stamp());
-        self.usage.unlinked(id, self.ctl.view().settings.usage.enabled);
+        if role != Role::Buddy {
+            self.usage.unlinked(id, self.ctl.view().settings.usage.enabled);
+        }
         // (a window that hung is no longer listed: another one is there or on its way)
         let listed = {
             let mut links = self.links.locked();
@@ -1241,8 +1265,9 @@ impl Service {
         }
         let still_there = self.links.locked().iter().any(|l| l.role == role);
         if role == Role::Window && !still_there {
-            // Its offer to close went with it.
+            // Its offer to close went with it, and the avatar's way home.
             self.ctl.window_rest(None);
+            self.ctl.buddy_door(None);
         }
         if role == Role::Overlay && !still_there {
             // Its band shows nothing any more: the window's countdown pauses.
@@ -2062,12 +2087,12 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     service.lend_pages();
     crate::controller::member::empty_spool();
 
-    service.usage.open(crate::usage::spool::folder());
+    service.usage.open_for_service(crate::usage::spool::folder(), service.ctl.view().settings.usage.enabled);
     crate::usage::spool::set_current(service.usage.clone());
     let ctl = service.ctl.clone();
     let who = service.ctl.clone();
     service.usage.clone().run(
-        move || ctl.view().settings.usage.enabled,
+        move || ctl.view().settings.usage,
         move || {
             let snap = who.view();
             let known = !matches!(snap.account.state, crate::state::AccountState::Unknown | crate::state::AccountState::Checking { .. });
@@ -2075,11 +2100,11 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         },
     );
     // Diagnostics reports (docs/diagnostics.md): a run of before that ended without quitting is reported now, and what every
-    // process queued goes to Orbiters while the setting is on and once the person was told.
+    // process queued goes to Orbiters while the setting is on and once the person answered.
     let consent = service.ctl.view().settings.diagnostics;
-    orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
-    let usage = service.usage.clone();
-    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir(), move |how| usage.counted("The run before", how)); // i18n: not shown (a name of the statistics)
+    orbiters_core::diagnostics::setting_applied(consent.enabled, consent.answered());
+    let (usage, counting) = (service.usage.clone(), service.ctl.clone());
+    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir(), move |how| usage.counted("The run before", how, counting.view().settings.usage.enabled)); // i18n: not shown (a name of the statistics)
     if pending_quit.load(Ordering::Acquire) {
         log_info!("quit arrived during startup; closing cleanly"); // i18n: not shown (the log)
         service.quit();

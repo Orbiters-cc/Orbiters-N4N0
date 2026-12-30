@@ -1,6 +1,7 @@
-//! What a person can choose in two of the animations: what is drawn on the glass (`hello-in-there`), and who is held
-//! (`best-friend`). And what takes too long to make in a frame, made ahead on a worker ([`Ready`]).
+//! What a person can choose in three of the animations: what is drawn on the glass (`hello-in-there`), who is held
+//! (`best-friend`) and what comes out of the hat (`magic-hat`). And what takes too long to make in a frame, made ahead on a worker ([`Ready`]).
 use crate::acts::{Act, Brings, Plush, Towel};
+use crate::hat::{PLACES, Thing};
 use glam::{Vec2, vec2};
 use std::sync::{Arc, OnceLock};
 
@@ -11,17 +12,27 @@ pub struct Extras {
     pub drawing: Option<Arc<Drawing>>,
     /// Who it has lost and finds in `best-friend`. None: a plush shark.
     pub plush: Option<Friend>,
+    /// What comes out of the hat in `magic-hat`, one after another. None of them: stars, a bow and a heart.
+    pub things: [Option<Model<Thing>>; PLACES],
 }
 
+/// Who is held.
+pub type Friend = Model<Plush>;
+
 /// A person's own model, which is only read when it is to be seen: a large one takes some tenths of a second and a few megabytes.
-#[derive(Clone)]
-pub struct Friend {
+pub struct Model<T> {
     mark: u64,
-    read: Arc<dyn Fn() -> Option<Arc<Plush>> + Send + Sync>,
+    read: Arc<dyn Fn() -> Option<Arc<T>> + Send + Sync>,
 }
-impl Friend {
-    /// `mark`: [`Plush::mark`] of what `read` finds. Where that finds nothing, it is the shark after all. On a worker.
-    pub fn new(mark: u64, read: impl Fn() -> Option<Arc<Plush>> + Send + Sync + 'static) -> Self {
+impl<T> Clone for Model<T> {
+    fn clone(&self) -> Self {
+        Self { mark: self.mark, read: self.read.clone() }
+    }
+}
+impl<T> Model<T> {
+    /// `mark`: [`Plush::mark`] or [`Thing::key`] of what `read` finds. Where that finds nothing, it is as if none was chosen. On a
+    /// worker.
+    pub fn new(mark: u64, read: impl Fn() -> Option<Arc<T>> + Send + Sync + 'static) -> Self {
         Self { mark, read: Arc::new(read) }
     }
 }
@@ -30,9 +41,14 @@ impl From<Arc<Plush>> for Friend {
         Self::new(plush.mark(), move || Some(plush.clone()))
     }
 }
-impl std::fmt::Debug for Friend {
+impl From<Arc<Thing>> for Model<Thing> {
+    fn from(thing: Arc<Thing>) -> Self {
+        Self::new(thing.key, move || Some(thing.clone()))
+    }
+}
+impl<T> std::fmt::Debug for Model<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "friend {:x}", self.mark)
+        write!(f, "model {:x}", self.mark)
     }
 }
 
@@ -42,6 +58,7 @@ pub fn shows_at(act: &Act) -> f32 {
     match act.id {
         "hello-in-there" => crate::acts::hello_in_there::SHOWS,
         "best-friend" => crate::acts::best_friend::SHOWS,
+        "magic-hat" => crate::acts::magic_hat::SHOWS,
         _ => 0.0,
     }
 }
@@ -53,6 +70,7 @@ impl Extras {
         match act.id {
             "hello-in-there" => self.drawing.as_ref().map_or(0, |d| mark_of(d.strokes.iter().flat_map(|s| s.points.iter().flat_map(|p| [p.x, p.y]).chain([-1.0])))),
             "best-friend" => self.plush.as_ref().map_or(0, |p| p.mark),
+            "magic-hat" => self.things.iter().flatten().fold(0, |h, t| (h ^ t.mark).wrapping_mul(0x0100_0000_01b3)),
             _ => 0,
         }
     }
@@ -185,6 +203,7 @@ pub struct Ready {
     extras: Extras,
     plush: OnceLock<Arc<Plush>>,
     towel: OnceLock<Arc<Towel>>,
+    things: OnceLock<Vec<Arc<Thing>>>,
 }
 
 impl Ready {
@@ -192,16 +211,17 @@ impl Ready {
     pub fn new(act: &Act, extras: &Extras) -> Self {
         let r = Self { extras: extras.clone(), ..Self::default() };
         match act.brings {
-            Brings::Nothing => {}
+            Brings::Nothing | Brings::Dot => {}
             Brings::Friend => drop(r.plush()),
             Brings::Towel => drop(r.towel()),
+            Brings::Things => _ = r.things(),
         }
         r
     }
 
     /// Whether [`Ready::new`] has something to do for it: worth a worker.
     pub fn takes_a_while(act: &Act) -> bool {
-        act.brings != Brings::Nothing
+        matches!(act.brings, Brings::Friend | Brings::Towel | Brings::Things)
     }
 
     pub fn extras(&self) -> &Extras {
@@ -216,10 +236,17 @@ impl Ready {
         if next.brings != Brings::Towel {
             self.towel = OnceLock::new();
         }
+        if next.brings != Brings::Things {
+            self.things = OnceLock::new();
+        }
     }
 
     pub(crate) fn plush(&self) -> &Arc<Plush> {
         self.plush.get_or_init(|| self.extras.plush.as_ref().and_then(|f| (f.read)()).unwrap_or_else(|| Arc::new(Plush::shark())))
+    }
+    /// In the order of their places.
+    pub(crate) fn things(&self) -> &[Arc<Thing>] {
+        self.things.get_or_init(|| self.extras.things.iter().flatten().filter_map(|t| (t.read)()).collect())
     }
     pub(crate) fn towel(&self) -> &Arc<Towel> {
         self.towel.get_or_init(|| Arc::new(Towel::new()))
@@ -235,7 +262,7 @@ mod tests {
         use std::sync::atomic::{AtomicU32, Ordering};
         let read = Arc::new(AtomicU32::new(0));
         let count = read.clone();
-        let extras = Extras { plush: Some(Friend::new(7, move || { count.fetch_add(1, Ordering::Relaxed); None })), drawing: None };
+        let extras = Extras { plush: Some(Friend::new(7, move || { count.fetch_add(1, Ordering::Relaxed); None })), ..Extras::default() };
         let act = |id| crate::acts::act(id).unwrap();
         assert_eq!((extras.mark(act("best-friend")), extras.mark(act("hello-in-there"))), (7, 0));
         drop(Ready::new(act("hello-in-there"), &extras));

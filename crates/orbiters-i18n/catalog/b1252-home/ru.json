@@ -67,5 +67,18 @@
   "That model is too detailed: {count} triangles at most.": "Эта модель слишком подробная: треугольников может быть не более {count}.",
   "That model is compressed in a way that can't be read here. Export it again without compression.": "Эта модель сжата способом, который здесь не читается. Экспортируй её ещё раз без сжатия.",
   "There is nothing to see in that file.": "В этом файле нечего показать.",
-  "That file could not be read. It may be damaged.": "Не удалось прочитать этот файл. Возможно, он повреждён."
+  "That file could not be read. It may be damaged.": "Не удалось прочитать этот файл. Возможно, он повреждён.",
+  "Magic hat": "Волшебная шляпа",
+  "Broom ride": "Полёт на метле",
+  "Frenchy": "Frenchy",
+  "Red dot": "Красная точка",
+  "Bit crooked": "Чуть криво",
+  "home\u0004Models": "Модели",
+  "Choose what comes out of the hat": "Выбери, что появится из шляпы",
+  "What comes out of the hat": "Что появляется из шляпы",
+  "Add a 3D model": "Добавить 3D-модель",
+  "Take it out of the hat": "Убрать из шляпы",
+  "The hat is full": "Шляпа полна",
+  "Stars, a bow and a heart": "Звёзды, бант и сердце",
+  "Up to {count}, which come out in turn.": "До {count}, появляются по очереди."
 }

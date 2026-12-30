@@ -363,7 +363,7 @@ impl<'a> From<&'a crate::perf::ProcUse> for Seen<'a> {
 fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &[(u32, &str)], gpu: Option<&crate::perf::gpu::GpuNow>) -> Footprint {
     /// Each kind of process of ours as the footprint names it, in its order, and the role [`crate::children::start`] gave it
     /// (none: this process, the service); what is not here is a helper.
-    const PARTS: [&str; 9] = [
+    const PARTS: [&str; 10] = [
         mark("Window"),
         mark("Background service"),
         mark("SteamVR overlay"),
@@ -373,8 +373,9 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
         mark("Calls"),
         mark("Reconstruction"),
         mark("Bridge add-on"),
+        mark("Avatar on the desktop"),
     ];
-    const ROLES: [&str; 9] = [
+    const ROLES: [&str; 10] = [
         "window",
         "",
         "overlay",
@@ -384,6 +385,7 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
         "call worker", // i18n: not shown (a process's role, as children::start names it)
         "reconstruction",
         crate::addon::run::ROLE,
+        super::buddy::ROLE,
     ];
     let mut ours: Vec<(usize, u32, f32, f32)> = Vec::new();
     let mut vrchat: Vec<(u32, f32, f32)> = Vec::new();

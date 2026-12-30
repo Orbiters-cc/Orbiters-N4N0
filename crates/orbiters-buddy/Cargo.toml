@@ -1,0 +1,20 @@
+[package]
+name = "orbiters-buddy"
+description = "The worn avatar out on the desktop: what it does there, on which windows it stands, and the clear window it is drawn in (Windows)."
+version.workspace = true
+edition = "2024"
+publish.workspace = true
+
+[dependencies]
+orbiters-character = { workspace = true }
+anyhow = { workspace = true }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(windows)'.dependencies]
+pollster = { workspace = true }
+wgpu = { version = "30", default-features = false, features = ["dx12"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+png = "0.18"
+windows-sys = { version = "0.61", features = ["Win32_Storage_Xps", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_WindowsProgramming"] }

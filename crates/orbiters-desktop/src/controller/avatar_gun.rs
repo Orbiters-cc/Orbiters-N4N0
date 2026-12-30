@@ -1009,13 +1009,14 @@ impl Controller {
         }
     }
 
-    fn avatar_wait(&self, id: &str, since: u64) -> Echo {
+    /// `over`: nobody waits for it any more.
+    fn avatar_wait(&self, id: &str, since: u64, over: &impl Fn() -> bool) -> Echo {
         let wait = self.avatar_gun.locked().change_wait.unwrap_or(Duration::from_secs(gun::CHANGE_WAIT_S));
         let end = Instant::now() + wait;
         loop {
             let echo = self.avatar_echo(id, since);
             let left = end.saturating_duration_since(Instant::now());
-            if echo == Echo::Match || left.is_zero() {
+            if echo == Echo::Match || left.is_zero() || over() {
                 return echo;
             }
             std::thread::sleep(left.min(TURN));
@@ -1027,6 +1028,11 @@ impl Controller {
     /// of the log.
     /// (Also the world notice's avatar switch, `notice_switch`: the one way the app changes the avatar worn.)
     pub(super) fn avatar_gun_wear(&self, id: &str, permitted: impl Fn() -> bool) -> bool {
+        self.avatar_wear_until(id, permitted, || false)
+    }
+
+    /// [`Self::avatar_gun_wear`], which waits for VRChat's word no longer than until `over`: another one was pressed.
+    pub(super) fn avatar_wear_until(&self, id: &str, permitted: impl Fn() -> bool, over: impl Fn() -> bool) -> bool {
         let source = self.vrchat_source();
         self.avatar_gun.locked().late_change = None;
         let api = source.direct_available();
@@ -1034,7 +1040,7 @@ impl Controller {
         let asked = orbiters_core::clock::now_ns();
         if api {
             let sent = source.select_avatar_while(id, &permitted).is_ok();
-            let echo = if sent { self.avatar_wait(id, asked) } else { self.avatar_echo(id, asked) };
+            let echo = if sent { self.avatar_wait(id, asked, &over) } else { self.avatar_echo(id, asked) };
             log_info!("avatar change through API: sent {sent}, echo {echo} after {} ms", started.elapsed().as_millis(), sent = sent, echo = echo.name());
             if echo == Echo::Match {
                 orbiters_core::diagnostics::event("avatar change: applied through VRChat's API", &[]); // i18n: not shown (diagnostics only)
@@ -1049,12 +1055,12 @@ impl Controller {
             log_info!("avatar change through API: late match after {} ms", started.elapsed().as_millis());
             return true;
         }
-        self.avatar_wear_by_osc(id, api.then_some(started))
+        self.avatar_wear_by_osc(id, api.then_some(started), over)
     }
 
     /// Puts `id` on by OSC's `/avatar/change` alone, held as done once VRChat names it: nothing is asked of VRChat's API. `asked_api`:
-    /// when that was asked first.
-    pub(super) fn avatar_wear_by_osc(&self, id: &str, asked_api: Option<Instant>) -> bool {
+    /// when that was asked first. `over`: as [`Self::avatar_wear_until`] has it.
+    pub(super) fn avatar_wear_by_osc(&self, id: &str, asked_api: Option<Instant>, over: impl Fn() -> bool) -> bool {
         self.avatar_gun.locked().late_change = None;
         let (api, started) = (asked_api.is_some(), asked_api.unwrap_or_else(Instant::now));
         let since = orbiters_core::clock::now_ns();
@@ -1070,8 +1076,12 @@ impl Controller {
                 return false;
             }
         }
-        let echo = self.avatar_wait(id, since);
+        let echo = self.avatar_wait(id, since, &over);
         let worn = echo == Echo::Match;
+        if !worn && over() {
+            log_info!("avatar change through OSC: another one was asked for after {} ms", started.elapsed().as_millis());
+            return false;
+        }
         orbiters_core::diagnostics::event(if worn { "avatar change: applied through OSC" } else { "avatar change: not applied, VRChat did not follow OSC" }, &[]); // i18n: not shown (diagnostics only)
         if worn {
             log_info!("avatar change through OSC: sent, match after {} ms", started.elapsed().as_millis());

@@ -120,28 +120,27 @@ fn press_home(p: &mut Person, label: &str) {
 }
 
 /// Batch 1291 (the owner: "make it so the main quick menu is the launcher screen (that we see in the N4N0 window in SteamVR) instead of the All
-/// tools and make the VR settings menu easier to access"): on the page our own Quick Menu opens with, All tools and VR settings are both whole
-/// within it with nothing scrolled, one press each, and Back leads to it again.
+/// tools"): on the page our own Quick Menu opens with, All tools is whole within it with nothing scrolled, one press away, and the menu opened
+/// again starts on Home. The VR settings are in the row under it and no longer on it (batch 1308, the owner), nor is its title or a way to play
+/// on the computer's screen.
 #[test]
-fn our_quick_menu_opens_on_home_with_the_vr_settings_one_press_away() {
+fn our_quick_menu_opens_on_home_with_all_tools_one_press_away() {
     let mut p = on_home();
     assert!(p.panels.launcher.is_some(), "the page is Home");
     let page = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 576.0));
-    // (On a computer without SteamVR's driver Home has no VR settings.)
-    let vr_settings = orbiters_core::here::HERE.driver;
-    for label in ["VR settings", "All tools"].into_iter().filter(|label| vr_settings || *label != "VR settings") {
-        let at = p.panels.launcher.as_ref().and_then(|home| home.control(label)).unwrap_or_else(|| panic!("{label} is on it"));
-        assert!(page.contains_rect(at), "{label} is seen at once: {at:?}");
+    let on = |p: &Person, label: &str| p.panels.launcher.as_ref().and_then(|home| home.control(label));
+    let at = on(&p, "All tools").expect("All tools is on it");
+    assert!(page.contains_rect(at), "All tools is seen at once: {at:?}");
+    for gone in ["VR settings", "Play in Desktop"] {
+        assert_eq!(on(&p, gone), None, "{gone}");
     }
-    if vr_settings {
-        press_home(&mut p, "VR settings");
-        assert_eq!(p.panels.facts.sheet, Some(Sheet::Tracking), "straight on the VR settings");
-        // Closed and opened again, the menu starts on Home.
-        let snap = p.snap.clone();
-        p.panels.set_open(None, Vec::new(), &snap);
-        home_turns(&mut p, 40);
-        assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher));
-    }
+    press_row(&mut p, Action::Page(Target::Tracking));
+    assert_eq!(p.panels.facts.sheet, Some(Sheet::Tracking), "straight on the VR settings");
+    // Closed and opened again, the menu starts on Home.
+    let snap = p.snap.clone();
+    p.panels.set_open(None, Vec::new(), &snap);
+    home_turns(&mut p, 40);
+    assert_eq!(p.panels.facts.sheet, Some(Sheet::Launcher));
     press_home(&mut p, "All tools");
     assert_eq!(p.panels.facts.sheet, Some(Sheet::All));
 }
@@ -250,13 +249,18 @@ fn calibrate_trackers_opens_the_choice_and_a_way_chosen_there_begins() {
 #[test]
 fn home_scrolls_with_the_stick_and_goes_with_the_menus() {
     let mut p = on_home();
+    // Somebody signed in: Where, Play and the profile stand over the features. (Without them the whole of Home fits since batch 1308.)
+    // A state of its own, as the service publishes one: the page is drawn again for a new one.
+    let mut signed_in = (*p.snap).clone();
+    signed_in.launcher = orbiters_core::launcher::sample().into();
+    p.snap = Arc::new(signed_in);
+    home_turns(&mut p, 40);
     let place = |p: &Person| p.panels.launcher.as_ref().unwrap().control("All tools").map(|r| r.top());
     let before = place(&p).expect("All tools");
     let snap = p.snap.clone();
     p.panels.stick(-1.0, 0.1, &snap);
     home_turns(&mut p, 20);
-    // (Without VR settings the whole of Home may fit: nothing to scroll.)
-    assert!(!orbiters_core::here::HERE.driver || place(&p).is_none_or(|now| now < before - 20.0), "pulled, what is lower comes: {before} then {:?}", place(&p));
+    assert!(place(&p).is_none_or(|now| now < before - 20.0), "pulled, what is lower comes: {before} then {:?}", place(&p));
     p.panels.set_open(None, Vec::new(), &snap);
     p.panels.evict_idle_caches(false);
     assert!(p.panels.launcher.is_none(), "its picture, its fonts and its page are given back");

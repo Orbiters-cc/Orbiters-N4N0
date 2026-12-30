@@ -34,6 +34,8 @@ pub(crate) struct MeshCorner {
 
 struct Known {
     mesh: u64,
+    /// [`Mesh::web`]: what is in `i`.
+    web: u64,
     /// Whose it is: a cloth is a new mesh every frame, and takes the place of its last one.
     key: u64,
     v: wgpu::Buffer,
@@ -56,6 +58,8 @@ pub(crate) struct Meshes {
     known: Vec<Known>,
     pictures: Vec<(u64, wgpu::BindGroup, u64)>,
     frame: u64,
+    /// Corners on their way to the card.
+    corners: Vec<MeshCorner>,
     drawn: Vec<Drawn>,
     pub glows: bool,
 }
@@ -75,6 +79,7 @@ impl Meshes {
             known: vec![],
             pictures: vec![],
             frame: 0,
+            corners: vec![],
             drawn: vec![],
             glows: false,
         }
@@ -91,25 +96,31 @@ impl Meshes {
             self.known[k].last = now;
             return k;
         }
-        let corners: Vec<MeshCorner> = (0..m.positions.len())
-            .map(|i| MeshCorner {
-                pos: m.positions[i],
-                normal: m.normals[i],
-                uv: m.uvs.get(i).map_or([0.5; 2], |u| u.to_array()),
-                color: m.colors.get(i).copied().unwrap_or(Vec4::ONE),
-            })
-            .collect();
+        let mut corners = std::mem::take(&mut self.corners);
+        corners.clear();
+        corners.extend((0..m.positions.len()).map(|i| MeshCorner {
+            pos: m.positions[i],
+            normal: m.normals[i],
+            uv: m.uvs.get(i).map_or([0.5; 2], |u| u.to_array()),
+            color: m.colors.get(i).copied().unwrap_or(Vec4::ONE),
+        }));
         let size = [corners.len(), m.indices.len()];
         let k = self.known.iter().position(|k| k.key == key && k.size == size && k.last < now).unwrap_or_else(|| {
             let v = buffer(d, "character thing", size_of_val(corners.as_slice()), wgpu::BufferUsages::VERTEX);
             let i = buffer(d, "character thing", size_of_val(m.indices.as_slice()), wgpu::BufferUsages::INDEX);
-            self.known.push(Known { mesh: 0, key, v, i, size, last: now });
+            self.known.push(Known { mesh: 0, web: 0, key, v, i, size, last: now });
             self.known.len() - 1
         });
         let known = &mut self.known[k];
         q.write_buffer(&known.v, 0, bytemuck::cast_slice(&corners));
-        q.write_buffer(&known.i, 0, bytemuck::cast_slice(&m.indices));
-        (known.mesh, known.last) = (m.id, now);
+        if known.web != m.web {
+            q.write_buffer(&known.i, 0, bytemuck::cast_slice(&m.indices));
+        }
+        (known.mesh, known.web, known.last) = (m.id, m.web, now);
+        // (A large model comes once: its room is not kept.)
+        if corners.len() <= 8192 {
+            self.corners = corners;
+        }
         k
     }
 

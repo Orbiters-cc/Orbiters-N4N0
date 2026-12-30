@@ -76,6 +76,8 @@ mod b1260_people;
 mod b1260_avatar;
 mod b1260_wear;
 mod b1261_logo;
+mod b1284_desktop;
+mod b1306_hand;
 mod b1264_worn;
 mod b1282_new_year;
 mod b1291_menus;
@@ -262,12 +264,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         PathBuf::from(args.first().context("usage: --screenshot <out folder> [--real-data] [--sessions <folder>] [--raw <folder>] [--scale <factor>] [--only <name>]")?);
     let (sessions, raw) = crate::harness::screenshot_library().context("screenshots require library inputs from the harness bootstrap")?;
     let mut settings = Settings { picture_folders, sessions_dir: sessions.clone(), raw_captures_dir: raw.clone(), ..Settings::default() };
-    // The usage statistics' notice was closed: it shows in its own scene ("usage-notice") alone.
-    settings.usage.told = true;
-    settings.usage.told_perf = true;
-    settings.usage.told_account = true;
-    // The same for the diagnostics reports' notice ("diagnostics-notice").
-    settings.diagnostics.told = true;
+    // Every card is answered: each shows in its own scene ("consent-…") alone.
+    settings.usage = orbiters_core::settings::UsageSettings::answer(true);
+    settings.diagnostics = orbiters_core::settings::DiagnosticsSettings::answer(true);
+    settings.consent = orbiters_core::settings::ConsentSettings { world_told: true, ..Default::default() };
     let mut scale = 1.0f32;
     let mut height = 820.0f32;
     let mut width = 1280.0f32;
@@ -2390,11 +2390,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
-        // The one notice about diagnostics reports, over Home (after the usage statistics' one), folded and unfolded.
+        // What N4N0 says about what it sends by itself (`pages/consent.rs`), each over Home.
         Scenario {
-            name: "diagnostics-notice",
+            name: "consent-start",
             page: Page::Home,
-            snapshot: { let mut s = idle.clone(); s.settings.diagnostics.told = false; s },
+            snapshot: { let mut s = idle.clone(); (s.settings.usage, s.settings.diagnostics) = Default::default(); s },
             frames: 90,
             open_detail: false,
             toasts: vec![],
@@ -2405,10 +2405,36 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         },
         Scenario {
-            name: "diagnostics-notice-open",
+            name: "consent-start-open",
             page: Page::Home,
-            snapshot: { let mut s = idle.clone(); s.settings.diagnostics.told = false; s },
+            snapshot: { let mut s = idle.clone(); (s.settings.usage, s.settings.diagnostics) = Default::default(); s },
             frames: 120,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "consent-start-refused",
+            page: Page::Home,
+            snapshot: { let mut s = idle.clone(); (s.settings.usage, s.settings.diagnostics) = Default::default(); s },
+            frames: 120,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "consent-world",
+            page: Page::Home,
+            snapshot: { let mut s = idle.clone(); (s.settings.consent.world_told, s.private_captures) = (false, true); s },
+            frames: 90,
             open_detail: false,
             toasts: vec![],
             pointer: None,
@@ -2422,20 +2448,6 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             name: "settings-diagnostics",
             page: Page::Settings,
             snapshot: idle.clone(),
-            frames: 90,
-            open_detail: false,
-            toasts: vec![],
-            pointer: None,
-            scroll: 0.0,
-            world: None,
-            home: None,
-            library: None,
-        },
-        // The beta's one notice about its usage statistics, over Home, until it is closed.
-        Scenario {
-            name: "usage-notice",
-            page: Page::Home,
-            snapshot: { let mut s = idle.clone(); s.settings.usage.told = false; s },
             frames: 90,
             open_detail: false,
             toasts: vec![],
@@ -3822,6 +3834,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1260_wear::append(&mut scenarios);
     // Batch 1261: the N4N0 mark's animations.
     b1261_logo::append(&mut scenarios);
+    b1284_desktop::append(&mut scenarios);
+    b1306_hand::append(&mut scenarios);
     b1264_worn::append(&mut scenarios);
     b1282_new_year::append(&mut scenarios);
     b1282_new_year::over_any(&mut scenarios);
@@ -4062,7 +4076,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(scale), focused: Some(true), ..Default::default() });
         // A scene that shows a tooltip (`-tooltip`): the pointer comes once and stays still, as a hand on a mouse does; sent
         // again each frame, egui takes it for a move and never opens the tooltip.
-        let there = b1260_avatar::pointer(&ctx, &mut app, sc.name).or_else(|| b1261_logo::pointer(&ctx, sc.name, f)).or(sc.pointer);
+        let there = b1260_avatar::pointer(&ctx, &mut app, sc.name).or_else(|| b1261_logo::pointer(&ctx, sc.name, f)).or_else(|| b1284_desktop::pointer(&ctx, sc.name)).or(sc.pointer);
         if let Some(p) = there.filter(|_| f == 0 || !sc.name.ends_with("-tooltip")) {
             input.events.push(Event::PointerMoved(p));
         }
@@ -4200,6 +4214,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
         b1252_home::wait(&ctx, &mut app, sc.name, f);
         b1260_avatar::stage(&ctx, &mut app, sc.name, f);
+        b1284_desktop::stage(&ctx, &mut app, sc.name, f);
+        b1306_hand::stage(&ctx, &mut app, sc.name, f);
+        input.events.extend(b1306_hand::events(&ctx, sc.name, f));
         b1292_small::still(&ctx, &mut app, sc.name, f);
         b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);
@@ -4265,13 +4282,13 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
             release = Some(p);
         }
-        // The diagnostics notice's "What is sent?" pressed where it was drawn.
-        if sc.name == "diagnostics-notice-open" {
+        // The first card's "What is sent?" or "Refuse all" pressed where it was drawn.
+        if let Some(label) = [("consent-start-open", "What is sent?"), ("consent-start-refused", "Refuse all")].into_iter().find(|(name, _)| *name == sc.name).map(|(_, label)| label) {
             if f == 0 {
                 widgets::watch_controls();
             }
             if f == 50 {
-                if let Some((r, _)) = widgets::control(&ctx, "What is sent?") {
+                if let Some((r, _)) = widgets::control(&ctx, label) {
                     let p = r.center();
                     input.events.push(Event::PointerMoved(p));
                     input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -5929,7 +5946,7 @@ mod dashboard_tests {
         // What holds the foreground in its scene, verify2's table of owners among them; and what does not.
         let held = [
             "launcher-small-drawer", "launcher-modal", "launcher-mine-icons", "videos-picker", "gallery-folders", "gallery-folders-click", "projects-preview-open",
-            "projects-preview-sheet", "projects-menu", "projects-new-covers", "gallery-open", "gallery-requests", "gallery-instance", "usage-notice",
+            "projects-preview-sheet", "projects-menu", "projects-new-covers", "gallery-open", "gallery-requests", "gallery-instance", "consent-start",
         ];
         let free = ["launcher-list", "projects-detail", "videos", "gallery-mixed", "gallery-select", "events", "settings"];
         let wrong: Vec<String> = held.iter().map(|n| (n, true)).chain(free.iter().map(|n| (n, false))).filter_map(|(name, holds)| {

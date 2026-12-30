@@ -1,15 +1,17 @@
 //! The beta's usage statistics: which controls are pressed and which way people go through the tool, so that the interface can be
-//! improved from what people do (Enzo, 2026-11-15). On unless turned off in Settings (`settings.usage.enabled`); a one-time notice says
-//! so, and what is never recorded.
+//! improved from what people do (Enzo, 2026-11-15). On unless turned off (`settings.usage.enabled`); what is counted waits on this computer until
+//! the person answered the card about it (`pages/consent.rs`) or moved the switch in Settings (`settings.usage.on()`; Enzo, 2026-12-30), and is
+//! deleted when they say no.
 //!
 //! **What is recorded**, and nothing else: the name of a page or menu entered and of the one it was entered from, the name of a control
 //! pressed and the page it was on, when (to the millisecond), and per session the build, the system, the surface (the app's window,
 //! the VR overlay, the panels beside VRChat in desktop mode) and the language. Names are the app's own: an enum's name in code
 //! ([`stable_name`]: numbers, characters and texts in it are dropped) or a control's English label when it is a text of the catalogs
-//! ([`orbiters_i18n::control_name`]). **Never**: anything typed or said, translations, pictures, codes or web addresses, worlds,
-//! instances, people, file paths, the VRChat account. An install is a random id ([`spool`]). Signed in to Orbiters, and once the notice
-//! saying so was shown (`settings.usage.told_account`), what is counted is linked to the Orbiters account: the batch goes with the
-//! account's credential and the server notes whose it is ([`spool::Stamp`]); what was counted before that notice never is.
+//! ([`orbiters_i18n::control_name`]); and which of the app's animations the avatar on Home has: the one picked, and once a day the one
+//! that is on, by the animation's fixed name (`crate::pages::home::counted`). **Never**: anything typed or said, translations, pictures, codes or web addresses, worlds,
+//! instances, people, file paths, the VRChat account. An install is a random id ([`spool`]). Signed in to Orbiters, what is counted is
+//! linked to the Orbiters account: the batch goes with the account's credential and the server notes whose it is ([`spool::Stamp`]).
+//! What was counted before the answer goes without the account.
 //!
 //! Each process (window, overlay, desktop panels) notes steps here, into a bounded list behind a mutex: no allocation beyond the
 //! step itself, nothing on the frame's path but that. A thread of the process sends them to the service every few seconds
@@ -63,12 +65,14 @@ pub struct Step {
 struct Noted {
     here: Option<String>,
     steps: Vec<Step>,
+    /// The day (since 1970) [`daily`] noted something.
+    day: Option<u64>,
 }
 
 #[cfg(not(test))]
 static ON: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
-static NOTED: Mutex<Noted> = Mutex::new(Noted { here: None, steps: Vec::new() });
+static NOTED: Mutex<Noted> = Mutex::new(Noted { here: None, steps: Vec::new(), day: None });
 #[cfg(all(target_os = "macos", not(test)))]
 static WAKE: std::sync::Condvar = std::sync::Condvar::new();
 
@@ -76,7 +80,7 @@ static WAKE: std::sync::Condvar = std::sync::Condvar::new();
 #[cfg(test)]
 thread_local! {
     static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static NOTED: std::cell::RefCell<Noted> = const { std::cell::RefCell::new(Noted { here: None, steps: Vec::new() }) };
+    static NOTED: std::cell::RefCell<Noted> = const { std::cell::RefCell::new(Noted { here: None, steps: Vec::new(), day: None }) };
 }
 
 #[cfg(not(test))]
@@ -99,6 +103,13 @@ fn swap_on(on: bool) -> bool {
     ON.with(|o| o.replace(on))
 }
 
+/// The person turned the statistics off, or answered no: what waited here is gone already.
+///
+/// PLACE FOR THE CALL that has Orbiters delete what it has of this person (batch 1302): the server's part is made elsewhere and has no address yet, so
+/// nothing is sent from here. It goes with the account's credential, and like the friends' codes (`controller/friend_codes.rs`) it needs a flag in the
+/// settings that is kept until Orbiters heard it.
+pub fn forget_on_orbiters() {}
+
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -116,7 +127,7 @@ pub fn set_enabled(on: bool) {
     if !swap_on(on) || on {
         return;
     }
-    noted(|n| n.steps.clear());
+    noted(|n| (n.steps, n.day) = (Vec::new(), None));
 }
 
 /// A name as it may leave this computer, or nothing: one line of at most [`MAX_NAME`] bytes, no web address, no long number (an id).
@@ -231,6 +242,14 @@ pub fn press(control: &str) {
     });
 }
 
+/// Once a day in this process: what `control` says is so now, noted as [`press`] does. Cheap in every frame.
+pub fn daily(control: impl FnOnce() -> String) {
+    let day = now_ms() / 86_400_000;
+    if enabled() && noted(|n| n.day.replace(day) != Some(day)) {
+        press(&control());
+    }
+}
+
 /// A control of the window pressed (`orbiters_ui::widgets::on_press`), labelled `shown` in the language now: counted by its English name, when it has one
 /// ([`orbiters_i18n::control_name`]) and only while anything is counted at all.
 pub(crate) fn widget_pressed(shown: &str) {
@@ -253,6 +272,7 @@ pub fn reset() {
     noted(|n| {
         n.here = None;
         n.steps.clear();
+        n.day = None;
     });
 }
 

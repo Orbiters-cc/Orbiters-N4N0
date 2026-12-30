@@ -107,7 +107,8 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("overlay", &["calcheck", "coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
-    ("programs", &["app", "mac", "service", "tray", "window",
+    // (Batch 1284: the worn avatar out on the desktop, a process of its own.)
+    ("programs", &["app", "buddy", "mac", "service", "tray", "window",
         // The program itself (program.rs): it calls the library's `main` and nothing else.
         "program"]),
     // What developers run.
@@ -146,7 +147,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("pages/home/mod.rs", "menu_host", 1),
     ("pages/home/tiles.rs", "overlay", 1),
     ("pages/launcher/destinations.rs", "overlay", 4),
-    ("pages/launcher/vr_start.rs", "overlay", 4),
+    ("pages/launcher/vr_start.rs", "overlay", 3),
     ("pages/projects/preview_gpu.rs", "overlay", 1),
     ("pages/states.rs", "overlay", 1),
     ("pages/world_detail.rs", "overlay", 6),

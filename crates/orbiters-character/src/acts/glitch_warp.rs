@@ -1,8 +1,10 @@
 //! Tears into the lane through a crackling vertical rift, braces hard, and leans into a cocky rebel stance with limb glitch slips.
 use super::kit::*;
+use super::recycled;
 use crate::measure::Body;
 
 pub const ACT: Act = Act { id: "glitch-warp", intro_len: INTRO, idle_len: IDLE, echo: 0.15, crossfade: 0.7, brings: Brings::Nothing, still: Still { at: 1.06, x: 0.0, low: -0.15, high: 2.3 }, intro, idle };
+const TOUCHED: Touched = Touched { hangs: &[], temper: Temper::Cool, reactions: OWN };
 
 const INTRO: f32 = 3.4;
 const IDLE: f32 = 10.0;
@@ -176,6 +178,7 @@ impl TorsoAdd for Pose {
 
 fn intro(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     let base_feet = stance(ctx);
 
     let dash = Ease::InOut.over(t, 0.36, LAND);
@@ -332,6 +335,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    f.touched = TOUCHED;
     f.root = mark();
     f.feet = stance(ctx);
     f.pose = overlap(t, Lag::default().times(0.85), idle_body);
@@ -416,4 +420,136 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.look.head = 0.60;
     toward_pointer(ctx, &mut f, seen, 0.60);
     f
+}
+
+// Touched.
+use std::f32::consts::TAU;
+const OWN: &[Reaction] = &[
+    Reaction::click("glitches", &[], Arms::None, 2.0, slips).with(slip),
+    Reaction::click("is-not-quite-there", &[], Arms::None, 2.4, fades_out).with(fade),
+    Reaction::click("snaps-its-fingers", &[], Arms::Left, 2.4, snaps).with(snap),
+    Reaction::click("stands-there-twice", &[Spot::Chest, Spot::Back, Spot::ShoulderL, Spot::ShoulderR, Spot::Head], Arms::None, 2.6, twice).with(doubles),
+    Reaction::pulled("starts-again", &[], Arms::None, 2.8, reboots).with(dark),
+    Reaction::pulled("cracks-its-neck", &[], Arms::None, 2.5, cracks).with(slip),
+    Reaction::pulled("rubs-out-the-noise", &[], Arms::Left, 2.6, shakes_hand).with(noise_off),
+    // Shared ones.
+    recycled::ONE_ROUND,
+    recycled::KNUCKLES,
+    recycled::TOO_SLOW,
+    recycled::TEETH,
+    recycled::HIC_AGAIN,
+];
+fn squares(m: &Moment, w: f32, f: &mut Frame, since: f32, at: Anchor, count: u32) {
+    f.fx.push(
+        Fx::Emit(Emitter {
+            now: since,
+            at,
+            born: Born::Sphere(0.05),
+            count,
+            life: [0.25, 0.6],
+            burst: [0.2, 0.55],
+            drag: 2.0,
+            size: [0.016, 0.020, 0.0],
+            color: [vec4(0.3, 2.1, 2.5, 0.90), vec4(2.2, 0.35, 1.6, 0.65), vec4(0.2, 1.2, 1.8, 0.0)],
+            dot: Dot::Square,
+            seed: 181 + m.nth,
+            ..Emitter::default()
+        })
+        .faded(w),
+    );
+}
+fn torn(f: &mut Frame, by: f32) {
+    f.skin.glitch = f.skin.glitch.max(by);
+    f.skin.rim += vec3(0.3, 1.6, 2.2) * (0.5 * by);
+}
+fn bursts(t: f32) -> f32 {
+    window(t, 0.10, 0.42, 0.06) + 0.7 * window(t, 0.62, 0.84, 0.05)
+}
+fn slips(m: &Moment) -> Does {
+    let t = m.t;
+    let g = bursts(t);
+    let cool = smooth((t - 0.9) / 0.2);
+    let face = Face { squint: 0.35, brow_down_l: 0.4 * g, brow_up_r: 0.7 * cool, ..Face::default() }.blink(0.3 * cool).smile(0.2 + 0.4 * cool).ears(0.5 * g, 0.0, 0.0);
+    Does::at(m.you, face).hips(0.02 * m.side * g, 0.0, 0.0).torso(j(0.0, 7.0 * m.side * g, -4.0 * m.side * g)).gaze(j(-4.0 * cool, 0.0, m.side * (8.0 * cool - 6.0 * g)))
+}
+fn slip(m: &Moment, w: f32, f: &mut Frame) {
+    torn(f, 0.30 * bursts(m.t) * w);
+    squares(m, w, f, m.t - 0.14, Anchor::On(Part::UpperChest, vec3(0.1 * m.side, 0.05, 0.12)), 10);
+}
+/// Whatever that was, it went through.
+fn fades_out(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 1.2, 0.2);
+    let cool = window(t, 1.1, 2.1, 0.25);
+    let face = Face { blink_l: 0.3, blink_r: 0.3, brow_up_l: 0.8 * cool, ..Face::default() }.smile(0.55 * cool);
+    let at = m.root.point(vec3(m.side * 0.2, m.ctx.body.shoulders - 0.1, 0.5));
+    Does { head: 0.65, ..Does::at(m.you.lerp(at, window(t, 0.2, 1.05, 0.16)), face) }.hips(-0.035 * m.side * k, -0.01 * k, 0.0).torso(j(-4.0 * k, 0.0, -6.0 * m.side * k)).gaze(j(-5.0 * cool, 0.0, 7.0 * cool))
+}
+fn fade(m: &Moment, w: f32, f: &mut Frame) {
+    let k = window(m.t, 0.05, 1.15, 0.12) * w;
+    f.skin.opacity *= 1.0 - 0.42 * k;
+    torn(f, 0.16 * k);
+}
+fn snaps(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 1.95, 0.4);
+    let hit = smooth((t - 0.78) / 0.07);
+    let goal = hand(m.ctx, 0, Space::Chest, vec3(-0.31, 0.11 + 0.02 * hit, 0.22), vec3(0.25, 0.9, 0.35), vec3(0.75, -0.1, -0.6), vec3(-0.8, -0.7, 0.1));
+    let g = Fingers { thumb: 0.55, index: 0.12, middle: 0.35 + 0.5 * hit, ring: 0.75, little: 0.8, spread: 0.0 };
+    let face = Face { brow_up_l: 0.7 * hit, squint: 0.25, ..Face::default() }.smile(0.3 + 0.4 * hit).blink(blink_at(t, 0.80));
+    Does::at(m.you, face).arm(0, up, g, Space::Chest, goal).gaze(j(-4.0 * hit, 0.0, -7.0 * hit)).torso(j(0.0, 4.0 * up, 0.0))
+}
+fn snap(m: &Moment, w: f32, f: &mut Frame) {
+    torn(f, 0.26 * window(m.t, 0.82, 1.15, 0.05) * w);
+    squares(m, w, f, m.t - 0.82, Anchor::At(m.palms[0] + vec3(0.0, 0.10, 0.02)), 14);
+}
+fn twice(m: &Moment) -> Does {
+    let t = m.t;
+    let k = window(t, 0.05, 1.7, 0.3);
+    let to = (t * 0.75 * TAU).sin() * k;
+    let face = Face { squint: 0.3, ..Face::default() }.brows(0.4 * k).smile(0.6).ears(0.0, 0.0, 0.5 * k);
+    Does::at(m.you, face).hips(0.045 * to * m.side, -0.012 * k, 0.0).torso(j(0.0, 0.0, 7.0 * to * m.side)).gaze(j(0.0, 0.0, -4.0 * to * m.side))
+}
+/// What it did a moment ago stands beside it.
+fn doubles(m: &Moment, w: f32, f: &mut Frame) {
+    let k = window(m.t, 0.1, 1.75, 0.25) * w;
+    if k > 0.02 {
+        f.ghosts.push(Ghost { ago: 0.16, skin: Skin { opacity: 0.45 * k, fill: vec4(0.25, 1.7, 2.1, 0.85), glitch: 0.3, ..Skin::default() } });
+        f.ghosts.push(Ghost { ago: 0.30, skin: Skin { opacity: 0.32 * k, fill: vec4(2.1, 0.30, 1.6, 0.85), glitch: 0.4, ..Skin::default() } });
+    }
+    torn(f, 0.10 * k);
+}
+/// Off, and on again.
+fn reboots(m: &Moment) -> Does {
+    let t = m.t;
+    let off = track(t, &[(0.05, 0.0, Ease::Hold), (0.55, 1.0, Ease::InOut), (1.15, 1.0, Ease::Hold), (1.42, 0.0, Ease::InOut)]);
+    let on = window(t, 1.3, 2.4, 0.18);
+    let face = Face { wide: 0.6 * window(t, 1.35, 1.85, 0.12), brow_up_r: 0.6 * smooth((t - 1.9) / 0.2), ..Face::default() }.blink(off.max(blink_at(t, 1.72))).smile(0.55 * smooth((t - 1.8) / 0.25)).ears(0.0, 0.7 * off, 0.6 * on);
+    Does { head: 0.7, ..Does::at(m.you, face) }.gaze(j(19.0 * off - 4.0 * on, 0.0, 5.0 * off)).torso(j(12.0 * off - 3.0 * on, 0.0, 0.0)).shrug(-5.0 * off + 3.0 * on).hips(0.0, -0.02 * off, 0.0)
+}
+fn dark(m: &Moment, w: f32, f: &mut Frame) {
+    let off = window(m.t, 0.35, 1.3, 0.2) * w;
+    f.skin.fill = f.skin.fill.lerp(vec4(0.02, 0.10, 0.14, 0.75), 0.6 * off);
+    torn(f, 0.22 * w * (window(m.t, 0.2, 0.5, 0.07) + window(m.t, 1.18, 1.5, 0.07)));
+    squares(m, w, f, m.t - 1.25, Anchor::On(Part::Chest, Vec3::ZERO), 16);
+}
+fn cracks(m: &Moment) -> Does {
+    let t = m.t;
+    let a = track(t, &[(0.1, 0.0, Ease::Hold), (0.5, 1.0, Ease::InOut), (0.78, 1.0, Ease::Hold), (1.18, -1.0, Ease::InOut), (1.45, -1.0, Ease::Hold), (1.85, 0.0, Ease::InOut)]);
+    let face = Face { squint: 0.35, ..Face::default() }.blink(0.95 * window(t, 0.3, 1.5, 0.2)).smile(0.55 * smooth((t - 1.6) / 0.25)).brows(0.3 * smooth((t - 1.6) / 0.25));
+    Does { head: 0.7, ..Does::at(m.you, face) }.gaze(j(3.0 * a.abs(), 4.0 * a, 20.0 * a * m.side)).torso(j(0.0, 0.0, -4.0 * a * m.side)).shrug(4.0 * a.abs())
+}
+fn shakes_hand(m: &Moment) -> Does {
+    let t = m.t;
+    let up = window(t, 0.0, 2.0, 0.4);
+    let shake = (t * 5.2 * TAU).sin() * window(t, 0.45, 1.25, 0.18);
+    let sees = 1.0 - smooth((t - 1.5) / 0.2);
+    let goal = hand(m.ctx, 0, Space::Chest, vec3(-0.20 + 0.012 * shake, 0.03, 0.27), vec3(0.30, 0.55, 0.75), vec3(0.35 + 0.35 * shake, 0.55, -0.75), vec3(-0.75, -0.9, 0.1));
+    let face = Face { squint: 0.4 * sees, brow_down_l: 0.4 * sees, brow_up_r: 0.6 * (1.0 - sees), ..Face::default() }.smile(0.5 * (1.0 - sees));
+    Does { head: 0.65, ..Does::at(m.you.lerp(m.palms[0], sees), face) }.arm(0, up, fingers(0.1), Space::Chest, goal).torso(j(3.0 * up, -4.0 * up, 0.0))
+}
+fn noise_off(m: &Moment, w: f32, f: &mut Frame) {
+    torn(f, 0.20 * window(m.t, 0.4, 1.1, 0.12) * w);
+    squares(m, w, f, m.t - 0.5, Anchor::At(m.palms[0]), 10);
+    squares(m, w, f, m.t - 0.85, Anchor::At(m.palms[0]), 10);
 }

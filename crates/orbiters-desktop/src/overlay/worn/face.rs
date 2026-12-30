@@ -3,7 +3,7 @@
 //!
 //! What the headset sees of a face goes first: from where its program leaves it in memory ([`sight`]), else as it is sent to a port of this
 //! computer ([`ports`]: Steam Link's and others, and VRCFaceTracking's for every headset it knows); [`read`] has their words. Where nobody sees a
-//! mouth, it follows the microphone ([`ear`]), as VRChat's does.
+//! mouth that talks, it follows the microphone ([`ear`]), as VRChat's does.
 //! Nobody sees the head without a mirror, so that the microphone is open and the face worked out only while there is one.
 mod ear;
 mod ports;
@@ -149,8 +149,11 @@ impl Person {
 /// the avatars it sets up; those that tremble most are slower.
 const QUICK: f32 = 0.016;
 const SLOW: f32 = 0.031;
-/// A mouth that was seen to do nothing at all for this long is not seen, seconds.
-const STILL: f32 = 1.5;
+/// How far a jaw that is seen goes up and down for a word. Under the first of these it does not talk, whatever is said of it, and the voice has the
+/// mouth; from the second on it does, and has it alone.
+const TALKS: [f32; 2] = [0.04, 0.12];
+/// So much less of it is remembered each second, from above and from below.
+const FORGETS: f32 = 0.1;
 
 fn slow(k: Key) -> bool {
     use Key::*;
@@ -195,9 +198,8 @@ struct Own {
     /// Until a microphone's thread that could not be begun is tried again.
     deaf: f32,
     of: Shapes,
-    /// Where what is seen of the mouth was as it moved last, and how long that is ago, seconds.
-    lips: Told,
-    stands: f32,
+    /// How far down and up the jaw that is seen went of late; none while no mouth is seen.
+    jaw: Option<[f32; 2]>,
     /// Which of the words are slow, in [`KEYS`]' order.
     slow: Vec<bool>,
     now: Told,
@@ -218,8 +220,7 @@ impl Own {
             ear: None,
             deaf: 0.0,
             of: Shapes::default(),
-            lips: Told::default(),
-            stands: 0.0,
+            jaw: None,
             slow: KEYS.iter().map(|k| slow(k.0)).collect(),
             now: Told::default(),
             closed: [0.0; 2],
@@ -289,17 +290,22 @@ impl Own {
         }
         f.shaped.clear();
         self.of.tracked.weights(&self.now, &mut f.shaped);
-        // A mouth that is seen is never quite still. One that is has no camera behind it, whatever is said of it: a headset sends its face so while it may
-        // not look at it.
-        let far = s.told.0.iter().zip(&self.lips.0).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        if far > 0.004 {
-            (self.lips, self.stands) = (s.told, 0.0);
-        } else {
-            self.stands += dt;
+        // Who talks opens their mouth: a jaw that hardly moves has no camera behind it, or one that does not see it, whatever the headset says, and
+        // however much the eyes and brows it sends beside it do (the mouth stood still for a whole talk, 2026-12-30). So the voice has the mouth until
+        // the jaw is seen to talk, and never both in full. An avatar with no shape for a jaw speaks by its visemes all the same.
+        let jaw = s.told[Key::JawOpen];
+        self.jaw = s.mouth.then(|| {
+            let [low, high] = self.jaw.unwrap_or([jaw; 2]);
+            [jaw.min(low + FORGETS * dt), jaw.max(high - FORGETS * dt)]
+        });
+        let moves = self.jaw.filter(|_| self.of.tracked.speaks()).map(|[low, high]| high - low);
+        let talks = moves.map_or(0.0, |m| ((m - TALKS[0]) / (TALKS[1] - TALKS[0])).clamp(0.0, 1.0));
+        let voice = heard.map(|h| h.map(|h| h * (1.0 - talks)));
+        let seen = f.shaped.len();
+        f.jaw = self.of.mouth.go(dt, voice.as_ref(), &mut f.shaped);
+        if let Some(ear) = &self.ear {
+            ear.shown(self.of.mouth.open(), f.shaped.len() - seen, moves, self.shared.told.load(Ordering::Relaxed));
         }
-        // Seen or heard, never one on top of the other: an avatar with no shape for a jaw speaks by its visemes all the same.
-        let heard = heard.filter(|_| !(s.mouth && self.of.tracked.speaks() && self.stands < STILL));
-        f.jaw = self.of.mouth.go(dt, heard, &mut f.shaped);
         f.lids = s.lids;
         if s.lids {
             self.of.faces.weights(&Face { blink_l: self.closed[0], blink_r: self.closed[1], ..Face::default() }, &mut f.shaped);
@@ -328,7 +334,7 @@ impl Teller for Own {
         }
         if !seen {
             (self.ear, *face) = (None, None);
-            (self.now, self.closed, self.gaze) = (Told::default(), [0.0; 2], None);
+            (self.now, self.closed, self.gaze, self.jaw) = (Told::default(), [0.0; 2], None, None);
             return;
         }
         let wanted = self.shared.speaks.load(Ordering::Relaxed) && self.of.mouth.moves();

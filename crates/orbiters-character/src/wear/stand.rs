@@ -78,6 +78,8 @@ pub struct Stand {
     middle: Vec2,
     speed: Vec2,
     pub feet: [Step; 2],
+    /// How each foot is rolled, + onto its toes, radians.
+    rolls: [f32; 2],
     turning: f32,
     /// How far it lies.
     down: f32,
@@ -97,6 +99,8 @@ pub struct Stand {
 
 /// Of the way from the hips to the head, where the body's weight is.
 const WEIGHT: f32 = 0.36;
+/// No foot rolls onto its heel or its toes faster than this, radians a second.
+const ROLLS: f32 = 10.0;
 
 impl Stand {
     /// Which way the body faces, by head and hands: from the head's yaw, how far off that.
@@ -266,7 +270,7 @@ impl Stand {
         self.begun = true;
         let (mut ankles, mut heels) = ([Pose::HERE; 2], [0.0; 2]);
         for i in 0..2 {
-            (ankles[i], heels[i]) = self.ankle(b, i, far, hips_now);
+            (ankles[i], heels[i]) = self.ankle(b, i, far, hips_now, dt);
         }
         Guess { hips: g_hips, chest: g_chest, ankles, heels }
     }
@@ -382,6 +386,8 @@ impl Stand {
         if need > 1.0 && !waits {
             let to = self.lands(&place, i, middle, reach, long);
             let s = &mut self.feet[i];
+            // (Nobody who hardly goes anywhere flings a foot far: that takes a second a metre.)
+            let long = long.max(s.at.distance(to.0) * (1.0 - smooth(fast / 0.8)));
             (s.from, s.to, s.going, s.long) = ((s.at, s.yaw), to, Some(0.0), long);
         }
     }
@@ -407,8 +413,9 @@ impl Stand {
     }
 
     /// Where a foot's ankle is: down, or on its way; its heel up where the leg would not reach or folds too far.
-    fn ankle(&self, b: &Body, i: usize, far: f32, hips: Vec3) -> (Pose, f32) {
-        let s = &self.feet[i];
+    fn ankle(&mut self, b: &Body, i: usize, far: f32, hips: Vec3, dt: f32) -> (Pose, f32) {
+        let was = self.rolls[i];
+        let s = self.feet[i];
         let l = leg(i);
         let high = b.stood(l + 2).y;
         let legs = b.long(l + 1) + b.long(l + 2);
@@ -449,14 +456,17 @@ impl Stand {
                 if joint(&put(roll)) > legs * 0.985 { least = roll } else { most = roll }
             }
             roll = most;
-            p = put(roll);
         }
+        // (A leg that is just too short had its foot on the heel, 20 degrees, from one picture to the next.)
+        roll = was + (roll - was).clamp(-ROLLS * dt, ROLLS * dt);
+        p = put(roll);
         if self.down > 0.0 {
             let back = smooth(self.down);
             let face_down = put(0.0).turn * Quat::from_rotation_x(1.45);
             let flat = Pose::new(on_ground(s.at) + Vec3::Y * (0.10 * b.unit), face_down);
             p = p.toward(flat, back);
         }
+        self.rolls[i] = roll;
         (p, (roll / 0.6).clamp(0.0, 1.0))
     }
 }

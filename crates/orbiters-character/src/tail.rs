@@ -172,6 +172,14 @@ pub(crate) fn body(b: &crate::measure::Body, unit: f32, at: impl Fn(Part) -> Vec
 /// Seconds each of the eight parts is behind the one before it.
 const LATE: f32 = 0.075;
 
+/// How far aside a hanging tail is at least, degrees.
+const BESIDE: f32 = 40.0;
+
+/// How much of a sway, which is spread over all of it, counts as being aside.
+const SWAYS: f32 = 0.3;
+/// And how much of a turn of the hips does.
+const TURNS: f32 = 0.4;
+
 /// Follows without a jerk and does not swing over.
 #[derive(Clone, Copy, Debug, Default)]
 struct Eases {
@@ -209,6 +217,13 @@ pub(crate) struct Living {
     hips: Option<(Vec3, f32)>,
     mean: (f32, f32),
     rise: f32,
+    /// Hanging down it keeps to one side of the legs: which, how much further aside for that, where the animation has it for the most
+    /// part, and how much it walks.
+    keeps: f32,
+    on: Eases,
+    aside: Eases,
+    has: f32,
+    walks: f32,
 }
 impl Default for Living {
     fn default() -> Self {
@@ -226,6 +241,11 @@ impl Default for Living {
             hips: None,
             mean: (0.0, 0.0),
             rise: 0.0,
+            keeps: 1.0,
+            on: Eases::default(),
+            aside: Eases::default(),
+            has: 0.0,
+            walks: 0.0,
         }
     }
 }
@@ -234,6 +254,42 @@ impl Living {
     /// From the beginning of an animation: the same every time.
     pub fn forget(&mut self) {
         *self = Self::default();
+    }
+    /// The stage's origin has moved by this, hip heights: the hips have not.
+    pub fn carry(&mut self, by: Vec3) {
+        if let Some((at, _)) = &mut self.hips {
+            *at += by;
+        }
+    }
+
+    /// Whoever stands has the hanging tail beside the legs, not between them: further aside where the animation leaves it in the middle.
+    /// It changes sides only when the animation does for good. `at`: where the hips are. Says how much it hangs there.
+    fn beside(&mut self, f: &Frame, at: Vec3, held: f32, dt: f32) -> f32 {
+        let t = &f.pose.tail;
+        // (As it is seen from the front: turned aside, a body has its tail out beside it already, less so one that falls steeply.)
+        let turn = f.root.yaw + f.pose.pelvis.yaw;
+        let has = t.side + SWAYS * t.sway - TURNS * (turn - 360.0 * (turn / 360.0).round());
+        let first = self.hips.is_none();
+        let ease = |x: &mut f32, to: f32, secs: f32| *x += (to - *x) * if first { 1.0 } else { 1.0 - (-dt / secs).exp() };
+        // (Over longer than a swing takes: one that swings wide would else be on the other side with each.)
+        ease(&mut self.has, has, 2.2);
+        let speed = self.hips.filter(|(was, _)| dt > 0.0 && was.distance(at) < 0.3).map_or(0.0, |(was, _)| { let go = at - was; go.x.hypot(go.z) / dt });
+        ease(&mut self.walks, smooth((speed - 0.25) / 0.35), 0.35);
+        if self.has * self.keeps < if first { 0.0 } else { -9.0 } {
+            self.keeps = -self.keeps;
+        }
+        // (One that is up shows over the hips, and who lies or leans far has it elsewhere.)
+        let hangs = smooth((46.0 - t.lift) / 24.0) * smooth(((f.root.rot() * Vec3::Y).y - 0.5) / 0.3) * (1.0 - self.walks) * (1.0 - held);
+        // (What swings toward the legs swings less far, so that it does not come between them.)
+        let inward = ((self.has - has) * self.keeps).clamp(0.0, 40.0) * 0.8;
+        let more = ((BESIDE - self.has * self.keeps).max(0.0) + inward) * self.keeps * hangs;
+        if first {
+            (self.aside, self.on) = (Eases { x: more, v: 0.0 }, Eases { x: self.keeps, v: 0.0 });
+        } else {
+            self.aside.toward(more, 4.0, dt);
+            self.on.toward(self.keeps, 3.0, dt);
+        }
+        hangs
     }
 
     /// Adds to the frame's tail what it does by itself in these `dt` seconds. `held`: 1 while a hand has it.
@@ -278,11 +334,14 @@ impl Living {
             self.mean.1 += (p.pelvis.lean + p.hips.x * 90.0 - self.mean.1) * k;
             right = -self.mean.0.clamp(-26.0, 26.0) - 0.7 * (p.pelvis.lean + p.hips.x * 90.0 - self.mean.1).clamp(-16.0, 16.0);
         }
+        let hangs = self.beside(f, at, held, dt);
         self.hips = Some((at, turn));
 
         // That comes in at the root and runs down to the tip.
         let k = 1.0 - (-dt / LATE).exp();
-        let mut from = [up * 0.30, right * 0.26 + 6.0 * self.side.x * alive];
+        // (Beside the legs it goes out as far as it likes, and only a little back toward them.)
+        let across = right * 0.26 + 6.0 * self.side.x * alive;
+        let mut from = [up * 0.30, across * (1.0 - 0.85 * hangs * (-across.signum() * self.on.x).clamp(0.0, 1.0))];
         for part in &mut self.runs {
             for (x, to) in part.iter_mut().zip(from) {
                 *x += (to - *x) * k;
@@ -293,6 +352,7 @@ impl Living {
         let flick = if gone < 1.0 { (gone * TAU * 0.75).sin() * (1.0 - gone) * smooth(gone * 5.0) } else { 0.0 };
         let sways = 0.75 + 0.25 * (self.now * 0.23 + 0.5).sin();
         let t = &mut f.pose.tail;
+        t.side += self.aside.x;
         for (i, part) in t.parts.iter_mut().enumerate() {
             let s = i as f32 / (PARTS - 1) as f32;
             let grows = 0.35 + 0.65 * s;

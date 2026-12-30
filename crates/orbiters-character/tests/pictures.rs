@@ -90,8 +90,7 @@ fn every_animation_is_drawn_on_the_made_up_figures() {
         }),
         plush: std::env::var_os("ORBITERS_CHARACTER_OWN")
             .filter(|p| p.len() > 2)
-            .map(|p| Arc::new(orbiters_character::acts::Plush::new(&orbiters_character::model_file::read(p.as_ref()).unwrap())).into()),
-    };
+            .map(|p| Arc::new(orbiters_character::acts::Plush::new(&orbiters_character::model_file::read(p.as_ref()).unwrap())).into()), ..Extras::default() };
     for (name, build) in [("human", Build::HUMAN), ("small", Build::SMALL), ("digitigrade", Build::DIGITIGRADE)] {
         if folder.is_none() && name == "small" {
             continue;

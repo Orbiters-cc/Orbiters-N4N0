@@ -110,4 +110,7 @@ pub enum Ask {
     Primary { vrchat_id: String },
     /// Read the list again (Settings opened).
     Refresh,
+    /// The person is back at the window, or opened a page that shows it: read again while an account here is not proven yet (they may
+    /// come from proving it on Orbiters), and not when it was read a moment ago.
+    Look,
 }

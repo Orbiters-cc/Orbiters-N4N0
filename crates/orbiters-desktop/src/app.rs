@@ -139,6 +139,8 @@ pub struct App {
     last_settings_arc: Option<Arc<orbiters_core::settings::Settings>>,
     /// Cached `(window_shown && !minimized, vrchat_busy)` last sent to `studio_player::conditions`.
     last_studio_cond: Option<(bool, bool)>,
+    /// The window had the person's attention at the last look.
+    was_focused: bool,
     /// Cached title-bar subtitle `(kind, raw, "·  raw")` to avoid per-frame `String` allocations.
     cached_subtitle: (u8, String, String),
     /// Cached sidebar version string `(development, lang, raw_version, formatted)` to avoid per-frame `format!`.
@@ -293,6 +295,7 @@ impl App {
             live_meter: crate::perf::live::LiveMeter::new(std::time::Instant::now()),
             last_settings_arc: None,
             last_studio_cond: None,
+            was_focused: true,
             cached_subtitle: (0, String::new(), String::new()),
             cached_version: None,
             cached_osc: None,
@@ -2358,6 +2361,11 @@ impl eframe::App for App {
             }
         }
         self.ctl.set_background(!focused && (game_in_front || snap.vrchat.runs_here()));
+        let was_focused = std::mem::replace(&mut self.was_focused, focused);
+        if focused && !was_focused {
+            // Back from another window, the browser say, where a VRChat link is proven.
+            self.ctl.vrchat_link(crate::parts::vrchat_link::Ask::Look);
+        }
         if let Some(gate) = self.ctl.window_gate() {
             gate.set_shows_resources(self.page == Page::Settings && self.settings.shows_resources());
         }

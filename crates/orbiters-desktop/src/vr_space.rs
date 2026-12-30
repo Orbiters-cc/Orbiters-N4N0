@@ -675,7 +675,7 @@ mod tests {
         };
         assert_eq!(asks(&of(Calibration::OtherCalibrator, Other::On, false)), [Ask::Calibrate, Ask::Shake, Ask::DisableOther]);
         assert_eq!(asks(&of(Calibration::Settling, Other::On, true)), [Ask::Undo]);
-        assert_eq!(asks(&of(Calibration::Trying { within_mm: 4, changing: false }, Other::On, true)), [Ask::DisableOther, Ask::Shake, Ask::Undo]);
+        assert_eq!(asks(&of(Calibration::Trying { within_mm: 4, changing: false }, Other::On, true)), [Ask::DisableOther, Ask::Calibrate, Ask::Shake, Ask::Undo]);
         assert_eq!(asks(&of(Calibration::Failed, Other::On, false)), [Ask::Calibrate, Ask::Shake, Ask::Cancel]);
         assert_eq!(asks(&of(Calibration::Lined { within_mm: 4 }, Other::Off, true)), [Ask::Calibrate, Ask::Shake, Ask::Undo, Ask::EnableOther]);
         assert_eq!(asks(&of(Calibration::Ready, Other::Waits, false)), [Ask::Calibrate, Ask::Shake, Ask::DisableOther]);

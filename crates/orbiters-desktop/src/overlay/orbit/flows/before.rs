@@ -72,10 +72,14 @@ fn the_wheel_stands_in_the_ring_with_nothing_that_needs_vrchat() {
     assert!(press_own(&mut p, Pick::Mirror));
     assert_eq!(p.panels.before_picked, [Pick::Mirror]);
     // Without trackers there is nothing to line up.
-    own_turn(&mut p, Open::Wheel(1), Worn::default(), Page::First);
-    own_turn(&mut p, Open::Wheel(1), Worn::default(), Page::First);
-    assert!(p.find(Action::Before(Pick::Calibrate)).is_none());
-    assert!(p.find(Action::Before(Pick::Mirror)).is_some());
+    for (avatar, mirror) in [(true, true), (false, false)] {
+        for _ in 0..2 {
+            own_turn(&mut p, Open::Wheel(1), Worn { avatar, ..Default::default() }, Page::First);
+        }
+        assert!(p.find(Action::Before(Pick::Calibrate)).is_none());
+        // With no avatar there is nobody in a mirror.
+        assert_eq!(p.find(Action::Before(Pick::Mirror)).is_some(), mirror, "avatar {avatar}");
+    }
 }
 
 /// Turns of our own Quick Menu, at the pace a page of it is drawn at.
@@ -185,6 +189,8 @@ fn the_vr_settings_are_one_press_away_from_every_page() {
         press_row(&mut p, settings);
         assert_eq!((p.panels.facts.sheet, p.panels.facts.space.page), (Some(Sheet::Tracking), super::super::panels::SpacePage::Cards), "from {page:?}");
     }
+    // One person at a time: the next waits for this one to go.
+    drop(p);
     let mut p = headset();
     for _ in 0..3 {
         own_turn(&mut p, Open::Wheel(1), TRACKERS, Page::First);

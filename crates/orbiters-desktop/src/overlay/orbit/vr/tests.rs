@@ -3463,7 +3463,7 @@ fn the_one_menu_answers_wherever_the_person_is_with_no_avatar_worn() {
     use crate::overlay::floating::screen::stand_in;
     use crate::overlay::worlds::PaneAsk;
     use orbiters_core::locks::Locked;
-    const KEY: &str = "cc.orbiters.test.onemenu";
+    const KEY: &str = "cc.orbiters.test.menu-alone";
     let _one = stand_in::ONE_TEST.locked();
     let steamvr = vr::Client::connect_stand_in().unwrap();
     let overlay = steamvr.overlay().unwrap();

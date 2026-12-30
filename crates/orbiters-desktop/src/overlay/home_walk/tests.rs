@@ -284,7 +284,8 @@ fn walking_and_turning_keep_the_body_together_and_leave_the_play_space_as_it_was
         [m.m[0][3], m.m[1][3], m.m[2][3]]
     };
     let mut from = place(&mut p);
-    for (push, x, z) in [(1.0, 0.0, -1.0), (1.0, 1.0, 0.0), (1.0, 0.0, 1.0), (-1.0, 1.0, 0.0)] {
+    // Ahead, to the right, back, and to the right again: the third turn is to the left.
+    for (push, x, z) in [(1.0, 0.0, -1.0), (1.0, 1.0, 0.0), (-1.0, 0.0, 1.0), (-1.0, 1.0, 0.0)] {
         p.m.stick = Some([0.0, 1.0]);
         p.turns(73);
         p.m.stick = Some([0.0, 0.0]);

@@ -11,7 +11,7 @@ use orbiters_reconstruct::gpu::{block_on, Gpu};
 use std::time::Instant;
 
 /// What shows where no splat covers and the capture has no sky map: its horizon's colour, else this.
-const BACKGROUND: [f32; 3] = [0.02, 0.02, 0.025];
+pub(super) const BACKGROUND: [f32; 3] = [0.02, 0.02, 0.025];
 
 /// A wgpu device on the GPU with DXGI adapter LUID `luid` (the headset's), of [`BACKENDS`]; any high-performance GPU
 /// without one (the offline review).
@@ -172,6 +172,9 @@ pub struct FaceRenderer {
     /// The camera of the last view drawn (a bench's diagnostics).
     pub last_camera: Option<orbiters_reconstruct::camera::Camera>,
     overflows_seen: u32,
+    /// What was loaded is two pictures, one giving way to the other ([`FaceRenderer::change`]).
+    changing: Option<orbiters_reconstruct::change_gpu::Changing>,
+    change_kernels: Option<std::sync::Arc<orbiters_reconstruct::change_gpu::Kernels>>,
 }
 
 /// The compute pass that writes a wide view's pixels into a face's texels it covers (a homography per face and eye),
@@ -257,6 +260,15 @@ impl FaceRenderer {
             total: 0,
             last_camera: None,
             overflows_seen: 0,
+            changing: None,
+            change_kernels: None,
+        }
+    }
+
+    /// Two pictures in one, as their change is now: what is drawn from here on.
+    pub fn change(&mut self, wave: Option<&orbiters_reconstruct::change_gpu::Wave>) {
+        if let (Some(changing), Some(wave)) = (self.changing.as_mut(), wave) {
+            changing.set(wave);
         }
     }
 
@@ -288,6 +300,11 @@ impl FaceRenderer {
         self.background = capture.sky.as_ref().map(|s| s.horizon()).or_else(|| orbiters_reconstruct::sky::horizon(&capture.gaussians)).unwrap_or(BACKGROUND);
         self.total = capture.gaussians.len();
         self.transparent = false;
+        self.changing = None;
+        if let (Some(changes), Some(from)) = (&capture.change, &capture.sky) {
+            let kernels = self.change_kernels.get_or_insert_with(|| std::sync::Arc::new(orbiters_reconstruct::change_gpu::Kernels::new(&self.device))).clone();
+            self.changing = orbiters_reconstruct::change_gpu::Changing::new(&self.device, &self.queue, kernels, &self.gpu, changes.split, Some((&from.rgb, &changes.to)));
+        }
         Ok(())
     }
 

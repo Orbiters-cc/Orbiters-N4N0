@@ -16,6 +16,7 @@ use super::opening::Opening;
 use crate::overlay::slots;
 use super::budget::Budget;
 use super::pacing::{Kind, Pacer};
+use orbiters_reconstruct::change_gpu::Wave;
 use super::render::FaceRenderer;
 use super::stereo::{self, Cube, Placement, PlayCamera, V3};
 use orbiters_openvr::{self as vr, compositor::Eye, overlay_flag, Pose, Universe, MAX_DEVICES};
@@ -255,7 +256,30 @@ enum Ask {
     /// The wide views' largest size (the chosen quality's density) with the faces' width, and the edge lift of the next batches (batch 1229
     /// budget: [`FaceRenderer::wide_room`], [`FaceRenderer::sharpen`]).
     Density { room: (u32, u32), face_width: u32, sharpen: f32 },
-    Render(Job),
+    /// A batch, with how the change of what is loaded is now ([`View::change_to`]).
+    Render(Job, Option<Wave>),
+}
+
+/// How long one picture takes to give way to the next, from the wave's start at the feet to the farthest splat.
+pub const CHANGE: Duration = Duration::from_millis(3200);
+
+/// One picture giving way to another: from when (once the pictures are loaded), and how far the farthest splat is.
+#[derive(Clone, Copy, Debug)]
+struct Change {
+    since: Option<Instant>,
+    farthest: f32,
+    light: [f32; 3],
+}
+
+impl Change {
+    fn progress(&self, now: Instant) -> f32 {
+        self.since.map_or(0.0, |s| (now.saturating_duration_since(s).as_secs_f32() / CHANGE.as_secs_f32()).min(1.0))
+    }
+
+    fn wave(&self, now: Instant) -> Wave {
+        // The feet: where the start eye stands, on the ground ([`super::light`]).
+        Wave::at(self.progress(now), [0.0; 3], self.farthest, self.light)
+    }
 }
 
 /// Structured failure reason for the 3D worlds render path (N21): carries closed-set stage/kind words for the log
@@ -441,7 +465,8 @@ impl Thread {
                     #[cfg(not(windows))]
                     let _ = width;
                 }
-                Ask::Render(job) => {
+                Ask::Render(job, wave) => {
+                    renderer.change(wave.as_ref());
                     #[cfg(windows)]
                     {
                         let Some((side, width)) = side.as_ref().filter(|(_, width)| *width == job.cube.width()) else {
@@ -619,6 +644,14 @@ pub struct View {
     density_sent: Option<((u32, u32), u32, f32)>,
     /// This process's GPU scheduling class is below normal while a picture shows (batch 1229 budget).
     gpu_class_low: bool,
+    /// How far its faces are, and their sort order: [`HALF_M`] for a picture somebody looks at, further for the show while VRChat starts,
+    /// which everything else stands in front of ([`View::far`]).
+    half: f32,
+    order: u32,
+    /// What is loaded is two pictures, the first giving way to the second.
+    change: Option<Change>,
+    /// Its end was drawn.
+    change_seen: bool,
 }
 
 /// A batch's kind, its wall time and its passes' GPU time.
@@ -715,7 +748,59 @@ impl View {
             budget: Budget::shipped(),
             density_sent: None,
             gpu_class_low: false,
+            half: HALF_M,
+            order: 2,
+            change: None,
+            change_seen: false,
         }
+    }
+
+    /// One far around the person, behind everything of ours: SteamVR draws overlays by their distance, whatever their sort order says.
+    pub fn far(key: &str, half: f32) -> Self {
+        Self { half, order: 1, small_on: false, quality: Quality::Performance, ..Self::new(key) }
+    }
+
+    /// Shows two pictures in one ([`super::light::both`]): the first as it is, until [`View::change_starts`].
+    pub fn show_changing(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, both: Arc<Capture>, light: [f32; 3]) {
+        self.small_on = false;
+        self.change_seen = false;
+        self.change = Some(Change { since: None, farthest: both.farthest(), light });
+        self.show(overlay, steamvr, both);
+    }
+
+    /// The next two take the place of what shows, once they are loaded: what shows now is the first of them, so nothing is seen of it.
+    pub fn change_to(&mut self, both: Arc<Capture>, light: [f32; 3]) -> bool {
+        if !matches!(self.phase, Phase::Shown { .. }) || self.thread.is_none() || !self.loaded {
+            return false;
+        }
+        self.change_seen = false;
+        self.change = Some(Change { since: None, farthest: both.farthest(), light });
+        self.load_in_place(both, false);
+        true
+    }
+
+    /// The change runs from now, if what it needs is there and shows. Whether it does.
+    pub fn change_starts(&mut self) -> bool {
+        let ready = self.loaded && matches!(self.phase, Phase::Shown { .. });
+        if let Some(change) = self.change.as_mut().filter(|c| ready && c.since.is_none()) {
+            change.since = Some(Instant::now());
+        }
+        ready
+    }
+
+    /// The change is over, and what is seen is the second picture alone.
+    pub fn changed(&self) -> bool {
+        self.change.is_some_and(|c| c.progress(Instant::now()) >= 1.0)
+    }
+
+    /// What was asked to show shows, faded in.
+    pub fn shows_whole(&self) -> bool {
+        self.loaded && matches!(self.phase, Phase::Shown { since } if since.elapsed() >= FADE_IN)
+    }
+
+    /// Nothing shows and nothing fades: it may be let go of whole.
+    pub fn off(&self) -> bool {
+        matches!(self.phase, Phase::Off) && self.room.is_none()
     }
 
     /// Hidden, shown with the head still, or shown with the head moving.
@@ -1091,6 +1176,7 @@ impl View {
     /// Its fade out is over: nothing shows, and the next capture starts afresh.
     fn gone(&mut self) {
         self.phase = Phase::Off;
+        self.change = None;
         self.replacing = None;
         self.replaced = false;
         self.capture = None;
@@ -1187,7 +1273,7 @@ impl View {
             // A capture all around is opaque and this changes nothing; small, what is around it shows the room.
             let _ = overlay.set_flag(h, overlay_flag::IS_PREMULTIPLIED, true);
             // Under N4N0's menu (10) and the pill, and over what lies under it: a panel's pane, its plate.
-            let _ = overlay.set_sort_order(h, 2);
+            let _ = overlay.set_sort_order(h, self.order);
         }
         Ok(out)
     }
@@ -1360,6 +1446,11 @@ impl View {
                 horizon
             };
             self.in_flight = Some(job.id);
+            let wave = self.change.map(|c| c.wave(now));
+            if self.change.is_some_and(|c| c.progress(now) >= 1.0) && !std::mem::replace(&mut self.change_seen, true) {
+                // Drawn while it ran, from the side or behind: each face is due once more.
+                self.drawn.iter_mut().for_each(|d| d.count = 0);
+            }
             if job.work.kind() != Kind::Face {
                 self.planned_turn = Some((job.id, self.world_turn));
             }
@@ -1367,7 +1458,7 @@ impl View {
             self.trace.admitted(now, horizon);
             self.asked_at = Some(now);
             if let Some(thread) = &self.thread {
-                thread.tx.send(Ask::Render(job)).or_log("what a worker was asked did not reach it");
+                thread.tx.send(Ask::Render(job, wave)).or_log("what a worker was asked did not reach it");
             }
         }
     }
@@ -1491,7 +1582,10 @@ impl View {
         let capture = self.capture.clone()?;
         let placement = self.placement?;
         let eyes = [stereo::position(&views[0]), stereo::position(&views[1])];
+        // (Two pictures in one are whole from the first: the wave does the showing.)
+        let running = self.change.map(|c| c.progress(now)).filter(|t| *t > 0.0);
         let count = match self.phase {
+            _ if self.change.is_some() => capture.gaussians.len(),
             Phase::Shown { since } if since.elapsed() < REVEAL => {
                 capture.within(stereo::reveal_radius(since.elapsed().as_secs_f32(), REVEAL.as_secs_f32(), capture.farthest()))
             }
@@ -1519,7 +1613,7 @@ impl View {
             // the same size shows.
             let soft = self.cubes[self.active].is_some_and(|c| c.pixels == pixels);
             let next = if self.cubes[self.active].is_none() { self.active } else { 1 - self.active };
-            let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
+            let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: self.half, pixels, margin: MARGIN };
             self.cubes[next] = Some(cube);
             self.switching = Some(next);
             if let Some(handles) = &self.handles {
@@ -1562,6 +1656,7 @@ impl View {
             None => true,
             Some((from, look, drawn)) => {
                 drawn != count
+                    || running.is_some_and(|t| t < 1.0)
                     || self.wide_placement != Some(placement)
                     || self.wide_opening != opening
                     || (0..2).any(|e| super::pacing::translation_due(stereo::length(stereo::sub(eyes[e], from[e])), self.moving, self.still, self.settling))

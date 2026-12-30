@@ -213,6 +213,21 @@ impl Disk {
         true
     }
 
+    /// The names of the files kept, the least lately used first.
+    pub fn names(&self) -> Vec<String> {
+        let Ok(dir) = std::fs::read_dir(&self.dir) else { return Vec::new() };
+        let mut names: Vec<(SystemTime, String)> = dir
+            .flatten()
+            .filter_map(|f| {
+                let path = f.path();
+                (path.extension()? == "bin").then_some(())?;
+                Some((f.metadata().ok()?.modified().unwrap_or(SystemTime::UNIX_EPOCH), path.file_stem()?.to_string_lossy().into_owned()))
+            })
+            .collect();
+        names.sort();
+        names.into_iter().map(|(_, name)| name).collect()
+    }
+
     /// Removes the least lately used files while over the cap (`keep` stays).
     pub fn trim(&self, keep: Option<&str>) {
         let Ok(dir) = std::fs::read_dir(&self.dir) else { return };

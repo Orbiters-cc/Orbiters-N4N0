@@ -361,6 +361,8 @@ pub(super) struct Runtime {
     /// profile from before the start until a VRChat on it is seen, or [`PROFILE_HELD`] passed (REQUEST15 fix B4).
     starting: Vec<Claim>,
     claims_made: u64,
+    /// The start asked for last, as it was asked for: what "Try again" makes anew.
+    asked_last: Option<Errand>,
     /// VRChats whose profile is not known, since when (by process id), and a press on a profile told about them that a
     /// second press within [`CONFIRM_WITHIN`] confirms (REQUEST15 third pass, S4).
     unknown_since: HashMap<u32, Instant>,
@@ -524,6 +526,7 @@ impl Default for Runtime {
             invited: None,
             starting: Vec::new(),
             claims_made: 0,
+            asked_last: None,
             mine_next: None,
             unknown_since: HashMap::new(),
             unknown_confirm: None,

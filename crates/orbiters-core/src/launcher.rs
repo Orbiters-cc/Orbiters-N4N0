@@ -812,6 +812,24 @@ pub struct LauncherState {
     /// On a Mac: VRChat in a headset.
     #[serde(default)]
     pub vr: crate::mac_vr::MacVr,
+    /// The start of VRChat asked for last here, from the press itself (before the program is started: that takes a second or
+    /// more), and why it failed when it did: what the launching show goes by.
+    #[serde(default)]
+    pub last_start: Option<LastStart>,
+}
+
+/// A start of VRChat somebody asked for ([`LauncherState::last_start`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastStart {
+    /// When it was asked for (Unix milliseconds): which one it is, too.
+    pub at_ms: i64,
+    pub mode: LaunchMode,
+    /// The VRChat profile it is on.
+    #[serde(default)]
+    pub profile: u32,
+    /// Why it failed, in the words of its notice (without "VRChat could not be started:"); empty when it was given up.
+    #[serde(default)]
+    pub failed: Option<String>,
 }
 
 /// Why a signed-in account's list is not following VRChat ([`LauncherState::behind`]), and since when.

@@ -142,6 +142,7 @@ mod update_pending;
 mod upload_prep;
 mod usage;
 mod views;
+mod launching;
 mod shared_view_ui;
 mod avatar_pack;
 mod avatar_gun_picker;

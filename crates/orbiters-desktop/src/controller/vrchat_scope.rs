@@ -103,6 +103,7 @@ pub(super) struct MachineParts {
     pub(super) engine_setup: Option<EngineSetup>,
     pub(super) several_profiles: bool,
     pub(super) log_trouble: Option<orbiters_core::launcher::LogTrouble>,
+    pub(super) last_start: Option<orbiters_core::launcher::LastStart>,
 }
 
 impl MachineParts {
@@ -123,6 +124,7 @@ impl MachineParts {
             engine_setup: l.engine_setup.clone(),
             several_profiles: l.several_profiles,
             log_trouble: l.log_trouble.clone(),
+            last_start: l.last_start.clone(),
         }
     }
 
@@ -142,6 +144,7 @@ impl MachineParts {
         l.engine_setup = self.engine_setup;
         l.several_profiles = self.several_profiles;
         l.log_trouble = self.log_trouble;
+        l.last_start = self.last_start;
     }
 }
 

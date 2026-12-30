@@ -522,6 +522,7 @@ impl Controller {
         let failed = machine.start_failure();
         if let Some(words) = &failed {
             *self.launcher_started.locked() = None;
+            self.launcher_start_fails(words);
             let pending = self.launcher.locked().pending.take();
             if let Some(pending) = pending.filter(|pending| pending.proof && !words.is_empty()) {
                 self.launcher_join_failed(pending.errand, JoinFailure::Gone);

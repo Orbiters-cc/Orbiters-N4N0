@@ -1,0 +1,3 @@
+# Batch 1308: what is seen from the press on Play until VRChat shows its own picture.
+crates/orbiters-desktop/src/launching.rs
+crates/orbiters-desktop/src/overlay/launching.rs

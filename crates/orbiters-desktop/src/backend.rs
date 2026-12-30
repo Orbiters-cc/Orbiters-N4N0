@@ -575,6 +575,7 @@ impl Backend for Remote {
     }
 
     fn launcher(&self, action: orbiters_core::launcher::Action) -> bool {
+        crate::launching::pressed(&action);
         self.0.try_send(&ToService::Launcher { action })
     }
 
@@ -1002,6 +1003,7 @@ impl Backend for Local {
     }
 
     fn launcher(&self, action: orbiters_core::launcher::Action) -> bool {
+        crate::launching::pressed(&action);
         self.ctl.launcher_action(action, true);
         true
     }

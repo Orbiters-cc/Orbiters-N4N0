@@ -23,6 +23,7 @@ mod fireworks_stage;
 mod new_year_thanks;
 pub mod coverage;
 pub mod quit_veil;
+pub mod launching;
 pub mod ear_mark;
 pub mod voice_chip;
 mod space_chip;
@@ -1684,6 +1685,8 @@ struct Teardown<'a> {
     coverage: coverage::CoverageOverlayPanel,
     /// Quit everything's darkening and card (overlay/quit_veil.rs): taken down here on every exit, by SteamVR on any other.
     quit_veil: quit_veil::QuitVeil,
+    /// VRChat being started: what is seen until it shows its own picture (overlay/launching.rs).
+    launching: launching::LaunchingHost,
     /// Whether N4N0 listens, where the person looks (overlay/voice_chip.rs).
     voice_chip: voice_chip::VoiceChip,
     /// That a flow has it hear them all along (overlay/ear_mark.rs).
@@ -1727,6 +1730,7 @@ impl Drop for Teardown<'_> {
         }
         self.walk.stop(Instant::now());
         self.quit_veil.destroy(self.overlay);
+        self.launching.destroy(self.overlay);
         // A worker stuck in a call into a SteamVR that hangs must not hold up the rest: the process ends without unloading SteamVR's
         // client under that call. The journal, written to survive a kill, keeps what is owed, and SteamVR takes the overlays down itself.
         leaving_at(At::Booster);
@@ -1874,7 +1878,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let boost = booster::Host::new(&steamvr);
     // Let go of right after it, and before the graphics and SteamVR's client.
     let _saved = crate::ipc::Saved;
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), asks: Default::default(), outside: Default::default(), worlds, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn_ahead, thanks: Default::default(), lining_up: Default::default(), space_live: Default::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), home_walk: Default::default(), lines: space_lines::SpaceLines::start(), asks: Default::default(), outside: Default::default(), worlds, coverage, quit_veil: quit_veil::QuitVeil::default(), launching: Default::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), worn: worn_ahead, thanks: Default::default(), lining_up: Default::default(), space_live: Default::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -1899,6 +1903,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // When the service last saw SteamVR's server; VRChat's part of the compositor, read ten times a second.
     let mut steamvr_seen = Instant::now();
     let mut vrchat_scene = false;
+    // VRChat has SteamVR's scene and shows its own picture, in a world or on its way to one.
+    let mut vrchat_shows = false;
     let mut vrchat_read: Option<Instant> = None;
     // Whether someone wears the headset, read every second and told when it changes.
     let mut worn: Option<bool> = None;
@@ -2094,9 +2100,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if vrchat_read.is_none_or(|r| r.elapsed() >= Duration::from_millis(100)) {
             vrchat_read = Some(Instant::now());
             let compositor = steamvr.compositor().ok();
-            vrchat_scene = compositor.is_some_and(|c| snap.vrchat.pid.is_some_and(|pid| c.scene_focus_process() == pid) && !c.is_scene_loading())
-                && snap.vrchat.world.in_world;
+            vrchat_shows = compositor.is_some_and(|c| snap.vrchat.pid.is_some_and(|pid| c.scene_focus_process() == pid) && !c.is_scene_loading());
+            vrchat_scene = vrchat_shows && snap.vrchat.world.in_world;
         }
+        // From the press on Play until VRChat shows its own picture (overlay/launching.rs).
+        let taken = t.worlds.view.active();
+        t.launching.update(&overlay, &steamvr, &snap, vrchat_shows, taken, Instant::now());
         if worn_read.is_none_or(|r| r.elapsed() >= Duration::from_secs(1)) {
             worn_read = Some(Instant::now());
             let activity = steamvr.activity(0);
@@ -2299,6 +2308,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 in_game: vrchat_scene,
                 worn: worn != Some(false),
                 codes: t.codes.targets(),
+                launching: t.launching.card(),
                 controllers,
                 since_vsync,
             };
@@ -2311,6 +2321,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
             if turn.clicked {
                 sounds.click();
+            }
+            if let Some(part) = turn.launching {
+                t.launching.pressed(part, &backend, Instant::now());
             }
             // A QR code marked in the view: pressed, its page opens; pointed at, that page's engine is made ready.
             t.codes.point(turn.code_pointed);
@@ -2561,6 +2574,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.add(crate::perf::Part::Menu, part);
         part = Instant::now();
         t.worlds.view.publish(&overlay);
+        if let Some(pictures) = t.launching.pictures() {
+            pictures.publish(&overlay);
+        }
         picture_timings.turn(snap.settings.splat_timings, &steamvr, &mut t.worlds.view, Instant::now());
         meter.add(crate::perf::Part::View3d, part);
         // Live translation: the turn only records the head and shows what the reading thread found.
@@ -2595,7 +2611,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let over_it = dashboard || menus_up;
         t.worn.update(&worn::Cx { steamvr: &steamvr, snap: &snap, backend: &backend, actions: &actions, worn, hz: refresh_hz, covered: over_it, lined: t.lines.lined_up() }, &overlay, &mut presenter, Instant::now());
         #[cfg(windows)]
-        CARD_BUSY.store(t.worn.active() || t.worlds.view.active(), std::sync::atomic::Ordering::Relaxed);
+        CARD_BUSY.store(t.worn.active() || t.worlds.view.active() || t.launching.up(), std::sync::atomic::Ordering::Relaxed);
         let known = (t.worn.active() || t.lining_up.up()).then(|| t.worn.calibration());
         t.lining_up.update(&overlay, &steamvr, &mut presenter, known.as_ref(), t.worn.mirror_at(), frame_ms as f32 / 1000.0);
         orbit::block::step("the trackers being lined up"); // i18n: not shown (a log's word)
@@ -2733,6 +2749,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 || t.translate.running() && vrchat_scene
                 || t.worn.active() && worn == Some(true)
                 || t.thanks.playing()
+                || t.launching.up()
                 || snap.capture.state != crate::state::CaptureState::Idle
                 || t.orbit.as_ref().is_some_and(|o| o.space_card_up())
                 || actions.timing_taps(Instant::now());
@@ -2792,6 +2809,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     t.worlds.view.update(&overlay, &steamvr);
                     meter.add(crate::perf::Part::View3d, began);
                     busy += began.elapsed();
+                }
+                if let Some(pictures) = t.launching.pictures() {
+                    pictures.update(&overlay, &steamvr);
                 }
             }
         }

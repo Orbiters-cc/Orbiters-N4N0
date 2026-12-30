@@ -427,7 +427,9 @@ impl Source {
         if !(200..300).contains(&status) {
             return Err(answered(Answered { url: None, status }));
         }
-        parse(&text)
+        let listed = parse(&text)?;
+        self.light_copies_follow(&listed);
+        Ok(listed)
     }
 
     /// Orbiters' feedback for everyone on the worlds given some lately ([`parse_feedback`]).
@@ -458,10 +460,11 @@ impl Source {
                 let name = key.file("pc");
                 let tree = self.fetch_kept(&format!("{files}public/vrchat/slots/{slot}/pc"), &name, progress)?;
                 progress.check()?;
-                let g = tree_leaves(&tree, entry.key).inspect_err(|_| self.forget(&name))?;
-                drop(tree);
+                let tree = tree_of(&tree, entry.key).inspect_err(|_| self.forget(&name))?;
+                let g = tree.leaf_splats();
                 progress.check()?;
                 let sky = entry.sky.then(|| self.fetch_kept(&format!("{files}public/vrchat/slots/{slot}/sky.jpg"), &key.file("sky"), &progress.linked()).ok()).flatten();
+                self.light_copy(entry, tree, sky.clone());
                 (g, sky)
             }
             _ => {
@@ -481,6 +484,38 @@ impl Source {
         progress.check()?;
         let sky = sky.and_then(|bytes| sky_map(&bytes).map_err(|e| log_warn!("3D worlds: sky map of {}: {e:#}", entry.name, e = e)).ok());
         Ok(Capture::new(g, sky, entry.view))
+    }
+
+    /// `entry`'s light copy, for the show while VRChat starts, beside what is shown now ([`super::light`]).
+    fn light_copy(&self, entry: &Entry, tree: orbiters_reconstruct::tree::Tree, sky: Option<Vec<u8>>) {
+        let (Some(disk), true) = (self.disk.clone(), super::light::for_everyone(entry)) else { return };
+        let entry = entry.clone();
+        std::thread::Builder::new().name("3d-worlds-light".into()).spawn(move || {
+            let sky = sky.and_then(|b| sky_map(&b).ok());
+            super::light::Lights(&disk).make(&entry, &tree, sky.as_ref());
+        }).or_log("a thread could not be started");
+    }
+
+    /// The list was read: the light copies follow it, and the pictures kept from before get theirs, one at a time in the background.
+    fn light_copies_follow(&self, listed: &[Entry]) {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Some(disk) = self.disk.clone() else { return };
+        let listed = listed.to_vec();
+        std::thread::Builder::new().name("3d-worlds-lights".into()).spawn(move || {
+            let Some(_one) = ONE.try_locked() else { return };
+            let lights = super::light::Lights(&disk);
+            lights.keep_only(&listed);
+            lights.catch_up(&listed, &|| false);
+        }).or_log("a thread could not be started");
+    }
+
+    /// Whether pictures kept on this computer have no light copy yet, though there is room for more: the list says which may have one.
+    pub fn light_copies_due(&self) -> bool {
+        let Some(disk) = &self.disk else { return false };
+        let names = disk.names();
+        let count = |part: &str| names.iter().filter(|n| n.ends_with(part)).count();
+        let lights = count("-light");
+        lights < super::light::KEPT && names.iter().filter_map(|n| n.strip_suffix("-pc")).any(|n| !names.contains(&format!("{n}-light")))
     }
 
     fn forget(&self, name: &str) {
@@ -655,8 +690,12 @@ fn refused(e: &anyhow::Error) -> bool {
 /// coordinates, as their records decode. A file whose key is not `key` was replaced at its slot since the listing; one
 /// of version 1 (a capture shared before the 20-byte records) has to be shared again.
 pub fn tree_leaves(bytes: &[u8], key: u32) -> anyhow::Result<Gaussians> {
+    Ok(tree_of(bytes, key)?.leaf_splats())
+}
+
+fn tree_of(bytes: &[u8], key: u32) -> anyhow::Result<orbiters_reconstruct::tree::Tree> {
     anyhow::ensure!(orbiters_reconstruct::tree_file::key(bytes)? == key, Replaced);
-    Ok(orbiters_reconstruct::tree::Tree::parse(bytes)?.leaf_splats())
+    orbiters_reconstruct::tree::Tree::parse(bytes)
 }
 
 /// A sky map JPEG (2:1, the world's `sky.jpg`) as the renderer's map: resized to a width that is a multiple of four
@@ -672,6 +711,14 @@ pub fn sky_map(bytes: &[u8]) -> anyhow::Result<SkyMap> {
     Ok(SkyMap { width, rgb: image.pixels().map(|p| p.0.map(|c| c as f32 / 255.0)).collect() })
 }
 
+/// A made-up capture of the list, for tests.
+#[cfg(test)]
+pub(super) fn entry_for_test(id: u64) -> Entry {
+    let mut e = Entry::local(std::path::PathBuf::new(), format!("Made-up world {id}"), 7);
+    (e.id, e.slot, e.local) = (id, Some(id as u32), None);
+    e
+}
+
 /// A capture ready to draw: its splats ordered outward from the start eye (the reveal draws the first ones), their
 /// distances, its sky map and start view.
 pub struct Capture {
@@ -685,6 +732,14 @@ pub struct Capture {
     /// A first, softer picture of a capture still sharpening (orbiters_core::reconstruction::read_first): what shows it
     /// changes to the final one once that is there.
     pub first: bool,
+    /// Two pictures in one, the first giving way to the second where it shows ([`super::light::both`]).
+    pub change: Option<Changes>,
+}
+
+/// What of a [`Capture`] goes and what comes: its first `split` splats go; its sky goes to `to`.
+pub struct Changes {
+    pub split: usize,
+    pub to: Vec<[f32; 3]>,
 }
 
 /// The splats of `g` in the order `order` says (a distance and an index each), with what draws them alone: what is for training and for editing (whether a splat is sky, its
@@ -711,7 +766,15 @@ impl Capture {
         let mut order: Vec<(f32, usize)> = (0..g.len()).filter(|&i| g.is_finite(i)).map(|i| (distance(i), i)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let sorted = drawn(&g, &order);
-        Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky, view, small_reach: None, first: false }
+        Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky, view, small_reach: None, first: false, change: None }
+    }
+
+    /// Two pictures standing over the origin, the first `split` splats of `g` giving way to the others and `from` to `to`
+    /// ([`super::light::both`]): in no order, all of them drawn at once.
+    pub fn changing(g: Gaussians, from: SkyMap, to: SkyMap, split: usize) -> Self {
+        let farthest = g.means.iter().map(|m| stereo::length(*m)).fold(1.0, f32::max);
+        let view = StartView { position: [0.0, stereo::DEFAULT_EYE_HEIGHT, 0.0], target: [0.0, stereo::DEFAULT_EYE_HEIGHT, -1.0], floor: Some(0.0), eye_height: None };
+        Self { distances: vec![farthest; g.len()], gaussians: g, sky: Some(from), view, small_reach: None, first: false, change: Some(Changes { split, to: to.rgb }) }
     }
 
     /// What to show of it small, from what it holds: what makes a scene of a capture is what stands up in it, and a fixed

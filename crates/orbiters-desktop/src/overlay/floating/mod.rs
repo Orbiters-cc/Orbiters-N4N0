@@ -61,6 +61,8 @@ pub struct Cx<'a, 'o> {
     pub worn: bool,
     /// The QR codes marked in the world, as they show ([`crate::overlay::codes`]).
     pub codes: [Option<crate::overlay::codes::Target>; input::CODES],
+    /// VRChat is being started, or was not: its card (`crate::launching`).
+    pub launching: Option<&'a crate::launching::Card>,
     /// Cached `[LeftHand, RightHand]` controller device indices for this turn.
     pub controllers: [Option<u32>; 2],
     /// Cached `steamvr.time_since_vsync()` for this turn.
@@ -88,6 +90,8 @@ pub struct Turn {
     /// The marked QR code a laser is on, and the one that was pressed: its page is to open.
     pub code_pointed: Option<u64>,
     pub code_pressed: Option<u64>,
+    /// A press on the card of VRChat being started (`crate::launching`).
+    pub launching: Option<crate::launching::Part>,
 }
 
 /// The top bit of the band's id for the window's offers ([`crate::window_rest`]): they and "Talk with N4N0?" both count
@@ -112,6 +116,14 @@ const GROUP_PHOTO_BIT: u64 = 1 << 56;
 const WANT_TO_PLAY_BIT: u64 = 1 << 55;
 /// And the question to link the VRChat account played here (`crate::vrchat_link_ui`): its account's digest, cut under the bits.
 const LINK_BIT: u64 = 1 << 54;
+/// And VRChat being started (`crate::launching`): when, in milliseconds.
+const LAUNCHING_BIT: u64 = 1 << 53;
+
+/// The step of a busy mark's turn now, twelve a second: a card with one is painted again as it changes.
+pub(super) fn turning() -> u64 {
+    static SINCE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    SINCE.get_or_init(Instant::now).elapsed().as_millis() as u64 / 83
+}
 
 /// The band's id for the card of the picture `offer` ([`crate::controller::explorer::Offer::id`], a hash: cut under the kinds' bits).
 fn capture_band_id(offer: u64) -> u64 {
@@ -347,6 +359,9 @@ impl Floating {
         // The band's ids: a wake offer's, a share offer's, a picker's, the gun's card, or a rest offer's, each kind with its top bit (all count from 1).
         let band = BandOffer::first(offer.map(|o| o.id), share_offer.as_ref().map(|o| o.id), pick.map(|p| p.id), rest.map(|o| o.id), None).or(gun.as_ref().map(|c| BandOffer::Gun(crate::avatar_gun_ui::shown_id(c)))).map(BandOffer::id);
         let in_the_way = cx.menu_open || cx.dashboard;
+        // Or, the band free, VRChat being started, or why it was not (`crate::launching`): before what can wait, never over a menu.
+        let launching = cx.launching.filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
+        let band = band.or(launching.map(|c| (c.id & (LAUNCHING_BIT - 1)) | LAUNCHING_BIT));
         // Or, the band free, the card of a 3D picture just taken, with its shares (batch 1201 B round 2), where VRChat's camera
         // does not have them: never over a menu, our panel or SteamVR's dashboard (it waits: its time is minutes).
         let capture = crate::overlay::offer_card::wanted(cx.snap, self.capture_asking, self.capture_up, self.capture_shares).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
@@ -401,7 +416,9 @@ impl Floating {
         let alert = alert.filter(|_| !in_the_way);
         let band = band.or(alert.as_ref().map(|a| BandOffer::Watch(a.id).id()));
         // The band at the size of what it shows: the world notice is taller; every other face is "Talk with N4N0?"'s size.
-        if let (Some(p), Some(_)) = (self.prompt.as_mut(), capture.as_ref()) {
+        if let (Some(p), Some(c)) = (self.prompt.as_mut(), launching) {
+            p.fit(cx.overlay, prompt::Face::Launching { failed: c.failed() });
+        } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), capture.as_ref()) {
             p.fit(cx.overlay, prompt::Face::Capture);
         } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), group_photo.as_ref()) {
             p.fit(cx.overlay, prompt::Face::GroupPhoto);
@@ -754,6 +771,11 @@ impl Floating {
         } else {
             self.want_to_play_pointed = None;
         }
+        // VRChat being started: hidden, tried again or read, by the overlay's own host of it.
+        if let Some(part) = launching.zip(outcome.prompt_release).and_then(|(c, uv)| c.part_at_uv(uv)) {
+            clicked = true;
+            turn.launching = Some(part);
+        }
         // The VRChat link question: Yes stays to say how it went; the other answers put it away.
         if let (Some(c), Some(uv)) = (link.as_ref(), outcome.prompt_release) {
             if let Some(part) = crate::vrchat_link_ui::part_at_uv(c, uv) {
@@ -841,6 +863,8 @@ impl Floating {
             let look = prompt::look_of((prompt::play_look(c), hover, orbiters_i18n::language()));
             p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::social_notice_ui::paint_want_to_play_vr(painter, c, hover));
             p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), launching) {
+            super::launching::paint(p, cx.overlay, cx.presenter, &mut self.shared, c, outcome.prompt_at.and_then(|uv| c.part_at_uv(uv)));
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), link.as_ref()) {
             crate::social_notice_ui::prime_art(&c.image_url, Some(&c.offer_id), cx.backend, cx.snap);
             let hover = outcome.prompt_at.and_then(|uv| crate::vrchat_link_ui::part_at_uv(c, uv));

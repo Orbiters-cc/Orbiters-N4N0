@@ -87,10 +87,8 @@ fn why_of(e: &anyhow::Error) -> Why {
 /// [`why_of`] a press of Equip. A failure of no known kind is a report, with VRChat's own kind of error in it (60084 said "another failure, on
 /// the line before"); no answer in time, the connection's or VRChat's, is said to the person and is none.
 fn not_equipped(e: &anyhow::Error) -> Why {
-    use orbiters_core::vrchat_api::Error;
     let why = why_of(e);
-    let no_answer = matches!(e.downcast_ref::<Error>(), Some(Error::DeadlineExceeded | Error::Unavailable)) || super::streak::offline(e) || super::streak::passing(e);
-    if matches!(why, Why::Failed(_)) && !no_answer {
+    if matches!(why, Why::Failed(_)) && !super::streak::vrchat_unanswered(e) {
         log_warn!("public avatars: not equipped: {e:#}", e = e); // i18n: not shown (a log's line)
     }
     why
@@ -486,8 +484,10 @@ impl Controller {
         if self.avatar_favorites_user().as_deref() != Some(user) {
             anyhow::bail!("the account changed"); // i18n: not shown (a log's line)
         }
+        const WHAT: &str = "avatar favorites"; // i18n: not shown (the log)
         match read {
             Ok((groups, limits, avatars)) => {
+                self.vrchat_answered(WHAT);
                 *FAVORITES_READ.locked() = Some((std::time::Instant::now(), user.to_string()));
                 self.update(|s| {
                     let f = &mut s.public_avatars.favorites;
@@ -496,7 +496,11 @@ impl Controller {
                 Ok(())
             }
             Err(e) => {
-                log_warn!("avatar favorites: not read: {e:#}", e = e); // i18n: not shown (a log's line)
+                if super::streak::vrchat_unanswered(&e) && !self.vrchat_silent(WHAT) {
+                    log_info!("avatar favorites: not read: {e:#}", e = e); // i18n: not shown (a log's line)
+                } else {
+                    log_warn!("avatar favorites: not read: {e:#}", e = e); // i18n: not shown (a log's line)
+                }
                 let why = fav_said_of(&e);
                 self.update(|s| s.public_avatars.favorites.failed = Some(why));
                 Err(e)

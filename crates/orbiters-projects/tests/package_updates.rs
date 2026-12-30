@@ -882,3 +882,103 @@ fn update_all_overtaken_by_another_change_plans_again() {
         }
     });
 }
+
+/// Our packages at two versions and somebody else's, in a repository.
+fn ours_and_theirs() -> Server {
+    serve(vec![(
+        "index.json",
+        "test.repo",
+        vec![
+            ("orbiters.toolkit", "0.5.0", json!({})),
+            ("orbiters.myavatar", "1.0.0", json!({"orbiters.toolkit":">=0.5.0"})),
+            ("their.tool", "2.0.0", json!({})),
+        ],
+    )])
+}
+/// A project whose folder has our packages from before (Toolkit half removed) and somebody else's, and whose list names none of them.
+fn left_in_no_list(at: &Path) {
+    project(at);
+    for (package, deps) in [("orbiters.myavatar", json!({"orbiters.toolkit":">=0.4.0 <0.5.0"})), ("their.tool", json!({}))] {
+        orbiters_projects::write_json(&at.join("Packages").join(package).join("package.json"), &json!({"name":package,"version":"0.9.0","vpmDependencies":deps})).unwrap();
+    }
+    std::fs::create_dir_all(at.join("Packages/orbiters.toolkit/Editor")).unwrap();
+    std::fs::write(at.join("Packages/orbiters.toolkit/Editor/Left.dll"), "left").unwrap();
+}
+fn in_folder(at: &Path, name: &str) -> Value {
+    serde_json::from_slice::<Value>(&std::fs::read(at.join("Packages").join(name).join("package.json")).unwrap()).unwrap()["version"].clone()
+}
+/// What Add N4N0 asks for.
+fn add_n4n0() -> vpm::Change {
+    vpm::Change::Install { names: vec![("orbiters.toolkit".into(), None), ("orbiters.myavatar".into(), None)], prerelease: false }
+}
+
+/// Add N4N0 on a project whose folder still has our packages while its list names none of them: they are replaced by the newest, by
+/// the button and by the plan. Stopped between the old out and the new in, the old are back. Somebody else's is never replaced.
+#[test]
+fn our_packages_left_in_no_list_are_replaced_by_the_newest() {
+    let server = ours_and_theirs();
+    let (root, projects) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    vcc(root.path());
+    orbiters_projects::runtime().unwrap().block_on(async {
+        vpm::add_repo(root.path(), &format!("{}/index.json", server.base), Default::default()).await.unwrap();
+        let plan = vpm::Change::Plan { install: vec![("orbiters.toolkit".into(), "0.5.0".into()), ("orbiters.myavatar".into(), "1.0.0".into())], remove: vec![], prerelease: false };
+        for (name, change) in [("Plan", plan), ("Button", add_n4n0())] {
+            let at = projects.path().join(name);
+            left_in_no_list(&at);
+            // My Avatar's folder cannot be moved: whichever of the two goes first (the order is the library's, by chance), all is back.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let stuck = at.join("Packages/orbiters.myavatar");
+                std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+                for _ in 0..6 {
+                    let e = vpm::change(root.path(), &at, change.clone()).await.unwrap_err();
+                    assert!(format!("{e:#}").contains("as they were"), "{name}: {e:#}");
+                    assert_eq!((in_folder(&at, "orbiters.myavatar"), installed(&at, "orbiters.toolkit")), (json!("0.9.0"), None), "{name}");
+                    assert!(at.join("Packages/orbiters.toolkit/Editor/Left.dll").is_file(), "{name}: the old one is back");
+                }
+                std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            vpm::change(root.path(), &at, change).await.unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            for (package, v) in [("orbiters.toolkit", "0.5.0"), ("orbiters.myavatar", "1.0.0")] {
+                assert_eq!((installed(&at, package).as_deref(), in_folder(&at, package)), (Some(v), json!(v)), "{name}: {package}");
+            }
+            let plan = conflicted(install(root.path(), &at, &[("their.tool", "2.0.0")]).await.unwrap_err());
+            assert!(!plan.solved() && plan.error.as_deref().is_some_and(|e| e.contains("their.tool")), "{plan:#?}");
+            assert_eq!((installed(&at, "their.tool"), in_folder(&at, "their.tool")), (None, json!("0.9.0")), "{name}: not ours");
+        }
+    });
+}
+
+/// A copy of ours somebody works on stays, and the refusal names it: a git checkout, a link, a newer version, another package in a
+/// folder of that name.
+#[test]
+fn a_copy_of_ours_somebody_works_on_is_left_alone() {
+    let server = ours_and_theirs();
+    let (root, projects) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    vcc(root.path());
+    orbiters_projects::runtime().unwrap().block_on(async {
+        vpm::add_repo(root.path(), &format!("{}/index.json", server.base), Default::default()).await.unwrap();
+        for case in ["git", "newer", "another", #[cfg(unix)] "link"] {
+            let at = projects.path().join(case);
+            left_in_no_list(&at);
+            let folder = at.join("Packages/orbiters.myavatar");
+            let says = |name: &str, version: &str| orbiters_projects::write_json(&folder.join("package.json"), &json!({"name":name,"version":version})).unwrap();
+            match case {
+                "git" => std::fs::create_dir(folder.join(".git")).unwrap(),
+                "newer" => says("orbiters.myavatar", "2.0.0"),
+                "another" => says("someone.else", "0.1.0"),
+                _ => {
+                    std::fs::rename(&folder, projects.path().join("Work")).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(projects.path().join("Work"), &folder).unwrap();
+                }
+            }
+            let (before, link) = (in_folder(&at, "orbiters.myavatar"), std::fs::symlink_metadata(&folder).unwrap().is_symlink());
+            let e = vpm::change(root.path(), &at, add_n4n0()).await.expect_err(case);
+            assert!(e.to_string().contains("orbiters.myavatar"), "{case}: {e}");
+            assert_eq!((in_folder(&at, "orbiters.myavatar"), std::fs::symlink_metadata(&folder).unwrap().is_symlink()), (before, link), "{case}");
+            assert_eq!(installed(&at, "orbiters.toolkit"), None, "{case}: nothing half done");
+        }
+    });
+}

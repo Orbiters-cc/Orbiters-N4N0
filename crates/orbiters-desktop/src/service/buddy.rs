@@ -72,7 +72,8 @@ impl Games {
             let mut library = known.as_deref().cloned().unwrap_or_default();
             let steam = orbiters_core::vrchat_start::steam_exe().and_then(|exe| Some(orbiters_core::tool_origin::steam_libraries(exe.parent()?)));
             let epic = std::env::var_os("ProgramData").map(|d| std::path::PathBuf::from(d).join("Epic/EpicGamesLauncher/Data/Manifests")); // i18n: not shown (a folder)
-            library.read(&steam.unwrap_or_default(), epic.as_deref());
+            let others = games::from_other_shops(&orbiters_core::tool_origin::installed_programs(), &fixed_drives());
+            library.read(&steam.unwrap_or_default(), epic.as_deref(), others);
             *to.locked() = Some(Arc::new(library));
             reading.store(false, Ordering::Release);
         });
@@ -80,6 +81,22 @@ impl Games {
             self.library.locked().get_or_insert_default();
             self.reading.store(false, Ordering::Release);
         }
+    }
+}
+
+/// The drives built into this computer: those of others may be asleep, or far away.
+fn fixed_drives() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+        const FIXED: u32 = 3;
+        // SAFETY: a plain query about a drive's letter.
+        let fixed = |root: &String| unsafe { GetDriveTypeW(&windows::core::HSTRING::from(root.as_str())) } == FIXED;
+        ('C'..='Z').map(|c| format!("{c}:\\")).filter(fixed).map(Into::into).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 

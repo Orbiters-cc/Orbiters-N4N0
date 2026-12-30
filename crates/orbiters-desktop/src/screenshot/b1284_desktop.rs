@@ -4,7 +4,7 @@
 
 use super::{b1252_figure, b1252_home, Scenario};
 use crate::app::App;
-use egui::{pos2, Rect};
+use egui::Rect;
 use orbiters_character::made_up::{character, dressed, Build};
 use std::sync::Arc;
 
@@ -26,10 +26,10 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     }
 }
 
-/// Over the middle part, near its slanted edge: that part alone lights.
+/// Over the desktop's part: it alone lights, and says what it does.
 pub(super) fn pointer(ctx: &egui::Context, name: &str) -> Option<egui::Pos2> {
     let part: Rect = (name == "b1284-bar-hover").then(|| orbiters_ui::widgets::control(ctx, crate::pages::home::figure::DESKTOP_SAYS))??.0;
-    Some(pos2(part.right() + 2.0, part.top() + 4.0))
+    Some(part.center())
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {

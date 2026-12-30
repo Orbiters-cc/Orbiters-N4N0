@@ -271,6 +271,8 @@ impl Rehearsal {
                 }
                 a.desk().front = Some(h);
             }
+            // Beside a game: Windows says that one fills the displays, or no more.
+            "fills" => a.desk().said = Some(if n(1) > 0.0 { 2 } else { 5 }),
             "lock" | "unlock" => unsafe {
                 SendMessageW(a.window(), WM_WTSSESSION_CHANGE, if w[0] == "lock" { 7 } else { 8 }, 0);
             },
@@ -370,7 +372,16 @@ fn part(a: &mut App, mouse: Option<P>, from: [i32; 2], [w, h]: [usize; 2]) -> (u
         }
     };
     let world = bud(a).world().clone();
-    for q in world.panes.iter().rev().map(|q| q.r) {
+    // (Beside a game it knows of none: they are there all the same.)
+    let mut panes: Vec<R> = world.panes.iter().rev().map(|q| q.r).collect();
+    if a.touched().is_some() {
+        panes = (1..9).map(|id| test_window(id as f32)).filter(|w| !w.is_null() && unsafe { IsWindowVisible(*w) } != 0).map(|w| {
+            let mut q = unsafe { zeroed::<RECT>() };
+            unsafe { GetWindowRect(w, &mut q) };
+            r(q.left as f32 + 7.0, q.top as f32, q.right as f32 - 7.0, q.bottom as f32 - 7.0)
+        }).collect();
+    }
+    for q in panes {
         fill(r(q.x0 - 1.0, q.y0 - 1.0, q.x1 + 1.0, q.y1 + 1.0), [60, 62, 68]);
         fill(q, [236, 238, 242]);
         fill(r(q.x0, q.y0, q.x1, q.y0 + 32.0), [250, 250, 252]);

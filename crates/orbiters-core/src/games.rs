@@ -4,6 +4,7 @@
 //! Seeing a game where there is none costs little, missing one may cost somebody their account: in doubt it is a game. Only what sits
 //! in the tray all day is none: the shops' own programs, and the services an anti-cheat leaves running from the computer's start.
 
+use crate::tool_origin::Listed;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -23,9 +24,9 @@ const GUARDED: [&str; 7] = ["_be", "_eac", "_eac_eos", "battleye", "_protected_g
 
 /// Known games, most of them played against others: by their whole name. (Any other from Steam or Epic is found in its library.)
 const GAMES: [&str; 168] = [
-    "vrchat", "chilloutvr", "resonite", "neosvr", "rec room", "recroom", "recroom_oculus",
+    "vrchat", "chilloutvr", "resonite", "neosvr", "rec room", "recroom", "recroom_oculus", // i18n: not shown (names of programs)
     // Riot. (The client's window: what stays in the tray is `RiotClientServices`, which is none.)
-    "valorant", "leagueclient", "leagueclientux", "leagueclientuxrender", "league of legends", "lor", "2xko", "lion", "riotclientux", "riotclientuxrender", "riot client",
+    "valorant", "leagueclient", "leagueclientux", "leagueclientuxrender", "league of legends", "lor", "2xko", "lion", "riotclientux", "riotclientuxrender", "riot client", // i18n: not shown (names of programs)
     // Valve, and what is played with FACEIT's or ESEA's anti-cheat.
     "cs2", "csgo", "dota2", "hl2", "tf", "tf_win64", "left4dead2", "deadlock", "project8", "faceitclient", "faceit", "eseaclient", "esea",
     // Epic, Krafton, Ubisoft.
@@ -35,13 +36,13 @@ const GAMES: [&str; 168] = [
     // Electronic Arts, and Battlefield.
     "r5apex", "r5apex_dx12", "bf1", "bf3", "bf4", "bf6", "bfv", "bfh", "bf2042", "battlefield6", "starwarsbattlefront", "starwarsbattlefrontii", "titanfall2",
     // Blizzard.
-    "overwatch", "wow", "wowt", "wowb", "wowclassic", "diablo iii", "diablo iii64", "diablo iv", "sc2", "sc2_x64", "starcraft", "hearthstone", "heroesofthestorm", "heroesofthestorm_x64", "warcraft iii",
+    "overwatch", "wow", "wowt", "wowb", "wowclassic", "diablo iii", "diablo iii64", "diablo iv", "sc2", "sc2_x64", "starcraft", "hearthstone", "heroesofthestorm", "heroesofthestorm_x64", "warcraft iii", // i18n: not shown (names of programs)
     // HoYoverse, and others of its kind.
-    "genshinimpact", "yuanshen", "starrail", "zenlesszonezero", "bh3", "nap", "wuthering waves", "nikke", "snowbreak", "towerfall", "qrsl", "arknights", "endfield",
+    "genshinimpact", "yuanshen", "starrail", "zenlesszonezero", "bh3", "nap", "wuthering waves", "nikke", "snowbreak", "towerfall", "qrsl", "arknights", "endfield", // i18n: not shown (names of programs)
     // Rockstar.
     "gta5", "gta5_enhanced", "playgtav", "playgtaviv", "gtaiv", "rdr2", "fivem", "redm", "ragemp_v",
     // Survival, extraction, and war.
-    "rust", "rustclient", "escapefromtarkov", "escapefromtarkovarena", "dayz", "dayz_x64", "arma3", "arma3_x64", "armareforger", "armareforgersteam", "arma3battleye", "huntgame", "scum", "squadgame", "enlisted", "aces", "war thunder", "crossout",
+    "rust", "rustclient", "escapefromtarkov", "escapefromtarkovarena", "dayz", "dayz_x64", "arma3", "arma3_x64", "armareforger", "armareforgersteam", "arma3battleye", "huntgame", "scum", "squadgame", "enlisted", "aces", "war thunder", "crossout", // i18n: not shown (names of programs)
     // Others against others.
     "rocketleague", "destiny2", "discovery", "discovery-d", "warframe", "warframe.x64", "smite", "smite2", "paladins", "brawlhalla", "fallguys_client_game", "helldivers2", "naraka", "narakabladepoint", "splitgate", "worldoftanks", "worldofwarships", "worldofwarships64",
     "streetfighter6", "roblox", "robloxplayerbeta", "minecraft.windows", "osu!", "sotgame", "haloinfinite", "mcc", "trackmania", "iracingsim64dx11", "forzahorizon5", "forzahorizon6", "acc", "ac2",
@@ -71,7 +72,9 @@ pub fn first<'a>(programs: impl IntoIterator<Item = &'a str>, library: &Library)
 }
 
 /// What Steam and Epic sell that is no game, and may run all day: by the beginning of its folder's letters and digits.
-const NO_GAMES: [&str; 62] = [
+const NO_GAMES: [&str; 66] = [
+    // (The shops' own programs, where they are listed as the games are.)
+    "battlenet", "ubisoftconnect", "ubisoftgamelauncher", "eadesktop",
     "steamvr", "steamworks", "steamcontroller", "steamlinuxruntime", "proton", "wallpaperengine", "ovrtoolkit", "ovradvancedsettings", "xsoverlay", "fpsvr", "desktopplus", "desktopportal", "liv", "vrcfacetracking", "vrcvideocacher", "vrcx",
     "standable", "slimevr", "driver4vr", "naturallocomotion", "openvr", "virtualdesktop", "animaze", "facerig", "vtubestudio", "vseeface", "vnyan", "warudo", "live2d", "hitem3d", "losslessscaling", "displayfusion", "soundpad", "voicemod", "voicemeeter", "obsstudio", "streamlabs", "sharex",
     "blender", "aseprite", "krita", "gimp", "substance", "adobesubstance", "godot", "unrealengine", "ue5", "ue4", "gamemaker", "rpgmaker", "tiled", "marmoset", "3dcoat", "zbrush", "sourcefilmmaker", "sourcesdk", "mateengine", "desktopmate", "livelywallpaper", "bongocat", "borderlessgaming", "playnite",
@@ -97,6 +100,7 @@ pub struct Library {
     /// The folders they are from, when the lists of those were last written, and when that was looked at.
     folders: Vec<PathBuf>,
     from: Vec<Option<SystemTime>>,
+    others: Vec<PathBuf>,
     looked: Option<SystemTime>,
 }
 
@@ -113,18 +117,19 @@ impl Library {
 
     /// Reads it again where Steam or Epic installed or removed something: seconds with many games, so on a thread of its own. (Steam
     /// writes its lists each time something is played: the folders are left alone then.) `steam`: its libraries; `epic`: the folder of
-    /// its manifests.
-    pub fn read(&mut self, steam: &[PathBuf], epic: Option<&Path>) {
+    /// its manifests; `others`: the folders of games from elsewhere ([`from_other_shops`]).
+    pub fn read(&mut self, steam: &[PathBuf], epic: Option<&Path>, others: Vec<PathBuf>) {
         let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let from: Vec<_> = steam.iter().map(|l| written(&l.join("steamapps"))).chain(epic.map(written)).collect();
-        self.looked = Some(SystemTime::now());
-        if from == self.from && !from.is_empty() {
+        let before = self.looked.replace(SystemTime::now());
+        if from == self.from && others == self.others && before.is_some() {
             return;
         }
-        self.from = from;
+        (self.from, self.others) = (from, others);
         let mut folders: Vec<PathBuf> = steam.iter().flat_map(|l| crate::tool_origin::steam_folders(l)).filter(|f| f.file_name().is_some_and(|n| !no_game(&n.to_string_lossy()))).collect();
         let (epics, programs): (Vec<_>, Vec<_>) = epic.map(epic_games).unwrap_or_default().into_iter().unzip();
         folders.extend(epics);
+        folders.extend(self.others.iter().cloned());
         if folders != self.folders {
             self.names = folders.iter().flat_map(|f| programs_in(f)).chain(programs).collect();
             self.folders = folders;
@@ -177,6 +182,23 @@ fn epic_games(manifests: &Path) -> Vec<(PathBuf, String)> {
         game.then_some((PathBuf::from(text("InstallLocation")?), stem(&program)))
     };
     std::fs::read_dir(manifests).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "item")).filter_map(read).collect()
+}
+
+/// The games of EA, Ubisoft, GOG and Battle.net, by what each put into Windows' list of installed programs, and Xbox's on these drives.
+pub fn from_other_shops(listed: &[Listed], drives: &[PathBuf]) -> Vec<PathBuf> {
+    let sold = |l: &Listed| {
+        let command = l.command.to_lowercase();
+        ["\\eainstaller\\", "uplay://", "blizzard uninstaller"].iter().any(|c| command.contains(c)) // i18n: not shown (names of programs)
+    };
+    // (GOG leaves a file of its own beside each of its games.)
+    let gog = |l: &Listed, folder: &Path| {
+        l.command.to_lowercase().contains("unins") && std::fs::read_dir(folder).is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("goggame-")))
+    };
+    let folders = |d: PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+    let mut all: Vec<PathBuf> = listed.iter().filter_map(|l| l.location.clone().filter(|f| f.parent().is_some() && (sold(l) || gog(l, f)))).collect();
+    all.extend(drives.iter().flat_map(|d| folders(d.join("XboxGames"))));
+    all.retain(|f| f.file_name().is_some_and(|n| !no_game(&n.to_string_lossy())));
+    all
 }
 
 /// A game runs, as it is acted on: from the moment one is seen until ten seconds after the last one is gone.
@@ -255,19 +277,38 @@ mod tests {
         file("epic/a.item", &serde_json::json!({ "DisplayName": "Kart", "InstallLocation": found, "LaunchExecutable": "bin/Kart.exe", "AppCategories": ["public", "games", "applications"] }).to_string());
         file("epic/b.item", &serde_json::json!({ "DisplayName": "Unreal Engine", "InstallLocation": found, "LaunchExecutable": "UnrealEditor.exe", "AppCategories": ["engines"] }).to_string());
         file("epic/c.item", "not a manifest");
+        // From elsewhere: as each of them lists its games. A shop's own program, and what is no game, are none.
+        file("ea/Shooter/Shooter.exe", "");
+        file("ubi/Tower/Tower.exe", "");
+        file("bnet/Orcs/Orcs.exe", "");
+        file("bnet/Battle.net/Battle.net.exe", "");
+        file("gog/Old One/goggame-1207658924.info", "");
+        file("gog/Old One/OldOne.exe", "");
+        file("tool/Editor/Editor.exe", "");
+        file("drive/XboxGames/Box/Content/Box.exe", "");
+        let listed = |folder: &str, command: &str| Listed { name: folder.into(), location: Some(home.join(folder)), icon: None, command: command.into() };
+        let all = [
+            listed("ea/Shooter", r#""C:\Program Files\Common Files\EAInstaller\Shooter\Cleanup.exe" uninstall_game"#),
+            listed("ubi/Tower", r#""C:\Ubisoft\upc.exe" uplay://uninstall/635"#),
+            listed("bnet/Orcs", r#""C:\ProgramData\Battle.net\Agent\Blizzard Uninstaller.exe" --uid=orcs"#),
+            listed("bnet/Battle.net", r#""C:\ProgramData\Battle.net\Agent\Blizzard Uninstaller.exe" --uid=battle.net"#),
+            listed("gog/Old One", r#""D:\Old One\unins000.exe""#),
+            listed("tool/Editor", r#""C:\Editor\unins000.exe""#),
+        ];
+        let others = || from_other_shops(&all, &[home.join("drive"), home.join("no drive")]);
         let mut library = Library::default();
         assert!(library.is_due());
-        library.read(&[home.join("steam")], Some(&home.join("epic")));
+        library.read(&[home.join("steam")], Some(&home.join("epic")), others());
         assert!(!library.is_due());
         let mut names: Vec<_> = library.names.iter().map(String::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["deepone", "kart", "kartgame", "smallfarm"]);
+        assert_eq!(names, ["box", "deepone", "kart", "kartgame", "oldone", "orcs", "shooter", "smallfarm", "tower"]);
         assert_eq!(first_of(&["SmallFarm.exe"], &library), Some("SmallFarm.exe"));
         assert_eq!(first_of(&[], &library), None);
         // One is put there: known at the next look.
         file("steam/steamapps/common/New/NewGame.exe", "");
         app(4, "New");
-        library.read(&[home.join("steam")], Some(&home.join("epic")));
+        library.read(&[home.join("steam")], Some(&home.join("epic")), others());
         assert!(library.names.contains("newgame"));
         let _ = std::fs::remove_dir_all(&home);
     }

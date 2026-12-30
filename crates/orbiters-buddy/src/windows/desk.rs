@@ -272,6 +272,8 @@ pub struct Desk {
     screens: Vec<(Screen, R)>,
     /// In a rehearsal: the window that would be in front. (On a desktop that is not shown there is none.)
     pub front: Option<HWND>,
+    /// And what Windows would say of what fills the displays, beside a game.
+    pub said: Option<i32>,
     /// How often it was read, for measuring.
     pub read: u32,
 }
@@ -373,7 +375,7 @@ impl Desk {
         let mut state = 0;
         let known = self.front.is_none() && unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
         if GAME.get() {
-            return if known && fills(state) { Full::All } else { Full::No };
+            return if self.said.or(known.then_some(state)).is_some_and(fills) { Full::All } else { Full::No };
         }
         if known && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE) {
             return Full::All;

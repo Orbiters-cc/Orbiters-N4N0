@@ -157,6 +157,12 @@ fn pads_reach_avatar(snap: &crate::state::Snapshot) -> bool {
     n4n0.enabled && n4n0.controller_input && snap.vrchat.running && snap.n4n0.input_params > 0
 }
 
+/// Why a picture was not shown, as the log may say it (60165: "…; raw pixels for 5 s"): the call that failed and its code.
+#[cfg(windows)]
+fn not_shown(words: &str) -> orbiters_core::app_log::Reason<'_> {
+    orbiters_core::app_log::Reason { words, phrases: &["graphics device was lost", "SetOverlayTexture", "CreateTexture2D", "GetSharedHandle", "Map", "no texture"] } // i18n: not shown (the log)
+}
+
 /// How long raw pixels last after the `refusals`-th refusal in a row: 5 s, 10 s, 20 s… up to about ten minutes.
 // (Its `cfg` and these words had come to sit on `Stalls`, which every platform's session uses: off Windows that left
 // no `Stalls`, and this function with no `DEVICE_RETRY`.)
@@ -280,7 +286,7 @@ impl Presenter {
                 (e, after_refusals(self.refusals))
             }
         };
-        log_warn!("{}; raw pixels for {} s", failed.0, failed.1.as_secs());
+        log_warn!("{}; raw pixels for {} s", not_shown(&failed.0), failed.1.as_secs());
         self.gpu = None;
         self.retry = Some(Instant::now() + failed.1);
         Some(false)
@@ -315,7 +321,7 @@ impl Presenter {
                     (e, after_refusals(self.refusals))
                 }
             };
-            log_warn!("{}; raw pixels for {} s", failed.0, failed.1.as_secs());
+            log_warn!("{}; raw pixels for {} s", not_shown(&failed.0), failed.1.as_secs());
             self.gpu = None;
             self.retry = Some(Instant::now() + failed.1);
         }

@@ -48,7 +48,7 @@ pub fn shots(out: &Path) -> anyhow::Result<()> {
             // No avatar worn here: nothing to mirror and nothing to line up, the rest as ever.
             for (name, worn, page) in [("wheel-no-avatar", Worn::default(), Page::First), ("wheel-avatar", worn, Page::First)] {
                 let facts = Facts { before: Some(Shown { worn, page, lit: None, row: false, ways: false }), recent: recent(), n4n0: true, vr_close: true, ..Default::default() };
-                wheel(out, &format!("b1295-{name}-{tag}"), &facts, true, None)?;
+                wheel(out, &format!("b1295-{name}-{tag}"), &facts, None)?;
             }
             let right = Facts { wing_on_the_left: true, ..all(worn, true) };
             quick_menu_with(out, &format!("b1295-all-tools-right-{tag}"), &right, 1, None, None)

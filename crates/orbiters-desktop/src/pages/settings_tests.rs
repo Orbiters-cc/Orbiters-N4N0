@@ -966,7 +966,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 57] = [
+const DEPENDENT: [&str; 63] = [
     "appearance.new-year-only",
     "appearance.palette",
     "appearance.accent",

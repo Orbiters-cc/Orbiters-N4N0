@@ -282,7 +282,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
         let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
         let stack = stack(card, &view);
         // The ways have pictures of their own: what stands is told by a small one beside the words, once there is something to show.
-        let small = view.ways.then_some(beside(view));
+        let small = view.ways.then_some(beside(&view));
         let art = match small {
             None => Rect::from_center_size(pos2(card.center().x, card.top() + 18.0 + 102.0), vec2(204.0, 204.0)),
             Some(_) => r(card.right() - PAD - BESIDE_HIGH, card.top() + 14.0, BESIDE_HIGH, BESIDE_HIGH),

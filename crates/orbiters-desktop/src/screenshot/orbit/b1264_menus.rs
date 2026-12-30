@@ -7,7 +7,6 @@ use crate::overlay::floating::space::{self, V3};
 use crate::overlay::orbit::vr::{self, Open};
 use crate::overlay::worn::lining_up;
 use egui::Pos2;
-use orbiters_core::settings::OrbitSettings;
 
 /// Pixels a unit.
 const K: f32 = 2.0;
@@ -44,10 +43,9 @@ impl Room {
     }
 }
 
-pub(super) fn wheel(out: &Path, name: &str, facts: &Facts, ring: bool, hover: Option<Pick>) -> anyhow::Result<()> {
-    let settings = OrbitSettings { wheel_right: ring, ..OrbitSettings::default() };
+pub(super) fn wheel(out: &Path, name: &str, facts: &Facts, hover: Option<Pick>) -> anyhow::Result<()> {
     let mut parts: Vec<Placed> = Zone::around(Around::Wheel).iter().map(|z| vr::wheel_place(*z)).collect();
-    vr::own_places(Open::Wheel(1), &settings, &mut parts);
+    vr::own_places(Open::Wheel(1), &mut parts);
     parts.retain(|p| p.zone.group().is_none() && (!p.zone.only_while_needed() || panels::needed(p.zone, facts)));
     let mut room = Room::new(&parts);
     for p in &parts {
@@ -85,7 +83,7 @@ pub fn on_home(out: &Path, name: &str, worn: Worn, hand: usize, home: &[u8]) -> 
 
 pub(super) fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>, home: Option<&[u8]>) -> anyhow::Result<()> {
     let mut parts = vr::quick_menu_places(hand);
-    vr::own_places(Open::QuickMenu(hand), &OrbitSettings::default(), &mut parts);
+    vr::own_places(Open::QuickMenu(hand), &mut parts);
     parts.retain(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts));
     let mut parts: Vec<Placed> = parts.into_iter().map(|p| vr::clear_of_sheet(p, true)).collect();
     let back = vr::clear_of_sheet(vr::sheet_place(Zone::SheetBack), true);
@@ -247,11 +245,11 @@ pub fn shots(out: &Path) -> anyhow::Result<()> {
         orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
             let tag = language.tag();
             lining_up(out, tag)?;
-            wheel(out, &format!("b1264-wheel-{tag}"), &facts(trackers, Page::First, None), true, None)?;
-            wheel(out, &format!("b1264-wheel-mirror-{tag}"), &facts(trackers, Page::First, Some(Pick::Mirror)), true, None)?;
-            wheel(out, &format!("b1264-wheel-mirror-on-{tag}"), &facts(mirror, Page::First, None), true, None)?;
-            wheel(out, &format!("b1264-wheel-options-{tag}"), &facts(mirror, Page::Options, Some(Pick::Calibrate)), true, None)?;
-            wheel(out, &format!("b1264-wheel-no-trackers-{tag}"), &facts(plain, Page::First, Some(Pick::Options)), false, None)?;
+            wheel(out, &format!("b1264-wheel-{tag}"), &facts(trackers, Page::First, None), None)?;
+            wheel(out, &format!("b1264-wheel-mirror-{tag}"), &facts(trackers, Page::First, Some(Pick::Mirror)), None)?;
+            wheel(out, &format!("b1264-wheel-mirror-on-{tag}"), &facts(mirror, Page::First, None), None)?;
+            wheel(out, &format!("b1264-wheel-options-{tag}"), &facts(mirror, Page::Options, Some(Pick::Calibrate)), None)?;
+            wheel(out, &format!("b1264-wheel-no-trackers-{tag}"), &facts(plain, Page::First, Some(Pick::Options)), None)?;
             for (hand, name) in [(0, "left"), (1, "right")] {
                 let all = |worn| Facts { wing_on_the_left: hand == 1, sheet: Some(panels::Sheet::All), sheet_title: "All tools".into(), ..facts(worn, Page::First, None) };
                 quick_menu(out, &format!("b1264-quick-menu-{name}-{tag}"), &all(trackers), hand, None)?;

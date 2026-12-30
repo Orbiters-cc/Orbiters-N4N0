@@ -69,10 +69,40 @@ pub(super) fn draw_fit(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
     space_sheet::in_room(p, pos2(x, y + 5.0), tr(FIT_HOW), [19.0, 17.0, 15.0], weight::SEMIBOLD, look::label(), vec2(width, rect.bottom() - 10.0 - y));
 }
 
-/// One of the two ways, small in the settings' card and large where one chooses.
+/// How one of the two ways is laid out in its button: a picture, its name and its line, all in the middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Laid {
+    /// From the button's top to the picture's.
+    over: f32,
+    pub art: f32,
+    name: f32,
+    /// The line's size.
+    pub line: f32,
+    width: f32,
+}
+
+/// Between the picture and the name, between the name and the line, and what stays free over and under it all.
+const UNDER_ART: f32 = 8.0;
+const UNDER_NAME: f32 = 5.0;
+const FREE: f32 = 8.0;
+
+impl Laid {
+    /// The line as large as leaves the picture its least; the picture has what is over then.
+    pub fn of(size: Vec2, way: &Way) -> Self {
+        let wide = size.x > 300.0;
+        let (name, least, width) = if wide { (26.0, 120.0, size.x - 48.0) } else if size.y >= 240.0 { (22.0, 84.0, size.x - 20.0) } else { (18.0, 56.0, size.x - 20.0) };
+        let high = |line: f32| name + UNDER_ART + UNDER_NAME + measure_wrapped(way.line, &look::font(line, weight::MEDIUM), width);
+        let room = size.y - 2.0 * FREE;
+        let line = [18.0, 17.0, 16.0, 14.5, 13.5].into_iter().find(|line| high(*line) + least <= room).unwrap_or(12.5);
+        let art = (room - high(line)).clamp(least, if wide { 134.0 } else { 172.0 });
+        Self { over: ((size.y - high(line) - art) / 2.0).max(4.0), art, name, line, width }
+    }
+}
+
+/// One of the two ways: in the settings' card, and large where one chooses.
 pub(super) fn draw_way(p: &Painter, rect: Rect, way: &Way, hovered: bool, pressed: bool) {
-    let large = rect.height() > 220.0;
-    if large {
+    let own = rect.width() > 300.0;
+    if own {
         ground(p, rect, hovered, pressed);
     } else {
         // On a card already: a shade over it, as its buttons.
@@ -82,22 +112,16 @@ pub(super) fn draw_way(p: &Painter, rect: Rect, way: &Way, hovered: bool, presse
             p.tile_stroke(rect, radius, Stroke::new(2.0, theme::alpha(look::label(), 0.6)), egui::StrokeKind::Inside);
         }
     }
-    let (art, gap, fonts, name_font) = if large { (134.0, 16.0, [18.0, 16.5, 15.0], 26.0) } else { ((rect.height() - 98.0).min(76.0), 9.0, [14.5, 13.5, 12.5], 18.0) };
-    let ground = if large { look::tile() } else { look::tile_hover() };
-    vr_space::paint_art(p, Rect::from_center_size(pos2(rect.center().x, rect.top() + gap + art / 2.0), vec2(art, art)), way.art, 0.6, vr_space::Inks { ground, ..space_sheet::inks() });
-    let width = rect.width() - if large { 48.0 } else { 20.0 };
-    let (name, font) = fitted(p, way.name, name_font, weight::BOLD, width, 13.0);
-    let y = rect.top() + gap + art + name_font * 0.5 + 6.0;
-    p.text(pos2(rect.center().x, y), Align2::CENTER_CENTER, name, font, look::label());
-    let top = y + name_font * 0.5 + 5.0;
-    let made = |size: f32| {
-        let mut job = egui::text::LayoutJob::simple(way.line.to_string(), look::font(size, weight::MEDIUM), look::muted(), width);
-        job.halign = egui::Align::Center;
-        p.layout_job(job)
-    };
-    let room = rect.bottom() - 6.0 - top;
-    let line = fonts.into_iter().map(made).reduce(|a, b| if a.size().y <= room { a } else { b }).expect("three sizes");
-    p.galley(pos2(rect.center().x, top), line, look::muted());
+    let ground = if own { look::tile() } else { look::tile_hover() };
+    let laid = Laid::of(rect.size(), way);
+    let (x, top) = (rect.center().x, rect.top() + laid.over);
+    vr_space::paint_art(p, Rect::from_center_size(pos2(x, top + laid.art / 2.0), Vec2::splat(laid.art)), way.art, 0.6, vr_space::Inks { ground, ..space_sheet::inks() });
+    let (name, font) = fitted(p, way.name, laid.name, weight::BOLD, laid.width, 13.0);
+    let y = top + laid.art + UNDER_ART;
+    p.text(pos2(x, y + laid.name / 2.0), Align2::CENTER_CENTER, name, font, look::label());
+    let mut job = egui::text::LayoutJob::simple(way.line.to_string(), look::font(laid.line, weight::MEDIUM), look::muted(), laid.width);
+    job.halign = egui::Align::Center;
+    p.galley(pos2(x, y + laid.name + UNDER_NAME), p.layout_job(job), look::muted());
 }
 
 #[cfg(test)]
@@ -140,10 +164,12 @@ mod tests {
     fn a_ways_words_fit_its_button_in_every_language() {
         for language in orbiters_i18n::Language::ALL {
             orbiters_i18n::in_language(language, || {
-                for (wide, room, size) in [(216.0 - 20.0, 58.0, 12.5), (482.0 - 48.0, 84.0, 15.0)] {
+                for (size, least) in [(vec2(216.0, 156.0), 12.5), (vec2(216.0, 178.0), 12.5), (vec2(216.0, 280.0), 16.0), (vec2(482.0, 282.0), 17.0)] {
                     for way in vr_space::ways() {
-                        let high = measure_wrapped(way.line, &look::font(size, weight::MEDIUM), wide);
-                        assert!(high <= room, "{language:?}: {} is {high} high in {room}", way.line);
+                        let laid = Laid::of(size, &way);
+                        let words = measure_wrapped(way.line, &look::font(laid.line, weight::MEDIUM), laid.width);
+                        let foot = laid.over + laid.art + UNDER_ART + laid.name + UNDER_NAME + words;
+                        assert!(foot <= size.y - 3.0 && laid.line >= least, "{language:?}: {} ends at {foot} of {size:?}: {laid:?}", way.line);
                     }
                 }
             });

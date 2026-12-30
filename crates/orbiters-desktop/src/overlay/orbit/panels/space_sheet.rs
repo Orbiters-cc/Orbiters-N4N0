@@ -179,6 +179,28 @@ struct Stack {
     over: f32,
 }
 
+/// The sizes the card's title and its line are written in: the first that fits.
+const TITLE_SIZES: [f32; 3] = [24.0, 21.0, 18.0];
+const TITLE_HIGH: f32 = 60.0;
+const LINE_SIZES: [f32; 3] = [17.0, 15.5, 14.0];
+/// What a picture beside the words takes: its width with the gap, and its height.
+const BESIDE: f32 = 88.0;
+const BESIDE_HIGH: f32 = 76.0;
+
+/// Something is told by a small picture beside the words, over the ways.
+fn beside(view: &vr_space::View) -> bool {
+    !matches!(view.art, Art::Resting)
+}
+
+/// Where the words over the ways end when they are as large as they get.
+fn words_foot(card: Rect, view: &vr_space::View) -> f32 {
+    let picture = beside(view);
+    let width = card.width() - 2.0 * PAD - if picture { BESIDE } else { 0.0 };
+    let title = TITLE_SIZES.map(|size| measure_wrapped(view.title, &look::font(size, weight::BOLD), width)).into_iter().reduce(|a, b| if a <= TITLE_HIGH { a } else { b }).unwrap_or(0.0);
+    let words = title + 5.0 + measure_wrapped(&view.line, &look::font(LINE_SIZES[0], weight::MEDIUM), width);
+    card.top() + 14.0 + words.max(if picture { BESIDE_HIGH } else { 0.0 })
+}
+
 fn stack(card: Rect, view: &vr_space::View) -> Stack {
     let rows = foot(view).len();
     let mut y = card.bottom() - PAD + 4.0 - rows as f32 * (HIGH + 10.0);
@@ -186,8 +208,10 @@ fn stack(card: Rect, view: &vr_space::View) -> Stack {
         y -= 70.0;
         r(card.right() - 104.0, y + 4.0, 96.0, 58.0)
     });
+    // The ways have all the room there is under the words, and never less than this.
     let ways = view.ways.then(|| {
-        let (high, wide) = (if rows > 1 { 156.0 } else { 178.0 }, (card.width() - 2.0 * PAD - 10.0) / 2.0);
+        let (least, wide) = (if rows > 1 { 156.0_f32 } else { 178.0 }, (card.width() - 2.0 * PAD - 10.0) / 2.0);
+        let high = least.max(y - 6.0 - words_foot(card, view) - 12.0);
         y -= high + 6.0;
         [0.0, 1.0].map(|k| r(card.left() + PAD + k * (wide + 10.0), y, wide, high))
     });
@@ -240,10 +264,10 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
         let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
         let stack = stack(card, &view);
         // The ways have pictures of their own: what stands is told by a small one beside the words, once there is something to show.
-        let small = view.ways.then_some(!matches!(view.art, Art::Resting));
+        let small = view.ways.then_some(beside(view));
         let art = match small {
             None => Rect::from_center_size(pos2(card.center().x, card.top() + 18.0 + 102.0), vec2(204.0, 204.0)),
-            Some(_) => r(card.right() - PAD - 76.0, card.top() + 14.0, 76.0, 76.0),
+            Some(_) => r(card.right() - PAD - BESIDE_HIGH, card.top() + 14.0, BESIDE_HIGH, BESIDE_HIGH),
         };
         // Pictures here are made as things change: the pair goes along with what has been measured.
         let t = match view.art {
@@ -259,9 +283,9 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
                 lines(p, pos2(x, y + 6.0), &view.line, 17.0, weight::MEDIUM, look::muted(), width, 6);
             }
             Some(beside) => {
-                let width = if beside { width - 88.0 } else { width };
-                let y = in_room(p, pos2(x, card.top() + 14.0), view.title, [24.0, 21.0, 18.0], weight::BOLD, look::label(), vec2(width, 60.0));
-                in_room(p, pos2(x, y + 5.0), &view.line, [17.0, 15.5, 14.0], weight::MEDIUM, look::muted(), vec2(width, stack.over - y - 5.0));
+                let width = if beside { width - BESIDE } else { width };
+                let y = in_room(p, pos2(x, card.top() + 14.0), view.title, TITLE_SIZES, weight::BOLD, look::label(), vec2(width, TITLE_HIGH));
+                in_room(p, pos2(x, y + 5.0), &view.line, LINE_SIZES, weight::MEDIUM, look::muted(), vec2(width, stack.over - y - 5.0));
             }
         }
         if let Some(at) = stack.follow {
@@ -504,6 +528,28 @@ mod tests {
                     let high = |text: &str, size: f32, strength: f32| measure_wrapped(text, &look::font(size, strength), width);
                     let words = high(view.title, 18.0, weight::BOLD).max(26.0) + 5.0 + high(&view.line, 14.0, weight::MEDIUM);
                     assert!(LEFT.top() + 14.0 + words <= eight.top(), "{language:?} {:?}: {words} over {eight:?}", facts.space.status.calibration);
+                }
+            });
+        }
+    }
+
+    /// The ways fill the card under its words (they stood small at its foot, under a gap), with their words as large as the card's own: before a first
+    /// calibration, after one that failed and after one that worked.
+    #[test]
+    fn the_two_ways_fill_the_card_with_words_as_large_as_its_own() {
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for (calibration, undo) in [(Calibration::Ready, false), (Calibration::Failed, false), (Calibration::Failed, true), (Calibration::Lined { within_mm: 4 }, true)] {
+                    let view = SpaceStatus { calibration: calibration.clone(), undo, ..Default::default() }.view().unwrap();
+                    let stack = stack(LEFT, &view);
+                    let [rect, _] = stack.ways.unwrap();
+                    assert!(rect.height() >= 250.0, "{language:?} {calibration:?}: {rect:?}");
+                    let gap = rect.top() - words_foot(LEFT, &view);
+                    assert!((0.0..=16.0).contains(&gap), "{language:?} {calibration:?}: {gap} of nothing over them");
+                    for way in vr_space::ways() {
+                        let laid = ways_sheet::Laid::of(rect.size(), &way);
+                        assert!(laid.line >= 16.0 && laid.art >= 80.0, "{language:?} {calibration:?}: {} in {laid:?}", way.name);
+                    }
                 }
             });
         }

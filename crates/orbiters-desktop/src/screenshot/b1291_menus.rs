@@ -14,7 +14,7 @@ pub(super) fn shots(out: &Path, scenarios: &[Scenario]) -> anyhow::Result<()> {
         orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
             let tag = language.tag();
             // Signed out of VRChat, and with the friends and the instances of someone signed in.
-            for (scene, name) in [("home", "signed-out"), ("launcher-pictures-cached", "signed-in")] {
+            for (scene, name) in [("home", "signed-out"), ("launcher-pictures-cached", "signed-in"), ("b1220-home-idle-no-close-all", "play")] {
                 let sc = scenarios.iter().find(|s| s.name == scene).with_context(|| format!("no scene {scene}"))?;
                 for (hand, laser, how) in [(0, None, "left"), (1, Some("All tools"), "right-pointed")] {
                     let home = dashboard::launcher_page(sc, menus::page_px(), laser)?;

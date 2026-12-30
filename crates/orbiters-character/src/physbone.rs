@@ -9,6 +9,7 @@
 //! under a grab, and the grab itself.
 use crate::physdata::{ColliderSettings, PhysBoneSettings};
 use crate::skeleton::Skeleton;
+use crate::tail::{Capsule, ROUND};
 use glam::{EulerRot, Quat, Vec3};
 use std::sync::Arc;
 
@@ -57,8 +58,47 @@ pub struct PhysBoneChain {
     origin: Vec3,
     phase: f32,
     grab: Option<(usize, Vec3)>,
+    meets: Option<Meets>,
+}
+/// What a chain does not go through where it has no collider for it: the ground and the avatar itself.
+#[derive(Clone, Debug)]
+struct Meets {
+    ground: f32,
+    /// Of every link, metres.
+    thick: Vec<f32>,
+    /// The avatar's own trunk and legs, metres.
+    body: [Capsule; ROUND],
+}
+impl Meets {
+    /// The way a link lies then.
+    fn turn(&self, j: usize, start: Vec3, mut dir: Vec3, len: f32) -> Vec3 {
+        let thick = self.thick[j];
+        for _ in 0..2 {
+            let mut tip = start + dir * len;
+            // (It begins inside the body.)
+            if j > 0 {
+                for c in &self.body {
+                    tip += c.out(tip, thick * 0.55).unwrap_or(Vec3::ZERO);
+                }
+            }
+            tip.y = tip.y.max(self.ground + thick);
+            dir = (tip - start).try_normalize().unwrap_or(dir);
+        }
+        dir
+    }
 }
 impl PhysBoneChain {
+    /// It lies on the ground at this height and goes round this body. `unit`: a hip height, metres;
+    /// `thick`: of a bone, hip heights.
+    pub(crate) fn meet(&mut self, unit: f32, ground: f32, body: [Capsule; ROUND], thick: impl Fn(usize) -> f32) {
+        match &mut self.meets {
+            Some(m) => (m.ground, m.body) = (ground, body),
+            None => self.meets = Some(Meets { ground, body, thick: self.links.iter().map(|l| thick(l.child.unwrap_or(l.i)) * unit).collect() }),
+        }
+    }
+    pub(crate) fn meet_nothing(&mut self) {
+        self.meets = None;
+    }
     pub fn new(settings: PhysBoneSettings, colliders: Arc<[ColliderSettings]>, sk: &Skeleton) -> Self {
         let root = settings.root;
         let mut links: Vec<Link> = Vec::new();
@@ -121,6 +161,7 @@ impl PhysBoneChain {
             origin: sk.world_pos(0),
             phase: 0.,
             grab: None,
+            meets: None,
         };
         c.reset(sk);
         c
@@ -145,6 +186,10 @@ impl PhysBoneChain {
             l.stretch = 1.;
         }
     }
+    /// Whether this bone is one of its own.
+    pub(crate) fn moves(&self, bone: usize) -> bool {
+        self.links.iter().any(|l| l.i == bone && !l.rigid)
+    }
     /// Whether a hand may take it.
     pub fn grabbable(&self) -> bool {
         self.settings.enabled && self.settings.allow_grabbing != 0
@@ -155,6 +200,10 @@ impl PhysBoneChain {
             let end = l.child.map_or_else(|| sk.world[l.i].transform_point3(l.offset), |c| sk.world_pos(c));
             (l.i, l.parent.map(|p| self.links[p].i), sk.world_pos(l.i), end)
         })
+    }
+    /// Whether a hand has it.
+    pub(crate) fn is_held(&self) -> bool {
+        self.grab.is_some()
     }
     /// Hold the far end of this bone in world space, or release with None.
     pub fn grab(&mut self, target: Option<(usize, Vec3)>) {
@@ -268,6 +317,9 @@ impl PhysBoneChain {
                 let ref_dir = axis / length;
                 if s.limit_type != 0 {
                     dir = limit(s, u, rot, ref_dir, dir);
+                }
+                if let Some(m) = &self.meets {
+                    dir = m.turn(j, start, dir, len);
                 }
                 let turn = arc(ref_dir, dir);
                 l.solved = (turn * rot).normalize();

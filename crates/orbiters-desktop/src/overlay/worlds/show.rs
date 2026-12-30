@@ -26,8 +26,6 @@ use std::time::{Duration, Instant};
 pub const FAR_M: f32 = 8.0;
 /// A picture stays this long once it is whole.
 const STAYS: Duration = Duration::from_millis(5000);
-/// And the first night, before the first picture grows out of it.
-const NIGHT_STAYS: Duration = Duration::from_millis(250);
 
 /// The light copies follow the list, on a thread of its own: it alone says which pictures everyone may see, so it is read once where there are
 /// copies (one whose picture is no longer for everyone goes) or pictures kept from before there were any. With neither, nothing is read.
@@ -36,6 +34,39 @@ pub fn light_copies_from_before() {
         let source = super::catalog::Source::current();
         if source.light_copies_wait() {
             source.listing().or_log("the list for the light copies was not read");
+        }
+    }).or_log("a thread could not be started");
+}
+
+/// The light copies for the next start, made before SteamVR starts: in the service, once in each of its runs, while neither a game nor SteamVR runs
+/// (`busy`; none: the service ends), with the lowest wish for the processor. A start may be the first thing its person does, so where no picture was ever
+/// seen a few are fetched (`may_fetch`: not over a line that is paid by what comes).
+pub fn light_copies_before_vr(busy: impl Fn() -> Option<bool> + Send + 'static, may_fetch: impl Fn() -> bool + Send + 'static) {
+    /// After the app's own start; between two looks; and after a round that did not get there.
+    const FIRST: Duration = Duration::from_secs(15);
+    const LOOK: Duration = Duration::from_secs(5);
+    const AGAIN: Duration = Duration::from_secs(600);
+    std::thread::Builder::new().name("3d-worlds-lights-early".into()).spawn(move || {
+        orbiters_projects::discovery::low_priority();
+        std::thread::sleep(FIRST);
+        let mut calm = 0;
+        for _round in 0..12 {
+            // Quiet twice in a row: not between a game's end and the next one's start.
+            while calm < 2 {
+                match busy() {
+                    None => return,
+                    Some(true) => calm = 0,
+                    Some(false) => calm += 1,
+                }
+                std::thread::sleep(LOOK);
+            }
+            let made = super::catalog::Source::current().light_copies_made(may_fetch(), &|| busy() != Some(false));
+            if let Ok(true) = made {
+                return;
+            }
+            made.or_log("the light copies were not made");
+            calm = 0;
+            std::thread::sleep(AGAIN);
         }
     }).or_log("a thread could not be started");
 }
@@ -122,6 +153,8 @@ pub struct Queue {
     calm: bool,
     disk: Arc<Disk>,
     nights: u64,
+    /// It counts as showing ([`light::SHOWING`]): no copies are made beside it.
+    counts: bool,
 }
 
 impl Queue {
@@ -130,11 +163,22 @@ impl Queue {
     }
 
     fn of(calm: bool, disk: Arc<Disk>) -> Self {
-        light::SHOWING.fetch_add(1, Ordering::Relaxed);
         let names = Lights(&disk).names();
-        let mut queue = Self { order: Order { names, at: 0 }, now: Arc::new(night(1)), coming: None, ready: None, calm, disk, nights: 1 };
+        let mut queue = Self { order: Order { names, at: 0 }, now: Arc::new(night(1)), coming: None, ready: None, calm, disk, nights: 1, counts: false };
         queue.get_next();
         queue
+    }
+
+    /// It shows from now on.
+    fn shows(&mut self) {
+        if !std::mem::replace(&mut self.counts, true) {
+            light::SHOWING.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// It has nothing but nights, and there are pictures by now.
+    fn has_only_now_some(&self) -> bool {
+        self.only_nights() && self.ready.as_ref().is_none_or(|r| r.light.world.is_empty()) && !Lights(&self.disk).names().is_empty()
     }
 
     /// The one after the one that shows.
@@ -203,12 +247,14 @@ impl Queue {
 
 impl Drop for Queue {
     fn drop(&mut self) {
-        light::SHOWING.fetch_sub(1, Ordering::Relaxed);
+        if self.counts {
+            light::SHOWING.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
 enum Stage {
-    /// A picture stays from then (once it was whole), or until then for the first night.
+    /// A picture stays from then (once it was whole); before the first there is nothing to wait for.
     Stays { since: Option<Instant>, long: Duration },
     /// What was got ready is on its way to the graphics card.
     Loading,
@@ -233,13 +279,36 @@ impl Show {
         Self {
             view: View::far(&format!("{key}.launching"), FAR_M),
             queue: Queue::begin(calm),
-            stage: Stage::Stays { since: None, long: NIGHT_STAYS },
+            stage: Stage::Stays { since: None, long: Duration::ZERO },
             calm,
             began: Instant::now(),
             first: None,
             shown: 0,
             leaving: false,
         }
+    }
+
+    /// Before it is wanted: its device and programs are made and its first picture is read, and nothing of it is up.
+    pub fn prepare(&mut self, steamvr: &vr::Client) {
+        self.queue.turn();
+        if self.view.error.is_none() {
+            self.view.warm_up(steamvr);
+        }
+    }
+
+    /// It is wanted from now on.
+    pub fn starts(&mut self) {
+        self.began = Instant::now();
+        self.queue.shows();
+    }
+
+    pub fn calm(&self) -> bool {
+        self.calm
+    }
+
+    /// What it got ready is a night, and there are pictures by now.
+    pub fn has_only_now_some(&self) -> bool {
+        self.queue.has_only_now_some()
     }
 
     /// The world whose picture is around the person.

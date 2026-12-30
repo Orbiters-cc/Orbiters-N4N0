@@ -262,6 +262,8 @@ enum Ask {
 
 /// How long one picture takes to give way to the next, from the wave's start at the feet to its end.
 pub const CHANGE: Duration = Duration::from_millis(3000);
+/// The first picture after a press comes faster: it is what the person waits for.
+pub const FIRST_CHANGE: Duration = Duration::from_millis(1100);
 /// The most a change goes on by between two drawings of it: after a slow one it goes on from where it was seen, and never jumps.
 const CHANGE_STEP: Duration = Duration::from_millis(50);
 
@@ -270,13 +272,14 @@ const CHANGE_STEP: Duration = Duration::from_millis(50);
 struct Change {
     at: f32,
     since: Option<Instant>,
+    takes: Duration,
     pace: Pace,
     light: [f32; 3],
 }
 
 impl Change {
-    fn of(both: &Capture, light: [f32; 3]) -> Option<Self> {
-        both.change.as_ref().map(|c| Self { at: 0.0, since: None, pace: c.pace, light })
+    fn of(both: &Capture, takes: Duration, light: [f32; 3]) -> Option<Self> {
+        both.change.as_ref().map(|c| Self { at: 0.0, since: None, takes, pace: c.pace, light })
     }
 
     /// Time goes on for it: asked each time it is about to be drawn.
@@ -284,7 +287,7 @@ impl Change {
         if let Some(since) = self.since.as_mut() {
             let gone = now.saturating_duration_since(*since).min(CHANGE_STEP);
             *since = now;
-            self.at = (self.at + gone.as_secs_f32() / CHANGE.as_secs_f32()).min(1.0);
+            self.at = (self.at + gone.as_secs_f32() / self.takes.as_secs_f32()).min(1.0);
         }
     }
 
@@ -778,7 +781,7 @@ impl View {
     pub fn show_changing(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, both: Arc<Capture>, light: [f32; 3]) {
         self.small_on = false;
         self.change_seen = false;
-        self.change = Change::of(&both, light);
+        self.change = Change::of(&both, FIRST_CHANGE, light);
         self.show(overlay, steamvr, both);
     }
 
@@ -793,7 +796,7 @@ impl View {
             return false;
         }
         self.change_seen = false;
-        self.change = Change::of(&both, light);
+        self.change = Change::of(&both, CHANGE, light);
         self.load_in_place(both, false);
         true
     }
@@ -2080,7 +2083,7 @@ mod tests {
         let pace = super::Pace::of([0.0; 3], 1.6, [(&g, 0..0), (&g, 0..0)]);
         let begin = std::time::Instant::now();
         let of = |gaps: &[u64]| {
-            let (mut change, mut now, mut largest) = (super::Change { at: 0.0, since: Some(begin), pace, light: [1.0; 3] }, begin, 0.0f32);
+            let (mut change, mut now, mut largest) = (super::Change { at: 0.0, since: Some(begin), takes: super::CHANGE, pace, light: [1.0; 3] }, begin, 0.0f32);
             for gap in gaps {
                 now += std::time::Duration::from_millis(*gap);
                 let before = change.at;
@@ -2092,7 +2095,7 @@ mod tests {
         assert!((of(&[40; 75]).0 - 1.0).abs() < 1e-3);
         let (at, largest) = of(&[33, 33, 700, 33]);
         assert!(largest <= 0.0168 && at < 0.06, "{at} {largest}");
-        let mut waits = super::Change { at: 0.0, since: None, pace, light: [1.0; 3] };
+        let mut waits = super::Change { at: 0.0, since: None, takes: super::CHANGE, pace, light: [1.0; 3] };
         waits.goes_on(begin + std::time::Duration::from_secs(9));
         assert_eq!(waits.at, 0.0, "not before the pictures are there");
     }

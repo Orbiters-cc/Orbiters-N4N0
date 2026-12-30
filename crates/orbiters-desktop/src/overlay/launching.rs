@@ -62,14 +62,10 @@ fn on_floor(head: &Matrix34) -> Matrix34 {
     Matrix34 { m: [[1.0, 0.0, 0.0, head.m[0][3]], [0.0, 0.0, 1.0, 0.01], [0.0, -1.0, 0.0, head.m[2][3]]] }
 }
 
-/// What SteamVR says of VRChat in the headset.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct InHeadset {
-    /// It shows its own picture in it.
-    pub shows: bool,
-    /// It has SteamVR's scene, whatever is seen of it.
-    pub has_it: bool,
-}
+/// The pictures stay ready this long after a menu of ours was last open: Play is pressed in one.
+const READY_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// Whether there are pictures by now, while none were: asked this often.
+const ASKS_AGAIN: std::time::Duration = std::time::Duration::from_secs(15);
 
 struct Made {
     veil: vr::OverlayHandle,
@@ -81,6 +77,10 @@ pub struct LaunchingHost {
     show: Show,
     made: Option<Made>,
     pictures: Option<Pictures>,
+    /// The next start's, with nothing of them up: their device and programs made and the first picture read, so that a press shows it at once.
+    ready: Option<(Pictures, Instant)>,
+    /// A menu of ours was open then.
+    menu_at: Option<Instant>,
     /// SteamVR would not make them: once for each start.
     refused: Option<u64>,
     card: Option<Card>,
@@ -99,7 +99,7 @@ pub struct LaunchingHost {
 
 impl Default for LaunchingHost {
     fn default() -> Self {
-        Self { show: Show::new(LaunchMode::Vr), made: None, pictures: None, refused: None, card: None, pictured: None, since: Instant::now(), looked: false, roomed: None, room: false, timed: None }
+        Self { show: Show::new(LaunchMode::Vr), made: None, pictures: None, ready: None, menu_at: None, refused: None, card: None, pictured: None, since: Instant::now(), looked: false, roomed: None, room: false, timed: None }
     }
 }
 
@@ -144,16 +144,43 @@ impl LaunchingHost {
         Ok(Made { veil, glow, alpha: 0.0 })
     }
 
-    /// One turn. `taken`: a 3D picture somebody opened is up: it stays,
+    /// The next start's pictures are got ready while Play can be pressed in the headset, and let go of a while after: no game runs, and a menu of ours is or
+    /// was just open.
+    fn get_ready(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, wanted: bool, calm: bool, now: Instant) {
+        let wanted = wanted && self.menu_at.is_some_and(|at| now.saturating_duration_since(at) < READY_FOR);
+        if let Some((pictures, looked)) = self.ready.as_mut() {
+            pictures.prepare(steamvr);
+            let again = now.saturating_duration_since(*looked) >= ASKS_AGAIN;
+            if again {
+                *looked = now;
+            }
+            if !wanted || pictures.calm() != calm || again && pictures.has_only_now_some() {
+                pictures.destroy(overlay);
+                self.ready = None;
+            }
+        } else if wanted {
+            let mut pictures = Pictures::begin(KEY, calm);
+            pictures.prepare(steamvr);
+            self.ready = Some((pictures, now));
+        }
+    }
+
+    /// One turn. `shows`: SteamVR has VRChat's picture; `menu`: a menu of ours is open. `taken`: a 3D picture somebody opened is up: it stays,
     /// and the show has none of its own.
-    pub(super) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, snap: &crate::state::Snapshot, vrchat: InHeadset, taken: bool, now: Instant) {
+    pub(super) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, snap: &crate::state::Snapshot, shows: bool, menu: bool, taken: bool, now: Instant) {
         // (Never beside VRChat: it is minutes of a processor's core.)
         let alone = !snap.vrchat.running && !matches!(snap.launcher.game, Game::Starting(_) | Game::Running(_));
         if !self.looked && alone && snap.settings.vr_space.launching && now.saturating_duration_since(self.since) >= LOOKS_AFTER && self.show.idle(now) {
             self.looked = true;
             super::worlds::show::light_copies_from_before();
         }
-        let frame = self.show.step(&Facts { has_it: vrchat.has_it, ..Facts::of(snap, vrchat.shows, now) });
+        if menu {
+            self.menu_at = Some(now);
+        }
+        let frame = self.show.step(&Facts::of(snap, shows, now));
+        if !frame.pictures && self.pictures.is_none() {
+            self.get_ready(overlay, steamvr, alone && !taken && snap.settings.vr_space.launching, snap.settings.reduce_motion, now);
+        }
         if let Some(id) = self.show.starts_here().filter(|id| self.roomed != Some(*id)) {
             (self.roomed, self.room) = (Some(id), true);
         }
@@ -206,9 +233,11 @@ impl LaunchingHost {
             made.alpha = alpha;
         }
         // The ground first: the pictures' graphics device is made the turn after it is seen.
-        if frame.pictures && !taken && made.alpha > 0.3 && self.pictured != Some(frame.id) {
+        if frame.pictures && !taken && (made.alpha > 0.3 || self.ready.is_some()) && self.pictured != Some(frame.id) {
             self.pictured = Some(frame.id);
-            self.pictures = Some(Pictures::begin(KEY, snap.settings.reduce_motion));
+            let mut pictures = self.ready.take().map_or_else(|| Pictures::begin(KEY, snap.settings.reduce_motion), |(ready, _)| ready);
+            pictures.starts();
+            self.pictures = Some(pictures);
         }
     }
 
@@ -228,7 +257,7 @@ impl LaunchingHost {
     }
 
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
-        if let Some(mut pictures) = self.pictures.take() {
+        for mut pictures in self.pictures.take().into_iter().chain(self.ready.take().map(|(ready, _)| ready)) {
             pictures.destroy(overlay);
         }
         if let Some(made) = self.made.take() {

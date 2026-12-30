@@ -23,6 +23,10 @@ use orbiters_reconstruct::tree::Tree;
 pub const MOST: usize = 300_000;
 /// Copies kept at most.
 pub const KEPT: usize = 12;
+/// With fewer than this a start has too little to show: some are fetched for it ([`starters`]).
+pub const STARTERS: usize = 3;
+/// The splats of a picture fetched for that alone: 14 MB to download at most.
+const STARTER_SPLATS: std::ops::RangeInclusive<u32> = 100_000..=700_000;
 /// The sky maps' width.
 pub const SKY: usize = 512;
 const PART: &str = "light";
@@ -163,6 +167,15 @@ impl Light {
 /// Whether everyone may see `e`, and this computer has nothing of its own in it.
 pub fn for_everyone(e: &Entry) -> bool {
     e.capture && e.only_for.is_none() && e.local.is_none() && !e.is_shared()
+}
+
+/// What is fetched where fewer than [`STARTERS`] of `listed` have a copy among `have`: public pictures that are small to download, Orbiters' own and those of
+/// the best liked worlds first.
+pub fn starters<'a>(listed: &'a [Entry], have: &[String]) -> Vec<&'a Entry> {
+    let mut may: Vec<&Entry> = listed.iter().filter(|e| for_everyone(e) && e.slot.is_some() && STARTER_SPLATS.contains(&e.splats) && !have.contains(&Key::of(e).file(PART))).collect();
+    may.sort_by_key(|e| (!e.official, std::cmp::Reverse(e.favorites.unwrap_or(0))));
+    may.truncate(STARTERS.saturating_sub(have.len()));
+    may
 }
 
 /// The light copies on disk.
@@ -344,6 +357,22 @@ mod tests {
         lights.keep_only(&[hidden]);
         assert!(lights.names().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_first_start_gets_a_few_small_public_pictures_and_no_other() {
+        let of = |id: u64, splats: u32, favorites: u64| {
+            let mut e = super::super::catalog::entry_for_test(id);
+            (e.splats, e.favorites) = (splats, Some(favorites));
+            e
+        };
+        let mut hidden = of(5, 300_000, 9_000);
+        hidden.only_for = Some(Vec::new());
+        let listed = [of(1, 300_000, 10), of(2, 2_000_000, 8_000), of(3, 400_000, 500), hidden, of(6, 500_000, 90), of(7, 350_000, 1)];
+        let ids = |have: &[String]| starters(&listed, have).iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(&[]), [3, 6, 1]);
+        assert_eq!(ids(&[Key::of(&listed[2]).file(PART)]), [6, 1]);
+        assert!(ids(&["a", "b", "c"].map(String::from)).is_empty());
     }
 
     #[test]

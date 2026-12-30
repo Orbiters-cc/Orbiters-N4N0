@@ -823,7 +823,7 @@ impl NetworkCost for SystemCost {
 }
 
 #[cfg(windows)]
-fn metered() -> bool {
+pub fn metered() -> bool {
     use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
     let Ok(cost) = NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.GetConnectionCost()) else { return false };
     let kind = cost.NetworkCostType().unwrap_or(NetworkCostType::Unknown);
@@ -870,7 +870,7 @@ fn inbound(_port: u16) -> Inbound {
 
 /// macOS and Linux do not tell a program like this one without more of their frameworks: never metered there yet.
 #[cfg(not(windows))]
-fn metered() -> bool {
+pub fn metered() -> bool {
     false
 }
 

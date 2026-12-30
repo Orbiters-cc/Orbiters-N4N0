@@ -2064,6 +2064,18 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     }
     ctl.start();
     orbiters_core::start_trace::stage("controller started"); // i18n: not shown (the start trace)
+    if cfg!(windows) && crate::children::sandboxed_service().is_none() {
+        // What the launch screen shows is made before anybody can press Play in the headset.
+        let ctl = Arc::downgrade(&ctl);
+        crate::overlay::worlds::show::light_copies_before_vr(
+            move || {
+                let s = ctl.upgrade()?.view();
+                let game = s.vrchat.running || !matches!(s.launcher.game, orbiters_core::launcher::Game::NotRunning);
+                Some(game || s.steamvr.running || !s.settings.vr_space.launching)
+            },
+            || !crate::device_link::metered(),
+        );
+    }
     ctl.start_bridge();
 
     #[cfg(not(windows))]

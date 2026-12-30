@@ -4,9 +4,10 @@
 //!
 //! It begins at the press itself where the press is made ([`pressed`]: this process knows before the service does), or with the
 //! service's word of a start asked for elsewhere ([`orbiters_core::launcher::LastStart`]). It ends:
-//! - when VRChat shows its own picture ([`Facts::shows`]), after it did so for a moment: a short fade;
-//! - when VRChat has had the headset for [`HAS_IT`] whatever its picture is, or its own log says that it is in a world: it ends without that
-//!   one signal too;
+//! - when VRChat's own log of this start says that its person is in the world, which it writes as it lifts its black picture, and SteamVR has
+//!   VRChat's picture in the headset ([`Facts::shows`]); without that second word a little later. SteamVR's word alone is not enough: it gives VRChat
+//!   the scene for many seconds of loading and of black (the owner's starts of 2026-12-30, in the tests);
+//! - when VRChat shows its picture for [`ASKS`] and goes to no world: it asks its person for something (to sign in);
 //! - when the start failed, never came or was over before VRChat was ready: the pictures go, the card says why, with Try again;
 //! - when the person hides it, for that start;
 //! - when the start was given up, everything is being closed, it is turned off ([`switch_words`]), or after [`HARD`]: nobody is kept in it by a
@@ -36,9 +37,10 @@ pub const COMES: Duration = Duration::from_millis(220);
 pub const GOES: Duration = Duration::from_millis(600);
 /// VRChat's picture has to stay this long: its first frames come with gaps.
 const STEADY: Duration = Duration::from_millis(400);
-/// VRChat has SteamVR's scene this long: it goes, whatever SteamVR says of its picture. (It has the scene from its first moments, some seconds before
-/// there is a picture.)
-pub const HAS_IT: Duration = Duration::from_secs(5);
+/// VRChat's log has the person in the world this long: it goes, whatever SteamVR says of its picture.
+const ARRIVED: Duration = Duration::from_secs(3);
+/// VRChat shows its picture this long and its log names no world it goes to: its sign-in is there, or a question. Or there is no log to say more.
+pub const ASKS: Duration = Duration::from_secs(20);
 /// The service's word of a start that ended may follow what is seen of the game by this much: until then no reason of our own is said, and one
 /// that was given up says none.
 const REASON_WAITS: Duration = Duration::from_secs(2);
@@ -47,7 +49,7 @@ const PRESS_WAITS: Duration = Duration::from_secs(5);
 /// A start older than this when it is first seen is not this moment's (the overlay came up beside a VRChat that waits).
 const FRESH_MS: i64 = 90_000;
 /// The longest one start is shown.
-pub const HARD: Duration = Duration::from_secs(90);
+pub const HARD: Duration = Duration::from_secs(120);
 /// How long a failure stays said.
 const SAID_FOR: Duration = Duration::from_secs(30);
 
@@ -84,14 +86,15 @@ pub struct Facts<'a> {
     pub press: Option<(i64, LaunchMode)>,
     /// It is wanted at all (`vr_space.launching`).
     pub on: bool,
-    /// VRChat shows its own picture where this one is.
+    /// VRChat is what SteamVR has in the headset, with no loading of its own. (A picture may still be black, or a loading one.)
     pub shows: bool,
-    /// VRChat is what SteamVR has in the headset, whatever is seen of it.
-    pub has_it: bool,
     /// A VRChat runs on this computer.
     pub process: bool,
-    /// VRChat's own log says that it is in a world: its start is over.
-    pub in_world: bool,
+    /// VRChat's log that is read, and what it says: a world is being gone to, and the person is in it. The moment VRChat comes up that is still the
+    /// log of the time before, which ended in a world.
+    pub log: Option<&'a std::path::Path>,
+    pub joins: bool,
+    pub arrived: bool,
     /// Everything is being closed.
     pub quitting: bool,
     pub now: Instant,
@@ -99,7 +102,7 @@ pub struct Facts<'a> {
 }
 
 impl<'a> Facts<'a> {
-    /// As it is now. `shows`: VRChat shows its own picture where this one is.
+    /// As it is now. `shows`: SteamVR has VRChat's picture.
     pub fn of(snap: &'a crate::state::Snapshot, shows: bool, now: Instant) -> Self {
         let vrchat = &snap.vrchat;
         Self {
@@ -107,9 +110,10 @@ impl<'a> Facts<'a> {
             press: last_press(),
             on: snap.settings.vr_space.launching,
             shows,
-            has_it: false,
             process: vrchat.running && !vrchat.remote || !vrchat.runs.is_empty(),
-            in_world: vrchat.world.in_world && !vrchat.remote,
+            log: vrchat.world.log_file.as_deref().filter(|_| !vrchat.remote),
+            joins: vrchat.world.in_world,
+            arrived: vrchat.world.in_world && vrchat.world.arrived,
             quitting: snap.quit_all.state.under_way(),
             now,
             now_ms: now_ms(),
@@ -182,8 +186,8 @@ pub struct Show {
     started: bool,
     /// Its process was seen: from then on it is what says whether VRChat is there.
     process: bool,
-    /// VRChat was seen in no world since it began (what its log said of the last time is not of this one).
-    outside: bool,
+    /// VRChat's log when it began, with no VRChat running: what that one says is of the time before.
+    log_before: Option<std::path::PathBuf>,
     /// It is gone without having shown its picture: since when.
     gone: Option<Instant>,
     /// What stood on the page when it was pressed.
@@ -191,7 +195,7 @@ pub struct Show {
     /// Hidden before the service said the start: its word of it brings nothing back.
     put_by: bool,
     shows_since: Option<Instant>,
-    has_it_since: Option<Instant>,
+    arrived_since: Option<Instant>,
     says: Option<Says>,
     ground: (f32, f32, Option<Instant>),
 }
@@ -199,7 +203,7 @@ pub struct Show {
 impl Show {
     /// The show of the starts of one kind: a headset's are [`LaunchMode::Vr`].
     pub fn new(place: LaunchMode) -> Self {
-        Self { place, phase: Phase::Off, of: 0, press: 0, card: 0, began: None, known: false, ran: false, started: false, process: false, outside: false, gone: None, before: Instead::default(), put_by: false, shows_since: None, has_it_since: None, says: None, ground: (0.0, 0.0, None) }
+        Self { place, phase: Phase::Off, of: 0, press: 0, card: 0, began: None, known: false, ran: false, started: false, process: false, log_before: None, gone: None, before: Instead::default(), put_by: false, shows_since: None, arrived_since: None, says: None, ground: (0.0, 0.0, None) }
     }
 
     fn ground_at(&self, now: Instant) -> f32 {
@@ -217,7 +221,7 @@ impl Show {
 
     fn begin(&mut self, of: i64, known: bool, f: &Facts) {
         let now = f.now;
-        *self = Self { phase: Phase::On, of, press: self.press, card: of, began: Some(now), known, before: Instead::of(f.launcher), says: Some(Says::Starting), ground: self.ground, ..Self::new(self.place) };
+        *self = Self { phase: Phase::On, of, press: self.press, card: of, began: Some(now), known, before: Instead::of(f.launcher), log_before: f.log.filter(|_| !f.process).map(Into::into), says: Some(Says::Starting), ground: self.ground, ..Self::new(self.place) };
         self.ground_to(1.0, now);
     }
 
@@ -279,10 +283,12 @@ impl Show {
         let age = self.began.map_or(Duration::ZERO, |b| now.saturating_duration_since(b));
         let held = |since: Option<Instant>, least: Duration| since.is_some_and(|s| now.saturating_duration_since(s) >= least);
         self.shows_since = f.shows.then(|| self.shows_since.unwrap_or(now));
-        self.has_it_since = f.has_it.then(|| self.has_it_since.unwrap_or(now));
-        self.outside |= !f.in_world;
+        let log = f.log.is_some() && f.log != self.log_before.as_deref();
+        self.arrived_since = (log && f.arrived).then(|| self.arrived_since.unwrap_or(now));
         self.process |= f.process;
-        if held(self.shows_since, STEADY) || held(self.has_it_since, HAS_IT) || self.outside && f.in_world || f.quitting || age >= HARD || !self.known && (age >= PRESS_WAITS || Instead::of(f.launcher).since(&self.before)) {
+        let there = held(self.shows_since, STEADY) && self.arrived_since.is_some() || held(self.arrived_since, ARRIVED);
+        let asks = held(self.shows_since, ASKS) && !(log && f.joins);
+        if there || asks || f.quitting || age >= HARD || !self.known && (age >= PRESS_WAITS || Instead::of(f.launcher).since(&self.before)) {
             return self.leave(now);
         }
         let failed = f.launcher.last_start.as_ref().filter(|s| self.known && s.at_ms == self.of).and_then(|s| s.failed.clone());
@@ -456,22 +462,23 @@ mod tests {
         press: Option<(i64, LaunchMode)>,
         on: bool,
         shows: bool,
-        has_it: bool,
         process: bool,
-        in_world: bool,
+        log: &'static str,
+        joins: bool,
+        arrived: bool,
         quitting: bool,
         show: Show,
     }
 
     impl World {
         fn new() -> Self {
-            Self { t: Instant::now(), ms: T0, launcher: LauncherState::default(), press: None, on: true, shows: false, has_it: false, process: false, in_world: false, quitting: false, show: Show::new(LaunchMode::Vr) }
+            Self { t: Instant::now(), ms: T0, launcher: LauncherState::default(), press: None, on: true, shows: false, process: false, log: "before", joins: false, arrived: false, quitting: false, show: Show::new(LaunchMode::Vr) }
         }
 
         fn look(&mut self, after_ms: u64) -> Frame {
             self.t += Duration::from_millis(after_ms);
             self.ms += after_ms as i64;
-            self.show.step(&Facts { launcher: &self.launcher, press: self.press, on: self.on, shows: self.shows, has_it: self.has_it, process: self.process, in_world: self.in_world, quitting: self.quitting, now: self.t, now_ms: self.ms })
+            self.show.step(&Facts { launcher: &self.launcher, press: self.press, on: self.on, shows: self.shows, process: self.process, log: Some(self.log.as_ref()), joins: self.joins, arrived: self.arrived, quitting: self.quitting, now: self.t, now_ms: self.ms })
         }
 
         fn asked(&mut self, mode: LaunchMode) {
@@ -502,6 +509,11 @@ mod tests {
         w.launcher.game = Game::Running(LaunchMode::Vr);
         assert_eq!(w.look(10).says, Some(Says::Loading));
         // VRChat's picture, first with a gap.
+        (w.log, w.joins, w.shows) = ("now", true, true);
+        assert!(w.look(10).pictures && w.look(5_000).pictures, "its loading, or black");
+        w.arrived = true;
+        w.shows = false;
+        w.look(10);
         w.shows = true;
         assert!(w.look(10).pictures);
         w.shows = false;
@@ -676,13 +688,12 @@ mod tests {
         w.asked(LaunchMode::Vr);
         w.launcher.game = Game::Running(LaunchMode::Vr);
         w.look(10);
-        assert!(HARD <= Duration::from_secs(90));
+        assert!(HARD <= Duration::from_secs(120));
         assert!(w.look(HARD.as_millis() as u64 - 1).pictures);
         assert!(!w.look(1).pictures);
     }
 
-    /// VRChat runs, and SteamVR never says that it shows its own picture: the dark goes all the same, by each of the other signs alone, and none of them is
-    /// a failure.
+    /// VRChat runs, and one of the two signs is never said, or is no sign of this start: the dark goes all the same, and none of it is a failure.
     #[test]
     fn it_ends_without_the_one_sign_that_vrchat_shows_its_picture() {
         let running = || {
@@ -693,24 +704,59 @@ mod tests {
             assert!(w.look(5_000).pictures);
             w
         };
-        // It has the headset.
+        // SteamVR never says it.
         let mut w = running();
-        w.has_it = true;
-        assert!(w.look(10).pictures && w.look(HAS_IT.as_millis() as u64 - 1).pictures);
+        (w.log, w.joins, w.arrived) = ("now", true, true);
+        assert!(w.look(10).pictures && w.look(ARRIVED.as_millis() as u64 - 1).pictures);
         let f = w.look(1);
         assert_eq!((f.pictures, f.says), (false, None));
         assert_eq!(w.look(700).ground, 0.0);
-        // Only when it keeps it: SteamVR gives it away and back while VRChat starts.
-        let mut w = running();
-        for has_it in [true, false, true, false, true] {
-            w.has_it = has_it;
-            assert!(w.look(3_000).pictures, "{has_it}");
+        // No world is gone to: it asks its person to sign in; the same where there is no log of this start.
+        for log in ["now", "before"] {
+            let mut w = running();
+            (w.log, w.shows) = (log, true);
+            assert!(w.look(10).pictures && w.look(ASKS.as_millis() as u64 - 1).pictures);
+            assert!(!w.look(1).pictures, "{log}");
         }
-        // Its log says it is in a world.
+        // A world that takes long to load: not there yet.
         let mut w = running();
-        w.in_world = true;
-        let f = w.look(10);
-        assert_eq!((f.pictures, f.says), (false, None));
+        (w.log, w.joins, w.shows) = ("now", true, true);
+        assert!(w.look(10).pictures && w.look(60_000).pictures);
+    }
+
+    /// The owner's two starts of 2026-12-30, second by second from the press, as our log and VRChat's have them: when its process came (and with it, for
+    /// some seconds, what the log of the time before had said: in a world), when its own log began, when it went to a world, when SteamVR had its picture,
+    /// and when it lifted its black one. Both ended with its process, 24 and 39 s too early. In the second SteamVR gave it the scene for 17 s of loading.
+    #[test]
+    fn the_owner_s_two_starts_end_when_vrchat_is_seen() {
+        struct Start {
+            process: u64,
+            log: u64,
+            joins: u64,
+            shows: &'static [std::ops::Range<u64>],
+            there: u64,
+        }
+        let first = Start { process: 6, log: 9, joins: 18, shows: &[30..200], there: 31 };
+        let second = Start { process: 4, log: 9, joins: 15, shows: &[16..33, 43..200], there: 43 };
+        for start in [first, second] {
+            let mut w = World::new();
+            w.press = Some((w.ms, LaunchMode::Vr));
+            w.look(10);
+            w.asked(LaunchMode::Vr);
+            for tenth in 0..500 {
+                let s = tenth / 10;
+                w.process = s >= start.process;
+                w.launcher.game = if w.process { Game::Running(LaunchMode::Vr) } else { Game::Starting(LaunchMode::Vr) };
+                w.log = if s >= start.log { "now" } else { "before" };
+                // (Nothing is said of a world while no VRChat runs.)
+                w.joins = w.process && (s < start.log || s >= start.joins);
+                w.arrived = w.process && (s < start.log || s >= start.there);
+                w.shows = start.shows.iter().any(|r| r.contains(&s));
+                let f = w.look(100);
+                assert!(f.pictures || s >= start.there, "gone after {s} s of {}", start.there);
+                assert!(!f.pictures || s <= start.there + 1, "still there after {s} s");
+            }
+        }
     }
 
     /// A press made here has the room once the service made it a start; one it answers otherwise never has, nor has a start asked for elsewhere.
@@ -733,19 +779,6 @@ mod tests {
         w.asked(LaunchMode::Vr);
         w.look(10);
         assert_eq!((w.show.asking(), w.show.starts_here()), (false, None));
-    }
-
-    /// The world the log had from the last time says nothing of this start.
-    #[test]
-    fn a_world_from_the_time_before_ends_nothing() {
-        let mut w = World::new();
-        w.in_world = true;
-        w.asked(LaunchMode::Vr);
-        assert!(w.look(10).pictures && w.look(3_000).pictures);
-        w.in_world = false;
-        assert!(w.look(10).pictures);
-        w.in_world = true;
-        assert!(!w.look(10).pictures);
     }
 
     /// VRChat's process ended: the dark goes though the launcher still says that it starts or runs.

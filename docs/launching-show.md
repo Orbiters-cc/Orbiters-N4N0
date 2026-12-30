@@ -7,14 +7,18 @@ VRChat is starting, with Hide. N4N0's window shows none of it, whatever is start
 | --- | --- | --- |
 | Play is pressed | The process that made the press notes it and shows the dark at its next frame; the others follow the service's `LauncherState::last_start`, said right before VRChat is started | `launching::pressed`, `controller/launcher/launch.rs::launcher_start_begins` |
 | The dark is there | A night with points of light, then the first 3D picture grows out of it, and each gives way to the next behind a wave of light from the feet | `overlay/worlds/show.rs`, `orbiters-reconstruct/src/change_gpu.rs` |
-| VRChat shows its picture for 0.4 s | All of it fades in 0.6 s and is let go of. VRChat has SteamVR's scene and SteamVR is not loading | `launching::Facts::shows` |
-| VRChat is there, but that is never said | It goes all the same: VRChat has had SteamVR's scene for 5 s, whatever is seen of it, or its own log says it is in a world | `Facts::has_it`, `Facts::in_world` |
+| VRChat is there | VRChat's log of this start has the person in the world (written as it lifts its black picture), and SteamVR has its picture for 0.4 s: all of it fades in 0.6 s and is let go of. 3 s later without SteamVR's word. The log read at the moment its process comes is still the one of the time before | `Facts::arrived`, `Facts::log` |
+| It waits for its person (a sign-in), or has no log | It has had the picture for 20 s and goes to no world | `launching::ASKS` |
 | The start fails | The pictures go at once; the card stays 30 s with the service's reason, Try again and Close. VRChat gone without a reason from the service is said after 2 s: the launcher's word, or its process, which counts for more once it was seen | `launching::Show` |
 | It is given up, hidden, or everything is being closed | All of it goes and nothing is said | the same |
 | It was pressed in a menu of ours | The menu closes once the service made it a start (what it answers instead is said in that menu), and the card comes | `Show::starts_here`, `OrbitVr::make_room` |
 | The press starts nothing | The menu's own answer is not covered: a new reason, Easy Anti-Cheat's wait or a set-up ends the show at once, and 5 s without a word from the service do too | `launching::Instead` |
 
-Nobody is kept in it for more than 90 s, whatever is said.
+Nobody is kept in it for more than 120 s, whatever is said.
+
+The light copies are made before SteamVR starts: by the service, 15 s after it started, while neither a game nor SteamVR runs. Where fewer than three can be made of the
+pictures kept here, up to three small public ones are fetched (14 MB each at most, not over a paid line). While a menu of ours is open in the headset and no game runs, and
+for a minute after, the show's graphics device stands ready with its first picture read; that picture comes in 1.1 s.
 
 The card stands 1.5 m straight ahead, a little under the eyes, still in the room; who turns more than 60° away from it, or walks 3 m off, has it before them
 again. It is in reach with a menu of ours opened meanwhile too: it then stands over the menu (`launching::VR_OVER_MENU`). Only SteamVR's dashboard, which takes the

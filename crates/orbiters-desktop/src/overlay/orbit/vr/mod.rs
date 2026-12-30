@@ -873,6 +873,11 @@ impl OrbitVr {
         self.room = true;
     }
 
+    /// A menu of ours, or what goes round VRChat's, is open.
+    pub(in crate::overlay) fn menu_is_open(&self) -> bool {
+        self.standalone.is_open() || self.panels.open_menu().is_some()
+    }
+
     /// The menu asked for by itself is up (a code's page on that stand is not it).
     pub(in crate::overlay) fn stands_open(&self) -> bool {
         self.standalone.is_open() && !self.web_stand

@@ -418,6 +418,13 @@ impl Source {
     }
 
     pub fn listing(&self) -> anyhow::Result<Vec<Entry>> {
+        let listed = self.list()?;
+        self.light_copies_follow(&listed);
+        Ok(listed)
+    }
+
+    /// The list alone, with nothing made of it.
+    fn list(&self) -> anyhow::Result<Vec<Entry>> {
         if cfg!(test) && self.server.is_some() {
             anyhow::bail!("no network listing in tests"); // i18n: not shown (a test's refusal)
         }
@@ -427,9 +434,7 @@ impl Source {
         if !(200..300).contains(&status) {
             return Err(answered(Answered { url: None, status }));
         }
-        let listed = parse(&text)?;
-        self.light_copies_follow(&listed);
-        Ok(listed)
+        parse(&text)
     }
 
     /// Orbiters' feedback for everyone on the worlds given some lately ([`parse_feedback`]).
@@ -507,6 +512,41 @@ impl Source {
             lights.keep_only(&listed);
             lights.catch_up(&listed, &|| super::light::SHOWING.load(std::sync::atomic::Ordering::Relaxed) > 0);
         }).or_log("a thread could not be started");
+    }
+
+    /// Light copies for a start that has not come yet, here and now: those the list allows of the pictures kept, and where that makes fewer than
+    /// [`super::light::STARTERS`], a few public ones are fetched for it. It ends as soon as `stop` says so. Whether there are enough now.
+    pub fn light_copies_made(&self, fetch: bool, stop: &dyn Fn() -> bool) -> anyhow::Result<bool> {
+        let Some(disk) = &self.disk else { return Ok(false) };
+        let listed = self.list()?;
+        let lights = super::light::Lights(disk);
+        lights.keep_only(&listed);
+        lights.catch_up(&listed, stop);
+        let have = lights.names();
+        if fetch {
+            for e in super::light::starters(&listed, &have) {
+                if stop() {
+                    break;
+                }
+                self.fetch_light(e).or_log("a picture for the launch screen was not fetched");
+            }
+        }
+        Ok(lights.names().len() >= super::light::STARTERS)
+    }
+
+    /// `entry`'s files, kept as a download's, and its light copy.
+    fn fetch_light(&self, entry: &Entry) -> anyhow::Result<()> {
+        if cfg!(test) {
+            anyhow::bail!("no download in tests"); // i18n: not shown (a test's refusal)
+        }
+        let (Some(files), Some(slot), Some(disk)) = (&self.files, entry.slot, &self.disk) else { return Ok(()) };
+        let (key, progress) = (super::cache::Key::of(entry), Progress::default());
+        let name = key.file("pc");
+        let tree = self.fetch_kept(&format!("{files}public/vrchat/slots/{slot}/pc"), &name, &progress)?;
+        let tree = tree_of(&tree, entry.key).inspect_err(|_| self.forget(&name))?;
+        let sky = entry.sky.then(|| self.fetch_kept(&format!("{files}public/vrchat/slots/{slot}/sky.jpg"), &key.file("sky"), &progress).ok()).flatten();
+        super::light::Lights(disk).make(entry, &tree, sky.and_then(|b| sky_map(&b).ok()).as_ref());
+        Ok(())
     }
 
     /// Whether there is something about the light copies the list has to say: which of those made everyone may still see, and which of the

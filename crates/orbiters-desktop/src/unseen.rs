@@ -17,6 +17,8 @@ const CRATES: &[(&str, bool)] = &[
     ("orbiters-web", false),
     ("orbiters-spout", false),
     ("orbiters-sound", false),
+    ("orbiters-slimevr", false),
+    ("orbiters-trackers", false),
 ];
 
 /// The files that hold the rule itself: what they do is said there.

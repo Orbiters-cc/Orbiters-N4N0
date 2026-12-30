@@ -207,6 +207,7 @@ impl Service {
         })?;
         // Windows' default sound devices while SteamVR runs (Settings, "When SteamVR starts").
         controller::vr_audio::schedule(&self.ctl);
+        self.ctl.trackers_start();
         // Bottom-right desktop notification cards on every notification sound (click brings window to front on target).
         let weak = Arc::downgrade(self);
         crate::desktop_notify::start(Arc::new(move |route| {
@@ -986,6 +987,7 @@ impl Service {
             ToService::ControllerWarning { unavailable } => ctl.notify(NoticeKind::Warning, crate::ipc::controller_warning(unavailable)),
             ToService::VrSpace { status } => ctl.set_vr_space(status),
             ToService::VrSpaceAsk { ask } => ctl.ask_vr_space(ask),
+            ToService::Trackers { ask } => ctl.trackers_ask(ask),
             ToService::AvatarInVr { worn, face } => ctl.set_avatar_in_vr(worn, face),
             ToService::WalkPath { path } => ctl.set_walk_path(crate::tracking::walk_path_said(path, self.smoothing.locked().previous_loaded)),
             // Which Talk button is held matters: the service lets it go when that window or overlay goes away.

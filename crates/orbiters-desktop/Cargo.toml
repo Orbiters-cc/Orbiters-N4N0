@@ -66,6 +66,8 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 bytemuck = { workspace = true }
 orbiters-openvr = { workspace = true }
 orbiters-smooth = { workspace = true }
+orbiters-slimevr = { workspace = true }
+orbiters-trackers = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"

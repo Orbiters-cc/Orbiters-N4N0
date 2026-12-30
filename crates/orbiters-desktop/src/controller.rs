@@ -81,6 +81,7 @@ pub struct Controller {
     #[cfg(target_os = "macos")]
     mac_game: mac_game::Runtime,
     osc_values: Mutex<OscValues>,
+    trackers: trackers::Trackers,
     worker_log: Mutex<VecDeque<String>>,
     notices: Mutex<Vec<Notice>>,
     /// The source of the running capture, reused when a world change starts a new segment.
@@ -500,6 +501,7 @@ mod vrchat_scope;
 pub mod camera_tools;
 mod picture_scan;
 pub mod video_rec;
+mod trackers;
 pub mod vr_audio;
 pub mod explorer;
 mod shared_view;
@@ -566,6 +568,7 @@ impl Controller {
             #[cfg(target_os = "macos")]
             mac_game: Default::default(),
             osc_values: Mutex::new(OscValues::default()),
+            trackers: Default::default(),
             worker_log: Mutex::new(VecDeque::new()),
             notices: Mutex::new(Vec::new()),
             last_source: Mutex::new(None),
@@ -1126,6 +1129,8 @@ impl Controller {
         }
         crate::quit_times::step("the capture"); // i18n: not shown (the log)
         self.quitting.store(true, Ordering::Relaxed);
+        self.trackers_stop();
+        crate::quit_times::step("the trackers"); // i18n: not shown (the log)
         downloads::stop_all();
         // Stopped by us, as for a capture: left to end by itself, it was ended with the last processes and reported twice as
         // a failure (production 12-18 and 12-19). How far it got is kept.

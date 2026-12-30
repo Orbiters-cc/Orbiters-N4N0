@@ -715,6 +715,10 @@ pub enum ToService {
     VrSpaceAsk {
         ask: crate::vr_space::Ask,
     },
+    /// What a surface asks of the body trackers.
+    Trackers {
+        ask: crate::body_trackers::Ask,
+    },
     /// The overlay changed the walk boost's strength (also sent to the avatar's `N4N0/WalkBoost`).
     WalkBoost {
         strength: f32,

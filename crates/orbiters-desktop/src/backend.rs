@@ -304,6 +304,8 @@ pub trait Backend: Send + Sync {
     fn avatar_in_vr(&self, _worn: bool, _face: crate::overlay::worn::face::FaceFrom) {}
     /// What VR settings asks of the space calibration and the space drag (the overlay does it).
     fn vr_space(&self, _ask: crate::vr_space::Ask) {}
+    /// What a surface asks of the body trackers.
+    fn trackers(&self, _ask: crate::body_trackers::Ask) {}
     /// What the overlay says of them.
     fn vr_space_status(&self, _status: crate::vr_space::SpaceStatus) {}
     /// What the overlay concluded of the frames.
@@ -633,6 +635,9 @@ impl Backend for Remote {
 
     fn vr_space(&self, ask: crate::vr_space::Ask) {
         self.0.send(&ToService::VrSpaceAsk { ask });
+    }
+    fn trackers(&self, ask: crate::body_trackers::Ask) {
+        self.0.send(&ToService::Trackers { ask });
     }
     fn vr_space_status(&self, status: crate::vr_space::SpaceStatus) {
         self.0.send(&ToService::VrSpace { status });

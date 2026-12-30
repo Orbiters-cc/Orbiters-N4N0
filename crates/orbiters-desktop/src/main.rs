@@ -123,6 +123,7 @@ mod start_shots;
 mod startup;
 mod steamvr_start;
 mod vr_space;
+mod body_trackers;
 mod vr_start;
 mod vr_tool_uninstall;
 mod state;

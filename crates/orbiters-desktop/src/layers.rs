@@ -33,6 +33,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "window_up",
         // Batch 1233: VR settings' status, commands, words and pictures (nothing of the app), carried by the state and the messages.
         "vr_space",
+        // Body trackers' status, commands and words, the same way.
+        "body_trackers",
         // Batch 1236: where a 3D view is made, read from the state alone, for the service, the window and the menus.
         "made_on",
         // Batch 1235: whether this computer is left alone, asked by the controller (std, the core and `perf`).

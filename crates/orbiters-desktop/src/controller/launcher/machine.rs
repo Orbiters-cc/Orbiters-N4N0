@@ -396,7 +396,7 @@ impl MacMachine {
             Some(status) => status,
             None => self.prepare_engine(&program, &|_| {}, &AtomicBool::new(false)).map_err(super::super::obelisk_cli::Refused::Failed)?,
         };
-        let words;
+        let (words, trackers);
         let mut options: Vec<&str> = if self.mouse_and_camera.load(Ordering::Relaxed) { status.options } else { Vec::new() };
         if let Some(link) = vr {
             if !status.vr {
@@ -414,6 +414,9 @@ impl MacMachine {
                 words = super::super::headset_words::write(&self.tools.with_file_name("headset-words.json"), link); // i18n: not shown (a file)
                 options.extend(words.as_deref().into_iter().flat_map(|file| [orbiters_core::mac_vr::VR_WORDS, file]));
             }
+            // Somebody with body trackers: the memory they go into the game through, and the headset comes out of.
+            trackers = super::super::trackers::session::start(&status.vr_features);
+            options.extend(trackers.as_deref().into_iter().flat_map(|memory| [super::super::trackers::session::PANEL, memory]));
         }
         // (Said, not left out: without it the engine takes the percent kept for the installation. Half on each side for the window beside the headset, which
         // the headset's picture does not come from.)

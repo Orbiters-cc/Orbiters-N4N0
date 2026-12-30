@@ -1275,6 +1275,18 @@ impl OscService {
     }
 }
 
+impl OscService {
+    /// What is sent all the time, a hundred bundles a second (body trackers): one datagram, told to nobody else ([`SENT`]), and one that
+    /// does not go is no loss, for the next is newer.
+    pub fn send_steadily(&self, messages: Vec<(String, Vec<OscType>)>) {
+        let Ok(to) = self.to_vrchat() else { return };
+        let content = messages.into_iter().map(|(addr, args)| OscPacket::Message(OscMessage { addr, args })).collect();
+        if let Ok(bytes) = rosc::encoder::encode(&OscPacket::Bundle(rosc::OscBundle { timetag: (0, 1).into(), content })) {
+            let _ = self.sender.send_to(&bytes, to);
+        }
+    }
+}
+
 /// What is told of every message sent to VRChat once it went (the desktop app's flight recorder): set once by the program. A send
 /// that failed is not told: a record of a message means it left.
 pub static SENT: std::sync::OnceLock<fn(&str, &[OscType])> = std::sync::OnceLock::new();

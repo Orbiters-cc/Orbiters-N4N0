@@ -5606,11 +5606,13 @@ dependencies = [
  "orbiters-qr",
  "orbiters-reconstruct",
  "orbiters-records",
+ "orbiters-slimevr",
  "orbiters-smooth",
  "orbiters-sound",
  "orbiters-spout",
  "orbiters-sync",
  "orbiters-test-disk",
+ "orbiters-trackers",
  "orbiters-translate",
  "orbiters-ui",
  "orbiters-update",
@@ -5978,6 +5980,7 @@ name = "orbiters-slimevr"
 version = "0.3.12"
 dependencies = [
  "orbiters-trackers",
+ "serde",
  "serde_json",
  "solarxr_protocol",
  "tempfile",

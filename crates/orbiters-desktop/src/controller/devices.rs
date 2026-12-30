@@ -1213,6 +1213,7 @@ impl Actor {
             self.offers.clear();
         }
         self.deliver();
+        self.trackers_turn(now);
         self.do_intents(now);
         self.link_turn(now);
         self.vrchat_turn(now);
@@ -1259,6 +1260,43 @@ impl Actor {
         if let Err(f) = self.engine.ack_effects(applied) {
             orbiters_core::log_warn!("devices: the applied changes could not be kept ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
         }
+    }
+
+    /// Body trackers (`orbiters_trackers::record`): where each is worn and the person's height, the same on each of their computers. Each
+    /// item is written over the version just read alone; one that changed meanwhile waits for the next turn.
+    fn trackers_turn(&mut self, now: u64) {
+        use orbiters_trackers::record::KIND;
+        if !self.granted() || !self.engine.ready() || !self.current() || !self.ctl.view().settings.devices.sync {
+            return;
+        }
+        let mut items: Vec<String> = self.engine.records(KIND).iter().map(|r| r.source.clone()).collect();
+        items.extend(self.ctl.trackers_items());
+        if items.is_empty() {
+            return;
+        }
+        let soon = self.engine.time(now) + LONG_TTL / 2;
+        let stored = items
+            .into_iter()
+            .map(|item| {
+                let slot = self.engine.slot(KIND, &item);
+                let record = slot.and_then(|s| s.record.as_ref());
+                let stored = super::trackers::Stored {
+                    version: slot.map_or(0, |s| s.version),
+                    body: record.map(|r| r.body.clone()),
+                    deleted: record.is_some_and(|r| r.deleted),
+                    old: slot.is_some_and(|s| s.expires_at < soon),
+                };
+                (item, stored)
+            })
+            .collect();
+        let ctl = self.ctl.clone();
+        ctl.trackers_meet(&stored, |w| match self.engine.put_if(&mut *self.link, KIND, &w.item, w.body.clone(), w.deleted, LONG_TTL, w.over, now) {
+            Ok(written) => written,
+            Err(f) => {
+                orbiters_core::log_warn!("devices: what is known of the trackers could not be told ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
+                false
+            }
+        });
     }
 
     /// This device's name and platform, as the others show it (an item `device` about itself).
@@ -2702,6 +2740,13 @@ impl Controller {
             s.devices.avatar = now;
             true
         });
+    }
+
+    /// Something the other computers are to be told of changed: a turn soon.
+    pub(super) fn devices_tell(&self) {
+        if let Some(h) = self.devices.locked().actor.as_ref() {
+            let _ = h.tx.send(Msg::Sync);
+        }
     }
 
     /// A press in Settings, My devices: to the current actor, if it is the one whose view the press was made on. One about a 3D view goes

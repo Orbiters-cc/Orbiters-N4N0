@@ -255,6 +255,12 @@ impl Living {
     pub fn forget(&mut self) {
         *self = Self::default();
     }
+    /// The stage's origin has moved by this, hip heights: the hips have not.
+    pub fn carry(&mut self, by: Vec3) {
+        if let Some((at, _)) = &mut self.hips {
+            *at += by;
+        }
+    }
 
     /// Whoever stands has the hanging tail beside the legs, not between them: further aside where the animation leaves it in the middle.
     /// It changes sides only when the animation does for good. `at`: where the hips are. Says how much it hangs there.

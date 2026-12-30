@@ -217,6 +217,7 @@ impl Player {
         if let Some(c) = &mut self.cloth {
             c.carry(by / self.rig.unit);
         }
+        self.tail.carry(by / self.rig.unit);
         for m in &mut self.history {
             m.parts.iter_mut().for_each(|p| p.0 += by);
             m.palette.iter_mut().for_each(|p| *p = Mat4::from_translation(by) * *p);

@@ -1316,7 +1316,18 @@ mod tests {
             let sight = Sight::new(&m.player, &shot);
             m.player.chains().iter().filter(|c| c.grabbable()).map(|c| c.bones(&m.player.skel).filter_map(|b| sight.at(b.3)).map(|p| pos2(p.x, p.y)).collect()).collect()
         };
-        let at = ends(&page).into_iter().max_by_key(Vec::len).unwrap()[3];
+        // What of the page's points is this of it, where it is seen.
+        let first = |p: &Page, of: &[egui::Pos2], is: &dyn Fn(&Hit) -> bool| {
+            let m = p.view.made.as_ref().unwrap();
+            let sight = Sight::new(&m.player, &m.drawn.unwrap().0);
+            of.iter().copied().find(|p| {
+                let (eye, dir) = sight.ray(Vec2::new(p.x, p.y));
+                m.player.hit(eye, dir).is_some_and(|h| is(&h))
+            })
+        };
+        // (A hand may be before some of its tail.)
+        let tail = ends(&page).into_iter().max_by_key(Vec::len).unwrap();
+        let at = first(&page, &tail[3..], &|h| h.link.is_some()).expect("its tail is seen");
         assert!((LANE.left..LANE.right).contains(&at.x), "{at}");
         page.frame(vec![Event::PointerMoved(at)]);
         page.frame(vec![button(at, true)]);
@@ -1335,7 +1346,11 @@ mod tests {
             let m = p.view.made.as_ref().unwrap();
             m.player.rig.part(&m.player.skel, Part::Hips).0 / m.player.rig.unit
         };
-        let (was, chest) = (hips(&page), seen(&page, Spot::Chest));
+        // (Its arms are crossed: up the chest from where they lie on it.)
+        let low = seen(&page, Spot::Chest);
+        let up: Vec<_> = (0..40).map(|i| low - vec2(0.0, 2.0 * i as f32)).collect();
+        let chest = first(&page, &up, &|h| h.spot == Spot::Chest).expect("its chest is seen");
+        let was = hips(&page);
         page.frame(vec![Event::PointerMoved(chest)]);
         page.frame(vec![button(chest, true)]);
         for i in 1..=60 {

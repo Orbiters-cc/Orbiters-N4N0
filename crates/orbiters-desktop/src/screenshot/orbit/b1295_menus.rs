@@ -8,7 +8,7 @@ use crate::overlay::orbit::panels::{Sheet, SpaceFacts, SpacePage};
 use crate::vr_space::{Advice, Calibration, SpaceStatus};
 
 pub fn shots(out: &Path) -> anyhow::Result<()> {
-    let worn = Worn { mirror: false, trackers: true, calibrating: false };
+    let worn = Worn { avatar: true, mirror: false, trackers: true, calibrating: false };
     let facts = |worn: Worn, ways: bool, sheet: Sheet, title: &str| Facts {
         before: Some(Shown { worn, page: Page::First, lit: None, row: true, ways }),
         recent: recent(),

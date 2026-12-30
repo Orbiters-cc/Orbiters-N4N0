@@ -205,11 +205,11 @@ impl Glass {
             (held.is_none() && on).then_some(HandIn { trigger: h.trigger && open[0], grab: h.grab && open[1], ..h })
         });
         let mut targets = Targets { bar: Some(handle), handle: Some(([0.0, 0.0, 1.0, 1.0], middle)), ..Targets::default() };
-        targets.surfaces[PANEL] = Some(Surface { quad: face, carries: PANEL });
+        targets.surfaces[PANEL] = Some(Surface { quad: face });
         if let Some(by) = held {
             self.input.push(pushed(sticks[by], dt), NEAREST_M, FARTHEST_M);
         }
-        let out = self.input.step(head, to_it, &targets);
+        let out = self.input.step(to_it, &targets);
         let held = self.input.holding();
         if let Some(m) = out.moved[PANEL] {
             let to = seen::pose(&m).flipped().at;

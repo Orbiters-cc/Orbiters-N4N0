@@ -3,7 +3,6 @@
 #[allow(unused_imports)]
 use super::*;
 #[allow(unused_imports)]
-use crate::overlay::orbit::before::Pick as Own;
 use crate::overlay::orbit::zones::{self, Ring, Zone};
 #[allow(unused_imports)]
 use super::look::Tiles as _;
@@ -650,8 +649,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false),
         // In a headset, Fast walk (Enzo, 2026-12-01: "replace the 'Assistant' tile by a 'fast walk' tile"; Ask N4N0 stays on the head's tabs and in All tools).
         // On the desktop, where Fast walk cannot work, Ask N4N0 as before.
-        // (Before VRChat there is nobody to walk: the mirror.)
-        Zone::WingTalk if facts.before.is_some() => tile(Action::Before(Own::Mirror), before_draw::icon(Own::Mirror), before_draw::name(Own::Mirror), false),
+        // (Before VRChat there is nobody to walk: [`before_draw::side`].)
+        Zone::WingTalk if facts.before.is_some() => {
+            let (action, icon, label) = before_draw::side(&facts.before.unwrap_or_default());
+            tile(action, icon, label, false)
+        }
         Zone::WingTalk if !facts.desktop => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
         Zone::WingTalk => with_assistant_switch(vec![Item { action: Action::Talk, rect: whole, look: Look::Talk }], facts),
         Zone::WingAll => tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false),
@@ -1293,7 +1295,7 @@ pub(super) fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false, at(2.0)),
         tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false, at(3.0)),
         // The wing's fifth tile: Fast walk in a headset, Ask N4N0 on the desktop ([`items`], `Zone::WingTalk`).
-        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else if facts.before.is_some() { tile(Action::Before(Own::Mirror), before_draw::icon(Own::Mirror), before_draw::name(Own::Mirror), false, at(4.0)) } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
+        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else if let Some((action, icon, label)) = facts.before.as_ref().map(before_draw::side) { tile(action, icon, label, false, at(4.0)) } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
         tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false, at(5.0)),
     ];
     if facts.music.is_some() {

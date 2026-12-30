@@ -1479,7 +1479,7 @@ impl Panels {
         let request = snap.n4n0.menu_request;
         let asked = self.request_seen.is_some_and(|seen| seen != request);
         self.request_seen = Some(request);
-        // One host at a time: in VRChat's desktop mode this, in VR the SteamVR overlay's menu (`overlay::menu`).
+        // One host at a time: in VRChat's desktop mode this, in VR the one that stands before the person (`overlay::menu`).
         let desktop = desktop_serves_menu_request(snap);
         let menu_sheet = |sheet: Option<Sheet>| matches!(sheet, Some(Sheet::All | Sheet::Menu | Sheet::Results));
         if asked && desktop && !crate::overlay::menu::on_avatar_screen(snap) {
@@ -1590,15 +1590,15 @@ impl Panels {
         }
     }
 
-    /// Tells the service what N4N0's menu here is now (open, its keyboard), when that changed: open while it serves the service's request
-    /// ([`Panels::serve_menu`]) or any text field of the overlay has focus ([`Panels::field_focused`]: physical keys then go to it).
+    /// Tells the service what N4N0's menu here is now (open, its keyboard), when that changed: open while it stands before the person by
+    /// itself in a headset, serves the service's request ([`Panels::serve_menu`]) or any text field of the overlay has focus ([`Panels::field_focused`]: physical keys then go to it).
     pub(super) fn report_menu(&mut self) {
         let social = self.facts.sheet == Some(Sheet::Social) && self.open.is_some();
         let keyboard = self.field_focused();
         let dictation = social && self.social.dictating.is_some() || self.facts.sheet == Some(Sheet::Problem) && self.open.is_some() && self.problem.dictating.is_some();
         // Called up by the person, or only open for its keyboard: the service listens at the first and never at the second.
         let called = self.serving;
-        let state = (keyboard || called || dictation, dictation, keyboard, called);
+        let state = (keyboard || called || dictation || self.stands_alone, dictation, keyboard, called);
         if self.reported.unwrap_or_default() != state {
             self.reported = Some(state);
             self.backend.n4n0(N4n0Command::MenuState { open: state.0, dictation: state.1, keyboard: state.2, called: state.3 });

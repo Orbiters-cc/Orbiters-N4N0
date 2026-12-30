@@ -2943,6 +2943,7 @@ fn the_screens_words_reach_it_with_the_menus_down_and_up() {
             input_read: false,
             pads: &mut None,
             dashboard: false,
+            elsewhere: false,
             in_game: true,
             before: None,
             frame: 1.0 / 90.0,
@@ -3062,6 +3063,7 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
             input_read: false,
             pads: &mut None,
             dashboard: false,
+            elsewhere: false,
             in_game: true,
             before: None,
             frame: 1.0 / 90.0,
@@ -3232,6 +3234,7 @@ fn a_page_closing_with_an_effect_and_the_tiles_left_open_do_not_move_each_other(
             input_read: false,
             pads: &mut None,
             dashboard: false,
+            elsewhere: false,
             in_game: true,
             before: None,
             frame: 1.0 / 90.0,
@@ -3349,7 +3352,7 @@ fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
     let loading = Arc::new(snap.clone());
     snap.vrchat.world.in_world = true;
     let arrived = Arc::new(snap);
-    let worn = Worn { mirror: false, trackers: true, calibrating: false };
+    let worn = Worn { avatar: true, mirror: false, trackers: true, calibrating: false };
     let mut turn = |orbit: &mut OrbitVr, snap: &Arc<Snapshot>, before: Option<Worn>, in_game: bool| {
         orbit.update(Cx {
             overlay: &overlay,
@@ -3361,6 +3364,7 @@ fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
             input_read: false,
             pads: &mut None,
             dashboard: false,
+            elsewhere: false,
             in_game,
             before,
             frame: 1.0 / 90.0,
@@ -3440,5 +3444,124 @@ fn our_own_menus_come_up_and_all_goes_at_the_arrival() {
         assert!(up().iter().all(|k| !k.contains("WheelMenu") && !k.contains("QmBefore")), "{:?}", up());
         orbit.buttons.reset_because("the next");
         (0..20).for_each(|_| drop(turn(&mut orbit, snap, Some(worn), in_game)));
+    }
+}
+
+/// Batch 1295, the owner: "the quick menu overlay shouldn't wait to have the avatar appear to be available". With no avatar worn and the menus round VRChat's
+/// switched off, our own Quick Menu and wheel are there from the first turn, and what asks for the menu by itself (the watch, the wake word) opens it
+/// wherever the person is: outside, over another game (whose button stays its own), in an instance, or as soon as VRChat has one on its screen.
+#[cfg(windows)]
+#[test]
+fn the_one_menu_answers_wherever_the_person_is_with_no_avatar_worn() {
+    use super::super::before::Worn;
+    use super::super::panels::Sheet;
+    use super::super::standalone::Ask;
+    use crate::overlay::floating::screen::stand_in;
+    use crate::overlay::worlds::PaneAsk;
+    use orbiters_core::locks::Locked;
+    const KEY: &str = "cc.orbiters.test.onemenu";
+    let _one = stand_in::ONE_TEST.locked();
+    let steamvr = vr::Client::connect_stand_in().unwrap();
+    let overlay = steamvr.overlay().unwrap();
+    let backend: Ctl = Arc::new(crate::screenshot::Still);
+    let mut orbit = OrbitVr::new(&overlay, KEY, backend.clone()).unwrap();
+    let mut presenter = Presenter { gpu: None, adapter: None, retry: None, refusals: 0 };
+    let mut actions = Actions::unavailable_for_tests();
+    let mut snap = crate::screenshot::idle_snapshot(&Default::default(), &[]);
+    (snap.steamvr.running, snap.steamvr.overlay, snap.vrchat.running) = (true, true, false);
+    snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::None;
+    snap.settings.avatar_in_vr = false;
+    (snap.settings.orbit.wheel, snap.settings.orbit.quick_menu, snap.settings.orbit.camera_tiles) = (false, false, false);
+    assert!(!snap.settings.orbit.any(), "nothing of ours round VRChat's menus");
+    let outside = Arc::new(snap.clone());
+    snap.vrchat.running = true;
+    snap.vrchat.world.in_world = true;
+    let vrchat = Arc::new(snap);
+    let nobody = Worn { avatar: false, mirror: false, trackers: false, calibrating: false };
+    let mut turn = |orbit: &mut OrbitVr, snap: &Arc<Snapshot>, before: Option<Worn>, elsewhere: bool, in_game: bool| {
+        orbit.update(Cx {
+            overlay: &overlay,
+            steamvr: &steamvr,
+            presenter: &mut presenter,
+            snap,
+            backend: &backend,
+            actions: &mut actions,
+            input_read: false,
+            pads: &mut None,
+            dashboard: false,
+            elsewhere,
+            in_game,
+            before,
+            frame: 1.0 / 90.0,
+            game_frame: None,
+            world_status: Default::default(),
+            prediction: 0.0,
+            vsync: None,
+        });
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let controls = vr::stand_in::controls();
+    let up = |part: &str| controls.overlays().into_iter().any(|(key, shown, _)| shown && key.starts_with(KEY) && key.contains(part));
+    // The menu buttons, from the first turn.
+    turn(&mut orbit, &outside, Some(nobody), false, false);
+    for (open, part) in [(Open::QuickMenu(1), "QmBefore"), (Open::Wheel(0), "WheelMenu")] {
+        orbit.buttons.open = open;
+        let until = Instant::now() + Duration::from_secs(20);
+        while !up(part) {
+            assert!(Instant::now() < until, "{open:?} never came up");
+            turn(&mut orbit, &outside, Some(nobody), false, false);
+        }
+        assert_eq!(orbit.buttons.open(), open);
+        orbit.buttons.open = Open::Closed;
+        let until = Instant::now() + Duration::from_secs(3);
+        while up("") {
+            assert!(Instant::now() < until, "{open:?} stays once closed");
+            turn(&mut orbit, &outside, Some(nobody), false, false);
+        }
+    }
+    // Asked for by itself.
+    for (place, snap, before, elsewhere, in_game) in [
+        ("outside", &outside, Some(nobody), false, false),
+        ("over another game", &outside, Some(nobody), true, false),
+        ("in an instance", &vrchat, None, false, true),
+    ] {
+        if elsewhere {
+            orbit.buttons.open = Open::QuickMenu(0);
+            (0..5).for_each(|_| turn(&mut orbit, snap, before, elsewhere, in_game));
+            assert!(orbit.buttons.open() == Open::Closed && !up(""), "another game's button opens nothing of ours");
+        }
+        orbit.ask_standalone(Ask::Toggle);
+        let until = Instant::now() + Duration::from_secs(20);
+        while !(orbit.stands_open() && up("SheetBack")) {
+            assert!(Instant::now() < until, "{place}: asked for, it never came up");
+            turn(&mut orbit, snap, before, elsewhere, in_game);
+        }
+        assert!(orbit.panels.stands_alone, "{place}: the service hears that it is up");
+        if elsewhere {
+            orbit.buttons.open = Open::Wheel(0);
+            (0..5).for_each(|_| turn(&mut orbit, snap, before, elsewhere, in_game));
+            assert!(orbit.buttons.open() == Open::Closed && orbit.stands_open(), "with ours up neither");
+        }
+        orbit.ask_standalone(Ask::Toggle);
+        let until = Instant::now() + Duration::from_secs(3);
+        while orbit.stands_open() || up("") {
+            assert!(Instant::now() < until, "{place}: asked again, it stays");
+            turn(&mut orbit, snap, before, elsewhere, in_game);
+        }
+        assert!(!orbit.panels.stands_alone, "{place}: the service hears that it is gone");
+    }
+    // VRChat has nothing on its screen yet: it opens as soon as it has. Asked for twice meanwhile, it does not.
+    for (asks, opens) in [(1, true), (2, false)] {
+        (0..asks).for_each(|_| orbit.ask_standalone(Ask::Toggle));
+        (0..5).for_each(|_| turn(&mut orbit, &vrchat, None, false, false));
+        assert!(!orbit.stands_open());
+        (0..5).for_each(|_| turn(&mut orbit, &vrchat, None, false, true));
+        assert_eq!(orbit.stands_open(), opens, "asked for {asks} times");
+    }
+    // A page asked for from beside a small 3D view: the menu is up on it, and what is open already goes there.
+    for _ in 0..2 {
+        orbit.ask_page(PaneAsk::World { id: "wrld_00000000-0000-0000-0000-000000000001".into(), name: "A world".into(), join: false });
+        (0..5).for_each(|_| turn(&mut orbit, &vrchat, None, false, true));
+        assert!(orbit.stands_open() && orbit.panels.sheet_open() && !matches!(orbit.panels.facts.sheet, None | Some(Sheet::All | Sheet::Launcher)), "{:?}", orbit.panels.facts.sheet);
     }
 }

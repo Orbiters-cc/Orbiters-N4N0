@@ -156,21 +156,6 @@ pub fn facing(at: V3, eyes: V3, up: V3) -> Option<Matrix34> {
     Some(from_axes(x, cross(z, x), z, at))
 }
 
-/// The frame a held panel rides, as N4N0's screen rides a palm's carry frame: at the hand, its +Z towards the eyes,
-/// upright as the head is (the head's up, so a tilted head tilts it as it tilts the screen).
-pub fn carry(hand: V3, head: &Matrix34) -> Matrix34 {
-    let eyes = position(head);
-    let z = unit(sub(eyes, hand)).unwrap_or_else(|| axis(head, 2));
-    let x = unit(cross(axis(head, 1), z)).or_else(|| unit(cross(scale(axis(head, 2), -1.0), z))).unwrap_or([1.0, 0.0, 0.0]);
-    from_axes(x, cross(z, x), z, hand)
-}
-
-/// Where a held panel is now: as it was when taken (`taken`, the carry frame then `carry_then`), moved and turned as
-/// the carry frame moved and turned since.
-pub fn carried(carry_now: &Matrix34, carry_then: &Matrix34, taken: &Matrix34) -> Matrix34 {
-    compose(carry_now, &compose(&inverse(carry_then), taken))
-}
-
 /// How soon what a hand holds faces the eyes again after the wrist turned it.
 const FACES_IN_S: f32 = 0.3;
 
@@ -180,13 +165,8 @@ const FACES_IN_S: f32 = 0.3;
 pub fn held_on_hand(hand: &Matrix34, on_hand: &Matrix34, eyes: V3, seconds: f32) -> Matrix34 {
     // (Right above or below the eyes nothing faces them: it stays as it is.)
     let Some(facing) = facing(position(&compose(hand, on_hand)), eyes, [0.0, 1.0, 0.0]) else { return *on_hand };
-    turned_on_hand(hand, on_hand, &facing, seconds)
-}
-
-/// The same for what turns to the way `like` is turned instead (where that is says nothing).
-pub fn turned_on_hand(hand: &Matrix34, on_hand: &Matrix34, like: &Matrix34, seconds: f32) -> Matrix34 {
     let at = compose(hand, on_hand);
-    let mut to = *like;
+    let mut to = facing;
     for row in 0..3 {
         to.m[row][3] = at.m[row][3];
     }
@@ -564,33 +544,6 @@ mod tests {
         // Facing away from the eyes (seen from its back).
         let turned = compose(&ahead, &head_turned([0.0; 3], std::f32::consts::PI));
         assert!(!in_view(&turned, &head));
-    }
-
-    #[test]
-    fn a_held_panel_rides_the_hand_turned_towards_the_eyes() {
-        let head = head_at([0.0, 1.7, 0.0]);
-        let panel = before_eyes(&head, 0.7, 0.12);
-        // Taken by its handle, under it.
-        let hand = apply(&panel, [0.0, -0.3, 0.05]);
-        let then = carry(hand, &head);
-        let still = carried(&then, &then, &panel);
-        assert!(close(position(&still), position(&panel)) && close(axis(&still, 0), axis(&panel, 0)), "not moved yet: where it was");
-        // The hand moves 30 cm right: the panel goes right with it and turns to keep facing the eyes.
-        let moved = add(hand, [0.3, 0.0, 0.0]);
-        let now = carried(&carry(moved, &head), &then, &panel);
-        assert!(position(&now)[0] > 0.3, "{:?}", position(&now));
-        let to_eyes = unit(sub(position(&head), position(&now))).unwrap();
-        assert!(dot(axis(&now, 2), to_eyes) > 0.98, "still faces the eyes");
-        // The hand back where it took it: the panel back where it was.
-        let back = carried(&carry(hand, &head), &then, &panel);
-        assert!(close(position(&back), position(&panel)) && close(axis(&back, 2), axis(&panel, 2)));
-        // Raised 20 cm: it rises the same, its middle as far from the hand as when taken.
-        let raised = carried(&carry(add(hand, [0.0, 0.2, 0.0]), &head), &then, &panel);
-        let (was, is) = (length(sub(position(&panel), hand)), length(sub(position(&raised), add(hand, [0.0, 0.2, 0.0]))));
-        assert!((was - is).abs() < 1e-4);
-        // A hand straight under the eyes still makes a frame.
-        let under = carry([0.0, 1.0, 0.0], &head);
-        assert!(position(&carried(&under, &then, &panel)).iter().all(|v| v.is_finite()));
     }
 
     #[test]

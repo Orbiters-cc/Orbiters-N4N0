@@ -2120,7 +2120,7 @@ mod tests {
         assert!(!walk.moving() && room.preview.is_none());
         walk.step(&mut room, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), at(1600));
         assert!(walk.moving());
-        // N4N0's menu in the play space, or the owner away: it waits too.
+        // Something else of ours open, or the owner away: it waits too.
         let held = Moment { held: true, ..moment(&s, None) };
         walk.step(&mut room, &held, || FORWARD, || Some(yaw(0.0)), at(1610));
         assert!(!walk.moving());

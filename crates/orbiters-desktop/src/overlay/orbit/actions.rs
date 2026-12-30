@@ -1472,19 +1472,7 @@ impl Panels {
                 if !self.worlds_here {
                     return;
                 }
-                self.open_sheet(Sheet::Worlds, mark("Worlds in 3D"), snap);
-                let first = !self.worlds_opened;
-                self.worlds_opened = true;
-                let layout = self.stage.host.menu.layout;
-                if let Some(worlds) = self.stage.worlds.as_mut() {
-                    worlds.set_moves(!snap.settings.reduce_motion);
-                    if first {
-                        worlds.open_panel(layout);
-                    } else {
-                        worlds.come_back(layout);
-                    }
-                    worlds.open_world(&id, &name);
-                }
+                self.open_world_sheet(&id, &name, false, snap);
             }
             // A world's star (batch 1129 D): put in the first VRChat favorite list with room, or taken out; what it did is said on the sheet.
             // Its list of the person's favorite lists to choose from, or, in one already, the way out (batch 1206): the star itself changes nothing.
@@ -1632,19 +1620,7 @@ impl Panels {
                 match cited {
                     // Its page on the 3D worlds sheet, where Go there lists its instances (as a previous instance's world opens).
                     Cited::World { id, name, .. } => {
-                        self.open_sheet(Sheet::Worlds, mark("Worlds in 3D"), snap);
-                        let first = !self.worlds_opened;
-                        self.worlds_opened = true;
-                        let layout = self.stage.host.menu.layout;
-                        if let Some(worlds) = self.stage.worlds.as_mut() {
-                            worlds.set_moves(!snap.settings.reduce_motion);
-                            if first {
-                                worlds.open_panel(layout);
-                            } else {
-                                worlds.come_back(layout);
-                            }
-                            worlds.open_world(&id, &name);
-                        }
+                        self.open_world_sheet(&id, &name, false, snap);
                     }
                     // An invite to it, as a previous instance's chip sends one.
                     Cited::Instance { location, world } => {

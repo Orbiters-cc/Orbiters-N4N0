@@ -1777,7 +1777,7 @@ fn head_buttons(facts: &Facts) -> Vec<(Action, SocialButton, Rect)> {
             (Action::SocialInstances(!f.instances), if f.instances { SocialButton::Conversation } else { SocialButton::Instances }),
         ]
         .into_iter()
-        // N4N0's calls (batch 1202 round 3: Call was in N4N0's play-space menu alone): its page, from a friend's conversation.
+        // N4N0's calls (batch 1202 round 3: Call was in N4N0's older menu alone): its page, from a friend's conversation.
         .chain((facts.can_call || facts.calls_soon).then_some((Action::Page(Target::Call), SocialButton::Call)))
         .collect(),
         _ => Vec::new(),

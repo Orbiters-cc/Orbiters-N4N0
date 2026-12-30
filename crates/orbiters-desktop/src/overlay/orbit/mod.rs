@@ -158,7 +158,7 @@ fn usage_name(action: &Action) -> String {
 pub use crate::panels_wanted::{desk_translate_reads, desktop_badge_wanted, wanted_on_desktop};
 
 /// Whether the desktop's panels answer the service's request for N4N0's menu (All tools beside VRChat's menu, [`Panels::serve_menu`]): in
-/// VRChat's desktop mode; in VR the SteamVR overlay's menu does ([`super::menu::serves_menu_request`]).
+/// VRChat's desktop mode; in VR the one before the person does ([`super::menu::serves_menu_request`]).
 pub fn desktop_serves_menu_request(snap: &Snapshot) -> bool {
     snap.n4n0.desktop_mode
 }
@@ -527,6 +527,8 @@ pub struct Panels {
     mac: bool,
     /// World search is the platform's in VR (where its 3D view lives), here on the desktop.
     worlds_here: bool,
+    /// In a headset: the menu stands before the person by itself ([`standalone`]), for the service to know that it is up.
+    pub(super) stands_alone: bool,
     /// The capture shown "Small here", lying in its world's page (batch 1213): when that page goes (back to the list, another world, another page, the menu
     /// closed) it goes too, instead of standing on where the page was, behind the menu.
     small_here: Option<u64>,
@@ -889,6 +891,7 @@ impl Panels {
             sharp,
             mac: false,
             worlds_here,
+            stands_alone: false,
             hidden: false,
             drop_sent: None,
             small_here: None,

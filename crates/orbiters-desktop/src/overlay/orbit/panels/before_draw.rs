@@ -66,6 +66,16 @@ pub fn on(pick: Pick, facts: &Facts) -> bool {
     }
 }
 
+/// The side tile and the strip's fifth, where Fast walk is in VRChat (there is nobody to walk before it): the mirror, or with no avatar worn to see
+/// in it, Public Avatars, where one is found.
+pub fn side(shown: &Shown) -> (Action, &'static str, &'static str) {
+    if shown.worn.mirrors() {
+        (Action::Before(Pick::Mirror), icon(Pick::Mirror), name(Pick::Mirror))
+    } else {
+        (Action::PublicAvatars, icons::PERSON_ARMS_SPREAD, tr(crate::public_avatars::TITLE))
+    }
+}
+
 /// What a press on it asks.
 fn asks(pick: Pick) -> Action {
     if pick == Pick::VrSettings { Action::Page(Target::Tracking) } else { Action::Before(pick) }
@@ -92,7 +102,7 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     if zone == Zone::WheelMenu {
         let side = if shown.page == Page::First { 58.0 } else { 46.0 };
         let stands = |at: f32| Rect::from_center_size(pos2(w / 2.0, h / 2.0) + zones::polar(STANDS, at), Vec2::splat(side));
-        return shown.page.picks(&shown.worn).into_iter().map(|(at, pick)| Item { action: Action::Before(pick), rect: stands(at), look: Look::BeforePlace(pick) }).collect();
+        return shown.page.picks(&shown.worn).into_iter().map(|(at, pick)| Item { action: asks(pick), rect: stands(at), look: Look::BeforePlace(pick) }).collect();
     }
     // The row, together in the middle.
     let (picks, gap) = (shown.row(), 8.0);
@@ -232,7 +242,7 @@ mod tests {
         for language in orbiters_i18n::Language::ALL {
             orbiters_i18n::in_language(language, || {
                 for (trackers, ways) in [(true, true), (true, false), (false, false)] {
-                    let facts = Facts { before: Some(Shown { worn: Worn { trackers, ..Default::default() }, row: true, ways, ..Default::default() }), ..Default::default() };
+                    let facts = Facts { before: Some(Shown { worn: Worn { avatar: true, trackers, ..Default::default() }, row: true, ways, ..Default::default() }), ..Default::default() };
                     let size = Zone::QmBefore.units().size();
                     let row = items(Zone::QmBefore, size.x, size.y, &facts);
                     assert_eq!(row.len(), if trackers { 3 } else { 2 });

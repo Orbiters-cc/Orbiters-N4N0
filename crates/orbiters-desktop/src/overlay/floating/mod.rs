@@ -1,15 +1,15 @@
-//! Orbiters beside VRChat in the play space (docs/floating-overlay.md): the watch on a wrist that opens and closes N4N0's
+//! Orbiters beside VRChat in the play space (docs/floating-overlay.md): the watch on a wrist that opens and closes the
 //! menu ([`watch`]) and, beside it, the button of this computer's screen ([`screen`]), the menu mismatch strip beside it ([`strip`]), the band before the eyes ([`prompt`]), and the
-//! controllers' own lasers that use them and N4N0's menu in the play space ([`laser`], [`input`]). (The floating panel, the
+//! controllers' own lasers that use them ([`laser`], [`input`]). (The floating panel, the
 //! old dashboard tab's pages opened by its Float button, went with those pages in batch 1130 P: the tab is the window's
 //! Home now, `overlay::tab`. Its surface, [`input::PANEL`], is the computer's screen since batch 1237.)
 //!
 //! SteamVR's dashboard, and any overlay that turns SteamVR's laser mouse on, take the controllers from VRChat while
 //! they show. These take nothing: SteamVR gives the overlay's actions (each hand's tip, trigger and grip,
-//! [`crate::overlay::actions`]) to VRChat as well, and only a laser on N4N0's menu, the watch, the strip or the band
+//! [`crate::overlay::actions`]) to VRChat as well, and only a laser on the watch, the strip or the band
 //! does anything here. A trigger pulled there reaches VRChat too, as it always does, except on the computer's screen: a hand on it has its
-//! trigger, grip and stick taken from VRChat ([`Turn::screen_hands`]). N4N0's menu gets the lasers as
-//! the mouse events SteamVR's laser would send it ([`MouseSurfaces`], `Overlay::inject_event`).
+//! trigger, grip and stick taken from VRChat ([`Turn::screen_hands`]). (N4N0's menu in the play space, which these
+//! lasers used too, is gone since batch 1295: the menu before the person has the orbit panels' own.)
 //!
 //! Every turn costs one read of the poses (predicted to when the turn's changes light the displays) while the watch is
 //! on or something is up, the actions only while there is something to point at, and SteamVR calls only for what moved:
@@ -29,10 +29,9 @@ use super::{Presenter, SharedCtx};
 use super::orbit::block::{Block, HandNow};
 use crate::backend::Ctl;
 use crate::state::Snapshot;
-use input::{HandIn, Interaction, Outcome, Surface, Target, Targets, MENU, PANEL, SURFACES};
+use input::{HandIn, Interaction, Outcome, Surface, Target, Targets, PANEL, SURFACES};
 use orbiters_core::settings::Hand;
 use orbiters_openvr::{self as vr, Pose, Universe, MAX_DEVICES};
-use space::Quad;
 use std::sync::Arc;
 use std::time::Instant;
 use watch::Watch;
@@ -49,10 +48,7 @@ pub struct Cx<'a, 'o> {
     pub input_read: bool,
     /// SteamVR's dashboard shows (it has the controllers: the lasers rest).
     pub dashboard: bool,
-    /// N4N0's menu in the play space and what hangs under it, while it shows (the menu first): what the lasers point
-    /// at there.
-    pub menu: &'a [Pointable],
-    /// N4N0's menu is open (in the play space or on the avatar's screen): the watch's ring is lit.
+    /// The menu is open (before the person or on the avatar's screen): the watch's ring is lit.
     pub menu_open: bool,
     /// Live translation reads the view and nothing covers it (no menu of N4N0's, VRChat's or SteamVR's up, as of the last
     /// turn): "Stop translating" shows at the top of the view ([`stop`]).
@@ -71,28 +67,13 @@ pub struct Cx<'a, 'o> {
     pub since_vsync: Option<f32>,
 }
 
-/// An overlay of N4N0's menu that the lasers use as SteamVR's laser mouse would: where it is, and its mouse scale
-/// (its pixels; the events count from its bottom left).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pointable {
-    pub handle: vr::OverlayHandle,
-    pub quad: Quad,
-    pub px: [u32; 2],
-}
-
 /// What a turn did beyond its pictures.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Turn {
     /// A press happened (for the click sound).
     pub clicked: bool,
-    /// The watch was pressed: N4N0's menu opens, or closes.
+    /// The watch was pressed: the menu opens, or closes.
     pub toggle_menu: bool,
-    /// N4N0's menu, held, is here now; it was let go this turn.
-    pub menu_moved: Option<vr::Matrix34>,
-    pub menu_released: bool,
-    /// The controller whose hand holds it and the pose of it `menu_moved` goes with: it is told on that one, which SteamVR moves at the headset's own
-    /// rate.
-    pub menu_on: Option<(u32, vr::Matrix34)>,
     /// A row of the menu mismatch strip was pressed: what it says is to be reported ([`crate::mismatch`]).
     pub mismatch: Option<crate::mismatch::Kind>,
     /// "Share with friends…" on the card of a 3D picture just taken (`crate::overlay::offer_card`): N4N0's menu opens on its friends to
@@ -107,70 +88,6 @@ pub struct Turn {
     /// The marked QR code a laser is on, and the one that was pressed: its page is to open.
     pub code_pointed: Option<u64>,
     pub code_pressed: Option<u64>,
-}
-
-/// The mouse events the lasers make for N4N0's menu's overlays (surfaces [`MENU`] onwards): moves, the button down and
-/// up, focus leaving, in each overlay's mouse scale, as SteamVR's laser sends them.
-#[derive(Debug, Default)]
-pub struct MouseSurfaces {
-    /// Each surface's overlay and size as last pointed at, where its mouse is and whether its button is down.
-    to: [Option<(vr::OverlayHandle, [u32; 2])>; SURFACES],
-    at: [Option<(f32, f32)>; SURFACES],
-    down: [bool; SURFACES],
-}
-
-impl MouseSurfaces {
-    /// The events of this turn's `outcome` for `menu` (its overlays, surface [`MENU`] first), sent with `send`.
-    pub fn update(&mut self, menu: &[Pointable], outcome: &Outcome, send: &mut dyn FnMut(vr::OverlayHandle, vr::Event)) {
-        for s in MENU..SURFACES {
-            if let Some(p) = menu.get(s - MENU) {
-                if self.to[s].is_some_and(|(h, _)| h != p.handle) {
-                    // Another overlay in this place now: the last one is let go of first.
-                    self.let_go(s, send);
-                }
-                self.to[s] = Some((p.handle, p.px));
-            }
-            let Some((handle, px)) = self.to[s] else { continue };
-            if let Some([u, v]) = outcome.pointer[s] {
-                let at = (u * px[0] as f32, (1.0 - v) * px[1] as f32);
-                if self.at[s].is_none_or(|(x, y)| (x - at.0).hypot(y - at.1) >= 0.5) {
-                    send(handle, vr::Event::mouse_event(vr::event::MOUSE_MOVE, at.0, at.1, 0));
-                    self.at[s] = Some(at);
-                }
-            }
-            if let Some(down) = outcome.button[s].filter(|&d| d != self.down[s]) {
-                let (x, y) = self.at[s].unwrap_or((-1.0, -1.0));
-                let kind = if down { vr::event::MOUSE_BUTTON_DOWN } else { vr::event::MOUSE_BUTTON_UP };
-                send(handle, vr::Event::mouse_event(kind, x, y, 1));
-                self.down[s] = down;
-            }
-            if outcome.gone[s] {
-                self.let_go(s, send);
-            }
-            if menu.get(s - MENU).is_none() && !self.down[s] && self.at[s].is_none() {
-                self.to[s] = None;
-            }
-        }
-    }
-
-    /// Surface `s` let go of: its button up if it was down, then the focus gone.
-    fn let_go(&mut self, s: usize, send: &mut dyn FnMut(vr::OverlayHandle, vr::Event)) {
-        let Some((handle, _)) = self.to[s] else { return };
-        let (x, y) = self.at[s].unwrap_or((-1.0, -1.0));
-        if std::mem::take(&mut self.down[s]) {
-            send(handle, vr::Event::mouse_event(vr::event::MOUSE_BUTTON_UP, x, y, 1));
-        }
-        if self.at[s].take().is_some() {
-            send(handle, vr::Event::mouse_event(vr::event::FOCUS_LEAVE, x, y, 0));
-        }
-    }
-
-    /// Every surface let go of (the lasers rest).
-    pub fn let_go_all(&mut self, send: &mut dyn FnMut(vr::OverlayHandle, vr::Event)) {
-        for s in MENU..SURFACES {
-            self.let_go(s, send);
-        }
-    }
 }
 
 /// The top bit of the band's id for the window's offers ([`crate::window_rest`]): they and "Talk with N4N0?" both count
@@ -299,7 +216,6 @@ pub struct Floating {
     want_to_play_pointed: Option<Instant>,
     lasers: laser::Lasers,
     input: Interaction,
-    mouse: MouseSurfaces,
     /// Shared lightweight egui context for watch, strip, prompt, stop (lazily created on first paint).
     shared: Option<SharedCtx>,
     /// The headset's frame and its photons' delay after a vsync, for the poses' prediction (read once).
@@ -344,7 +260,6 @@ impl Floating {
             want_to_play_pointed: None,
             lasers: laser::Lasers::new(overlay, key)?,
             input: Interaction::default(),
-            mouse: MouseSurfaces::default(),
             shared: None,
             timing: None,
             last_turn: None,
@@ -406,7 +321,7 @@ impl Floating {
         ((frame - since).max(0.0) + photons).clamp(0.0, 0.05)
     }
 
-    /// One turn: the watch, the strip, the band, the lasers, the pointers of N4N0's menu and a grab of it.
+    /// One turn: the watch, the strip, the band and the lasers.
     pub fn update(&mut self, cx: Cx<'_, '_>) -> Turn {
         let settings = &cx.snap.settings.floating;
         let now = Instant::now();
@@ -431,7 +346,7 @@ impl Floating {
         let rest = cx.snap.window_rest.offer.filter(|o| offer.is_none() && share_offer.is_none() && pick.is_none() && gun.is_none() && self.prompt.is_some() && cx.snap.window_rest.kept != Some(o.id));
         // The band's ids: a wake offer's, a share offer's, a picker's, the gun's card, or a rest offer's, each kind with its top bit (all count from 1).
         let band = BandOffer::first(offer.map(|o| o.id), share_offer.as_ref().map(|o| o.id), pick.map(|p| p.id), rest.map(|o| o.id), None).or(gun.as_ref().map(|c| BandOffer::Gun(crate::avatar_gun_ui::shown_id(c)))).map(BandOffer::id);
-        let in_the_way = cx.menu_open || !cx.menu.is_empty() || cx.dashboard;
+        let in_the_way = cx.menu_open || cx.dashboard;
         // Or, the band free, the card of a 3D picture just taken, with its shares (batch 1201 B round 2), where VRChat's camera
         // does not have them: never over a menu, our panel or SteamVR's dashboard (it waits: its time is minutes).
         let capture = crate::overlay::offer_card::wanted(cx.snap, self.capture_asking, self.capture_up, self.capture_shares).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
@@ -510,14 +425,14 @@ impl Floating {
         // A first-person video recording in the headset (batch 1214) is said by the same capsule, its time and Stop, whatever
         // is up (a recording nothing shows does not go on): translation's Stop waits until it ends.
         let recording = recording_shown(&cx.snap.video_rec);
-        let stop_on = (recording.is_some() || stop_shown(cx.translating, cx.menu_open, cx.dashboard, !cx.menu.is_empty(), self.stopped.is_some())) && self.stop.is_some();
+        let stop_on = (recording.is_some() || stop_shown(cx.translating, cx.menu_open, cx.dashboard, self.stopped.is_some())) && self.stop.is_some();
         if let Some(s) = self.stop.as_mut() {
             s.set_face(recording_face(&cx.snap.video_rec).unwrap_or(stop::Face::Translating));
         }
         let button_on = settings.screen.button && self.screen_button.is_some();
         // (None shows under SteamVR's dashboard or a menu: [`crate::overlay::codes`].)
         let codes_on = cx.codes.iter().any(Option::is_some);
-        if !settings.watch && !button_on && self.screen.is_none() && !self.screen_leaving.playing() && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on && !codes_on {
+        if !settings.watch && !button_on && self.screen.is_none() && !self.screen_leaving.playing() && !strip_on && band.is_none() && !stop_on && !codes_on {
             if !self.resting {
                 self.rest(cx.overlay, cx.presenter, cx.backend);
             }
@@ -578,7 +493,7 @@ impl Floating {
 
         // Who points at what.
         self.reachable = watch.is_some() || screen_button.is_some() || (self.screen.is_some() && cx.worn) || self.screen_leaving.playing() || strip.is_some() || prompt.is_some() || stop.is_some() || codes_on || self.input.holding().is_some();
-        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || screen_button.is_some() || on_screen.screen.is_some() || on_screen.bar.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || codes_on || !cx.menu.is_empty());
+        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || screen_button.is_some() || on_screen.screen.is_some() || on_screen.bar.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || codes_on);
         // A hand on the screen has its trigger and grip read through what takes them from VRChat.
         let (taken_triggers, taken_grips) = cx.actions.desk_block();
         let mut held = [HandNow::default(); 2];
@@ -593,10 +508,7 @@ impl Floating {
                     grip(i).map(|g| HandIn { grip: g, tip: lasers[i].unwrap_or(g), trigger: triggers[i], grab: grabs[i] })
                 });
                 let mut surfaces = [None; SURFACES];
-                surfaces[PANEL] = on_screen.screen.map(|quad| Surface { quad, carries: PANEL });
-                for (s, p) in (MENU..SURFACES).zip(cx.menu) {
-                    surfaces[s] = Some(Surface { quad: p.quad, carries: MENU });
-                }
+                surfaces[PANEL] = on_screen.screen.map(|quad| Surface { quad });
                 let targets = Targets {
                     surfaces,
                     bar: on_screen.bar,
@@ -616,7 +528,7 @@ impl Floating {
                     gripped[i].trigger = hands[i].map_or(grabs[i], |h| h.grab);
                 }
                 self.input.face(&head, hands.map(|h| h.map(|h| h.grip)), dt);
-                let mut outcome = self.input.step(&head, hands, &targets);
+                let mut outcome = self.input.step(hands, &targets);
                 if folded {
                     outcome.strip_hover = outcome.strip_hover.map(strip::from_handle);
                     outcome.strip_press = outcome.strip_press.map(strip::from_handle);
@@ -636,7 +548,6 @@ impl Floating {
             None => {
                 if std::mem::take(&mut self.was_pointing) {
                     self.input.reset();
-                    self.mouse.let_go_all(&mut |h, e| cx.overlay.inject_event(h, e));
                     for hand in 0..2 {
                         self.lasers.update(cx.overlay, cx.presenter, hand, None);
                     }
@@ -648,13 +559,8 @@ impl Floating {
         self.use_screen(&cx, &outcome, &mut turn, held, gripped, dt, now);
         self.screen_leaving.pressed(cx.overlay, cx.presenter, self.screen.as_mut(), was_closing, may_leave, leaves_with, now);
         clicked |= std::mem::take(&mut turn.clicked);
-        // N4N0's menu hears the lasers as SteamVR's laser mouse.
-        self.mouse.update(cx.menu, &outcome, &mut |h, e| cx.overlay.inject_event(h, e));
-        turn.menu_moved = outcome.moved[MENU];
-        turn.menu_released = outcome.released[MENU];
-        turn.menu_on = outcome.holding.filter(|_| turn.menu_moved.is_some()).and_then(|h| devices[h].zip(grip(h)));
 
-        // The watch: N4N0's menu opens, or closes (the caller's, as the controller binding's).
+        // The watch: the menu opens, or closes (the caller's, as the controller binding's).
         if outcome.watch_press {
             clicked = true;
             turn.toggle_menu = true;
@@ -1036,7 +942,6 @@ impl Floating {
         if let Some(said) = band_says(&mut self.rest_said, None) {
             backend.window_rest_shown(said);
         }
-        self.mouse.let_go_all(&mut |h, e| overlay.inject_event(h, e));
         self.watch.place(overlay, None, None, 0.0, false);
         self.watch.evict(presenter);
         if let Some(button) = self.screen_button.as_mut() {
@@ -1139,9 +1044,8 @@ fn withhold(outcome: &mut Outcome, current: Current) {
 /// second or two); past it, if translation still runs (the switch was turned on again at once), it shows again.
 const STOPPING: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Whether "Stop translating" shows: translation reads an uncovered view (`translating`), N4N0's menu is not open (in the
-/// play space or on the avatar's screen), SteamVR's dashboard is not up, no menu of N4N0's hangs in the play space, and it
-/// was not just pressed.
+/// Whether "Stop translating" shows: translation reads an uncovered view (`translating`), the menu is not open (before the
+/// person or on the avatar's screen), SteamVR's dashboard is not up, and it was not just pressed.
 /// How often the service hears that a first-person video's capsule shows: well inside its 1.5 s (`RecordingControl::visible`).
 const REC_BEAT: std::time::Duration = std::time::Duration::from_millis(350);
 
@@ -1162,8 +1066,8 @@ pub fn recording_face(video: &crate::state::VideoRecStatus) -> Option<stop::Face
     }
 }
 
-pub fn stop_shown(translating: bool, menu_open: bool, dashboard: bool, menu_shown: bool, just_pressed: bool) -> bool {
-    translating && !menu_open && !dashboard && !menu_shown && !just_pressed
+pub fn stop_shown(translating: bool, menu_open: bool, dashboard: bool, just_pressed: bool) -> bool {
+    translating && !menu_open && !dashboard && !just_pressed
 }
 
 #[cfg(test)]
@@ -1368,41 +1272,5 @@ mod tests {
         assert_eq!(band_says(&mut said, Some(1)), Some(Some(1)), "shown again");
         assert_eq!(band_says(&mut said, None), Some(None), "gone");
         assert_eq!(band_says(&mut said, Some(1)), Some(Some(1)), "the same number again: said again");
-    }
-
-    #[test]
-    fn the_menu_hears_the_lasers_as_steamvr_s_mouse() {
-        let quad = Quad { transform: vr::Matrix34::IDENTITY, width: 0.9, height: 0.5 };
-        let menu = [Pointable { handle: 7, quad, px: [1024, 576] }];
-        let mut mouse = MouseSurfaces::default();
-        let mut sent: Vec<(vr::OverlayHandle, u32, (f32, f32, u32))> = Vec::new();
-        type Sent = Vec<(vr::OverlayHandle, u32, (f32, f32, u32))>;
-        let turn = |mouse: &mut MouseSurfaces, menu: &[Pointable], outcome: Outcome, sent: &mut Sent| {
-            mouse.update(menu, &outcome, &mut |h, e: vr::Event| sent.push((h, e.event_type, e.mouse())));
-        };
-        let mut out = Outcome::default();
-        // Its top left quarter: pixels from the bottom left, as SteamVR's.
-        out.pointer[MENU] = Some([0.25, 0.25]);
-        turn(&mut mouse, &menu, out, &mut sent);
-        assert_eq!(sent, vec![(7, vr::event::MOUSE_MOVE, (256.0, 432.0, 0))]);
-        // Pressed there, held still (no move), let go.
-        out.button[MENU] = Some(true);
-        turn(&mut mouse, &menu, out, &mut sent);
-        out.button[MENU] = Some(false);
-        turn(&mut mouse, &menu, out, &mut sent);
-        assert_eq!(sent[1..].iter().map(|s| s.1).collect::<Vec<_>>(), [vr::event::MOUSE_BUTTON_DOWN, vr::event::MOUSE_BUTTON_UP]);
-        assert_eq!(sent[1].2, (256.0, 432.0, 1));
-        // Pressed again, and the menu closes under it: up, then the focus leaves.
-        sent.clear();
-        out.button[MENU] = Some(true);
-        turn(&mut mouse, &menu, out, &mut sent);
-        let gone = Outcome { button: [None, Some(false), None, None], gone: [false, true, false, false], ..Default::default() };
-        turn(&mut mouse, &[], gone, &mut sent);
-        assert_eq!(sent.iter().map(|s| s.1).collect::<Vec<_>>(), [vr::event::MOUSE_BUTTON_DOWN, vr::event::MOUSE_BUTTON_UP, vr::event::FOCUS_LEAVE]);
-        // Nothing more to say once it is gone; the lasers resting let go of nothing then.
-        sent.clear();
-        turn(&mut mouse, &[], Outcome::default(), &mut sent);
-        mouse.let_go_all(&mut |h, e: vr::Event| sent.push((h, e.event_type, e.mouse())));
-        assert!(sent.is_empty());
     }
 }

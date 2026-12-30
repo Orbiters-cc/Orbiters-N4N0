@@ -11,12 +11,10 @@
 //! instead. The capture's controls (Hide, Recenter, See VRChat, how sharp) are not on its page: they are on a bar of
 //! their own under the panel ([`bar`]), there whatever the page while a capture shows or loads.
 
-mod bar;
 pub mod go;
 mod pages;
 mod shots;
 
-pub use bar::{bar_hit, bar_press, draw_bar, BAR_PX};
 pub use shots::{render_b1210_world_search, shots, side_live, side_loading, side_small};
 
 use super::catalog::Entry;
@@ -173,7 +171,6 @@ pub enum Target {
     FlipPrevious,
     FlipNext,
     Show,
-    Hide,
     Recenter,
     SeeThrough,
     Quality(Quality),
@@ -203,8 +200,6 @@ pub enum Target {
     Picture(usize),
     /// The next other capture of the same world.
     Other,
-    /// The bar's capture: its page.
-    Open,
     /// A world without a capture: an invite to oneself in VRChat (signed in to VRChat), else VRChat launched there.
     Join,
     /// The world's page on vrchat.com.
@@ -248,8 +243,6 @@ pub enum Action {
     Refresh,
     /// Read a world's feedback, or send the member's like, label or comment (the app's queue, as N4N0's menus do).
     Feedback(FeedbackAsk),
-    /// The panel, on the capture's page.
-    Open,
     /// Search what is typed now (Done), without waiting for the typing to pause.
     Search,
     /// A world (its id): its Go there page, its instances read.
@@ -785,6 +778,28 @@ pub fn vr_hero() -> Rect {
     if over_edges() { VR_HERO } else { VR_HERO_NARROW }
 }
 
+/// While the capture is around the person its picture ends here, and what is done with it stands under it: See VRChat, Recenter, how sharp. (They were
+/// on a bar under N4N0's older menu, which is gone since batch 1295.)
+const VR_AROUND_FOOT: f32 = 186.0;
+const VR_SEE_THROUGH: Rect = Rect { min: Pos2 { x: VR_LEFT, y: 194.0 }, max: Pos2 { x: 626.0, y: 248.0 } };
+const VR_RECENTER: Rect = Rect { min: Pos2 { x: 634.0, y: 194.0 }, max: Pos2 { x: 762.0, y: 248.0 } };
+const VR_SHARP: Rect = Rect { min: Pos2 { x: 770.0, y: 194.0 }, max: Pos2 { x: SIDE_RIGHT, y: 248.0 } };
+
+/// Whether the capture `id` is around the person now, not small before them.
+fn around(status: &Status, id: u64) -> bool {
+    status.headset && status.shown && !status.small && status.current == Some(id)
+}
+
+/// `rect` of the picture's, as far as it goes while the capture is around the person.
+fn over_the_controls(rect: Rect) -> Rect {
+    Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y.min(VR_AROUND_FOOT)))
+}
+
+fn sharp_choices() -> [(Quality, Rect); 3] {
+    let wide = VR_SHARP.width() / 3.0;
+    [Quality::Performance, Quality::Balanced, Quality::High].map(|q| (q, Rect::from_min_size(pos2(VR_SHARP.min.x + wide * q as usize as f32, VR_SHARP.min.y), vec2(wide, VR_SHARP.height()))))
+}
+
 fn vr_small_back() -> Rect {
     if over_edges() { VR_SMALL_BACK } else { VR_SMALL_BACK_NARROW }
 }
@@ -1137,12 +1152,6 @@ impl Panel {
         self.vr_scroll
     }
 
-    /// How far its list goes and its row, as last measured, for the tests.
-    #[cfg(test)]
-    pub fn list_measure_for_test(&self) -> (f32, f32) {
-        (self.vr_most.get(), self.list_step.get().0)
-    }
-
     /// A trackpad's scroll on the list (a Mac), by `by` of its units (`now`, the event's time): with the fingers and macOS's momentum one to one; past its ends it gives
     /// as Apple's rubber band does, and let go there, or carried into an end by the momentum, it springs back from the speed it had. The button on the list (a drag)
     /// holds it: fingers resting on the trackpad meanwhile are nothing. As every sheet's list ([`crate::overlay::orbit::Panels::scroll_precise`]).
@@ -1266,28 +1275,6 @@ impl Panel {
     /// How far down the list is, past its ends too.
     pub fn list_scroll(&self) -> f32 {
         self.vr_scroll
-    }
-
-    /// Maximum scroll distance measured at the last layout.
-    pub(crate) fn max_scroll(&self) -> f32 {
-        self.vr_most.get()
-    }
-
-    /// Benchmark helper: injects an inertial fling speed (units/s) without altering production paths.
-    #[cfg(windows)]
-    pub(crate) fn fling_for_bench(&mut self, speed: f32) {
-        self.vr_throw = speed;
-        self.dirty = true;
-    }
-
-    /// Benchmark helper: resets scroll position to the top.
-    #[cfg(windows)]
-    pub(crate) fn reset_scroll_for_bench(&mut self) {
-        self.vr_throw = 0.0;
-        self.wheel_bounce = 0.0;
-        self.stick_until = None;
-        self.scroller.forget();
-        self.vr_show(0.0);
     }
 
     /// The list shown at `to`, past its ends too, and left there.
@@ -1849,12 +1836,17 @@ impl Panel {
                 } else if !status.headset {
                     // On a screen its capture turns where its picture is as soon as it is chosen (REQUEST15 item 6): no See it in 3D.
                 } else if current {
-                    // The other way to see it: the sheet's head, or N4N0's bar, hides it.
+                    // The other way to see it: the sheet's head hides it.
                     // Both ways stay, the one it is in lit.
                     out.push((Target::Show, if go_ok { VR_SHOW } else { VR_SHOW_WIDE }));
                     out.push((Target::ShowSmall, if go_ok { VR_SHOW_SMALL } else { VR_SHOW_SMALL_WIDE }));
                     if status.small && status.small_taken {
                         out.push((Target::SmallBack, vr_small_back()));
+                    }
+                    if around(status, e.id) {
+                        out.push((Target::SeeThrough, VR_SEE_THROUGH));
+                        out.push((Target::Recenter, VR_RECENTER));
+                        out.extend(sharp_choices().map(|(q, r)| (Target::Quality(q), r)));
                     }
                 } else {
                     out.push((Target::Show, if go_ok { VR_SHOW } else { VR_SHOW_WIDE }));
@@ -1895,11 +1887,12 @@ impl Panel {
                 }
                 // The carousel's way to the capture before and after this one, where there is one.
                 if let Some((_, _, before, after)) = self.carousel_place(d) {
+                    let tall = |r: Rect| if around(status, e.id) { over_the_controls(r) } else { r };
                     if before.is_some() {
-                        out.push((Target::FlipPrevious, vr_flip(false).0));
+                        out.push((Target::FlipPrevious, tall(vr_flip(false).0)));
                     }
                     if after.is_some() {
-                        out.push((Target::FlipNext, vr_flip(true).0));
+                        out.push((Target::FlipNext, tall(vr_flip(true).0)));
                     }
                 }
             }
@@ -2158,7 +2151,6 @@ impl Panel {
                 }
                 Vec::new()
             }
-            Target::Hide => vec![Action::Hide],
             Target::Recenter => vec![Action::Recenter],
             Target::SeeThrough => vec![Action::SeeThrough(!status.see_through)],
             Target::Quality(q) => vec![Action::Quality(q)],
@@ -2286,7 +2278,6 @@ impl Panel {
                     vec![Action::Show(next.id)]
                 }
             }
-            Target::Open => vec![Action::Open],
         }
     }
 
@@ -2858,7 +2849,7 @@ impl Panel {
             let inset = if vr && over_edges() { 36.0 } else { 0.0 };
             history_badges(p, h.min + vec2(36.0 + inset, 14.0), entry, rest);
         } else {
-            let hero = if vr { vr_hero() } else { SIDE_HERO };
+            let hero = if around(status, entry.id) { over_the_controls(vr_hero()) } else if vr { vr_hero() } else { SIDE_HERO };
             let small_back = if vr { vr_small_back() } else { SMALL_BACK };
             // Flipped to: it comes in from the side it was on, inside its frame, over the one it replaces.
             match self.flipped.filter(|(_, at)| self.moves && time - at < FLIP_SLIDE) {
@@ -2918,6 +2909,7 @@ impl Panel {
         if let Some((_, _, before, after)) = place {
             for (neighbour, peek, target, glyph, forward) in [(before, vr_flip(false).1, Target::FlipPrevious, icons::CARET_LEFT, false), (after, vr_flip(true).1, Target::FlipNext, icons::CARET_RIGHT, true)] {
                 let Some(n) = neighbour else { continue };
+                let peek = if around(status, entry.id) { over_the_controls(peek) } else { peek };
                 let (h, pr) = state(target);
                 let shown = opening * if h { 1.0 } else { 0.8 };
                 // Over the picture's edge it follows the hole's rounded corners on its outer side.
@@ -3018,6 +3010,17 @@ impl Panel {
                 Target::ShowSmall => {
                     let lit = current && status.small;
                     pill_button(p, *rect, Some(icons::HAND_GRABBING), tr("Small here"), if lit { orbit_look::accent() } else { raised2() }, if lit { orbit_look::on_accent() } else { theme::fg() }, h, pr, rest);
+                }
+                Target::SeeThrough => {
+                    let (bg, fg) = if status.see_through { (orbit_look::accent(), orbit_look::on_accent()) } else { (raised2(), theme::fg()) };
+                    icon_button(p, *rect, icons::VIRTUAL_REALITY, false, tr("See VRChat"), bg, fg, h, pr, rest);
+                }
+                Target::Recenter => icon_button(p, *rect, icons::CROSSHAIR, false, tr("Recenter"), raised2(), theme::fg(), h, pr, rest),
+                Target::Quality(q) => {
+                    if q == Quality::Performance {
+                        p.tile_filled(VR_SHARP, CornerRadius::same((VR_SHARP.height() / 2.0) as u8), fade(raised(), rest));
+                    }
+                    segment(p, rect.shrink(4.0), q.shown_label(), status.quality == q, h, pr, rest);
                 }
                 Target::SmallBack => pill_button(p, *rect, Some(icons::ARROW_U_UP_LEFT), tr("Back here"), orbit_look::accent(), orbit_look::on_accent(), h, pr, rest),
                 Target::Join => {
@@ -3934,39 +3937,6 @@ fn compact_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, p
         widgets::icon_fill(p, pos2(x + 8.0, line), icons::HEART, 16.0, fade(if liked { theme::REC } else { theme::fg_3() }, alpha));
         text(p, pos2(x + 21.0, line), Align2::LEFT_CENTER, orbit_look::txt(short_count(likes as u64), 17.5).weight(weight::MEDIUM).color(fade(theme::fg_2(), alpha)));
     }
-}
-
-/// The small pill under N4N0's menu that opens the panel, `size` pixels (the bar takes its place while a capture
-/// shows or loads).
-pub const CHIP_PX: [u32; 2] = [448, 72];
-
-pub fn draw_chip(p: &Painter, status: &Status, name: Option<&str>, hover: bool, pressed: bool, time: f64) {
-    let rect = Rect::from_min_size(Pos2::ZERO, vec2(CHIP_PX[0] as f32, CHIP_PX[1] as f32)).shrink(4.0);
-    let rect = if pressed { rect.shrink(2.0) } else { rect };
-    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), if hover { raised() } else { theme::ink_850() });
-    let showing = status.current.is_some();
-    let (glyph, label, tint) = match name {
-        Some(n) if showing => {
-            let n: String = n.chars().take(24).collect();
-            (icons::CUBE_FOCUS, if status.shown { n } else { tr!("Loading {name}", name = n) }, orbit_look::accent())
-        }
-        _ => (icons::CUBE, tr("3D worlds").to_string(), theme::fg()),
-    };
-    let icon_x = rect.min.x + 38.0;
-    if showing && !status.shown {
-        loading_ring(p, pos2(icon_x, rect.center().y), time);
-    } else {
-        widgets::icon(p, pos2(icon_x, rect.center().y), glyph, 26.0, tint);
-    }
-    text_cut(p, pos2(rect.min.x + 64.0, rect.center().y - 13.0), rect.width() - 100.0, orbit_look::txt(label, 21.0).weight(weight::SEMIBOLD).color(theme::fg()));
-    widgets::icon(p, pos2(rect.max.x - 30.0, rect.center().y), icons::CARET_RIGHT, 20.0, theme::fg_3());
-}
-
-/// A turning ring while a capture loads.
-fn loading_ring(p: &Painter, c: Pos2, time: f64) {
-    let a = (time * 5.0) as f32;
-    let points: Vec<Pos2> = (0..=16).map(|i| a + i as f32 * 0.28).map(|t| c + vec2(t.cos(), t.sin()) * 15.0).collect();
-    p.add(egui::Shape::line(points, Stroke::new(3.0, theme::WARN)));
 }
 
 /// Premultiplied RGBA to straight alpha.
@@ -4951,15 +4921,15 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_page_has_no_capture_controls_and_steps_through_its_world_captures() {
+    fn a_capture_page_on_a_screen_has_no_capture_controls_and_steps_through_its_world_captures() {
         let entries = super::super::catalog::parse(LISTING).unwrap();
         let (feedback, facts) = (read_home(true, &[]), HashMap::new());
         let shown = Status { current: Some(1), shown: true, ..Default::default() };
         let mut panel = Panel { page: Page::Detail, selected: Some(1), ..Default::default() };
         let d = data(&entries, &shown, &feedback, &facts);
         let targets: Vec<Target> = panel.targets(&d).into_iter().map(|(t, _)| t).collect();
-        for t in [Target::Hide, Target::Recenter, Target::SeeThrough, Target::Quality(Quality::High), Target::Show] {
-            assert!(!targets.contains(&t), "{t:?} is on the bar, not the page");
+        for t in [Target::Recenter, Target::SeeThrough, Target::Quality(Quality::High), Target::Show] {
+            assert!(!targets.contains(&t), "{t:?} is a headset's, once it is around the person");
         }
         assert!(targets.contains(&Target::Like) && targets.contains(&Target::Labels) && targets.contains(&Target::Other));
         // Another capture of the same world: its page, shown.
@@ -4969,6 +4939,39 @@ mod tests {
         assert!(!targets.contains(&Target::Show), "on a screen no See it in 3D: its capture turns in the panel by itself (REQUEST15 item 6)");
         assert_eq!(panel.press(Target::Other, &d, 2.0), Vec::<Action>::new(), "back to the one shown: nothing to download");
         assert_eq!(panel.selected, Some(1));
+    }
+
+    /// Batch 1295: what the bar under the older menu did for a capture around the person is on the capture's page: See VRChat, Recenter, how sharp. Only while
+    /// it is around them, clear of each other, of the picture's arrows and of the rest of the page.
+    #[test]
+    fn a_capture_around_the_person_has_its_controls_on_its_page() {
+        let entries = super::super::catalog::parse(LISTING).unwrap();
+        let (feedback, facts) = (read_home(true, &[]), HashMap::new());
+        let around = Status { headset: true, current: Some(2), shown: true, ..Default::default() };
+        let mut panel = Panel { page: Page::Detail, selected: Some(2), ..Default::default() };
+        let controls = [Target::SeeThrough, Target::Recenter, Target::Quality(Quality::Performance), Target::Quality(Quality::Balanced), Target::Quality(Quality::High)];
+        let d = data(&entries, &around, &feedback, &facts);
+        let targets = panel.targets(&d);
+        for t in &controls {
+            let (_, at) = targets.iter().find(|(x, _)| x == t).unwrap_or_else(|| panic!("{t:?} is there"));
+            assert!(at.width() >= 40.0 && at.height() >= 40.0, "{t:?} is easy to press: {at:?}");
+            for (other, r) in targets.iter().filter(|(x, _)| x != t) {
+                let over = at.intersect(*r);
+                assert!(over.width() <= 0.5 || over.height() <= 0.5, "{t:?} {at:?} and {other:?} {r:?} are clear of each other");
+            }
+        }
+        assert_eq!(panel.press(Target::SeeThrough, &d, 1.0), [Action::SeeThrough(true)]);
+        assert_eq!(panel.press(Target::Recenter, &d, 2.0), [Action::Recenter]);
+        assert_eq!(panel.press(Target::Quality(Quality::High), &d, 3.0), [Action::Quality(Quality::High)]);
+        for (why, other) in [
+            ("small before the person", Status { small: true, small_docked: true, ..around.clone() }),
+            ("on its way", Status { shown: false, ..around.clone() }),
+            ("another one is around them", Status { current: Some(3), ..around.clone() }),
+        ] {
+            let d = data(&entries, &other, &feedback, &facts);
+            let targets = panel.targets(&d);
+            assert!(!targets.iter().any(|(t, _)| controls.contains(t)), "none while it is {why}");
+        }
     }
 
     #[test]

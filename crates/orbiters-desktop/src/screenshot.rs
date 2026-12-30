@@ -5642,7 +5642,7 @@ impl crate::backend::Backend for Still {
     fn quit(&self) {}
 }
 
-/// `--only overlay`: N4N0's menu in the play space as the overlay paints it. (The dashboard tab, the window's Home since batch
+/// `--only overlay`: N4N0's menu pages as the overlay paints them. (The dashboard tab, the window's Home since batch
 /// 1130 P, is `--only dashboard`.)
 fn overlay_shots(out: &std::path::Path, settings: &Settings) -> anyhow::Result<()> {
     let sessions = controller::list_sessions(&settings.sessions_dir);
@@ -5656,7 +5656,7 @@ fn overlay_shots(out: &std::path::Path, settings: &Settings) -> anyhow::Result<(
     overlay_menu_shots(out, &talking)
 }
 
-/// N4N0's menu in the play space sharing 3D captures (screen version 12's pages), driven as the overlay drives it: the
+/// N4N0's menu pages sharing 3D captures (screen version 12's pages), driven as the overlay drives it: the
 /// service's snapshot followed (the sample captures, then the sample friends), presses as a player makes them, drawn in
 /// the overlay's look. The pictures are the sample thumbnails, never this computer's sessions.
 fn overlay_menu_shots(out: &std::path::Path, snap: &Snapshot) -> anyhow::Result<()> {

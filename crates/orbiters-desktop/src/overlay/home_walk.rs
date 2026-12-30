@@ -65,12 +65,12 @@ pub struct Sees {
 
 /// The program that has the scene.
 #[derive(Clone, Copy, Debug)]
-struct Scene {
-    pid: u32,
+pub(super) struct Scene {
+    pub(super) pid: u32,
     /// A game of another's.
-    game: bool,
+    pub(super) game: bool,
     /// SteamVR's own home, which turns the person with the same sticks.
-    turns: bool,
+    pub(super) turns: bool,
 }
 
 #[derive(Default)]
@@ -282,7 +282,7 @@ fn sees(steamvr: &vr::Client, settings: &WalkBoostSettings, hand: usize) -> Opti
 }
 
 /// Which program has the scene. `known`: the last answer.
-fn scene(steamvr: &vr::Client, snap: &Snapshot, known: Option<Scene>) -> Option<Scene> {
+pub(super) fn scene(steamvr: &vr::Client, snap: &Snapshot, known: Option<Scene>) -> Option<Scene> {
     let pid = steamvr.compositor().ok()?.scene_focus_process();
     if pid == 0 || Some(pid) == snap.vrchat.pid {
         return None;

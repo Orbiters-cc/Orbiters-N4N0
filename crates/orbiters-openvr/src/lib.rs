@@ -249,8 +249,7 @@ impl Default for Event {
 
 impl Event {
     /// A mouse event as SteamVR's laser sends one (`MOUSE_MOVE`, `MOUSE_BUTTON_DOWN`, `MOUSE_BUTTON_UP`,
-    /// `FOCUS_LEAVE`): `VREvent_Mouse_t` x, y (mouse scale units, origin bottom left) and button (1: left), for an
-    /// overlay this process points at with lasers of its own ([`Overlay::inject_event`]).
+    /// `FOCUS_LEAVE`): `VREvent_Mouse_t` x, y (mouse scale units, origin bottom left) and button (1: left), for tests.
     pub fn mouse_event(event_type: u32, x: f32, y: f32, button: u32) -> Self {
         let data = [x.to_bits() as u64 | (y.to_bits() as u64) << 32, button as u64, 0, 0, 0, 0];
         Self { event_type, device: 0, age_seconds: 0.0, data }
@@ -1066,7 +1065,7 @@ impl Client {
     // ------------------------------------------------------------------------------------------------ IVROverlay
 
     pub fn overlay(&self) -> Option<Overlay<'_>> {
-        self.overlay.map(|table| Overlay { table, client: Some(self), frames: None, injected: Default::default() })
+        self.overlay.map(|table| Overlay { table, client: Some(self), frames: None })
     }
 
     /// The overlays for another thread of this process, which shows its own pictures. None without them.
@@ -1093,9 +1092,6 @@ pub struct Overlay<'a> {
     client: Option<&'a Client>,
     /// Where the compositor's frames are counted, without a client at hand.
     frames: Option<compositor::MirrorSource>,
-    /// Events this process made for its own overlays (its own lasers' mouse), handed out by [`Overlay::poll_event`]
-    /// before SteamVR's.
-    injected: std::cell::RefCell<std::collections::VecDeque<(OverlayHandle, Event)>>,
 }
 
 /// [`Overlay`] for a thread of its own ([`Client::overlay_source`]). Client teardown waits for what it is doing and closes it.
@@ -1112,7 +1108,7 @@ impl OverlaySource {
     /// `f` with the overlays; none once SteamVR is gone. Not for a call that waits.
     pub fn with<R>(&self, f: impl FnOnce(&Overlay) -> R) -> Option<R> {
         let connected = self.connected.lock().ok()?;
-        connected.then(|| f(&Overlay { table: self.table, client: None, frames: self.frames, injected: Default::default() }))
+        connected.then(|| f(&Overlay { table: self.table, client: None, frames: self.frames }))
     }
 
     /// The compositor's latest frame.
@@ -1263,24 +1259,12 @@ impl Overlay<'_> {
         overlay_result(unsafe { entry::<F>(self.table, 47)(timeout_ms) })
     }
 
-    /// The next event for `handle`: first those [`Overlay::inject_event`] queued for it, then SteamVR's.
+    /// The next event for `handle`.
     pub fn poll_event(&self, handle: OverlayHandle) -> Option<Event> {
-        {
-            let mut injected = self.injected.borrow_mut();
-            if let Some(i) = injected.iter().position(|(h, _)| *h == handle) {
-                return injected.remove(i).map(|(_, e)| e);
-            }
-        }
         type F = unsafe extern "system" fn(u64, *mut Event, u32) -> bool;
         let mut e = Event::default();
         // SAFETY: entry 48 is PollNextOverlayEvent.
         unsafe { entry::<F>(self.table, 48)(handle, &mut e, std::mem::size_of::<Event>() as u32) }.then_some(e)
-    }
-
-    /// Queues `event` for `handle`, as SteamVR's laser would send it: the overlays this process points at with its own
-    /// lasers (no SteamVR input method, so SteamVR never takes the controllers for them) read the same events.
-    pub fn inject_event(&self, handle: OverlayHandle, event: Event) {
-        self.injected.borrow_mut().push_back((handle, event));
     }
 
     /// Laser-pointer mouse input (`VROverlayInputMethod_Mouse`).

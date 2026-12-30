@@ -5,7 +5,7 @@ use crate::overlay::orbit::before::{Page, Pick, Shown, Worn};
 use crate::overlay::orbit::vr::{own_menu, own_places, quick_menu_places, wheel_place, Open};
 use orbiters_core::settings::OrbitSettings;
 
-const TRACKERS: Worn = Worn { mirror: false, trackers: true, calibrating: false };
+const TRACKERS: Worn = Worn { avatar: true, mirror: false, trackers: true, calibrating: false };
 
 fn own_turn(p: &mut Person, open: Open, worn: Worn, page: Page) {
     let snap = p.snap.clone();

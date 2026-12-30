@@ -240,7 +240,7 @@ pub fn shots(out: &Path) -> anyhow::Result<()> {
         music: Some(("Morning Tide".into(), true)),
         ..Default::default()
     };
-    let plain = Worn::default();
+    let plain = Worn { avatar: true, ..Default::default() };
     let trackers = Worn { trackers: true, ..plain };
     let mirror = Worn { mirror: true, ..trackers };
     for language in [orbiters_i18n::Language::En, orbiters_i18n::Language::De] {

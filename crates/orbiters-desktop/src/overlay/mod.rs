@@ -1680,6 +1680,9 @@ impl Drop for Teardown<'_> {
         // process if they take long: they held a Quit for 3 s (59920).
         crate::ipc::saved();
         leaving_at(At::Overlays);
+        // Its thread may hang in the graphics driver: it is told first, and waited for last. (It was waited for before the watch and the panels were
+        // let go of, the process was ended meanwhile, the driver kept it for 47 s, and the overlay that started next had none of them: 2026-12-30.)
+        self.worn.leaves();
         self.menu.destroy(self.overlay);
         self.coverage.destroy(self.overlay);
         self.voice_chip.destroy(self.overlay);
@@ -1687,7 +1690,6 @@ impl Drop for Teardown<'_> {
         self.space_chip.destroy(self.overlay);
         self.translate.destroy(self.overlay);
         self.codes.destroy(self.overlay);
-        self.worn.destroy(self.overlay);
         self.thanks.destroy();
         self.lining_up.destroy(self.overlay);
         self.space_live.destroy(self.overlay);
@@ -1698,6 +1700,7 @@ impl Drop for Teardown<'_> {
             o.destroy(self.overlay);
         }
         let _ = self.overlay.destroy(self.main);
+        self.worn.destroy(self.overlay);
         leaving_at(At::Threads);
     }
 }
@@ -1826,6 +1829,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
 
     orbiters_core::start_trace::done("overlay", "first turn"); // i18n: not shown (the start trace)
     let started = Instant::now();
+    // The watch and the panels round VRChat's menus, where SteamVR refused them as this began.
+    let mut panels_again = slots::Again::default();
     let mut events: Vec<Event> = Vec::new();
     let mut shown = None::<Arc<crate::state::Snapshot>>;
     let mut next_frame: Option<Instant> = Some(Instant::now());
@@ -2199,6 +2204,21 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         orbit::block::step("the watch and the lasers"); // i18n: not shown (a log's word)
         let mut watch = false;
         let mut screen_hands = [false; 2];
+        if (t.floating.is_none() || t.orbit.is_none()) && panels_again.due(turn) {
+            // The process before this one may have had them still (KEY_IN_USE, `slots`): nobody is to be without for the rest of the session.
+            if t.floating.is_none() {
+                t.floating = floating::Floating::new(&overlay, KEY).ok();
+                if t.floating.is_some() {
+                    log_info!("floating panel: made after all"); // i18n: not shown (the log)
+                }
+            }
+            if t.orbit.is_none() {
+                t.orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).ok();
+                if t.orbit.is_some() {
+                    log_info!("panels around VRChat's menus: made after all"); // i18n: not shown (the log)
+                }
+            }
+        }
         // Without them no hand carries N4N0's menu.
         if t.floating.is_none() && t.menu.is_carried() {
             t.menu.carry(&overlay, None, None, false, None);
@@ -2365,7 +2385,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             for ask in turn.asks {
                 match ask {
                     orbit::before::Ask::Mirror(open) => t.worn.mirror(open),
-                    orbit::before::Ask::Calibrate => t.worn.start_calibrating(),
+                    orbit::before::Ask::Calibrate => {
+                        // They stand for the avatar now and shake no tracker: a shake that went on would take their steps for one.
+                        t.lines.end_shaking();
+                        t.worn.start_calibrating();
+                    }
                     orbit::before::Ask::Done => t.worn.finish_calibrating(),
                     orbit::before::Ask::Leave => t.worn.cancel_calibrating(),
                 }
@@ -2823,6 +2847,19 @@ fn thumbnail() -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// The avatar's thread can hang in the graphics driver, and the process is ended while it is waited for: whatever else SteamVR has of this
+    /// process goes first, or the overlay that starts next has no watch and no panels (2026-12-30).
+    #[test]
+    fn the_avatar_s_thread_is_told_first_and_waited_for_last() {
+        let source = include_str!("mod.rs");
+        let teardown = source.split("impl Drop for Teardown<'_>").nth(1).unwrap().split("fn session(").next().unwrap();
+        let at = |what: &str| teardown.find(what).unwrap_or_else(|| panic!("{what} is not in the teardown"));
+        let last = at("self.worn.destroy(self.overlay)");
+        assert!(at("self.worn.leaves()") < at("self.menu.destroy(self.overlay)"));
+        assert_eq!(teardown.matches(".destroy(").count(), 1 + teardown[..last].matches(".destroy(").count(), "something is let go of only after the avatar");
+        assert!(at("f.destroy(self.overlay)") < last && at("o.destroy(self.overlay)") < last && at("self.overlay.destroy(self.main)") < last);
+    }
+
     /// A canvas whose frames went to the GPU sheet still paints its pictures and letters on the software painter it falls back to: egui gives
     /// each texture once, and the frame the GPU took had it.
     #[cfg(windows)]

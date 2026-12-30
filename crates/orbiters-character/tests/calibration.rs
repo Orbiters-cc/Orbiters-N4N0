@@ -271,12 +271,15 @@ fn trackers_of_base_stations_beside_a_headset_that_tracks_itself() {
         calibrate(&mut p, &mut w, &mut t);
         let (at_once, stood) = (roles(&w), feet_off(&p, &w));
         assert_eq!(w.calibration().known, Known::Done, "turned {turned}");
+        // They are told to walk, until that has put it right; not where the two are one already.
+        assert!(w.calibration().wants_steps || (at_once == parts && stood.0 < 0.05), "turned {turned}: {at_once:?}, {stood:?} and nobody is told to walk");
         walks_about(&mut p, &mut w, &mut t, 14.0);
         stand(&mut p, &mut w, &mut t, 1.0);
         let walked = feet_off(&p, &w);
         println!("turned {turned}: at once {at_once:?}, feet off by {:.1} cm and {:.0} degrees; having walked {:?}, {:.1} cm and {:.0} degrees, let go of {}", stood.0 * 100.0, stood.1.to_degrees(), roles(&w), walked.0 * 100.0, walked.1.to_degrees(), w.calibration().ended);
         assert_eq!((roles(&w), w.calibration().known, w.calibration().ended), (parts, Known::Done, 0), "turned {turned}, having walked");
         assert!(walked.0 < 0.03, "turned {turned}, having walked: {walked:?}");
+        assert!(!w.calibration().wants_steps, "turned {turned}, having walked: still told to");
 
         // The next day, both systems where they were: nobody has to walk or calibrate.
         let mut next = wearer(Build::DIGITIGRADE, how());
@@ -284,6 +287,7 @@ fn trackers_of_base_stations_beside_a_headset_that_tracks_itself() {
         let mut now = 0.0;
         stand(&mut p, &mut next, &mut now, 1.5);
         assert_eq!((roles(&next), next.calibration().known), (parts, Known::Done), "turned {turned}, the next day");
+        assert!(!next.calibration().wants_steps, "turned {turned}, the next day: told to walk");
 
         // The headset's play space is set anew: they walk a little, and it is right again.
         p.worn.iter_mut().for_each(|w| w.space = (turned + 1.9, space.1 + Vec3::new(0.9, 0.0, -1.1)));

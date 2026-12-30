@@ -83,8 +83,10 @@ pub fn eased(t: f32) -> f32 {
 #[derive(Debug, Default)]
 pub struct Thrift {
     level: usize,
-    /// The part of a frame a picture takes, lately.
+    /// The part of a frame the card takes for a picture, lately: what a coarser one takes less of.
     load: f64,
+    /// And all of it, from its poses on: the processor's part is the same however fine it is.
+    whole: f64,
     /// Frames SteamVR dropped, lately.
     drops: f64,
     changed: Option<Instant>,
@@ -98,6 +100,10 @@ pub struct Thrift {
 const FINE: [f32; 5] = [1.0, 1.0, 0.85, 0.7, 0.55];
 const SETTLES: Duration = Duration::from_millis(500);
 const CALM: Duration = Duration::from_secs(5);
+/// The part of a frame the card may take for a picture; more, and it gets coarser.
+const TOO_MUCH: f64 = 0.4;
+/// The part of a frame all of a picture may take: more, and the next one is late.
+const WHOLE: f64 = 0.7;
 /// The part of a frame its pictures take from which it may be why SteamVR drops some.
 const MINE: f64 = 0.2;
 
@@ -113,30 +119,38 @@ impl Thrift {
 
     /// Nothing holds the card up.
     pub fn easy(&self) -> bool {
-        self.load < 0.4
+        self.load < TOO_MUCH
     }
 
-    /// Nothing is left to take off: every second picture only.
+    /// Nothing is left to take off, or what takes long is not the card: every second picture only.
     pub fn halves(&self) -> bool {
-        self.level == FINE.len() - 1 && self.load > 0.7
+        self.whole > WHOLE && (self.level == FINE.len() - 1 || self.level > 0 && self.load <= TOO_MUCH)
     }
 
-    /// A picture took `seconds` of a frame that has `frame`.
-    pub fn took(&mut self, seconds: f64, frame: f64, dropped: bool, now: Instant) {
-        self.load += ((seconds / frame).min(3.0) - self.load) * 0.08;
+    /// The mirror has every picture again only once the whole of one leaves room for it.
+    fn calm_enough(&self) -> bool {
+        self.level > 1 || self.whole <= 0.75 * WHOLE
+    }
+
+    /// The card took `card` seconds for a picture, and all of it `whole`, of a frame that has `frame`.
+    pub fn took(&mut self, card: f64, whole: f64, frame: f64, dropped: bool, now: Instant) {
+        self.load += ((card / frame).min(3.0) - self.load) * 0.08;
+        self.whole += ((whole / frame).min(3.0) - self.whole) * 0.08;
         self.drops += (f64::from(u8::from(dropped)) - self.drops) * 0.03;
         // (Frames dropped while its pictures take next to nothing are the game's own: it loads, or is slow.)
         let drops = if self.load > MINE { self.drops } else { 0.0 };
-        if self.load > 0.25 || drops > 0.05 {
+        // Every second picture of the mirror is all that is left out for the processor's sake: how fine they are changes nothing there.
+        let slow = self.whole > WHOLE && self.level == 0;
+        if self.load > 0.25 || drops > 0.05 || !self.calm_enough() {
             self.calm = None;
         }
         let since = self.changed.map_or(Duration::MAX, |c| now.saturating_duration_since(c));
-        if (self.load > 0.4 || drops > 0.2) && since > SETTLES && self.level + 1 < FINE.len() {
+        if (self.load > TOO_MUCH || drops > 0.2 || slow) && since > SETTLES && self.level + 1 < FINE.len() {
             if std::mem::take(&mut self.rose) && since < 4 * CALM {
                 self.patience = (self.patience + 1).min(4);
             }
             (self.level, self.changed) = (self.level + 1, Some(now));
-        } else if self.level > 0 && self.load <= 0.25 && drops <= 0.05 {
+        } else if self.level > 0 && self.load <= 0.25 && drops <= 0.05 && self.calm_enough() {
             let calm = *self.calm.get_or_insert(now);
             if now.saturating_duration_since(calm) > CALM * (1 << self.patience) {
                 (self.level, self.changed, self.calm, self.rose) = (self.level - 1, Some(now), None, true);
@@ -208,7 +222,7 @@ mod tests {
             let until = at + Duration::from_secs_f64(seconds);
             while at < until {
                 at += Duration::from_secs_f64(frame);
-                t.took(took, frame, dropped, at);
+                t.took(took, took, frame, dropped, at);
             }
         };
         // A game that loads drops frames: not for these.
@@ -223,7 +237,31 @@ mod tests {
         assert!(t.fine() < 1.0, "{t:?}");
         run(&mut t, 80.0, 0.001, false);
         // One slow picture is nothing.
-        t.took(0.05, frame, true, at);
+        t.took(0.05, 0.05, frame, true, at);
         assert_eq!(t.fine(), 1.0);
+    }
+
+    /// The first session in a headset (2026-12-30, 72 Hz): 3.4 ms of the processor's and 2.3 of the card's a picture, and the avatar was as coarse as
+    /// it gets, for time a coarser picture does not take less of.
+    #[test]
+    fn the_processor_s_time_makes_no_picture_coarser() {
+        let (mut t, start, frame) = (Thrift::default(), Instant::now(), 1.0 / 72.0);
+        let mut at = start;
+        let mut run = |t: &mut Thrift, card: f64, whole: f64| {
+            for _ in 0..720 {
+                at += Duration::from_secs_f64(frame);
+                t.took(card, whole, frame, false, at);
+            }
+        };
+        run(&mut t, 0.0023, 0.0058);
+        assert!(t.fine() == 1.0 && t.mirror_every() == 1 && !t.halves(), "{t:?}");
+        // The processor is so slow that every picture is late: fewer of them, as fine as they are.
+        run(&mut t, 0.0023, 0.012);
+        assert!(t.fine() == 1.0 && t.mirror_every() == 2 && t.halves(), "{t:?}");
+        run(&mut t, 0.0023, 0.0058);
+        assert!(t.fine() == 1.0 && t.mirror_every() == 1 && !t.halves(), "{t:?}");
+        // The card's own time does.
+        run(&mut t, 0.008, 0.0115);
+        assert!(t.fine() < 1.0, "{t:?}");
     }
 }

@@ -256,6 +256,8 @@ pub struct Line {
     told: Told,
     /// It is the headset's own space already.
     pub same: bool,
+    /// Taken up from another day ([`Line::known`]).
+    recalled: bool,
     /// How long it has been so, or has not.
     agrees: f32,
     pub sure: f32,
@@ -301,6 +303,7 @@ impl Line {
             goal: Space::SAME,
             told: Told::Standing,
             same: false,
+            recalled: false,
             agrees: 0.0,
             sure: 0.0,
             settled: false,
@@ -322,7 +325,7 @@ impl Line {
 
     /// Lined up before, and so still as far as is seen: it goes on from there, and movement puts right what is off.
     pub fn known(system: u64, space: Space) -> Self {
-        Self { now: space, goal: space, told: Told::Swaying, sure: 0.6, settled: true, ..Self::new(system) }
+        Self { now: space, goal: space, told: Told::Swaying, sure: 0.6, settled: true, recalled: true, ..Self::new(system) }
     }
 
     pub fn space(&self) -> Space {
@@ -331,6 +334,12 @@ impl Line {
     /// Told by how they move.
     pub fn sure(&self) -> bool {
         !self.same && self.told > Told::Standing
+    }
+
+    /// Its person has yet to walk about: standing, half a turn looks like none, and where it is is known to some centimetres.
+    pub fn wants_steps(&self) -> bool {
+        let there = wrap(self.goal.yaw - self.now.yaw).abs() < 0.03 && self.goal.shift.distance(self.now.shift) < 0.05;
+        !self.same && !self.recalled && !(self.told == Told::Moving && self.placed > 0.9 && there)
     }
 
     /// It is the headset's own system: there is nothing to line up.

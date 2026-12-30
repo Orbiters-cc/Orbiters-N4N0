@@ -625,6 +625,17 @@ impl SpaceLines {
         matches!(self.shared.said.locked().0, Calibration::Measuring { .. } | Calibration::Shaking(_))
     }
 
+    /// The person does something else now: what the shaken trackers said stays, and no further one is waited for.
+    pub fn end_shaking(&self) {
+        let ask = match &self.shared.said.locked().0 {
+            Calibration::Shaking(s) if s.taken() > 0 => Ask::ShakesDone,
+            Calibration::Shaking(_) => Ask::Cancel,
+            _ => return,
+        };
+        self.shared.told.locked().asks.push(ask);
+        self.shared.wake.notify_all();
+    }
+
     /// Where the trackers are thought to be, while that is measured and a moment after.
     pub fn live(&self) -> Option<space_live::Told> {
         self.shared.live.locked().clone().filter(|t| t.at.elapsed() < space_live::BELIEVED)

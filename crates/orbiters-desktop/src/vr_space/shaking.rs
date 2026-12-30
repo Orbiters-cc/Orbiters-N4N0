@@ -95,7 +95,7 @@ impl Shaking {
         })
     }
 
-    fn taken(&self) -> usize {
+    pub fn taken(&self) -> usize {
         self.trackers.iter().filter(|(_, done)| *done).count()
     }
 

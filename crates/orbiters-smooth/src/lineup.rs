@@ -549,7 +549,8 @@ impl LineUp {
 
     fn shake(&mut self, now: f64, devices: &[Device]) {
         let Some(mut s) = self.shakes.take() else { return };
-        if now - s.active > GIVE_UP {
+        // (Somebody who walks about with their trackers on makes one bad shake after another: those do not keep it going.)
+        if now - s.active > GIVE_UP && s.found.is_none() {
             self.shakes = Some(s);
             self.end_shakes();
             return;
@@ -557,7 +558,7 @@ impl LineUp {
         match s.found {
             None => {
                 if let Some(found) = self.shaken(devices, &s, now) {
-                    (s.found, s.since, s.active) = (Some(found), s.from.max(now - SHAKE_FOUND - 0.35), now);
+                    (s.found, s.since) = (Some(found), s.from.max(now - SHAKE_FOUND - 0.35));
                     (s.shook, s.parted) = (None, None);
                     s.is = Shaking { held: Some(found.b), done: 0.1, loose: false, last: None, so_far: None, ..s.is };
                 }
@@ -567,7 +568,10 @@ impl LineUp {
                     let (hand, tracker) = (self.since(found.a, s.since), self.since(found.b, s.since));
                     self.reports.push(Report { end, seconds: now - s.since, shook: s.shook.take().map(|x| x.1), hand, tracker });
                     s.is = Shaking { held: None, done: 0.0, loose: false, last: Some(end), so_far: None, ..s.is };
-                    (s.found, s.from, s.active) = (None, now, now);
+                    (s.found, s.from) = (None, now);
+                    if matches!(end, Shaken::Good | Shaken::WasRight) {
+                        s.active = now;
+                    }
                     let left = devices.iter().any(|d| s.system.as_ref() == Some(&d.system) && d.kind != Kind::Fixed && s.is.taken & bit(d.index) == 0);
                     if matches!(end, Shaken::Good | Shaken::WasRight) && (s.quick || !left) {
                         self.shakes = Some(s);

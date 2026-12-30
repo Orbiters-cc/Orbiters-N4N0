@@ -7,5 +7,6 @@
   "Orange ring: this tracker is too far from you.": "橙色圆环：这个追踪器离你太远。",
   "Switched on, but not found by SteamVR yet: {count}": "已开机，但 SteamVR 还没有找到：{count}",
   "Trackers in place: {taken} of {all}": "已就位的追踪器：{taken}/{all}",
+  "Walk in a small circle until this line goes away.": "请绕小圈走动，直到这行字消失。",
   "Your trackers sit elsewhere than before. Calibrate them again when you are ready.": "你的追踪器位置和之前不同了。准备好后请重新校准。"
 }

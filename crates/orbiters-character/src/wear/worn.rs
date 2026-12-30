@@ -698,6 +698,12 @@ impl Worn {
     }
 
     /// How many SteamVR has that were not tracked since it is worn: nobody knows where they are.
+    /// Calibrated, and a few steps would put it right still: a waist or a chest of another tracking system, by which walking tells.
+    pub fn wants_steps(&self) -> bool {
+        let trunk = [WAIST, CHEST].into_iter().find_map(|r| self.on(r)).filter(|o| o.seen);
+        self.done() && trunk.and_then(|o| self.lines.iter().find(|l| l.system == o.system)).is_some_and(|l| l.wants_steps())
+    }
+
     pub fn away(&self) -> usize {
         self.all.iter().filter(|o| o.lost >= 1e3).count()
     }

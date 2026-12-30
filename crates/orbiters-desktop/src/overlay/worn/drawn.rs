@@ -7,7 +7,8 @@ use super::seen::{self, Device};
 use super::view::{self, Eye, Pane, Thrift};
 use super::when::FADE;
 use crate::overlay::home_walk;
-use crate::overlay::orbit::pacing::{until_after_vsync, HighResTimer, AFTER_VSYNC};
+use crate::overlay::orbit::pacing::{HighResTimer, AFTER_VSYNC};
+use crate::overlay::slots::held_elsewhere;
 use crate::overlay::worlds::interop::{Face, OverlaySide, RenderSide};
 use crate::overlay::worlds::{pacing::prediction, render};
 use anyhow::{anyhow, Context};
@@ -34,6 +35,10 @@ const BODY: usize = 0;
 const GLASS: usize = 1;
 /// A board that shows nothing keeps its pictures for this long.
 const EMPTY_FOR: Duration = Duration::from_secs(2);
+/// Its overlays' keys are waited for this long where a process that was ended has them still.
+const HELD_FOR: Duration = Duration::from_secs(120);
+/// This much more graphics memory than it had is worth a line in the log, bytes.
+const MUCH_MORE: u64 = 512 << 20;
 /// The tracked points come and go over this, seconds.
 const MARKS_FADE: f32 = 0.18;
 /// What is known of where the trackers sit is looked at again this often, and said where it is off by more than this, metres.
@@ -177,11 +182,23 @@ impl Drawn {
     }
 }
 
+/// Its overlays' keys end in these.
+pub const PARTS: [&str; 2] = ["body", "mirror"];
+
+pub fn overlay_key(key: &str, part: &str) -> String {
+    format!("{key}.worn-{part}")
+}
+
 impl Drawn {
-    /// At once, without fading: its overlays are SteamVR's no more when this returns, and it has said all it says ([`Self::news`]).
-    pub fn stop(&self) {
+    /// It is to end at once, without fading; nobody waits for it yet.
+    pub fn leave(&self) {
         self.shared.drop.store(true, Ordering::Relaxed);
         self.shared.bell.notify_one();
+    }
+
+    /// At once, without fading: its overlays are SteamVR's no more when this returns, and it has said all it says ([`Self::news`]).
+    pub fn stop(&self) {
+        self.leave();
         // (A graphics driver that hangs must not hold the overlay's end.)
         let since = Instant::now();
         while !self.ended() && since.elapsed() < Duration::from_secs(2) {
@@ -241,6 +258,8 @@ pub(in crate::overlay) struct Board {
     wide: f32,
     /// Its pictures are drawn into again as soon as they may be.
     quick: bool,
+    /// How many pictures were made for it.
+    made: u32,
 }
 
 impl Board {
@@ -250,7 +269,7 @@ impl Board {
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, order);
         let _ = overlay.set_alpha(handle, 0.0);
-        Ok(Self { handle, slots: vec![], shown: None, last: None, old: vec![], size: [0; 2], roomy: None, up: false, alpha: 0.0, wide: 0.0, quick: false })
+        Ok(Self { handle, slots: vec![], shown: None, last: None, old: vec![], size: [0; 2], roomy: None, up: false, alpha: 0.0, wide: 0.0, quick: false, made: 0 })
     }
 
     /// How large each eye's picture is made, for one that needs `need`: as it was while that does, so that nothing is made anew with every breath.
@@ -300,13 +319,14 @@ impl Board {
             return Ok(None);
         }
         let (picture, face) = side.fresh_of(device, [2 * self.size[0], self.size[1]])?;
+        self.made += 1;
         self.slots.push(Slot { picture, face, left: None });
         Ok(Some(self.slots.len() - 1))
     }
 
-    /// Lets go of what it needs no more, and says whether there was any: pictures of another size, and all of them once it has shown none for a
+    /// Lets go of what it needs no more, and says how many there were: pictures of another size, and all of them once it has shown none for a
     /// while (the mirror is closed, nothing of the body is in view).
-    pub(in crate::overlay) fn tidy(&mut self, frame: Option<u32>, now: Instant) -> bool {
+    pub(in crate::overlay) fn tidy(&mut self, frame: Option<u32>, now: Instant) -> usize {
         let had = self.slots.len() + self.old.len();
         let quick = self.quick;
         self.old.retain(|s| !s.done(frame, now, quick));
@@ -314,7 +334,7 @@ impl Board {
             self.slots.clear();
             self.size = [0; 2];
         }
-        self.slots.len() + self.old.len() < had
+        had - self.slots.len() - self.old.len()
     }
 
     pub(in crate::overlay) fn show(&mut self, overlay: &vr::Overlay, k: usize, side: &mut OverlaySide, frame: Option<u32>, now: Instant) -> Result<(), i32> {
@@ -368,6 +388,10 @@ impl Board {
         self.shown = None;
     }
 
+    fn count(&self) -> usize {
+        self.slots.len() + self.old.len() + usize::from(self.last.is_some())
+    }
+
     fn bytes(&self) -> u64 {
         self.slots.iter().chain(&self.old).chain(&self.last).map(|s| u64::from(s.picture.width()) * u64::from(s.picture.height()) * 4).sum()
     }
@@ -382,16 +406,25 @@ struct Cost {
     skipped: u32,
     waited: u32,
     late: u32,
+    /// Those too late by what took longest of the turn before ([`PARTS_OF_A_TURN`]).
+    late_by: [u32; 5],
     /// Seconds: how old its poses were as SteamVR was given a picture, and how far ahead of that it was seen.
     age: f64,
     ahead: f64,
-    /// The farthest its sheet was put right by since its poses, metres.
+    /// The farthest its sheet was put right by since its poses, metres; all of that together, and how many of them by more than [`FAR`].
     righted: f32,
+    righted_all: f64,
+    righted_far: u32,
     /// Seconds: the pose; asking the card; until the card had it.
     pose: f64,
     record: f64,
     card: f64,
+    /// Seconds: handing it to SteamVR.
+    hand: f64,
+    /// The longest turn, by which part, and how many seconds after the first one.
     worst: f64,
+    worst_in: usize,
+    worst_at: f64,
     most: [u32; 2],
     dropped: u32,
     held: Held,
@@ -405,7 +438,56 @@ struct Held {
     all: u64,
 }
 
+/// A turn that takes no longer than its frame was late for what lies between: it slept too long, or was not let run.
+const PARTS_OF_A_TURN: [&str; 5] = ["the pose", "recording", "the card", "handing over", "between"];
+const BETWEEN: usize = 4;
+/// A sheet put right by more than this was drawn for a head that is elsewhere by now, metres.
+const FAR: f32 = 0.03;
+
+/// What a turn took longest for, of the seconds its first four parts took and the frame's.
+fn longest(parts: [f64; 4], frame: f64) -> usize {
+    if parts.iter().sum::<f64>() < 0.9 * frame {
+        return BETWEEN;
+    }
+    (0..4).max_by(|a, b| parts[*a].total_cmp(&parts[*b])).unwrap_or(BETWEEN)
+}
+
+/// How long until the thread's next turn: just after the headset's vsync, once a frame. `since` that vsync, and `ago` the last turn began, seconds.
+/// A turn that took too long is followed by the next at once while there is time in the frame: slept until the vsync after it, one that ended
+/// within 2 ms of its frame's end cost a whole frame more.
+fn next_turn(hz: f32, since: f32, ago: Option<f32>) -> Duration {
+    let period = 1.0 / if hz.is_finite() { hz.clamp(30.0, 240.0) } else { 90.0 };
+    let past = (since - AFTER_VSYNC.as_secs_f32()).rem_euclid(period);
+    let ago = ago.unwrap_or(f32::MAX);
+    if past < period / 2.0 && ago > past + period / 4.0 {
+        return Duration::ZERO;
+    }
+    let wait = period - past;
+    // (The timer rang a little early and the turn was short: this frame had its own.)
+    Duration::from_secs_f32(if wait + ago < period / 2.0 { wait + period } else { wait })
+}
+
+/// Of the trackers, for the log: SteamVR's places for them, parts of the body and centimetres.
+struct Fits(String);
+
+impl std::fmt::Display for Fits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl orbiters_core::app_log::Plain for Fits {
+    fn plain(&self) -> String {
+        self.0.clone()
+    }
+}
+
 impl Cost {
+    /// `frames` of the headset passed without a turn, for what took longest of the last one.
+    fn too_late(&mut self, frames: u32, by: usize) {
+        self.late += frames;
+        self.late_by[by] += frames;
+    }
+
     /// How many of the headset's frames with something of it in view had a new picture, 0 to 1.
     fn share(&self) -> f64 {
         f64::from(self.frames) / f64::from((self.frames + self.skipped + self.waited + self.late).max(1))
@@ -415,24 +497,39 @@ impl Cost {
         let hundredths = |v: f64| (v * 100.0).round() / 100.0;
         let ms = |s: f64| hundredths(s * 1000.0 / f64::from(self.frames.max(1)));
         log_info!(
-            "worn avatar: {pictures} pictures, a new one in {share} % of the headset's frames at {hz} Hz ({over} passed over, {waited} without a free one, {late} too late), its pose {age} ms old when handed over and {ahead} ms before it was seen, put right by {righted} mm at most, {pose} ms pose, {record} ms recording, {card} ms until the card had it, {worst} ms at worst, an eye at most {w} x {h}, fineness {fine}, {dropped} of SteamVR's frames dropped; graphics memory at most {all} MB in this process, {shared} MB of them pictures SteamVR reads, {sheet} MB what they are drawn in", // i18n: not shown (the log)
+            "worn avatar: {pictures} pictures, a new one in {share} % of the headset's frames at {hz} Hz ({over} passed over, {waited} without a free one, {late} too late: {late_pose} for the pose, {late_record} for recording, {late_card} for the card, {late_hand} for handing over, {late_between} between two turns), its pose {age} ms old when handed over and {ahead} ms before it was seen, put right by {righted} mm at most and {righted_usual} usually, {righted_far} times by more than {far} mm, {pose} ms pose, {record} ms recording, {card} ms until the card had it, {hand} ms handing over, {worst} ms at worst ({worst_in}, {worst_at} s after the first), an eye at most {w} x {h}, fineness {fine}, {dropped} of SteamVR's frames dropped", // i18n: not shown (the log)
             pictures = self.frames,
             share = hundredths(self.share() * 100.0),
             hz = f64::from(hz).round(),
             over = self.skipped,
             waited = self.waited,
             late = self.late,
+            late_pose = self.late_by[0],
+            late_record = self.late_by[1],
+            late_card = self.late_by[2],
+            late_hand = self.late_by[3],
+            late_between = self.late_by[BETWEEN],
             age = ms(self.age),
             ahead = ms(self.ahead),
             righted = hundredths(f64::from(self.righted) * 1000.0),
+            righted_usual = ms(self.righted_all),
+            righted_far = self.righted_far,
+            far = hundredths(f64::from(FAR) * 1000.0),
             pose = ms(self.pose),
             record = ms(self.record),
             card = ms(self.card),
+            hand = ms(self.hand),
             worst = hundredths(self.worst * 1000.0),
+            worst_in = orbiters_core::app_log::Word(PARTS_OF_A_TURN[self.worst_in]),
+            worst_at = self.worst_at.round(),
             w = self.most[0],
             h = self.most[1],
             fine = hundredths(f64::from(fine)),
-            dropped = self.dropped,
+            dropped = self.dropped
+        );
+        // (A line of its own: the log cuts one that is too long.)
+        log_info!(
+            "worn avatar: graphics memory at most {all} MB in this process, {shared} MB of them pictures SteamVR reads, {sheet} MB what they are drawn in", // i18n: not shown (the log)
             all = self.held.all >> 20,
             shared = self.held.shared >> 20,
             sheet = self.held.sheet >> 20
@@ -527,6 +624,13 @@ struct Running {
     /// When the memory was looked at.
     weighed: Instant,
     last: Option<Instant>,
+    /// When its first turn began, and what the last one took longest for.
+    first: Option<Instant>,
+    longest: usize,
+    /// Flushes to come for pictures let go of, how many those were, and this process's memory as it was said last.
+    flushes: u32,
+    let_go: u32,
+    said_held: u64,
     /// The scene's last frame.
     scene: Option<u32>,
     poses: Box<[vr::Pose; vr::MAX_DEVICES]>,
@@ -566,12 +670,19 @@ impl Running {
         let read = began.elapsed();
         let (adapter, device, queue) = render::device(luid)?;
         let bare = held(&adapter);
+        let opened = began.elapsed();
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
-        let Some((stage, player)) = Stage::told(&device, &queue, Arc::new(Pipes::new(&device)), &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
+        let pipes = Arc::new(Pipes::new(&device));
+        let piped = began.elapsed();
+        if gone() {
+            return Ok(None);
+        }
+        let Some((stage, player)) = Stage::told(&device, &queue, pipes, &character, &gone).map_err(|e| anyhow!("{e:?}"))? else { return Ok(None) };
         if let Some(f) = &mut face {
             f.avatar(&character);
         }
         drop(character);
+        let staged = began.elapsed();
         let (rig, skel, chains, binds) = player.into_parts();
         let mut worn = Worn::new(&device, stage);
         worn.hide(hidden);
@@ -579,13 +690,27 @@ impl Running {
         worn.ready(&device, false);
         worn.ready(&device, true);
         let (render, overlay_side) = (RenderSide::new(&device)?, OverlaySide::new(luid)?);
-        let made = |name: &str, order| s.overlays.with(|o| Board::new(o, &format!("{key}.worn-{name}"), "Orbiters", order)).ok_or_else(|| fault(GONE, None, GONE))?; // i18n: not shown (the log)
-        let boards = [made("body", BODY_ORDER)?, made("mirror", MIRROR_ORDER)?];
+        let drawable = began.elapsed();
+        // The overlay before this one may have them still.
+        let made = |name: &str, order| loop {
+            match s.overlays.with(|o| Board::new(o, &overlay_key(key, name), "Orbiters", order)) { // i18n: not shown (a name for SteamVR)
+                None => return Err(fault(GONE, None, GONE)),
+                Some(Err(e)) if held_elsewhere(&e) && !gone() && drawable.saturating_add(HELD_FOR) > began.elapsed() => std::thread::sleep(Duration::from_millis(250)),
+                Some(made) => return made,
+            }
+        };
+        let [body, mirror] = PARTS;
+        let boards = [made(body, BODY_ORDER)?, made(mirror, MIRROR_ORDER)?];
         let mb = |bytes: u64| bytes >> 20;
         log_info!(
-            "worn avatar: ready after {all} ms, {read} ms of them reading; graphics memory {before} MB with its device, {avatar} MB more with the avatar", // i18n: not shown (the log)
+            "worn avatar: ready after {all} ms: {read} reading, {card} the card's device, {pipes} its programs, {stage} the avatar on it, {pictures} ready to draw, {boards} its overlays; graphics memory {before} MB with its device, {avatar} MB more with the avatar", // i18n: not shown (the log)
             all = began.elapsed().as_millis(),
             read = read.as_millis(),
+            card = (opened - read).as_millis(),
+            pipes = (piped - opened).as_millis(),
+            stage = (staged - piped).as_millis(),
+            pictures = (drawable - staged).as_millis(),
+            boards = (began.elapsed() - drawable).as_millis(),
             before = mb(bare),
             avatar = mb(held(&adapter).saturating_sub(bare))
         );
@@ -620,6 +745,11 @@ impl Running {
             hz: 90.0,
             weighed: began,
             last: None,
+            first: None,
+            longest: BETWEEN,
+            flushes: 0,
+            let_go: 0,
+            said_held: 0,
             scene: None,
             poses: Box::new([vr::Pose::default(); vr::MAX_DEVICES]),
             seen: vec![],
@@ -668,6 +798,7 @@ impl Running {
             let Some(headset) = headset.filter(|_| shows || self.alpha > 0.0) else {
                 // The headset lies on the desk: nothing is worked out until it is back.
                 self.last = None;
+                self.flush_one();
                 let a = shared.ask.locked();
                 if !a.end && !a.shows && !shared.drop.load(Ordering::Relaxed) {
                     drop(shared.bell.wait_timeout(a, Duration::from_millis(250)));
@@ -675,7 +806,7 @@ impl Running {
                 continue;
             };
             let since = s.poses.time_since_vsync().unwrap_or(0.0);
-            timer.sleep(until_after_vsync(headset.hz, since, AFTER_VSYNC), true);
+            timer.sleep(next_turn(headset.hz, since, self.last.map(|l| l.elapsed().as_secs_f32())), true);
             self.picture(s, &devices, hands, &headset, shows, mirror)?;
             let news = self.kept(false, &devices, Instant::now());
             let mut told = shared.told.locked();
@@ -726,7 +857,40 @@ impl Running {
             }
         });
         let each = each.collect::<Vec<_>>().join("; ");
-        log_info!("worn avatar: the trackers are {known:?}, calibrated {times} times here and let go of {ended} times: {each}; {away} more that were never tracked", known = c.known, times = c.finished, ended = c.ended, each = each, away = c.away); // i18n: not shown (the log)
+        log_info!("worn avatar: the trackers are {known}, calibrated {times} times here and let go of {ended} times: {each}; {away} more that were never tracked", known = Fits(format!("{:?}", c.known)), times = c.finished, ended = c.ended, each = Fits(each), away = c.away); // i18n: not shown (the log)
+    }
+
+    /// Direct3D 11 destroys one of the pictures let go of at a flush, and only once the card is done with it (the render device lets go of its side as
+    /// it is asked for the next picture): one flush for several left the others, up to 68 MB each, until some later one (2.4 GB with no menu up,
+    /// 2026-12-30).
+    fn flush_one(&mut self) {
+        if self.flushes > 0 {
+            self.flushes -= 1;
+            self.overlay_side.flush();
+        }
+    }
+
+    /// Whose the memory is, each time this process has much more of it than when that was said last.
+    fn say_held(&mut self) {
+        let all = held(&self.adapter);
+        self.said_held = self.said_held.min(all);
+        if all < self.said_held + MUCH_MORE {
+            return;
+        }
+        self.said_held = all;
+        let made: u32 = self.boards.iter().map(|b| b.made).sum();
+        log_info!(
+            "worn avatar: graphics memory of this process is {all} MB now: {body} MB the body's {bodies} pictures, {mirror} MB the mirror's {mirrors}, {sheet} MB what they are drawn in; {made} pictures made and {let_go} let go of so far, {flushes} flushes to come", // i18n: not shown (the log)
+            all = all >> 20,
+            body = self.boards[BODY].bytes() >> 20,
+            bodies = self.boards[BODY].count(),
+            mirror = self.boards[GLASS].bytes() >> 20,
+            mirrors = self.boards[GLASS].count(),
+            sheet = self.worn.sheet_bytes() >> 20,
+            made = made,
+            let_go = self.let_go,
+            flushes = self.flushes
+        );
     }
 
     fn picture(&mut self, s: &Link, devices: &[Device], hands: [HandInput; 2], headset: &Headset, shows: bool, mirror: Option<(Pose, Vec2)>) -> anyhow::Result<()> {
@@ -735,6 +899,9 @@ impl Running {
         // Frames of the headset that passed without a turn of this.
         let missed = (dt * headset.hz).round().clamp(1.0, 1000.0) as u32 - 1;
         self.hz = headset.hz;
+        let first = *self.first.get_or_insert(began);
+        // What made this one late; and what makes the next one, should this end early.
+        let late_for = std::mem::replace(&mut self.longest, BETWEEN);
         let timing = s.overlays.frame_timing();
         let anew = timing.map(|t| t.frame_index) != self.scene;
         self.scene = timing.map(|t| t.frame_index);
@@ -778,24 +945,25 @@ impl Running {
         } else {
             self.points.clear();
         }
-        let mut less = false;
-        self.boards.iter_mut().for_each(|b| less |= b.tidy(frame, began));
-        if less {
-            // (The render device lets go of its side as it is asked for the next picture.)
-            self.overlay_side.flush();
+        let gone: usize = self.boards.iter_mut().map(|b| b.tidy(frame, began)).sum();
+        if gone > 0 {
+            self.let_go += gone as u32;
+            self.flushes = self.flushes.max(2) + gone as u32;
         }
+        self.flush_one();
         if began.duration_since(self.weighed) > Duration::from_secs(1) {
             self.weighed = began;
             let h = &mut self.cost.held;
             h.all = h.all.max(held(&self.adapter));
             h.shared = h.shared.max(self.boards.iter().map(Board::bytes).sum());
             h.sheet = h.sheet.max(self.worn.sheet_bytes());
+            self.say_held();
         }
         let posed = began.elapsed().as_secs_f64();
         if self.thrift.halves() && !view::due(self.drawn[BODY], this, 2) {
             if self.sheet.is_some() {
                 self.cost.skipped += 1;
-                self.cost.late += missed;
+                self.cost.too_late(missed, late_for);
             }
             return self.go_with(s, head.flipped().at, self.stood);
         }
@@ -830,7 +998,7 @@ impl Running {
             self.queue.submit([]);
             if self.waits {
                 self.cost.waited += 1;
-                self.cost.late += missed;
+                self.cost.too_late(missed, late_for);
             }
             return self.go_with(s, head.flipped().at, self.stood);
         }
@@ -869,17 +1037,28 @@ impl Running {
         }
         self.fade(s);
         self.ready += (all - self.ready) * 0.1;
-        self.thrift.took(all, 1.0 / f64::from(headset.hz.max(1.0)), dropped > 0, began);
+        let frame = 1.0 / f64::from(headset.hz.max(1.0));
+        self.thrift.took(all - recorded, all, frame, dropped > 0, began);
+        let whole = began.elapsed().as_secs_f64();
+        let parts = [posed, recorded - posed, all - recorded, whole - all];
+        self.longest = longest(parts, frame);
         let c = &mut self.cost;
         c.frames += 1;
-        c.late += if c.frames > 1 { missed } else { 0 };
-        c.age += began.elapsed().as_secs_f64();
+        if c.frames > 1 {
+            c.too_late(missed, late_for);
+        }
+        c.age += whole;
+        c.hand += whole - all;
+        c.righted_all += f64::from(righted);
+        c.righted_far += u32::from(righted > FAR);
+        if whole > c.worst {
+            (c.worst, c.worst_in, c.worst_at) = (whole, longest(parts, 0.0), began.duration_since(first).as_secs_f64());
+        }
         c.ahead += f64::from(left);
         c.righted = c.righted.max(righted);
         c.pose += posed;
         c.record += recorded - posed;
         c.card += all - recorded;
-        c.worst = c.worst.max(all);
         c.most = [c.most[0].max(self.boards[BODY].size[0]), c.most[1].max(self.boards[BODY].size[1])];
         Ok(())
     }
@@ -996,6 +1175,36 @@ mod tests {
     fn glass() -> Option<(Pose, Vec2)> {
         use crate::overlay::worn::glass::{AHEAD, SIZE};
         Some((view::before(Pose { at: Vec3::new(0.0, 1.6, 0.0), ..Pose::HERE }, SIZE.y, AHEAD), SIZE))
+    }
+
+    /// Turns are once a frame, just after the vsync. One that took longer is followed at once, and never costs a frame it did not take: one that
+    /// ended within 2 ms of its frame's end had the next one slept through (a new picture in 86 % of the frames at 72 Hz, 2026-12-30).
+    #[test]
+    fn a_turn_that_took_long_costs_no_other() {
+        let hz = 72.0;
+        let period = 1.0 / hz;
+        // Turns that take `took` seconds, the timer `early` by so much: how many begin in a second, and how many frames have two.
+        let run = |took: f32, early: f32| {
+            let (mut now, mut last, mut turns, mut frames) = (0.0004f32, None::<f32>, 0u32, std::collections::HashMap::<i32, u32>::new());
+            while now < 1.0 {
+                now += (next_turn(hz, now.rem_euclid(period), last.map(|l| now - l)).as_secs_f32() - early).max(0.0);
+                last = Some(now);
+                turns += 1;
+                *frames.entry(((now - 0.0005) / period).floor() as i32).or_default() += 1;
+                now += took;
+            }
+            (turns, frames.values().filter(|n| **n > 1).count())
+        };
+        for took in [0.0002, 0.003, 0.006, 0.0115, 0.0125, 0.0135] {
+            for early in [0.0, 0.0003] {
+                let (turns, twice) = run(took, early);
+                assert!((71..=73).contains(&turns) && twice <= 1, "{took} s, {early} early: {turns} turns, {twice} frames with two");
+            }
+        }
+        // A little longer than a frame: nearly as many as there can be, not every second one.
+        assert!(run(0.0145, 0.0).0 >= 60, "{:?}", run(0.0145, 0.0));
+        assert_eq!(longest([0.001, 0.003, 0.02, 0.001], period as f64), 2);
+        assert_eq!(longest([0.001, 0.003, 0.002, 0.001], period as f64), BETWEEN);
     }
 
     /// With `ORBITERS_CHARACTER_PICTURES` naming a folder, what SteamVR has is kept there to look at.
@@ -1204,6 +1413,30 @@ mod tests {
         let after = held(&adapter);
         println!("worn avatar: {} MB with its avatar and device, {} MB once it is gone", bare >> 20, after >> 20);
         assert!(after < bare + (20 << 20), "{} MB stayed", after.saturating_sub(bare) >> 20);
+    }
+
+    /// A thread the graphics driver holds lets go of nothing. Its overlays are taken from it all the same: the overlay that starts next needs their
+    /// keys, and SteamVR had them for 47 s more (2026-12-30).
+    #[test]
+    fn a_thread_that_hangs_keeps_no_overlay() {
+        let _alone = alone();
+        let client = vr::Client::connect_stand_in().unwrap();
+        let overlay = client.overlay().unwrap();
+        let keys = PARTS.map(|part| overlay_key(crate::overlay::KEY, part));
+        keys.iter().for_each(|k| _ = overlay.create(k, "Orbiters").unwrap());
+        let there = || stand_in::controls().overlays().iter().filter(|(k, ..)| keys.contains(k)).count();
+        assert_eq!(there(), 2);
+        let (go, held) = std::sync::mpsc::channel::<()>();
+        let load: Load = Box::new(move |_| {
+            let _ = held.recv();
+            Err(anyhow!("let go of"))
+        });
+        let hangs = Drawn::start(Start { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), luid: None, load, how: How::default(), recall: vec![], face: None, key: crate::overlay::KEY.into() });
+        let mut host = crate::overlay::worn::WornHost { drawn: Some(hangs), ..Default::default() };
+        host.leaves();
+        host.destroy(&overlay);
+        assert_eq!(there(), 0);
+        drop(go);
     }
 
     /// The thread: it comes, stands still while the headset lies on the desk, and is gone with all it holds once it is told to end.

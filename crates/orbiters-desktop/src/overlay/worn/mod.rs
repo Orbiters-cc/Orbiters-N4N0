@@ -286,10 +286,31 @@ impl WornHost {
         });
     }
 
+    /// The overlay ends soon ([`Self::destroy`]): its threads leave off meanwhile.
+    pub fn leaves(&self) {
+        #[cfg(windows)]
+        for d in self.drawn.iter().chain(&self.going) {
+            d.leave();
+        }
+    }
+
     /// Now: the overlay ends.
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
+        self.glass.let_go(overlay, None);
         #[cfg(windows)]
         {
+            self.leaves();
+            // One that hangs in the graphics driver does not let its overlays go: they are taken from it, as the next overlay needs their keys.
+            let all: Vec<&drawn::Drawn> = self.drawn.iter().chain(&self.going).collect();
+            let since = Instant::now();
+            while all.iter().any(|d| !d.ended()) && since.elapsed() < LEAVES_IN {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if all.iter().any(|d| !d.ended()) {
+                for part in drawn::PARTS {
+                    super::slots::give_back(overlay, &drawn::overlay_key(super::KEY, part));
+                }
+            }
             // (What it knows of the calibration last is said as it ends.)
             for d in self.drawn.iter().chain(&self.going) {
                 d.stop();
@@ -298,10 +319,13 @@ impl WornHost {
             self.drawn = None;
             self.going.clear();
         }
-        self.glass.let_go(overlay, None);
         self.avatar = None;
     }
 }
+
+/// A thread that is told to leave has let its overlays go by then.
+#[cfg(windows)]
+const LEAVES_IN: Duration = Duration::from_millis(150);
 
 /// The calibrations of before, from their file; a test has none.
 #[cfg(windows)]

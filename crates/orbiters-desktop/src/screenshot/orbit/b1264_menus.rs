@@ -162,6 +162,7 @@ fn lining_up(out: &Path, tag: &str) -> anyhow::Result<()> {
         ("", lining_up::calibrating(&with(Known::Calibrating, None))),
         ("-left-out", lining_up::calibrating(&with(Known::Calibrating, Some(Why::Taken)))),
         ("-done", lining_up::calibrated(&with(Known::Done, Some(Why::Lost)))),
+        ("-walk", lining_up::calibrated(&Calibration { wants_steps: true, ..with(Known::Done, None) })),
     ];
     for (name, lines) in says {
         let own = Eye { at: [0.0, 1.6, 0.0], ahead: [0.0, 0.0, -1.0], down: 0.0 };

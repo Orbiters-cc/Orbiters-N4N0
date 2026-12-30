@@ -205,6 +205,9 @@ pub struct Calibration {
     pub ended: u32,
     /// How often the person has calibrated since the avatar is worn.
     pub finished: u32,
+    /// Calibrated, but the trackers are of another tracking system than the headset and nobody has walked yet: until then left may be right, and the
+    /// feet are some centimetres off. (Standing, a body turned right round has its trackers in the same places.)
+    pub wants_steps: bool,
 }
 
 /// A calibration by the person, to take up again: by the same avatar or another, today or later ([`Wearer::kept`], [`Wearer::recall`]).
@@ -482,7 +485,7 @@ impl Wearer {
         self.begun = true;
         self.calibration.known = self.worn.known();
         let c = &mut self.calibration;
-        (c.ended, c.finished, c.away) = (self.worn.ended, self.worn.finished, self.worn.away());
+        (c.ended, c.finished, c.away, c.wants_steps) = (self.worn.ended, self.worn.finished, self.worn.away(), self.worn.wants_steps());
         self.worn.list(&mut self.calibration.trackers);
         for t in &mut self.calibration.trackers {
             t.part = t.role.map(|r| self.joints.at[self.body.part(r)]);

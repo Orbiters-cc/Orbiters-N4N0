@@ -75,6 +75,25 @@ fn a_quiet_room_and_a_muted_microphone_leave_the_mouth_closed() {
     assert!(e.visemes().iter().all(|v| v.is_finite()));
 }
 
+/// Someone puts the headset on, which knocks at its microphone, and talks quietly: lips that are "closed" for seconds are no lips.
+#[test]
+fn a_knock_and_a_loud_room_do_not_shut_the_mouth() {
+    let vowel = || voice([730.0, 1090.0, 2440.0], 120.0, 0.01, 0.3);
+    let mut e = Ear::new();
+    e.hear(std::iter::repeat_n(0.0, RATE as usize));
+    e.hear(hiss(100.0, 7000.0, 0.6, 0.06));
+    e.hear(std::iter::repeat_n(0.0, RATE as usize / 4));
+    e.hear(vowel());
+    assert!(e.visemes()[AA] > 0.4 && e.visemes()[PP] < 0.2, "{:.2?}", e.visemes());
+    // A fan for half a minute, and a voice twelve decibels over it.
+    let mut e = Ear::new();
+    let fan = hiss(100.0, 7000.0, 0.0025, 1.0);
+    (0..30).for_each(|_| _ = e.hear(fan.iter().copied()));
+    assert!(!e.speaks());
+    e.hear(vowel().iter().zip(&fan).map(|(a, b)| a + b));
+    assert!(e.speaks() && e.visemes()[AA] > 0.4, "{:.2?}", e.visemes());
+}
+
 #[test]
 fn the_mouth_is_open_within_sixty_milliseconds_of_the_sound() {
     let c = character(Build::HUMAN);

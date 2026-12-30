@@ -1,7 +1,7 @@
 use super::*;
 use orbiters_character::format::{HumanBone, Shape, ShapeAt};
 use orbiters_character::made_up::{character, Build};
-use orbiters_character::speech::AA;
+use orbiters_character::speech::{Ear, AA, RATE};
 
 /// Somebody made up with these shapes, the last of them its visemes' "aa".
 fn with(names: &[&str]) -> Character {
@@ -32,6 +32,7 @@ fn a_mouth_that_is_seen_says_nothing_on_top_and_what_is_heard_comes_back() {
     let mut o = own(&with(&["jawOpen", "eyeBlinkLeft", "eyeBlinkRight"]));
     let mut f = FaceTold::default();
     let mut seen = Seen { mouth: true, lids: true, closed: [1.0, 0.0], gaze: Some([Vec2::new(9.0, -4.0); 2]), ..Default::default() };
+    o.face(0.011, Some(seen), None, &mut f);
     seen.told[Key::JawOpen] = 0.5;
     for _ in 0..60 {
         o.face(0.011, Some(seen), Some(&aa()), &mut f);
@@ -74,6 +75,63 @@ fn a_mouth_that_never_moves_is_not_seen_and_the_voice_has_it() {
     seen.told[Key::JawOpen] = 0.3;
     run(&mut o, &mut f, seen, 0.5);
     assert!(of(&f, (0, 1)) == 0.0 && (of(&f, (0, 0)) - 0.3).abs() < 0.01, "{f:?}");
+}
+
+/// Somebody who says "ah, ah, ah" for so many seconds, at so many decibels: a throat's three resonances struck a hundred and twenty times a second,
+/// no recording. Between the words nothing at all, as a headset's link cuts it.
+fn ah_ah(db: f32, seconds: f32) -> Vec<f32> {
+    let rate = RATE as f32;
+    let mut of = [[0.0f32; 2]; 3];
+    let sound: Vec<f32> = (0..(seconds * rate) as usize)
+        .map(|i| {
+            let mut x = if i % (RATE as usize / 120) == 0 { 1.0 } else { 0.0 };
+            for (o, (at, wide)) in of.iter_mut().zip([(730.0, 80.0), (1090.0, 90.0), (2440.0, 150.0)]) {
+                let r = (-std::f32::consts::PI * wide / rate).exp();
+                let now = x * (1.0 - r) + 2.0 * r * (std::f32::consts::TAU * at / rate).cos() * o[0] - r * r * o[1];
+                *o = [now, o[0]];
+                x = now;
+            }
+            if (i as f32 / rate) % 0.4 < 0.25 { x } else { 0.0 }
+        })
+        .collect();
+    let loud = (sound.iter().map(|s| s * s).sum::<f32>() / sound.len() as f32 / 0.625).sqrt();
+    sound.iter().map(|s| s / loud * 10f32.powf(db / 20.0)).collect()
+}
+
+/// From the samples of a microphone to the avatar's shapes: the headset says that it sees the mouth, sends eyes and
+/// brows that move and a jaw that only trembles, and the person talks. The mouth goes open and shut with the words.
+#[test]
+fn who_talks_opens_their_mouth_though_the_headset_sends_a_face_whose_jaw_stands_still() {
+    for db in [-12.0, -30.0, -43.0] {
+        let mut o = own(&with(&["jawOpen", "browDownLeft"]));
+        let (mut ear, mut f) = (Ear::new(), FaceTold::default());
+        let mut said = vec![];
+        for (i, part) in ah_ah(db, 4.0).chunks_exact(RATE as usize / 100).enumerate() {
+            ear.hear(part.iter().copied());
+            let mut seen = Seen { mouth: true, lids: true, ..Default::default() };
+            seen.told[Key::JawOpen] = 0.01 + 0.008 * (i as f32 * 0.7).sin();
+            seen.told[Key::BrowLowererLeft] = 0.5 + 0.5 * (i as f32 * 0.05).sin();
+            o.face(0.01, Some(seen), Some(ear.visemes()), &mut f);
+            said.push(of(&f, (0, 2)));
+        }
+        let words = said[100..].chunks_exact(40);
+        let far = words.clone().map(|w| w.iter().copied().fold(0.0, f32::max));
+        assert!(far.clone().all(|w| w > 0.4), "{db} dB: {:.2?}", far.collect::<Vec<_>>());
+        assert!(words.clone().all(|w| w.iter().any(|s| *s < 0.1)), "{db} dB: it closes between the words");
+    }
+}
+
+/// A jaw that is seen to talk has the mouth alone, word after word.
+#[test]
+fn a_jaw_that_talks_is_not_opened_twice() {
+    let mut o = own(&with(&["jawOpen"]));
+    let mut f = FaceTold::default();
+    for i in 0..400 {
+        let mut seen = Seen { mouth: true, ..Default::default() };
+        seen.told[Key::JawOpen] = 0.1 - 0.1 * (i as f32 * 0.01 * std::f32::consts::TAU * 3.0).cos();
+        o.face(0.01, Some(seen), Some(&aa()), &mut f);
+        assert!(i < 50 || of(&f, (0, 1)) == 0.0, "{i}: {f:?}");
+    }
 }
 
 #[test]

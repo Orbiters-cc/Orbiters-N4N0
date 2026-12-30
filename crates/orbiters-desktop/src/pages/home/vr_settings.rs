@@ -23,6 +23,10 @@ pub(super) fn page(ui: &mut Ui, cx: &Cx, menu: &Menu, acts: &mut Vec<Act>) {
         smoothing(ui, cx, menu, acts);
         ui.add_space(24.0);
     });
+    m.add(4, |ui| {
+        launching(ui, cx);
+        ui.add_space(24.0);
+    });
     m.finish(ui);
 }
 
@@ -290,6 +294,19 @@ fn drag(ui: &mut Ui, cx: &Cx) {
             widgets::text_truncated(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::new(&words, 12.5).color(theme::fg_3()), width);
         }
         ui.add_space(4.0);
+    });
+}
+
+/// What is seen while VRChat starts, in the headset and over Home.
+fn launching(ui: &mut Ui, cx: &Cx) {
+    let (title, name, what) = crate::launching::switch_words();
+    section(ui, cx, 4, icons::MONITOR_PLAY, title, None, |ui| {
+        widgets::field(ui, name, Some(what), 48.0, |ui| {
+            let mut on = cx.snap.settings.vr_space.launching;
+            if widgets::toggle(ui, "home-vr-launching", &mut on) {
+                cx.ctl.patch_settings(serde_json::json!({ "vr_space": { "launching": on } }));
+            }
+        });
     });
 }
 

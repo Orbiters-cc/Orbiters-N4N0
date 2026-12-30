@@ -5,9 +5,12 @@
 //! It begins at the press itself where the press is made ([`pressed`]: this process knows before the service does), or with the
 //! service's word of a start asked for elsewhere ([`orbiters_core::launcher::LastStart`]). It ends:
 //! - when VRChat shows its own picture ([`Facts::shows`]), after it did so for a moment: a short fade;
+//! - when VRChat has had the headset for [`HAS_IT`] whatever its picture is, or its own log says that it is in a world: it ends without that
+//!   one signal too;
 //! - when the start failed, never came or was over before VRChat was ready: the pictures go, the card says why, with Try again;
 //! - when the person hides it, for that start;
-//! - when the start was given up, everything is being closed, or after [`HARD`]: nobody is kept in it by a state that never ends.
+//! - when the start was given up, everything is being closed, it is turned off ([`switch_words`]), or after [`HARD`]: nobody is kept in it by a
+//!   state that never ends.
 
 use egui::{pos2, vec2, Align2, Painter, Pos2, Rect, Vec2};
 use orbiters_core::launcher::{Game, LauncherState, LaunchMode, Notice, StartHeld};
@@ -22,12 +25,20 @@ pub const NOT_STARTED: &str = mark("VRChat did not start");
 pub const NEVER_CAME: &str = mark("It was asked to start and did not come up.");
 pub const CLOSED_EARLY: &str = mark("It closed before it was ready.");
 
+/// The switch in VR settings (`vr_space.launching`): its name, what it is, and where it shows. For the headset's and the window's alike.
+pub fn switch_words() -> (&'static str, &'static str, &'static str) {
+    (tr("Launch screen"), tr("3D pictures while VRChat starts"), tr("In your headset and in N4N0's window, until VRChat is there."))
+}
+
 /// The dark ground comes this fast: a press is answered at once, never with a flash.
 pub const COMES: Duration = Duration::from_millis(220);
 /// And goes this fast, once VRChat's picture is behind it.
 pub const GOES: Duration = Duration::from_millis(600);
 /// VRChat's picture has to stay this long: its first frames come with gaps.
 const STEADY: Duration = Duration::from_millis(400);
+/// VRChat has SteamVR's scene this long: it goes, whatever SteamVR says of its picture. (It has the scene from its first moments, some seconds before
+/// there is a picture.)
+pub const HAS_IT: Duration = Duration::from_secs(5);
 /// The service's word of a start that ended may follow what is seen of the game by this much: until then no reason of our own is said, and one
 /// that was given up says none.
 const REASON_WAITS: Duration = Duration::from_secs(2);
@@ -36,7 +47,7 @@ const PRESS_WAITS: Duration = Duration::from_secs(5);
 /// A start older than this when it is first seen is not this moment's (the overlay came up beside a VRChat that waits).
 const FRESH_MS: i64 = 90_000;
 /// The longest one start is shown.
-pub const HARD: Duration = Duration::from_secs(240);
+pub const HARD: Duration = Duration::from_secs(90);
 /// How long a failure stays said.
 const SAID_FOR: Duration = Duration::from_secs(30);
 
@@ -71,8 +82,16 @@ pub struct Facts<'a> {
     /// What the service says: the start it made last, the game, and why a press starts nothing.
     pub launcher: &'a LauncherState,
     pub press: Option<(i64, LaunchMode)>,
+    /// It is wanted at all (`vr_space.launching`).
+    pub on: bool,
     /// VRChat shows its own picture where this one is.
     pub shows: bool,
+    /// VRChat is what SteamVR has in the headset, whatever is seen of it (never said for the window).
+    pub has_it: bool,
+    /// A VRChat runs on this computer.
+    pub process: bool,
+    /// VRChat's own log says that it is in a world: its start is over.
+    pub in_world: bool,
     /// It lies over the page, which says on its own what is wrong: that is never covered.
     pub over_page: bool,
     /// Everything is being closed.
@@ -84,7 +103,20 @@ pub struct Facts<'a> {
 impl<'a> Facts<'a> {
     /// As it is now. `shows`: VRChat shows its own picture where this one is.
     pub fn of(snap: &'a crate::state::Snapshot, shows: bool, now: Instant) -> Self {
-        Self { launcher: &snap.launcher, press: last_press(), shows, over_page: false, quitting: snap.quit_all.state.under_way(), now, now_ms: now_ms() }
+        let vrchat = &snap.vrchat;
+        Self {
+            launcher: &snap.launcher,
+            press: last_press(),
+            on: snap.settings.vr_space.launching,
+            shows,
+            has_it: false,
+            process: vrchat.running && !vrchat.remote || !vrchat.runs.is_empty(),
+            in_world: vrchat.world.in_world && !vrchat.remote,
+            over_page: false,
+            quitting: snap.quit_all.state.under_way(),
+            now,
+            now_ms: now_ms(),
+        }
     }
 }
 
@@ -151,6 +183,10 @@ pub struct Show {
     /// VRChat itself was seen running for it.
     ran: bool,
     started: bool,
+    /// Its process was seen: from then on it is what says whether VRChat is there.
+    process: bool,
+    /// VRChat was seen in no world since it began (what its log said of the last time is not of this one).
+    outside: bool,
     /// It is gone without having shown its picture: since when.
     gone: Option<Instant>,
     /// What stood on the page when it was pressed.
@@ -158,6 +194,7 @@ pub struct Show {
     /// Hidden before the service said the start: its word of it brings nothing back.
     put_by: bool,
     shows_since: Option<Instant>,
+    has_it_since: Option<Instant>,
     says: Option<Says>,
     ground: (f32, f32, Option<Instant>),
 }
@@ -165,7 +202,7 @@ pub struct Show {
 impl Show {
     /// The show of one place: a headset's ([`LaunchMode::Vr`]) or the window's.
     pub fn new(place: LaunchMode) -> Self {
-        Self { place, phase: Phase::Off, of: 0, press: 0, card: 0, began: None, known: false, ran: false, started: false, gone: None, before: Instead::default(), put_by: false, shows_since: None, says: None, ground: (0.0, 0.0, None) }
+        Self { place, phase: Phase::Off, of: 0, press: 0, card: 0, began: None, known: false, ran: false, started: false, process: false, outside: false, gone: None, before: Instead::default(), put_by: false, shows_since: None, has_it_since: None, says: None, ground: (0.0, 0.0, None) }
     }
 
     fn ground_at(&self, now: Instant) -> f32 {
@@ -203,6 +240,14 @@ impl Show {
     pub fn step(&mut self, f: &Facts) -> Frame {
         let now = f.now;
         let idle = !matches!(f.launcher.game, Game::Running(_));
+        // Turned off: what is asked for meanwhile is seen, so that turning it on begins nothing of an earlier start.
+        if !f.on {
+            self.of = f.launcher.last_start.as_ref().map_or(self.of, |s| self.of.max(s.at_ms));
+            self.press = f.press.map_or(self.press, |(at, _)| self.press.max(at));
+            if self.phase != Phase::Off {
+                self.leave(now);
+            }
+        }
         // A start of the service's, never seen here; the press made here a moment ago is the same one.
         if let Some(start) = f.launcher.last_start.as_ref().filter(|s| s.mode == self.place && s.at_ms > self.of && f.now_ms - s.at_ms < FRESH_MS && (s.failed.is_none() || self.phase == Phase::On && !self.known)) {
             if self.phase == Phase::On && !self.known {
@@ -235,8 +280,12 @@ impl Show {
     fn go_on(&mut self, f: &Facts) {
         let now = f.now;
         let age = self.began.map_or(Duration::ZERO, |b| now.saturating_duration_since(b));
+        let held = |since: Option<Instant>, least: Duration| since.is_some_and(|s| now.saturating_duration_since(s) >= least);
         self.shows_since = f.shows.then(|| self.shows_since.unwrap_or(now));
-        if self.shows_since.is_some_and(|s| now.saturating_duration_since(s) >= STEADY) || f.quitting || age >= HARD || !self.known && (age >= PRESS_WAITS || Instead::of(f.launcher).since(&self.before)) {
+        self.has_it_since = f.has_it.then(|| self.has_it_since.unwrap_or(now));
+        self.outside |= !f.in_world;
+        self.process |= f.process;
+        if held(self.shows_since, STEADY) || held(self.has_it_since, HAS_IT) || self.outside && f.in_world || f.quitting || age >= HARD || !self.known && (age >= PRESS_WAITS || Instead::of(f.launcher).since(&self.before)) {
             return self.leave(now);
         }
         // (Easy Anti-Cheat's card stands on the page, with its own buttons: ours does not go over it.)
@@ -250,12 +299,14 @@ impl Show {
         if f.over_page && Instead::of(f.launcher).since(&self.before) {
             return self.leave(now);
         }
+        // (Its process ended is VRChat gone, though the launcher still says that it starts or runs.)
+        let there = if self.process { f.process } else { matches!(f.launcher.game, Game::Running(_)) };
         match f.launcher.game {
-            Game::Running(_) => {
+            _ if there => {
                 (self.ran, self.gone) = (true, None);
                 self.says = Some(Says::Loading);
             }
-            Game::Starting(_) => (self.started, self.gone) = (true, None),
+            Game::Starting(_) if !self.process => (self.started, self.gone) = (true, None),
             _ if self.ran || self.started => {
                 if now.saturating_duration_since(*self.gone.get_or_insert(now)) >= REASON_WAITS {
                     self.fail(tr(if self.ran { CLOSED_EARLY } else { NEVER_CAME }).to_string(), now);
@@ -306,6 +357,8 @@ pub const VR_FAILED_PX: [u32; 2] = [924, 322];
 pub const VR_WIDTH_M: f32 = 0.42;
 /// Before the eyes and low: under the picture that is looked at.
 pub const VR_SPOT: (f32, f32, f32) = (0.8, 0.34, 0.0);
+/// While our menu stands before the person: over it, as far away.
+pub const VR_OVER_MENU: (f32, f32, f32) = (0.9, -0.42, 0.0);
 
 impl Card {
     pub fn failed(&self) -> bool {
@@ -401,7 +454,11 @@ mod tests {
         ms: i64,
         launcher: LauncherState,
         press: Option<(i64, LaunchMode)>,
+        on: bool,
         shows: bool,
+        has_it: bool,
+        process: bool,
+        in_world: bool,
         quitting: bool,
         over_page: bool,
         show: Show,
@@ -409,13 +466,13 @@ mod tests {
 
     impl World {
         fn new() -> Self {
-            Self { t: Instant::now(), ms: T0, launcher: LauncherState::default(), press: None, shows: false, quitting: false, over_page: false, show: Show::new(LaunchMode::Vr) }
+            Self { t: Instant::now(), ms: T0, launcher: LauncherState::default(), press: None, on: true, shows: false, has_it: false, process: false, in_world: false, quitting: false, over_page: false, show: Show::new(LaunchMode::Vr) }
         }
 
         fn look(&mut self, after_ms: u64) -> Frame {
             self.t += Duration::from_millis(after_ms);
             self.ms += after_ms as i64;
-            self.show.step(&Facts { launcher: &self.launcher, press: self.press, shows: self.shows, over_page: self.over_page, quitting: self.quitting, now: self.t, now_ms: self.ms })
+            self.show.step(&Facts { launcher: &self.launcher, press: self.press, on: self.on, shows: self.shows, has_it: self.has_it, process: self.process, in_world: self.in_world, over_page: self.over_page, quitting: self.quitting, now: self.t, now_ms: self.ms })
         }
 
         fn asked(&mut self, mode: LaunchMode) {
@@ -652,8 +709,101 @@ mod tests {
         w.asked(LaunchMode::Vr);
         w.launcher.game = Game::Running(LaunchMode::Vr);
         w.look(10);
+        assert!(HARD <= Duration::from_secs(90));
         assert!(w.look(HARD.as_millis() as u64 - 1).pictures);
         assert!(!w.look(1).pictures);
+    }
+
+    /// VRChat runs, and SteamVR never says that it shows its own picture: the dark goes all the same, by each of the other signs alone, and none of them is
+    /// a failure.
+    #[test]
+    fn it_ends_without_the_one_sign_that_vrchat_shows_its_picture() {
+        let running = || {
+            let mut w = World::new();
+            w.asked(LaunchMode::Vr);
+            w.look(300);
+            (w.launcher.game, w.process) = (Game::Running(LaunchMode::Vr), true);
+            assert!(w.look(5_000).pictures);
+            w
+        };
+        // It has the headset.
+        let mut w = running();
+        w.has_it = true;
+        assert!(w.look(10).pictures && w.look(HAS_IT.as_millis() as u64 - 1).pictures);
+        let f = w.look(1);
+        assert_eq!((f.pictures, f.says), (false, None));
+        assert_eq!(w.look(700).ground, 0.0);
+        // Only when it keeps it: SteamVR gives it away and back while VRChat starts.
+        let mut w = running();
+        for has_it in [true, false, true, false, true] {
+            w.has_it = has_it;
+            assert!(w.look(3_000).pictures, "{has_it}");
+        }
+        // Its log says it is in a world.
+        let mut w = running();
+        w.in_world = true;
+        let f = w.look(10);
+        assert_eq!((f.pictures, f.says), (false, None));
+    }
+
+    /// The world the log had from the last time says nothing of this start.
+    #[test]
+    fn a_world_from_the_time_before_ends_nothing() {
+        let mut w = World::new();
+        w.in_world = true;
+        w.asked(LaunchMode::Vr);
+        assert!(w.look(10).pictures && w.look(3_000).pictures);
+        w.in_world = false;
+        assert!(w.look(10).pictures);
+        w.in_world = true;
+        assert!(!w.look(10).pictures);
+    }
+
+    /// VRChat's process ended: the dark goes though the launcher still says that it starts or runs.
+    #[test]
+    fn the_end_of_its_process_ends_it_whatever_the_launcher_says() {
+        for says in [Game::Starting(LaunchMode::Vr), Game::Running(LaunchMode::Vr)] {
+            let mut w = World::new();
+            w.asked(LaunchMode::Vr);
+            w.launcher.game = says;
+            w.look(1_000);
+            w.process = true;
+            assert_eq!(w.look(1_000).says, Some(Says::Loading));
+            w.process = false;
+            assert!(w.look(10).pictures && w.look(1_900).pictures, "the service may have its reason to say");
+            let f = w.look(200);
+            assert_eq!((f.pictures, f.says), (false, Some(Says::Failed(tr(CLOSED_EARLY).to_string()))));
+        }
+    }
+
+    /// On until it is turned off; off, neither a press nor a start shows anything, one that is up goes, and turning it on begins nothing of an earlier start.
+    #[test]
+    fn turned_off_it_shows_nothing_and_goes_at_once() {
+        assert!(orbiters_core::settings::Settings::default().vr_space.launching, "on unless turned off");
+        let mut w = World::new();
+        w.on = false;
+        w.press = Some((w.ms, LaunchMode::Vr));
+        assert_eq!(w.look(10), Frame { ground: 0.0, pictures: false, says: None, id: 0 });
+        w.asked(LaunchMode::Vr);
+        assert_eq!(w.look(10).says, None);
+        w.fails("Made-up reason");
+        assert_eq!(w.look(10).says, None);
+        w.on = true;
+        assert!(!w.look(10).pictures, "that start was before");
+        w.asked(LaunchMode::Vr);
+        assert!(w.look(300).pictures, "the next one shows");
+        w.on = false;
+        let f = w.look(10);
+        assert!(!f.pictures && f.says.is_none());
+        assert_eq!(w.look(700).ground, 0.0);
+        // A failure being said goes with it.
+        w.on = true;
+        w.asked(LaunchMode::Vr);
+        w.look(10);
+        w.fails("Made-up reason");
+        assert!(w.look(10).says.is_some());
+        w.on = false;
+        assert!(w.look(10).says.is_none());
     }
 
     #[test]
@@ -676,7 +826,7 @@ mod tests {
     fn the_card_paints_in_every_language() {
         for language in orbiters_i18n::Language::TRANSLATED {
             orbiters_i18n::in_language(language, || {
-                for words in [LOADING, NOT_STARTED, NEVER_CAME, CLOSED_EARLY] {
+                for words in [LOADING, NOT_STARTED, NEVER_CAME, CLOSED_EARLY, "Launch screen", "3D pictures while VRChat starts", "In your headset and in N4N0's window, until VRChat is there."] {
                     assert_ne!(tr(words), words, "{language:?}: {words}");
                 }
             });

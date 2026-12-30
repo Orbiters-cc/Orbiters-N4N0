@@ -1243,6 +1243,8 @@ pub struct VrSpaceSettings {
     pub mend: bool,
     /// VRChat's walking stick walks through SteamVR's play space until VRChat has an instance.
     pub walk: bool,
+    /// What is seen from the press on Play until VRChat shows its own picture, in the headset and in the window.
+    pub launching: bool,
     /// What drags it.
     pub grab: SpacePress,
     /// What turns it with one hand; both hands that drag turn it as well.
@@ -1251,7 +1253,7 @@ pub struct VrSpaceSettings {
 
 impl Default for VrSpaceSettings {
     fn default() -> Self {
-        Self { drag: false, follow: false, mend: true, walk: true, grab: SpacePress::default(), turn: None }
+        Self { drag: false, follow: false, mend: true, walk: true, launching: true, grab: SpacePress::default(), turn: None }
     }
 }
 

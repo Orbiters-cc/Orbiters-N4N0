@@ -20,6 +20,8 @@ pub enum SpacePick {
     Follow(bool),
     /// Walking in SteamVR outside an instance of VRChat's.
     Walk(bool),
+    /// What is seen while VRChat starts (`crate::launching`).
+    Launching(bool),
     /// Where N4N0 shows, one of the wheel's hands, the watch's wrist ([`super::where_sheet`]).
     Show(crate::where_shown::Where, bool),
     WheelHand(usize, bool),
@@ -70,27 +72,38 @@ const WALK: f32 = 74.0;
 struct Places {
     calibration: Option<Rect>,
     smoothing: Rect,
-    /// The way to where N4N0 shows.
+    /// The way to where N4N0 shows, and beside it what is seen while VRChat starts.
     shows: Rect,
+    launching: Rect,
     walk: Rect,
     drag: Rect,
+}
+
+/// The low row of the right column: two parts beside each other.
+fn halves(y: f32) -> [Rect; 2] {
+    let wide = (RIGHT - RIGHT_X - 8.0) / 2.0;
+    [0.0, 1.0].map(|k| r(RIGHT_X + k * (wide + 8.0), y, wide, HIGH))
 }
 
 fn places(facts: &Facts) -> Places {
     if facts.space.status.calibration == vr_space::Calibration::Absent {
         let under = TOP + WALK + 8.0;
+        let [shows, launching] = halves(under);
         return Places {
             calibration: None,
             smoothing: LEFT,
             walk: r(RIGHT_X, TOP, RIGHT - RIGHT_X, WALK),
-            shows: r(RIGHT_X, under, RIGHT - RIGHT_X, HIGH),
+            shows,
+            launching,
             drag: Rect::from_min_max(pos2(RIGHT_X, under + HIGH + 8.0), pos2(RIGHT, FOOT)),
         };
     }
+    let [shows, launching] = halves(92.0);
     Places {
         calibration: Some(LEFT),
         smoothing: r(RIGHT_X, TOP, RIGHT - RIGHT_X, 72.0),
-        shows: r(RIGHT_X, 92.0, RIGHT - RIGHT_X, HIGH),
+        shows,
+        launching,
         walk: r(RIGHT_X, 158.0, RIGHT - RIGHT_X, WALK),
         drag: Rect::from_min_max(pos2(RIGHT_X, 168.0 + WALK), pos2(RIGHT, FOOT)),
     }
@@ -144,6 +157,8 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
     let strengths = if places.calibration.is_some() { beside_its_words(places.smoothing) } else { row(places.smoothing, 0, &[1.0])[0] };
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Strengths)), rect: strengths, look: Look::SpaceButton { icon: icons::SLIDERS_HORIZONTAL, label: tr("Strengths"), main: false } });
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Shows)), rect: places.shows, look: Look::SpaceButton { icon: icons::EYE, label: tr(crate::where_shown::TITLE), main: false } });
+    let launching = places.launching;
+    out.push(Item { action: pick(SpacePick::Launching(!space.settings.launching)), rect: r(launching.right() - SWITCH, launching.top(), SWITCH, HIGH), look: Look::SpaceSwitch(space.settings.launching) });
     out.push(Item { action: pick(SpacePick::Walk(!space.settings.walk)), rect: switch_rect(places.walk), look: Look::SpaceSwitch(space.settings.walk) });
     out.push(Item { action: pick(SpacePick::Drag(!space.settings.drag)), rect: switch_rect(places.drag), look: Look::SpaceSwitch(space.settings.drag) });
     let moved = space.status.moved.is_some();
@@ -170,6 +185,14 @@ fn jump_button(space: &SpaceFacts) -> Option<(Ask, &'static str, &'static str)> 
         true => Some((Ask::UndoJump, icons::ARROW_COUNTER_CLOCKWISE, tr("Undo"))),
         false => space.status.can_shake().then(|| (Ask::QuickShake, icons::CROSSHAIR, tr("Quick calibration"))),
     }
+}
+
+/// How wide the switch of a low part is, at its right end.
+const SWITCH: f32 = 96.0;
+
+/// The room for the name in the launch screen's part.
+fn launching_room(card: Rect) -> f32 {
+    card.width() - 16.0 - SWITCH
 }
 
 /// A card's switch, at its top right: the whole corner takes the press.
@@ -275,7 +298,7 @@ pub(super) fn draw_card_title(p: &Painter, card: Rect, words: &str, beside: f32)
 
 pub(super) fn draw_page(p: &Painter, facts: &Facts) {
     let places = places(facts);
-    for card in places.calibration.into_iter().chain([places.smoothing, places.walk, places.drag]) {
+    for card in places.calibration.into_iter().chain([places.smoothing, places.launching, places.walk, places.drag]) {
         p.tile_filled(card, look::radius(18.0), look::tile());
     }
     if let (Some(card), Some(view)) = (places.calibration, facts.space.status.view()) {
@@ -315,9 +338,19 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
         }
     }
     smoothing(p, places.smoothing, facts, places.calibration.is_none());
+    launching(p, places.launching);
     walk(p, places.walk);
     drag(p, places.drag, facts);
 }
+
+/// Its name alone, on two rows where it is long: what it is, its caption says.
+fn launching(p: &Painter, card: Rect) {
+    let made = |size: f32| p.layout_job(egui::text::LayoutJob::simple(crate::launching::switch_words().0.to_string(), look::font(size, weight::SEMIBOLD), look::label(), launching_room(card)));
+    let galley = LAUNCHING_SIZES.into_iter().map(made).reduce(|a, b| if a.size().y <= card.height() - 8.0 { a } else { b }).expect("three sizes");
+    p.galley(pos2(card.left() + 16.0, card.center().y - galley.size().y / 2.0), galley, look::label());
+}
+
+const LAUNCHING_SIZES: [f32; 3] = [19.0, 16.0, 13.5];
 
 fn walk(p: &Painter, card: Rect) {
     let (name, what) = vr_space::walk_words();
@@ -453,6 +486,10 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
         SpacePick::Drag(_) => vr_space::drag_words(),
         SpacePick::Follow(_) => vr_space::follow_words(),
         SpacePick::Walk(_) => vr_space::walk_words(),
+        SpacePick::Launching(_) => {
+            let (name, what, _) = crate::launching::switch_words();
+            (name, what)
+        }
         SpacePick::Page(SpacePage::Strengths) => (tr("Strengths"), tr("How much each device and these tiles are eased, in milliseconds")),
         SpacePick::Page(SpacePage::Cards) => (tr(vr_space::TITLE), tr("Trackers, headset and space")),
         SpacePick::Page(SpacePage::Buttons) => (tr("Change the buttons"), tr("Which button drags your space, and which one turns it")),
@@ -529,6 +566,34 @@ mod tests {
                 let room = places(&all()[0]).walk.width() - PAD - 112.0;
                 let words = vr_space::walk_words().1;
                 assert!(measure_wrapped(words, &font, room) <= 2.2 * measure_wrapped("Ag", &font, room), "{language:?}: {words}");
+            });
+        }
+    }
+
+    /// The launch screen's switch is on the page in every state, says what a press makes of it, and its name is whole beside it, as the way to where N4N0
+    /// shows is, in every language.
+    #[test]
+    fn the_launch_screen_has_its_switch_beside_where_n4n0_shows() {
+        for mut facts in all() {
+            for on in [true, false] {
+                facts.space.settings.launching = on;
+                let items = items(&facts);
+                assert!(items.iter().any(|i| i.action == pick(SpacePick::Launching(!on)) && i.look == Look::SpaceSwitch(on)));
+                assert!(items.iter().any(|i| i.action == pick(SpacePick::Page(SpacePage::Shows))));
+            }
+        }
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let places = places(&all()[0]);
+                let small = look::font(LAUNCHING_SIZES[2], weight::SEMIBOLD);
+                let rows = |text: &str, room: f32| (measure_wrapped(text, &small, room) / measure_wrapped("Ag", &small, room)).round() as usize;
+                let name = crate::launching::switch_words().0;
+                assert!(rows(name, launching_room(places.launching)) <= 2, "{language:?}: {name}");
+                for word in name.split(' ') {
+                    assert_eq!(rows(word, launching_room(places.launching)), 1, "{language:?}: {word} is broken");
+                }
+                let title = tr(crate::where_shown::TITLE);
+                assert_eq!(rows(title, places.shows.width() - 58.0), 1, "{language:?}: {title}");
             });
         }
     }

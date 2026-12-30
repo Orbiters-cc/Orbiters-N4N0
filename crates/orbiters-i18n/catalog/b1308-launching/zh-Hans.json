@@ -2,5 +2,8 @@
   "VRChat is loading…": "VRChat 正在加载…",
   "VRChat did not start": "VRChat 未启动",
   "It was asked to start and did not come up.": "已请求启动，但 VRChat 没有打开。",
-  "It closed before it was ready.": "VRChat 在准备好之前就关闭了。"
+  "It closed before it was ready.": "VRChat 在准备好之前就关闭了。",
+  "Launch screen": "启动画面",
+  "3D pictures while VRChat starts": "VRChat 启动时显示 3D 照片",
+  "In your headset and in N4N0's window, until VRChat is there.": "在你的头显和 N4N0 窗口中显示，直到 VRChat 出现。"
 }

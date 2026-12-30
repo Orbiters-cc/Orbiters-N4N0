@@ -62,6 +62,15 @@ fn on_floor(head: &Matrix34) -> Matrix34 {
     Matrix34 { m: [[1.0, 0.0, 0.0, head.m[0][3]], [0.0, 0.0, 1.0, 0.01], [0.0, -1.0, 0.0, head.m[2][3]]] }
 }
 
+/// What SteamVR says of VRChat in the headset.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct InHeadset {
+    /// It shows its own picture in it.
+    pub shows: bool,
+    /// It has SteamVR's scene, whatever is seen of it.
+    pub has_it: bool,
+}
+
 struct Made {
     veil: vr::OverlayHandle,
     glow: Option<vr::OverlayHandle>,
@@ -126,16 +135,16 @@ impl LaunchingHost {
         Ok(Made { veil, glow, alpha: 0.0 })
     }
 
-    /// One turn. `shows`: VRChat has SteamVR's scene and shows its own picture in it. `taken`: a 3D picture somebody opened is up: it stays,
+    /// One turn. `taken`: a 3D picture somebody opened is up: it stays,
     /// and the show has none of its own.
-    pub(super) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, snap: &crate::state::Snapshot, shows: bool, taken: bool, now: Instant) {
+    pub(super) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, snap: &crate::state::Snapshot, vrchat: InHeadset, taken: bool, now: Instant) {
         // (Never beside VRChat: it is minutes of a processor's core.)
         let alone = !snap.vrchat.running && !matches!(snap.launcher.game, Game::Starting(_) | Game::Running(_));
-        if !self.looked && alone && now.saturating_duration_since(self.since) >= LOOKS_AFTER && self.show.idle(now) {
+        if !self.looked && alone && snap.settings.vr_space.launching && now.saturating_duration_since(self.since) >= LOOKS_AFTER && self.show.idle(now) {
             self.looked = true;
             super::worlds::show::light_copies_from_before();
         }
-        let frame = self.show.step(&Facts::of(snap, shows, now));
+        let frame = self.show.step(&Facts { has_it: vrchat.has_it, ..Facts::of(snap, vrchat.shows, now) });
         self.card = frame.says.map(|says| Card { id: frame.id, says, world: self.pictures.as_ref().and_then(|p| p.world()).map(str::to_owned) });
         if let Some(pictures) = self.pictures.as_mut() {
             if !frame.pictures || taken {

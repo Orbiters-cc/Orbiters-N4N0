@@ -1905,6 +1905,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut vrchat_scene = false;
     // VRChat has SteamVR's scene and shows its own picture, in a world or on its way to one.
     let mut vrchat_shows = false;
+    let mut vrchat_has_it = false;
     let mut vrchat_read: Option<Instant> = None;
     // Whether someone wears the headset, read every second and told when it changes.
     let mut worn: Option<bool> = None;
@@ -2100,12 +2101,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if vrchat_read.is_none_or(|r| r.elapsed() >= Duration::from_millis(100)) {
             vrchat_read = Some(Instant::now());
             let compositor = steamvr.compositor().ok();
-            vrchat_shows = compositor.is_some_and(|c| snap.vrchat.pid.is_some_and(|pid| c.scene_focus_process() == pid) && !c.is_scene_loading());
+            vrchat_shows = compositor.as_ref().is_some_and(|c| snap.vrchat.pid.is_some_and(|pid| c.scene_focus_process() == pid) && !c.is_scene_loading());
+            // (While it is started only: any VRChat of this computer's, whatever is seen of it.)
+            vrchat_has_it = t.launching.up() && compositor.as_ref().map(|c| c.scene_focus_process()).is_some_and(|has| has != 0 && (snap.vrchat.pid == Some(has) || snap.vrchat.runs.iter().any(|r| r.pid == has)));
             vrchat_scene = vrchat_shows && snap.vrchat.world.in_world;
         }
         // From the press on Play until VRChat shows its own picture (overlay/launching.rs).
         let taken = t.worlds.view.active();
-        t.launching.update(&overlay, &steamvr, &snap, vrchat_shows, taken, Instant::now());
+        t.launching.update(&overlay, &steamvr, &snap, launching::InHeadset { shows: vrchat_shows, has_it: vrchat_has_it }, taken, Instant::now());
         if worn_read.is_none_or(|r| r.elapsed() >= Duration::from_secs(1)) {
             worn_read = Some(Instant::now());
             let activity = steamvr.activity(0);

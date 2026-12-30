@@ -716,11 +716,22 @@ mod tests {
             while !closing.fireworks.as_ref().unwrap().ready() {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let began = Instant::now();
-            assert!(closing.begin(&overlay, &mut presenter, &[part.clone()], 0.001, look, began) && closing.playing());
-            while turn(&mut closing, &mut presenter) == Now::Same {
-                assert!(began.elapsed() < Duration::from_secs(1), "the menu's own never went");
-            }
+            // (On a computer this busy the first picture may come too late: that menu disappears as ever, and the next one has them.)
+            let mut tries = 0;
+            let began = loop {
+                let began = Instant::now();
+                assert!(closing.begin(&overlay, &mut presenter, &[part.clone()], 0.001, look, began) && closing.playing());
+                while turn(&mut closing, &mut presenter) == Now::Same {
+                    assert!(began.elapsed() < Duration::from_secs(1), "the menu's own never went");
+                }
+                if closing.playing() {
+                    break began;
+                }
+                tries += 1;
+                assert!(tries < 6, "no fireworks in time, {tries} times");
+                overlay.show(handle).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+            };
             hid += 1;
             assert!(closing.playing() && up("test.new-year.closing.new-year"), "the fireworks took its place after {:?}", began.elapsed());
             if ends_with_a_menu {

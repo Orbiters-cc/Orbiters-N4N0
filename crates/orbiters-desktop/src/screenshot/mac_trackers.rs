@@ -1,4 +1,4 @@
-//! Body trackers on a Mac, appended at the end of `scenarios`, on a Mac alone (`--only mac-trackers`; `--lang de` and `--size` for a narrow window): VR settings' card
+//! Body trackers on a Mac, appended at the end of `scenarios`, on a Mac alone (`--only mac-trackers`; `--language de --width 960` for long words and a narrow window): VR settings' card
 //! before any were added, each step of the first time, the days after, what can be wrong, and the line under Play in VR. Nobody's trackers: `body_trackers::made_up`.
 
 use super::{HomeShot, MenuPage, Page, Scenario};
@@ -68,7 +68,7 @@ fn status(part: &str) -> Status {
         "calling" => Status { calling: 2, ..made_up() },
         "reset" => Status { reset: Some(Reset::Counting(3)), ..made_up() },
         "reset-failed" => Status { reset: Some(Reset::Failed), ..made_up() },
-        "network" => problem(Problem::LocalNetwork),
+        "network" => quiet(problem(Problem::LocalNetwork)),
         "nobody" => quiet(problem(Problem::NobodyAnswers)),
         "slimevr" => quiet(problem(Problem::SlimeVrOpen)),
         "no-download" => Status { added: true, problem: Some(Problem::NoDownload), ..Default::default() },

@@ -3868,6 +3868,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 && !(o == "groups" && sc.name.starts_with("groups-"))
                 && !(o == "history" && sc.name.starts_with("history-"))
                 && !(o == "mac-b1253" && sc.name.starts_with("mac-b1253-"))
+                && !(o == "mac-trackers" && sc.name.starts_with("mac-trackers-"))
                 && !(o == "mac-b1268" && sc.name.starts_with("mac-b1268-"))
                 && !(o == "launcher" && sc.name.starts_with("launcher-") && !sc.name.starts_with("launcher-small"))
                 && !(o == "sharing" && (sc.name.starts_with("gallery-") || sc.name.starts_with("world-share")))

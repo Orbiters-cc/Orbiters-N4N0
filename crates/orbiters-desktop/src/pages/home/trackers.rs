@@ -40,6 +40,8 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, inks: Inks) {
             match (s.getting, s.setup) {
                 (Some(how), _) => getting(ui, how),
                 (None, Some(step)) => first_time(ui, cx, s, step, inks),
+                // Nothing could be got yet: what is wrong says all.
+                (None, None) if s.list.is_empty() && matches!(s.problem, Some(Problem::NoDownload | Problem::NoStart)) => stop(ui, cx),
                 (None, None) => daily(ui, cx, s, inks),
             }
         }
@@ -53,6 +55,14 @@ fn para(ui: &mut Ui, words: &str, size: f32, color: egui::Color32) {
     let galley = ui.painter().layout_job(Txt::new(words, size).color(color).line_height((size * 1.5).round()).job(ui.available_width()));
     let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
     ui.painter().galley(at.min, galley, color);
+}
+
+/// What Home's tile and All tools' say of this page where there is no SteamVR: it is about trackers alone there.
+pub(super) fn tile_note(snap: &crate::state::Snapshot) -> Option<String> {
+    (!orbiters_core::here::HERE.driver).then(|| match snap.trackers.on() {
+        0 => tr(shown::TITLE).to_string(),
+        n => orbiters_i18n::tr_n("{count} tracker is on.", "{count} trackers are on.", n as u64),
+    })
 }
 
 struct Press<'a> {
@@ -152,7 +162,17 @@ fn getting(ui: &mut Ui, how: Getting) {
     };
     para(ui, &words, 14.0, theme::fg_2());
     ui.add_space(12.0);
-    widgets::progress(ui, Id::unique("home-trackers-getting"), share, 6.0);
+    // (`widgets::progress` is a disk's: it warns as it fills.)
+    let share = anim::spring_from(ui.ctx(), Id::unique("home-trackers-getting"), [0.0], [share], Spring::SOFT)[0].clamp(0.0, 1.0);
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+    if orbiters_ui::retro::on() {
+        orbiters_ui::retro::level(ui.painter(), bar, share, theme::accent());
+    } else if orbiters_ui::cells::on() {
+        orbiters_ui::cells::level(ui.painter(), bar, share, theme::accent());
+    } else {
+        ui.painter().rect_filled(bar, theme::radius(3.0), theme::white(0.07));
+        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * share).max(6.0), 6.0)), theme::radius(3.0), theme::accent());
+    }
     ui.add_space(12.0);
 }
 
@@ -251,8 +271,11 @@ fn height_slider(ui: &mut Ui, at: Rect, cm: &mut f32) {
 fn daily(ui: &mut Ui, cx: &Cx, s: &Status, inks: Inks) {
     let width = ui.available_width();
     let beside = width >= 560.0;
-    para(ui, &s.line(), 14.0, theme::fg_2());
-    ui.add_space(12.0);
+    // (What is wrong is said over it, and an empty list says so itself.)
+    if s.on() > 0 || (s.problem.is_none() && !s.list.is_empty()) {
+        para(ui, &s.line(), 14.0, theme::fg_2());
+        ui.add_space(12.0);
+    }
     if s.calling > 0 {
         let words = orbiters_i18n::tr_n("{count} new tracker is calling. Is it yours?", "{count} new trackers are calling. Are they yours?", s.calling.into());
         para(ui, &words, 14.0, theme::fg());
@@ -301,7 +324,7 @@ fn daily(ui: &mut Ui, cx: &Cx, s: &Status, inks: Inks) {
     };
     if !hint.is_empty() {
         para(ui, &hint, 12.5, if s.reset.is_some() { theme::fg() } else { theme::fg_3() });
-        ui.add_space(6.0);
+        ui.add_space(12.0);
     }
     widgets::separator(ui);
     let known = s.height_cm.unwrap_or(USUAL);
@@ -320,6 +343,10 @@ fn daily(ui: &mut Ui, cx: &Cx, s: &Status, inks: Inks) {
         }
     });
     widgets::separator(ui);
+    stop(ui, cx);
+}
+
+fn stop(ui: &mut Ui, cx: &Cx) {
     let label = tr("Stop using them");
     let button = Button::new(label).variant(Variant::Ghost).size(widgets::Size::Sm).id_salt("home-trackers-off");
     let wide = button.desired_width(ui);
@@ -443,17 +470,25 @@ fn placed_in(r: Rect) -> (Pos2, f32) {
     (pos2(r.center().x, r.top()), r.height())
 }
 
+/// All within `r` of the line from `a` to `z`, as an outline: the look makes a pane of its own of each large disc (`orbiters_ui::surface`).
+fn capsule(p: &egui::Painter, a: Pos2, z: Pos2, r: f32, color: egui::Color32) {
+    const HALF: usize = 14;
+    let along = (z - a).angle();
+    let point = |n: usize| {
+        let turn = along - std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (n % (HALF + 1)) as f32 / HALF as f32;
+        let (end, turn) = if n <= HALF { (z, turn) } else { (a, turn + std::f32::consts::PI) };
+        end + Vec2::angled(turn) * r
+    };
+    p.add(egui::Shape::convex_polygon((0..2 * (HALF + 1)).map(point).collect(), color, egui::Stroke::NONE));
+}
+
 fn figure(p: &egui::Painter, r: Rect, inks: Inks, pose: Pose, dots: &[(Part, Dot)]) {
     let (from, h) = placed_in(r);
     let b = Body::of(pose);
     let to = |v: Vec2| from + v * h;
     // (Its parts lie over each other: one full colour, or the joints would show.)
     let skin = theme::mix(inks.ground.to_opaque(), inks.ink, 0.2);
-    let line = |a: Vec2, z: Vec2, w: f32| {
-        p.line_segment([to(a), to(z)], egui::Stroke::new(w * h, skin));
-        p.circle_filled(to(a), w * h * 0.5, skin);
-        p.circle_filled(to(z), w * h * 0.5, skin);
-    };
+    let line = |a: Vec2, z: Vec2, w: f32| capsule(p, to(a), to(z), w * h * 0.5, skin);
     for arm in &b.arms {
         line(arm[0], arm[1], 0.05);
         line(arm[1], arm[2], 0.044);
@@ -467,11 +502,11 @@ fn figure(p: &egui::Painter, r: Rect, inks: Inks, pose: Pose, dots: &[(Part, Dot
     line(b.neck + (b.chest - b.neck) * 0.55, b.chest, 0.17);
     line(b.chest, b.hip, 0.15);
     line(b.head, b.neck, 0.05);
-    p.circle_filled(to(b.head), 0.068 * h, skin);
+    capsule(p, to(b.head), to(b.head), 0.068 * h, skin);
     for (part, dot) in dots {
         let c = to(b.at(*part));
         let size = 0.021 * h;
-        p.circle_filled(c, size + 2.0, inks.ground.to_opaque());
+        capsule(p, c, c, size + 2.0, inks.ground.to_opaque());
         match dot {
             Dot::Good => drop(p.circle_filled(c, size, inks.accent)),
             Dot::Warn => drop(p.circle_filled(c, size, inks.warn)),

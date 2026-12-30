@@ -210,6 +210,12 @@ fn news_dot(p: &Painter, cx: &Cx, target: Target, chip: Rect) {
     }
 }
 
+/// The second line of a feature's tile.
+fn note_of(cx: &Cx, menu: &Menu, target: Target) -> String {
+    let own = if target == Target::Tracking { super::trackers::tile_note(cx.snap) } else { None };
+    own.unwrap_or_else(|| layout::text(menu, Content::TileNote(layout::note_of(target))))
+}
+
 /// One of Home's features: its icon chip, its name and what it says now, with a switch for what turns on and off (fast
 /// walk, the light), the Copy link of the YouTube video playing (music), or an arrow for what opens a page.
 pub(super) fn feature(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Icon, Text, Tint), rect: Rect, menu: &Menu, copied: Option<&str>, acts: &mut Vec<Act>) {
@@ -267,7 +273,7 @@ pub(super) fn feature(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Icon, Text,
             _ => false,
         };
     // Not open yet: the pill says "Coming soon", the note why.
-    let note = if state.soon { tr(CALLS_SOON_NOTE).to_string() } else { layout::text(menu, Content::TileNote(layout::note_of(target))) };
+    let note = if state.soon { tr(CALLS_SOON_NOTE).to_string() } else { note_of(cx, menu, target) };
     let note = Txt::new(note, 12.5).color(if active { theme::accent() } else { theme::fg_3() });
     widgets::text_truncated(&p, pos2(x, r.bottom() - 24.0), Align2::LEFT_CENTER, &note, r.width() - 2.0 * INSET);
     if state.soon {
@@ -384,7 +390,7 @@ pub(super) fn feature_compact(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Ico
     let title_y = if state.soon { r.center().y } else { r.center().y - 9.0 };
     widgets::text_truncated(&p, pos2(x, title_y), Align2::LEFT_CENTER, &Txt::new(title, 13.5).weight(weight::SEMIBOLD), room);
     if !state.soon {
-        let note = Txt::new(layout::text(menu, Content::TileNote(layout::note_of(target))), 11.5).color(if active { theme::accent() } else { theme::fg_3() });
+        let note = Txt::new(note_of(cx, menu, target), 11.5).color(if active { theme::accent() } else { theme::fg_3() });
         widgets::text_truncated(&p, pos2(x, r.center().y + 10.0), Align2::LEFT_CENTER, &note, room);
     }
     resp.on_hover_text(title);

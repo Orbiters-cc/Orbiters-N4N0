@@ -335,8 +335,8 @@ impl Worn {
         3 * if c.through { 2 } else { usize::from(!c.whole) } + c.cull
     }
 
-    /// Goes on to this moment: every picture after it is of it. `dt` seconds since the last.
-    pub fn pose(&mut self, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, d: &wgpu::Device, s: &Stance, light: &Light, dt: f32) {
+    /// Time goes on, and nothing of it is in view: what it was drawn in goes after a while. (Every pose begins with this.)
+    pub fn unseen(&mut self, dt: f32) {
         self.clock += dt;
         let area = |s: [u32; 2]| u64::from(s[0]) * u64::from(s[1]);
         if self.sheet.as_ref().is_some_and(|s| 2 * area(s.size) > 3 * area(self.needs)) {
@@ -347,10 +347,21 @@ impl Worn {
             self.roomy = None;
         }
         self.needs = [0; 2];
+    }
+
+    /// How it stands, both ways (without its head, with it), for [`Self::seen`]: nothing is sent to the card yet.
+    pub fn stands(&mut self, palettes: [&[Mat4]; 2]) {
+        let st = &mut self.stage;
+        st.matrices.clear();
+        palettes.iter().for_each(|p| st.matrices.extend_from_slice(&p[..st.bones.min(p.len())]));
+    }
+
+    /// Goes on to this moment: every picture after it is of it. `dt` seconds since the last.
+    pub fn pose(&mut self, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, d: &wgpu::Device, s: &Stance, light: &Light, dt: f32) {
+        self.unseen(dt);
+        self.stands(s.palettes);
         let st = &mut self.stage;
         let u = s.unit.max(0.05);
-        st.matrices.clear();
-        s.palettes.iter().for_each(|p| st.matrices.extend_from_slice(&p[..st.bones.min(p.len())]));
         q.write_buffer(&st.palette, 0, bytemuck::cast_slice(&st.matrices));
         if st.morphs.slots > 0 {
             let others = s.shaped.map(|w| self.moved.go(&st.morphs, w)).unwrap_or_default();

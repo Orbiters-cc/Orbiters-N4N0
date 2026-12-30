@@ -626,6 +626,11 @@ fn gone_on(at: Pose, was: Vec3, head: Vec3, then: Option<Matrix34>, now: Option<
     (at, step.length())
 }
 
+/// What each eye sees of the body, and a little beyond.
+fn body_looks(head: Pose, eyes: [(Pose, [f32; 4]); 2]) -> [Look; 2] {
+    eyes.map(|(at, [l, r, d, u])| Look::eye(Pose::new(at.at, head.turn), [l - BEYOND, r + BEYOND, d - BEYOND, u + BEYOND]))
+}
+
 /// Where the head is when what SteamVR is given now is seen (Unity's space), and how far off that is, seconds.
 fn head_next(s: &Link, headset: &Headset) -> (f32, Option<Vec3>) {
     let left = prediction(0.0, 0.0, headset.hz, s.poses.time_since_vsync().unwrap_or(0.0), headset.photons, 0.0);
@@ -1100,14 +1105,34 @@ impl Running {
         for (k, p) in self.palettes.iter_mut().enumerate() {
             self.dress.wearer.palette(k == 1, p);
         }
+        self.dress.worn.stands([&self.palettes[0], &self.palettes[1]]);
+        let eyes = headset.eyes.map(|e| (head.of(e.at).flipped(), e.sides));
+        // Its face is in the mirror alone.
+        let glass = self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every());
+        let in_view = |l: &Look| self.dress.worn.seen(l).is_some();
+        let body = body_looks(head.flipped(), eyes).iter().any(in_view);
+        let mirrored = glass && self.glass.is_some_and(|(at, large)| eyes.iter().filter_map(|e| Look::mirror(e.0.at, at, large)).any(|l| in_view(&l)));
+        // (The tracked points are placed as they are drawn.)
+        if !body && !mirrored && self.points.is_empty() {
+            self.dress.worn.unseen(dt);
+            self.unseen(BODY, began);
+            self.drawn[BODY] = Some(this);
+            if glass {
+                self.unseen(GLASS, began);
+                self.drawn[GLASS] = None;
+            }
+            // (What was let go of goes: no picture asks wgpu for that.)
+            if self.flushes > 0 {
+                let _ = self.card.device.poll(wgpu::PollType::Poll);
+            }
+            return self.go_with(s, head.flipped().at, self.stood);
+        }
         let skel = self.dress.wearer.skeleton();
         let unit = self.dress.rig.unit * skel.world[self.dress.rig.hips].x_axis.length() / self.dress.rest.max(1e-6);
         let mut enc = self.card.device.create_command_encoder(&Default::default());
         if let Some(m) = &self.times {
             m.begins(&mut enc);
         }
-        // Its face is in the mirror alone.
-        let glass = self.glass_alpha > 0.0 && view::due(self.drawn[GLASS], this, self.thrift.mirror_every());
         let stance = Stance { palettes: [&self.palettes[0], &self.palettes[1]], shaped: glass.then(|| self.dress.wearer.shaped()), hips: skel.world_pos(self.dress.rig.hips), unit };
         self.dress.worn.pose(&self.card.queue, &mut enc, &self.card.device, &stance, &self.light, dt);
         self.dress.worn.mark(&self.card.device, &self.card.queue, &self.points, self.ink, view::eased(self.marks));
@@ -1117,7 +1142,6 @@ impl Running {
         }
         self.boards.iter_mut().for_each(|b| b.made_for(self.thrift.fine()));
         let mut placed: Vec<Placed> = vec![];
-        let eyes = headset.eyes.map(|e| (head.of(e.at).flipped(), e.sides));
         if let Some(p) = self.body(&mut enc, head.flipped(), eyes, fine, began)? {
             placed.push(p);
         }
@@ -1276,7 +1300,7 @@ impl Running {
 
     fn body(&mut self, enc: &mut wgpu::CommandEncoder, head: Pose, eyes: [(Pose, [f32; 4]); 2], fine: f32, now: Instant) -> anyhow::Result<Option<Placed>> {
         let pane = Pane { at: head.of(Pose { at: Vec3::Z * SHEET_AHEAD, ..Pose::HERE }) };
-        let looks = eyes.map(|(at, [l, r, d, u])| Look::eye(Pose::new(at.at, head.turn), [l - BEYOND, r + BEYOND, d - BEYOND, u + BEYOND]));
+        let looks = body_looks(head, eyes);
         let parts = [self.dress.worn.seen(&looks[0]), self.dress.worn.seen(&looks[1])];
         let at = [eyes[0].0.at, eyes[1].0.at];
         let Some((start, need)) = pane.takes(at, parts, fine / SHEET_AHEAD, STEP) else { return Ok(self.unseen(BODY, now)) };
@@ -1542,6 +1566,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(8));
         }
         assert!(!up("one.worn-body") && !up("one.worn-mirror") && it.glass.is_none());
+        // (Nothing is drawn for nobody; the body goes on all the same.)
+        let (pictures, wearer) = (it.cost.frames, it.dress.wearer.skeleton().world_pos(it.dress.rig.hips));
+        stand_in::controls().poses.locked()[0].m[0][3] += 0.3;
+        for _ in 0..30 {
+            it.picture(&link, &devices, Default::default(), &headset, true, None).unwrap();
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        assert_eq!(it.cost.frames, pictures);
+        assert!((it.dress.wearer.skeleton().world_pos(it.dress.rig.hips) - wearer).length() > 0.02, "it stands still while nobody looks");
         assert!(it.boards.iter().all(|b| b.slots.len() + b.old.len() <= FRAMES_KEPT as usize + 2));
         it.cost.log(it.thrift.fine(), it.hz);
         it.end(&link);

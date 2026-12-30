@@ -53,7 +53,7 @@ Before VRChat has an instance, the Quick Menu of the worn avatar opens on this s
 at the page's size (`overlay/orbit/launcher.rs`), painted on the CPU at the menus' pace and only when something of it
 changed, given back 20 s after the menus close. Its pointer is the menus' laser, its scroll the stick, its keyboard the
 menus' own. Home has no title and no VR settings tile (batch 1308): the VR settings are a button in the row under the Quick
-Menu, and under All tools in the dashboard and the window.
+Menu, and under All tools in the dashboard and the window. In both of SteamVR's Homes Play is in VR alone.
 
 ## Pictures
 

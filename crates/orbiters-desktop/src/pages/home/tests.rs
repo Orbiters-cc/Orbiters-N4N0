@@ -2858,6 +2858,20 @@ fn the_own_profile_writes_the_bio_and_sends_it_as_the_accounts_own() {
     assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the window is still open");
 }
 
+/// Batch 1308, the owner: "Remove the "play on desktop" icon from the steamvr overlay menu". In SteamVR's menus Home plays in VR alone, across
+/// the row; the window keeps both. An invite's own two buttons go the same way.
+#[cfg(windows)]
+#[test]
+fn in_steamvr_s_menus_home_plays_in_vr_alone() {
+    let mut h = where_signed_in(Vec::new());
+    let at = |h: &Harness, name: &str| orbiters_ui::widgets::control(&h.ctx, name).map(|(r, _)| r);
+    let (vr, desk) = (at(&h, "Play in VR").expect("in VR"), at(&h, "Play in Desktop").expect("on the desktop"));
+    crate::pages::on_dashboard(|| h.settle());
+    assert_eq!(at(&h, "Play in Desktop"), None);
+    assert!((at(&h, "Play in VR").expect("in VR").width() - vr.union(desk).width()).abs() < 1.0, "across both places");
+    assert!(!h.texts().contains("Keyboard and mouse, no headset"));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn mac_home_close_confirms_only_vrchat() {

@@ -121,7 +121,8 @@ fn press_home(p: &mut Person, label: &str) {
 
 /// Batch 1291 (the owner: "make it so the main quick menu is the launcher screen (that we see in the N4N0 window in SteamVR) instead of the All
 /// tools"): on the page our own Quick Menu opens with, All tools is whole within it with nothing scrolled, one press away, and the menu opened
-/// again starts on Home. The VR settings are in the row under it and no longer on it (batch 1308, the owner).
+/// again starts on Home. The VR settings are in the row under it and no longer on it (batch 1308, the owner), nor is its title or a way to play
+/// on the computer's screen.
 #[test]
 fn our_quick_menu_opens_on_home_with_all_tools_one_press_away() {
     let mut p = on_home();
@@ -130,7 +131,7 @@ fn our_quick_menu_opens_on_home_with_all_tools_one_press_away() {
     let on = |p: &Person, label: &str| p.panels.launcher.as_ref().and_then(|home| home.control(label));
     let at = on(&p, "All tools").expect("All tools is on it");
     assert!(page.contains_rect(at), "All tools is seen at once: {at:?}");
-    for gone in ["VR settings"] {
+    for gone in ["VR settings", "Play in Desktop"] {
         assert_eq!(on(&p, gone), None, "{gone}");
     }
     press_row(&mut p, Action::Page(Target::Tracking));

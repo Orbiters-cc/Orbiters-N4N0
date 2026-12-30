@@ -204,8 +204,10 @@ fn it_is_the_same_at_any_frame_rate() {
 /// Left alone it moves only as the body breathes: nothing trembles.
 #[test]
 fn it_hangs_still() {
-    for build in [Build::HUMAN, Build::SMALL, Build::DIGITIGRADE] {
-        let (mut p, _) = dressed(&character(build));
+    let own = std::env::var("CHARACTERS").unwrap_or_default();
+    let own = own.split(';').filter(|f| !f.is_empty()).map(|f| Character::read(&std::fs::read(f).unwrap()[..]).unwrap());
+    for c in [Build::HUMAN, Build::SMALL, Build::DIGITIGRADE].map(character).into_iter().chain(own) {
+        let (mut p, _) = dressed(&c);
         p.seek(10.0);
         let mut last = [points(&p), points(&p)];
         let mut jerks = vec![];

@@ -92,6 +92,11 @@ fn elbow_at(l1: f32, l2: f32, dist: f32, dir: Vec3, side: Vec3) -> Vec3 {
 fn hinged(up: Quat, way: Vec3) -> Quat {
     up * Quat::from_rotation_x(-(up * -Vec3::Y).angle_between(way))
 }
+/// The same, from the `side` the elbow is on. (A forearm shorter than the upper arm, folded far, would be the other way round there.)
+fn fore_on(up: Quat, way: Vec3, side: Vec3) -> Quat {
+    let q = onto(-Vec3::Y, -Vec3::Z, way, side);
+    if (up * Vec3::X).dot(q * Vec3::X) < 0.0 { hinged(up, way) } else { q }
+}
 /// How far a forearm turns the hand each way from thumb ahead, degrees: palm up, palm down.
 const PALM_UP: f32 = 88.0;
 const PALM_DOWN: f32 = 86.0;
@@ -655,7 +660,7 @@ impl Rig {
             let d_up = onto(-Vec3::Y, -Vec3::Z, elbow - p0, side);
             self.upper_arm(s, k, chest, d_up);
             d_goal = d_up;
-            let d_fo = onto(-Vec3::Y, -Vec3::Z, p0 + dir * dist - elbow, side);
+            let d_fo = fore_on(d_up, p0 + dir * dist - elbow, side);
             if h.turn <= 0.0 {
                 d_hand = d_fo * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
             } else {
@@ -686,7 +691,8 @@ impl Rig {
         for i in -7..=7 {
             let by = i as f32 * 45.0 / 7.0;
             let to = Quat::from_axis_angle(dir, deg(by)) * side;
-            let fore = onto(-Vec3::Y, -Vec3::Z, dir * dist - elbow_at(l1, l2, dist, dir, to), to);
+            let at = elbow_at(l1, l2, dist, dir, to);
+            let fore = fore_on(onto(-Vec3::Y, -Vec3::Z, at, to), dir * dist - at, to);
             let own = chest.inverse() * to;
             // (Not into the ribs, nor over the shoulder.)
             let bad = (-sg * own.x - 0.25).max(0.0) + (own.y - 0.35).max(0.0);
@@ -710,7 +716,7 @@ impl Rig {
         let (dir, dist) = ((p2 - p0).normalize_or(-Vec3::Y), (p2 - p0).length());
         let line = straight((p1 - p0).length(), (p2 - p1).length(), dist);
         let side = (p1 - p0) - dir * dir.dot(p1 - p0);
-        let fore = onto(-Vec3::Y, -Vec3::Z, p2 - p1, side);
+        let fore = fore_on(onto(-Vec3::Y, -Vec3::Z, p1 - p0, side), p2 - p1, side);
         (fore, Wrist::of(fore.inverse() * (s.world_rot[r.b.hand] * self.n[r.b.hand].inverse()), sg, line))
     }
 

@@ -22,6 +22,8 @@ const ELSEWHERE: f32 = 5.0;
 /// A tracker of a calibration of before is where its part is: at most this cost ([`who::costs`]), for this long, seconds.
 const FITS: f32 = 0.6 * who::NOBODY;
 const PROVES: f32 = 0.3;
+/// Whether the trackers still sit where they were calibrated is asked this often, seconds.
+const ASKS: f32 = 0.2;
 /// The driver follows the headset by steps no larger than this (metres, radians) from one picture to the next: where the trackers go is right,
 /// and what is known of how they sit stays. Anything larger is another line-up.
 const FOLLOWS: (f32, f32) = (0.01, 0.0175);
@@ -137,6 +139,8 @@ pub struct Worn {
     lined: u64,
     /// How long the trackers have sat elsewhere than they were calibrated, and how often that ended it.
     elsewhere: f32,
+    /// Since that was last asked, seconds.
+    asked: f32,
     pub ended: u32,
     /// How often the person has calibrated.
     pub finished: u32,
@@ -431,6 +435,11 @@ impl Worn {
         if s.up < 0.93 || n.speed > 0.15 {
             return;
         }
+        self.asked += dt;
+        if self.asked < ASKS {
+            return;
+        }
+        let dt = std::mem::take(&mut self.asked);
         let mut s = *s;
         if self.held[WAIST].much >= 1.0 {
             s.yaw = facing(self.held[WAIST].at.turn);

@@ -42,6 +42,11 @@ enum Told {
 
 const UNKNOWN: usize = 7;
 
+/// Where the space may be is asked again after so long while nobody knows, and once it is known, seconds: every way its trackers could be on a body
+/// is tried, and in between nobody has moved much.
+const UNSURE: f32 = 0.1;
+const SURE: f32 = 0.2;
+
 /// Fits a waist to the place under the head, over all that was seen: how its space is turned and shifted, and where the body's
 /// middle is on the tracker.
 #[derive(Clone, Debug)]
@@ -80,12 +85,12 @@ impl Fitted {
 }
 
 impl Fit {
-    /// The tracker in its own space, and the place under the head in the room.
-    fn see(&mut self, t: &Pose, under: Vec2, dt: f32) {
+    /// The tracker in its own space, and the place under the head in the room. Whether that said anything.
+    fn see(&mut self, t: &Pose, under: Vec2, dt: f32) -> bool {
         self.since += dt;
         let moved = self.last.is_none_or(|(p, q)| p.distance(under) > 0.05 || q.angle_between(t.turn) > 0.17);
         if !moved && self.since < 1.0 {
-            return;
+            return false;
         }
         let weigh = if moved { 1.0 } else { 0.15 };
         (self.last, self.since) = (Some((under, t.turn)), 0.0);
@@ -107,6 +112,7 @@ impl Fit {
                 self.b[i] += f64::from(weigh * r[i] * to);
             }
         }
+        true
     }
 
     fn solve(&self, same: bool) -> Option<Fitted> {
@@ -274,6 +280,9 @@ pub struct Line {
     settled: bool,
     home: bool,
     fit: Fit,
+    /// The body's middle on the waist's tracker as the fit has it, and whether that was asked with the space known: solved again only once more was
+    /// seen, for it is asked for several times a picture.
+    mid: Option<(bool, Option<Vec3>)>,
     sway: Sway,
     rest: Rest,
     /// How far the place that movement tells has taken over from where feet belong, 0 to 1.
@@ -326,12 +335,14 @@ impl Line {
             settled: false,
             home: false,
             fit: Fit::default(),
+            mid: None,
             sway: Sway::default(),
             rest: Rest::default(),
             placed: 0.0,
             unused: 1e3,
             seen: 0.0,
-            look: 0.0,
+            // (The first picture says where they are.)
+            look: UNSURE,
             low: vec![],
             before: vec![],
             blind: 0.0,
@@ -387,6 +398,9 @@ impl Line {
     }
     /// Where the body's middle is on the waist's tracker, once they have turned round.
     pub fn middle(&self) -> Option<Vec3> {
+        self.mid.filter(|m| m.0 == self.same).map_or_else(|| self.solved(), |m| m.1)
+    }
+    fn solved(&self) -> Option<Vec3> {
         let f = self.fit.solve(self.same)?;
         (f.middle_within < 0.045 && f.middle.length() < 0.4 && (self.same || f.within < 0.2)).then_some(f.middle)
     }
@@ -421,6 +435,14 @@ impl Line {
     /// `lined`: the driver has these trackers in the headset's space, so where SteamVR has them is where they are.
     #[allow(clippy::too_many_arguments)]
     pub fn step(&mut self, all: &[Own], s: &Someone, head: Vec3, waist: Option<usize>, still: bool, lined: bool, dt: f32) {
+        self.on(all, s, head, waist, still, lined, dt);
+        if waist.is_some() && self.mid.is_none_or(|m| m.0 != self.same) {
+            self.mid = Some((self.same, self.solved()));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on(&mut self, all: &[Own], s: &Someone, head: Vec3, waist: Option<usize>, still: bool, lined: bool, dt: f32) {
         if all.is_empty() {
             return;
         }
@@ -432,8 +454,8 @@ impl Line {
             self.before = all.iter().map(|o| (o.id, o.pose.at)).collect();
             self.seen += dt;
             self.unused = 0.0;
-            if let Some(w) = waist.and_then(|w| all.get(w)).filter(|_| s.up > 0.94) {
-                self.fit.see(&w.pose, s.middle, dt);
+            if waist.and_then(|w| all.get(w)).filter(|_| s.up > 0.94).is_some_and(|w| self.fit.see(&w.pose, s.middle, dt)) {
+                self.mid = None;
             }
             return;
         }
@@ -459,8 +481,8 @@ impl Line {
         self.seen += dt;
         if let Some(w) = waist.and_then(|w| all.get(w)) {
             self.sway.see(head, &w.pose, dt);
-            if s.up > 0.94 {
-                self.fit.see(&w.pose, s.middle, dt);
+            if s.up > 0.94 && self.fit.see(&w.pose, s.middle, dt) {
+                self.mid = None;
             }
         } else if let ([a, b], true) = (all, s.up > 0.94) {
             // Two feet alone: between them is about under the head, and they go where that goes.
@@ -476,8 +498,8 @@ impl Line {
         }
         self.unused = if self.good() { 0.0 } else { self.unused + dt };
         self.look += dt;
-        if !self.home && (self.look >= 0.2 || !self.settled) {
-            self.look = 0.0;
+        if !self.home && self.look >= if self.settled { SURE } else { UNSURE } {
+            let dt = std::mem::take(&mut self.look);
             // What lies elsewhere in the room says nothing of where the person is.
             let on = Self::together(all);
             if on.len() == all.len() {

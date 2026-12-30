@@ -359,6 +359,11 @@ impl Line {
         !self.recalled && !if self.same { self.proven } else { self.told == Told::Moving && self.placed > 0.9 && there }
     }
 
+    /// The person's own walking has told where it is, or a calibration of before has.
+    pub fn proven(&self) -> bool {
+        self.recalled || if self.same { self.proven } else { self.told == Told::Moving }
+    }
+
     /// The driver has put its trackers elsewhere: what was seen of them before is of a place that is gone. (Whoever says so has moved what was kept.)
     pub fn put_elsewhere(&mut self) {
         if !self.home {

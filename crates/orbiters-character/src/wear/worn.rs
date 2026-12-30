@@ -19,6 +19,9 @@ pub const ELBOWS: usize = 6;
 const BLINKS: f32 = 1.5;
 /// Its person has stood straight for this long with their trackers elsewhere, seconds.
 const ELSEWHERE: f32 = 5.0;
+/// A tracker of a calibration of before is where its part is: at most this cost ([`who::costs`]), for this long, seconds.
+const FITS: f32 = 0.6 * who::NOBODY;
+const PROVES: f32 = 0.3;
 
 /// The body a moment ago, and what it was before any tracker had a say.
 pub struct Now<'a> {
@@ -47,6 +50,8 @@ struct One {
     lost: f32,
     alive: Alive,
     costs: [f32; N],
+    /// For how long it has been where the part is that a calibration of before has it on ([`Worn::prove`]), seconds.
+    fits: f32,
     /// How long it has been judged, seconds, and how often its space had hopped then.
     judged: f32,
     hops: u32,
@@ -59,6 +64,8 @@ struct Moment {
     /// 0 to 1: how likely they stood just so.
     good: f32,
     done: bool,
+    /// One of before, taken up: nobody has said since that they wear the trackers.
+    recalled: bool,
     /// How high the person's eyes were taken to be.
     eyes: f32,
     own: Vec<(u64, Then)>,
@@ -218,6 +225,7 @@ impl Worn {
                     lost: 1e3,
                     alive: Alive::default(),
                     costs: [0.0; N],
+                    fits: 0.0,
                     judged: 0.0,
                     hops: 0,
                     role: None,
@@ -256,6 +264,7 @@ impl Worn {
             self.look = 0.0;
         }
         self.take(n, &someone, dt);
+        self.prove(system, &someone, dt);
         self.put(n, dt);
         self.holds(&someone, n, dt);
     }
@@ -293,7 +302,7 @@ impl Worn {
             let of = |key: u64| self.all.iter().any(|o| o.key == key && o.system == *system);
             unshift(&mut own, of, Space { yaw: *yaw, shift: *shift }, best.eyes);
         }
-        self.moment = Some(Moment { good: 1.0, done: true, eyes: best.eyes, own });
+        self.moment = Some(Moment { good: 1.0, done: true, recalled: true, eyes: best.eyes, own });
         self.elsewhere = 0.0;
         self.pin();
     }
@@ -635,7 +644,7 @@ impl Worn {
         };
         // (Calibrated, those on no part are nobody's until the next time.)
         let there = |o: &&One| if done { o.lost <= BLINKS } else { o.seen };
-        Moment { good, done, eyes: n.eyes, own: self.all.iter().filter(there).map(|o| (o.key, then(o))).collect() }
+        Moment { good, done, recalled: false, eyes: n.eyes, own: self.all.iter().filter(there).map(|o| (o.key, then(o))).collect() }
     }
 
     /// Where the bone of each part was at that moment, by how people stand.
@@ -682,6 +691,29 @@ impl Worn {
         }
     }
 
+    /// A calibration of before is of trackers that were worn then: today one of them may lie on a desk, and one alone was taken for a foot 82 cm beside its
+    /// person (2026-12-30). Each is on its part once it has been where that is for a moment. One alone of a tracking system that nobody has lined up is
+    /// drawn to the person by their own place, so that says nothing before they have walked with it.
+    fn prove(&mut self, home: u64, s: &Someone, dt: f32) {
+        if !self.moment.as_ref().is_some_and(|m| m.done && m.recalled) {
+            return;
+        }
+        for i in 0..self.all.len() {
+            let o = &self.all[i];
+            let Some(role) = self.calibrated(o.key).filter(|_| o.seen && o.fits < PROVES) else { continue };
+            let lined = o.id < 64 && self.lined & 1 << o.id != 0;
+            let alone = self.all.iter().filter(|x| x.seen && x.system == o.system).count() < 2;
+            let there = self.lines.iter().find(|l| l.system == o.system).is_some_and(|l| l.good() && (o.system == home || lined || !alone || l.proven()));
+            let fits = there && who::costs(self.space(o.system).at(o.own.at), s)[role] < FITS;
+            self.all[i].fits = if fits { o.fits + dt } else { 0.0 };
+        }
+    }
+
+    /// It is taken for its part: there is no doubt that it is worn.
+    fn worn(&self, o: &One) -> bool {
+        o.fits >= PROVES || !self.moment.as_ref().is_some_and(|m| m.done && m.recalled && m.own.iter().any(|t| t.0 == o.key))
+    }
+
     /// Where the trackers put the body now.
     fn put(&mut self, n: &Now, dt: f32) {
         let mut at: [Option<(Pose, bool)>; N] = [None; N];
@@ -694,7 +726,7 @@ impl Worn {
                 let sits = there.inverse().of(self.stood(m, then, n.body, role, there));
                 // (One that was taken off and lies there: its part rests, and it is on it again once it moves with them.)
                 let off = m.done && o.alive.lies(role == FEET || role == FEET + 1, true) > 0.5;
-                if line.good() && !off {
+                if line.good() && !off && self.worn(o) {
                     at[role] = Some((space.of(o.own).of(sits), o.seen));
                 }
             }
@@ -762,8 +794,8 @@ impl Worn {
         out.clear();
         out.extend(self.all.iter().filter(|o| o.seen || o.lost < 1e3).map(|o| Tracked {
             id: o.id,
-            role: o.role.map(|r| who::ROLES[r]),
-            why: self.why.iter().find(|w| o.role.is_none() && w.0 == o.id).map(|w| w.1),
+            role: o.role.filter(|_| self.worn(o)).map(|r| who::ROLES[r]),
+            why: if o.role.is_some() { (!self.worn(o)).then_some(Why::Far) } else { self.why.iter().find(|w| w.0 == o.id).map(|w| w.1) },
             seen: o.lost <= BLINKS,
             at: self.into.back.of(self.space(o.system).pose().of(o.own)),
             part: None,

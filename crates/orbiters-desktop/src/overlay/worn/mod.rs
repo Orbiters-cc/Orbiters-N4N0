@@ -453,27 +453,82 @@ fn card(steamvr: &vr::Client) -> Option<u64> {
     steamvr.dxgi_adapter_index().and_then(super::worlds::interop::luid_of_index)
 }
 
-/// The overlay begins, and knows nothing but SteamVR: the graphics card is asked for its device already, which can take seconds. For whoever wears an
-/// avatar there and is in no game.
-pub(in crate::overlay) fn before_all(steamvr: &vr::Client) {
+/// What gets ready before SteamVR answers.
+#[derive(Default)]
+pub(in crate::overlay) struct Early {
+    /// The last worn avatar's, and the card it is for.
     #[cfg(windows)]
-    if orbiters_core::settings::Settings::load().avatar_in_vr && !face::vrchat_runs() {
-        card::ahead(card(steamvr));
-    }
-    #[cfg(not(windows))]
-    let _ = steamvr;
+    wardrobe: Option<(Option<u64>, std::sync::Arc<wardrobe::Wardrobe>)>,
 }
 
-/// The service has said what there is: the avatar is read while the menus are made.
-pub(in crate::overlay) fn ahead(steamvr: &vr::Client, snap: &Snapshot) -> WornHost {
+/// The overlay begins, and knows nothing yet: the graphics card is asked for its device already, which can take seconds, and the avatar worn last is
+/// read and put on it. For whoever wears an avatar there and plays nothing.
+pub(in crate::overlay) fn before_steamvr() -> Early {
+    #[cfg(windows)]
+    if orbiters_core::settings::Settings::load().avatar_in_vr && !face::vrchat_runs_for().is_some_and(|t| t > LOADS_FOR) {
+        use orbiters_core::avatar_history as history;
+        let luid = card_of_last();
+        card::ahead(luid);
+        // (A developer's file is worn in place of any.)
+        if let Some(last) = history::last(&history::record_path()).filter(|_| std::env::var_os("ORBITERS_SHOW_CHARACTER").is_none()) {
+            let wardrobe = wardrobe::Wardrobe::new(luid);
+            wardrobe.want(&[last.avatar.as_str()], |id| Box::new(crate::home_character::for_vr_alone(id, last.user.clone())));
+            return Early { wardrobe: Some((luid, wardrobe)) };
+        }
+    }
+    Early::default()
+}
+
+/// A VRChat that has run no longer than this may have started SteamVR itself, and loads still.
+#[cfg(windows)]
+const LOADS_FOR: Duration = Duration::from_secs(120);
+
+/// Which graphics card the headset was on last: SteamVR says it only once it answers.
+#[cfg(windows)]
+fn card_of_last() -> Option<u64> {
+    let index = std::fs::read_to_string(card_file()).ok()?.trim().parse().ok()?;
+    super::worlds::interop::luid_of_index(index)
+}
+
+#[cfg(windows)]
+fn card_file() -> std::path::PathBuf {
+    orbiters_core::paths::cache_dir().join("headset-card")
+}
+
+/// The service has said what there is, and SteamVR which card the headset is on: what got ready early is the avatar's from here on, and it is read
+/// while the menus are made where it is another one.
+pub(in crate::overlay) fn ahead(steamvr: &vr::Client, snap: &Snapshot, early: Early) -> WornHost {
     #[allow(unused_mut)]
     let mut host = WornHost::default();
     #[cfg(windows)]
-    if let Some(avatar) = wanted(snap, false).filter(|_| snap.settings.avatar_in_vr && !snap.vrchat.running) {
-        host.stocks(card(steamvr), snap, avatar, Instant::now());
+    {
+        let (luid, now, on) = (card(steamvr), Instant::now(), snap.settings.avatar_in_vr);
+        if let Some(index) = steamvr.dxgi_adapter_index().filter(|_| on) {
+            let said = index.to_string();
+            if std::fs::read_to_string(card_file()).ok().as_deref() != Some(said.as_str()) {
+                let _ = orbiters_core::paths::write_cache_file(&card_file(), said.as_bytes());
+            }
+        }
+        if let Some((of, wardrobe)) = early.wardrobe {
+            // (What was made on another card is no use to this headset.)
+            if on && (luid.is_none() || of == luid) {
+                (host.wardrobe, host.opened) = (Some(wardrobe), Some(now));
+            } else {
+                wardrobe.close();
+            }
+        }
+        let loads = !snap.vrchat.running || !snap.vrchat.world.in_world;
+        if let Some(avatar) = wanted(snap, false).filter(|_| on && loads) {
+            // (By the wardrobe too, which waits for reading first.)
+            card::ahead(luid);
+            if let Some(w) = &host.wardrobe {
+                w.or_else(avatar, Box::new(crate::home_character::for_vr(snap, avatar)));
+            }
+            host.stocks(luid, snap, avatar, now);
+        }
     }
     #[cfg(not(windows))]
-    let _ = (steamvr, snap);
+    let _ = (steamvr, snap, early);
     host
 }
 

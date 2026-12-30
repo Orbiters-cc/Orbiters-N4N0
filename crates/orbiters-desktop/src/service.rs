@@ -39,6 +39,9 @@ const MAX_COMMAND: usize = 4 << 20;
 /// The window's link waits this long after a snapshot before the next.
 const WINDOW_PACE: Duration = Duration::from_millis(33);
 
+/// [`Service::overlay`]: none for a SteamVR that is only expected.
+type OverlayStarted = (Child, Instant, Option<crate::steamvr_start::Session>, u32, u32);
+
 pub struct Service {
     pub ctl: controller::Shared,
     endpoint: Endpoint,
@@ -61,7 +64,7 @@ pub struct Service {
     reopened: Mutex<Option<Instant>>,
     /// The overlay process we started, when, and for which SteamVR (PID and creation time), consecutive failures, and
     /// consecutive starts that ended with an error soon after starting ([`short_errors`], OVERLAY-17).
-    overlay: Mutex<Option<(Child, Instant, Option<crate::steamvr_start::Session>, u32, u32)>>,
+    overlay: Mutex<Option<OverlayStarted>>,
     /// Starts against a SteamVR whose overlay saw it quit, spaced out until another SteamVR runs ([`AfterQuit`], OVERLAY-22).
     overlay_after_quit: Mutex<AfterQuit>,
     /// How long the overlay child that ended had lived, measured when its end was first seen ([`lived_at_exit`]).
@@ -407,9 +410,20 @@ impl Service {
             crate::overlay::vr_log::append("overlay-exits.log", Some(crate::overlay::vr_log::ROTATE_AT),
                 format!("{} {} after {} ms\n", orbiters_core::now_utc_iso(), overlay_exit(code), elapsed.as_millis())); // i18n: not shown (local exit journal)
         }
+        let expected = self.ctl.steamvr_expected();
         let links = self.links.locked();
         let connected = links.iter().find(|l| l.role == Role::Overlay);
         if !wanted {
+            // Play in VR was pressed: the graphics card and the avatar worn last get ready while SteamVR starts, for whoever wears one there. An
+            // overlay whose SteamVR does not come ends by itself.
+            if cfg!(windows) && expected && snap.settings.steamvr_overlay && snap.settings.avatar_in_vr && connected.is_none() {
+                drop(links);
+                let mut overlay = self.overlay.locked();
+                if overlay.is_none() || exited.is_some() {
+                    self.start_overlay(&mut overlay, None, 0, 0);
+                }
+                return;
+            }
             if let Some(link) = connected {
                 if !snap.settings.steamvr_overlay {
                     link.mailbox.post(ToClient::Close);
@@ -434,6 +448,10 @@ impl Service {
         let mut overlay = self.overlay.locked();
         let mut errors = 0;
         if let Some((_, started, steamvr, failures, prior_errors)) = overlay.as_mut() {
+            // (The one that waited for it is this SteamVR's.)
+            if exited.is_none() && steamvr.is_none() {
+                *steamvr = Some(session);
+            }
             let lived = lived_at_exit(&mut self.overlay_lived.locked(), exited.is_some(), started.elapsed());
             errors = if *steamvr == Some(session) { short_errors(*prior_errors, exited, lived) } else { 0 };
             let after_quit = {
@@ -452,8 +470,16 @@ impl Service {
             }
         }
         let failures = overlay.as_ref().filter(|(_, _, prior, _, _)| *prior == Some(session)).map_or(1, |(_, _, _, n, _)| n.saturating_add(1));
+        self.start_overlay(&mut overlay, Some(session), failures, errors);
+    }
+
+    /// Starts the overlay for the SteamVR `session`, or (none) for the one that is expected.
+    fn start_overlay(&self, overlay: &mut Option<OverlayStarted>, session: Option<crate::steamvr_start::Session>, failures: u32, errors: u32) {
         let mut cmd = Command::new(&self.exe);
         cmd.arg("--overlay").args(self.endpoint.args()).stdin(Stdio::null());
+        if session.is_none() {
+            cmd.arg(crate::overlay::EXPECTED);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -463,8 +489,8 @@ impl Service {
             Ok(child) => {
                 crate::perf::keeper().locked().role(child.id(), "overlay");
                 *self.overlay_lived.locked() = None;
-                self.overlay_after_quit.locked().started(Some(session));
-                *overlay = Some((child, Instant::now(), Some(session), failures, errors));
+                self.overlay_after_quit.locked().started(session);
+                *overlay = Some((child, Instant::now(), session, failures, errors));
             }
             // (a start refused because the app quits is no failure)
             Err(e) if crate::children::quitting() => log_info!("the SteamVR overlay not started, the app quits: {e}", e = e), // i18n: not shown (the log)

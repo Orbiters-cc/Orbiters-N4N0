@@ -1,4 +1,4 @@
-//! The graphics device every avatar in the headset is drawn on, and what draws them: made once, on a thread of its own as the overlay begins, and kept
+//! The graphics device every avatar in the headset is drawn on, and what draws them: made once, on a thread of its own as the overlay begins, before SteamVR answers, and kept
 //! for as long as that runs.
 //!
 //! Making one, and letting go of one even more, waits inside the graphics card's driver for whatever else the computer does: seconds of it on
@@ -171,6 +171,9 @@ pub fn ahead(luid: Option<u64>) {
         // What it draws by, while the avatar is read: whoever needs one before that makes it there.
         if let Some(card) = card {
             card.programs.ready(&card.device);
+            // What its pictures go to SteamVR through is a device as well, kept from here on: it was made only once the headset was on. (Whoever
+            // needs it says why it cannot be had.)
+            drop(first(|| crate::overlay::worlds::interop::OverlaySide::new(card.luid)));
         }
         // (One that the driver took, or of another adapter: letting go of it may take seconds.)
         drop(was);

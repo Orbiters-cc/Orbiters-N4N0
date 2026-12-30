@@ -66,6 +66,17 @@ pub fn vrchat_runs() -> bool {
     // SAFETY: as above.
     unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("UnityWndClass"), w!("VRChat")) }.is_ok()
 }
+/// For how long the VRChat that runs has run. None: there is none.
+#[cfg(windows)]
+pub fn vrchat_runs_for() -> Option<std::time::Duration> {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+    let mut pid = 0;
+    // SAFETY: a plain query by name, and a number of this frame.
+    unsafe { GetWindowThreadProcessId(FindWindowW(w!("UnityWndClass"), w!("VRChat")).ok()?, Some(&mut pid)) };
+    // (Not known: for long.)
+    Some(orbiters_core::start_trace::born_of(pid).map_or(std::time::Duration::MAX, |born| born.elapsed().unwrap_or_default()))
+}
 #[cfg(not(windows))]
 pub fn vrcft_runs() -> bool {
     false

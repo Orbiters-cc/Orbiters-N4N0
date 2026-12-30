@@ -11,7 +11,7 @@ use super::space_live::{self, Live};
 use crate::vr_space::{Advice, Ask, Calibration, Follow, Other, SpaceStatus};
 use orbiters_core::locks::*;
 use orbiters_openvr as vr;
-use orbiters_smooth::calibrate::{length, Rigid, Seen};
+use orbiters_smooth::calibrate::{angle, length, Rigid, Seen};
 use orbiters_smooth::jump::{self, Watch};
 use orbiters_smooth::lineup::{self, Device, Kept, Kind, LineUp, OnHead, Step};
 use orbiters_smooth::space::SpaceBlock;
@@ -27,6 +27,13 @@ const WRITE_EVERY: f64 = 60.0;
 const DRIVER_WITHIN: f64 = 6.0;
 /// How often the devices are looked at for a jump: a person cannot tell a correction this much later from one at once.
 const WATCH_EVERY: f64 = 0.02;
+/// Once nothing has moved for so long they are looked at less often: a jump out of rest is seen as well, and the first of it brings the quick looks
+/// back. With no device seen at all there is nothing to look at.
+const RESTS: f64 = 10.0;
+const REST_EVERY: Duration = Duration::from_millis(60);
+const BLIND_EVERY: Duration = Duration::from_millis(250);
+/// A device that stays within this is at rest, in metres and radians: less than a head that is worn does.
+const STILL: (f64, f64) = (0.005, 0.01);
 /// Nothing of another calibrator's found this long after its driver was turned off: there is none.
 const NONE_LEFT: f64 = 20.0;
 
@@ -135,9 +142,9 @@ fn write(path: &std::path::Path, kept: Option<&Kept>) {
 /// What the overlay's turn tells the thread.
 #[derive(Default)]
 struct Told {
-    devices: Vec<Device>,
+    devices: Arc<Vec<Device>>,
     /// What each is worn as.
-    roles: Vec<(u32, String)>,
+    roles: Arc<Vec<(u32, String)>>,
     other: Other,
     /// What SteamVR shows, while it is asked for.
     shown: Vec<Shown>,
@@ -145,6 +152,34 @@ struct Told {
     mend: bool,
     asks: Vec<Ask>,
     end: bool,
+}
+
+/// Whether anything moves, for how closely it is watched.
+#[derive(Default)]
+struct Rest {
+    at: Vec<(u32, Rigid)>,
+    since: f64,
+}
+
+impl Rest {
+    fn look(&mut self, now: f64, devices: &[Device], seen: impl Fn(u32) -> Option<Seen>) {
+        let is: Vec<(u32, Rigid)> = devices.iter().filter(|d| d.kind != Kind::Fixed).filter_map(|d| Some((d.index, seen(d.index)?.pose))).collect();
+        let near = |a: &Rigid, b: &Rigid| length(std::array::from_fn(|k| a.t[k] - b.t[k])) < STILL.0 && angle(a.q, b.q) < STILL.1;
+        if is.len() != self.at.len() || is.iter().zip(&self.at).any(|(a, b)| a.0 != b.0 || !near(&a.1, &b.1)) {
+            (self.at, self.since) = (is, now);
+        }
+    }
+
+    /// How soon they are looked at again.
+    fn next(&self, now: f64) -> Duration {
+        if self.at.is_empty() {
+            BLIND_EVERY
+        } else if now - self.since > RESTS {
+            REST_EVERY
+        } else {
+            Duration::from_secs_f64(WATCH_EVERY)
+        }
+    }
 }
 
 /// The measuring itself, one tick at a time.
@@ -161,6 +196,7 @@ struct Engine {
     follow_told: bool,
     watch: Watch,
     watched: f64,
+    rest: Rest,
     jumps: Vec<Jump>,
     other: Other,
     aside: Aside,
@@ -214,7 +250,7 @@ fn two_systems(devices: &[Device]) -> bool {
 impl Engine {
     fn new(path: Option<PathBuf>, now: f64) -> Self {
         let kept = path.as_deref().and_then(read);
-        Self { line: LineUp::new(kept.clone()), path, began: now, given: None, lined: LinedUp::default(), kept, written: now, follow_told: false, watch: Watch::default(), watched: f64::MIN, jumps: Vec::new(), other: Other::None, aside: Aside::default(), nothing: None, trying: None, had: false, live: None }
+        Self { line: LineUp::new(kept.clone()), path, began: now, given: None, lined: LinedUp::default(), kept, written: now, follow_told: false, watch: Watch::default(), watched: f64::MIN, rest: Rest::default(), jumps: Vec::new(), other: Other::None, aside: Aside::default(), nothing: None, trying: None, had: false, live: None }
     }
 
     /// One tick; how soon it wants the next.
@@ -260,7 +296,7 @@ impl Engine {
                 self.look_for_a_jump(now, block, devices);
             }
         } else {
-            self.watch = Watch::default();
+            (self.watch, self.rest) = (Watch::default(), Rest::default());
         }
         if poses {
             for d in devices {
@@ -289,7 +325,10 @@ impl Engine {
         }
         self.give(now, block, place);
         self.keep(now, false);
-        Duration::from_millis(if poses { 10 } else if watching || theirs || self.live.is_some() { 20 } else { 250 })
+        if watching && !poses && !theirs && self.live.is_none() {
+            return self.rest.next(now);
+        }
+        Duration::from_millis(if poses { 10 } else if theirs || self.live.is_some() { 20 } else { 250 })
     }
 
     /// Every reading since the last tick, as [`Reader`] has them: the block holds each device's last only.
@@ -448,6 +487,7 @@ impl Engine {
         let used = self.given.is_some();
         let space = self.line.kept().filter(|_| used).map(|k| k.space);
         let seen = |i: u32| block.seen(i).filter(|s| now - s.at < 1.0);
+        self.rest.look(now, devices, seen);
         let noticed = self.watch.turn(now, devices, seen, space.as_ref());
         if let Some((metres, why)) = self.watch.missed() {
             log_info!("the headset leapt {cm:.0} cm, taken for no jump: {why}", cm = metres * 100.0, why = why); // i18n: not shown (the log)
@@ -612,8 +652,8 @@ impl SpaceLines {
         let mut wake = false;
         if let Some((devices, roles)) = read {
             self.devices_read = Some(now);
-            wake = told.devices != devices;
-            (told.devices, told.roles) = (devices, roles);
+            wake = *told.devices != devices;
+            (told.devices, told.roles) = (Arc::new(devices), Arc::new(roles));
         }
         if let Some(shown) = shown {
             // Read again at once: the two ends of a pose are compared as they were at one time.
@@ -919,6 +959,32 @@ mod tests {
         let read = reader.read.locked();
         // Each once.
         assert!(read.len() == 20 && read.windows(2).all(|w| w[1].1.at > w[0].1.at), "{}", read.len());
+    }
+
+    /// Everything lies still: they are looked at less often, and a jump out of that rest is told as soon as anybody would notice it.
+    #[test]
+    fn at_rest_it_looks_seldom_and_still_sees_a_jump_at_once() {
+        let (mut e, b) = (Engine::new(None, 0.0), block());
+        let by = Rigid { q: exp([0.0, 0.8, 0.0]), t: [0.9, 0.0, -0.5] };
+        let (mut t, mut looks, mut told) = (1.0, 0, None);
+        while t < 23.0 && told.is_none() {
+            let home = |at: [f64; 3]| if t > 21.0 { by.then(&Rigid { t: at, ..Rigid::IDENTITY }) } else { Rigid { t: at, ..Rigid::IDENTITY } };
+            // (Readings shake by half a millimetre.)
+            let shakes = 0.0005 * (50.0 * t).sin();
+            let us = (t * 1e6) as u64;
+            b.saw(0, Some(&home([shakes, 1.1, 0.0])), us);
+            b.saw(1, Some(&home([0.4, 1.0, shakes])), us);
+            b.saw(5, Some(&Rigid { t: [2.0, 0.3, 1.0 + shakes], ..Rigid::IDENTITY }), us);
+            let wait = e.tick(t, &b, Now { mend: true, ..now(&room(), false, false, &[]) });
+            looks += i32::from((15.0..20.0).contains(&t));
+            told = e.jumps.pop().map(|j| (t, j));
+            t += wait.as_secs_f64();
+        }
+        assert!((20..100).contains(&looks), "{looks} looks in five seconds of rest");
+        let (at, jump) = told.expect("it jumped");
+        assert!(at < 21.5 && jump.home.is_some() && jump.cm.is_some_and(|cm| cm > 50), "after {:.2} s: {jump}", at - 21.0);
+        // Nothing is seen: hardly ever.
+        assert_eq!(e.tick(30.0, &b, Now { mend: true, ..now(&room(), false, false, &[]) }), BLIND_EVERY);
     }
 
     /// Shaken in the hand, a tracker is lined up; the headset's space jumps, and tracker and controller still agree; undone, they do not.

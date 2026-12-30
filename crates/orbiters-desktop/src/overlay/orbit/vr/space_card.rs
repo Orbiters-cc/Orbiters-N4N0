@@ -120,8 +120,9 @@ pub(super) struct SpaceCard {
     triggers_was: [bool; 2],
     /// Its Cancel was pressed: that it stopped needs no telling.
     cancelled: bool,
-    /// How wide SteamVR has it, metres.
+    /// How wide SteamVR has it, metres, and where.
     wide: f32,
+    stands: Option<Matrix34>,
 }
 
 fn button_rects(ui: &Ui, buttons: &[Press]) -> Vec<Rect> {
@@ -243,7 +244,7 @@ impl SpaceCard {
         if let Some((handle, ..)) = self.shown.take() {
             let _ = overlay.destroy(handle);
         }
-        self.wide = 0.0;
+        (self.wide, self.stands) = (0.0, None);
         self.visible = false;
     }
 
@@ -329,7 +330,10 @@ impl SpaceCard {
             self.wide = quad.width;
             let _ = cx.overlay.set_width_in_meters(handle, quad.width);
         }
-        let _ = cx.overlay.set_transform_absolute(handle, &place);
+        // (It stands where it opened: told once.)
+        if self.stands != Some(place) {
+            self.stands = cx.overlay.set_transform_absolute(handle, &place).is_ok().then_some(place);
+        }
         if !self.visible {
             self.visible = cx.overlay.show(handle).is_ok();
         }

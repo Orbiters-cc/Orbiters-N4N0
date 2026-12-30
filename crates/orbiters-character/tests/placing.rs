@@ -177,6 +177,35 @@ fn a_new_line_up_takes_the_calibration_along() {
     assert_eq!(s.w.calibration().known, Known::Done);
 }
 
+/// The driver keeps the trackers lined up by steps nobody sees, one with nearly every picture: what their person's walking has told of how the waist's
+/// tracker sits is not forgotten with each of them.
+#[test]
+fn followed_by_small_steps_it_is_as_if_nothing_had_moved() {
+    let mut still = scene(&STALE, (0.0, Vec3::ZERO));
+    let mut followed = scene(&STALE, (0.0, Vec3::ZERO));
+    for s in [&mut still, &mut followed] {
+        s.lined = true;
+        s.stand(1.0);
+        s.calibrate();
+    }
+    let hips = |s: &Scene| s.p.rig.part(s.w.skeleton(), Part::Hips).0;
+    let follow = |s: &mut Scene| {
+        let to = Pose::new(Vec3::new((0.9 * s.t).sin(), 0.0, (0.7 * s.t).cos() - 1.0) * 0.002, Quat::from_rotation_y(0.001 * s.t.sin()));
+        s.by = Some(to.of(s.put.inverse()));
+        s.put = to;
+    };
+    let mut at = vec![];
+    still.walk(12.0, |s| at.push(hips(s)));
+    let mut at = at.into_iter();
+    let mut off = 0.0_f32;
+    followed.walk(12.0, |s| {
+        off = off.max(at.next().unwrap().distance(hips(s)));
+        follow(s);
+    });
+    println!("followed, the hips are {:.1} mm from where they are otherwise", off * 1e3);
+    assert!(off < 0.008, "{off}");
+}
+
 /// The driver's line-up is kept from another day, and the headset's own play space was set up anew since: it is metres off. The person comes first.
 #[test]
 fn a_line_up_of_a_play_space_that_is_gone_is_not_believed() {

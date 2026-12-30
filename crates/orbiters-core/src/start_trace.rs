@@ -58,11 +58,30 @@ static OVER: AtomicBool = AtomicBool::new(false);
 /// When Windows made this process.
 #[cfg(windows)]
 fn process_born() -> Option<SystemTime> {
+    // SAFETY: the pseudo handle of this process.
+    made_at(unsafe { windows::Win32::System::Threading::GetCurrentProcess() })
+}
+
+/// When Windows made the process `pid`, to the millisecond (its list of the processes says it to the second). None: gone, or not ours to ask.
+#[cfg(windows)]
+pub fn born_of(pid: u32) -> Option<SystemTime> {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: a process opened to read its times only, closed at once.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let made = made_at(process);
+        let _ = windows::Win32::Foundation::CloseHandle(process);
+        made
+    }
+}
+
+#[cfg(windows)]
+fn made_at(process: windows::Win32::Foundation::HANDLE) -> Option<SystemTime> {
     use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    use windows::Win32::System::Threading::GetProcessTimes;
     let (mut made, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-    // SAFETY: the pseudo handle of this process, and four FILETIMEs of this frame.
-    unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut exited, &mut kernel, &mut user) }.ok()?;
+    // SAFETY: a handle its caller keeps open, and four FILETIMEs of this frame.
+    unsafe { GetProcessTimes(process, &mut made, &mut exited, &mut kernel, &mut user) }.ok()?;
     // 100 ns ticks since 1601-01-01.
     let ticks = (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime);
     let since_1601 = Duration::from_nanos(ticks.checked_mul(100)?);

@@ -1,7 +1,7 @@
 //! What is said while the person lines their trackers up ([`super::WornHost::start_calibrating`]): what to do, how many trackers have a part of the
 //! body, and why one has none; then what came of it, for a moment. The tracked points themselves are drawn with the avatar, in the room and in the
 //! mirror (`orbiters_character::stage::worn::Worn::mark`). One overlay of SteamVR's, only while there is something to say and as that fades.
-use crate::overlay::floating::space::{self, V3};
+use crate::overlay::floating::space::{self, Quad, V3};
 use crate::overlay::orbit::panels::before_draw;
 use crate::overlay::{slots, Canvas, Presenter};
 use egui::vec2;
@@ -137,6 +137,8 @@ impl Says {
 pub struct LiningUp {
     says: Says,
     words: Option<OverlayHandle>,
+    /// Where they hang, and how large.
+    at: Option<Quad>,
     /// What its picture says.
     drawn: Vec<String>,
     alpha: f32,
@@ -147,20 +149,30 @@ impl LiningUp {
         self.words.is_some()
     }
 
-    /// Once a turn. `known`: what the avatar worn says of its trackers.
-    pub(in crate::overlay) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, known: Option<&Calibration>, dt: f32) {
+    /// Once a turn. `known`: what the avatar worn says of its trackers; `mirror`: where that stands, which hides none of it.
+    pub(in crate::overlay) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, known: Option<&Calibration>, mirror: Option<Quad>, dt: f32) {
         let says = self.says.step(known, dt);
         if !says && !self.up() {
             return;
         }
-        if says && self.words.is_none() {
+        let head = || {
             let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
             steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
-            let Some(head) = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute) else { return };
-            self.words = words(overlay, &words_at(&head));
+            poses[0].pose_is_valid.then_some(poses[0].device_to_absolute)
+        };
+        if says && self.words.is_none() {
+            let Some(head) = head() else { return };
+            let at = words_at(&head);
+            self.words = words(overlay, &at);
+            self.at = Some(Quad { transform: at, width: WORDS_WIDE, height: WORDS_WIDE * WORDS_PX[1] as f32 / WORDS_PX[0] as f32 });
             self.drawn.clear();
         }
         let Some(handle) = self.words else { return };
+        if let Some(at) = self.at.zip(mirror).and_then(|(at, mirror)| at.before(&mirror, space::position(&head()?))) {
+            let _ = overlay.set_width_in_meters(handle, at.width);
+            let _ = overlay.set_transform_absolute(handle, &at.transform);
+            self.at = Some(at);
+        }
         if says && self.drawn != self.says.lines {
             self.drawn = self.says.lines.clone();
             let canvas = words_canvas(&self.drawn);

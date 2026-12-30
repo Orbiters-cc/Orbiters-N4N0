@@ -25,7 +25,7 @@ use orbiters_openvr as vr;
 use std::time::{Duration, Instant};
 use when::{Facts, Say, When};
 
-/// The window lets go of its own first: the avatar is never held twice.
+/// The window lets go of its own first: another avatar is never held twice. (The first one is put on at once: they wait for it.)
 const LETS_GO_IN: Duration = Duration::from_millis(700);
 /// The hands' buttons are read this often: fingers take longer than that to close.
 #[cfg(windows)]
@@ -69,6 +69,8 @@ pub struct WornHost {
     /// Those that are fading away.
     #[cfg(windows)]
     going: Vec<drawn::Drawn>,
+    /// One was put on since the overlay is there.
+    before: bool,
     /// It could not be made: not again until something is another.
     failed: bool,
     devices_read: Option<Instant>,
@@ -139,6 +141,9 @@ impl WornHost {
     pub(in crate::overlay) fn update(&mut self, cx: &Cx, overlay: &vr::Overlay, presenter: &mut super::Presenter, now: Instant) {
         #[cfg(windows)]
         {
+            if self.drawn.is_none() {
+                drawn::for_nobody(now);
+            }
             // (Which have ended first: what one says as it ends is heard before it goes.)
             let ended: Vec<bool> = self.going.iter().map(|d| d.ended()).collect();
             self.hear();
@@ -217,13 +222,18 @@ impl WornHost {
         let sticks = if grabs.contains(&true) || triggers.contains(&true) { cx.actions.sticks(cx.steamvr) } else { None };
         let sticks = sticks.map_or([[0.0; 2]; 2], |p| std::array::from_fn(|h| [p.sticks[h].x, p.sticks[h].y]));
         let calibrates = self.calibration().known == orbiters_character::wear::Known::Calibrating;
-        let may = glass::May { shown, stands: self.stands(), from_afar: !cx.covered, triggers: !calibrates };
+        let may = glass::May { shown, from_afar: !cx.covered, triggers: !calibrates };
         self.glass.update(overlay, presenter, at(0), hands, devices, sticks, may, dt);
     }
 
     /// A hand holds the mirror: its stick is the mirror's.
     pub fn mirror_held(&self) -> bool {
         self.glass.held()
+    }
+
+    /// Where its glass is, for what has to be before it.
+    pub(in crate::overlay) fn mirror_at(&self) -> Option<super::floating::space::Quad> {
+        self.glass.face()
     }
 
     /// The one worn fades away, and all it holds goes.
@@ -247,14 +257,15 @@ impl WornHost {
             return;
         }
         if self.drawn.is_none() {
-            if now.saturating_duration_since(*since) < LETS_GO_IN || !self.going.is_empty() {
+            if self.before && (now.saturating_duration_since(*since) < LETS_GO_IN || !self.going.is_empty()) {
                 return;
             }
             let Some(overlays) = cx.steamvr.overlay_source() else { return };
+            self.before = true;
             self.drawn = Some(drawn::Drawn::start(drawn::Start {
                 overlays,
                 poses: cx.steamvr.head_pose_source(),
-                luid: cx.steamvr.dxgi_adapter_index().and_then(super::worlds::interop::luid_of_index),
+                luid: card(cx.steamvr),
                 load: Box::new(crate::home_character::for_vr(cx.snap, avatar)),
                 how: how(),
                 recall: self.calibrations.get_or_insert_with(calibrations).all(),
@@ -334,6 +345,21 @@ const LEAVES_IN: Duration = Duration::from_millis(150);
 #[cfg(windows)]
 fn calibrations() -> kept::Calibrations {
     kept::Calibrations::load((!cfg!(test)).then(|| orbiters_core::paths::config_dir().join("vr-calibrations.json")))
+}
+
+#[cfg(windows)]
+fn card(steamvr: &vr::Client) -> Option<u64> {
+    steamvr.dxgi_adapter_index().and_then(super::worlds::interop::luid_of_index)
+}
+
+/// The overlay begins: what every avatar is drawn by is made while its menus are, for whoever has the headset on already and is in no game.
+pub(in crate::overlay) fn ahead(steamvr: &vr::Client, snap: &Snapshot) {
+    #[cfg(windows)]
+    if snap.settings.avatar_in_vr && !snap.vrchat.running {
+        drawn::ahead(card(steamvr));
+    }
+    #[cfg(not(windows))]
+    let _ = (steamvr, snap);
 }
 
 /// The avatar selected, one that can be asked for (or a developer's file). `news`: VRChat's log is of the VRChat that runs. Until it is, and until

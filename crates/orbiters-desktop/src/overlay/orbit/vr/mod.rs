@@ -117,6 +117,8 @@ pub struct Cx<'a, 'o> {
     pub in_game: bool,
     /// The avatar is worn and VRChat has no instance yet: its menu buttons open menus of our own ([`super::before`]).
     pub before: Option<super::before::Worn>,
+    /// Where the avatar's mirror stands: what has to be read is before it.
+    pub(in crate::overlay) mirror: Option<Quad>,
     /// How long a frame of the headset's is, in seconds.
     pub frame: f32,
     /// How long VRChat's own frames are now, in seconds, when that is known.

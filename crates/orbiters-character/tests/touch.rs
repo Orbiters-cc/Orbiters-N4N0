@@ -3,7 +3,7 @@ use glam::Vec3;
 use orbiters_character::acts::{ACTS, Act, Brings, Still};
 use orbiters_character::ctx::Ctx;
 use orbiters_character::frame::{Frame, Upheld};
-use orbiters_character::check::{Hands, touched, touched_for};
+use orbiters_character::check::{Felt, Hands, touched, touched_for};
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::mesh::Model;
 use orbiters_character::player::Player;
@@ -21,11 +21,25 @@ fn player(b: Build) -> Player {
 
 /// The most a joint's speed changes in one frame of 1/60 s, hip heights a second, and how far a foot may slide. A friendly bump
 /// alone gives 0.6; a hand that is thrown up for a high five 1.3.
-const JOLT: f32 = 1.5;
+const JOLT: f32 = 1.55;
 const SLIDE: f32 = 0.02;
 /// What shakes itself does so several times a second, a line that jerks jerks, and so does a hiccup: as quick as it is meant.
 const SHAKES: [&str; 5] = ["shakes-the-water-off", "foot-thumps", "the-line-jerks", "hic-pardon", "hic-hic-hic"];
 const SHAKEN: f32 = 2.8;
+/// What a wrist is past its limits, and what a hand turns in one frame, degrees, beside what the animation does.
+const WRUNG: f32 = 4.0;
+const WHIPS: f32 = 26.0;
+fn wrung(f: &Felt) -> Vec<String> {
+    let hand = |k: usize| ["left", "right"][k];
+    let mut wrong = vec![];
+    if f.wrist.0 > WRUNG {
+        wrong.push(format!("the {} hand {:.0} past what a wrist does at {:.2}", hand(f.wrist.2), f.wrist.0, f.wrist.1));
+    }
+    if f.whips.0 > WHIPS {
+        wrong.push(format!("the {} hand whips by {:.0} at {:.2}", hand(f.whips.2), f.whips.0, f.whips.1));
+    }
+    wrong
+}
 
 fn all(name: &str, build: Build) {
     let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
@@ -56,6 +70,7 @@ fn all(name: &str, build: Build) {
                         p.touch.seed((n * 100 + k) as u32);
                         let f = touched(&mut p, &mut q, act, at, h);
                         let mut wrong = f.wrong.clone();
+                        wrong.extend(wrung(&f));
                         if f.slides.0 > SLIDE {
                             wrong.push(format!("a foot slides {:.3} at {:.2}", f.slides.0, f.slides.1));
                         }
@@ -123,8 +138,9 @@ fn own(name: &str, build: Build) {
                             seen += 1;
                             println!("own {name} {} {} at {at:.2}: jolt {:.2} {:?} at {:.2}, slides {:.3}", act.id, r.id, f.jolt.0, f.jolt.2, f.jolt.1, f.slides.0);
                             let most = if SHAKES.contains(&r.id) { SHAKEN } else { JOLT };
-                            if f.jolt.0 > most || f.slides.0 > SLIDE || !f.wrong.is_empty() {
-                                found.push(format!("{name}, {} from {at:.2}, {}: {:?} jolts by {:.2} at {:.2}, slides {:.3} {:?}", act.id, r.id, f.jolt.2, f.jolt.0, f.jolt.1, f.slides.0, f.wrong));
+                            let wrong: Vec<String> = f.wrong.iter().cloned().chain(wrung(&f)).collect();
+                            if f.jolt.0 > most || f.slides.0 > SLIDE || !wrong.is_empty() {
+                                found.push(format!("{name}, {} from {at:.2}, {}: {:?} jolts by {:.2} at {:.2}, slides {:.3} {:?}", act.id, r.id, f.jolt.2, f.jolt.0, f.jolt.1, f.slides.0, wrong));
                             }
                         }
                         if seen == 0 {

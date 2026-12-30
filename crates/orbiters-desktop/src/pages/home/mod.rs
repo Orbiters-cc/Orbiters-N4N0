@@ -34,6 +34,7 @@ pub(crate) mod feedback;
 mod bar;
 pub mod clothes;
 pub mod copies;
+mod counted;
 mod elsewhere_line;
 pub mod figure;
 pub mod own;
@@ -843,6 +844,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             own.close(character);
             clothes.close(character);
         } else {
+            counted::stands(cx.snap, character.playing(&cx.snap.settings.home));
             still.show(ui, cx, at.lane, moved);
             let under = crate::home_character::view::Lane { floor: at.lane.floor + still.lift(), ..at.lane };
             let buttons = figure::controls(ui, cx, character, own, clothes, under, moved);

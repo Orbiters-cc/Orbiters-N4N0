@@ -2,7 +2,7 @@
 use crate::acts::Act;
 use crate::player::{Player, RATE};
 use crate::rig::{PARTS, Part};
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 /// Something found: the worst of it, when, and how often.
 #[derive(Clone, Debug)]
@@ -282,6 +282,9 @@ pub struct Felt {
     pub far: f32,
     /// Seconds from the last of the hand until all is as the animation has it.
     pub back: f32,
+    /// How far a hand is past what a wrist does, and how far it turns from one frame to the next: degrees, when, which hand.
+    pub wrist: (f32, f32, usize),
+    pub whips: (f32, f32, usize),
     pub reactions: Vec<&'static str>,
     pub wrong: Vec<String>,
 }
@@ -314,6 +317,7 @@ pub fn touched_for(p: &mut Player, alone: &mut Player, act: &'static Act, at: f3
     let mut held: [Option<Vec3>; 4] = [None; 4];
     let (mut from, mut done, mut time, mut end) = (Vec3::ZERO, 0, 0.0f32, 0.0f32);
     let mut pulling = false;
+    let mut palms: Option<[[Quat; 2]; 2]> = None;
     while time < end + 16.0 {
         // The hand.
         match hands {
@@ -395,6 +399,23 @@ pub fn touched_for(p: &mut Player, alone: &mut Player, act: &'static Act, at: f3
                 }
             }
         }
+        // (What the animation alone does is its own affair here too.)
+        let hands = |p: &Player| [Part::HandL, Part::HandR].map(|h| p.rig.part(&p.skel, h).1);
+        let turned = [hands(p), hands(alone)];
+        for k in 0..2 {
+            let over = p.rig.seen_wrist(&p.skel, k).over() - alone.rig.seen_wrist(&alone.skel, k).over();
+            if over > felt.wrist.0 {
+                felt.wrist = (over, time, k);
+            }
+            if let Some(was) = &palms {
+                let by = |i: usize| turned[i][k].angle_between(was[i][k]).to_degrees();
+                let by = by(0) - by(1);
+                if by > felt.whips.0 {
+                    felt.whips = (by, time, k);
+                }
+            }
+        }
+        palms = Some(turned);
         let b = p.rig.bends(&p.skel);
         if b[0].max(b[1]) > 156.0 || b[2].max(b[3]) > 160.0 {
             felt.wrong.push(format!("a joint bent too far at {time:.2}: {b:.0?}"));

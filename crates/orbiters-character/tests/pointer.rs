@@ -1,6 +1,7 @@
 //! A pointer that goes about as people's do, for the animation that chases it: nothing jumps, no foot slides, whatever it does.
 use glam::{Vec2, Vec3};
 use orbiters_character::acts::{Act, act};
+use orbiters_character::format::Character;
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::mesh::Model;
 use orbiters_character::player::Player;
@@ -16,12 +17,11 @@ impl Any {
     }
 }
 
-fn runs(name: &str, build: Build) {
-    let c = character(build);
-    let (rig, skel) = Rig::new(&c).unwrap();
-    let model = Model::new(&c, &skel, &rig.faces, rig.floor).unwrap();
+fn runs(name: &str, c: &Character) {
+    let (rig, skel) = Rig::new(c).unwrap();
+    let model = Model::new(c, &skel, &rig.faces, rig.floor).unwrap();
     let act = act("red-dot").unwrap();
-    let first = Player::new(&c, Arc::new(rig), skel, model.binds, act);
+    let first = Player::new(c, Arc::new(rig), skel, model.binds, act);
     let found: Vec<String> = std::thread::scope(|s| {
         let work: Vec<_> = (0..8u32).map(|k| (k, first.again())).map(|(k, p)| s.spawn(move || (k * 4..k * 4 + 4).flat_map(|n| one(p.again(), act, n)).collect::<Vec<_>>())).collect();
         work.into_iter().flat_map(|w| w.join().unwrap()).collect()
@@ -116,13 +116,20 @@ fn one(mut p: Player, act: &'static Act, n: u32) -> Vec<String> {
 
 #[test]
 fn a_human_chases_it() {
-    runs("human", Build::HUMAN);
+    runs("human", &character(Build::HUMAN));
 }
 #[test]
 fn a_small_one_chases_it() {
-    runs("small", Build::SMALL);
+    runs("small", &character(Build::SMALL));
 }
 #[test]
 fn one_with_paws_chases_it() {
-    runs("digitigrade", Build::DIGITIGRADE);
+    runs("digitigrade", &character(Build::DIGITIGRADE));
+}
+/// `CHARACTERS=<file>;<file>`: those too.
+#[test]
+fn those_given_chase_it() {
+    for f in std::env::var("CHARACTERS").unwrap_or_default().split(';').filter(|f| !f.is_empty()) {
+        runs(f, &Character::read(&std::fs::read(f).unwrap()[..]).unwrap());
+    }
 }

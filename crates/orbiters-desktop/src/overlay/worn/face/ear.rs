@@ -8,7 +8,7 @@ use orbiters_audio::{capture_packets, AudioSource, Ended, Options};
 use orbiters_character::speech::{Ear, RATE, VISEMES};
 use orbiters_core::app_log::Word;
 use orbiters_core::locks::*;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -266,10 +266,71 @@ pub struct Shows {
 /// The one the voice came from, and what was known then: the next mirror begins with it.
 pub type Found = Arc<Mutex<Option<(Facts, String)>>>;
 
+/// What the avatar did since it was asked last, at its most: for the log. (A picture's that comes between is lost.)
+#[derive(Default)]
+struct Shown {
+    open: AtomicU32,
+    shapes: AtomicUsize,
+    /// How far the jaw a headset sees went, and who tells it.
+    jaw: AtomicU32,
+    who: AtomicU8,
+}
+impl Shown {
+    fn most(of: &AtomicU32, now: f32) {
+        of.store(now.max(f32::from_bits(of.load(Ordering::Relaxed))).to_bits(), Ordering::Relaxed);
+    }
+    fn picture(&self, open: f32, shapes: usize, jaw: Option<f32>, who: u8) {
+        Self::most(&self.open, open);
+        Self::most(&self.jaw, jaw.unwrap_or(0.0));
+        self.shapes.fetch_max(shapes, Ordering::Relaxed);
+        self.who.store(who, Ordering::Relaxed);
+    }
+}
+
+/// What came of the microphone that is followed, since the log said so last.
+struct Tally {
+    seconds: f32,
+    most: f32,
+    voice: f32,
+    visemes: [f32; VISEMES],
+}
+impl Tally {
+    const NEW: Self = Self { seconds: 0.0, most: -100.0, voice: 0.0, visemes: [0.0; VISEMES] };
+    /// Every so many seconds, and for a mirror that was there for less than that, from so many on.
+    const EVERY: f32 = 10.0;
+    const LEAST: f32 = 2.0;
+    /// Under this many decibels nobody said a word.
+    const SOUND: f32 = -65.0;
+
+    fn step(&mut self, dt: f32, of: &Heard) {
+        self.seconds += dt;
+        let Some(visemes) = of.now() else { return };
+        self.most = self.most.max(f32::from_bits(of.level.load(Ordering::Relaxed)));
+        self.voice += if of.voice.load(Ordering::Relaxed) { dt } else { 0.0 };
+        self.visemes.iter_mut().zip(visemes).for_each(|(s, v)| *s += v * dt);
+    }
+    /// The one there was most of, in VRChat's order; 0 where the mouth was closed all the time.
+    fn viseme(&self) -> usize {
+        let i = (1..VISEMES).max_by(|a, b| self.visemes[*a].total_cmp(&self.visemes[*b])).unwrap_or(0);
+        if self.visemes[i] > 0.0 { i } else { 0 }
+    }
+    /// One line of numbers, by which a trial tells where a mouth stood still: no sound, no voice in it, or a voice and no shape.
+    fn say(&mut self, on: usize, shown: &Shown) {
+        let t = std::mem::replace(self, Self::NEW);
+        let [open, jaw] = [&shown.open, &shown.jaw].map(|a| f32::from_bits(a.swap(0, Ordering::Relaxed)));
+        let shapes = shown.shapes.swap(0, Ordering::Relaxed);
+        if t.seconds < Self::LEAST || t.most < Self::SOUND {
+            return;
+        }
+        log_info!("worn avatar's mouth, {s:.0} s: microphone {on} had {db:.0} dB at most and a voice for {voice:.1} s, most of all viseme {viseme}; the voice opened it {open:.2} at most by {shapes} shapes at once; face told by {who}, its jaw went {jaw:.2}", s = t.seconds, on = on + 1, db = t.most, voice = t.voice, viseme = t.viseme(), open = open, shapes = shapes, who = shown.who.load(Ordering::Relaxed), jaw = jaw); // i18n: not shown (the log)
+    }
+}
+
 /// Which one is followed, for the drawing's thread.
 struct Follows {
     all: [Mutex<Arc<Heard>>; MOST],
     on: AtomicUsize,
+    shown: Shown,
 }
 
 /// It listens for as long as there is this.
@@ -282,7 +343,7 @@ pub struct Listener {
 impl Listener {
     pub fn new(facts: Facts, found: Found, shows: Shows) -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        let follows = Arc::new(Follows { all: std::array::from_fn(|_| Mutex::new(Arc::new(Heard::new()))), on: AtomicUsize::new(0) });
+        let follows = Arc::new(Follows { all: std::array::from_fn(|_| Mutex::new(Arc::new(Heard::new()))), on: AtomicUsize::new(0), shown: Shown::default() });
         let (ends, to, of) = (stop.clone(), follows.clone(), facts.clone());
         // i18n: not shown (a thread's name)
         std::thread::Builder::new().name("worn-ears".into()).spawn(move || follow(&of, &found, shows, &ends, &to)).ok()?;
@@ -292,6 +353,11 @@ impl Listener {
     pub fn heard(&self) -> Option<[f32; VISEMES]> {
         // (Held for the moment another is opened: the next picture, then.)
         self.follows.all[self.follows.on.load(Ordering::Relaxed)].try_lock().ok()?.now()
+    }
+
+    /// Once a picture, what became of it: how far the voice opened the mouth and by how many shapes, and how far the jaw went that `who` sees.
+    pub fn shown(&self, open: f32, shapes: usize, jaw: Option<f32>, who: u8) {
+        self.follows.shown.picture(open, shapes, jaw, who);
     }
 }
 impl Drop for Listener {
@@ -313,7 +379,7 @@ fn follow(facts: &Facts, found: &Found, shows: Shows, stop: &AtomicBool, to: &Fo
         let [windows, _, calls] = audio_devices::defaults(Flow::Input).map(|d| d.map(|d| d.id));
         likely(facts, &mics, [calls.as_deref(), windows.as_deref()], &audio_devices::by_radio)
     };
-    let mut said = false;
+    let (mut said, mut tally) = (false, Tally::NEW);
     while !ended() {
         let there = list();
         let mut all = there.clone();
@@ -342,8 +408,13 @@ fn follow(facts: &Facts, found: &Found, shows: Shows, stop: &AtomicBool, to: &Fo
             let heard: Vec<Arc<Heard>> = to.all[..all.len()].iter().map(|h| h.locked().clone()).collect();
             // (One that is not listened to says nothing.)
             let sounds: Vec<Sound> = heard.iter().zip(&open).map(|(h, o)| if o.is_some() { h.sound() } else { Sound { dead: true, ..Default::default() } }).collect();
-            let now = hunt.step(dt, &sounds);
+            // (The one that was right the last time is not looked for: that it has them again is said all the same.)
+            let now = hunt.step(dt, &sounds) || (!said && !hunt.wide && hunt.heard[hunt.on] >= Hunt::WORD);
             let (which, on) = (Word(all[hunt.on].1.word()), &heard[hunt.on]);
+            tally.step(dt, on);
+            if tally.seconds >= Tally::EVERY {
+                tally.say(hunt.on, &to.shown);
+            }
             if now {
                 *found.locked() = all[hunt.on].0.clone().map(|id| (facts.clone(), id));
                 said = true;
@@ -361,6 +432,7 @@ fn follow(facts: &Facts, found: &Found, shows: Shows, stop: &AtomicBool, to: &Fo
                 }
             }
         }
+        tally.say(to.on.load(Ordering::Relaxed), &to.shown);
     }
 }
 
@@ -488,6 +560,30 @@ mod tests {
         let mut h = Hunt::new(3, true);
         run(&mut h, 40.0, &|_| ROOM);
         assert!(!h.wide);
+    }
+
+    /// What the log says of a talk: how loud, for how long there was a voice, and of what most.
+    #[test]
+    fn a_talk_is_counted_for_the_log() {
+        let (h, shown) = (Heard::new(), Shown::default());
+        let mut t = Tally::NEW;
+        t.step(1.0, &h);
+        assert!(t.most == -100.0 && t.viseme() == 0, "nothing came yet");
+        let mut v = [0.0; VISEMES];
+        (v[0], v[10], v[13]) = (0.2, 0.5, 0.3);
+        h.loud(-23.0, true);
+        h.tell(&v);
+        t.step(0.5, &h);
+        h.loud(-60.0, false);
+        h.tell(&std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }));
+        t.step(3.0, &h);
+        assert_eq!((t.seconds, t.most, t.voice, t.viseme()), (4.5, -23.0, 0.5, 10));
+        shown.picture(0.6, 3, Some(0.02), 1);
+        shown.picture(0.2, 1, None, 1);
+        assert_eq!((f32::from_bits(shown.open.load(Ordering::Relaxed)), shown.shapes.load(Ordering::Relaxed)), (0.6, 3));
+        // (Said, and begun anew.)
+        t.say(0, &shown);
+        assert!(t.seconds == 0.0 && shown.shapes.load(Ordering::Relaxed) == 0 && shown.open.load(Ordering::Relaxed) == 0);
     }
 
     /// A fan is loud and says nothing.

@@ -29,7 +29,7 @@ const POUR: f32 = 4.90;
 const STOP: f32 = 5.65;
 const BACK: f32 = 6.45;
 const TAKE: f32 = 6.98;
-const TOAST: f32 = 7.35;
+const TOAST: f32 = 7.44;
 const SIP: f32 = 8.30;
 const HIC: f32 = 9.60;
 

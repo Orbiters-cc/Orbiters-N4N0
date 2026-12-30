@@ -424,6 +424,8 @@ pub struct HomeSettings {
     pub character: bool,
     /// Its animation (`orbiters_character::ANIMATIONS`' id): the last one chosen.
     pub animation: String,
+    /// Somebody chose it, even if it is the one it starts with.
+    pub animation_chosen: bool,
     /// Another animation each time the app opens.
     pub different_each_time: bool,
     /// The avatar stands there while VRChat runs too, instead of its picture.
@@ -449,6 +451,7 @@ impl Default for HomeSettings {
         Self {
             character: true,
             animation: "headphones-on".into(),
+            animation_chosen: false,
             different_each_time: false,
             force_show: false,
             on_desktop: false,

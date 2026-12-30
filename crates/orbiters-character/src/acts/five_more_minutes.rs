@@ -51,7 +51,7 @@ fn slouch() -> Pose {
         ..Arm::default()
     };
     p.arm_l = Arm { fwd: 15.0, side: 11.0, elbow: 24.0, ..p.arm_r };
-    p.tail = Tail { lift: -6.0, side: -14.0, sway: -40.0, curl: -4.0, ..Tail::default() };
+    p.tail = Tail { lift: -6.0, side: 34.0, sway: 32.0, curl: -4.0, ..Tail::default() };
     p
 }
 fn on_neck(ctx: &Ctx, hold: f32, rub: f32) -> Hand {
@@ -107,7 +107,7 @@ fn body(ctx: &Ctx, t: f32) -> Pose {
     push = push.torso(j(6.0, 0.0, 4.0));
     push.neck = j(4.0, 0.0, 0.0);
     push.head = j(-22.0, 0.0, 0.0);
-    push.tail = Tail { lift: 14.0, side: -20.0, sway: -30.0, ..Tail::default() };
+    push.tail = Tail { lift: 14.0, side: 24.0, sway: 26.0, ..Tail::default() };
     let hang = Arm { shrug: -8.0, reach: 14.0, fwd: 6.0, side: 6.0, elbow: 12.0, twist: 14.0, wrist: 8.0, fingers: Fingers::RELAXED, ..Arm::default() };
     push = push.arms(Arm { fwd: 34.0, side: 16.0, elbow: 22.0, ..hang });
     // Up, but the trunk still hangs from the hips.
@@ -127,7 +127,7 @@ fn body(ctx: &Ctx, t: f32) -> Pose {
     long.head = j(-14.0, 0.0, 6.0);
     long.arm_l = Arm { shrug: 14.0, fwd: 142.0, side: 34.0, elbow: 78.0, twist: 42.0, forearm: 10.0, wrist: -18.0, fingers: Fingers::OPEN, ..Arm::default() };
     long.arm_r = Arm { shrug: 14.0, fwd: 150.0, side: 24.0, elbow: 40.0, twist: 50.0, forearm: 10.0, wrist: -26.0, fingers: Fingers::OPEN, ..Arm::default() };
-    long.tail = Tail { lift: 34.0, curl: 40.0, sway: -30.0, ..Tail::default() };
+    long.tail = Tail { lift: 34.0, curl: 40.0, side: 14.0, sway: 26.0, ..Tail::default() };
     // Arms fold on their way up.
     let mut fold = hung.mix(long, 0.35);
     let bent = Arm { shrug: 6.0, fwd: 52.0, side: 46.0, elbow: 118.0, twist: 0.0, wrist: 14.0, fingers: fingers(0.7), ..Arm::default() };

@@ -65,8 +65,8 @@ fn place(name: &str, hue: usize) -> Light {
     };
     let mut g = Gaussians::default();
     let mut put = |at: [f32; 3], size: [f32; 3], color: [f32; 3]| g.push(at, size.map(f32::ln), [1.0, 0.0, 0.0, 0.0], 3.0, turn(color));
-    for x in -70..70 {
-        for z in -70..70 {
+    for x in -70..70_i32 {
+        for z in -70..70_i32 {
             let (fx, fz) = (x as f32 * 0.25, z as f32 * 0.25);
             let light = if (x.div_euclid(4) + z.div_euclid(4)) % 2 == 0 { 0.34 } else { 0.22 };
             put([fx, 0.0, fz], [0.12, 0.006, 0.12], [light, light * 0.9, light * 0.8]);

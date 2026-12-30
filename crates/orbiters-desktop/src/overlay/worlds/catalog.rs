@@ -867,7 +867,7 @@ impl Capture {
         let mut order: Vec<(f32, usize)> = kept.into_iter().map(|i| (across(i), i)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let sorted = drawn(g, &order);
-        Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky: None, view, small_reach: Some(frame.reach), first: self.first }
+        Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky: None, view, small_reach: Some(frame.reach), first: self.first, change: None }
     }
 
     /// What of it to show in a panel's hole, seen from low: how far its middle lies from the start eye across the ground, and how far it reaches from there.

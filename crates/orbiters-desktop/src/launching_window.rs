@@ -13,7 +13,7 @@ use crate::pages::splats::Blit;
 use crate::pages::Job;
 use crate::state::Snapshot;
 use eframe::egui_wgpu::{self, wgpu};
-use egui::{pos2, vec2, Color32, Id, Key, Order, Painter, Pos2, Rect, Sense};
+use egui::{pos2, Color32, Id, Key, Order, Painter, Rect, Sense};
 use orbiters_core::launcher::{Action, Game, LaunchMode};
 use orbiters_core::locks::*;
 use orbiters_reconstruct::camera::Camera;
@@ -378,6 +378,7 @@ impl egui_wgpu::CallbackTrait for Shown {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{vec2, Pos2};
 
     #[test]
     fn it_is_drawn_small_in_the_window_s_own_shape() {

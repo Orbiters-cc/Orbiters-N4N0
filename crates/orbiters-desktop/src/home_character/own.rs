@@ -1,5 +1,5 @@
-//! What the person made theirs in three of the animations: the drawing it draws on the glass ("Hello in there"), the model it
-//! holds ("Best friend") and those that come out of its hat ("Magic hat"). All are kept in a folder of their own on this computer (`orbiters_core::paths::home_dir`), never among
+//! What the person made theirs in some of the animations: the drawing it draws on the glass ("Hello in there"), the model it
+//! holds ("Best friend") and those that come out of its hat ("Magic hat") and of the water ("Gone fishing"). All are kept in a folder of their own on this computer (`orbiters_core::paths::home_dir`), never among
 //! the settings, which may follow the person to another one. Files are read and written on workers.
 
 use orbiters_character::acts::Plush;
@@ -20,6 +20,7 @@ pub type Strokes = Vec<Vec<[f32; 2]>>;
 const DRAWING: &str = "drawing.json";
 const FRIEND: &str = "friend.model";
 const THINGS: [&str; PLACES] = ["hat-1.model", "hat-2.model", "hat-3.model"];
+const CATCH: [&str; PLACES] = ["catch-1.model", "catch-2.model", "catch-3.model"];
 
 /// Whose place it is a model of the person's own takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +29,8 @@ pub enum Whose {
     Friend,
     /// What comes out of the hat, from 0.
     Hat(usize),
+    /// What is on its hook, from 0.
+    Catch(usize),
 }
 
 /// What the folder holds.
@@ -36,12 +39,13 @@ pub struct Found {
     strokes: Strokes,
     friend: Option<About>,
     things: [Option<About>; PLACES],
+    catch: [Option<About>; PLACES],
 }
 
 /// Reads it, on the worker that reads the avatar. A file that is not what it should be is as none.
 pub fn read(folder: &Path) -> Found {
     let strokes = std::fs::read(folder.join(DRAWING)).ok().and_then(|b| serde_json::from_slice::<Strokes>(&b).ok()).unwrap_or_default();
-    Found { strokes: if Drawing::new(&strokes).is_some() { strokes } else { vec![] }, friend: kept::about(&folder.join(FRIEND)), things: THINGS.map(|f| kept::about(&folder.join(f))) }
+    Found { strokes: if Drawing::new(&strokes).is_some() { strokes } else { vec![] }, friend: kept::about(&folder.join(FRIEND)), things: THINGS.map(|f| kept::about(&folder.join(f))), catch: CATCH.map(|f| kept::about(&folder.join(f))) }
 }
 
 /// Writes to one file one after another, on workers; what was asked for last is what stays.
@@ -225,11 +229,12 @@ pub struct Own {
     drawings: Keeper,
     friend: Slot<Plush>,
     things: [Slot<Thing>; PLACES],
+    catch: [Slot<Thing>; PLACES],
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Self { folder: None, known: false, strokes: vec![], drawings: Keeper::default(), friend: Slot::new(FRIEND), things: THINGS.map(Slot::new) }
+        Self { folder: None, known: false, strokes: vec![], drawings: Keeper::default(), friend: Slot::new(FRIEND), things: THINGS.map(Slot::new), catch: CATCH.map(Slot::new) }
     }
 }
 
@@ -245,6 +250,10 @@ macro_rules! slot {
                 let $s = &$own.things[i.min(PLACES - 1)];
                 $do
             }
+            Whose::Catch(i) => {
+                let $s = &$own.catch[i.min(PLACES - 1)];
+                $do
+            }
         }
     };
 }
@@ -253,14 +262,14 @@ impl Own {
     /// What was found in the folder it is kept in.
     pub fn found(&mut self, folder: PathBuf, found: Found) {
         self.friend.found(&folder, found.friend);
-        for (slot, about) in self.things.iter_mut().zip(found.things) {
+        for (slot, about) in self.things.iter_mut().chain(&mut self.catch).zip(found.things.into_iter().chain(found.catch)) {
             slot.found(&folder, about);
         }
         (self.strokes, self.folder, self.known) = (found.strokes, Some(folder), true);
     }
 
     pub fn extras(&self) -> Extras {
-        Extras { drawing: Drawing::new(&self.strokes).map(Arc::new), plush: self.friend.model(), things: std::array::from_fn(|i| self.things[i].model()) }
+        Extras { drawing: Drawing::new(&self.strokes).map(Arc::new), plush: self.friend.model(), things: std::array::from_fn(|i| self.things[i].model()), catch: std::array::from_fn(|i| self.catch[i].model()) }
     }
 
     /// What it draws; nothing: its own drawings.
@@ -311,12 +320,13 @@ impl Own {
         match whose {
             Whose::Friend => self.friend.bring(ctx, self.folder.as_deref(), path),
             Whose::Hat(i) => self.things[i.min(PLACES - 1)].bring(ctx, self.folder.as_deref(), path),
+            Whose::Catch(i) => self.catch[i.min(PLACES - 1)].bring(ctx, self.folder.as_deref(), path),
         }
     }
 
     /// What the workers brought, once a frame. True: there is another one now.
     pub fn take(&mut self) -> bool {
-        self.things.iter_mut().fold(self.friend.take(), |new, s| s.take() | new)
+        self.things.iter_mut().chain(&mut self.catch).fold(self.friend.take(), |new, s| s.take() | new)
     }
 
     /// What it has by itself again. The copy goes, never the person's file.
@@ -324,6 +334,7 @@ impl Own {
         match whose {
             Whose::Friend => self.friend.drop_it(self.folder.as_deref()),
             Whose::Hat(i) => self.things[i.min(PLACES - 1)].drop_it(self.folder.as_deref()),
+            Whose::Catch(i) => self.catch[i.min(PLACES - 1)].drop_it(self.folder.as_deref()),
         }
     }
 }
@@ -429,9 +440,10 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Three places of the hat, each its own: what is in one stays whatever becomes of the others, and is there the next time.
+    /// Three places of the hat and three on the hook, each its own: what is in one stays whatever becomes of the others, and is there
+    /// the next time.
     #[test]
-    fn the_hat_keeps_each_of_its_models() {
+    fn the_hat_and_the_hook_keep_each_of_their_models() {
         let dir = folder("hat");
         let theirs = model(&dir.join("theirs"));
         let ctx = egui::Context::default();
@@ -447,11 +459,14 @@ pub mod tests {
         }));
         let names = |o: &Own| [0, 1, 2].map(|i| o.name(Whose::Hat(i)).is_some());
         assert_eq!((names(&own), own.name(F)), ([true, false, true], None));
+        own.bring(&ctx, Whose::Catch(0), theirs);
+        assert!(until(|| own.take()));
         let next = again(&dir);
+        assert!(next.name(Whose::Catch(0)).is_some() && next.extras().mark(act("pond-angler").unwrap()) != 0);
         assert!(names(&next) == [true, false, true] && mark(&next) == mark(&own) && mark(&own) != 0);
         own.take_out(Whose::Hat(0));
         assert!(until(|| !dir.join(THINGS[0]).exists()) && dir.join(THINGS[2]).exists());
-        assert_eq!(names(&own), [false, false, true]);
+        assert_eq!((names(&own), own.name(Whose::Catch(0)).is_some()), ([false, false, true], true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

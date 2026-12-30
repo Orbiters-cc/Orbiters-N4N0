@@ -1,6 +1,6 @@
 //! Where a person makes an animation of their avatar theirs (batch 1254), at the top of "Customize" ([`super::clothes`]): a pad on
 //! which they draw what it draws on the glass ("Hello in there"), the model it holds ("Best friend"), and up to three that come out of
-//! its hat ("Magic hat"). What is there is of the animation that plays; what comes of it shows on the avatar beside it at once, and is
+//! its hat ("Magic hat") or of the water ("Gone fishing"). What is there is of the animation that plays; what comes of it shows on the avatar beside it at once, and is
 //! kept on this computer (`crate::home_character::own`).
 
 use super::super::Job;
@@ -44,8 +44,11 @@ pub const SHARK: &str = mark("Back to the shark");
 pub const YOURS: &str = mark("Your own 3D model");
 pub const HAT: &str = mark("Choose what comes out of the hat");
 const OUT_OF_IT: &str = mark("What comes out of the hat");
+pub const CATCH: &str = mark("Choose what your avatar catches");
+const CAUGHT: &str = mark("What it catches");
 pub const ADD: &str = mark("Add a 3D model");
 pub const TAKE_OUT: &str = mark("Take it out of the hat");
+const OFF_THE_HOOK: &str = mark("Take it off the hook");
 const UNSAVED: &str = mark("It shows now, but it could not be saved on this computer.");
 
 /// What a person can make theirs.
@@ -54,6 +57,7 @@ pub enum Kind {
     Drawing,
     Friend,
     Hat,
+    Catch,
 }
 
 impl Kind {
@@ -63,6 +67,7 @@ impl Kind {
             "hello-in-there" => Some(Self::Drawing),
             "best-friend" => Some(Self::Friend),
             "magic-hat" => Some(Self::Hat),
+            "pond-angler" => Some(Self::Catch),
             _ => None,
         }
     }
@@ -72,6 +77,7 @@ impl Kind {
             Self::Drawing => tr(DRAW),
             Self::Friend => tr(MODEL),
             Self::Hat => tr(HAT),
+            Self::Catch => tr(CATCH),
         }
     }
     /// Over it.
@@ -80,24 +86,26 @@ impl Kind {
             Self::Drawing => tr(DRAWN),
             Self::Friend => tr(HELD),
             Self::Hat => tr(OUT_OF_IT),
+            Self::Catch => tr(CAUGHT),
         }
     }
     /// These files are for it: as many as there is room for.
     fn give(self, ctx: &egui::Context, host: &mut Host, paths: Vec<PathBuf>) {
-        let places: Vec<Whose> = match self {
-            Self::Drawing => vec![],
-            Self::Friend => [Whose::Friend].into_iter().filter(|w| host.own().coming(*w).is_none()).collect(),
-            Self::Hat => free(host),
-        };
+        let free = |w: &Whose| host.own().coming(*w).is_none() && (*w == Whose::Friend || host.own().name(*w).is_none());
+        let places: Vec<Whose> = self.places().into_iter().filter(free).collect();
         for (whose, path) in places.into_iter().zip(paths) {
             host.bring(ctx, whose, path);
         }
     }
-}
-
-/// The places in the hat nothing is in or on its way to.
-fn free(host: &Host) -> Vec<Whose> {
-    (0..PLACES).map(Whose::Hat).filter(|w| host.own().name(*w).is_none() && host.own().coming(*w).is_none()).collect()
+    /// Where its files go.
+    fn places(self) -> Vec<Whose> {
+        match self {
+            Self::Drawing => vec![],
+            Self::Friend => vec![Whose::Friend],
+            Self::Hat => (0..PLACES).map(Whose::Hat).collect(),
+            Self::Catch => (0..PLACES).map(Whose::Catch).collect(),
+        }
+    }
 }
 
 /// What is on the pad.
@@ -246,7 +254,8 @@ impl State {
         match self.open {
             Some(Kind::Drawing) => self.drawing(ui, host, room, on),
             Some(Kind::Friend) => friend(ui, host, self),
-            Some(Kind::Hat) => out_of_the_hat(ui, host, self),
+            Some(Kind::Hat) => in_turn(ui, host, self, Kind::Hat, (icons::SPARKLE, tr("Stars, a bow and a heart")), TAKE_OUT, tr("The hat is full")),
+            Some(Kind::Catch) => in_turn(ui, host, self, Kind::Catch, (icons::FISH, tr("Nothing yet")), OFF_THE_HOOK, tr("No room for more")),
             None => {}
         }
     }
@@ -434,13 +443,13 @@ fn warnings(ui: &mut Ui, host: &Host, of: &[Whose]) {
     }
 }
 
-/// What comes out of its hat: up to three models, and the way to put one in.
-fn out_of_the_hat(ui: &mut Ui, host: &mut Host, state: &mut State) {
-    let all: [Whose; PLACES] = std::array::from_fn(Whose::Hat);
-    let there: Vec<Whose> = all.into_iter().filter(|w| host.own().name(*w).is_some() || host.own().coming(*w).is_some()).collect();
+/// What comes out of its hat, or of the water: up to three models, and the way to add one. `without`: what there is without any.
+fn in_turn(ui: &mut Ui, host: &mut Host, state: &mut State, kind: Kind, without: (&str, &str), take_out: &'static str, is_full: &str) {
+    let all = kind.places();
+    let there: Vec<Whose> = all.iter().copied().filter(|w| host.own().name(*w).is_some() || host.own().coming(*w).is_some()).collect();
     let mut out = None;
     if there.is_empty() {
-        model_row(ui, None, None, (icons::SPARKLE, tr("Stars, a bow and a heart")), 14.0);
+        model_row(ui, None, None, without, 14.0);
     }
     for (i, w) in there.iter().enumerate() {
         if i > 0 {
@@ -448,7 +457,7 @@ fn out_of_the_hat(ui: &mut Ui, host: &mut Host, state: &mut State) {
         }
         let row = model_row(ui, host.own().coming(*w), host.own().name(*w), (icons::CUBE, ""), 48.0);
         let end = Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(30.0, 30.0));
-        if widgets::activated(&IconButton::new(icons::X, TAKE_OUT).size(30.0, 12.0).id_salt(("home-hat-out", *w)).show_at(ui, end)) {
+        if widgets::activated(&IconButton::new(icons::X, take_out).size(30.0, 12.0).id_salt(("home-hat-out", *w)).show_at(ui, end)) {
             out = Some(*w);
         }
     }
@@ -456,8 +465,8 @@ fn out_of_the_hat(ui: &mut Ui, host: &mut Host, state: &mut State) {
     ui.add_space(12.0);
     let full = there.len() == PLACES;
     let wide = ui.available_width();
-    if Button::new(if full { tr("The hat is full") } else { tr(ADD) }).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!full && !state.picking.running()).id_salt("home-hat-add").show(ui).clicked() {
-        state.picking_for = Some(Kind::Hat);
+    if Button::new(if full { is_full } else { tr(ADD) }).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!full && !state.picking.running()).id_salt("home-hat-add").show(ui).clicked() {
+        state.picking_for = Some(kind);
         state.picking = Job::spawn(&ui.ctx().clone(), || dialog().pick_files());
     }
     ui.add_space(10.0);
@@ -545,9 +554,9 @@ mod tests {
     }
 
     #[test]
-    fn the_button_is_there_for_the_three_animations_alone() {
+    fn the_button_is_there_for_the_four_animations_alone() {
         let of: Vec<_> = orbiters_character::ANIMATIONS.iter().filter_map(|a| Kind::of(a.id)).collect();
-        assert_eq!(of.len(), 3);
-        assert!([Kind::Drawing, Kind::Friend, Kind::Hat].iter().all(|k| of.contains(k)));
+        assert_eq!(of.len(), 4);
+        assert!([Kind::Drawing, Kind::Friend, Kind::Hat, Kind::Catch].iter().all(|k| of.contains(k)));
     }
 }

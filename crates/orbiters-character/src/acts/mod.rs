@@ -22,7 +22,7 @@ mod headphones_on;
 pub(crate) mod hello_in_there;
 pub mod kit;
 mod nose_boop;
-mod pond_angler;
+pub(crate) mod pond_angler;
 mod rainy_day;
 mod recycled;
 mod red_dot;
@@ -46,6 +46,8 @@ pub enum Brings {
     Towel,
     /// Up to three of a person's own models, out of the hat.
     Things,
+    /// The same, out of the water.
+    Catch,
     /// Nothing to make: a light to chase, which is the person's pointer where there is one ([`crate::chase`]).
     Dot,
 }
@@ -63,7 +65,7 @@ pub struct Still {
     pub high: f32,
 }
 /// Counted up when the animations or the light on them change so that pictures kept of them are no longer right.
-pub const STILLS: u32 = 3;
+pub const STILLS: u32 = 4;
 
 pub struct Act {
     pub id: &'static str,

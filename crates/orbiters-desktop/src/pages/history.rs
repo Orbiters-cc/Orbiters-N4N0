@@ -24,7 +24,7 @@ use orbiters_i18n::{mark, tr, tr_n, tr_n_grouped};
 use orbiters_ui::anim::{self, ease, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, SegOption, Size, Variant};
-use orbiters_ui::{icons, logo, popup};
+use orbiters_ui::{icons, logo, popup, shared};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -676,7 +676,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let shown = 1.0 - ease::out_cubic(state.worlds.progress().clamp(0.0, 1.0));
     let interactive = !state.worlds.is_open();
     let mut acts: Vec<videos::Act> = Vec::new();
-    if shown > 0.01 {
+    if shown > 0.01 || state.worlds.is_flying() {
         let mut tu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("history-page"));
         tu.multiply_opacity(shown);
         if !interactive {
@@ -1017,11 +1017,17 @@ fn visit_card(ui: &mut Ui, state: &mut State, r: Rect, v: &Visit, now: u64) -> O
     let resp = ui.interact(head, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SOFT);
     let press = anim::toggle(&ctx, id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
-    let p = ui.painter().clone();
-    widgets::frame(&p, r, CARD_RADIUS, theme::mix(theme::surface(), theme::surface_soft(), 0.5 * hover));
+    let mut p = ui.painter().clone();
     let cover_r = Rect::from_min_size(pos2(r.left() + 14.0, r.top() + (VISIT_H - COVER.y) / 2.0), COVER);
+    // The world's page grows out of the picture, and the name goes with it: their places are empty meanwhile.
+    let mut taking = shared::source(&p, id, Some(world_part::who(&v.world_id)), cover_r);
+    if taking.is_out() {
+        // (Its page fades it; what goes with the page does not.)
+        p.set_opacity(1.0);
+    }
+    widgets::frame(&p, r, CARD_RADIUS, theme::mix(theme::surface(), theme::surface_soft(), 0.5 * hover));
     let tex = cover(&ctx, state, v, world.as_ref());
-    super::sessions::thumb_shape(&p, cover_r.shrink(1.5 * press), CornerRadius::same(12), tex.as_ref(), 1.0 + 0.05 * ease::out_cubic(hover));
+    super::sessions::shared_picture(&mut taking, &p, cover_r.shrink(1.5 * press), [12.0; 4], tex.as_ref(), 1.0 + 0.05 * ease::out_cubic(hover));
     if v.here {
         let at = pos2(cover_r.left() + 8.0, cover_r.top() + 8.0);
         super::sessions::badge(&p, ui, at, tr("You're here"), theme::alpha(theme::ink_950(), 0.7), theme::accent(), false);
@@ -1061,7 +1067,7 @@ fn visit_card(ui: &mut Ui, state: &mut State, r: Rect, v: &Visit, now: u64) -> O
         }
     }
     let text_w = (actions_left - x).max(80.0);
-    widgets::text_truncated(&p, pos2(x, head.top() + 32.0), Align2::LEFT_CENTER, &Txt::new(&v.name, 16.0).weight(weight::SEMIBOLD), text_w);
+    taking.text(super::sessions::NAME, &p, pos2(x, head.top() + 32.0), Align2::LEFT_CENTER, &Txt::new(&v.name, 16.0).weight(weight::SEMIBOLD), text_w);
     widgets::text_truncated(&p, pos2(x, head.top() + 55.0), Align2::LEFT_CENTER, &Txt::new(when_line(v, now), 12.5).color(theme::fg_3()), text_w);
     let mut px = x;
     let py = head.top() + 84.0;
@@ -1097,6 +1103,7 @@ fn visit_card(ui: &mut Ui, state: &mut State, r: Rect, v: &Visit, now: u64) -> O
             act = Some(VisitAct::Card(a, cover_r));
         }
     }
+    taking.done(&p);
     if act.is_none() && resp.clicked() {
         act = Some(VisitAct::Open(cover_r));
     }

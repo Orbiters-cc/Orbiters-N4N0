@@ -343,7 +343,10 @@ impl Tab {
         if fades {
             p.multiply_opacity(0.5);
         }
-        widgets::frame(&p, c, 20.0, theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.7));
+        // Its page grows out of it, its name with it.
+        let mut taking = orbiters_ui::shared::source(&p, id, None, r);
+        let fill = theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.7);
+        taking.ground(&p, orbiters_ui::shared::Ground { rect: c, radius: 20.0, fill, round: false }, |p| widgets::frame(p, c, 20.0, fill));
         let top = c.with_max_y(c.top() + HIGH);
         // (Inside the line that is round the card in Retro.)
         let ground = if orbiters_ui::retro::on() { Rect::from_min_max(top.min + vec2(1.0, 1.0), top.max - vec2(1.0, 0.0)) } else { top };
@@ -364,7 +367,7 @@ impl Tab {
         }
         let x = c.left() + 14.0;
         let w = c.width() - 28.0;
-        widgets::text_truncated(&p, pos2(x, top.bottom() + 24.0), Align2::LEFT_CENTER, &Txt::new(&card.name, 14.5).weight(weight::SEMIBOLD), w);
+        taking.text(orbiters_ui::shared::TITLE, &p, pos2(x, top.bottom() + 24.0), Align2::LEFT_CENTER, &Txt::new(&card.name, 14.5).weight(weight::SEMIBOLD), w);
         widgets::avatar(&p, Rect::from_center_size(pos2(x + 9.0, top.bottom() + 50.0), vec2(18.0, 18.0)), None, &card.creator.name);
         widgets::text_truncated(&p, pos2(x + 26.0, top.bottom() + 50.0), Align2::LEFT_CENTER, &Txt::new(&card.creator.name, 12.5).color(theme::fg_2()), w - 26.0);
         let y = top.bottom() + 80.0;
@@ -376,6 +379,7 @@ impl Tab {
         if let Some((says, ink)) = state_of(card, here) {
             widgets::text_truncated(&p, pos2(c.right() - 14.0, y), Align2::RIGHT_CENTER, &Txt::new(says, 12.5).weight(weight::SEMIBOLD).color(ink), c.right() - 14.0 - x);
         }
+        taking.done(&p);
         let hit = widgets::activated(&resp);
         resp.on_hover_cursor(CursorIcon::PointingHand);
         hit

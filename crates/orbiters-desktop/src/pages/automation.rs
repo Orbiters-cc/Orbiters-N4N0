@@ -41,7 +41,7 @@ use orbiters_n4n0_core::flows::moves::{Stage, Way};
 use orbiters_n4n0_core::flows::{self, Check, Clock, Flow, Sound, Start, Step, Went, Who};
 use orbiters_n4n0_core::watches::{Watch, When};
 use orbiters_ui::anim::{self, Spring};
-use orbiters_ui::icons;
+use orbiters_ui::{icons, shared};
 use orbiters_ui::popup::{self, Item};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Variant};
@@ -845,10 +845,16 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let title = flows::plain(&flow.sentence());
     widgets::note_control(ctx, &title, r, true);
     let hover = anim::toggle(ctx, id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
-    let p = ui.painter();
-    if hover > 0.01 {
-        widgets::frame(p, r.expand2(vec2(12.0, -2.0)), 16.0, theme::white(0.035 * hover));
-    }
+    let row_p = ui.painter().clone();
+    let p = &row_p;
+    // The editor grows out of the row, and its sentence is the editor's heading.
+    let mut taking = shared::source(p, id, None, r);
+    let ground = shared::Ground { rect: r.expand2(vec2(12.0, -2.0)), radius: 16.0, fill: theme::white(0.035 * hover), round: false };
+    taking.ground(p, ground, |p| {
+        if hover > 0.01 {
+            widgets::frame(p, ground.rect, 16.0, ground.fill);
+        }
+    });
     if i > 0 {
         p.hline((r.left() + TEXT_X)..=r.right(), r.top(), egui::Stroke::new(1.0, theme::white(0.05 * (1.0 - hover))));
     }
@@ -872,7 +878,11 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_h = sentence.size().y + 2.0 + line.size().y;
     let at = pos2(r.left() + TEXT_X, r.center().y - text_h * 0.5);
     let below = at + vec2(0.0, sentence.size().y + 2.0);
-    p.galley(at, sentence, theme::fg());
+    taking.part(shared::TITLE, p, |p| {
+        let rect = Rect::from_min_size(at, sentence.size());
+        p.galley(at, sentence, theme::fg());
+        rect
+    });
     p.galley(below, line, theme::fg_3());
     if widgets::activated(&resp) {
         // One that is held by its move is not changed before that is settled.
@@ -903,6 +913,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     }
     items.extend([Item::new(tr("Save to a file…")).icon(icons::FLOPPY_DISK), Item::new(tr("Delete")).icon(icons::TRASH).danger()]);
     let picked = popup::menu_button(ui, ("automation-menu", row.kept), menu, icons::DOTS_THREE, tr("More"), &items);
+    taking.done(p);
     match picked.map(|n| if !store && n > 2 { n + 1 } else { n }) {
         Some(0) => todo.push(Do::Edit(i, r)),
         Some(1) => todo.push(Do::Copy(i)),
@@ -1064,12 +1075,19 @@ fn ready_cards(ui: &mut Ui, cx: &Cx, index: usize, title: &str, sub: &str, all: 
             let press = anim::toggle(ui.ctx(), id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
             let c = Rect::from_center_size(r.center(), r.size() * (1.0 - 0.02 * press));
             let p = ui.painter();
-            widgets::frame(p, c, 18.0, theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.8));
+            let mut taking = shared::source(p, id, None, r);
+            let fill = theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.8);
+            taking.ground(p, shared::Ground { rect: c, radius: 18.0, fill, round: false }, |p| widgets::frame(p, c, 18.0, fill));
             draw::pair(p, pos2(c.left() + 18.0, c.top() + 18.0 + draw::TILE * 0.5), |_| false, from, to, [Tint::Accent, Tint::Plain]);
             let at = pos2(c.left() + 18.0, c.top() + 18.0 + draw::TILE + 16.0);
             let below = at + vec2(0.0, title_g.size().y + 3.0);
-            p.galley(at, title_g, theme::fg());
+            taking.part(shared::TITLE, p, |p| {
+                let rect = Rect::from_min_size(at, title_g.size());
+                p.galley(at, title_g, theme::fg());
+                rect
+            });
             p.galley(below, sub_g, theme::fg_3());
+            taking.done(p);
             if widgets::activated(&resp) {
                 pressed(i, r);
             }

@@ -362,7 +362,7 @@ struct Body {
 }
 
 /// What the plain panel dims the page by, and its shadow.
-const PLAIN_DIM: f32 = 0.55;
+pub const PLAIN_DIM: f32 = 0.55;
 
 /// The page behind a window that opens over it, in this pass: what [`Page::panel`] draws the window's surface on.
 pub struct Page {

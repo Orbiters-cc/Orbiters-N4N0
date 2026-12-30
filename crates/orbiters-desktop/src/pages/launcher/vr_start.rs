@@ -689,9 +689,7 @@ pub fn arm_quit_for_fixture(ctx: &egui::Context, visit: u64, selection: crate::p
 /// Keep the power button at the end of the first line. Expanding replaces the
 /// row in place, so neither wrapping nor translated captions move its target.
 fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
-    use crate::overlay::orbit::panels::quit_expand::{running, stage_name};
-    #[cfg(not(target_os = "macos"))]
-    use crate::overlay::orbit::panels::quit_expand::stages;
+    use crate::overlay::orbit::panels::quit_expand;
     use crate::parts::quit_all::Selection;
     use orbiters_i18n::tr_ctx;
     let id = Id::unique("home-quit-everything");
@@ -702,7 +700,7 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
     }
     let quit = &cx.snap.quit_all;
     // On a Mac the one it can close is the VRChat Home started.
-    let running = if cfg!(target_os = "macos") { Selection { vrchat: true, ..Default::default() } } else { running(cx.snap) };
+    let running = if cfg!(target_os = "macos") { Selection { vrchat: true, ..Default::default() } } else { quit_expand::running(cx.snap) };
     let timeout = crate::overlay::orbit::ARM_FOR;
     let armed = ui.ctx().data(|d| d.get_temp::<(u64, Instant, Selection)>(key))
         .filter(|(visit, at, _)| (*visit == cx.visit || *visit == u64::MAX) && at.elapsed() < timeout && !quit.state.under_way());
@@ -748,7 +746,7 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
     }
     let mut x = at.left() - 12.0;
     #[cfg(not(target_os = "macos"))]
-    let stages = stages(running);
+    let stages = quit_expand::stages(running);
     #[cfg(target_os = "macos")]
     let stages = [crate::parts::quit_all::Stage::Vrchat];
     for (i, &stage) in stages.iter().rev().enumerate() {
@@ -757,7 +755,7 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
             x -= 16.0;
         }
         let on = selection.has(stage);
-        let name = stage_name(stage);
+        let name = quit_expand::stage_name(stage);
         let chip = widgets::Chip::new(name).icon(if on { icons::CHECK_CIRCLE } else { icons::CIRCLE })
             .tone(if on { theme::DANGER } else { theme::fg_3() }).id_salt(("home-quit-stage", name));
         let w = chip.width(ui);

@@ -2858,6 +2858,17 @@ fn the_own_profile_writes_the_bio_and_sends_it_as_the_accounts_own() {
     assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the window is still open");
 }
 
+/// Customize stands at the end of the topmost heading alone: with the avatars worn over Where, it lay over Where's Previous instances and took
+/// its press.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn customize_never_lies_over_where_s_own_button() {
+    widgets::watch_controls();
+    let h = where_signed_in(Vec::new());
+    let [look, previous] = ["Customize", "Previous instances"].map(|n| widgets::control(&h.ctx, n).unwrap_or_else(|| panic!("{n} on Home")).0);
+    assert!(!look.intersects(previous), "{look:?} {previous:?}");
+}
+
 /// Batch 1308, the owner: "On the close button confirmation dialog, remove VRChat when it's not running". The row names what runs, and what
 /// stops while it asks goes from it.
 #[cfg(windows)]

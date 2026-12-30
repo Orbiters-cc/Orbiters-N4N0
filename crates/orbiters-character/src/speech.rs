@@ -85,6 +85,8 @@ pub struct Ear {
     /// Decibels: the room's own noise, and the voice at its loudest of late.
     floor: f32,
     peak: f32,
+    /// How many looks in a row it was far under that, and still no silence.
+    under: u8,
     /// And now.
     level: f32,
     /// How well each throat fits this voice, and what the microphone adds to every sound.
@@ -144,6 +146,7 @@ impl Ear {
             work: vec![[0.0; 2]; LONG],
             floor: -60.0,
             peak: -35.0,
+            under: 0,
             level: -100.0,
             throats: [0.0; 4],
             colour: [0.0; SHAPE],
@@ -219,8 +222,14 @@ impl Ear {
             self.floor = if level > self.floor { level.min(self.floor + 0.02) } else { self.floor + (level - self.floor) * 0.3 }.max(-75.0);
         }
         self.level = level;
-        self.peak = level.max(self.peak - 0.03);
-        let gate = ((level - (self.floor + 8.0).max(self.peak - 40.0)) / 8.0).clamp(0.0, 1.0);
+        // (A knock on the microphone is louder than any voice, and over before it counts for much.)
+        self.peak = level.min(self.peak + 0.6).max(self.peak - 0.03);
+        let gate = ((level - (self.floor + 4.0).max(self.peak - 40.0)) / 6.0).clamp(0.0, 1.0);
+        // Lips close for a moment. What stays that quiet is a voice that is quiet, and not lips.
+        self.under = if gate > 0.3 && level < self.peak - 20.0 { self.under.saturating_add(1) } else { self.under.saturating_sub(3) };
+        if self.under > 12 {
+            self.peak -= 0.3;
+        }
         let mut q = [0.0; VISEMES];
         if gate > 0.0 {
             q = self.heard(level, gate);
@@ -384,6 +393,11 @@ impl Mouth {
         }
         let jaw = shows.is_empty() && c.humanoid.iter().any(|b| b.0 == HumanBone::Jaw);
         Self { shows, jaw, now: [0.0; VISEMES] }
+    }
+
+    /// How far it is open now, by whatever shapes: 0 to 1.
+    pub fn open(&self) -> f32 {
+        OPENS.iter().zip(&self.now).map(|(a, b)| a * b).sum::<f32>().min(1.0)
     }
 
     /// Whether anything on this avatar can show it.

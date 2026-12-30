@@ -238,3 +238,30 @@ fn in_the_strip_it_is_under_the_mark() {
     }
     assert!(cut.is_empty(), "{} cut:\n{}", cut.len(), cut.iter().cloned().collect::<Vec<_>>().join("\n"));
 }
+
+/// Batch 1308: Quit everything, pressed before VRChat runs, asks about SteamVR (and Virtual Desktop) alone; VRChat is listed once it runs.
+#[cfg(windows)]
+#[test]
+fn quit_everything_lists_only_what_runs() {
+    use crate::overlay::orbit::panels::{items, quit_expand};
+    use crate::parts::quit_all::{Selection, Stage};
+    let (mut p, _) = with(false, UpdateState::Idle);
+    Arc::make_mut(&mut p.snap).vrchat.running = false;
+    p.turns(2);
+    let listed = |p: &Person| {
+        let facts = &p.panels.facts;
+        let size = quit_expand::size(crate::overlay::orbit::zones::QM_QUIT, facts.corner.running);
+        items(Zone::QmQuit, size, facts).iter().filter_map(|i| if let Action::QuitStage(s) = i.action { Some(s) } else { None }).collect::<Vec<_>>()
+    };
+    p.press(Action::QuitAll);
+    p.turn();
+    assert_eq!(listed(&p), [Stage::SteamVr]);
+    assert_eq!(p.panels.quit_selection, Selection { steamvr: true, ..Default::default() });
+    assert_eq!(quit_expand::armed_line(&p.panels.facts), "SteamVR");
+    p.press(Action::QuitCancel);
+    Arc::make_mut(&mut p.snap).vrchat.running = true;
+    p.turns(2);
+    p.press(Action::QuitAll);
+    p.turn();
+    assert_eq!(listed(&p), [Stage::Vrchat, Stage::SteamVr]);
+}

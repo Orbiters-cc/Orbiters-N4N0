@@ -742,7 +742,8 @@ pub struct Corner {
     pub gpu_percent: Option<f32>,
     pub quit: crate::controller::quit_all::State,
     pub quit_selection: crate::parts::quit_all::Selection,
-    pub virtual_desktop_active: bool,
+    /// What runs of what it closes ([`quit_expand::running_in_headset`]).
+    pub running: crate::parts::quit_all::Selection,
     pub quit_said: Option<String>,
     /// The tile pressed once, waiting for its second press.
     pub armed: Option<Action>,

@@ -1146,24 +1146,28 @@ fn play_heading(ui: &mut Ui, cx: &Cx, state: &mut State, left: f32, y: f32) {
 }
 
 /// The Play heading as a block of its own, where the Play buttons stand above Where ([`crate::pages::in_headset`]): as [`row`] has it, whenever that shows, which is settled
-/// here for the buttons drawn before it.
-pub fn play_head(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
+/// here for the buttons drawn before it. Where its line ends, by its right edge and its middle, when it shows.
+pub fn play_head(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> Option<egui::Pos2> {
     let offered = super::states::profiles(&state.data, state.added_profile);
     let next = super::states::next_here(&offered, state.chosen_profile);
     state.places.showing = state.shown() && showing(super::states::play_here(&state.data, &offered, next));
-    if state.places.showing {
-        super::super::block(ui, cx, index, PLAY_HEAD_H, |ui, rect| play_heading(ui, cx, state, rect.left(), rect.center().y));
+    if !state.places.showing {
+        return None;
     }
+    let end_of_head = ui.available_rect_before_wrap().right_top() + vec2(0.0, PLAY_HEAD_H / 2.0);
+    super::super::block(ui, cx, index, PLAY_HEAD_H, |ui, rect| play_heading(ui, cx, state, rect.left(), rect.center().y));
+    Some(end_of_head)
 }
 
 /// Where, as block `index` of Home, above the Play buttons; then the Play heading (not where Play is first: [`play_head`]). Nothing while VRChat runs on the
 /// profile chosen (the Play part says so, and an invite's card offers Join there), nor while nothing can be started.
-pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
+/// `kept`: what its heading leaves free at its end. Where that is, by its right edge and its middle, when the row shows.
+pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, kept: f32) -> Option<egui::Pos2> {
     state.places.showing = false;
     if !state.shown() {
         state.places.desk.hidden();
         state.places.previous.stand_in_close();
-        return;
+        return None;
     }
     let offered = super::states::profiles(&state.data, state.added_profile);
     let next = super::states::next_here(&offered, state.chosen_profile);
@@ -1174,7 +1178,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         // that waits for an answer.
         state.places.desk.hidden();
         state.places.previous.stand_in_close();
-        return;
+        return None;
     }
     state.places.showing = true;
     let ctx = ui.ctx().clone();
@@ -1231,10 +1235,11 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let mut take_new = false;
     let play_first = super::super::in_headset();
     let height = HEAD_H + HEAD_GAP + card_h + if hint.is_some() { HINT_H + 4.0 } else { 0.0 } + if play_first { 0.0 } else { PLAY_HEAD_GAP + PLAY_HEAD_H };
+    let end_of_head = ui.available_rect_before_wrap().right_top() + vec2(0.0, HEAD_H / 2.0);
     super::super::block(ui, cx, index, height, |ui, rect| {
         // The heading: Where, and what is chosen.
         let p = ui.painter().clone();
-        let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
+        let head = Rect::from_min_size(rect.min, vec2(rect.width() - kept, HEAD_H));
         let title = widgets::text(&p, pos2(head.left(), head.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr_ctx("launch", "Where")), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
         // A new instance says its kind with the name (the card's line no longer has room for it).
         let chosen_card = state.places.desk.selection().destination().key().and_then(|k| shown_cards.iter().find(|s| s.key == k));
@@ -1329,6 +1334,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     if state.places.notice.as_ref().is_some_and(|(_, at)| clock - at < NOTICE_FOR) {
         super::super::frame_in(&ctx, NOTICE_FOR - (clock - state.places.notice.as_ref().map_or(clock, |n| n.1)));
     }
+    Some(end_of_head)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

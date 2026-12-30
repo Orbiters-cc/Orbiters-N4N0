@@ -246,15 +246,27 @@ fn card_of(target: Target) -> Pos2 {
     pos2(147.0 + 250.0 * (at % 4) as f32, 232.0 + 144.0 * (at / 4) as f32)
 }
 
-/// Enzo (batch 1209) circled them: Home's heading is its title, with no "N4N0 menu" over it and no "Pick a feature,
-/// or talk to N4N0..." under it. Other pages keep their caption.
+/// Enzo (batch 1308): "Remove the vr settings tile and Home title at the top on the home page". Home begins with what is on it, and Customize
+/// stands at the end of its first heading, whichever that is. (Batch 1209 had taken the "N4N0 menu" over the title and the hint under it.)
 #[test]
-fn home_s_heading_is_its_title_alone() {
+fn home_has_no_title_and_customize_ends_its_first_heading() {
+    widgets::watch_controls();
     let mut h = Harness::new();
     h.settle();
     let texts = h.texts();
-    assert!(texts.lines().any(|l| l.trim() == "Home"), "Home's title shows:
+    assert!(!texts.lines().any(|l| l.trim() == "Home"), "no title:
 {texts}");
+    let row = |h: &Harness| [("Customize", 0.0), ("All tools", 0.0)].map(|(n, _)| widgets::control(&h.ctx, n).unwrap_or_else(|| panic!("{n} on Home")).0);
+    let [look, tools] = row(&h);
+    assert!((look.center().y - tools.center().y).abs() < 2.0 && look.right() < tools.left(), "alone, in the features' own line: {look:?} {tools:?}");
+    let mut data = orbiters_core::launcher::LauncherState::default();
+    data.possible.play = true;
+    h.state.launcher_mut().set_data(Arc::new(data));
+    h.settle();
+    if h.texts().lines().any(|l| l.trim() == "Where") {
+        let [look, tools] = row(&h);
+        assert!(look.bottom() < tools.top() && (look.right() - tools.right()).abs() < 3.0, "over the features, at the page's right edge: {look:?} {tools:?}");
+    }
     let lower = texts.to_lowercase();
     assert!(!lower.contains("n4n0 menu"), "no eyebrow over Home's title:
 {texts}");
@@ -439,17 +451,17 @@ fn a_song_going_on_changes_the_music_page_only() {
     assert!(music_shown(&playing(10), false) != music_shown(&louder, false));
 }
 
-/// REQUEST21 6: Home keeps Call, Suggest and Tracking, side by side in one row (compact beside the launcher, cards
+/// REQUEST21 6, batch 1308: Home keeps Call and Suggest, side by side in one row (compact beside the launcher, cards
 /// alone); every other feature is under All tools, one press
 /// away, and still opens its page there; All tools' Home (or Escape) goes back.
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn home_keeps_call_suggest_and_tracking_and_all_tools_has_the_rest() {
+fn home_keeps_call_and_suggest_and_all_tools_has_the_rest() {
     widgets::watch_controls();
     let names = |targets: &[Target]| -> Vec<&'static str> { targets.iter().map(|t| features().find(|f| f.0 == *t).map(|f| menu_text(f.2)).expect("a feature")).collect() };
-    let kept = names(&[Target::Call, Target::Suggest, Target::Tracking]);
-    let moved = names(&[Target::FastWalk, Target::YouTube, Target::Photo, Target::Music, Target::Light, Target::States, Target::Instances, Target::Qr]);
-    assert_eq!(home_tiles().map(|t| t.0).collect::<Vec<_>>(), HOME_ONLY, "the three, in the owner's order");
+    let kept = names(&[Target::Call, Target::Suggest]);
+    let moved = names(&[Target::FastWalk, Target::YouTube, Target::Photo, Target::Music, Target::Light, Target::States, Target::Tracking, Target::Instances, Target::Qr]);
+    assert_eq!(home_tiles().map(|t| t.0).collect::<Vec<_>>(), HOME_ONLY, "the two, in the owner's order");
     assert_eq!(features().count(), 11, "All tools keeps every one");
     for launcher in [false, true] {
         let mut h = Harness::new();
@@ -463,7 +475,7 @@ fn home_keeps_call_suggest_and_tracking_and_all_tools_has_the_rest() {
         let rects: Vec<Rect> = kept.iter().map(|n| widgets::control(&h.ctx, n).unwrap_or_else(|| panic!("{n} on Home")).0).collect();
         // One row, the page's width shared.
         assert!(rects.iter().all(|r| (r.top() - rects[0].top()).abs() < 0.5 && (r.width() - rects[0].width()).abs() < 0.5), "{rects:?}");
-        assert!(rects[0].left() < rects[1].left() && rects[1].left() < rects[2].left());
+        assert!(rects[0].left() < rects[1].left());
         for n in &moved {
             // (Previous instances is also Where's button, over Play: not a tile of the row.)
             if let Some((r, _)) = widgets::control(&h.ctx, n) {
@@ -2884,6 +2896,62 @@ fn the_own_profile_writes_the_bio_and_sends_it_as_the_accounts_own() {
     h.settle();
     assert!(!h.state.launcher_mut().mine.writing_bio());
     assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the window is still open");
+}
+
+/// Customize stands at the end of the topmost heading alone: with the avatars worn over Where, it lay over Where's Previous instances and took
+/// its press.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn customize_never_lies_over_where_s_own_button() {
+    widgets::watch_controls();
+    let h = where_signed_in(Vec::new());
+    let [look, previous] = ["Customize", "Previous instances"].map(|n| widgets::control(&h.ctx, n).unwrap_or_else(|| panic!("{n} on Home")).0);
+    assert!(!look.intersects(previous), "{look:?} {previous:?}");
+}
+
+/// Batch 1308, the owner: "On the close button confirmation dialog, remove VRChat when it's not running". The row names what runs, and what
+/// stops while it asks goes from it.
+#[cfg(windows)]
+#[test]
+fn home_s_close_names_only_what_runs() {
+    let mut h = where_signed_in(Vec::new());
+    h.snap.vrchat.running = false;
+    h.snap.steamvr.running = true;
+    h.snap.virtual_desktop_active = true;
+    h.settle();
+    let press = |h: &mut Harness| {
+        let power = h.ctx.read_response(egui::Id::unique("home-quit-everything")).expect("Home's power button").rect.center();
+        h.press(power);
+        h.release(power);
+        h.frame(Vec::new());
+    };
+    let named = |h: &mut Harness| {
+        let texts = h.texts();
+        ["VRChat", "SteamVR", "Virtual Desktop"].map(|name| texts.lines().any(|l| l.trim() == name))
+    };
+    press(&mut h);
+    assert_eq!(named(&mut h), [false, true, true]);
+    h.snap.steamvr.running = false;
+    h.frame(Vec::new());
+    assert_eq!(named(&mut h), [false, false, true]);
+    // VRChat started while it asks: it is there to choose, and not chosen for the person.
+    h.snap.vrchat.running = true;
+    h.frame(Vec::new());
+    assert_eq!(named(&mut h), [true, false, true]);
+}
+
+/// Batch 1308, the owner: "Remove the "play on desktop" icon from the steamvr overlay menu". In SteamVR's menus Home plays in VR alone, across
+/// the row; the window keeps both. An invite's own two buttons go the same way.
+#[cfg(windows)]
+#[test]
+fn in_steamvr_s_menus_home_plays_in_vr_alone() {
+    let mut h = where_signed_in(Vec::new());
+    let at = |h: &Harness, name: &str| orbiters_ui::widgets::control(&h.ctx, name).map(|(r, _)| r);
+    let (vr, desk) = (at(&h, "Play in VR").expect("in VR"), at(&h, "Play in Desktop").expect("on the desktop"));
+    crate::pages::on_dashboard(|| h.settle());
+    assert_eq!(at(&h, "Play in Desktop"), None);
+    assert!((at(&h, "Play in VR").expect("in VR").width() - vr.union(desk).width()).abs() < 1.0, "across both places");
+    assert!(!h.texts().contains("Keyboard and mouse, no headset"));
 }
 
 #[cfg(target_os = "macos")]

@@ -137,18 +137,18 @@ fn quit_everything_stays_clear_of_the_beta_row_on_either_hand() {
         let unit = places.iter().find(|p| p.zone == Zone::QmQuit).unwrap().unit;
         for language in orbiters_i18n::Language::ALL {
             orbiters_i18n::in_language(language, || {
-                for vd in [false, true] {
-                    for mask in 0..if vd { 8 } else { 4 } {
+                // Whatever runs of the three (batch 1308: only that is listed), and whatever is chosen of it.
+                for runs in 1..8 {
+                    let of = |mask: i32| crate::parts::quit_all::Selection { vrchat: mask & 1 != 0, steamvr: mask & 2 != 0, virtual_desktop: mask & 4 != 0 };
+                    for mask in 0..8 {
                         let mut armed = base.clone();
                         armed.corner.armed = Some(Action::QuitAll);
-                        armed.corner.virtual_desktop_active = vd;
-                        armed.corner.quit_selection = crate::parts::quit_all::Selection {
-                            vrchat: mask & 1 != 0, steamvr: mask & 2 != 0, virtual_desktop: mask & 4 != 0,
-                        };
-                        let grown = quit_expand::grown(quit, unit, vd);
+                        armed.corner.running = of(runs);
+                        armed.corner.quit_selection = of(mask);
+                        let grown = quit_expand::grown(quit, unit, armed.corner.running);
                         let items = quit_expand::items(grown.width() / unit, grown.height() / unit, &armed);
-                        assert_eq!(items.len(), if vd { 5 } else { 4 });
-                        assert_eq!(items[0].action, if mask == 0 { Action::Idle } else { Action::QuitAll });
+                        assert_eq!(items.len(), 2 + runs.count_ones() as usize);
+                        assert_eq!(items[0].action, if mask & runs == 0 { Action::Idle } else { Action::QuitAll });
                         assert_eq!(items[1].action, Action::QuitCancel);
                         let original = quit.translate(-grown.min.to_vec2());
                         let spot = Rect::from_min_max((original.min.to_vec2() / unit).to_pos2(), (original.max.to_vec2() / unit).to_pos2());
@@ -198,7 +198,7 @@ fn quit_everything_stays_clear_of_the_beta_row_on_either_hand() {
                 // When Quit everything is expanded, QmCaption draws nothing so no overlapping tooltip or BETA chip fights the card.
                 let mut armed = base.clone();
                 armed.corner.armed = Some(Action::QuitAll);
-                armed.corner.virtual_desktop_active = true;
+                armed.corner.running = crate::parts::quit_all::Selection::all(true);
                 armed.corner.quit_selection = crate::parts::quit_all::Selection::all(true);
                 armed.pointed = Some(Action::QuitAll);
                 let mut canvas = crate::overlay::Canvas::new(w, h);

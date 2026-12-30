@@ -5,7 +5,7 @@
 
 use super::{Page, Scenario};
 use crate::app::App;
-use crate::controller::public_avatars::Why;
+use crate::controller::public_avatars::{Equip, EquipState, Why};
 use crate::home_character::view::Lane;
 use crate::parts::public_avatars::Wears;
 use egui::{pos2, Color32, Rect};
@@ -15,7 +15,7 @@ use orbiters_core::settings::{AccountPins, PinnedAvatar};
 const NAMES: [&str; 14] = ["Copper Owl", "Sunset Kitsune", "Rubber Duck", "Moss Fox (winter coat)", "Walking Toaster", "Paper Crane", "Tiny Dragon", "Glass Cat", "Retro Astronaut", "Moon Rabbit", "Cloud Whale", "Pixel Knight", "Velvet Moth", "Cactus Pal"]; // i18n: not shown (made-up avatars)
 const ME: &str = "usr_00000000-0000-4000-8000-000000000009";
 
-const SCENES: [&str; 18] = [
+const SCENES: [&str; 19] = [
     "b1252-wearing",
     "b1252-wearing-few",
     "b1252-wearing-pinned",
@@ -30,6 +30,8 @@ const SCENES: [&str; 18] = [
     "b1252-lane-gallery",
     "b1252-lane-scrolled",
     "b1252-lane-alone",
+    // Pressed, and VRChat has not answered: its name and its mark in the row are the new one's.
+    "b1252-lane-pressed",
     // The renderer's own picture: the made-up avatar of `orbiters_character::made_up`, or on this computer alone the one of a file
     // the reader wrote (`ORBITERS_SHOW_CHARACTER`, `orbiters-projects`' example `character`).
     "b1252-real",
@@ -135,6 +137,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 let pin = |n: usize| PinnedAvatar { id: id(n), name: NAMES[n].into(), picture: String::new() };
                 s.settings.home.pins = vec![AccountPins { account: ME.into(), avatars: vec![pin(6), pin(3)] }];
             }
+            "b1252-lane-pressed" => s.public_avatars.equip = Some(Equip { id: id(2), name: NAMES[2].into(), state: EquipState::Busy, serial: 1, previous: None, undo_of: None, account: None }),
             "b1252-wearing-none" => s.public_avatars.wears = None,
             "b1252-wearing-signed-out" | "b1252-wearing-nothing" => s.vrchat_login.user = None,
             "b1252-wearing-in-game" => {

@@ -640,7 +640,7 @@ impl Panels {
                 gpu_percent: snap.n4n0.resources.first().filter(|r| !r.part).and_then(|r| r.gpu_percent).map(as_said),
                 quit: snap.quit_all.state,
                 quit_selection: self.quit_selection,
-                virtual_desktop_active: snap.virtual_desktop_active,
+                running: panels::quit_expand::running_in_headset(snap),
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
                 record: (snap.settings.video.overlay_record_button && snap.video_recording()).then(|| panels::RecordPill {

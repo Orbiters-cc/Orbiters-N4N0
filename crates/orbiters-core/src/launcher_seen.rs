@@ -226,7 +226,7 @@ pub(crate) fn programs() -> Option<Vec<(u32, String)>> {
 
 /// The command line of the program `pid` (none: Windows does not give it).
 #[cfg(windows)]
-pub(crate) fn command_line(pid: u32) -> Option<String> {
+pub fn command_line(pid: u32) -> Option<String> {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     #[link(name = "ntdll")]

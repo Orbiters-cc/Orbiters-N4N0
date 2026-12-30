@@ -373,6 +373,18 @@ impl DCompWindow {
         self.excluded.set(exclude);
     }
 
+    /// No press, move or wheel ever comes to it: Windows gives them to what lies under it, another program's window included. (`WS_EX_TRANSPARENT` alone
+    /// passes them to this thread's windows only; with `WS_EX_LAYERED` Windows does not see the window when it looks for what the pointer is on.)
+    pub(crate) fn let_the_mouse_through(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{SetLayeredWindowAttributes, LWA_ALPHA, WS_EX_LAYERED};
+        // SAFETY: a live window of this thread; its content is the composition's, the whole window opaque to it.
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style | (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize);
+            let _ = SetLayeredWindowAttributes(self.hwnd, Default::default(), 255, LWA_ALPHA);
+        }
+    }
+
     pub(crate) fn hwnd(&self) -> HWND {
         self.hwnd
     }

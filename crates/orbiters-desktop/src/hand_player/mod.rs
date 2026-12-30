@@ -12,6 +12,11 @@ pub mod bench;
 pub mod light;
 #[cfg(target_os = "macos")]
 pub mod mac_pipe;
+#[cfg(target_os = "macos")]
+pub use mac_pipe as picture_pipe;
+#[cfg(any(windows, target_os = "macos"))]
+mod picture;
+pub mod place;
 pub mod quad5;
 pub mod quality;
 pub mod resolve;
@@ -24,6 +29,10 @@ pub mod still;
 pub mod test_page;
 pub mod tools;
 pub mod view;
+#[cfg(windows)]
+pub mod win_pipe;
+#[cfg(windows)]
+pub use win_pipe as picture_pipe;
 
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
@@ -39,6 +48,15 @@ pub const SUPPORTED: bool = orbiters_video::stream::SUPPORTED;
 /// Keep the Mac game surface, avatar broadcast and room lighting together
 /// until their alignment and visibility have been checked in the game.
 pub const MAC_TRACKED_PICTURE: bool = false;
+
+/// The VRChat over whose window the desktop's panels lay the video, on the avatar's own screen (batch 1292). Kept behind
+/// `player_on_desktop`, which no page offers, until it has been seen in VRChat.
+#[cfg(windows)]
+pub fn desktop_game(snap: &crate::state::Snapshot) -> Option<u32> {
+    let n4n0 = &snap.n4n0;
+    let wanted = snap.settings.n4n0.player_on_desktop && n4n0.desktop_mode && n4n0.player && snap.settings.osc.remote.typed.is_none();
+    snap.vrchat.pid.filter(|_| wanted && snap.vrchat.running && !snap.steamvr.running)
+}
 
 /// The tallest picture asked of YouTube: the hand player's screen is a fraction of the view (a 0.6 m screen at 2 m is
 /// about 220 px wide in a headset), and every picture is read back once.
@@ -72,6 +90,14 @@ pub fn page_asking(video_id: &str, title: &str) -> String {
 pub enum PlayerWhy {
     #[default]
     Can,
+    /// It plays in Orbiters' window: VRChat does not run.
+    Window,
+    /// It plays in Orbiters' window: VRChat runs in desktop mode, where nothing lays a video over the avatar's screen (batch 1292).
+    Desktop,
+    /// It plays in Orbiters' window: in VR, but SteamVR does not run, beside which Orbiters lays it there.
+    NoSteamVr,
+    /// OSC is off, so nothing says which avatar is worn.
+    OscOff(crate::osc_off::OscOff),
     /// VRChat has not said yet which avatar is worn.
     NoAvatarYet,
     /// The avatar worn has no N4N0.
@@ -92,31 +118,38 @@ impl PlayerWhy {
         let running = snap.launcher.desktop_game.is_some();
         #[cfg(not(target_os = "macos"))]
         let running = snap.vrchat.running;
-        Self::of_status(running, &snap.n4n0)
+        match (Self::of_status(running, &snap.n4n0), crate::osc_off::osc_off_of(snap)) {
+            (PlayerWhy::NoAvatarYet, Some(off)) => PlayerWhy::OscOff(off),
+            (PlayerWhy::Can, _) if !snap.steamvr.running => PlayerWhy::NoSteamVr,
+            (why, _) => why,
+        }
     }
 
     pub fn of_status(vrchat_running: bool, n4n0: &orbiters_n4n0::status::N4n0Status) -> Self {
         if !vrchat_running {
-            PlayerWhy::Can
+            PlayerWhy::Window
         } else if n4n0.avatar_id.is_none() || !n4n0.avatar_read {
             PlayerWhy::NoAvatarYet
         } else if n4n0.prop_sync.is_none() {
             PlayerWhy::NoN4n0
         } else if !n4n0.player {
             PlayerWhy::NoPlayer
+        } else if n4n0.desktop_mode {
+            PlayerWhy::Desktop
         } else {
             PlayerWhy::Can
         }
     }
 
     pub fn greyed(self) -> bool {
-        matches!(self, PlayerWhy::NoAvatarYet | PlayerWhy::NoN4n0 | PlayerWhy::NoPlayer)
+        matches!(self, PlayerWhy::OscOff(_) | PlayerWhy::NoAvatarYet | PlayerWhy::NoN4n0 | PlayerWhy::NoPlayer)
     }
 
     /// The button's short name: what it does, or why it is greyed.
     pub fn name(self) -> &'static str {
         match self {
-            PlayerWhy::Can => tr("Play on hand player"),
+            PlayerWhy::Can | PlayerWhy::Window | PlayerWhy::Desktop | PlayerWhy::NoSteamVr => tr("Play on hand player"),
+            PlayerWhy::OscOff(_) => tr(place::NEEDS_OSC),
             PlayerWhy::NoAvatarYet => tr("Hand player: waiting for your avatar"),
             PlayerWhy::NoN4n0 => tr("Hand player: needs N4N0 on your avatar"),
             PlayerWhy::NoPlayer => tr("Hand player: update N4N0 on your avatar"),
@@ -126,8 +159,13 @@ impl PlayerWhy {
     /// What the button does, or why it is greyed.
     pub fn says(self) -> &'static str {
         match self {
-            PlayerWhy::Can if cfg!(target_os = "macos") => tr("Play in the Orbiters window"),
-            PlayerWhy::Can => tr("Plays it on your hand player, for you and everyone near with N4N0"),
+            _ if cfg!(target_os = "macos") && !self.greyed() => tr("Play in the Orbiters window"),
+            PlayerWhy::Can => tr(place::PLAYS_IN_VR),
+            PlayerWhy::Window => tr(place::PLAYS_IN_WINDOW),
+            PlayerWhy::Desktop => tr(place::PLAYS_ON_DESKTOP),
+            PlayerWhy::NoSteamVr => tr(place::PLAYS_WITHOUT_STEAMVR),
+            PlayerWhy::OscOff(crate::osc_off::OscOff::Orbiters) => tr(place::NEEDS_ORBITERS_OSC),
+            PlayerWhy::OscOff(_) => tr(place::NEEDS_VRCHAT_OSC),
             PlayerWhy::NoAvatarYet => tr("Waiting for VRChat to say which avatar you wear."),
             PlayerWhy::NoN4n0 => tr(NEEDS_N4N0_HINT),
             PlayerWhy::NoPlayer => tr(NEEDS_PLAYER),
@@ -177,9 +215,10 @@ pub struct Session {
     shown: bool,
     /// The video's still picture, shown until its first moving one.
     still: still::Fetch,
-    #[cfg(target_os = "macos")]
-    publisher: Option<mac_pipe::Publisher>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
+    publisher: Option<picture_pipe::Publisher>,
+    /// This playing of the video, for the panels: played again, it is another.
+    #[cfg(any(windows, target_os = "macos"))]
     pub window_session: u64,
     failure: Option<Failure>,
     volume: f32,
@@ -283,6 +322,11 @@ impl Session {
         session
     }
 
+    /// A player that asks nobody for its video: the screenshots' (batch 1292).
+    pub fn still_looking(video_id: &str, title: &str) -> Self {
+        Self::empty(video_id, title, 0.0, 0.5, Arc::new(|| {}), false)
+    }
+
     fn empty(video_id: &str, title: &str, start_at: f64, volume: f32, repaint: Arc<dyn Fn() + Send + Sync>, viewer: bool) -> Self {
         Self {
             viewer,
@@ -299,9 +343,9 @@ impl Session {
             switching: None,
             shown: true,
             still: Default::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             publisher: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             window_session: uuid::Uuid::new_v4().as_u64_pair().0,
             failure: None,
             volume: volume.clamp(0.0, 1.0),
@@ -314,14 +358,15 @@ impl Session {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    /// Gives the pictures to the desktop's panels, which lay them over the avatar's screen in the window of the VRChat `launcher` (none: to nobody).
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn to_panel(&mut self, launcher: Option<u32>) {
         let Some(pid) = launcher.filter(|_| self.failure.is_none() && !self.state().ended) else {
             self.publisher = None;
             return;
         };
         if self.publisher.as_ref().is_none_or(|p| p.game != pid) {
-            self.publisher = mac_pipe::Publisher::new(pid, &self.video_id, self.window_session).ok();
+            self.publisher = picture_pipe::Publisher::new(pid, &self.video_id, self.window_session).ok();
         }
         if let Some(p) = &self.publisher {
             p.put(self.stream.as_ref().map(StreamPlayer::frame_source), self.still.clone());
@@ -719,7 +764,7 @@ mod tests {
     #[test]
     fn home_game_waits_for_a_compatible_avatar_even_without_windows_inventory() {
         let mut snap = crate::state::Snapshot::new(Default::default());
-        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::Can);
+        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::Window);
         snap.launcher.desktop_game = Some(123);
         assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::NoAvatarYet);
         snap.n4n0.avatar_id = Some("avtr_x".into());
@@ -728,13 +773,13 @@ mod tests {
         snap.n4n0.prop_sync = Some(8);
         assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::NoPlayer);
         snap.n4n0.player = true;
-        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::Can);
+        assert!(!PlayerWhy::of_snapshot(&snap).greyed());
     }
 
     #[test]
     fn play_is_greyed_on_an_avatar_known_to_have_no_hand_player() {
         let mut n4n0 = orbiters_n4n0::status::N4n0Status::default();
-        assert_eq!(PlayerWhy::of_status(false, &n4n0), PlayerWhy::Can, "without VRChat it plays in a panel of ours");
+        assert_eq!(PlayerWhy::of_status(false, &n4n0), PlayerWhy::Window, "without VRChat it plays in a panel of ours");
         assert_eq!(PlayerWhy::of_status(true, &n4n0), PlayerWhy::NoAvatarYet);
         assert!(PlayerWhy::NoAvatarYet.greyed(), "unknown avatar stays disabled while VRChat runs");
         n4n0.avatar_id = Some("avtr_x".into());
@@ -751,6 +796,24 @@ mod tests {
         n4n0.player = true;
         assert_eq!(PlayerWhy::of_status(true, &n4n0), PlayerWhy::Can);
         assert!(!PlayerWhy::Can.greyed());
+        // In desktop mode it plays, in the window, and the button says so (batch 1292: it promised the avatar's screen).
+        n4n0.desktop_mode = true;
+        assert_eq!(PlayerWhy::of_status(true, &n4n0), PlayerWhy::Desktop);
+        assert!(!PlayerWhy::Desktop.greyed() && PlayerWhy::Desktop.says().contains("window"));
+    }
+
+    /// VRChat's OSC off: the button says that, not that it waits for VRChat to say something it never will.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn play_names_osc_when_that_is_what_it_waits_for() {
+        use crate::osc_off::OscOff;
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.vrchat.running = true;
+        snap.settings.osc.enabled = true;
+        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::NoAvatarYet);
+        snap.osc.vrchat_silent = true;
+        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::OscOff(OscOff::Vrchat));
+        assert!(PlayerWhy::of_snapshot(&snap).greyed() && PlayerWhy::of_snapshot(&snap).says().contains("Action Menu"));
     }
 
     #[test]

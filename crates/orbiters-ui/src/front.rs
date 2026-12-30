@@ -65,6 +65,13 @@ pub fn area(ctx: &Context, id: Id, order: Order, holds: bool) -> Area {
     }
 }
 
+/// [`area`] of a window that grew out of something and goes back into it (`closing`), whose layer is larger than what it draws (it dims the page).
+/// On its way back a press beside what is left of it (`window`) is for what lies there; one on it stays its own: it opens again.
+pub fn window(ctx: &Context, id: Id, order: Order, closing: bool, window: egui::Rect) -> Area {
+    let own = !closing || ctx.input(|i| i.pointer.latest_pos()).is_some_and(|at| window.contains(at));
+    area(ctx, id, order, !closing).interactable(own)
+}
+
 /// [`area`] for a layer drawn without one (`UiBuilder::layer_id`).
 pub fn layer(ctx: &Context, layer: LayerId, holds: bool) -> LayerId {
     note(ctx, layer, holds);
@@ -161,6 +168,34 @@ mod tests {
         // A sheet of the page's own layer.
         frame(&ctx, |ui| hold(ui.ctx(), Id::unique("panel")));
         assert!(held(&ctx));
+    }
+
+    /// A window on its way back dims the page still: a press beside it is the page's, one on it its own. Open, both are its own.
+    #[test]
+    fn a_window_on_its_way_back_keeps_only_the_presses_on_it() {
+        let (ctx, mut t) = (Context::default(), 0.0);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
+        let left = Rect::from_center_size(pos2(300.0, 200.0), vec2(80.0, 40.0));
+        let mut press = |at: egui::Pos2, closing: bool| {
+            let (mut page, mut own) = (0, 0);
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![]] {
+                t += 1.0 / 60.0;
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(t), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    page += usize::from(ui.interact(screen, Id::unique("page"), Sense::click()).clicked());
+                    window(ui.ctx(), Id::unique("window"), Order::Foreground, closing, left).fixed_pos(screen.min).fade_in(false).show(ui.ctx(), |ui| {
+                        ui.set_min_size(screen.size());
+                        own += usize::from(ui.interact(screen, Id::unique("backdrop"), Sense::click()).clicked());
+                        own += usize::from(ui.interact(left, Id::unique("surface"), Sense::click()).clicked());
+                    });
+                });
+                out.textures_delta.clear();
+            }
+            (page, own)
+        };
+        let beside = pos2(60.0, 60.0);
+        assert_eq!([press(beside, false), press(beside, true), press(left.center(), true), press(beside, false)], [(0, 1), (1, 0), (0, 1), (0, 1)]);
     }
 
     /// A window on its way back lies over a row, with buttons of its own there: the press is the row's. Open again, it is the window's.

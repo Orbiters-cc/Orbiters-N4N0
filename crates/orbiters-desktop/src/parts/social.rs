@@ -81,12 +81,24 @@ impl Status {
 }
 
 /// One active "Want to play with you" signal (sent or received).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayIntent {
     /// The friend's VRChat user id (`usr_…`).
     pub vrchat_id: String,
     /// Unix seconds when it was last activated/refreshed (determines the 7d full + 30d fade curve).
     pub set_at: i64,
+    /// Received: who it is as their notice says it, for when the friends list does not have them (it is still coming in). Empty when
+    /// nobody here can name them.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+}
+
+impl PlayIntent {
+    pub fn of(vrchat_id: impl Into<String>, set_at: i64) -> Self {
+        Self { vrchat_id: vrchat_id.into(), set_at, ..Default::default() }
+    }
 }
 
 /// "Want to play with you" state for the current VRChat account (`controller::social_messages`).

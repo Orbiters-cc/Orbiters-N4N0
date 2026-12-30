@@ -150,35 +150,34 @@ impl Pacer {
 
     fn work(self: Arc<Self>) {
         loop {
-            let job = {
-                let mut queue = self.queue.locked();
-                match queue.pop_front() {
-                    Some(job) => job,
+            // The next one stays in the queue while it is asked about: taken out for that moment, the one after it said it was the first.
+            let next = {
+                let queue = self.queue.locked();
+                match queue.front() {
+                    Some(job) => (job.member.clone(), job.dir.clone(), job.owner, job.server, job.leave.clone()),
                     None => {
                         *self.working.locked() = false;
                         return;
                     }
                 }
             };
-            match job.may() {
-                May::Go => {}
-                May::Wait => {
-                    self.queue.locked().push_front(job);
-                    std::thread::sleep(self.paused_for);
-                    continue;
-                }
-                May::Drop => {
-                    self.dropped(&job);
-                    continue;
-                }
+            let (member, dir, owner, server, leave) = next;
+            let may = leave().map_or_else(|not| not, |_| May::Go);
+            if may == May::Wait {
+                std::thread::sleep(self.paused_for);
+                continue;
             }
             // Orbiters asked to wait: nothing goes until then.
-            if let Some(wait) = self.wait_s(job.server) {
-                self.queue.locked().push_front(job);
+            if let Some(wait) = self.wait_s(server).filter(|_| may == May::Go) {
                 std::thread::sleep(Duration::from_secs(wait).min(self.held_for));
                 continue;
             }
-            let server = job.server;
+            // Taken out now, if it is still the first: [`cancel`](Self::cancel) may have had it meanwhile.
+            let Some(job) = self.queue.locked().pop_front_if(|j| j.member == member && j.dir == dir && j.owner == owner) else { continue };
+            if may == May::Drop {
+                self.dropped(&job);
+                continue;
+            }
             let report = |s: super::shares::Stage| self.set(&job, stage(s));
             let request = shares::Share { public: job.public, recipients: Vec::new(), acknowledge_explicit: false, message: String::new() };
             let explicit = job.public && job.entry.content.explicit;
@@ -195,12 +194,12 @@ impl Pacer {
                     // What it was asked under ended while it was sent: nothing more of it goes, now or later.
                     (_, May::Drop) => self.dropped(&job),
                     (Some(limited), _) => {
+                        self.set(&job, PublishSeen::RateLimited { retry_after_s: limited.retry_after_s, ahead: 0 });
+                        // (Back in the queue before the wait is known: whoever asks then counts it.)
+                        self.queue.locked().push_front(job);
                         let mut hold = self.hold.locked();
                         hold.retain(|(s, _)| *s != server);
                         hold.push((server, Instant::now() + Duration::from_secs(limited.retry_after_s)));
-                        drop(hold);
-                        self.set(&job, PublishSeen::RateLimited { retry_after_s: limited.retry_after_s, ahead: 0 });
-                        self.queue.locked().push_front(job);
                     }
                     // The person paused it: it goes on from there (what was taken of it is not sent again).
                     (None, May::Wait) => {
@@ -346,7 +345,12 @@ mod tests {
         }
         // Two go, the third is refused: the queue holds, says so, and sends nothing meanwhile (it is looked at many times).
         until("it is held", || matches!(pacer.seen("a", &dirs[2]), Some((_, PublishSeen::RateLimited { .. }))));
-        std::thread::sleep(Duration::from_millis(200));
+        // (Asked all the while: each keeps its place as the queue looks at its first.)
+        let looked = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < looked {
+            let seen = pacer.seen("a", &dirs[3]);
+            assert!(matches!(seen, Some((_, PublishSeen::RateLimited { ahead: 1, .. }))), "{seen:?}");
+        }
         assert!(matches!(pacer.seen("a", &dirs[0]), Some((_, PublishSeen::Done { id: 1, .. }))));
         assert!(matches!(pacer.seen("a", &dirs[2]), Some((_, PublishSeen::RateLimited { retry_after_s: 500..=600, ahead: 0 }))), "{:?}", pacer.seen("a", &dirs[2]));
         assert!(matches!(pacer.seen("a", &dirs[3]), Some((_, PublishSeen::RateLimited { ahead: 1, .. }))), "{:?}", pacer.seen("a", &dirs[3]));

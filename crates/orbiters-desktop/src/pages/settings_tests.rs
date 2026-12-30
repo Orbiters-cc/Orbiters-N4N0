@@ -115,9 +115,9 @@ struct Harness {
     notice: Option<fn(&mut egui::Ui, Rect)>,
 }
 
-#[cfg(target_os = "macos")]
+/// The first run's notices, while they are open: the wheel over the page is the page's, and so are the words typed in its search.
 #[test]
-fn mac_notices_leave_settings_scroll_and_search_working() {
+fn the_notices_leave_settings_its_wheel_and_its_search() {
     for diagnostics in [false, true] {
         let mut harness = Harness::new();
         harness.notice = Some(if diagnostics {
@@ -129,8 +129,11 @@ fn mac_notices_leave_settings_scroll_and_search_working() {
                 crate::pages::usage_notice::show(ui, page, false);
             }
         });
-        harness.open("capture");
-        let before = harness.row("Frame rate").center();
+        harness.open("n4n0");
+        // (A row of the page's middle, the only one of its name: over the card at its foot the wheel is the card's.)
+        let seen: Vec<(String, Rect)> = harness.state.seen.iter().map(|(_, label, r)| (label.to_string(), *r)).collect();
+        let (label, row) = seen.iter().find(|(l, r)| (200.0..450.0).contains(&r.center().y) && seen.iter().filter(|(other, _)| other == l).count() == 1).cloned().expect("a row in view");
+        let before = row.center();
         harness.frame(vec![Event::PointerMoved(before)]);
         harness.frame(vec![Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -140,10 +143,10 @@ fn mac_notices_leave_settings_scroll_and_search_working() {
             source: egui::MouseWheelSource::Wheel,
         }]);
         harness.settle();
-        assert!(harness.row("Frame rate").center().y < before.y - 80.0);
+        let scrolled = harness.row(&label).center().y < before.y - 80.0;
         harness.press(pos2(1000.0, 70.0));
         harness.frame(vec![Event::Text("fps".into())]);
-        assert_eq!(harness.state.query, "fps");
+        assert_eq!((scrolled, harness.state.query.as_str()), (true, "fps"), "diagnostics {diagnostics}: the wheel, and the search");
     }
 }
 

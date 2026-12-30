@@ -827,8 +827,9 @@ fn group_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, draf
     let group = state.group;
     super::block(ui, cx, 0, 48.0, |ui, r| {
         let p = ui.painter();
-        widgets::text(p, pos2(r.left() + 2.0, r.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
-        widgets::text_truncated(p, pos2(r.left() + 2.0, r.top() + 38.0), Align2::LEFT_CENTER, &Txt::new(group.about(), 12.5).color(theme::fg_3()), r.width() - 4.0);
+        let title = widgets::text(p, pos2(r.left() + 2.0, r.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
+        let about = widgets::text_truncated(p, pos2(r.left() + 2.0, r.top() + 38.0), Align2::LEFT_CENTER, &Txt::new(group.about(), 12.5).color(theme::fg_3()), r.width() - 4.0);
+        super::on_background(ui, title.union(about));
     });
     // A link to a setting hidden until another allows it lands on that one.
     if let Some(jump) = state.jump.as_mut().filter(|j| j.lit.is_none()) {
@@ -2295,12 +2296,12 @@ fn account(ui: &mut Ui, cx: &Cx, confirm_sign_out: &mut bool) {
 /// takes, a thin line of the way to it), and the switch for the notice in worlds with no public 3D picture yet.
 fn explorer(ui: &mut Ui, cx: &Cx) {
     use crate::controller::explorer as ex;
-    let signed_in = matches!(cx.snap.account.state, AccountState::SignedIn { .. } | AccountState::Offline { username: Some(_) });
-    if signed_in {
+    if crate::controller::explorer_points::member_shown(&cx.snap.account.state) {
         widgets::separator(ui);
+        // (Before Orbiters' very first answer: how they are earned, and the line without its light.)
         let desc = match cx.snap.explorer.points.as_ref() {
             Some(points) => ex::standing_words(points),
-            None => tr("Shown once Orbiters has said them").to_string(),
+            None => tr(super::launcher::points::HOW_EARNED).to_string(),
         };
         let title = cx.snap.explorer.points.as_ref().and_then(|p| p.title.as_ref()).map(ex::title_name);
         widgets::field(ui, tr(ex::EXPLORER_POINTS), Some(&desc), 160.0, |ui| {
@@ -2313,6 +2314,9 @@ fn explorer(ui: &mut Ui, cx: &Cx) {
                 let track = Rect::from_min_max(pos2(r.left(), r.bottom() - 5.0), pos2(r.right(), r.bottom() - 1.0));
                 p.rect_filled(track, theme::radius(2.0), theme::white(0.10));
                 p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * points.progress(), track.height())), theme::radius(2.0), theme::accent());
+            } else {
+                orbiters_ui::feedback::shimmer(p, Rect::from_min_max(pos2(r.right() - 64.0, r.top()), pos2(r.right(), r.top() + 9.0)), 4.5);
+                p.rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - 5.0), pos2(r.right(), r.bottom() - 1.0)), theme::radius(2.0), theme::white(0.10));
             }
         });
     }

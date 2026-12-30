@@ -247,7 +247,7 @@ pub(super) fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &str,
         match groups {
             PersonGroups::Unread | PersonGroups::Reading => coming(&p, area),
             PersonGroups::Failed(why) => {
-                note(ui, area, icons::WARNING_CIRCLE, why, theme::WARN, 130.0);
+                note(ui, person, area, icons::WARNING_CIRCLE, why, theme::WARN, 130.0);
                 let b = Button::new(tr("Try again")).variant(Variant::Secondary).size(widgets::Size::Sm).id_salt("person-groups-again");
                 let w = b.desired_width(ui);
                 if b.show_at(ui, Rect::from_min_size(pos2(area.right() - w - 10.0, area.top() + NOTE_H * 0.5 - 16.0), vec2(w, 32.0))).clicked() {
@@ -256,7 +256,7 @@ pub(super) fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &str,
             }
             PersonGroups::Shown(_) if list.is_empty() => {
                 let said = if who == Who::Own { tr("You are in no group.") } else { tr("No groups to show: they are in none, or keep theirs to themselves.") };
-                note(ui, area, icons::USERS_THREE, said, theme::fg_3(), 0.0);
+                note(ui, person, area, icons::USERS_THREE, said, theme::fg_3(), 0.0);
             }
             PersonGroups::Shown(_) => {
                 if let Some(g) = grid(ui, state, &mut s, &data.leaving, area, &list, person, who, clock) {
@@ -310,7 +310,7 @@ fn coming(p: &egui::Painter, area: Rect) {
     }
 }
 
-fn note(ui: &mut Ui, area: Rect, glyph: &str, text: &str, color: Color32, less: f32) {
+fn note(ui: &mut Ui, person: &str, area: Rect, glyph: &str, text: &str, color: Color32, less: f32) {
     let p = ui.painter().clone();
     let r = Rect::from_min_size(area.min, vec2(area.width(), NOTE_H));
     widgets::frame(&p, r, 12.0, if color == theme::WARN { theme::alpha(theme::WARN, 0.08) } else { theme::white(0.035) });
@@ -319,7 +319,7 @@ fn note(ui: &mut Ui, area: Rect, glyph: &str, text: &str, color: Color32, less: 
     let room = r.width() - 52.0 - less;
     let said = widgets::text_truncated(&p, pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, &txt, room);
     if widgets::text_size(ui, &txt).x > room {
-        ui.interact(said, Id::unique("person-groups-note"), Sense::hover()).on_hover_text(text);
+        ui.interact(said, Id::unique(("person-groups-note", person)), Sense::hover()).on_hover_text(text);
     }
 }
 
@@ -349,7 +349,7 @@ fn grid<'a>(ui: &mut Ui, state: &mut State, s: &mut Section, leaving: &[Leaving]
         let r = Rect::from_min_size(area.min + vec2(at[0], at[1]), vec2(w, CARD_H));
         let step = s.step(leaving, &g.id, clock).map(std::borrow::Cow::into_owned);
         let leavable = who == Who::Own && g.leavable(person) && !matches!(step, Some(LeaveStep::Waiting | LeaveStep::Sending | LeaveStep::Left));
-        match card(ui, r, g, who, step.as_ref(), leavable, blocked, banners[i].as_ref(), icons_[i].as_ref(), s.focus.as_deref() == Some(g.id.as_str())) {
+        match card(ui, person, r, g, who, step.as_ref(), leavable, blocked, banners[i].as_ref(), icons_[i].as_ref(), s.focus.as_deref() == Some(g.id.as_str())) {
             Press::Open => pressed = Some(*g),
             Press::Leave { from, keyboard } => s.ask(&ctx, g, from, keyboard),
             Press::Focused => s.focus = None,
@@ -368,9 +368,9 @@ enum Press {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn card(ui: &mut Ui, r: Rect, g: &PersonGroup, who: Who, step: Option<&LeaveStep>, leavable: bool, blocked: Option<&str>, banner: Option<&egui::TextureHandle>, icon: Option<&egui::TextureHandle>, focus: bool) -> Press {
+fn card(ui: &mut Ui, person: &str, r: Rect, g: &PersonGroup, who: Who, step: Option<&LeaveStep>, leavable: bool, blocked: Option<&str>, banner: Option<&egui::TextureHandle>, icon: Option<&egui::TextureHandle>, focus: bool) -> Press {
     let ctx = ui.ctx().clone();
-    let id = Id::unique(("person-group", &g.id));
+    let id = Id::unique(("person-group", person, &g.id));
     let left = step == Some(&LeaveStep::Left);
     let resp = ui.interact(r, id, if left { Sense::hover() } else { Sense::click() });
     widgets::note_control(&ctx, &g.name, r, !left);

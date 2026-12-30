@@ -761,7 +761,9 @@ pub fn lan_addresses() -> Vec<(String, Ipv4Addr)> {
 
 /// Running OSC + OSCQuery service. Dropping it stops everything.
 pub struct OscService {
-    sender: UdpSocket,
+    /// What it sends from and hears VRChat with. Shared, never copied (`try_clone`): a program started while Windows copies a socket is given
+    /// it too, and keeps the port for as long as it runs (measured 2026-12-30: 11 of 53 000 copies, with 16 programs started a second).
+    sender: Arc<UdpSocket>,
     pub osc_port: u16,
     pub query_port: u16,
     /// The address the services listen on (127.0.0.1, or this device's on the network).
@@ -927,7 +929,7 @@ impl OscService {
         // Own the sockets and any workers from the first spawn. If a later spawn fails,
         // Drop wakes and joins those already running before the controller retries.
         let mut service = Self {
-            sender: udp, osc_port, query_port, bound, route: route.clone(), stop: stop.clone(),
+            sender: Arc::new(udp), osc_port, query_port, bound, route: route.clone(), stop: stop.clone(),
             mdns: None, browse_mdns: false, wanted: None, announcement: None, sightings: None,
             vrchat_query: vrchat_query.clone(), last_received: last_received.clone(),
             turned_away: turned_away.clone(), threads: Vec::new(),
@@ -935,7 +937,7 @@ impl OscService {
         let threads = &mut service.threads;
         {
             let stop = stop.clone();
-            let udp = service.sender.try_clone()?;
+            let udp = service.sender.clone();
             let last_received = last_received.clone();
             let turned_away = turned_away.clone();
             let mut heard = Heard::of(&route);

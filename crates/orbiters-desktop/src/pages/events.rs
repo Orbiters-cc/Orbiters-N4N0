@@ -757,6 +757,11 @@ impl Window {
         self.invites_job = Job::default();
     }
 
+    /// It goes back into its card.
+    pub fn closing(&self) -> bool {
+        self.morph.is_closing()
+    }
+
     pub fn close(&mut self) {
         self.morph.close();
     }
@@ -969,7 +974,7 @@ impl Window {
         let mut close = false;
         let mut reopen = false;
         let width_now = f.rect.width();
-        orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
+        orbiters_ui::front::window(&ctx, wid.with("area"), Order::Foreground, closing, f.rect).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(catcher.size());
             let backdrop = ui.interact(catcher, wid.with("backdrop"), Sense::click());
             let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
@@ -2214,7 +2219,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
     // The open window's card sits under it (hidden while it is out, back as it lands).
     let open_id = state.window.as_ref().map(|w| (w.id.clone(), w.card_shown()));
-    let modal = state.window.is_some() || state.picture.is_some() || super::event_create::shown(&state.creator);
+    // (One on its way back leaves the page to its presses: [`orbiters_ui::front::window`].)
+    let modal = state.window.as_ref().is_some_and(|w| !w.closing())
+        || state.picture.as_ref().is_some_and(|w| !w.closing())
+        || super::event_create::shown(&state.creator);
     let from = orbiters_ui::blur::next_shape(ui);
     let mut gu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("events-grid"));
     let mut clicked: Option<(Listed, Rect, f32)> = None;

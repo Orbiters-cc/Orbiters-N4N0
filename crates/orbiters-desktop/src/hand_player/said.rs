@@ -22,7 +22,8 @@ pub struct Said {
 }
 
 impl Said {
-    #[cfg(target_os = "macos")]
+    /// Which playing the window shows, for the panels beside it: another one of the same video is said again.
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn window(&mut self, session: u64) {
         if self.window_session != Some(session) {
             self.video = None;
@@ -108,7 +109,7 @@ mod tests {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn replaying_the_same_video_changes_the_panel_session() {
     let mut said = Said::default();

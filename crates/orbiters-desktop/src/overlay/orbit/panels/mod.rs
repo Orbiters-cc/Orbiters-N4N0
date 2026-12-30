@@ -1364,6 +1364,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Pictures) => tr("Your pictures and 3D captures."),
         Some(Sheet::Instances) => tr("Where you were lately. Go back with an invite."),
         Some(Sheet::Results) if !facts.offers_hand_player() || facts.player_why.greyed() => tr("Copy a link for the world's player."),
+        Some(Sheet::Results) if facts.player_why != crate::hand_player::PlayerWhy::Can => tr(crate::hand_player::place::RESULTS_ON_DESKTOP),
         Some(Sheet::Results) => tr("Copy a link for the world's player, play it on your avatar, or drop it in the world."),
         Some(Sheet::VideoHistory) => tr(history_sheet::OPEN_WHY),
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),

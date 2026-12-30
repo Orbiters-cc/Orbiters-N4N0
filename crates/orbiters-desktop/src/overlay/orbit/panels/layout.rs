@@ -1063,7 +1063,7 @@ fn with_measuring_fonts<R>(f: impl FnOnce(&egui::Context, &MeasureCache) -> R) -
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     thread_local! {
-        static FONTS: (egui::Context, Cell<Option<(orbiters_i18n::Language, u32)>>, MeasureCache) = {
+        static FONTS: (egui::Context, Cell<Option<(orbiters_i18n::Language, u64)>>, MeasureCache) = {
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);
             (ctx, Cell::new(None), RefCell::new(HashMap::new()))
@@ -1071,7 +1071,7 @@ fn with_measuring_fonts<R>(f: impl FnOnce(&egui::Context, &MeasureCache) -> R) -
     }
     FONTS.with(|(ctx, seen, cache)| {
         // Fonts are there after a first frame, and a language's own (Japanese's) after one in it.
-        let now = (orbiters_i18n::language(), orbiters_ui::faces::generation());
+        let now = (orbiters_i18n::language(), orbiters_ui::faces::mark());
         if seen.get() != Some(now) {
             orbiters_ui::follow(ctx);
             // Nothing is painted from it: its fonts' atlas is let go.

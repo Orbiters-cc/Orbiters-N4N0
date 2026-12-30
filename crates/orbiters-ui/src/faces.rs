@@ -110,6 +110,8 @@ static GENERATION: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     static HERE: RefCell<Option<Option<Arc<Chosen>>>> = const { RefCell::new(None) };
+    /// Counts the changes of it.
+    static TURNS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The font to draw with now: none, the default.
@@ -122,9 +124,9 @@ pub fn key() -> String {
     chosen().map(|c| c.key.clone()).unwrap_or_default()
 }
 
-/// What [`key`] may have changed with: the process's generation, and whether this thread has a font of its own.
-pub(crate) fn mark() -> u32 {
-    generation() * 2 + u32::from(HERE.with(|h| h.borrow().is_some()))
+/// What [`key`] may have changed with: the process's generation, and this thread's own changes. Whatever keeps what it measured asks for this.
+pub fn mark() -> u64 {
+    u64::from(generation()) << 32 | u64::from(TURNS.get())
 }
 
 /// Counts the changes of font.
@@ -188,9 +190,11 @@ fn in_chosen<R>(font: Option<Chosen>, f: impl FnOnce() -> R) -> R {
     impl Drop for Restore {
         fn drop(&mut self) {
             HERE.with(|h| *h.borrow_mut() = self.0.take());
+            TURNS.set(TURNS.get() + 1);
         }
     }
     let _restore = Restore(HERE.with(|h| h.borrow_mut().replace(font.map(Arc::new))));
+    TURNS.set(TURNS.get() + 1);
     f()
 }
 

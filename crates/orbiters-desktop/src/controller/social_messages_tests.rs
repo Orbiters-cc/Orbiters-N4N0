@@ -60,8 +60,13 @@ fn world(real: bool) -> World {
     World { api, tokens: ["orbit-wren".into(), "orbit-finch".into(), "orbit-stranger".into()], ids: [made_up_id(), made_up_id(), made_up_id()], fake: Some(fake) }
 }
 
-/// One app: a controller playing `account` with `friends`, signed in to the test's Orbiters with `token`, its key in `keys`.
+/// One app whose person said yes to the friends' codes.
 fn app(w: &World, token: &str, account: &str, friends: &[&str], keys: &Scratch) -> Shared {
+    app_asked(w, token, account, friends, keys, true)
+}
+
+/// One app: a controller playing `account` with `friends`, signed in to the test's Orbiters with `token`, its key in `keys`.
+fn app_asked(w: &World, token: &str, account: &str, friends: &[&str], keys: &Scratch, yes: bool) -> Shared {
     let ctl = Controller::new(Settings::default());
     let list: Vec<orbiters_core::launcher::Friend> = friends.iter().map(|id| orbiters_core::launcher::Friend { id: id.to_string(), name: format!("Friend {}", &id[4..8]), ..Default::default() }).collect();
     let account = account.to_string();
@@ -74,6 +79,7 @@ fn app(w: &World, token: &str, account: &str, friends: &[&str], keys: &Scratch) 
         s.social.set(social);
     });
     ctl.messages_for_tests(w.api.clone(), token, keys.0.clone());
+    ctl.update(|s| s.settings.consent.friends = yes);
     ctl.start_social_messages();
     ctl
 }
@@ -207,6 +213,36 @@ fn two_apps_write_to_each_other_through_orbiters_end_to_end() {
 /// How many times the app signed in with `token` asked `what` ("METHOD route").
 fn asked(w: &World, token: &str, what: &str) -> usize {
     w.fake.as_ref().unwrap().lock().unwrap().asked.get(&format!("{token} {what}")).copied().unwrap_or(0)
+}
+
+/// Batch 1302: with the switch off this app asks Orbiters nothing about friends; turned off, what it sent goes, at once, and does not come back.
+#[test]
+fn nothing_of_the_friends_goes_while_off_and_turning_off_takes_it_back() {
+    let w = world(false);
+    let keys = Scratch::new("consent");
+    let [wren, finch, _] = &w.ids;
+    let ctl = app_asked(&w, &w.tokens[0], wren, &[finch], &keys, false);
+    let fake = w.fake.as_ref().unwrap();
+    turns_with_all_due(&ctl);
+    assert!(fake.lock().unwrap().asked.is_empty(), "not a word while off: {:?}", fake.lock().unwrap().asked);
+    ctl.update(|s| s.settings.consent = s.settings.consent.with_friends(true));
+    until("the friends' codes once on", 30, || {
+        ctl.rests.wake("social-messages");
+        fake.lock().unwrap().hashes_of(wren) == 1
+    });
+    ctl.update(|s| s.settings.consent = s.settings.consent.with_friends(false));
+    assert!(ctl.friend_codes_forget(&w.api, &w.tokens[0]), "Orbiters heard it");
+    turns_with_all_due(&ctl);
+    assert_eq!(fake.lock().unwrap().hashes_of(wren), 0);
+    assert_eq!(asked(&w, &w.tokens[0], "DELETE /n4n0/calls/presence?forget=true"), 1);
+    assert!(asked(&w, &w.tokens[0], "DELETE /n4n0/messages/device") > 0 && !ctl.settings().consent.friends_to_forget);
+    // A list that was on its way as it was turned off: owed again.
+    ctl.friend_codes_sent();
+    assert!(ctl.settings().consent.friends_to_forget);
+    // Orbiters away: owed still.
+    ctl.update(|s| s.settings.consent = s.settings.consent.with_friends(false));
+    assert!(!ctl.friend_codes_forget(&orbiters_core::account::Api::at("http://127.0.0.1:1/"), "t") && ctl.settings().consent.friends_to_forget);
+    stop(&ctl);
 }
 
 fn pending_of(ctl: &Shared) -> Vec<(String, Option<String>)> {

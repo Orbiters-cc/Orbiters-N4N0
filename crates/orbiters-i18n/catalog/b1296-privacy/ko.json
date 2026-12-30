@@ -1,0 +1,22 @@
+{
+  "What N4N0 sends to Orbiters by itself, and what for": "N4N0가 스스로 Orbiters에 보내는 것과 그 이유",
+  "presence location instance private captures privacy": "접속 상태 위치 인스턴스 비공개 캡처 개인정보",
+  "Everything that is sent": "전송되는 모든 것",
+  "Messages and shared 3D views also send codes of your VRChat friends, so that you can find each other. The whole list is on N4N0's GitHub page.": "메시지와 공유 3D 보기도 서로를 찾을 수 있도록 VRChat 친구의 코드를 보내요. 전체 목록은 N4N0의 GitHub 페이지에 있어요.",
+  "privacy data network requests friends list README": "개인정보 데이터 네트워크 요청 친구 목록 README",
+  "notice\u0004Got it": "확인",
+  "See the list": "목록 보기",
+  "Help make the beta better": "베타를 더 좋게 만드는 데 도와주세요",
+  "Nothing is sent before you press \"Got it\". What is checked then goes to Orbiters, with what was noted until now; the rest is deleted. You can change it at any time in Settings.": "‘확인’을 누르기 전에는 아무것도 보내지 않아요. 누르면 체크된 것이 지금까지 기록된 내용과 함께 Orbiters로 가고, 나머지는 삭제돼요. 설정에서 언제든 바꿀 수 있어요.",
+  "Usage statistics: which pages and buttons you use, and how the app performs": "사용 통계: 어떤 페이지와 버튼을 쓰는지, 앱이 어떻게 작동하는지",
+  "Error reports: the app's errors and crashes": "오류 보고: 앱의 오류와 비정상 종료",
+  "If you have bugs or issues, I might not be able to investigate it": "버그나 문제가 생겨도 제가 조사하지 못할 수 있어요",
+  "Private 3D captures show in VRChat": "비공개 3D 캡처가 VRChat에 표시돼요",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update.": "볼 수 있는 캡처가 있는 동안, 누구나 읽을 수 있는 공개 목록에 내 VRChat 이름과 지금 있는 월드가 들어가요. 마지막 업데이트 후 최대 30분까지예요.",
+  "Show private 3D captures in VRChat": "비공개 3D 캡처를 VRChat에 표시",
+  "While one is available, a public list that anyone can read contains your VRChat name and the world you are in, up to 30 minutes after the last update. Orbiters gets codes of the world, the instance and your VRChat account, not their names, and deletes them within 24 hours. Hand players, avatar drops and the avatar gun have their own switches: they send a code of your instance even with this off.": "볼 수 있는 캡처가 있는 동안, 누구나 읽을 수 있는 공개 목록에 내 VRChat 이름과 지금 있는 월드가 들어가요. 마지막 업데이트 후 최대 30분까지예요. Orbiters는 월드, 인스턴스, VRChat 계정의 이름이 아니라 코드만 받고, 24시간 안에 삭제해요. 핸드 플레이어, 아바타 드롭, 아바타 총은 각각 스위치가 따로 있어서 이걸 꺼도 인스턴스의 코드를 보내요.",
+  "Let my VRChat friends find me": "VRChat 친구가 나를 찾을 수 있게 하기",
+  "For messages, \"Want to play\", shared views and calls. Orbiters compares codes of your friend list with theirs. Turned off, all four stop on this computer, and Orbiters is asked at once to delete the codes this computer sent. Each of your computers has its own switch.": "메시지, ‘같이 놀래’, 공유 보기, 통화에 쓰여요. Orbiters가 내 친구 목록의 코드를 친구들의 코드와 비교해요. 끄면 이 컴퓨터에서 네 가지가 모두 멈추고, 이 컴퓨터가 보낸 코드를 삭제하라고 Orbiters에 바로 요청해요. 컴퓨터마다 스위치가 따로 있어요.",
+  "Refuse all": "모두 거부",
+  "friends messages calls want to play privacy": "친구 메시지 통화 같이 놀래 개인정보"
+}

@@ -76,6 +76,17 @@ impl Selection {
     pub fn all(active: bool) -> Self {
         Self { vrchat: true, steamvr: true, virtual_desktop: active }
     }
+    /// Of these, what is in `running` too: nothing that does not run is asked about or named.
+    pub fn within(self, running: Self) -> Self {
+        Self { vrchat: self.vrchat && running.vrchat, steamvr: self.steamvr && running.steamvr, virtual_desktop: self.virtual_desktop && running.virtual_desktop }
+    }
+    pub fn has(self, stage: Stage) -> bool {
+        match stage {
+            Stage::Vrchat => self.vrchat,
+            Stage::SteamVr => self.steamvr,
+            Stage::VirtualDesktop => self.virtual_desktop,
+        }
+    }
     pub fn any(self) -> bool {
         self.vrchat || self.steamvr || self.virtual_desktop
     }

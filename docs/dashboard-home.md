@@ -52,8 +52,8 @@ the side tiles, the watch, the strip, the band) is unchanged.
 Before VRChat has an instance, the Quick Menu of the worn avatar opens on this same Home (batch 1291): a `Tab` of its own
 at the page's size (`overlay/orbit/launcher.rs`), painted on the CPU at the menus' pace and only when something of it
 changed, given back 20 s after the menus close. Its pointer is the menus' laser, its scroll the stick, its keyboard the
-menus' own. Both have a **VR settings** tile across the page right under the heading: with someone signed in, the card
-among Home's others was below the fold.
+menus' own. Home has no title and no VR settings tile (batch 1308): the VR settings are a button in the row under the Quick
+Menu, and under All tools in the dashboard and the window. In both of SteamVR's Homes Play is in VR alone.
 
 ## Pictures
 

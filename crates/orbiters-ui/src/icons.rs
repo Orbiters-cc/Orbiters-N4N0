@@ -125,6 +125,9 @@ pub const MINUS: &str = "\u{E32A}";
 pub const MONITOR_PLAY: &str = "\u{E58C}";
 pub const MOON: &str = "\u{E330}";
 pub const MOON_STARS: &str = "\u{E58E}";
+/// A glass mirror on its stand ([`crate::mirror_glass`]), not a Phosphor glyph (its own have only the sign for flipping a picture): drawn in
+/// their style, as [`N4N0_MARK`] is.
+pub const MIRROR: &str = "\u{F0A43}";
 pub const MOUNTAINS: &str = "\u{E7AE}";
 pub const MUSIC_NOTES: &str = "\u{E340}";
 /// N4N0's face (its logo, [`crate::n4n0_face`]), not a Phosphor glyph: [`crate::widgets::icon`] and

@@ -1608,7 +1608,7 @@ impl Panels {
         // Quit everything pressed once (batch 1218 O10): its round button grows outwards into the chain of what closes, its spot kept for the second press.
         if self.armed.is_some_and(|(a, at)| a == Action::QuitAll && at.elapsed() < ARM_FOR) && !snap.quit_all.state.under_way() {
             for p in places.iter_mut().filter(|p| p.zone == Zone::QmQuit) {
-                p.rect = panels::quit_expand::grown(p.rect, p.unit, snap.virtual_desktop_active);
+                p.rect = panels::quit_expand::grown(p.rect, p.unit, panels::quit_expand::running_in_headset(snap));
             }
         }
         // The caption's words stand over the update button while there is one.

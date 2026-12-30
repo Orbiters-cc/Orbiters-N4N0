@@ -188,7 +188,8 @@ impl Worn {
         // (Told at the trackers: a turn about a place far away is a long way there.)
         let mut far = 0.0_f32;
         for o in self.all.iter_mut().filter(|o| goes(o.id)) {
-            let was = std::mem::replace(&mut o.own, by.of(o.own));
+            let was = o.own;
+            o.own = by.of(was);
             far = far.max(was.at.distance(o.own.at));
             let leaps = self.lines.iter().find(|l| l.system == o.system).map(|l| l.leaps);
             if let Some((_, t)) = self.moment.iter_mut().flat_map(|m| &mut m.own).find(|(key, t)| *key == o.key && Some(t.leaps) == leaps) {

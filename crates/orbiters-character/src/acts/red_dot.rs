@@ -9,7 +9,7 @@ use std::f32::consts::{PI, TAU};
 
 const INTRO: f32 = 7.4;
 const IDLE: f32 = 15.0;
-pub(super) const ACT: Act = Act { id: "red-dot", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Dot, still: Still { at: 2.75, x: 0.0, low: 0.0, high: 1.5 }, intro, idle };
+pub(super) const ACT: Act = Act { id: "red-dot", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Dot, still: Still { at: 2.75, x: 0.0, low: -0.22, high: 1.5 }, intro, idle };
 const BACK_THERE: Root = Root { pos: vec3(0.06, 0.0, -0.42), yaw: -4.0, pitch: 0.0, lean: 0.0, stretch: 0.0, size: 0.0 };
 const HERE: Root = Root { pos: vec3(0.01, 0.0, -0.06), yaw: 6.0, pitch: 0.0, lean: 0.0, stretch: 0.0, size: 0.0 };
 const WAY: Way = Way {

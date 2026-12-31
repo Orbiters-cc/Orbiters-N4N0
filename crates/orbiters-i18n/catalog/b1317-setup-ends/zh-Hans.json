@@ -1,0 +1,6 @@
+{
+  "I added it in Unity": "我已在 Unity 中添加",
+  "I updated it in Unity": "我已在 Unity 中更新",
+  "This page cannot see {asset} on the avatar yet: check in Unity that it is there, and save the scene. Then upload the avatar from the VRChat SDK panel (VRChat SDK menu, Show Control Panel).": "此页面还看不到虚拟形象上的 {asset}：请在 Unity 中确认它已添加，并保存场景。然后在 VRChat SDK 面板中上传虚拟形象（VRChat SDK 菜单，Show Control Panel）。",
+  "You finished it in Unity": "你已在 Unity 中完成"
+}

@@ -43,6 +43,25 @@ impl Drop for Owned {
     }
 }
 
+/// Another process of this program, held by its handle: its number may be another's once it is gone.
+pub struct Watched(Owned);
+
+impl Watched {
+    pub fn open(pid: u32) -> Option<Self> {
+        // SAFETY: the handle is closed when this goes.
+        unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) }.ok().map(|h| Self(Owned(h)))
+    }
+
+    /// Ends it if it is there yet, and gives it a moment to be gone.
+    pub fn end(&self) {
+        // SAFETY: a handle of ours, open while this runs.
+        unsafe {
+            let _ = TerminateProcess(self.0 .0, 1);
+            let _ = WaitForSingleObject(self.0 .0, 2000);
+        }
+    }
+}
+
 /// A path as Windows compares them: absolute, lower case, `\` between folders.
 fn key(path: &Path) -> String {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -602,6 +621,10 @@ pub fn refresh_shell() {
 /// with OK and Cancel; true for OK.
 pub fn message(text: &str, question: bool, error: bool) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND};
+    // (a sandbox's is nobody's to hear; in a build that cannot hold the sound back it is not opened)
+    if std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some() && !orbiters_ui::no_beep::silence() {
+        return false;
+    }
     let style = (if question { MB_OKCANCEL } else { MB_OK }) | (if error { MB_ICONERROR } else { MB_ICONINFORMATION }) | MB_SETFOREGROUND;
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(orbiters_i18n::tr("Orbiters - N4N0 setup")), style) == IDOK }
 }

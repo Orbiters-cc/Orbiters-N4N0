@@ -58,7 +58,7 @@ pub fn run(args: &[String], icon: egui::IconData) -> anyhow::Result<()> {
         viewport,
         renderer: eframe::Renderer::Wgpu,
         centered,
-        wgpu_options: crate::gpu::options(Default::default()),
+        wgpu_options: crate::gpu::options(crate::gpu::On::Gpu(Default::default())),
         system_font_fallback: false,
         ..Default::default()
     };

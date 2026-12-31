@@ -1,0 +1,13 @@
+{
+  "Orbiters - N4N0 could not start.": "Orbiters - N4N0 не удалось запустить.",
+  "Orbiters - N4N0 is opening. This takes longer than usual.": "Orbiters - N4N0 открывается. Это дольше, чем обычно.",
+  "Restart this computer. If it happens again, install Orbiters - N4N0 again: your captures and settings stay.": "Перезагрузи этот компьютер. Если это повторится, установи Orbiters - N4N0 заново: твои записи и настройки останутся.",
+  "Restart this computer. If it happens again, update the driver of your graphics card.": "Перезагрузи этот компьютер. Если это повторится, обнови драйвер видеокарты.",
+  "Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it.": "Его остановил интеллектуальный контроль приложений или политика этого компьютера. Тот, кто управляет этим компьютером, может это разрешить.",
+  "The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card.": "Видеокарта не открыла это окно, поэтому оно рисуется без неё, медленнее. Перезагрузи этот компьютер; если это повторится, обнови драйвер видеокарты.",
+  "The setup of Orbiters - N4N0 is opening. This takes longer than usual.": "Установщик Orbiters - N4N0 открывается. Это дольше, чем обычно.",
+  "The setup's window could not open: {error}": "Окно установщика не удалось открыть: {error}",
+  "The window of Orbiters - N4N0 could not open.": "Окно Orbiters - N4N0 не удалось открыть.",
+  "Try again now?": "Попробовать ещё раз?",
+  "Without the graphics card: slower": "Без видеокарты: медленнее"
+}

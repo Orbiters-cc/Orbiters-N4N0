@@ -105,6 +105,9 @@ pub struct Stands {
     pub works: bool,
     /// Something of the person's in it is not saved.
     pub unsaved: bool,
+    /// For how long nothing of its whole process used the processor or the disk.
+    #[serde(default)]
+    pub idle_ms: u64,
     /// A dialog of its own is open and holds it (Windows' file chooser).
     pub dialog: bool,
     pub place: Place,
@@ -154,6 +157,8 @@ pub enum Verdict {
     End(Why),
 }
 
+/// A window's process that has not linked after this long is not going to.
+const LINKS_WITHIN: Duration = Duration::from_secs(60);
 /// A window that closes has this long to be gone (its own state is saved within: `ipc::leave_soon`).
 const LEAVES_WITHIN: Duration = Duration::from_secs(4);
 /// A thread that was not given the processor for this long waits for what does not come (a disk that wakes answers in less).
@@ -163,6 +168,10 @@ const MOVES_ON_WITHIN: Duration = Duration::from_secs(45);
 /// The same of a start whose own thread does get the processor: it reads the program and the graphics driver from a slow disk (60006-60009:
 /// ended after 45 s with a page still being read, and the one opened in its place had it all to read again).
 const STARTS_WITHIN: Duration = Duration::from_secs(120);
+/// A start that stands still this long is given up when its whole process did nothing for the last [`NOTHING_FOR`]: it waits for what does not
+/// come (60151: a lock in a graphics driver), and every second of it is the person's. One that is only slow works on.
+const STANDS_WITHIN: Duration = Duration::from_secs(15);
+const NOTHING_FOR: Duration = Duration::from_secs(10);
 /// A window that never drew and is refused a surface at every try: the same refusal comes back for as long as it is asked for (60102-60104: 85 s
 /// of an empty window). One that drew before keeps its last frame and goes on trying.
 const REFUSED_FOR: Duration = Duration::from_secs(8);
@@ -175,6 +184,16 @@ const STILL_TURNS: Duration = Duration::from_secs(3);
 const HEARD_WITHIN: Duration = Duration::from_secs(20);
 /// With something of the person's not saved in it, a window has at least this long.
 const UNSAVED: Duration = Duration::from_secs(60);
+
+/// Whether a process that did nothing for `idle` waits for what does not come.
+pub fn for_nothing(idle: Duration) -> bool {
+    idle >= NOTHING_FOR
+}
+
+/// Whether a process started `age` ago that has not linked and did nothing for `idle` is not going to.
+pub fn never_links(age: Duration, idle: Duration) -> bool {
+    age >= LINKS_WITHIN || age >= STANDS_WITHIN && for_nothing(idle)
+}
 
 /// What to do about a window asked for `since` ago that last said `said`, `heard` ago (never: since it was asked).
 pub fn judge(since: Duration, heard: Duration, said: Option<&Stands>) -> Verdict {
@@ -201,7 +220,8 @@ pub fn judge(since: Duration, heard: Duration, said: Option<&Stands>) -> Verdict
         }
         // (One that turns is past its start: what it lacks is a picture, 60104: 803 turns and none.)
         let within = if s.counted && frozen < FROZEN && s.turns == 0 { STARTS_WITHIN } else { MOVES_ON_WITHIN };
-        return if still >= within || since >= within * 2 { Verdict::End(Why::Start) } else { Verdict::Wait };
+        let waits = still >= STANDS_WITHIN && for_nothing(Duration::from_millis(s.idle_ms));
+        return if waits || still >= within || since >= within * 2 { Verdict::End(Why::Start) } else { Verdict::Wait };
     }
     if still >= FROZEN.max(least) && frozen >= FROZEN {
         Verdict::End(Why::Frozen)
@@ -338,6 +358,8 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
     let (mut given, mut last_given, mut waits, mut counted) = (None, begun, None, false);
     let (mut seen_turns, mut last_turn) = (turns, None::<Instant>);
     let mut works = Works::default();
+    #[cfg(windows)]
+    let mut idle = orbiters_ui::at_work::Idle::default();
     let mut said: Option<Instant> = None;
     let mut calls: Option<Calls> = None;
     let mut nudged = 0u32;
@@ -377,6 +399,11 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
                 }
                 (waits, counted) = (own.and_then(|t| t.1), own.is_some());
             }
+            // (but for this thread, which looks at it)
+            #[cfg(windows)]
+            let idle = if drew == 0 && !done { idle.of(std::process::id(), Some(crate::threads::this_thread())) } else { Duration::ZERO };
+            #[cfg(not(windows))]
+            let idle = Duration::ZERO;
             say(Stands {
                 up,
                 covered: window.covered,
@@ -389,6 +416,7 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
                 refused_ms: REFUSED.locked().map_or(0, |at| now.duration_since(at).as_millis() as u64),
                 works: works.goes_on(now),
                 unsaved: UNSAVED_NOW.load(Ordering::Relaxed),
+                idle_ms: idle.as_millis() as u64,
                 dialog: turned == turns && window.dialog,
                 place,
                 stage: step.1.unwrap_or_default().to_string(),
@@ -537,18 +565,28 @@ fn dialog() -> Option<windows::Win32::Foundation::HWND> {
 /// Windows. Never waits for the window's own thread.
 #[cfg(windows)]
 fn nudge(seen: &Seen, since: Duration, times: &mut u32) {
+    use windows::Win32::Graphics::Gdi::InvalidateRect;
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindowAsync, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNA,
+        SetWindowPos, ShowWindowAsync, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNA, SW_SHOWNOACTIVATE,
     };
-    if since < Duration::from_millis(700) * (*times + 1) || *times >= 4 || SHOWN.load(Ordering::Acquire) == 0 {
+    if since < Duration::from_millis(700) * (*times + 1) || *times >= 4 {
         return;
     }
     let Some(hwnd) = own_window() else { return };
     let raw = hwnd.0 as isize;
     *times += 1;
+    let never_drew = SHOWN.load(Ordering::Acquire) == 0;
     // SAFETY: our own window; each call is only posted to its thread.
     unsafe {
-        if !seen.on_screen {
+        // A frame is asked for once more: the wish for the one that was due may be lost. And a window minimized before its first one is never
+        // given any (`eframe` draws nothing that is minimized, 60522): it stood in the taskbar, 45 s later it was ended, and the next one too.
+        let _ = InvalidateRect(Some(hwnd), None, false);
+        if never_drew {
+            if crate::window_place::win::now(raw).is_some_and(|now| now.minimized) {
+                log_info!("the window was minimized before it drew anything: it is brought back"); // i18n: not shown (the log)
+                let _ = ShowWindowAsync(hwnd, if KEEPS_BACK.load(Ordering::Relaxed) { SW_SHOWNOACTIVATE } else { SW_RESTORE });
+            }
+        } else if !seen.on_screen {
             let Some(now) = crate::window_place::win::now(raw) else { return };
             let left = crate::window_place::Placement { rect: now.rect, scale: now.scale, maximized: false };
             if let Some(p) = crate::window_place::fit(&left, &crate::window_place::win::screens()) {
@@ -573,23 +611,43 @@ const STAGES: [&str; 24] = [
     "device", "renderer", "surface", "app", "fonts", "pipelines", "app made", "page ready", "background later", "frame", "drawn", "presented", // i18n: not shown (the log)
 ];
 
+/// `stage`, a step of a window's start, as the log may say it.
+pub fn stage_word(stage: &str) -> Word {
+    Word(STAGES.iter().find(|known| **known == stage).copied().unwrap_or("another step")) // i18n: not shown (the log)
+}
+
 /// `said`, as the service's log says it of a window that did not come up: where its own thread is and after which step of its start, what
 /// it waits for, its turns, how long nothing moved and how long it was not run.
 pub fn stood(said: Option<&Stands>) -> (Word, Word, u32, u64, u64, u64) {
     let Some(s) = said else { return (Word("not known"), Word("not known"), 0, 0, 0, 0) }; // i18n: not shown (the log)
-    let stage = STAGES.iter().find(|known| **known == s.stage).copied().unwrap_or("another step"); // i18n: not shown (the log)
-    (Word(s.place.said()), Word(stage), s.waits.unwrap_or_default(), s.turns, s.still_ms, s.frozen_ms)
+    (Word(s.place.said()), stage_word(&s.stage), s.waits.unwrap_or_default(), s.turns, s.still_ms, s.frozen_ms)
 }
 
-/// A development build's window made to go wrong once: `ORBITERS_TEST_WINDOW=<file>`, whose word says how (`turn`, `leave`, `start`,
-/// `fail`). The file goes, so that the next window is well. A release build never reads it.
+fn word_file() -> Option<&'static std::path::Path> {
+    static FILE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    FILE.get_or_init(|| std::env::var_os("ORBITERS_TEST_WINDOW").filter(|_| cfg!(debug_assertions)).map(Into::into)).as_deref()
+}
+
+/// Whether this app was started to go wrong ([`test_word`]).
+pub fn may_go_wrong() -> bool {
+    word_file().is_some()
+}
+
+/// A development build's window made to go wrong: `ORBITERS_TEST_WINDOW=<file>`, whose word says how, and a number after it how many windows
+/// do, one after the other (one, without). Each takes one, so that the next windows are well: `fail` (it ends), `card` (it ends, unless it
+/// draws without the graphics card), `silent` (it never links), `start` (its start stops), `small` (minimized before its first frame), `turn`
+/// and `leave` (stuck before a frame, and as it closes); `app`: the whole app ends as it starts. A release build never reads it.
 pub fn test_word(word: &str) -> bool {
-    if !cfg!(debug_assertions) {
+    let Some(file) = word_file() else { return false };
+    let Ok(said) = std::fs::read_to_string(file) else { return false };
+    let mut said = said.split_whitespace();
+    if said.next() != Some(word) {
         return false;
     }
-    static FILE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-    let Some(file) = FILE.get_or_init(|| std::env::var_os("ORBITERS_TEST_WINDOW").map(Into::into)) else { return false };
-    std::fs::read_to_string(file).is_ok_and(|said| said.trim() == word) && std::fs::remove_file(file).is_ok()
+    match said.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(1) {
+        0 | 1 => std::fs::remove_file(file).is_ok(),
+        n => std::fs::write(file, format!("{word} {}", n - 1)).is_ok(),
+    }
 }
 
 #[cfg(test)]
@@ -631,6 +689,18 @@ mod tests {
         assert_eq!(said(130, &Stands { still_ms: 120_000, ..reads.clone() }), Verdict::End(Why::Start));
         // 60104: its thread turned 803 times and no picture came.
         assert_eq!(said(91, &Stands { turns: 803, still_ms: 8614, ..reads }), Verdict::End(Why::Start), "past its start, and empty");
+    }
+
+    /// 60151 and ten more: a start that waits for a lock in the graphics driver was looked at for 45 s, and the one after it.
+    #[test]
+    fn a_start_is_given_up_early_only_when_its_whole_process_does_nothing() {
+        let start = |still_s: u64, idle_s: u64| Stands { counted: true, still_ms: still_s * 1000, frozen_ms: still_s * 1000, idle_ms: idle_s * 1000, ..Stands::default() };
+        assert_eq!(said(16, &start(15, 10)), Verdict::End(Why::Start));
+        assert_eq!(said(16, &start(14, 14)), Verdict::Wait);
+        assert_eq!(said(40, &start(40, 9)), Verdict::Wait, "something of it worked 9 s ago: 12 s of one step were seen on a busy computer");
+        assert_eq!(said(45, &start(45, 0)), Verdict::End(Why::Start));
+        assert_eq!(said(9, &Stands { drew: true, ..start(9, 9) }), Verdict::Wait);
+        assert!(!never_links(S(14), S(14)) && never_links(S(15), S(10)) && !never_links(S(59), S(9)) && never_links(S(60), S(0)));
     }
 
     /// 60098 to 60104: a window that is refused a surface at every try is not looked at for 90 s; one that had drawn keeps its last frame

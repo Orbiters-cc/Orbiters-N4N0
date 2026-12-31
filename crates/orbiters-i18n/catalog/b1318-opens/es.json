@@ -1,0 +1,13 @@
+{
+  "Orbiters - N4N0 could not start.": "Orbiters - N4N0 no se pudo iniciar.",
+  "Orbiters - N4N0 is opening. This takes longer than usual.": "Orbiters - N4N0 se está abriendo. Tarda más de lo habitual.",
+  "Restart this computer. If it happens again, install Orbiters - N4N0 again: your captures and settings stay.": "Reinicia este ordenador. Si vuelve a pasar, instala Orbiters - N4N0 de nuevo: tus capturas y ajustes se quedan.",
+  "Restart this computer. If it happens again, update the driver of your graphics card.": "Reinicia este ordenador. Si vuelve a pasar, actualiza el controlador de tu tarjeta gráfica.",
+  "Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it.": "El Control inteligente de aplicaciones, o una directiva de este ordenador, la detuvo. Quien administra este ordenador puede permitirla.",
+  "The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card.": "La tarjeta gráfica no abrió esta ventana, así que se dibuja sin ella, más despacio. Reinicia este ordenador; si vuelve a pasar, actualiza el controlador de la tarjeta gráfica.",
+  "The setup of Orbiters - N4N0 is opening. This takes longer than usual.": "El instalador de Orbiters - N4N0 se está abriendo. Tarda más de lo habitual.",
+  "The setup's window could not open: {error}": "La ventana del instalador no se pudo abrir: {error}",
+  "The window of Orbiters - N4N0 could not open.": "La ventana de Orbiters - N4N0 no se pudo abrir.",
+  "Try again now?": "¿Volver a intentarlo ahora?",
+  "Without the graphics card: slower": "Sin la tarjeta gráfica: más lento"
+}

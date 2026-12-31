@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 mod buddy;
 mod window_watch;
+use window_watch::Draws;
 
 struct Link {
     id: u64,
@@ -357,7 +358,7 @@ impl Service {
                 crate::children::end(pid);
             }
             if other_gpu && !svc.quitting.load(Ordering::Relaxed) {
-                svc.start_window_if_none(true);
+                svc.start_window_if_none(Some(Draws::OtherCard));
             }
             svc.show_window();
         }).or_log("a thread could not be started");
@@ -373,7 +374,7 @@ impl Service {
             allow_foreground(pid);
             mailbox.post(ToClient::Show);
         } else {
-            self.start_window_if_none(false);
+            self.start_window_if_none(None);
         }
         self.see_to_the_window(None);
     }
@@ -1850,13 +1851,14 @@ fn allow_foreground(pid: u32) {
 
 /// Starts the window process, linked to the service at `endpoint`, drawing on the GPU `settings` choose (said on its command
 /// line so that it starts its GPU while it links: batch 1230), its ground in their colour from the moment it exists (batch 1236).
-fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings) -> Option<Child> {
+/// `draws`: on what, once one that drew as they choose did not come up.
+fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings, draws: Draws) -> std::io::Result<Child> {
     let mut cmd = Command::new(exe);
     cmd.arg("--window").args(endpoint.args()).stdin(Stdio::null());
-    cmd.arg("--gpu").arg(match settings.window_gpu {
-        orbiters_core::settings::WindowGpu::IntegratedGpu => "integrated",
-        orbiters_core::settings::WindowGpu::GraphicsCard => "graphics-card",
-    });
+    cmd.arg("--gpu").arg(crate::window::gpu_word(draws.on(settings.window_gpu)));
+    if draws != Draws::AsChosen {
+        cmd.arg(crate::window::NOT_EARLY);
+    }
     cmd.arg("--ground").arg(crate::window::ground_word(crate::appearance::plain_ground(&settings.appearance)));
     if crate::see_through::wanted(settings) {
         cmd.arg(crate::see_through::ARGUMENT).arg(crate::see_through::word(settings));
@@ -1874,11 +1876,11 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings)
         Ok(child) => {
             allow_foreground(child.id());
             crate::perf::keeper().locked().role(child.id(), "window");
-            Some(child)
+            Ok(child)
         }
         Err(e) => {
             log_warn!("could not start the window: {e}", e = e);
-            None
+            Err(e)
         }
     }
 }
@@ -1945,18 +1947,9 @@ fn at_most(name: &'static str, within: Duration, work: impl FnOnce() + Send + 's
 /// (batch 1236: a start used to show nothing meanwhile, 5 to 14 s on the owner's computer).
 #[cfg(windows)]
 fn update_notice() -> Option<orbiters_ui::first_window::Notice> {
-    let settings = Settings::load();
-    crate::language::follow(&settings);
-    let look = orbiters_ui::look::Tokens::of(&crate::appearance::look(&settings.appearance));
-    let title = tr("Updating Orbiters - N4N0").to_string();
-    orbiters_ui::first_window::Notice::show(orbiters_ui::first_window::Said {
-        text: title.clone(),
-        title,
-        size: orbiters_ui::first_window::SETUP_SIZE,
-        ground: look.ink_950,
-        words: look.fg,
-        accent: look.accent,
-    })
+    crate::language::follow(&Settings::load());
+    let title = tr("Updating Orbiters - N4N0");
+    crate::no_window::notice(title, title, orbiters_ui::first_window::SETUP_SIZE, false)
 }
 
 /// Whether a setup started at the last Quit is at work: it is then asked to open the app once done, as this one was started.
@@ -2045,6 +2038,13 @@ fn until_setup_shows(setup: &mut Child) {
     while began.elapsed() < SETUP_WINDOW_WITHIN && matches!(setup.try_wait(), Ok(None)) && !orbiters_ui::first_window::is_shown(Some(setup.id()), None) {
         std::thread::sleep(Duration::from_millis(15));
     }
+}
+
+static WAS_THERE: AtomicBool = AtomicBool::new(false);
+
+/// Whether [`run`] came to its end after its start: the app was there.
+pub fn was_there() -> bool {
+    WAS_THERE.load(Ordering::Acquire)
 }
 
 /// Runs the service until Quit. `hidden` starts in the tray without opening the window.
@@ -2166,10 +2166,11 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     crate::calcheck::not_carried_over(&mut settings);
     // Where the window and the overlay link, and the window started at once (batch 1230): its process and its GPU start take
     // some 300 ms, the rest of this start some 20 to 60, and both run side by side. The window links once this listens.
+    anyhow::ensure!(!crate::window_up::test_word("app"), "made to end (a test)"); // i18n: not shown (a test)
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };
     let exe = std::env::current_exe()?;
-    let early_window = if hidden { None } else { start_window(&exe, &endpoint, &settings).map(|child| (child, Instant::now())) };
+    let early_window = if hidden { None } else { start_window(&exe, &endpoint, &settings, Draws::AsChosen).ok().map(|child| (child, Instant::now())) };
     orbiters_core::start_trace::stage("window started"); // i18n: not shown (the start trace)
     // (the window process reaches nothing of VRChat or SteamVR: the scan is waited for before the controller, which does)
     require_idle_host()?;
@@ -2301,6 +2302,9 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         service.show_window();
     }
     orbiters_core::start_trace::done("service", "ready"); // i18n: not shown (the start trace)
+    WAS_THERE.store(true, Ordering::Release);
+    #[cfg(windows)]
+    crate::no_window::what_the_setup_left();
     service.ctl.start_updating();
 
     service.keep()?;

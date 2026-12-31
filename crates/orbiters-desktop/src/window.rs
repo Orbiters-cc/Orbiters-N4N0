@@ -7,6 +7,7 @@ use crate::gpu;
 use crate::ipc::{Client, Endpoint, Role};
 use anyhow::Context as _;
 use orbiters_core::app_log::OrLog as _;
+use orbiters_core::settings::WindowGpu;
 use std::sync::Arc;
 
 const TITLE: &str = "Orbiters - N4N0";
@@ -57,8 +58,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     #[cfg(not(windows))]
     let calls = |_| String::new();
     crate::window_up::begin(crate::pages::working_now, calls, args.iter().any(|a| a == "--no-focus"));
-    if crate::window_up::test_word("fail") {
+    if crate::window_up::test_word("fail") || gpu_from_args(args) != Some(gpu::On::Software) && crate::window_up::test_word("card") {
         std::process::exit(0);
+    }
+    if crate::window_up::test_word("silent") {
+        crate::children::hang_here();
     }
     // Whoever opened a page waits for its captures.
     orbiters_core::bundle::listed_for_a_person();
@@ -67,7 +71,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // window's creation up on a busy computer, until the device was made (750 ms once, batch 1236).
     let told_gpu = gpu_from_args(args);
     let ground = ground_from_args(args).filter(|_| cfg!(windows));
-    if let (Some(gpu), None) = (told_gpu, ground) {
+    // Not by a window that follows one that did not come up: it does its start in another order.
+    let early = match told_gpu {
+        Some(gpu::On::Gpu(gpu)) if !args.iter().any(|a| a == NOT_EARLY) => Some(gpu),
+        _ => None,
+    };
+    if let (Some(gpu), None) = (early, ground) {
         gpu::make_device_early(gpu);
     }
     // What a Library move interrupted by closing the window left, on a worker: never in the way of starting. Here and not
@@ -168,7 +177,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false).with_titlebar_buttons_shown(false);
     let window_gpu = match (told_gpu, &link) {
         (Some(gpu), _) => gpu,
-        (None, Link::Made(client)) => client.snapshot().settings.window_gpu,
+        (None, Link::Made(client)) => gpu::On::Gpu(client.snapshot().settings.window_gpu),
         (None, Link::Coming(_)) => unreachable!("a link is made first when the GPU is not told"), // i18n: not shown (a broken promise)
     };
     let mut wgpu_options = gpu::options(window_gpu);
@@ -204,7 +213,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if let Some(ground) = ground {
                 show_on_its_ground(ground, through, active);
                 orbiters_core::start_trace::stage("ground");
-                if let Some(gpu) = told_gpu {
+                if let Some(gpu) = early {
                     gpu::make_device_early(gpu);
                 }
             }
@@ -283,26 +292,37 @@ enum Link {
     Coming(std::thread::JoinHandle<anyhow::Result<Arc<Client>>>),
 }
 
-/// The GPU the service told its window (`--gpu integrated|graphics-card`), from the settings it read.
-fn gpu_from_args(args: &[String]) -> Option<orbiters_core::settings::WindowGpu> {
+/// The window makes its graphics device where it is due, not ahead of it.
+pub const NOT_EARLY: &str = "--no-early-device";
+
+const GPUS: [(&str, gpu::On); 3] =
+    [("integrated", gpu::On::Gpu(WindowGpu::IntegratedGpu)), ("graphics-card", gpu::On::Gpu(WindowGpu::GraphicsCard)), ("software", gpu::On::Software)];
+
+/// What the service tells its window to draw on (`--gpu <word>`): from the settings, or what did not open a window yet.
+pub fn gpu_word(on: gpu::On) -> &'static str {
+    GPUS.iter().find(|(_, one)| *one == on).map_or("", |(word, _)| word)
+}
+
+fn gpu_from_args(args: &[String]) -> Option<gpu::On> {
     let at = args.iter().position(|a| a == "--gpu")?;
-    match args.get(at + 1)?.as_str() {
-        "integrated" => Some(orbiters_core::settings::WindowGpu::IntegratedGpu),
-        "graphics-card" => Some(orbiters_core::settings::WindowGpu::GraphicsCard),
-        _ => None,
-    }
+    let word = args.get(at + 1)?;
+    GPUS.iter().find(|(one, _)| one == word).map(|(_, on)| *on)
 }
 
 #[cfg(test)]
 mod gpu_arg_tests {
     use super::{gpu_from_args, ground_from_args, ground_word};
+    use crate::gpu::On;
     use orbiters_core::settings::WindowGpu;
 
     #[test]
     fn the_gpu_told_is_read_and_an_unknown_one_is_not() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(gpu_from_args(&args(&["--window", "--gpu", "integrated"])), Some(WindowGpu::IntegratedGpu));
-        assert_eq!(gpu_from_args(&args(&["--gpu", "graphics-card", "--sandbox", "x"])), Some(WindowGpu::GraphicsCard));
+        assert_eq!(gpu_from_args(&args(&["--window", "--gpu", "integrated"])), Some(On::Gpu(WindowGpu::IntegratedGpu)));
+        assert_eq!(gpu_from_args(&args(&["--gpu", "graphics-card", "--sandbox", "x"])), Some(On::Gpu(WindowGpu::GraphicsCard)));
+        for (word, on) in super::GPUS {
+            assert_eq!((super::gpu_word(on), gpu_from_args(&args(&["--gpu", word]))), (word, Some(on)));
+        }
         assert_eq!(gpu_from_args(&args(&["--gpu", "other"])), None);
         assert_eq!(gpu_from_args(&args(&["--window"])), None);
     }

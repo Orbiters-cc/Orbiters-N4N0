@@ -331,7 +331,7 @@ pub(super) fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut Sta
         Some(t)
     } else {
         if !state.fixture && state.infos.is_none() && e.world_id.starts_with("wrld_") {
-            state.infos = Some(crate::worlds::Infos::new(ctx));
+            state.infos = Some(crate::worlds::Infos::showing_old(ctx));
         }
         let pic = resolve_world_picture(cx.snap, &scope, &e, state.infos.as_mut(), state.fixture);
         pic.and_then(|p| state.pictures.as_mut()?.get(ctx, &p))

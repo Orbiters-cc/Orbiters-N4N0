@@ -191,6 +191,8 @@ struct Current {
 
 impl Current {
     fn new(project: &Path) -> Self {
+        // The page is opened (again): what could not be kept may be by now.
+        native::forget_unkept(project);
         Self {
             project: project.to_path_buf(),
             slots: vec![],
@@ -345,10 +347,13 @@ impl Camera {
         let top = self.ground.map_or(1.45, |g| ((self.goal.pivot[1] - g - 0.02) / self.goal.distance).clamp(-1.0, 1.0).asin());
         self.goal.pitch = self.goal.pitch.clamp(-1.45, top.max(-1.45));
         let k = 1.0 - (-dt * self.rate).exp();
-        self.now = self.now.lerp(&self.goal, k);
+        let was = self.now;
+        self.now = was.lerp(&self.goal, k);
         // The swing-in eases to the usual follow rate.
         self.rate = (self.rate + dt * 9.0).min(if dragging { 30.0 } else { 14.0 });
-        let moving = self.spin != [0.0; 2] || !self.now.near(&self.goal, self.radius);
+        // Far from the scene's middle the steps get too small for the numbers before it is as near as `near` asks: a step that moves
+        // nothing is the last.
+        let moving = self.spin != [0.0; 2] || !self.now.near(&self.goal, self.radius) && self.now != was;
         if !moving {
             self.now = self.goal;
         }
@@ -2137,6 +2142,14 @@ mod tests {
             assert!(frames < 600, "never rests");
         }
         assert_eq!(c.now, c.home);
+        // Panned far away, on a fast screen: it rests there too.
+        c.goal.pivot = [1000.0, 3.0, -1000.0];
+        frames = 0;
+        while c.step(1.0 / 240.0, false) {
+            frames += 1;
+            assert!(frames < 2400, "never rests far away");
+        }
+        assert_eq!(c.now, c.goal);
     }
 
     fn slot(name: &str, source: Source) -> Slot {

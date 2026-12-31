@@ -25,7 +25,7 @@ pub const FORMAT: u32 = 3;
 /// ([`FORMAT`] 3 has one more way to lie over what is behind, after those that were there.)
 const OLDEST: u32 = 2;
 /// One more when what is packed changes and its form does not (another blend shape the engine moves): packed again where it is from.
-pub const PACKER: u32 = 4;
+pub const PACKER: u32 = 5;
 const MAGIC: &[u8; 8] = b"N4N0AVTR";
 const HEAD: usize = MAGIC.len() + 8;
 

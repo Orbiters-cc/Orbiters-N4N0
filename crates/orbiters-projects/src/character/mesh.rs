@@ -546,6 +546,21 @@ fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -> Vec<(u32,
     offsets
 }
 
+/// The shapes an avatar always wears that move a corner another of them moves: a wider hip and a thicker thigh. How each alone would turn
+/// the surface does not add up to how both do: two thirds of a turn and once more as much is a normal that points back into the body, and
+/// the skin shines there as an edge does. Empty where no two meet: then each alone is right.
+fn meeting(m: &Mesh) -> Vec<usize> {
+    let worn: Vec<usize> = (0..m.shapes.len()).filter(|&j| m.shapes[j].weight != 0. && !m.shapes[j].offsets.is_empty()).collect();
+    if worn.len() < 2 {
+        return vec![];
+    }
+    let (mut moved, mut meet) = (vec![false; m.positions.len()], false);
+    for (i, d, _) in worn.iter().flat_map(|&j| &m.shapes[j].offsets) {
+        meet |= *d != Vec3::ZERO && std::mem::replace(&mut moved[*i as usize], true);
+    }
+    if meet { worn } else { vec![] }
+}
+
 // Accumulate face areas across UV seams. A vertex can turn even if it
 // does not move, when the other corners of its triangle move.
 fn shape_normals(meshes: &mut [Mesh], of: &[usize], limits: &Limits) -> Result<()> {
@@ -591,19 +606,40 @@ fn shape_normals(meshes: &mut [Mesh], of: &[usize], limits: &Limits) -> Result<(
     for (at, &i) in of.iter().enumerate() {
         shapes.extend((0..meshes[i].shapes.len()).filter(|&j| !meshes[i].shapes[j].offsets.is_empty()).map(|j| (at, j)));
     }
+    // Those that meet are put on one after the other: each turns the surface from where the ones before it have left it, and all of them
+    // together to where it is with all of them on.
+    let meet = build::in_parallel(of, limits, |&i| meeting(&meshes[i]));
+    let steps: Vec<(usize, usize)> = meet.iter().enumerate().flat_map(|(at, worn)| (1..=worn.len()).map(move |n| (at, n))).collect();
+    let after = build::in_parallel(&steps, limits, |&(at, n)| {
+        let (m, Some(Places { group, count, .. })) = (&meshes[of[at]], &places[at]) else { return vec![] };
+        let mut moved = m.positions.clone();
+        for shape in meet[at][..n].iter().map(|&j| &m.shapes[j]) {
+            shape.offsets.iter().for_each(|&(i, d, _)| moved[i as usize] += d * shape.weight);
+        }
+        normals(m, group, *count, &moved)
+    });
+    let after: HashMap<(usize, usize), Vec<Vec3>> = steps.into_iter().zip(after).collect();
     let made = build::in_parallel(&shapes, limits, |&(i, j)| -> Result<Vec<(u32, Vec3, Vec3)>> {
         limits.check("reading expression normals")?;
         let (m, Some(Places { group, count, base })) = (&meshes[of[i]], &places[i]) else { return Ok(vec![]) };
         let shape = &m.shapes[j];
-        let mut moved = m.positions.clone();
-        for &(i, d, _) in &shape.offsets {
-            moved[i as usize] += d
-        }
-        let new = normals(m, group, *count, &moved);
+        let step = meet[i].iter().position(|&k| k == j);
+        let alone;
+        let (base, new, all) = match step {
+            Some(n) => (if n == 0 { base } else { &after[&(i, n)] }, &after[&(i, n + 1)], shape.weight),
+            None => {
+                let mut moved = m.positions.clone();
+                for &(i, d, _) in &shape.offsets {
+                    moved[i as usize] += d
+                }
+                alone = normals(m, group, *count, &moved);
+                (base, &alone, 1.)
+            }
+        };
         let mut changed = Vec::with_capacity(shape.offsets.len());
         let mut offsets = shape.offsets.iter().peekable();
         for (i, &g) in group.iter().enumerate() {
-            let dn = new[g] - base[g];
+            let dn = (new[g] - base[g]) / all;
             if let Some(&(_, d, _)) = offsets.next_if(|item| item.0 == i as u32) {
                 changed.push((i as u32, d, dn));
             } else if dn.length_squared() > 1e-5 {
@@ -644,4 +680,29 @@ fn tangents(pos: &[Vec3], nrm: &[Vec3], uv: &[Vec2], idx: &[u32]) -> Vec<Vec4> {
             x.extend(s)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two shapes that both lift one side of a surface: with both on it stands as they leave it together, and does not look back into the
+    /// body. One alone is as it always was.
+    #[test]
+    fn shapes_that_meet_turn_the_surface_once() {
+        let lift = |y: f32| Shape { name: "Wide".into(), weight: 1., offsets: vec![(2, Vec3::new(0., y, 0.), Vec3::ZERO)] };
+        let turned = |shapes: Vec<Shape>| {
+            let mut m = [Mesh { positions: vec![Vec3::ZERO, Vec3::Z, Vec3::X], normals: vec![Vec3::Y; 3], indices: vec![0, 1, 2], shapes, ..Default::default() }];
+            shape_normals(&mut m, &[0], &Limits::default()).unwrap();
+            m[0].shapes.iter().flat_map(|s| s.offsets.iter().filter(|o| o.0 == 2).map(|o| o.2 * s.weight)).fold(Vec3::Y, |a, n| a + n).normalize()
+        };
+        let stands = |y: f32| Vec3::Z.cross(Vec3::new(1., y, 0.)).normalize();
+        assert!(turned(vec![lift(2.)]).distance(stands(2.)) < 1e-5);
+        let mut half = lift(2.);
+        half.weight = 0.5;
+        for (shapes, y) in [(vec![lift(2.), lift(2.)], 4.), (vec![lift(2.), lift(3.), half], 6.)] {
+            let n = turned(shapes);
+            assert!(n.distance(stands(y)) < 1e-4, "{n} for {}", stands(y));
+        }
+    }
 }

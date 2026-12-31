@@ -162,7 +162,10 @@ impl Model {
                         out.morphs.slots += 1;
                         vertex.slot = out.morphs.slots as u32;
                     }
-                    list.push((vertex.slot - 1, m.transform_vector3(*p), m.transform_vector3(*n)));
+                    // (A mesh in centimetres, or an avatar made larger: its normals are one long whatever it is, and what turns them with them.)
+                    let long = m.transform_vector3(mesh.normals[*v as usize]).length();
+                    let long = if (long - 1.0).abs() < 1e-3 || long < 1e-9 { 1.0 } else { long };
+                    list.push((vertex.slot - 1, m.transform_vector3(*p), m.transform_vector3(*n) / long));
                 }
             }
             let start = out.indices.len() as u32;

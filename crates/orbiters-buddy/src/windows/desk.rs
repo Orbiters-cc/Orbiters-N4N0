@@ -389,6 +389,17 @@ impl Desk {
         let q = window_rect(w).map(area).unwrap_or_default();
         self.screens.iter().find(|s| !titled && q.covers(&s.0.all)).map_or(Full::No, |s| Full::On(s.0.id))
     }
+    /// The display with this place on it; nowhere: the first one, where it comes down from above.
+    pub fn display(&self, at: Option<P>) -> u64 {
+        let on = |at: P| self.screens.iter().find(|s| s.0.all.has(at));
+        at.and_then(on).or_else(|| on(p(1.0, 1.0))).or(self.screens.first()).map_or(0, |s| s.0.id)
+    }
+    /// The window in front is this program's.
+    pub fn front_is(&self, process: u32) -> bool {
+        let mut of = 0;
+        let w = self.front.unwrap_or_else(front);
+        !w.is_null() && unsafe { GetWindowThreadProcessId(w, &mut of) } != 0 && of == process
+    }
     /// The window somebody is busy with: it stays where it is.
     pub fn busy() -> Option<u64> {
         let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
@@ -561,6 +572,17 @@ fn extent(c: HCURSOR) -> Option<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// It is looked for on the display with its place in the app's window: a film on another one is nothing to it.
+    #[test]
+    fn the_display_it_comes_out_on() {
+        let on = |id: u64, x: f32| (Screen { id, all: r(x, 0.0, x + 1920.0, 1080.0), scale: 1.0 }, r(x, 0.0, x + 1920.0, 1040.0));
+        let desk = Desk { screens: vec![on(7, -1920.0), on(3, 0.0)], ..Desk::default() };
+        assert_eq!(desk.display(Some(p(-600.0, 900.0))), 7);
+        assert_eq!(desk.display(Some(p(600.0, 900.0))), 3);
+        // From above, on the first; and where its place is on none any more.
+        assert_eq!([desk.display(None), desk.display(Some(p(9000.0, 0.0)))], [3; 2]);
+    }
 
     /// What was wanted of [`Call`] while `f` ran.
     fn made(f: impl FnOnce()) -> Vec<Call> {

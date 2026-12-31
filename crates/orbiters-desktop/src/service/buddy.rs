@@ -3,7 +3,7 @@
 //! again and says so, and the log has why.
 
 use super::Service;
-use crate::controller::buddy::{may_be_ahead, rests, wanted, ROLE};
+use crate::controller::buddy::{is_due, may_be_ahead, rests, wanted, ROLE};
 use crate::ipc::Role;
 use crate::state::{BuddyStage, BuddyWord, Snapshot};
 use orbiters_core::games::{self, Library, Runs};
@@ -20,6 +20,10 @@ pub(super) const AT_LEAST: Duration = Duration::from_secs(5);
 const LOOKS: Duration = Duration::from_secs(1);
 /// Called home, it is there by then.
 const HOME_BY: Duration = Duration::from_secs(12);
+/// Sent out, everything of it is ready by then, or it never will be: a process that hangs is not waited for for ever. And after so long
+/// the log has that it takes its time.
+const OUT_BY: Duration = Duration::from_secs(45);
+const TAKES_LONG: Duration = Duration::from_secs(5);
 /// Made ready ahead, it waits so long after the mouse was last by what sends it out.
 const WAITS_AHEAD: Duration = Duration::from_secs(15);
 /// The names of the programs that run are looked through this often while it is out, for a game among them.
@@ -124,6 +128,9 @@ pub(super) struct Buddy {
     told: bool,
     /// Since when it is to be home.
     called: Option<Instant>,
+    /// Since when it is to get ready to go out, with nothing to wait for; and that it takes long was said.
+    due: Option<Instant>,
+    long: bool,
     /// The VRChat account it went out with, and since when nobody is signed in.
     user: Option<String>,
     nobody: Option<Instant>,
@@ -151,15 +158,19 @@ enum Fall {
     Ended(Option<i32>),
     /// Called, it did not come.
     Late,
+    /// Sent out, it did not get ready for it.
+    Stuck,
 }
 
 /// `ended`: with what the process ended, once it did.
-fn end(ended: Option<Option<i32>>, goes: bool, told: bool, called: Option<Duration>) -> End {
+/// `due`: for how long it is to get ready with nothing to wait for.
+fn end(ended: Option<Option<i32>>, goes: bool, told: bool, called: Option<Duration>, due: Option<Duration>) -> End {
     match ended {
         Some(_) if told => End::Fell(Fall::Told),
         Some(_) if goes || called.is_some() => End::Went,
         Some(code) => End::Fell(Fall::Ended(code)),
         None if called.is_some_and(|c| c > HOME_BY) => End::Fell(Fall::Late),
+        None if due.is_some_and(|d| d > OUT_BY) => End::Fell(Fall::Stuck),
         None => End::Runs,
     }
 }
@@ -252,16 +263,22 @@ impl Service {
             Account::Perhaps => return true,
             Account::SignedOut => {
                 drop(b);
+                log_info!("the avatar does not stay out on the desktop: nobody is signed in to VRChat"); // i18n: not shown (the log)
                 self.ctl.patch_settings(&serde_json::json!({ "home": { "on_desktop": false } }));
                 return true;
             }
         }
         let out = wanted(&snap).is_some();
         b.called = if out { None } else { b.called.or_else(|| b.child.is_some().then(Instant::now)) };
+        b.due = if is_due(&snap) { b.due.or(Some(Instant::now())) } else { None };
+        b.long &= b.due.is_some();
+        if b.due.is_some_and(|d| d.elapsed() > TAKES_LONG) && !std::mem::replace(&mut b.long, true) {
+            log_info!("the avatar has yet to get ready for the desktop"); // i18n: not shown (the log)
+        }
         if let Some(child) = b.child.as_mut() {
             let ended = child.try_wait().ok().flatten().map(|s| s.code());
-            let (goes, told, called) = (b.goes, b.told, b.called.map(|c| c.elapsed()));
-            match end(ended, goes, told, called) {
+            let (goes, told, called, due) = (b.goes, b.told, b.called.map(|c| c.elapsed()), b.due.map(|d| d.elapsed()));
+            match end(ended, goes, told, called, due) {
                 End::Runs => return true,
                 End::Went => {
                     b.over(false);
@@ -286,6 +303,7 @@ impl Service {
                             Fall::Told => log_info!("the avatar on the desktop is home again: its process said why"), // i18n: not shown (the log)
                             Fall::Ended(code) => log_warn!("the avatar on the desktop is home again: its process ended with {code}", code = code.unwrap_or(-1)),
                             Fall::Late => log_warn!("the avatar on the desktop is home again: its process did not come when it was called"),
+                            Fall::Stuck => log_warn!("the avatar did not go out on the desktop: its process was not ready after {s} s", s = OUT_BY.as_secs()),
                         }
                         self.ctl.buddy_fell();
                     }
@@ -298,6 +316,9 @@ impl Service {
         }
         match self.start_buddy() {
             Ok(child) => {
+                if !unasked {
+                    log_info!("the avatar's process for the desktop is started"); // i18n: not shown (the log)
+                }
                 b.child = Some(child);
                 true
             }
@@ -348,6 +369,7 @@ impl Service {
                 self.buddy.locked().goes = true;
                 ctl.buddy_stage(BuddyStage::In);
             }
+            (Role::Buddy, BuddyWord::Held { by }) => ctl.buddy_held(by),
             (Role::Buddy, BuddyWord::Failed) => self.buddy.locked().told = true,
             (Role::Window, BuddyWord::Door { at }) => ctl.buddy_door(at),
             (Role::Window, BuddyWord::Near) => {
@@ -377,13 +399,16 @@ mod tests {
     #[test]
     fn what_became_of_its_process() {
         let secs = |s| Some(Duration::from_secs(s));
-        assert_eq!(end(None, false, false, None), End::Runs);
-        assert_eq!(end(None, false, false, secs(3)), End::Runs);
-        assert_eq!(end(None, false, false, secs(60)), End::Fell(Fall::Late));
-        assert_eq!(end(Some(Some(0)), true, false, None), End::Went);
-        assert_eq!(end(Some(Some(1)), false, false, secs(1)), End::Went);
-        assert_eq!(end(Some(Some(5)), false, false, None), End::Fell(Fall::Ended(Some(5))));
-        assert_eq!(end(Some(Some(0)), true, true, None), End::Fell(Fall::Told));
+        assert_eq!(end(None, false, false, None, None), End::Runs);
+        assert_eq!(end(None, false, false, secs(3), None), End::Runs);
+        assert_eq!(end(None, false, false, secs(60), None), End::Fell(Fall::Late));
+        // One that hangs, or never gets there: not for ever.
+        assert_eq!(end(None, false, false, None, secs(30)), End::Runs);
+        assert_eq!(end(None, false, false, None, secs(60)), End::Fell(Fall::Stuck));
+        assert_eq!(end(Some(Some(0)), true, false, None, None), End::Went);
+        assert_eq!(end(Some(Some(1)), false, false, secs(1), None), End::Went);
+        assert_eq!(end(Some(Some(5)), false, false, None, None), End::Fell(Fall::Ended(Some(5))));
+        assert_eq!(end(Some(Some(0)), true, true, None, None), End::Fell(Fall::Told));
     }
 
     /// It is told at once what it acts on, and sleeps through the rest.

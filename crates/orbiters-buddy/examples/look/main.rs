@@ -40,7 +40,10 @@ fn main() -> anyhow::Result<()> {
     }
     let Some(script) = value("--rehearse") else { anyhow::bail!("--film <script> or --rehearse <script>") };
     let watch = rehearse::Rehearsal::begin(&script, &value("--out").unwrap_or("renders".into()), &value("--with").unwrap_or_default());
-    let at = value("--door").map(|v| rehearse::door(&v.split(',').map(|n| n.parse().expect("a number")).collect::<Vec<f32>>()));
+    let mut at = value("--door").map(|v| rehearse::door(&v.split(',').map(|n| n.parse().expect("a number")).collect::<Vec<f32>>()));
+    if let Some(at) = at.as_mut().filter(|_| args.iter().any(|a| a == "--door-theirs")) {
+        at.process = watch.others();
+    }
     let how = How {
         load: Arc::new(move |_| Ok((Arc::new(character(body.as_deref())?), vec![]))),
         set: Set { size: num("--size", 1.0) as usize, pushes: false, jumps: true },

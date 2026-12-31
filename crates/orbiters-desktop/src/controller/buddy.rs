@@ -2,7 +2,7 @@
 //! `service::buddy` keeps the process.
 
 use super::Shared;
-use crate::state::{BuddyDoor, BuddyStage, BuddyStatus, Snapshot};
+use crate::state::{BuddyDoor, BuddyHeld, BuddyStage, BuddyStatus, Snapshot};
 
 /// Its process, as `children::start` and the footprint name it.
 pub const ROLE: &str = "desktop-avatar"; // i18n: not shown (a process's role)
@@ -24,6 +24,11 @@ pub fn makes_way(s: &Snapshot) -> bool {
     s.buddy.heavy && !s.settings.home.force_show
 }
 
+/// Sent out, it has yet to be ready for that, and nothing it waits for keeps it.
+pub fn is_due(s: &Snapshot) -> bool {
+    s.settings.home.on_desktop && s.buddy.stage == BuddyStage::In && s.buddy.held.is_none() && !rests(s)
+}
+
 /// Whether it can be made ready before it is sent out.
 pub fn may_be_ahead(s: &Snapshot) -> bool {
     !s.settings.home.on_desktop && !rests(s) && crate::parts::on_home::on_home(s).is_some()
@@ -43,6 +48,7 @@ impl super::Controller {
             // (That it came home by itself is said until it goes out again: one made ready ahead has not.)
             let home = stage == BuddyStage::In || stage == BuddyStage::Ready && b.ahead;
             (b.stage, b.left, b.fell) = (stage, b.left && stage == BuddyStage::Ready, b.fell && home);
+            (b.stayed, b.held) = (b.stayed && b.fell, b.held.filter(|_| stage == BuddyStage::Ready));
             (b.waited, b.taken) = (b.waited.filter(|_| b.left), b.taken && stage == BuddyStage::Landed);
         });
     }
@@ -50,6 +56,11 @@ impl super::Controller {
     /// It is made ready though nobody sent it out, or no more.
     pub(crate) fn buddy_ahead(self: &Shared, on: bool) {
         self.buddy(|b| b.ahead = on);
+    }
+
+    /// Its process sees what keeps it from coming out, or nothing does.
+    pub(crate) fn buddy_held(self: &Shared, by: Option<BuddyHeld>) {
+        self.buddy(|b| b.held = by.filter(|_| matches!(b.stage, BuddyStage::In | BuddyStage::Ready)));
     }
 
     /// A game runs, or no more.
@@ -82,7 +93,7 @@ impl super::Controller {
 
     /// Its process could not go on: the avatar is back on Home, which says so until it goes out again.
     pub(crate) fn buddy_fell(self: &Shared) {
-        self.buddy(|b| *b = BuddyStatus { door: b.door, fell: true, game: b.game, heavy: b.heavy, ..BuddyStatus::default() });
+        self.buddy(|b| *b = BuddyStatus { door: b.door, fell: true, stayed: matches!(b.stage, BuddyStage::In | BuddyStage::Ready), game: b.game, heavy: b.heavy, ..BuddyStatus::default() });
         self.patch_settings(&serde_json::json!({ "home": { "on_desktop": false } }));
     }
 }

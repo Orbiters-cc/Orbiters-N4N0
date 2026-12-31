@@ -722,7 +722,9 @@ mod tests {
     /// What this test would have had shown of `name`, whom no other test has (the sinks are the process's): the desktop's cards and the
     /// system's notifications, **both**, so that news told on one and the other counts twice.
     fn told_of(name: &str) -> Vec<String> {
-        let cards = crate::desktop_notify::take_captured(|c| c.people.iter().any(|p| p.name == name)).into_iter().map(|c| format!("{}: {}", c.title, c.subtitle));
+        // (Of what is pushed there a Mac shows only what its host lets through: not a friend's alert, which is the system's notification already.)
+        let shows = |c: &crate::desktop_notify::DesktopNotice| cfg!(not(target_os = "macos")) || crate::desktop_notify::mac_says(c).is_some();
+        let cards = crate::desktop_notify::take_captured(|c| c.people.iter().any(|p| p.name == name)).into_iter().filter(shows).map(|c| format!("{}: {}", c.title, c.subtitle));
         cards.chain(crate::system_notice::take_shown_of(name).into_iter().map(|(title, _)| title)).collect()
     }
 

@@ -165,7 +165,9 @@ fn retries_take_turns_on_their_thread() {
     tries.all().at_once = false;
     let (began, begins) = std::sync::mpsc::channel();
     let (go, wait) = std::sync::mpsc::channel::<()>();
-    let wait = Mutex::new(wait);
+    // (Neither answers before it is let: what one look finds is certain.)
+    let wait = Arc::new(Mutex::new(wait));
+    let waits = wait.clone();
     let short = || Refusal { short: true, code: None, said: String::new(), told: false };
     let b = began.clone();
     tries.put_off("first", short(), move || {
@@ -175,6 +177,7 @@ fn retries_take_turns_on_their_thread() {
     });
     tries.put_off("second", short(), move || {
         began.send("second").unwrap();
+        waits.lock().unwrap().recv().unwrap();
         Err(short())
     });
     assert_eq!(look(&ctx, &textures).len(), 2);
@@ -188,6 +191,7 @@ fn retries_take_turns_on_their_thread() {
     let next = || std::iter::repeat_with(|| look(&ctx, &textures)).inspect(|_| std::thread::yield_now()).find(|n| !n.is_empty()).unwrap();
     assert_eq!(next(), [News::Back { what: "first", times: 1 }]);
     assert_eq!(textures.read().callback_resources.get::<Put>().map(|p| p.0), Some(1));
+    go.send(()).unwrap();
     assert_eq!(next(), [News::Still { what: "second", times: 1, next: Duration::from_secs(10) }]);
     assert_eq!(begins.recv(), Ok("second"));
 }

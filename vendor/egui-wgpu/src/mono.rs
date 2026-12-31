@@ -39,7 +39,21 @@ pub(crate) struct Mine {
     /// Refused for good.
     gone: bool,
     news: Option<News>,
+    /// Has a frame drawn, in which the news are taken: a window nothing moves in draws none by itself.
+    wake: Option<Box<dyn Fn() + Send + Sync>>,
 }
+
+impl Mine {
+    fn tell(&mut self, news: News) {
+        self.news = Some(news);
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+}
+
+/// A frame asked for at a time may come this much before it.
+const EARLY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// What became of a renderer's one colour.
 pub struct News {
@@ -52,6 +66,15 @@ pub struct News {
 }
 
 impl crate::Renderer {
+    /// `wake` is called while a frame is painted, when there is something to take ([`Self::take_mono_news`]).
+    pub fn on_mono_news(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.mono.wake = Some(Box::new(wake));
+    }
+
+    pub fn has_mono_news(&self) -> bool {
+        self.mono.news.is_some()
+    }
+
     /// What became of it since the last call. `short`: whether a refusal was for want of memory; for another reason it is not asked for again.
     pub fn take_mono_news(&mut self, short: impl FnOnce(&wgpu::Error) -> bool) -> Option<News> {
         let news = self.mono.news.take()?;
@@ -127,7 +150,7 @@ impl Painter {
     /// [`Self::new`] under error scopes: one refused pipeline in the pass would cost the window its whole frame. Asked for again after a pause
     /// that grows; the pictures keep their own colours until then.
     fn try_new(mine: &mut Mine, device: &wgpu::Device, format: wgpu::TextureFormat, options: crate::RendererOptions, groups: [&wgpu::BindGroupLayout; 2], color: [u8; 3]) -> Option<Self> {
-        if mine.gone || mine.until.is_some_and(|t| std::time::Instant::now() < t) {
+        if mine.gone || mine.until.is_some_and(|t| std::time::Instant::now() + EARLY < t) {
             return None;
         }
         let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal].map(|f| device.push_error_scope(f));
@@ -140,13 +163,13 @@ impl Painter {
         let Some(error) = first else {
             (mine.times, mine.until) = (0, None);
             if times > 0 {
-                mine.news = Some(News { error: None, times, next: Default::default() });
+                mine.tell(News { error: None, times, next: Default::default() });
             }
             return Some(made);
         };
         let next = std::time::Duration::from_secs((5 << times.min(6)).min(300));
         (mine.times, mine.until) = (times + 1, Some(std::time::Instant::now() + next));
-        mine.news = Some(News { error: Some(error), times, next });
+        mine.tell(News { error: Some(error), times, next });
         None
     }
 

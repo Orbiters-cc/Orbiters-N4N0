@@ -174,20 +174,26 @@ pub struct Pipes {
 struct Refused {
     which: Vec<(Pipe, usize)>,
     why: Option<wgpu::Error>,
+    /// It was told: whoever heard it asks for all of them again.
+    told: bool,
+    /// How many were made after all.
+    came: usize,
 }
 
 /// What `make` makes, or why it was refused. wgpu notes an error in its scope as it happens: the answers are there at once.
 fn watched<T>(d: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, wgpu::Error> {
     let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal].map(|f| d.push_error_scope(f));
     let made = make();
-    let mut why = None;
-    for s in scopes.into_iter().rev() {
-        let answer = std::pin::pin!(s.pop()).poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
-        if let std::task::Poll::Ready(Some(e)) = answer {
-            why = Some(e);
-        }
-    }
-    why.map_or(Ok(made), Err)
+    let answers = scopes.into_iter().rev().map(|s| match std::pin::pin!(s.pop()).poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+        std::task::Poll::Ready(e) => e,
+        std::task::Poll::Pending => None,
+    });
+    cause(answers).map_or(Ok(made), Err)
+}
+
+/// The first of them, the innermost scope's. The outermost only says what follows from it: that something invalid was used. (Each is asked.)
+fn cause(answers: impl Iterator<Item = Option<wgpu::Error>>) -> Option<wgpu::Error> {
+    answers.fold(None, |first, e| first.or(e))
 }
 
 /// Those of the avatar come three in a row: culling its backs, its fronts, nothing. The whole ones are for pieces without holes while
@@ -325,20 +331,38 @@ impl Pipes {
         !self.lacking().which.is_empty()
     }
 
-    /// Why one was refused, told once.
+    /// Why one was refused, told once: whoever hears it asks [`Self::again`] until that is done, and for what is refused meanwhile too.
     pub fn why(&self) -> Option<wgpu::Error> {
-        self.lacking().why.take()
+        let mut r = self.lacking();
+        if r.told {
+            return None;
+        }
+        r.told = r.why.is_some();
+        r.why.take()
+    }
+
+    /// How many of those refused were made after all: what was drawn before that is to be drawn anew.
+    pub fn came(&self) -> usize {
+        self.lacking().came
     }
 
     /// Makes what was refused once more. On a worker, after a while: memory was short.
     pub fn again(&self, d: &wgpu::Device) -> Result<(), wgpu::Error> {
-        let which = self.lacking().which.clone();
-        for (p, cull) in which {
+        loop {
+            let (p, cull) = {
+                let mut r = self.lacking();
+                let Some(next) = r.which.first() else {
+                    (r.told, r.why) = (false, None);
+                    return Ok(());
+                };
+                *next
+            };
             let made = watched(d, || self.make(d, p, cull))?;
             let _ = self.later[p as usize + cull].set(made);
-            self.lacking().which.retain(|w| *w != (p, cull));
+            let mut r = self.lacking();
+            r.which.retain(|w| *w != (p, cull));
+            r.came += 1;
         }
-        Ok(())
     }
 
     /// Makes every pipeline an avatar with these ways of culling needs, several at a time.
@@ -1324,6 +1348,8 @@ impl Stage {
         if self.out.is_none() && self.pipes.lacks() {
             return None;
         }
+        // (The last step begins by clearing the picture shown: without it, that stays as it is.)
+        self.pipes.get(d, Pipe::Page, 0)?;
         let f = &p.frame;
         let u = p.rig.unit;
         let sight = Sight::new(p, shot);
@@ -1583,8 +1609,13 @@ impl Stage {
                     pass.draw_indexed(r.start as u32 * 6..r.end as u32 * 6, 0, 0..1);
                 }
             };
+            // (What only says how near it is hides what is behind it: not where what is then drawn there is missing.)
+            let then = |kind: Option<Pipe>, c: &Cut| {
+                let (p, cull) = pipe_for(kind, c, entire);
+                pipe(p, cull).is_some()
+            };
             if self.depth_first && shows && skin.opacity >= 0.999 && entire && !self.clear {
-                body(&mut pass, Some(Pipe::First), &|c| c.whole, 0);
+                body(&mut pass, Some(Pipe::First), &|c| c.whole && then(None, c), 0);
             }
             effects(&mut pass, Pipe::Back, 0..behind);
             if let Some(with) = with_ground.then(|| pipe(Pipe::Ground, 0)).flatten() {
@@ -1610,7 +1641,7 @@ impl Stage {
             if shows && skin.opacity >= 0.999 && !self.clear {
                 body(&mut pass, None, &|_| true, 0);
             } else if shows {
-                body(&mut pass, Some(Pipe::DepthOnly), &|c| !c.through, 0);
+                body(&mut pass, Some(Pipe::DepthOnly), &|c| !c.through && then(Some(Pipe::Through), c), 0);
                 body(&mut pass, Some(Pipe::Through), &|c| !c.through, 0);
                 body(&mut pass, None, &|c| c.through, 0);
             }
@@ -1623,10 +1654,11 @@ impl Stage {
                 pass.set_pipeline(with);
                 thing(&mut pass, k);
             }
-            if let Some(m) = &self.meshes {
-                for with in [Pipe::MeshDepth, Pipe::MeshGlass].into_iter().filter_map(|p| pipe(p, 0)) {
-                    m.draw(&mut pass, with, |o| o < 0.999);
-                }
+            if let Some(m) = &self.meshes
+                && let (Some(depth), Some(glass)) = (pipe(Pipe::MeshDepth, 0), pipe(Pipe::MeshGlass, 0))
+            {
+                m.draw(&mut pass, depth, |o| o < 0.999);
+                m.draw(&mut pass, glass, |o| o < 0.999);
             }
             effects(&mut pass, Pipe::Fx, behind..quads.len());
         }
@@ -1790,10 +1822,25 @@ mod tests {
         assert_eq!(seen(), 0);
         assert!(pipes.why().is_some() && pipes.why().is_none(), "told once");
         assert!(pipes.again(&d).is_err());
-        assert_eq!(seen(), 0);
+        assert_eq!((seen(), pipes.came()), (0, 0));
+        assert!(pipes.why().is_none(), "who heard of it asks again: it is not told anew");
         pipes.short.store(false, Ordering::Relaxed);
         pipes.again(&d).unwrap();
-        assert!(!pipes.lacks() && seen() > 1000);
+        assert!(!pipes.lacks() && pipes.came() > 0 && seen() > 1000);
+        // One that is seen, and lacks the last step from now on: what is shown is left as it is.
+        let none = Arc::new(Pipes::new(&d));
+        none.short.store(true, Ordering::Relaxed);
+        stage.pipes = none;
+        let mut enc = d.create_command_encoder(&Default::default());
+        assert!(stage.draw(&d, &q, &mut enc, &player, &Light::default(), &shot).is_none() && stage.picture().is_some());
+    }
+
+    /// No memory for a program comes with an error that something invalid was used: that is not why.
+    #[test]
+    fn the_cause_is_not_what_follows_from_it() {
+        let internal = wgpu::Error::Internal { source: "test".into(), description: "Not enough memory resources (0x8007000E)".into() };
+        let follows = wgpu::Error::Validation { source: "test".into(), description: "RenderPipeline is invalid".into() };
+        assert!(matches!(cause([Some(internal), None, Some(follows)].into_iter()), Some(wgpu::Error::Internal { .. })));
     }
 
     /// Halved until it is no longer than asked; one that is small enough stays as it is.

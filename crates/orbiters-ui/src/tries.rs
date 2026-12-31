@@ -215,15 +215,10 @@ pub(crate) fn put<T: Send + Sync + 'static>(device: &wgpu::Device, resources: &m
 }
 
 /// For what is drawn on its own beside the window's frame and keeps its refused pipelines itself: `why` it was refused is said, and `again` asks
-/// for them after the same pauses, on the same thread. Nothing while it is waited for already.
-pub fn wait_for(textures: &crate::blur::Textures, what: &'static str, why: impl FnOnce() -> Option<wgpu::Error>, again: impl Fn() -> Result<(), wgpu::Error> + Send + Sync + 'static) {
+/// for them after the same pauses, on the same thread. To call once for a refusal that is new.
+pub fn wait_for(textures: &crate::blur::Textures, what: &'static str, why: &wgpu::Error, again: impl Fn() -> Result<(), wgpu::Error> + Send + Sync + 'static) {
     let tries = Tries::of(&mut textures.write().callback_resources);
-    if tries.waits(what) {
-        return;
-    }
-    if let Some(e) = why() {
-        tries.put_off(what, Refusal::of(&e), move || again().map(|()| done()).map_err(|e| Refusal::of(&e)));
-    }
+    tries.put_off(what, Refusal::of(why), move || again().map(|()| done()).map_err(|e| Refusal::of(&e)));
 }
 
 /// Every frame is kept (pictures, the bench).
@@ -242,12 +237,25 @@ pub(crate) fn plain(ctx: &Context, what: &str) -> bool {
 
 /// To call once each frame, before anything of it is drawn: asks again for what is due, takes what has come, and says what became of it.
 pub fn look(ctx: &Context, textures: &crate::blur::Textures) -> Vec<News> {
-    let (tries, mono) = {
-        let mut renderer = textures.write();
-        (Tries::of(&mut renderer.callback_resources), renderer.take_mono_news(|e| Refusal::of(e).short))
+    // (Whoever draws or makes something meanwhile is held up by writing only: each frame, it is read.)
+    let known = {
+        let renderer = textures.read();
+        renderer.callback_resources.get::<Tries>().cloned().filter(|_| !renderer.has_mono_news())
     };
+    let (tries, mono) = known.map_or_else(
+        || {
+            let mut renderer = textures.write();
+            (Tries::of(&mut renderer.callback_resources), renderer.take_mono_news(|e| Refusal::of(e).short))
+        },
+        |tries| (tries, None),
+    );
+    let new = tries.all().ctx.as_ref() != Some(ctx);
+    if new {
+        let ctx = ctx.clone();
+        textures.write().on_mono_news(move || ctx.request_repaint());
+    }
     let mut all = tries.all();
-    if all.ctx.as_ref() != Some(ctx) {
+    if new {
         all.ctx = Some(ctx.clone());
         ctx.data_mut(|d| d.insert_temp(id(), tries.clone()));
     }

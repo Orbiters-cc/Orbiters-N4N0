@@ -29,8 +29,8 @@ pub struct GpuNow {
     pub cards_mb: Vec<(String, f32)>,
     /// The cards' names (DXGI's), by card.
     pub names: Vec<(String, String)>,
-    /// The dedicated memory each card has in all (DXGI's), MB.
-    pub totals_mb: Vec<(String, f32)>,
+    /// What each card can hold (DXGI's), MB: in its own memory, and with what it may take of the computer's.
+    pub totals_mb: Vec<(String, f32, f32)>,
 }
 
 /// The card shown beside VRChat: which, and the shares of N4N0's processes, of VRChat's and of all on it.
@@ -58,12 +58,22 @@ impl GpuNow {
         (busiest(self.engines.iter().filter(|(p, _, _)| pids.contains(p)), None), mb)
     }
 
-    /// The dedicated memory of these processes together, MB; none where they claim more of a card than it has: Windows' counter for a
-    /// process goes on growing by a picture for every capture of a window that ended, and the card holds none of them (2026-12-30).
+    /// The dedicated memory of these processes together, MB, without the cards where one of them claims more than can be there; none when
+    /// nothing is left. Windows' counter for a process goes on growing by a picture for every capture of a window that ended, and the
+    /// card holds none of them (2026-12-30).
     pub fn memory_of(&self, pids: &[u32]) -> Option<f32> {
-        let on = |card: &str| self.memory.iter().filter(|(p, c, _)| c == card && pids.contains(p)).map(|(_, _, mb)| mb).sum::<f32>();
-        let too_much = self.totals_mb.iter().any(|(card, total)| *total > 0.0 && on(card) > *total);
-        (!too_much).then(|| self.of(pids).1)
+        // The card's own count of what all have there is the measure, not its memory: a card inside the processor has next to none of its
+        // own (128 to 512 MB), and Windows may well count more there. (A quarter over: the two are not of one moment.)
+        let most = |card: &str| {
+            let (_, own, all) = self.totals_mb.iter().find(|(c, own, _)| c == card && *own > 0.0)?;
+            Some(self.cards_mb.iter().find(|(c, _)| c == card).map_or(*all, |(_, used)| own.max(used * 1.25)))
+        };
+        let theirs = || self.memory.iter().filter(|(p, _, _)| pids.contains(p));
+        let wrong: Vec<&str> = theirs().filter(|(_, card, mb)| most(card).is_some_and(|most| *mb > most)).map(|(_, card, _)| card.as_str()).collect();
+        if wrong.is_empty() {
+            return Some(self.of(pids).1);
+        }
+        Some(theirs().filter(|(_, card, _)| !wrong.contains(&card.as_str())).map(|(_, _, mb)| mb).sum()).filter(|mb| *mb > 0.0)
     }
 
     /// As [`Self::of`], on one card only.
@@ -197,9 +207,9 @@ pub fn now_of(engines: Vec<(u32, String, f32)>, process_memory: &[(String, f64)]
     now
 }
 
-/// The graphics cards by `luid_0x…_0x…_phys_0`, from DXGI: the name the Live view says, and the dedicated memory it has in all, MB.
+/// The graphics cards by `luid_0x…_0x…_phys_0`, from DXGI: the name the Live view says, and what it can hold, MB ([`GpuNow::totals_mb`]).
 #[cfg(windows)]
-fn cards() -> Vec<(String, String, f32)> {
+fn cards() -> Vec<(String, String, [f32; 2])> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     // SAFETY: a factory made here; each adapter and its description read and dropped here.
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return Vec::new() };
@@ -210,7 +220,8 @@ fn cards() -> Vec<(String, String, f32)> {
         let end = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
         let name = String::from_utf16_lossy(&desc.Description[..end]).trim().to_string();
         let card = format!("luid_0x{:08X}_0x{:08X}_phys_0", desc.AdapterLuid.HighPart as u32, desc.AdapterLuid.LowPart);
-        out.push((card, name, (desc.DedicatedVideoMemory as f64 / 1048576.0) as f32));
+        let mb = |bytes: usize| (bytes as f64 / 1048576.0) as f32;
+        out.push((card, name, [mb(desc.DedicatedVideoMemory), mb(desc.DedicatedVideoMemory + desc.SharedSystemMemory)]));
     }
     out
 }
@@ -223,8 +234,8 @@ pub struct Gpu {
     shared_memory: windows::Win32::System::Performance::PDH_HCOUNTER,
     adapter_memory: windows::Win32::System::Performance::PDH_HCOUNTER,
     primed: bool,
-    /// The cards' names and memory, read once.
-    cards: Vec<(String, String, f32)>,
+    /// The cards' names and memory, read once: one that comes later has no name here, and what is said of its memory is taken as it is.
+    cards: Vec<(String, String, [f32; 2])>,
 }
 
 // SAFETY: the query's handles are used by one thread at a time (behind the owner's `&mut`).
@@ -300,7 +311,7 @@ impl Gpu {
         let engines = engines(&self.read(self.engine))?;
         let names: Vec<_> = self.cards.iter().map(|(card, name, _)| (card.clone(), name.clone())).collect();
         let mut now = now_of(engines, &self.read(self.process_memory), &self.read(self.shared_memory), &self.read(self.adapter_memory), &names);
-        now.totals_mb = self.cards.iter().map(|(card, _, mb)| (card.clone(), *mb)).collect();
+        now.totals_mb = self.cards.iter().map(|(card, _, [own, all])| (card.clone(), *own, *all)).collect();
         Some(now)
     }
 }
@@ -443,5 +454,19 @@ mod tests {
         assert_eq!(now.shown(&[], &[10]).unwrap(), ShownCard { id: intel.into(), of_vrchat: false, name: Some("Intel(R) UHD Graphics 770".into()), ours: Some(40.0), vrchat: None, whole: 40.0, vram_mb: Some(300.0) });
         // VRChat started but holds no graphics memory yet: still not called its card.
         assert!(!now.shown(&[99], &[10]).unwrap().of_vrchat);
+    }
+
+    /// Only what cannot be is left out: not the true figure of a card inside the processor, nor the other card's.
+    #[test]
+    fn only_memory_that_cannot_be_there_is_left_out() {
+        let (inside, own) = ("luid_0x00000000_0x0000AAAA_phys_0", "luid_0x00000000_0x0000BBBB_phys_0");
+        let now = super::GpuNow {
+            by_pid: [(1, (0.0, 250.0)), (2, (0.0, 408_080.0)), (3, (0.0, 408_000.0))].into_iter().collect(),
+            memory: vec![(1, inside.into(), 250.0), (2, inside.into(), 80.0), (2, own.into(), 408_000.0), (3, own.into(), 408_000.0)],
+            cards_mb: vec![(inside.into(), 330.0), (own.into(), 9000.0)],
+            totals_mb: vec![(inside.into(), 128.0, 16_000.0), (own.into(), 16_000.0, 48_000.0)],
+            ..Default::default()
+        };
+        assert_eq!([now.memory_of(&[1]), now.memory_of(&[2]), now.memory_of(&[3]), now.memory_of(&[1, 2])], [Some(250.0), Some(80.0), None, Some(330.0)]);
     }
 }

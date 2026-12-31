@@ -1056,7 +1056,7 @@ mod footprint_tests {
         let gpu = crate::perf::gpu::GpuNow {
             by_pid: [(11, (3.0, 408_000.0)), (14, (0.5, 10.0)), (20, (55.0, 5000.0))].into_iter().collect(),
             memory: vec![(11, card.to_string(), 408_000.0), (14, card.to_string(), 10.0), (20, card.to_string(), 5000.0)],
-            totals_mb: vec![(card.to_string(), 16_000.0)],
+            totals_mb: vec![(card.to_string(), 16_000.0, 48_000.0)],
             ..gpu
         };
         let rows = super::footprint(seen().into_iter(), 10, &started, Some(&gpu)).rows;

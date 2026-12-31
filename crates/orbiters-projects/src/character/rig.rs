@@ -132,11 +132,13 @@ fn human(index: usize) -> Option<HumanBone> {
         _ => BONES.get(index).copied(),
     }
 }
-/// The same vocabulary as the Toolkit's BoneNames and ReFit. Match a whole
+/// Nearly the vocabulary of the Toolkit's BoneNames, which ReFit uses too; nothing keeps the two the same. Match a whole
 /// anatomical name, never a body-part substring in an accessory or end marker.
 fn bone(name: &str) -> Option<HumanBone> {
     use HumanBone::*;
     let raw = name.rsplit(':').next()?;
+    // (VRoid says of each bone where it is: J_Bip_L_, J_Bip_R_, and J_Bip_C_ in the middle.)
+    let raw = raw.strip_prefix("J_Bip_C_").unwrap_or(raw);
     let mut n: String = raw.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     for prefix in ["jbip", "bip001", "bip01", "mixamorig", "def", "biped", "bip", "ccbase", "valvebipedbip01"] {
         if let Some(rest) = n.strip_prefix(prefix) {
@@ -204,6 +206,34 @@ fn limb(k: &str, raw: &str, left: bool) -> Option<HumanBone> {
             };
             (FingerL(f, j), FingerR(f, j))
         }
+    };
+    Some(if left { l } else { r })
+}
+
+/// The bones of an MMD model but its hips, by the names those have: 左腕, or 腕.L as Blender's import of one writes it.
+fn mmd_bone(name: &str) -> Option<HumanBone> {
+    use HumanBone::*;
+    let side = |word: char, end: &str| name.strip_prefix(word).or_else(|| name.strip_suffix(end));
+    let (part, left) = match (side('左', ".L"), side('右', ".R")) {
+        (Some(part), None) => (part, true),
+        (None, Some(part)) => (part, false),
+        _ => {
+            return match name {
+                "上半身" => Some(Spine),
+                "首" => Some(Neck),
+                "頭" => Some(Head),
+                _ => None,
+            };
+        }
+    };
+    let (l, r) = match part {
+        "腕" => (UpperArmL, UpperArmR),
+        "ひじ" => (LowerArmL, LowerArmR),
+        "手首" => (HandL, HandR),
+        "足" => (UpperLegL, UpperLegR),
+        "ひざ" => (LowerLegL, LowerLegR),
+        "足首" => (FootL, FootR),
+        _ => return None,
     };
     Some(if left { l } else { r })
 }
@@ -464,12 +494,25 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
     if by_name {
         c.left_out.push("No humanoid definition found, matched bones by name".into())
     }
-    for i in candidates {
+    for &i in &candidates {
         if let Some(b) = bone(&s.names[i]) {
             map.entry(b).or_insert(i);
         }
     }
     use HumanBone::*;
+    // Only where there are no hips: on another avatar an ornament can have such a name.
+    if !map.contains_key(&Hips) {
+        for &i in &candidates {
+            if let Some(b) = mmd_bone(&s.names[i]) {
+                map.entry(b).or_insert(i);
+            }
+        }
+        // The lower half of the body (下半身) mostly hangs beside the upper one: hips are what the upper one hangs from.
+        let above = map.get(&Spine).and_then(|&spine| std::iter::successors(s.parent(spine), |&i| s.parent(i)).find(|&i| matches!(s.names[i].as_str(), "センター" | "下半身")));
+        if let Some(i) = above {
+            map.insert(Hips, i);
+        }
+    }
     // A twist or helper can sit between the two known ends of a limb.
     // Use only their common chain, preferring the joint nearest halfway.
     for (a, mid, b) in

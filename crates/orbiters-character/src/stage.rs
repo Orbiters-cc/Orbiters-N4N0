@@ -170,7 +170,8 @@ enum Pipe {
     Through = 6,
     SolidWhole = 9,
     First = 12,
-    ShadowWhole = 15,
+    Soft = 15,
+    ShadowWhole = 18,
     Shadow,
     ThingShadow,
     Thing,
@@ -275,7 +276,7 @@ impl Pipes {
     pub fn ready(&self, d: &wgpu::Device, culls: [bool; 3]) {
         let mut all: Vec<(Pipe, usize)> = [Pipe::ShadowWhole, Pipe::Shadow, Pipe::ThingShadow, Pipe::Thing, Pipe::ThingGlass, Pipe::Ground, Pipe::Fx, Pipe::Back, Pipe::Bright, Pipe::Down, Pipe::Up, Pipe::Hollow, Pipe::Page].map(|p| (p, 0)).into();
         for c in (0..3).filter(|c| culls[*c]) {
-            all.extend([Pipe::First, Pipe::SolidWhole, Pipe::Solid, Pipe::DepthOnly, Pipe::Through].map(|p| (p, c)));
+            all.extend([Pipe::First, Pipe::SolidWhole, Pipe::Solid, Pipe::DepthOnly, Pipe::Soft, Pipe::Through].map(|p| (p, c)));
         }
         at_once(all.len(), |i| {
             self.get(d, all[i].0, all[i].1);
@@ -319,6 +320,7 @@ impl Pipes {
             Pipe::Solid | Pipe::SolidWhole | Pipe::DepthOnly => How { module: AVATAR, second: body, cull: culls, ..base },
             Pipe::First => How { module: AVATAR, vs: "vs_first", fs: Some("fs_first"), second: body, cull: culls, ..base },
             Pipe::Through => How { module: AVATAR, second: body, cull: culls, depth: Some((false, LessEqual)), blend: over, ..base },
+            Pipe::Soft => How { module: AVATAR, second: body, cull: culls, blend: over, ..base },
             Pipe::ShadowWhole => How { module: AVATAR, vs: "vs_shadow_whole", fs: None, second: body, shadow: true, ..base },
             Pipe::Shadow => How { module: AVATAR, vs: "vs_shadow", fs: Some("fs_shadow"), second: body, shadow: true, ..base },
             Pipe::ThingShadow => How { vs: "vs_shadow", fs: None, second: thing, shadow: true, ..base },
@@ -601,10 +603,19 @@ struct Cut {
     cull: usize,
     /// One can see through it.
     through: bool,
+    /// It hides what is behind it all the same ([`Alpha::Soft`]).
+    soft: bool,
     /// Its picture leaves no holes in it.
     whole: bool,
     /// Where it shows: before the person's eyes, in their mirror.
     seen: crate::format::Seen,
+}
+
+impl Cut {
+    /// Its material lies like this over what is behind it.
+    fn lies(&mut self, alpha: Alpha) {
+        (self.through, self.soft, self.whole) = (alpha.through(), alpha == Alpha::Soft, alpha == Alpha::Opaque);
+    }
 }
 
 /// Which pipeline draws a piece: `kind` where all are drawn alike, none for the body as it is; `entire` while nothing of the body is
@@ -614,6 +625,7 @@ fn pipe_for(kind: Option<Pipe>, c: &Cut, entire: bool) -> (Pipe, usize) {
         Some(Pipe::Shadow) => (if c.whole && entire { Pipe::ShadowWhole } else { Pipe::Shadow }, 0),
         Some(Pipe::DepthOnly) if c.whole && entire => (Pipe::First, c.cull),
         Some(k) => (k, c.cull),
+        None if c.soft => (Pipe::Soft, c.cull),
         None if c.through => (Pipe::Through, c.cull),
         None => (if c.whole && entire { Pipe::SolidWhole } else { Pipe::Solid }, c.cull),
     }
@@ -715,7 +727,7 @@ fn target(d: &wgpu::Device, label: &str, [w, h]: [u32; 2], samples: u32, format:
 }
 
 /// A picture's pixels, no side longer than `largest`.
-fn decoded(data: &[u8], largest: u32) -> Option<(Vec<u8>, (u32, u32))> {
+pub fn decoded(data: &[u8], largest: u32) -> Option<(Vec<u8>, (u32, u32))> {
     let (mut pixels, (mut w, mut h)) = match crate::packed::pictures::pixels(data) {
         Some(both) => both.ok()?,
         None => {
@@ -741,16 +753,24 @@ fn shown(m: &Material) -> [Option<usize>; SHOWN] {
     [m.picture, m.normal_picture, m.surface_picture, m.emission_picture, rim(0), rim(1)]
 }
 
+/// Less of a thing than one sees.
+const NOTHING: f32 = 0.004;
+
 fn material_uniform(m: &Material, has: [bool; SHOWN]) -> [f32; 28 + 16 * RIMS] {
     let [picture, normal, surface, emission, tint, tint2] = has.map(|b| f32::from(u8::from(b)));
     let alpha = match m.alpha {
         Alpha::Opaque => 0.0,
         Alpha::Cutout => 1.0,
-        Alpha::Blend => 2.0,
+        Alpha::Blend | Alpha::Soft => 2.0,
         Alpha::Add => 3.0,
         Alpha::Screen => 4.0,
         Alpha::Multiply => 5.0,
         Alpha::Twice => 6.0,
+    };
+    let cutoff = match m.alpha {
+        Alpha::Opaque | Alpha::Cutout => m.cutoff,
+        Alpha::Soft => m.cutoff.max(NOTHING),
+        _ => NOTHING,
     };
     let shading = match m.shading {
         Shading::Lit => 0.0,
@@ -765,7 +785,7 @@ fn material_uniform(m: &Material, has: [bool; SHOWN]) -> [f32; 28 + 16 * RIMS] {
     out[..28].copy_from_slice(&[
         linear_of(c[0]), linear_of(c[1]), linear_of(c[2]), c[3], //
         st[0], st[1], o[0], 1.0 - st[1] - o[1], //
-        m.cutoff, alpha, picture, shading, //
+        cutoff, alpha, picture, shading, //
         m.metallic, m.smoothness, m.normal_scale, surface, //
         m.emission[0], m.emission[1], m.emission[2], emission, //
         m.shade[0], m.shade[1], m.shade[2], m.shade_border, //
@@ -815,6 +835,7 @@ fn sent(d: &wgpu::Device, upload: &Upload, c: &Character, made: &Made, stop: &(d
 /// An avatar's materials on the graphics card, which [`Stage::wear`] puts in the place of those it has.
 pub struct Clothes {
     materials: Vec<wgpu::BindGroup>,
+    alphas: Vec<Alpha>,
     shines: bool,
     /// How much of the graphics card the pictures take.
     bytes: u64,
@@ -839,7 +860,7 @@ impl Clothes {
         };
         // (A picture and its smaller ones are a third more.)
         let seen = |v: &wgpu::TextureView| u64::from(v.texture().width()) * u64::from(v.texture().height()) * 16 / 3;
-        Self { materials: c.materials.iter().map(one).collect(), shines: c.materials.iter().any(glows), bytes: pictures.iter().flatten().map(seen).sum() }
+        Self { materials: c.materials.iter().map(one).collect(), alphas: c.materials.iter().map(|m| m.alpha).collect(), shines: c.materials.iter().any(glows), bytes: pictures.iter().flatten().map(seen).sum() }
     }
 }
 
@@ -890,7 +911,7 @@ impl Stage {
         }
         drop(t);
         let t = takes("stage: buffers");
-        let Clothes { materials, shines, bytes } = Clothes::of(d, upload, &pipes, c, &pictures);
+        let Clothes { materials, shines, bytes, .. } = Clothes::of(d, upload, &pipes, c, &pictures);
         let bones = model.binds.len();
         // (Ears that a face puts up are taller than they were made.)
         let moved = model.morphs.farthest();
@@ -911,8 +932,9 @@ impl Stage {
         let (reach, casts) = (boxes(13_000), boxes(0));
         let cut = |p: &Piece| {
             let m = &c.materials[p.material];
-            let whole = m.alpha == Alpha::Opaque;
-            Cut { piece: *p, eyes: [p.first, p.count], cull: cull_at(m.cull), through: m.alpha.through(), whole, seen: m.seen }
+            let mut cut = Cut { piece: *p, eyes: [p.first, p.count], cull: cull_at(m.cull), through: false, soft: false, whole: false, seen: m.seen };
+            cut.lies(m.alpha);
+            cut
         };
         // (Where there is no mirror, what is there for one never shows.)
         let mut pieces: Vec<_> = model.pieces.iter().map(cut).filter(|p| told || p.seen.shows(false)).collect();
@@ -936,6 +958,9 @@ impl Stage {
     pub fn wear(&mut self, c: Clothes) {
         if c.materials.len() == self.materials.len() {
             (self.materials, self.shines, self.bytes) = (c.materials, c.shines, c.bytes + self.vertices.size() + self.indices.size());
+            // (How one lies over what is behind it is by its picture, and a small one may say something else.)
+            self.pieces.iter_mut().for_each(|p| p.lies(c.alphas[p.piece.material]));
+            self.pieces.sort_by_key(|p| (crate::mesh::turn(c.alphas[p.piece.material]), p.piece.first));
         }
     }
 
@@ -1502,7 +1527,8 @@ impl Stage {
                 body(&mut pass, None, &|_| true, 0);
             } else if shows {
                 body(&mut pass, Some(Pipe::DepthOnly), &|c| !c.through, 0);
-                body(&mut pass, Some(Pipe::Through), &|_| true, 0);
+                body(&mut pass, Some(Pipe::Through), &|c| !c.through, 0);
+                body(&mut pass, None, &|c| c.through, 0);
             }
             if shows && self.pointed.is_some() {
                 body(&mut pass, Some(Pipe::Through), &|_| true, skins.len() as u32 - 1);
@@ -1668,7 +1694,7 @@ mod tests {
     /// Without holes and with nothing of the body gone, a piece is drawn by what never leaves a pixel out; everything else as before.
     #[test]
     fn which_pipeline_a_piece_takes() {
-        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, eyes: [0, 3], cull: 2, through, whole, seen: Default::default() };
+        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, eyes: [0, 3], cull: 2, through, soft: false, whole, seen: Default::default() };
         let (opaque, holes, clear) = (cut(true, false), cut(false, false), cut(false, true));
         let all = |kind, entire| [&opaque, &holes, &clear].map(|c| pipe_for(kind, c, entire).0);
         assert_eq!(all(None, true), [Pipe::SolidWhole, Pipe::Solid, Pipe::Through]);
@@ -1677,6 +1703,9 @@ mod tests {
         assert_eq!(all(Some(Pipe::Shadow), false), [Pipe::Shadow; 3]);
         assert_eq!(all(Some(Pipe::DepthOnly), true), [Pipe::First, Pipe::DepthOnly, Pipe::DepthOnly]);
         assert_eq!(all(Some(Pipe::Through), true), [Pipe::Through; 3]);
+        // (What is soft hides what is behind it, but in an echo, that hides nothing.)
+        let soft = Cut { soft: true, ..clear };
+        assert_eq!([pipe_for(None, &soft, true).0, pipe_for(Some(Pipe::Through), &soft, true).0], [Pipe::Soft, Pipe::Through]);
         assert_eq!((pipe_for(None, &opaque, true).1, pipe_for(Some(Pipe::Shadow), &opaque, true).1), (2, 0));
     }
 

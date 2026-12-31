@@ -20,9 +20,12 @@ use std::sync::{Mutex, PoisonError};
 
 /// One more whenever a byte of this, of `orbiters_character::format`'s types in it, or of the messages about it changes. Two computers
 /// speak only when theirs is the same.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
+/// The oldest a kept file may be of: all since then is read as it always was, and an avatar whose project is away has no other copy.
+/// ([`FORMAT`] 3 has one more way to lie over what is behind, after those that were there.)
+const OLDEST: u32 = 2;
 /// One more when what is packed changes and its form does not (another blend shape the engine moves): packed again where it is from.
-pub const PACKER: u32 = 3;
+pub const PACKER: u32 = 4;
 const MAGIC: &[u8; 8] = b"N4N0AVTR";
 const HEAD: usize = MAGIC.len() + 8;
 
@@ -113,13 +116,13 @@ impl List {
         Some((HEAD + postcard::to_stdvec(self).ok()?.len()) as u64 + before.iter().map(|s| u64::from(s.len)).sum::<u64>())
     }
 
-    /// The list at the head of a kept file. Another format's is none.
+    /// The list at the head of a kept file, of this format or one before it that is read the same.
     pub fn of_file(file: &mut impl Read) -> Result<Self> {
         let mut head = [0; HEAD];
         file.read_exact(&mut head)?;
         ensure!(head[..8] == *MAGIC, "not a packed avatar");
         let number = |k: usize| u32::from_le_bytes([head[k], head[k + 1], head[k + 2], head[k + 3]]);
-        ensure!(number(8) == FORMAT, "of another format");
+        ensure!((OLDEST..=FORMAT).contains(&number(8)), "of another format");
         let long = number(12) as usize;
         ensure!(long <= limits::LIST_BYTES, "too large");
         let mut list = vec![0; long];

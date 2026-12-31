@@ -1,7 +1,7 @@
 //! An avatar's meshes as the graphics card takes them: one list of corners and one of indices for all of them, and what
 //! the face's blend shapes move.
 use crate::face::Faces;
-use crate::format::{Character, ShapeAt};
+use crate::format::{Alpha, Character, ShapeAt};
 use crate::measure::Missing;
 use crate::rig::Shaped;
 use crate::skeleton::Skeleton;
@@ -26,6 +26,11 @@ pub struct Vertex {
     pub weights: [u16; 4],
 }
 
+/// Pieces are drawn by this: those one can see through last, after the soft ones.
+pub(crate) fn turn(a: Alpha) -> (bool, bool) {
+    (a.through(), a != Alpha::Soft)
+}
+
 /// Triangles of one material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {
@@ -40,7 +45,7 @@ pub struct Piece {
 pub struct Model {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
-    /// Those one can see through last.
+    /// Those one can see through last, after the soft ones.
     pub pieces: Vec<Piece>,
     /// Every mesh's bones one after another, and what takes [`Vertex::pos`] into each bone's space.
     pub binds: Vec<(usize, Mat4)>,
@@ -175,7 +180,7 @@ impl Model {
         if out.pieces.is_empty() {
             return Err(Missing::Mesh);
         }
-        out.pieces.sort_by_key(|p| c.materials[p.material].alpha.through());
+        out.pieces.sort_by_key(|p| turn(c.materials[p.material].alpha));
         out.morphs.shapes = used;
         Ok(out)
     }

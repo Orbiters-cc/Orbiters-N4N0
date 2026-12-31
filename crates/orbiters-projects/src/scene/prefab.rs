@@ -96,6 +96,8 @@ pub struct Renderer {
     /// A skinned renderer's own mesh (a mesh renderer's is its filter's).
     pub mesh: MeshSource,
     pub bones: Vec<i64>,
+    /// A skinned one without bones is where this is.
+    pub root_bone: i64,
     pub blend_weights: Vec<f32>,
     /// The scene's lightmap it samples (65534 and above: none), and where in it (`uv2 * xy + zw`).
     pub lightmap_index: i64,
@@ -205,7 +207,7 @@ impl Obj {
             }
             Obj::Renderer(r) => {
                 r.game_object = k(r.game_object);
-                for b in &mut r.bones {
+                for b in r.bones.iter_mut().chain([&mut r.root_bone]) {
                     *b = k(*b);
                 }
             }
@@ -314,6 +316,8 @@ pub struct Loader<'a> {
     pub(crate) screen_shaders: HashSet<String>,
     /// What the shaders declare whose drawing no rule knows, by name (an avatar's only).
     pub(crate) declared: HashMap<String, super::material::Declared>,
+    /// How shaders this does not know lie over what is behind them.
+    pub(crate) laid: HashMap<String, super::material::Laid>,
     /// What a Poiyomi shader's file says of itself, by the shader's GUID.
     pub(crate) says: HashMap<String, std::sync::Arc<super::material::Says>>,
 }
@@ -353,6 +357,7 @@ impl<'a> Loader<'a> {
             instance_roots: HashSet::new(),
             screen_shaders: HashSet::new(),
             declared: HashMap::new(),
+            laid: HashMap::new(),
             says: HashMap::new(),
         }
     }
@@ -710,6 +715,7 @@ pub fn object_of(class: i32, v: &Value) -> Option<Obj> {
                 materials: v.get("m_Materials").items().iter().map(|m| m.as_ref().map_or(MatSource::None, mat_source)).collect(),
                 mesh: if skinned { mesh_source(v.get("m_Mesh").as_ref()) } else { MeshSource::None },
                 bones: v.get("m_Bones").items().iter().filter_map(|b| b.as_ref()).map(|r| if r.guid.is_none() { r.file_id } else { 0 }).collect(),
+                root_bone: v.get("m_RootBone").as_ref().filter(|r| r.guid.is_none()).map_or(0, |r| r.file_id),
                 blend_weights: v.get("m_BlendShapeWeights").items().iter().map(|w| w.f32_or(0.0)).collect(),
                 lightmap_index: v.get("m_LightmapIndex").as_i64().unwrap_or(65535),
                 lightmap_st: scale_offset(v.get("m_LightmapTilingOffset")),
@@ -896,6 +902,8 @@ fn apply(obj: &mut Obj, path: &str, value: &Value, reference: Option<Ref>) {
                     r.bones.resize(i + 1, 0);
                 }
                 r.bones[i] = reference.filter(|r| r.guid.is_none()).map_or(0, |r| r.file_id);
+            } else if path == "m_RootBone" {
+                r.root_bone = reference.filter(|r| r.guid.is_none()).map_or(0, |r| r.file_id);
             } else if path == "m_Bones.Array.size" {
                 if let Some(n) = value.as_i64().filter(|n| (0..=4096).contains(n)) {
                     r.bones.resize(n as usize, 0);
@@ -984,6 +992,7 @@ fn model_graph(guid: &str, m: &Model, path: &Path) -> Graph {
                 materials: n.materials.iter().map(|&k| MatSource::Model { guid: guid.to_string(), material: k }).collect(),
                 mesh: if skinned { source.clone() } else { MeshSource::None },
                 bones: mm.skin.as_ref().map(|s| s.bones.iter().map(|&b| m.nodes[b].ids.transform).collect()).unwrap_or_default(),
+                root_bone: 0,
                 blend_weights: mm.blend_shapes.iter().map(|b| b.default_weight).collect(),
                 lightmap_index: 65535,
                 lightmap_st: [1.0, 1.0, 0.0, 0.0],

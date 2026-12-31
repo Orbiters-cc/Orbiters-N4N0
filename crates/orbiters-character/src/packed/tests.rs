@@ -529,7 +529,7 @@ fn a_changed_field_is_another_format() {
         visemes: vec![None, Some((0, 0))],
     };
     let of = blake3::hash(&postcard::to_stdvec(&h).unwrap()).to_hex();
-    assert_eq!((FORMAT, &of[..16]), (2, "c5ecb85298b482b0"));
+    assert_eq!((FORMAT, &of[..16]), (3, "c5ecb85298b482b0"));
 }
 
 fn png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {

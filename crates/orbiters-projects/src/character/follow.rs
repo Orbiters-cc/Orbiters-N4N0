@@ -6,8 +6,16 @@ use orbiters_character::skeleton::Skeleton;
 /// Where something is put when the avatar is built, by the bones it goes with.
 pub(super) enum Place {
     /// On a bone: at its position, turned as it is.
-    On { bone: usize, position: bool, rotation: bool },
+    On { bone: usize, how: Align },
     Follow(Follow),
+}
+
+/// What of it is made the bone's own. `scale`: as large as the bone is, times this.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Align {
+    pub position: bool,
+    pub rotation: bool,
+    pub scale: Option<f32>,
 }
 
 /// Unity's class numbers.
@@ -151,6 +159,8 @@ pub(super) fn read(c: &mut Character, rig: &mut Rig, components: &[Component]) {
 /// Where every bone is once the ones with a place of their own are there: its world transform.
 pub(super) fn placed(s: &Skeleton, places: &[(usize, Place)]) -> Vec<Mat4> {
     let (mut world, mut turned) = (s.world.clone(), s.world_rot.clone());
+    let size = |m: &Mat4| Vec3::new(m.x_axis.length(), m.y_axis.length(), m.z_axis.length());
+    let sized: HashMap<usize, (usize, f32)> = places.iter().filter_map(|(i, p)| if let Place::On { bone, how } = p { Some((*i, (*bone, how.scale?))) } else { None }).collect();
     if places.is_empty() {
         return world;
     }
@@ -161,7 +171,7 @@ pub(super) fn placed(s: &Skeleton, places: &[(usize, Place)]) -> Vec<Mat4> {
             own.insert(
                 *i,
                 match place {
-                    Place::On { bone, position, rotation } => (position.then(|| world[*bone].w_axis.truncate()), rotation.then(|| turned[*bone])),
+                    Place::On { bone, how } => (how.position.then(|| world[*bone].w_axis.truncate()), how.rotation.then(|| turned[*bone])),
                     Place::Follow(f) => f.at(&world, &turned),
                 },
             );
@@ -173,6 +183,8 @@ pub(super) fn placed(s: &Skeleton, places: &[(usize, Place)]) -> Vec<Mat4> {
                 (world[i], turned[i]) = (w, q);
                 continue;
             };
+            let grown = sized.get(&i).map(|(bone, times)| size(&world[*bone]) * *times / size(&w)).filter(|g| g.is_finite() && g.min_element() > 0.);
+            let w = grown.map_or(w, |g| w * Mat4::from_scale(g));
             let from = w.w_axis.truncate();
             let (at, turn) = (at.unwrap_or(from), turn.unwrap_or(q));
             // Moved whole, with the size it has.

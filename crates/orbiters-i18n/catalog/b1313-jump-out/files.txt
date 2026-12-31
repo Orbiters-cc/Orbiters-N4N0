@@ -1,0 +1,2 @@
+# Why the avatar that is sent out on the desktop is not out yet. (What Home says of it is in `pages/home/figure.rs`, with `b1252-home`.)
+crates/orbiters-desktop/src/home_character/out.rs

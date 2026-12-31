@@ -95,8 +95,10 @@ pub enum Ask {
 /// What it says.
 #[derive(Debug)]
 pub enum Says {
-    /// Everything of it is there: it can come out.
-    Ready,
+    /// Everything of it is there: it can come out. How long it was read, and then made on the graphics card.
+    Ready { read: Duration, made: Duration },
+    /// It has yet to come out, and this keeps it from that; or no more.
+    Held(Option<Held>),
     /// It is to be seen out here.
     Out,
     /// It stands in its place in the window ([`crate::moves::at_home`]), which may show it from here on.
@@ -109,6 +111,15 @@ pub enum Says {
     Menu { at: [i32; 2], stays: bool, moved: bool },
     /// It cannot go on, and why, for the log.
     Failed(anyhow::Error),
+}
+
+/// Why nobody would see it come out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// Something fills the display it comes out on.
+    Full,
+    /// The computer is locked, or its displays are off.
+    Dark,
 }
 
 /// Reads the avatar, on a thread; told to stop by the flag. With which of its meshes are off.
@@ -276,6 +287,9 @@ pub struct App {
     load: Load,
     /// Being read, and how to stop that.
     reading: Option<(Receiver<Read>, Arc<AtomicBool>)>,
+    /// Since when it is read, or was made ready last; and what was said last of what keeps it.
+    since: Instant,
+    held_back: Option<Held>,
     door: Box<dyn Fn() -> Option<Door>>,
     says: Box<dyn FnMut(Says)>,
     /// It has yet to be seen out here, and that is to be said.
@@ -353,7 +367,7 @@ impl App {
             RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let mut app = Self {
-            w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
+            w, wakes, picture: None, load: how.load, reading: None, since: Instant::now(), held_back: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
             desk: Desk::new(how.game), moves: Moves::default(), hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
             rests: how.rests, game: how.game, touch: None, held: None, full_at: None, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
@@ -369,6 +383,7 @@ impl App {
         if let Some((_, stop)) = self.reading.take() {
             stop.store(true, Ordering::Relaxed);
         }
+        self.since = Instant::now();
         let ((tx, rx), stop) = (channel(), Arc::new(AtomicBool::new(false)));
         let (load, told, wakes) = (self.load.clone(), stop.clone(), self.wakes.clone());
         let begun = std::thread::Builder::new().name("buddy-reads".into()).spawn(move || {
@@ -388,6 +403,7 @@ impl App {
     fn take(&mut self) {
         let Some(read) = self.reading.as_ref().and_then(|(rx, _)| rx.try_recv().ok()) else { return };
         self.reading = None;
+        let (read_in, making) = (self.since.elapsed(), Instant::now());
         // (Until everything of it is there.)
         let _lift = Lift::new();
         let made = read.and_then(|(c, hidden)| Picture::new(self.w, &c, hidden));
@@ -403,7 +419,7 @@ impl App {
                         q.figure.gets_ready(&q.card, size);
                     }
                     self.waits = Some(Instant::now());
-                    (self.says)(Says::Ready);
+                    (self.says)(Says::Ready { read: read_in, made: making.elapsed() });
                 }
                 self.fit();
             }
@@ -533,7 +549,35 @@ impl App {
     }
     /// Whatever it did, nobody would see it.
     fn unseen(&self) -> bool {
-        self.locked || self.dark || self.full == Full::All || matches!(self.full, Full::On(s) if s == self.screen || self.screen == 0)
+        self.locked || self.dark || self.full == Full::All || matches!(self.full, Full::On(s) if s == self.screen)
+    }
+    /// What fills a display hides it only there: until it is out, on the one it would come out on. And the app's own window, with its place
+    /// in it to be seen, hides nothing of it.
+    fn covers(&mut self) {
+        if !matches!(self.full, Full::On(_)) {
+            return;
+        }
+        let door = (self.door)();
+        if self.buddy.is_none() {
+            let on = self.desk.display(door.map(|d| d.at));
+            if on != self.screen {
+                (self.screen, self.beat) = (on, desk::beat(on));
+            }
+        }
+        if door.is_some_and(|d| d.process != 0 && self.desk.front_is(d.process)) {
+            self.full = Full::No;
+        }
+    }
+    /// What keeps it from coming out, as soon as it is that or no more.
+    fn says_held(&mut self) {
+        let held = match self.buddy.is_none() && !self.rests && self.unseen() {
+            true if self.locked || self.dark => Some(Held::Dark),
+            true => Some(Held::Full),
+            false => None,
+        };
+        if std::mem::replace(&mut self.held_back, held) != held {
+            (self.says)(Says::Held(held));
+        }
     }
     fn look(&mut self) {
         if let Some(w) = self.desk.read() {
@@ -549,6 +593,7 @@ impl App {
             self.full_at = Some(Instant::now());
             self.full = self.desk.full();
         }
+        self.covers();
         if let Some(touch) = self.touch.as_ref().filter(|_| asks) {
             touch.rises();
         }
@@ -688,6 +733,7 @@ impl App {
             self.watch = Some(r);
         }
         self.look();
+        self.says_held();
         // (It does not vanish under somebody's eyes.)
         let fades = self.rests && self.shown && !self.unseen() && self.buddy.is_some() && self.picture.as_ref().is_some_and(|p| !p.lost.load(Ordering::Acquire));
         if let Some(b) = self.buddy.as_ref().filter(|_| fades && self.stands >= 1.0) {
@@ -701,7 +747,10 @@ impl App {
         if self.hidden() {
             return self.hide();
         }
-        self.hidden_since = None;
+        // (Kept from it until now: the window has yet to hear that, and lets it go then.)
+        if self.hidden_since.take().is_some() && self.buddy.is_none() {
+            self.waits = self.waits.map(|_| Instant::now());
+        }
         if self.picture.as_ref().is_some_and(|p| p.lost.load(Ordering::Acquire)) {
             // The graphics card went away under it (a driver's update): once more from the beginning.
             self.let_go();

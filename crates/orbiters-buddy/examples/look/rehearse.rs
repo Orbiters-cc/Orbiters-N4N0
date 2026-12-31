@@ -124,6 +124,10 @@ fn bud(a: &mut App) -> &mut Buddy {
 }
 
 impl Rehearsal {
+    /// The other program, as if its window were the app's.
+    pub fn others(&self) -> u32 {
+        self.others.dwProcessId
+    }
     /// The desktop is made, this thread goes there, and the other program's windows come: all before anything of ours has one.
     pub fn begin(script: &str, out: &str, with: &str) -> Self {
         unsafe {
@@ -270,6 +274,16 @@ impl Rehearsal {
                     SetWindowPos(h, HWND_TOP, s.x0 as i32, s.y0 as i32, s.w() as i32, s.h() as i32, SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
                 }
                 a.desk().front = Some(h);
+            }
+            // One fills the display and is in front, also before the avatar is out.
+            "covers" => {
+                let h = test_window(n(1));
+                unsafe {
+                    SetWindowLongW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as i32);
+                    SetWindowPos(h, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+                }
+                a.desk().front = Some(h);
+                desk::dirty();
             }
             // Beside a game: Windows says that one fills the displays, or no more.
             "fills" => a.desk().said = Some(if n(1) > 0.0 { 2 } else { 5 }),

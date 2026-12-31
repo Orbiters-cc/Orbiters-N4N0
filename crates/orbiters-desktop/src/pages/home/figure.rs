@@ -12,7 +12,7 @@ use super::counted;
 use super::own::Kind;
 use super::still_line;
 use crate::home_character::view::{Ground, Lane};
-use crate::home_character::Host;
+use crate::home_character::{Host, Waits};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
 use orbiters_character::ANIMATIONS;
 use orbiters_i18n::{mark, tr};
@@ -33,6 +33,8 @@ const TOES: f32 = 17.0;
 const SWITCH_ROW: f32 = 34.0;
 /// One line of why, over that switch.
 pub const WHY_ROW: f32 = 22.0;
+/// What a second line of it needs where that switch is not.
+pub const SECOND_LINE: f32 = 14.0;
 /// The character's height, of the page's.
 const TALL: f32 = 0.74;
 /// The content's margin without a character.
@@ -63,12 +65,27 @@ pub const AWAY: &str = mark("Out on your desktop");
 /// The tip of what waits for it to be home.
 pub const OUT_RESTS: &str = mark("Bring your avatar home to change this.");
 pub const FELL: &str = mark("An error brought your avatar back home.");
+pub const STAYED: &str = mark("It could not go out. Try again.");
+/// Why the one that is to be out on the desktop is not there yet.
+pub const COMING: &str = mark("Getting ready to jump out");
+pub const AFTER_STEAMVR: &str = mark("Waiting for SteamVR to close");
+pub const AFTER_FULL: &str = mark("Waiting for full screen to end");
 pub const FORCE: &str = mark("Force show");
 pub const FORCE_SAYS: &str = mark("Shows your avatar even while VRChat runs or your computer is busy. It takes a little of your graphics card.");
 
 /// Why the one out on the desktop makes way ([`crate::controller::buddy::makes_way`]).
 pub fn resting(snap: &crate::state::Snapshot) -> &'static str {
     if snap.vrchat.running { RESTS } else { BUSY }
+}
+
+/// [`Waits`], in words.
+pub fn waiting(snap: &crate::state::Snapshot, why: Waits) -> &'static str {
+    match why {
+        Waits::Coming => COMING,
+        Waits::Headset => AFTER_STEAMVR,
+        Waits::Busy => resting(snap),
+        Waits::Full => AFTER_FULL,
+    }
 }
 
 /// An animation's name.

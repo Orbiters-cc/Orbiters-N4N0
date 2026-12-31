@@ -307,8 +307,18 @@ pub fn host_info(name: &str, osc_ip: Ipv4Addr, osc_port: u16) -> serde_json::Val
 
 /// How long [`OscService`]'s `Drop` rings its receiving thread before it leaves it to itself. A minute in this crate's tests,
 /// so that a stop whose ringing is not heard takes a minute and shows, whatever the speed of the machine (with a second, a
-/// busy one could not tell them apart).
-const RING_FOR: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_secs(15) };
+/// busy one could not tell them apart). Two seconds for the person who quits (production 60288: 15.5 s): the thread ends with the
+/// app anyway.
+const RING_FOR: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_secs(2) };
+
+/// Why the receiving thread did not hear that it stops, as far as this side can tell.
+fn unheard(handing_over: bool, rang: &std::io::Result<usize>) -> &'static str {
+    match rang {
+        _ if handing_over => "it is still handing over what it received", // i18n: not shown (the log)
+        Err(_) => "its wake-up could not be sent",                         // i18n: not shown (the log)
+        Ok(_) => "its wake-up was sent and did not arrive",                // i18n: not shown (the log)
+    }
+}
 
 /// OSCQuery requests answered at once at most: each has a thread for up to a second and a half.
 const MAX_ANSWERING: usize = 8;
@@ -784,6 +794,8 @@ pub struct OscService {
     last_received: Arc<AtomicU64>,
     /// Datagrams read and dropped where they arrived ([`OscService::turned_away`]).
     turned_away: Arc<AtomicU64>,
+    /// The receiving thread is in the caller's `on_events`: no wake-up reaches it there.
+    handing_over: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -932,7 +944,7 @@ impl OscService {
             sender: Arc::new(udp), osc_port, query_port, bound, route: route.clone(), stop: stop.clone(),
             mdns: None, browse_mdns: false, wanted: None, announcement: None, sightings: None,
             vrchat_query: vrchat_query.clone(), last_received: last_received.clone(),
-            turned_away: turned_away.clone(), threads: Vec::new(),
+            turned_away: turned_away.clone(), handing_over: Arc::default(), threads: Vec::new(),
         };
         let threads = &mut service.threads;
         {
@@ -940,6 +952,7 @@ impl OscService {
             let udp = service.sender.clone();
             let last_received = last_received.clone();
             let turned_away = turned_away.clone();
+            let handing_over = service.handing_over.clone();
             let mut heard = Heard::of(&route);
             let filter_route = route.clone();
             threads.push(std::thread::Builder::new().name("osc-receive".into()).spawn(move || {
@@ -965,7 +978,9 @@ impl OscService {
                     if let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..n]) {
                         take_events(packet, &mut events);
                         if !events.is_empty() {
+                            handing_over.store(true, Ordering::Relaxed);
                             on_events(&mut events, at);
+                            handing_over.store(false, Ordering::Relaxed);
                             events.clear();
                         }
                     }
@@ -1863,6 +1878,15 @@ fn watch_vrchat(
 
 impl Drop for OscService {
     fn drop(&mut self) {
+        self.stop_within(RING_FOR);
+    }
+}
+
+impl OscService {
+    /// Stops everything, waiting `limit` at most for the receiving thread: why it was not heard to stop, if it was not.
+    fn stop_within(&mut self, limit: Duration) -> Option<&'static str> {
+        let since = Instant::now();
+        let mut why = None;
         self.stop.store(true, Ordering::Relaxed);
         // The browsing thread waits for what comes next: nothing comes any more.
         self.sightings = None;
@@ -1875,21 +1899,25 @@ impl Drop for OscService {
         }
         // The receiving thread and the OSCQuery server wait for what comes next: empty datagrams and a connection wake
         // them, to see they are done. One that cannot be woken is left behind rather than holding up the app's end.
-        let ring = || drop(self.sender.send_to(&[], (self.bound, self.osc_port)));
-        ring();
+        let ring = || self.sender.send_to(&[], (self.bound, self.osc_port));
+        let mut rang = ring();
         let woken = TcpStream::connect_timeout(&SocketAddr::from((self.bound, self.query_port)), Duration::from_millis(500)).is_ok();
-        let since = Instant::now();
         for t in self.threads.drain(..) {
             match t.thread().name() {
                 Some("oscquery-http") if !woken => continue,
                 // A ring can be lost (a full buffer, whose datagrams wake it too): again until it is heard.
                 Some("osc-receive") => {
-                    while !t.is_finished() && since.elapsed() < RING_FOR {
-                        ring();
+                    while !t.is_finished() && since.elapsed() < limit {
+                        rang = ring();
                         std::thread::sleep(Duration::from_millis(1));
                     }
                     if !t.is_finished() {
-                        eprintln!("the OSC receiver was not heard to stop");
+                        let said = unheard(self.handing_over.load(Ordering::Relaxed), &rang);
+                        why = Some(said);
+                        // (Whether the other socket of the same address answered tells a network that swallows both from this one alone.)
+                        crate::log_warn!("OSC: the receiver did not stop within {ms} ms: {why} (os {code}), this computer's own address {own}, OSCQuery woken {woken}", // i18n: not shown (the log)
+                            ms = since.elapsed().as_millis(), why = crate::app_log::Word(said), code = rang.as_ref().err().and_then(|e| e.raw_os_error()).unwrap_or(0),
+                            own = self.bound.is_loopback(), woken = woken);
                         continue;
                     }
                 }
@@ -1897,6 +1925,7 @@ impl Drop for OscService {
             }
             let _ = t.join();
         }
+        why
     }
 }
 
@@ -2149,6 +2178,25 @@ mod tests {
             assert!(begin.elapsed() < PATIENCE, "the service never read the datagram it should drop ({} dropped)", svc.turned_away());
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Production 60288: a quit waited 15.5 s for a receiver that did not hear its wake-up, and the log did not say why.
+    #[test]
+    fn a_receiver_that_does_not_stop_is_left_behind_with_its_reason() {
+        let (entered, inside) = mpsc::channel();
+        let (let_go, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let mut svc = OscService::start("Orbiters - N4N0 test", &[], Network::Loopback { vrchat_port: 9 }, false, move |_, _| {
+            let _ = entered.send(());
+            let _ = held.lock().unwrap().recv();
+        }).unwrap();
+        let msg = OscPacket::Message(OscMessage { addr: "/avatar/parameters/A".into(), args: vec![OscType::Bool(true)] });
+        UdpSocket::bind("127.0.0.1:0").unwrap().send_to(&rosc::encoder::encode(&msg).unwrap(), ("127.0.0.1", svc.osc_port)).unwrap();
+        inside.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(svc.stop_within(Duration::from_millis(50)), Some("it is still handing over what it received"));
+        drop(let_go);
+        let mut idle = OscService::start("Orbiters - N4N0 test", &[], Network::Loopback { vrchat_port: 9 }, false, |_, _| {}).unwrap();
+        assert_eq!(idle.stop_within(PATIENCE), None);
     }
 
     #[test]

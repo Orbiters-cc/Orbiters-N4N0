@@ -9,6 +9,7 @@ pub mod brain;
 pub mod buddy;
 pub mod draw;
 pub mod moves;
+pub mod unseen;
 #[cfg(windows)]
 pub mod windows;
 pub mod world;

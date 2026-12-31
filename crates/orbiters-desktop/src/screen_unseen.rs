@@ -38,13 +38,20 @@ fn look(ctx: &egui::Context) {
     }
 }
 
+/// One that is awake may be looked at, whichever it is; with none known, somebody may look too.
+#[cfg(target_os = "macos")]
+fn all_asleep(displays: impl Iterator<Item = bool>) -> bool {
+    let mut displays = displays.peekable();
+    displays.peek().is_some() && displays.all(|asleep| asleep)
+}
+
 #[cfg(target_os = "macos")]
 fn dark() -> bool {
     use objc2_core_foundation::CFString;
     use std::ffi::c_void;
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
-        fn CGMainDisplayID() -> u32;
+        fn CGGetOnlineDisplayList(most: u32, displays: *mut u32, count: *mut u32) -> i32;
         fn CGDisplayIsAsleep(display: u32) -> u32;
         fn CGSessionCopyCurrentDictionary() -> *const c_void;
     }
@@ -56,7 +63,10 @@ fn dark() -> bool {
     }
     // SAFETY: plain questions; the dictionary is ours to release, and what it holds is read before that.
     unsafe {
-        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
+        // (The online ones: macOS leaves those asleep out of its active ones.)
+        let (mut displays, mut count) = ([0; 32], 0);
+        let listed = CGGetOnlineDisplayList(32, displays.as_mut_ptr(), &mut count) == 0;
+        if listed && all_asleep(displays.iter().take(count as usize).map(|d| CGDisplayIsAsleep(*d) != 0)) {
             return true;
         }
         let session = CGSessionCopyCurrentDictionary();
@@ -72,10 +82,19 @@ fn dark() -> bool {
     }
 }
 
-/// Windows says so by itself, to a thread started once.
+/// Windows says so by itself, to a thread started once. Whoever uses the window sees it, whatever was said until then.
 #[cfg(windows)]
 fn look(ctx: &egui::Context) {
     use orbiters_core::app_log::OrLog as _;
+    use egui::Event;
+    let used = |i: &egui::InputState| {
+        let does = |e: &Event| matches!(e, Event::PointerButton { .. } | Event::Key { pressed: true, .. } | Event::MouseWheel { .. } | Event::Text(_) | Event::WindowFocused(true));
+        i.pointer.delta() != egui::Vec2::ZERO || i.events.iter().any(does)
+    };
+    if UNSEEN.load(Ordering::Acquire) && ctx.input(used) {
+        orbiters_buddy::windows::unseen::used();
+        UNSEEN.store(false, Ordering::Release);
+    }
     static WATCHED: std::sync::Once = std::sync::Once::new();
     WATCHED.call_once(|| {
         let ctx = ctx.clone();
@@ -91,3 +110,15 @@ fn look(ctx: &egui::Context) {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn look(_: &egui::Context) {}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::all_asleep;
+
+    #[test]
+    fn one_display_awake_is_a_screen_that_is_seen() {
+        assert!(all_asleep([true, true].into_iter()));
+        assert!(!all_asleep([true, false].into_iter()), "the main one sleeps, the other is looked at");
+        assert!(!all_asleep([].into_iter()), "none known");
+    }
+}

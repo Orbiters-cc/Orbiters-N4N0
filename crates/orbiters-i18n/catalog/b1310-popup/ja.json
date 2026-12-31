@@ -1,0 +1,16 @@
+{
+  "That didn't work": "うまくいきませんでした",
+  "That was done a moment ago. Try again shortly.": "たった今送ったばかりです。少し待ってからもう一度お試しください。",
+  "Came online": "オンラインになりました",
+  "Went offline": "オフラインになりました",
+  "Now on {status}": "今は{status}",
+  "In a world now": "今ワールドにいます",
+  "In a public world now": "今パブリックのワールドにいます",
+  "In your world now": "今あなたのワールドにいます",
+  "Changed their status": "ステータスを変えました",
+  "Status says “{words}”": "ステータスに「{words}」とあります",
+  "All in {world}": "全員が{world}にいます",
+  "{count} in {world}": "{world}に{count}人",
+  "press\u0004Reply": "返信",
+  "press\u0004Invite": "招待"
+}

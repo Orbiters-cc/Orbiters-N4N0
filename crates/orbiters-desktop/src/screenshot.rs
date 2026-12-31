@@ -137,6 +137,7 @@ mod b1233_tools;
 pub(crate) mod b1233_groups_3d;
 pub(crate) mod b1260_graph;
 mod b1299_morph;
+mod b1310_popup;
 mod b1308_launching;
 mod b1233_rows;
 mod b1234_rows;
@@ -3846,6 +3847,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1282_new_year::append(&mut scenarios);
     b1282_new_year::over_any(&mut scenarios);
     b1299_morph::append(&mut scenarios);
+    // Batch 1310: the desktop's cards.
+    b1310_popup::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4583,7 +4586,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             |ui| {
                 app.logic_offline(ui.ctx());
                 app.draw(ui);
-                b1222_desktop_ux_trim::paint_overlay(ui, sc.name);
+                b1310_popup::paint_overlay(ui, sc.name);
                 // (Painted by the window itself, over the pages: `App::ui`.)
                 orbiters_ui::autoscroll::paint(ui.ctx());
             },

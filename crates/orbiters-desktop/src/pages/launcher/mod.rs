@@ -1217,19 +1217,7 @@ fn save_folded(folded: &HashSet<String>) {
 // --- What every part draws the same way ---
 
 // Drawn the same way by the overlay's panels too: below both (`layers`).
-pub use crate::shared_marks::{access_name, status_color, status_name};
-
-/// A trust rank's colour on the name, softened to sit with the rest.
-pub fn rank_color(rank: Rank) -> Color32 {
-    let c = match rank {
-        Rank::Visitor => theme::fg_2(),
-        Rank::NewUser => Color32::from_rgb(0x5a, 0x9b, 0xff),
-        Rank::User => Color32::from_rgb(0x4c, 0xd9, 0x7b),
-        Rank::KnownUser => Color32::from_rgb(0xff, 0x96, 0x5c),
-        Rank::TrustedUser => Color32::from_rgb(0xb3, 0x86, 0xff),
-    };
-    theme::mix(theme::fg(), c, 0.8)
-}
+pub use crate::shared_marks::{access_name, rank_color, status_color, status_name};
 
 pub fn rank_name(rank: Rank) -> &'static str {
     match rank {

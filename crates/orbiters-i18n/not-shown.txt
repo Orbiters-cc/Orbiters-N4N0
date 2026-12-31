@@ -290,3 +290,6 @@ crates/orbiters-desktop/src/overlay/orbit/desktop/hand.rs
 crates/orbiters-desktop/src/overlay/orbit/desktop/hand_record.rs
 # A page and a window made up for the tests of what opens from what.
 crates/orbiters-ui/src/shared_tests.rs
+crates/orbiters-desktop/src/desktop_notify_tests.rs
+crates/orbiters-desktop/src/notify_card/tests.rs
+crates/orbiters-desktop/src/notify_card/over_windows.rs

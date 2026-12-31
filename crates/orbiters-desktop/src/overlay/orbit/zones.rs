@@ -999,14 +999,19 @@ pub fn place(zone: Zone, client: Vec2) -> Option<Placed> {
 }
 
 /// The same around a menu whose centre and unit are `(center, unit)`.
-pub fn place_in(zone: Zone, client: Vec2, (center, unit): (Pos2, f32)) -> Option<Placed> {
+pub fn place_in(zone: Zone, client: Vec2, menu: (Pos2, f32)) -> Option<Placed> {
+    place_moved(zone, client, menu, Vec2::ZERO)
+}
+
+/// The same with its first place moved by `by` units.
+fn place_moved(zone: Zone, client: Vec2, (center, unit): (Pos2, f32), by: Vec2) -> Option<Placed> {
     let window = Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE);
     let bleed = if zone.on_the_wing_backing() { WING_BLEED } else { 0.0 };
     let at = |units: Rect| {
         let units = units.expand(bleed);
         Rect::from_min_max(center + units.min.to_vec2() * unit, center + units.max.to_vec2() * unit)
     };
-    let first = at(zone.units());
+    let first = at(zone.units().translate(by));
     let rect = if window.contains_rect(first) {
         first
     } else {
@@ -1042,6 +1047,20 @@ pub const VRCHAT_QM_LEFT_WING: Rect = Rect { min: pos2(-351.0, -150.0), max: pos
 pub const VRCHAT_QM_RIGHT_WING: Rect = Rect { min: pos2(188.0, -150.0), max: pos2(351.0, 186.0) };
 pub const VRCHAT_QM_BOTTOM: Rect = Rect { min: pos2(-242.0, 204.0), max: pos2(242.0, 262.0) };
 
+/// Some people's Quick Menu is taller (measured on one person's picture, 2026-12-29: VRChat's new Launch Pad): the foot of its main panel and its row of icons where they always
+/// are, its top, the line over it and both its wings this much higher ([`super::find_menu::taller`]).
+pub const VRCHAT_QM_TALLER: f32 = 50.0;
+/// What makes N4N0's page, about its foot, as tall as such a menu with the line over it: it hides VRChat's header as it does the usual one's.
+const TALLER_PAGE: f32 = 490.0 / 440.0;
+/// How far the wing steps aside for that page, so that the page is not over its first tiles.
+const TALLER_ASIDE: f32 = 40.0;
+
+/// How far aside the wing of a taller Quick Menu goes in this window: none where there is room for the wing and not for that, and then the page stays its usual size.
+fn taller_aside(client: Vec2, (center, unit): (Pos2, f32)) -> f32 {
+    let fits = |aside: f32| center.x + (524.0 + WING_BLEED + aside) * unit <= client.x - EDGE;
+    if fits(0.0) && !fits(TALLER_ASIDE) { 0.0 } else { TALLER_ASIDE }
+}
+
 /// Vertical gap between the top of VRChat's Quick Menu group (`VRCHAT_QM_HEADER.top()`) and the "Show Orbiters" pill.
 pub const SHOW_PILL_GAP: f32 = 12.0;
 
@@ -1056,13 +1075,13 @@ pub fn show_pill_units(width: f32, height: f32) -> Rect {
 /// The "Show Orbiters" pill placed in a desktop window of `client` pixels: uses [`show_pill_units`] and clamps
 /// horizontally inside the window on unusually narrow windows while staying above VRChat's Quick Menu group.
 pub fn show_pill_on_screen(client: Vec2, width: f32, height: f32) -> Option<Placed> {
-    show_pill_at(client, quick_menu(client), width, height)
+    show_pill_at(client, quick_menu(client), false, width, height)
 }
 
-/// The same over a Quick Menu whose centre and unit in the window are these.
-pub fn show_pill_at(client: Vec2, (center, unit): (Pos2, f32), width: f32, height: f32) -> Option<Placed> {
+/// The same over a Quick Menu whose centre and unit in the window are these, `taller` or not ([`VRCHAT_QM_TALLER`]).
+pub fn show_pill_at(client: Vec2, (center, unit): (Pos2, f32), taller: bool, width: f32, height: f32) -> Option<Placed> {
     let window = Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE);
-    let mut units = show_pill_units(width, height);
+    let mut units = show_pill_units(width, height).translate(vec2(0.0, if taller { -VRCHAT_QM_TALLER } else { 0.0 }));
     let max_x = (window.right() - center.x) / unit;
     let min_x = (window.left() - center.x) / unit;
     if units.right() > max_x {
@@ -1082,14 +1101,16 @@ pub fn show_pill_at(client: Vec2, (center, unit): (Pos2, f32), width: f32, heigh
 
 /// The page and its head where they go around VRChat's window, at the page's size chosen.
 pub fn sheet_places(client: Vec2, page: f32) -> (Option<Placed>, Option<Placed>) {
-    sheet_places_at(client, quick_menu(client), page)
+    sheet_places_at(client, quick_menu(client), false, page)
 }
 
-/// The same in front of a Quick Menu whose centre and unit in the window are these; in front of its usual place where they do not fit there.
-pub fn sheet_places_at(client: Vec2, menu: (Pos2, f32), page: f32) -> (Option<Placed>, Option<Placed>) {
+/// The same in front of a Quick Menu whose centre and unit in the window are these, `taller` or not ([`VRCHAT_QM_TALLER`]); in front of its usual place where they do
+/// not fit there.
+pub fn sheet_places_at(client: Vec2, menu: (Pos2, f32), taller: bool, page: f32) -> (Option<Placed>, Option<Placed>) {
     let both = |menu| place_in(Zone::Takeover, client, menu).zip(place_in(Zone::SheetBack, client, menu)).map(|(take, back)| (Some(take), Some(back)));
     let (take, back) = both(menu).unwrap_or_else(|| (place(Zone::Takeover, client), place(Zone::SheetBack, client)));
     let anchor = take.map(|p| p.rect.center_bottom());
+    let page = if taller && taller_aside(client, menu) > 0.0 { page * TALLER_PAGE } else { page };
     (page_scaled(take, page, anchor, client), page_scaled(back, page, anchor, client))
 }
 
@@ -1110,15 +1131,18 @@ fn strip_caption(client: Vec2, (center, unit): (Pos2, f32)) -> Option<Placed> {
 
 /// Every zone that fits around a menu, the Quick Menu's as chosen: the strip when `strip`, and in any case where the wing does not fit.
 pub fn layout_as(around: Around, client: Vec2, strip: bool) -> Vec<Placed> {
-    laid(around, client, strip, frame(around, client))
+    laid(around, client, strip, frame(around, client), Vec2::ZERO)
 }
 
 /// The same around a menu of VRChat's whose centre and unit are not where [`frame`] has them, where it was found (`find_menu`). A part that has no room round the Quick
-/// Menu there, a few pixels from its usual place, puts them all round the usual one: nobody loses a tile for it.
+/// Menu there, a few pixels from its usual place, puts them all round the usual one: nobody loses a tile for it. Beside a `taller` one ([`VRCHAT_QM_TALLER`]) the wing is
+/// as much higher as VRChat's own.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn layout_at(around: Around, client: Vec2, strip: bool, menu: (Pos2, f32)) -> Vec<Placed> {
-    let there = laid(around, client, strip, menu);
-    if around != Around::QuickMenu || menu == frame(around, client) {
+pub fn layout_at(around: Around, client: Vec2, strip: bool, menu: (Pos2, f32), taller: bool) -> Vec<Placed> {
+    let taller = taller && around == Around::QuickMenu;
+    let by = if taller { vec2(taller_aside(client, menu), -VRCHAT_QM_TALLER) } else { Vec2::ZERO };
+    let there = laid(around, client, strip, menu, by);
+    if around != Around::QuickMenu || menu == frame(around, client) && !taller {
         return there;
     }
     let usual = layout_as(around, client, strip);
@@ -1129,7 +1153,7 @@ pub fn layout_at(around: Around, client: Vec2, strip: bool, menu: (Pos2, f32)) -
 /// (`desktop_mac::wheel`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn layout_wheel_at(client: Vec2, center: Pos2, radius: f32) -> Vec<Placed> {
-    laid(Around::Wheel, client, false, (center, radius / 100.0))
+    laid(Around::Wheel, client, false, (center, radius / 100.0), Vec2::ZERO)
 }
 
 /// Every zone that fits around a menu.
@@ -1137,13 +1161,14 @@ pub fn layout(around: Around, client: Vec2) -> Vec<Placed> {
     layout_as(around, client, false)
 }
 
-fn laid(around: Around, client: Vec2, strip: bool, menu: (Pos2, f32)) -> Vec<Placed> {
+/// `wing`: how far what stands beside the Quick Menu is from its usual place, in units.
+fn laid(around: Around, client: Vec2, strip: bool, menu: (Pos2, f32), wing: Vec2) -> Vec<Placed> {
     if strip && around == Around::QuickMenu {
         if let Some(row) = place_in(Zone::QmStrip, client, menu) {
             return std::iter::once(row).chain(strip_caption(client, menu)).collect();
         }
     }
-    let mut out: Vec<Placed> = Zone::around(around).iter().filter_map(|z| place_in(*z, client, menu)).collect();
+    let mut out: Vec<Placed> = Zone::around(around).iter().filter_map(|z| place_moved(*z, client, menu, if around == Around::QuickMenu && z.units().left() >= 362.0 { wing } else { Vec2::ZERO })).collect();
     // No room for the wing, all of it or none: a strip that covers none of VRChat's panels.
     if around == Around::QuickMenu && !Zone::WING.iter().all(|z| out.iter().any(|p| p.zone == *z)) {
         out.retain(|p| !Zone::WING.contains(&p.zone) && p.zone != Zone::QmUpdate);
@@ -1154,6 +1179,46 @@ fn laid(around: Around, client: Vec2, strip: bool, menu: (Pos2, f32)) -> Vec<Pla
 
 #[cfg(test)]
 mod tests {
+    /// Beside VRChat's taller Quick Menu (batch 1314): the wing as much higher as VRChat's own wings, the page and its head over all of the menu with the line on it, Show over
+    /// that, each clear of the other; nobody loses a tile for it, at 1080p, in a small window or in a narrow one. The usual menu's are as they were.
+    #[test]
+    fn ours_follow_the_top_of_a_taller_quick_menu() {
+        let up = |r: Rect| r.translate(vec2(0.0, -VRCHAT_QM_TALLER));
+        let menu = [up(VRCHAT_QM_HEADER), up(VRCHAT_QM_MAIN).union(VRCHAT_QM_MAIN), up(VRCHAT_QM_LEFT_WING), up(VRCHAT_QM_RIGHT_WING), VRCHAT_QM_BOTTOM];
+        for (w, h) in SIZES.into_iter().chain([(2560.0, 1440.0), (1366.0, 768.0), (1440.0, 900.0), (1024.0, 768.0), (1500.0, 1000.0)]) {
+            for row in [0.0, -11.0 / 720.0 * h] {
+                let (client, name) = (vec2(w, h), format!("{w}x{h} {row}"));
+                let (center, unit) = quick_menu(client);
+                let at = (center + vec2(0.0, row), unit);
+                let screen = |u: Rect| Rect::from_min_max(at.0 + u.min.to_vec2() * unit, at.0 + u.max.to_vec2() * unit);
+                let window = Rect::from_min_size(pos2(0.0, 0.0), client);
+                let (usual, ours) = (layout_at(Around::QuickMenu, client, false, at, false), layout_at(Around::QuickMenu, client, false, at, true));
+                assert_eq!(ours.iter().map(|p| p.zone).collect::<Vec<_>>(), usual.iter().map(|p| p.zone).collect::<Vec<_>>(), "{name}");
+                for (p, was) in ours.iter().zip(&usual) {
+                    assert!(window.contains_rect(p.rect) && (p.rect.size() - was.rect.size()).length() <= 2.0, "{name}: {:?}", p.zone);
+                    assert!(menu.iter().all(|m| !screen(*m).shrink(1.0).intersects(p.rect) || p.zone == Zone::QmStrip || p.zone == Zone::QmCaption), "{name}: {:?} over VRChat's menu", p.zone);
+                }
+                let wing = |of: &[Placed]| of.iter().find(|p| p.zone == Zone::WingName).map(|p| p.rect);
+                let (page, back) = sheet_places_at(client, at, true, 1.0);
+                let (Some(page), Some(back)) = (page, back) else { panic!("{name}: no page") };
+                let (_, plain) = sheet_places_at(client, at, false, 1.0);
+                assert!(window.contains_rect(page.rect.union(back.rect)), "{name}");
+                if let (Some(ours), Some(was)) = (wing(&ours), wing(&usual)) {
+                    assert!((was.top() - ours.top() - VRCHAT_QM_TALLER * unit).abs() <= 1.5, "{name}: level with My Profile");
+                    assert!(ours.left() + 1.0 >= back.rect.right(), "{name}: the page is not over the wing");
+                }
+                if back.rect.width() > plain.unwrap().rect.width() + 1.0 {
+                    assert!(menu[..4].iter().all(|m| back.rect.expand(1.5).contains_rect(screen(*m))), "{name}: VRChat's header shows over the page");
+                }
+                // (Its usual size only where the wing is there and has no room to step aside for the larger one: in a window of 3 to 2.)
+                let larger = back.rect.width() > plain.unwrap().rect.width() + 1.0;
+                assert_eq!(larger, wing(&ours).is_none() || w / h > 1.55, "{name}: the larger page, but where it would lie on the wing");
+                let show = show_pill_at(client, at, true, 180.0, 30.0).unwrap_or_else(|| panic!("{name}: no Show"));
+                assert!(window.contains_rect(show.rect) && (show.rect.top() <= EDGE + 1.0 || menu.iter().all(|m| !screen(*m).intersects(show.rect))), "{name}: Show is over VRChat's menu");
+            }
+        }
+    }
+
     /// Around VRChat's window the page shrinks about its foot's middle, its head with it, at every size offered; never larger than the window lets.
     #[test]
     fn the_page_and_its_head_shrink_together_about_its_foot() {

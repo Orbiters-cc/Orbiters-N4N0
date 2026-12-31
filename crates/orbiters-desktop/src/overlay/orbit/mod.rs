@@ -637,6 +637,8 @@ pub struct Panels {
     peek_client: Option<egui::Vec2>,
     /// VRChat's Quick Menu's and its wheel's centre and unit in that window, where they were found (`find_menu`); their usual ones without.
     peek_menus: Option<[(egui::Pos2, f32); 2]>,
+    /// Its Quick Menu is the taller one ([`zones::VRCHAT_QM_TALLER`]).
+    peek_taller: bool,
     /// The footprint sheet's tab, and the five minutes its graphs show.
     footprint_view: Option<crate::live_graph::LiveView>,
     footprint_minutes: panels::footprint_sheet::Minutes,
@@ -954,6 +956,7 @@ impl Panels {
             hidden_from_snap: None,
             peek_client: None,
             peek_menus: None,
+            peek_taller: false,
             footprint_view: None,
             footprint_minutes: Default::default(),
             free_space_tab: panels::FreeSpaceTab::Clean,
@@ -1226,10 +1229,11 @@ impl Panels {
         self.peek_client = client;
     }
 
-    /// Where VRChat's Quick Menu and its wheel are in that window: their centres and units.
+    /// Where VRChat's Quick Menu and its wheel are in that window: their centres and units; and whether the first is the taller one.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn set_peek_menus(&mut self, menus: [(egui::Pos2, f32); 2]) {
+    pub fn set_peek_menus(&mut self, menus: [(egui::Pos2, f32); 2], taller: bool) {
         self.peek_menus = Some(menus);
+        self.peek_taller = taller;
     }
 
     /// The wheel's Show where the wheel is.
@@ -1284,7 +1288,7 @@ impl Panels {
     fn peek_placed(&self) -> Option<Placed> {
         let size = panels::show_pill_size(&self.facts);
         match self.peek_client {
-            Some(client) => zones::show_pill_at(client, self.peek_menus.map_or_else(|| zones::quick_menu(client), |menus| menus[0]), size.x, size.y),
+            Some(client) => zones::show_pill_at(client, self.peek_menus.map_or_else(|| zones::quick_menu(client), |menus| menus[0]), self.peek_taller, size.x, size.y),
             None => Some(Placed { zone: Zone::SheetPeek, rect: zones::show_pill_units(size.x, size.y), center: egui::pos2(0.0, 0.0), unit: 1.0 }),
         }
     }

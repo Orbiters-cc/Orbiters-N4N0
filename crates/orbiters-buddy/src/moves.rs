@@ -13,7 +13,7 @@ pub const FRONT: f32 = -8.0;
 pub fn you(ctx: &Ctx) -> Vec3 {
     vec3(0.0, ctx.body.eyes, 7.0)
 }
-fn easy() -> Pose {
+pub(crate) fn easy() -> Pose {
     let mut p = stand::relaxed();
     p.tail = Tail { lift: 8.0, sway: 18.0, ..Tail::default() };
     p
@@ -740,11 +740,24 @@ pub enum Mood {
     Huffy,
     /// Missed: it looks at its hands, then as if nothing had been.
     Missed,
+    /// Seen as it put something elsewhere; and what it held was taken from it.
+    Caught,
+    Startled,
 }
 pub fn mood_secs(m: Mood) -> f32 {
-    if m == Mood::Missed { 3.0 } else { 3.4 }
+    match m {
+        Mood::Missed => 3.0,
+        Mood::Caught => crate::tricks::CAUGHT,
+        Mood::Startled => crate::tricks::STARTLED,
+        _ => 3.4,
+    }
 }
 pub fn takes_it(ctx: &Ctx, t: f32, mood: Mood) -> Frame {
+    match mood {
+        Mood::Caught => return crate::tricks::caught(ctx, t),
+        Mood::Startled => return crate::tricks::startled(ctx, t),
+        _ => {}
+    }
     let mut f = Frame::new(ctx);
     f.root = Root::at(Vec3::ZERO, FRONT);
     f.feet = ctx.feet(&f.root, 1.05, 12.0);
@@ -801,6 +814,7 @@ pub fn takes_it(ctx: &Ctx, t: f32, mood: Mood) -> Frame {
             f.face = f.face.ears(0.4 * looks, 0.0, 0.0).brows(0.6 * looks).smile(0.35 * away).blink(blinks(t, len, 2, 7));
             f.look = Look { at: vec3(0.0, b.eyes - 0.6, 0.9).lerp(vec3(3.0, b.eyes + 0.3, 3.0), away), eyes: 1.0, head: 0.6, ..Look::default() };
         }
+        Mood::Caught | Mood::Startled => {}
     }
     f
 }

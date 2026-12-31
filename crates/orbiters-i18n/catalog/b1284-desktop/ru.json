@@ -9,7 +9,10 @@
   "Jump for the pointer": "Прыгать за курсором",
   "Push windows": "Двигать окна",
   "Moves your windows a little now and then. They go back when it goes home.": "Иногда немного сдвигает окна. Они вернутся на место, когда аватар уйдёт домой.",
-  "Put windows back": "Вернуть окна на место",
+  "Annoying mode": "Режим вредины",
+  "Moves your windows and desktop icons around now and then. One press puts everything back.": "Иногда передвигает окна и значки на рабочем столе. Одно нажатие вернёт всё на место.",
+  "Waits: you may be in a call, or your screen may be shared or recorded.": "Ждёт: возможно, идёт звонок или твой экран показывают либо записывают.",
+  "Put everything back": "Вернуть всё как было",
   "Bring your avatar home to change this.": "Верни аватар домой, чтобы это изменить.",
   "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "Пока запущена игра, он остаётся на панели задач и не трогает твои окна и мышь."
 }

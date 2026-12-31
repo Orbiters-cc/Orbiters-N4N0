@@ -28,6 +28,8 @@ const TAKES_LONG: Duration = Duration::from_secs(5);
 const WAITS_AHEAD: Duration = Duration::from_secs(15);
 /// The names of the programs that run are looked through this often while it is out, for a game among them.
 const LOOKS_FOR_GAMES: Duration = Duration::from_secs(2);
+/// Something of the person's waits to be put back until no game runs: looked at again after so long.
+const OWES: Duration = Duration::from_secs(20);
 /// Signed out this long, it was no hiccup.
 const SIGNED_OUT: Duration = Duration::from_secs(3);
 
@@ -139,6 +141,9 @@ pub(super) struct Buddy {
     /// It could not be made ready ahead: not tried again before somebody sends it out.
     vain: bool,
     games: Games,
+    /// It was looked whether a process before this one left something of the person's out of its place.
+    #[cfg(windows)]
+    tidied: bool,
 }
 
 /// What became of a process.
@@ -214,7 +219,11 @@ impl Service {
         std::thread::Builder::new().name("buddy-keeper".into()).spawn(move || {
             while !svc.quitting.load(Ordering::Relaxed) {
                 let runs = svc.see_to_buddy();
-                rest.wait(runs.then_some(LOOKS));
+                #[cfg(windows)]
+                let owes = svc.tidies();
+                #[cfg(not(windows))]
+                let owes = false;
+                rest.wait(if runs { Some(LOOKS) } else { owes.then_some(OWES) });
             }
         })?;
         Ok(())
@@ -340,6 +349,46 @@ impl Service {
                 false
             }
         }
+    }
+
+    /// Its process fell over, or the computer did, with a window or an icon out of its place: back with it, once nobody else sees to
+    /// that. (One that is sent out does it by itself.) Whether that has to wait.
+    #[cfg(windows)]
+    fn tidies(&self) -> bool {
+        let snap = self.ctl.view();
+        {
+            let mut b = self.buddy.locked();
+            if b.tidied || b.child.is_some() || wanted(&snap).is_some() || self.quitting.load(Ordering::Relaxed) {
+                return false;
+            }
+            let means = crate::buddy::means();
+            if !means.file.as_deref().is_some_and(orbiters_buddy::windows::places::left) {
+                b.tidied = true;
+                return false;
+            }
+            // (Never beside a game: its anti-cheat is not to see anything of ours at others' windows. The keeper comes by again.)
+            if snap.vrchat.running || snap.steamvr.running || !self.no_game_runs(&mut b.games) {
+                return true;
+            }
+            b.tidied = true;
+        }
+        let begun = std::thread::Builder::new().name("buddy-tidies".into()).spawn(|| {
+            let (all, left) = orbiters_buddy::windows::places::put_back(crate::buddy::means());
+            log_info!("{n} windows and icons the avatar had moved were seen to; {left} are kept in mind for the next time", n = all, left = left); // i18n: not shown (the log)
+        });
+        if let Err(e) = begun {
+            log_warn!("what the avatar had moved could not be put back: {e}", e = e);
+        }
+        false
+    }
+
+    /// Asked once, for something that may as well wait.
+    #[cfg(windows)]
+    fn no_game_runs(&self, g: &mut Games) -> bool {
+        g.read();
+        let Some(library) = g.library.locked().clone() else { return false };
+        let programs = crate::perf::scan_cached(LOOKS_FOR_GAMES);
+        games::first(programs.iter().map(|p| p.name.as_str()), &library).is_none() && !fills_the_screen()
     }
 
     fn start_buddy(&self) -> std::io::Result<Child> {

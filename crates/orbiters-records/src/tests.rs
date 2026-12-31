@@ -1264,7 +1264,7 @@ fn what_is_new_since_the_last_pass_ends_as_a_whole_pass() -> anyhow::Result<()> 
             }
             // Put back from a backup of before: what was given is not there.
             6 => for db in [&whole, &since] {
-                db.execute_batch("DELETE FROM device_social WHERE CAST(substr(event,3) AS INTEGER)/20000%5=0; UPDATE device_stream SET generation=generation||'r'")?;
+                db.execute_batch("DELETE FROM device_social WHERE CAST(substr(event,3) AS INTEGER)/20000%5=0; UPDATE device_given SET mark='before'")?;
             },
             _ => {}
         }
@@ -1296,6 +1296,107 @@ fn what_is_new_since_the_last_pass_ends_as_a_whole_pass() -> anyhow::Result<()> 
     assert!(rows(&whole)? == rows(&since)?);
     let (all, new) = (changed(&whole)? - all, changed(&since)? - new);
     assert!(new <= 12 && all > 100, "{new} rows changed for one visit, {all} by a whole pass");
+    Ok(())
+}
+
+/// A store put back to before the last pass gets again what that pass gave it, once another table has brought its numbers up to where they
+/// were: put back before the watermark's next turn, after it, or with the watermark's file.
+#[test]
+fn a_store_put_back_to_before_the_last_pass_is_given_it_again() -> anyhow::Result<()> {
+    use orbiters_core::social::Log;
+    let friend = "usr_00000000-0000-0000-0000-000000000123";
+    for (turn, watermark) in [(false, false), (true, false), (true, true)] {
+        let dir = tmp(&format!("put-back-{turn}-{watermark}"));
+        let (path, mark, saved) = (dir.join("history.sqlite3"), dir.join("history.device-watermark"), dir.join("saved.sqlite3"));
+        let mut db = history_store::open(&path)?;
+        setup(&mut db)?;
+        let mut log = Log::new("usr_me");
+        let given = crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&log), None)?;
+        setup(&mut db)?;
+        db.execute("VACUUM INTO ?", [saved.to_string_lossy()])?;
+        let old = std::fs::read(&mark)?;
+        log.name(friend, "Moon");
+        let given = crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&log), Some(given))?;
+        if turn {
+            setup(&mut db)?;
+        }
+        drop(db);
+        for x in ["sqlite3-wal", "sqlite3-shm"] {
+            let _ = std::fs::remove_file(dir.join(format!("history.{x}")));
+        }
+        std::fs::copy(&saved, &path)?;
+        if watermark {
+            std::fs::write(&mark, old)?;
+        }
+        let mut db = history_store::open(&path)?;
+        db.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1'),(2,'w',0,1,'W','1')")?;
+        setup(&mut db)?;
+        crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&log), Some(given))?;
+        let n: i64 = db.query_row("SELECT count(*) FROM device_social", [], |r| r.get(0))?;
+        assert_eq!(n, 1, "the watermark had its turn {turn}, was put back {watermark}");
+        drop(db);
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+/// The watcher's own beat: a row taken from the store unseen comes back with a whole pass alone. A longer file is none; the setting off and on,
+/// another account and back, and a shorter file are.
+#[test]
+fn the_watcher_gives_everything_again_after_a_doubt_and_not_for_a_longer_file() -> anyhow::Result<()> {
+    use orbiters_core::{paths, social, visited};
+    let dir = tmp("watcher");
+    // This crate's one test that asks for the app's own folders.
+    paths::set_roots(paths::Roots { config: dir.join("config"), local_data: dir.join("local"), cache: dir.join("cache"), documents: dir.join("documents") })?;
+    let [a, b] = [1, 2].map(|n| format!("usr_00000000-0000-0000-0000-00000000000{n}"));
+    let mut log = social::Log::new(&a);
+    log.name("usr_00000000-0000-0000-0000-000000000123", "Moon");
+    social::save(&social::file(&a), &log)?;
+    let worlds = |visits: u64| {
+        let mut worlds = visited::History::default();
+        (0..visits).for_each(|at| _ = worlds.merge_visit("wrld_00000000-0000-0000-0000-000000000001", at, "World", ""));
+        worlds.save(&visited::history_file())
+    };
+    worlds(20)?;
+    let mut watcher = crate::library::Watcher::default();
+    // Two answers: the first may be of a pass that began before what the test changed.
+    let mut beat = |account: &str, single: bool| {
+        let mut answers = 0;
+        for _ in 0..6000 {
+            answers += watcher.poll(account, single).is_some() as u32;
+            if answers == 2 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no pass ended");
+    };
+    let there = || -> anyhow::Result<bool> { Ok(history_store::open_account(&a)?.query_row("SELECT EXISTS(SELECT 1 FROM device_social)", [], |r| r.get(0))?) };
+    let take = || -> anyhow::Result<()> {
+        history_store::open_account(&a)?.execute_batch("BEGIN IMMEDIATE; UPDATE device_stream SET applying=1; DELETE FROM device_social; UPDATE device_stream SET applying=0; COMMIT")?;
+        Ok(())
+    };
+    beat(&a, true);
+    assert!(there()?);
+    take()?;
+    worlds(30)?;
+    beat(&a, true);
+    assert!(!there()?, "a longer file gave everything again");
+    beat(&a, false);
+    assert!(there()?, "the setting off");
+    take()?;
+    beat(&a, true);
+    assert!(there()?, "the setting on");
+    take()?;
+    beat(&b, true);
+    beat(&a, true);
+    assert!(there()?, "another account and back");
+    take()?;
+    worlds(10)?;
+    beat(&a, true);
+    assert!(there()?, "a shorter file");
+    // (A pass may still run in its thread.)
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

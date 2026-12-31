@@ -20,8 +20,9 @@ enum Activity {
 /// What a pass handed to the store, for the next one to hand over only what is new since. Kept in memory alone: the first pass after a start
 /// is a whole one.
 pub(crate) struct Given {
-    /// The store it went to: one put back from a backup is another (`store::checkpoint`).
-    generation: String,
+    /// What the store was marked with (`device_given`), in the pass's own transaction: one put back to before it has another mark, whatever its
+    /// numbers have come up to since, and whether or not the watermark's file was put back with it.
+    mark: String,
     /// The store's last change then. A row changed after it, by another computer, is handed over again.
     seq: i64,
     /// Each row as it was given.
@@ -57,12 +58,9 @@ fn touched(db: &Connection, seq: i64) -> Result<Option<HashSet<u64>>> {
 /// was given and not changed there would change nothing, and a place it let go for newer ones would only be let go again.
 pub(crate) fn publish(db: &mut Connection, worlds: &visited::History, videos: &video::History, friends: Option<&social::Log>, last: Option<Given>) -> Result<Given> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let state = |db: &Connection| -> rusqlite::Result<(String, i64)> {
-        db.query_row("SELECT generation,(SELECT coalesce(max(seq),0) FROM device_changes) FROM device_stream", [], |r| Ok((r.get(0)?, r.get(1)?))) // i18n: not shown (SQL or diagnostic)
-    };
-    let (generation, seq) = state(&tx)?;
+    let mark: String = tx.query_row("SELECT mark FROM device_given", [], |r| r.get(0))?; // i18n: not shown (SQL or diagnostic)
     let again = match &last {
-        Some(g) if g.generation == generation && g.seq <= seq => touched(&tx, g.seq)?,
+        Some(g) if g.mark == mark => touched(&tx, g.seq)?,
         _ => None,
     };
     let last = last.zip(again);
@@ -129,9 +127,15 @@ pub(crate) fn publish(db: &mut Connection, worlds: &visited::History, videos: &v
         }
     }
     super::store::trim_places(&tx)?;
-    let (generation, seq) = state(&tx)?;
+    // Marked anew when the store has moved since its last mark, by this pass or by anyone: with nothing new, nothing is written.
+    tx.execute(
+        "UPDATE device_given SET mark=lower(hex(randomblob(16))),seq=(SELECT coalesce(max(seq),0) FROM device_changes) -- i18n: not shown (SQL)
+        WHERE seq!=(SELECT coalesce(max(seq),0) FROM device_changes)",
+        [],
+    )?;
+    let (mark, seq) = tx.query_row("SELECT mark,seq FROM device_given", [], |r| Ok((r.get(0)?, r.get(1)?)))?; // i18n: not shown (SQL or diagnostic)
     tx.commit()?;
-    Ok(Given { generation, seq, rows })
+    Ok(Given { mark, seq, rows })
 }
 
 #[derive(Default)]
@@ -232,8 +236,6 @@ fn shorter(before: &[Option<(SystemTime, u64)>; 4], now: &[Option<(SystemTime, u
 pub struct Watcher {
     previous: Option<Stamp>,
     after: i64,
-    /// With `previous`. Lent to the pass that runs: one that fails, or ends under another account, leaves none, and the next is whole.
-    given: Option<Given>,
     pending: Option<std::sync::mpsc::Receiver<(Stamp, Delta, Option<Given>)>>,
 }
 
@@ -241,12 +243,14 @@ impl Watcher {
     /// Called on the watcher's ten-second beat. File reads and SQL run off that thread.
     pub fn poll(&mut self, account: &str, single: bool) -> Option<Delta> {
         let mut result = None;
+        // Goes from one pass to the next with its answer: one that fails, or ends under another account or setting, leaves none, and the next is whole.
+        let mut given = None;
         if let Some(rx) = self.pending.take() {
             match rx.try_recv() {
-                Ok((stamp, mut delta, given)) if stamp.0 == account && stamp.1 == single => {
+                Ok((stamp, mut delta, was)) if stamp.0 == account && stamp.1 == single => {
                     self.after = delta.next;
                     self.previous = Some(stamp);
-                    self.given = given;
+                    given = was;
                     if !single {
                         delta.visits.clear();
                         delta.videos.clear();
@@ -260,9 +264,7 @@ impl Watcher {
                 _ => {}
             }
         }
-        let same = self.previous.as_ref().is_some_and(|s| s.0 == account && s.1 == single);
-        let after = if same { self.after } else { 0 };
-        let mut given = self.given.take().filter(|_| same);
+        let after = if self.previous.as_ref().is_some_and(|s| s.0 == account && s.1 == single) { self.after } else { 0 };
         let previous = self.previous.clone();
         let account = account.to_owned();
         let (tx, rx) = std::sync::mpsc::channel();

@@ -1,0 +1,7 @@
+{
+  "Couldn't put on {avatar}": "{avatar} に着替えられませんでした",
+  "You're still wearing {avatar}": "今も {avatar} を着ています",
+  "Your avatar stays as it was": "アバターは元のままです",
+  "VRChat didn't switch to it. Its OSC may be off, or the avatar isn't in your favorites.": "VRChat はこのアバターに切り替えませんでした。VRChat の OSC がオフか、アバターがお気に入りにない可能性があります。",
+  "VRChat's OSC may be off, or the avatar isn't in your favorites. Sign in to switch without either.": "VRChat の OSC がオフか、アバターがお気に入りにない可能性があります。ログインすれば、どちらもなしで着替えられます。"
+}

@@ -1274,3 +1274,10 @@ fn what_was_made_before_the_consent_was_seen_is_not_kept() {
     assert!(queued[0].trail.is_empty(), "{:?}", queued[0].trail);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Nobody's trial is a member's problem.
+#[test]
+fn a_sandbox_reports_nothing() {
+    assert_eq!(super::release_mode(false), Some(Mode::Release));
+    assert_eq!(super::release_mode(true), None);
+}

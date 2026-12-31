@@ -313,22 +313,25 @@ impl Engine {
         }
     }
 
-    /// One of the programs, made once for all variants that have the same.
-    fn cached(&self, whole: &str, name: &str, make: impl FnOnce() -> Made) -> Made {
+    /// One of the programs, made once for all variants that have the same. One the graphics card, or its shaders' compiler, refuses is not kept: an
+    /// error, as [`said`] tells it.
+    fn cached(&self, whole: &str, name: &str, v: &Variant, make: impl FnOnce() -> Made) -> Result<Made, String> {
         let mut h = DefaultHasher::new();
         (whole, name).hash(&mut h);
         let key = h.finish();
         if let Some(m) = self.made.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            return m.clone();
+            return Ok(m.clone());
         }
+        // (An error scope is a thread's own.)
+        let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal].map(|f| self.device.push_error_scope(f));
         let m = make();
+        // (Each is asked: one that is not would stay open.)
+        let refused: Vec<wgpu::Error> = scopes.into_iter().rev().filter_map(|s| pollster_lite(s.pop())).collect();
+        if let Some(e) = refused.first() {
+            return Err(said(e, whole, v));
+        }
         self.made.lock().unwrap_or_else(|e| e.into_inner()).insert(key, m.clone());
-        m
-    }
-
-    /// Lets go of the programs made so far: some of them may be ones the graphics card refused.
-    pub fn forget(&self) {
-        self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        Ok(m)
     }
 
     /// Makes one ready: some tenths of a second to some seconds, while its programs are made. An error names the line of its file.
@@ -340,16 +343,10 @@ impl Engine {
         let work_module = std::sync::OnceLock::new();
         let work_layout = layout(&self.work);
         let one = |name: &str| {
-            // (An error scope is a thread's own.)
-            let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
-            let made = self.cached(&work_text, name, || {
+            let made = self.cached(&work_text, name, v, || {
                 let module = work_module.get_or_init(|| module(&work_text));
                 Made::Compute(Arc::new(d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(name), layout: Some(&work_layout), module, entry_point: Some(name), compilation_options: Default::default(), cache: None })))
-            });
-            if let Some(e) = pollster_lite(scope.pop()) {
-                self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                return Err(said(&e, &work_text, v));
-            }
+            })?;
             let Made::Compute(p) = made else { unreachable!() };
             Ok(p)
         };
@@ -364,45 +361,34 @@ impl Engine {
         } else {
             None
         };
-        let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
         let own = text(&DRAW, Some(v), false);
         let common = text(&DRAW, Some(&common_of(v)), false);
         let draw_layout = layout(&self.draw);
         let render = |own_one: bool, name: &str, vs: &str, fs: &str, blend, strip| {
             let whole = if own_one { &own } else { &common };
-            let made = self.cached(whole, name, || Made::Render(Arc::new(pipeline(d, &draw_layout, &module(whole), vs, fs, (LIGHT, 1), blend, strip))));
+            let made = self.cached(whole, name, v, || Made::Render(Arc::new(pipeline(d, &draw_layout, &module(whole), vs, fs, (LIGHT, 1), blend, strip))))?;
             let Made::Render(p) = made else { unreachable!() };
-            p
+            Ok::<_, String>(p)
         };
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let spark = render(v.has("look"), "spark", "vs_spark", "fs_spark", over, true);
-        let puff = render(false, "puff", "vs_puff", "fs_puff", over, true);
-        let breath = (v.kind == Kind::Thanks).then(|| render(true, "breath", "vs_breath", "fs_breath", over, true));
-        let tile = (v.kind == Kind::Closing).then(|| render(true, "tile", "vs_tile", "fs_tile", over, true));
-        if let Some(e) = pollster_lite(scope.pop()) {
-            self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            return Err(said(&e, &own, v));
-        }
-        let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
+        let spark = render(v.has("look"), "spark", "vs_spark", "fs_spark", over, true)?;
+        let puff = render(false, "puff", "vs_puff", "fs_puff", over, true)?;
+        let breath = (v.kind == Kind::Thanks).then(|| render(true, "breath", "vs_breath", "fs_breath", over, true)).transpose()?;
+        let tile = (v.kind == Kind::Closing).then(|| render(true, "tile", "vs_tile", "fs_tile", over, true)).transpose()?;
         let compose_layout = layout(&self.compose);
-        let mut whole = String::new();
         let compose = self
             .onto
             .iter()
             .map(|onto| {
-                whole = text(&COMPOSE, Some(&common_of(v)), !onto.0.is_srgb());
+                let whole = text(&COMPOSE, Some(&common_of(v)), !onto.0.is_srgb());
                 let lay = |fs: &str, blend| {
-                    let made = self.cached(&whole, &format!("{fs} {onto:?}"), || Made::Render(Arc::new(pipeline(d, &compose_layout, &module(&whole), "vs_compose", fs, *onto, blend, false))));
+                    let made = self.cached(&whole, &format!("{fs} {onto:?}"), v, || Made::Render(Arc::new(pipeline(d, &compose_layout, &module(&whole), "vs_compose", fs, *onto, blend, false))))?;
                     let Made::Render(p) = made else { unreachable!() };
-                    p
+                    Ok::<_, String>(p)
                 };
-                (lay("fs_compose", over), (v.kind == Kind::Background).then(|| lay("fs_light", Some(LIT))))
+                Ok((lay("fs_compose", over)?, (v.kind == Kind::Background).then(|| lay("fs_light", Some(LIT))).transpose()?))
             })
-            .collect();
-        if let Some(e) = pollster_lite(scope.pop()) {
-            self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            return Err(said(&e, &whole, v));
-        }
+            .collect::<Result<_, String>>()?;
         let buffer = |label, size: u64, usage| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         use wgpu::BufferUsages as For;
         let sparks = u64::from(MAX_ORBS * (2 + v.trail + v.dust) + v.sparks + v.extra);

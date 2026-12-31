@@ -445,6 +445,19 @@ pub fn prime_art(url: &str, user: Option<&str>, backend: &Ctl, snap: &crate::sta
     });
 }
 
+/// Puts `image` where a fetched picture of `url` goes; the slot is one for the process, so it is the caller's until the guard is dropped.
+#[cfg(test)]
+pub(crate) fn art_for_test(url: &str, image: egui::ColorImage) -> std::sync::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use orbiters_core::locks::Locked as _;
+    let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = overlay_art().locked();
+    slot.url = url.to_string();
+    slot.version = slot.version.wrapping_add(1).max(1);
+    slot.image = Some(std::sync::Arc::new(image));
+    alone
+}
+
 pub(crate) fn art_version(url: &str) -> u32 {
     if url.is_empty() {
         return 0;
@@ -467,17 +480,15 @@ pub(crate) fn art_texture(ctx: &Context, url: &str) -> Option<TextureId> {
         (slot.version, slot.image.clone()?)
     };
     let key = Id::unique("social-notice-overlay-art");
-    ctx.data_mut(|d| {
-        if let Some((cached_url, cached_ver, handle)) = d.get_temp::<(String, u32, egui::TextureHandle)>(key) {
-            if cached_url == url && cached_ver == ver {
-                return Some(handle.id());
-            }
-        }
-        let handle = ctx.load_texture("social-notice-art", (*img).clone(), egui::TextureOptions::LINEAR);
-        let id = handle.id();
-        d.insert_temp(key, (url.to_string(), ver, handle));
-        Some(id)
-    })
+    // (Never made within `data_mut`: egui's one lock is held there, and the loop waited for itself for ever, 60479.)
+    let kept = ctx.data(|d| d.get_temp::<(String, u32, egui::TextureHandle)>(key));
+    if let Some((_, _, handle)) = kept.filter(|(of, v, _)| of == url && *v == ver) {
+        return Some(handle.id());
+    }
+    let handle = ctx.load_texture("social-notice-art", (*img).clone(), egui::TextureOptions::LINEAR);
+    let id = handle.id();
+    ctx.data_mut(|d| d.insert_temp(key, (url.to_string(), ver, handle)));
+    Some(id)
 }
 
 pub fn paint_group_photo_vr(p: &Painter, card: &GroupPhotoCard, hover: Option<Part>) {
@@ -725,6 +736,21 @@ mod tests {
             for_ms: 45_000,
             action: InviteAction::Idle,
         }
+    }
+
+    /// A card's picture is loaded as it is drawn first, and kept: the loop that draws it goes on (60479 stood there for ever).
+    #[test]
+    fn a_cards_picture_is_loaded_as_it_is_drawn() {
+        let url = "https://example.invalid/art-of-a-test.png";
+        let _alone = art_for_test(url, egui::ColorImage::filled([4, 4], egui::Color32::WHITE));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ctx = Context::default();
+            let first = art_texture(&ctx, url);
+            let _ = tx.send((first, art_texture(&ctx, url)));
+        });
+        let (first, again) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("it waits for itself");
+        assert!(first.is_some() && first == again);
     }
 
     fn sample_play(can_invite: bool) -> WantToPlayCard {

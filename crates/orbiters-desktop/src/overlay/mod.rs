@@ -1764,7 +1764,7 @@ impl Drop for Teardown<'_> {
                 self.walk.restore_owned(&mut play);
             }
         }
-        self.walk.stop(Instant::now());
+        self.walk.stop();
         self.quit_veil.destroy(self.overlay);
         self.launching.destroy(self.overlay);
         // A worker stuck in a call into a SteamVR that hangs must not hold up the rest: the process ends without unloading SteamVR's
@@ -2285,6 +2285,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         t.walk.update(&steamvr, &moment);
         if let Some(path) = t.walk.path_changed() {
             backend.walk_path(path);
+        }
+        if std::mem::take(&mut space_turn.walk_back) {
+            t.walk.back_to_my_place(&steamvr);
+        }
+        if let Some(left) = t.walk.left_changed(&snap.settings.walk_boost) {
+            backend.walk_left(left);
         }
         let dragging = space_turn.turn(&steamvr, &backend, &snap, &mut actions, &mut t.space, &mut t.lines, dashboard, controllers, [dashboard; 2], input_read);
         meter.add(crate::perf::Part::Walk, part);

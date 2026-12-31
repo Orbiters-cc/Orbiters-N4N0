@@ -11,6 +11,7 @@ pub(crate) use sampler::Quiet as SamplerQuiet;
 mod loading;
 mod health;
 mod saved;
+mod unknown;
 pub use saved::binding_in_use;
 use saved::keep_saved_bindings_whole;
 pub(super) use health::BindingWatch;
@@ -474,7 +475,18 @@ fn merged_binding(saved: &str, ours: &str, presses: bool) -> Option<String> {
 }
 
 pub(super) fn write_manifest(dir: &Path) -> std::io::Result<PathBuf> {
+    write_manifest_with(dir, &unknown::described_here())
+}
+
+/// The manifest and its bindings, with those of controllers this version does not know (`others`: each one's type and binding, [`unknown`]).
+fn write_manifest_with(dir: &Path, others: &[(String, String)]) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
+    for gone in unknown::written(dir).into_iter().filter(|name| others.iter().all(|(o, _)| o != name)) {
+        let _ = std::fs::remove_file(dir.join(format!("bindings_{gone}.json")));
+    }
+    for (controller, binding) in others {
+        std::fs::write(dir.join(format!("bindings_{controller}.json")), binding)?;
+    }
     let files = CONTROLLERS;
     for (controller, input, mode) in files {
         std::fs::write(dir.join(format!("bindings_{controller}.json")), bindings(controller, input, mode))?;

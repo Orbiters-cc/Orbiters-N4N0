@@ -1,0 +1,1 @@
+# Batch 1315: the way back after Fast walk. Its texts are in files other areas cover (panels/caption.rs, pages/settings.rs): this area holds only their translations.

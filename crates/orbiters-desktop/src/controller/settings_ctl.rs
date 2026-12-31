@@ -392,6 +392,11 @@ impl Controller {
         self.update(|s| s.steamvr.walk_path = Some(path));
     }
 
+    /// How far from their place Fast walk left the person, for the windows.
+    pub fn set_walk_left(self: &Shared, metres: Option<u16>) {
+        self.update_if(|s| std::mem::replace(&mut s.steamvr.walk_left, metres) != metres);
+    }
+
     /// VR settings' calibration and drag now, for the windows.
     pub fn set_vr_space(self: &Shared, status: crate::vr_space::SpaceStatus) {
         self.update(|s| s.steamvr.space = status);

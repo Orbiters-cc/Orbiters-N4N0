@@ -10,7 +10,7 @@
 //!
 //! [`Night`] is when they rise: which one, how far it is, how it comes and goes. It asks for frames only while the background may move.
 
-use crate::tries::Tries;
+use crate::tries::{Refusal, Tries};
 use super::{Backdrop, BackgroundResources, Motion, Scene};
 use crate::{anim, look, theme};
 use egui::{Color32, Id, Painter, Rect};
@@ -243,32 +243,24 @@ impl Fires {
             return None;
         }
         let engine = self.engine.clone();
-        let tries = &self.tries;
         let slot = self.shows.entry(k).or_insert_with(|| {
             let slot: Slot<Show> = Slot::default();
-            let (d, q, to, engine, ctx, tries) = (device.clone(), queue.clone(), slot.clone(), engine.clone(), ctx.clone(), tries.clone());
+            let (d, q, to, engine, ctx) = (device.clone(), queue.clone(), slot.clone(), engine.clone(), ctx.clone());
             let make = move || {
                 let onto = [window, (crate::blur::OFFSCREEN, 1), (wgpu::TextureFormat::Rgba8Unorm, 1)];
                 if engine.get().is_none() {
                     let _ = engine.set(Some(crate::tries::make(&d, || Engine::new(&d, &q, &onto))?));
                 }
                 let Some(Some(e)) = engine.get() else { return Ok(crate::tries::done()) };
-                let show = crate::tries::make(&d, || e.make(variant)).inspect_err(|_| e.forget())?;
-                let _ = to.set(show.map_err(|e| refuse(&e)).ok());
+                let show = crate::tries::make(&d, || e.make(variant)).and_then(|made| made.map_err(Refusal::from_words));
+                if let Some(why) = show.as_ref().err().filter(|r| !r.short) {
+                    refuse(&why.said);
+                    let _ = to.set(None);
+                }
+                let _ = to.set(Some(show?));
                 Ok(crate::tries::done())
             };
-            let work = move || {
-                if let Err(refusal) = make() {
-                    tries.put_off("fireworks", refusal, make); // i18n: not shown (the log)
-                }
-                ctx.request_repaint();
-            };
-            if at_once {
-                work();
-            } else {
-                // No thread to be had: no fireworks, the background as it is.
-                let _ = std::thread::Builder::new().name("fireworks".into()).spawn(work); // i18n: not shown (a thread's name)
-            }
+            self.tries.start("fireworks", "fireworks", at_once, make, move || ctx.request_repaint()); // i18n: not shown (the log, a thread's name)
             slot
         });
         slot.get()?.as_ref()?;

@@ -723,6 +723,10 @@ pub enum ToService {
     WalkPath {
         path: crate::state::WalkPath,
     },
+    /// How far (metres) from their place Fast walk, switched off, leaves the person.
+    WalkLeft {
+        metres: Option<u16>,
+    },
     /// The space calibration and the space drag now, from the overlay.
     VrSpace {
         status: crate::vr_space::SpaceStatus,

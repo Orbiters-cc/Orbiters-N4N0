@@ -183,6 +183,8 @@ pub enum Ask {
     EnableOther,
     /// The dragged space back where it was.
     PutBack,
+    /// What Fast walk carried the person before it was switched off, given back.
+    WalkBack,
     /// N4N0's bindings in SteamVR, in the headset or on the computer's screen.
     Bindings { desktop: bool },
     /// The next button pressed on a controller does this; asked again, no more.

@@ -175,6 +175,31 @@ pub struct Request {
     pub deadline: Instant,
     /// Held while a plan is made in the project, from the first copy kept to the last put away ([`Stop::safe`]).
     making: Arc<tokio::sync::Mutex<()>>,
+    told: Option<fn(Making)>,
+}
+
+/// What of a plan is being made, for whoever waits for its end ([`Stop::telling`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Making {
+    /// Nothing that must not be left.
+    Nothing,
+    Copies,
+    Installs,
+    PutsBack,
+    Clears,
+}
+impl Making {
+    pub const ALL: [Self; 5] = [Self::Nothing, Self::Copies, Self::Installs, Self::PutsBack, Self::Clears];
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Nothing => "nothing that had to be finished", // i18n: not shown (the log)
+            Self::Copies => "copying what the update replaces", // i18n: not shown (the log)
+            Self::Installs => "installing the update", // i18n: not shown (the log)
+            Self::PutsBack => "putting the project back as it was", // i18n: not shown (the log)
+            Self::Clears => "clearing its copies", // i18n: not shown (the log)
+        }
+    }
 }
 
 /// Asks work of a process that is to end to stop, and says when the process may end ([`crate::keep::run`]).
@@ -182,9 +207,15 @@ pub struct Request {
 pub struct Stop {
     asked: Arc<AtomicBool>,
     making: Arc<tokio::sync::Mutex<()>>,
+    told: Option<fn(Making)>,
 }
 
 impl Stop {
+    /// One whose work says what of a plan it makes as it begins with that.
+    pub fn telling(told: fn(Making)) -> Self {
+        Self { told: Some(told), ..Self::default() }
+    }
+
     pub fn ask(&self) {
         self.asked.store(true, Ordering::Relaxed);
     }
@@ -214,12 +245,18 @@ impl Request {
 
     /// One whose cancel is the caller's (a job of the bridge, which `unity_cancel_job` sets).
     pub fn with_cancel(cancel: Arc<AtomicBool>) -> Self {
-        Self { cancel, deadline: Instant::now() + WAIT_LIMIT, making: Arc::default() }
+        Self { cancel, deadline: Instant::now() + WAIT_LIMIT, making: Arc::default(), told: None }
     }
 
     /// One that `stop` cancels, and that `stop` waits for once its plan is being made.
     pub fn stopped_by(stop: &Stop) -> Self {
-        Self { making: stop.making.clone(), ..Self::with_cancel(stop.asked.clone()) }
+        Self { making: stop.making.clone(), told: stop.told, ..Self::with_cancel(stop.asked.clone()) }
+    }
+
+    pub(crate) fn makes(&self, what: Making) {
+        if let Some(told) = self.told {
+            told(what);
+        }
     }
 
     pub(crate) async fn making(&self) -> tokio::sync::MutexGuard<'_, ()> {

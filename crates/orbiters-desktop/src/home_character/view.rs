@@ -163,6 +163,8 @@ struct Made {
     /// Where on the page (pixels) that lies.
     at: Option<Area>,
     drawn: Option<(Shot, Light)>,
+    /// What had come by then of what the graphics card had refused ([`Pipes::came`]).
+    came: usize,
     /// Where the page it is drawn on begins in the window.
     origin: egui::Pos2,
     when: f64,
@@ -406,7 +408,7 @@ impl View {
             None => {}
         }
         self.name = Some(of.clone());
-        self.made = Some(Made { of: Some(of), whole: true, old: false, choice, stage, player, shown, at: None, drawn: None, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
+        self.made = Some(Made { of: Some(of), whole: true, old: false, choice, stage, player, shown, at: None, drawn: None, came: 0, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
         (self.pipes, self.gpu) = (Some(pipes), Some(gpu));
         (self.stood, self.again, self.held) = (true, self.again || other, None);
         self.came = self.came.wrapping_add(1);
@@ -783,7 +785,7 @@ impl View {
         if let Some(t) = time.filter(|_| !other) {
             player.seek(t);
         }
-        self.made = Some(Made { of: making.of.clone(), whole: !self.quick, old: self.old, choice: making.choice, stage, player, shown, at: None, drawn: None, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
+        self.made = Some(Made { of: making.of.clone(), whole: !self.quick, old: self.old, choice: making.choice, stage, player, shown, at: None, drawn: None, came: 0, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
         (self.stood, self.again, self.held, self.character) = (true, other, None, None);
         self.came = self.came.wrapping_add(1);
     }
@@ -891,7 +893,8 @@ impl View {
             let at = beside::Where { sight: &sight, origin, ppp, unit: made.player.rig.unit };
             self.beside.look(&ctx, &mut made.player, lane, &at, now);
         }
-        if due || made.drawn != Some((shot, light)) {
+        let came = made.stage.pipes().came();
+        if due || made.drawn != Some((shot, light)) || made.came != came {
             if let Some((_, when)) = step {
                 match &mut self.told {
                     Some(t) => t.plays(&mut made.player, dt),
@@ -901,7 +904,7 @@ impl View {
                 made.when = when;
             }
             draw(made, &window.gpu, &light, &shot);
-            made.drawn = Some((shot, light));
+            (made.drawn, made.came) = (Some((shot, light)), came);
         }
         if let (Some((id, texture)), Some(at)) = (&made.shown, made.at) {
             let rect = Rect::from_min_size(origin + vec2(at.x as f32, at.y as f32) / ppp, vec2(at.width as f32, at.height as f32) / ppp);
@@ -1000,8 +1003,17 @@ fn smoothed(x: f32) -> f32 {
 /// Its picture at this moment.
 fn draw(made: &mut Made, gpu: &Handles, light: &Light, shot: &Shot) {
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("home character") }); // i18n: not shown (a debug label of the graphics driver)
-    made.at = made.stage.draw(&gpu.device, &gpu.queue, &mut encoder, &made.player, light, shot);
+    let at = made.stage.draw(&gpu.device, &gpu.queue, &mut encoder, &made.player, light, shot);
     gpu.queue.submit([encoder.finish()]);
+    let pipes = made.stage.pipes();
+    // (Where it could not be drawn for want of something, its last picture stays, where it was.)
+    if at.is_some() || !pipes.lacks() {
+        made.at = at;
+    }
+    if let Some(why) = pipes.why() {
+        let (again, device) = (pipes.clone(), gpu.device.clone());
+        orbiters_ui::tries::wait_for(&gpu.textures, "character", &why, move || again.again(&device)); // i18n: not shown (the log)
+    }
     let (Some((view, _)), Some(texture)) = (made.stage.picture(), made.stage.picture_texture()) else { return };
     match &mut made.shown {
         Some((_, known)) if known == texture => {}

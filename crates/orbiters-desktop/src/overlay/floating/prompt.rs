@@ -69,8 +69,8 @@ pub enum Face {
     /// `tall`: with its avatar switch (batch 1129 D), a third row (painted with its notice, [`Prompt::paint_with`]).
     World { earns_one: bool, on: Option<crate::world_notice::Part>, tall: bool },
     /// The avatar gun's card (`crate::avatar_gun_ui`): its question (`ask`) straight ahead, its notices low and to the right;
-    /// the first change's notice (`tall`) with its hint under it.
-    Gun { ask: bool, tall: bool },
+    /// `px`: its picture's size (the first change's notice has its hint under it).
+    Gun { ask: bool, px: [u32; 2] },
     /// A friend alert (`crate::friend_watch_ui`, batch 1130 K): the world notice's card and place.
     Watch,
     /// A 3D picture just taken, with its shares (`crate::overlay::offer_card`, batch 1201 B round 2): the world notice's place.
@@ -93,8 +93,7 @@ impl Face {
             Face::Watch => (crate::world_notice::VR_PX, crate::world_notice::VR_WIDTH_M),
             Face::World { tall: false, .. } => (crate::world_notice::VR_TALL_PX, crate::world_notice::VR_WIDTH_M),
             Face::World { tall: true, .. } => (crate::world_notice::VR_TALLER_PX, crate::world_notice::VR_WIDTH_M),
-            Face::Gun { tall: false, .. } => (crate::avatar_gun_ui::VR_PX, crate::avatar_gun_ui::VR_WIDTH_M),
-            Face::Gun { tall: true, .. } => (crate::avatar_gun_ui::VR_TALL_PX, crate::avatar_gun_ui::VR_WIDTH_M),
+            Face::Gun { px, .. } => (px, crate::avatar_gun_ui::VR_WIDTH_M),
             Face::Capture => (crate::overlay::offer_card::VR_PX, crate::overlay::offer_card::VR_WIDTH_M),
             Face::GroupPhoto => (crate::social_notice_ui::GROUP_VR_PX, crate::social_notice_ui::GROUP_VR_WIDTH_M),
             Face::WantToPlay => (crate::social_notice_ui::PLAY_VR_PX, crate::social_notice_ui::PLAY_VR_WIDTH_M),

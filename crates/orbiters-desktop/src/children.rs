@@ -548,6 +548,12 @@ pub(crate) fn sandboxed() -> bool {
     std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some() || sandboxed_service().is_some() || orbiters_core::paths::roots().is_some()
 }
 
+/// The avatar on the desktop is tried out where nobody sees it, beside whatever else this computer does: somebody counts as there, and no
+/// load as heavy. Only ever in a sandbox.
+pub(crate) fn is_trial() -> bool {
+    sandboxed() && std::env::var_os("ORBITERS_SANDBOX_THERE").is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

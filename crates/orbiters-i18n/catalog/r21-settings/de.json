@@ -175,5 +175,6 @@
   "wrist watch hand left right": "Handgelenk Uhr Hand links rechts",
   "{count} matching setting": "{count} passende Einstellung",
   "{count} matching settings": "{count} passende Einstellungen",
-  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ bewegt, Enter öffnet, Esc leert"
+  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ bewegt, Enter öffnet, Esc leert",
+  "FPS limit cap frame rate 30 60 90 120 battery heat Mac": "FPS Grenze Limit Bildrate 30 60 90 120 Akku Wärme Mac"
 }

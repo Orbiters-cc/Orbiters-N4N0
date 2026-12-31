@@ -86,5 +86,7 @@
   "This place was made for another VRChat account: choose another one.": "To miejsce utworzono dla innego konta VRChat: wybierz inne.",
   "VRChat closed a moment ago: it can be started again in {seconds} s.": "VRChat zamknął się przed chwilą: można go uruchomić ponownie za {seconds} s.",
   "VRChat closed.": "VRChat się zamknął.",
-  "VRChat closed shortly after it started.": "VRChat zamknął się wkrótce po starcie."
+  "VRChat closed shortly after it started.": "VRChat zamknął się wkrótce po starcie.",
+  "Highest frame rate": "Najwyższa liczba klatek",
+  "The most frames VRChat makes a second on the desktop. Fewer keep the Mac cooler and its battery longer. In VR, the headset sets the pace. Applies at the next start.": "Tyle klatek na sekundę VRChat robi najwyżej na pulpicie. Mniej klatek to chłodniejszy Mac i dłuższa praca na baterii. W VR tempo nadaje headset. Działa od następnego uruchomienia."
 }

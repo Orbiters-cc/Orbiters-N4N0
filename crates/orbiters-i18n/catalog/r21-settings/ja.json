@@ -175,5 +175,6 @@
   "wrist watch hand left right": "手首 ウォッチ 時計 手 左 右",
   "{count} matching setting": "一致する設定：{count}件",
   "{count} matching settings": "一致する設定：{count}件",
-  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ で移動、Enter で開く、Esc で消去"
+  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ で移動、Enter で開く、Esc で消去",
+  "FPS limit cap frame rate 30 60 90 120 battery heat Mac": "FPS 上限 フレームレート 30 60 90 120 バッテリー 発熱 Mac"
 }

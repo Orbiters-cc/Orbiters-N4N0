@@ -139,6 +139,8 @@ fn every_offer() -> Vec<crate::update_offer::Offer> {
     say(&snap, false);
     snap.update.restart_when_idle = true;
     say(&snap, false);
+    snap.update.to_move = true;
+    say(&snap, false);
     all
 }
 

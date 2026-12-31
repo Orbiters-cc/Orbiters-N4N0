@@ -979,6 +979,10 @@ pub struct UpdateStatus {
     /// and in Settings, About, until one starts after all ([`crate::children::blocked`]).
     #[serde(default)]
     pub blocked_parts: Vec<BlockedPart>,
+    /// A Mac's app that runs from a disk that cannot be written (its disk image): no update can replace it there, so none is offered to
+    /// restart into; the person is told to move it (`controller::update::to_move_notice`).
+    #[serde(default)]
+    pub to_move: bool,
     /// The version whose download stopped on an error, until a download starts or a look ends otherwise: a look that merely failed is
     /// not said in a headset, this is.
     #[serde(default)]

@@ -1642,7 +1642,7 @@ impl App {
         let pending = update_pending::effective(&ctx, &snap.update);
         let Some(offer) = update_offer::in_the_window(snap, pending.as_ref()) else { return };
         let update_offer::Offer { kind, label, ref tip, fraction } = offer;
-        let (spinner, live) = (kind == Kind::Restarting, matches!(kind, Kind::Ready | Kind::SetupBlocked | Kind::PartBlocked));
+        let (spinner, live) = (kind == Kind::Restarting, matches!(kind, Kind::Ready | Kind::SetupBlocked | Kind::PartBlocked | Kind::ToMove));
         // Windows blocking a part: the warning's tone, its own icon, and it leads to what can be done.
         let warn = offer.warns();
         let (tone, tone_hover, on_tone) = if warn { (theme::WARN, theme::WARN, theme::ink_950()) } else { (theme::accent(), theme::accent_hover(), theme::on_accent()) };

@@ -353,7 +353,7 @@ pub(super) fn draw_update(p: &Painter, rect: Rect, facts: &Facts, hovered: bool,
         Kind::Restarting => widgets::icon(p, at, icons::CIRCLE_NOTCH, size, ink),
         Kind::Waiting => widgets::icon(p, at, icons::CLOCK, size, ink),
         Kind::Ready => widgets::icon(p, at, icons::DOWNLOAD_SIMPLE, size, ink),
-        Kind::SetupBlocked | Kind::PartBlocked | Kind::DownloadFailed => widgets::icon(p, at, icons::WARNING, size, ink),
+        Kind::SetupBlocked | Kind::PartBlocked | Kind::DownloadFailed | Kind::ToMove => widgets::icon(p, at, icons::WARNING, size, ink),
     };
     if narrow {
         icon(pill.center(), 14.0);

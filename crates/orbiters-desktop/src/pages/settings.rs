@@ -2092,6 +2092,7 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
             },
             UpdateState::Checking => tr("Looking for a newer version…").into(),
             UpdateState::Downloading { version, fraction } => tr!("Downloading version {version}: {percent} %", version = version, percent = format!("{:.0}", fraction * 100.0)),
+            UpdateState::Ready { version, .. } if u.to_move => crate::controller::update::to_move_notice(version),
             // Windows refused to run its setup (production 12-13, os 4551): what that means and what can be done.
             UpdateState::Ready { version, blocked: true, .. } => tr!(
                 "Windows blocked the setup of version {version}: Smart App Control, or a policy of this computer, lets only programs it recognizes run. Orbiters - N4N0 stays on this version. Restart to update tries again; a setup downloaded from orbiters.cc can be blocked the same way. Whoever manages this computer can allow it.",
@@ -2120,6 +2121,7 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
             return;
         }
         match &u.state {
+            UpdateState::Ready { .. } if u.to_move => {}
             UpdateState::Ready { version, .. } if deferring => {
                 if Button::new(tr("Restart now")).variant(Variant::Danger).size(Size::Sm).confirm(ui) {
                     update_pending::begin_restart(&ctx, version);

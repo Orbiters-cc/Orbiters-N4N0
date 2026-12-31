@@ -17,6 +17,7 @@
   "Avatars uploaded from it: {count}": "Avatares subidos desde él: {count}",
   "Let N4N0 choose": "Que elija N4N0",
   "Resting while VRChat runs": "Descansa mientras VRChat está abierto",
+  "Resting while your computer is busy": "Descansa mientras tu ordenador está ocupado",
   "What your avatar wears here": "Lo que lleva tu avatar aquí",
   "Show or hide parts of your avatar": "Mostrar u ocultar partes de tu avatar",
   "Undo my changes": "Deshacer mis cambios",
@@ -32,6 +33,6 @@
   "{computer} couldn't read its Unity project.": "{computer} no pudo leer su proyecto de Unity.",
   "{computer} has it. It comes when the game there is over.": "{computer} lo tiene. Llegará cuando termine el juego allí.",
   "Force show": "Mostrar igualmente",
-  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "Muestra tu avatar aquí también mientras VRChat está abierto. Usa un poco de tu tarjeta gráfica.",
+  "Shows your avatar even while VRChat runs or your computer is busy. It takes a little of your graphics card.": "Muestra tu avatar también mientras VRChat está abierto o tu ordenador está ocupado. Usa un poco de tu tarjeta gráfica.",
   "Show or hide parts of your avatar, and change this animation": "Mostrar u ocultar partes de tu avatar y cambiar esta animación"
 }

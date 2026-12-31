@@ -1,5 +1,5 @@
 //! The worn avatar on Home (batch 1252), its place on the page: the free column between the side menu and Home's content
-//! ([`place`]), its name over its head ([`called`]), "Change animation" under its feet ([`controls`]), and the gallery of the
+//! ([`place`]), "Change animation" under its feet ([`controls`]), and the gallery of the
 //! animations at its right, over the content ([`gallery`]). The character itself is `crate::home_character`'s.
 //!
 //! The content moves aside only once the character is there, with a short move, and back when it goes: until then, and wherever
@@ -31,9 +31,8 @@ const UNDER_FEET: f32 = 98.0;
 /// From where it stands to the bar: its toes come forward, and so lower.
 const TOES: f32 = 17.0;
 const SWITCH_ROW: f32 = 34.0;
-/// The avatar's name stands over its ears, which go this much of its height over the head, and never nearer to the page's top.
-const EARS: f32 = 0.11;
-const UNDER_TOP: f32 = 14.0;
+/// One line of why, over that switch.
+pub const WHY_ROW: f32 = 22.0;
 /// The character's height, of the page's.
 const TALL: f32 = 0.74;
 /// The content's margin without a character.
@@ -57,13 +56,20 @@ pub const TITLE: &str = mark("How your avatar shows up");
 pub const STILL_WINDOWS: &str = mark("Your avatar stands still because Windows' animation effects are off.");
 pub const STILL_HERE: &str = mark("Your avatar stands still because Reduce motion is on in Settings.");
 pub const RESTS: &str = mark("Resting while VRChat runs");
+/// The same for the one out on the desktop, where it is not VRChat's doing.
+pub const BUSY: &str = mark("Resting while your computer is busy");
 pub const WORN: &str = mark("In your headset");
 pub const AWAY: &str = mark("Out on your desktop");
 /// The tip of what waits for it to be home.
 pub const OUT_RESTS: &str = mark("Bring your avatar home to change this.");
 pub const FELL: &str = mark("An error brought your avatar back home.");
 pub const FORCE: &str = mark("Force show");
-pub const FORCE_SAYS: &str = mark("Shows your avatar here while VRChat runs too. It takes a little of your graphics card.");
+pub const FORCE_SAYS: &str = mark("Shows your avatar even while VRChat runs or your computer is busy. It takes a little of your graphics card.");
+
+/// Why the one out on the desktop makes way ([`crate::controller::buddy::makes_way`]).
+pub fn resting(snap: &crate::state::Snapshot) -> &'static str {
+    if snap.vrchat.running { RESTS } else { BUSY }
+}
 
 /// An animation's name.
 pub fn name(id: &str) -> &'static str {
@@ -198,28 +204,6 @@ pub struct Buttons {
     pub clothes: Option<Rect>,
     /// Where all of it ends.
     pub bottom: f32,
-}
-
-/// Over it (`card`: its picture stands there instead): what the avatar is called. `top`: where the page's title bar ends.
-pub fn called(ui: &mut Ui, lane: Lane, top: f32, card: bool, name: &str, shown: f32) {
-    let name = name.trim();
-    if name.is_empty() {
-        return;
-    }
-    let left = lane.left.max(ui.clip_rect().left()) + 4.0;
-    let most = lane.right - 4.0 - left;
-    let title = Txt::new(name, 14.5).weight(weight::SEMIBOLD);
-    let wide = widgets::text_size(ui, &title).x.min(most);
-    let over = if card { portrait_at(lane).top() - 20.0 } else { lane.floor - lane.height * (1.0 + EARS) - 12.0 };
-    let at = pos2(((lane.left + lane.right) * 0.5).max(left + wide * 0.5), over.max(top + UNDER_TOP));
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(at, vec2(wide, 20.0))).id_salt("home-figure-name"));
-    ui.multiply_opacity(shown);
-    let p = ui.painter();
-    // It stands on whatever the background is: a soft shadow under it, no box.
-    if !orbiters_ui::retro::on() {
-        paint::shadow(p, Rect::from_center_size(at, vec2(wide, 10.0)), 5.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.55));
-    }
-    widgets::text_truncated(p, at, Align2::CENTER_CENTER, &title, most);
 }
 
 /// Under its feet: the bar ([`bar`]) with the other animations, the switch that lets it out on the desktop (Windows), and what a

@@ -2,6 +2,7 @@
 //! computer. A flow holds what they are itself, so this list is what the page offers, and where one is changed for every flow at once: all of
 //! them or none, in one write.
 
+use super::flows::PATIENCE;
 use super::Controller;
 use orbiters_core::automation_store::{self as store, Connection};
 use orbiters_core::history_store::meta;
@@ -108,7 +109,8 @@ impl Controller {
             changed.push(f);
         }
         {
-            let rt = self.automations.locked();
+            let mut rt = self.automations.locked();
+            rt.write_waiting(PATIENCE).map_err(|_| Self::not_saved())?;
             let conn = rt.conn.as_ref().filter(|_| rt.account == account).ok_or_else(Self::not_saved)?;
             let put: Vec<(u64, String)> = changed.iter().map(|f| (f.id, serde_json::to_string(f).unwrap_or_default())).collect();
             store::keep_flows(conn, &put, &[], &[(MINE, written(conn, &all))]).map_err(|e| {

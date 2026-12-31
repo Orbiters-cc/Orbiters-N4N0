@@ -31,5 +31,5 @@
   "Latest uploads": "Latest uploads",
   "#{place} of {count} explorers": "#{place} of {count} explorers in the pack",
   "Your captures on Orbiters could not be read.": "Your captures on Orbiters could not be sniffed out.",
-  "The 3D captures you upload to Orbiters show up here, the latest first.": "The 3D captures you upload to Orbiters curl up here, the freshest first."
+  "The public 3D captures you upload to Orbiters show up here, the latest first.": "The public 3D captures you upload to Orbiters curl up here, the freshest first."
 }

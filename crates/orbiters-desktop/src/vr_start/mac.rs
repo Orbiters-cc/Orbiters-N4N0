@@ -43,7 +43,7 @@ struct Process {
 /// What runs of the app at `bundle`, its own program (in `Contents/MacOS`), not its helpers.
 fn processes(bundle: &Path) -> Vec<Process> {
     let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet));
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet)); // not on Windows
     let own = orbiters_core::vr_start::tool_id(&really(&bundle.join("Contents/MacOS")));
     system
         .processes()

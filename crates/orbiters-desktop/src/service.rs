@@ -243,11 +243,35 @@ impl Service {
         controller::vr_audio::schedule(&self.ctl);
         // Bottom-right desktop notification cards on every notification sound (click brings window to front on target).
         let weak = Arc::downgrade(self);
-        crate::desktop_notify::start(Arc::new(move |route| {
+        let open = Arc::new(move |route: String| {
             if let Some(svc) = weak.upgrade() {
                 svc.show_page(route);
             }
-        }));
+        });
+        #[cfg(target_os = "macos")]
+        crate::desktop_notify::start_mac(open);
+        #[cfg(windows)]
+        crate::notify_card::start(crate::notify_card::Door {
+            open,
+            press: {
+                let ctl = Arc::downgrade(&self.ctl);
+                Arc::new(move |does, route| {
+                    if let Some(ctl) = ctl.upgrade() {
+                        ctl.notify_press(does, route);
+                    }
+                })
+            },
+            look: {
+                let ctl = Arc::downgrade(&self.ctl);
+                Arc::new(move || ctl.upgrade().map(|ctl| ctl.view()))
+            },
+            pictures: {
+                let ctl = Arc::downgrade(&self.ctl);
+                Arc::new(move || ctl.upgrade().map(|ctl| Arc::new(crate::backend::Local::new(ctl)) as crate::backend::Ctl))
+            },
+        });
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = open;
         Ok(())
     }
 

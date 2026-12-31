@@ -163,23 +163,26 @@ impl Following {
 /// What Easy Anti-Cheat's words mean for the person. Its launcher translates some of them: words not known here are shown as they
 /// are ([`Kind::Refused`]).
 pub fn kind_of(words: &str) -> Kind {
+    known(words).map_or(Kind::Refused, |(kind, _)| kind)
+}
+
+/// Which words of Easy Anti-Cheat's were known here, for the log (60153: "repair needed", and not for what).
+pub fn known_words(words: &str) -> &'static str {
+    known(words).map_or(if words.is_empty() { "no words" } else { "words not known here" }, |(_, known)| known) // i18n: not shown (the log)
+}
+
+fn known(words: &str) -> Option<(Kind, &'static str)> {
+    const MEANS: [(Kind, &[&str]); 6] = [
+        (Kind::Restart, &["1072", "reboot"]), // i18n: not shown (Easy Anti-Cheat's own words, matched)
+        (Kind::Unloading, &["unload timeout", "createfile failed with 32"]), // i18n: not shown (Easy Anti-Cheat's own words, matched)
+        (Kind::AnotherGame, &["already running", "instances reached"]), // i18n: not shown (Easy Anti-Cheat's own words, matched)
+        (Kind::Cancelled, &["cancelled", "canceled"]), // i18n: not shown (Easy Anti-Cheat's own words, matched)
+        (Kind::Connection, &["distribution network", "dns", "curl", "connection failed", "network error", "http response"]), // i18n: not shown (Easy Anti-Cheat's own words, matched)
+        (Kind::Repair, &["service", "anti-cheat module", "module initialization", "catalogue", "certificate", "driver handle", "not installed", "createfile", "configuration"]), // i18n: not shown (Easy Anti-Cheat's own words, matched)
+    ];
     let w = words.to_lowercase();
-    let has = |any: &[&str]| any.iter().any(|s| w.contains(s));
-    if has(&["1072", "reboot"]) && !has(&["already running"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
-        Kind::Restart
-    } else if has(&["unload timeout", "createfile failed with 32"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
-        Kind::Unloading
-    } else if has(&["already running", "instances reached"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
-        Kind::AnotherGame
-    } else if has(&["cancelled", "canceled"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
-        Kind::Cancelled
-    } else if has(&["distribution network", "dns", "curl", "connection failed", "network error", "http response"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
-        Kind::Connection
-    } else if has(&["service", "anti-cheat module", "module initialization", "catalogue", "certificate", "driver handle", "not installed", "createfile", "configuration"]) { // i18n: not shown (Easy Anti-Cheat's own words, matched)
-        Kind::Repair
-    } else {
-        Kind::Refused
-    }
+    let running = w.contains("already running"); // i18n: not shown (Easy Anti-Cheat's own words, matched)
+    MEANS.iter().filter(|(kind, _)| !(running && *kind == Kind::Restart)).find_map(|(kind, any)| any.iter().find(|s| w.contains(**s)).map(|s| (*kind, *s)))
 }
 
 /// The last start of a launcher's log.

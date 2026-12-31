@@ -1,0 +1,16 @@
+{
+  "That didn't work": "没有成功",
+  "That was done a moment ago. Try again shortly.": "刚刚已经发过了，请稍后再试。",
+  "Came online": "上线了",
+  "Went offline": "下线了",
+  "Now on {status}": "现在是{status}",
+  "In a world now": "现在在一个世界里",
+  "In a public world now": "现在在公开世界里",
+  "In your world now": "现在在你的世界里",
+  "Changed their status": "更改了状态",
+  "Status says “{words}”": "状态里写着“{words}”",
+  "All in {world}": "都在{world}",
+  "{count} in {world}": "{count} 人在{world}",
+  "press\u0004Reply": "回复",
+  "press\u0004Invite": "邀请"
+}

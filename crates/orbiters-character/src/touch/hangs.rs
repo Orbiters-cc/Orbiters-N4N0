@@ -16,6 +16,8 @@ pub enum How {
     Floats,
     /// As if in its grip.
     Held,
+    /// It is what one sits on: held, and no hand that has a hold of it as well takes it away from under one.
+    Seat,
     /// From a tip: all that is in the air goes with that (the first point of the first ribbon), less and less down to the ground.
     Line,
     /// What this hand has is its alone, however near it comes to what the other one has: a glass over the bag that arm carries.
@@ -34,6 +36,9 @@ impl Hang {
     }
     pub const fn held(by: Part, within: f32) -> Self {
         Self { by, within, how: How::Held }
+    }
+    pub const fn seat(by: Part, within: f32) -> Self {
+        Self { by, within, how: How::Seat }
     }
     pub const fn line(by: Part) -> Self {
         Self { by, within: 2.5, how: How::Line }
@@ -255,7 +260,7 @@ impl Plain {
                 let near = 1.0 - crate::anim::smooth((far - 0.5) / 0.5);
                 let (w, to, turn) = match h.how {
                     How::Floats => (near, p + *floats, Quat::IDENTITY),
-                    How::Held => (near, m.place(p), m.turn),
+                    How::Held | How::Seat => (near, m.place(p), m.turn),
                     How::Own => continue,
                     How::Line => {
                         let Some(tip) = tip else { continue };
@@ -281,12 +286,13 @@ impl Plain {
             })
         };
         let (props, meshes) = (f.props.len(), f.meshes.len());
+        let seated = hangs.iter().any(|h| h.how == How::Seat);
         for i in 0..props + meshes {
             let on = &self.boxes[i].0;
             if !loose(*on) {
                 continue;
             }
-            let w = self.grips[i];
+            let w = if seated && on.is_none() { [0.0; 2] } else { self.grips[i] };
             let (pos, turn) = if i < props { (f.props[i].pos, prop_turn(f.props[i].turn)) } else { (f.meshes[i - props].pos, f.meshes[i - props].turn) };
             let (at, q) = stood(rig, &self.skel, *on, pos, turn);
             let (at, q) = if w[0].max(w[1]) > 0.0 {

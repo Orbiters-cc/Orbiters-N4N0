@@ -61,6 +61,11 @@ impl GpuNow {
         busiest(self.engines.iter().filter(|(p, _, _)| pids.contains(p)), Some(card))
     }
 
+    /// The busiest engine of all cards, by all processes but these.
+    pub fn of_others(&self, not: &[u32]) -> f32 {
+        busiest(self.engines.iter().filter(|(p, _, _)| !not.contains(p)), None)
+    }
+
     /// The busiest engine of `card`, all processes together.
     pub fn card(&self, card: &str) -> f32 {
         busiest(self.engines.iter(), Some(card))

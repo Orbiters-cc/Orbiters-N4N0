@@ -1,0 +1,17 @@
+{
+  "That didn't work": "Das hat nicht geklappt",
+  "That was done a moment ago. Try again shortly.": "Das ging gerade erst raus. Versuch es gleich noch einmal.",
+  "Came online": "Ist jetzt online",
+  "Went offline": "Ist offline gegangen",
+  "Now on {status}": "Jetzt auf „{status}“",
+  "In a world now": "Jetzt in einer Welt",
+  "In a public world now": "Jetzt in einer öffentlichen Welt",
+  "In your world now": "Jetzt in deiner Welt",
+  "Changed their status": "Hat den Status geändert",
+  "Status says “{words}”": "Im Status steht „{words}“",
+  "All in {world}": "Alle in {world}",
+  "{count} in {world}": "{count} in {world}",
+  "press\u0004Reply": "Antworten",
+  "press\u0004Invite": "Einladen",
+  "press\u0004Ask for an invite": "Einladung anfragen"
+}

@@ -36,7 +36,7 @@ mod frames;
 mod pace;
 mod menu;
 #[cfg(windows)]
-mod stall;
+pub(crate) mod stall;
 pub mod stand_in_bench;
 pub mod quiet;
 pub mod menu_pages;
@@ -155,6 +155,12 @@ fn turn_length(calm: Calm) -> Duration {
 fn pads_reach_avatar(snap: &crate::state::Snapshot) -> bool {
     let n4n0 = &snap.settings.n4n0;
     n4n0.enabled && n4n0.controller_input && snap.vrchat.running && snap.n4n0.input_params > 0
+}
+
+/// Why a picture was not shown, as the log may say it (60165: "…; raw pixels for 5 s"): the call that failed and its code.
+#[cfg(windows)]
+fn not_shown(words: &str) -> orbiters_core::app_log::Reason<'_> {
+    orbiters_core::app_log::Reason { words, phrases: &["graphics device was lost", "SetOverlayTexture", "CreateTexture2D", "GetSharedHandle", "Map", "no texture"] } // i18n: not shown (the log)
 }
 
 /// How long raw pixels last after the `refusals`-th refusal in a row: 5 s, 10 s, 20 s… up to about ten minutes.
@@ -280,7 +286,7 @@ impl Presenter {
                 (e, after_refusals(self.refusals))
             }
         };
-        log_warn!("{}; raw pixels for {} s", failed.0, failed.1.as_secs());
+        log_warn!("{}; raw pixels for {} s", not_shown(&failed.0), failed.1.as_secs());
         self.gpu = None;
         self.retry = Some(Instant::now() + failed.1);
         Some(false)
@@ -315,7 +321,7 @@ impl Presenter {
                     (e, after_refusals(self.refusals))
                 }
             };
-            log_warn!("{}; raw pixels for {} s", failed.0, failed.1.as_secs());
+            log_warn!("{}; raw pixels for {} s", not_shown(&failed.0), failed.1.as_secs());
             self.gpu = None;
             self.retry = Some(Instant::now() + failed.1);
         }
@@ -1519,9 +1525,7 @@ impl Server {
         #[cfg(windows)]
         {
             use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
-            let mut system = sysinfo::System::new();
-            system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
-            let pid = system.processes().values().find(|p| p.name().eq_ignore_ascii_case("vrserver.exe")).map(|p| p.pid().as_u32());
+            let pid = crate::perf::running::programs().into_iter().find(|p| p.is_one_of(&["vrserver.exe"])).map(|p| p.pid);
             // SAFETY: a handle that can only be waited on, closed when dropped.
             let process = pid.and_then(|pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok());
             Self { process }

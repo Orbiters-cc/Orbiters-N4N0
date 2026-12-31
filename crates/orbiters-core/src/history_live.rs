@@ -389,6 +389,7 @@ fn follow_listed(conn: &mut Connection, account: &str, logs: impl FnOnce() -> Ve
                 break;
             }
             let Ok(tx) = conn.transaction() else { return done };
+            let _holds = crate::history_store::holds("the game's log"); // i18n: not shown (the log)
             let mut ok = true;
             for row in &rows {
                 ok &= put(&tx, row, Source::N4n0).is_ok();
@@ -445,6 +446,7 @@ fn read_on(path: &Path, state: &mut FileState, turn: &mut Turn) -> std::io::Resu
 pub fn put_places(conn: &mut Connection, places: &[(String, crate::social::Visit)]) -> rusqlite::Result<()> {
     // Take the writer turn before looking up users, so a busy writer can be waited for.
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let _holds = crate::history_store::holds("the places"); // i18n: not shown (the log)
     for (person, v) in places {
         put(&tx, &Row::Place(person.clone(), v.clone()), Source::N4n0)?;
     }

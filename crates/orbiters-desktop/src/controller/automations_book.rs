@@ -6,6 +6,7 @@
 //! both, wherever the program stops in between. An older version of the app opens the accounts' stores alone, and finds there only what it
 //! finds today: what was taken over is of that account, and what was not is not seen by it and waits.
 
+use super::flows::LITTLE;
 use super::automations::signed_in;
 use super::flows_also::HOOKS;
 use super::flows_moves::SWITCHES;
@@ -207,13 +208,22 @@ impl Controller {
             (None, Some(dir)) => last(dir).unwrap_or_default(),
             (None, None) => return,
         };
-        if let Some(dir) = social.filter(|_| signed.is_some()) {
-            // Nothing is kept meanwhile in the store that is given away.
-            let writes = if waits { self.flow_writes.locked() } else { let Some(one) = held(self.flow_writes.try_lock()) else { return }; one };
+        // Nothing is kept meanwhile in the store that is given away, nor in one whose flows are not on show yet.
+        let writes = if waits { self.flow_writes.locked() } else { let Some(one) = held(self.flow_writes.try_lock()) else { return }; one };
+        let waits_here = {
+            let mut rt = self.automations.locked();
+            let busy = rt.write_waiting(LITTLE).is_err_and(|e| history_store::is_busy(&e));
+            // This computer's own goes to the account with the edit that waits for it.
+            if busy && rt.account.as_deref() == Some("") {
+                return;
+            }
+            rt.unwritten.of(&book)
+        };
+        // (nor are flows given to an account while one of its own waits to be written there: their numbers could meet)
+        if let Some(dir) = social.filter(|_| signed.is_some() && !waits_here) {
             self.automations_taken(&dir, &book);
-            drop(writes);
         }
-        self.automations_load(Some(&book));
+        self.automations_load_with(Some(&book), writes);
     }
 
     /// `account` signed in: what this computer has of its own is that account's from now on.

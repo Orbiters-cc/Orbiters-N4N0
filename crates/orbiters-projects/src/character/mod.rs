@@ -197,7 +197,10 @@ fn read(source: &Source, wearing: &Wearing, limits: &Limits, first: Option<First
     t = after(t, "read: meshes and pictures");
     let listed = mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader, &mut parts, &listed, first)?;
     t = after(t, "read: checked");
-    ensure!(!c.meshes.is_empty(), "No visible meshes could be read for this avatar: {}", loader.missing.join(", "));
+    ensure!(
+        !c.meshes.is_empty(),
+        orbiters_core::app_log::fault("No visible meshes could be read for this avatar", None, format!("No visible meshes could be read for this avatar: {}", loader.missing.join(", ")))
+    );
     if assets.missing_imports() {
         loader.files.push(source.project.join("Library/SourceAssetDB"));
         c.left_out.push("Some references are absent from Unity's project index".into());

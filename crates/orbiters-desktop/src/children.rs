@@ -493,7 +493,7 @@ pub fn require_idle_host() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     let processes = {
         let mut system = sysinfo::System::new();
-        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
+        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing()); // not on Windows
         system.processes().values().map(|p| p.name().to_string_lossy().into_owned()).collect::<Vec<_>>()
     };
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

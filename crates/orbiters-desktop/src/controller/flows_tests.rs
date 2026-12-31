@@ -358,6 +358,71 @@ fn two_accounts_never_run_or_change_each_others_flows() {
     forget(&other);
 }
 
+/// Another write holds `me`'s store until the connection given back ends it; ours gives up soon.
+fn busy(k: &Kit, me: &str) -> store::Connection {
+    let other = crate::controller::automations::open_store_for_tests(me);
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    k.ctl.automations.locked().conn.as_ref().unwrap().busy_timeout(Duration::from_millis(20)).unwrap();
+    other
+}
+
+fn stored(conn: &store::Connection) -> Vec<String> {
+    flows::read(&store::flows(conn).unwrap()).0.into_iter().map(|f| f.name).collect()
+}
+
+/// Another write holds the store for longer than SQLite waits: the person's edits and a run are shown, and the last of them is in the store once
+/// that write is over. Deleted before that, the flow comes back by Undo as it was edited, however long the other write still takes.
+#[test]
+fn an_edit_behind_a_busy_store_is_written_later() {
+    let k = kit(41, vec![]);
+    let id = k.on(Flow { name: "Before".into(), ..Flow::new(Start::Press, vec![tell()]) });
+    let other = busy(&k, &k.me);
+    k.on(Flow { name: "Between".into(), ..k.flow(id) });
+    k.on(Flow { name: "After".into(), ..k.flow(id) });
+    k.ctl.flows_went(&k.me, &Run::new(id, now_s(), vec![], Cause::Press), Went::Done);
+    assert!(k.turn().expect("looks again") <= AGAIN);
+    assert_eq!((k.flow(id).name.as_str(), stored(&other)), ("After", vec!["Before".to_string()]));
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(k.turn(), None);
+    assert_eq!((stored(&other), k.flow(id).ran, store::recent_flows(&other, 9).unwrap().len()), (vec!["After".to_string()], 1, 1));
+
+    let other = busy(&k, &k.me);
+    k.on(Flow { name: "Newest".into(), ..k.flow(id) });
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        other.execute_batch("COMMIT").unwrap();
+        other
+    });
+    k.ctl.flows_remove(id).unwrap();
+    let other = ends.join().unwrap();
+    assert!(stored(&other).is_empty());
+    k.turn();
+    k.ctl.flows_back(id).unwrap();
+    assert_eq!((stored(&other), k.flow(id).name.as_str()), (vec!["Newest".to_string()], "Newest"));
+}
+
+/// Another account signs in while an edit waits: that one's flow of the same number stays as it is, and the edit is shown and written when its own
+/// account is back.
+#[test]
+fn an_edit_that_waits_is_written_to_its_own_account_alone() {
+    let k = kit(42, vec![]);
+    let theirs = account(43);
+    forget(&theirs);
+    let id = k.on(Flow { name: "Mine".into(), ..Flow::new(Start::Press, vec![tell()]) });
+    let other = busy(&k, &k.me);
+    k.on(Flow { name: "Mine, edited".into(), ..k.flow(id) });
+    k.sign_in(&theirs);
+    assert_eq!(k.on(Flow { name: "Theirs".into(), ..Flow::new(Start::Press, vec![tell()]) }), id, "each account's numbers start at 1");
+    other.execute_batch("COMMIT").unwrap();
+    k.turn();
+    let (mine, others) = (other, crate::controller::automations::open_store_for_tests(&theirs));
+    assert_eq!((stored(&mine), stored(&others)), (vec!["Mine".to_string()], vec!["Theirs".to_string()]));
+    k.sign_in(&k.me);
+    k.turn();
+    assert_eq!((k.flow(id).name.as_str(), stored(&mine), stored(&others)), ("Mine, edited", vec!["Mine, edited".to_string()], vec!["Theirs".to_string()]));
+    forget(&theirs);
+}
+
 /// Try it now tells and plays with a friend standing in, says why it would not run just now, and nothing others would see happens: VRChat
 /// is asked nothing, nothing is counted or written.
 #[test]

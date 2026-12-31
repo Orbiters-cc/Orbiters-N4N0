@@ -68,6 +68,7 @@ pub mod maps;
 pub mod measured;
 pub mod new_year;
 pub mod new_year_thanks;
+pub mod no_network;
 pub mod notice_log;
 pub mod obelisk;
 pub mod origin;
@@ -127,6 +128,8 @@ pub mod vrchat_source;
 pub mod vrchat_start;
 pub mod vrchat_store;
 pub mod vrchat_through;
+#[cfg(windows)]
+pub mod win_process;
 pub mod world_feedback;
 
 use crate::locks::*;

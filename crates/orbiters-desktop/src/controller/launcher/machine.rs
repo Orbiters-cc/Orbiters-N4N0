@@ -1055,7 +1055,7 @@ impl Machine for RealMachine {
             return Vec::new();
         }
         let mut system = sysinfo::System::new();
-        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
+        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing()); // not on Windows
         let alive: Vec<(u32, u64)> = system
             .processes()
             .values()

@@ -6,13 +6,20 @@ impl Controller {
     /// that could not be done is said in the app's toast too. `pressed`: a person did press it, there and then: only that may go
     /// through another of their computers.
     pub fn launcher_action(self: &Shared, action: Action, pressed: bool) {
+        self.launcher_action_then(action, pressed, |_, _| {});
+    }
+
+    /// The same, and `then` is given its outcome on that thread (none: it had nothing to say).
+    pub(in crate::controller) fn launcher_action_then(self: &Shared, action: Action, pressed: bool, then: impl FnOnce(&Shared, Option<&Notice>) + Send + 'static) {
         let ctl = self.clone();
         // Its outcome is said to the member who asked for it.
         let asked = self.vrchat_now();
         // What it changes for the member's other devices goes under the Orbiters sign-in of the press (My devices, VERIFY5 B1).
         let stamp = self.devices_stamp();
         std::thread::Builder::new().name("launcher-action".into()).spawn(move || {
-            let Some(notice) = carry::pressed_if(pressed, || ctl.launcher_do_as(action, stamp)) else { return };
+            let outcome = carry::pressed_if(pressed, || ctl.launcher_do_as(action, stamp));
+            then(&ctl, outcome.as_ref());
+            let Some(notice) = outcome else { return };
             ctl.launcher_notice(asked.as_ref(), notice.clone());
             std::thread::sleep(NOTICE_FOR);
             ctl.launcher_notice_over(asked.as_ref(), &notice);
@@ -309,6 +316,8 @@ impl Controller {
                     rt.loaded_at = None;
                     rt.retry_at = None;
                     rt.notes.again();
+                    // Its live updates too, where they wait for this computer's network (a wait VRChat's answer began stands).
+                    rt.pipeline_waiting.try_now();
                 }
                 // A list that waits for Orbiters or for VRChat to answer the saved session: those are asked again now too.
                 self.vrchat_try_again();

@@ -37,6 +37,7 @@ pub(super) struct Runtime {
     waiting: HashMap<String, i64>,
     /// The rule deleted last, for Undo.
     gone: Option<Rule>,
+    pub(super) unwritten: super::flows::Unwritten,
     /// The flows that move to and from VRCNext (`flows_moves.rs`).
     pub(super) moves: super::flows_moves::Runtime,
 }
@@ -254,7 +255,13 @@ impl Controller {
         self.automations.locked().account = Some(account.to_string());
     }
 
+    #[cfg(test)]
     pub(super) fn automations_load(&self, account: Option<&str>) {
+        self.automations_load_with(account, self.flow_writes.locked());
+    }
+
+    /// `writes`: `flow_writes`, held until the account's flows are on show.
+    pub(super) fn automations_load_with(&self, account: Option<&str>, writes: std::sync::MutexGuard<'_, ()>) {
         let (conn, rules, history, problem) = match account {
             None => (None, Vec::new(), Vec::new(), None),
             Some(a) => match self.automations_store(a).and_then(|c| read_rules(&c).map(|r| (c, r))) {
@@ -284,6 +291,7 @@ impl Controller {
         let super::flows::Read { flows, newer, ran, switches, hooks, board, came, mine } = self.flows_read();
         let chatgpt = self.chatgpt_read();
         self.update(|s| s.automations = Status { account, others, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, hooks, away: Vec::new(), running: Vec::new(), board, came, mine, parameters: None, deaf: Vec::new(), vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
+        drop(writes);
         self.flows_were_running();
         self.messages_look_again();
         self.moves_ask(asks);

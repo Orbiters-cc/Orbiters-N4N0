@@ -534,6 +534,7 @@ pub mod quick_clean;
 pub mod db_import;
 pub mod other_tools;
 pub mod notify_sounds;
+mod notify_press;
 pub mod vrchat_link;
 pub mod cleanable;
 pub mod move_pictures;
@@ -1176,6 +1177,7 @@ impl Controller {
         self.stop_avatar_gun();
         self.stop_devices();
         self.scheduler.close();
+        self.flows_write_last();
         crate::quit_times::step("the avatar gun and devices"); // i18n: not shown (the log)
         // The camera's Translate tile never outlives a run: VRChat's camera back as it was and Translation too, saved so (finding 5).
         self.camera_translate_ends(false);

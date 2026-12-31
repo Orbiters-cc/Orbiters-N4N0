@@ -1,0 +1,16 @@
+{
+  "That didn't work": "잘되지 않았어요",
+  "That was done a moment ago. Try again shortly.": "방금 보냈어요. 잠시 후 다시 시도해 주세요.",
+  "Came online": "온라인이 됐어요",
+  "Went offline": "오프라인이 됐어요",
+  "Now on {status}": "지금 {status}",
+  "In a world now": "지금 월드에 있어요",
+  "In a public world now": "지금 공개 월드에 있어요",
+  "In your world now": "지금 내 월드에 있어요",
+  "Changed their status": "상태를 바꿨어요",
+  "Status says “{words}”": "상태에 “{words}”라고 쓰여 있어요",
+  "All in {world}": "모두 {world}에 있어요",
+  "{count} in {world}": "{world}에 {count}명",
+  "press\u0004Reply": "답장",
+  "press\u0004Invite": "초대"
+}

@@ -47,7 +47,9 @@ or when leaving Settings. Errors stay in the card, with retry/removal actions wh
   (same DPAPI sealing). A damaged file is read from the copy and mended; no file at all is "signed out" (the copy alone
   never is a session). Leftover `vrchat-session.bin.<pid>-<n>.tmp` older than a minute are removed. The removal with
   data (setup) takes both files.
-- The client sends at most one request per second in each endpoint family. The process-wide limiter
+- The client sends at most one request per second in each endpoint family. A picture takes one turn: where VRChat's API
+  itself sends it on to (`files.vrchat.cloud`, `assets.vrchat.com`) is asked at once, never while a pause lasts; any
+  further step takes its turn. The process-wide limiter
   survives account changes and honors both seconds and HTTP-date `Retry-After` values. HTTP 429 returns
   a retry error without automatic retries. Avatars are cached for 24 hours; friends for five minutes.
 - Friends include online and offline pages of 100, deduplicated by user ID. Pagination is bounded.

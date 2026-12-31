@@ -143,6 +143,8 @@ const ICON_BATCH: usize = 12;
 /// the requested versions, and any newly learned `blueprint_id -> author_id` pairs.
 /// The waits before a picture that did not load is asked for again by itself; after the last, the page says it.
 pub(super) const THUMB_AGAIN: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(6), Duration::from_secs(15)];
+/// The wait after one refused for too many requests (429) (60182).
+const THUMB_LIMITED: Duration = Duration::from_secs(60);
 use crate::controller::vrchat_data::PictureFailure;
 pub(super) type ThumbBatch = (HashMap<String, (ColorImage, u64)>, Vec<String>, Vec<(String, PictureFailure)>, HashMap<String, u64>, HashMap<String, String>);
 
@@ -228,6 +230,8 @@ pub struct State {
     /// Pictures shown from this computer's copy: drawn at once, without the fade of a picture arriving.
     pub(super) thumb_instant: HashSet<String>,
     pub(super) thumbnail_environment: Option<crate::controller::vrchat_data::Scope>,
+    /// When the account or its session changed while the page was there.
+    account_changed: Option<Instant>,
     pub(super) thumb_job: Job<Result<ThumbBatch, String>>,
     /// Package icons by package name: those looked for (once each), the batch looking, and the packages whose rows
     /// were drawn since the last look (only those are looked for).
@@ -494,6 +498,7 @@ impl Default for State {
             thumb_fresh: HashSet::new(),
             thumb_instant: HashSet::new(),
             thumbnail_environment: None,
+            account_changed: None,
             thumb_job: Job::default(),
             icons: HashMap::new(),
             icons_asked: HashSet::new(),
@@ -1105,7 +1110,7 @@ impl State {
         // replacements arrive (a sign-in must not blank the page's covers first).
         // Only pictures not checked lately are asked for again (one missing for the account before is asked for).
         if !self.fixture && self.thumbnail_environment.as_ref() != Some(&environment) {
-            self.thumbnail_environment = Some(environment);
+            self.account_changed = self.thumbnail_environment.replace(environment).map(|_| Instant::now());
             let fresh = &self.thumb_fresh;
             self.thumb_ids.retain(|id| fresh.contains(id));
             self.thumb_job = Job::default();
@@ -1452,14 +1457,17 @@ impl State {
             let tries = self.thumb_retry.get(&id).map_or(0, |t| t.0);
             match THUMB_AGAIN.get(tries) {
                 Some(wait) => {
+                    let wait = if code == 429 { &THUMB_LIMITED } else { wait };
                     orbiters_core::log_info!("project picture retry {}: {stage}, code {code}", tries + 1, stage = stage, code = code);
                     self.thumb_retry.insert(id.clone(), (tries + 1, Instant::now() + *wait));
                     self.thumb_ids.remove(&id);
                     ctx.request_repaint_after(*wait);
                 }
                 None => {
-                    // A server that is down for a while is a state: said to the person, and a line of the log.
-                    if (500..600).contains(&code) {
+                    // A server that is down for a while is a state, as are a limit that lasts and a session that has just ended or begun (60193): said
+                    // to the person, and a line of the log.
+                    let changed = self.account_changed.is_some_and(|at| at.elapsed() < Duration::from_secs(120));
+                    if (500..600).contains(&code) || code == 429 || (code == 401 && changed) {
                         orbiters_core::log_info!("project picture retries exhausted: {stage}, code {code}", stage = stage, code = code);
                     } else {
                         orbiters_core::log_warn!("project picture retries exhausted: {stage}, code {code}", stage = stage, code = code);

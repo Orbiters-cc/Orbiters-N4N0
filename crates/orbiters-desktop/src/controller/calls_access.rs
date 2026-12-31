@@ -175,7 +175,7 @@ fn refresh_outcome(answer: anyhow::Result<bool>) -> Option<bool> {
         Err(e) => {
             // Offline, a timeout, Orbiters restarting (production 12-13: "calls access: HTTP 503", "os 11001"): a warning
             // once that lasted, or for anything else.
-            if CALLS_ACCESS.warns(&e) {
+            if CALLS_ACCESS.warns_late(&e) {
                 log_warn!("calls access: {e:#}", e = e);
             } else {
                 log_info!("calls access: {e:#}", e = e);

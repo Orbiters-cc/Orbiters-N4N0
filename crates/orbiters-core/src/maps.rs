@@ -85,6 +85,27 @@ pub enum Answered {
     Unlisted,
     /// Not known now (VRChat could not be asked): asked again later.
     Failed,
+    /// Not known now either, and not public the last time Orbiters heard: a copy of it shown meanwhile goes.
+    Withdrawn,
+}
+
+/// What Orbiters has of several worlds without waiting for VRChat ([`Api::worlds_known`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AtOnce {
+    /// Its copies: `settled` ones answer as [`Api::worlds`] would; an `old` one may have become private since, so it is
+    /// only shown until [`Api::worlds`] has answered for that world, and never kept. The others are left out.
+    Copies { settled: Vec<(String, Answered)>, old: Vec<(String, WorldPage)> },
+    /// A server from before the question: it did not hear `known=1`, and this is [`Api::worlds`]'s whole answer.
+    Whole(Vec<(String, Answered)>),
+}
+
+/// Several worlds' answer as it comes.
+#[derive(Deserialize)]
+struct Many {
+    /// Said by a server that heard `known=1`.
+    #[serde(default)]
+    known: bool,
+    worlds: Vec<serde_json::Value>,
 }
 
 /// A world's page on the Map explorer, reduced to what the desktop shows.
@@ -259,6 +280,35 @@ impl Part {
     }
 }
 
+/// Each world asked for with what `worlds` says of it.
+fn answers(world_ids: &[String], worlds: Vec<serde_json::Value>) -> Vec<(String, Answered)> {
+    let mut answered: Vec<(String, Answered)> = worlds
+        .into_iter()
+        .filter_map(|w| {
+            let id = w.get("worldId")?.as_str()?.to_string();
+            let answer = if w.get("error").and_then(serde_json::Value::as_bool) == Some(true) {
+                if w.get("withdrawn").and_then(serde_json::Value::as_bool) == Some(true) { Answered::Withdrawn } else { Answered::Failed }
+            } else {
+                match w.get("page") {
+                    Some(serde_json::Value::Null) => Answered::Unlisted,
+                    Some(page) => serde_json::from_value::<WorldPage>(page.clone()).map_or(Answered::Failed, |p| Answered::Page(Box::new(p))),
+                    None => Answered::Failed,
+                }
+            };
+            Some((id, answer))
+        })
+        .collect();
+    // Only what was asked, each once; a world the answer left out is not known.
+    answered.retain(|(id, _)| world_ids.contains(id));
+    answered.dedup_by(|a, b| a.0 == b.0);
+    for id in world_ids {
+        if !answered.iter().any(|(a, _)| a == id) {
+            answered.push((id.clone(), Answered::Failed));
+        }
+    }
+    answered
+}
+
 /// The website's page of a world.
 pub fn world_page_url(server: crate::account::Server, world_id: &str) -> String {
     format!("{}/maps/{}", server.website().trim_end_matches('/'), world_id)
@@ -427,46 +477,37 @@ impl Api {
     /// answers it, in the order asked; `None` when the server has no such request (a server from before it answers 404):
     /// ask each world on its own then.
     pub fn worlds(&self, world_ids: &[String]) -> anyhow::Result<Option<Vec<(String, Answered)>>> {
+        Ok(self.many(world_ids, false)?.map(|many| answers(world_ids, many.worlds)))
+    }
+
+    /// The same worlds from the copies Orbiters has, before VRChat is asked about any (`&known=1`); `None` as [`Api::worlds`].
+    pub fn worlds_known(&self, world_ids: &[String]) -> anyhow::Result<Option<AtOnce>> {
+        let Some(many) = self.many(world_ids, true)? else { return Ok(None) };
+        if !many.known {
+            return Ok(Some(AtOnce::Whole(answers(world_ids, many.worlds))));
+        }
+        let old = many.worlds.iter().filter_map(|w| {
+            let id = w.get("worldId")?.as_str().filter(|id| world_ids.iter().any(|asked| asked == id))?;
+            Some((id.to_string(), serde_json::from_value(w.get("old")?.clone()).ok()?))
+        });
+        let old = old.collect();
+        let mut settled = answers(world_ids, many.worlds);
+        settled.retain(|(_, answer)| matches!(answer, Answered::Page(_) | Answered::Unlisted));
+        Ok(Some(AtOnce::Copies { settled, old }))
+    }
+
+    fn many(&self, world_ids: &[String], known: bool) -> anyhow::Result<Option<Many>> {
         // The callers ask 2 to WORLDS_AT_ONCE worlds; never shown.
         anyhow::ensure!(!world_ids.is_empty() && world_ids.len() <= WORLDS_AT_ONCE);
         for id in world_ids {
             world_path(id)?;
         }
-        let response = self.agent().get(&self.url("maps/worlds")).query("ids", world_ids.join(",")).call()?;
+        let request = self.agent().get(&self.url("maps/worlds")).query("ids", world_ids.join(","));
+        let response = if known { request.query("known", "1") } else { request }.call()?;
         if response.status().as_u16() == 404 {
             return Ok(None);
         }
-        #[derive(Deserialize)]
-        struct Many {
-            worlds: Vec<serde_json::Value>,
-        }
-        let many: Many = Self::json(response)?;
-        let mut answered: Vec<(String, Answered)> = many
-            .worlds
-            .into_iter()
-            .filter_map(|w| {
-                let id = w.get("worldId")?.as_str()?.to_string();
-                let answer = if w.get("error").and_then(serde_json::Value::as_bool) == Some(true) {
-                    Answered::Failed
-                } else {
-                    match w.get("page") {
-                        Some(serde_json::Value::Null) => Answered::Unlisted,
-                        Some(page) => serde_json::from_value::<WorldPage>(page.clone()).map_or(Answered::Failed, |p| Answered::Page(Box::new(p))),
-                        None => Answered::Failed,
-                    }
-                };
-                Some((id, answer))
-            })
-            .collect();
-        // Only what was asked, each once; a world the answer left out is not known.
-        answered.retain(|(id, _)| world_ids.contains(id));
-        answered.dedup_by(|a, b| a.0 == b.0);
-        for id in world_ids {
-            if !answered.iter().any(|(a, _)| a == id) {
-                answered.push((id.clone(), Answered::Failed));
-            }
-        }
-        Ok(Some(answered))
+        Ok(Some(Self::json(response)?))
     }
 
     /// A page of `list` from the Map explorer (public, no credential: VRChat's search through the website's account, or

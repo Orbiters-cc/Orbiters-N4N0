@@ -229,9 +229,7 @@ fn remember_ran(ctl: &Shared, run: crate::steamvr_start::Session, up: &[String])
 
 /// The file names of the programs that run (cheap: no process is opened, so it also names those of another user or raised).
 fn running_names() -> Vec<String> {
-    let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().without_tasks());
-    system.processes().values().map(|p| p.name().to_string_lossy().into_owned()).collect()
+    crate::perf::running::programs().into_iter().map(|p| p.name).collect()
 }
 
 /// Whether an application runs: a program of its file name (from any folder: a second copy of the same tool is one too
@@ -408,15 +406,21 @@ fn closes_with_vrchat(tools: &[core::OwnTool], path: &Path) -> bool {
 
 static STARTED: Mutex<Session> = Mutex::new(Session::new());
 
-/// The programs that run here, by their path (on a Mac, their apps').
-fn running_programs() -> Vec<PathBuf> {
-    let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet));
-    let programs = system.processes().values().filter_map(|p| p.exe());
+/// Which of `tools` run here, and VRCVideoCacher from any folder, by their path (on a Mac, every app that runs). VRChat starts at that
+/// moment: of the programs that run, only those with a name of these are asked where they are.
+fn running_programs(tools: &[&Path]) -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
-    return programs.filter_map(mac::app_of).collect();
+    {
+        let _ = tools;
+        let mut system = sysinfo::System::new();
+        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet)); // not on Windows
+        system.processes().values().filter_map(|p| p.exe()).filter_map(mac::app_of).collect()
+    }
     #[cfg(not(target_os = "macos"))]
-    programs.map(Path::to_path_buf).collect()
+    {
+        let names: Vec<String> = tools.iter().filter_map(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()).chain([crate::controller::video_cacher::EXE.to_string()]).collect();
+        crate::perf::running::programs_at(&names.iter().map(String::as_str).collect::<Vec<_>>()).into_iter().map(|(_, at)| at).collect()
+    }
 }
 
 /// Whether a program is on this computer (an app is a folder on a Mac).
@@ -531,8 +535,8 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
                 return;
             }
             let due = due_now(&vr, desktop);
-            let running = running_programs();
             let paths: Vec<&Path> = due.iter().map(|d| d.1.as_path()).collect();
+            let running = running_programs(&paths);
             let mut chosen = core::to_start(&paths, &running);
             // From another folder too: two of them never run.
             if running.iter().any(|p| is_cacher(p)) {

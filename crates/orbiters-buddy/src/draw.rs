@@ -31,9 +31,9 @@ impl Card {
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'static>>) -> anyhow::Result<Self> {
         let ask = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: surface, ..Default::default() };
         let adapter = pollster::block_on(instance.request_adapter(&ask))?;
-        // What is on the card counts as this process's own memory too. In small blocks: larger ones stay half empty for as long as it is
+        // What is on the card counts as this process's own memory too. In the smallest blocks: larger ones stay half empty for as long as it is
         // out. And a table for thousands of views, not for the million a card can have, which takes 32 MB as the device is made.
-        let memory_hints = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(8 << 20) };
+        let memory_hints = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(4 << 20) };
         let required_limits = wgpu::Limits { max_non_sampler_bindings: 16_384, ..wgpu::Limits::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, memory_hints, ..Default::default() }))?;
         Ok(Self { instance, adapter, device, queue })

@@ -2043,7 +2043,7 @@ mod tests {
         let mut left = true;
         while gone.elapsed() < Duration::from_secs(20) {
             let mut system = sysinfo::System::new();
-            system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            system.refresh_processes(sysinfo::ProcessesToUpdate::All, true); // tests only
             let needle = project.to_string_lossy().to_lowercase().replace('\\', "/");
             left = system.processes().values().any(|p| {
                 p.cmd().iter().any(|a| a.to_string_lossy().to_lowercase().replace('\\', "/").contains(&needle))

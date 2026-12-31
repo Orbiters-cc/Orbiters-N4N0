@@ -74,21 +74,42 @@ pub struct Grant {
     asked: Option<Instant>,
     /// The last answer was a no (not "no answer").
     refused: bool,
+    /// How long to wait after no answer.
+    again: Duration,
+    /// Since when this computer has had no network, no server having answered meanwhile.
+    no_network_since: Option<Instant>,
 }
 
 impl Grant {
     /// How long to wait after asking and getting no answer. (A no waits `refresh`, as a yes does: batch 1297, the app of a member
     /// without a feature asked for it every 30 seconds for as long as it ran.)
     const RETRY: Duration = Duration::from_secs(30);
+    /// The longest where this computer has no network, for [`no_network::SOON_FOR`](crate::no_network::SOON_FOR): no server was
+    /// asked, and it is back at any moment. Then twice as long each time, up to [`Self::RETRY`].
+    const NO_NETWORK_RETRY: Duration = Duration::from_secs(5);
 
     pub fn new(refresh: Duration, lifetime: Duration) -> Self {
-        Self { refresh, lifetime, proof: None, asked: None, refused: false }
+        Self { refresh, lifetime, proof: None, asked: None, refused: false, again: Self::RETRY, no_network_since: None }
     }
 
     /// What the server answered, now: yes, no, or (an error) no answer.
     pub fn answered(&mut self, answer: &anyhow::Result<bool>, now: Instant) {
         self.asked = Some(now);
         self.refused = matches!(answer, Ok(false)) || (answer.is_err() && !out_of_reach(answer));
+        if answer.as_ref().map_or_else(|e| e.is::<crate::account::ApiError>(), |_| true) {
+            self.no_network_since = None;
+        }
+        self.again = if answer.as_ref().err().and_then(|e| e.downcast_ref::<ureq::Error>()).is_some_and(crate::no_network::no_network) {
+            let since = *self.no_network_since.get_or_insert(now);
+            if now.saturating_duration_since(since) < crate::no_network::SOON_FOR {
+                // Half to the whole of it, by chance: not everybody behind one connection in the same second.
+                Self::NO_NETWORK_RETRY.mul_f64(0.5 + f64::from(crate::pipeline::random()) / 131072.0)
+            } else {
+                (self.again * 2).min(Self::RETRY)
+            }
+        } else {
+            Self::RETRY
+        };
         match answer {
             Ok(true) => self.proof = Some(now),
             Ok(false) => self.proof = None,
@@ -110,7 +131,7 @@ impl Grant {
 
     /// How long until then.
     pub fn wait(&self, now: Instant) -> Duration {
-        let every = if self.proof.is_some() || self.refused { self.refresh } else { Self::RETRY.min(self.refresh) };
+        let every = if self.proof.is_some() || self.refused { self.refresh } else { self.again.min(self.refresh) };
         self.asked.map_or(Duration::ZERO, |t| every.saturating_sub(now.duration_since(t)))
     }
 
@@ -133,6 +154,17 @@ impl Grant {
     /// Asked again at the next look, whatever its clock says (the person's "Try again"). Its last answer stands meanwhile.
     pub fn ask_again(&mut self) {
         self.asked = None;
+        self.no_network_since = None;
+    }
+
+    /// The computer woke: where there was no network before, it is asked again at the next look, and soon again after that.
+    /// Whether it will be. (A yes keeps its time.)
+    pub fn woke(&mut self) -> bool {
+        let again = self.no_network_since.take().is_some() && self.proof.is_none();
+        if again {
+            self.ask_again();
+        }
+        again
     }
 
     /// A page the feature is on was opened: a no is asked again at the next look, unless it was given a moment ago (pages opened one
@@ -156,6 +188,7 @@ impl Grant {
         self.proof = None;
         self.asked = None;
         self.refused = false;
+        self.no_network_since = None;
     }
 }
 
@@ -251,6 +284,30 @@ mod tests {
         grant.answered(&Ok(false), start + seconds(100));
         grant.forget();
         assert!(grant.due(start + seconds(100)));
+    }
+    /// Without a network here it is asked again within 5 s, not after the 30 of a server that does not answer: for five minutes,
+    /// then less and less often, until the computer wakes or the person tries again.
+    #[test]
+    fn a_computer_without_a_network_asks_again_soon() {
+        let start = Instant::now();
+        let mut grant = Grant::new(Duration::from_secs(300), Duration::from_secs(900));
+        grant.answered(&Err(ureq::Error::HostNotFound.into()), start);
+        assert!(grant.wait(start) >= Grant::NO_NETWORK_RETRY / 2 && grant.wait(start) <= Grant::NO_NETWORK_RETRY, "{:?}", grant.wait(start));
+        grant.answered(&Err(ureq::Error::Timeout(ureq::Timeout::Connect).into()), start);
+        assert_eq!(grant.wait(start), Grant::RETRY, "a server that does not answer");
+        let offline = |grant: &mut Grant, now| {
+            grant.answered(&Err(ureq::Error::HostNotFound.into()), now);
+            grant.wait(now)
+        };
+        let mut now = start;
+        while now < start + Duration::from_secs(300) {
+            let wait = offline(&mut grant, now);
+            assert!(wait <= Grant::NO_NETWORK_RETRY, "{wait:?}");
+            now += wait;
+        }
+        let later: Vec<_> = (0..4).map(|_| offline(&mut grant, now)).collect();
+        assert!(later.is_sorted() && later[0] >= Grant::NO_NETWORK_RETRY && later[3] == Grant::RETRY, "{later:?}");
+        assert!(grant.woke() && grant.due(now) && offline(&mut grant, now) <= Grant::NO_NETWORK_RETRY);
     }
     #[test]
     fn checks_the_member_feature_with_only_the_orbiters_credential() {

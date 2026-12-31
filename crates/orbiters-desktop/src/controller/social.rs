@@ -1014,20 +1014,15 @@ impl Controller {
             let _ = self.social_commit(&account);
         }
         self.presence_observe(published, &account);
-        // Round 8 + batch 1222 item 3: one sound + typed bottom-right desktop notification card for what came in now.
-        let keys: Vec<(String, super::notify_sounds::Cue, i64)> = arrived.iter().map(|(p, c, at, _)| (p.clone(), *c, *at)).collect();
-        if let Some(idx) = super::notify_sounds::pick_index(&keys, now(), super::notify_sounds::looking().as_deref()) {
-            let (person, cue, _, kind) = &arrived[idx];
-            let name = published
-                .launcher
-                .friend(person)
-                .map(|f| f.name.clone())
-                .or_else(|| self.social.locked().log.as_ref().and_then(|l| l.names.get(person).cloned()))
-                .unwrap_or_default();
-            if let Some((_, notice)) = super::notify_sounds::notice_of_social(person, &name, kind, Way::In) {
-                self.notify_sound_with(*cue, Some(person), notice);
-            }
+        // Round 8 + batch 1222 item 3: a sound and a card for what came in now. (A friend alert is told where it fires, on Windows with its
+        // card and sound: told here as well it showed twice, `friend_watch::friend_alert_out`.)
+        if cfg!(windows) {
+            arrived.retain(|(.., kind)| !matches!(kind, Kind::Alert { .. }));
         }
+        self.notify_arrived(&arrived, now(), |person| {
+            let theirs = published.launcher.friend(person).map(|f| f.name.clone());
+            theirs.or_else(|| self.social.locked().log.as_ref().and_then(|l| l.names.get(person).cloned())).unwrap_or_default()
+        });
         let first = published.social.account.as_deref() != Some(account.as_str());
         let shown = entries.or_else(|| if first { self.social.locked().log.as_ref().map(|log| status_of(log, None)) } else { None });
         if let Some(mut shown) = shown {

@@ -37,5 +37,5 @@
   "Latest uploads": "最近上传",
   "#{place} of {count} explorers": "{count} 位探索者中第 {place} 名",
   "Your captures on Orbiters could not be read.": "无法读取你在 Orbiters 上的捕捉。",
-  "The 3D captures you upload to Orbiters show up here, the latest first.": "你上传到 Orbiters 的 3D 捕捉会显示在这里，最新的在前。"
+  "The public 3D captures you upload to Orbiters show up here, the latest first.": "你公开上传到 Orbiters 的 3D 捕捉会显示在这里，最新的在前。"
 }

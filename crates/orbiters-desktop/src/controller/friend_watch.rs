@@ -1,8 +1,8 @@
 //! Friend alerts (batch 1130 K: "can you send me a notif when <friend> gets in blue?"). N4N0's assistant keeps a watch
 //! ([`orbiters_n4n0_core::watches`]) on what Home's friends list already says of a friend; it is looked at each time the
 //! state that list is part of is published ([`Controller::friend_watch_observe`], from [`Controller::publish`]): nothing
-//! more is asked of VRChat for it, no timer runs. When a watch fires: the system's notification (Windows' toast; where the
-//! system gives the app none, the window's own), and the headset's band when the VR overlay runs ([`Alert`],
+//! more is asked of VRChat for it, no timer runs. When a watch fires: on Windows the desktop's card, else the system's notification (where
+//! the system gives the app none, the window's own), and the headset's band when the VR overlay runs ([`Alert`],
 //! `crate::friend_watch_ui`). The watches are kept in `friend-alerts.json` beside the settings, and listed with their
 //! Stop on the N4N0 page.
 
@@ -269,7 +269,7 @@ fn beside<'a>(f: &'a orbiters_core::launcher::Friend, there: &'a str, s: &'a Sna
 }
 
 /// Whether the owner can go where `f` is without asking anyone: what Join on their card goes by.
-fn can_join(f: &orbiters_core::launcher::Friend, s: &Snapshot) -> bool {
+pub(crate) fn can_join(f: &orbiters_core::launcher::Friend, s: &Snapshot) -> bool {
     use orbiters_core::launcher::{Presence, Whereabouts};
     let me = match &s.launcher.source {
         Source::SignedIn { user_id, .. } => user_id.as_str(),
@@ -462,8 +462,18 @@ impl Controller {
         }
     }
 
-    /// What fired, told where the person is: the system's notification, else the window's.
+    /// What fired, told where the person is, **once**: on Windows by its card, with its sound; where no card may show (the sounds are off,
+    /// "Do not disturb", a program fills the screen…) and on the other systems by the system's notification; else by the window.
+    ///
+    /// (Until batch 1310 Windows showed its own notification here, and the same alert came round as an entry of that friend's conversation,
+    /// which had a sound and a card: twice the same news. Of several that fired together only the last had that card.)
     fn friend_alert_out(&self, fired: &Fired) {
+        if cfg!(windows) {
+            let card = crate::desktop_notify::DesktopNotice::alert(&fired.friend, &fired.name, fired.when, fired.contains.clone());
+            if self.notify_sound_with(super::notify_sounds::Cue::Other, Some(&fired.friend), card).card {
+                return;
+            }
+        }
         let text = fired.says();
         // (On a Mac a click on it opens that friend.)
         let route = crate::desktop_notify::social_user_route(&fired.friend);
@@ -704,20 +714,28 @@ mod tests {
     use super::*;
     use orbiters_core::launcher::{Friend, Presence, Status as Vrc, Whereabouts};
 
+    // (Shaped as VRChat's own ids: a friend's conversation keeps no other's entries, and an alert that came round as one was the second telling.)
     fn friend(status: Vrc) -> Friend {
-        Friend { id: "usr_neris".into(), name: "Neris".into(), status, presence: Presence::InGame, whereabouts: Whereabouts::Private, ..Default::default() }
+        Friend { id: "usr_0e000000-0000-4000-8000-000000000001".into(), name: "Neris".into(), status, presence: Presence::InGame, whereabouts: Whereabouts::Private, ..Default::default() }
     }
 
-    /// What this test would have had shown of its friend, whose name no other test uses: the sink is the process's, and the tests
-    /// running beside this one put their own notices in it.
-    fn told() -> Vec<(String, String)> {
-        crate::system_notice::take_shown_of("Neris")
+    /// What this test would have had shown of `name`, whom no other test has (the sinks are the process's): the desktop's cards and the
+    /// system's notifications, **both**, so that news told on one and the other counts twice.
+    fn told_of(name: &str) -> Vec<String> {
+        // (Of what is pushed there a Mac shows only what its host lets through: not a friend's alert, which is the system's notification already.)
+        let shows = |c: &crate::desktop_notify::DesktopNotice| cfg!(not(target_os = "macos")) || crate::desktop_notify::mac_says(c).is_some();
+        let cards = crate::desktop_notify::take_captured(|c| c.people.iter().any(|p| p.name == name)).into_iter().filter(shows).map(|c| format!("{}: {}", c.title, c.subtitle));
+        cards.chain(crate::system_notice::take_shown_of(name).into_iter().map(|(title, _)| title)).collect()
+    }
+
+    fn told() -> Vec<String> {
+        told_of("Neris")
     }
 
     fn shown(ctl: &Controller, status: Vrc) {
         ctl.update(|s| {
-            s.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
-            s.launcher.friends = vec![friend(status), Friend { id: "usr_moth".into(), name: "Moth".into(), ..Default::default() }].into();
+            s.launcher.source = Source::SignedIn { user_id: "usr_0e000000-0000-4000-8000-000000000009".into(), name: String::new() };
+            s.launcher.friends = vec![friend(status), Friend { id: "usr_0e000000-0000-4000-8000-000000000002".into(), name: "Moth".into(), ..Default::default() }].into();
         });
     }
 
@@ -745,11 +763,11 @@ mod tests {
         shown(&ctl, Vrc::JoinMe);
         let said = told();
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].0.contains("Neris") && said[0].0.contains("blue"), "{said:?}");
+        assert!(said[0].contains("Neris") && (said[0].contains("blue") || said[0].contains("Join me")), "{said:?}");
         let s = ctl.view();
         assert!(s.friend_watch.watches.is_empty(), "once: gone");
         let alert = s.friend_watch.alert.clone().expect("the headset's band has it");
-        assert_eq!(alert.text, said[0].0);
+        assert!(alert.text.contains("Neris") && alert.text.contains("blue"), "{}", alert.text);
         shown(&ctl, Vrc::AskMe);
         shown(&ctl, Vrc::JoinMe);
         assert!(told().is_empty(), "not again");
@@ -789,7 +807,7 @@ mod tests {
         // nobody writes now watches nothing.
         let copy = |ctl: &Controller, status: Vrc, following: bool| {
             ctl.update(|s| {
-                s.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following, account: "usr_me".into() };
+                s.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following, account: "usr_0e000000-0000-4000-8000-000000000009".into() };
                 s.launcher.friends = vec![friend(status)].into();
             });
         };
@@ -803,38 +821,38 @@ mod tests {
         // time they come online, not at once; their row's bell counts it.
         shown(&ctl, Vrc::Active);
         assert!(can_watch(&ctl.view()));
-        ctl.friend_watch_command(Command::Watch { friend: "usr_neris".into(), when: When::Online, contains: None, every: true });
-        assert_eq!((watched(&ctl.view(), "usr_neris"), watched(&ctl.view(), "usr_moth")), (1, 0));
+        ctl.friend_watch_command(Command::Watch { friend: "usr_0e000000-0000-4000-8000-000000000001".into(), when: When::Online, contains: None, every: true });
+        assert_eq!((watched(&ctl.view(), "usr_0e000000-0000-4000-8000-000000000001"), watched(&ctl.view(), "usr_0e000000-0000-4000-8000-000000000002")), (1, 0));
         assert!(told().is_empty(), "online already: not told at once");
         ctl.update(|s| s.launcher.friends = vec![Friend { presence: Presence::Offline, ..friend(Vrc::Active) }].into());
         shown(&ctl, Vrc::Active);
         let said = told();
         assert_eq!(said.len(), 1, "{said:?}");
-        assert_eq!(watched(&ctl.view(), "usr_neris"), 1, "every time: kept");
-        ctl.friend_watch_command(Command::Unwatch { friend: "usr_neris".into(), when: When::Online });
-        assert_eq!(watched(&ctl.view(), "usr_neris"), 0);
+        assert_eq!(watched(&ctl.view(), "usr_0e000000-0000-4000-8000-000000000001"), 1, "every time: kept");
+        ctl.friend_watch_command(Command::Unwatch { friend: "usr_0e000000-0000-4000-8000-000000000001".into(), when: When::Online });
+        assert_eq!(watched(&ctl.view(), "usr_0e000000-0000-4000-8000-000000000001"), 0);
         // Words of the status text with a state, both to hold; switched off it tells nothing and stays listed; on again, the next time.
         let status = |ctl: &Controller, status: Vrc, text: &str| {
             ctl.update(|s| {
-                s.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
+                s.launcher.source = Source::SignedIn { user_id: "usr_0e000000-0000-4000-8000-000000000009".into(), name: String::new() };
                 s.launcher.friends = vec![Friend { status_text: text.into(), ..friend(status) }].into();
             });
         };
         status(&ctl, Vrc::AskMe, "afk");
-        ctl.friend_watch_command(Command::Watch { friend: "usr_neris".into(), when: When::JoinMe, contains: Some("  Gaming ".into()), every: true });
+        ctl.friend_watch_command(Command::Watch { friend: "usr_0e000000-0000-4000-8000-000000000001".into(), when: When::JoinMe, contains: Some("  Gaming ".into()), every: true });
         let id = ctl.view().friend_watch.watches.iter().find(|w| w.contains.as_deref() == Some("Gaming")).expect("kept with its words").id;
         assert_eq!(pending(&ctl.view()), 1);
         status(&ctl, Vrc::JoinMe, "afk");
         assert!(told().is_empty(), "blue, but not the words");
         status(&ctl, Vrc::JoinMe, "late night GAMING");
         let said = told();
-        assert!(said.len() == 1 && said[0].0.contains("Gaming"), "{said:?}");
+        assert!(said.len() == 1 && said[0].contains("Gaming"), "{said:?}");
         ctl.friend_watch_command(Command::Switch { id, on: false });
         assert_eq!(pending(&ctl.view()), 0);
         status(&ctl, Vrc::AskMe, "afk");
         status(&ctl, Vrc::JoinMe, "gaming");
         assert!(told().is_empty(), "off: nothing");
-        assert_eq!(watched(&ctl.view(), "usr_neris"), 1, "off, still listed");
+        assert_eq!(watched(&ctl.view(), "usr_0e000000-0000-4000-8000-000000000001"), 1, "off, still listed");
         ctl.friend_watch_command(Command::Switch { id, on: true });
         status(&ctl, Vrc::JoinMe, "gaming");
         assert!(told().is_empty(), "on again while it holds: not at once");
@@ -842,24 +860,37 @@ mod tests {
         status(&ctl, Vrc::JoinMe, "gaming");
         assert_eq!(told().len(), 1, "the next time");
         // Asking for nothing keeps nothing.
-        ctl.friend_watch_command(Command::Watch { friend: "usr_neris".into(), when: When::Any, contains: Some("   ".into()), every: true });
-        assert_eq!(watched(&ctl.view(), "usr_neris"), 1);
+        ctl.friend_watch_command(Command::Watch { friend: "usr_0e000000-0000-4000-8000-000000000001".into(), when: When::Any, contains: Some("   ".into()), every: true });
+        assert_eq!(watched(&ctl.view(), "usr_0e000000-0000-4000-8000-000000000001"), 1);
         ctl.friend_watch_command(Command::Remove { id });
-        assert_eq!(watched(&ctl.view(), "usr_neris"), 0);
-        // The system's notification refused (a Mac whose System Settings turn the app's off, a program outside its
+        assert_eq!(watched(&ctl.view(), "usr_0e000000-0000-4000-8000-000000000001"), 0);
+        // Several at once: each of them, once (on Windows only the last had a card, and each a notification of Windows' beside it).
+        let pair = |presence: Presence| {
+            ctl.update(|s| s.launcher.friends = vec![Friend { id: "usr_0e000000-0000-4000-8000-000000000003".into(), name: "Ylva".into(), presence, ..friend(Vrc::Active) }, Friend { id: "usr_0e000000-0000-4000-8000-000000000004".into(), name: "Orrin".into(), presence, ..friend(Vrc::Active) }].into());
+        };
+        pair(Presence::Offline);
+        for who in ["usr_0e000000-0000-4000-8000-000000000003", "usr_0e000000-0000-4000-8000-000000000004"] {
+            ctl.friend_watch_command(Command::Watch { friend: who.into(), when: When::Online, contains: None, every: false });
+        }
+        pair(Presence::InGame);
+        for name in ["Ylva", "Orrin"] {
+            assert_eq!(told_of(name).len(), 1, "{name}");
+        }
+        // No card where the sounds are off, and the system's notification refused (a Mac whose System Settings turn the app's off, a program outside its
         // application, a toast that failed): the window's own notice tells it instead (Mac round 2).
-        let wren = |presence| Friend { id: "usr_wren".into(), name: "Wren".into(), presence, ..friend(Vrc::Active) };
+        let wren = |presence| Friend { id: "usr_0e000000-0000-4000-8000-000000000005".into(), name: "Tovik".into(), presence, ..friend(Vrc::Active) };
         ctl.update(|s| {
-            s.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
+            s.launcher.source = Source::SignedIn { user_id: "usr_0e000000-0000-4000-8000-000000000009".into(), name: String::new() };
             s.launcher.friends = vec![wren(Presence::Offline)].into();
+            s.settings.sounds.on = false;
         });
         let _ = ctl.take_notices();
-        crate::system_notice::fail_for("Wren");
-        ctl.friend_watch_command(Command::Watch { friend: "usr_wren".into(), when: When::Online, contains: None, every: false });
+        crate::system_notice::fail_for("Tovik");
+        ctl.friend_watch_command(Command::Watch { friend: "usr_0e000000-0000-4000-8000-000000000005".into(), when: When::Online, contains: None, every: false });
         ctl.update(|s| s.launcher.friends = vec![wren(Presence::InGame)].into());
-        assert!(crate::system_notice::take_shown_of("Wren").is_empty(), "refused: nothing of the system's");
+        assert!(told_of("Tovik").is_empty(), "no card, and refused: nothing of the system's");
         let notices = ctl.take_notices();
-        assert!(notices.iter().any(|n| matches!(n, crate::controller::Notice::Toast { message, .. } if message.contains("Wren"))), "the window tells it: {notices:?}");
+        assert!(notices.iter().any(|n| matches!(n, crate::controller::Notice::Toast { message, .. } if message.contains("Tovik"))), "the window tells it: {notices:?}");
         let _ = std::fs::remove_file(file());
     }
 }

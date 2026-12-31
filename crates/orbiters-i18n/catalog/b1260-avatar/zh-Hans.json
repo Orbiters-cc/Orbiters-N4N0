@@ -17,6 +17,7 @@
   "Avatars uploaded from it: {count}": "从中上传的虚拟形象：{count}",
   "Let N4N0 choose": "让 N4N0 选择",
   "Resting while VRChat runs": "VRChat 运行时休息中",
+  "Resting while your computer is busy": "电脑繁忙时休息中",
   "What your avatar wears here": "你的虚拟形象在这里穿什么",
   "Show or hide parts of your avatar": "显示或隐藏虚拟形象的部件",
   "Undo my changes": "撤销我的更改",
@@ -32,6 +33,6 @@
   "{computer} couldn't read its Unity project.": "{computer} 无法读取它的 Unity 项目。",
   "{computer} has it. It comes when the game there is over.": "{computer} 上有它。那边的游戏结束后就会传来。",
   "Force show": "仍然显示",
-  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "VRChat 运行时也在这里显示你的虚拟形象。会占用少量显卡性能。",
+  "Shows your avatar even while VRChat runs or your computer is busy. It takes a little of your graphics card.": "VRChat 运行或电脑繁忙时也显示你的虚拟形象。会占用少量显卡性能。",
   "Show or hide parts of your avatar, and change this animation": "显示或隐藏虚拟形象的部件，并更改这个动画"
 }

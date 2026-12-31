@@ -38,6 +38,6 @@
   "Latest uploads": "Последние загрузки",
   "#{place} of {count} explorers": "{place}-е место из {count} исследователей",
   "Your captures on Orbiters could not be read.": "Не удалось прочитать твои снимки на Orbiters.",
-  "The 3D captures you upload to Orbiters show up here, the latest first.": "Здесь появятся 3D-снимки, которые ты загружаешь на Orbiters, сначала новые.",
+  "The public 3D captures you upload to Orbiters show up here, the latest first.": "Здесь появятся публичные 3D-снимки, которые ты загружаешь на Orbiters, сначала новые.",
   "few\u0004Show the {count} others": "Показать остальные {count}"
 }

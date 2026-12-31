@@ -4,6 +4,7 @@
 //! While a game runs ([`Ask::Game`]) it stays on the taskbar and knows nothing of the windows, the keys and the pointer ([`desk::Call`]).
 //! What is pressed on it still reaches it, through a window of its own that has the figure's shape ([`touch`]) and nothing to see.
 pub mod desk;
+mod lift;
 mod touch;
 
 use crate::SIZES;
@@ -11,6 +12,7 @@ use crate::buddy::{Buddy, FADES};
 use crate::draw::{Blit, Card, Figure, LONGEST, Seen, extent, lit, shot};
 use crate::world::{P, Place, Size, p};
 use desk::{Desk, Full, Moves, wide};
+use lift::Lift;
 use orbiters_character::format::Character;
 use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
@@ -39,6 +41,8 @@ const KEEPS_FOR: Duration = Duration::from_secs(4);
 const WAITS_FOR: Duration = Duration::from_millis(2200);
 /// Nobody took it over there: at the latest it goes after so long.
 const TAKEN_BY: Duration = Duration::from_secs(4);
+/// Told to rest where it is seen, it fades within so much; and comes back so, told otherwise meanwhile. Seconds.
+const RESTS_IN: f32 = 0.45;
 /// So often in a row the graphics card may go away under it.
 const TRIES: u32 = 3;
 /// While a game runs, Windows is asked this often whether something fills a display.
@@ -98,6 +102,8 @@ pub enum Says {
     Landed,
     /// It is home: this one is no more to be seen.
     Home,
+    /// It makes way ([`Ask::Rest`]) and was seen until now: its feet were there.
+    Rests { at: [i32; 2] },
     /// A right click on it, there.
     Menu { at: [i32; 2], stays: bool, moved: bool },
     /// It cannot go on, and why, for the log.
@@ -274,6 +280,8 @@ pub struct App {
     taken: bool,
     /// How much of its picture is there, over the window's as that one hands it over, and as that one takes it back.
     there: f32,
+    /// How much of it is there as it goes to rest.
+    stands: f32,
     /// Nobody called it yet.
     ahead: bool,
     seen: Seen,
@@ -340,7 +348,7 @@ impl App {
             RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let mut app = Self {
-            w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
+            w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
             desk: Desk::new(how.game), moves: Moves::default(), hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
             rests: how.rests, game: how.game, touch: None, held: None, full_at: None, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
@@ -375,6 +383,8 @@ impl App {
     fn take(&mut self) {
         let Some(read) = self.reading.as_ref().and_then(|(rx, _)| rx.try_recv().ok()) else { return };
         self.reading = None;
+        // (Until everything of it is there.)
+        let _lift = Lift::new();
         let made = read.and_then(|(c, hidden)| Picture::new(self.w, &c, hidden));
         match made {
             Ok(p) => {
@@ -397,7 +407,10 @@ impl App {
     }
     /// Nothing of it stays on the graphics card.
     fn let_go(&mut self) {
-        self.picture = None;
+        if self.picture.is_some() {
+            let _lift = Lift::new();
+            self.picture = None;
+        }
         self.seen = Seen::default();
         if let Some((_, stop)) = self.reading.take() {
             stop.store(true, Ordering::Relaxed);
@@ -511,7 +524,11 @@ impl App {
     }
 
     fn hidden(&self) -> bool {
-        self.rests || self.locked || self.dark || self.full == Full::All || matches!(self.full, Full::On(s) if s == self.screen || self.screen == 0)
+        self.rests || self.unseen()
+    }
+    /// Whatever it did, nobody would see it.
+    fn unseen(&self) -> bool {
+        self.locked || self.dark || self.full == Full::All || matches!(self.full, Full::On(s) if s == self.screen || self.screen == 0)
     }
     fn look(&mut self) {
         if let Some(w) = self.desk.read() {
@@ -599,7 +616,7 @@ impl App {
                 let to = (self.door)().filter(|_| !self.game).and_then(|d| Some((d, self.place(d)?))).filter(|(d, home)| d.process == 0 || desk::shows(home.at - p(0.0, 1.2 * home.hip), d.process));
                 match &mut self.buddy {
                     // (Nobody sees it go: it is there.)
-                    Some(b) if self.picture.is_some() && self.shown => match to {
+                    Some(b) if self.picture.is_some() && self.shown && !self.rests => match to {
                         Some((_, home)) => b.return_home(home),
                         None => b.go_home(None),
                     },
@@ -648,7 +665,7 @@ impl App {
             return self.waits.filter(|_| !self.ahead).map(|s| WAITS_FOR.saturating_sub(s.elapsed()).as_secs_f32() + 0.01);
         };
         // (Fifo waits for the display by itself: this only has to be ready in time.)
-        if desk::is_dirty() || self.comes || self.taken { return Some(most * 0.8) }
+        if desk::is_dirty() || self.comes || self.taken || self.stands < 1.0 { return Some(most * 0.8) }
         let Some(rate) = b.rate() else { return Some(most * 0.8) };
         // A pointer that comes near may press it soon, and it has to be there for that.
         let near = self.pointer().is_some_and(|q| (q - b.base()).long() < 5.0 * b.size.hip);
@@ -666,6 +683,16 @@ impl App {
             self.watch = Some(r);
         }
         self.look();
+        // (It does not vanish under somebody's eyes.)
+        let fades = self.rests && self.shown && !self.unseen() && self.buddy.is_some() && self.picture.as_ref().is_some_and(|p| !p.lost.load(Ordering::Acquire));
+        if let Some(b) = self.buddy.as_ref().filter(|_| fades && self.stands >= 1.0) {
+            let at = b.base();
+            (self.says)(Says::Rests { at: [at.x as i32, at.y as i32] });
+        }
+        self.stands = if fades { (self.stands - dt / RESTS_IN).max(0.0) } else if self.hidden() { 1.0 } else { (self.stands + dt / RESTS_IN).min(1.0) };
+        if fades && self.stands > 0.0 {
+            return self.frame(dt);
+        }
         if self.hidden() {
             return self.hide();
         }
@@ -741,7 +768,7 @@ impl App {
             touch.follows(b, &q.figure.player, self.held);
         }
         self.passes(through || self.game);
-        if draws || self.comes || there != self.there || !self.shown || self.at[0] == i32::MIN {
+        if draws || self.comes || self.stands < 1.0 || there != self.there || !self.shown || self.at[0] == i32::MIN {
             self.draw();
         }
     }
@@ -761,7 +788,7 @@ impl App {
         let mut enc = c.device.create_command_encoder(&Default::default());
         let f = &mut q.figure;
         let area = f.stage.draw(&c.device, &c.queue, &mut enc, &f.player, &light, &s);
-        q.blit.draw(c, &mut enc, &to, &f.stage, area, self.there);
+        q.blit.draw(c, &mut enc, &to, &f.stage, area, self.there * self.stands);
         c.queue.submit([enc.finish()]);
         if corner != self.at || !self.shown {
             let [w, h] = [q.config.width as i32, q.config.height as i32];
@@ -793,7 +820,8 @@ impl App {
             // It comes back softly.
             b.shown = 0.0;
         }
-        if self.hidden_since.get_or_insert_with(Instant::now).elapsed() >= KEEPS_FOR {
+        // (What it makes way for wants that memory now, and for a while.)
+        if self.hidden_since.get_or_insert_with(Instant::now).elapsed() >= KEEPS_FOR || self.rests {
             self.let_go();
         }
     }
@@ -813,11 +841,15 @@ impl App {
     }
     /// The picture of this moment with its clearness, for a rehearsal.
     pub fn taken(&mut self) -> Option<Vec<u8>> {
+        let there = self.there * self.stands;
         let (b, q) = (self.buddy.as_ref()?, self.picture.as_mut()?);
         let (_, s) = shot(b.drawn(), b.base(), q.figure.player.rig.body.height);
         let light = lit(&q.figure.light, b.grounded());
         let f = &mut q.figure;
-        f.stage.taken(&q.card.device, &q.card.queue, &f.player, &light, &s)
+        let mut taken = f.stage.taken(&q.card.device, &q.card.queue, &f.player, &light, &s)?;
+        // (The window has it as faded as it is drawn there.)
+        taken.iter_mut().for_each(|c| *c = (f32::from(*c) * there) as u8);
+        Some(taken)
     }
     /// Where it is pressed beside a game, and its window, for a rehearsal.
     pub fn touched(&self) -> Option<HWND> {

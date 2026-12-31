@@ -560,7 +560,7 @@ impl Controller {
                 Err(e) => {
                     // Offline, a timeout or Orbiters restarting keep the account as it was (production 12-13: "account
                     // check: HTTP 503", "os 11001" as warnings): a warning once that lasted, or for anything else.
-                    if ACCOUNT_CHECK.warns(&e) {
+                    if ACCOUNT_CHECK.warns_late(&e) {
                         log_warn!("account check: {e:#}", e = e);
                     } else {
                         log_info!("account check: {e:#}", e = e);

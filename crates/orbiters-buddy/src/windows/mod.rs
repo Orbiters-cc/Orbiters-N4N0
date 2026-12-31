@@ -143,6 +143,8 @@ pub struct How {
     pub ahead: bool,
     /// Where it gets the desktop's icons from, and where it writes down what it put elsewhere.
     pub means: Means,
+    /// See [`Desk::there`].
+    pub there: bool,
     /// Its place in the app's window, for the way home.
     pub door: Box<dyn Fn() -> Option<Door>>,
     pub says: Box<dyn FnMut(Says)>,
@@ -389,8 +391,9 @@ impl App {
             rests: how.rests, game: how.game, touch: None, held: None, full_at: None, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
         app.set.size = app.set.size.min(SIZES.len() - 1);
+        app.desk.there = how.there;
         app.moves.game(how.game);
-        app.moves.recovers();
+        app.moves.all_back();
         if !app.hidden() {
             app.read();
         }

@@ -732,3 +732,40 @@ fn no_link_keeps_an_avatar_away() {
     let ear = c.skeleton.world_pos(c.skeleton.find("Ear").unwrap());
     assert!(off < 1e-4 && rest.distance(ear) < 1e-4, "{rest} {off}");
 }
+
+/// A picture of its own for a test, 16 by 16, as the file `guid` of the project.
+fn draw(s: &Source, guid: &str, at: impl Fn(u32, u32) -> [u8; 4]) {
+    let file = s.project.join(format!("Assets/P{guid}.png"));
+    image::RgbaImage::from_fn(16, 16, |x, y| image::Rgba(at(x, y))).save(&file).unwrap();
+    fs::write(file.with_extension("png.meta"), format!("guid: {}\n", guid.repeat(32))).unwrap();
+}
+
+/// A lens before an eye: white, with no picture, thinner by a number alone, a dark ball with a bright window laid over it. It is seen
+/// through, whether what is animated on it has its shader's name for it or, locked, one of the material's own.
+#[test]
+fn a_lens_before_an_eye_is_seen_through() {
+    let white = "_Color: {r: 1, g: 1, b: 1, a: 1}";
+    let lens = |k: &str, more: &str, tags: &str| {
+        let has = format!("9.0.62: _AlphaMod{k} = 0, _MatcapEnable{k} = 0, _MatcapReplace = 1, _MatcapApplyToAlphaEnabled = 0, _MatcapApplyToAlphaBlendType = 0, _MatcapApplyToAlphaBlending = 1");
+        let floats = format!("_Mode: 2, _Cutoff: 0, _SrcBlend: 5, _DstBlend: 10, _ZWrite: 0, _AlphaMod{k}: -0.503, _MatcapEnable{k}: 1, _MatcapReplace: 1{more}");
+        let (_d, s) = project_by(POIYOMI, &has, &[("_Matcap", "b")], &floats, &format!("{white}{tags}"));
+        draw(&s, "b", |x, y| if (4..7).contains(&x) && (4..7).contains(&y) { [255; 4] } else { [10, 10, 10, 255] });
+        load(&s, &Limits::default()).unwrap().materials[0].clone()
+    };
+    let m = lens("", "", "");
+    assert!(m.alpha == Alpha::Blend && (m.color[3] - 0.497).abs() < 0.01, "{:?} {:?}", m.alpha, m.color);
+    let m = lens("_Surface", "", "\n  stringTagMap:\n    _AlphaModAnimated: 2\n    _MatcapEnableAnimated: 2");
+    assert!((m.color[3] - 0.497).abs() < 0.01 && m.color[0] < 0.1, "{:?}", m.color);
+    // As much of it as its matcap is bright: next to nothing but for the window.
+    let m = lens("", ", _MatcapApplyToAlphaEnabled: 1, _MatcapApplyToAlphaBlendType: 1", "");
+    assert!(m.color[3] < 0.02, "{:?}", m.color);
+}
+
+/// The window in a matcap is brighter than white in one place. Which is not known here, and all of the eye is not lit by it.
+#[test]
+fn a_glint_does_not_light_the_whole_eye() {
+    let (_d, s) = project_by(POIYOMI, "", &[("_MainTex", "5"), ("_Matcap", "b")], "_MatcapEnable: 1, _MatcapReplace: 0, _MatcapAddToLight: 1, _MatcapIntensity: 12", "");
+    draw(&s, "b", |x, y| if (4..7).contains(&x) && (4..7).contains(&y) { [255; 4] } else { [0, 0, 0, 255] });
+    let c = load(&s, &Limits::default()).unwrap();
+    assert!(glow(&c, 0.5) < 0.05 && close(base(&c, 0.5), RED), "{} {:?}", glow(&c, 0.5), base(&c, 0.5));
+}

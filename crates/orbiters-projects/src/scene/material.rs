@@ -44,6 +44,8 @@ pub struct Props {
     tags: HashMap<String, String>,
     /// What the file of the shader it uses now says of itself, where that was read.
     pub(crate) says: Option<std::sync::Arc<Says>>,
+    /// What a locked shader has under a name of this material's own ([`Props::tell`]).
+    renamed: std::collections::HashSet<String>,
 }
 
 /// A shader's own word: its version, and what it declares, each number with its default. A material keeps the values and
@@ -91,13 +93,32 @@ fn version(label: &str) -> Option<[u32; 2]> {
 impl Props {
     /// Switched on, and by a switch the shader in use still has.
     pub(crate) fn switched(&self, k: &str) -> bool {
-        self.on(k) && self.says.as_ref().map_or(true, |s| s.declares(k))
+        self.on(k) && self.says.as_ref().map_or(true, |s| s.declares(k) || self.renamed.contains(k))
+    }
+    /// What the shader in use says of itself. One that was locked for this material called `name` has what is animated on it alone as
+    /// `_Name_material`, and so has the material: that is the number it is drawn with, and the shader still has what it stands for.
+    pub(crate) fn tell(&mut self, name: &str, says: Option<std::sync::Arc<Says>>) {
+        self.says = says;
+        let suffix = locked_suffix(self.tags.get("thry_rename_suffix").map_or(name, |s| s));
+        let own: Vec<String> = self.tags.iter().filter(|(_, v)| *v == "2").filter_map(|(k, _)| Some(k.strip_suffix("Animated")?.to_string())).collect();
+        for k in own {
+            let locked = format!("{k}_{suffix}");
+            if self.says.as_ref().is_some_and(|s| !s.declares(&locked)) {
+                continue;
+            }
+            let number = self.floats.get(&locked).copied().map(|v| self.floats.insert(k.clone(), v)).is_some();
+            let color = self.colors.get(&locked).copied().map(|v| self.colors.insert(k.clone(), v)).is_some();
+            let texture = self.textures.get(&locked).cloned().map(|v| self.textures.insert(k.clone(), v)).is_some();
+            if number || color || texture {
+                self.renamed.insert(k);
+            }
+        }
     }
     /// The number the shader in use computes with: the saved one, else its own default; `otherwise` where it knows no such
     /// number, or where its file was not read and nothing is saved.
     pub(crate) fn number(&self, k: &str, otherwise: f32) -> f32 {
         match &self.says {
-            Some(s) => s.numbers.get(k).map_or(otherwise, |d| self.f(k, *d)),
+            Some(s) => s.numbers.get(k).map_or(if self.renamed.contains(k) { self.f(k, otherwise) } else { otherwise }, |d| self.f(k, *d)),
             None => self.f(k, otherwise),
         }
     }
@@ -136,6 +157,12 @@ impl Props {
     pub(crate) fn keyword(&self, k: &str) -> bool {
         self.keywords.iter().any(|w| w == k)
     }
+}
+
+/// A material's name as its locked shader's properties end in it: letters, digits and underlines, and every other byte as its number.
+fn locked_suffix(name: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    name.trim().replace(' ', "").bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("{b:02X}") }).collect()
 }
 
 pub fn srgb_to_linear(c: f32) -> f32 {
@@ -210,7 +237,7 @@ pub fn props_of(m: &Value) -> (String, Option<yaml::Ref>, Props) {
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
         .chain(tag_map.items().iter().filter_map(|t| Some((t.get("first").as_str()?.to_string(), t.get("second").as_str()?.to_string()))))
         .collect();
-    let props = Props { floats, colors, textures, keywords, queue: m.get("m_CustomRenderQueue").as_i64().unwrap_or(-1), tags, says: None };
+    let props = Props { floats, colors, textures, keywords, queue: m.get("m_CustomRenderQueue").as_i64().unwrap_or(-1), tags, says: None, renamed: Default::default() };
     (m.get("m_Name").str_or("").to_string(), m.get("m_Shader").as_ref(), props)
 }
 

@@ -17,6 +17,7 @@
 //! the count done is kept with each, so that a stopped import goes on where it was; writing a row twice changes nothing.
 //! Never sent anywhere; the recorder's database is opened read only (or copied, with room, when its app holds it).
 
+use crate::app_log::Word;
 use crate::avatar_search::PublicAvatar;
 use crate::foreign::{self, choice::{Choice, Time, PLACES}, No};
 use crate::history_store::{self as hs, Source};
@@ -325,45 +326,46 @@ fn put_avatar(tx: &rusqlite::Transaction<'_>, src: Source, kind: i64, at: i64, a
 
 /// The columns the readers ask of each table of `src`'s database, when the table is there (a recorder that never had a
 /// table has none of its rows; one whose table lacks a column would be read as if it had none): the import's (`whole`)
-/// or the presence pass's.
-fn required(src: Source, prefix: &str, whole: bool) -> Vec<(String, &'static [&'static str])> {
+/// or the presence pass's. A name that begins with `_` follows the account's prefix.
+fn required(src: Source, whole: bool) -> Vec<(&'static str, &'static [&'static str])> {
     if !whole {
         return match src {
-            Source::Vrcnext => vec![("friend_events".into(), &["timestamp", "friend_id", "type"][..]), ("events".into(), &["timestamp", "left_at", "type"][..])],
+            Source::Vrcnext => vec![("friend_events", &["timestamp", "friend_id", "type"][..]), ("events", &["timestamp", "left_at", "type"][..])],
             _ => vec![
-                (format!("{prefix}_feed_online_offline"), &["user_id", "created_at", "type"][..]),
-                (format!("{prefix}_feed_gps"), &["user_id", "created_at"][..]),
-                (format!("{prefix}_feed_status"), &["user_id", "created_at"][..]),
-                (format!("{prefix}_feed_avatar"), &["user_id", "created_at"][..]),
-                (format!("{prefix}_feed_bio"), &["user_id", "created_at"][..]),
-                ("gamelog_location".into(), &["created_at", "time"][..]),
-                ("gamelog_join_leave".into(), &["created_at", "type", "user_id", "time"][..]),
+                ("_feed_online_offline", &["user_id", "created_at", "type"][..]),
+                ("_feed_gps", &["user_id", "created_at"][..]),
+                ("_feed_status", &["user_id", "created_at"][..]),
+                ("_feed_avatar", &["user_id", "created_at"][..]),
+                ("_feed_bio", &["user_id", "created_at"][..]),
+                ("gamelog_location", &["created_at", "time"][..]),
+                ("gamelog_join_leave", &["created_at", "type", "user_id", "time"][..]),
             ],
         };
     }
     match src {
         Source::Vrcnext => vec![
-            ("friend_events".into(), &["timestamp", "friend_id", "type", "location", "world_name"][..]),
-            ("events".into(), &["id", "timestamp", "left_at", "world_id", "world_name", "type", "message"][..]),
-            ("event_players".into(), &["event_id", "user_id", "display_name", "joined_at", "left_at"][..]),
-            ("local_fav_items".into(), &["entity_id", "group_name", "name", "kind"][..]),
-            ("avatar_tracking".into(), &["avatar_id"][..]),
+            ("friend_events", &["timestamp", "friend_id", "type", "location", "world_name"][..]),
+            ("events", &["id", "timestamp", "left_at", "world_id", "world_name", "type", "message"][..]),
+            ("event_players", &["event_id", "user_id", "display_name", "joined_at", "left_at"][..]),
+            ("local_fav_items", &["entity_id", "group_name", "name", "kind"][..]),
+            ("avatar_tracking", &["avatar_id"][..]),
         ],
         _ => vec![
-            (format!("{prefix}_feed_online_offline"), &["user_id", "created_at", "type"][..]),
-            (format!("{prefix}_feed_gps"), &["user_id", "created_at", "location", "world_name"][..]),
-            (format!("{prefix}_feed_status"), &["user_id", "created_at"][..]),
-            (format!("{prefix}_feed_avatar"), &["user_id", "created_at"][..]),
-            (format!("{prefix}_feed_bio"), &["user_id", "created_at"][..]),
-            (format!("{prefix}_avatar_history"), &["avatar_id", "created_at", "time"][..]),
-            ("gamelog_location".into(), &["created_at", "location", "world_id", "world_name", "time"][..]),
-            ("gamelog_join_leave".into(), &["created_at", "type", "display_name", "location", "user_id", "time"][..]),
-            ("gamelog_video_play".into(), &["created_at", "video_url", "video_name", "location"][..]),
-            ("favorite_world".into(), &["world_id", "group_name"][..]),
-            ("cache_world".into(), &["id", "name"][..]),
-            ("cache_avatar".into(), &["id", "name"][..]),
-            ("vrcx0_favorite_item".into(), &["entity_id", "group_id"][..]),
-            ("vrcx0_favorite_group".into(), &["id", "name", "kind", "owner_id"][..]),
+            ("_feed_online_offline", &["user_id", "created_at", "type"][..]),
+            ("_feed_gps", &["user_id", "created_at", "location", "world_name"][..]),
+            ("_feed_status", &["user_id", "created_at"][..]),
+            ("_feed_avatar", &["user_id", "created_at"][..]),
+            ("_feed_bio", &["user_id", "created_at"][..]),
+            // (How long each was worn, `time`, came to VRCX's table later: without it that alone is not known.)
+            ("_avatar_history", &["avatar_id", "created_at"][..]),
+            ("gamelog_location", &["created_at", "location", "world_id", "world_name", "time"][..]),
+            ("gamelog_join_leave", &["created_at", "type", "display_name", "location", "user_id", "time"][..]),
+            ("gamelog_video_play", &["created_at", "video_url", "video_name", "location"][..]),
+            ("favorite_world", &["world_id", "group_name"][..]),
+            ("cache_world", &["id", "name"][..]),
+            ("cache_avatar", &["id", "name"][..]),
+            ("vrcx0_favorite_item", &["entity_id", "group_id"][..]),
+            ("vrcx0_favorite_group", &["id", "name", "kind", "owner_id"][..]),
         ],
     }
 }
@@ -375,11 +377,14 @@ pub(crate) fn complete(db: &Connection, src: Source, account: &str, whole: bool)
     if src != Source::Vrcnext && !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err("not an account's database"); // i18n: not shown (the log)
     }
-    for (table, columns) in required(src, &prefix, whole) {
+    for (name, columns) in required(src, whole) {
+        let table = if name.starts_with('_') { format!("{prefix}{name}") } else { name.to_string() };
         if !ph::has_table(db, &table).map_err(|_| "its tables could not be listed")? { // i18n: not shown (the log)
             continue;
         }
-        if !columns.iter().all(|c| vrchat_accounts::table_has_column(db, &table, c)) {
+        if let Some(column) = columns.iter().find(|c| !vrchat_accounts::table_has_column(db, &table, c)) {
+            // (Both are the recorder's own names; the account's part of the table's stays out.)
+            crate::log_warn!("history: {tool}'s table {name} has no column {column}", tool = Word(src.key()), name = Word(name), column = Word(column)); // i18n: not shown (the log)
             return Err("a table lacks a column"); // i18n: not shown (the log)
         }
         // Every page of the table, as the readers will go through them (a damaged one fails here).

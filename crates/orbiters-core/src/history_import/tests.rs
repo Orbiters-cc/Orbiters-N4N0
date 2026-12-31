@@ -558,6 +558,21 @@ fn a_store_of_either_earlier_nightly_is_migrated_and_takes_an_import() {
     }
 }
 
+/// 60509: VRCX's table of the avatars worn had no length at first (its `time` came with v2025.01.31). Such a database comes in whole;
+/// how long an avatar was worn is not known then, and not made up.
+#[test]
+fn an_older_vrcx_s_database_comes_in_without_how_long_an_avatar_was_worn() {
+    let fx = Fixture::new("older");
+    let path = fx.dir.join("VRCX.sqlite3");
+    vrcx_db(&path, 5, 0);
+    let prefix = vrchat_accounts::vrcx_table_prefix(ME);
+    Connection::open(&path).unwrap().execute_batch(&format!("ALTER TABLE {prefix}_avatar_history DROP COLUMN time;")).unwrap();
+    let mut conn = fx.store();
+    assert_eq!(run(&mut conn, Source::Vrcx, &path).visits, 5);
+    let worn = part(&conn, Source::Vrcx, 0).worn;
+    assert_eq!(worn.iter().map(|w| (w.avatar_id.as_str(), w.seconds)).collect::<Vec<_>>(), [(AV, None)]);
+}
+
 /// A database a table of which cannot be read whole (here its visits lost their length column) is not imported: nothing
 /// is said done, so the card stays and the recorder is still read where it is.
 #[test]

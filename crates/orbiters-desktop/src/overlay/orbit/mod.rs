@@ -1602,6 +1602,10 @@ impl Panels {
             self.avatars_typing = false;
             self.social.typing = false;
             self.problem.leave();
+            // Said here: no `follow` comes with no menu up, and a closed menu was counted as an open one until the next.
+            if around.is_none() {
+                self.note_screen();
+            }
         }
         if self.some_went || !self.rested.is_empty() {
             self.let_go(Instant::now());

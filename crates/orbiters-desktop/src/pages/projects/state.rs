@@ -76,6 +76,9 @@ pub(super) struct Flow {
     pub progress: Option<setup::Progress>,
     /// When the wait for Unity's answer began (the request written, asked again, or Unity opened for it).
     pub since: Instant,
+    /// When the item was first seen on the avatar with no answer of Unity's yet, and whether nothing of the request is left there.
+    pub reached: Option<Instant>,
+    pub ended: bool,
     /// Unity's own Orbiters server and window, as the request meets them.
     pub unity: super::add_n4n0::Unity,
 }
@@ -83,7 +86,7 @@ impl Flow {
     /// An Update & upload, or N4N0 being added, that stopped before Unity was asked anything: ended, failed, saying `why` (ST12).
     pub(super) fn stopped(project: Project, avatar: Avatar, update: Option<super::gallery_card::ItemUpdate>, why: String) -> Self {
         let result = setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Failed, message: why, finished_utc: String::new(), installed: Vec::new(), reason: None, unity_server: None, avatars: Vec::new() };
-        Self { project, avatar, request: None, unity_open: false, result: Some(result), packages_only: false, warning: None, acknowledged: false, update, sent: None, progress: None, since: Instant::now(), unity: Default::default() }
+        Self { project, avatar, request: None, unity_open: false, result: Some(result), packages_only: false, warning: None, acknowledged: false, update, sent: None, progress: None, since: Instant::now(), reached: None, ended: false, unity: Default::default() }
     }
 
     /// Unity is still being followed for it, or it has not been asked yet: not ended (ST11).
@@ -268,7 +271,7 @@ pub struct State {
     /// A project added or created, opened once the scan lists it.
     pub(super) reveal: Option<PathBuf>,
     pub(super) flow: Option<Flow>,
-    pub(super) result_job: Job<Result<(String, setup::Progress), String>>,
+    pub(super) result_job: Job<Result<(String, setup::Progress, bool), String>>,
     pub(super) ack_job: Job<Result<(), String>>,
     pub(super) result_at: Option<Instant>,
     pub(super) action: Job<Result<Outcome, String>>,
@@ -1372,42 +1375,31 @@ impl State {
         }
         // The request followed until it ends one way or another (batch 1202): Unity's answer, My Avatar's work on it, or the item on
         // the avatar by any route (the person's own Update press in Unity included).
-        let followed = |f: &Flow| f.sent.is_some() && f.result.is_none() && !matches!(f.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone));
+        let followed = |f: &Flow| f.sent.is_some() && f.result.is_none() && !f.ended && !matches!(f.progress, Some(setup::Progress::Gone));
         // Followed with its dialog closed too: the project's card, or the avatar's row, shows how it goes.
         if !self.fixture && self.flow.as_ref().is_some_and(followed) {
             ctx.request_repaint_after(Duration::from_secs(1));
             if !self.result_job.running() && self.result_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 let f = self.flow.as_ref().unwrap();
                 let (path, sent) = (f.project.path.clone(), f.sent.clone().unwrap());
+                let late = f.reached.is_some_and(|at| at.elapsed() >= setup::QUIET);
                 self.result_at = Some(Instant::now());
                 self.result_job = Job::spawn(ctx, move || {
                     let now = setup::progress(&path, &sent).map_err(|e| e.to_string())?;
-                    // On the avatar another way: the question is taken back, so that Unity never asks it later.
+                    // On the avatar another way: the question is taken back, so that Unity never asks it later. One Unity accepted
+                    // is left a while to save the scene and answer, then ended: it follows an installation that goes nowhere, and
+                    // Unity would come to no later request.
+                    let mut ended = false;
                     if matches!(now, setup::Progress::Reached { .. }) {
-                        let _ = setup::withdraw(&path, &sent.id);
+                        ended = setup::withdraw(&path, &sent.id).unwrap_or(false) || (late && setup::end(&path, &sent.id).is_ok());
                     }
-                    Ok((sent.id, now))
+                    Ok((sent.id, now, ended))
                 });
             }
         }
         if let Some(result) = self.result_job.take() {
             match result {
-                // (A look at a request asked again since is not this one's.)
-                Ok((id, now)) => {
-                    if let Some(f) = self.flow.as_mut().filter(|f| f.sent.as_ref().is_some_and(|s| s.id == id)) {
-                        // An asset update that ended is asked about again, so its card and panel drop the offer it answered.
-                        if f.update.is_some() && matches!(now, setup::Progress::Answered(_) | setup::Progress::Reached { .. }) {
-                            self.refresh_updates.invalidate();
-                        }
-                        match now {
-                            setup::Progress::Answered(result) => f.result = Some(result),
-                            now => f.progress = Some(now),
-                        }
-                        self.n4n0_checked = None;
-                        self.note_refusal();
-                        self.setup_moved(ctx, cx);
-                    }
-                }
+                Ok((id, now, ended)) => self.looked_at_setup(ctx, cx, &id, now, ended),
                 Err(e) => self.error = Some(e),
             }
         }
@@ -1418,6 +1410,37 @@ impl State {
         self.poll_panel(ctx, cx);
         // Last: whatever ended above, and what followed from it, comes first.
         self.go_on(ctx);
+    }
+    /// What a look at the request `id` found; `ended`: Unity has nothing left of it, and no look still under way changes it.
+    pub(super) fn looked_at_setup(&mut self, ctx: &egui::Context, cx: &mut Cx, id: &str, now: setup::Progress, ended: bool) {
+        // (A look at a request asked again since is not this one's.)
+        let Some(f) = self.flow.as_mut().filter(|f| !f.ended && f.sent.as_ref().is_some_and(|s| s.id == id)) else { return };
+        f.ended = ended;
+        if f.progress.as_ref() == Some(&now) {
+            return;
+        }
+        // An asset update that ended is asked about again, so its card and panel drop the offer it answered.
+        if f.update.is_some() && matches!(now, setup::Progress::Answered(_) | setup::Progress::Reached { .. }) {
+            self.refresh_updates.invalidate();
+        }
+        // Unity's own yes after the item was seen on the avatar says nothing new.
+        let said = matches!(f.progress, Some(setup::Progress::Reached { .. })) && matches!(&now, setup::Progress::Answered(r) if r.status == setup::Status::Done);
+        match now {
+            setup::Progress::Answered(result) => f.result = Some(result),
+            now => {
+                if matches!(now, setup::Progress::Reached { .. }) {
+                    f.reached = Some(Instant::now());
+                }
+                f.progress = Some(now);
+            }
+        }
+        self.n4n0_checked = None;
+        self.note_refusal();
+        if said {
+            self.acknowledge_result(ctx);
+        } else {
+            self.setup_moved(ctx, cx);
+        }
     }
     fn apply_thumb_batch(&mut self, ctx: &egui::Context, batch: ThumbBatch) {
         let (images, same, errors, requested_versions, authors) = batch;
@@ -1948,7 +1971,7 @@ impl State {
             // Asked again now that its packages changed (a request asks it itself, when it is written).
             leave.still(&project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
             let unity_open = orbiters_projects::unity_open(&project.path);
-            Ok(Outcome::Setup(Flow { project, avatar, request: None, unity_open, result: None, packages_only: true, acknowledged: false, warning: leave.warning, update: None, sent: None, progress: None, since: Instant::now(), unity: Default::default() }))
+            Ok(Outcome::Setup(Flow { project, avatar, request: None, unity_open, result: None, packages_only: true, acknowledged: false, warning: leave.warning, update: None, sent: None, progress: None, since: Instant::now(), reached: None, ended: false, unity: Default::default() }))
         });
     }
     /// The camera's "Add N4N0 to my avatar" (batch 1209, [`crate::backend::add_n4n0_page`]): the add dialog open, the avatar worn selected when a
@@ -2200,6 +2223,8 @@ impl State {
             sent: None,
             progress: None,
             since: Instant::now(),
+            reached: None,
+            ended: false,
             unity: Default::default(),
         };
         let now = discovery::now();
@@ -2361,10 +2386,12 @@ impl State {
                     sent: None,
                     progress,
                     since: Instant::now(),
+                    reached: None,
+                    ended: false,
                     unity: Default::default(),
                 };
                 self.flow = match name {
-                    "projects-card-updating" => Some(flow(Some(setup::Progress::Working { step: None, asks: None }), None)),
+                    "projects-card-updating" => Some(flow(Some(setup::Progress::Working { step: None, asks: None, held: false }), None)),
                     "projects-card-update-failed" => Some(flow(None, Some((setup::Status::Failed, "The avatar's scene has unsaved changes: save it in Unity, then try again.")))), // i18n: not shown (sample data of the screenshot scenes)
                     "projects-card-updated" => Some(flow(Some(setup::Progress::Reached { version: "1.0.27".into() }), None)),
                     _ => None,
@@ -2400,11 +2427,11 @@ impl State {
                     // Batch 1202: the question unanswered for minutes, My Avatar at work, the version reached by the person's own press.
                     let (progress, since) = match name {
                         "projects-asset-updating-lost" => (None, Instant::now().checked_sub(Duration::from_secs(300)).unwrap_or_else(Instant::now)),
-                        "projects-asset-updating-working" => (Some(setup::Progress::Working { step: Some("Importing N4N0 1.0.25…".into()), asks: None }), Instant::now()), // i18n: not shown (sample data of the screenshot scenes)
+                        "projects-asset-updating-working" => (Some(setup::Progress::Working { step: Some("Importing N4N0 1.0.25…".into()), asks: None, held: false }), Instant::now()), // i18n: not shown (sample data of the screenshot scenes)
                         "projects-asset-updating-reached" => (Some(setup::Progress::Reached { version: "1.0.25".into() }), Instant::now()),
                         _ => (None, Instant::now()),
                     };
-                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item), sent: None, progress, since, unity: Default::default() });
+                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item), sent: None, progress, since, reached: None, ended: false, unity: Default::default() });
                     self.modal = Some(Modal::Setup);
                 }
             }

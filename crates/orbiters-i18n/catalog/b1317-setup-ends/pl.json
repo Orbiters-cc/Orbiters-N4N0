@@ -1,0 +1,6 @@
+{
+  "I added it in Unity": "Dodano w Unity",
+  "I updated it in Unity": "Zaktualizowano w Unity",
+  "This page cannot see {asset} on the avatar yet: check in Unity that it is there, and save the scene. Then upload the avatar from the VRChat SDK panel (VRChat SDK menu, Show Control Panel).": "Ta strona nie widzi jeszcze {asset} na awatarze: sprawdź w Unity, czy tam jest, i zapisz scenę. Potem prześlij awatara z panelu VRChat SDK (menu VRChat SDK, „Show Control Panel”).",
+  "You finished it in Unity": "Ukończone przez ciebie w Unity"
+}

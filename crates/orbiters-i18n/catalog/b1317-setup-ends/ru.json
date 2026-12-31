@@ -1,0 +1,6 @@
+{
+  "I added it in Unity": "Добавлено в Unity",
+  "I updated it in Unity": "Обновлено в Unity",
+  "This page cannot see {asset} on the avatar yet: check in Unity that it is there, and save the scene. Then upload the avatar from the VRChat SDK panel (VRChat SDK menu, Show Control Panel).": "Эта страница пока не видит {asset} на аватаре: проверь в Unity, что он там, и сохрани сцену. Затем загрузи аватар из панели VRChat SDK (меню VRChat SDK, Show Control Panel).",
+  "You finished it in Unity": "Готово в Unity"
+}

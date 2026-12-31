@@ -129,6 +129,8 @@ pub(super) fn ask_with(unity_open: bool, project: Project, avatar: Avatar, item:
         sent,
         progress: None,
         since: Instant::now(),
+        reached: None,
+        ended: false,
     })
 }
 

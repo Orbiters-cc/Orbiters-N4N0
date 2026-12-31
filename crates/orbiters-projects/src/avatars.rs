@@ -326,6 +326,69 @@ fn read_file(path: &Path) -> std::io::Result<ReadFile> {
     read_file_looking(path, false)
 }
 
+/// Whose the components of a saved scene are, by the ids Unity gives them: which avatar an installation is on, where several
+/// share a name.
+#[derive(Default)]
+pub(crate) struct Holders {
+    /// By a component's id, what holds it.
+    of: HashMap<u64, Holder>,
+    /// The uploads the scene's own text says, and what holds each.
+    uploads: Vec<(String, Holder)>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// A GameObject of the scene.
+    Object(u64),
+    /// A prefab instance, whichever of its objects.
+    Prefab(u64),
+}
+
+/// An id as the scene's text (signed) or Unity's `GlobalObjectId` (unsigned) writes it.
+fn unity_id(s: &str) -> Option<u64> {
+    s.parse::<u64>().ok().or_else(|| s.parse::<i64>().ok().map(|i| i as u64)).filter(|id| *id != 0)
+}
+
+impl Holders {
+    /// None when the scene cannot be read (not there, or not Unity's text).
+    pub fn read(scene: &Path) -> Option<Self> {
+        let Ok(ReadFile::Yaml(model, _)) = read_file(scene) else { return None };
+        let id = |d: &Doc, key: &str| value(d, key).and_then(|v| unity_id(&fileid(&v)));
+        let prefabs: HashMap<u64, u64> = model.docs.iter().filter(|d| d.kind == 1).filter_map(|d| Some((unity_id(&d.id)?, id(d, "m_PrefabInstance")?))).collect();
+        let mut out = Self::default();
+        for d in &model.docs {
+            let Some(own) = unity_id(&d.id) else { continue };
+            if d.kind == 1001 {
+                out.uploads.extend(overrides(d, "blueprintId").into_values().filter(|v| valid_id(v)).map(|v| (v, Holder::Prefab(own))));
+            } else if let Some(object) = id(d, "m_GameObject").filter(|_| d.kind == 114) {
+                let holder = prefabs.get(&object).map_or(Holder::Object(object), |p| Holder::Prefab(*p));
+                out.of.insert(own, holder);
+                out.uploads.extend(value(d, "blueprintId").filter(|v| valid_id(v)).map(|v| (v, holder)));
+            }
+        }
+        Some(out)
+    }
+    /// The avatar uploaded as `blueprint`, when the scene has just one.
+    pub fn upload(&self, blueprint: &str) -> Option<Holder> {
+        let mut of_it = self.uploads.iter().filter(|(id, _)| id == blueprint).map(|(_, h)| *h);
+        let first = of_it.next()?;
+        of_it.all(|h| h == first).then_some(first)
+    }
+    /// What Toolkit's key of an avatar names: `object <its upload's component>` or `prefab <instance>`.
+    pub fn keyed(&self, key: &str) -> Option<Holder> {
+        match key.split_once(' ')? {
+            ("object", id) => self.of.get(&unity_id(id)?).copied(),
+            ("prefab", id) => unity_id(id).map(Holder::Prefab),
+            _ => None,
+        }
+    }
+    /// What holds the component of a `GlobalObjectId` (`GlobalObjectId_V1-2-<scene>-<object>-<prefab instance>`).
+    pub fn global(&self, id: &str) -> Option<Holder> {
+        let mut parts = id.split('-').skip(3);
+        let (object, prefab) = (unity_id(parts.next()?), unity_id(parts.next()?));
+        prefab.map(Holder::Prefab).or_else(|| self.of.get(&object?).copied())
+    }
+}
+
 fn value(d: &Doc, key: &str) -> Option<String> {
     let prefix = format!("{key}:");
     d.lines.iter().find_map(|l| l.trim().strip_prefix(&prefix).map(|s| unquote(s.trim())))

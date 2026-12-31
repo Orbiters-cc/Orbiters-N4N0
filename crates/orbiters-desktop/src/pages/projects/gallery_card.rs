@@ -198,13 +198,24 @@ impl State {
                     f.sent = Some(again);
                     f.progress = None;
                     f.since = Instant::now();
+                    f.reached = None;
+                    f.ended = false;
                 }
             }
             Ok(None) => {
                 if let Some(f) = self.flow.as_mut() {
-                    f.progress = Some(setup::Progress::Working { step: None, asks: None });
+                    f.progress = Some(setup::Progress::Working { step: None, asks: None, held: false });
                 }
             }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// The person says it is done in Unity: looked at once more, and believed ([`setup::said_done`]).
+    pub(super) fn setup_done_in_unity(&mut self, ctx: &egui::Context, cx: &mut Cx) {
+        let Some((path, sent)) = self.flow.as_ref().and_then(|f| Some((f.project.path.clone(), f.sent.clone()?))) else { return };
+        match setup::said_done(&path, &sent) {
+            Ok(now) => self.looked_at_setup(ctx, cx, &sent.id, now, true),
             Err(e) => self.error = Some(format!("{e:#}")),
         }
     }

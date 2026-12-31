@@ -469,16 +469,16 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f
 }
 const TOUCHED: Touched = Touched {
-    hangs: &[Hang::held(Part::Hips, 0.95)],
+    hangs: &[Hang::seat(Part::Hips, 0.95)],
     temper: Temper::Playful,
     reactions: &[
         Reaction::click("broom-duck-wink", &[Spot::Head, Spot::EarL, Spot::EarR, Spot::Nose], Arms::None, 2.2, rx_duck_wink).with(rx_gold_sparks),
-        Reaction::click("broom-scooter-sway", &[Spot::Chest, Spot::ShoulderL, Spot::ShoulderR], Arms::None, 2.2, rx_scooter_sway),
+        Reaction::click("broom-scooter-sway", &[Spot::Chest, Spot::ShoulderL, Spot::ShoulderR], Arms::Right, 2.6, rx_scooter_sway).eased(0.3, 0.55),
         Reaction::click("broom-lurch-grin", &[Spot::Back, Spot::Tail], Arms::None, 2.2, rx_lurch_grin).with(rx_gold_sparks),
-        Reaction::click("broom-pat-handle", &[Spot::HandL, Spot::HandR, Spot::ArmL, Spot::ArmR], Arms::None, 2.1, rx_pat_handle),
+        Reaction::click("broom-pat-handle", &[Spot::HandL, Spot::HandR, Spot::ArmL, Spot::ArmR], Arms::None, 2.5, rx_pat_handle).with(rx_open_hand),
         Reaction::pulled("broom-stubborn-tilt", &[Spot::HandL, Spot::HandR, Spot::ArmL, Spot::ArmR], Arms::None, 2.3, rx_stubborn_tilt).with(rx_gold_sparks),
         Reaction::pulled("broom-buck-save", &[Spot::Chest, Spot::Head, Spot::Back], Arms::None, 2.3, rx_lurch_grin).with(rx_gold_sparks),
-        Reaction::pulled("broom-tail-spark", &[Spot::Tail, Spot::EarL, Spot::EarR], Arms::None, 2.2, rx_duck_wink).with(rx_gold_sparks),
+        Reaction::pulled("broom-tail-spark", &[Spot::Tail, Spot::EarL, Spot::EarR], Arms::None, 2.6, rx_whose_tail).with(rx_gold_sparks),
         // Shared ones.
         recycled::HIC,
         recycled::TEETH,
@@ -500,15 +500,18 @@ fn rx_duck_wink(m: &Moment) -> Does {
         .tail(wag(t, 0.85 * duck))
 }
 
+/// Look, one hand! That arm is up in the air, and the broom goes from side to side under it.
 fn rx_scooter_sway(m: &Moment) -> Does {
     let t = m.t;
-    let k = on(t, 0.06, 1.85, 0.28);
-    let sw = (t * 6.5).sin() * k;
-    let face = Face { wide: 0.35 * on(t, 0.05, 0.75, 0.14), ..Face::default() }.smile(0.74).grin(0.4 * k).ears(0.0, 0.0, 0.45 * k);
+    let k = on(t, 0.06, 2.1, 0.32);
+    let sw = (t * 6.0).sin() * k;
+    let face = Face { wide: 0.35 * on(t, 0.05, 0.6, 0.14), ..Face::default() }.smile(0.74).grin(0.7 * k).brows(0.4 * k).ears(0.0, 0.0, 0.45 * k);
+    let up = Arm { shrug: 14.0, fwd: 28.0, side: 128.0 + 9.0 * sw, elbow: 42.0 - 16.0 * sw, fingers: Fingers::OPEN, ..Arm::default() };
     Does::at(m.you, face)
+        .loose(1, on(t, 0.02, 1.95, 0.34), up)
         .lifts(vec3(0.08 * sw, 0.04 * sw.abs(), 0.0))
         .hips(0.05 * sw, -0.02 * k, 0.0)
-        .torso(j(4.0 * k, 6.0 * sw, 10.0 * sw))
+        .torso(j(-3.0 * k, 5.0 * sw, 11.0 * sw))
         .tail(wag(t, 0.8 * k))
 }
 
@@ -523,14 +526,42 @@ fn rx_lurch_grin(m: &Moment) -> Does {
         .tail(wag(t, 0.9 * hop))
 }
 
+/// Good broom: the hand that holds it opens, goes a little farther out, past the knee, and pats it there three times. And a look at
+/// you: it likes that.
+fn pats(t: f32) -> (f32, f32) {
+    // (Up between them; it lies flat on the handle at each.)
+    let open = on(t, 0.0, 1.95, 0.30);
+    let up = (0.5 - 0.5 * ((t - 0.12) / 0.56 * std::f32::consts::TAU).cos()).powf(0.8) * on(t, 0.12, 1.80, 0.06);
+    (open, up)
+}
 fn rx_pat_handle(m: &Moment) -> Does {
     let t = m.t;
-    let k = on(t, 0.06, 1.75, 0.26);
-    let face = Face::default().smile(0.74).brows(0.35 * k).ears(0.0, 0.0, 0.45 * k);
-    Does::at(m.you, face)
-        .nudge(0, vec3(0.0, 0.05 * (t * 10.0).sin().powi(2) * k, 0.0))
-        .torso(j(5.0 * k, 0.0, -5.0 * k))
+    let k = on(t, 0.06, 2.05, 0.32);
+    let (open, up) = pats(t);
+    let out = make::shaft(FRONT - 0.12) - make::shaft(FRONT);
+    let down = 1.0 - smooth((t - 1.55) / 0.3);
+    let face = Face::default().smile(0.74).grin(0.5 * (1.0 - down)).brows(0.35 * k).ears(0.0, 0.0, 0.45 * k);
+    Does { head: 0.8, ..Does::at(m.you.lerp(m.palms[0], down * k), face) }
+        .nudge(0, out * open + vec3(-0.01, 0.105, 0.03) * up)
+        .torso(j(7.0 * k, -8.0 * k, 0.0))
         .tail(wag(t, 0.8 * k))
+}
+fn rx_open_hand(m: &Moment, share: f32, f: &mut Frame) {
+    let a = &mut f.pose.arm_l;
+    a.fingers = a.fingers.mix(fingers(0.12), pats(m.t).0 * share);
+}
+
+/// Who was that? Round to its own tail, and to you again: ah.
+fn rx_whose_tail(m: &Moment) -> Does {
+    let t = m.t;
+    let round = on(t, 0.05, 1.35, 0.34);
+    let ah = on(t, 1.3, 2.3, 0.25);
+    let tail = own(m, vec3(0.75, m.ctx.body.shoulders - 0.45, -0.45));
+    let face = Face { squint: 0.35 * ah, wide: 0.3 * round, ..Face::default() }.smile(0.55 + 0.2 * ah).grin(0.6 * ah).brows(0.45 * round).ears(0.0, 0.0, 0.5);
+    Does { head: 0.9, ..Does::at(m.you.lerp(tail, round), face) }
+        .torso(j(2.0 * round, 17.0 * round, 3.0 * ah))
+        .gaze(j(0.0, 0.0, 6.0 * ah))
+        .tail(wag(t, 0.35 + 0.65 * ah))
 }
 
 fn rx_stubborn_tilt(m: &Moment) -> Does {

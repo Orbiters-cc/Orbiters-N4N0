@@ -184,8 +184,14 @@ impl Exchange {
     pub fn stop(&self) {
         let mut scope = self.scope.locked();
         *scope = None;
+        self.forget();
+    }
+
+    /// Nothing of one account's turns goes on into another's, or past a stop.
+    fn forget(&self) {
         self.results.locked().clear();
         *self.last.locked() = None;
+        *self.busy.locked() = None;
     }
 
     pub fn handlers(&self, handlers: Handlers) -> Handlers {
@@ -253,8 +259,7 @@ impl Exchange {
         {
             let mut active = self.scope.locked();
             if active.as_ref().is_none_or(|s| s.account != scope.account) {
-                self.results.locked().clear();
-                *self.last.locked() = None;
+                self.forget();
             }
             *active = Some(scope.clone());
         }
@@ -311,7 +316,9 @@ impl Exchange {
                     // Another writes for longer than a pull waits: the next turn, seconds from now, tries again (60291).
                     Err(e) if e.downcast_ref::<rusqlite::Error>().is_some_and(history_store::is_busy) => {
                         let holder = Holder(history_store::held_by());
-                        if busy_for_long(&mut service.busy.locked(), Instant::now()) {
+                        // (A pull that waited past a stop or a change of the account counts for nobody.)
+                        let mine = service.scope.locked().as_ref().is_some_and(|s| s.account == scope.account);
+                        if mine && busy_for_long(&mut service.busy.locked(), Instant::now()) {
                             orbiters_core::log_warn!("devices: history pull waits for the database for an hour ({holder})", holder = holder); // i18n: not shown (diagnostic)
                         } else {
                             orbiters_core::log_info!("devices: history pull tries again, the database is busy ({holder})", holder = holder); // i18n: not shown (diagnostic)

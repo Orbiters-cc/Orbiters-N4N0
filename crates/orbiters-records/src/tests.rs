@@ -350,7 +350,9 @@ fn refused_pages_are_never_success_and_status_resets_with_the_account() {
     service.report("me", "peer".into(), HistoryState::Synced(10));
     assert_eq!(service.state("peer"), HistoryState::Synced(10));
     assert_eq!(service.state("other"), HistoryState::Connecting);
+    *service.busy.lock().unwrap() = Some((std::time::Instant::now(), std::time::Instant::now()));
     service.stop();
+    assert!(service.busy.lock().unwrap().is_none(), "a stop starts the busy hour anew");
     service.report("me", "peer".into(), HistoryState::Synced(20));
     assert_eq!(service.state("peer"), HistoryState::Account);
 }

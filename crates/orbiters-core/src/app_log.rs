@@ -467,6 +467,29 @@ pub fn fault(what: &'static str, code: Option<i64>, shown: impl fmt::Display + S
     anyhow::Error::new(Fault { what, code }).context(shown)
 }
 
+/// What a refusal was about, piece by piece: the source's own words, as [`Fault`]'s are.
+#[derive(Clone, Debug)]
+struct Details(Vec<&'static str>);
+
+impl fmt::Display for Details {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.join(", "))
+    }
+}
+
+impl std::error::Error for Details {}
+
+impl Plain for Details {
+    fn plain(&self) -> String {
+        self.0.iter().map(|words| source_words(words)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// An error that shows `shown`, and says to the log that and its `details`.
+pub fn fault_with(shown: &'static str, details: Vec<&'static str>) -> anyhow::Error {
+    anyhow::Error::new(Details([vec![shown], details].concat())).context(shown)
+}
+
 /// The [`Fault`] in an error's causes, if one is.
 pub fn fault_of(e: &anyhow::Error) -> Option<Fault> {
     e.chain().find_map(|c| c.downcast_ref::<Fault>().copied())
@@ -504,7 +527,7 @@ fn of_error(e: &(dyn std::error::Error + 'static)) -> Option<String> {
         ($($t:ty),* $(,)?) => { $(if let Some(e) = e.downcast_ref::<$t>() { return Some(e.plain()); })* };
     }
     any_of!(std::io::Error, serde_json::Error, ureq::Error, rusqlite::Error, std::num::ParseIntError, std::num::ParseFloatError, std::str::Utf8Error, std::string::FromUtf8Error);
-    any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError, crate::account::ApiError, Fault);
+    any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError, crate::account::ApiError, Fault, Details);
     any_of!(crate::shares::RateLimited, crate::shares::ExplorerDailyLimit, crate::shares::RevisionConflict, crate::shares::ExplicitAcknowledgement);
     any_of!(crate::community::Refused, crate::keystore::StoreError, crate::vrchat_api::Error);
     #[cfg(windows)]

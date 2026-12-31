@@ -20,7 +20,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             }
             Obj::Renderer(r) if r.enabled => {
                 if let Some(&o) = rig.objects.get(&r.game_object).filter(|&&o| rig.active[o]) {
-                    renderers.push((o, k, r));
+                    renderers.push((o, k, &**r));
                 }
             }
             _ => {}
@@ -152,6 +152,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         };
         let model = match found.unwrap_or_else(|| build::resolve_mesh(loader, source)) {
             Ok(m) => m,
+            Err(e) if scene::not_now(&e) => return Err(e),
             Err(e) => {
                 if k == id(d.get("VisemeSkinnedMesh")) || k == id(eye.get("eyelidsSkinnedMesh")) {
                     return Err(e).context("Could not read the avatar's face mesh");

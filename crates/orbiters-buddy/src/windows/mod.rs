@@ -834,11 +834,15 @@ impl App {
     }
     /// The picture of this moment with its clearness, for a rehearsal.
     pub fn taken(&mut self) -> Option<Vec<u8>> {
+        let there = self.there * self.stands;
         let (b, q) = (self.buddy.as_ref()?, self.picture.as_mut()?);
         let (_, s) = shot(b.drawn(), b.base(), q.figure.player.rig.body.height);
         let light = lit(&q.figure.light, b.grounded());
         let f = &mut q.figure;
-        f.stage.taken(&q.card.device, &q.card.queue, &f.player, &light, &s)
+        let mut taken = f.stage.taken(&q.card.device, &q.card.queue, &f.player, &light, &s)?;
+        // (The window has it as faded as it is drawn there.)
+        taken.iter_mut().for_each(|c| *c = (f32::from(*c) * there) as u8);
+        Some(taken)
     }
     /// Where it is pressed beside a game, and its window, for a rehearsal.
     pub fn touched(&self) -> Option<HWND> {

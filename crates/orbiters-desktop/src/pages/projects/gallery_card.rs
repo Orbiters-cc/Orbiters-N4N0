@@ -79,7 +79,7 @@ impl State {
         if live && n4n0_due && !self.n4n0_job.running() {
             if let Some(project) = self.scan.projects.iter().find(|p| p.path == path) {
                 self.n4n0_checked = Some((path.clone(), Instant::now()));
-                let avatars: Vec<(String, String)> = project.avatars.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+                let avatars = project.avatars.clone();
                 let at = path.clone();
                 self.n4n0_job = Job::spawn(ctx, move || {
                     use orbiters_core::account::Server;

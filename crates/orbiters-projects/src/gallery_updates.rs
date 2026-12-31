@@ -56,6 +56,7 @@ fn text(v: &serde_json::Value) -> Option<String> {
 /// build and ledger can tell us what this project still has installed.
 pub fn carried(dir: &Path, project: &Path, avatars: &[crate::avatars::Avatar], n4n0: Option<u64>) -> Vec<Carried> {
     let ledger = read_ledger(project);
+    let theirs = Theirs::new(project, avatars);
     let mut out: Vec<Carried> = vec![];
     for avatar in avatars.iter().filter(|a| a.id.starts_with("avtr_")) {
         let avatar_id = avatar.id.clone();
@@ -81,11 +82,11 @@ pub fn carried(dir: &Path, project: &Path, avatars: &[crate::avatars::Avatar], n
             add(id, "N4N0".into(), version);
         }
         let Some(id) = n4n0 else { continue };
-        // A duplicate name is insufficient to target a setup request from the ledger.
-        if avatars.iter().filter(|a| a.name == avatar.name).count() != 1 {
+        // An upload that stands in the project twice is insufficient to target a setup request from the ledger.
+        if avatars.iter().filter(|a| a.id == avatar.id).count() != 1 {
             continue;
         }
-        let Some((when, status)) = from_ledger(ledger.as_ref(), &avatar.name, &[id]) else { continue };
+        let Some((when, status)) = from_ledger(ledger.as_ref(), &theirs, avatar, &[id]) else { continue };
         if when == 0 || when < written {
             continue;
         }
@@ -199,12 +200,63 @@ struct Ledger {
     entries: Vec<LedgerEntry>,
 }
 
-/// What My Avatar's ledger says of N4N0 on the avatar named `name`, and when it last changed (ticks); `Some((0, No))` when the ledger
-/// is there and never had it on that avatar; none when there is no ledger.
-fn from_ledger(ledger: Option<&Ledger>, name: &str, ids: &[u64]) -> Option<(i64, N4n0On)> {
+/// Whose the ledger's entries are, among a project's avatars: told by the id Unity gave the avatar, never by its name where that id says.
+struct Theirs<'a> {
+    project: &'a Path,
+    avatars: &'a [crate::avatars::Avatar],
+    /// Each one's scene, by the id Unity has for it.
+    scenes: Vec<Option<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Whose {
+    This,
+    Another,
+    /// The id does not say: a scene that was never saved or cannot be read, one that is no more, a copy of one.
+    Unsaid,
+}
+
+impl<'a> Theirs<'a> {
+    fn new(project: &'a Path, avatars: &'a [crate::avatars::Avatar]) -> Self {
+        // (An avatar that is a prefab's alone stands in no scene.)
+        let scene = |a: &crate::avatars::Avatar| Some(&a.scene).filter(|s| s.ends_with(".unity")).and_then(|s| crate::avatars::scene_guid(project, s));
+        Self { project, avatars, scenes: avatars.iter().map(scene).collect() }
+    }
+
+    fn whose(&self, entry: &str, avatar: &crate::avatars::Avatar) -> Whose {
+        let at = self.avatars.iter().position(|a| a.id == avatar.id && a.scene == avatar.scene);
+        let Some(here) = at.and_then(|k| self.scenes[k].as_deref()) else { return Whose::Unsaid };
+        let Some(there) = entry.split('-').nth(2).filter(|g| g.bytes().any(|b| b != b'0')) else { return Whose::Unsaid };
+        // Whether it is the very object the avatar's scene has the upload on; none: the scene does not say.
+        let same = crate::avatars::Holders::of(&self.project.join(&avatar.scene)).and_then(|h| h.upload(&avatar.id).map(|upload| h.global(entry) == Some(upload)));
+        match same {
+            Some(true) if there == here => Whose::This,
+            // (A scene saved under another name, or its copy, has the same ids in it: which of the two the ledger's is on, or both, it cannot say.)
+            Some(true) => Whose::Unsaid,
+            Some(false) => Whose::Another,
+            None if there != here && self.scenes.iter().any(|s| s.as_deref() == Some(there)) => Whose::Another,
+            None => Whose::Unsaid,
+        }
+    }
+}
+
+/// What My Avatar's ledger says of N4N0 on `avatar`, and when it last changed (ticks); `Some((0, No))` when the ledger is there and never had
+/// it on that avatar; none when there is no ledger, or it has one of the avatar's name and not whose.
+fn from_ledger(ledger: Option<&Ledger>, theirs: &Theirs, avatar: &crate::avatars::Avatar, ids: &[u64]) -> Option<(i64, N4n0On)> {
     let ledger = ledger?;
-    let n4n0 = |e: &&LedgerEntry| ids.contains(&e.asset_id) && e.asset_name.eq_ignore_ascii_case("N4N0") && e.avatar_name == name;
-    let entries: Vec<&LedgerEntry> = ledger.entries.iter().filter(n4n0).collect();
+    let alone = theirs.avatars.iter().all(|a| a.name != avatar.name || a.id == avatar.id);
+    let (mut entries, mut unsaid) = (Vec::<&LedgerEntry>::new(), false);
+    for e in ledger.entries.iter().filter(|e| ids.contains(&e.asset_id) && e.asset_name.eq_ignore_ascii_case("N4N0")) {
+        match theirs.whose(&e.avatar, avatar) {
+            Whose::This => entries.push(e),
+            Whose::Unsaid if e.avatar_name == avatar.name && alone => entries.push(e),
+            Whose::Unsaid if e.avatar_name == avatar.name => unsaid = true,
+            Whose::Unsaid | Whose::Another => {}
+        }
+    }
+    if entries.is_empty() && unsaid {
+        return None;
+    }
     let when = entries.iter().map(|e| e.installed_at.max(e.removed_at)).max().unwrap_or(0);
     let on = entries.iter().filter(|e| e.removed_at == 0).max_by_key(|e| e.installed_at);
     Some((when, on.map_or(N4n0On::No, |e| N4n0On::Yes { version: Some(e.version.clone()).filter(|v| !v.is_empty()) })))
@@ -271,19 +323,23 @@ pub(crate) fn built_since(dir: &Path, project: &Path, id: &str, scene: &str, ite
     listed.and_then(|i| text(&i["version"])).or_else(|| text(&manifest["n4n0"]["version"]).filter(|_| item.name == "N4N0"))
 }
 
-/// Whether each of `avatars` (id, name) of the project at `project` carries N4N0 (`ids`: N4N0's gallery asset ids, both servers'),
+/// Whether each of `avatars` of the project at `project` carries N4N0 (`ids`: N4N0's gallery asset ids, both servers'),
 /// from the freshest of My Avatar's ledger in the project and the avatar's manifest in `dir`. Unknown when neither says.
-pub fn n4n0_on(dir: &Path, project: &Path, avatars: &[(String, String)], ids: &[u64]) -> HashMap<String, N4n0On> {
+pub fn n4n0_on(dir: &Path, project: &Path, avatars: &[crate::avatars::Avatar], ids: &[u64]) -> HashMap<String, N4n0On> {
     let ledger = read_ledger(project);
-    avatars
-        .iter()
-        .map(|(id, name)| {
-            let said = [from_ledger(ledger.as_ref(), name, ids), from_manifest(dir, project, id, ids)];
-            // The newer record wins; at the same time (or both undated), the one that saw N4N0.
-            let best = said.into_iter().flatten().max_by_key(|(when, on)| (*when, matches!(on, N4n0On::Yes { .. })));
-            (id.clone(), best.map_or(N4n0On::Unknown, |(_, on)| on))
-        })
-        .collect()
+    let theirs = Theirs::new(project, avatars);
+    let mut out = HashMap::new();
+    for avatar in avatars {
+        let said = [from_ledger(ledger.as_ref(), &theirs, avatar, ids), from_manifest(dir, project, &avatar.id, ids)];
+        // The newer record wins; at the same time (or both undated), the one that saw N4N0.
+        let best = said.into_iter().flatten().max_by_key(|(when, on)| (*when, matches!(on, N4n0On::Yes { .. })));
+        let on = best.map_or(N4n0On::Unknown, |(_, on)| on);
+        // (An upload that stands in two scenes is one avatar here: it has it where either does.)
+        if !matches!(out.get(&avatar.id), Some(N4n0On::Yes { .. })) {
+            out.insert(avatar.id.clone(), on);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -392,9 +448,65 @@ mod tests {
         assert!(carried(&dir, &project, &[avatar.clone(), avatar.clone()], Some(30)).is_empty());
         let got = carried(&dir, &project, avatars, Some(30));
         assert_eq!(got.len(), 1);
-        assert_eq!(n4n0_on(&dir, &project, &[(avatar.id.clone(), avatar.name.clone())], &[30])[&avatar.id],
+        assert_eq!(n4n0_on(&dir, &project, avatars, &[30])[&avatar.id],
             N4n0On::Yes { version: Some("1.0.26".into()) });
         assert_eq!((&got[0].avatar_id, &got[0].scene, got[0].version.as_str()), (&avatar.id, &avatar.scene, "1.0.26"));
+    }
+
+    /// Unity's trial of 2026-12-31: with N4N0 on one of two avatars of the same name, the other lost its Add N4N0 as well. The id Unity gave the
+    /// avatar decides; the name only where that cannot, and only for an avatar that has it alone.
+    #[test]
+    fn of_two_avatars_of_one_name_only_the_one_it_is_on_carries_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let (dir, project) = (temp.path().join("Avatars"), temp.path().join("Project"));
+        for d in [&dir, &project.join("Library/OrbitersMyAvatar"), &project.join("Assets")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let upload = |n: u32| format!("avtr_00000000-0000-4000-8000-0000000000{n:02}");
+        let avatar = |n: u32, name: &str, scene: &str| crate::avatars::Avatar { id: upload(n), name: name.into(), scene: format!("Assets/{scene}.unity"), ..Default::default() };
+        // A scene of avatars, each an object (n), its upload (1000 + n) and its My Avatar (2000 + n).
+        let scene = |name: &str, guid: &str, avatars: &[u32]| {
+            let mut text = String::from("%YAML 1.1\n");
+            for n in avatars {
+                text += &format!("--- !u!1 &{n}\nGameObject:\n  m_Name: Trial\n--- !u!114 &{}\nMonoBehaviour:\n  m_GameObject: {{fileID: {n}}}\n  blueprintId: {}\n", 1000 + n, upload(*n));
+                text += &format!("--- !u!114 &{}\nMonoBehaviour:\n  m_GameObject: {{fileID: {n}}}\n", 2000 + n);
+            }
+            std::fs::write(project.join(format!("Assets/{name}.unity")), text).unwrap();
+            std::fs::write(project.join(format!("Assets/{name}.unity.meta")), format!("fileFormatVersion: 2\nguid: {guid}\n")).unwrap();
+        };
+        let (one, two, gone) = ("11".repeat(16), "22".repeat(16), "33".repeat(16));
+        scene("One", &one, &[11, 12]);
+        scene("Two", &two, &[13]);
+        let on = |avatars: &[crate::avatars::Avatar], guid: &str, object: u32, name: &str| {
+            let mut all = ledger(name);
+            for e in all["entries"].as_array_mut().unwrap() {
+                e["avatar"] = json!(format!("GlobalObjectId_V1-2-{guid}-{}-0", 2000 + object));
+            }
+            put(&project.join("Library/OrbitersMyAvatar"), "gallery-ledger.json", all);
+            let on = n4n0_on(&dir, &project, avatars, &[30]);
+            let short = avatars.iter().map(|a| match on[&a.id] { N4n0On::Yes { .. } => 'y', N4n0On::No => 'n', N4n0On::Unknown => '?' }).collect::<String>();
+            let updates: Vec<String> = carried(&dir, &project, avatars, Some(30)).into_iter().map(|c| c.avatar_id).collect();
+            let yes: Vec<String> = avatars.iter().zip(short.chars()).filter(|(_, s)| *s == 'y').map(|(a, _)| a.id.clone()).collect();
+            assert_eq!(updates, yes, "an update is offered where it is");
+            short
+        };
+        let trials = [avatar(11, "Trial", "One"), avatar(12, "Trial", "One"), avatar(13, "Trial", "Two")];
+        assert_eq!(on(&trials, &one, 12, "Trial"), "nyn", "in one scene, and in another");
+        assert_eq!(on(&trials, &two, 13, "Trial"), "nny");
+        // Of the same name, on none of them: one that was never uploaded.
+        assert_eq!(on(&trials, &one, 77, "Trial"), "nnn");
+        // Renamed since: it is that one still.
+        assert_eq!(on(&[avatar(11, "New name", "One"), avatar(12, "Trial", "One")], &one, 11, "Trial"), "yn");
+        // What the ids cannot say (put on before the scene was saved, or in a scene that is no more) is the name's where only one has it, and else
+        // is said not to be known.
+        let never = "00".repeat(16);
+        assert_eq!(on(&trials[..1], &never, 11, "Trial"), "y");
+        assert_eq!(on(&trials, &never, 11, "Trial"), "???");
+        assert_eq!(on(&trials[..1], &gone, 11, "Trial"), "y", "its scene has another name now");
+        assert_eq!(on(&[trials[0].clone(), avatar(13, "Other", "Two")], &gone, 11, "Trial"), "yn");
+        std::fs::remove_file(project.join("Assets/One.unity")).unwrap();
+        assert_eq!(on(&trials, &one, 12, "Trial"), "??n", "a scene that cannot be read");
+        assert_eq!(on(&trials[1..2], &one, 12, "Trial"), "y");
     }
 
     /// Batch 1203, the owner's case: three avatars in one project. The one that carries N4N0 1.0.26 (in the ledger, and in the manifest
@@ -419,7 +531,7 @@ mod tests {
         };
         std::fs::write(&ledger_file, ledger("Fennec").to_string()).unwrap();
         manifest("2026-12-03T14:18:28Z", Some("1.0.26"));
-        let avatars = [(fennec.to_string(), "Fennec".to_string()), ("avtr_00000000-0000-4000-8000-0000000000a1".into(), "Low Poly Fox".into())];
+        let avatars = [(fennec, "Fennec"), ("avtr_00000000-0000-4000-8000-0000000000a1", "Low Poly Fox")].map(|(id, name)| crate::avatars::Avatar { id: id.into(), name: name.into(), ..Default::default() });
         let on = n4n0_on(&dir, &project, &avatars, &[30, 29]);
         assert_eq!(on[fennec], N4n0On::Yes { version: Some("1.0.26".into()) });
         assert_eq!(on["avtr_00000000-0000-4000-8000-0000000000a1"], N4n0On::No, "the ledger knows the project and never had it there");

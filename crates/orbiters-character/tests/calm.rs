@@ -63,8 +63,8 @@ fn play(c: &mut PhysBoneChain, sk: &mut Skeleton, fps: f32, secs: f32, after: f3
     Moves { middle: sum[0] / seen, tip: sum[1] / seen, calmed: c.calmed() }
 }
 
-/// What is calm enough, degrees in a twentieth of a second. Looked at from the tenth second on: those that whip hardly faster than a lively
-/// one may are only known after some seconds.
+/// What is calm enough, degrees in a twentieth of a second. Looked at from the tenth second on: for some seconds the slowest of the wild
+/// ones look just like a lively healthy one, and that one must be left alone. So they are only known, and calmed, after that.
 const MIDDLE: f32 = 7.0;
 const TIP: f32 = 10.0;
 

@@ -136,26 +136,30 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     state.rows_placed = 0;
     let out = scroll.show(&mut gu, |ui| {
+        let start = ui.max_rect().top();
         egui::Frame::NONE.inner_margin(egui::Margin { left: PAD_X as i8, right: edge.round() as i8, top: 0, bottom: 104 }).show(ui, |ui| {
             ui.add_space(placed.content_top - page.top());
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             gallery(ui, cx, state);
         });
+        start
     });
     state.row_places.truncate(state.rows_placed);
     // While a scan adds rows (and when it ends and sorts), the first project in view stays where it is on screen: what
     // grows above it scrolls the gallery by as much (AGENTS.md: progressive galleries keep the visible item).
-    let (offset, top) = (out.state.clamped_offset().y, out.inner_rect.top());
+    // A row's place is told from where the content was laid out this frame. The offset is the next frame's already: the wheel
+    // is in it, and taken with it every change of the wheel's speed looked like rows that moved, and was scrolled after (60514).
+    let (offset, top, start) = (out.state.clamped_offset().y, out.inner_rect.top(), out.inner);
     let scanning = state.scanning();
     if scanning || state.was_scanning || state.elsewhere.moved() {
-        let places: Vec<(PathBuf, f32)> = state.row_places.iter().map(|(p, r)| (p.clone(), r.top() - top + offset)).collect();
+        let places: Vec<(PathBuf, f32)> = state.row_places.iter().map(|(p, r)| (p.clone(), r.top() - start)).collect();
         if let Some(dy) = anchor_shift(state.scroll_anchor.as_ref(), &places) {
             state.scroll_fix = Some((offset + dy).max(0.0));
             ctx.request_repaint();
         }
     }
     state.was_scanning = scanning;
-    state.scroll_anchor = first_in_view(&state.row_places, top).and_then(|path| state.row_places.iter().find(|(p, _)| *p == path).map(|(_, r)| (path, r.top() - top + offset)));
+    state.scroll_anchor = first_in_view(&state.row_places, top).and_then(|path| state.row_places.iter().find(|(p, _)| *p == path).map(|(_, r)| (path, r.top() - start)));
     // Across the whole page, not the cards' width only: the docked panel starts lower, and the cards blurred under the
     // header would otherwise stop at a hard edge above the gap between them and the panel.
     // The panel's cards beside them pass under the header too, with a band of their own and one darkening over both; over the
@@ -327,7 +331,8 @@ fn update_all_button(ui: &mut Ui, state: &mut State, row: Rect, right: f32, upda
 fn anchor_shift(anchor: Option<&(PathBuf, f32)>, places: &[(PathBuf, f32)]) -> Option<f32> {
     let (path, was) = anchor?;
     let now = places.iter().find(|(p, _)| p == path)?.1;
-    ((now - was).abs() > 0.5).then_some(now - was)
+    // (A banner springs open: its last steps are a small part of a point each, and add up.)
+    ((now - was).abs() > 0.05).then_some(now - was)
 }
 
 /// The project whose card or row is the first one in view (top at or below `top`, or across it).
@@ -994,6 +999,55 @@ mod order_tests {
         assert_eq!(anchor_shift(Some(&anchor), &frame2), Some(110.0));
         // Nothing moved: nothing to do.
         assert_eq!(anchor_shift(Some(&anchor), &[(p("b"), 50.0)]), None);
+    }
+
+    /// 60514: while a scan runs, the wheel moves the cards as it does at any other time, frame by frame and never back; what
+    /// comes in above them then changes nothing of where they end.
+    #[test]
+    fn the_wheel_moves_the_gallery_the_same_while_a_scan_runs() {
+        let tops = |scanning: bool, warned: bool| -> Vec<f32> {
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+            let snap = (*ctl.view()).clone();
+            let mut state = State::default();
+            state.fixture = true;
+            state.u6.stand_in_for_tests();
+            state.scan.projects = (0..60).map(|i| Project { registered: true, unity: "2022.3.22f1".into(), ..project(&format!("P{i}"), 1000 - i) }).collect();
+            let mut frame = 0;
+            let mut draw = |state: &mut State, wheel: f32| {
+                frame += 1;
+                let mut events = vec![egui::Event::PointerMoved(pos2(400.0, 300.0))];
+                if wheel != 0.0 {
+                    events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, wheel), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel });
+                }
+                let input = egui::RawInput { time: Some(frame as f64 / 60.0), screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 600.0))), events, ..Default::default() };
+                let mut toasts = orbiters_ui::toast::Toasts::default();
+                let mut output = ctx.run_ui(input, |ui| {
+                    let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                    show(ui, &mut cx, state);
+                });
+                output.textures_delta.clear();
+                state.row_places.iter().find(|(p, _)| p.ends_with("P30")).unwrap().1.top()
+            };
+            (0..60).for_each(|_| drop(draw(&mut state, 0.0)));
+            state.fixture_scanning = scanning;
+            (0..150)
+                .map(|i| {
+                    if warned && i == 60 {
+                        state.scan.warnings.push("One folder could not be read".into());
+                    }
+                    draw(&mut state, if i < 80 && i % 8 == 0 { -120.0 } else { 0.0 })
+                })
+                .collect()
+        };
+        let still = tops(false, false);
+        assert!(still[0] - still[149] > 1000.0, "the wheel moves them: {still:?}");
+        let scanning = tops(true, false);
+        let far = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(far(&still, &scanning) < 1.0, "{} off, {} steps back", far(&still, &scanning), scanning.windows(2).filter(|w| w[1] > w[0] + 0.5).count());
+        let warned = tops(true, true);
+        assert!(far(&still[149..], &warned[149..]) < 1.0, "{:?}", still.iter().zip(&warned).map(|(a, b)| (a.round(), (b - a).round())).skip(56).collect::<Vec<_>>());
     }
 
     /// A frame of the gallery over `n` projects of which each has `avatars`, its panel showing the first with `packages`

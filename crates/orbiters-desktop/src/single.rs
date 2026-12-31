@@ -33,13 +33,17 @@ pub use win::{acquire, running, signal, Guard};
 #[cfg(windows)]
 mod win {
     use super::{Instance, Request};
+    use std::time::{Duration, Instant};
     use windows::core::{HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
-    use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForMultipleObjects, EVENT_MODIFY_STATE, INFINITE};
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE, SYNCHRONIZATION_SYNCHRONIZE};
 
     /// `Local\OrbitersDesktop.<what>`, with a sandboxed service's mark.
     fn name(what: &str) -> HSTRING {
-        HSTRING::from(format!("Local\\OrbitersDesktop.{what}{}", super::suffix()))
+        named(what, &super::suffix())
+    }
+    fn named(what: &str, suffix: &str) -> HSTRING {
+        HSTRING::from(format!("Local\\OrbitersDesktop.{what}{suffix}"))
     }
 
     /// Keeps the instance mutex and the request events open for the life of the process.
@@ -55,9 +59,10 @@ mod win {
 
     /// Whether an instance runs now (its mutex is held): what a restart waits on before it starts the app again.
     pub fn running() -> bool {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-        let instance = name("Instance"); // i18n: not shown (a name of the app's own, never read by a person)
+        runs(&name("Instance")) // i18n: not shown (a name of the app's own, never read by a person)
+    }
+    fn runs(instance: &HSTRING) -> bool {
+        use windows::Win32::System::Threading::OpenMutexW;
         unsafe {
             match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(instance.as_ptr())) {
                 Ok(mutex) => {
@@ -71,17 +76,66 @@ mod win {
 
     /// This process runs, or another does (asked to show its window when `show`).
     pub fn acquire(show: bool, on_request: impl Fn(Request) + Send + 'static) -> anyhow::Result<Instance> {
-        let (instance, show_name, quit_name) = (name("Instance"), name("Show"), name("Quit")); // i18n: not shown (a name of the app's own, never read by a person)
-        unsafe {
-            let mutex = CreateMutexW(None, false, PCWSTR(instance.as_ptr()))?;
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                if show {
-                    // This process was started by the person and may give the foreground away; the one that runs may not take it.
-                    let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
-                    signal(Request::Show);
+        acquire_as(&super::suffix(), show, on_request)
+    }
+
+    /// One that crashed or was ended is still there for a moment, and does nothing any more: opened again right then, N4N0 asked it for its
+    /// window and left, and none came. One that does not take what it was asked is looked at for so long, whether it goes.
+    const GOES_WITHIN: Duration = Duration::from_secs(3);
+
+    /// Asks the one that runs for its window: whether it does that, or may yet ([`GOES_WITHIN`] after `since`). Not once it is gone.
+    fn is_shown_by(instance: &HSTRING, show: &HSTRING, since: Instant) -> bool {
+        let mut event = None;
+        let shown = loop {
+            // SAFETY: an event by its name, closed below.
+            unsafe {
+                // (One that just starts has none yet.)
+                if event.is_none() {
+                    event = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(show.as_ptr())).ok().inspect(|e| _ = SetEvent(*e));
                 }
-                return Ok(Instance::Other);
+                std::thread::sleep(Duration::from_millis(5));
+                if !runs(instance) {
+                    break false;
+                }
+                // It is no more set as soon as somebody took it: whoever runs does so at once. Still set, it is set again.
+                match event {
+                    Some(e) if WaitForSingleObject(e, 0) != WAIT_OBJECT_0 => break true,
+                    Some(e) => _ = SetEvent(e),
+                    None => {}
+                }
             }
+            if since.elapsed() > GOES_WITHIN {
+                break true;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        if let Some(e) = event {
+            // SAFETY: opened above.
+            let _ = unsafe { CloseHandle(e) };
+        }
+        shown
+    }
+
+    fn acquire_as(suffix: &str, show: bool, on_request: impl Fn(Request) + Send + 'static) -> anyhow::Result<Instance> {
+        let (instance, show_name, quit_name) = (named("Instance", suffix), named("Show", suffix), named("Quit", suffix)); // i18n: not shown (a name of the app's own, never read by a person)
+        unsafe {
+            let since = Instant::now();
+            let mutex = loop {
+                let mutex = CreateMutexW(None, false, PCWSTR(instance.as_ptr()))?;
+                if GetLastError() != ERROR_ALREADY_EXISTS {
+                    break mutex;
+                }
+                // (Its name is there for as long as anybody holds it: this process does not.)
+                let _ = CloseHandle(mutex);
+                if !show {
+                    return Ok(Instance::Other);
+                }
+                // This process was started by the person and may give the foreground away; the one that runs may not take it.
+                let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+                if is_shown_by(&instance, &show_name, since) {
+                    return Ok(Instance::Other);
+                }
+            };
             let show = CreateEventW(None, false, false, PCWSTR(show_name.as_ptr()))?;
             let quit = CreateEventW(None, false, false, PCWSTR(quit_name.as_ptr()))?;
             let raw = [show.0 as isize, quit.0 as isize];
@@ -97,6 +151,35 @@ mod win {
                 }
             })?;
             Ok(Instance::First(Guard { _handles: [mutex.0 as isize, raw[0], raw[1]] }))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Opened again as the one before is just going, it runs; beside one that stays, it leaves. (Names of this test's own.)
+        #[test]
+        fn opened_as_the_one_before_goes_it_runs() {
+            let suffix = format!(".test-{}", std::process::id());
+            // SAFETY: a mutex of this test's own.
+            let hold = || unsafe { CreateMutexW(None, false, PCWSTR(named("Instance", &suffix).as_ptr())).unwrap().0 as isize };
+            let going = hold();
+            let ends = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                // SAFETY: the handle made above.
+                unsafe { CloseHandle(HANDLE(going as *mut _)).unwrap() };
+            });
+            assert!(matches!(acquire_as(&suffix, false, |_| ()).unwrap(), Instance::Other), "a hidden start never waits");
+            let (asked, asks) = std::sync::mpsc::channel();
+            assert!(matches!(acquire_as(&suffix, true, move |r| _ = asked.send(r)).unwrap(), Instance::First(_)));
+            ends.join().unwrap();
+            assert!(asks.try_recv().is_err(), "nobody asked this one yet");
+            // (Its handles stay for the life of the process, as the app's do: it is one that stays now, and answers.)
+            let since = Instant::now();
+            assert!(matches!(acquire_as(&suffix, true, |_| ()).unwrap(), Instance::Other));
+            assert!(since.elapsed() < Duration::from_secs(2), "one that answers is not waited for: {:?}", since.elapsed());
+            assert_eq!(asks.recv_timeout(Duration::from_secs(2)), Ok(Request::Show));
         }
     }
 }

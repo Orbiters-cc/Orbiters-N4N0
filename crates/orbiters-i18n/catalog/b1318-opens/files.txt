@@ -1,0 +1,3 @@
+# Batch 1318: what is said when the window, the app or its setup does not open.
+crates/orbiters-desktop/src/no_window.rs
+crates/orbiters-setup/src/watch.rs

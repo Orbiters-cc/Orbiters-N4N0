@@ -17,6 +17,10 @@ pub mod faces;
 pub mod feedback;
 #[cfg(windows)]
 pub mod first_window;
+#[cfg(windows)]
+pub mod at_work;
+#[cfg(windows)]
+pub mod no_beep;
 pub mod fonts;
 pub mod format;
 pub mod front;

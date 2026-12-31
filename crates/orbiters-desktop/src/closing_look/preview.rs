@@ -225,7 +225,8 @@ impl Previews {
 
     /// The pictures the card has finished, if there are any.
     fn read(&mut self) {
-        if let Some(((effect, rests), said)) = self.lit.zip(self.lights.as_ref().and_then(Lights::heard)) {
+        // (Listened to only when something was asked: that their thread rested would be missed, and what is asked next find it gone.)
+        if let Some(((effect, rests), said)) = self.lit.and_then(|lit| Some((lit, self.lights.as_ref()?.heard()?))) {
             self.lit = None;
             match said {
                 Said::Picture(image) => self.came(effect, rests, image),
@@ -420,6 +421,18 @@ mod tests {
             std::thread::sleep(Duration::from_micros(300));
         }
         panic!("the pictures never came");
+    }
+
+    /// Nothing was asked of the fireworks for so long that their thread ended, while the page went on: the next one pointed at is asked of another.
+    #[test]
+    fn fireworks_play_again_after_their_thread_rested() {
+        let mut p = Previews { lights: Some(Lights::rested()), resting: [true; COUNT], asked: Some((COLOURS, SIZE[0] as u32)), ..Default::default() };
+        let now = Instant::now();
+        (0..3).for_each(|_| _ = p.turn(now, None, ClosingEffect::None, COLOURS, 1.0, false));
+        p.turn(now, Some(ClosingEffect::Peony), ClosingEffect::None, COLOURS, 1.0, false);
+        assert!(p.lit.is_some());
+        p.read();
+        assert!(!p.dark && p.lights.is_none() && p.playing.is_some());
     }
 
     /// Each rests on a picture of its own; one pointed at plays and goes back to its rest; Reduce motion keeps them all still. On this computer's

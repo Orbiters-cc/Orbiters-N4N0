@@ -79,6 +79,8 @@ impl AtWork {
 
     /// It is done: an app started from here on runs. The word left until now, taken.
     fn over(self) -> Option<Open> {
+        // (Given back by name: closed only, a program being started this instant would hold it on for the moment it has our files.)
+        let _ = self.lock.unlock();
         drop(self.lock);
         take(&self.word)
     }
@@ -268,6 +270,7 @@ fn tell(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 
     fn stand_in(dir: &Path, version: &str) -> PathBuf {
         let app = dir.join(MAC_APP);
@@ -320,6 +323,10 @@ mod tests {
         assert!(left_to(&folder, true) && left_to(&folder, false) && left_to(&folder, true));
         assert_eq!(work.over(), Some(Open::Window), "the person wants its window, whoever else started it");
         assert!(!works(&folder) && !left_to(&folder, false));
+        // (Beside programs being started, which have our open files for a moment.)
+        let done = Arc::new(AtomicBool::new(false));
+        let starts = done.clone();
+        let starter = std::thread::spawn(move || while !starts.load(Ordering::Relaxed) { Command::new("/usr/bin/true").status().unwrap(); });
         for _ in 0..200 {
             let work = AtWork::begin(&folder).unwrap();
             let there = folder.clone();
@@ -327,6 +334,8 @@ mod tests {
             let opened = work.over().is_some();
             assert!(app.join().unwrap() == opened, "one of the two opens it");
         }
+        done.store(true, Ordering::Relaxed);
+        starter.join().unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

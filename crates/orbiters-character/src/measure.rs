@@ -13,9 +13,22 @@ pub enum Missing {
     Arms,
     Legs,
     /// Its hips are not above its feet as it lies in the scene.
-    NotStanding,
+    NotStanding(Lies),
     /// Nothing of it can be drawn.
     Mesh,
+}
+
+/// How an avatar lies that does not stand: for the log alone. Heights above its own origin, in centimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lies {
+    /// What of it is not as it is on who stands.
+    pub why: &'static str,
+    pub head: i32,
+    pub hips: i32,
+    pub thighs: [i32; 2],
+    pub feet: [i32; 2],
+    /// Where the ground was taken to be.
+    pub floor: i32,
 }
 
 impl std::fmt::Display for Missing {
@@ -26,7 +39,7 @@ impl std::fmt::Display for Missing {
             Self::Head => "it has no head",
             Self::Arms => "it lacks an arm",
             Self::Legs => "it lacks a leg",
-            Self::NotStanding => "it does not stand on its feet",
+            Self::NotStanding(_) => "it does not stand on its feet",
             Self::Mesh => "it has no mesh",
         })
     }
@@ -492,8 +505,13 @@ pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32) -> Resu
         return Err(Missing::Mesh);
     }
     let mut at: Vec<Vec3> = (0..s.len()).map(|i| s.world_pos(i)).collect();
+    let lies = |why: &'static str, floor: f32| {
+        let cm = |y: f32| (y * 100.0).round() as i32;
+        let legs = |of: fn(&LegBones) -> usize| [0, 1].map(|k| cm(at[of(&b.legs[k])].y));
+        Missing::NotStanding(Lies { why, head: cm(at[b.head].y), hips: cm(at[b.hips].y), thighs: legs(|l| l.thigh), feet: legs(|l| l.foot), floor: cm(floor) })
+    };
     if at.iter().any(|p| !p.is_finite()) {
-        return Err(Missing::NotStanding);
+        return Err(lies("a bone is nowhere", 0.0)); // i18n: not shown (the log)
     }
     let foot_y = at[b.legs[0].foot].y.min(at[b.legs[1].foot].y);
     let tall = at[b.hips].y - foot_y;
@@ -505,8 +523,14 @@ pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32) -> Resu
         floor = 0.0;
     }
     let unit = at[b.hips].y - floor;
-    if !unit.is_finite() || unit < 1e-4 || tall < 0.3 * unit || b.legs.iter().any(|l| at[l.thigh].y <= at[l.foot].y) || at[b.head].y <= at[b.hips].y {
-        return Err(Missing::NotStanding);
+    let wrong = [
+        (!unit.is_finite() || unit < 1e-4, "it has no height"), // i18n: not shown (the log)
+        (b.legs.iter().any(|l| at[l.thigh].y <= at[l.foot].y), "a foot is not under its hip"), // i18n: not shown (the log)
+        (at[b.head].y <= at[b.hips].y, "its head is not above its hips"), // i18n: not shown (the log)
+        (tall < 0.3 * unit, "its feet are far above the ground"), // i18n: not shown (the log)
+    ];
+    if let Some((_, why)) = wrong.into_iter().find(|w| w.0) {
+        return Err(lies(why, floor));
     }
     at.iter_mut().for_each(|p| p.y -= floor);
     v.iter_mut().for_each(|p| p.at.y -= floor);

@@ -1878,13 +1878,19 @@ fn interface_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> b
                 apply |= widgets::toggle(ui, "close-minimized-window", &mut draft.close_minimized_window);
             });
         }
+        if cx.gpu.is_some_and(|g| g.adapter.software && !g.adapter.choice) {
+            widgets::separator(ui);
+            widgets::field(ui, tr("Window graphics"), Some(crate::gpu::without_a_card().1), 0.0, |_| {});
+        }
         if let Some(gpu) = cx.gpu.map(|g| &g.adapter).filter(|a| a.choice) {
             widgets::separator(ui);
             let gpus = [
                 SegOption::new(WindowGpu::IntegratedGpu, tr("Integrated GPU")).hint(tr("The processor's GPU draws; the graphics card copies each frame to show it")),
                 SegOption::new(WindowGpu::GraphicsCard, tr("Graphics card")).hint(tr("Costs a game less than copying the frames from the integrated GPU")),
             ];
-            let now = if (draft.window_gpu == WindowGpu::IntegratedGpu) == gpu.integrated {
+            let now = if gpu.software {
+                crate::gpu::without_a_card().1.to_string()
+            } else if (draft.window_gpu == WindowGpu::IntegratedGpu) == gpu.integrated {
                 tr!("Now on the {name}.", name = gpu.name)
             } else {
                 tr!("On the {name} until the window opens again.", name = gpu.name)

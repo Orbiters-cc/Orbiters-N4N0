@@ -46,6 +46,15 @@ fn play_first() -> Vec<Kept> {
     ])
 }
 
+/// The way to N4N0's tools first.
+fn tools_first() -> Vec<Kept> {
+    let mut all = play_first();
+    all.retain(|p| p.id != "tools");
+    all.insert(0, Kept { id: "tools".into(), size: "half".into(), hidden: false });
+    all.insert(1, Kept { id: "suggest".into(), size: "half".into(), hidden: false });
+    all
+}
+
 fn friends_in_the_page() -> Vec<Kept> {
     kept(&[
         ("friends", "whole", false),
@@ -110,6 +119,8 @@ enum Do {
     Press,
     Key(Key),
     Board(Vec<Kept>),
+    /// N4N0 listens or not, on a Home nobody arranged.
+    Listens(bool),
     Scroll(f32),
     Shot(&'static str),
 }
@@ -133,6 +144,8 @@ pub(super) fn shots(out: &Path, scenarios: &[Scenario]) -> anyhow::Result<()> {
             Board(play_first()), Wait(60), Shot("12-play-first"), Scroll(400.0), Wait(40), Shot("13-play-first-down"), Scroll(-900.0),
             Board(friends_in_the_page()), Wait(60), Shot("14-friends-in-page"), Scroll(500.0), Wait(40), Shot("15-friends-in-page-down"), Scroll(-900.0),
             Wait(40), On("Arrange", 0.0, 0.0), Press, Wait(50), On("Put back as it was", 0.0, 0.0), Press, Wait(50), Shot("16-put-back"), Key(egui::Key::Escape), Wait(80), Shot("17-usual-again"),
+            Listens(true), Wait(60), Scroll(900.0), Wait(40), Shot("18-listens-usual"), Scroll(-900.0), Board(play_first()), Wait(60), Scroll(900.0), Wait(40), Shot("19-listens-small"), Scroll(-900.0),
+            Board(friends_in_the_page()), Wait(60), Scroll(1200.0), Wait(40), Shot("20-listens-large"), Scroll(-1200.0), Board(tools_first()), Wait(60), Shot("21-listens-first"),
         ]
     };
     walk(out, "", &snapshot, px, en())?;
@@ -380,6 +393,11 @@ fn walk(out: &Path, tag: &str, snapshot: &crate::state::Snapshot, px: [u32; 2], 
             }
             Do::Key(key) => (0..2).try_for_each(|n| go(vec![Event::Key { key, physical_key: None, pressed: n == 0, repeat: false, modifiers: Default::default() }], None))?,
             Do::Board(panels) => ctl.patch_settings(&serde_json::json!({ "home": { "panels": panels } })),
+            Do::Listens(on) => {
+                let mut now = snapshot.clone();
+                now.n4n0.listening = on;
+                ctl.set_snapshot(now);
+            }
             Do::Scroll(by) => {
                 at = pos2(300.0, 400.0);
                 go(vec![Event::PointerMoved(at)], None)?;

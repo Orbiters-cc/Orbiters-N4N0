@@ -349,6 +349,59 @@ fn namespaces_sided_names_and_fingers() {
 }
 
 #[test]
+fn a_vroid_avatar_is_read_by_its_names() {
+    use HumanBone::*;
+    let (_dir, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let named = [
+        ("Hips", "J_Bip_C_Hips", Hips),
+        ("Spine", "J_Bip_C_Spine", Spine),
+        ("Head", "J_Bip_C_Head", Head),
+        ("LeftUpperArm", "J_Bip_L_UpperArm", UpperArmL),
+        ("RightUpperArm", "J_Bip_R_UpperArm", UpperArmR),
+        ("LeftUpperLeg", "J_Bip_L_UpperLeg", UpperLegL),
+        ("RightUpperLeg", "J_Bip_R_UpperLeg", UpperLegR),
+        ("Tool", "J_Bip_C_UpperChest", UpperChest),
+    ];
+    let text = named.iter().fold(fs::read_to_string(&file).unwrap(), |t, (was, is, _)| t.replace(&format!("m_Name: {was}\n"), &format!("m_Name: {is}\n")));
+    fs::write(&file, text.replace("EditorOnly", "Untagged")).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    for (_, name, bone) in named {
+        assert_eq!(c.bone(bone).map(|i| c.skeleton.names[i].as_str()), Some(name));
+    }
+}
+
+/// As such a model is built: both halves of the body hang from its middle, the legs from the lower one. And as Unity writes the names.
+#[test]
+fn an_mmd_avatar_is_read_by_its_japanese_names() {
+    use HumanBone::*;
+    let (_dir, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let saved = |name: &str| format!("m_Name: \"{}\"\n", name.chars().map(|c| if c.is_ascii() { c.to_string() } else { format!("\\u{:04X}", c as u32) }).collect::<String>());
+    let named = [
+        ("Hips", "センター", Hips),
+        ("Spine", "上半身", Spine),
+        ("Head", "頭", Head),
+        ("LeftUpperArm", "左腕", UpperArmL),
+        ("RightUpperArm", "腕.R", UpperArmR),
+        ("LeftUpperLeg", "左足", UpperLegL),
+        ("RightUpperLeg", "右足", UpperLegR),
+    ];
+    let mut text = named.iter().fold(fs::read_to_string(&file).unwrap(), |t, (was, is, _)| t.replace(&format!("m_Name: {was}\n"), &saved(is)));
+    for leg in [206, 207] {
+        let of = |father: i32| format!("&{leg}\nTransform:\n  m_GameObject: {{fileID: {}}}\n  m_Father: {{fileID: {father}}}\n", leg - 100);
+        assert!(text.contains(&of(201)));
+        text = text.replace(&of(201), &of(220));
+    }
+    text += &format!("--- !u!1 &120\nGameObject:\n  {}  m_IsActive: 1\n--- !u!4 &220\nTransform:\n  m_GameObject: {{fileID: 120}}\n  m_Father: {{fileID: 201}}\n", saved("下半身"));
+    fs::write(&file, text).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    for (_, name, bone) in named {
+        assert_eq!(c.bone(bone).map(|i| c.skeleton.names[i].as_str()), Some(name));
+    }
+}
+
+#[test]
 fn a_large_text_mesh_reads_only_the_requested_deltas() {
     let (_dir, s) = fixture();
     let dir = s.project.join("Assets");

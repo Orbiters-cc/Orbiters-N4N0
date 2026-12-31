@@ -865,6 +865,8 @@ const OWN_LOGS: &[&str] = &[
     "vr-test-frames",
     // The app's own log (orbiters-core's `app_log`).
     "n4n0-app",
+    // What this setup leaves of a window that did not come up (watch.rs).
+    crate::watch::LOG,
 ];
 
 /// N4N0's own entries in `root` (the shared `%LOCALAPPDATA%\Orbiters`), each by name ([`OWN_DATA`], [`OWN_LISTS`], [`OWN_LOGS`],

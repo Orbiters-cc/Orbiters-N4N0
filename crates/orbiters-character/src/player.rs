@@ -84,7 +84,7 @@ impl Player {
                     p.ignore.extend(c.phys_bones.iter().filter(|o| o.enabled && o.root != p.root && skel.under(o.root, p.root)).map(|o| o.root));
                 }
                 let mut chain = PhysBoneChain::new(p, colliders.clone(), &skel);
-                chain.ends_within(0.35 * rig.unit);
+                chain.ends_within(0.35 * rig.unit, &skel);
                 chain
             })
             .collect();

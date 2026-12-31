@@ -117,6 +117,8 @@ const LAYERS: &[(&str, &[&str])] = &[
     // The programs: the service's process, the window's.
     // (Batch 1284: the worn avatar out on the desktop, a process of its own.)
     ("programs", &["app", "buddy", "mac", "service", "tray", "window",
+        // Batch 1318: what is seen when the window asked for takes long or does not come: shown by the service.
+        "no_window",
         // The program itself (program.rs): it calls the library's `main` and nothing else.
         "program"]),
     // What developers run.

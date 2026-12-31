@@ -1148,12 +1148,17 @@ fn play_heading(ui: &mut Ui, cx: &Cx, state: &mut State, left: f32, y: f32) {
     }
 }
 
+/// Whether the Play heading shows ([`play_head`]).
+pub fn play_head_shows(state: &State) -> bool {
+    let offered = super::states::profiles(&state.data, state.added_profile);
+    let next = super::states::next_here(&offered, state.chosen_profile);
+    state.shown() && showing(super::states::play_here(&state.data, &offered, next))
+}
+
 /// The Play heading as a block of its own, where the Play buttons stand above Where ([`crate::pages::in_headset`]): as [`row`] has it, whenever that shows, which is settled
 /// here for the buttons drawn before it. Where its line ends, by its right edge and its middle, when it shows.
 pub fn play_head(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> Option<egui::Pos2> {
-    let offered = super::states::profiles(&state.data, state.added_profile);
-    let next = super::states::next_here(&offered, state.chosen_profile);
-    state.places.showing = state.shown() && showing(super::states::play_here(&state.data, &offered, next));
+    state.places.showing = play_head_shows(state);
     if !state.places.showing {
         return None;
     }

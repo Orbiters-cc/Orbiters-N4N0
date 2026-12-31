@@ -166,7 +166,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         viewport,
         renderer: eframe::Renderer::Wgpu,
         centered: position.is_none(),
-        wgpu_options: crate::gpu::options(gpu),
+        wgpu_options: crate::gpu::options(crate::gpu::On::Gpu(gpu)),
         system_font_fallback: false,
         ..Default::default()
     };
@@ -730,6 +730,7 @@ impl Drawing {
                 name: self.info.name.clone(),
                 integrated: self.info.device_type == eframe::wgpu::DeviceType::IntegratedGpu,
                 choice: true,
+                software: false,
             },
         }
     }

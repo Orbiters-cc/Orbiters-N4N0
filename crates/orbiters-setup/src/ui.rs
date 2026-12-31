@@ -129,18 +129,37 @@ fn gpu_setup(from_env: Option<eframe::wgpu::Backends>) -> eframe::egui_wgpu::Wgp
     setup
 }
 
+/// The same on no graphics card at all: Windows draws on the processor, and no driver is asked for anything.
+#[cfg(windows)]
+fn software_setup() -> eframe::egui_wgpu::WgpuSetupCreateNew {
+    use eframe::wgpu::{hal, Adapter, DeviceType, Surface};
+    hal::dx12::expose_only_once(|d| d.software);
+    let mut setup = gpu_setup(None);
+    setup.native_adapter_selector = Some(Arc::new(|adapters: &[Adapter], _: Option<&Surface<'_>>| {
+        adapters.iter().find(|a| a.get_info().device_type == DeviceType::Cpu).cloned().ok_or_else(|| "no software adapter".to_string()) // i18n: not shown (a log line)
+    }));
+    setup
+}
+
 /// The word that an update is being installed, on screen from this program's first moments until its window is
 /// ([`Setup::draw`]): the programs it holds are read and the GPU starts meanwhile, seconds of nothing on a busy computer
 /// (batch 1236). In the window's place, at its size, in its colours.
 pub fn update_notice() -> Option<first_window::Notice> {
     let look = orbiters_ui::look::Tokens::of(&own_look::LOOK);
     let title = tr("Updating Orbiters - N4N0").to_string();
-    first_window::Notice::show(first_window::Said { text: title.clone(), title, size: SIZE, ground: look.ink_950, words: look.fg, accent: look.accent })
+    first_window::Notice::show(first_window::Said { text: title.clone(), title, size: SIZE, ground: look.ink_950, words: look.fg, accent: look.accent, aside: false })
+}
+
+/// The word that this setup is being opened, for one that takes long ([`crate::watch`]).
+pub fn opening_notice() -> Option<first_window::Notice> {
+    let look = orbiters_ui::look::Tokens::of(&own_look::LOOK);
+    let text = tr("The setup of Orbiters - N4N0 is opening. This takes longer than usual.").to_string();
+    first_window::Notice::show(first_window::Said { title: tr("Orbiters - N4N0 setup").to_string(), text, size: [560.0, 170.0], ground: look.ink_950, words: look.fg, accent: look.accent, aside: true })
 }
 
 /// Opens the window; its exit code once closed (0 when the task succeeded). An error when it cannot open at all. `notice` goes
-/// once the window shows.
-pub fn run(args: Args, payload: Option<&'static [u8]>, notice: Option<first_window::Notice>) -> anyhow::Result<i32> {
+/// once the window shows. `software`: drawn without the graphics card, which did not open one.
+pub fn run(args: Args, payload: Option<&'static [u8]>, notice: Option<first_window::Notice>, software: bool) -> anyhow::Result<i32> {
     let title = match args.mode {
         Mode::Install => tr("Orbiters - N4N0 setup"),
         Mode::Update => tr("Updating Orbiters - N4N0"),
@@ -160,8 +179,11 @@ pub fn run(args: Args, payload: Option<&'static [u8]>, notice: Option<first_wind
         // The least power-hungry GPU, the processor's integrated one where there is one, as the app's window: an update
         // may install while VRChat plays on the graphics card.
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-            wgpu_setup: gpu_setup(eframe::wgpu::Backends::from_env()).into(),
-            on_stage: Some(Arc::new(crate::trace::stage)),
+            wgpu_setup: if software { software_setup() } else { gpu_setup(eframe::wgpu::Backends::from_env()) }.into(),
+            on_stage: Some(Arc::new(|stage| {
+                crate::trace::stage(stage);
+                crate::watch::stage(stage);
+            })),
             ..Default::default()
         },
         centered: true,
@@ -170,6 +192,7 @@ pub fn run(args: Args, payload: Option<&'static [u8]>, notice: Option<first_wind
         ..Default::default()
     };
     eframe::run_native(title, options, Box::new(move |cc| {
+        crate::watch::go_wrong();
         let mut setup = Setup::new(cc, args, payload, out);
         setup.notice = notice;
         Ok(Box::new(setup))
@@ -357,6 +380,7 @@ impl Setup {
         let task = progress.clone();
         let payload = self.payload;
         let run = job.clone();
+        crate::watch::works();
         std::thread::Builder::new()
             .name("setup".into())
             .spawn(move || {
@@ -372,6 +396,7 @@ impl Setup {
                     },
                     Job::Uninstall(dir, choices) => crate::uninstall::uninstall(dir.as_deref(), choices, &task, false).map(|summary| task.summarize(summary)),
                 };
+                crate::watch::worked(result.is_ok());
                 task.finish(result);
             })
             .expect("a thread for the setup");

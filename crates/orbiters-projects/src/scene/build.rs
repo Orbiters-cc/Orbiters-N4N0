@@ -833,10 +833,10 @@ fn mat_file(loader: &mut Loader, path: &Path, shader_names: &mut HashMap<String,
 
 fn look_of(loader: &Loader, name: &str, shader: &str, props: &material::Props) -> Look {
     let mut look = material::look(name, shader, props);
-    if loader.character && look.eye.is_none() {
+    if loader.character && look.eye.is_none() && !crate::character::paint::Paint::of_an_eye(&mut look, shader, props) {
         let laid = loader.laid.get(shader);
         if !material::is_known(shader, props) {
-            material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&vec![]), laid);
+            material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&Default::default()), laid);
         } else if let Some(laid) = laid.filter(|_| look.blends.is_none() && shader.contains("unlit") && !shader.starts_with("universal render pipeline/")) {
             // (One of somebody's own that is only called so.)
             laid.lay(&mut look, props);

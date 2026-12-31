@@ -143,8 +143,33 @@ enum Step {
     Dye { mask: Map, colors: [[f32; 4]; 4], adds: bool },
     /// `plus` is added to how much of it is there.
     Layer { map: Option<Map>, place: Option<Place>, clip: bool, color: [f32; 4], amount: f32, plus: f32, hue: Option<Hue>, mask: Mask, blend: Blend, of_base: f32 },
+    /// All of an eye but its iris ([`White`]).
+    White(White),
     /// Poiyomi's: one colour, of what was there before any of its blends, laid by each of them in turn ([`MATCAP`]).
     Matcap { map: Option<Map>, color: [f32; 4], hue: Option<Hue>, mask: Mask, amounts: [f32; 5], of_base: f32 },
+}
+
+/// An eye whose shader lays a small picture of an iris in the middle and draws the white round it by arithmetic ("EyeV2" of Vilar's
+/// published shaders, read from their text).
+#[derive(Clone, Debug, PartialEq)]
+struct White {
+    /// How much of the UV the picture of the iris takes, and how soft its edge is.
+    iris: f32,
+    soft: f32,
+    /// In the middle, towards the edge, and round the iris; linear.
+    white: [f32; 4],
+    blood: [f32; 4],
+    ring: [f32; 4],
+}
+
+impl White {
+    fn over(&self, uv: Vec2, base: Vec3) -> Vec3 {
+        let c = uv - uv.floor() - 0.5;
+        let k = eyes::step(0.45 - self.soft.max(1e-4), 0.45, c.length() / self.iris);
+        let white = Vec4::from(self.white).lerp(Vec4::from(self.blood), eyes::step(0., 0.5, c.length())).truncate();
+        let ring = (1. - (k * std::f32::consts::TAU).cos()) * 0.5 * self.ring[3];
+        base.lerp(white, k).lerp(Vec4::from(self.ring).truncate(), ring.clamp(0., 1.))
+    }
 }
 
 /// The blends of a matcap in their order, and what each is called.
@@ -375,6 +400,45 @@ impl Paint {
             return None;
         };
         Some(paint)
+    }
+
+    /// Makes `look` that of an eye drawn by [`White`]'s shader, if `shader` is it; says whether.
+    pub(crate) fn of_an_eye(look: &mut scene::material::Look, shader: &str, p: &Props) -> bool {
+        if !shader.contains("vilar/") || !shader.contains("eyev2") || p.f("_IrisSize", 0.) <= 0. {
+            return false;
+        }
+        let iris = p.f("_IrisSize", 0.).max(0.02);
+        let eye = White {
+            iris,
+            soft: p.f("_IrisBlend", 0.),
+            white: p.linear("_Scelera", [0.647, 0.6185, 0.6185, 0.]),
+            blood: p.linear("_Blood", [0.4706, 0.3737, 0.3737, 0.]),
+            ring: p.linear("_IrisRing", [1., 0., 0., 1.]),
+        };
+        let mut s = Self::default();
+        s.base.push(Step::White(eye));
+        s.around = map(p, "_Albedo", "").map(|m| Map { scale: [1. / iris; 2], offset: [0.5 - 0.5 / iris; 2], ..m });
+        let place = Place { at: [0.5; 2], size: [iris; 2], turn: 0., sides: [0.; 4], symmetry: 0, tiled: false };
+        let (glows, strength) = (map(p, "_Emission", ""), p.f("_EmissionPower", 0.));
+        s.glow.extend(glows.filter(|_| strength > 0.).map(|m| Glow {
+            map: Some(m),
+            place: Some(place),
+            color: [1.; 3],
+            strength,
+            hue: None,
+            mask: Mask::default(),
+            of_base: 0.,
+            after: None,
+            over: Over::Nothing,
+        }));
+        (look.main_texture, look.normal_texture, look.emission_texture) = (None, None, None);
+        let m = &mut look.material;
+        (m.color, m.tiling, m.offset, m.emission) = ([1.; 4], [1.; 2], [0.; 2], [0.; 3]);
+        (m.alpha, m.shading) = (crate::preview::Alpha::Opaque, crate::preview::Shading::Lit);
+        (look.blends, look.crisp) = (None, None);
+        look.surface = Some(surface::Surface::even(0., if p.f("_Specular", 0.) > 0. { p.f("_Smooth", 0.) } else { 0. }));
+        look.paint = Some(s);
+        true
     }
 
     /// VRChat's own toon shader: only what its look does not already say.
@@ -846,6 +910,7 @@ impl Paint {
                 Step::Adjust { gamma, saturation, brightness, .. } => out.extend([gamma, saturation, brightness].into_iter().flat_map(|m| m.1.maps())),
                 Step::Detail { map, mask, .. } => out.extend(map.iter().chain(mask.maps())),
                 Step::Dye { mask, .. } => out.push(mask),
+                Step::White(_) => {}
                 Step::Layer { map, mask, .. } | Step::Matcap { map, mask, .. } => {
                     out.extend(map);
                     out.extend(mask.maps());
@@ -1299,6 +1364,7 @@ impl Job {
                         base = base.lerp(if *adds { own + grey } else { own * grey }, m * c[3]);
                     }
                 }
+                Step::White(eye) => base = eye.over(uv, base),
                 Step::Tone { mask, hsvg } => {
                     let m = mask.as_ref().map_or(1., |m| pics.one(m, uv, 0));
                     if m == 0. {
@@ -1374,7 +1440,9 @@ impl Job {
         let base = (self.rim || self.paint.covers()).then(|| {
             let mut base = Paint { glow: vec![], ..job.paint.clone() };
             base.glow.extend(job.paint.glow.iter().filter(|g| g.over != Over::Nothing).cloned());
-            Self::size(&pics, job.main.iter().chain(base.maps()), self.side)
+            let size = Self::size(&pics, job.main.iter().chain(base.maps()), self.side);
+            // (Its iris is only a part of it: as fine as may be.)
+            if base.base.iter().any(|s| matches!(s, Step::White(_))) { Some((self.side.min(1024), self.side.min(1024))) } else { size }
         });
         let of_base = job.paint.glow.iter().any(|g| g.of_base > 0.);
         let glow = (!job.paint.glow.is_empty()).then(|| {

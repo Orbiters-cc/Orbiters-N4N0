@@ -769,3 +769,36 @@ fn a_glint_does_not_light_the_whole_eye() {
     let c = load(&s, &Limits::default()).unwrap();
     assert!(glow(&c, 0.5) < 0.05 && close(base(&c, 0.5), RED), "{} {:?}", glow(&c, 0.5), base(&c, 0.5));
 }
+
+/// An eye whose shader lays a small iris in the middle and draws the white itself: the white is there, and the iris no larger.
+#[test]
+fn a_small_iris_is_not_all_of_the_eye() {
+    let colors = "_Scelera: {r: 0.8, g: 0.8, b: 0.8, a: 0}; _Blood: {r: 0.8, g: 0.8, b: 0.8, a: 0}; _IrisRing: {r: 0, g: 0, b: 0, a: 0}";
+    let left = "_IrisSize: 0.4, _IrisBlend: 0.02, _Metallic: 1, _Glossiness: 1";
+    let (_d, s) = project_by("Vilar/EyeV2", "", &[("_MainTex", "b"), ("_Albedo", "b")], left, colors);
+    // A wide pupil in a golden iris.
+    draw(&s, "b", |x, y| if (4..12).contains(&x) && (4..12).contains(&y) { [0, 0, 0, 255] } else { GOLD });
+    let c = load(&s, &Limits::default()).unwrap();
+    let at = [0.5, 0.36, 0.1].map(|x| base(&c, x));
+    assert!(close(at[0], [0; 4]) && close(at[1], GOLD) && close(at[2], [204, 204, 204, 255]), "{at:?}");
+    assert_eq!(c.materials[0].metallic, 0.);
+}
+
+/// What an unknown shader is shown by comes out black, and its file names something that does not. Cloth may be black.
+#[test]
+fn an_unknown_eye_is_not_black_when_it_has_more() {
+    let shown = |name: &str, properties: &str, floats: &str| {
+        let shader = format!("Mine/{name}\" {{ Properties {{\n_MainTex (\"Texture\", 2D) = \"white\" {{}}\n{properties}\n}} SubShader {{ }} }} // \"");
+        let (_d, s) = project_by(&shader, "", &[("_MainTex", "b"), ("_Lens", "8"), ("_Emission", "8")], floats, "");
+        draw(&s, "b", |_, _| [0, 0, 0, 255]);
+        load(&s, &Limits::default()).unwrap()
+    };
+    let lens = "_Lens (\"Front\", 2D) = \"white\" {}";
+    assert!(close(base(&shown("Eye Two", lens, "_X: 0"), 0.5), GOLD));
+    assert!(close(base(&shown("Cloth", lens, "_X: 0"), 0.5), [0; 4]));
+    let c = shown("Cloth", "_Emission (\"Light\", 2D) = \"black\" {}\n_EmissionPower (\"Power\", Range(0, 1)) = 0", "_EmissionPower: 0.5");
+    assert!((glow(&c, 0.5) - 0.5).abs() < 0.01, "{}", glow(&c, 0.5));
+    // Switched off, or with no strength: black it is.
+    let c = shown("Cloth", "_Emission (\"Light\", 2D) = \"black\" {}\n_EmissionPower (\"Power\", Range(0, 1)) = 0", "_X: 0");
+    assert_eq!(c.materials[0].emission, [0.; 3]);
+}

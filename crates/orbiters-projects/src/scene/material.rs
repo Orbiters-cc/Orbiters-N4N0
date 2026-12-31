@@ -9,6 +9,7 @@
 //! shader computes with, linear in a linear project (every VRChat project).
 
 use super::yaml::{self, Value};
+use crate::character::dark::Instead;
 use crate::preview::{Alpha, Cull, Material, Shading};
 use std::collections::HashMap;
 
@@ -30,6 +31,8 @@ pub struct Look {
     pub(crate) crisp: Option<orbiters_character::format::Alpha>,
     /// Its shader draws nothing of it below this alpha, where it is mixed; nought: it leaves nothing out.
     pub(crate) least: f32,
+    /// Of a shader that is not known: what else may be shown where this comes out black ([`crate::character::dark`]).
+    pub(crate) instead: Vec<Instead>,
     /// What of its shader is not drawn as it is, for the log: the shader's name, and none of the project's own.
     pub(crate) note: Option<String>,
 }
@@ -308,19 +311,31 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
 
 /// The pictures and colours a shader's file declares, in its order: (name, is a picture, its attributes and label in lower
 /// case, a colour's own default). A material keeps those of every shader it once had.
-pub(crate) type Declared = Vec<(String, bool, String, Option<[f32; 4]>)>;
+type One = (String, bool, String, Option<[f32; 4]>);
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Declared {
+    all: Vec<One>,
+    /// Its numbers, each with its default.
+    numbers: Vec<(String, f32)>,
+}
 
 pub(crate) fn declared(text: &str) -> Declared {
-    let mut out = vec![];
+    let mut declared = Declared::default();
+    let (out, numbers) = (&mut declared.all, &mut declared.numbers);
     declarations(text, |name, about, kind, rest| match kind {
         "2d" => out.push((name.to_string(), true, about.to_ascii_lowercase(), None)),
         "color" => {
             let numbers: Vec<f32> = rest.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e'))).filter_map(|n| n.parse().ok()).collect();
             out.push((name.to_string(), false, about.to_ascii_lowercase(), numbers.get(..4).map(|n| [n[0], n[1], n[2], n[3]])));
         }
+        _ if ["float", "range", "int"].iter().any(|k| kind.starts_with(k)) => {
+            let value = rest.rfind('=').and_then(|i| rest[i + 1..].split_whitespace().next()?.parse().ok());
+            numbers.push((name.to_string(), value.unwrap_or(0.)));
+        }
         _ => {}
     });
-    out
+    declared
 }
 
 /// How a shader this does not know lies over what is behind it, by its file: its queue, and what stands before its first program.
@@ -424,12 +439,45 @@ pub(crate) fn public_name(shader: &str) -> &str {
 /// declares, rather than what another shader left in the material, or nothing at all.
 pub(crate) fn unknown_shader(look: &mut Look, p: &Props, declared: &Declared, laid: Option<&Laid>) {
     unknown_picture(look, p, declared);
+    // A metal is black where there is little to mirror, and another shader's number makes none of this one.
+    if !declared.all.is_empty() && !declared.numbers.iter().map(|n| &n.0).chain(declared.all.iter().map(|d| &d.0)).any(|k| k.to_ascii_lowercase().contains("metal")) {
+        look.surface = look.surface.take().map(crate::character::surface::Surface::no_metal);
+        look.material.metallic = 0.0;
+    }
     let Some(over) = laid.and_then(|l| l.lay(look, p)) else { return };
     // Where it is to be seen is not known: nowhere, and never a plain sheet over what it lies on. (What hides what is behind it is more
     // than a sheet.)
     if look.main_texture.is_none() && look.material.color[3] > 0.99 && over != orbiters_character::format::Alpha::Soft {
         look.material.color = [0.0; 4];
     }
+}
+
+/// What else of a shader's own may be shown where its picture and colour come out black: the picture without a colour that is not said to
+/// tint it, what it says glows, and of an eye its other pictures and colours.
+fn instead(look: &Look, p: &Props, declared: &Declared, tints: bool, rest: &[&One], colors: &[(usize, String, [f32; 4])]) -> Vec<Instead> {
+    let (of_eye, white) = (|w: &str| ["eye", "iris", "pupil"].iter().any(|k| w.to_ascii_lowercase().contains(k)), [1.0; 4]);
+    let m = &look.material;
+    let plain = |guid: &String, tiling, offset, color| Instead { picture: Some(guid.clone()), tiling, offset, color, glows: false };
+    let mut out: Vec<_> = look.main_texture.iter().filter(|_| !tints).map(|g| plain(g, m.tiling, m.offset, white)).collect();
+    let glows = |k: &str| k.to_ascii_lowercase().contains("emissi") && !k.to_ascii_lowercase().contains("mask");
+    let numbers = || declared.numbers.iter().filter(|n| glows(&n.0)).map(|(k, d)| (k.to_ascii_lowercase(), p.f(k, *d)));
+    let off = numbers().any(|(k, v)| v < 0.5 && ["enable", "use", "toggle"].iter().any(|w| k.contains(w)));
+    let strength = numbers().find(|(k, _)| ["power", "strength", "intensity", "multiplier", "amount"].iter().any(|w| k.contains(w))).map_or(1.0, |n| n.1.clamp(0.0, 1.0));
+    let picture = declared.all.iter().filter(|d| d.1 && glows(&d.0)).find_map(|d| p.placed(&d.0));
+    // (Linear, as what glows is kept: one declared `[HDR]` is saved so.)
+    let linear = |d: &One, c: [f32; 4]| if d.2.contains("[hdr]") { c } else { [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]] };
+    let color = declared.all.iter().filter(|d| !d.1 && glows(&d.0)).find_map(|d| p.color(&d.0).or(d.3).map(|c| linear(d, c)));
+    if !off && strength > 0.0 && (picture.is_some() || color.is_some()) {
+        let c = color.unwrap_or(white);
+        let k = strength / c[0].max(c[1]).max(c[2]).max(1.0);
+        let (guid, tiling, offset) = picture.map_or((None, m.tiling, m.offset), |(g, s, o)| (Some(g), s, o));
+        out.push(Instead { picture: guid, tiling, offset, color: [c[0] * k, c[1] * k, c[2] * k, 1.0], glows: true });
+    }
+    if of_eye(&look.shader) || of_eye(&m.name) {
+        out.extend(rest.iter().filter_map(|d| p.placed(&d.0)).map(|(g, s, o)| plain(&g, s, o, white)));
+        out.extend(colors.iter().map(|c| Instead { picture: None, tiling: m.tiling, offset: m.offset, color: c.2.map(|v| v.min(1.0)), glows: false }));
+    }
+    out
 }
 
 fn unknown_picture(look: &mut Look, p: &Props, declared: &Declared) {
@@ -445,24 +493,26 @@ fn unknown_picture(look: &mut Look, p: &Props, declared: &Declared) {
         if marked { 0 } else { FIRST.iter().position(|w| words(d).contains(w)).map_or(FIRST.len() + 1, |i| i + 1) }
     };
     let plain = |d: &&(String, bool, String, Option<[f32; 4]>)| !OTHER.iter().any(|w| words(d).contains(w));
-    let says = |k: &str| declared.iter().any(|d| d.0 == k);
-    let known = !declared.is_empty();
+    let says = |k: &str| declared.all.iter().any(|d| d.0 == k);
+    let known = !declared.all.is_empty();
     // A picture only another shader used is none of this one's.
     let main = ["_MainTex", "_BaseMap", "_BaseColorMap", "_MainTexture"].into_iter().find(|k| p.texture(k).is_some());
+    let mut pictures: Vec<_> = declared.all.iter().filter(|d| d.1 && p.texture(&d.0).is_some()).filter(plain).collect();
+    pictures.sort_by_key(|d| rank(d));
     if look.main_texture.is_some() && (!known || main.is_some_and(says)) {
+        pictures.retain(|d| main != Some(d.0.as_str()));
+        look.instead = instead(look, p, declared, true, &pictures, &[]);
         return;
     }
     look.main_texture = None;
     (look.material.tiling, look.material.offset) = ([1.0; 2], [0.0; 2]);
-    let mut pictures: Vec<_> = declared.iter().filter(|d| d.1 && p.texture(&d.0).is_some()).filter(plain).collect();
-    pictures.sort_by_key(|d| rank(d));
     if let Some((guid, scale, offset)) = pictures.first().and_then(|d| p.placed(&d.0)) {
         (look.main_texture, look.material.tiling, look.material.offset) = (Some(guid), scale, offset);
     }
     // Its colour: what it declares, or with its file gone what the material keeps.
     let own = |k: &str| p.color(k);
     let mut colors: Vec<(usize, String, [f32; 4])> = if known {
-        declared.iter().filter(|d| !d.1).filter(plain).filter_map(|d| Some((rank(d), d.0.clone(), own(&d.0).or(d.3)?))).collect()
+        declared.all.iter().filter(|d| !d.1).filter(plain).filter_map(|d| Some((rank(d), d.0.clone(), own(&d.0).or(d.3)?))).collect()
     } else {
         p.colors.iter().map(|(k, c)| (k.clone(), false, String::new(), Some(*c))).filter(|d| plain(&d)).map(|d| (rank(&d), d.0.clone(), d.3.unwrap())).collect()
     };
@@ -475,6 +525,8 @@ fn unknown_picture(look: &mut Look, p: &Props, declared: &Declared) {
         let k = c[0].max(c[1]).max(c[2]).max(1.0);
         [c[0] / k, c[1] / k, c[2] / k, if look.main_texture.is_some() || c[3] > 0.02 { c[3].min(1.0) } else { alpha }]
     });
+    let tints = color.is_none_or(|c| c.0 <= FIRST.len());
+    look.instead = instead(look, p, declared, tints, pictures.get(1..).unwrap_or(&[]), if tints { &[] } else { &colors });
     let by = match (&look.main_texture, color) {
         (Some(_), _) => "its likeliest picture", // i18n: not shown (the log)
         (None, Some(c)) if !white(&c.2) => "its likeliest colour", // i18n: not shown (the log)

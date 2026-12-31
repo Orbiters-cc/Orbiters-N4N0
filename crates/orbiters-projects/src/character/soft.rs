@@ -46,16 +46,28 @@ pub(super) fn settle(c: &mut Character, maybe: Vec<Maybe>, limits: &Limits) -> R
 /// How much of what a material is on, in its triangles' size, is half there, and how much is all there.
 fn seen(c: &Character, material: usize, picture: Option<&(Vec<u8>, (u32, u32))>) -> (f32, f32) {
     let m = &c.materials[material];
-    let alpha = |uv: Vec2| {
-        let there = picture.map_or(1., |(pixels, (w, h))| {
-            // (Pictures' rows run down, Unity's v up.)
-            let at = Vec2::new(uv.x * m.tiling[0] + m.offset[0], 1. - (uv.y * m.tiling[1] + m.offset[1]));
-            let along = |x: f32, n: u32| ((x.rem_euclid(1.) * n as f32) as u32).min(n - 1);
-            let i = (along(at.y, *h) * w + along(at.x, *w)) as usize * 4 + 3;
-            pixels.get(i).map_or(1., |a| f32::from(*a) / 255.)
-        });
-        there * m.color[3]
-    };
+    let (mut between, mut all) = (0., 0.);
+    places(c, material, |uv, size| {
+        let there = picture.map_or(1., |(pixels, side)| pixels.get(texel(uv, m.tiling, m.offset, *side) + 3).map_or(1., |a| f32::from(*a) / 255.));
+        match there * m.color[3] {
+            ALL.. => all += size,
+            NOTHING.. => between += size,
+            _ => {}
+        }
+    });
+    (between, all)
+}
+
+/// Where in the bytes of a picture so large the pixel at `uv` begins.
+pub(super) fn texel(uv: Vec2, tiling: [f32; 2], offset: [f32; 2], (w, h): (u32, u32)) -> usize {
+    // (Pictures' rows run down, Unity's v up.)
+    let at = Vec2::new(uv.x * tiling[0] + offset[0], 1. - (uv.y * tiling[1] + offset[1]));
+    let along = |x: f32, n: u32| ((x.rem_euclid(1.) * n as f32) as u32).min(n - 1);
+    (along(at.y, h) * w + along(at.x, w)) as usize * 4
+}
+
+/// `each` place of what a material is on that is looked at: its UV, and how much of the triangles' size it stands for.
+pub(super) fn places(c: &Character, material: usize, mut each: impl FnMut(Vec2, f32)) {
     let triangles = || {
         c.meshes.iter().flat_map(move |mesh| {
             let of = mesh.submeshes.iter().filter(move |s| s.material == material);
@@ -66,7 +78,6 @@ fn seen(c: &Character, material: usize, picture: Option<&(Vec<u8>, (u32, u32))>)
         })
     };
     let whole: f32 = triangles().map(|t| t.1).filter(|s| s.is_finite()).sum();
-    let (mut between, mut all) = (0., 0.);
     for ([a, b, c], size) in triangles().filter(|t| t.1.is_finite() && t.1 > 0.) {
         let n = (size / whole * PLACES).ceil().max(1.);
         for i in 0..n as u32 {
@@ -75,12 +86,7 @@ fn seen(c: &Character, material: usize, picture: Option<&(Vec<u8>, (u32, u32))>)
             if x + y > 1. {
                 (x, y) = (1. - x, 1. - y);
             }
-            match alpha(a + (b - a) * x + (c - a) * y) {
-                ALL.. => all += size / n,
-                NOTHING.. => between += size / n,
-                _ => {}
-            }
+            each(a + (b - a) * x + (c - a) * y, size / n);
         }
     }
-    (between, all)
 }

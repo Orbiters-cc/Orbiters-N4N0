@@ -8,6 +8,7 @@ pub use orbiters_character::parts::Part;
 mod bc7;
 mod cache;
 mod components;
+pub(crate) mod dark;
 mod frames;
 mod imported;
 mod fx;

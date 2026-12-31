@@ -84,6 +84,17 @@ impl Surface {
         plain(constant(if p.has("_Glossiness") { scene::material::srgb_to_linear(metal) } else { metal }), constant(s))
     }
 
+    /// The same all over.
+    pub(crate) fn even(metallic: f32, smoothness: f32) -> Self {
+        let constant = |scale| Channel { map: None, component: 4, scale, invert: false };
+        Self([constant(metallic), constant(smoothness), constant(1.), constant(1.)])
+    }
+
+    pub(crate) fn no_metal(mut self) -> Self {
+        self.0[0] = Channel { map: None, component: 4, scale: 0., invert: false };
+        self
+    }
+
     pub(super) fn assign(self, m: &mut Material, jobs: &mut Vec<Self>) {
         let values = self.0.each_ref().map(|ch| ch.sample(1.));
         if self.0.iter().all(|ch| ch.map.is_none()) && (values[2..] == [1., 1.] || values[0..2] == [0., 0.]) {

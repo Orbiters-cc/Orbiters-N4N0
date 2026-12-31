@@ -293,7 +293,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     parts.meshes = Some(now);
     let t = takes("  materials and pictures");
     // (Most of its pictures were kept: it is there soon as it is.)
-    let mut first = first.filter(|_| !parts.had_some).map(|first| |c: Arc<Character>, owners: &[i64]| first(c, listed::read(listed, owners, &unreadable)));
+    let mut first = first.filter(|_| !parts.had_some).map(|first| |c: Arc<Character>, owners: &[i64]| first(c, listed::read(listed, owners, &unreadable), Sooner::Small));
     let first = first.as_mut().map(|f| f as &mut dyn FnMut(Arc<Character>, &[i64]));
     pictures::read(c, loader, &slots, &looks, parts, pictures::For::Good(first))?;
     drop(t);

@@ -242,7 +242,7 @@ pub fn kinds(left_out: &[String]) -> Vec<String> {
         ("Mesh of ", "parts whose mesh could not be read"),
         ("", "files that could not be read"),
     ];
-    const PLAIN: [&str; 11] = [
+    const PLAIN: [&str; 12] = [
         "Shader ",
         "Complex FX layers",
         "FX controller",
@@ -254,6 +254,7 @@ pub fn kinds(left_out: &[String]) -> Vec<String> {
         "Could not cache",
         "constraints are shown as they rest",
         "that hang from nothing go with the body",
+        "that hang from nothing are left where they rest",
     ];
     let (mut said, mut counts) = (vec![], [0; COUNTED.len()]);
     for line in left_out {
@@ -276,6 +277,8 @@ struct Rig {
     /// What hangs from something else than its parent, itself still a bone.
     hung: HashMap<usize, usize>,
     places: Vec<(usize, follow::Place)>,
+    /// How much larger what is skinned to a bone is than the bone (Modular Avatar's Scale Adjuster).
+    grown: HashMap<usize, Vec3>,
 }
 type Component<'a> = (i64, usize, bool, &'a Value);
 fn id(v: &Value) -> i64 {

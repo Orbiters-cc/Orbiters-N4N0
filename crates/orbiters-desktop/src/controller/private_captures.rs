@@ -8,14 +8,14 @@ use super::{Controller, Shared};
 use orbiters_core::account::Api;
 use orbiters_core::locks::*;
 use orbiters_core::settings::Settings;
-use orbiters_core::shares::{Item, Kind, Query};
+use orbiters_core::shares::{Item, Kind, Query, PAGE};
 use std::time::{Duration, Instant};
 
 /// Looked at again after this long while Orbiters is told where the person is: the last one may have been taken back.
 const EVERY: Duration = Duration::from_secs(600);
 /// A look that failed is tried again after this long.
 const AGAIN: Duration = Duration::from_secs(300);
-/// Pages of 50 read of each of the two lists; none among the newest of them counts as none.
+/// Pages read of each of the two lists; none among the newest of them counts as none.
 const PAGES: usize = 10;
 
 /// What a look was for: the account, the newest thing shared with it, and the shares made here.
@@ -40,7 +40,7 @@ fn wanted(s: &Settings) -> bool {
 
 fn any(api: &Api, token: &str) -> anyhow::Result<bool> {
     for filter in ["shared", "mine"] {
-        let mut query = Query { filter: filter.into(), kind: Some(Kind::Capture), limit: 50, ..Default::default() };
+        let mut query = Query { filter: filter.into(), kind: Some(Kind::Capture), limit: PAGE, ..Default::default() };
         for _ in 0..PAGES {
             let page = api.captures(token, &query)?;
             if page.items.iter().any(private) {

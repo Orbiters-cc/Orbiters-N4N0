@@ -176,5 +176,6 @@
   "{count} matching setting": "Найдена {count} настройка",
   "{count} matching settings": "Найдено {count} настроек",
   "few\u0004{count} matching settings": "Найдено {count} настройки",
-  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ — двигаться, Enter — открыть, Esc — очистить"
+  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ — двигаться, Enter — открыть, Esc — очистить",
+  "FPS limit cap frame rate 30 60 90 120 battery heat Mac": "FPS предел частота кадров 30 60 90 120 батарея нагрев Mac"
 }

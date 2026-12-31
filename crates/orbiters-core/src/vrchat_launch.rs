@@ -140,6 +140,12 @@ impl LaunchOptions {
 pub const SCREEN: std::ops::RangeInclusive<u32> = 64..=16384;
 pub const MONITORS: std::ops::RangeInclusive<u32> = 1..=16;
 pub const FPS: std::ops::RangeInclusive<u32> = 10..=1000;
+/// The frame rates a Mac's settings offer, those its screen can show ([`mac_fps`]).
+pub const MAC_FPS: [(u32, &str); 4] = [(30, "30"), (60, "60"), (90, "90"), (120, "120")]; // i18n: not shown (numbers)
+/// Those a screen of `hz` shows, the lowest always.
+pub fn mac_fps(hz: u32) -> impl Iterator<Item = (u32, &'static str)> {
+    MAC_FPS.into_iter().filter(move |(fps, _)| *fps == MAC_FPS[0].0 || *fps <= hz)
+}
 
 /// A field of [`LaunchOptions`] whose value is out of its range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,6 +330,8 @@ pub struct LaunchSettings {
     /// The default that was when these were saved: a file that says none was saved while it was 58 %, and its 58 was that
     /// default as far as can be told (not a setting).
     pub mac_render_default: u32,
+    /// On a Mac: the most frames a second VRChat makes on the desktop (`--fps=N`, one of [`MAC_FPS`]); 0 leaves it to VRChat.
+    pub mac_fps: u32,
     /// On a Mac: Home offers VR where the engine does (experimental, off by default: [`crate::mac_vr`]).
     pub mac_vr: bool,
     /// How the picture gets to the headset there; `None` until the person was asked (then the cable, as before there was a choice).
@@ -369,6 +377,7 @@ impl Default for LaunchSettings {
             profiles: std::collections::BTreeMap::new(),
             mac_render_percent: crate::obelisk::DEFAULT_RENDER_PERCENT,
             mac_render_default: crate::obelisk::DEFAULT_RENDER_PERCENT,
+            mac_fps: 0,
             mac_vr: false,
             mac_vr_link: None,
             mac_vr_quality: Default::default(),

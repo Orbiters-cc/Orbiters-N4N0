@@ -60,6 +60,7 @@ unsafe extern "C" {
     fn CGDisplayCopyAllDisplayModes(display: u32, options: *const c_void) -> CFArrayRef;
     fn CGDisplayModeGetPixelWidth(mode: CGDisplayModeRef) -> usize;
     fn CGDisplayModeGetPixelHeight(mode: CGDisplayModeRef) -> usize;
+    fn CGDisplayModeGetRefreshRate(mode: CGDisplayModeRef) -> f64;
     fn CGDisplayModeGetIOFlags(mode: CGDisplayModeRef) -> u32;
     fn CGDisplayModeRelease(mode: CGDisplayModeRef);
 }
@@ -107,6 +108,22 @@ pub fn sizes() -> Option<((u32, u32), (u32, u32))> {
         }
         (backing.0 > 0 && backing.1 > 0).then_some((backing, panel))
     }
+}
+
+/// The most pictures a second the main display shows in any of its modes (120 for ProMotion); 60 when macOS says nothing.
+pub fn most_hz() -> u32 {
+    let mut most = 0.0f64;
+    // SAFETY: CoreGraphics' own calls on the main display; the list is released once and its modes read before that.
+    unsafe {
+        let all = CGDisplayCopyAllDisplayModes(CGMainDisplayID(), std::ptr::null());
+        if !all.is_null() {
+            for index in 0..CFArrayGetCount(all) {
+                most = most.max(CGDisplayModeGetRefreshRate(CFArrayGetValueAtIndex(all, index)));
+            }
+            CFRelease(all);
+        }
+    }
+    if most > 0.0 { most.round() as u32 } else { 60 }
 }
 
 /// Whether the Mac draws from its power adapter now.

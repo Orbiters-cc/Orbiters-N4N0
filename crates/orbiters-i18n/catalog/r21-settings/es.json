@@ -175,5 +175,6 @@
   "wrist watch hand left right": "muñeca reloj mano izquierda derecha",
   "{count} matching setting": "{count} ajuste coincidente",
   "{count} matching settings": "{count} ajustes coincidentes",
-  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ para moverte, Intro para abrir, Esc para borrar"
+  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ para moverte, Intro para abrir, Esc para borrar",
+  "FPS limit cap frame rate 30 60 90 120 battery heat Mac": "FPS límite fotogramas 30 60 90 120 batería calor Mac"
 }

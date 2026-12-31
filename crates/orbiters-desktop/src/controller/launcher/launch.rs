@@ -1332,7 +1332,7 @@ impl Controller {
             }
             match mode {
                 LaunchMode::Vr => orbiters_core::mac_vr::game_arguments(asked),
-                LaunchMode::Desktop => orbiters_core::obelisk::game_arguments_after(asked, machine.saved_window(), machine.as_mac().and_then(MacMachine::whole_screen)),
+                LaunchMode::Desktop => orbiters_core::obelisk::game_arguments_after(asked, machine.saved_window(), machine.as_mac().and_then(MacMachine::whole_screen), settings.mac_fps),
             }
         } else {
             Vec::new()

@@ -173,5 +173,6 @@
   "wrist watch hand left right": "手腕 手表 手 左 右",
   "{count} matching setting": "{count} 个匹配的设置",
   "{count} matching settings": "{count} 个匹配的设置",
-  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ 移动，Enter 打开，Esc 清除"
+  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ 移动，Enter 打开，Esc 清除",
+  "FPS limit cap frame rate 30 60 90 120 battery heat Mac": "FPS 上限 帧率 30 60 90 120 电池 发热 Mac"
 }

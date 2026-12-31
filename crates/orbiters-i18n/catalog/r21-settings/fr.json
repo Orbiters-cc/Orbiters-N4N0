@@ -175,5 +175,6 @@
   "wrist watch hand left right": "poignet montre main gauche droite",
   "{count} matching setting": "{count} paramètre correspondant",
   "{count} matching settings": "{count} paramètres correspondants",
-  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ pour se déplacer, Entrée pour ouvrir, Échap pour effacer"
+  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ pour se déplacer, Entrée pour ouvrir, Échap pour effacer",
+  "FPS limit cap frame rate 30 60 90 120 battery heat Mac": "FPS limite images par seconde 30 60 90 120 batterie chaleur Mac"
 }

@@ -24,6 +24,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         let launch = &mut draft.launch;
         #[cfg(target_os = "macos")]
         if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+            static HZ: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
             // A Mac: how many pixels VRChat draws, per side, of what the display draws; macOS scales the picture to the
             // screen. 100 % is the panel's own pixels, never more.
             let sizes = crate::mac_display::sizes();
@@ -51,6 +52,14 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
                     }
                 },
             );
+            widgets::separator(ui);
+            let hz = HZ.get_or_init(crate::mac_display::most_hz);
+            // One chosen for another screen stays offered.
+            let mut rates = vec![widgets::SegOption::new(0u32, tr("Automatic"))];
+            rates.extend(orbiters_core::vrchat_launch::mac_fps((*hz).max(launch.mac_fps)).map(|(fps, name)| widgets::SegOption::new(fps, name)));
+            widgets::field(ui, tr("Highest frame rate"), Some(tr("The most frames VRChat makes a second on the desktop. Fewer keep the Mac cooler and its battery longer. In VR, the headset sets the pace. Applies at the next start.")), 340.0, |ui| {
+                apply |= widgets::segmented(ui, "launch-mac-fps", &mut launch.mac_fps, &rates, true);
+            });
             if cx.snap.launcher.vr.offered {
                 apply |= super::launcher::mac_vr::settings(ui, cx, launch);
             }

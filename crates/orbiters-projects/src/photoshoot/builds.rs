@@ -373,16 +373,21 @@ mod tests {
         let full = mesh.to_string_lossy().replace('\\', "/");
         let sources = serde_json::json!([{"path": "Assets/N4N0 screen mesh.asset", "full": full, "bytes": 10, "modified": modified, "sha256": sha}]);
         keep(&project, "avtr_a-pc", "avtr_a", "pc", "2026-12-10T10:00:00.000Z", sources);
-        // Unity saves it again a moment after the build: same bytes, a new time.
-        let later = std::fs::OpenOptions::new().write(true).open(&mesh).unwrap();
-        later.set_modified(SystemTime::now() + Duration::from_secs(30)).unwrap();
-        drop(later);
+        // Unity saves it again a moment after the build: same bytes, a new time. (Said, not waited for: a quick disk writes twice within
+        // the two milliseconds that count as one time.)
+        let saved_later = || {
+            let file = std::fs::OpenOptions::new().write(true).open(&mesh).unwrap();
+            file.set_modified(SystemTime::now() + Duration::from_secs(30)).unwrap();
+        };
+        saved_later();
         assert_eq!(kept(&project, &target(&project, "avtr_a")).unwrap().changed, Changed::No);
         // The same size, other bytes: a change.
         std::fs::write(&mesh, b"MESH BYTES").unwrap();
+        saved_later();
         assert_eq!(kept(&project, &target(&project, "avtr_a")).unwrap().changed, Changed::Yes("Assets/N4N0 screen mesh.asset".into()));
         // Without a hash (an older Toolkit), a new time is a change, as before.
         std::fs::write(&mesh, b"mesh bytes").unwrap();
+        saved_later();
         let sources = serde_json::json!([{"path": "Assets/N4N0 screen mesh.asset", "full": full, "bytes": 10, "modified": modified}]);
         keep(&project, "avtr_a-pc", "avtr_a", "pc", "2026-12-10T10:00:00.000Z", sources);
         assert_eq!(kept(&project, &target(&project, "avtr_a")).unwrap().changed, Changed::Yes("Assets/N4N0 screen mesh.asset".into()));

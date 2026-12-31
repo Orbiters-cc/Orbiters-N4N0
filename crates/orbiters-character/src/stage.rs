@@ -11,7 +11,7 @@ use crate::fx::Fx;
 use crate::acts::Still;
 use crate::light::Light;
 use crate::measure::{Body, Missing};
-use crate::mesh::{Model, Morphs, Piece};
+use crate::mesh::{Laid, Model, Morphs, Piece};
 use crate::pictures;
 use crate::player::Player;
 use crate::props::{Prop, Solid};
@@ -24,6 +24,7 @@ use std::future::Future as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub mod bend;
 pub mod worn;
 mod upload;
 use upload::Upload;
@@ -164,6 +165,8 @@ pub struct Pipes {
     /// Those refused that were made after all.
     later: [OnceLock<wgpu::RenderPipeline>; Pipe::COUNT],
     refused: Mutex<Refused>,
+    /// None: refused, or this graphics card has nothing like it.
+    bends: OnceLock<Option<bend::Bends>>,
     /// For the test: whatever is made is refused.
     #[cfg(test)]
     short: std::sync::atomic::AtomicBool,
@@ -302,6 +305,7 @@ impl Pipes {
             made: std::array::from_fn(|_| OnceLock::new()),
             later: std::array::from_fn(|_| OnceLock::new()),
             refused: Mutex::default(),
+            bends: OnceLock::new(),
             #[cfg(test)]
             short: Default::default(),
         }
@@ -736,6 +740,8 @@ struct Avatar {
     casts: Vec<Option<[Vec3; 2]>>,
     bones: usize,
     morphs: Morphs,
+    /// None: its corners stay as they are.
+    laid: Option<Arc<[Option<Laid>]>>,
     shines: bool,
     /// What is behind it shows through it, as through one body.
     clear: bool,
@@ -771,6 +777,7 @@ pub struct Stage {
     casts: Vec<Option<[Vec3; 2]>>,
     bones: usize,
     morphs: Morphs,
+    laid: Option<Arc<[Option<Laid>]>>,
     shines: bool,
     /// ([`Avatar::clear`])
     clear: bool,
@@ -1037,9 +1044,13 @@ impl Stage {
             let head: Vec<_> = model.binds.iter().map(|(b, _)| skeleton.under(*b, rig.head_bone())).collect();
             worn::without_head(&mut model, &mut pieces, &head, d.limits().max_buffer_size / 4);
         }
-        let (vertices, indices) = (upload.filled(d, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), upload.filled(d, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
+        // (The headset's is made anew when it is worn next.)
+        let bends = !told && bend::can(d, model.vertices.len());
+        let laid = bends.then(|| std::mem::take(&mut model.laid).into());
+        let vertices = upload.filled(d, "character corners", bytemuck::cast_slice(&model.vertices), if bends { U::VERTEX | U::STORAGE } else { U::VERTEX });
+        let indices = upload.filled(d, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX);
         let bytes = bytes + vertices.size() + indices.size();
-        let mut stage = Self::with(d, upload, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines, clear: c.materials.iter().any(|m| m.clear > 0.0) });
+        let mut stage = Self::with(d, upload, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, laid, shines, clear: c.materials.iter().any(|m| m.clear > 0.0) });
         stage.bytes = bytes;
         drop(t);
         let _t = takes("stage: player");
@@ -1081,6 +1092,7 @@ impl Stage {
             casts: self.casts.clone(),
             bones: self.bones,
             morphs: self.morphs.clone(),
+            laid: self.laid.clone(),
             shines: self.shines,
             clear: self.clear,
         };
@@ -1124,6 +1136,7 @@ impl Stage {
             casts: a.casts,
             bones: a.bones,
             morphs: a.morphs,
+            laid: a.laid,
             shines: a.shines,
             clear: a.clear,
             bytes: 0,
@@ -1800,9 +1813,8 @@ fn torus(bend: f32) -> Solids {
 mod tests {
     use super::*;
 
-    /// Refused all it is drawn with, there is no picture and no error; asked again it is still refused or it is there.
-    #[test]
-    fn one_refused_its_pipelines_is_seen_once_they_are_made() {
+    /// None on a computer without a graphics card.
+    pub(super) fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let i = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: if cfg!(windows) { wgpu::Backends::DX12 } else if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN },
             flags: wgpu::InstanceFlags::default().with_env(),
@@ -1810,8 +1822,14 @@ mod tests {
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display: None,
         });
-        let Ok(a) = pollster::block_on(i.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
-        let Ok((d, q)) = pollster::block_on(a.request_device(&wgpu::DeviceDescriptor { required_limits: a.limits(), ..Default::default() })) else { return };
+        let a = pollster::block_on(i.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        pollster::block_on(a.request_device(&wgpu::DeviceDescriptor { required_limits: a.limits(), ..Default::default() })).ok()
+    }
+
+    /// Refused all it is drawn with, there is no picture and no error; asked again it is still refused or it is there.
+    #[test]
+    fn one_refused_its_pipelines_is_seen_once_they_are_made() {
+        let Some((d, q)) = device() else { return };
         let pipes = Arc::new(Pipes::new(&d));
         pipes.short.store(true, Ordering::Relaxed);
         let c = crate::made_up::character(crate::made_up::Build::DIGITIGRADE);

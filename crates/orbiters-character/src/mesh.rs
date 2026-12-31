@@ -50,6 +50,19 @@ pub struct Model {
     /// Every mesh's bones one after another, and what takes [`Vertex::pos`] into each bone's space.
     pub binds: Vec<(usize, Mat4)>,
     pub morphs: Morphs,
+    /// By mesh of the avatar: where its corners are; none of one that is not here.
+    pub laid: Vec<Option<Laid>>,
+}
+
+/// Where a mesh of the avatar is among the corners, and what takes its own places there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Laid {
+    /// Of its corners, which follow each other as its own do, and how many those are.
+    pub first: u32,
+    pub corners: u32,
+    /// Of its bones, in [`Model::binds`].
+    pub bones: u16,
+    pub at: Mat4,
 }
 
 /// The blend shapes a face uses, and only the corners they move.
@@ -93,7 +106,7 @@ impl Morphs {
     }
 }
 
-fn snorm(v: Vec3, w: f32) -> [i16; 4] {
+pub(crate) fn snorm(v: Vec3, w: f32) -> [i16; 4] {
     let i = |x: f32| (x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
     [i(v.x), i(v.y), i(v.z), i(w)]
 }
@@ -109,6 +122,7 @@ impl Model {
         let mut out = Self::default();
         let mut used: HashMap<ShapeAt, Vec<(u32, Vec3, Vec3)>> = faces.used().map(|s| (s, vec![])).collect();
         let needed = faces.needed(c);
+        out.laid = vec![None; c.meshes.len()];
         for (k, mesh) in c.meshes.iter().enumerate() {
             let first = out.vertices.len() as u32;
             let base = out.binds.len();
@@ -124,6 +138,7 @@ impl Model {
             let m = Mat4::from_translation(Vec3::Y * -floor) * s.world[mesh.skin_bones[most]] * mesh.bind_poses[most];
             let m = if m.is_finite() && m.determinant().abs() > 1e-18 { m } else { Mat4::IDENTITY };
             let back = m.inverse();
+            out.laid[k] = Some(Laid { first, corners: mesh.positions.len() as u32, bones: base as u16, at: m });
             out.binds.extend(mesh.skin_bones.iter().zip(&mesh.bind_poses).map(|(b, bind)| (*b, *bind * back)));
 
             let (mut at, mut normals) = (mesh.positions.clone(), mesh.normals.clone());

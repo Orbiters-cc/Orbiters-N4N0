@@ -1,7 +1,8 @@
 //! --gpu-bench frametime --character <file|made-up> --size 1920x1280 --warmup 120 --frames 240
 //! [--act <id>] [--moving-background] [--captures <folder>] [--gpu integrated|graphics-card].
 //! A fixed-height actor over the real offline Home page. Deliberately independent of the window's
-//! repaint policy. CSV in milliseconds. Captures are premultiplied RGBA and outside the timed run.
+//! repaint policy. `--bend <corners>`: a blend shape of so many corners is moved in every second quarter of the frames, as by a hand that
+//! drags its slider; the others are at rest before, between and after. CSV in milliseconds. Captures are premultiplied RGBA and outside the timed run.
 use super::{App, Controller, Ctl, Drawing, Local, Page, Settings};
 use anyhow::Context as _;
 use eframe::wgpu;
@@ -11,10 +12,12 @@ use orbiters_character::extras::{Extras, Ready};
 use orbiters_character::format::{Alpha, Character};
 use orbiters_character::light::Light;
 use orbiters_character::made_up::{self, Build};
+use orbiters_character::glam::Vec3;
+use orbiters_character::stage::bend::{Bent, Moves};
 use orbiters_character::stage::{Pipes, Shot, Stage};
 use orbiters_core::appearance::Background;
 use orbiters_ui::glass;
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 #[derive(Default)]
 pub(super) struct Options {
@@ -22,6 +25,20 @@ pub(super) struct Options {
     pub act: Option<String>,
     pub captures: Option<PathBuf>,
     pub moving: bool,
+    pub bend: usize,
+}
+
+/// Something a shape of the avatar's largest mesh could do to `n` of its corners.
+fn bent(stage: &Stage, c: &Character, d: &wgpu::Device, q: &wgpu::Queue, n: usize) -> anyhow::Result<Bent> {
+    let k = (0..c.meshes.len()).max_by_key(|k| c.meshes[*k].positions.len()).context("no mesh")?;
+    let m = &c.meshes[k];
+    let n = n.min(m.positions.len());
+    println!("bends {n} of the {} corners of a mesh", m.positions.len());
+    let moves: Vec<_> = (0..n).map(|i| Moves { corner: i as u32, at: m.positions[i], normal: m.normals[i], by: m.normals[i] * 0.01, turn: Vec3::ZERO }).collect();
+    let t = Instant::now();
+    let bent = stage.bendable().context("this graphics card bends nothing")?.bent(d, q, k, m, &moves).context("the graphics card refused it")?;
+    println!("made_ms={:.3}", t.elapsed().as_secs_f64() * 1e3);
+    Ok(bent)
 }
 
 pub(super) fn run(draw: &Drawing, options: &Options, file: &str, warmup: usize, frames: usize) -> anyhow::Result<()> {
@@ -84,9 +101,33 @@ pub(super) fn run(draw: &Drawing, options: &Options, file: &str, warmup: usize, 
     let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(COUNT) * 8, usage, mapped_at_creation: false });
     let resolved = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
     let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let bent = (options.bend > 0).then(|| bent(&stage, &c, d, q, options.bend)).transpose()?;
     println!("frame,width,height,avatar,before_window,window,passes_in_order_ms");
     for i in 0..warmup + frames {
         player.advance(1.0 / 60.0);
+        let moves = i >= warmup && (i - warmup) * 4 / frames % 2 == 1;
+        let mut bend = [0.0; 2];
+        if let Some(b) = bent.as_ref().filter(|_| moves) {
+            let mark = |k: u32, end: bool| {
+                let mut enc = d.create_command_encoder(&Default::default());
+                enc.write_timestamp(&marks, k);
+                if end {
+                    enc.resolve_query_set(&marks, k - 1..k + 1, &resolved, 0);
+                    enc.copy_buffer_to_buffer(&resolved, 0, &read, 0, 16);
+                }
+                q.submit([enc.finish()]);
+            };
+            mark(COUNT - 2, false);
+            let t = Instant::now();
+            anyhow::ensure!(b.to(d, q, (i as f32 * 0.1).sin() * 0.5 + 0.5), "it bends no more");
+            bend[0] = t.elapsed().as_secs_f64() * 1e3;
+            mark(COUNT - 1, true);
+            read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            d.poll(wgpu::PollType::wait_indefinitely()).context("GPU poll")?;
+            let t: [u64; 2] = bytemuck::pod_read_unaligned(&read.slice(..16).get_mapped_range()?[..]);
+            read.unmap();
+            bend[1] = t[1].saturating_sub(t[0]) as f64 * f64::from(q.get_timestamp_period()) / 1e6;
+        }
         let mut enc = d.create_command_encoder(&Default::default());
         let mut names = Vec::with_capacity(COUNT as usize);
         let area = stage
@@ -126,11 +167,13 @@ pub(super) fn run(draw: &Drawing, options: &Options, file: &str, warmup: usize, 
             anyhow::ensure!(ticks.is_sorted(), "nonmonotonic GPU clock");
             let passes = ticks.windows(2).zip(names).map(|(t, name)| format!("{name}={:.6}", ms(t[0], t[1]))).collect::<Vec<_>>().join(",");
             println!(
-                "{},{},{},{:.6},{before:.6},{window:.6},{passes},copy={copy:.6},blur={blur:.6}",
+                "{},{},{},{:.6},{before:.6},{window:.6},{passes},copy={copy:.6},blur={blur:.6},bend_cpu={:.6},bend={:.6}",
                 i - warmup,
                 area.width,
                 area.height,
-                ms(ticks[0], ticks[ticks.len() - 1])
+                ms(ticks[0], ticks[ticks.len() - 1]),
+                bend[0],
+                bend[1]
             );
         }
     }

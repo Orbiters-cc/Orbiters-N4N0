@@ -800,7 +800,7 @@ pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_name
                         let (name, shader, mut props) = material::props_of(&v);
                         let of = shader.as_ref().and_then(|s| s.guid.clone());
                         let shader_name = shader_name_of(loader, shader, shader_names);
-                        props.says = of.and_then(|g| loader.says.get(&g).cloned());
+                        props.tell(&name, &shader_name, of.and_then(|g| loader.says.get(&g).cloned()));
                         return Ok(look_of(loader, &name, &shader_name, &props));
                     }
                 }
@@ -827,16 +827,16 @@ fn mat_file(loader: &mut Loader, path: &Path, shader_names: &mut HashMap<String,
         material::props(&text).with_context(|| tr!("{name} is not a material Unity saved as text", name = prefab::rel(loader.assets, path)))?;
     let of = shader.as_ref().and_then(|s| s.guid.clone());
     let shader_name = shader_name_of(loader, shader, shader_names);
-    props.says = of.and_then(|g| loader.says.get(&g).cloned());
+    props.tell(&name, &shader_name, of.and_then(|g| loader.says.get(&g).cloned()));
     Ok(look_of(loader, &name, &shader_name, &props))
 }
 
 fn look_of(loader: &Loader, name: &str, shader: &str, props: &material::Props) -> Look {
     let mut look = material::look(name, shader, props);
-    if loader.character && look.eye.is_none() {
+    if loader.character && look.eye.is_none() && !crate::character::paint::Paint::of_an_eye(&mut look, shader, props) {
         let laid = loader.laid.get(shader);
         if !material::is_known(shader, props) {
-            material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&vec![]), laid);
+            material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&Default::default()), laid);
         } else if let Some(laid) = laid.filter(|_| look.blends.is_none() && shader.contains("unlit") && !shader.starts_with("universal render pipeline/")) {
             // (One of somebody's own that is only called so.)
             laid.lay(&mut look, props);

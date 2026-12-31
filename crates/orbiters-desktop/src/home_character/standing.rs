@@ -41,12 +41,16 @@ impl Standing {
         Self::by(ctx, avatar, at_once, move || read(&of))
     }
 
-    /// One of the character these are the parts of, which are gone afterwards; `tall`: its height in pixels.
+    /// One of the character these are the parts of, which are gone afterwards; `tall`: its height in pixels. Kept, unless they are of an
+    /// old one.
     pub fn of(ctx: &Context, avatar: &str, parts: Parts, tall: f32, at_once: bool) -> Self {
         let to = file(avatar);
         Self::by(ctx, avatar, at_once, move || {
+            let is_it = parts.is_it;
             let image = take(parts, tall)?;
-            keep(&to, &image);
+            if is_it {
+                keep(&to, &image);
+            }
             Some(image)
         })
     }

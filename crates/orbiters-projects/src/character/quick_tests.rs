@@ -63,7 +63,7 @@ fn an_import_is_read_in_the_size_that_is_wanted() {
 fn shown(s: &Source) -> (Option<Arc<Character>>, Vec<u8>) {
     let _ = fs::remove_file(cache::path(s, &Wearing::default()));
     let mut seen = vec![];
-    let whole = load_first(s, &Wearing::default(), &Limits::default(), &mut |c, _| seen.push(c)).unwrap();
+    let whole = load_first(s, &Wearing::default(), &Limits::default(), &mut |c, _, _| seen.push(c)).unwrap();
     assert!(seen.len() < 2);
     (seen.pop(), whole.character.write().unwrap())
 }

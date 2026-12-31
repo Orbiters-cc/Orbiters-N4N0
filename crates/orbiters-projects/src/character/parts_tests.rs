@@ -114,3 +114,33 @@ fn a_damaged_file_and_one_told_to_stop() {
     stop.store(false, Ordering::Relaxed);
     assert!(load(&s, &Limits { cancel: Some(stop), ..Limits::default() }).is_ok());
 }
+
+/// After an update what was kept stands there until the avatar is read anew, by this version and with nothing taken from the other; it is
+/// never taken for one of this version.
+#[test]
+fn what_another_version_kept_stands_there_until_it_is_read_anew() {
+    let (_d, s) = project();
+    let (wearing, limits) = (Wearing::default(), Limits::default());
+    let now = both(&s);
+    let path = cache::path(&s, &wearing);
+    let mut other = Character::read(&now).unwrap();
+    other.materials[0].name = "As it was".into();
+    let updated = || {
+        cache::rewritten(&s, 15, &other);
+        let mut seen = vec![];
+        let whole = load_first(&s, &wearing, &limits, &mut |c, _, what| seen.push((c.materials[0].name.clone(), what))).map(|l| {
+            l.keep.map(|k| k.write().unwrap());
+            l.character.write().unwrap()
+        });
+        (seen, whole)
+    };
+    let (seen, whole) = updated();
+    assert_eq!(seen, [("As it was".to_string(), Sooner::Before)]);
+    assert!(whole.unwrap() == now && cache::is_current(&s, &wearing));
+    // Never for whoever does not say so, and not of files that are others now.
+    cache::rewritten(&s, 15, &other);
+    assert!(!cache::is_current(&s, &wearing) && load(&s, &limits).unwrap().write().unwrap() == now);
+    saved(&s.project.join("Assets/P5.png"), &picture([0, 90, 200, 255]));
+    assert!(updated().0.iter().all(|s| s.1 != Sooner::Before));
+    let _ = fs::remove_file(path);
+}

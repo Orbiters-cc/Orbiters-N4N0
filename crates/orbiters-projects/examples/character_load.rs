@@ -1,7 +1,7 @@
 //! How long an avatar takes from a project to its first picture, step by step.
-//! character_load <Source JSON file> <cold|other|saved|kept> <times> [new|same] [folder]
+//! character_load <Source JSON file> <cold|other|saved|updated|kept> <times> [new|same] [folder]
 //! cold: nothing of the project is kept. other: another avatar of a project known. saved: its scene was saved since it was kept (as
-//! what is kept says: the project is never touched). kept: it is as it was read. new: the pipelines are made
+//! what is kept says: the project is never touched). updated: another version of the program kept it. kept: it is as it was read. new: the pipelines are made
 //! anew each time, as for a window that opens. The folder gets the avatar as it was read and its first picture, to compare.
 //! Set ORBITERS_PREVIEW_CACHE to a scratch folder: what is in it goes.
 #[allow(dead_code)]
@@ -11,13 +11,16 @@ use orbiters_character::{clock, extras::{Extras, Ready}, light::Light, stage::*}
 use orbiters_projects::character;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Instant};
 
-/// Has the kept file say that its scene was another one.
-fn older(dir: &std::path::Path, source: &character::Source) -> anyhow::Result<()> {
+/// Has the kept file say that its scene was another one, or that another version made it.
+fn older(dir: &std::path::Path, source: &character::Source, updated: bool) -> anyhow::Result<()> {
     for e in std::fs::read_dir(dir)?.flatten() {
         let all = std::fs::read(e.path())?;
         let n = u32::from_le_bytes(all[..4].try_into()?) as usize;
         let mut head: serde_json::Value = serde_json::from_slice(&all[4..4 + n])?;
-        for f in head["files"].as_array_mut().unwrap() {
+        if updated {
+            head["reader"] = 15.into();
+        }
+        for f in head["files"].as_array_mut().unwrap().iter_mut().filter(|_| !updated) {
             if f[0].as_str().is_some_and(|p| std::path::Path::new(p) == source.scene_or_prefab) {
                 f[1][0] = 1.into();
             }
@@ -48,7 +51,8 @@ fn main() -> anyhow::Result<()> {
             match how.as_str() {
                 "cold" => drop(std::fs::remove_dir_all(kept.join(part))),
                 "other" if *part == "characters" => drop(std::fs::remove_dir_all(kept.join(part))),
-                "saved" if *part == "characters" => older(&kept.join("characters/files"), &source)?,
+                "saved" if *part == "characters" => older(&kept.join("characters/files"), &source, false)?,
+                "updated" if *part == "characters" => older(&kept.join("characters/files"), &source, true)?,
                 _ => {}
             }
         }
@@ -72,33 +76,33 @@ fn main() -> anyhow::Result<()> {
             let _ = g.d.poll(wgpu::PollType::wait_indefinitely());
         };
         // What is there sooner is shown while the rest is read, as on Home.
-        let (tx, rx) = std::sync::mpsc::channel::<Arc<orbiters_character::format::Character>>();
+        let (tx, rx) = std::sync::mpsc::channel::<(Arc<orbiters_character::format::Character>, character::Sooner)>();
         let rx = std::sync::Mutex::new(rx);
         let (loaded, quick) = std::thread::scope(|s| {
             let quick = s.spawn(|| {
-                let c = rx.lock().unwrap().recv().ok()?;
+                let (c, what) = rx.lock().unwrap().recv().ok()?;
                 let read = began.elapsed();
                 let (mut stage, mut player) = Stage::new(&g.d, &g.q, pipes.clone(), &c, &|| false).ok()??;
                 pipes.ready_for(&g.d, act);
                 player.play_ready(act, Ready::new(act, &Extras::default()));
                 player.seek(1.0);
                 draw(&mut stage, &player);
-                Some((stage, player, read, began.elapsed()))
+                Some((stage, player, read, began.elapsed(), what))
             });
-            let loaded = character::load_first(&source, &Default::default(), &Default::default(), &mut |c, _| drop(tx.send(c)));
+            let loaded = character::load_first(&source, &Default::default(), &Default::default(), &mut |c, _, what| drop(tx.send((c, what))));
             drop(tx);
             (loaded, quick.join().ok().flatten())
         });
         let loaded = loaded?;
         let (c, keep) = (loaded.character, loaded.keep);
         steps.push(("1 read", began.elapsed()));
-        let mut quick = quick.map(|(stage, player, read, drawn)| {
+        let mut quick = quick.map(|(stage, player, read, drawn, what)| {
             steps.push(("0 first look: read", read));
             steps.push(("0 FIRST LOOK", drawn));
             let small = out.as_ref().map(|_| proof::read(&g, stage.picture_texture().unwrap()));
-            (stage, player, small)
+            (stage, player, small, what)
         });
-        if let Some((stage, player, _)) = &mut quick {
+        if let Some((stage, player, ..)) = quick.as_mut().filter(|q| q.3 == character::Sooner::Small) {
             let at = Instant::now();
             stage.wear(Clothes::new(&g.d, &g.q, &pipes, &c, &|| false).unwrap());
             steps.push(("2 whole pictures worn", at.elapsed()));
@@ -166,7 +170,7 @@ fn main() -> anyhow::Result<()> {
     }
     if let (Some(out), Some((c, stage, quick))) = (out, last) {
         std::fs::create_dir_all(&out)?;
-        if let Some((worn, _, small)) = quick {
+        if let Some((worn, _, small, _)) = quick {
             small.unwrap().save(out.join("quick.png"))?;
             proof::read(&g, worn.picture_texture().unwrap()).save(out.join("worn.png"))?;
         }

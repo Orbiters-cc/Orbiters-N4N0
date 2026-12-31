@@ -8,6 +8,7 @@ pub use orbiters_character::parts::Part;
 mod bc7;
 mod cache;
 mod components;
+pub(crate) mod dark;
 mod frames;
 mod imported;
 mod fx;
@@ -78,7 +79,16 @@ pub fn files_now(source: &Source, wearing: &Wearing) -> Option<u64> {
 }
 
 /// Is given a character, and its parts.
-pub type First<'a> = &'a mut dyn FnMut(Arc<Character>, Vec<Part>);
+pub type First<'a> = &'a mut dyn FnMut(Arc<Character>, Vec<Part>, Sooner);
+
+/// What it is that is there before the character is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sooner {
+    /// The same in all but its pictures, which are smaller.
+    Small,
+    /// As another version of this program read it: whole, and another character in any of its parts.
+    Before,
+}
 
 /// On a dedicated worker. Set limits.cancel to stop an obsolete request. As the project alone has it.
 pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
@@ -117,8 +127,8 @@ pub fn prepare(source: &Source, wearing: &Wearing, limits: &Limits) -> Result<bo
     Ok(true)
 }
 
-/// The same, with the writing left to the caller: someone waits for the character. `first` is given it before that, where that is
-/// sooner: the same in all but its pictures, which are smaller.
+/// The same, with the writing left to the caller: someone waits for the character. `first` is given what can be shown before that
+/// ([`Sooner`]), once at the most.
 pub fn load_first(source: &Source, wearing: &Wearing, limits: &Limits, first: First) -> Result<Loaded> {
     read(source, wearing, &hurried(limits), Some(first))
 }
@@ -127,11 +137,17 @@ fn hurried(limits: &Limits) -> Limits {
     Limits { background: true, threads: threads(), ..limits.clone() }
 }
 
-fn read(source: &Source, wearing: &Wearing, limits: &Limits, first: Option<First>) -> Result<Loaded> {
+fn read(source: &Source, wearing: &Wearing, limits: &Limits, mut first: Option<First>) -> Result<Loaded> {
     limits.check("reading the avatar")?;
     if let Some((character, files, parts)) = cache::read(source, wearing, limits) {
         limits.check("reading cached avatar")?;
         return Ok(Loaded { character: Arc::new(character), parts, files, keep: None });
+    }
+    // After an update nothing kept is of this version: what there is stands there while all of it is read again.
+    if let Some((before, parts)) = first.as_ref().and_then(|_| cache::read_before(source, wearing, limits)) {
+        if let Some(first) = first.take() {
+            first(Arc::new(before), parts, Sooner::Before);
+        }
     }
     // (What is kept is there in a moment. The rest is work, beside which the window and other programs go first.)
     limits.lower_priority();

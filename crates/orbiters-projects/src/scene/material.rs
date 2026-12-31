@@ -9,6 +9,7 @@
 //! shader computes with, linear in a linear project (every VRChat project).
 
 use super::yaml::{self, Value};
+use crate::character::dark::Instead;
 use crate::preview::{Alpha, Cull, Material, Shading};
 use std::collections::HashMap;
 
@@ -30,6 +31,8 @@ pub struct Look {
     pub(crate) crisp: Option<orbiters_character::format::Alpha>,
     /// Its shader draws nothing of it below this alpha, where it is mixed; nought: it leaves nothing out.
     pub(crate) least: f32,
+    /// Of an eye whose shader is not known: what else may be shown where this comes out black ([`crate::character::dark`]).
+    pub(crate) instead: Vec<Instead>,
     /// What of its shader is not drawn as it is, for the log: the shader's name, and none of the project's own.
     pub(crate) note: Option<String>,
 }
@@ -44,6 +47,8 @@ pub struct Props {
     tags: HashMap<String, String>,
     /// What the file of the shader it uses now says of itself, where that was read.
     pub(crate) says: Option<std::sync::Arc<Says>>,
+    /// What a locked shader has under a name of this material's own ([`Props::tell`]).
+    renamed: std::collections::HashSet<String>,
 }
 
 /// A shader's own word: its version, and what it declares, each number with its default. A material keeps the values and
@@ -91,13 +96,36 @@ fn version(label: &str) -> Option<[u32; 2]> {
 impl Props {
     /// Switched on, and by a switch the shader in use still has.
     pub(crate) fn switched(&self, k: &str) -> bool {
-        self.on(k) && self.says.as_ref().map_or(true, |s| s.declares(k))
+        self.on(k) && self.says.as_ref().map_or(true, |s| s.declares(k) || self.renamed.contains(k))
+    }
+    /// What the shader in use says of itself. One that was locked for this material called `name` has what is animated on it alone as
+    /// `_Name_material`, and so has the material: that is the number it is drawn with, and the shader still has what it stands for. (One
+    /// that has another shader now keeps those numbers as they were when it was locked.)
+    pub(crate) fn tell(&mut self, name: &str, shader: &str, says: Option<std::sync::Arc<Says>>) {
+        self.says = says;
+        if !(shader.contains("/locked/") && shader.contains("poiyomi") || shader.is_empty() && was_poiyomi(self)) {
+            return;
+        }
+        let suffix = locked_suffix(self.tags.get("thry_rename_suffix").map_or(name, |s| s));
+        let own: Vec<String> = self.tags.iter().filter(|(_, v)| *v == "2").filter_map(|(k, _)| Some(k.strip_suffix("Animated")?.to_string())).collect();
+        for k in own {
+            let locked = format!("{k}_{suffix}");
+            if self.says.as_ref().is_some_and(|s| !s.declares(&locked)) {
+                continue;
+            }
+            let number = self.floats.get(&locked).copied().map(|v| self.floats.insert(k.clone(), v)).is_some();
+            let color = self.colors.get(&locked).copied().map(|v| self.colors.insert(k.clone(), v)).is_some();
+            let texture = self.textures.get(&locked).cloned().map(|v| self.textures.insert(k.clone(), v)).is_some();
+            if number || color || texture {
+                self.renamed.insert(k);
+            }
+        }
     }
     /// The number the shader in use computes with: the saved one, else its own default; `otherwise` where it knows no such
     /// number, or where its file was not read and nothing is saved.
     pub(crate) fn number(&self, k: &str, otherwise: f32) -> f32 {
         match &self.says {
-            Some(s) => s.numbers.get(k).map_or(otherwise, |d| self.f(k, *d)),
+            Some(s) => s.numbers.get(k).map_or(if self.renamed.contains(k) { self.f(k, otherwise) } else { otherwise }, |d| self.f(k, *d)),
             None => self.f(k, otherwise),
         }
     }
@@ -136,6 +164,12 @@ impl Props {
     pub(crate) fn keyword(&self, k: &str) -> bool {
         self.keywords.iter().any(|w| w == k)
     }
+}
+
+/// A material's name as its locked shader's properties end in it: letters, digits and underlines, and every other byte as its number.
+fn locked_suffix(name: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    name.trim().replace(' ', "").bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("{b:02X}") }).collect()
 }
 
 pub fn srgb_to_linear(c: f32) -> f32 {
@@ -210,7 +244,7 @@ pub fn props_of(m: &Value) -> (String, Option<yaml::Ref>, Props) {
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
         .chain(tag_map.items().iter().filter_map(|t| Some((t.get("first").as_str()?.to_string(), t.get("second").as_str()?.to_string()))))
         .collect();
-    let props = Props { floats, colors, textures, keywords, queue: m.get("m_CustomRenderQueue").as_i64().unwrap_or(-1), tags, says: None };
+    let props = Props { floats, colors, textures, keywords, queue: m.get("m_CustomRenderQueue").as_i64().unwrap_or(-1), tags, says: None, renamed: Default::default() };
     (m.get("m_Name").str_or("").to_string(), m.get("m_Shader").as_ref(), props)
 }
 
@@ -281,19 +315,31 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
 
 /// The pictures and colours a shader's file declares, in its order: (name, is a picture, its attributes and label in lower
 /// case, a colour's own default). A material keeps those of every shader it once had.
-pub(crate) type Declared = Vec<(String, bool, String, Option<[f32; 4]>)>;
+type One = (String, bool, String, Option<[f32; 4]>);
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Declared {
+    all: Vec<One>,
+    /// Its numbers, each with its default, and its attributes and label in lower case.
+    numbers: Vec<(String, f32, String)>,
+}
 
 pub(crate) fn declared(text: &str) -> Declared {
-    let mut out = vec![];
+    let mut declared = Declared::default();
+    let (out, numbers) = (&mut declared.all, &mut declared.numbers);
     declarations(text, |name, about, kind, rest| match kind {
         "2d" => out.push((name.to_string(), true, about.to_ascii_lowercase(), None)),
         "color" => {
             let numbers: Vec<f32> = rest.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e'))).filter_map(|n| n.parse().ok()).collect();
             out.push((name.to_string(), false, about.to_ascii_lowercase(), numbers.get(..4).map(|n| [n[0], n[1], n[2], n[3]])));
         }
+        _ if ["float", "range", "int"].iter().any(|k| kind.starts_with(k)) => {
+            let value = rest.rfind('=').and_then(|i| rest[i + 1..].split_whitespace().next()?.parse().ok());
+            numbers.push((name.to_string(), value.unwrap_or(0.), about.to_ascii_lowercase()));
+        }
         _ => {}
     });
-    out
+    declared
 }
 
 /// How a shader this does not know lies over what is behind it, by its file: its queue, and what stands before its first program.
@@ -397,12 +443,66 @@ pub(crate) fn public_name(shader: &str) -> &str {
 /// declares, rather than what another shader left in the material, or nothing at all.
 pub(crate) fn unknown_shader(look: &mut Look, p: &Props, declared: &Declared, laid: Option<&Laid>) {
     unknown_picture(look, p, declared);
+    // A metal is black where there is little to mirror, and another shader's number makes none of this one.
+    if !declared.all.is_empty() && !declared.numbers.iter().map(|n| &n.0).chain(declared.all.iter().map(|d| &d.0)).any(|k| k.to_ascii_lowercase().contains("metal")) {
+        look.surface = look.surface.take().map(crate::character::surface::Surface::no_metal);
+        look.material.metallic = 0.0;
+    }
     let Some(over) = laid.and_then(|l| l.lay(look, p)) else { return };
     // Where it is to be seen is not known: nowhere, and never a plain sheet over what it lies on. (What hides what is behind it is more
     // than a sheet.)
     if look.main_texture.is_none() && look.material.color[3] > 0.99 && over != orbiters_character::format::Alpha::Soft {
         look.material.color = [0.0; 4];
     }
+}
+
+/// An eyeball, by the names of its material and its shader, and nothing that is black beside one: lashes, brows, a pupil by itself.
+fn is_an_eye(names: [&str; 2]) -> bool {
+    const BESIDE: [&str; 11] = ["lash", "brow", "liner", "eyelid", "eyeshadow", "eyewear", "eyelet", "patch", "glass", "socket", "pupil"];
+    // (`LeftEye` and `left_eye`, and not `greyed`.)
+    let says = |name: &str| {
+        let (b, low) = (name.as_bytes(), name.to_ascii_lowercase());
+        let begins = |at: usize| at == 0 || !b[at - 1].is_ascii_alphabetic() || (b[at].is_ascii_uppercase() && b[at - 1].is_ascii_lowercase());
+        ["eye", "iris"].iter().any(|w| low.match_indices(w).any(|(at, _)| begins(at)))
+    };
+    let beside = |name: &str| {
+        let plain: String = name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+        BESIDE.iter().any(|w| plain.contains(w))
+    };
+    names.iter().any(|n| says(n)) && !names.iter().any(|n| beside(n))
+}
+
+/// What else of a shader's own may be shown where the picture and colour of an eye come out black: the picture without a dark colour that
+/// is the shader's own and nobody's choice, what the material says glows, and its other pictures and colours. Only of an eye: anything else
+/// may be black because somebody wants it so.
+fn instead(look: &Look, p: &Props, declared: &Declared, tint: Option<&str>, rest: &[&One], colors: &[(usize, String, [f32; 4])]) -> Vec<Instead> {
+    let m = &look.material;
+    if !is_an_eye([&m.name, &look.shader]) {
+        return vec![];
+    }
+    let white = [1.0; 4];
+    let chosen = |d: &One| p.color(&d.0).is_some_and(|c| d.3.is_none_or(|own| (0..3).any(|i| (c[i] - own[i]).abs() > 0.004)));
+    let plain = |guid: &String, tiling, offset, color| Instead { picture: Some(guid.clone()), tiling, offset, color, glows: false };
+    let nobodys = tint.is_some_and(|k| declared.all.iter().any(|d| d.0 == k && !chosen(d)));
+    let mut out: Vec<_> = look.main_texture.iter().filter(|_| nobodys).map(|g| plain(g, m.tiling, m.offset, white)).collect();
+    let glows = |k: &str| k.to_ascii_lowercase().contains("emissi") && !k.to_ascii_lowercase().contains("mask");
+    let numbers = || declared.numbers.iter().filter(|n| glows(&n.0) || (n.2.contains("toggle") && glows(&n.2))).map(|(k, d, about)| (k.to_ascii_lowercase(), p.f(k, *d), about));
+    // What switches it: by its name, or by an attribute that may name a keyword. Each must be on; with none, what somebody gave it says so.
+    let mut switches = numbers().filter(|(k, _, about)| about.contains("toggle") || ["enable", "use", "toggle"].iter().any(|w| k.contains(w))).peekable();
+    let picture = declared.all.iter().filter(|d| d.1 && glows(&d.0)).find_map(|d| p.placed(&d.0));
+    let color = declared.all.iter().find(|d| !d.1 && glows(&d.0) && (p.color(&d.0).is_some() || d.3.is_some()));
+    let on = if switches.peek().is_some() { switches.all(|(_, v, about)| v > 0.5 || p.keywords.iter().any(|w| about.contains(&format!("({})", w.to_ascii_lowercase())))) } else { picture.is_some() || color.is_some_and(chosen) };
+    let strength = numbers().find(|(k, ..)| glows(k) && ["power", "strength", "intensity", "multiplier", "amount"].iter().any(|w| k.contains(w))).map_or(1.0, |n| n.1.clamp(0.0, 1.0));
+    if on && strength > 0.0 && (picture.is_some() || color.is_some()) {
+        // (Linear, as what glows is kept: one declared `[HDR]` is saved so.)
+        let c = color.and_then(|d| Some((d, p.color(&d.0).or(d.3)?))).map_or(white, |(d, c)| if d.2.contains("[hdr]") { c } else { [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]] });
+        let k = strength / c[0].max(c[1]).max(c[2]).max(1.0);
+        let (guid, tiling, offset) = picture.map_or((None, m.tiling, m.offset), |(g, s, o)| (Some(g), s, o));
+        out.push(Instead { picture: guid, tiling, offset, color: [c[0] * k, c[1] * k, c[2] * k, 1.0], glows: true });
+    }
+    out.extend(rest.iter().filter_map(|d| p.placed(&d.0)).map(|(g, s, o)| plain(&g, s, o, white)));
+    out.extend(colors.iter().map(|c| Instead { picture: None, tiling: m.tiling, offset: m.offset, color: c.2.map(|v| v.min(1.0)), glows: false }));
+    out
 }
 
 fn unknown_picture(look: &mut Look, p: &Props, declared: &Declared) {
@@ -418,24 +518,26 @@ fn unknown_picture(look: &mut Look, p: &Props, declared: &Declared) {
         if marked { 0 } else { FIRST.iter().position(|w| words(d).contains(w)).map_or(FIRST.len() + 1, |i| i + 1) }
     };
     let plain = |d: &&(String, bool, String, Option<[f32; 4]>)| !OTHER.iter().any(|w| words(d).contains(w));
-    let says = |k: &str| declared.iter().any(|d| d.0 == k);
-    let known = !declared.is_empty();
+    let says = |k: &str| declared.all.iter().any(|d| d.0 == k);
+    let known = !declared.all.is_empty();
     // A picture only another shader used is none of this one's.
     let main = ["_MainTex", "_BaseMap", "_BaseColorMap", "_MainTexture"].into_iter().find(|k| p.texture(k).is_some());
+    let mut pictures: Vec<_> = declared.all.iter().filter(|d| d.1 && p.texture(&d.0).is_some()).filter(plain).collect();
+    pictures.sort_by_key(|d| rank(d));
     if look.main_texture.is_some() && (!known || main.is_some_and(says)) {
+        pictures.retain(|d| main != Some(d.0.as_str()));
+        look.instead = instead(look, p, declared, None, &pictures, &[]);
         return;
     }
     look.main_texture = None;
     (look.material.tiling, look.material.offset) = ([1.0; 2], [0.0; 2]);
-    let mut pictures: Vec<_> = declared.iter().filter(|d| d.1 && p.texture(&d.0).is_some()).filter(plain).collect();
-    pictures.sort_by_key(|d| rank(d));
     if let Some((guid, scale, offset)) = pictures.first().and_then(|d| p.placed(&d.0)) {
         (look.main_texture, look.material.tiling, look.material.offset) = (Some(guid), scale, offset);
     }
     // Its colour: what it declares, or with its file gone what the material keeps.
     let own = |k: &str| p.color(k);
     let mut colors: Vec<(usize, String, [f32; 4])> = if known {
-        declared.iter().filter(|d| !d.1).filter(plain).filter_map(|d| Some((rank(d), d.0.clone(), own(&d.0).or(d.3)?))).collect()
+        declared.all.iter().filter(|d| !d.1).filter(plain).filter_map(|d| Some((rank(d), d.0.clone(), own(&d.0).or(d.3)?))).collect()
     } else {
         p.colors.iter().map(|(k, c)| (k.clone(), false, String::new(), Some(*c))).filter(|d| plain(&d)).map(|d| (rank(&d), d.0.clone(), d.3.unwrap())).collect()
     };
@@ -448,6 +550,8 @@ fn unknown_picture(look: &mut Look, p: &Props, declared: &Declared) {
         let k = c[0].max(c[1]).max(c[2]).max(1.0);
         [c[0] / k, c[1] / k, c[2] / k, if look.main_texture.is_some() || c[3] > 0.02 { c[3].min(1.0) } else { alpha }]
     });
+    let tint = color.filter(|c| c.0 > FIRST.len()).map(|c| c.1.as_str());
+    look.instead = instead(look, p, declared, tint, pictures.get(1..).unwrap_or(&[]), if tint.is_some() { &colors } else { &[] });
     let by = match (&look.main_texture, color) {
         (Some(_), _) => "its likeliest picture", // i18n: not shown (the log)
         (None, Some(c)) if !white(&c.2) => "its likeliest colour", // i18n: not shown (the log)

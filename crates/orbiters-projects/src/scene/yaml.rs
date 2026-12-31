@@ -167,6 +167,10 @@ impl Rest {
                 self.look(words);
             }
         }
+        // (Short lines are whole before they come here.)
+        if self.text.len() > PIECE {
+            self.look(words);
+        }
         Ok(())
     }
 

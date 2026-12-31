@@ -297,6 +297,35 @@ mod tests {
         }
     }
 
+    /// Unity writes a large file while its meshes are looked for: that none is in it yet is no answer, and what is not where it was a
+    /// moment ago is not taken for the mesh.
+    #[test]
+    fn a_mesh_of_a_large_file_being_saved_is_looked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Scene.unity");
+        let object = |class: u32, id: i64| format!("--- !u!{class} &{id}\nMesh:\n  m_Name: {id}\n");
+        let scene = |objects: &[String]| format!("%YAML 1.1\n{}", objects.concat());
+        let (begun, whole) = (scene(&[object(23, 1)]), scene(&[object(23, 1), object(43, 5), object(43, 6)]));
+        let limits = Limits { max_yaml_bytes: 60, ..Limits::default() };
+        let mut meshes = super::super::Meshes::default();
+        std::fs::write(&path, "%YAML 1.1\n").unwrap();
+        let mut saves = vec![whole, begun];
+        super::super::tests::SAVING.set(Some(Box::new(move |path| {
+            if let Some(text) = saves.pop() {
+                std::fs::write(path, text).unwrap();
+            }
+        })));
+        let found = meshes.text(&path, 6, &limits);
+        super::super::tests::SAVING.set(None);
+        assert!(found.unwrap().unwrap().0.contains("m_Name: 6"));
+        // As long as before, and of the same time.
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, scene(&[object(43, 6), object(43, 5), object(23, 1)])).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        assert!(super::super::not_now(&meshes.text(&path, 6, &limits).unwrap_err()));
+        assert!(super::super::Meshes::default().text(&path, 6, &limits).unwrap().unwrap().0.contains("m_Name: 6"));
+    }
+
     #[test]
     fn damaged_mesh_assets_never_panic_or_hang() {
         let text = "Mesh:\n  m_Name: Tri\n  m_SubMeshes:\n  - serializedVersion: 2\n    firstByte: 0\n    indexCount: 3\n    topology: 0\n    baseVertex: 0\n  m_IndexFormat: 0\n  m_IndexBuffer: 000001000200\n  m_BindPose:\n  - e00: 1\n    e11: 1\n  m_Shapes:\n    vertices:\n    - vertex: {x: 0, y: 1, z: 0}\n      index: 1\n    shapes:\n    - firstVertex: 0\n      vertexCount: 1\n    channels:\n    - name: s\n      frameIndex: 0\n      frameCount: 1\n    fullWeights: [100]\n  m_VertexData:\n    m_VertexCount: 3\n    m_Channels:\n    - stream: 0\n      offset: 0\n      format: 0\n      dimension: 3\n    m_DataSize: 36\n    _typelessdata: 000000000000000000000000000080400000000000000000000000000000803f00000000\n";

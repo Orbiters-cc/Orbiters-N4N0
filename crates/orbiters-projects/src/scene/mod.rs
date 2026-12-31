@@ -173,6 +173,10 @@ impl std::io::Read for Watched<'_> {
 
 type Stamped = (u64, Option<SystemTime>);
 
+fn stamped(file: &std::fs::File) -> std::io::Result<Stamped> {
+    file.metadata().map(|m| (m.len(), m.modified().ok()))
+}
+
 /// What `read` makes of a large file, which Unity may save meanwhile: it reads one open file, which keeps what it had when another takes
 /// its place, and is asked again when that was written into. (It is not mapped into memory: one that was cut short would end the app at
 /// the next look.) A file that does not come to rest is one to come back to: [`TooLong`].
@@ -182,8 +186,7 @@ fn at_rest<T>(path: &Path, limits: &Limits, mut read: impl FnMut(&std::fs::File,
             std::thread::sleep(Duration::from_millis(200));
         }
         let file = std::fs::File::open(path)?;
-        let now = || file.metadata().map(|m| (m.len(), m.modified().ok()));
-        let before = now()?;
+        let before = stamped(&file)?;
         #[cfg(test)]
         tests::saved_meanwhile(path);
         let made = read(&file, before);
@@ -194,7 +197,7 @@ fn at_rest<T>(path: &Path, limits: &Limits, mut read: impl FnMut(&std::fs::File,
             // (What is not the file's fault ends it, whatever became of the file.)
             Err(e) if !e.is::<std::io::Error>() => return Err(e),
             // (One of no length is about to be written.)
-            made if now()? == before && before.0 > 0 => return made,
+            made if stamped(&file)? == before && before.0 > 0 => return made,
             _ => {}
         }
     }
@@ -248,17 +251,23 @@ impl Meshes {
                     return Ok(None);
                 }
                 seek(0)?;
-                self.0.insert(path.to_path_buf(), (now, yaml::places(&mut watched(), 43)?));
+                let places = yaml::places(&mut watched(), 43)?;
+                if stamped(file)? != now {
+                    // (Written into meanwhile: what is not in it may be soon.)
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
+                self.0.insert(path.to_path_buf(), (now, places));
             }
             let places = &self.0[path].1;
-            let at = places.iter().find(|mesh| mesh.0 == id).or(places.first()).with_context(|| tr("no mesh in it"))?.1;
+            let &(id, at) = places.iter().find(|mesh| mesh.0 == id).or(places.first()).with_context(|| tr("no mesh in it"))?;
             seek(at)?;
             let mut mesh = None;
-            yaml::each::<anyhow::Error>(&mut watched(), |_| limits.max_yaml_bytes as usize, &[], |_, body, whole| {
-                mesh = Some((std::mem::take(body), whole));
+            yaml::each::<anyhow::Error>(&mut watched(), |_| limits.max_yaml_bytes as usize, &[], |head, body, whole| {
+                mesh = (head.0 == 43 && head.1 == id).then(|| (std::mem::take(body), whole));
                 Ok(false)
             })?;
-            Ok(mesh)
+            // (Another object is there: it was written into within what its time tells apart.)
+            mesh.map(Some).ok_or_else(|| TooLong { doing: tr("reading the scene").to_string() }.into())
         })
     }
 }

@@ -781,9 +781,10 @@ impl Host {
                 // (The one before it stands on while it is not known whether another computer has this one: Home's columns stay.)
                 Found::Nowhere => self.leaves = self.has.is_some(),
                 Found::Failed(why) => {
-                    let why = format!("{:#}", said(why));
+                    let error = said(why);
+                    let why = format!("{error:#}");
                     if !again || why != self.fails.1 {
-                        log_info!("home character: the avatar worn is not shown: {why}", why = why); // i18n: not shown (the log)
+                        log_info!("home character: the avatar worn is not shown: {why:#}", why = error); // i18n: not shown (the log)
                     }
                     // Caught while Unity was writing it: the one shown stays, and it is looked at again. (So does the one of another version.)
                     if !old && !looked_again {

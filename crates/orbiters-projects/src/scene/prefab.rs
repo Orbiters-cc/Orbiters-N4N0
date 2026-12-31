@@ -497,7 +497,10 @@ impl<'a> Loader<'a> {
                     if self.character && component && (!whole || read.kept + body.len() as u64 > self.limits.max_yaml_bytes) {
                         anyhow::ensure!(!kept_whole(&doc), too_large(TOO_LARGE));
                     }
-                    self.object(&doc, read);
+                    // (Light maps' own list is parsed whole.)
+                    if whole || !doc.mentions(BAKERY_STORAGE) {
+                        self.object(&doc, read);
+                    }
                     Ok(true)
                 },
             )

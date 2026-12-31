@@ -180,6 +180,13 @@ impl Default for Camera {
         Self { target: Vec3::new(0.0, 0.93, 0.0), yaw: 0.0, pitch: 4.0, roll: 0.0, height: 2.3, fov: 22.0, shake: 0.0 }
     }
 }
+impl Camera {
+    /// Where it looks from when nothing shakes it, hip heights.
+    pub fn eye(&self) -> Vec3 {
+        let far = self.height.max(0.05) * 0.5 / (self.fov.clamp(4.0, 100.0).to_radians() * 0.5).tan();
+        self.target + Quat::from_rotation_y(self.yaw.to_radians()) * Quat::from_rotation_x(-self.pitch.to_radians()) * Vec3::Z * far
+    }
+}
 
 linear! {
     /// Light an animation brings along, on top of what falls on the character from the page around it.

@@ -571,6 +571,11 @@ fn flight(ctx: &Ctx, root: &Root, hat: &Place, th: &Thing, u: f32) -> (Vec3, f32
     (at, size, (hat.turn * th.rises.turn).slerp(q, k))
 }
 
+/// Up a little, and over to the same side at the tip as where it hangs: halfway there it is still bent.
+fn proud() -> Tail {
+    Tail::raised(0.7).tip(0.0, -92.0)
+}
+
 fn pose(ctx: &Ctx, t: f32) -> Pose {
     let (what, u, _) = trick(ctx, t);
     let sway = wave(t, IDLE, 5, 0.0);
@@ -594,7 +599,7 @@ fn pose(ctx: &Ctx, t: f32) -> Pose {
             p = p.gaze(j(6.0, 0.0, -7.0) * stirs + j(-17.0, 9.0, 8.0) * window(u, 4.35, 5.15, 0.25) + j(0.0, -4.0, 7.0) * shows + j(-13.0, 0.0, 0.0) * up + j(9.0, 0.0, 0.0) * lands);
             knee(&mut p, 0.035 * digs + 0.060 * dip - 0.012 * up + 0.050 * lands);
             // Against the throw; and it shows off a little.
-            p.tail = p.tail.mix(Tail::counter(1.0), dip.max(up)).mix(Tail::raised(0.7), 0.55 * glad);
+            p.tail = p.tail.mix(Tail::counter(1.0), dip.max(up)).mix(proud(), 0.55 * glad);
         }
         Trick::Hug => {
             let digs = window(u, 2.6, 4.9, 0.4);
@@ -628,7 +633,7 @@ fn pose(ctx: &Ctx, t: f32) -> Pose {
             let glad = window(u, 2.35, 5.6, 0.45);
             p = p + stand::shift(0.35 * glad);
             p = p.torso(j(-7.0, 7.0, 3.0) * glad).gaze(j(-7.0, 0.0, -5.0) * glad);
-            p.tail = p.tail.mix(Tail::raised(0.7), 0.6 * glad);
+            p.tail = p.tail.mix(proud(), 0.6 * glad);
         }
         Trick::Bow => {
             let bow = window(u, 3.75, 6.8, 0.70);

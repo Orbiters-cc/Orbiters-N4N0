@@ -34,7 +34,7 @@ fn rest_pose(_ctx: &Ctx) -> Pose {
         Arm { shrug: -2.0, reach: 8.0, fwd: 36.0, side: 16.0, twist: -14.0, elbow: 82.0, forearm: -62.0, wrist: -8.0, wrist_side: 0.0, fingers: CUP_FINGERS };
     p.arm_l = cup_arm;
     p.arm_r = Arm { fwd: 40.0, side: 14.0, ..cup_arm };
-    p.tail = Tail::low_s(-1.0);
+    p.tail = Tail::low_s(-1.0).tip(18.0, 0.0);
     p
 }
 

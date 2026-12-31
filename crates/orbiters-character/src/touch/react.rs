@@ -743,9 +743,9 @@ fn tail_wags(m: &Moment) -> Does {
     let t = m.t;
     let k = on(t, 0.05, 1.95, 0.3);
     // (Slow and wide: all of a thick tail has to come along.)
-    let w = sin(t * 1.9) * k;
+    let w = sin(t * 1.6) * k;
     let face = Face::default().smile(0.8).grin(0.3 * k).blink(on(t, 0.5, 1.1, 0.14)).ears(0.0, 0.2 * k, 0.3 * k);
-    let mut d = Does::at(m.you, face).tail(Tail::lash(t * 1.9, 120.0 * k).tip(12.0 * k, 0.0)).hips(0.012 * w, 0.0, 0.0).gaze(j(0.0, 0.0, m.side * 8.0 * k)).torso(j(0.0, 0.0, 1.5 * w));
+    let mut d = Does::at(m.you, face).tail(Tail::lash(t * 1.6, 84.0 * k).tip(12.0 * k, 0.0)).hips(0.012 * w, 0.0, 0.0).gaze(j(0.0, 0.0, m.side * 8.0 * k)).torso(j(0.0, 0.0, 1.5 * w));
     d.add.pelvis += j(0.0, 5.0 * w, 1.5 * w);
     d
 }

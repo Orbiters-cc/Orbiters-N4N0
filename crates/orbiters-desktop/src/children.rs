@@ -113,6 +113,11 @@ pub fn quitting() -> bool {
     APP.quitting()
 }
 
+/// [`Family::end_unlinked`] of the app's own.
+pub fn end_unlinked(what: &str, linked: u32) -> usize {
+    APP.end_unlinked(what, linked)
+}
+
 /// Gives every program of the app still running until `grace` to leave by itself, then ends each that has not, by its own
 /// handle. Returns those it had to end.
 pub fn end_all(grace: Duration) -> Vec<(u32, &'static str)> {
@@ -293,6 +298,12 @@ impl Family {
             self.0.locked().known.push(known);
         }
         true
+    }
+
+    /// Ends every `what` but the one of number `linked`, and says how many: one that was never linked to the service cannot be told to close.
+    pub fn end_unlinked(&self, what: &str, linked: u32) -> usize {
+        let deaf: Vec<u32> = self.running().into_iter().filter(|(pid, w)| *w == what && *pid != linked).map(|(pid, _)| pid).collect();
+        deaf.into_iter().filter(|pid| self.end(*pid)).count()
     }
 
     pub fn end_all(&self, grace: Duration) -> Vec<(u32, &'static str)> {
@@ -649,6 +660,21 @@ mod tests {
         assert_eq!(ended, vec![(pid, "a test's sleeper")]);
         assert!(matches!(hung.try_wait(), Ok(Some(_))), "it is gone when end_all returns");
         assert!(family.running().is_empty());
+    }
+
+    /// 60358: an overlay that waits for SteamVR has no link yet, never heard Quit and held it for its whole 5 s. One that is linked is told, and left to leave.
+    #[test]
+    fn quit_does_not_wait_for_a_program_that_cannot_be_told() {
+        let family = Family::new();
+        let [mut linked, mut waits] = [(); 2].map(|_| family.start(&mut sleeper(), "overlay", Tie::Own).unwrap());
+        let mut other = family.start(&mut sleeper(), "window", Tie::Own).unwrap();
+        assert_eq!(family.end_unlinked("overlay", linked.id()), 1);
+        assert!(over(&mut waits), "it is over at once");
+        assert_eq!(family.running(), [(linked.id(), "overlay"), (other.id(), "window")]);
+        family.end_all(Duration::ZERO);
+        for child in [&mut linked, &mut waits, &mut other] {
+            let _ = child.wait();
+        }
     }
 
     /// 10WH: Quit's log says when each program was gone, those that left before Quit came to wait for them too.

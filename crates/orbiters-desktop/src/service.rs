@@ -16,7 +16,7 @@ use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -66,6 +66,8 @@ pub struct Service {
     /// The overlay process we started, when, and for which SteamVR (PID and creation time), consecutive failures, and
     /// consecutive starts that ended with an error soon after starting ([`short_errors`], OVERLAY-17).
     overlay: Mutex<Option<OverlayStarted>>,
+    /// The process number of the overlay linked last (0: none was). Read and written with `links` held.
+    overlay_linked: AtomicU32,
     /// Starts against a SteamVR whose overlay saw it quit, spaced out until another SteamVR runs ([`AfterQuit`], OVERLAY-22).
     overlay_after_quit: Mutex<AfterQuit>,
     /// How long the overlay child that ended had lived, measured when its end was first seen ([`lived_at_exit`]).
@@ -134,6 +136,7 @@ impl Service {
             page_for_window: Mutex::new(None),
             reopened: Mutex::new(None),
             overlay: Mutex::new(None),
+            overlay_linked: AtomicU32::new(0),
             overlay_after_quit: Mutex::new(AfterQuit::default()),
             overlay_lived: Mutex::new(None),
             #[cfg(target_os = "macos")]
@@ -770,8 +773,17 @@ impl Service {
         // runs: a slow disk under the run's mark never holds a quit).
         log_info!("service quit requested, closing diagnostics and client links");
         orbiters_core::diagnostics::closing();
-        for link in self.links.locked().iter() {
-            link.mailbox.post(ToClient::Close);
+        let overlay = {
+            let links = self.links.locked();
+            for link in links.iter() {
+                link.mailbox.post(ToClient::Close);
+            }
+            self.overlay_linked.load(Ordering::Relaxed)
+        };
+        // An overlay links once SteamVR takes it: up to two minutes after "Play in VR", or never. Until then it hears no Close and has moved nothing
+        // (SteamVR's settings, should it be putting them back, are in the booster's journal). The service waited its whole 5 s for such a one (60358, 60359, by all they say).
+        if the_app && crate::children::end_unlinked("overlay", overlay) > 0 {
+            log_info!("quitting: the overlay still waited for SteamVR; ended"); // i18n: not shown (a log's line)
         }
         self.ctl.stop_kept_projects();
         crate::quit_times::step("the run's mark"); // i18n: not shown (the log)
@@ -1260,10 +1272,16 @@ impl Service {
         if role != Role::Buddy {
             self.usage.linked(id, role);
         }
-        self.links.locked().push(Link { id, role, pid, mailbox: mailbox.clone(),
-            #[cfg(test)]
-            writes,
-        });
+        {
+            let mut links = self.links.locked();
+            if role == Role::Overlay {
+                self.overlay_linked.store(pid, Ordering::Relaxed);
+            }
+            links.push(Link { id, role, pid, mailbox: mailbox.clone(),
+                #[cfg(test)]
+                writes,
+            });
+        }
         match role {
             Role::Window => {
                 *self.window.locked() = None;

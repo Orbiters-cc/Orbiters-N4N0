@@ -152,30 +152,24 @@ impl Pipelines {
     pub(super) fn of(&mut self, device: &wgpu::Device, key: Key, woken: impl FnOnce() + Send + 'static) -> Option<Arc<OnceLock<Made>>> {
         let onto = self.onto;
         let at_once = self.at_once;
-        let tries = &self.tries;
         let (made, _) = self.scenes.entry(key).or_insert_with(|| {
             let (slot, waits) = (Arc::new(OnceLock::new()), Arc::new(AtomicBool::new(false)));
-            let (device, to, waiting, tries) = (device.clone(), slot.clone(), waits.clone(), tries.clone());
+            let (device, to, waiting) = (device.clone(), slot.clone(), waits.clone());
             let make = move || {
                 let made = Made::make(&device, key, onto);
+                // (For good, where memory was not the reason: said already, by the scene's name.)
+                let refused = made.as_ref().is_ok_and(|m| m.refused);
                 waiting.store(made.is_err(), Ordering::Release);
                 let _ = to.set(made?);
-                Ok(crate::tries::done())
+                if refused { Err(Refusal { short: false, code: None, said: String::new(), told: true }) } else { Ok(crate::tries::done()) }
             };
-            let first = move || {
-                if let Err(refusal) = make() {
-                    tries.put_off("background", refusal, make); // i18n: not shown (the log)
+            let woken = move || {
+                if !at_once {
+                    woken();
                 }
             };
-            if at_once {
-                first();
-            } else {
-                let work = move || {
-                    first();
-                    woken();
-                };
-                // No thread to be had: the scene does not show, the page does.
-                let _ = std::thread::Builder::new().name("background pipelines".into()).spawn(work); // i18n: not shown (a thread's name)
+            if !self.tries.start("background", "background pipelines", at_once, make, woken) { // i18n: not shown (the log, a thread's name)
+                waits.store(true, Ordering::Release);
             }
             (slot, waits)
         });

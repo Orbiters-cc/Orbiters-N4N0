@@ -1555,6 +1555,8 @@ mod tests {
         let (go, goes) = channel::<()>();
         let (goes, files) = (Arc::new(Mutex::new(goes)), Arc::new(std::sync::atomic::AtomicU64::new(1)));
         let (whole, room) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        // How many readings began, and how many of what was sent they took.
+        let (began, taken) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
         let reader = Reader {
             projects: dir.join("projects.json"),
             own: dir.clone(),
@@ -1568,9 +1570,10 @@ mod tests {
                 Arc::new(move |_, _| Some(files.load(Ordering::Relaxed)))
             },
             load: {
-                let (files, whole, room) = (files.clone(), whole.clone(), room.clone());
+                let (files, whole, room, began, taken) = (files.clone(), whole.clone(), room.clone(), began.clone(), taken.clone());
                 Arc::new(move |s, _, _, first| {
-                    let wait = || goes.lock().unwrap().recv().map_err(anyhow::Error::from);
+                    began.fetch_add(1, Ordering::Relaxed);
+                    let wait = || goes.lock().unwrap().recv().map(|_| taken.fetch_add(1, Ordering::Relaxed)).map_err(anyhow::Error::from);
                     wait()?;
                     if s.avatar_id == id(5) && !room.load(Ordering::Relaxed) {
                         return Err(fault(orbiters_projects::scene::prefab::NO_ROOM, Some(432), "432 MB"));
@@ -1610,7 +1613,9 @@ mod tests {
         go.send(()).unwrap();
         assert!(until(&mut host, 1, &|h| h.from.as_ref().unwrap().files == Some(2)));
         // Another one is put on before the first look of this one comes.
-        assert!(until(&mut host, 2, &|h| h.working.is_some()));
+        // (Its reading is under way: one stopped before that would leave what is sent for it to the next.)
+        let before = began.load(Ordering::Relaxed);
+        assert!(until(&mut host, 2, &|h| h.working.is_some() && began.load(Ordering::Relaxed) > before));
         assert!(until(&mut host, 3, &|h| h.working.as_ref().is_some_and(|w| w.0 == id(3))));
         (0..3).for_each(|_| go.send(()).unwrap());
         assert!(until(&mut host, 3, &|h| {
@@ -1618,7 +1623,7 @@ mod tests {
             has(h, 3)
         }));
         go.send(()).unwrap();
-        assert!(until(&mut host, 3, &|h| h.from.is_some()));
+        assert!(until(&mut host, 3, &|h| h.from.is_some() && taken.load(Ordering::Relaxed) == 8));
         // One that was kept by another version is another in more than its pictures; what cannot be read anew leaves it there.
         go.send(()).unwrap();
         assert!(until(&mut host, 4, &|h| has(h, 4)));
@@ -1883,12 +1888,11 @@ mod tests {
         let reads = |p: &Page| p.loads.lock().unwrap().iter().filter(|a| **a == id(1)).count();
         let before = reads(&p);
         [2, 1].iter().for_each(|n| p.host.follow(&ctx, &wearing(*n), |_| {}));
-        // (The old one stands there until the new one is made, which on a busy computer is some frames later.)
+        // (The old one stands there until a new one is made. Taken for it, it would stay, and nothing would be read again.)
         let stands = own::tests::until(|| {
-            assert_eq!(p.frame(&wearing(1)), Some(id(1)));
-            let it = p.host.view.twin().is_some();
-            assert!(!it || reads(&p) > before, "the old one was taken for it");
-            it
+            let on = p.frame(&wearing(1));
+            assert!(on.is_some(), "the place was empty");
+            on == Some(id(1)) && p.host.view.twin().is_some() && reads(&p) > before
         });
         assert_eq!((stands, reads(&p)), (true, before + 1));
     }

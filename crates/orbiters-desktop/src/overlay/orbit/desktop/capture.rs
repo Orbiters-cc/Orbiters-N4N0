@@ -290,8 +290,10 @@ impl Capture {
         // Each part keeps its slot, and so its staging texture, whichever of them a look reads: the menus' two first, the camera's lines after them.
         let menu_parts = find_menu::parts(client, &looks);
         let camera_parts = detect::camera_parts(client);
+        // The Quick Menu's top corner last: it says how tall that menu is ([`find_menu::taller`]), and where a window has no such place nothing else is lost.
+        let corner = Some(find_menu::corner(client, &looks)).filter(|r| menus && r.width() >= 1.0 && r.height() >= 1.0);
         let parts: Vec<Option<egui::Rect>> =
-            menu_parts.iter().map(|r| menus.then_some(*r)).chain(camera_parts.iter().map(|r| camera.then_some(*r))).collect();
+            menu_parts.iter().map(|r| menus.then_some(*r)).chain(camera_parts.iter().map(|r| camera.then_some(*r))).chain([corner]).collect();
         if self.buffers.len() < parts.len() {
             self.buffers.resize_with(parts.len(), Vec::new);
             self.staging.resize_with(parts.len(), || None);
@@ -336,10 +338,13 @@ impl Capture {
             let (x0, y0, width, height, stride) = read[i]?;
             Some(Part { x0, y0, width, height, stride, bgra: &self.buffers[i] })
         };
-        let menu = if menus { Some(find_menu::look(&part(0)?, &part(1)?, client, &looks)) } else { None };
+        let mut menu = if menus { Some(find_menu::look(&part(0)?, &part(1)?, client, &looks)) } else { None };
+        if let Some(sight) = menu.as_mut().filter(|sight| sight.menu == Some(super::super::zones::Around::QuickMenu)) {
+            sight.taller = part(parts.len() - 1).and_then(|corner| find_menu::taller(&corner, sight.place.unwrap_or(looks.quick_menu).frame(client)));
+        }
         let camera = if camera {
             let from = menu_parts.len();
-            let lines: Option<Vec<Part<'_>>> = (from..parts.len()).map(part).collect();
+            let lines: Option<Vec<Part<'_>>> = (from..parts.len() - 1).map(part).collect();
             Some(detect::camera_look(&lines?, client, shown, open))
         } else {
             None

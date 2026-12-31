@@ -810,17 +810,23 @@ pub(super) fn corner_laid(facts: &Facts, head: &Head, compact_quit: bool) -> Vec
     out
 }
 
-/// What an arrangement is left and changed by, at the head's end: Done last. Their words; the first two their signs alone where the page's name leaves no more.
+/// What an arrangement is left and changed by, at the head's end: Done last. Their words; where the page's name leaves no more, Undo's sign alone, then Customize's.
 pub(super) fn arrange_ways(facts: &Facts, head: &Head) -> Vec<Item> {
     let font = head_pill_font(facts);
     let (top, high) = (head.close.top(), head.close.height());
     let start = head.title_x + 28.0 + measure(sheet_name(&facts.sheet_title), &head_title_font()) + 12.0;
     let wide = |does: ArrangeDo, named: bool| if named { (measure(does.words(), &font) + 26.0 + HEAD_PILL_PAD * 2.0).ceil() } else { high };
     let all = [ArrangeDo::Look, ArrangeDo::Undo, ArrangeDo::Done];
-    let named = head.end - start >= all.iter().map(|d| wide(*d, true) + 6.0).sum::<f32>();
+    let mut left = head.end - start - wide(ArrangeDo::Done, true) - 2.0 * high - 3.0 * 6.0;
+    let named = [ArrangeDo::Look, ArrangeDo::Undo].map(|does| {
+        let more = wide(does, true) - high;
+        let fits = more <= left;
+        left -= if fits { more } else { 0.0 };
+        (does, fits)
+    });
     let mut end = head.end;
     all.into_iter().rev().map(|does| {
-        let named = named || does == ArrangeDo::Done;
+        let named = named.iter().all(|n| n.0 != does || n.1);
         let w = wide(does, named);
         let rect = r(end - w, top, w, high);
         end -= w + 6.0;
@@ -832,7 +838,7 @@ pub(super) fn arrange_ways(facts: &Facts, head: &Head) -> Vec<Item> {
 impl ArrangeDo {
     pub fn words(self) -> &'static str {
         match self {
-            Self::Look => tr_ctx("menus", "Look"),
+            Self::Look => tr("Customize"),
             Self::Undo => tr("Undo"),
             Self::Done => tr("Done"),
         }

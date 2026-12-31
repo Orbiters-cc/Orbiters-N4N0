@@ -3,7 +3,7 @@
 //! of that page's own interface ([`Shelf`]).
 
 use super::panels::all_tools::{self, WidgetFacts, CELL, COLS, GAP, KINDS};
-use super::panels::Facts;
+use super::panels::{look, Facts};
 use super::Panels;
 use crate::arrange_map::{of, Arrange, Board, Did, Face, Hand, Key, Words};
 use crate::backend::Ctl;
@@ -273,6 +273,10 @@ impl Board for Tools<'_> {
             color,
             away: if all_tools::stays(key.0) { mark("It stays here: it is the way to how the menus look.") } else { mark("It can be added again at any time.") },
         }
+    }
+
+    fn round(&self) -> f32 {
+        f32::from(look::radius(look::ROW_RADIUS).nw) * self.zoom.get()
     }
 
     fn ground(&self, p: &Painter, page: &Vec<Widget>, map: Rect) {

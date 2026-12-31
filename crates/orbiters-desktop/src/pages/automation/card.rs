@@ -35,7 +35,7 @@ pub fn tool(ui: &mut Ui, cx: &mut Cx, index: usize, rect: Rect) {
 
 fn tile(ui: &mut Ui, cx: &mut Cx, index: usize, rect: Rect, compact: bool) {
     let (says, on) = line(cx, !compact);
-    let way = Entry { icon: icons::MAGIC_WAND, color: theme::VIOLET, name: tr("Automation"), says, on };
+    let way = Entry { icon: icons::MAGIC_WAND, color: theme::VIOLET, name: tr("Automation"), says, on, dot: false };
     if entry(ui, cx, Id::unique(("automation-tile", compact)), index, rect, compact, &way) {
         cx.go = Some(Go::Automation);
     }
@@ -48,6 +48,8 @@ pub struct Entry<'a> {
     pub name: &'a str,
     pub says: String,
     pub on: bool,
+    /// A dot that breathes before the line: something goes on just now.
+    pub dot: bool,
 }
 
 /// It as a tile, a low one or a card; whether it was pressed.
@@ -70,15 +72,26 @@ pub fn entry(ui: &mut Ui, cx: &Cx, id: Id, index: usize, rect: Rect, compact: bo
     let caret = theme::mix(theme::fg_4(), theme::fg_2(), hover);
     if compact && r.width() < SMALL {
         small(&p, r, way.icon, color, way.name, hover);
+        if way.dot {
+            widgets::status_dot(&p, pos2(r.right() - 14.0, r.top() + 14.0), widgets::Tone::Ok, true);
+        }
         return pressed;
     }
+    let dotted = |x: f32, y: f32| {
+        if !way.dot {
+            return 0.0;
+        }
+        widgets::status_dot(&p, pos2(x + 5.0, y), widgets::Tone::Ok, true);
+        18.0
+    };
     if compact {
         let chip = Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 16.0), vec2(32.0, 32.0));
         p.rect_filled(chip, theme::radius(10.0), theme::alpha(color, 0.12));
         widgets::icon(&p, chip.center(), way.icon, 15.0, color);
         let room = r.right() - 40.0 - chip.right() - 12.0;
         widgets::text_truncated(&p, pos2(chip.right() + 12.0, r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(way.name, 14.0).weight(weight::SEMIBOLD), room);
-        widgets::text_truncated(&p, pos2(chip.right() + 12.0, r.center().y + 10.0), Align2::LEFT_CENTER, &says, room);
+        let dot = dotted(chip.right() + 12.0, r.center().y + 10.0);
+        widgets::text_truncated(&p, pos2(chip.right() + 12.0 + dot, r.center().y + 10.0), Align2::LEFT_CENTER, &says, room - dot);
         widgets::icon(&p, pos2(r.right() - 22.0, r.center().y), icons::CARET_RIGHT, 14.0, caret);
         return pressed;
     }
@@ -89,7 +102,8 @@ pub fn entry(ui: &mut Ui, cx: &Cx, id: Id, index: usize, rect: Rect, compact: bo
     widgets::icon(&p, chip.center(), way.icon, 17.0, color);
     let x = r.left() + inset;
     widgets::text_truncated(&p, pos2(x, r.bottom() - 46.0), Align2::LEFT_CENTER, &Txt::new(way.name, 15.5).weight(weight::SEMIBOLD), r.width() - 2.0 * inset);
-    widgets::text_truncated(&p, pos2(x, r.bottom() - 24.0), Align2::LEFT_CENTER, &says, r.width() - 2.0 * inset);
+    let dot = dotted(x, r.bottom() - 24.0);
+    widgets::text_truncated(&p, pos2(x + dot, r.bottom() - 24.0), Align2::LEFT_CENTER, &says, r.width() - 2.0 * inset - dot);
     widgets::icon(&p, pos2(r.right() - inset - 8.0, chip.center().y), icons::CARET_RIGHT, 16.0, caret);
     pressed
 }

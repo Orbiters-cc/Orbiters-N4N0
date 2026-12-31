@@ -475,6 +475,23 @@ mod tests {
         }
     }
 
+    /// Japanese has no spaces: YouTube's line ends its lines between phrases, never inside a word; other languages are left to their spaces.
+    #[test]
+    fn a_japanese_line_ends_between_its_phrases() {
+        let ja = orbiters_i18n::in_language(orbiters_i18n::Language::Ja, || tr("Find a video for this world's player"));
+        let lines = super::super::lines_between_phrases(ja, |s| s.chars().count() <= 8).expect("phrases");
+        assert_eq!(lines, "\u{3053}\u{306e}\u{30ef}\u{30fc}\u{30eb}\u{30c9}\u{306e}\n\u{30d7}\u{30ec}\u{30fc}\u{30e4}\u{30fc}\u{7528}\u{306e}\n\u{52d5}\u{753b}\u{3092}\u{63a2}\u{3059}");
+        assert_eq!(super::super::lines_between_phrases(ja, |s| s.chars().count() <= 3), None, "too narrow for a phrase");
+        assert_eq!(super::super::lines_between_phrases("Find a video", |_| true), None);
+        // And so it stands on the widget of today's page.
+        orbiters_i18n::in_language(orbiters_i18n::Language::Ja, || {
+            let f = facts(WidgetFacts::default());
+            let (widget, rect) = every().into_iter().find(|(w, _)| w.kind == "youtube" && w.size == (2, 2)).expect("YouTube's");
+            let said = texts(|p| paint(p, &widget, rect, &f));
+            assert!(said.iter().any(|t| !t.2 && t.0.contains('\n') && t.0.replace('\n', "") == ja), "{said:?}");
+        });
+    }
+
     /// With nobody online, nothing playing, nobody signed in and no headset each says so, whole, in every language; and a tool's name is never cut.
     #[test]
     fn what_has_nothing_says_so_whole_in_every_language() {

@@ -2932,6 +2932,31 @@ fn customize_never_lies_over_where_s_own_button() {
     assert!(!look.intersects(previous), "{look:?} {previous:?}");
 }
 
+/// That N4N0 listens shows on a Home somebody arranged as on the one that came: once, on the way to its tools wherever that stands and
+/// whatever is hidden (that one cannot be); and nothing on the page moves as it begins.
+#[test]
+fn an_arranged_home_says_that_n4n0_listens_whatever_is_on_it() {
+    use orbiters_core::board::Kept;
+    widgets::watch_controls();
+    let said = |h: &mut Harness| h.texts_in(3000.0).matches("Listening\u{2026}").count();
+    let ids: Vec<&str> = arranged::pieces().iter().map(|p| p.id).collect();
+    for first in ["wearing", "where", "play", "groups", "tools", "suggest", "automation"] {
+        for hidden in [&[][..], &["tools", "avatars", "call", "suggest", "automation", "space", "groups", "wearing"][..]] {
+            let mut h = where_signed_in(Vec::new());
+            let order = std::iter::once(first).chain(ids.iter().copied().filter(|id| *id != first));
+            h.snap.settings.home.panels = order.map(|id| Kept { id: id.into(), size: String::new(), hidden: hidden.contains(&id) }).collect();
+            h.settle();
+            let arrange = |h: &Harness| widgets::control(&h.ctx, crate::arrange_map::ARRANGE).expect("the way in").0;
+            let before = arrange(&h);
+            assert_eq!(said(&mut h), 0, "{first}: nothing listens");
+            h.snap.n4n0.listening = true;
+            h.settle();
+            assert_eq!(arrange(&h), before, "{first} {hidden:?}: nothing moves");
+            assert_eq!(said(&mut h), 1, "{first} {hidden:?}: on the way to its tools");
+        }
+    }
+}
+
 /// Batch 1308, the owner: "On the close button confirmation dialog, remove VRChat when it's not running". The row names what runs, and what
 /// stops while it asks goes from it.
 #[cfg(windows)]

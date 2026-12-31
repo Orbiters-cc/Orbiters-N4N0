@@ -88,6 +88,10 @@ pub trait Board {
     }
 
     fn face(&self, key: &Key) -> Face;
+    /// The corners its panels are drawn with.
+    fn round(&self) -> f32 {
+        RADIUS
+    }
     /// What is under the panels; before they are drawn.
     fn ground(&self, _p: &Painter, _page: &Self::Page, _map: Rect) {}
     fn draw(&self, ui: &mut Ui, page: &Self::Page, key: &Key, at: Rect, alpha: f32);
@@ -266,8 +270,8 @@ impl<P: Clone + PartialEq> Arrange<P> {
         let slot = carried.as_ref().and_then(|k| of(k, &laid));
         if let Some(slot) = slot {
             let r = settle(&ctx, Id::unique("arrange-slot"), slot, Spring::SNAPPY);
-            paint::fill_squircle(&p, r, theme::squircle(RADIUS), theme::alpha(theme::accent(), 0.30));
-            paint::stroke_squircle(&p, r.shrink(1.25), theme::squircle(RADIUS), Stroke::new(2.5, theme::accent()));
+            paint::fill_squircle(&p, r, theme::squircle(b.round()), theme::alpha(theme::accent(), 0.30));
+            paint::stroke_squircle(&p, r, theme::squircle(b.round()), Stroke::new(2.5, theme::accent()));
         }
         for (key, rect) in laid.iter().filter(|l| Some(&l.0) != carried.as_ref()) {
             let r = settle(&ctx, Id::unique(("arrange-at", key)), *rect, Spring::BOUNCY);
@@ -276,7 +280,7 @@ impl<P: Clone + PartialEq> Arrange<P> {
         if let (Some(key), None) = (self.chosen.clone().filter(|_| carried.is_none()), self.pressed.as_ref()) {
             if let Some(rect) = of(&key, &laid) {
                 let r = settle(&ctx, Id::unique(("arrange-at", &key)), rect, Spring::BOUNCY);
-                self.grips(ui, &key, r, b.without(page, &key).is_some(), b.pulled(page, &key, map, r.max).is_some());
+                self.grips(ui, &key, r, b.without(page, &key).is_some(), b.pulled(page, &key, map, r.max).is_some(), b.round());
             }
         }
         if let (Some(key), Some(m)) = (carried, self.moving.as_ref()) {
@@ -307,12 +311,22 @@ impl<P: Clone + PartialEq> Arrange<P> {
 
     /// The page's name, and what its head has where it has one.
     fn title(&mut self, ui: &mut Ui, at: Rect, title: &str, did: &mut Option<Did<P>>) {
-        let named = at.width() >= 640.0;
+        let title = orbiters_ui::retro::caps(title);
+        let title = Txt::new(title, 20.0).weight(weight::SEMIBOLD).tracking(-0.01);
+        let mut left = at.width() - widgets::text_size(ui, &title).x - 12.0;
         let buttons = [(DONE, icons::CHECK, Variant::Primary), (UNDO, icons::ARROW_COUNTER_CLOCKWISE, Variant::Secondary), (LOOK, icons::PALETTE, Variant::Secondary)];
+        // (Where the room ends their signs alone, Undo's first: Done has its word always.)
+        let whole = [DONE, LOOK, UNDO].map(|id| {
+            let w = Button::new(tr(id)).icon(icons::CHECK).desired_width(ui) + 8.0;
+            let signs = if id == LOOK { 48.0 } else { 0.0 };
+            let fits = id == DONE || w + signs <= left;
+            left -= if fits { w } else { 48.0 };
+            (id, fits)
+        });
         let mut x = at.right();
         for (id, icon, variant) in buttons {
             let on = id != UNDO || self.can_undo();
-            let whole = named || id == DONE;
+            let whole = whole.iter().any(|w| w.0 == id && w.1);
             let button = Button::new(tr(id)).icon(icon).variant(variant).enabled(on).id_salt(("arrange", id));
             let w = if whole { button.desired_width(ui) } else { 40.0 };
             let r = Rect::from_min_size(pos2(x - w, at.top()), vec2(w, 40.0));
@@ -327,8 +341,7 @@ impl<P: Clone + PartialEq> Arrange<P> {
                 }
             }
         }
-        let title = orbiters_ui::retro::caps(title);
-        widgets::text_truncated(ui.painter(), pos2(at.left(), at.center().y), Align2::LEFT_CENTER, &Txt::new(title, 20.0).weight(weight::SEMIBOLD).tracking(-0.01), x - at.left());
+        widgets::text_truncated(ui.painter(), pos2(at.left(), at.center().y), Align2::LEFT_CENTER, &title, x - at.left());
     }
 
     /// The pointer and the keys over the page.
@@ -506,12 +519,13 @@ impl<P: Clone + PartialEq> Arrange<P> {
         let r = r.shrink(2.0 * held);
         b.draw(ui, shown, key, r, if moving { 0.6 } else { 1.0 });
         if hover.max(chosen) > 0.01 {
-            paint::stroke_squircle(ui.painter(), r.shrink(1.25), theme::squircle(RADIUS), Stroke::new(1.5 + chosen, theme::alpha(theme::fg(), (hover * 0.45).max(chosen))));
+            // (Over its very edge: nothing of its colour looks out from behind the line.)
+            paint::stroke_squircle(ui.painter(), r.expand(0.75), theme::squircle(b.round() + 0.75), Stroke::new(1.5 + chosen, theme::alpha(theme::fg(), (hover * 0.45).max(chosen))));
         }
     }
 
     /// What the chosen one is made larger and taken away by.
-    fn grips(&self, ui: &mut Ui, key: &Key, r: Rect, goes: bool, pulls: bool) {
+    fn grips(&self, ui: &mut Ui, key: &Key, r: Rect, goes: bool, pulls: bool, round: f32) {
         let p = ui.painter().clone();
         let pointer = ui.ctx().pointer_latest_pos();
         let lit = |c: Pos2, id: &str| anim::toggle(ui.ctx(), Id::unique(("arrange-grip", id, key)), pointer.is_some_and(|q| grip(c).contains(q)), Spring::SNAPPY).clamp(0.0, 1.0);
@@ -527,15 +541,23 @@ impl<P: Clone + PartialEq> Arrange<P> {
             let c = r.max - Vec2::splat(6.0);
             widgets::note_control(ui.ctx(), PULL_CORNER, grip(c), true);
             let lit = lit(c, "pull");
-            // An arc around the corner, thick enough to be seen as something to hold.
-            let round = 17.0;
+            // The corner itself, thick and with round ends: something to hold.
+            let round = round.max(8.0);
             let middle = r.max - Vec2::splat(round);
-            let points: Vec<Pos2> = (0..=16).map(|i| {
+            const LEG: f32 = 5.0;
+            let mut points = vec![middle + vec2(round, -LEG)];
+            points.extend((0..=16).map(|i| {
                 let a = std::f32::consts::FRAC_PI_2 * i as f32 / 16.0;
-                middle + vec2(a.cos(), a.sin()) * (round + 1.0)
-            }).collect();
-            p.add(egui::Shape::line(points.clone(), Stroke::new(9.0 + 2.0 * lit, theme::black(0.35))));
-            p.add(egui::Shape::line(points, Stroke::new(6.0 + 2.0 * lit, Color32::WHITE)));
+                middle + vec2(a.cos(), a.sin()) * round
+            }));
+            points.push(middle + vec2(-LEG, round));
+            let wide = 6.0 + 2.0 * lit;
+            for (w, ink) in [(wide + 3.0, theme::ink_950()), (wide, Color32::WHITE)] {
+                for end in [points[0], points[points.len() - 1]] {
+                    p.circle_filled(end, w / 2.0, ink);
+                }
+                p.add(egui::Shape::line(points.clone(), Stroke::new(w, ink)));
+            }
         }
     }
 
@@ -701,9 +723,8 @@ impl<P: Clone + PartialEq> Arrange<P> {
                 }
             }
             y += 38.0;
-        } else if self.search.is_none() {
-            let how = if offers.is_empty() { words.all_there } else { words.how };
-            let galley = p.layout_job(Txt::new(tr(how), 13.5).color(theme::fg_2()).line_height(18.0).job(inside.width() - 8.0));
+        } else if self.search.is_none() && !offers.is_empty() {
+            let galley = p.layout_job(Txt::new(tr(words.how), 13.5).color(theme::fg_2()).line_height(18.0).job(inside.width() - 8.0));
             let high = galley.size().y;
             p.galley(pos2(inside.left() + 4.0, y - 2.0), galley, theme::fg_2());
             y += high;
@@ -739,10 +760,20 @@ impl<P: Clone + PartialEq> Arrange<P> {
             *did = Some(Did::Changed(b.with(page, &key)));
             self.chosen = Some(key);
         }
-        if offers.is_empty() && searches {
-            let words = if self.search.is_some() { NOTHING_FOUND } else { words.all_there };
-            let galley = p.layout_job(Txt::new(tr(words), 13.5).color(theme::fg_2()).line_height(18.0).job(inside.width() - 8.0));
-            p.galley(pos2(inside.left() + 4.0, y), galley, theme::fg_2());
+        if offers.is_empty() {
+            // Said in the middle of its room, so that it does not look like a list that did not come.
+            let (words, icon) = if self.search.is_some() { (NOTHING_FOUND, icons::MAGNIFYING_GLASS) } else { (words.all_there, icons::CHECK) };
+            // (A sentence a line: no word is broken where a language has no spaces.)
+            let words = tr(words).replace(". ", ".\n").replace('\u{3002}', "\u{3002}\n");
+            let mut job = Txt::new(words.trim_end(), 14.0).color(theme::fg_2()).line_height(20.0).job(room.width().min(280.0) - 24.0);
+            job.halign = egui::Align::Center;
+            let galley = p.layout_job(job);
+            let signed = room.height() >= galley.size().y + 60.0;
+            let top = room.center().y - galley.size().y / 2.0 + if signed { 22.0 } else { 0.0 };
+            if signed {
+                widgets::icon(&p, pos2(room.center().x, top - 28.0), icon, 30.0, theme::fg_4());
+            }
+            p.galley(pos2(room.center().x, top), galley, theme::fg_2());
         }
         if leaves.len() > 1 {
             let y = inside.bottom() - 20.0;
@@ -785,7 +816,7 @@ fn grip(c: Pos2) -> Rect {
     Rect::from_center_size(c, Vec2::splat(GRIP))
 }
 
-/// What can be added in rows, as many as a leaf has room for: which and where, a row's in its middle.
+/// What can be added in rows, as many as a leaf has room for: which and where, each row from the left.
 fn leaves(sizes: &[Vec2], room: Vec2) -> Vec<Vec<(usize, Vec2)>> {
     const GAP: Vec2 = vec2(12.0, 12.0);
     let mut out: Vec<Vec<(usize, Vec2)>> = Vec::new();
@@ -801,7 +832,7 @@ fn leaves(sizes: &[Vec2], room: Vec2) -> Vec<Vec<(usize, Vec2)>> {
             out.push(std::mem::take(&mut leaf));
             y = 0.0;
         }
-        let mut x = ((room.x - wide) / 2.0).max(0.0);
+        let mut x = 0.0;
         for (k, s) in sizes.iter().enumerate().skip(i).take(n) {
             leaf.push((k, vec2(x, y)));
             x += s.x + GAP.x;
@@ -865,7 +896,7 @@ fn size_card(ui: &mut Ui, r: Rect, id: (&Key, usize), name: &'static str, on: bo
 pub const ARRANGE: &str = mark("Arrange");
 const DONE: &str = mark("Done");
 const UNDO: &str = mark("Undo");
-const LOOK: &str = mark("Look");
+const LOOK: &str = mark("Customize");
 const NEXT: &str = mark("Next");
 const HOW: &str = mark("Hold a panel and drag it to its place. Press it to change its size, move it or take it away.");
 const PRESS_WHERE: &str = mark("Press the place it goes to.");

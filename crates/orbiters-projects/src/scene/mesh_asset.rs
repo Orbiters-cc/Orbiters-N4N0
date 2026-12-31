@@ -12,6 +12,29 @@ use std::path::Path;
 
 pub fn read(path: &Path, file_id: i64, limits: &Limits) -> anyhow::Result<ModelMesh> {
     let size = std::fs::metadata(path)?.len();
+    ensure!(size <= limits.max_scene_bytes, "{} MB", size >> 20);
+    if !limits.holds(size) {
+        // One mesh of a scene can be all that is wanted of hundreds of megabytes.
+        for any in [false, true] {
+            let mesh = super::read_objects(
+                path,
+                |(class, id, _)| class == 43 && (any || id == file_id),
+                |mesh: &mut Option<String>, _, body| {
+                    *mesh = Some(std::mem::take(body));
+                    Ok(false)
+                },
+            )?;
+            match mesh {
+                // (In Unity's binary format: below.)
+                None => break,
+                Some(None) => ensure!(!any, "{}", tr("no mesh in it")),
+                Some(Some(body)) => {
+                    ensure!(body.len() as u64 <= limits.max_yaml_bytes, "{} MB", size >> 20);
+                    return parse(&yaml::Doc { class: 43, id: file_id, stripped: false, body: &body }.parse());
+                }
+            }
+        }
+    }
     ensure!(size <= limits.max_yaml_bytes, "{} MB", size >> 20);
     let bytes = std::fs::read(path)?;
     if super::serialized::is_serialized(&bytes) {
@@ -267,6 +290,21 @@ mod tests {
         assert_eq!(m.submeshes, [vec![0, 1, 2]]);
         assert!(m.skin.is_none());
         assert!(parse(yaml::parse("Mesh:\n  m_Name: Empty\n").get("Mesh")).is_err());
+    }
+
+    /// A mesh saved in a scene is looked for by its ID, and the first is taken where that is not there: in a large scene too.
+    #[test]
+    fn a_mesh_of_a_large_scene_is_found_as_in_a_small_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Scene.unity");
+        let mesh = |id: i64, name: &str| {
+            format!("--- !u!43 &{id}\nMesh:\n  m_Name: {name}\n  m_SubMeshes:\n  - firstByte: 0\n    indexCount: 3\n    topology: 0\n    baseVertex: 0\n  m_IndexFormat: 0\n  m_IndexBuffer: 000001000200\n  m_VertexData:\n    m_VertexCount: 3\n    m_Channels:\n    - stream: 0\n      offset: 0\n      format: 0\n      dimension: 3\n    m_DataSize: 36\n    _typelessdata: {}\n", "00".repeat(36))
+        };
+        std::fs::write(&path, format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: A\n{}{}", mesh(5, "First"), mesh(6, "Second"))).unwrap();
+        for limits in [Limits::default(), Limits { max_yaml_bytes: 600, ..Limits::default() }] {
+            let name = |id| read(&path, id, &limits).unwrap().name;
+            assert_eq!([name(6), name(5), name(7)], ["Second", "First", "First"]);
+        }
     }
 
     #[test]

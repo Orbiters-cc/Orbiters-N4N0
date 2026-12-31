@@ -53,7 +53,8 @@ project, not only the one saved last. Orbiters - N4N0 now builds a scene's previ
 - **In the background.** One worker (`pages/projects/builds.rs`, below normal priority, its picture threads too) builds
   the scene the panel or the window asks for before anything else, then draws the gallery cards' stills. A build
   stops with its reason after 120 s, at a model over 600 MB or 6 million triangles, ufbx past 2 GB of memory, a scene
-  or prefab over 256 MB, a texture over 256 MB or 8192 pixels on a side.
+  or prefab over 1 GB (read one object at a time from 64 MB on), or over 256 MB and larger than the memory left (tried
+  again half an hour later), a texture over 256 MB or 8192 pixels on a side.
 - **The gallery's cards.** A project whose card has no avatar picture gets a still of its first scene, drawn by the
   same renderer as the 3D view on the worker (640×360, read back, kept as `cover.jpg` beside the preview): one kept
   from before shows at once, a new one only when its preview changed. Stills are asked for in the gallery's order

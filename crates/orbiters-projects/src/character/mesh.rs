@@ -20,7 +20,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             }
             Obj::Renderer(r) if r.enabled => {
                 if let Some(&o) = rig.objects.get(&r.game_object).filter(|&&o| rig.active[o]) {
-                    renderers.push((o, k, r));
+                    renderers.push((o, k, &**r));
                 }
             }
             _ => {}

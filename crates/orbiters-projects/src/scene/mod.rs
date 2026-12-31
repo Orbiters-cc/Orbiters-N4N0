@@ -452,18 +452,17 @@ fn built(dir: &Path, guid: &str) -> Source {
         return Source::None;
     };
     let fresh = record.fresh();
-    // (The picture from before stays where the new one could not be saved.)
-    if let Some(e) = record.error.clone().filter(|_| !(not_saved && dir.join(format!("{guid}.{}", preview::EXTENSION)).is_file())) {
-        return if fresh { Source::Failed(Failure { why: e, out_of_time: record.retry }) } else { Source::None };
-    }
-    let path = dir.join(format!("{guid}.{}", preview::EXTENSION));
-    let entry = (|| {
+    let entry = || {
+        let path = dir.join(format!("{guid}.{}", preview::EXTENSION));
         let meta = std::fs::metadata(&path).ok()?;
-        Some(preview::Entry { header: preview::read_header(&path).ok()?, modified: meta.modified().ok()?, size: meta.len(), path: path.clone() })
-    })();
-    match (entry, fresh) {
-        (Some(e), true) => Source::Built(e),
-        (Some(e), false) => Source::Stale(e),
+        Some(preview::Entry { header: preview::read_header(&path).ok()?, modified: meta.modified().ok()?, size: meta.len(), path })
+    };
+    // (The picture from before stays where the new one could not be saved, if it can be read.)
+    let entry = if record.error.is_none() || not_saved { entry() } else { None };
+    match (entry, record.error) {
+        (Some(e), _) if fresh => Source::Built(e),
+        (Some(e), _) => Source::Stale(e),
+        (None, Some(why)) if fresh => Source::Failed(Failure { why, out_of_time: record.retry }),
         (None, _) => Source::None,
     }
 }
@@ -799,6 +798,20 @@ mod tests {
         let text = std::fs::read_to_string(&scene.path).unwrap();
         std::fs::write(&scene.path, text + "\n").unwrap();
         assert!(wants(), "its scene was saved");
+        // The one from before is there, damaged, and cannot be written over either.
+        std::fs::remove_dir_all(&taken).unwrap();
+        std::fs::write(&taken, b"half a preview").unwrap();
+        let held = |on: bool| {
+            let mut may = std::fs::metadata(&cache).unwrap().permissions();
+            may.set_readonly(on);
+            std::fs::set_permissions(&cache, may).unwrap();
+        };
+        // (Only there does a folder that is read only keep files from being made in it.)
+        if cfg!(unix) {
+            held(true);
+            assert!(build_scene(p, &scene, &Limits::default()).is_err() && !wants());
+            held(false);
+        }
         let _ = std::fs::remove_dir_all(cache);
     }
 

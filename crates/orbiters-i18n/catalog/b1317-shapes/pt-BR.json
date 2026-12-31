@@ -1,0 +1,12 @@
+{
+  "Body shapes": "Formas do corpo",
+  "Only changes how N4N0 shows your avatar, not how VRChat does.": "Muda só como o N4N0 mostra seu avatar, não como o VRChat mostra.",
+  "Your avatar changes once you let go of the slider.": "Seu avatar muda quando você solta o controle.",
+  "Search shapes": "Pesquisar formas",
+  "Reading the shapes from your Unity project…": "Lendo as formas do seu projeto do Unity…",
+  "This avatar's Unity project isn't on this computer, so its shapes can't be changed here.": "O projeto do Unity deste avatar não está neste computador, então não dá para mudar as formas dele aqui.",
+  "The shapes couldn't be read from the Unity project.": "Não foi possível ler as formas do projeto do Unity.",
+  "This avatar has no shapes you can change.": "Este avatar não tem formas que você possa mudar.",
+  "No shape has that name.": "Nenhuma forma tem esse nome.",
+  "Undo this change": "Desfazer esta mudança"
+}

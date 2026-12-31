@@ -176,6 +176,7 @@ impl Controller {
         let woke = woke.is_some();
         if woke {
             log_info!("friends list: a look after a sleep: the pipeline opened again and the list read in full"); // i18n: not shown (a log line)
+            self.features_woke();
         }
         self.service_accounts_tick();
         self.kept_at_launch();
@@ -806,7 +807,7 @@ impl Controller {
                     rt.failures += 1;
                     // Through another computer: asked again soon, it costs VRChat nothing, and is no error to say (what is known
                     // stays; whether that computer can be reached is said by itself).
-                    rt.retry_at = Some(Instant::now() + if through { THROUGH_AGAIN.saturating_mul(1 << (rt.failures - 1).min(5)).min(THROUGH_MOST) } else { retry_wait(rt.failures, &e, random()) });
+                    rt.retry_at = Some(Instant::now() + if through { THROUGH_AGAIN.saturating_mul(1 << (rt.failures - 1).min(5)).min(THROUGH_MOST) } else { retry_wait(rt.failures, &e, orbiters_core::pipeline::random()) });
                     rt.following.failed = (!through).then(|| error_text(&e));
                     rt.following.rate_limited = matches!(e, Error::RateLimited(_));
                     rt.following.put_off = put_off;
@@ -912,10 +913,12 @@ impl Controller {
     /// The one pipeline connection, until the account changes (or the session ends).
     pub(super) fn launcher_pipeline(self: &Shared, client: Arc<ClientLock>, by: By) {
         let stop = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::new(orbiters_core::pipeline::Waiting::default());
         let user = by.user.clone();
         {
             let mut rt = self.launcher.locked();
             rt.pipeline = Some(stop.clone());
+            rt.pipeline_waiting = waiting.clone();
             rt.pipeline_client = Some(client.clone());
             rt.pipeline_by = Some(by);
             // Down until it says it is up (since the drop, when it dropped before).
@@ -940,6 +943,7 @@ impl Controller {
         let spawned = std::thread::Builder::new().name("vrchat-pipeline".into()).spawn(move || {
             let ended = orbiters_core::pipeline::run(
                 &stop,
+                &waiting,
                 || pipeline_token(&client),
                 |message| {
                     // A message of an account (or a sign-in) that is no longer the one shown is not applied.

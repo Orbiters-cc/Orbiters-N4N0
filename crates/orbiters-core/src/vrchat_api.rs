@@ -1246,6 +1246,18 @@ pub fn timed_read<T>(read: impl FnOnce() -> T) -> (T, ReadTimes) {
     (read(), READ_TIMES.get())
 }
 
+thread_local! {
+    /// Of the requests this thread sent: whether each of them failed for want of a network here (`None`: none was sent).
+    static NO_NETWORK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// What `ask` gave, and whether every request it sent failed because this computer has no network ([`Error::Unavailable`] says
+/// the same of a server that is down): VRChat was asked nothing then.
+pub fn without_network<T>(ask: impl FnOnce() -> T) -> (T, bool) {
+    NO_NETWORK.set(None);
+    (ask(), NO_NETWORK.get() == Some(true))
+}
+
 impl Transport for Http {
     fn send(&self, r: Request) -> Result<Response> {
         let deadline = r.deadline;
@@ -1284,7 +1296,11 @@ impl Http {
         // The time given ran out, and it was the asker's: their deadline, whatever the clock says a moment later (batch 1214:
         // a socket's timeout can fire a tick before the deadline it was set from, and was said as "unavailable").
         let asker_s = budget.is_some_and(|b| own.is_none_or(|o| b <= o));
-        let failed = |e: ureq::Error| if asker_s && matches!(e, ureq::Error::Timeout(_)) { Error::DeadlineExceeded } else { Error::Unavailable };
+        let before = NO_NETWORK.replace(Some(false));
+        let failed = |e: ureq::Error| {
+            NO_NETWORK.set(Some(before != Some(false) && crate::no_network::no_network(&e)));
+            if asker_s && matches!(e, ureq::Error::Timeout(_)) { Error::DeadlineExceeded } else { Error::Unavailable }
+        };
         // Redirects are handled explicitly below; neither Basic auth nor cookies follow an untrusted redirect.
         if let Some(form) = r.form {
             let (boundary, body) = form.encode();

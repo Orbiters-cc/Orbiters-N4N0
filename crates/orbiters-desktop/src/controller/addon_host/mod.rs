@@ -591,6 +591,11 @@ impl Core {
         self.inner.locked().grant.ask_again();
     }
 
+    /// The computer woke: whether the server is asked again now ([`Grant::woke`]).
+    pub(super) fn woke(&self) -> bool {
+        self.inner.locked().grant.woke()
+    }
+
     fn ask_server(&self, ctl: &Shared) {
         if self.asking.swap(true, Ordering::Relaxed) {
             return;

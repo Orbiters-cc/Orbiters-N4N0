@@ -7,6 +7,7 @@
 //! collider, radius, stretch motion, `is_animated`. Written from the documentation and not compared: bones with several
 //! children, hinge and polar limits, sphere and capsule colliders, curves other than those chains', stretch and squish
 //! under a grab, and the grab itself.
+use crate::calm::Calm;
 use crate::physdata::{ColliderSettings, PhysBoneSettings};
 use crate::skeleton::Skeleton;
 use crate::tail::{Capsule, ROUND};
@@ -40,6 +41,8 @@ struct Link {
     offset: Vec3,
     /// How much of it there is anything of: it may end in a point set by hand, and that far off in the open.
     seen: f32,
+    /// Which of the places its [`Calm`] looks at the end of it is.
+    looked: Option<usize>,
     tip: Vec3,
     velocity: Vec3,
     axis: Vec3,
@@ -61,6 +64,7 @@ pub struct PhysBoneChain {
     phase: f32,
     grab: Option<(usize, Vec3)>,
     meets: Option<Meets>,
+    calm: Calm,
 }
 /// What a chain does not go through where it has no collider for it: the ground and the avatar itself.
 #[derive(Clone, Debug)]
@@ -139,6 +143,7 @@ impl PhysBoneChain {
                 parent,
                 offset,
                 seen: 1.,
+                looked: None,
                 along: 0.,
                 tip: Vec3::ZERO,
                 velocity: Vec3::ZERO,
@@ -176,16 +181,46 @@ impl PhysBoneChain {
             phase: 0.,
             grab: None,
             meets: None,
+            calm: Calm::new(std::iter::empty()),
         };
+        c.look_at(sk);
         c.reset(sk);
         c
     }
     /// What is seen of a bone that ends in a point set by hand is no longer than this, metres: where it is alone, no bone before it says
     /// how long that may be. In the pose it was made in.
-    pub(crate) fn ends_within(&mut self, most: f32) {
+    pub(crate) fn ends_within(&mut self, most: f32, sk: &Skeleton) {
         for l in self.links.iter_mut().filter(|l| l.child.is_none() && !l.rigid) {
             l.seen = l.seen.min(most / l.axis.length().max(1e-6));
         }
+        self.look_at(sk);
+    }
+    /// Its ends, and the middle on the way to each, are what tells whether it goes wild.
+    fn look_at(&mut self, sk: &Skeleton) {
+        let mut far = vec![0f32; self.links.len()];
+        let mut own = far.clone();
+        for (j, l) in self.links.iter_mut().enumerate() {
+            own[j] = if l.rigid { 0. } else { sk.world[l.i].transform_vector3(l.offset).length() * l.seen };
+            far[j] = l.parent.map_or(0., |p| far[p]) + own[j];
+            l.looked = None;
+        }
+        let mut places = vec![];
+        for end in 0..self.links.len() {
+            if self.links[end + 1..].iter().any(|l| l.parent == Some(end)) {
+                continue;
+            }
+            let way: Vec<_> = std::iter::successors(Some(end), |&j| self.links[j].parent).filter(|&j| own[j] > 1e-6).collect();
+            let Some(&end) = way.first() else { continue };
+            let off = |j: usize| (far[j] - 0.5 * far[end]).abs();
+            let middle = way.iter().copied().min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or(end);
+            for j in [end, middle] {
+                self.links[j].looked.get_or_insert_with(|| {
+                    places.push((far[j] / own[j], j != end));
+                    places.len() - 1
+                });
+            }
+        }
+        self.calm = Calm::new(places.into_iter());
     }
     fn anchor(&self, sk: &Skeleton) -> Pose {
         Pose::of(sk, sk.parent(self.settings.root).unwrap_or(self.settings.root))
@@ -193,6 +228,7 @@ impl PhysBoneChain {
     pub fn reset(&mut self, sk: &Skeleton) {
         self.phase = 0.;
         self.grab = None;
+        self.calm.forget();
         self.anchor = self.anchor(sk);
         self.origin = sk.world_pos(0);
         self.tick_origin = self.origin;
@@ -223,6 +259,10 @@ impl PhysBoneChain {
             (l.i, l.parent.map(|p| self.links[p].i), sk.world_pos(l.i), end)
         })
     }
+    /// How often it went wild and was calmed, since it was made.
+    pub fn calmed(&self) -> usize {
+        self.calm.times()
+    }
     /// Whether a hand has it.
     pub(crate) fn is_held(&self) -> bool {
         self.grab.is_some()
@@ -237,6 +277,7 @@ impl PhysBoneChain {
             l.tip += by;
             l.base.p += by;
         }
+        self.calm.carry(by);
         for p in [&mut self.tick_anchor.p, &mut self.tick_origin, &mut self.anchor.p, &mut self.origin] {
             *p += by;
         }
@@ -305,7 +346,7 @@ impl PhysBoneChain {
                 let immobile = (s.immobile * s.immobile_curve.eval(u)).clamp(0., 1.);
                 let delta = if s.immobile_type == 1 { here - last_origin } else { now.p + dq * (l.tip - prev.p) - l.tip };
                 let old = l.tip + delta * immobile;
-                let spring = (s.spring * s.spring_curve.eval(u)).clamp(0., 1.);
+                let spring = (s.spring * s.spring_curve.eval(u)).clamp(0., 1.) * self.calm.keeps;
                 let mut pull = (s.pull * s.pull_curve.eval(u)).clamp(0., 1.);
                 let stiffness = if s.integration_type == 0 {
                     pull *= 1. - spring;
@@ -357,6 +398,14 @@ impl PhysBoneChain {
                 if let Some(m) = &self.meets {
                     dir = m.turn(j, start, dir, len * l.seen);
                 }
+                // As the animation alone would have it.
+                let way = || base.q * (offset * scale) / length;
+                if self.calm.led > 1e-3 && self.grab.is_none() {
+                    dir = dir.lerp(way(), self.calm.led).try_normalize().unwrap_or_else(way);
+                }
+                if let Some(place) = l.looked.filter(|_| k < n) {
+                    self.calm.look(place, base.p + way() * (length * l.seen), start + dir * (len * l.seen), length * l.seen, self.grab.is_some());
+                }
                 let turn = arc(ref_dir, dir);
                 l.solved = (turn * rot).normalize();
                 l.axis = (turn * axis) * l.stretch;
@@ -366,6 +415,9 @@ impl PhysBoneChain {
             if k < n {
                 prev = now;
                 last_origin = here;
+                if self.calm.stops(1. / HZ) {
+                    self.links.iter_mut().for_each(|l| l.velocity = Vec3::ZERO);
+                }
             }
         }
         self.tick_anchor = prev;

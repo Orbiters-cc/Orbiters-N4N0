@@ -348,7 +348,31 @@ fn unity_id(s: &str) -> Option<u64> {
     s.parse::<u64>().ok().or_else(|| s.parse::<i64>().ok().map(|i| i as u64)).filter(|id| *id != 0)
 }
 
+/// A scene's id in its project, from the file Unity keeps beside it.
+pub(crate) fn scene_guid(project: &Path, scene: &str) -> Option<String> {
+    let meta = std::fs::read_to_string(project.join(format!("{scene}.meta"))).ok()?;
+    Some(meta.lines().find_map(|l| l.strip_prefix("guid: "))?.trim().to_owned())
+}
+
 impl Holders {
+    /// [`Self::read`], again only once the scene was saved (this is asked every second, and a scene may weigh a gigabyte).
+    pub fn of(scene: &Path) -> Option<std::sync::Arc<Self>> {
+        use orbiters_core::locks::Locked;
+        type Read = (PathBuf, std::time::SystemTime, u64, Option<std::sync::Arc<Holders>>);
+        static LAST: std::sync::Mutex<Vec<Read>> = std::sync::Mutex::new(Vec::new());
+        let now = std::fs::metadata(scene).ok()?;
+        let (modified, len) = (now.modified().ok()?, now.len());
+        if let Some(read) = LAST.locked().iter().find(|r| r.0 == scene && r.1 == modified && r.2 == len) {
+            return read.3.clone();
+        }
+        let read = Self::read(scene).map(std::sync::Arc::new);
+        let mut last = LAST.locked();
+        last.retain(|r| r.0 != scene);
+        // (As many as a project's avatars with N4N0 usually stand in.)
+        last.truncate(7);
+        last.insert(0, (scene.to_owned(), modified, len, read.clone()));
+        read
+    }
     /// None when the scene cannot be read (not there, or not Unity's text).
     pub fn read(scene: &Path) -> Option<Self> {
         let Ok(ReadFile::Yaml(model, _)) = read_file(scene) else { return None };

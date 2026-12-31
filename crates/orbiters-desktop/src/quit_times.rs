@@ -81,7 +81,11 @@ fn programs_said(programs: &[Left]) -> Took {
             (_, Some(gone)) if gone < WORTH_SAYING => {}
             (Some(ended), Some(gone)) => said.extend([(p.what, p.held.unwrap_or(" ended after"), ended), (p.what, " gone after", gone)]), // i18n: not shown (a log's words)
             (None, Some(gone)) => said.push((p.what, " gone after", gone)), // i18n: not shown (a log's words)
-            (Some(ended), None) => said.push((p.what, " still there, ended after", ended)), // i18n: not shown (a log's words)
+            (Some(ended), None) => {
+                said.push((p.what, " still there, ended after", ended)); // i18n: not shown (a log's words)
+                // (What it was held at is why it was slow, gone or not: 60141.)
+                said.extend(p.held.map(|held| (p.what, held, ended)));
+            }
             (None, None) => said.push((p.what, " still runs", Duration::ZERO)), // i18n: not shown (a log's words)
         }
     }
@@ -111,6 +115,8 @@ mod tests {
         );
         programs[1].held = crate::ipc::held_at(0x4C56_0000);
         assert!(programs_said(&programs).to_string().starts_with("window ended with its own thread held, after 3027 ms, window gone after"));
+        programs[2].held = crate::ipc::held_at(0x4C56_0000);
+        assert!(programs_said(&programs).to_string().contains("overlay still there, ended after 90 ms, overlay ended with its own thread held, after 90 ms, voice worker"));
         assert_eq!(programs_said(&[]).to_string(), "nothing");
     }
 }

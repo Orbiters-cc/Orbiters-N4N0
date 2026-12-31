@@ -309,6 +309,30 @@ fn a_panic_s_frames_are_kept_without_folders() {
     }
 }
 
+/// Production 60535: a member's program has no symbols, so its frames say nothing. Its own places do, whole through the masker: numbers from the
+/// program's start, within it, and nothing of a library's.
+#[cfg(windows)]
+#[test]
+fn a_panic_says_where_in_the_program_it_was() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *const u8;
+    }
+    // SAFETY: this program's own header, in memory: where its second header is (0x3C), and in that how large the program is (0x50).
+    let size = unsafe {
+        let start = GetModuleHandleW(std::ptr::null());
+        start.add(start.add(0x3C).cast::<u32>().read() as usize + 0x50).cast::<u32>().read() as usize
+    };
+    let callers = big_blocks::callers();
+    assert!(callers.len() > 2 && callers.iter().all(|c| (0x1000..size).contains(c)), "{callers:x?} of {size:x}");
+    let said = places();
+    let numbers = said.strip_prefix("the program's own places: ").unwrap().trim_end();
+    assert!(numbers.split(' ').all(|n| usize::from_str_radix(n, 16).is_ok_and(|n| n < size)), "{said}");
+    let stack = format!("window · x.rs:1\n{said}{}", frames("   0: <unknown>\n   1: <unknown>\n"));
+    assert_eq!(masker().redact(&stack, STACK_MAX), stack);
+    assert!(stack.contains("1: <unknown>") && said_places(&[]).is_empty());
+}
+
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orbiters-diagnostics-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

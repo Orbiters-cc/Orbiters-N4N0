@@ -24,6 +24,23 @@ static HELD: [Row; ROWS] = [const { Row { at: AtomicUsize::new(0), size: AtomicU
 extern "system" {
     fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut std::ffi::c_void, hash: *mut u32) -> u16;
     fn GetModuleHandleW(name: *const u16) -> *mut std::ffi::c_void;
+    fn RtlPcToFileHeader(place: *const std::ffi::c_void, start: *mut *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+}
+
+/// Most of the program's own callers said of a panic.
+const OF_A_PANIC: usize = 40;
+
+/// Who called this, the nearest first: the program's own code only, each from the program's start, as that version's symbols name it.
+pub(crate) fn callers() -> Vec<usize> {
+    // (As many as Windows gives at once.)
+    let mut frames = [std::ptr::null_mut(); 62];
+    // SAFETY: a list of ours, as long as said; then this program's own start, and that of whatever program or library each place is in.
+    unsafe {
+        let seen = RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) as usize;
+        let start = GetModuleHandleW(std::ptr::null());
+        let ours = |place: &&*mut std::ffi::c_void| RtlPcToFileHeader(**place, &mut std::ptr::null_mut()) == start;
+        frames[..seen].iter().filter(ours).map(|place| *place as usize - start as usize).take(OF_A_PANIC).collect()
+    }
 }
 
 /// A big block was given. Allocates nothing; with no row free it is left out.

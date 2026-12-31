@@ -13,7 +13,7 @@ use orbiters_character::stage::worn::Programs;
 use orbiters_character::stage::Pipes;
 use orbiters_core::app_log::fault;
 use orbiters_core::locks::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -136,8 +136,8 @@ fn first<T>(what: impl FnOnce() -> T) -> T {
 enum State {
     #[default]
     None,
-    /// For which adapter (none: whichever Windows calls the fast one).
-    Coming(Option<u64>),
+    /// For which adapter (none: whichever Windows calls the fast one), and whose turn it is to say so ([`comes`]).
+    Coming(Option<u64>, u64),
     There(Arc<Card>),
     /// Told to whoever waited for it: the next who asks has it tried again.
     Failed(String),
@@ -145,12 +145,24 @@ enum State {
 
 static CARD: Mutex<State> = Mutex::new(State::None);
 static BELL: Condvar = Condvar::new();
+/// Each one that is made has a number of its own.
+static TURN: AtomicU64 = AtomicU64::new(1);
+
+/// The one made in this turn is there, or could not be made. Not when another was asked for since: that one is what everybody waits for, and
+/// this one would be in its place for a moment, for some to draw on it and the others on the next (production 60535).
+fn comes(state: &mut State, turn: u64, made: Result<Arc<Card>, String>) -> bool {
+    if !matches!(state, State::Coming(_, now) if *now == turn) {
+        return false;
+    }
+    *state = made.map_or_else(State::Failed, State::There);
+    true
+}
 
 /// It is there, or on its way, for this adapter.
 fn fits(state: &State, luid: Option<u64>) -> bool {
     match state {
         State::None | State::Failed(_) => false,
-        State::Coming(of) => luid.is_none() || of.is_none() || *of == luid,
+        State::Coming(of, _) => luid.is_none() || of.is_none() || *of == luid,
         State::There(c) => !c.lost() && luid.is_none_or(|l| l == c.luid),
     }
 }
@@ -161,17 +173,18 @@ pub fn ahead(luid: Option<u64>) {
     if fits(&state, luid) {
         return;
     }
-    let was = std::mem::replace(&mut *state, State::Coming(luid));
+    let turn = TURN.fetch_add(1, Ordering::Relaxed);
+    let was = std::mem::replace(&mut *state, State::Coming(luid, turn));
     let made = std::thread::Builder::new().name("worn-card".into()).spawn(move || {
-        let made = Card::new(luid).map(Arc::new);
+        let made = Card::new(luid).map(Arc::new).map_err(|e| e.to_string());
         let card = made.as_ref().ok().cloned();
-        *CARD.locked() = match made {
-            Ok(card) => State::There(card),
-            Err(e) => State::Failed(e.to_string()),
-        };
+        let kept = comes(&mut CARD.locked(), turn, made);
         BELL.notify_all();
+        if !kept {
+            log_info!("worn avatar: the card's device is not needed, another was asked for meanwhile"); // i18n: not shown (the log)
+        }
         // What it draws by, while the avatar is read: whoever needs one before that makes it there.
-        if let Some(card) = card {
+        if let Some(card) = card.filter(|_| kept) {
             card.programs.ready(&card.device);
             // What its pictures go to SteamVR through is a device as well, kept from here on: it was made only once the headset was on. (Whoever
             // needs it says why it cannot be had.)
@@ -215,7 +228,7 @@ pub fn of(luid: Option<u64>) -> anyhow::Result<Arc<Card>> {
         match &*state {
             State::There(card) if fits(&state, luid) => return Ok(card.clone()),
             State::Failed(why) => return Err(anyhow::anyhow!("{why}")),
-            State::Coming(_) => {}
+            State::Coming(..) => {}
             // It was made for another adapter meanwhile, or is lost already.
             State::There(_) | State::None => {
                 drop(state);
@@ -228,9 +241,34 @@ pub fn of(luid: Option<u64>) -> anyhow::Result<Arc<Card>> {
     }
 }
 
+/// Another one, in the place of the one there is.
+#[cfg(test)]
+pub fn another() -> anyhow::Result<Arc<Card>> {
+    let card = Arc::new(Card::new(None)?);
+    let was = std::mem::replace(&mut *CARD.locked(), State::There(card.clone()));
+    drop(was);
+    Ok(card)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Production 60535: the headset's adapter was known only after one was on its way for whichever is the fast one, and both ended up in use. The
+    /// one made for the question before is nobody's, whichever is done first.
+    #[test]
+    fn one_made_for_an_older_question_is_nobody_s() {
+        let none = || Err::<Arc<Card>, _>("no such adapter".to_string());
+        let mut state = State::Coming(Some(2), 8);
+        assert!(!comes(&mut state, 7, none()) && matches!(state, State::Coming(Some(2), 8)), "the older one's end changes nothing");
+        assert!(comes(&mut state, 8, none()) && matches!(state, State::Failed(_)));
+        assert!(!comes(&mut state, 7, none()) && matches!(state, State::Failed(_)), "nor once the newer one is done");
+        let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let Ok(old) = Card::new(None).map(Arc::new) else { return };
+        let gone = Arc::downgrade(&old);
+        let mut state = State::Coming(None, 9);
+        assert!(!comes(&mut state, 8, Ok(old)) && gone.upgrade().is_none() && matches!(state, State::Coming(None, 9)));
+    }
 
     /// One for all who ask, and another one only once the driver took it.
     #[test]

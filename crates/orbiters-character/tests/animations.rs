@@ -1,7 +1,8 @@
 //! All animations on bodies of every build: no made-up avatar's foot slides, no joint breaks, no loop jumps.
 use orbiters_character::acts::ACTS;
 use orbiters_character::check::look;
-use orbiters_character::format::{Character, Mesh};
+use glam::Quat;
+use orbiters_character::format::{Character, HumanBone, Mesh};
 use orbiters_character::made_up::{Build, character};
 use orbiters_character::measure::Missing;
 use orbiters_character::mesh::Model;
@@ -167,6 +168,40 @@ fn soles_above_or_below_the_avatars_origin_stand_on_the_ground() {
     p.advance(0.0);
     p.seek(ACTS[0].intro_len + 1.0);
     assert!(p.rig.sole(&p.skel, 0)[0].y.abs() < 0.03);
+    // Five metres up, and of its legs nothing is drawn (a robe, a ghost): the ground is under what there is of it.
+    let mut c = character(Build::HUMAN);
+    let legs = [HumanBone::UpperLegL, HumanBone::UpperLegR].map(|b| c.bone(b).unwrap());
+    for m in &mut c.meshes {
+        for (joints, weights) in m.joints.iter().zip(&mut m.weights) {
+            (0..4).filter(|k| legs.iter().any(|l| c.skeleton.under(m.skin_bones[joints[*k] as usize], *l))).for_each(|k| weights[k] = 0.0);
+        }
+    }
+    c.skeleton.rest_pos[1].y += 5.0;
+    let (rig, _) = Rig::new(&c).unwrap();
+    assert!((4.9..5.3).contains(&rig.floor), "{}", rig.floor);
+}
+
+/// 60526: saved in its project lying down, on its head or with a leg up, it stands here as it was built, of the same measures.
+#[test]
+fn an_avatar_saved_in_another_pose_stands_as_it_was_built() {
+    for build in [Build::HUMAN, Build::DIGITIGRADE] {
+        let c = character(build);
+        let body = |c: &Character| Rig::new(c).map(|(r, _)| (r.unit, r.body));
+        let (unit, built) = body(&c).unwrap();
+        for (bone, turn) in [(HumanBone::Hips, -1.57), (HumanBone::Hips, 3.1), (HumanBone::UpperLegL, -1.9)] {
+            let mut c = c.clone();
+            let i = c.bone(bone).unwrap();
+            let over = c.skeleton.world_rot[c.skeleton.parent(i).unwrap()];
+            c.skeleton.rest_rot[i] = over.inverse() * Quat::from_rotation_x(turn) * over * c.skeleton.rest_rot[i];
+            let (u, is) = body(&c).unwrap_or_else(|e| panic!("{bone:?} {turn}: {e:?}"));
+            for (is, was) in [(u, unit), (is.height, built.height), (is.toe, built.toe), (is.hip_half, built.hip_half), (is.head_front, built.head_front), (is.tail, built.tail)] {
+                assert!((is - was).abs() < 0.02, "{bone:?} {turn}: {is} for {was}");
+            }
+            // (With nothing that says how it was built it is refused, and how it lies is said.)
+            c.meshes.iter_mut().for_each(|m| m.bind_poses.iter_mut().for_each(|b| *b = glam::Mat4::ZERO));
+            assert!(body(&c).is_err());
+        }
+    }
 }
 
 #[test]
@@ -186,9 +221,9 @@ fn a_strange_avatar_is_refused_in_words() {
     assert_eq!(why(&|c| rename(c, "knee")), Some(Missing::Legs));
     assert_eq!(why(&|c| c.meshes.clear()), Some(Missing::Mesh));
     assert_eq!(why(&|c| c.meshes = vec![Mesh::default()]), Some(Missing::Mesh));
-    assert_eq!(why(&|c| c.skeleton.rest_scale.iter_mut().for_each(|s| *s *= 0.0)), Some(Missing::NotStanding));
-    assert_eq!(why(&|c| c.skeleton.rest_pos[3].y = -3.0), Some(Missing::NotStanding));
-    assert_eq!(why(&|c| c.skeleton.rest_pos[5].x = f32::NAN), Some(Missing::NotStanding));
+    assert!(matches!(why(&|c| c.skeleton.rest_scale.iter_mut().for_each(|s| *s *= 0.0)), Some(Missing::NotStanding(_))));
+    assert!(matches!(why(&|c| c.skeleton.rest_pos[3].y = -3.0), Some(Missing::NotStanding(_))));
+    assert!(matches!(why(&|c| c.skeleton.rest_pos[5].x = f32::NAN), Some(Missing::NotStanding(_))));
 }
 
 #[test]

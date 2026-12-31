@@ -15,7 +15,7 @@ use orbiters_core::settings::{AccountPins, PinnedAvatar};
 const NAMES: [&str; 14] = ["Copper Owl", "Sunset Kitsune", "Rubber Duck", "Moss Fox (winter coat)", "Walking Toaster", "Paper Crane", "Tiny Dragon", "Glass Cat", "Retro Astronaut", "Moon Rabbit", "Cloud Whale", "Pixel Knight", "Velvet Moth", "Cactus Pal"]; // i18n: not shown (made-up avatars)
 const ME: &str = "usr_00000000-0000-4000-8000-000000000009";
 
-const SCENES: [&str; 19] = [
+const SCENES: [&str; 22] = [
     "b1252-wearing",
     "b1252-wearing-few",
     "b1252-wearing-pinned",
@@ -38,6 +38,10 @@ const SCENES: [&str; 19] = [
     "b1252-real-headphones",
     "b1252-real-gallery",
     "b1252-setting",
+    // An avatar pressed was not put on (batch 1316): the warning over Home, over another page, and signed out.
+    "b1252-not-worn",
+    "b1252-not-worn-elsewhere",
+    "b1252-not-worn-signed-out",
 ];
 
 fn real() -> std::sync::Arc<orbiters_character::format::Character> {
@@ -98,6 +102,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
     if name == "b1252-setting" {
         return app.open_settings("appearance.home-avatar", 0.0);
     }
+    if name == "b1252-not-worn-elsewhere" {
+        return;
+    }
     // The friends and Where, as for somebody signed in; without them (signed out, "alone"), the content has their room.
     if !matches!(name, "b1252-wearing-signed-out" | "b1252-wearing-nothing" | "b1252-lane-alone") {
         super::launcher::stand_in(ctx, app, super::launcher::data("launcher-list"));
@@ -127,6 +134,15 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
     }
 }
 
+/// Why the avatar pressed was not put on, in the scenes that warn of it.
+fn not_worn(name: &str) -> Option<Why> {
+    match name {
+        "b1252-not-worn" | "b1252-not-worn-elsewhere" => Some(Why::DidNotFollow),
+        "b1252-not-worn-signed-out" => Some(Why::SignIn),
+        _ => None,
+    }
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let mut home = scenarios.iter().find(|s| s.name == "home").map(|s| s.snapshot.clone()).unwrap_or_else(|| scenarios[0].snapshot.clone());
     home.account.state = crate::state::AccountState::SignedIn { username: "tester".into() };
@@ -145,7 +161,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             }
             "b1252-lane-pressed" => s.public_avatars.equip = Some(Equip { id: id(2), name: NAMES[2].into(), state: EquipState::Busy, serial: 1, previous: None, undo_of: None, account: None }),
             "b1252-wearing-none" => s.public_avatars.wears = None,
-            "b1252-wearing-signed-out" | "b1252-wearing-nothing" => s.vrchat_login.user = None,
+            "b1252-wearing-signed-out" | "b1252-wearing-nothing" | "b1252-not-worn-signed-out" => s.vrchat_login.user = None,
             "b1252-wearing-in-game" => {
                 s.vrchat.running = true;
                 s.n4n0.avatar_id = Some(id(2));
@@ -153,9 +169,16 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             "b1252-wearing-hover" => pointer = Some(pos2(420.0, 190.0)),
             _ => {}
         }
+        if let Some(why) = not_worn(name) {
+            use crate::controller::avatar_gun::{Card, CardKind, Helps, Hint, NotWorn};
+            let ten_minutes = 600_000;
+            let helps = Some(if why.signs_in() { Helps::SignIn } else { Helps::TryAgain });
+            let kind = CardKind::NotWorn(NotWorn { why: why.says_short(), worn: NAMES[0].into(), helps });
+            s.avatar_gun.card = Some(Card { id: 1, kind, from: String::new(), avatar_id: id(2), avatar: NAMES[2].into(), thumbnail: String::new(), until_ms: crate::controller::unix_ms() + ten_minutes, for_ms: 2 * ten_minutes, hint: Hint::None });
+        }
         scenarios.push(Scenario {
             name,
-            page: if name == "b1252-setting" { Page::Settings } else { Page::Home },
+            page: if matches!(name, "b1252-setting" | "b1252-not-worn-elsewhere") { Page::Settings } else { Page::Home },
             snapshot: s,
             frames: if name.starts_with("b1252-real") { 480 } else { 90 },
             open_detail: false,

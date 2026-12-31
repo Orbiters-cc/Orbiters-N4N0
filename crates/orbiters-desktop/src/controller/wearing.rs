@@ -7,7 +7,7 @@
 //! ([`orbiters_core::vrchat_api::account_wears`]), the game says it over OSC, and before either did, it is the last one worn here.
 
 use super::{Controller, Shared};
-use crate::parts::public_avatars::Wears;
+use crate::parts::public_avatars::{EquipState, Wears};
 use orbiters_core::avatar_history::{self, Fact, WornAvatar};
 use orbiters_core::locks::*;
 use orbiters_core::vrchat_api::{Avatar, Error};
@@ -16,8 +16,6 @@ use std::sync::Mutex;
 
 /// The avatars asked about in one go at most (each a request, at the client's pace): Home's first page or two of cards.
 const ASKED: usize = 12;
-/// What the app started with, kept by the one before it ([`Controller::wears_from_before`]), and since when it was worn.
-static BEFORE: Mutex<Option<(Wears, i64)>> = Mutex::new(None);
 /// What was kept last: nothing is written while it is worn on.
 static KEPT: Mutex<Option<Wears>> = Mutex::new(None);
 
@@ -131,17 +129,30 @@ impl Controller {
         }
         // Until VRChat or the game said it: the last one worn here.
         if let Some((last, at)) = worn.iter().filter(|a| a.at > 0).max_by_key(|a| a.at).map(|a| (a.id.clone(), a.at)) {
-            let before = BEFORE.locked().clone();
-            self.update_if(|s| {
-                let says = by_history(s.public_avatars.wears.as_ref(), before.as_ref(), user, &last, at);
-                if says {
-                    s.public_avatars.wears = Some(Wears { user: None, avatar: last });
-                }
-                says
-            });
-            self.wears_kept();
+            self.wears_by_history(user, last, at);
         }
         worn
+    }
+
+    /// `last` is the newest of the avatars worn here by `user`, put on `at`: it is the one worn while neither VRChat nor the game said
+    /// which is ([`by_history`]).
+    pub(super) fn wears_by_history(&self, user: Option<&str>, last: String, at: i64) {
+        self.update_if(|s| {
+            let before = self.wears_before.locked().clone();
+            let says = by_history(s.public_avatars.wears.as_ref(), before.as_ref(), user, &last, at);
+            if says {
+                s.public_avatars.wears = Some(Wears { user: None, avatar: last });
+            }
+            says
+        });
+        self.wears_kept();
+    }
+
+    /// VRChat or the game said which avatar is worn: what the app started with is no longer what is known, also where it is that very
+    /// avatar again. (The record has only what the game put on: one chosen with the game closed is in none, and an older one put on in
+    /// the game since the start took its place at each look at the list; each answer of VRChat's then showed the chosen one for a moment.)
+    pub(super) fn wears_is_said(&self) {
+        self.wears_before.locked().take();
     }
 
     /// At the start, before the window asks: the avatar worn when the app was last used, so that Home has it from its first picture.
@@ -152,7 +163,7 @@ impl Controller {
         }
         let Some(l) = avatar_history::last(&avatar_history::record_path()) else { return };
         let wears = Wears { user: l.user, avatar: l.avatar };
-        *BEFORE.locked() = Some((wears.clone(), l.at as i64));
+        *self.wears_before.locked() = Some((wears.clone(), l.at as i64));
         self.update_if(|s| {
             let none = s.public_avatars.wears.is_none();
             if none {
@@ -184,12 +195,15 @@ impl Controller {
         self.update_if(|s| {
             let Some(user) = s.vrchat_login.user.as_ref().map(|u| u.id.clone()) else { return false };
             let Some(avatar) = orbiters_core::vrchat_api::account_wears(&user) else { return false };
+            self.wears_is_said();
+            // (With the game running, the account's avatar is not yet the one the game shows.)
+            let late = !s.vrchat.running && super::not_worn::came_after_all(s, &avatar, EquipState::Chosen);
             let now = Some(Wears { user: Some(user), avatar });
             let changed = s.public_avatars.wears != now;
             if changed {
                 s.public_avatars.wears = now;
             }
-            changed
+            changed || late
         });
         self.wears_kept();
     }
@@ -209,12 +223,14 @@ impl Controller {
             if matches!((&user, &s.vrchat_login.user), (Some(p), Some(u)) if *p != u.id) {
                 return false;
             }
+            self.wears_is_said();
+            let late = super::not_worn::came_after_all(s, avatar, EquipState::Worn);
             let now = Some(Wears { user: user.or_else(|| s.vrchat_login.user.as_ref().map(|u| u.id.clone())), avatar: avatar.to_string() });
             let changed = s.public_avatars.wears != now;
             if changed {
                 s.public_avatars.wears = now;
             }
-            changed
+            changed || late
         });
         self.wears_kept();
     }

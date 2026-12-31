@@ -11,6 +11,7 @@ use super::super::Cx;
 use super::copies::Picker;
 use crate::home_character::elsewhere::Line;
 use crate::home_character::{Host, Said};
+use crate::controller::avatar_gun::CardKind;
 use crate::controller::public_avatars::{Command, Equip, EquipState, Why};
 use crate::controller::vrchat_data::{Request, Response, Scope};
 use crate::controller::vrchat_login::Presence;
@@ -54,7 +55,7 @@ const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 pub const EMPTY: &str = mark("The avatars you wear will show up here.");
 pub const PIN: &str = mark("Pin");
 pub const UNPIN: &str = mark("Unpin");
-pub const GONE: &str = mark("VRChat says you can't wear this avatar anymore.");
+pub use crate::parts::public_avatars::GONE;
 pub const PREPARING: &str = mark("Getting it ready for Home…");
 pub const LOOKING: &str = mark("Looking for your Unity projects…");
 pub const UNNAMED: &str = mark("Unnamed avatar");
@@ -148,20 +149,6 @@ fn account(snap: &Snapshot) -> String {
     login.user.as_ref().or(login.known.as_ref()).map(|u| u.id.clone()).unwrap_or_default()
 }
 
-/// Why, in words that fit a press here (Public Avatars' speak of its Equip button).
-fn says(why: &Why) -> String {
-    match why {
-        Why::SignIn => tr("Sign in to VRChat to change avatar here.").into(),
-        Why::Gated => tr("VRChat sign-in isn't available for your Orbiters account right now, so avatars can't be changed here.").into(),
-        Why::NotRunning => tr("Start VRChat first.").into(),
-        Why::NotLoaded => tr("VRChat is still loading. Try again once you're in a world.").into(),
-        Why::Capturing => tr("A 3D picture is being taken. Try again once it's done.").into(),
-        Why::NotPublic => tr(GONE).into(),
-        Why::Failed(words) => words.clone(),
-        why => why.says(),
-    }
-}
-
 /// The line under the cards, each piece with whether it stands out: which avatar was not put on and why; OSC off, which is no
 /// avatar's doing, as the camera tools say it.
 fn hint_words(r: &Refused) -> Vec<(String, bool)> {
@@ -170,8 +157,8 @@ fn hint_words(r: &Refused) -> Vec<(String, bool)> {
         return vec![(head, true), (format!("   {line}"), false)];
     }
     vec![match r.name.trim() {
-        "" => (says(&r.why), false),
-        name => (format!("{name}: {}", says(&r.why)), false),
+        "" => (r.why.says_short(), false),
+        name => (format!("{name}: {}", r.why.says_short()), false),
     }]
 }
 
@@ -274,8 +261,9 @@ impl State {
     /// Follows the press on its way; `send` puts it to the service.
     fn follow_press(&mut self, snap: &Snapshot, now: f64, send: impl FnOnce(Command)) {
         let equip = snap.public_avatars.equip.as_ref();
-        // Followed after all, later than it was waited for (an avatar long to download).
-        if self.refused.as_ref().is_some_and(|r| worn_now(snap) == Some(r.id.as_str())) {
+        // Followed after all, later than it was waited for (an avatar long to download); or the card says it, on every page.
+        let told = |id: &str| snap.avatar_gun.card.as_ref().is_some_and(|c| c.avatar_id == id && matches!(c.kind, CardKind::NotWorn(_)));
+        if self.refused.as_ref().is_some_and(|r| worn_now(snap) == Some(r.id.as_str()) || told(&r.id)) {
             self.refused = None;
         }
         let Some(w) = self.wanted.as_mut() else { return };
@@ -683,6 +671,8 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
             if worn.as_deref() != Some(a.id.as_str()) {
                 state.press(&a, now);
                 ctx.request_repaint();
+            } else {
+                log_info!("home: the avatar pressed is shown as worn already, nothing is asked"); // i18n: not shown (a log's line)
             }
         }
         Some(Asked::Copy(i, from)) => {
@@ -808,6 +798,7 @@ fn stand_in(ui: &Ui, rect: Rect, pic_h: f32) {
 mod tests {
     use super::*;
     use crate::parts::public_avatars::Wears;
+    use crate::controller::avatar_gun::{Card, Hint, NotWorn};
 
     fn id(n: usize) -> String {
         format!("avtr_00000000-0000-4000-8000-{n:012}")
@@ -948,6 +939,11 @@ mod tests {
             s.follow_press(&snap, 1.3, |_| {});
             assert!(s.refused.is_none());
         }
+        // The card says why: the line under the cards does not say it a second time.
+        let kind = CardKind::NotWorn(NotWorn { why: String::new(), worn: String::new(), helps: None });
+        snap.avatar_gun.card = Some(Card { id: 1, kind, from: String::new(), avatar_id: id(3), avatar: String::new(), thumbnail: String::new(), until_ms: 1, for_ms: 1, hint: Hint::None });
+        s.follow_press(&snap, 1.3, |_| {});
+        assert!(s.refused.is_none());
         // Taken: the mark stays on it while the state follows.
         s.press(&avatar(3), 2.0);
         s.follow_press(&snap, 2.1, |c| sent.push(c));
@@ -988,7 +984,7 @@ mod tests {
     #[test]
     fn every_refusal_is_said_without_the_equip_button() {
         for why in [Why::Gated, Why::SignIn, Why::Elsewhere, Why::Checking, Why::NotRunning, Why::NotLoaded, Why::OtherAccount, Why::Capturing, Why::NotPublic, Why::DidNotFollow, Why::NotAllowed, Why::NoPcBuild, Why::RateLimited { seconds: 4 }, Why::NotFollowedByOsc { heard: true, sign_in: true }, Why::NotFollowedByOsc { heard: false, sign_in: false }, Why::OscOff(crate::osc_off::OscOff::Vrchat), Why::Failed("x".into())] {
-            let words = says(&why);
+            let words = why.says_short();
             assert!(!words.is_empty() && !words.to_lowercase().contains("equip"), "{words}");
         }
     }

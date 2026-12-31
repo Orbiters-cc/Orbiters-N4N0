@@ -3529,7 +3529,8 @@ pub(super) fn avatar_portrait(seed: usize) -> ColorImage {
 /// desktop mode's corner show them, over a bright and a dark made-up world. The language is the run's (`--language`).
 pub(super) fn avatar_gun_shots(out: &Path) -> anyhow::Result<()> {
     use crate::avatar_gun_picker::{self as picker, Stage, Store};
-    use crate::controller::avatar_gun::{Card, CardKind, Failure, Hint};
+    use crate::controller::avatar_gun::{Card, CardKind, Failure, Helps, Hint, NotWorn};
+    use crate::controller::public_avatars::Why;
     use panels::{Action, Sheet};
     let lang = orbiters_i18n::language().tag();
     let hd = vec2(1280.0, 720.0);
@@ -3582,6 +3583,7 @@ pub(super) fn avatar_gun_shots(out: &Path) -> anyhow::Result<()> {
     // change's with its hint, pointed at, and each of its answers.
     let card = |kind: CardKind, hint: Hint| Card { id: 1, kind, from: "Kite".into(), avatar_id: "avtr_00000000-0000-4000-8000-000000000003".into(), avatar: "Starlight Witch".into(), thumbnail: String::new(), until_ms: 20_000, for_ms: 20_000, hint }; // i18n: not shown (made-up names)
     use crate::avatar_gun_ui::Part;
+    let not_worn = |why: Why, helps: Option<Helps>| CardKind::NotWorn(NotWorn { why: why.says_short(), worn: if helps.is_some() { "Copper Owl".into() } else { String::new() }, helps }); // i18n: not shown (a made-up name)
     let faces = [
         ("ask", card(CardKind::Ask, Hint::None), Some(Part::Main)),
         ("changing", card(CardKind::Changing, Hint::None), None),
@@ -3591,9 +3593,14 @@ pub(super) fn avatar_gun_shots(out: &Path) -> anyhow::Result<()> {
         ("first-turned-off", card(CardKind::Changed, Hint::TurnedOff), None),
         ("first-kept-on", card(CardKind::Changed, Hint::KeptOn), None),
         ("failed", card(CardKind::Failed(Failure::DidNotFollow { signed_in: false }), Hint::None), Some(Part::Other)),
+        // An avatar the person pressed was not put on (batch 1316).
+        ("not-worn", card(not_worn(Why::DidNotFollow, Some(Helps::TryAgain)), Hint::None), None),
+        ("not-worn-pointed", card(not_worn(Why::NotLoaded, Some(Helps::TryAgain)), Hint::None), Some(Part::Main)),
+        ("not-worn-osc", card(not_worn(Why::NotFollowedByOsc { heard: false, sign_in: true }, Some(Helps::SignIn)), Hint::None), None),
+        ("not-worn-gone", card(not_worn(Why::NotPublic, None), Hint::None), None),
     ];
     for (name, face, hover) in &faces {
-        let [w, h] = if face.hinted() { crate::avatar_gun_ui::VR_TALL_PX } else { crate::avatar_gun_ui::VR_PX };
+        let [w, h] = crate::avatar_gun_ui::vr_px(face);
         for (ground, colour) in [("bright", Color32::from_rgb(226, 232, 240)), ("dark", Color32::from_rgb(20, 18, 34))] {
             let (pw, ph) = (w + 80, h + 80);
             let mut canvas = Canvas::new(pw, ph);
@@ -3611,7 +3618,7 @@ pub(super) fn avatar_gun_shots(out: &Path) -> anyhow::Result<()> {
     // Desktop mode: the first change's card in the bottom right corner of a VRChat window (a made-up evening sky), at the
     // size and place desk_notice gives it, with nothing in its way.
     #[cfg(windows)]
-    for (name, face, hover) in faces.iter().filter(|(n, _, _)| matches!(*n, "changed" | "first" | "first-pointed" | "first-turned-off")) {
+    for (name, face, hover) in faces.iter().filter(|(n, _, _)| matches!(*n, "changed" | "first" | "first-pointed" | "first-turned-off" | "not-worn" | "not-worn-gone")) {
         let (w, h) = (hd.x as u32, hd.y as u32);
         let (rect, zoom) = crate::overlay::orbit::desk_notice::rect_of(hd, crate::avatar_gun_ui::size(face));
         let mut canvas = Canvas::new(w, h);

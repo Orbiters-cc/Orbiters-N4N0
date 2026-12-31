@@ -22,7 +22,7 @@ pub fn set_page_opener(open: PageOpener) {
 }
 
 /// Opens `page` of the window (its name as the window knows it: `page:Home`).
-fn show_page(page: &str) -> Result<(), String> {
+pub(super) fn show_page(page: &str) -> Result<(), String> {
     let open = PAGE_OPENER.get().ok_or("The Orbiters window cannot be opened from here.")?; // i18n: not shown
     open(page.to_string());
     Ok(())

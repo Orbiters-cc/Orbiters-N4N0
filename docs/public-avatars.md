@@ -55,6 +55,16 @@ VRChat's own hosts. One searcher for the app, in the service: the window and the
 
 The page shows Equipping…, then Wearing, or the reason it failed with what to do.
 
+A switch that failed is also told outside the page (batch 1316, `controller/not_worn.rs`), wherever it was asked for: a card
+with the avatar's name, why, which one is worn still, and Try again (or signing in) where that helps. The window has it on every
+page, the headset in its band, the desktop in the corner of VRChat's window; with no window and no game, the system's notification
+says it. It failed when it was refused at the press, when VRChat's answer was no, or when the game did not name the avatar: 8 s
+after VRChat's API, 8 s after OSC, and up to 45 s from the press where VRChat's API had said yes (the game may be downloading it).
+Named later still, it is worn and the card goes. The next press takes the card away too.
+
+What is worn (`controller/wearing.rs`) is what VRChat or the game said last. The record of avatars worn here says it only until
+either did: one chosen with the game closed is not in that record.
+
 Nobody signed in to VRChat here, or the sign-in not offered to this Orbiters account (batch 1260; Home's Wearing goes the
 same way):
 

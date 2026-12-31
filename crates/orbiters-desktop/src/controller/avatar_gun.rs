@@ -43,6 +43,8 @@ const STREAM_RETRY_MOST: Duration = Duration::from_secs(60);
 const EVENT_MOST: usize = 16 * 1024;
 /// Requests to Orbiters give up after this.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// An avatar the person pressed and VRChat's web service said yes to is waited for so long: the game may have to download it.
+const LOADS_FOR: Duration = Duration::from_secs(45);
 /// How long the notices stay: after a change (its Undo with it), and when a change could not be made.
 const CHANGED_FOR_MS: u64 = 20_000;
 const FAILED_FOR_MS: u64 = 12_000;
@@ -65,6 +67,9 @@ pub struct Status {
     /// The card up now.
     pub card: Option<Card>,
 }
+
+/// The next card's number, whatever it says.
+pub(super) static CARDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// What is asked of the hit player, or told them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +132,35 @@ pub enum CardKind {
     Undoing,
     /// "Could not change your avatar", and why.
     Failed(Failure),
+    /// Nobody's shot: an avatar the person pressed was not put on (`controller/not_worn.rs`).
+    NotWorn(NotWorn),
+}
+
+/// What the warning of a switch that did not go says ([`CardKind::NotWorn`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NotWorn {
+    /// Why, in words.
+    pub why: String,
+    /// The avatar worn still, by name; empty where nobody said it.
+    pub worn: String,
+    /// What its button does; none where nothing would help.
+    pub helps: Option<Helps>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Helps {
+    TryAgain,
+    SignIn,
+}
+
+impl NotWorn {
+    /// Which avatar is worn now.
+    pub fn still(&self) -> String {
+        match self.worn.trim() {
+            "" => tr(STAYS).to_string(),
+            name => fill(tr(STILL_WORN), &[("avatar", &name)]),
+        }
+    }
 }
 
 /// Why a change was not made.
@@ -157,6 +191,11 @@ pub const CHANGED: &str = mark("{name} changed your avatar");
 pub const CHANGING: &str = mark("Changing your avatar…");
 pub const UNDOING: &str = mark("Changing back…");
 pub const FAILED: &str = mark("Could not change your avatar");
+pub const NOT_PUT_ON: &str = mark("Couldn't put on {avatar}");
+pub const STILL_WORN: &str = mark("You're still wearing {avatar}");
+pub const STAYS: &str = mark("Your avatar stays as it was");
+pub const TRY_AGAIN: &str = mark("Try again");
+pub const SIGN_IN: &str = mark("Sign in to VRChat");
 pub const ALLOW: &str = mark("Allow");
 pub const NOT_NOW: &str = mark("Not now");
 pub const UNDO: &str = mark("Undo");
@@ -175,7 +214,8 @@ impl Card {
             CardKind::Changing => tr(CHANGING).to_string(),
             CardKind::Changed => fill(tr(CHANGED), &[("name", &self.from)]),
             CardKind::Undoing => tr(UNDOING).to_string(),
-            CardKind::Failed(_) => tr(FAILED).to_string(),
+            CardKind::NotWorn(_) if !self.avatar.trim().is_empty() => fill(tr(NOT_PUT_ON), &[("avatar", &self.avatar.trim())]),
+            CardKind::Failed(_) | CardKind::NotWorn(_) => tr(FAILED).to_string(),
         }
     }
 
@@ -183,6 +223,7 @@ impl Card {
     pub fn detail(&self) -> String {
         match &self.kind {
             CardKind::Failed(why) => why.says().to_string(),
+            CardKind::NotWorn(n) => n.why.clone(),
             CardKind::Ask | CardKind::Changed | CardKind::Changing => self.avatar.clone(),
             CardKind::Undoing => String::new(),
         }
@@ -206,6 +247,7 @@ impl Card {
             CardKind::Ask => (Some(tr(ALLOW)), Some(tr(NOT_NOW))),
             CardKind::Changed => (Some(tr(UNDO)), None),
             CardKind::Failed(_) => (None, None),
+            CardKind::NotWorn(NotWorn { helps, .. }) => (helps.map(|h| tr(if h == Helps::SignIn { SIGN_IN } else { TRY_AGAIN })), None),
             CardKind::Changing | CardKind::Undoing => (None, None),
         }
     }
@@ -333,13 +375,14 @@ pub(super) struct Runtime {
     connected: bool,
     /// Shots reported: their number and when (what comes back names them).
     shots: Vec<(String, Instant)>,
-    /// The hit under way, the card up, and the next card's number.
+    /// The hit under way, with its card's number.
     hit: Option<Hit>,
-    cards: u64,
     /// When the gun last changed this avatar; the avatar worn before it, by hand; the avatar it put on.
     changed_at: Option<Instant>,
     before: Option<String>,
     put_on: Option<String>,
+    /// VRChat's web service said yes to the last avatar asked for.
+    api_took: bool,
     choose: u64,
     stop: bool,
     /// What tests' hits were answered with (no server is told).
@@ -486,6 +529,10 @@ impl Controller {
                 if let Some(hit) = hit {
                     self.avatar_gun_undo(hit);
                 }
+            }
+            (CardKind::NotWorn(n), true) => {
+                self.avatar_gun_end(card);
+                self.not_worn_pressed(&shown, n.helps);
             }
             _ => self.avatar_gun_end(card),
         }
@@ -878,8 +925,7 @@ impl Controller {
             let (decision, pending) = {
                 let mut rt = ctl.avatar_gun.locked();
                 let decision = decide(allow, friend, rt.changed_at.map(|t| t.elapsed()), here, rt.hit.is_some());
-                rt.cards += 1;
-                let pending = Hit { shot: hit.shot.clone(), avatar, from: name, card: rt.cards, instance: instance.clone(), to: to.clone(), friend, allowed: false };
+                let pending = Hit { shot: hit.shot.clone(), avatar, from: name, card: CARDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed), instance: instance.clone(), to: to.clone(), friend, allowed: false };
                 if !matches!(decision, Decision::Refuse(_)) {
                     rt.hit = Some(pending.clone());
                 }
@@ -1034,12 +1080,16 @@ impl Controller {
     /// [`Self::avatar_gun_wear`], which waits for VRChat's word no longer than until `over`: another one was pressed.
     pub(super) fn avatar_wear_until(&self, id: &str, permitted: impl Fn() -> bool, over: impl Fn() -> bool) -> bool {
         let source = self.vrchat_source();
-        self.avatar_gun.locked().late_change = None;
+        {
+            let mut rt = self.avatar_gun.locked();
+            (rt.late_change, rt.api_took) = (None, false);
+        }
         let api = source.direct_available();
         let started = Instant::now();
         let asked = orbiters_core::clock::now_ns();
         if api {
             let sent = source.select_avatar_while(id, &permitted).is_ok();
+            self.avatar_gun.locked().api_took = sent;
             let echo = if sent { self.avatar_wait(id, asked, &over) } else { self.avatar_echo(id, asked) };
             log_info!("avatar change through API: sent {sent}, echo {echo} after {} ms", started.elapsed().as_millis(), sent = sent, echo = echo.name());
             if echo == Echo::Match {
@@ -1056,6 +1106,24 @@ impl Controller {
             return true;
         }
         self.avatar_wear_by_osc(id, api.then_some(started), over)
+    }
+
+    /// The game did not name `id` in the time the gun gives it, asked for since `since` (`started`): with VRChat's web service having said
+    /// yes to it, it may be on its way, and is waited for up to [`LOADS_FOR`] while `goes_on` (nobody pressed another). Named in the game's
+    /// log, OSC off, it is put on as well.
+    pub(super) fn avatar_comes_late(&self, id: &str, since: u64, started: Instant, goes_on: impl Fn() -> bool) -> bool {
+        let (took, wait) = {
+            let rt = self.avatar_gun.locked();
+            (rt.api_took, rt.change_wait.map_or(LOADS_FOR, |w| w * 4))
+        };
+        while took && started.elapsed() < wait && goes_on() {
+            if self.avatar_echo(id, since) == Echo::Match || self.view().n4n0.avatar_id.as_deref() == Some(id) {
+                log_info!("avatar change: came late, after {} ms", started.elapsed().as_millis()); // i18n: not shown (a log's line)
+                return true;
+            }
+            std::thread::sleep(TURN);
+        }
+        false
     }
 
     /// Puts `id` on by OSC's `/avatar/change` alone, held as done once VRChat names it: nothing is asked of VRChat's API. `asked_api`:

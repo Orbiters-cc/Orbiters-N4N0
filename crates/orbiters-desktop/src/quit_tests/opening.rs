@@ -293,7 +293,7 @@ fn an_app_that_cannot_start_says_so() {
     assert!(until(Duration::from_secs(30), || tree(run.service.id()).is_empty()), "it quits");
     word(&run, "app");
     let mut cmd = Command::new(&run.exe);
-    cmd.arg("--sandbox").arg(&run.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(["--page", "home", "--sandbox"]).arg(&run.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     sandboxed(&mut cmd, &run.root, None);
     let mut app = cmd.spawn().unwrap();
     let told = until(Duration::from_secs(30), || message_box(app.id()).is_some());

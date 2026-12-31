@@ -74,27 +74,37 @@ pub fn documents(text: &str) -> Vec<Doc<'_>> {
 }
 
 /// [`documents`] of a file too large to be held whole: `take` is given each (its class, its ID, whether it is stripped), its body to
-/// keep if it wants it, and says whether to go on. Only that one is in memory; one whose header is not `wanted` is passed over.
+/// keep if it wants it, and says whether to go on. Only that one is in memory, and no more of it than `room` says for its header (0:
+/// it is passed over). Of the rest of a larger one, which `take` is told of with a `false`, only those of `words` that are in it are
+/// left, at the end of the body.
 pub fn each<E: From<io::Error>>(
     from: &mut impl BufRead,
-    wanted: impl Fn((u32, i64, bool)) -> bool,
-    mut take: impl FnMut((u32, i64, bool), &mut String) -> Result<bool, E>,
+    room: impl Fn((u32, i64, bool)) -> usize,
+    words: &[&str],
+    mut take: impl FnMut((u32, i64, bool), &mut String, bool) -> Result<bool, E>,
 ) -> Result<(), E> {
     /// Memory kept from one body for the next.
     const ROOM: usize = 16 << 20;
     let mut head = None;
-    let mut body = Vec::new();
+    let (mut body, mut rest) = (Vec::new(), None::<Rest>);
     // Each turn begins at the start of a line.
     loop {
-        let (line, first) = (body.len(), from.fill_buf()?.first().copied());
+        let first = from.fill_buf()?.first().copied();
+        let into = rest.as_mut().map_or(&mut body, |rest| &mut rest.text);
+        let line = into.len();
         if first == Some(b'-') {
-            from.by_ref().take(HEADER.len() as u64).read_until(b'\n', &mut body)?;
+            from.by_ref().take(HEADER.len() as u64).read_until(b'\n', into)?;
         }
-        if first.is_none() || &body[line..] == HEADER.as_bytes() {
-            body.truncate(line);
-            if let Some(head) = head.take() {
+        if first.is_none() || &into[line..] == HEADER.as_bytes() {
+            into.truncate(line);
+            if let Some((head, _)) = head.take() {
+                let whole = rest.is_none();
+                if let Some(mut rest) = rest.take() {
+                    rest.look(words);
+                    words.iter().zip(rest.found).filter(|(_, found)| *found).for_each(|(word, _)| body.extend(word.bytes()));
+                }
                 let mut text = String::from_utf8(body).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-                if !take(head, &mut text)? {
+                if !take(head, &mut text, whole)? {
                     return Ok(());
                 }
                 body = text.into_bytes();
@@ -106,16 +116,85 @@ pub fn each<E: From<io::Error>>(
             }
             let mut line = HEADER.as_bytes().to_vec();
             from.read_until(b'\n', &mut line)?;
-            head = header(&String::from_utf8_lossy(&line)).filter(|&head| wanted(head));
-        } else if head.is_none() {
-            if body.pop() != Some(b'\n') {
+            head = header(&String::from_utf8_lossy(&line)).map(|head| (head, room(head))).filter(|&(_, room)| room > 0);
+            continue;
+        }
+        let ended = into.len() > line && into.last() == Some(&b'\n');
+        let Some((_, room)) = head else {
+            if !ended {
                 from.skip_until(b'\n')?;
             }
             body.clear();
-        } else if body.len() == line || body.last() != Some(&b'\n') {
-            from.read_until(b'\n', &mut body)?;
+            continue;
+        };
+        if let Some(rest) = &mut rest {
+            rest.pass(from, ended, words)?;
+            continue;
+        }
+        if !ended {
+            from.by_ref().take((room.saturating_sub(body.len()) as u64).saturating_add(1)).read_until(b'\n', &mut body)?;
+        }
+        if body.len() > room {
+            let mut end = room;
+            while end > 0 && body[end] & 0xc0 == 0x80 {
+                end -= 1;
+            }
+            let mut passed = Rest { text: body[end.saturating_sub(Rest::LONGEST)..].to_vec(), found: vec![false; words.len()] };
+            passed.pass(from, body.last() == Some(&b'\n'), words)?;
+            rest = Some(passed);
+            body.truncate(end);
         }
     }
+}
+
+/// What of a body there is no room for.
+struct Rest {
+    /// The last of it, not looked through yet.
+    text: Vec<u8>,
+    found: Vec<bool>,
+}
+
+impl Rest {
+    /// No word is longer: so much is looked at again with what comes after it.
+    const LONGEST: usize = 64;
+
+    /// To the end of the line.
+    fn pass(&mut self, from: &mut impl BufRead, mut ended: bool, words: &[&str]) -> io::Result<()> {
+        const PIECE: usize = 1 << 20;
+        while !ended {
+            ended = from.by_ref().take(PIECE as u64).read_until(b'\n', &mut self.text)? == 0 || self.text.last() == Some(&b'\n');
+            if self.text.len() > PIECE {
+                self.look(words);
+            }
+        }
+        Ok(())
+    }
+
+    fn look(&mut self, words: &[&str]) {
+        let text = String::from_utf8_lossy(&self.text);
+        for (found, word) in self.found.iter_mut().zip(words) {
+            *found = *found || text.contains(word);
+        }
+        self.text.drain(..self.text.len().saturating_sub(Self::LONGEST));
+    }
+}
+
+/// Where in a file each object of `class` begins, by its ID, in order.
+pub fn places(from: &mut impl BufRead, class: u32) -> io::Result<Vec<(i64, u64)>> {
+    let (mut found, mut at, mut line) = (vec![], 0, vec![]);
+    while let Some(&first) = from.fill_buf()?.first() {
+        let start = at;
+        line.clear();
+        if first == b'-' {
+            // (Longer than any header.)
+            at += from.by_ref().take(256).read_until(b'\n', &mut line)? as u64;
+            found.extend(header(&String::from_utf8_lossy(&line)).filter(|head| head.0 == class).map(|head| (head.1, start)));
+        }
+        if line.last() != Some(&b'\n') {
+            at += from.skip_until(b'\n')? as u64;
+        }
+    }
+    Ok(found)
 }
 
 /// A prefab instance. What it changes of the prefab can be hundreds of megabytes, and is six times that once parsed: it stays text,
@@ -138,17 +217,18 @@ impl Instance {
         Self { fields, text: body, changes: Some(changes) }
     }
 
-    /// Calls `each` with every change, in order.
-    pub fn changes(&self, mut each: impl FnMut(&Value)) {
+    /// Calls `each` with every change, in order, as long as it goes well.
+    pub fn changes<E>(&self, mut each: impl FnMut(&Value) -> Result<(), E>) -> Result<(), E> {
         let Some(range) = self.changes.clone() else {
-            return self.fields.at(&["m_Modification", "m_Modifications"]).items().iter().for_each(each);
+            return self.fields.at(&["m_Modification", "m_Modifications"]).items().iter().try_for_each(each);
         };
         let mut rest = &self.text[range];
         while !rest.is_empty() {
             let (one, after) = rest.split_at(rest.find("\n    - ").map_or(rest.len(), |at| at + 1));
-            parse(one).items().iter().for_each(&mut each);
+            parse(one).items().iter().try_for_each(&mut each)?;
             rest = after;
         }
+        Ok(())
     }
 }
 
@@ -880,7 +960,8 @@ PrefabInstance:
             let bytes = &text.as_bytes()[..end];
             let whole = String::from_utf8_lossy(bytes);
             let (mut now, mut from) = (vec![], std::io::BufReader::with_capacity(5, bytes));
-            each::<std::io::Error>(&mut from, |(class, ..)| class != 4, |head, body| {
+            each::<std::io::Error>(&mut from, |(class, ..)| if class == 4 { 0 } else { usize::MAX }, &[], |head, body, whole| {
+                assert!(whole);
                 now.push((head, body.clone()));
                 Ok(true)
             })
@@ -890,7 +971,7 @@ PrefabInstance:
             for (_, body) in now.into_iter().filter(|d| d.0 .0 == 1001) {
                 let (all, instance) = (fields(&body), Instance::new(body));
                 let mut each = vec![];
-                instance.changes(|change| each.push(change.clone()));
+                let _ = instance.changes(|change| Ok::<_, ()>(each.push(change.clone())));
                 assert_eq!(each, all.at(&["m_Modification", "m_Modifications"]).items(), "{end} bytes");
                 for path in [&["m_Modification", "m_TransformParent"][..], &["m_Modification", "m_RemovedComponents"], &["m_SourcePrefab"]] {
                     assert_eq!(instance.fields.at(path), all.at(path), "{end} bytes");
@@ -899,5 +980,24 @@ PrefabInstance:
             }
         }
         assert_eq!(changes, 2);
+        // One with room for so much of each: what is left out of a body leaves the words asked for, wherever the cut is.
+        for room in 1..200 {
+            let mut from = std::io::BufReader::with_capacity(5, text.as_bytes());
+            let mut whole = documents(&text).into_iter();
+            each::<std::io::Error>(&mut from, |_| room, &["value: deeper", "\u{e9}", "never"], |_, body, all| {
+                let before = whole.next().unwrap().body;
+                let cut = (0..=room).rev().find(|&end| before.is_char_boundary(end)).filter(|_| before.len() > room);
+                let mut said = before[..cut.unwrap_or(before.len())].to_string();
+                let near = cut.map_or("", |end| &before[(0..=end.saturating_sub(64)).rev().find(|&at| before.is_char_boundary(at)).unwrap()..]);
+                ["value: deeper", "\u{e9}"].iter().filter(|word| near.contains(**word)).for_each(|word| said.push_str(word));
+                assert_eq!((&*body, all), (&said, cut.is_none()), "room for {room}");
+                Ok(true)
+            })
+            .unwrap();
+            assert!(whole.next().is_none());
+        }
+        for (id, at) in places(&mut std::io::BufReader::with_capacity(5, text.as_bytes()), 1001).unwrap() {
+            assert!(text[at as usize..].starts_with(&format!("--- !u!1001 &{id}")), "{id} at {at}");
+        }
     }
 }

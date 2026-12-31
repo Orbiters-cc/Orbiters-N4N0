@@ -149,8 +149,26 @@ pub(crate) fn read(doc: &super::yaml::Doc<'_>) -> Option<Box<Value>> {
     relevant(doc).then(|| Box::new(doc.parse()))
 }
 
+/// What says which components are kept, wherever it is in one.
+pub(crate) const BUILD_TOOLS: [&str; 3] = ["mcbInstanceId:", "batchFolder:", "convertAtBuild:"];
+pub(crate) const RELEVANT: [&str; 13] = [
+    "blueprintId:",
+    "ViewPosition:",
+    "integrationType:",
+    "bonesAsSpheres:",
+    "ArmatureLink",
+    "caleProxy:",
+    "mergeTarget:",
+    "boneReference:",
+    "TargetTransform:",
+    "GlobalWeight:",
+    "FreezeToWorld:",
+    "VRCFury",
+    "bonePathOnAvatar:",
+];
+
 fn build_tool(doc: &super::yaml::Doc<'_>) -> Option<&'static str> {
-    ["mcbInstanceId:", "batchFolder:", "convertAtBuild:"].into_iter().find(|marker| doc.mentions(marker))
+    BUILD_TOOLS.into_iter().find(|marker| doc.mentions(marker))
 }
 
 /// Whether [`read`] keeps all of its fields.
@@ -159,24 +177,7 @@ pub(crate) fn kept_whole(doc: &super::yaml::Doc<'_>) -> bool {
 }
 
 fn relevant(doc: &super::yaml::Doc<'_>) -> bool {
-    doc.class == 95
-        || [
-            "blueprintId:",
-            "ViewPosition:",
-            "integrationType:",
-            "bonesAsSpheres:",
-            "ArmatureLink",
-            "caleProxy:",
-            "mergeTarget:",
-            "boneReference:",
-            "TargetTransform:",
-            "GlobalWeight:",
-            "FreezeToWorld:",
-            "VRCFury",
-            "bonePathOnAvatar:",
-        ]
-        .iter()
-        .any(|key| doc.mentions(key))
+    doc.class == 95 || RELEVANT.iter().any(|key| doc.mentions(key))
 }
 
 #[cfg(test)]

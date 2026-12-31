@@ -160,30 +160,117 @@ fn memory_left() -> Option<u64> {
     None
 }
 
-/// A large text file's objects, one after another ([`yaml::each`]), put into a new `T`. Unity may save the file meanwhile: it is read
-/// from one open file, which keeps what it had when another takes its place, and again from the start when it was written into. (It is
-/// not mapped into memory: one that was cut short would end the app at the next look.) None: not Unity's text.
-fn read_objects<T: Default>(
-    path: &Path,
-    wanted: impl Fn((u32, i64, bool)) -> bool,
-    mut take: impl FnMut(&mut T, (u32, i64, bool), &mut String) -> anyhow::Result<bool>,
-) -> anyhow::Result<Option<T>> {
-    use std::io::{BufRead as _, Read as _};
-    for _ in 0..3 {
+/// A file as it is read: every look at it asks whether to go on.
+struct Watched<'a>(&'a std::fs::File, &'a Limits);
+
+impl std::io::Read for Watched<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        // (Its reason is asked for where the reading ends.)
+        self.1.check("").map_err(|_| std::io::ErrorKind::Other)?;
+        self.0.read(into)
+    }
+}
+
+type Stamped = (u64, Option<SystemTime>);
+
+/// What `read` makes of a large file, which Unity may save meanwhile: it reads one open file, which keeps what it had when another takes
+/// its place, and is asked again when that was written into. (It is not mapped into memory: one that was cut short would end the app at
+/// the next look.) A file that does not come to rest is one to come back to: [`TooLong`].
+fn at_rest<T>(path: &Path, limits: &Limits, mut read: impl FnMut(&std::fs::File, Stamped) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    for again in [false, true, true] {
+        if again {
+            std::thread::sleep(Duration::from_millis(200));
+        }
         let file = std::fs::File::open(path)?;
         let now = || file.metadata().map(|m| (m.len(), m.modified().ok()));
         let before = now()?;
-        let mut from = std::io::BufReader::with_capacity(1 << 20, (&file).take(before.0));
-        if !yaml::is_text(from.fill_buf()?) {
-            return Ok(None);
+        #[cfg(test)]
+        tests::saved_meanwhile(path);
+        let made = read(&file, before);
+        if made.is_err() {
+            limits.check(tr("reading the scene"))?;
         }
-        let mut made = T::default();
-        let read = yaml::each(&mut from, &wanted, |head, body| take(&mut made, head, body));
-        if now()? == before {
-            return read.map(|()| Some(made));
+        match made {
+            // (What is not the file's fault ends it, whatever became of the file.)
+            Err(e) if !e.is::<std::io::Error>() => return Err(e),
+            // (One of no length is about to be written.)
+            made if now()? == before && before.0 > 0 => return made,
+            _ => {}
         }
     }
     Err(TooLong { doing: tr("reading the scene").to_string() }.into())
+}
+
+/// The first bytes of a file, however few a read gives, and whether they are those of Unity's text.
+fn begins(file: &std::fs::File, limits: &Limits) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read as _;
+    let mut head = vec![];
+    Watched(file, limits).take(16).read_to_end(&mut head)?;
+    Ok(yaml::is_text(&head).then_some(head))
+}
+
+/// A large text file's objects, one after another ([`yaml::each`]), put into a new `T`. None: not Unity's text.
+fn read_objects<T: Default>(
+    path: &Path,
+    limits: &Limits,
+    room: impl Fn((u32, i64, bool)) -> usize,
+    words: &[&str],
+    mut take: impl FnMut(&mut T, (u32, i64, bool), &mut String, bool) -> anyhow::Result<bool>,
+) -> anyhow::Result<Option<T>> {
+    use std::io::Read as _;
+    at_rest(path, limits, |file, (len, _)| {
+        let Some(head) = begins(file, limits)? else { return Ok(None) };
+        let rest = Watched(file, limits).take(len.saturating_sub(head.len() as u64));
+        let mut from = head.as_slice().chain(std::io::BufReader::with_capacity(1 << 20, rest));
+        let mut made = T::default();
+        yaml::each(&mut from, &room, words, |head, body, whole| take(&mut made, head, body, whole))?;
+        Ok(Some(made))
+    })
+}
+
+/// Where each mesh begins in the large files read so far, as long as those are as they were.
+#[derive(Default)]
+pub struct Meshes(std::collections::HashMap<PathBuf, (Stamped, Vec<(i64, u64)>)>);
+
+impl Meshes {
+    /// The text of the mesh with this ID, or of the first there is; and whether all of it. None: not Unity's text.
+    fn text(&mut self, path: &Path, id: i64, limits: &Limits) -> anyhow::Result<Option<(String, bool)>> {
+        use anyhow::Context as _;
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        at_rest(path, limits, |file, now| {
+            let seek = |to| {
+                let mut file = file;
+                file.seek(SeekFrom::Start(to))
+            };
+            let watched = || std::io::BufReader::with_capacity(1 << 20, Watched(file, limits).take(now.0));
+            if self.0.get(path).is_none_or(|known| known.0 != now) {
+                if begins(file, limits)?.is_none() {
+                    return Ok(None);
+                }
+                seek(0)?;
+                self.0.insert(path.to_path_buf(), (now, yaml::places(&mut watched(), 43)?));
+            }
+            let places = &self.0[path].1;
+            let at = places.iter().find(|mesh| mesh.0 == id).or(places.first()).with_context(|| tr("no mesh in it"))?.1;
+            seek(at)?;
+            let mut mesh = None;
+            yaml::each::<anyhow::Error>(&mut watched(), |_| limits.max_yaml_bytes as usize, &[], |_, body, whole| {
+                mesh = Some((std::mem::take(body), whole));
+                Ok(false)
+            })?;
+            Ok(mesh)
+        })
+    }
+}
+
+/// Whether what failed may go well later: there was no memory for it, the time ran out, or it was being written.
+pub(crate) fn not_now(e: &anyhow::Error) -> bool {
+    no_room(e) || e.chain().any(|cause| cause.is::<TooLong>())
+}
+
+/// Whether there was no memory for a file.
+pub fn no_room(e: &anyhow::Error) -> bool {
+    orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == prefab::NO_ROOM)
 }
 
 /// A scene of a project.
@@ -578,9 +665,7 @@ pub fn build_scene(project: &Path, scene: &SceneInfo, limits: &Limits) -> Result
     // Stopped (the app closing, a build wanted first) or out of time, whatever the message says (a model's reader
     // stopped by the deadline reports that it could not read the file).
     let stopped = error.is_some() && limits.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
-    let too_long = result.as_ref().err().is_some_and(|e| e.chain().any(|cause| cause.is::<TooLong>()));
-    let no_room = result.as_ref().err().and_then(orbiters_core::app_log::fault_of).is_some_and(|f| f.what == prefab::NO_ROOM);
-    let retry = error.is_some() && (Instant::now() > limits.deadline || too_long || no_room);
+    let retry = error.is_some() && (Instant::now() > limits.deadline || result.as_ref().err().is_some_and(not_now));
     files.sort();
     files.dedup();
     let record = Record {
@@ -892,22 +977,49 @@ mod tests {
         assert!(root.path().join("b/b.preview").exists() && root.path().join("c/c.preview").exists());
     }
 
-    /// Unity saves a large scene while it is read.
+    type Saving = Box<dyn FnMut(&Path)>;
+    thread_local! {
+        /// Unity's saving of a large file in the moment its reading begins.
+        pub(super) static SAVING: std::cell::RefCell<Option<Saving>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn saved_meanwhile(path: &Path) {
+        SAVING.with_borrow_mut(|saving| saving.iter_mut().for_each(|save| save(path)));
+    }
+
+    /// Unity saves a large scene while it is read: it is read again. One that is empty, about to be written, is not "in binary format",
+    /// and what the reader itself refuses is not tried again.
     #[test]
     fn a_file_written_into_while_it_is_read_is_read_again() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("A.unity");
         let text = |name: &str| format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: {name}\n--- !u!1 &2\nGameObject:\n  m_Name: {name}\n");
         std::fs::write(&path, text("Before")).unwrap();
-        let mut saved = false;
-        let read = read_objects(&path, |_| true, |all: &mut String, _, body| {
-            if !std::mem::replace(&mut saved, true) {
-                std::fs::write(&path, text("After it")).unwrap();
-            }
-            all.push_str(body);
-            Ok(true)
-        });
-        assert_eq!(read.unwrap().unwrap(), "GameObject:\n  m_Name: After it\n".repeat(2));
+        let limits = Limits::default();
+        let read = |refuses: bool| {
+            let mut times = 0;
+            let read = read_objects(&path, &limits, |_| usize::MAX, &[], |all: &mut String, (_, id, _), body, _| {
+                times += usize::from(id == 1);
+                anyhow::ensure!(!refuses, "refused");
+                all.push_str(body);
+                Ok(true)
+            });
+            (read, times)
+        };
+        // Cut to nothing in one moment, written the next.
+        let mut steps = vec![text("After it"), String::new()];
+        SAVING.set(Some(Box::new(move |path| steps.pop().into_iter().for_each(|text| std::fs::write(path, text).unwrap()))));
+        assert_eq!(read(false).0.unwrap().unwrap(), "GameObject:\n  m_Name: After it\n".repeat(2));
+        let mut n = 0;
+        SAVING.set(Some(Box::new(move |path| {
+            n += 1;
+            std::fs::write(path, text(&"Again".repeat(n))).unwrap()
+        })));
+        let (refused, times) = read(true);
+        assert_eq!((refused.unwrap_err().to_string(), times), ("refused".into(), 1));
+        SAVING.set(None);
+        std::fs::write(&path, "").unwrap();
+        assert!(read(false).0.unwrap_err().is::<TooLong>());
     }
 
     #[test]

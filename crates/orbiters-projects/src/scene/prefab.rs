@@ -311,6 +311,7 @@ pub struct Loader<'a> {
     pub artifact_models: usize,
     /// The scene file (a mesh saved in it is read from it).
     pub scene: Option<PathBuf>,
+    pub(super) large_meshes: super::Meshes,
     pub(crate) character: bool,
     pub(crate) character_source: Option<&'a crate::character::Source>,
     pub(crate) instance_roots: HashSet<i64>,
@@ -327,7 +328,15 @@ const MAX_DEPTH: usize = 24;
 
 const TOO_LARGE: &str = "a file larger than is read, MB"; // i18n: not shown (the log)
 /// A later try may find the memory.
-pub(super) const NO_ROOM: &str = "a file larger than the memory left, MB"; // i18n: not shown (the log)
+pub const NO_ROOM: &str = "a file larger than the memory left, MB"; // i18n: not shown (the log)
+
+/// What an avatar's descriptor has.
+const AVATAR_FIELDS: [&str; 2] = ["\n  ViewPosition:", "\n  Animations:"]; // i18n: not shown (keys of Unity's YAML)
+/// The classes [`Loader::object`] asks for.
+const READ: [u32; 16] = {
+    use crate::character::follow::{PARENT, POSITION, ROTATION};
+    [1, 4, 224, 23, 137, 33, 108, 205, 218, 104, 157, 114, 95, PARENT, POSITION, ROTATION]
+};
 
 /// What a file is read into.
 #[derive(Default)]
@@ -367,6 +376,7 @@ impl<'a> Loader<'a> {
             artifacts: HashMap::new(),
             artifact_models: 0,
             scene: None,
+            large_meshes: Default::default(),
             character: false,
             character_source: None,
             instance_roots: HashSet::new(),
@@ -462,11 +472,19 @@ impl<'a> Loader<'a> {
                 read
             })
         } else {
+            use crate::character::fields::{kept_whole, BUILD_TOOLS, RELEVANT};
+            let words = [&BUILD_TOOLS[..], &RELEVANT, &AVATAR_FIELDS].concat();
             super::read_objects(
                 path,
-                |(class, _, stripped)| class != 43 || stripped,
-                |read: &mut Reading, (class, id, stripped), body| {
-                    self.limits.check(tr("reading the scene"))?;
+                self.limits,
+                |(class, _, stripped)| match class {
+                    // (It stays text.)
+                    1001 if !stripped => usize::MAX,
+                    _ if stripped || READ.contains(&class) => self.limits.max_yaml_bytes as usize,
+                    _ => 0,
+                },
+                &words,
+                |read: &mut Reading, (class, id, stripped), body, whole| {
                     if class == 1001 && !stripped {
                         // (A small one in a piece of memory of its own size, a large one without a second copy.)
                         let body = if body.len() < 1 << 20 { body.as_str().into() } else { std::mem::take(body) };
@@ -474,8 +492,10 @@ impl<'a> Loader<'a> {
                         return Ok(true);
                     }
                     let doc = yaml::Doc { class, id, stripped, body };
-                    if self.character && matches!(class, 114 | 95) && read.kept + body.len() as u64 > self.limits.max_yaml_bytes {
-                        anyhow::ensure!(!crate::character::fields::kept_whole(&doc), too_large(TOO_LARGE));
+                    let component = matches!(class, 114 | 95) && !stripped;
+                    anyhow::ensure!(whole || component, too_large(TOO_LARGE));
+                    if self.character && component && (!whole || read.kept + body.len() as u64 > self.limits.max_yaml_bytes) {
+                        anyhow::ensure!(!kept_whole(&doc), too_large(TOO_LARGE));
                     }
                     self.object(&doc, read);
                     Ok(true)
@@ -520,7 +540,7 @@ impl<'a> Loader<'a> {
                 let head: String = doc.body.lines().take(16).collect::<Vec<_>>().join("\n");
                 let v = yaml::parse(&head);
                 let v = v.entries().first().map(|(_, v)| v.clone()).unwrap_or_default();
-                let avatar_fields = doc.mentions("\n  ViewPosition:") && doc.mentions("\n  Animations:"); // i18n: not shown (a key of Unity's YAML)
+                let avatar_fields = AVATAR_FIELDS.iter().all(|key| doc.mentions(key));
                 let script = v.get("m_Script").as_ref();
                 let properties = if self.character { crate::character::fields::read(doc) } else { None };
                 if properties.as_ref().is_some_and(|p| p.entries().len() > 1) {
@@ -693,8 +713,8 @@ impl<'a> Loader<'a> {
             Err(e) => {
                 // The time limit stops the whole preview; a missing or unreadable source only leaves its copy out.
                 self.limits.check(tr("resolving prefabs"))?;
-                // (Nor is one there was no memory for kept as what the scene is without it.)
-                if orbiters_core::app_log::fault_of(&e).is_some_and(|f| f.what == NO_ROOM) {
+                // (Nor is one that may be read later kept as what the scene is without it.)
+                if super::not_now(&e) {
                     return Err(e);
                 }
                 let name = self.assets.path(&source).map(|p| rel(self.assets, &p)).unwrap_or_else(|| tr!("a prefab ({guid})", guid = source));
@@ -731,12 +751,18 @@ impl<'a> Loader<'a> {
         if !removed_gos.is_empty() {
             objects.retain(|id, o| !removed_gos.contains(id) && !o.game_object().is_some_and(|g| removed_gos.contains(&g)));
         }
+        let mut looked_at = 0u32;
         changed.changes(|change| {
-            let Some(target) = change.get("target").as_ref().filter(in_source) else { return };
-            let Some(obj) = objects.get_mut(&mixed(instance, target.file_id)) else { return };
+            looked_at += 1;
+            if looked_at % 4096 == 0 {
+                self.limits.check(tr("resolving prefabs"))?;
+            }
+            let Some(target) = change.get("target").as_ref().filter(in_source) else { return Ok(()) };
+            let Some(obj) = objects.get_mut(&mixed(instance, target.file_id)) else { return Ok(()) };
             let path = change.get("propertyPath").str_or("");
             apply(obj, path, change.get("value"), change.get("objectReference").as_ref());
-        });
+            anyhow::Ok(())
+        })?;
         into.objects.extend(objects);
         if into.ambient.is_none() {
             into.ambient = src.ambient.clone();
@@ -1274,7 +1300,43 @@ Material:
         assert_eq!(refused(Limits { memory_left: || Some(500), ..large.clone() }), NO_ROOM);
         let mut text = std::fs::read_to_string(&scene).unwrap();
         std::fs::write(&scene, text.split_off(text.find("--- !u!1001").unwrap())).unwrap();
-        assert_eq!(refused(Limits { memory_left: || Some(500), ..large }), NO_ROOM);
+        assert_eq!(refused(Limits { memory_left: || Some(500), ..large.clone() }), NO_ROOM);
+        // One in it that Unity saves again and again: all of it is read later, not kept without it.
+        let mut n = 0;
+        crate::scene::tests::SAVING.set(Some(Box::new(move |path| {
+            n += 1;
+            let more = std::fs::read_to_string(path).unwrap() + &" ".repeat(n);
+            if path.extension().is_some_and(|e| e == "prefab") {
+                std::fs::write(path, more).unwrap();
+            }
+        })));
+        let e = read(&large).unwrap_err();
+        crate::scene::tests::SAVING.set(None);
+        assert!(super::super::not_now(&e) && large.check("").is_ok(), "{e:#}");
+    }
+
+    /// A tool's component can be larger than all that is parsed: it is not gathered, and only one whose fields are needed is refused, though
+    /// what says so comes last.
+    #[test]
+    fn a_component_too_large_to_be_kept_is_refused_only_where_it_is_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = Assets::empty(dir.path());
+        let scene = dir.path().join("Scene.unity");
+        let limits = Limits { max_yaml_bytes: 1000, memory_left: || None, ..Limits::default() };
+        for (last, refused) in [("nothing", false), ("blueprintId", true), ("batchFolder", false)] {
+            let history = "  - some of its history\n".repeat(200);
+            std::fs::write(&scene, format!("%YAML 1.1\n--- !u!114 &5\nMonoBehaviour:\n  m_GameObject: {{fileID: 1}}\n  history:\n{history}  {last}: 1\n--- !u!1 &1\nGameObject:\n  m_Name: A\n")).unwrap();
+            let mut loader = Loader::new(&assets, &limits);
+            loader.character = true;
+            match loader.file(&scene) {
+                Ok(g) => {
+                    let Obj::Behaviour(b) = &g.objects[&5] else { panic!() };
+                    assert!(!refused && b.game_object == 1 && g.objects.len() == 2, "{last}");
+                    assert_eq!(b.properties.is_some(), last == "batchFolder", "{last}");
+                }
+                Err(e) => assert!(refused && orbiters_core::app_log::fault_of(&e).unwrap().what == TOO_LARGE, "{last}: {e:#}"),
+            }
+        }
     }
 
     #[test]

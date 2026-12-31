@@ -143,6 +143,14 @@ struct From {
     /// It could not be read, and stands there as another version of this program did: it is read again at the next look, whatever its
     /// files say.
     old: bool,
+    /// There was no memory for it: so is this one.
+    later: bool,
+}
+
+impl From {
+    fn again(&self) -> bool {
+        self.old || self.later
+    }
 }
 
 /// Tells the worker it was made for to stop, once it is let go of.
@@ -303,7 +311,7 @@ impl Reader {
         let choice = choice.unwrap_or_else(|| self.choices.of(avatar).unwrap_or_default());
         let wearing = self.wearing(avatar, user, &choice);
         let files_now = |s: &Source| (self.files)(s, &wearing);
-        if let Some(b) = before.filter(|b| !b.old) {
+        if let Some(b) = before.filter(|b| !b.again()) {
             let file = b.source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
             if b.projects == projects && b.file == file && (b.source.is_none() || b.on == wearing.on) && b.files == b.source.as_ref().and_then(files_now) {
                 known_nowhere = b.source.is_none();
@@ -317,7 +325,7 @@ impl Reader {
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
         let files = source.as_ref().and_then(files_now);
         drop(t);
-        let mut from = From { source: source.clone(), file, on: wearing.on.clone(), files, projects, came: None, old: false };
+        let mut from = From { source: source.clone(), file, on: wearing.on.clone(), files, projects, came: None, old: false, later: false };
         let (mut says, mut keep) = (None, None);
         let found = match source {
             None => {
@@ -340,7 +348,7 @@ impl Reader {
                 }
             }
             // The list of projects was written again, this one is as it was.
-            Some(ref s) if before.is_some_and(|b| !b.old && b.source.as_ref() == Some(s) && b.file == file && b.on == wearing.on && b.files == files) => Found::Same,
+            Some(ref s) if before.is_some_and(|b| !b.again() && b.source.as_ref() == Some(s) && b.file == file && b.on == wearing.on && b.files == files) => Found::Same,
             Some(s) => match (self.load)(&s, &wearing, cancel, &mut |c, parts, what| {
                 let dressed = Dressed::new(c, Some(parts), choice.clone());
                 from.old = what == Sooner::Before;
@@ -354,6 +362,7 @@ impl Reader {
                 Err(e) => {
                     // (The old one stands there still, whether its file does or not.)
                     from.old |= before.is_some_and(|b| b.old);
+                    from.later = orbiters_projects::scene::no_room(&e);
                     Found::Failed(e)
                 }
             },
@@ -468,7 +477,7 @@ pub struct Host {
     chosen: Option<(String, Option<Source>)>,
     /// The avatar worn could not be read.
     unreadable: bool,
-    /// How often in a row it could not be read while an old one stands there ([`From::old`]), and why the last time.
+    /// How often in a row it could not be read though it is read again ([`From::again`]), and why the last time.
     fails: (u32, String),
     /// Since when it is being read.
     since: Option<Instant>,
@@ -764,7 +773,7 @@ impl Host {
             if self.avatar.as_deref() != Some(answer.avatar.as_str()) {
                 continue;
             }
-            let (looked_again, old) = (self.from.is_some(), answer.from.old);
+            let (looked_again, old, again) = (self.from.is_some(), answer.from.old, answer.from.again());
             self.from = Some(answer.from);
             self.since = None;
             match answer.found {
@@ -773,16 +782,17 @@ impl Host {
                 Found::Nowhere => self.leaves = self.has.is_some(),
                 Found::Failed(why) => {
                     let why = format!("{:#}", said(why));
-                    if !old || why != self.fails.1 {
+                    if !again || why != self.fails.1 {
                         log_info!("home character: the avatar worn is not shown: {why}", why = why); // i18n: not shown (the log)
                     }
-                    // Caught while Unity was writing it: the one shown stays, and it is looked at again.
-                    if old {
-                        // (So does the one of another version. The pause begins now: it may have been read for long.)
-                        (self.fails, self.looked) = ((self.fails.0 + 1, why), Some(Instant::now()));
-                    } else if !looked_again {
+                    // Caught while Unity was writing it: the one shown stays, and it is looked at again. (So does the one of another version.)
+                    if !old && !looked_again {
                         self.unreadable = true;
                         self.let_go();
+                    }
+                    if again {
+                        // (The pause begins now: it may have been read for long.)
+                        (self.fails, self.looked) = ((self.fails.0 + 1, why), Some(Instant::now()));
                     }
                 }
                 Found::Ready(dressed) => {
@@ -1543,7 +1553,7 @@ mod tests {
         let dir = own::tests::folder("first");
         let (go, goes) = channel::<()>();
         let (goes, files) = (Arc::new(Mutex::new(goes)), Arc::new(std::sync::atomic::AtomicU64::new(1)));
-        let whole = Arc::new(AtomicBool::new(false));
+        let (whole, room) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let reader = Reader {
             projects: dir.join("projects.json"),
             own: dir.clone(),
@@ -1557,10 +1567,13 @@ mod tests {
                 Arc::new(move |_, _| Some(files.load(Ordering::Relaxed)))
             },
             load: {
-                let (files, whole) = (files.clone(), whole.clone());
+                let (files, whole, room) = (files.clone(), whole.clone(), room.clone());
                 Arc::new(move |s, _, _, first| {
                     let wait = || goes.lock().unwrap().recv().map_err(anyhow::Error::from);
                     wait()?;
+                    if s.avatar_id == id(5) && !room.load(Ordering::Relaxed) {
+                        return Err(fault(orbiters_projects::scene::prefab::NO_ROOM, Some(432), "432 MB"));
+                    }
                     let updated = s.avatar_id == id(4);
                     first(Arc::default(), vec![], if updated { Sooner::Before } else { Sooner::Small });
                     wait()?;
@@ -1618,6 +1631,15 @@ mod tests {
         (0..2).for_each(|_| go.send(()).unwrap());
         assert!(until(&mut host, 4, &|h| h.working.is_none() && h.looked.is_some()));
         assert!(has(&host, 4) && host.from.as_ref().is_some_and(|f| !f.old));
+        // One there was no memory for is read again though none of its files changed.
+        go.send(()).unwrap();
+        assert!(until(&mut host, 5, &|h| h.unreadable));
+        assert!(host.has.is_none() && host.fails.0 == 1);
+        room.store(true, Ordering::Relaxed);
+        host.looked = None;
+        (0..2).for_each(|_| go.send(()).unwrap());
+        assert!(until(&mut host, 5, &|h| has(h, 5) && h.from.as_ref().is_some_and(|f| !f.again())));
+        assert!(!host.unreadable && host.fails.0 == 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

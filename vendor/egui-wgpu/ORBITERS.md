@@ -49,6 +49,8 @@ An eighth change, in `src/renderer.rs` (`pipeline`, `Renderer::new`, `Renderer::
 - Pictures can be drawn in one colour (the window's retro theme): every textured mesh but the letters' atlas and the textures named
   goes through a second pipeline, made when that is first asked for and dropped when it no longer is. `egui.wgsl` and what is drawn
   without it are as upstream has them.
+  It is made under error scopes: where the GPU refuses it (no memory), pictures keep their colours and it is asked for again after a
+  pause that grows, instead of the window losing every frame it is in.
 
 A ninth change, in `src/winit.rs` (`configure_surface`, `recreate_surface`, `Painter::paint_and_update_textures`), also marked "Orbiters -
 N4N0" (batch 1263):

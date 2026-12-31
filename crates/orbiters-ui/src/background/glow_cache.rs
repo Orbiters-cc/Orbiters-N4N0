@@ -4,6 +4,7 @@
 //! with per-pixel dither. Cuts full-screen `erfc_approx` + `exp` + `length` ALU by 16x on update frames and
 //! 100% on static/scroll frames while staying visually indistinguishable (blobs have 110–130 pt blur sigma).
 
+use crate::tries::Tries;
 use crate::anim::{self, ease, Spring};
 use crate::glow::Mood;
 use egui::{Color32, Id, Painter, Rect};
@@ -171,7 +172,7 @@ impl GlowCache {
     fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, msaa_samples: u32) -> Self {
         let field_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("orbiters glow field"), // i18n: not shown
-            source: wgpu::ShaderSource::Wgsl(FIELD_SHADER.into()),
+            source: crate::tries::text(FIELD_SHADER.into()),
         });
         let field_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("orbiters glow field"), // i18n: not shown
@@ -191,7 +192,7 @@ impl GlowCache {
         });
         let blit_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("orbiters glow blit"), // i18n: not shown
-            source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()),
+            source: crate::tries::text(BLIT_SHADER.into()),
         });
         let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("orbiters glow blit"), // i18n: not shown
@@ -276,6 +277,22 @@ fn srgb(c: u8) -> f32 {
     c as f32 / 255.0
 }
 
+const WHAT: &str = "glow behind the page"; // i18n: not shown (the log)
+
+/// Makes the glow; where it is refused the page has its plain ground until it is not.
+fn made(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources) {
+    let Some(onto) = resources.get::<super::BackgroundResources>().map(|r| r.onto) else { return };
+    let device = device.clone();
+    Tries::first(resources, WHAT, move || {
+        let glow = crate::tries::make(&device, || GlowCache::new(&device, onto.format, onto.samples))?;
+        Ok(Box::new(move |r: &mut egui_wgpu::CallbackResources| {
+            if let Some(res) = r.get_mut::<super::BackgroundResources>() {
+                res.glow = Some(glow);
+            }
+        }))
+    });
+}
+
 struct CachedGlowCallback {
     field: FieldUniforms,
     quarter_size: [u32; 2],
@@ -292,10 +309,13 @@ impl egui_wgpu::CallbackTrait for CachedGlowCallback {
         encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        let Some(res) = resources.get::<super::BackgroundResources>() else { return Vec::new() };
+        if res.glow.is_none() && !Tries::of(resources).waits(WHAT) {
+            made(device, resources);
+        }
         let Some(res) = resources.get_mut::<super::BackgroundResources>() else { return Vec::new() };
-        let onto = res.onto;
         let linear = res.linear_target;
-        let cache = res.glow.get_or_insert_with(|| GlowCache::new(device, onto.format, onto.samples));
+        let Some(cache) = res.glow.as_mut() else { return Vec::new() };
         cache.pass = self.pass;
         let limit = device.limits().max_texture_dimension_2d.max(1);
         let qsize = [self.quarter_size[0].clamp(1, limit), self.quarter_size[1].clamp(1, limit)];
@@ -369,6 +389,10 @@ impl egui_wgpu::CallbackTrait for CachedGlowCallback {
 /// Paints the cached quarter-resolution Orbiters glow over `rect` for `mood`.
 pub fn paint_glow(painter: &Painter, rect: Rect, mood: Mood) {
     let ctx = painter.ctx();
+    if crate::tries::plain(ctx, WHAT) {
+        painter.rect_filled(rect, 0.0, crate::theme::ink_950());
+        return;
+    }
     let t = anim::clock(ctx, anim::DECOR_FPS);
     let mut blob_pos = [[0.0f32; 4]; 3];
     let mut blob_color = [[0.0f32; 4]; 3];

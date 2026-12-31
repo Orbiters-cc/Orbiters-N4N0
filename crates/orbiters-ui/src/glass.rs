@@ -23,6 +23,7 @@
 //! `common.wgsl`, commit a78cf8ddbeeaf3081851a874dc2c3fa1b2b5f2d9), Copyright (c) 2026 Mohammad Amara, under the MIT licence
 //! (it is offered under MIT or Apache-2.0); see `THIRD_PARTY_NOTICES.md`.
 
+use crate::tries::{self, Tries};
 use crate::backdrop::{self, Backdrop, BackdropCallback, BackdropResources, Composite, Look, StandIn, Under};
 use crate::blur::Textures;
 use crate::looks::{self, Corners, Fill};
@@ -814,6 +815,8 @@ fn is_glass(ctx: &Context, id: Id, textures: &Textures, area: Rect, study: &Stud
         })
     });
     let is = match known {
+        // (What the page is copied with was refused meanwhile.)
+        Some(Is::Glass | Is::Comes(_)) if !backdrop::there(textures) => Is::Waits,
         Some(is @ (Is::Plain | Is::Glass)) => is,
         Some(Is::Comes(since)) if now - since >= COMES => Is::Glass,
         Some(is @ Is::Comes(_)) => is,
@@ -1004,10 +1007,27 @@ fn maker(textures: &Textures) -> Option<impl FnOnce() + Send + 'static> {
     let g = renderer.callback_resources.get_mut::<GlassResources>()?;
     g.asked = true;
     let (device, format, samples, made, again) = (g.device.clone(), g.format, g.samples, g.made.clone(), g.again.clone());
+    let tries = Tries::of(&mut renderer.callback_resources);
+    let make = move || {
+        make_again(&device, &again)?;
+        if made.get().is_none() {
+            let _ = made.set(tries::make(&device, || Pipelines::new(&device, format, samples, &layout))?);
+        }
+        Ok(tries::done())
+    };
     Some(move || {
-        again.get_or_init(|| crate::background::AgainPipelines::new(&device));
-        made.get_or_init(|| Pipelines::new(&device, format, samples, &layout));
+        if let Err(refusal) = make() {
+            tries.put_off("glass", refusal, make); // i18n: not shown (the log)
+        }
     })
+}
+
+/// The window's backgrounds drawn once more, where that is not there yet.
+fn make_again(device: &wgpu::Device, again: &OnceLock<crate::background::AgainPipelines>) -> Result<(), tries::Refusal> {
+    if again.get().is_none() {
+        let _ = again.set(tries::make(device, || crate::background::AgainPipelines::new(device))?);
+    }
+    Ok(())
 }
 
 /// Whether the window's backgrounds can be drawn into a copy that no glass lies over ([`crate::surroundings`]); has what that
@@ -1021,15 +1041,19 @@ pub(crate) fn ahead_of_copies(ctx: &Context, textures: &Textures, asked: &mut bo
         }
         (g.device.clone(), g.again.clone(), g.at_once)
     };
+    if std::mem::replace(asked, true) {
+        return false;
+    }
+    let (tries, there) = (Tries::of(&mut textures.write().callback_resources), again.clone());
     let make = move || {
-        again.get_or_init(|| crate::background::AgainPipelines::new(&device));
+        let make = move || make_again(&device, &again).map(|()| tries::done());
+        if let Err(refusal) = make() {
+            tries.put_off("copies of the background", refusal, make); // i18n: not shown (the log)
+        }
     };
     if at_once {
         make();
-        return true;
-    }
-    if std::mem::replace(asked, true) {
-        return false;
+        return there.get().is_some();
     }
     let ctx = ctx.clone();
     let _ = std::thread::Builder::new().name("orbiters-copies".into()).spawn(move || {
@@ -1041,15 +1065,19 @@ pub(crate) fn ahead_of_copies(ctx: &Context, textures: &Textures, asked: &mut bo
 
 /// Whether the glass is there; it is asked for otherwise, and `ctx` draws a frame when it is.
 fn ready(ctx: &Context, textures: &Textures) -> bool {
-    let (there, at_once) = textures.read().callback_resources.get::<GlassResources>().map_or((false, false), |g| (g.made.get().is_some(), g.at_once));
+    if !backdrop::there(textures) {
+        return false;
+    }
+    let of = || textures.read().callback_resources.get::<GlassResources>().map_or((false, false, false), |g| (g.made.get().is_some(), g.at_once, g.asked));
+    let (there, at_once, asked) = of();
     if there {
         return true;
     }
     if at_once {
-        if let Some(make) = maker(textures) {
+        if let Some(make) = Some(()).filter(|_| !asked).and_then(|_| maker(textures)) {
             make();
         }
-        return true;
+        return of().0;
     }
     ahead(ctx, textures);
     false
@@ -1082,7 +1110,7 @@ impl Pipelines {
                 count: None,
             }],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters glass"), source: wgpu::ShaderSource::Wgsl(source().into()) }); // i18n: not shown (names a graphics debugger shows)
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters glass"), source: tries::text(source()) }); // i18n: not shown (names a graphics debugger shows)
         let laid = |groups: &[Option<&wgpu::BindGroupLayout>]| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("orbiters glass"), bind_group_layouts: groups, immediate_size: 0 }); // i18n: not shown (names a graphics debugger shows)
         let picture = |binding| wgpu::BindGroupLayoutEntry {
             binding,

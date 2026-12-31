@@ -29,6 +29,7 @@ pub(crate) fn characters() -> (&'static [(usize, usize, Vec<u8>)], usize) {
 
 pub use stage::{system_reduces_motion, Motion, Stage, CROSSFADE, SHOWN_BY};
 
+use crate::tries::Tries;
 use crate::look;
 use egui::{Color32, Id, Painter, Rect, Vec2};
 use egui_wgpu::wgpu;
@@ -516,7 +517,7 @@ pub fn refused(resources: &egui_wgpu::CallbackResources) -> Vec<Scene> {
 
 /// `scene` refused by the GPU for `error`: left out from now on; what the GPU said goes to the standard error, the scene's
 /// id to the window's log ([`take_refused`]).
-fn note_refusal(scene: Scene, error: &wgpu::Error) {
+fn note_refusal(scene: Scene, error: &str) {
     use std::io::Write as _;
     if let Ok(mut n) = NEWS.lock() {
         if !n.contains(&scene.id()) {
@@ -746,7 +747,7 @@ fn nearest(device: &wgpu::Device) -> wgpu::Sampler {
 }
 
 /// Asks for the pipelines of a background (a scene, or a [`Key`]) ahead of its first frame (a window's opening, batch 1230): made on their own thread as
-/// when it first shows, `woken` when they are there. Whether the scene can be drawn now (or never will be: none, refused),
+/// when it first shows, `woken` when they are there. Whether the scene can be drawn now (or is not to be waited for: none, refused),
 /// so that the window's first frame has its background rather than the background coming in a moment after.
 pub fn ahead(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources, what: impl Into<Key>, woken: impl FnOnce() + Send + 'static) -> bool {
     let key = what.into();
@@ -754,14 +755,15 @@ pub fn ahead(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources
         return true;
     }
     let Some(res) = resources.get_mut::<BackgroundResources>() else { return true };
-    res.pipelines.of(device, key, woken).is_some() || res.pipelines.refused(key)
+    res.pipelines.of(device, key, woken).is_some() || res.pipelines.left_out(key)
 }
 
 /// Room for the backgrounds of render targets of `format` (call once per renderer): nothing is compiled until one shows.
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
     let onto = Onto { format, samples: msaa_samples };
-    let pipelines = Pipelines::new(onto, false);
-    resources.insert(BackgroundResources { pipelines, onto, refused: Default::default(), verified: Default::default(), sampler: sampler(device), nearest: nearest(device), letters: None, linear_target: format.is_srgb(), shown: HashMap::new(), glow: None, drawn: 0, painted: Vec::new(), painted_in: 0, fires: Default::default() });
+    let tries = Tries::of(resources);
+    let pipelines = Pipelines::new(onto, false, tries.clone());
+    resources.insert(BackgroundResources { pipelines, onto, refused: Default::default(), verified: Default::default(), sampler: sampler(device), nearest: nearest(device), letters: None, linear_target: format.is_srgb(), shown: HashMap::new(), glow: None, drawn: 0, painted: Vec::new(), painted_in: 0, fires: fire::Fires::new(tries) });
 }
 
 /// Immediately releases every cached background scene render target (keeps compiled pipelines so restoring is instant).
@@ -817,7 +819,7 @@ pub struct Alone {
 impl Alone {
     pub fn new(device: &wgpu::Device) -> Self {
         let onto = Onto { format: wgpu::TextureFormat::Rgba8Unorm, samples: 1 };
-        Self { pipelines: Pipelines::new(onto, true), sampler: sampler(device), scene: None }
+        Self { pipelines: Pipelines::new(onto, true, Tries::default()), sampler: sampler(device), scene: None }
     }
 
     /// Encodes one picture of it at `css` points; the (RGBA8) texture it is in.
@@ -933,7 +935,7 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
                 #[cfg(test)]
                 let failed = failed.or_else(|| test_failure(device, &shown.uniforms));
                 if let Some(error) = failed {
-                    note_refusal(self.backdrop.scene, &error);
+                    note_refusal(self.backdrop.scene, &error.to_string());
                     res.refused.insert(key);
                     return Vec::new();
                 }
@@ -1177,7 +1179,7 @@ mod tests {
             for format in [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm] {
                 for key in Key::every() {
                     let made = scenes::Made::make(gpu.device(), key, scenes::Onto { format, samples: 1 });
-                    assert!(!made.refused(), "{key:?} on {name} ({format:?}): its pipelines were refused (see the standard error)");
+                    assert!(made.is_ok_and(|m| !m.refused()), "{key:?} on {name} ({format:?}): its pipelines were refused (see the standard error)");
                 }
             }
             let textures = gpu.textures().clone();

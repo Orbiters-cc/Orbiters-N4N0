@@ -531,6 +531,9 @@ fn fast_walk_s_tile_has_the_way_back_while_it_left_the_person_away() {
         let chip = list.iter().find(|i| i.action == back).unwrap_or_else(|| panic!("{list:?}")).rect;
         let tile = list.iter().find(|i| i.action == Action::FastWalk).unwrap().rect;
         assert!(tile.contains_rect(chip) && chip.width() >= 30.0, "{chip:?} in {tile:?}");
+        let size = (tile.height() * 0.42).clamp(18.0, 32.0);
+        let x = layout::tile_icon_x(tile, size, Action::FastWalk, &vr);
+        assert!(x + size / 2.0 <= chip.left() + 2.0 && x - size / 2.0 >= tile.left(), "the figure is beside the button: {x} in {tile:?}");
         assert_eq!(hit(&list, chip.center()).map(|i| list[i].action), Some(back));
         assert_eq!(hit(&list, pos2(tile.left() + 8.0, tile.bottom() - 8.0)).map(|i| list[i].action), Some(Action::FastWalk));
     }

@@ -109,7 +109,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             }
             let size = (rect.height() * 0.42).clamp(18.0, 32.0);
             let top = rect.center().y - (size + 3.0 + 11.0) / 2.0;
-            let at = pos2(rect.center().x, top + size / 2.0);
+            let at = pos2(tile_icon_x(rect, size, item.action, facts), top + size / 2.0);
             widgets::icon(p, at, icon, size, ink);
             if has_badge {
                 badge(p, at, size, look::accent(), look::on_accent());

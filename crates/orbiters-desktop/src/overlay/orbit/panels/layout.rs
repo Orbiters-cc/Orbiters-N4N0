@@ -1373,7 +1373,7 @@ pub(super) fn with_walk_back(mut items: Vec<Item>, facts: &Facts) -> Vec<Item> {
     }
     let tiles: Vec<Rect> = items.iter().filter(|i| i.action == Action::FastWalk).map(|i| i.rect).collect();
     for tile in tiles {
-        let side = (tile.width().min(tile.height()) * 0.44).clamp(30.0, 48.0).round();
+        let side = walk_back_side(tile);
         let low = tile.width() >= tile.height() * 2.5;
         let center = if low { pos2(tile.right() - 8.0 - side / 2.0, tile.center().y) } else { pos2(tile.right() - side / 2.0, tile.top() + side / 2.0) };
         let chip = Rect::from_center_size(center, Vec2::splat(side));
@@ -1381,6 +1381,21 @@ pub(super) fn with_walk_back(mut items: Vec<Item>, facts: &Facts) -> Vec<Item> {
         items.push(Item { action: space_sheet::pick(SpacePick::Ask(crate::vr_space::Ask::WalkBack)), rect: chip, look: Look::WalkBack });
     }
     items
+}
+
+fn walk_back_side(tile: Rect) -> f32 {
+    (tile.width().min(tile.height()) * 0.44).clamp(30.0, 48.0).round()
+}
+
+/// The middle of the icon (`size` across) of `action`'s tile: the tile's own, but for Fast walk's beside its way back, which would lie over the figure on the
+/// strip's narrow tile.
+pub(super) fn tile_icon_x(tile: Rect, size: f32, action: Action, facts: &Facts) -> f32 {
+    if action == Action::FastWalk && facts.walk_left.is_some() && !facts.fast_walk {
+        // The button is drawn 2 inside its place.
+        tile.center().x.min(tile.right() - walk_back_side(tile) + 2.0 - size / 2.0)
+    } else {
+        tile.center().x
+    }
 }
 
 /// Where the assistant's switch is on a tile of Ask N4N0. On a tile about as tall as wide (the wing's, the strip's): its top right

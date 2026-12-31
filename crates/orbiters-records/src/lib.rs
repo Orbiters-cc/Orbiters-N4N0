@@ -146,6 +146,8 @@ pub struct Exchange {
     working: Arc<AtomicBool>,
     last: Arc<Mutex<Option<Instant>>>,
     results: Arc<Mutex<HashMap<String, HistoryState>>>,
+    /// The database busy at every pull lately: since when, and when last ([`busy_for_long`]).
+    busy: Arc<Mutex<Option<(Instant, Instant)>>>,
     changed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -302,8 +304,22 @@ impl Exchange {
                     Ok(HistoryState::More)
                 };
                 let state = match sync() {
-                    Ok(state) => state,
+                    Ok(state) => {
+                        *service.busy.locked() = None;
+                        state
+                    }
+                    // Another writes for longer than a pull waits: the next turn, seconds from now, tries again (60291).
+                    Err(e) if e.downcast_ref::<rusqlite::Error>().is_some_and(history_store::is_busy) => {
+                        let holder = Holder(history_store::held_by());
+                        if busy_for_long(&mut service.busy.locked(), Instant::now()) {
+                            orbiters_core::log_warn!("devices: history pull waits for the database for an hour ({holder})", holder = holder); // i18n: not shown (diagnostic)
+                        } else {
+                            orbiters_core::log_info!("devices: history pull tries again, the database is busy ({holder})", holder = holder); // i18n: not shown (diagnostic)
+                        }
+                        HistoryState::Local
+                    }
                     Err(e) => {
+                        *service.busy.locked() = None;
                         let state = failure(&e);
                         if state == HistoryState::Account && service.state(&peer) == state {
                             // Still signed in to another account there, or to none: said once, shown on its row.
@@ -334,6 +350,33 @@ impl Exchange {
                 self.report(&account_for_failure, id.to_string(), HistoryState::Local);
             }
         }
+    }
+}
+
+/// Whether the database has been busy at every pull for an hour, now that it is again: true once an hour. A pull that did not come
+/// for five minutes (no other computer there, asleep) starts the hour anew.
+fn busy_for_long(busy: &mut Option<(Instant, Instant)>, now: Instant) -> bool {
+    let since = busy.filter(|(_, last)| now.duration_since(*last) < Duration::from_secs(300)).map_or(now, |(since, _)| since);
+    let long = now.duration_since(since) >= Duration::from_secs(3600);
+    *busy = Some((if long { now } else { since }, now));
+    long
+}
+
+/// Which write of this app holds the database, and for how long, for the log.
+struct Holder(Option<(&'static str, Duration)>);
+
+impl std::fmt::Display for Holder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some((work, held)) => write!(f, "{work}, {} ms", held.as_millis()), // i18n: not shown (diagnostic)
+            None => f.write_str("no long write of this process"),              // i18n: not shown (diagnostic)
+        }
+    }
+}
+
+impl orbiters_core::app_log::Plain for Holder {
+    fn plain(&self) -> String {
+        self.to_string()
     }
 }
 

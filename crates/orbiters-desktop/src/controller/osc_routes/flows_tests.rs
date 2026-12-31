@@ -76,7 +76,7 @@ fn queued(k: &Kit) -> usize {
 
 #[test]
 fn a_message_starts_a_flow_that_sends_one_and_the_port_goes_with_it() {
-    let k = kit(70, vec![]);
+    let k = kit(80, vec![]);
     let (lamp, fan, port) = (program(), program(), unheld());
     assert!(k.ctl.osc_routes.rt.locked().running.is_none(), "no flow asks: no socket, no thread");
     let send = Step::Osc { to: to(fan.0), address: "/fan/on".into(), values: vec![Arg::Came, Arg::Text { to: "from {value}".into() }] };
@@ -103,7 +103,7 @@ fn a_message_starts_a_flow_that_sends_one_and_the_port_goes_with_it() {
 /// A route and a flow on one port share it, and each goes on without the other.
 #[test]
 fn a_route_and_a_flow_hear_one_port() {
-    let k = kit(71, vec![]);
+    let k = kit(81, vec![]);
     let dir = std::env::temp_dir().join(format!("orbiters-flows-osc-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     k.ctl.osc_routes.rt.locked().file = Some(dir.join("osc-routes.json"));
@@ -130,7 +130,7 @@ fn a_route_and_a_flow_hear_one_port() {
 /// Another program holds the port: the page can say so, and nothing breaks.
 #[test]
 fn a_port_that_is_taken_is_said() {
-    let k = kit(72, vec![]);
+    let k = kit(82, vec![]);
     let taken = program();
     let id = k.on(flow(taken.0, "/lamp/on", Heard::Any, vec![tell()]));
     k.turn();
@@ -145,7 +145,7 @@ fn a_port_that_is_taken_is_said() {
 /// optimised; `--nocapture` says how long each takes).
 #[test]
 fn a_stream_of_messages_costs_little() {
-    let k = kit(73, vec![]);
+    let k = kit(83, vec![]);
     for i in 0..20u16 {
         k.on(flow(9_010, &format!("/lamp/{i}/*"), Heard::Number { is: Goes::Above { than: 900 } }, vec![tell()]));
     }

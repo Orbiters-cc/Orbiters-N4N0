@@ -374,7 +374,7 @@ fn stored(conn: &store::Connection) -> Vec<String> {
 /// that write is over. Deleted before that, the flow comes back by Undo as it was edited, however long the other write still takes.
 #[test]
 fn an_edit_behind_a_busy_store_is_written_later() {
-    let k = kit(41, vec![]);
+    let k = kit(46, vec![]);
     let id = k.on(Flow { name: "Before".into(), ..Flow::new(Start::Press, vec![tell()]) });
     let other = busy(&k, &k.me);
     k.on(Flow { name: "Between".into(), ..k.flow(id) });
@@ -896,7 +896,7 @@ fn otherwise_names_who_it_was() {
 /// A wait puts the rest off, asleep until its moment; the rest is dropped when the flow is changed or turned off meanwhile.
 #[test]
 fn a_wait_puts_the_rest_off() {
-    let k = kit(41, vec![]);
+    let k = kit(47, vec![]);
     let steps = |last: &str| vec![switched("One", Turn::On), Step::Wait { seconds: 60 }, switched(last, Turn::On)];
     let id = k.on(Flow::new(flows::Start::Press, steps("Two")));
     let on = || k.ctl.view().automations.switches.clone();
@@ -927,7 +927,7 @@ fn a_wait_puts_the_rest_off() {
 /// A parameter of the avatar starts a flow, once each time it comes to it; without such a flow nothing is listened to.
 #[test]
 fn a_parameter_of_the_avatar_starts_a_flow() {
-    let k = kit(42, vec![]);
+    let k = kit(48, vec![]);
     let listens = || k.ctl.flows_listen.load(std::sync::atomic::Ordering::Relaxed);
     assert!(!listens());
     let id = k.on(Flow::new(flows::Start::Parameter { name: "Hat".into(), is: flows::Goes::On }, vec![switched("Hat", Turn::Flip)]));
@@ -949,7 +949,7 @@ fn a_parameter_of_the_avatar_starts_a_flow() {
 /// What touches the avatar or VRChat's camera fails with words while the game does not run, and VRChat is asked nothing.
 #[test]
 fn nothing_is_done_in_a_game_that_does_not_run() {
-    let k = kit(43, vec![]);
+    let k = kit(49, vec![]);
     let avatar = Person::new("avtr_00000000-0000-4000-8000-000000000001", "Fox");
     for step in [Step::Picture, Step::Avatar { avatar }, Step::Parameter { name: "Hat".into(), to: flows::ONE, turn: true }, Step::State { state: Person::new("s1", "Cosy") }] {
         let id = k.on(Flow::new(flows::Start::Press, vec![step]));

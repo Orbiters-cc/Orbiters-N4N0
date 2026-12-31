@@ -1861,6 +1861,12 @@ fn settings_update_buttons_give_immediate_feedback_and_roll_back_on_error() {
     assert!(!texts.contains(orbiters_i18n::tr("Starting update…")), "rolled back cleanly: {texts}");
     assert!(orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr("Restart to update")).is_some());
 
+    // A Mac's app on its disk image: what to do instead, and no restart that must fail (production 60285).
+    h.snap.update.to_move = true;
+    let texts = super::super::rest::texts(&h.frame(vec![]));
+    assert!(texts.contains("Applications") && orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr("Restart to update")).is_none(), "{texts}");
+    h.snap.update.to_move = false;
+
     // "Look now" also gives immediate "Checking…" feedback before service replies.
     h.snap.update.state = UpdateState::Idle;
     let _ = h.frame(vec![]);

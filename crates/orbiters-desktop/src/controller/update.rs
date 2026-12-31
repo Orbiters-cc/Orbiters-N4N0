@@ -101,6 +101,12 @@ pub(crate) fn blocked_notice(version: &str) -> String {
     tr!("Windows blocked the update to {version}: Orbiters - N4N0 stays on this version. Settings, About says what can be done.", version = version)
 }
 
+/// What the person is told wherever `version` is offered to an app no update can replace where it is
+/// ([`crate::state::UpdateStatus::to_move`]). Moved and opened there, it installs it by itself.
+pub(crate) fn to_move_notice(version: &str) -> String {
+    tr!("Version {version} is ready. To install it, quit N4N0, move it to the Applications folder and open it there.", version = version)
+}
+
 /// A setup that could not start ([`start_setup`]'s error): one Windows blocked is noted so (the next start, Settings and
 /// the update button say it). True when it was blocked.
 pub fn setup_refused(e: &std::io::Error) -> bool {
@@ -531,6 +537,14 @@ fn sandboxed() -> bool {
     crate::children::sandboxed_service().is_some() || crate::steamvr_start::sandbox_test_app()
 }
 
+/// Whether an update can never replace this app where it is ([`crate::state::UpdateStatus::to_move`]): a Mac's alone.
+fn to_move(_app: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::mac_update::on_a_read_only_disk(_app);
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// The setup to install before the app starts: one that was ready, newer than this app and never started; it is
 /// marked started. Returns it and the install folder. `found` is called once there is one, before its file is checked (the whole
 /// of it is read: a second or more on a busy computer) and started: the person is told by then.
@@ -570,6 +584,10 @@ fn waiting_setup(found: impl FnOnce(), wanted: impl FnOnce(&Ready) -> bool, go_o
     let (dir, record) = InstallRecord::of_this_program()?;
     let ready = read_ready()?;
     if ready.started || !wanted(&ready) {
+        return None;
+    }
+    if to_move(&dir) {
+        log_info!("updates: {version} waits until the app is moved off its read-only disk", version = ready.version); // i18n: not shown (a log's line)
         return None;
     }
     // With the channel, the environment and the policy of now: what the person chose since the download wins.
@@ -747,8 +765,10 @@ impl Controller {
             tidy(None);
         }
         let chosen = chosen_channel(self.view().settings.update_channel.as_deref(), &record);
+        let to_move = to_move(&dir);
         self.update(|s| {
             s.update.enabled = true;
+            s.update.to_move = to_move;
             // Until the feed's policy is read: the choice, else the built-in default.
             s.update.channel = chosen.clone().unwrap_or_else(|| orbiters_update::channels::DEFAULT_CHANNEL.into());
             s.update.chosen = chosen.is_some();
@@ -1293,7 +1313,9 @@ impl Controller {
         orbiters_core::diagnostics::event("update: downloaded and ready", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
         self.update(|s| s.update.state = UpdateState::Ready { version: version.clone(), notes: release.notes.clone(), older, blocked });
         // (One Windows blocked was said at the start already.)
-        if !blocked {
+        if self.view().update.to_move {
+            self.notify(NoticeKind::Info, to_move_notice(&version));
+        } else if !blocked {
             self.notify(NoticeKind::Info, tr!("Orbiters - N4N0 {version} is ready: restart it to update (Settings, About).", version = version));
         }
     }
@@ -1388,6 +1410,11 @@ impl Controller {
                 return;
             }
         };
+        if self.view().update.to_move {
+            log_info!("updates: {version} waits until the app is moved off its read-only disk", version = version); // i18n: not shown (a log's line)
+            self.notify(NoticeKind::Info, to_move_notice(&version));
+            return;
+        }
         if !now {
             if let Some(work) = self.busy_with() {
                 let first = self.update_if(|s| !std::mem::replace(&mut s.update.restart_when_idle, true));
@@ -1877,6 +1904,25 @@ mod tests {
         assert_eq!(c.view().update.state, UpdateState::Ready { version: "9.9.9".into(), notes: "Notes".into(), older: false, blocked: true });
         assert_eq!(notices(&c), vec![(NoticeKind::Warning, blocked_notice("9.9.9"))]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Production 60285: from its disk image, "Restart to update" closed the app for an install that could only fail. (A recording runs
+    /// here, so that without the guard the restart waits for it rather than touching this computer's own update.)
+    #[test]
+    fn an_app_on_a_read_only_disk_says_to_move_it_and_restarts_into_nothing() {
+        use crate::controller::{Controller, Notice};
+        let c = Controller::new(orbiters_core::settings::Settings::default());
+        c.update(|s| {
+            s.update.to_move = true;
+            s.update.state = UpdateState::Ready { version: "9.9.9".into(), notes: String::new(), older: false, blocked: false };
+            s.capture.state = crate::state::CaptureState::Recording;
+        });
+        c.restart_to_update(false);
+        assert!(!c.view().update.restart_when_idle && matches!(c.view().update.state, UpdateState::Ready { .. }));
+        assert!(matches!(c.take_notices().as_slice(), [Notice::Toast { kind: NoticeKind::Info, message }] if *message == to_move_notice("9.9.9")));
+        // The system's own disk is read-only on every Mac; the folder of temporary files is not.
+        #[cfg(target_os = "macos")]
+        assert!(to_move(Path::new("/System/Applications")) && !to_move(&std::env::temp_dir()));
     }
 
     /// Production 12-14 (issues cycle 3, item 1): Windows blocked the capture worker and the person was told nothing. A part

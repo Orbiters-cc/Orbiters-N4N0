@@ -140,6 +140,9 @@ struct From {
     projects: Stamp,
     /// The one of another computer's that is shown.
     came: Option<Came>,
+    /// It could not be read, and stands there as another version of this program did: it is read again at the next look, whatever its
+    /// files say.
+    old: bool,
 }
 
 /// Tells the worker it was made for to stop, once it is let go of.
@@ -300,7 +303,7 @@ impl Reader {
         let choice = choice.unwrap_or_else(|| self.choices.of(avatar).unwrap_or_default());
         let wearing = self.wearing(avatar, user, &choice);
         let files_now = |s: &Source| (self.files)(s, &wearing);
-        if let Some(b) = before {
+        if let Some(b) = before.filter(|b| !b.old) {
             let file = b.source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
             if b.projects == projects && b.file == file && (b.source.is_none() || b.on == wearing.on) && b.files == b.source.as_ref().and_then(files_now) {
                 known_nowhere = b.source.is_none();
@@ -314,7 +317,7 @@ impl Reader {
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
         let files = source.as_ref().and_then(files_now);
         drop(t);
-        let mut from = From { source: source.clone(), file, on: wearing.on.clone(), files, projects, came: None };
+        let mut from = From { source: source.clone(), file, on: wearing.on.clone(), files, projects, came: None, old: false };
         let (mut says, mut keep) = (None, None);
         let found = match source {
             None => {
@@ -337,17 +340,22 @@ impl Reader {
                 }
             }
             // The list of projects was written again, this one is as it was.
-            Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file && b.on == wearing.on && b.files == files) => Found::Same,
+            Some(ref s) if before.is_some_and(|b| !b.old && b.source.as_ref() == Some(s) && b.file == file && b.on == wearing.on && b.files == files) => Found::Same,
             Some(s) => match (self.load)(&s, &wearing, cancel, &mut |c, parts, what| {
                 let dressed = Dressed::new(c, Some(parts), choice.clone());
-                first(if what == Sooner::Before { Found::Before(dressed) } else { Found::First(dressed) });
+                from.old = what == Sooner::Before;
+                first(if from.old { Found::Before(dressed) } else { Found::First(dressed) });
             }) {
                 Ok(loaded) => {
                     // (What it was read from may be other files than before.)
-                    (from.files, keep) = (loaded.files, loaded.keep);
+                    (from.files, from.old, keep) = (loaded.files, false, loaded.keep);
                     Found::Ready(Dressed::new(loaded.character, Some(loaded.parts), choice))
                 }
-                Err(e) => Found::Failed(e),
+                Err(e) => {
+                    // (The old one stands there still, whether its file does or not.)
+                    from.old |= before.is_some_and(|b| b.old);
+                    Found::Failed(e)
+                }
             },
         };
         Answer { avatar: avatar.into(), from, found, own: None, says, keep }
@@ -460,8 +468,8 @@ pub struct Host {
     chosen: Option<(String, Option<Source>)>,
     /// The avatar worn could not be read.
     unreadable: bool,
-    /// The one that stands there is as another version of this program read it, since the last worker was sent to read it anew.
-    stopgap: bool,
+    /// How often in a row it could not be read while an old one stands there ([`From::old`]), and why the last time.
+    fails: (u32, String),
     /// Since when it is being read.
     since: Option<Instant>,
     /// Since when this avatar is to stand there.
@@ -569,7 +577,7 @@ impl Host {
         (self.from, self.parts, self.choice) = (Some(known.from), known.parts, known.choice);
         self.view.set_hidden(self.choice.hidden(&self.parts));
         // (It may have been saved since: looked at at once, and it stands there meanwhile.)
-        (self.looked, self.since, self.unreadable) = (None, None, false);
+        (self.looked, self.since, self.unreadable, self.fails) = (None, None, false, Default::default());
     }
 
     /// What is at hand goes after a while.
@@ -674,7 +682,9 @@ impl Host {
         let look = self.from.is_some();
         let heard = elsewhere::heard(snap, &avatar);
         let news = heard != self.heard && self.from.as_ref().is_some_and(|f| f.source.is_none());
-        if look && !news && !wants && self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
+        // (Read again and again in vain, it is tried less often: that is work.)
+        let pause = LOOK_EVERY * (1 << self.fails.0.saturating_sub(1).min(3));
+        if look && !news && !wants && self.looked.is_some_and(|at| at.elapsed() < pause) {
             return;
         }
         self.looked = Some(Instant::now());
@@ -691,7 +701,7 @@ impl Host {
         }
         if !look {
             self.wait.begins(self.view.came());
-            self.stopgap = false;
+            self.fails = Default::default();
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let errand = Errand {
@@ -732,11 +742,10 @@ impl Host {
                     self.view.names(&answer.avatar);
                     // (Of one read by another version not only the pictures are others: the next one takes its place.)
                     if before {
-                        self.view.set_character(ctx, Some(character));
+                        self.view.set_old(ctx, character);
                     } else {
                         self.view.set_quick(ctx, character);
                     }
-                    self.stopgap = before;
                     self.comes(answer.avatar, snap, choose);
                 }
                 continue;
@@ -755,7 +764,7 @@ impl Host {
             if self.avatar.as_deref() != Some(answer.avatar.as_str()) {
                 continue;
             }
-            let looked_again = self.from.is_some();
+            let (looked_again, old) = (self.from.is_some(), answer.from.old);
             self.from = Some(answer.from);
             self.since = None;
             match answer.found {
@@ -763,10 +772,15 @@ impl Host {
                 // (The one before it stands on while it is not known whether another computer has this one: Home's columns stay.)
                 Found::Nowhere => self.leaves = self.has.is_some(),
                 Found::Failed(why) => {
-                    log_info!("home character: the avatar worn is not shown: {why:#}", why = said(why)); // i18n: not shown (the log)
+                    let why = format!("{:#}", said(why));
+                    if !old || why != self.fails.1 {
+                        log_info!("home character: the avatar worn is not shown: {why}", why = why); // i18n: not shown (the log)
+                    }
                     // Caught while Unity was writing it: the one shown stays, and it is looked at again.
-                    // (So does the one of another version, which there is nothing better than.)
-                    if !looked_again && !self.stopgap {
+                    if old {
+                        // (So does the one of another version. The pause begins now: it may have been read for long.)
+                        (self.fails, self.looked) = ((self.fails.0 + 1, why), Some(Instant::now()));
+                    } else if !looked_again {
                         self.unreadable = true;
                         self.let_go();
                     }
@@ -774,7 +788,7 @@ impl Host {
                 Found::Ready(dressed) => {
                     self.leaves = false;
                     let character = self.dress(&answer.avatar, dressed);
-                    self.unreadable = false;
+                    (self.unreadable, self.fails) = (false, Default::default());
                     if !character.left_out.is_empty() {
                         let kinds = character::kinds(&character.left_out).join("; ");
                         log_info!("home character: {count} things of the avatar are not shown: {kinds}", count = character.left_out.len(), kinds = kinds); // i18n: not shown (the log)
@@ -1098,9 +1112,8 @@ impl Host {
 
     /// The gallery is open, once a frame: its pictures are read or drawn, in this look of the window.
     pub fn picture_all(&mut self, ctx: &egui::Context, look: &str) {
-        // (Its whole pictures are on their way, or all of it as it is read now: those of the gallery are kept.)
-        let coming = self.view.is_quick() || (self.stopgap && self.from.is_none());
-        let Some(avatar) = self.has.as_deref().filter(|_| !coming) else { return };
+        // (Its whole pictures are on their way: those of the gallery are kept.)
+        let Some(avatar) = self.has.as_deref().filter(|_| !self.view.is_quick()) else { return };
         // (One given by hand has no files: what it is made of stands for them.)
         let made_of = |c: &Arc<Character>| c.meshes.iter().map(|m| m.positions.len() as u64).sum::<u64>();
         let files = self.from.as_ref().and_then(|f| f.files).or_else(|| self.given.as_ref().map(made_of)).unwrap_or(0);
@@ -1530,6 +1543,7 @@ mod tests {
         let dir = own::tests::folder("first");
         let (go, goes) = channel::<()>();
         let (goes, files) = (Arc::new(Mutex::new(goes)), Arc::new(std::sync::atomic::AtomicU64::new(1)));
+        let whole = Arc::new(AtomicBool::new(false));
         let reader = Reader {
             projects: dir.join("projects.json"),
             own: dir.clone(),
@@ -1543,14 +1557,14 @@ mod tests {
                 Arc::new(move |_, _| Some(files.load(Ordering::Relaxed)))
             },
             load: {
-                let files = files.clone();
+                let (files, whole) = (files.clone(), whole.clone());
                 Arc::new(move |s, _, _, first| {
                     let wait = || goes.lock().unwrap().recv().map_err(anyhow::Error::from);
                     wait()?;
                     let updated = s.avatar_id == id(4);
                     first(Arc::default(), vec![], if updated { Sooner::Before } else { Sooner::Small });
                     wait()?;
-                    anyhow::ensure!(!updated, "half written");
+                    anyhow::ensure!(!updated || whole.load(Ordering::Relaxed), "half written");
                     Ok(character::Loaded { character: Arc::default(), parts: vec![], files: Some(files.load(Ordering::Relaxed)), keep: None })
                 })
             },
@@ -1598,6 +1612,12 @@ mod tests {
         go.send(()).unwrap();
         assert!(until(&mut host, 4, &|h| h.from.is_some()));
         assert!(has(&host, 4) && !host.unreadable);
+        // It was being written only: it is read again though nothing kept says that a file changed.
+        whole.store(true, Ordering::Relaxed);
+        host.looked = None;
+        (0..2).for_each(|_| go.send(()).unwrap());
+        assert!(until(&mut host, 4, &|h| h.working.is_none() && h.looked.is_some()));
+        assert!(has(&host, 4) && host.from.as_ref().is_some_and(|f| !f.old));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1808,6 +1828,40 @@ mod tests {
         p.host.at_hand.ages();
         p.frame(&pressed(1, 2, Busy));
         assert!(p.host.at_hand.has().is_empty() && p.host.view.is_drawn());
+    }
+
+    /// The avatar was read anew, and what another version read of it stands there until the graphics card has that: no picture of the gallery
+    /// is made of the old one, and with another avatar put on in between, the old one is not taken for the new.
+    #[test]
+    fn an_old_one_is_never_taken_for_the_one_read_anew() {
+        let Some(mut p) = Page::new("old") else { return };
+        let (go, goes) = channel::<()>();
+        let (goes, updated) = (Mutex::new(goes), AtomicBool::new(true));
+        let reader = p.host.reader.as_mut().unwrap();
+        let load = reader.load.clone();
+        reader.load = Arc::new(move |s, w, cancel, first| {
+            if updated.swap(false, Ordering::Relaxed) {
+                let old = load(s, w, cancel.clone(), first)?;
+                first(old.character, old.parts, Sooner::Before);
+                goes.lock().unwrap().recv()?;
+            }
+            load(s, w, cancel, first)
+        });
+        assert!(own::tests::until(|| p.frame(&wearing(1)).is_some()));
+        go.send(()).unwrap();
+        // (No frame is drawn: what is made does not take its place yet.)
+        let ctx = p.ctx.clone();
+        assert!(own::tests::until(|| {
+            p.host.follow(&ctx, &wearing(1), |_| {});
+            p.host.from.is_some()
+        }));
+        p.host.picture_all(&ctx, "a look");
+        assert!(p.host.stills.is_none(), "pictures of the old one");
+        let reads = |p: &Page| p.loads.lock().unwrap().iter().filter(|a| **a == id(1)).count();
+        let before = reads(&p);
+        [2, 1].iter().for_each(|n| p.host.follow(&ctx, &wearing(*n), |_| {}));
+        assert!(p.becomes(&wearing(1), 1));
+        assert!(reads(&p) == before + 1 && p.host.view.twin().is_some());
     }
 
     /// The pointer rests on a card: that avatar is made ready beside the one that stands there, which it does not touch, and pressed it

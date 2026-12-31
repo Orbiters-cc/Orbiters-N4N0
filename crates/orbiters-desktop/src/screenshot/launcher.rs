@@ -1345,7 +1345,12 @@ fn pictures_on_screen(state: &crate::pages::launcher::State, f: u32) {
 
 /// `data` stood in on Home with everyone's made-up picture (another file's scenes, on their first frame).
 pub(crate) fn stand_in(ctx: &egui::Context, app: &mut App, data: LauncherState) {
-    let state = app.home_mut().launcher_mut();
+    stand_in_home(ctx, app.home_mut(), data);
+}
+
+/// The same on a Home that is not the window's.
+pub(super) fn stand_in_home(ctx: &egui::Context, home: &mut crate::pages::home::State, data: LauncherState) {
+    let state = home.launcher_mut();
     let looks = data.friends.iter().chain(data.me.iter()).flat_map(|f| {
         let place = if let Whereabouts::World(p) = &f.whereabouts { p.world_picture.clone() } else { String::new() };
         [f.look.icon.clone(), f.look.banner.clone(), f.look.nameplate.clone(), f.look.icon_frame.clone(), place]

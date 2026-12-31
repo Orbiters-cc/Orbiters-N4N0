@@ -363,6 +363,8 @@ pub enum Surface {
     VideoHistory,
     AvatarGun,
     PublicAvatars,
+    /// All tools, longer than its page as somebody arranged it.
+    Tools,
     Talk,
     /// A world's capture turning on Worlds' side panel: zoomed.
     WorldView,

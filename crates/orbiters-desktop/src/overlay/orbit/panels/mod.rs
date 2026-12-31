@@ -23,6 +23,9 @@ use orbiters_core::settings::{MenuLook, OrbitLayout, OrbitSettings, VrMotion};
 use std::path::PathBuf;
 
 pub mod before_draw;
+pub mod all_tools;
+mod widget_draw;
+pub(super) use widget_draw::PAST;
 mod booster_sheet;
 pub mod share_sheet;
 pub mod share_here;
@@ -811,6 +814,7 @@ pub fn snap_scroll(sheet: Sheet, facts: &Facts, to: f32) -> f32 {
         Sheet::AvatarGun => nearest(&mut avatar_gun_sheet::row_tops(&facts.avatar_gun).into_iter()),
         Sheet::PublicAvatars => nearest(&mut public_avatars_sheet::row_tops(&facts.public_avatars).into_iter()),
         Sheet::FreeSpace => nearest(&mut free_space_sheet::row_tops(facts).into_iter()),
+        Sheet::All => nearest(&mut (0..64).map(|row| row as f32 * (all_tools::CELL.y + all_tools::GAP))),
         _ => to,
     }
 }
@@ -831,6 +835,7 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::PublicAvatars => public_avatars_sheet::max_scroll(&facts.public_avatars),
         Sheet::Social => social_sheet::scroll_span(facts).0,
         Sheet::FreeSpace => free_space_sheet::max_scroll(facts),
+        Sheet::All => all_tools::max_scroll(facts),
         _ => 0.0,
     }
 }
@@ -885,6 +890,14 @@ pub fn scroll_bar(sheet: Sheet, facts: &Facts) -> Option<(f32, f32, f32)> {
 /// Where the list goes with the scroll bar's knob held at `y`.
 pub fn scroll_from_bar(sheet: Sheet, facts: &Facts, y: f32) -> f32 {
     scroll_bar(sheet, facts).map_or(0.0, |(top, track, knob)| ((y - top - knob / 2.0) / (track - knob).max(1.0)).clamp(0.0, 1.0) * max_scroll(sheet, facts))
+}
+
+/// The same of the page as it is now: an arranged All tools longer than its page is one list, all of it but what has a drag of its own and what plays' buttons.
+pub fn may_drag(sheet: Sheet, look: &Look, facts: &Facts) -> bool {
+    if sheet == Sheet::All {
+        return max_scroll(sheet, facts) > 0.0 && !matches!(look, Look::Timeline | Look::Transport(_) | Look::PlayButton | Look::Blank | Look::ScrollBar);
+    }
+    scrolls_with_a_drag(sheet, look)
 }
 
 /// Whether a press on this is the start of a drag as much as a press: what lies in a list that scrolls. It only acts if let go without moving.
@@ -1100,8 +1113,15 @@ pub fn volume_at(facts: &Facts, x: f32) -> Option<u8> {
 /// Where Now playing's words and controls start, after its picture: the picture as high as the panel where that leaves the row of controls its room (previous, play, next,
 /// Drop link and Copy link, none over another), and smaller where the panel is narrower.
 fn playing_words_left(panel: Rect) -> f32 {
-    const CONTROLS: f32 = 56.0 + PLAY_W + 44.0 + 14.0 + PLAYING_LINK_W * 2.0 + 6.0 + 12.0;
-    panel.left() + panel.height().min(panel.width() - CONTROLS).max(96.0)
+    panel.left() + panel.height().min(panel.width() - PLAYING_CONTROLS - play_w(panel)).max(96.0)
+}
+
+/// Now playing's row of controls without play and pause.
+const PLAYING_CONTROLS: f32 = 56.0 + 44.0 + 14.0 + PLAYING_LINK_W * 2.0 + 6.0 + 12.0;
+
+/// Play and pause: with its word, or by its sign alone where the row has no room for that (somebody made its widget narrower).
+fn play_w(panel: Rect) -> f32 {
+    if panel.width() - PLAYING_CONTROLS - PLAY_W < 96.0 { 60.0 } else { PLAY_W }
 }
 
 fn now_playing_controls(panel: Rect, facts: &Facts) -> Vec<Item> {
@@ -1109,12 +1129,13 @@ fn now_playing_controls(panel: Rect, facts: &Facts) -> Vec<Item> {
     let x = playing_words_left(panel);
     // One row under the timeline: previous, play, next, then Drop link and Copy link (round 15's judges, mockup-opus-1). Each large enough for a laser.
     let y = panel.bottom() - PLAYING_ROW;
+    let play = play_w(panel);
     let at = |x: f32, side: f32| Rect::from_center_size(pos2(x + side / 2.0, y), Vec2::splat(side));
     if facts.music.is_some() {
         // Real buttons, 44 tall, play and pause saying which it is (round 16's judges found small circles).
         out.push(Item { action: Action::Previous, rect: at(x, 44.0), look: Look::Transport(icons::SKIP_BACK) });
-        out.push(Item { action: Action::PlayPause, rect: Rect::from_center_size(pos2(x + 50.0 + PLAY_W / 2.0, y), vec2(PLAY_W, 44.0)), look: Look::PlayButton });
-        out.push(Item { action: Action::Next, rect: at(x + 56.0 + PLAY_W, 44.0), look: Look::Transport(icons::SKIP_FORWARD) });
+        out.push(Item { action: Action::PlayPause, rect: Rect::from_center_size(pos2(x + 50.0 + play / 2.0, y), vec2(play, 44.0)), look: Look::PlayButton });
+        out.push(Item { action: Action::Next, rect: at(x + 56.0 + play, 44.0), look: Look::Transport(icons::SKIP_FORWARD) });
     }
     if facts.music_times.is_some_and(|t| t.1 > 0) {
         out.push(Item { action: if facts.can_seek { Action::Timeline } else { Action::Idle }, rect: timeline_rect(panel, facts.volume.is_some() || facts.volume_unfound), look: Look::Timeline });
@@ -1188,10 +1209,18 @@ fn hero_search(rect: Rect) -> Rect {
 /// What a large tile of All tools holds under its name.
 fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts) {
     let words = |p: &Painter, at: Pos2, text: &str, rows: usize, width: f32| {
-        let mut job = egui::text::LayoutJob::simple(text.to_string(), look::font(17.5, weight::MEDIUM), look::muted(), width);
-        job.wrap.max_rows = rows;
-        job.wrap.overflow_character = Some('\u{2026}');
-        p.galley(at, p.layout_job(job), look::muted());
+        // (Smaller rather than cut, where somebody made the tile small.)
+        let laid = |size: f32| {
+            let mut job = egui::text::LayoutJob::simple(text.to_string(), look::font(size, weight::MEDIUM), look::muted(), width);
+            job.wrap.max_rows = rows;
+            job.wrap.overflow_character = Some('\u{2026}');
+            p.layout_job(job)
+        };
+        let mut size = 17.5;
+        while size > 13.0 && laid(size).elided {
+            size -= 0.5;
+        }
+        p.galley(at, laid(size), look::muted());
     };
     let radii = [theme::squircle(10.0); 4];
     match action {
@@ -1199,9 +1228,11 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
             // The captures fill their card, side by side, each saying its world (round 18's judges: three small pictures in a half-empty card). Each is cut to its
             // tile about its middle, never stretched.
             let _ = line;
-            let captures = &facts.hero_captures[..facts.hero_captures.len().min(3)];
-            let n = captures.len() as f32;
+            // (As many as keep a width a name has room in: fewer where somebody made the tile small.)
             let gap = 8.0;
+            let most = (((body.width() + gap) / 118.0).floor().max(1.0) as usize).min(3);
+            let captures = &facts.hero_captures[..facts.hero_captures.len().min(most)];
+            let n = captures.len() as f32;
             let w = (body.width() - gap * (n - 1.0)) / n;
             for (i, id) in captures.iter().enumerate() {
                 let tile = Rect::from_min_size(pos2(body.left() + i as f32 * (w + gap), body.top()), vec2(w, body.height()));
@@ -1227,7 +1258,10 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
             let mut y = body.top();
             for visit in facts.worlds_visited.iter().take(3) {
                 let (when, ink) = if visit.here { (tr("You are here").to_string(), look::accent()) } else { (visit.line.split(" \u{b7} ").next().unwrap_or_default().to_string(), look::muted()) };
-                let when_wide = p.layout_no_wrap(when.clone(), small.clone(), ink).size().x;
+                // (A narrow tile has its names alone, the one you are in marked by its colour.)
+                let narrow = body.width() < 230.0;
+                let (when, name_ink) = if narrow { (String::new(), if visit.here { ink } else { look::label() }) } else { (when, look::label()) };
+                let when_wide = if narrow { 0.0 } else { p.layout_no_wrap(when.clone(), small.clone(), ink).size().x };
                 let x = body.left() + thumb.x + 10.0;
                 let room = body.right() - x - when_wide - 10.0;
                 let fits = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), look::label()).size().x <= room;
@@ -1246,9 +1280,9 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
                     }
                 }
                 let top = y + (high - line * lines) / 2.0;
-                p.text(pos2(x, top + line / 2.0), Align2::LEFT_CENTER, fit(p, &first, &font, room), font.clone(), look::label());
+                p.text(pos2(x, top + line / 2.0), Align2::LEFT_CENTER, fit(p, &first, &font, room), font.clone(), name_ink);
                 if let Some(rest) = rest {
-                    p.text(pos2(x, top + line * 1.5), Align2::LEFT_CENTER, fit(p, &rest, &font, room), font.clone(), look::label());
+                    p.text(pos2(x, top + line * 1.5), Align2::LEFT_CENTER, fit(p, &rest, &font, room), font.clone(), name_ink);
                 }
                 p.text(pos2(body.right(), y + high / 2.0), Align2::RIGHT_CENTER, when, small.clone(), ink);
                 y += high + between;
@@ -1260,8 +1294,8 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
             if let Some(id) = facts.hero_picture {
                 squircle_picture(p, tile, radii, id, cover_uv(tile.size()), Color32::WHITE);
             }
-            let font = look::font(15.5, weight::MEDIUM);
-            p.text(pos2(body.left(), body.bottom() - 9.0), Align2::LEFT_CENTER, fit(p, line, &font, body.width()), font, look::muted());
+            let (line, font) = fitted(p, line, 15.5, weight::MEDIUM, body.width(), 11.0);
+            p.text(pos2(body.left(), body.bottom() - 9.0), Align2::LEFT_CENTER, line, font, look::muted());
         }
         Action::Page(Target::YouTube) => {
             // What is in this world's player, as itself where its picture is known; and at its foot where this leads, as large as a button is.
@@ -1314,7 +1348,7 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
                         let job = egui::text::LayoutJob::simple(line.to_string(), look::font(size, weight::SEMIBOLD), look::label(), room.width() - 20.0);
                         p.layout_job(job).size().y <= room.height()
                     };
-                    let size = [18.0, 17.5, 17.0, 16.5, 16.0].into_iter().find(|s| whole_at(*s)).unwrap_or(16.0);
+                    let size = [18.0, 17.5, 17.0, 16.5, 16.0, 15.0, 14.0, 13.0].into_iter().find(|s| whole_at(*s)).unwrap_or(13.0);
                     let high = p.layout_no_wrap("Ag".to_string(), look::font(size, weight::SEMIBOLD), look::label()).size().y; // i18n: not shown (measures a line's height)
                     lines(p, room.min, line, size, weight::SEMIBOLD, look::label(), ((room.height() / high).floor() as usize).max(1));
                 }
@@ -1386,6 +1420,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::FreeSpace) => tr(free_space_sheet::OPEN_WHY),
         Some(Sheet::All) => tr("Everything Orbiters can do from here."),
         Some(Sheet::Launcher) => tr("Start VRChat, see your friends, and set up your headset."),
+        Some(Sheet::Arrange) => tr(super::arrange_tools::WHY),
         _ => tr("Orbiters, beside VRChat's menu."),
     }
 }
@@ -1400,6 +1435,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Settings) => (icons::GEAR_SIX, look::label()),
         Some(Sheet::Closing) => (icons::SPARKLE, look::label()),
         Some(Sheet::Launcher) => (icons::HOUSE, look::label()),
+        Some(Sheet::Arrange) => (icons::PENCIL_SIMPLE, theme::INDIGO),
         Some(Sheet::Mics) => (icons::MICROPHONE, look::label()),
         Some(Sheet::Tracking) => (icons::VIRTUAL_REALITY, tool_tint(Action::Page(Target::Tracking))),
         Some(Sheet::Booster) => (icons::GAUGE, look::label()),
@@ -2140,7 +2176,7 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     let _galley_frame = GalleyFrame::enter(p);
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
     // Home brings its own background with it.
-    if let (Sheet::Launcher, Some(picture)) = (sheet, facts.launcher) {
+    if let (Sheet::Launcher | Sheet::Arrange, Some(picture)) = (sheet, facts.launcher) {
         p.image(picture, page, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         return;
     }

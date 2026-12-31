@@ -193,7 +193,7 @@ impl Panels {
         self.turn_closing_page(snap);
         self.turn_launcher(snap);
         // All tools shows the newest of them too.
-        let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All));
+        let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All | Sheet::Arrange));
         let mut recents_came = false;
         if in_gallery {
             let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
@@ -283,7 +283,7 @@ impl Panels {
             }
         }
         let turned = std::mem::replace(&mut self.pictures_sheet, self.facts.sheet) != self.facts.sheet;
-        if self.facts.sheet == Some(Sheet::All) {
+        if matches!(self.facts.sheet, Some(Sheet::All | Sheet::Arrange)) {
             self.pictures_window = None;
             self.recents.keep_the_newest();
         } else if self.facts.sheet != Some(Sheet::Pictures) {
@@ -581,8 +581,9 @@ impl Panels {
                     }
                 }
             }
-            if matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::All)) {
-                let shown = panels::visits_shown(self.facts.gallery_scroll);
+            if matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::All | Sheet::Arrange)) {
+                // (All tools' tile has the first of them, wherever the page is.)
+                let shown = panels::visits_shown(if self.facts.sheet == Some(Sheet::Instances) { self.facts.gallery_scroll } else { 0.0 });
                 for visit in self.facts.worlds_visited.iter().skip(shown.start).take(shown.len()) {
                     picture_now(&mut self.visit_pictures, &visit.world_id, worlds.world_thumbnail(&visit.world_id));
                 }
@@ -602,8 +603,9 @@ impl Panels {
         let progress = |dir: &PathBuf| snap.reconstruction.as_ref().filter(|j| j.session_dir == *dir).map(|j| j.progress.clamp(0.0, 1.0)).or_else(|| snap.away(dir).map(|a| a.fraction));
         let elsewhere = snap.made_away();
         let recording = matches!(snap.capture.state, CaptureState::Recording | CaptureState::Paused) && !snap.capture.photo_3d;
+        let on_widgets = self.widgets_now(snap, now);
         let menu = &self.stage.host.menu;
-        let visited = if matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::All)) {
+        let visited = if matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::All | Sheet::Arrange)) {
             let world = &snap.vrchat.world;
             let here = world.in_world.then(|| world.world_id.as_deref().zip(world.instance.as_deref()).map(|(w, i)| format!("{w}:{i}"))).flatten();
             let star = |world: &str| visit_star(snap, world);
@@ -879,7 +881,8 @@ impl Panels {
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
             social: if self.facts.sheet != Some(Sheet::Social) {
-                panels::social_sheet::preview(snap, &self.social, orbiters_core::launcher_seen::now())
+                let on_widgets = widgets::faces(on_widgets.as_deref(), self.facts.sheet == Some(Sheet::Arrange));
+                panels::SocialFacts { on_widgets, ..panels::social_sheet::preview(snap, &self.social, orbiters_core::launcher_seen::now()) }
             } else {
                 let mut s = panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.no_page_keys(), self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at());
                 if !snap.settings.reduce_motion
@@ -895,6 +898,9 @@ impl Panels {
             },
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
+            widget_pictures: Vec::new(),
+            can_undo: self.facts.sheet == Some(Sheet::Arrange) && self.launcher.as_ref().is_some_and(|page| page.can_undo()),
+            widgets: on_widgets.clone(),
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) {
                 let mut facts = panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.no_page_keys(), self.avatars_cursor, self.stage.host.menu.layout);
                 facts.favorite_page = self.avatar_favorite_page.as_ref().map(|(_, page)| *page);

@@ -1166,6 +1166,25 @@ pub fn play_head(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> O
 /// profile chosen (the Play part says so, and an invite's card offers Join there), nor while nothing can be started.
 /// `kept`: what its heading leaves free at its end. Where that is, by its right edge and its middle, when the row shows.
 pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, kept: f32) -> Option<egui::Pos2> {
+    row_of(ui, cx, state, index, kept, super::super::in_headset())
+}
+
+/// The same without the Play heading, which goes with the Play buttons wherever they are (Home somebody arranged).
+pub fn row_alone(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, kept: f32) -> Option<egui::Pos2> {
+    row_of(ui, cx, state, index, kept, true)
+}
+
+/// The covers of the first places that have one here already or on its way.
+pub fn few_pictures(state: &mut State, most: usize) -> Vec<egui::TextureHandle> {
+    let cards = state.places.cards.clone();
+    cards.iter().take(most * 2).filter_map(|c| match picture(state, c) {
+        Shown::Ready(t) => Some(t),
+        _ => None,
+    }).take(most).collect()
+}
+
+/// `play_apart`: the Play heading is drawn with the Play buttons, not under this row.
+fn row_of(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, kept: f32, play_apart: bool) -> Option<egui::Pos2> {
     state.places.showing = false;
     if !state.shown() {
         state.places.desk.hidden();
@@ -1236,8 +1255,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, kept: f32)
     // The instance chosen is closed, not known or cannot be asked about: what can be had instead, at the line's end.
     let offer_new = state.places.notice.is_none() && super::previous::alternatives(&state.places);
     let mut take_new = false;
-    let play_first = super::super::in_headset();
-    let height = HEAD_H + HEAD_GAP + card_h + if hint.is_some() { HINT_H + 4.0 } else { 0.0 } + if play_first { 0.0 } else { PLAY_HEAD_GAP + PLAY_HEAD_H };
+    let height = HEAD_H + HEAD_GAP + card_h + if hint.is_some() { HINT_H + 4.0 } else { 0.0 } + if play_apart { 0.0 } else { PLAY_HEAD_GAP + PLAY_HEAD_H };
     let end_of_head = ui.available_rect_before_wrap().right_top() + vec2(0.0, HEAD_H / 2.0);
     super::super::block(ui, cx, index, height, |ui, rect| {
         // The heading: Where, and what is chosen.
@@ -1324,7 +1342,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, kept: f32)
             }
         }
         // The Play heading, under the row, over the buttons.
-        if !play_first {
+        if !play_apart {
             play_heading(ui, cx, state, rect.left(), rect.bottom() - PLAY_HEAD_H * 0.5 - 2.0);
         }
     });

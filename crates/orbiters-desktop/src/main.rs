@@ -17,6 +17,7 @@ mod buddy;
 mod automation_open;
 mod disk_full;
 mod appearance;
+mod arrange_map;
 mod flight;
 mod footprint_view;
 mod live_graph;

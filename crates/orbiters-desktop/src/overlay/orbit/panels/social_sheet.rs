@@ -523,6 +523,8 @@ pub struct SocialTile {
 /// What the page draws.
 #[derive(Clone, Debug, Default)]
 pub struct SocialFacts {
+    /// Whose faces the widgets of an arranged All tools need ([`super::all_tools`]).
+    pub on_widgets: Vec<(SocialKey, Face)>,
     /// The list's rows near its view only ([`Listing`]), each at its [`SocialRow::top`].
     pub rows: Arc<Vec<SocialRow>>,
     /// How tall the whole list is, where its rows end (its foot under them), and its foot.
@@ -748,7 +750,7 @@ fn me(snap: &Snapshot) -> Option<&str> {
     }
 }
 
-fn signed_in(snap: &Snapshot) -> Option<&str> {
+pub fn signed_in(snap: &Snapshot) -> Option<&str> {
     match &snap.launcher.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
         _ => None,
@@ -756,7 +758,7 @@ fn signed_in(snap: &Snapshot) -> Option<&str> {
 }
 
 /// The people of your instance (VRChat's log), you left out.
-fn room(snap: &Snapshot) -> Vec<(String, String)> {
+pub fn room(snap: &Snapshot) -> Vec<(String, String)> {
     let w = &snap.vrchat.world;
     if !(snap.vrchat.running && w.in_world) {
         return Vec::new();
@@ -807,22 +809,22 @@ pub fn person_of(snap: &Snapshot, key: u64) -> Option<String> {
         .or_else(|| room(snap).into_iter().find(|(id, _)| share_sheet::person_key(id) == key).map(|(id, _)| id))
 }
 
-fn friend<'a>(snap: &'a Snapshot, id: &str) -> Option<&'a Friend> {
+pub fn friend<'a>(snap: &'a Snapshot, id: &str) -> Option<&'a Friend> {
     snap.launcher.friends.iter().find(|f| f.id == id)
 }
 
-fn face_of(snap: &Snapshot, id: &str) -> Face {
+pub fn face_of(snap: &Snapshot, id: &str) -> Face {
     (friend(snap, id).map(|f| f.look.icon.clone()).unwrap_or_default(), id.to_string())
 }
 
-fn status_dot(f: &Friend) -> Option<Color32> {
+pub fn status_dot(f: &Friend) -> Option<Color32> {
     if f.presence == Presence::Offline {
         return None;
     }
     Some(crate::shared_marks::status_color(f.status))
 }
 
-fn world_key(f: &Friend) -> Option<u64> {
+pub fn world_key(f: &Friend) -> Option<u64> {
     crate::shared_marks::friend_world(f).map(|p| share_sheet::person_key(&p.world_id))
 }
 
@@ -834,7 +836,7 @@ pub fn world_of<'a>(snap: &'a Snapshot, state: &SocialState, key: u64, world: u6
     (share_sheet::person_key(&place.world_id) == world).then_some(place)
 }
 
-fn where_words(f: &Friend) -> String {
+pub fn where_words(f: &Friend) -> String {
     match (&f.presence, &f.whereabouts) {
         (Presence::Offline, _) => tr("Offline").into(),
         (_, Whereabouts::World(p)) if !p.world_name.is_empty() => p.world_name.clone(),
@@ -2340,7 +2342,7 @@ pub fn items(facts: &Facts) -> Vec<Item> {
 }
 
 /// A face: their picture when ready ([`SocialFacts::pictures`]), else their initial on their colour; N4N0's own face; the room's people.
-fn face(p: &Painter, c: Pos2, radius: f32, key: SocialKey, name: &str, pictures: &[(SocialKey, egui::TextureId, [usize; 2])]) {
+pub(super) fn face(p: &Painter, c: Pos2, radius: f32, key: SocialKey, name: &str, pictures: &[(SocialKey, egui::TextureId, [usize; 2])]) {
     match key {
         SocialKey::N4n0 => crate::shared_marks::n4n0_face(p, c, radius),
         SocialKey::Room => {
@@ -2364,7 +2366,7 @@ fn face(p: &Painter, c: Pos2, radius: f32, key: SocialKey, name: &str, pictures:
     }
 }
 
-fn dot(p: &Painter, c: Pos2, radius: f32, colour: Color32, ground: Color32) {
+pub(super) fn dot(p: &Painter, c: Pos2, radius: f32, colour: Color32, ground: Color32) {
     p.circle_filled(c, radius + 1.8, ground);
     p.circle_filled(c, radius, colour);
 }
@@ -3226,6 +3228,9 @@ pub fn faces_wanted(f: &SocialFacts, sheet: bool, wing: bool, tile: bool) -> Vec
     }
     if tile {
         for (key, _, face) in &f.tile.faces {
+            add(*key, face);
+        }
+        for (key, face) in &f.on_widgets {
             add(*key, face);
         }
     }

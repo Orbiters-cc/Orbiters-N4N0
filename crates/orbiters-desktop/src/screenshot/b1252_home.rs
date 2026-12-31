@@ -69,6 +69,12 @@ pub(super) fn wearing(ctx: &egui::Context, app: &mut App, why: Option<Why>) {
     app.home_mut().wearing_mut().stage(ctx, avatars(14), &super::orbit::avatar_portrait, why.map(|why| (NAMES[1].to_string(), why)));
 }
 
+/// Friends, places and avatars on a Home that is not the window's.
+pub(super) fn people(ctx: &egui::Context, home: &mut crate::pages::home::State) {
+    super::launcher::stand_in_home(ctx, home, super::launcher::data("launcher-list"));
+    home.wearing_mut().stage(ctx, avatars(14), &super::orbit::avatar_portrait, None);
+}
+
 /// A figure of plain shapes where the character stands: as tall, its feet on the ground, wider than the lane as a tail is.
 pub(super) fn figure(p: &egui::Painter, lane: Lane) {
     let (mid, tall) = ((lane.left + lane.right) * 0.5, lane.height);

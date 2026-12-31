@@ -291,7 +291,7 @@ impl Panels {
 
     /// What opens a screen of the sheet, for the way back. What brought them there is what brings them back: everything else about it is kept by [`Panels::keep_screen`].
     pub(super) fn opens_a_screen(action: Action) -> bool {
-        matches!(action, Action::Worlds | Action::Launcher | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::SocialWorld(..) | Action::VideoHistory | Action::AvatarGun | Action::PublicAvatars | Action::Social | Action::SocialOpen(_))
+        matches!(action, Action::Worlds | Action::Launcher | Action::ArrangeTools | Action::WidgetWorld(_) | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::SocialWorld(..) | Action::VideoHistory | Action::AvatarGun | Action::PublicAvatars | Action::Social | Action::SocialOpen(_))
     }
 
     /// Before leaving a screen, or showing another of the same name: what it has.
@@ -593,7 +593,7 @@ impl Panels {
                 None => Took::Dropped(Dropped::PictureShown),
             };
         }
-        let Some(surface) = list_surface(sheet) else {
+        let Some(surface) = list_surface(sheet).filter(|s| *s != Surface::Tools || panels::max_scroll(sheet, &self.facts) > 0.0) else {
             self.scroller.forget();
             return Took::Dropped(Dropped::PageDoesNotScroll);
         };
@@ -866,7 +866,7 @@ impl Panels {
                     worlds.scroll_by(-pace * UNITS_PER_S * seconds);
                 }
             }
-            Some(Sheet::Launcher) => {
+            Some(Sheet::Launcher | Sheet::Arrange) => {
                 if let Some(page) = self.launcher.as_mut() {
                     page.scroll(pace * UNITS_PER_S * seconds);
                 }

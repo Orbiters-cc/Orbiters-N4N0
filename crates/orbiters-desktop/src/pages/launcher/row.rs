@@ -1188,14 +1188,41 @@ fn found_line(p: &egui::Painter, found: &list::Found, at: egui::Pos2, room: f32)
 /// A narrow window's rail: a button with how many are online that opens the list over the page, then their pictures
 /// (a press opens a profile).
 pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
-    let ctx = ui.ctx().clone();
-    let clock = anim::time(&ctx);
+    let clock = anim::time(ui.ctx());
     let p = ui.painter().clone();
     state.column = orbiters_ui::surface::pane(&p, rect, theme::CARD_RADIUS, column_fill());
     state.column.outline(&p, rect, theme::squircle(theme::CARD_RADIUS));
     let _words = theme::wear(&state.column.tokens());
-    let online = state.numbers().map_or(0, |(in_game, web, _)| in_game + web);
     let top = Rect::from_center_size(pos2(rect.center().x, rect.top() + 34.0), vec2(44.0, 44.0));
+    open_button(ui, state, top);
+    p.hline(rect.shrink(14.0).x_range(), top.bottom() + 12.0, egui::Stroke::new(1.0, theme::white(0.06)));
+    let first = top.bottom() + 24.0 + 20.0;
+    faces(ui, cx, state, rect.bottom() - 16.0 - first, clock, |n| pos2(rect.center().x, first + n as f32 * FACE_STEP));
+}
+
+/// The friends as a panel among others (Home somebody arranged): the rail's button and pictures, side by side in one row.
+pub(super) fn strip(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+    let clock = anim::time(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
+    let p = ui.painter().clone();
+    state.column = orbiters_ui::surface::pane(&p, rect, theme::CARD_RADIUS, column_fill());
+    state.column.outline(&p, rect, theme::squircle(theme::CARD_RADIUS));
+    let _words = theme::wear(&state.column.tokens());
+    let open = Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), vec2(44.0, 44.0));
+    open_button(ui, state, open);
+    p.vline(open.right() + 12.0, rect.shrink(16.0).y_range(), egui::Stroke::new(1.0, theme::white(0.06)));
+    let first = open.right() + 24.0 + 20.0;
+    faces(ui, cx, state, rect.right() - 36.0 - first, clock, |n| pos2(first + n as f32 * FACE_STEP, rect.center().y));
+}
+
+/// From one picture's middle to the next one's.
+const FACE_STEP: f32 = 50.0;
+
+/// The button with how many are online: the list opens over the page.
+fn open_button(ui: &mut Ui, state: &mut State, top: Rect) {
+    let ctx = ui.ctx().clone();
+    let p = ui.painter().clone();
+    let online = state.numbers().map_or(0, |(in_game, web, _)| in_game + web);
     let id = Id::unique("launcher-rail-open");
     let resp = ui.interact(top, id, Sense::click());
     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SNAPPY);
@@ -1217,20 +1244,28 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     if widgets::activated(&resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Friends"))) {
         state.open_drawer(&ctx);
     }
-    p.hline(rect.shrink(14.0).x_range(), top.bottom() + 12.0, egui::Stroke::new(1.0, theme::white(0.06)));
-    // Online first: in the game, then on the website.
+}
+
+/// Who is online, by their place in the list: in the game first, then on the website.
+pub(super) fn online(state: &State) -> Vec<usize> {
     // Service accounts (batch 1205) are never "online".
     let person = |i: usize| !orbiters_core::service_accounts::is_service(&state.data.friends[i].id);
     let mut order: Vec<usize> = (0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::InGame && person(i)).collect();
     order.extend((0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::Website && person(i)));
-    let step = 50.0;
-    let first = top.bottom() + 24.0 + 20.0;
-    let fits = (((rect.bottom() - 16.0 - first) / step).floor().max(0.0) as usize + 1).min(order.len());
+    order
+}
+
+/// The pictures of who is online, the middle of the `n`th at `at(n)`: as many as `room` takes past the first, and how many more there are.
+fn faces(ui: &mut Ui, cx: &mut Cx, state: &mut State, room: f32, clock: f64, at: impl Fn(usize) -> egui::Pos2) {
+    let ctx = ui.ctx().clone();
+    let p = ui.painter().clone();
+    let order = online(state);
+    let fits = ((room / FACE_STEP).floor().max(0.0) as usize + 1).min(order.len());
     let more = order.len() - fits;
     let shown = if more > 0 { fits.saturating_sub(1) } else { fits };
     for (n, &i) in order.iter().take(shown).enumerate() {
         let friend = state.data.friends[i].clone();
-        let c = pos2(rect.center().x, first + n as f32 * step);
+        let c = at(n);
         let r = Rect::from_center_size(c, vec2(40.0, 40.0));
         let rid = Id::unique(("launcher-rail", &friend.id));
         let resp = ui.interact(r, rid, Sense::click());
@@ -1254,7 +1289,7 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         }
     }
     if more > 0 {
-        let c = pos2(rect.center().x, first + shown as f32 * step);
+        let c = at(shown);
         let r = Rect::from_center_size(c, vec2(40.0, 40.0));
         let resp = ui.interact(r, Id::unique("launcher-rail-more"), Sense::click());
         p.circle_filled(c, 20.0, theme::white(if resp.hovered() { 0.12 } else { 0.06 }));

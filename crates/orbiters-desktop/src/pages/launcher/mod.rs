@@ -1086,6 +1086,17 @@ impl State {
         self.picture(url).or_else(|| self.kept_face(user))
     }
 
+    /// The pictures of the first friends online that are here already or on their way.
+    pub(in crate::pages) fn few_faces(&mut self, most: usize) -> Vec<egui::TextureHandle> {
+        let who: Vec<_> = row::online(self).into_iter().take(most * 3).map(|i| (self.data.friends[i].look.icon.clone(), self.data.friends[i].id.clone())).collect();
+        who.into_iter().filter_map(|(url, id)| self.face(&url, &id)).take(most).collect()
+    }
+
+    /// No friends list beside the page and none in it: no picture of it is asked for.
+    pub(in crate::pages) fn without_list(&mut self) {
+        self.wanted.clear();
+    }
+
     /// The picture of `user` kept on this computer (by their id: the last one N4N0 showed of them), from the account's own
     /// folder: the signed-in one's, or, on VRCX's / VRCNext's copy with no session, that account's folder here.
     fn kept_face(&mut self, user: &str) -> Option<egui::TextureHandle> {
@@ -1434,6 +1445,14 @@ pub fn side_panel(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, side:
     match side {
         Side::Column(_) => column(ui, cx, state, rect, None),
         Side::Rail => row::rail(ui, cx, state, rect),
+    }
+}
+
+/// The friends in one row among the panels of Home somebody arranged; nothing while there is no list of this account's.
+pub fn strip(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+    state.wanted.clear();
+    if state.shown() && !state.stale() {
+        row::strip(ui, cx, state);
     }
 }
 

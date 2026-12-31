@@ -181,7 +181,10 @@ fn net_ticks(utc: &str) -> Option<i64> {
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct LedgerEntry {
+    install_id: String,
     avatar: String,
+    /// The gallery's server (My Avatar 0.11.22 and later).
+    server: Option<String>,
     avatar_name: String,
     asset_name: String,
     asset_id: u64,
@@ -236,39 +239,34 @@ fn read_ledger(project: &Path) -> Option<Ledger> {
         .and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())
 }
 
-/// An installation My Avatar's ledger has on an avatar.
+/// An installation My Avatar's ledger has.
 pub(crate) struct Installed {
+    pub id: String,
     /// The avatar's `GlobalObjectId` in Unity.
     pub avatar: String,
-    pub avatar_name: String,
     pub version: String,
+    /// On its avatar, not taken off again.
+    pub on: bool,
 }
 
-impl Installed {
-    /// The one of `scenes` its avatar is in (the id holds the scene file's GUID); empty when it was never saved with one, none
-    /// when it is in another.
-    pub fn scene<'a>(&self, project: &Path, scenes: impl Iterator<Item = &'a str>) -> Option<String> {
-        let guid = self.avatar.split('-').nth(2).unwrap_or("");
-        if guid.is_empty() || guid.bytes().all(|b| b == b'0') {
-            return Some(String::new());
-        }
-        let is = |s: &&str| std::fs::read_to_string(project.join(format!("{s}.meta"))).is_ok_and(|m| m.lines().any(|l| l.strip_prefix("guid: ").is_some_and(|g| g.trim() == guid)));
-        scenes.filter(|s| !s.is_empty()).find(is).map(str::to_owned)
-    }
-}
-
-/// The installations of `asset_id` since `since` (ticks) that are on their avatars, from My Avatar's ledger.
-pub(crate) fn installed_since(project: &Path, asset_id: u64, since: i64) -> Vec<Installed> {
+/// The installations of `item` from the gallery at `server` since `since` (ticks), from My Avatar's ledger. Up to 0.11.21 it does not
+/// say the server: the item's name tells it from another server's under the same number.
+pub(crate) fn installed_since(project: &Path, item: &crate::setup::Item, server: &str, since: i64) -> Vec<Installed> {
     let entries = read_ledger(project).map(|l| l.entries).unwrap_or_default();
-    let on = entries.into_iter().filter(|e| e.asset_id == asset_id && e.removed_at == 0 && e.installed_at >= since);
-    on.map(|e| Installed { avatar: e.avatar, avatar_name: e.avatar_name, version: e.version }).collect()
+    let its = |e: &LedgerEntry| match e.server.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => crate::setup::same_server(s, server),
+        None => e.asset_name.eq_ignore_ascii_case(&item.name),
+    };
+    let found = entries.into_iter().filter(|e| e.asset_id == item.asset_id && e.installed_at >= since && its(e));
+    found.map(|e| Installed { id: e.install_id, avatar: e.avatar, version: e.version, on: e.removed_at == 0 }).collect()
 }
 
-/// The version of `item` the avatar `id` was built with since `since` (ticks), from its manifest in `dir`.
-pub(crate) fn built_since(dir: &Path, project: &Path, id: &str, item: &crate::setup::Item, since: i64) -> Option<String> {
+/// The version of `item` the avatar `id` in `scene` was built with since `since` (ticks), from its manifest in `dir`.
+pub(crate) fn built_since(dir: &Path, project: &Path, id: &str, scene: &str, item: &crate::setup::Item, since: i64) -> Option<String> {
     let manifest = read_manifest(dir, id).filter(|m| text(&m["project"]).is_some_and(|p| crate::discovery::same(Path::new(&p), project)))?;
+    text(&manifest["scene"]).filter(|s| s == scene)?;
     manifest["written_utc"].as_str().and_then(net_ticks).filter(|when| *when >= since)?;
-    let listed = manifest["gallery"].as_array().into_iter().flatten().find(|i| i["asset_id"].as_u64() == Some(item.asset_id));
+    let listed = manifest["gallery"].as_array().into_iter().flatten().find(|i| i["asset_id"].as_u64() == Some(item.asset_id) && text(&i["name"]).is_some_and(|n| n.eq_ignore_ascii_case(&item.name)));
     // (N4N0 put on without the gallery is in no list of it.)
     listed.and_then(|i| text(&i["version"])).or_else(|| text(&manifest["n4n0"]["version"]).filter(|_| item.name == "N4N0"))
 }

@@ -1411,11 +1411,11 @@ impl State {
         // Last: whatever ended above, and what followed from it, comes first.
         self.go_on(ctx);
     }
-    /// What a look at the request `id` found; `ended`: Unity has nothing left of it.
+    /// What a look at the request `id` found; `ended`: Unity has nothing left of it, and no look still under way changes it.
     pub(super) fn looked_at_setup(&mut self, ctx: &egui::Context, cx: &mut Cx, id: &str, now: setup::Progress, ended: bool) {
         // (A look at a request asked again since is not this one's.)
-        let Some(f) = self.flow.as_mut().filter(|f| f.sent.as_ref().is_some_and(|s| s.id == id)) else { return };
-        f.ended |= ended;
+        let Some(f) = self.flow.as_mut().filter(|f| !f.ended && f.sent.as_ref().is_some_and(|s| s.id == id)) else { return };
+        f.ended = ended;
         if f.progress.as_ref() == Some(&now) {
             return;
         }

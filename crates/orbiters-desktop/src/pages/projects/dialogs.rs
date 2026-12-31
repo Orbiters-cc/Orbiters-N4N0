@@ -1226,11 +1226,11 @@ fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
         Stage::Working => {
             show_unity(state, ui);
-            // It does not go on by itself: done another way in Unity, or asked anew.
+            // Nothing moved for a while: done another way in Unity, or asked anew.
             if state.flow.as_ref().is_some_and(|f| matches!(f.progress, Some(setup::Progress::Working { held: true, .. }))) {
                 let again = Button::new(tr("Ask again")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Secondary).enabled(!state.running()).id_salt("setup-ask-again").show(ui);
                 state.anchors.insert("setup-ask-again".into(), again.rect);
-                if widgets::activated(&again.on_hover_text(tr("Takes the unanswered question back and asks Unity again, in a new window"))) {
+                if widgets::activated(&again) {
                     state.ask_setup_again();
                 }
                 let words = if updating(state).is_some() { tr("I updated it in Unity") } else { tr("I added it in Unity") };

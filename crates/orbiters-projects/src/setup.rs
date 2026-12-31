@@ -177,6 +177,7 @@ pub enum Progress {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Job {
+    id: String,
     asset_id: u64,
     /// The avatar's `GlobalObjectId` in Unity.
     avatar: String,
@@ -206,28 +207,57 @@ fn ticks(utc: &str) -> Option<i64> {
     Some((t.unix_timestamp_nanos() / 100) as i64 + 621_355_968_000_000_000)
 }
 
+/// Whether two addresses are one Orbiters API.
+pub(crate) fn same_server(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'))
+}
+
 /// What Toolkit keeps of a request it is carrying out (`<id>.state.json`).
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct Answered {
     /// The avatars the person kept (a newer Toolkit; none from an older one, which knows a single avatar).
     avatars: Vec<Place>,
-    /// Which of them it is at.
+    /// Which of them it is at; those before have the item, but for the ones that failed.
     at: usize,
+    failed: std::collections::BTreeMap<usize, String>,
     /// My Avatar's token for the item being installed.
     job: Option<String>,
+    /// It is there and cannot be read now: how many avatars were kept is not known.
+    #[serde(skip)]
+    unreadable: bool,
 }
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 struct Place {
     scene: Option<String>,
     name: Option<String>,
+    /// Which object of the scene it is.
+    key: Option<String>,
 }
 
-/// None while Unity has not answered `id`; what cannot be read of an answer is left empty.
+/// None while Unity has not answered `id`. Toolkit writes its answer again at every step, and for a moment it may be held or not
+/// there (its older one is beside it then): looked at again before either is believed.
 fn answered(project: &Path, id: &str) -> Option<Answered> {
-    let bytes = std::fs::read(requests(project).join(format!("{id}.state.json"))).ok()?;
-    Some(serde_json::from_slice(&bytes).unwrap_or_default())
+    let path = requests(project).join(format!("{id}.state.json"));
+    let mut missing = false;
+    for _ in 0..4 {
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                if let Ok(answer) = serde_json::from_slice(&bytes) {
+                    return Some(answer);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.with_extension("json.previous").exists() => {
+                if std::mem::replace(&mut missing, true) {
+                    return None;
+                }
+            }
+            Err(_) => {}
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some(Answered { unreadable: true, ..Default::default() })
 }
 
 impl Job {
@@ -244,7 +274,6 @@ fn jobs_for(project: &Path, request: &Request, answer: Option<&Answered>) -> Vec
         let since = ticks(&request.created_utc)?;
         let bytes = std::fs::read(project.join("Library/OrbitersMyAvatar/gallery-jobs.json")).ok()?;
         let jobs: Jobs = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).ok()?;
-        let server = request.server.trim_end_matches('/').to_lowercase();
         let mut found: Vec<Job> = jobs
             .jobs
             .into_iter()
@@ -254,7 +283,7 @@ fn jobs_for(project: &Path, request: &Request, answer: Option<&Answered>) -> Vec
                 token.is_some_and(|t| j.request.as_deref() == Some(t)) || is_for(request, answer, &j.avatar_name, &j.scene_path)
             })
             // A record of another server's gallery is another asset under the same number (an older My Avatar writes none).
-            .filter(|j| j.context.as_deref().is_none_or(|c| c.split('|').next().unwrap_or("").trim_end_matches('/').to_lowercase() == server))
+            .filter(|j| j.context.as_deref().is_none_or(|c| same_server(c.split('|').next().unwrap_or(""), &request.server)))
             .collect();
         found.sort_by_key(|j| std::cmp::Reverse(j.updated_at));
         Some(found)
@@ -262,37 +291,87 @@ fn jobs_for(project: &Path, request: &Request, answer: Option<&Answered>) -> Vec
     read().unwrap_or_default()
 }
 
-/// Whether the avatar called `name` in `scene` is one `request` is for: as the request names it, or as Unity found it.
+/// The avatars `request` is for: those the person kept in Unity, or the one it names.
+fn places(request: &Request, answer: Option<&Answered>) -> Vec<Place> {
+    match answer {
+        Some(a) if !a.avatars.is_empty() => a.avatars.clone(),
+        _ => vec![Place { scene: Some(request.avatar.scene.clone()), name: Some(request.avatar.name.clone()), key: None }],
+    }
+}
+
+/// Whether the avatar called `name` in `scene` looks like one `request` is for: enough to show what is asked on it, not to call it
+/// done ([`on_the_avatars`]).
 fn is_for(request: &Request, answer: Option<&Answered>, name: &str, scene: &str) -> bool {
-    let same = |n: &str, s: &str| n == name && (s.is_empty() || scene.is_empty() || s == scene);
-    same(&request.avatar.name, &request.avatar.scene)
-        || answer.is_some_and(|a| a.avatars.iter().any(|p| p.name.as_deref().is_some_and(|n| same(n, p.scene.as_deref().unwrap_or("")))))
+    places(request, answer).iter().any(|p| p.name.as_deref() == Some(name) && p.scene.as_deref().is_none_or(|s| s.is_empty() || s == scene))
 }
 
 /// The version of `request`'s item its avatars have since it was made, whoever put it there: from My Avatar's record of its
 /// installations, its ledger (which keeps what a newer installation took out of the record), and the avatar as last built.
-/// None until as many avatars have it as the person kept in Unity.
+/// Only once every avatar the person kept has it for certain: told by the ids of the saved scene, never by a name alone.
 fn on_the_avatars(built: &Path, project: &Path, request: &Request, answer: Option<&Answered>, jobs: &[Job]) -> Option<String> {
+    use crate::avatars::Holders;
+    if answer.is_some_and(|a| a.unreadable) {
+        return None;
+    }
     let item = request.items.first()?;
     let since = ticks(&request.created_utc)?;
     let enough = |v: &str| item.version.as_deref().is_none_or(|w| v == w || crate::gallery_updates::newer(v, w));
-    // By the avatar's own id: several may share a name.
-    let mut on: std::collections::BTreeMap<String, String> = Default::default();
-    for job in jobs.iter().filter(|j| j.stage == "complete" && enough(&j.version)) {
-        on.entry(job.avatar.clone()).or_insert_with(|| job.version.clone());
-    }
-    for found in crate::gallery_updates::installed_since(project, item.asset_id, since) {
-        // The ledger names no scene: the avatar's id does, by the scene file's.
-        let scene = found.scene(project, std::iter::once(request.avatar.scene.as_str()).chain(answer.iter().flat_map(|a| a.avatars.iter().filter_map(|p| p.scene.as_deref()))));
-        if enough(&found.version) && scene.is_some_and(|s| is_for(request, answer, &found.avatar_name, &s)) {
-            on.entry(found.avatar).or_insert(found.version);
+    let ledger = crate::gallery_updates::installed_since(project, item, &request.server, since);
+    let taken_off = |id: &str| ledger.iter().any(|i| i.id == id && !i.on);
+    let done = jobs.iter().filter(|j| j.stage == "complete" && !taken_off(&j.id)).map(|j| (j.request.as_deref(), &j.avatar, &j.version));
+    let done: Vec<_> = done.chain(ledger.iter().filter(|i| i.on).map(|i| (None, &i.avatar, &i.version))).filter(|(_, _, v)| enough(v)).collect();
+    let places = places(request, answer);
+    let mut version = None;
+    for (at, place) in places.iter().enumerate() {
+        // Toolkit went on to the next one: this one is done, and its scene saved.
+        if answer.is_some_and(|a| at < a.at && !a.failed.contains_key(&at)) {
+            continue;
         }
+        let asked = answer.filter(|a| a.at == at).and_then(|a| a.job.as_deref());
+        if let Some((_, _, v)) = done.iter().find(|(token, _, _)| asked.is_some() && *token == asked) {
+            version.get_or_insert_with(|| v.to_string());
+            continue;
+        }
+        let scene = place.scene.as_deref().filter(|s| !s.is_empty())?;
+        // The scene is only read once something there may be it.
+        let here: Vec<_> = scene_guid(project, scene).map(|guid| done.iter().filter(|(_, avatar, _)| avatar.split('-').nth(2) == Some(&guid)).collect()).unwrap_or_default();
+        let built = || crate::gallery_updates::built_since(built, project, &request.avatar.id, scene, item, since).filter(|v| places.len() == 1 && enough(v));
+        let built = if here.is_empty() { Some(built()?) } else { None };
+        let holders = holders(&project.join(scene))?;
+        let its = match place.key.as_deref() {
+            Some(key) => holders.keyed(key),
+            None => holders.upload(&request.avatar.id),
+        }?;
+        let found = match built {
+            // A build says the upload, not which object: certain where the scene has it once.
+            Some(v) => (holders.upload(&request.avatar.id) == Some(its)).then_some(v)?,
+            None => here.iter().find(|(_, avatar, _)| holders.global(avatar) == Some(its)).map(|(_, _, v)| v.to_string())?,
+        };
+        version.get_or_insert(found);
     }
-    let wanted = answer.map_or(1, |a| a.avatars.len().max(1));
-    if on.len() >= wanted {
-        return on.into_values().next();
+    return version;
+
+    fn scene_guid(project: &Path, scene: &str) -> Option<String> {
+        let meta = std::fs::read_to_string(project.join(format!("{scene}.meta"))).ok()?;
+        Some(meta.lines().find_map(|l| l.strip_prefix("guid: "))?.trim().to_owned())
     }
-    crate::gallery_updates::built_since(built, project, &request.avatar.id, item, since).filter(|v| wanted == 1 && enough(v))
+    /// A scene's holders, read again only once it was saved (this is asked every second, and a scene may weigh a gigabyte).
+    fn holders(scene: &Path) -> Option<std::sync::Arc<Holders>> {
+        use orbiters_core::locks::Locked;
+        type Read = (std::path::PathBuf, std::time::SystemTime, u64, Option<std::sync::Arc<Holders>>);
+        static LAST: std::sync::Mutex<Vec<Read>> = std::sync::Mutex::new(Vec::new());
+        let now = std::fs::metadata(scene).ok()?;
+        let (modified, len) = (now.modified().ok()?, now.len());
+        if let Some(read) = LAST.locked().iter().find(|r| r.0 == scene && r.1 == modified && r.2 == len) {
+            return read.3.clone();
+        }
+        let read = Holders::read(scene).map(std::sync::Arc::new);
+        let mut last = LAST.locked();
+        last.retain(|r| r.0 != scene);
+        last.truncate(3);
+        last.insert(0, (scene.to_owned(), modified, len, read.clone()));
+        read
+    }
 }
 
 /// How `request` stands in `project` now.
@@ -332,18 +411,20 @@ fn progress_with(built: &Path, project: &Path, request: &Request) -> anyhow::Res
     })
 }
 
-/// How long Unity may take over a request it accepted with nothing under way for it.
+/// How long Unity may take over a request it accepted with nothing under way for it, and a question may stay unanswered, before the
+/// person is offered another way on.
 pub const QUIET: Duration = Duration::from_secs(120);
 /// How long an installation may keep its last step (a large download, Unity's import) before it is taken for one that stopped.
 const SILENT: Duration = Duration::from_secs(600);
 
-/// Whether what Unity does for `request` goes nowhere by itself: My Avatar waits for the person (its question, a sign-in, the
-/// avatar it looks for), or nothing moved for a long time. `jobs`: [`jobs_for`].
+/// Whether what Unity does for `request` goes nowhere by itself: My Avatar has waited for the person for [`QUIET`] (its question, a
+/// sign-in, the avatar it looks for), or nothing moved for a long time. `jobs`: [`jobs_for`].
 fn held(project: &Path, request: &Request, answered: bool, jobs: &[Job]) -> bool {
+    let still = |j: &Job, long: Duration| ticks_now().is_some_and(|now| now.saturating_sub(j.updated_at) >= long.as_secs() as i64 * 10_000_000);
     match jobs.iter().find(|j| !j.ended()) {
         // (An avatar not found: up to My Avatar 0.11.21 for good, once its scene was saved under another name while the question waited.)
-        Some(j) if j.waiting.as_ref().is_some_and(|w| !w.is_empty()) || j.status.starts_with("Waiting for ") => true,
-        Some(j) => ticks_now().is_some_and(|now| now - j.updated_at >= SILENT.as_secs() as i64 * 10_000_000),
+        Some(j) if j.waiting.as_ref().is_some_and(|w| !w.is_empty()) || j.status.starts_with("Waiting for ") => still(j, QUIET),
+        Some(j) => still(j, SILENT),
         None => {
             let state = requests(project).join(format!("{}.state.json", request.id));
             answered && std::fs::metadata(state).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e >= QUIET)
@@ -396,7 +477,7 @@ pub fn withdraw(project: &Path, id: &str) -> anyhow::Result<bool> {
         bail!("{}", tr("Invalid setup request id"));
     }
     let dir = requests(project);
-    if dir.join(format!("{id}.state.json")).is_file() {
+    if answered(project, id).is_some() {
         return Ok(false);
     }
     match crate::disk::remove_file(dir.join(format!("{id}.json"))) {

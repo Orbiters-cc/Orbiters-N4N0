@@ -527,7 +527,7 @@ fn a_question_that_stays_open_in_unity_does_not_keep_the_dialog() {
         std::fs::write(dir.join(format!("{}.json", sent.id)), serde_json::to_vec(&sent).unwrap()).unwrap();
         std::fs::write(dir.join(format!("{}.state.json", sent.id)), r#"{"at":0,"job":"t","installed":[]}"#).unwrap();
         let job = serde_json::json!({"jobs": [{"avatar": "a", "avatarName": avatar.name, "scenePath": avatar.scene, "assetId": 29, "version": "1.0.41", "stage": "preview",
-            "waiting": "conflicts", "questionSummary": "Replace it?", "updatedAt": i64::MAX}]});
+            "waiting": "conflicts", "questionSummary": "Replace it?", "updatedAt": 639_318_816_000_000_000i64}]});
         std::fs::write(library.join("gallery-jobs.json"), job.to_string()).unwrap();
         let mut h = Harness::new("projects-setup-asks");
         let f = h.state.flow.as_mut().unwrap();
@@ -540,6 +540,18 @@ fn a_question_that_stays_open_in_unity_does_not_keep_the_dialog() {
         let f = h.state.flow.as_ref().unwrap();
         if way == "setup-done-there" {
             assert_eq!((stage_of(Some(f), Instant::now()), left.len()), (Stage::Reached, 0), "{left:?}");
+            // A look begun before the press ends after it: it changes nothing any more.
+            let (id, before) = (sent.id.clone(), setup::Progress::Working { step: None, asks: None, held: true });
+            h.state.result_job = Job::spawn(&h.ctx, move || Ok((id, before, false)));
+            for _ in 0..200 {
+                h.frames(1);
+                if !h.state.result_job.running() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.frames(2);
+            assert_eq!(stage_of(h.state.flow.as_ref(), Instant::now()), Stage::Reached);
         } else {
             let new = f.sent.as_ref().unwrap();
             assert!(new.id != sent.id && left == [format!("{}.json", new.id)], "{left:?}");

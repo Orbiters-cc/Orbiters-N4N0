@@ -35,8 +35,9 @@ const STEPS: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pace {
     center: [f32; 3],
-    /// How far the front is after so many of [`STEPS`] of its way, in the logarithm: from 0 to the end.
-    far: [f32; STEPS + 1],
+    /// How far the front is after so many of [`STEPS`] of its time, in the logarithm: from 0 until the whole band is past the end.
+    front: [f32; STEPS + 1],
+    end: f32,
 }
 
 impl Pace {
@@ -91,32 +92,41 @@ impl Pace {
         });
         let end = ((last.unwrap_or(0) + 1) as f32 / BINS as f32 * most).clamp(far_of(END_M[0]), most);
         let bins = ((end / most * BINS as f32).ceil() as usize).clamp(1, BINS);
-        let whole: f32 = seen[..bins].iter().sum();
-        // How much of its way it has gone at each bin's end; then the other way round.
-        let mut gone = vec![0.0f32; bins + 1];
+        // (What is further goes with the end.)
+        let beyond: f32 = seen[bins..].iter().sum();
+        seen[bins - 1] += beyond;
+        // What changes as the front goes on is what its band is over, most in its middle: not only what its edge has just come to. A front that hurried
+        // over an empty stretch by its edge alone took all that stood in the band with it (a step of 23 % outdoors).
+        let wide = most / BINS as f32;
+        let rows = ((end + BAND) / wide).ceil() as usize;
+        let changes: Vec<f32> = (0..rows)
+            .map(|f| {
+                let front = (f as f32 + 0.5) * wide;
+                seen[..bins].iter().enumerate().map(|(b, s)| s * (1.0 - ((front - (b as f32 + 0.5) * wide) / BAND - 0.5).abs() / 0.5).max(0.0)).sum()
+            })
+            .collect();
+        let whole: f32 = changes.iter().sum();
+        // How much of its time is gone when it is through each of these; then the other way round.
+        let mut gone = vec![0.0f32; rows + 1];
         let mut sum = 0.0;
-        for b in 0..bins {
-            sum += seen[b];
-            let even = (b + 1) as f32 / bins as f32;
-            gone[b + 1] = if whole > 0.0 { EVEN * even + (1.0 - EVEN) * sum / whole } else { even };
+        for (f, change) in changes.iter().enumerate() {
+            sum += change;
+            let even = (f + 1) as f32 / rows as f32;
+            gone[f + 1] = if whole > 0.0 { EVEN * even + (1.0 - EVEN) * sum / whole } else { even };
         }
-        let far = std::array::from_fn(|k| {
+        let front = std::array::from_fn(|k| {
             let t = k as f32 / STEPS as f32;
-            let b = gone.partition_point(|g| *g < t).clamp(1, bins);
-            let part = ((t - gone[b - 1]) / (gone[b] - gone[b - 1]).max(1e-6)).clamp(0.0, 1.0);
-            if k == STEPS { end } else { (b as f32 - 1.0 + part) / bins as f32 * end }
+            let f = gone.partition_point(|g| *g < t).clamp(1, rows);
+            let part = ((t - gone[f - 1]) / (gone[f] - gone[f - 1]).max(1e-6)).clamp(0.0, 1.0);
+            if k == STEPS { end + BAND } else { (f as f32 - 1.0 + part) / rows as f32 * (end + BAND) }
         });
-        Self { center, far }
-    }
-
-    fn end(&self) -> f32 {
-        self.far[STEPS]
+        Self { center, front, end }
     }
 
     fn at(&self, t: f32) -> f32 {
         let at = t.clamp(0.0, 1.0) * STEPS as f32;
         let i = (at as usize).min(STEPS - 1);
-        self.far[i] + (self.far[i + 1] - self.far[i]) * (at - i as f32)
+        self.front[i] + (self.front[i + 1] - self.front[i]) * (at - i as f32)
     }
 }
 
@@ -141,12 +151,12 @@ impl Wave {
     /// The wave at `t` (0: not begun, 1: over): from the feet at once, on at `pace`.
     pub fn at(t: f32, pace: &Pace, light: [f32; 3]) -> Self {
         let t = t.clamp(0.0, 1.0);
-        // The front is at the end a little before the whole band is through it.
-        let front = pace.at(t / 0.9) + BAND * (0.3 * (t / 0.05).min(1.0) + 0.7 * t);
+        // (A little ahead from the start, so that it is seen to begin at once.)
+        let front = pace.at(t) + BAND * 0.3 * (t / 0.05).min(1.0) * (1.0 - t);
         // Its light comes at the start and is gone at the end, never at once.
         let edge = (t / 0.04).min((1.0 - t) / 0.08).clamp(0.0, 1.0);
         // The sky is behind everything: it follows from where the front has left what is near.
-        Self { center: pace.center, front, band: BAND, end: pace.end(), lift: 0.07 * edge, glow: 0.8 * edge, light, sky: ((t - 0.35) / 0.65).clamp(0.0, 1.0) }
+        Self { center: pace.center, front, band: BAND, end: pace.end, lift: 0.07 * edge, glow: 0.8 * edge, light, sky: ((t - 0.35) / 0.65).clamp(0.0, 1.0) }
     }
 
     /// How far off it is brightest (metres).

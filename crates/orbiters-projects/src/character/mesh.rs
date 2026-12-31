@@ -8,7 +8,7 @@ use prefab::{MatSource, MeshSource, Renderer};
 use scene::model::ModelMesh;
 use std::collections::HashSet;
 
-pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &mut Loader, parts: &mut cache::Parts, listed: &[Listed], first: Option<First>) -> Result<Vec<Part>> {
+pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &mut Loader, parts: &mut cache::Parts, listed: &[Listed], chosen: &shapes::Set, first: Option<First>, mut sliders: Option<&mut shapes::Shapes>) -> Result<Vec<Part>> {
     let mut lower = HashSet::new();
     let mut filters = HashMap::new();
     let mut renderers = vec![];
@@ -31,7 +31,9 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     let mut total = 0;
     // The materials do not wait for the meshes, and their pictures are decoded meanwhile.
     let seen = renderers.iter().filter(|(_, k, r)| !lower.contains(k) && (r.skinned || filters.contains_key(&r.game_object)));
-    let looks = pictures::Looks::ahead(loader, seen.flat_map(|(_, _, r)| &r.materials), parts)?;
+    // (Somebody looks for what of it can be set, not at it: no picture of it is wanted.)
+    let all = sliders.is_some();
+    let looks = if all { None } else { Some(pictures::Looks::ahead(loader, seen.flat_map(|(_, _, r)| &r.materials), parts)?) };
     let eye = d.get("customEyeLookSettings");
     let lids = eye.get("eyelidsBlendshapes");
     let lid_indices: [Option<usize>; 3] = std::array::from_fn(|i| {
@@ -45,7 +47,9 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     c.visemes.resize(visemes.len().max(15), None);
     let flap = flap(d);
     let mut inferred = [None; 15];
-    let keys = Keys::new(&renderers, &filters, &lower, d, loader.scene.as_deref());
+    let part_of = |k: i64| listed.iter().find(|l| l.renderer == k).map(|l| l.part.key.as_str());
+    let chosen: Chosen = if all { HashMap::new() } else { listed.iter().filter_map(|l| Some((l.renderer, chosen.get(&l.part.key)?))).collect() };
+    let keys = Keys::new(&renderers, &filters, &lower, d, loader.scene.as_deref(), &chosen);
     // What of the meshes kept before is read by the same.
     let (before, mut kept) = parts.meshes().unwrap_or_default();
     let mut again: HashMap<i64, usize> = HashMap::new();
@@ -60,13 +64,16 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     let mut now = cache::Meshes::default();
     let mut unreadable = HashSet::new();
     let mut fresh = vec![];
-    let wanted = |k: i64, r: &Renderer, i: usize, n: &str| {
-        r.blend_weights.get(i).is_some_and(|&w| w != 0.)
-            || binding(n) != Binding::Other
+    // What a face, a voice or an eyelid moves is no person's to set.
+    let moved = |k: i64, i: usize, n: &str| {
+        binding(n) != Binding::Other
             || tracked::known(n)
             || (k == id(eye.get("eyelidsSkinnedMesh")) && lid_indices.contains(&Some(i)))
             || (k == id(d.get("VisemeSkinnedMesh")) && (flap == Some(n) || visemes.iter().any(|v| v.as_str() == Some(n))))
     };
+    // How much of it somebody wants, where they said so.
+    let set = |k: i64, i: usize, n: &str| chosen.get(&k)?.get(n).filter(|_| !moved(k, i, n)).map(|&percent| f32::from(percent) / 100.);
+    let wanted = |k: i64, r: &Renderer, i: usize, n: &str| all || set(k, i, n).is_some() || r.blend_weights.get(i).is_some_and(|&w| w != 0.) || moved(k, i, n);
     // Those Unity keeps in files of its own are read side by side.
     let mut natives = vec![];
     let mut said = HashMap::new();
@@ -217,9 +224,20 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                 selected.remove(both);
             }
         }
+        let (mut offered, mut given) = (vec![], HashSet::new());
+        let least = (all || chosen.contains_key(&k)).then(|| shapes::least(&m));
         for (i, shape) in model.blend_shapes.iter().enumerate() {
             let weight = r.blend_weights.get(i).copied().unwrap_or(shape.default_weight) / 100.;
             let weight = if weight.is_finite() { weight } else { 0. };
+            let does = least.is_some_and(|least| shapes::does(shape, least));
+            if all && !moved(k, i, &shape.name) {
+                if does {
+                    offered.push((i, weight));
+                }
+                continue;
+            }
+            // (Of two with one name the first is the one that is set, as its slider moves it.)
+            let weight = set(k, i, &shape.name).filter(|_| does && given.insert(shape.name.as_str())).unwrap_or(weight);
             let at = Some(m.shapes.len());
             let mut keep = weight != 0. || seen.contains(&i);
             let mut name = shape.name.as_str();
@@ -265,6 +283,9 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                 m.shapes.push(Shape { name: format!("{}{}", tracked::OWN, shape.name), weight: 0., offsets: vec![] });
             }
         }
+        if let (Some(sliders), Some(part)) = (sliders.as_deref_mut(), part_of(k)) {
+            sliders.add(part, c.meshes.len(), &offered, model);
+        }
         one.missing = said.remove(&k).unwrap_or_default();
         one.missing.extend_from_slice(&loader.missing[from..]);
         fresh.push(c.meshes.len());
@@ -274,6 +295,8 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         parts.owners.push(k);
     }
     drop(kept);
+    // (How what a face wears turns the surface is worked out with each of them.)
+    let Some(looks) = looks else { return Ok(vec![]) };
     // (For the log alone: where something should have held them, that is what to look for.)
     let human: HashSet<usize> = c.humanoid.iter().map(|h| h.1).collect();
     let loose = c.meshes.iter().filter(|m| m.skin_bones.iter().all(|&b| !held(&c.skeleton, &human, b))).count();
@@ -354,8 +377,12 @@ fn native(loader: &mut Loader, reference: &scene::yaml::Ref) -> Option<(Arc<scen
     Some((asset, false))
 }
 
+/// How much of each shape somebody wants, by the renderer.
+type Chosen<'a> = HashMap<i64, &'a std::collections::BTreeMap<String, u8>>;
+
 /// What each mesh is read by, but for the files ([`cache::Meshes`]) and the bones it hangs from, which are looked for again.
 struct Keys<'a> {
+    chosen: &'a Chosen<'a>,
     filters: &'a HashMap<i64, &'a MeshSource>,
     d: &'a Value,
     /// What all of them are read by.
@@ -365,7 +392,7 @@ struct Keys<'a> {
 }
 
 impl<'a> Keys<'a> {
-    fn new(renderers: &[(usize, i64, &Renderer)], filters: &'a HashMap<i64, &'a MeshSource>, lower: &HashSet<i64>, d: &'a Value, scene: Option<&std::path::Path>) -> Self {
+    fn new(renderers: &[(usize, i64, &Renderer)], filters: &'a HashMap<i64, &'a MeshSource>, lower: &HashSet<i64>, d: &'a Value, scene: Option<&std::path::Path>, chosen: &'a Chosen<'a>) -> Self {
         let mut all = format!("{:?} {:?}", d.at(&["customEyeLookSettings", "eyelidsBlendshapes"]), d.get("VisemeBlendShapes"));
         all += &flap(d).map(|f| format!(" {f}")).unwrap_or_default();
         // (Without a face of its own, a viseme is of the first mesh that has it: which there are counts.)
@@ -374,7 +401,7 @@ impl<'a> Keys<'a> {
             all += &format!(" {:?}", sources.collect::<Vec<_>>());
         }
         let scene = scene.map(|p| format!("{p:?} {:?}", p.metadata().ok().and_then(|m| Some((m.len(), m.modified().ok()?))))).unwrap_or_default();
-        Self { filters, d, all, scene }
+        Self { chosen, filters, d, all, scene }
     }
 
     fn of(&self, k: i64, r: &Renderer) -> Option<u64> {
@@ -382,7 +409,8 @@ impl<'a> Keys<'a> {
         let scene = if matches!(source, MeshSource::Asset(a) if a.guid.is_none()) { self.scene.as_str() } else { "" };
         let is = |of: &Value| k == id(of);
         let (lids, mouth) = (is(self.d.at(&["customEyeLookSettings", "eyelidsSkinnedMesh"])), is(self.d.get("VisemeSkinnedMesh")));
-        let what = format!("{source:?} {scene} {} {:?} {lids} {mouth} {}", r.skinned, r.blend_weights, self.all);
+        let mut what = format!("{source:?} {scene} {} {:?} {lids} {mouth} {}", r.skinned, r.blend_weights, self.all);
+        what += &self.chosen.get(&k).map(|shapes| format!(" {shapes:?}")).unwrap_or_default();
         Some(scene::model::xxh64(what.as_bytes(), 0))
     }
 }
@@ -521,7 +549,7 @@ fn hold(c: &mut Character, object: usize, missing: &HashSet<usize>, binds: &Bind
     }
 }
 
-fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -> Vec<(u32, Vec3, Vec3)> {
+pub(super) fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -> Vec<(u32, Vec3, Vec3)> {
     // Interpolate the scene's saved weight between sparse frames. The engine
     // applies the weight itself, so store the equivalent delta at one.
     if shape.frames.is_empty() {

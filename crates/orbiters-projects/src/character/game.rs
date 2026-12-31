@@ -20,6 +20,9 @@ pub struct Wearing {
     avatar: String,
     /// The parts to read though they are off, by [`orbiters_character::parts::Part::key`].
     pub on: BTreeSet<String>,
+    /// How much of each shape they want, where that is not as in the game.
+    #[serde(default, skip_serializing_if = "super::Set::is_empty")]
+    pub shapes: super::Set,
 }
 
 impl Wearing {
@@ -28,7 +31,7 @@ impl Wearing {
     }
 
     pub fn at(folder: Option<PathBuf>, avatar: &str, user: Option<String>, on: BTreeSet<String>) -> Self {
-        Self { folder, user, avatar: avatar.into(), on }
+        Self { folder, user, avatar: avatar.into(), on, shapes: Default::default() }
     }
 
     /// The account's own file, or the one written last when it is not known whose. (An account that has none never changed anything.)

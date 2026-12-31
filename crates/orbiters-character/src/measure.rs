@@ -333,39 +333,6 @@ pub(crate) fn upright(c: &Character) -> Skeleton {
     s
 }
 
-/// The skeleton as the body's surface was bound to it, on its feet: for an avatar saved in its project in a pose nobody stands in (it
-/// lies, a leg is up, it is on its head). Its bones are turned back and keep their lengths. None: no mesh says how.
-pub(crate) fn as_bound(c: &Character) -> Option<Skeleton> {
-    let mut s = upright(c);
-    let b = Bones::find(c, &s).ok()?;
-    let needs = || b.legs.iter().flat_map(|l| [l.thigh, l.shin, l.foot]).chain([b.hips]);
-    let body = c.meshes.iter().filter(|m| needs().all(|n| m.skin_bones.contains(&n))).max_by_key(|m| m.skin_bones.len())?;
-    let mut bound: Vec<Option<(Quat, Vec3)>> = vec![None; s.len()];
-    for (&i, bind) in body.skin_bones.iter().zip(&body.bind_poses).filter(|(_, m)| m.is_finite() && m.determinant() > 0.0) {
-        let (_, turn, at) = bind.inverse().to_scale_rotation_translation();
-        bound[i] = Some((turn, at));
-    }
-    let mid = |of: fn(&LegBones) -> usize| Some((bound[of(&b.legs[0])]?.1 + bound[of(&b.legs[1])]?.1) * 0.5);
-    // Its legs say what is up, its hip joints what is right: the mesh's own space can lie any way. (Feet stand a little before or behind
-    // the hips, so it is the axis of that space they are nearest to.)
-    let legs = (mid(|l| l.thigh)? - mid(|l| l.foot)?).try_normalize()?;
-    let up = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| a * legs.dot(a).signum()).into_iter().find(|a| legs.dot(*a) > 0.85).unwrap_or(legs);
-    let right = (bound[b.legs[1].thigh]?.1 - bound[b.legs[0].thigh]?.1).reject_from(up).try_normalize()?;
-    let upright = Quat::from_mat3(&glam::Mat3::from_cols(right, up, right.cross(up))).inverse();
-    for i in b.hips..s.len() {
-        if let Some((turn, _)) = bound[i].filter(|_| s.under(i, b.hips)) {
-            s.set_world_rot(i, upright * turn);
-        }
-    }
-    let (hips, foot_y) = (s.world_pos(b.hips), b.legs.iter().map(|l| s.world_pos(l.foot).y).fold(f32::INFINITY, f32::min));
-    let over = s.parent(b.hips).map_or(Mat4::IDENTITY, |p| s.world[p].inverse());
-    s.rest_pos[b.hips] = over.transform_point3(Vec3::new(0.0, hips.y - foot_y, 0.0));
-    s.rest_rot = s.local_rot.clone();
-    s.reset_pose();
-    s.update_world();
-    Some(s)
-}
-
 pub(crate) fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
     let trunk: Vec<usize> = b.trunk.iter().map(|t| t.0).collect();
     let mut kind = vec![0u8; s.len()];
@@ -551,11 +518,6 @@ pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32) -> Resu
     let mut floor = v.iter().filter(|p| p.held & FOOT != 0).map(|p| p.at.y).fold(f32::INFINITY, f32::min);
     if !floor.is_finite() || floor > foot_y || foot_y - floor > tall {
         floor = 0.0f32.min(foot_y);
-        // Nothing of its feet is drawn, and it stands far above its own origin: the ground is no lower than all there is of it.
-        let lowest = v.iter().map(|p| p.at.y).fold(f32::INFINITY, f32::min);
-        if tall < 0.3 * (at[b.hips].y - floor) && lowest > floor {
-            floor = lowest.min(foot_y);
-        }
     }
     if floor.abs() < 0.01 * tall {
         floor = 0.0;

@@ -3,7 +3,7 @@ use crate::face::Faces;
 use crate::format::{Character, EyeLook, ShapeAt};
 use crate::frame::{Foot, Frame, Hand, Over, Reach, Root, Space};
 use crate::gaze::{Turn, Want, soft_limit};
-use crate::measure::{ArmBones, Body, Bones, LegBones, Missing, as_bound, close_legs, measure, toes_bend, upright};
+use crate::measure::{ArmBones, Body, Bones, LegBones, Missing, close_legs, measure, toes_bend, upright};
 use crate::pose::{Arm, Fingers, J, Leg};
 use crate::skeleton::Skeleton;
 use glam::{Mat3, Quat, Vec3};
@@ -348,13 +348,7 @@ fn swung(a: Quat, b: Quat, by: f32) -> Quat {
 impl Rig {
     /// The avatar's own skeleton, upright at the origin, and how it is moved.
     pub fn new(c: &Character) -> Result<(Self, Skeleton), Missing> {
-        Self::on(c, upright(c)).or_else(|lies| match lies {
-            Missing::NotStanding(_) => as_bound(c).and_then(|s| Self::on(c, s).ok()).ok_or(lies),
-            _ => Err(lies),
-        })
-    }
-
-    fn on(c: &Character, mut s: Skeleton) -> Result<(Self, Skeleton), Missing> {
+        let mut s = upright(c);
         let bones = Bones::find(c, &s)?;
         crate::feet::put_down(c, &mut s, &bones);
         close_legs(c, &mut s, &bones);

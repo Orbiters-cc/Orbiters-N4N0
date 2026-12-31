@@ -5,6 +5,7 @@
 //! What is pressed on it still reaches it, through a window of its own that has the figure's shape ([`touch`]) and nothing to see.
 pub mod desk;
 mod touch;
+pub mod unseen;
 
 use crate::SIZES;
 use crate::buddy::{Buddy, FADES};

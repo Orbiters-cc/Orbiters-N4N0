@@ -828,7 +828,7 @@ impl App {
         orbiters_ui::surroundings::mark(ui.painter(), full);
         if let Some(gpu) = self.gpu.as_ref() {
             let pages::home::still_line::Moves { still, paused, sparing } = pages::home::still_line::moves(&snap, &pages::home::still_line::facts(&ctx, &snap), visible_now, crate::power::now().0);
-            crate::home_character::view::tell(&ctx, crate::home_character::view::Window { gpu: gpu.clone(), still, paused, sparing });
+            crate::home_character::view::tell(&ctx, crate::home_character::view::Window { gpu: gpu.clone(), still, paused, sparing, unseen: self.windowed && self.page == Page::Home && crate::screen_unseen::now(&ctx) });
         }
 
         let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));

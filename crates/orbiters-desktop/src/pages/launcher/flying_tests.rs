@@ -191,6 +191,18 @@ fn another_row_opens_while_a_window_goes_back() {
     assert_eq!(all.iter().filter(|s| s.twice).count(), 0, "a name twice");
 }
 
+/// The window alone has the graph's button: the same Home in the headset, and in the menus beside VRChat, has none.
+#[test]
+fn only_the_window_s_home_has_the_graph() {
+    let mut home = Home::new();
+    let button = |home: &Home| orbiters_ui::widgets::control(&home.ctx, "Graph").is_some();
+    assert!(button(&home));
+    crate::pages::on_dashboard(false, || home.run(3, vec![]));
+    assert!(!button(&home));
+    home.run(3, vec![]);
+    assert!(button(&home));
+}
+
 /// The graph on its way back lets the press through to the button it came from, which opens it again.
 #[test]
 fn the_graph_s_button_opens_it_again_while_it_closes() {

@@ -2453,9 +2453,11 @@ impl eframe::App for App {
     /// screen: Windows' drag loop is modal (`drag_out`).
     /// Then the mouse wheel's button scrolls what is under it, as in browsers (`orbiters_ui::autoscroll`).
     /// A developer's input feed, when set, joins the frame's input first (`dev_input`).
+    /// A click whose press and release came in one frame is given over two (`orbiters_ui::quick_press`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::dev_input::raw_input(ctx, raw_input);
         crate::drag_out::run_pending(ctx, raw_input);
+        orbiters_ui::quick_press::raw_input(ctx, raw_input);
         orbiters_ui::autoscroll::raw_input(ctx, raw_input);
         // (Last: where egui is told the pointer is, on a card of Home's that hangs crooked.)
         orbiters_ui::turn::raw_input(ctx, raw_input);

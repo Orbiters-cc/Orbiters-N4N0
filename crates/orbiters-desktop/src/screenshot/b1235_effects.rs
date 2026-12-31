@@ -49,7 +49,7 @@ pub(super) fn sheets(out: &Path) -> anyhow::Result<()> {
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
-    for (name, closing) in [("b1235-closing-none", ClosingEffect::None), ("b1235-closing-fire", ClosingEffect::Fire)] {
+    for (name, closing) in [("b1235-closing-none", ClosingEffect::None), ("b1235-closing-fire", ClosingEffect::Fire), ("b1235-closing-planes", ClosingEffect::Planes)] {
         let mut snapshot = base.clone();
         snapshot.settings.orbit.closing = closing;
         // Still, so that each rests on its picture.

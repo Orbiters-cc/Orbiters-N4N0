@@ -100,6 +100,8 @@ mod mixer_inbox;
 mod overlay_soak;
 #[cfg(windows)]
 mod vr_idle_bench;
+#[cfg(target_os = "macos")]
+mod headset_run;
 mod osc_off;
 mod osc_routes_view;
 mod senses_view;
@@ -144,6 +146,7 @@ mod update_pending;
 mod upload_prep;
 mod usage;
 mod views;
+mod launching;
 mod shared_view_ui;
 mod avatar_pack;
 mod avatar_gun_picker;
@@ -338,6 +341,8 @@ pub fn main() -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         Some("--orbit-desktop") => overlay::orbit::desktop_mac::run(&args[1..]),
         #[cfg(target_os = "macos")]
+        Some(overlay::headset::ARGUMENT) => overlay::headset::run(&args[1..]),
+        #[cfg(target_os = "macos")]
         Some("--orbit-lab") => overlay::orbit::desktop_mac::lab::run(&args[1..]),
         #[cfg(windows)]
         Some("--orbit-bench") => overlay::orbit::desktop::bench(&args[1..]),
@@ -364,6 +369,8 @@ pub fn main() -> anyhow::Result<()> {
         Some("--overlay-soak") => overlay_soak::run(&args[1..]),
         #[cfg(windows)]
         Some("--vr-idle-bench") => vr_idle_bench::run(&args[1..]),
+        #[cfg(target_os = "macos")]
+        Some("--headset-overlay-run") => headset_run::run(&args[1..]),
         Some("--hand-player-test") => hand_player::test_page::run(&args[1..], app::window_icon()),
         #[cfg(target_os = "macos")]
         Some("--apply-update") => mac_update::run(&args[1..]),

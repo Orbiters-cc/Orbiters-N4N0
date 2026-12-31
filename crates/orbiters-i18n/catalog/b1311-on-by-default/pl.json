@@ -1,0 +1,9 @@
+{
+  "Avatar & launch screen": "Awatar i ekran startowy",
+  "In SteamVR, until VRChat takes over, and only while a mirror shows your avatar. If your microphone stays silent, N4N0 tries your others. The avatar also takes the colour of its light from a few rows of SteamVR's picture. All of it stays in memory: nothing is recorded or sent.": "W SteamVR, dopóki VRChat nie przejmie awatara, i tylko gdy widać go w lustrze. Jeśli mikrofon milczy, N4N0 próbuje pozostałych. Awatar bierze też kolor swojego światła z kilku wierszy obrazu SteamVR. Wszystko zostaje w pamięci: nic nie jest nagrywane ani wysyłane.",
+  "Wear the avatar you have selected as soon as you put the headset on, until VRChat takes over. It leaves the desktop window meanwhile. If its Unity project is on none of your computers, a plain figure stands in for it.": "Noś wybranego awatara od założenia gogli, dopóki VRChat go nie przejmie. W tym czasie znika z okna na pulpicie. Jeśli jego projektu Unity nie ma na żadnym z twoich komputerów, zastępuje go prosta postać.",
+  "What you see in SteamVR until VRChat is there": "Co widzisz w SteamVR, zanim pojawi się VRChat",
+  "Your avatar's mouth follows your voice in the mirror. Your microphone is open only while the mirror is. Nothing is recorded or sent.": "W lustrze usta awatara podążają za twoim głosem. Mikrofon jest otwarty tylko wtedy, gdy otwarte jest lustro. Nic nie jest nagrywane ani wysyłane.",
+  "Your microphone moves your avatar's mouth": "Mikrofon porusza ustami awatara",
+  "avatar voice microphone mouth SteamVR mirror light picture": "awatar głos mikrofon usta SteamVR lustro światło obraz"
+}

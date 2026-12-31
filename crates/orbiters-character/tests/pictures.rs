@@ -1,6 +1,7 @@
 //! Every animation drawn on the graphics card, off screen, on the made-up figures. With `ORBITERS_CHARACTER_PICTURES` naming a folder
 //! it leaves a sheet for each there to look at: moments from left to right, the intro first. `ORBITERS_CHARACTER_ACTS` and
-//! `ORBITERS_CHARACTER_TIMES` (`best-friend,first-sip` and `0.5,3.2`, seconds from the start) say which.
+//! `ORBITERS_CHARACTER_TIMES` (`best-friend,first-sip` and `0.5,3.2`, seconds from the start) say which; `ORBITERS_CHARACTER_OWN` (a
+//! model's file, or `1`) gives them things of a person's own, `ORBITERS_CHARACTER_REACTION=<id>` plays that from there on.
 use orbiters_character::acts::{ACTS, Act};
 use orbiters_character::extras::{Extras, Ready};
 use orbiters_character::light::Light;
@@ -64,6 +65,16 @@ fn on_page(drawn: &[u8]) -> (Vec<u8>, usize) {
     (page, n)
 }
 
+/// A sky over a field with an F in its upper left corner: which way up and round it is can be told.
+fn screen() -> Arc<orbiters_character::thing::Mesh> {
+    let (w, h) = orbiters_character::screen::PIXELS;
+    let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| {
+        let f = (40..80).contains(&x) && (60..300).contains(&y) || (40..200).contains(&x) && ((60..100).contains(&y) || (160..200).contains(&y));
+        if f { [255, 255, 255, 255] } else if y > h / 2 { [40, 150, 50, 255] } else { [60, 120, 230, 255] }
+    });
+    orbiters_character::screen::with(pixels.collect()).unwrap()
+}
+
 fn times(a: &Act) -> Vec<f32> {
     if let Ok(t) = std::env::var("ORBITERS_CHARACTER_TIMES") {
         return t.split(',').filter_map(|x| x.parse().ok()).collect();
@@ -90,7 +101,15 @@ fn every_animation_is_drawn_on_the_made_up_figures() {
         }),
         plush: std::env::var_os("ORBITERS_CHARACTER_OWN")
             .filter(|p| p.len() > 2)
-            .map(|p| Arc::new(orbiters_character::acts::Plush::new(&orbiters_character::model_file::read(p.as_ref()).unwrap())).into()), ..Extras::default() };
+            .map(|p| Arc::new(orbiters_character::acts::Plush::new(&orbiters_character::model_file::read(p.as_ref()).unwrap())).into()),
+        catch: std::array::from_fn(|i| {
+            let p = std::env::var_os("ORBITERS_CHARACTER_OWN").filter(|p| p.len() > 2 && i < 2)?;
+            Some(Arc::new(orbiters_character::hat::Thing::new(&*orbiters_character::model_file::read(p.as_ref()).unwrap())?).into())
+        }),
+        screen: std::env::var_os("ORBITERS_CHARACTER_OWN").map(|_| Arc::new(orbiters_character::screen::Screen::new(&screen()).unwrap()).into()),
+        ..Extras::default()
+    };
+    let reacts = std::env::var("ORBITERS_CHARACTER_REACTION").ok();
     for (name, build) in [("human", Build::HUMAN), ("small", Build::SMALL), ("digitigrade", Build::DIGITIGRADE)] {
         if folder.is_none() && name == "small" {
             continue;
@@ -104,7 +123,20 @@ fn every_animation_is_drawn_on_the_made_up_figures() {
             let rows = (times.len() as u32).div_ceil(cols);
             let mut sheet = vec![0u8; (W * cols * H * rows * 4) as usize];
             for (i, t) in times.iter().enumerate() {
-                player.seek(*t);
+                if let Some(id) = &reacts {
+                    if i == 0 {
+                        player.seek(*t);
+                        player.advance(0.0);
+                        player.touch.wish(id);
+                        let h = player.aim(orbiters_character::touch::Spot::Chest);
+                        player.press(h);
+                        player.let_go();
+                    }
+                    let from = if i == 0 { *t } else { times[i - 1] };
+                    (0..((t - from) * 60.0).round() as u32).for_each(|_| player.advance(1.0 / 60.0));
+                } else {
+                    player.seek(*t);
+                }
                 let (page, n) = card.draw(&mut stage, &player);
                 assert!(folder.is_some() || n > 9000, "{name}, {}: {n} pixels at {t} s", a.id);
                 let (x, y) = (i as u32 % cols * W, i as u32 / cols * H);

@@ -1380,6 +1380,39 @@ mod tests {
         assert_eq!(super::local_file_path("file:///C:/bad%2"), None);
     }
 
+    /// A Mac's headset has no SteamVR to read the bindings: they are read from the same files, and every control the panels live by has to come out of them.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_mac_s_headset_reads_these_bindings() {
+        use orbiters_openvr::headset::{bindings::{Actions, Active}, file};
+        let dir = std::env::temp_dir().join(format!("orbit-headset-bindings-{}", std::process::id()));
+        let mut a = Actions::default();
+        assert!(a.load(&write_manifest(&dir).unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let set = |a: &mut Actions, name: &str, priority| Active { set: a.handle(name), device: 0, priority };
+        let hand = file::Hand { active: 1, held: 1 << file::TRIGGER | 1 << file::GRIP | 1 << file::SECONDARY, trigger: 0.9, grip: 0.8, stick: [0.5, -0.5], on: file::NO_QUAD, ..Default::default() };
+        let mut sets: Vec<_> = ["menu", "orbit", "panel", "grip"].map(|name| set(&mut a, &format!("/actions/{name}"), 0)).into();
+        // (No event came of what is held: it counts as lost, and as it is now.)
+        a.update(&sets, None, Some([hand; 2]), 1);
+        assert_eq!(a.taken(), [0; 2], "read alongside the game");
+        for (i, side) in ["left", "right"].into_iter().enumerate() {
+            for name in ["orbit/in/menu", "menu/in/press", "panel/in/grab"] {
+                let action = a.handle(&format!("/actions/{name}_{side}"));
+                assert!(a.digital(action, 0).is_some_and(|(down, ..)| down), "{name}_{side}");
+            }
+            let [pull, grip, laser] = ["menu/in/pull", "grip/in/value", "panel/in/laser"].map(|name| a.handle(&format!("/actions/{name}_{side}")));
+            assert_eq!((a.analog(pull, 0), a.analog(grip, 0), a.pose(laser, 0).map(|(hand, _)| hand)), (Some([0.9, 0.0]), Some([0.8, 0.0]), Some(i)), "{side}");
+        }
+        for (name, control, action) in [("orbit_block", 1 << file::TRIGGER, "trigger"), ("orbit_hold", 1 << file::GRIP, "grip"), ("small_view", 1 << file::STICK | 1 << file::STICK_MOVE, "stick")] {
+            sets.push(set(&mut a, &format!("/actions/{name}"), orbiters_openvr::input::OVERLAY_GLOBAL_PRIORITY_MIN));
+            a.update(&sets, None, Some([hand; 2]), 2);
+            assert_eq!(a.taken(), [control; 2], "{name}");
+            let action = a.handle(&format!("/actions/{name}/in/{action}_left"));
+            assert!(a.digital(action, 0).is_some_and(|(down, ..)| down) || a.analog(action, 0) == Some([0.5, -0.5]), "{name}");
+            sets.pop();
+        }
+    }
+
     /// With this application's real bindings: the very case that hid the panels in VR.
     #[test]
     fn enzos_saved_touch_binding_would_now_have_the_menu_button() {

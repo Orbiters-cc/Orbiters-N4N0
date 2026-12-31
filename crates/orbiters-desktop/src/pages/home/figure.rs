@@ -9,7 +9,7 @@ use super::super::Cx;
 use super::bar::{self, Part};
 use super::clothes;
 use super::counted;
-use super::own::{self, Kind};
+use super::own::Kind;
 use super::still_line;
 use crate::home_character::view::{Ground, Lane};
 use crate::home_character::Host;
@@ -47,6 +47,8 @@ pub const CHANGE: &str = mark("Change animation");
 const ANIMATION: &str = mark("Animation");
 const DESKTOP: &str = mark("Desktop");
 pub const DESKTOP_SAYS: &str = mark("Let your avatar out on your desktop");
+/// Said where it is let out, and in its menu there: what it does beside a game.
+pub const BESIDE_A_GAME: &str = mark("While a game runs, it stays on the taskbar and leaves your windows and mouse alone.");
 /// It can go out on the desktop here (`crate::buddy`).
 const ON_DESKTOP: bool = cfg!(windows);
 pub const EACH_TIME: &str = mark("A different one each time N4N0 opens");
@@ -190,27 +192,12 @@ fn is_open(ctx: &egui::Context) -> bool {
 /// What stands under its feet to press.
 pub struct Buttons {
     pub change: Rect,
-    /// Under the bar, where the animation that plays has something a person can make theirs.
-    pub own: Option<(Kind, Rect)>,
-    /// Where there is something to take off.
+    /// What of the animation that plays a person can make theirs.
+    pub own: Option<Kind>,
+    /// Where there is something to change of it or of the avatar.
     pub clothes: Option<Rect>,
     /// Where all of it ends.
     pub bottom: f32,
-}
-
-/// A button under the bar. Whether it was pressed.
-fn chip(ui: &Ui, rect: Rect, id: &str, glyph: &str, words: &Txt, on: bool) -> (egui::Response, bool) {
-    let ctx = ui.ctx();
-    let p = ui.painter();
-    let resp = ui.interact(rect, Id::unique(id), Sense::click());
-    let hover = anim::toggle(ctx, resp.id.with("hover"), resp.hovered() || resp.has_focus() || on, Spring::SNAPPY).clamp(0.0, 1.0);
-    let r = Rect::from_center_size(rect.center(), rect.size() * orbiters_ui::morph::bounce(ctx, rect));
-    let ink = theme::mix(theme::fg_2(), theme::fg(), hover);
-    p.rect_filled(r, theme::radius(12.0), theme::mix(theme::alpha(theme::control(), 0.82), theme::ink_600(), hover));
-    widgets::icon(p, pos2(r.left() + 16.0, r.center().y), glyph, 13.5, ink);
-    widgets::text_truncated(p, pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &words.clone().color(ink), r.width() - 38.0);
-    let pressed = widgets::activated(&resp);
-    (resp.on_hover_cursor(CursorIcon::PointingHand), pressed)
 }
 
 /// Over it (`card`: its picture stands there instead): what the avatar is called. `top`: where the page's title bar ends.
@@ -235,11 +222,11 @@ pub fn called(ui: &mut Ui, lane: Lane, top: f32, card: bool, name: &str, shown: 
     widgets::text_truncated(p, at, Align2::CENTER_CENTER, &title, most);
 }
 
-/// Under its feet: the bar ([`bar`]) with the other animations, the switch that lets it out on the desktop (Windows) and what it
-/// wears; and where the animation shows something a person can make theirs (a drawing, a model), the button for that under it.
-pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wears: &mut clothes::State, lane: Lane, shown: f32) -> Buttons {
+/// Under its feet: the bar ([`bar`]) with the other animations, the switch that lets it out on the desktop (Windows), and what a
+/// person can change of the avatar and of the animation that plays.
+pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, wears: &mut clothes::State, lane: Lane, shown: f32) -> Buttons {
     let ctx = ui.ctx().clone();
-    let kind = Kind::of(host.playing(&cx.snap.settings.home)).filter(|_| !host.is_out());
+    let kind = Kind::of(host.playing(&cx.snap.settings.home));
     let mid = (lane.left + lane.right) * 0.5;
     // (The lane begins under the side menu; what stands here does not.)
     let left = lane.left.max(ui.clip_rect().left()) + 4.0;
@@ -248,12 +235,13 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     ui.multiply_opacity(shown);
     let (out, away) = (cx.snap.settings.home.on_desktop, host.is_out());
     let mut parts = vec![Part { id: "home-change-animation", glyph: icons::FILM_STRIP, word: tr(ANIMATION), says: tr(CHANGE), open: is_open(&ctx), switch: None, on: !away, rests: tr(OUT_RESTS) }];
-    if ON_DESKTOP {
+    // (A stand-in stays at home.)
+    if ON_DESKTOP && !host.is_blank() {
         parts.push(Part { id: "home-on-desktop", glyph: icons::DESKTOP, word: tr(DESKTOP), says: tr(DESKTOP_SAYS), open: false, switch: Some(out), on: true, rests: "" });
     }
     // (Its bar stays as it is while it is away.)
-    if if away { host.could_be_dressed() } else { clothes::offers(host) } {
-        parts.push(Part { id: "home-clothes-button", glyph: icons::T_SHIRT, word: tr(clothes::BUTTON), says: tr(clothes::SAYS), open: wears.is_open(), switch: None, on: !away, rests: tr(OUT_RESTS) });
+    if kind.is_some() || if away { host.could_be_dressed() } else { clothes::offers(host) } {
+        parts.push(Part { id: "home-clothes-button", glyph: icons::T_SHIRT, word: tr(clothes::BUTTON), says: clothes::says(host, kind), open: wears.is_open(), switch: None, on: !away, rests: tr(OUT_RESTS) });
     }
     let (whole, drawn) = bar::show(&mut ui, pos2(mid, lane.floor + TOES), left, most, &parts);
     let part = |id: &str| parts.iter().zip(&drawn).find(|(part, _)| part.id == id).map(|(_, drawn)| drawn);
@@ -264,6 +252,8 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     if let Some(d) = part("home-on-desktop").filter(|_| !out) {
         let mouse = ctx.pointer_latest_pos().is_some_and(|m| d.rect.expand(NEARBY).contains(m));
         host.may_go(&ctx, cx.ctl, mouse || d.resp.has_focus());
+        // (Under what it does; while it is out, over the bar.)
+        d.resp.clone().on_hover_text(tr(BESIDE_A_GAME));
     }
     if part("home-on-desktop").is_some_and(|d| d.pressed) {
         cx.ctl.patch_settings(serde_json::json!({ "home": { "on_desktop": !out } }));
@@ -273,39 +263,20 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
             wears.close(host);
         } else {
             open(&ctx, false);
-            own.close(host);
             wears.open();
         }
     }
-    let add = kind.map(|kind| {
-        let (word, full) = kind.words();
-        let words = Txt::new(word, 12.0).weight(weight::MEDIUM);
-        let wide = (widgets::text_size(&ui, &words).x + 42.0).min(most);
-        let rect = Rect::from_min_size(pos2((whole.center().x - wide * 0.5).max(left), whole.bottom() + 5.0), vec2(wide, 24.0));
-        widgets::note_control(&ctx, full, rect, true);
-        let (resp, pressed) = chip(&ui, rect, "home-own-choice", kind.glyph(), &words, own.is_open());
-        if pressed && own.is_open() {
-            own.close(host);
-        } else if pressed {
-            own.open(kind, host);
-        }
-        if !own.is_open() {
-            resp.on_hover_text(full);
-        }
-        (kind, rect)
-    });
-    let bottom = add.map_or(whole, |a| a.1).bottom();
-    Buttons { change, own: add, clothes: part("home-clothes-button").map(|d| d.rect), bottom }
+    Buttons { change, own: kind.filter(|_| !away), clothes: part("home-clothes-button").map(|d| d.rect), bottom: whole.bottom() }
 }
 
 /// The mouse is by a part of the bar within so much of it.
 const NEARBY: f32 = 28.0;
 
-/// Its empty place, while it is out on the desktop: who is, and where, over where it stood.
-pub fn away(ui: &mut Ui, lane: Lane, name: &str, words: &str, shown: f32) {
+/// Its empty place, while it is out on the desktop: who is, and where, over where it stood; and `more` of that, small.
+pub fn away(ui: &mut Ui, lane: Lane, name: &str, words: &str, more: &str, shown: f32) {
     let left = lane.left.max(ui.clip_rect().left()) + 4.0;
     let (mid, most) = ((left + lane.right - 4.0) * 0.5, lane.right - 4.0 - left);
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(left, lane.floor - 96.0), pos2(lane.right - 4.0, lane.floor))).id_salt("home-figure-away"));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(left, lane.floor - 160.0), pos2(lane.right - 4.0, lane.floor))).id_salt("home-figure-away"));
     ui.multiply_opacity(shown);
     let p = ui.painter();
     let name = Some(name.trim()).filter(|n| !n.is_empty()).map(|n| Txt::new(n, 14.5).weight(weight::SEMIBOLD));
@@ -313,11 +284,19 @@ pub fn away(ui: &mut Ui, lane: Lane, name: &str, words: &str, shown: f32) {
     job.wrap = egui::text::TextWrapping { max_width: most, max_rows: 2, ..Default::default() };
     job.halign = egui::Align::Center;
     let said = p.layout_job(job);
-    let top = lane.floor - 14.0 - said.size().y;
+    let mut job = egui::text::LayoutJob::single_section(more.into(), Txt::new(more, 11.0).format());
+    job.wrap = egui::text::TextWrapping { max_width: most, max_rows: 4, ..Default::default() };
+    job.halign = egui::Align::Center;
+    let more = (!more.is_empty()).then(|| p.layout_job(job));
+    let under = more.as_ref().map_or(0.0, |m| m.size().y + 5.0);
+    let top = lane.floor - 14.0 - under - said.size().y;
     if !orbiters_ui::retro::on() {
-        let wide = said.size().x.max(name.as_ref().map_or(0.0, |n| widgets::text_size(&ui, n).x)).min(most);
+        let wide = said.size().x.max(more.as_ref().map_or(0.0, |m| m.size().x)).max(name.as_ref().map_or(0.0, |n| widgets::text_size(&ui, n).x)).min(most);
         let high = if name.is_some() { 24.0 } else { 0.0 };
-        paint::shadow(p, Rect::from_min_max(pos2(mid - wide * 0.5, top - high + 4.0), pos2(mid + wide * 0.5, top + said.size().y - 2.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
+        paint::shadow(p, Rect::from_min_max(pos2(mid - wide * 0.5, top - high + 4.0), pos2(mid + wide * 0.5, top + said.size().y + under - 2.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
+    }
+    if let Some(more) = more {
+        p.galley(pos2(mid, top + said.size().y + 5.0), more, theme::fg_2());
     }
     p.galley(pos2(mid, top), said, theme::fg_2());
     if let Some(name) = name {

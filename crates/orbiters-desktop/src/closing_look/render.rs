@@ -287,10 +287,10 @@ impl Renderer {
         let grain = GRAIN * plane.sharp;
         let [across, down] = plane.picture.map(|v| (v as f32 / grain).ceil().max(1.0) as u32);
         let (kind, flying) = match moment.effect {
-            ClosingEffect::None => return Err("nothing to draw".into()),
             ClosingEffect::Fire => (1.0, EMBERS),
             ClosingEffect::Dust => (2.0, across * down),
             ClosingEffect::Cells => (3.0, 0),
+            _ => return Err("nothing to draw".into()),
         };
         let [r, g, b] = moment.color.map(|c| f32::from(c) / 255.0);
         let params = Params {

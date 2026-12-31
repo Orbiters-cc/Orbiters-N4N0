@@ -32,10 +32,6 @@ pub const NEW_YEAR_TRIAL_ABOUT: &str = mark("All of New Year's Day, now. Only Or
 pub const NEW_YEAR_THANKS: &str = mark("Thanks in the headset");
 pub const NEW_YEAR_THANKS_ABOUT: &str = mark("What everybody sees once in VRChat, ten minutes into the new year. Shown as soon as you wear the headset and no menu is open. Only Orbiters' owners have this button.");
 pub const NEW_YEAR_THANKS_SHOW: &str = mark("Show it now");
-pub const NEW_YEAR_ONLY: &str = mark("Menus close with");
-pub const NEW_YEAR_ONLY_ABOUT: &str = mark("In turn is what everybody has. With one of them, every menu in the headset closes with it.");
-/// The fireworks menus close with, in the order of `orbiters_fireworks::shown::closings`, after all of them in turn.
-const NEW_YEAR_CLOSINGS: [&str; 5] = [mark("In turn"), mark("Fireworks in bubbles"), mark("Paper planes"), mark("Peony"), mark("Crackling dragon eggs")];
 
 // What the registry calls the controls that have no label of their own.
 pub const RESET: &str = mark("Back to Orbiters' look");
@@ -129,27 +125,6 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
                     }
                 });
                 widgets::separator(ui);
-                if days.trial {
-                    heading(ui, tr(NEW_YEAR_ONLY), Some(tr(NEW_YEAR_ONLY_ABOUT)));
-                    let chips = || NEW_YEAR_CLOSINGS.iter().enumerate().map(|(k, name)| widgets::Chip::new(tr(name)).selected(k == usize::from(days.only)).id_salt(("new-year-only", k)));
-                    let widths: Vec<f32> = chips().map(|c| c.width(ui)).collect();
-                    let (spots, h) = widgets::flow(&widths, ui.available_width(), widgets::CHIP_H, 8.0);
-                    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-                    let mut picked = None;
-                    for (k, ((chip, at), w)) in chips().zip(&spots).zip(&widths).enumerate() {
-                        let r = Rect::from_min_size(area.min + *at, vec2(w.min(area.width()), widgets::CHIP_H));
-                        widgets::mark_control("new-year-only", "chip", r);
-                        if chip.show_at(ui, r).pressed {
-                            picked = Some(k as u8);
-                        }
-                    }
-                    if let Some(k) = picked.filter(|k| *k != days.only) {
-                        days.only = k;
-                        changed = true;
-                    }
-                    ui.add_space(12.0);
-                    widgets::separator(ui);
-                }
             }
             let about = if reduced { tr("Reduce motion is on in App & updates: there are none.") } else { tr(NEW_YEAR_SHOWN_ABOUT) };
             widgets::field(ui, tr(NEW_YEAR_SHOWN), Some(about), 48.0, |ui| {
@@ -357,7 +332,7 @@ fn colours(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, orbit: &m
     if orbiters_core::here::HERE.around() {
         widgets::separator(ui);
         let mut own = orbit.has_own_accent();
-        let menus = if orbiters_core::here::HERE.vr_overlay {
+        let menus = if orbiters_core::here::vr_overlay() {
             tr("The color of Orbiters' panels beside VRChat's menus. Their own is picked in the headset, on the panels' settings.")
         } else {
             tr("The color of Orbiters' panels beside VRChat's menus. Their own is picked there, on the panels' settings.")
@@ -1332,11 +1307,6 @@ pub fn needs_any(s: &crate::state::Snapshot) -> Option<&'static str> {
 /// And of how big it is.
 pub fn needs_style(s: &crate::state::Snapshot) -> Option<&'static str> {
     needs_any(s).or((s.settings.appearance.background_style() == BackgroundStyle::Normal).then_some(mark("Shown with the Pixel art or ASCII style")))
-}
-
-/// What the settings' search says of the closings an owner tries one by one.
-pub fn needs_new_year_trial(s: &crate::state::Snapshot) -> Option<&'static str> {
-    (!s.settings.new_year.trial).then_some(mark("Shown when “See it before the day” is on"))
 }
 
 /// What the settings' search says of motion: a background that moves, a scene or a video of one's own.

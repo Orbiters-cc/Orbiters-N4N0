@@ -110,5 +110,14 @@
   "VR headset Quest Mac picture quality resolution smooth balanced sharp": "VR шлем Quest Mac изображение качество разрешение плавное сбалансированное чёткое",
   "Looking for a newer engine…": "Поиск более нового движка…",
   "New engine ready: {version}": "Новый движок готов: {version}",
-  "Engine {version} ready": "Движок {version} готов"
+  "Engine {version} ready": "Движок {version} готов",
+  "Home in the headset without VRChat": "Главная в шлеме без VRChat",
+  "Open Orbiters VR in your headset while N4N0 runs: Home is there, and Play in VR starts VRChat from it. While this is on, this Mac keeps a network port (UDP 9950) open for paired headsets.": "Открой Orbiters VR в шлеме, пока работает N4N0: там будет Главная, и кнопка «Играть в VR» запустит VRChat прямо оттуда. Пока это включено, этот Mac держит открытым сетевой порт (UDP 9950) для сопряжённых шлемов.",
+  "VR headset Quest Mac Home menu start network port": "VR шлем Quest Mac Главная меню запуск сетевой порт",
+  "Opened on your Mac's screen": "Открыто на экране Mac",
+  "Orbiters in your headset": "Orbiters в твоём шлеме",
+  "While you play in VR: the tiles around VRChat's menus, the watch on your wrist, notices, and Home on the left controller's menu button.": "Пока ты играешь в VR: плитки вокруг меню VRChat, часы на запястье, уведомления и главная страница по кнопке меню левого контроллера.",
+  "N4N0's own menu, opened by the watch on your wrist, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "Собственное меню N4N0, которое открывают часы на запястье, видно на экране N4N0 твоего аватара, если он есть, а иначе парит перед тобой.",
+  "N4N0's own menu, opened by the watch on your wrist, floats before you, even with an avatar that has N4N0's screen.": "Собственное меню N4N0, которое открывают часы на запястье, парит перед тобой, даже если на аватаре есть экран N4N0.",
+  "Opens in your headset, in front of you": "Открывается в шлеме, перед тобой"
 }

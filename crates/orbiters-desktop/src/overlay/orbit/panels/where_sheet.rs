@@ -35,6 +35,10 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
             out.push(Item { action: pick(action), rect, look: Look::SpaceChoice { label, on: chosen } });
         }
     }
+    // (In a Mac's headset this page is all there is of the VR settings.)
+    if facts.mac_headset {
+        return out;
+    }
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Cards)), rect: BACK, look: Look::SpaceButton { icon: icons::ARROW_LEFT, label: tr(crate::vr_space::TITLE), main: false } });
     out
 }

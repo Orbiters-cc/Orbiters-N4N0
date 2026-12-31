@@ -235,7 +235,7 @@ Orbiters - N4N0 interacts with VRChat strictly through public VRChat, SteamVR, a
 | VRChat log files (`output_log_*.txt`) | Read only: current world and instance, joins/leaves, worn avatar, videos played. |
 | Spout (VRChat's Spout Stream camera) | Camera image for videos, 3D pictures, QR codes, and written links; requires no VRChat login. |
 | Steam | Starts VRChat via `steam -applaunch 438100` with documented launch options so Easy Anti-Cheat starts normally. |
-| SteamVR (OpenVR) | Overlays, controller actions, compositor eye image (camera tools, translation, QR codes), `supersampleScale` (FPS booster), play space preview offsets. |
+| SteamVR (OpenVR) | Overlays, controller actions, compositor eye image (camera tools, translation, QR codes, and a few rows of it for the colour of the light on your avatar), `supersampleScale` (FPS booster), play space preview offsets. |
 | SteamVR driver (`driver_orbiters_smooth.dll`) | Loaded by SteamVR into its own server for tracking smoothing, fast walk, and tracker calibration. Does nothing while disabled; never touches VRChat. |
 | Windows Graphics Capture | Desktop mode only: small regions of VRChat's window to locate open menus/camera, or full game window during video recording. |
 | Low-level mouse hook | Desktop mode only, while Left Alt is held with VRChat's wheel open, so the mouse can pick tiles on the outer ring. |
@@ -249,6 +249,8 @@ What it does **not** do:
 - **VRChat bridge** (not open generally): a private add-on for enabled accounts outside this repository. For all other accounts, Settings shows nothing and nothing listens ([docs/addon.md](docs/addon.md)).
 
 ### Privacy and network use
+
+**Microphone and picture in SteamVR.** From SteamVR's start until VRChat has you in a world, N4N0 shows the avatar you selected on you (Windows; on unless you turn it off in Settings › Overlay & VR, or in the headset's VR settings; never while another game has the headset). Only while a mirror shows it, your microphone moves its mouth; if yours stays silent, N4N0 tries your other microphones. It is let go of as the mirror or the avatar goes, and has a switch of its own there and in Settings › Privacy. The avatar takes the colour of its light from a few rows of pixels of SteamVR's picture, looked at every two seconds at most. Both stay in memory: nothing is recorded or sent.
 
 **Stays on your computer**: recordings and GPU 3D reconstructions, VRChat's log files (what is read from them and sent is in the table: a code of your world, codes of your friends), local speech transcription (NVIDIA Parakeet via sherpa-onnx), friends/history read from VRCX/VRCX-0/VRCNext, Explore groups graph cache, History SQLite backups, unshared photos and captures, Unity projects, and optional local VR motion logs (`logs\flight`, off by default).
 

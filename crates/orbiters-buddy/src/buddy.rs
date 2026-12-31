@@ -363,11 +363,12 @@ impl Buddy {
         vec3((self.base.x - q.x) / h, (self.base.y - q.y) / h, z)
     }
 
-    /// Whether this place of the desktop is on its body: hips to head, legs, and what sticks out.
+    /// Whether this place of the desktop is on its body.
     pub fn touches(&self, player: &Player, at: P) -> bool {
-        if self.is_big() {
-            return false;
-        }
+        !self.is_big() && self.limbs(player).into_iter().any(|l| off_limb(l, at) < 0.0)
+    }
+    /// Its body on the desktop, from place to place, and how wide to each side: hips to head, legs, and what sticks out.
+    pub fn limbs(&self, player: &Player) -> Vec<(P, P, f32)> {
         use orbiters_character::rig::Part::*;
         let u = player.rig.unit;
         let place = |q| {
@@ -381,12 +382,8 @@ impl Buddy {
             (ThighL, ShinL, 0.11), (ShinL, BallL, 0.09), (ThighR, ShinR, 0.11), (ShinR, BallR, 0.09), (TailBase, TailMid, 0.09), (TailMid, TailTip, 0.08),
         ]
         .iter()
-        .any(|&(a, b, wide)| {
-            let (a, b) = (place(a), place(b));
-            let d = b - a;
-            let k = (((at - a).x * d.x + (at - a).y * d.y) / (d.x * d.x + d.y * d.y).max(1.0)).clamp(0.0, 1.0);
-            (at - (a + d * k)).long() < wide * self.size.hip
-        })
+        .map(|&(a, b, wide)| (place(a), place(b), wide * self.size.hip))
+        .collect()
     }
 
     pub fn pointer(&mut self, at: Option<P>, dt: f32) {
@@ -720,6 +717,11 @@ impl Buddy {
                 let hang = self.hang(&player.ctx, by, 0.0, from);
                 self.begin(Doing::Held { by, tilt: 0.0, swing: 0.0, off: here - hang }, 0.22);
             }
+        }
+        // The same ground under another name: the taskbar is told another way while a game runs.
+        if self.on.is_some_and(|on| self.corner(on).is_none()) && self.doing.on_ground(self.t) && let Some(i) = self.ledge() {
+            let at = self.here();
+            self.stand_on(Some(self.ledges[i].on), at);
         }
         self.ride(dt);
         // Is there still ground?
@@ -1104,6 +1106,12 @@ impl Buddy {
         self.was.map_or(now, |w| k(&w.doing, w.t) + (now - k(&w.doing, w.t)) * smooth(w.blend / w.len)) * self.shown
     }
 }
+/// How far this place is from the outline of one of its limbs: below 0 on it.
+pub(crate) fn off_limb((a, b, wide): (P, P, f32), at: P) -> f32 {
+    let d = b - a;
+    let k = (((at - a).x * d.x + (at - a).y * d.y) / (d.x * d.x + d.y * d.y).max(1.0)).clamp(0.0, 1.0);
+    (at - (a + d * k)).long() - wide
+}
 /// How far it can be pulled before it is picked up, hip heights.
 const PULL: f32 = 0.42;
 /// Seconds until its hands are on the window; and for the way home.
@@ -1315,6 +1323,52 @@ mod tests {
         assert_eq!(t.b.on(), None);
         t.go(3.0);
         assert_eq!(t.b.on(), Some(On::Bar(9)));
+    }
+    /// A game begins: the desktop is its taskbar and nothing else. From a window it comes down to it; what sits or stands on the taskbar
+    /// stays as it is, though that has another name now; what it pushed or leaned on, it lets go of. And back, once the game is over.
+    #[test]
+    fn beside_a_game_it_is_on_the_taskbar() {
+        let begins = |t: &mut Try| {
+            t.w.panes.clear();
+            t.w.bars[0].id = 77;
+        };
+        let mut t = Try::at(400.0, 0.0);
+        begins(&mut t);
+        let mut before = t.b.base();
+        for _ in 0..240 {
+            t.step();
+            assert!((t.b.base() - before).long() < 60.0, "it goes there, at no moment it jumps: {before:?} {:?}", t.b.base());
+            before = t.b.base();
+        }
+        assert_eq!((t.b.on(), t.b.base().y), (Some(On::Bar(77)), 852.0));
+        for plan in [Plan::Stand { hobby: None, secs: 500.0 }, Plan::Sit { secs: 500.0 }] {
+            let mut t = Try::at(750.0, 0.0);
+            t.b.at_once(plan);
+            t.go(4.0);
+            let (at, does) = (t.b.base(), t.b.doing.name());
+            begins(&mut t);
+            t.go(1.0);
+            assert_eq!((t.b.on(), t.b.base(), t.b.doing.name()), (Some(On::Bar(77)), at, does));
+            t.w = desk();
+            t.go(1.0);
+            assert_eq!((t.b.on(), t.b.base(), t.b.doing.name()), (Some(On::Bar(9)), at, does));
+        }
+        let mut t = Try::at(750.0, 0.0);
+        t.b.pushes = true;
+        t.push(true, 300.0);
+        let from = t.pane(1).r.x0;
+        while t.pane(1).r.x0 < from + 10.0 {
+            t.step();
+            assert!(t.b.clock < 60.0, "it began");
+        }
+        begins(&mut t);
+        t.b.pushes = false;
+        for _ in 0..180 {
+            t.b.sees(t.w.clone());
+            t.b.tick(&mut t.p, DT);
+            assert!(t.b.moved.is_empty());
+        }
+        assert_eq!(t.b.on(), Some(On::Bar(77)));
     }
     #[test]
     fn a_window_pulled_away_leaves_it_behind() {

@@ -77,7 +77,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         .filter_map(|(i, _)| args.get(i + 1))
         .map(|v| v.split_once('=').map(|(n, p)| (n.to_string(), PathBuf::from(p))).with_context(|| format!("--picture {v}: <name>=<capture>")))
         .collect::<anyhow::Result<_>>()?;
-    if pictures.is_empty() {
+    let waves = option("--waves").zip(option("--kept")).zip(option("--listing"));
+    if pictures.is_empty() && waves.is_none() {
         bail!("--world-bench: at least one --picture <name>=<capture>");
     }
     let quality = match option("--quality") {
@@ -108,6 +109,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         std::fs::create_dir_all(d)?;
     }
     let (adapter, device, queue, low) = open(backend)?;
+    if let Some(((dir, kept), listing)) = waves {
+        let number = |name: &str, or: f32| option(name).and_then(|v| v.parse().ok()).unwrap_or(or);
+        return super::waves::film(&device, &queue, &START, Path::new(kept), Path::new(listing), number("--count", 2.0) as usize, number("--rate", 20.0), &|| process_vram_mb(&adapter), Path::new(dir));
+    }
     if let Some(dir) = option("--versus") {
         return super::film::versus(&device, &queue, &pictures, quality, tangents, control, Path::new(dir));
     }

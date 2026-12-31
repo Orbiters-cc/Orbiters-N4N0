@@ -24,6 +24,8 @@ pub struct Look {
     pub(crate) surface: Option<crate::character::surface::Surface>,
     pub(crate) paint: Option<crate::character::paint::Paint>,
     pub(crate) eye: Option<crate::character::eyes::Eye>,
+    /// Of an avatar: how it lies over what is behind it, where its shader says more of that than its queue.
+    pub(crate) blends: Option<orbiters_character::format::Alpha>,
     /// What of its shader is not drawn as it is, for the log: the shader's name, and none of the project's own.
     pub(crate) note: Option<String>,
 }
@@ -140,7 +142,7 @@ pub fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-fn linear_to_srgb(c: f32) -> f32 {
+pub(crate) fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.0031308 {
         c * 12.92
     } else {
@@ -265,6 +267,7 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
     }
     look.surface = Some(crate::character::surface::Surface::read(shader,p));
     look.paint = crate::character::paint::Paint::read(shader, p);
+    look.blends = crate::character::rims::blends(shader, p, m.alpha);
     look.eye = crate::character::eyes::Eye::read(shader, p);
     look.material = m;
     look

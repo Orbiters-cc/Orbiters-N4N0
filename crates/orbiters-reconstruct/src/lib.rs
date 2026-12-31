@@ -6,6 +6,7 @@ pub mod aberration;
 pub mod apple;
 pub mod births;
 pub mod camera;
+pub mod change_gpu;
 pub mod checkpoint;
 pub mod cleanup;
 pub mod cpu;

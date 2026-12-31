@@ -1,6 +1,10 @@
 //! The overlay: a clear window only as large as the avatar needs, which goes where it goes. It never takes the keyboard, is in no list
 //! of windows, and lets every click through that is not on the avatar. It has nothing on the graphics card while it is not to be seen.
+//!
+//! While a game runs ([`Ask::Game`]) it stays on the taskbar and knows nothing of the windows, the keys and the pointer ([`desk::Call`]).
+//! What is pressed on it still reaches it, through a window of its own that has the figure's shape ([`touch`]) and nothing to see.
 pub mod desk;
+mod touch;
 
 use crate::SIZES;
 use crate::buddy::{Buddy, FADES};
@@ -15,10 +19,12 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use touch::Touch;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
 use windows_sys::Win32::System::RemoteDesktop::*;
+use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -35,6 +41,8 @@ const WAITS_FOR: Duration = Duration::from_millis(2200);
 const TAKEN_BY: Duration = Duration::from_secs(4);
 /// So often in a row the graphics card may go away under it.
 const TRIES: u32 = 3;
+/// While a game runs, Windows is asked this often whether something fills a display.
+const ASKS_EVERY: Duration = Duration::from_secs(1);
 
 /// Its place in the app's window: its feet on the desktop, how tall it is there, both in pixels, and whose window that is (0: not to
 /// be looked at).
@@ -70,6 +78,8 @@ pub enum Ask {
     Leave,
     /// Something runs that wants the computer for itself, or no more.
     Rest(bool),
+    /// A game runs, or no more: only the taskbar is its ground meanwhile, and it looks at nothing else.
+    Game(bool),
     /// Another avatar is worn, or it wears something else.
     Another,
     Set(Set),
@@ -102,6 +112,7 @@ pub struct How {
     pub load: Load,
     pub set: Set,
     pub rests: bool,
+    pub game: bool,
     /// Only made ready, so that it is there at once when it is called ([`Ask::Called`]).
     pub ahead: bool,
     /// Its place in the app's window, for the way home.
@@ -140,6 +151,8 @@ fn wake(w: isize) {
 #[derive(Clone, Copy, Debug)]
 enum Told {
     Down(P),
+    /// The pointer went to there over its own window, and whether the button was still down.
+    At(P, bool),
     Up,
     Menu(P),
     Lost,
@@ -166,6 +179,7 @@ unsafe extern "system" fn heard(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESUL
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => tell(Told::Down(at())),
         WM_LBUTTONUP => tell(Told::Up),
+        WM_MOUSEMOVE => tell(Told::At(at(), a & MK_LBUTTON as usize != 0)),
         WM_RBUTTONUP => tell(Told::Menu(at())),
         WM_CAPTURECHANGED => tell(Told::Lost),
         // (A setting: the taskbar came, went or changed its side.)
@@ -283,6 +297,11 @@ pub struct App {
     shown: bool,
     hidden_since: Option<Instant>,
     rests: bool,
+    /// A game runs; what is pressed on it meanwhile, where it holds it, and when Windows was asked last what fills the displays.
+    game: bool,
+    touch: Option<Touch>,
+    held: Option<P>,
+    full_at: Option<Instant>,
     locked: bool,
     dark: bool,
     full: Full,
@@ -294,21 +313,25 @@ pub struct App {
     pub frames: u32,
 }
 
-fn window() -> HWND {
+/// A window of its own of nothing: neither its picture nor its size yet. Clicks go through it, or are its.
+fn window(through: bool) -> HWND {
     unsafe {
+        // (A second time it is known already.)
         let c = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(heard), hInstance: GetModuleHandleW(null()), lpszClassName: wide(CLASS).leak().as_ptr(), ..zeroed() };
         RegisterClassW(&c);
-        let ex = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        let ex = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | if through { WS_EX_LAYERED | WS_EX_TRANSPARENT } else { 0 };
         let w = CreateWindowExW(ex, wide(CLASS).as_ptr(), wide("Orbiters - N4N0").as_ptr(), WS_POPUP, 0, 0, 8, 8, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         // Layered so that clicks can go through; its picture is the compositor's.
-        SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA);
+        if through {
+            SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA);
+        }
         w
     }
 }
 
 impl App {
     fn new(how: How, wakes: Arc<AtomicIsize>, watch: Option<Box<dyn Watch>>) -> anyhow::Result<Self> {
-        let w = window();
+        let w = window(true);
         anyhow::ensure!(!w.is_null(), "no window");
         wakes.store(w as isize, Ordering::Release);
         // SAFETY: this thread's own window.
@@ -318,8 +341,8 @@ impl App {
         }
         let mut app = Self {
             w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
-            desk: Desk::new(), moves: Moves::default(), hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
-            rests: how.rests, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
+            desk: Desk::new(how.game), moves: Moves::default(), hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
+            rests: how.rests, game: how.game, touch: None, held: None, full_at: None, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
         app.set.size = app.set.size.min(SIZES.len() - 1);
         if !app.hidden() {
@@ -406,15 +429,53 @@ impl App {
                 }
                 Buddy::from_home(seed, size, world, home, waited.is_some())
             }
+            // (Nothing drops through a game: it comes up where it stands.)
             None => {
-                let mut b = Buddy::new(seed, size, top, P::default());
+                let ground = first.filter(|_| self.game).map(|s| {
+                    let bar = world.bars.iter().find(|b| b.r.over(&s.all) && b.r.w() > b.r.h() && b.r.y1 >= s.all.y1 - 2.0);
+                    p(top.x, bar.map_or(s.all.y1, |b| b.r.y0) - 2.0)
+                });
+                let mut b = Buddy::new(seed, size, ground.unwrap_or(top), P::default());
                 b.sees(world);
                 b
             }
         };
-        (b.pushes, b.stays, b.jumps) = (self.set.pushes, self.stays, self.set.jumps);
+        b.stays = self.stays;
         self.buddy = Some(b);
+        self.chosen();
         (self.from, self.waits, self.last, self.comes) = (None, None, Instant::now(), true);
+    }
+
+    /// What was chosen for it, as far as it goes now: beside a game it moves no window and jumps at no pointer.
+    fn chosen(&mut self) {
+        if let Some(b) = &mut self.buddy {
+            (b.pushes, b.jumps) = (self.set.pushes && !self.game, self.set.jumps && !self.game);
+        }
+    }
+    /// A game runs, or no more.
+    fn beside(&mut self, game: bool) {
+        if std::mem::replace(&mut self.game, game) == game {
+            return;
+        }
+        // Whatever it holds, or is held by, is let go of: from here on the pointer is told another way.
+        if let (Some(b), Some(q)) = (&mut self.buddy, &mut self.picture) {
+            b.release(&mut q.figure.player);
+            b.pointer(None, 1.0);
+            (b.busy, b.calm) = (None, !game);
+        }
+        unsafe { ReleaseCapture() };
+        self.desk.game(game);
+        (self.touch, self.held, self.full_at) = (None, None, None);
+        self.passes(true);
+        self.chosen();
+    }
+    /// Clicks go through its picture, or are its.
+    fn passes(&mut self, through: bool) {
+        if through != self.through {
+            self.through = through;
+            let ex = unsafe { GetWindowLongW(self.w, GWL_EXSTYLE) } as u32;
+            unsafe { SetWindowLongW(self.w, GWL_EXSTYLE, (if through { ex | WS_EX_TRANSPARENT } else { ex & !WS_EX_TRANSPARENT }) as i32) };
+        }
     }
 
     fn place(&self, d: Door) -> Option<Place> {
@@ -456,25 +517,47 @@ impl App {
         if let Some(w) = self.desk.read() {
             if let Some(b) = &mut self.buddy {
                 b.sees(w);
-                b.busy = Desk::busy();
+                b.busy = if self.game { None } else { Desk::busy() };
             }
             self.full = self.desk.full();
         }
-        if desk::front_changed() && self.shown {
+        // (Beside a game nobody tells it that something changed: it asks Windows for the one thing it has to know.)
+        let asks = self.game && self.full_at.is_none_or(|a| a.elapsed() >= ASKS_EVERY);
+        if asks {
+            self.full_at = Some(Instant::now());
+            self.full = self.desk.full();
+        }
+        if let Some(touch) = self.touch.as_ref().filter(|_| asks) {
+            touch.rises();
+        }
+        if (desk::front_changed() || asks) && self.shown {
             // The taskbar comes to the front when it is used: what sits on it stays before it.
             unsafe { SetWindowPos(self.w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         }
     }
     fn pointer(&self) -> Option<P> {
+        if self.game {
+            return self.held;
+        }
         self.watch.as_ref().map_or_else(desk::cursor, |r| r.pointer())
     }
 
     fn told(&mut self, t: Told) {
+        // (Where the pointer goes over it is nothing to it, but for what it is held by; and its picture is no news of the desktop.)
+        if let Told::At(at, down) = t {
+            if self.held.is_some() && down {
+                self.held = Some(at);
+                return;
+            }
+            // Let go of where nobody told it.
+            return if self.held.is_some() { self.told(Told::Up) };
+        }
         if let (Some(b), Some(q)) = (&mut self.buddy, &mut self.picture) {
             let player = &mut q.figure.player;
             match t {
                 Told::Down(at) if b.touches(player, at) => {
-                    unsafe { SetCapture(self.w) };
+                    self.held = self.game.then_some(at);
+                    unsafe { SetCapture(self.touch.as_ref().map_or(self.w, Touch::window)) };
                     b.press(player, at);
                 }
                 Told::Up => {
@@ -488,6 +571,9 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if matches!(t, Told::Up | Told::Lost) {
+            self.held = None;
         }
         match t {
             Told::Displays => self.desk.displays_changed(),
@@ -508,8 +594,9 @@ impl App {
             }
             Ask::Home => {
                 self.moves.back();
-                // (Behind another window there is nothing to be seen of its place.)
-                let to = (self.door)().and_then(|d| Some((d, self.place(d)?))).filter(|(d, home)| d.process == 0 || desk::shows(home.at - p(0.0, 1.2 * home.hip), d.process));
+                // (Behind another window there is nothing to be seen of its place. Beside a game nobody can say whether it is: it goes
+                // where it stands.)
+                let to = (self.door)().filter(|_| !self.game).and_then(|d| Some((d, self.place(d)?))).filter(|(d, home)| d.process == 0 || desk::shows(home.at - p(0.0, 1.2 * home.hip), d.process));
                 match &mut self.buddy {
                     // (Nobody sees it go: it is there.)
                     Some(b) if self.picture.is_some() && self.shown => match to {
@@ -524,6 +611,7 @@ impl App {
             }
             Ask::Leave => self.quit = true,
             Ask::Rest(on) => self.rests = on,
+            Ask::Game(on) => self.beside(on),
             Ask::Another => {
                 if self.picture.is_some() || self.reading.is_some() {
                     self.read();
@@ -531,9 +619,7 @@ impl App {
             }
             Ask::Set(set) => {
                 self.set = Set { size: set.size.min(SIZES.len() - 1), ..set };
-                if let Some(b) = &mut self.buddy {
-                    (b.pushes, b.jumps) = (set.pushes, set.jumps);
-                }
+                self.chosen();
             }
             Ask::Stay(on) => {
                 self.stays = on;
@@ -553,7 +639,10 @@ impl App {
         let most = 1.0 / self.beat;
         if self.hidden() && !self.shown {
             // (What it has on the graphics card goes after a while.)
-            return self.picture.is_some().then(|| self.hidden_since.map_or(0.0, |s| KEEPS_FOR.saturating_sub(s.elapsed()).as_secs_f32()));
+            let keeps = self.picture.is_some().then(|| self.hidden_since.map_or(0.0, |s| KEEPS_FOR.saturating_sub(s.elapsed()).as_secs_f32()));
+            // (Nor does anybody tell it beside a game that the displays are free again.)
+            let asks = (self.game && !self.rests && !self.locked && !self.dark).then_some(ASKS_EVERY.as_secs_f32());
+            return keeps.into_iter().chain(asks).reduce(f32::min);
         }
         let (Some(b), Some(_)) = (&self.buddy, &self.picture) else {
             return self.waits.filter(|_| !self.ahead).map(|s| WAITS_FOR.saturating_sub(s.elapsed()).as_secs_f32() + 0.01);
@@ -614,7 +703,7 @@ impl App {
         let at = self.pointer();
         let (Some(b), Some(q)) = (&mut self.buddy, &mut self.picture) else { return };
         let mut at = at;
-        if let Some(hand) = self.hand.as_mut().filter(|_| b.jumps) {
+        if let Some(hand) = self.hand.as_mut().filter(|_| b.jumps && !self.game) {
             b.calm = hand.calm(at);
             match hand.arrow(self.scale) {
                 Some(arrow) => b.arrow = arrow,
@@ -647,11 +736,11 @@ impl App {
         // Clicks are its own only where it is.
         let through = b.hangs() || !(b.holds() || at.is_some_and(|at| b.touches(&q.figure.player, at)));
         let draws = self.seen.differs(&q.figure.player, b.drawn(), b.base(), b.grounded(), b.quiet(), dt);
-        if through != self.through {
-            self.through = through;
-            let ex = unsafe { GetWindowLongW(self.w, GWL_EXSTYLE) } as u32;
-            unsafe { SetWindowLongW(self.w, GWL_EXSTYLE, (if through { ex | WS_EX_TRANSPARENT } else { ex & !WS_EX_TRANSPARENT }) as i32) };
+        if self.game {
+            let touch = self.touch.get_or_insert_with(Touch::new);
+            touch.follows(b, &q.figure.player, self.held);
         }
+        self.passes(through || self.game);
         if draws || self.comes || there != self.there || !self.shown || self.at[0] == i32::MIN {
             self.draw();
         }
@@ -698,6 +787,7 @@ impl App {
             unsafe { ShowWindow(self.w, SW_HIDE) };
             self.shown = false;
         }
+        (self.touch, self.held) = (None, None);
         if let (Some(b), Some(q)) = (&mut self.buddy, &mut self.picture) {
             b.release(&mut q.figure.player);
             // It comes back softly.
@@ -728,6 +818,10 @@ impl App {
         let light = lit(&q.figure.light, b.grounded());
         let f = &mut q.figure;
         f.stage.taken(&q.card.device, &q.card.queue, &f.player, &light, &s)
+    }
+    /// Where it is pressed beside a game, and its window, for a rehearsal.
+    pub fn touched(&self) -> Option<HWND> {
+        self.touch.as_ref().map(Touch::window)
     }
     /// As its own menu does it, for a rehearsal.
     pub fn does(&mut self, a: Ask) {
@@ -794,6 +888,7 @@ pub fn run(how: How, asked: Asked, watch: Option<Box<dyn Watch>>) -> anyhow::Res
     app.moves.back();
     app.wakes.store(0, Ordering::Release);
     app.let_go();
+    app.touch = None;
     unsafe { DestroyWindow(app.w) };
     Ok(())
 }

@@ -188,7 +188,7 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
     let said = [("refused", bar::Under::Refused, 2), ("failing", bar::Under::Failing, 0)];
     for (language, (state, under, bend)) in orbiters_i18n::Language::ALL.into_iter().flat_map(|l| said.clone().map(|s| (l, s))) {
         let [w, h] = under.px();
-        let look = bar::Look { hover: [None; 2], held: false, bend, on_hand: false, under: under.into(), language };
+        let look = bar::Look { hover: [None; 2], held: false, bend, on_hand: false, next_right: false, under: under.into(), language };
         let mut canvas = Canvas::new(w, h);
         orbiters_i18n::in_language(language, || {
             for _ in 0..2 {
@@ -201,7 +201,7 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
     }
     for (state, under, on) in unders {
         let [w, h] = under.px();
-        let look = bar::Look { hover: [None, Some(on)], held: false, bend: 1, on_hand: true, under: under.into(), language: orbiters_i18n::Language::En };
+        let look = bar::Look { hover: [None, Some(on)], held: false, bend: 1, on_hand: true, next_right: false, under: under.into(), language: orbiters_i18n::Language::En };
         let mut canvas = Canvas::new(w, h);
         for _ in 0..2 {
             canvas.paint(0.0, |p| bar::paint(p, &look));
@@ -211,9 +211,9 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
         println!("{}", path.display());
     }
     let [bw, bh] = bar::Under::Nothing.px();
-    for (state, hover, held) in [("rest", None, false), ("larger", Some(bar::Part::Larger), false), ("held", Some(bar::Part::Handle), true)] {
+    for (state, hover, held) in [("rest", None, false), ("larger", Some(bar::Part::Larger), false), ("held", Some(bar::Part::Handle), true), ("right-click", None, false)] {
         let mut canvas = Canvas::new(bw, bh);
-        let look = bar::Look { hover: [None, hover], held, bend: 0, on_hand: false, under: Default::default(), language: orbiters_i18n::Language::En };
+        let look = bar::Look { hover: [None, hover], held, bend: 0, on_hand: false, next_right: state == "right-click", under: Default::default(), language: orbiters_i18n::Language::En };
         for _ in 0..2 {
             canvas.paint(0.0, |p| bar::paint(p, &look));
         }

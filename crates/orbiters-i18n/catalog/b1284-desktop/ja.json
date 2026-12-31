@@ -10,5 +10,6 @@
   "Push windows": "ウィンドウを押す",
   "Moves your windows a little now and then. They go back when it goes home.": "ときどきウィンドウを少し動かします。帰ると元の位置に戻ります。",
   "Put windows back": "ウィンドウを元に戻す",
-  "Bring your avatar home to change this.": "変更するには、アバターを戻してください。"
+  "Bring your avatar home to change this.": "変更するには、アバターを戻してください。",
+  "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "ゲームの実行中はタスクバーの上で過ごし、ウィンドウやマウスには触れません。"
 }

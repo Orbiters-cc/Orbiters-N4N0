@@ -61,6 +61,8 @@ pub struct Cx<'a, 'o> {
     pub worn: bool,
     /// The QR codes marked in the world, as they show ([`crate::overlay::codes`]).
     pub codes: [Option<crate::overlay::codes::Target>; input::CODES],
+    /// VRChat is being started, or was not: its card (`crate::launching`).
+    pub launching: Option<&'a crate::launching::Card>,
     /// Cached `[LeftHand, RightHand]` controller device indices for this turn.
     pub controllers: [Option<u32>; 2],
     /// Cached `steamvr.time_since_vsync()` for this turn.
@@ -88,6 +90,8 @@ pub struct Turn {
     /// The marked QR code a laser is on, and the one that was pressed: its page is to open.
     pub code_pointed: Option<u64>,
     pub code_pressed: Option<u64>,
+    /// A press on the card of VRChat being started (`crate::launching`).
+    pub launching: Option<crate::launching::Part>,
 }
 
 /// The top bit of the band's id for the window's offers ([`crate::window_rest`]): they and "Talk with N4N0?" both count
@@ -112,6 +116,14 @@ const GROUP_PHOTO_BIT: u64 = 1 << 56;
 const WANT_TO_PLAY_BIT: u64 = 1 << 55;
 /// And the question to link the VRChat account played here (`crate::vrchat_link_ui`): its account's digest, cut under the bits.
 const LINK_BIT: u64 = 1 << 54;
+/// And VRChat being started (`crate::launching`): when, in milliseconds.
+const LAUNCHING_BIT: u64 = 1 << 53;
+
+/// The step of a busy mark's turn now, twelve a second: a card with one is painted again as it changes.
+pub(super) fn turning() -> u64 {
+    static SINCE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    SINCE.get_or_init(Instant::now).elapsed().as_millis() as u64 / 83
+}
 
 /// The band's id for the card of the picture `offer` ([`crate::controller::explorer::Offer::id`], a hash: cut under the kinds' bits).
 fn capture_band_id(offer: u64) -> u64 {
@@ -347,6 +359,9 @@ impl Floating {
         // The band's ids: a wake offer's, a share offer's, a picker's, the gun's card, or a rest offer's, each kind with its top bit (all count from 1).
         let band = BandOffer::first(offer.map(|o| o.id), share_offer.as_ref().map(|o| o.id), pick.map(|p| p.id), rest.map(|o| o.id), None).or(gun.as_ref().map(|c| BandOffer::Gun(crate::avatar_gun_ui::shown_id(c)))).map(BandOffer::id);
         let in_the_way = cx.menu_open || cx.dashboard;
+        // Or, the band free, VRChat being started, or why it was not (`crate::launching`): before what can wait, and beside our menu while that is up.
+        let launching = cx.launching.filter(|c| band.is_none() && self.prompt.is_some() && launching_face(c, cx.menu_open, cx.dashboard).is_some());
+        let band = band.or(launching.map(|c| (c.id & (LAUNCHING_BIT - 1)) | LAUNCHING_BIT));
         // Or, the band free, the card of a 3D picture just taken, with its shares (batch 1201 B round 2), where VRChat's camera
         // does not have them: never over a menu, our panel or SteamVR's dashboard (it waits: its time is minutes).
         let capture = crate::overlay::offer_card::wanted(cx.snap, self.capture_asking, self.capture_up, self.capture_shares).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
@@ -401,7 +416,9 @@ impl Floating {
         let alert = alert.filter(|_| !in_the_way);
         let band = band.or(alert.as_ref().map(|a| BandOffer::Watch(a.id).id()));
         // The band at the size of what it shows: the world notice is taller; every other face is "Talk with N4N0?"'s size.
-        if let (Some(p), Some(_)) = (self.prompt.as_mut(), capture.as_ref()) {
+        if let (Some(p), Some(face)) = (self.prompt.as_mut(), launching.and_then(|c| launching_face(c, cx.menu_open, cx.dashboard))) {
+            p.fit(cx.overlay, face);
+        } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), capture.as_ref()) {
             p.fit(cx.overlay, prompt::Face::Capture);
         } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), group_photo.as_ref()) {
             p.fit(cx.overlay, prompt::Face::GroupPhoto);
@@ -754,6 +771,11 @@ impl Floating {
         } else {
             self.want_to_play_pointed = None;
         }
+        // VRChat being started: hidden, tried again or read, by the overlay's own host of it.
+        if let Some(part) = launching.zip(outcome.prompt_release).and_then(|(c, uv)| c.part_at_uv(uv)) {
+            clicked = true;
+            turn.launching = Some(part);
+        }
         // The VRChat link question: Yes stays to say how it went; the other answers put it away.
         if let (Some(c), Some(uv)) = (link.as_ref(), outcome.prompt_release) {
             if let Some(part) = crate::vrchat_link_ui::part_at_uv(c, uv) {
@@ -841,6 +863,8 @@ impl Floating {
             let look = prompt::look_of((prompt::play_look(c), hover, orbiters_i18n::language()));
             p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::social_notice_ui::paint_want_to_play_vr(painter, c, hover));
             p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), launching) {
+            super::launching::paint(p, cx.overlay, cx.presenter, &mut self.shared, c, outcome.prompt_at.and_then(|uv| c.part_at_uv(uv)));
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), link.as_ref()) {
             crate::social_notice_ui::prime_art(&c.image_url, Some(&c.offer_id), cx.backend, cx.snap);
             let hover = outcome.prompt_at.and_then(|uv| crate::vrchat_link_ui::part_at_uv(c, uv));
@@ -1066,6 +1090,12 @@ pub fn recording_face(video: &crate::state::VideoRecStatus) -> Option<stop::Face
     }
 }
 
+/// How the card of VRChat being started stands: the way out of the dark, and why a start failed, are in reach with a menu of ours open too. Under
+/// SteamVR's dashboard, which has the controllers, there is none.
+fn launching_face(card: &crate::launching::Card, menu_open: bool, dashboard: bool) -> Option<prompt::Face> {
+    (!dashboard).then_some(prompt::Face::Launching { failed: card.failed(), over_menu: menu_open })
+}
+
 pub fn stop_shown(translating: bool, menu_open: bool, dashboard: bool, just_pressed: bool) -> bool {
     translating && !menu_open && !dashboard && !just_pressed
 }
@@ -1073,6 +1103,38 @@ pub fn stop_shown(translating: bool, menu_open: bool, dashboard: bool, just_pres
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With our menu open the card of a start stays, with its Hide or the failure's reason, and stands over the menu: nothing of it before the menu,
+    /// at each of the sizes the panels have. Under SteamVR's dashboard it waits.
+    #[test]
+    fn the_launching_card_stays_in_reach_over_an_open_menu() {
+        use crate::launching::{Card, Says};
+        use crate::overlay::orbit::standalone;
+        use orbiters_openvr::Matrix34;
+        let head = Matrix34 { m: [[1.0, 0.0, 0.0, 0.2], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, -0.4]] };
+        let eyes = space::position(&head);
+        let up = |at: space::V3| {
+            let d = space::sub(at, eyes);
+            d[1].atan2((d[0] * d[0] + d[2] * d[2]).sqrt()).to_degrees()
+        };
+        for says in [Says::Starting, Says::Failed("Made-up reason".into())] {
+            let card = Card { id: 1, says, world: None };
+            assert!(launching_face(&card, false, true).is_none() && launching_face(&card, true, true).is_none());
+            assert_eq!(launching_face(&card, false, false).unwrap().spot(), crate::launching::VR_SPOT);
+            let face = launching_face(&card, true, false).expect("in reach with the menu open");
+            let ((distance, below, right), (px, width)) = (face.spot(), face.size());
+            let high = width * px[1] as f32 / px[0] as f32;
+            let at = space::before_eyes_aside(&head, distance, below, right);
+            let edge = |frame: &Matrix34, y: f32| space::position(&space::compose(frame, &space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, y, 0.0])));
+            assert!(up(edge(&at, high / 2.0)) < 32.0, "seen without leaning back");
+            for size in [0.8, 1.0, 1.25] {
+                // The page's top edge is 240 of its units over the menu's middle, and the round buttons over it end within 60 more.
+                let menu = standalone::place(&head);
+                let top = up(edge(&menu, 300.0 * standalone::UNIT_M * size));
+                assert!(up(edge(&at, -high / 2.0)) > top + 2.0, "size {size}: the card's foot at {} degrees, the menu's top at {top}", up(edge(&at, -high / 2.0)));
+            }
+        }
+    }
 
     /// verify2: the bar, the watch, the strip and the band are neither pointed at nor pressed while their picture is not the
     /// current one; each piece on its own, the others untouched.

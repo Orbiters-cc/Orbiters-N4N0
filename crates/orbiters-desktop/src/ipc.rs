@@ -136,6 +136,8 @@ pub enum Role {
     Overlay,
     /// The panels around VRChat's menus in desktop mode (`overlay::orbit::desktop`).
     Orbit,
+    /// Home in the headset of a Mac without a game (`overlay::headset`).
+    Headset,
     /// The worn avatar out on the desktop (`crate::buddy`).
     Buddy,
 }
@@ -1016,6 +1018,7 @@ struct Held {
 impl Held {
     fn follow_smoothing(&mut self) {
         orbiters_core::here::engine_gives_camera(self.service.launcher.camera);
+        orbiters_core::here::engine_shows_overlay(self.service.launcher.vr.knows_overlay);
         self.edit = None;
         let revision = self.service.smoothing_revision;
         self.smoothing.retain(|p| p.2.is_none_or(|ack| revision < ack));
@@ -1295,7 +1298,7 @@ const TURNS_WITHIN: Duration = Duration::from_millis(1500);
 fn leave_within(role: Role, in_loop: bool) -> Duration {
     match role {
         Role::Overlay if in_loop => TURNS_WITHIN,
-        Role::Orbit => Duration::from_millis(500),
+        Role::Orbit | Role::Headset => Duration::from_millis(500),
         // (Windows it moved go back first.)
         Role::Buddy => Duration::from_secs(1),
         Role::Window | Role::Overlay => LEAVE_AFTER,
@@ -2249,7 +2252,7 @@ pub(crate) mod tests {
             s.osc_routes_live = vec![Live { id: 3, count: 9, rate: 2, values: vec![Value { address: "/knob".into(), came: "0.5".into(), ..Default::default() }], more: 1, waits: false }];
         }
         s.new_year_trial = true;
-        s.buddy = crate::state::BuddyStatus { left: true, waited: Some(0.5), ahead: true, ..Default::default() };
+        s.buddy = crate::state::BuddyStatus { left: true, waited: Some(0.5), ahead: true, game: true, ..Default::default() };
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
         s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();
         s

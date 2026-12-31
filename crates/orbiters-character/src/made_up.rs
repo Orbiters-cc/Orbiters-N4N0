@@ -5,6 +5,8 @@ use crate::physdata::PhysBoneSettings;
 use crate::skeleton::Skeleton;
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 
+pub mod armature;
+
 /// How it is built. Lengths in hip heights.
 #[derive(Clone, Copy, Debug)]
 pub struct Build {

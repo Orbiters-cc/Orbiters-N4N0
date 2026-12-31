@@ -5,7 +5,7 @@
 //! window on someone's screen can be driven without sending input to their desktop. Never set by the app.
 //!
 //! Lines (positions in the window's points): `move x y`, `down x y [right]`, `up x y [right]`, `click x y [right]`
-//! (down, a frame, up), `drag x0 y0 x1 y1 [right] [frames]` (pressed at the start, moved in `frames` steps, released
+//! (down, a frame, up), `tap x y [right]` (down and up in one frame, as a laser's or a remote desktop's press arrives), `drag x0 y0 x1 y1 [right] [frames]` (pressed at the start, moved in `frames` steps, released
 //! at the end), `wheel x y dy` (the wheel turned over a point, `dy` points down when negative), `shift on|off`,
 //! `key esc|enter|tab|space|backspace`, `text <words>` (typed into the field with the focus, the rest of the line as it
 //! is), `wait <ms>`, `gone` (the pointer leaves the window).
@@ -26,6 +26,7 @@ const POLL: Duration = Duration::from_millis(40);
 enum Step {
     Move(Pos2),
     Button(Pos2, PointerButton, bool),
+    Tap(Pos2, PointerButton),
     Wheel(f32),
     Shift(bool),
     Key(Key),
@@ -69,6 +70,7 @@ fn parse(line: &str) -> Vec<Step> {
         Some("down") => at(1).map(|p| vec![Step::Move(p), Step::Button(p, button, true)]).unwrap_or_default(),
         Some("up") => at(1).map(|p| vec![Step::Move(p), Step::Button(p, button, false)]).unwrap_or_default(),
         Some("click") => at(1).map(|p| vec![Step::Move(p), Step::Button(p, button, true), Step::Move(p), Step::Button(p, button, false)]).unwrap_or_default(),
+        Some("tap") => at(1).map(|p| vec![Step::Move(p), Step::Tap(p, button)]).unwrap_or_default(),
         Some("drag") => {
             let (Some(a), Some(b)) = (at(1), at(3)) else { return Vec::new() };
             let frames = words.iter().skip(5).find_map(|w| w.parse::<usize>().ok()).unwrap_or(20).max(1);
@@ -157,6 +159,9 @@ pub fn raw_input(ctx: &egui::Context, raw: &mut RawInput) {
         match step {
             Step::Move(p) => raw.events.push(Event::PointerMoved(p)),
             Step::Button(pos, button, pressed) => raw.events.push(Event::PointerButton { pos, button, pressed, modifiers }),
+            Step::Tap(pos, button) => {
+                raw.events.extend([true, false].map(|pressed| Event::PointerButton { pos, button, pressed, modifiers }));
+            }
             Step::Wheel(dy) => raw.events.push(Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, dy),
@@ -200,6 +205,7 @@ mod tests {
         assert_eq!(steps.len(), 4);
         assert!(matches!(steps[1], Step::Button(_, PointerButton::Primary, true)));
         assert!(matches!(steps[3], Step::Button(_, PointerButton::Primary, false)));
+        assert_eq!(parse("tap 5 6 right"), vec![Step::Move(pos2(5.0, 6.0)), Step::Tap(pos2(5.0, 6.0), PointerButton::Secondary)]);
     }
 
     #[test]

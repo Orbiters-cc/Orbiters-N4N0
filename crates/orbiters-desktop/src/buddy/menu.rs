@@ -1,8 +1,12 @@
 //! The menu of the avatar on the desktop: a right click on it. In the app's look and language, painted without the graphics card in a
 //! window that never takes the keyboard; a click beside it, or Escape, closes it. It has a thread of its own, and ends with it: the
 //! avatar goes on meanwhile.
+//!
+//! While a game runs it looks at no key, and not where the pointer is: its own window tells it what happens over it, and it closes by
+//! itself once the pointer has left it.
 
 use crate::backend::Ctl;
+use crate::pages::home::figure::BESIDE_A_GAME;
 use egui::{pos2, vec2, Align2, CursorIcon, Id, PointerButton, Rect, Sense, Ui, Vec2};
 use orbiters_buddy::windows::{Ask, Asker};
 use orbiters_core::app_log::OrLog as _;
@@ -12,7 +16,7 @@ use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::software::Software;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, widgets};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::w;
@@ -23,10 +27,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, LoadCursorW, PeekMessageW, RegisterClassW, SetCursor, ShowWindow, UpdateLayeredWindow,
-    IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSW,
+    IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR, WNDCLASSW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -42,6 +46,13 @@ const WIDE: f32 = 272.0;
 const PAD: f32 = 8.0;
 const ROW: f32 = 38.0;
 const INSET: f32 = 12.0;
+/// What can do nothing now.
+const FAINT: f32 = 0.42;
+/// Beside a game: how long it stays after the pointer left it, and where none ever came.
+const LEFT_FOR: Duration = Duration::from_millis(1200);
+const WAITS_FOR: Duration = Duration::from_secs(8);
+/// (Windows' own number for it: its crate has it among the controls.)
+const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Round the panel, for its shadow.
 const AROUND: f32 = 26.0;
 
@@ -54,6 +65,8 @@ pub struct Shows {
     pub pushes: bool,
     /// Windows it moved are not where they were.
     pub moved: bool,
+    /// A game runs: what would move windows or go after the pointer does nothing meanwhile.
+    pub game: bool,
 }
 
 /// What was pressed in it.
@@ -81,19 +94,27 @@ fn line(ui: &Ui, rect: Rect, id: &str, glyph: &str, word: &str, says: &str) -> (
     (widgets::activated(&resp.on_hover_cursor(CursorIcon::PointingHand)), y)
 }
 
-/// A line with a switch at its end; what it does in full under it.
-fn switch(ui: &mut Ui, rect: Rect, id: &'static str, glyph: &str, word: &str, says: Option<&str>, on: bool) -> bool {
+/// A line with a switch at its end; what it does in full under it. `can`: it can be pressed.
+#[allow(clippy::too_many_arguments)]
+fn switch(ui: &mut Ui, rect: Rect, id: &'static str, glyph: &str, word: &str, says: Option<&str>, on: bool, can: bool) -> bool {
+    let ink = |c: egui::Color32| if can { c } else { theme::alpha(c, FAINT) };
     let row = Rect::from_min_size(rect.min, vec2(rect.width() - 56.0, ROW));
     let p = ui.painter().clone();
     let y = row.center().y;
-    widgets::icon(&p, pos2(row.left() + INSET + 7.0, y), glyph, 16.0, theme::fg_2());
-    widgets::text_truncated(&p, pos2(row.left() + INSET + 26.0, y), Align2::LEFT_CENTER, &Txt::new(word, 13.5).weight(weight::MEDIUM).color(theme::fg()), row.width() - INSET - 26.0);
+    widgets::icon(&p, pos2(row.left() + INSET + 7.0, y), glyph, 16.0, ink(theme::fg_2()));
+    widgets::text_truncated(&p, pos2(row.left() + INSET + 26.0, y), Align2::LEFT_CENTER, &Txt::new(word, 13.5).weight(weight::MEDIUM).color(ink(theme::fg())), row.width() - INSET - 26.0);
     if let Some(says) = says {
         p.galley(pos2(row.left() + INSET + 26.0, row.bottom() - 6.0), small(ui, says), theme::fg_3());
     }
     let mut now = on;
     let at = Rect::from_center_size(pos2(rect.right() - INSET - 24.0, y), vec2(48.0, 28.0));
     let mut at = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(id));
+    if !can {
+        at.multiply_opacity(FAINT);
+        at.disable();
+        widgets::toggle(&mut at, id, &mut now);
+        return false;
+    }
     // (All of the line is its switch.)
     let line = ui.interact(rect, Id::unique(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     widgets::toggle(&mut at, id, &mut now) || line.clicked()
@@ -107,8 +128,11 @@ fn small(ui: &Ui, says: &str) -> std::sync::Arc<egui::Galley> {
 
 /// The menu, its corner at `at`. Its size, and what was pressed.
 pub fn show(ui: &mut Ui, at: egui::Pos2, s: &Shows) -> (Vec2, Option<Pressed>) {
-    let more = small(ui, tr(PUSH_SAYS)).size().y + 6.0;
-    let tall = 2.0 * PAD + 5.0 * ROW + more + if s.moved { ROW } else { 0.0 } + 13.0;
+    // (Why the two above it do nothing beside a game.)
+    let says = if s.game { tr(BESIDE_A_GAME) } else { tr(PUSH_SAYS) };
+    let more = small(ui, says).size().y + 6.0;
+    let puts = s.moved && !s.game;
+    let tall = 2.0 * PAD + 5.0 * ROW + more + if puts { ROW } else { 0.0 } + 13.0;
     let whole = Rect::from_min_size(at, vec2(WIDE, tall));
     widgets::panel(ui.painter(), whole, 18.0);
     let inner = whole.shrink(PAD);
@@ -136,18 +160,18 @@ pub fn show(ui: &mut Ui, at: egui::Pos2, s: &Shows) -> (Vec2, Option<Pressed>) {
         }
     }
     let rect = next(ROW);
-    if switch(ui, rect, "buddy-stay", icons::PAUSE, tr(STAY), None, s.stays) {
+    if switch(ui, rect, "buddy-stay", icons::PAUSE, tr(STAY), None, s.stays, true) {
         pressed = Some(Pressed::Stay(!s.stays));
     }
     let rect = next(ROW);
-    if switch(ui, rect, "buddy-jump", icons::HAND_GRABBING, tr(JUMP), None, s.jumps) {
+    if switch(ui, rect, "buddy-jump", icons::HAND_GRABBING, tr(JUMP), None, s.jumps, !s.game) {
         pressed = Some(Pressed::Jump(!s.jumps));
     }
     let rect = next(ROW + more);
-    if switch(ui, rect, "buddy-push", icons::ARROWS_OUT_CARDINAL, tr(PUSH), Some(tr(PUSH_SAYS)), s.pushes) {
+    if switch(ui, rect, "buddy-push", icons::ARROWS_OUT_CARDINAL, tr(PUSH), Some(says), s.pushes, !s.game) {
         pressed = Some(Pressed::Push(!s.pushes));
     }
-    if s.moved {
+    if puts {
         let rect = next(ROW);
         if line(ui, rect, "buddy-put-back", icons::ARROW_COUNTER_CLOCKWISE, tr(PUT_BACK), tr(PUT_BACK)).0 {
             pressed = Some(Pressed::PutBack);
@@ -188,7 +212,7 @@ fn run(at: [i32; 2], mut stays: bool, mut moved: bool, ctl: &Ctl, asker: &Asker)
     orbiters_ui::install(&ctx);
     let (area, scale) = display(at);
     let begun = Instant::now();
-    let shows = |home: &HomeSettings, stays: bool, moved: bool| Shows { size: home.desktop_size, stays, jumps: home.desktop_jumps, pushes: home.desktop_pushes, moved };
+    let shows = |home: &HomeSettings, stays: bool, moved: bool, game: bool| Shows { size: home.desktop_size, stays, jumps: home.desktop_jumps, pushes: home.desktop_pushes, moved, game };
     let mut frame = |painter: &mut Software, input: Heard, s: &Shows| {
         let (w, h) = painter.size();
         let size = vec2(w as f32, h as f32) / scale;
@@ -207,7 +231,8 @@ fn run(at: [i32; 2], mut stays: bool, mut moved: bool, ctl: &Ctl, asker: &Asker)
     };
     // As large as its words need.
     let mut painter = Software::new(8, 8);
-    let now = shows(&ctl.view().settings.home, stays, moved);
+    let snap = ctl.view();
+    let now = shows(&snap.settings.home, stays, moved, snap.buddy.game);
     let (size, ..) = frame(&mut painter, Heard::default(), &now);
     let px = [size.x + 2.0 * AROUND, size.y + 2.0 * AROUND].map(|n| (n * scale).ceil() as i32);
     let around = (AROUND * scale) as i32;
@@ -217,19 +242,26 @@ fn run(at: [i32; 2], mut stays: bool, mut moved: bool, ctl: &Ctl, asker: &Asker)
     let (mut next, mut last) = (Instant::now(), None);
     // (The click that opened it may be down still.)
     let mut was_down = true;
+    let mut over = None::<Instant>;
     loop {
         popup.pump();
         let heard = HEARD.take();
         let snap = ctl.view();
-        // Beside it, or Escape: gone. It has no keyboard: it looks at the keys, and takes none.
-        let down = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| key(k.0));
-        let beside = down && !was_down && popup.cursor().is_none_or(|q| !Rect::from_min_size(pos2(AROUND, AROUND) * scale, size * scale).contains(q));
+        // Beside it, or Escape: gone. It has no keyboard: it looks at the keys, and takes none. (Beside a game not even that.)
+        let game = snap.buddy.game;
+        let at = if game { HOVER.get() } else { popup.cursor() };
+        if at.is_some() {
+            over = Some(Instant::now());
+        }
+        let left = game && over.map_or(begun.elapsed() > WAITS_FOR, |o| o.elapsed() > LEFT_FOR);
+        let down = !game && [VK_LBUTTON, VK_RBUTTON].iter().any(|k| key(k.0));
+        let beside = down && !was_down && at.is_none_or(|q| !Rect::from_min_size(pos2(AROUND, AROUND) * scale, size * scale).contains(q));
         was_down = down;
-        if beside || key(VK_ESCAPE.0) || !snap.settings.home.on_desktop {
+        if left || beside || !game && key(VK_ESCAPE.0) || !snap.settings.home.on_desktop {
             return Ok(());
         }
-        let now = shows(&snap.settings.home, stays, moved);
-        let heard = Heard { at: popup.cursor(), ..heard };
+        let now = shows(&snap.settings.home, stays, moved, game);
+        let heard = Heard { at, ..heard };
         if heard.any() || last != Some((now, heard.at)) || Instant::now() >= next {
             last = Some((now, heard.at));
             let (_, said, hand, again) = frame(&mut painter, heard, &now);
@@ -302,13 +334,27 @@ impl Heard {
 
 thread_local! {
     static HEARD: RefCell<Heard> = const { RefCell::new(Heard { at: None, down: None, up: None }) };
-    static HAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HAND: Cell<bool> = const { Cell::new(false) };
+    /// Where the pointer is over it, as its own window is told.
+    static HOVER: Cell<Option<egui::Pos2>> = const { Cell::new(None) };
 }
 
 unsafe extern "system" fn heard(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
     let at = pos2(f32::from(b.0 as i16), f32::from((b.0 >> 16) as i16));
     match m {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            if HOVER.replace(Some(at)).is_none() {
+                let mut leaves = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                // SAFETY: this window is to be told when the pointer leaves it.
+                let _ = unsafe { TrackMouseEvent(&mut leaves) };
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            HOVER.set(None);
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             HEARD.with_borrow_mut(|h| h.down = Some(at));
             LRESULT(0)
@@ -430,13 +476,13 @@ mod tests {
     fn a_look_at_it() {
         let folder = std::path::PathBuf::from(std::env::var_os("ORBITERS_MENU_LOOK").expect("a folder"));
         crate::language::follow(&Default::default());
-        for (name, dark, moved) in [("dark", true, false), ("light", false, true)] {
+        for (name, dark, moved, game) in [("dark", true, false, false), ("light", false, true, false), ("game", true, false, true)] {
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);
             let size = vec2(WIDE + 2.0 * AROUND, 380.0);
             let scale = 2.0;
             let mut painter = Software::new((size.x * scale) as u32, (size.y * scale) as u32);
-            let shows = Shows { size: 1, stays: false, jumps: true, pushes: moved, moved };
+            let shows = Shows { size: 1, stays: false, jumps: true, pushes: moved, moved, game };
             for k in 0..40 {
                 let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), time: Some(f64::from(k) * 0.05), ..Default::default() };
                 raw.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() });

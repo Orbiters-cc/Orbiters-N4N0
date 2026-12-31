@@ -10,6 +10,7 @@ crates/orbiters-desktop/src/idle_service.rs
 crates/orbiters-desktop/src/controller/publish_cost.rs
 crates/orbiters-desktop/src/controller/picture_repair.rs
 crates/orbiters-desktop/src/link_smoke.rs
+crates/orbiters-desktop/src/headset_run.rs
 crates/orbiters-desktop/src/link_between.rs
 # The link between a member's own devices (sync 1130 L): its error texts go to logs; a page that tells a person about a
 # transfer or a device words each case itself in the catalog.
@@ -203,6 +204,7 @@ crates/orbiters-desktop/src/overlay/orbit/vr/held_clock2_sim.rs
 crates/orbiters-desktop/src/overlay/worlds/bench.rs
 crates/orbiters-desktop/src/overlay/worlds/film.rs
 crates/orbiters-desktop/src/overlay/worlds/live_timings.rs
+crates/orbiters-desktop/src/overlay/worlds/waves.rs
 # The lists and pictures bench (batch 1230, ignored test): stand-in servers, made-up names, numbers in the console.
 crates/orbiters-desktop/src/lists_bench.rs
 # The hand player's place bench (batch 1230, ignored test): simulated sightings, case names and numbers in the console.

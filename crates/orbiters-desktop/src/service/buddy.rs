@@ -6,11 +6,12 @@ use super::Service;
 use crate::controller::buddy::{may_be_ahead, rests, wanted, ROLE};
 use crate::ipc::Role;
 use crate::state::{BuddyStage, BuddyWord, Snapshot};
+use orbiters_core::games::{self, Library, Runs};
 use orbiters_core::locks::*;
 use orbiters_core::{log_info, log_warn};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// What it does not act on ([`is_news`]) goes along with a state this long after the last one it was told.
@@ -21,12 +22,96 @@ const LOOKS: Duration = Duration::from_secs(1);
 const HOME_BY: Duration = Duration::from_secs(12);
 /// Made ready ahead, it waits so long after the mouse was last by what sends it out.
 const WAITS_AHEAD: Duration = Duration::from_secs(15);
+/// The names of the programs that run are looked through this often while it is out, for a game among them.
+const LOOKS_FOR_GAMES: Duration = Duration::from_secs(2);
 /// Signed out this long, it was no hiccup.
 const SIGNED_OUT: Duration = Duration::from_secs(3);
 
 /// Whether its process does anything about what changed from `was` to `is`: it is not woken by anything else.
 pub(super) fn is_news(was: &Snapshot, is: &Snapshot) -> bool {
     was.buddy != is.buddy || rests(was) != rests(is) || wanted(was) != wanted(is) || was.settings != is.settings
+}
+
+/// Whether a game runs, as far as the avatar out on the desktop has to know ([`BuddyStatus::game`](crate::state::BuddyStatus)). It is to
+/// know before the game's anti-cheat looks round, so nothing of a game itself is asked: the names of the programs are all there is.
+#[derive(Default)]
+struct Games {
+    looked: Option<Instant>,
+    runs: Runs,
+    /// The person's own games, read on a thread; none yet.
+    library: Arc<Mutex<Option<Arc<Library>>>>,
+    reading: Arc<AtomicBool>,
+    said: bool,
+}
+
+impl Games {
+    /// `running`: the programs that run. Until the person's own games are known, any of them may be one.
+    fn runs(&mut self, running: &[&str], library: Option<&Library>, also: bool, now: Instant) -> bool {
+        let seen = library.and_then(|l| games::first(running.iter().copied(), l));
+        let is = self.runs.now(also || seen.is_some(), now) || library.is_none();
+        if self.said != is && library.is_some() {
+            self.said = is;
+            match seen {
+                // (Which of a person's own games it is stays out of the log.)
+                Some(name) if games::is_game(&games::stem(name)) => log_info!("a game runs ({name}): the avatar on the desktop stays on the taskbar", name = name), // i18n: not shown (the log)
+                _ if is => log_info!("a game runs: the avatar on the desktop stays on the taskbar"), // i18n: not shown (the log)
+                _ => log_info!("no game runs any more: the avatar on the desktop goes where it likes"), // i18n: not shown (the log)
+            }
+        }
+        is
+    }
+
+    /// Reads the person's own games where there may be news of them.
+    fn read(&self) {
+        let known = self.library.locked().clone();
+        if known.as_ref().is_some_and(|l| !l.is_due()) || self.reading.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (to, reading) = (self.library.clone(), self.reading.clone());
+        let begun = std::thread::Builder::new().name("buddy-games".into()).spawn(move || {
+            let mut library = known.as_deref().cloned().unwrap_or_default();
+            let steam = orbiters_core::vrchat_start::steam_exe().and_then(|exe| Some(orbiters_core::tool_origin::steam_libraries(exe.parent()?)));
+            let epic = std::env::var_os("ProgramData").map(|d| std::path::PathBuf::from(d).join("Epic/EpicGamesLauncher/Data/Manifests")); // i18n: not shown (a folder)
+            let others = games::from_other_shops(&orbiters_core::tool_origin::installed_programs(), &fixed_drives());
+            library.read(&steam.unwrap_or_default(), epic.as_deref(), others);
+            *to.locked() = Some(Arc::new(library));
+            reading.store(false, Ordering::Release);
+        });
+        if begun.is_err() {
+            self.library.locked().get_or_insert_default();
+            self.reading.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// The drives built into this computer: those of others may be asleep, or far away.
+fn fixed_drives() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+        const FIXED: u32 = 3;
+        // SAFETY: a plain query about a drive's letter.
+        let fixed = |root: &String| unsafe { GetDriveTypeW(&windows::core::HSTRING::from(root.as_str())) } == FIXED;
+        ('C'..='Z').map(|c| format!("{c}:\\")).filter(fixed).map(Into::into).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// A game has the whole screen to itself, by Windows' own word.
+fn fills_the_screen() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+        // SAFETY: a plain query.
+        unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 /// Its process, and what was heard of it.
@@ -46,6 +131,7 @@ pub(super) struct Buddy {
     near: Option<Instant>,
     /// It could not be made ready ahead: not tried again before somebody sends it out.
     vain: bool,
+    games: Games,
 }
 
 /// What became of a process.
@@ -90,7 +176,7 @@ enum Account {
 impl Buddy {
     /// Its process is gone.
     fn over(&mut self, vain: bool) {
-        *self = Self { user: self.user.take(), near: self.near, vain, ..Self::default() };
+        *self = Self { user: self.user.take(), near: self.near, vain, games: std::mem::take(&mut self.games), ..Self::default() };
     }
 
     fn account(&mut self, user: Option<&str>, on: bool, now: Instant) -> Account {
@@ -113,7 +199,7 @@ impl Service {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(super) fn keep_buddy(self: &Arc<Self>) -> std::io::Result<()> {
         let svc = self.clone();
-        let rest = self.ctl.rest("buddy-keeper", |s| (wanted(s).is_some(), s.settings.home.on_desktop, s.buddy.stage, s.vrchat_login.user.as_ref().map(|u| u.id.clone())));
+        let rest = self.ctl.rest("buddy-keeper", |s| (wanted(s).is_some(), s.settings.home.on_desktop, s.buddy.stage, s.vrchat.running, s.vrchat_login.user.as_ref().map(|u| u.id.clone())));
         std::thread::Builder::new().name("buddy-keeper".into()).spawn(move || {
             while !svc.quitting.load(Ordering::Relaxed) {
                 let runs = svc.see_to_buddy();
@@ -123,8 +209,30 @@ impl Service {
         Ok(())
     }
 
+    /// Whether a game runs is known before its process is there, and looked at again for as long as it is.
+    fn see_to_games(self: &Arc<Self>) {
+        let snap = self.ctl.view();
+        let mut b = self.buddy.locked();
+        if wanted(&snap).is_none() && b.child.is_none() {
+            return;
+        }
+        let g = &mut b.games;
+        g.read();
+        if g.looked.is_some_and(|l| l.elapsed() < LOOKS_FOR_GAMES) && !(snap.vrchat.running && !snap.buddy.game) {
+            return;
+        }
+        g.looked = Some(Instant::now());
+        let programs = crate::perf::scan_cached(LOOKS_FOR_GAMES);
+        let names: Vec<&str> = programs.iter().map(|p| p.name.as_str()).collect();
+        let library = g.library.locked().clone();
+        let game = g.runs(&names, library.as_deref(), snap.vrchat.running || fills_the_screen(), Instant::now());
+        drop(b);
+        self.ctl.buddy_game(game);
+    }
+
     /// Whether there is one to look after.
     fn see_to_buddy(self: &Arc<Self>) -> bool {
+        self.see_to_games();
         let mut snap = self.ctl.view();
         let near = self.buddy.locked().near;
         // Sent out, or nobody does: it is no more ahead.
@@ -286,8 +394,29 @@ mod tests {
         };
         assert!(!news(|s| s.version = "9.9.9".into()));
         assert!(news(|s| s.buddy.left = true));
-        assert!(news(|s| s.vrchat.running = true));
+        assert!(news(|s| s.steamvr.running = true));
+        assert!(news(|s| s.buddy.game = true));
         assert!(news(|s| s.settings.home.on_desktop = true));
+    }
+
+    /// Beside a game from the moment one is seen until ten seconds after the last; a launcher in the tray is none. And in doubt it is one:
+    /// before the person's own games are known, and where Windows says so.
+    #[test]
+    fn a_game_comes_and_goes() {
+        let (mut g, t, none) = (Games::default(), Instant::now(), Library::default());
+        let at = |s: u64| t + Duration::from_secs(s);
+        let tray = ["explorer.exe", "steam.exe", "RiotClientServices.exe", "EpicGamesLauncher.exe", "vgtray.exe"];
+        let with = |more: &'static str| tray.into_iter().chain([more]).collect::<Vec<_>>();
+        assert!(g.runs(&tray, None, false, at(0)));
+        assert!(!g.runs(&tray, Some(&none), false, at(2)), "and no ten seconds for that");
+        for (k, game) in ["VRChat.exe", "VALORANT-Win64-Shipping.exe", "start_protected_game.exe"].into_iter().enumerate() {
+            let from = 100 * (k as u64 + 1);
+            assert!(g.runs(&with(game), Some(&none), false, at(from)));
+            assert!(g.runs(&tray, Some(&none), false, at(from + 9)));
+            assert!(!g.runs(&tray, Some(&none), false, at(from + 10)));
+        }
+        assert!(g.runs(&tray, Some(&none), true, at(500)));
+        assert!(!g.runs(&tray, Some(&none), false, at(520)));
     }
 
     /// Its process gone, the account and the mouse are still known; one made ready in vain is not made ready again.

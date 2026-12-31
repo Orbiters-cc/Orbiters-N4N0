@@ -460,6 +460,54 @@ fn a_foot_that_stands_does_not_slide() {
     }
 }
 
+/// One step aside, slow or quick, and a turn on the spot, by the stick or by themselves: the feet are under the body again as soon as anybody's would be.
+#[test]
+fn no_foot_is_left_behind() {
+    let glide = |t: f32, long: f32| ramp(t, 0.0, long, 1e3, 1e3 + 1.0);
+    let ways: [(&str, f32, Vec3, f32); 8] = [
+        ("30 cm aside", 0.6, Vec3::X * 0.30, 0.0),
+        ("50 cm aside", 0.7, Vec3::X * 0.50, 0.0),
+        ("50 cm aside, slowly", 1.5, Vec3::X * 0.50, 0.0),
+        ("50 cm back", 0.7, Vec3::Z * -0.50, 0.0),
+        ("a snap of 45 degrees", 0.001, Vec3::ZERO, 45.0),
+        ("a snap of 90 degrees", 0.001, Vec3::ZERO, 90.0),
+        ("half round", 1.2, Vec3::ZERO, 180.0),
+        ("half round, slowly", 3.0, Vec3::ZERO, -180.0),
+    ];
+    let mut bad = vec![];
+    for (name, long, to, turn) in ways {
+        let mut p = dressed(1.75, 0, (0.0, Vec3::ZERO));
+        let mut w = wearer(Build::HUMAN, How { height: Some(1.75), ..How::default() });
+        let (mut most, mut late) = (0.0f32, 0.0f32);
+        for i in 0..(5.0 / DT) as usize {
+            let t = i as f32 * DT - 1.0;
+            let k = glide(t, long);
+            let mut f = p.frame();
+            f.root = Root::at(to * k / (p.rig.unit * p.size), turn * k);
+            f.feet = p.ctx.stand(&f.root);
+            f.pose = orbiters_character::anim::stand::relaxed();
+            p.step(&mut w, &f, DT);
+            if t < 0.0 {
+                continue;
+            }
+            // The middle of the feet from under the hips.
+            let at = |n: &str| w.skeleton().world_pos(w.skeleton().find(n).unwrap());
+            let mid = (at("Left ankle") + at("Right ankle")) * 0.5 - at("Hips");
+            let far = Vec3::new(mid.x, 0.0, mid.z).length();
+            most = most.max(far);
+            if far > 0.10 {
+                late = (t - long).max(0.0);
+            }
+        }
+        let said = format!("{name}: feet {:.0} cm from under the hips at most, within 10 cm {late:.2} s after", most * 1e2);
+        println!("{said}");
+        if most > 0.32 || late > 0.8 {
+            bad.push(said);
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// From 17 to 144 pictures a second.
 #[test]
 fn at_any_frame_rate() {

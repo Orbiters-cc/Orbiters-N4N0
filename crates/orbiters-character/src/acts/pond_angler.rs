@@ -1,12 +1,19 @@
-//! Walks into the lane carrying a bamboo fishing rod, casts a bobber into a glowing floor ripple, and fishes.
+//! Walks into the lane carrying a bamboo fishing rod, casts a bobber into a glowing floor ripple, and fishes. What it pulls out are up
+//! to three of the person's own models in turn ([`crate::hat`]); without any, nothing ever bites for long.
 use crate::linear::Linear as _;
 use super::kit::*;
 use super::recycled;
+use crate::hat::Thing;
+use std::sync::Arc;
 
 const INTRO: f32 = 3.8;
-const IDLE: f32 = 12.0;
+/// Once round of it, and three: what is on the hook is another thing each time.
+const CAST: f32 = 12.0;
+const IDLE: f32 = 3.0 * CAST;
+/// Just before that comes out of the water ([`crate::extras::shows_at`]).
+pub const SHOWS: f32 = INTRO + 2.0;
 
-pub const ACT: Act = Act { id: "pond-angler", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Nothing, still: Still { at: INTRO + 1.0, x: -0.12, low: -0.25, high: 2.15 }, intro, idle };
+pub const ACT: Act = Act { id: "pond-angler", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.6, brings: Brings::Catch, still: Still { at: INTRO + 1.0, x: -0.12, low: -0.25, high: 2.15 }, intro, idle };
 const TOUCHED: Touched = Touched { hangs: &[Hang::line(Part::HandR)], temper: Temper::Busy, reactions: OWN };
 
 const GRIP_R: Fingers = Fingers { thumb: 0.78, index: 0.92, middle: 0.94, ring: 0.94, little: 0.94, spread: -0.18 };
@@ -187,8 +194,8 @@ fn push_bobber(f: &mut Frame, pos: Vec3, scale: f32) {
     f.props.push(Prop::new(Solid::Cylinder, pos + vec3(0.0, r * 1.15, 0.0), vec3(r * 0.16, r * 0.55, r * 0.16)).color(vec3(0.95, 0.85, 0.25)).metal(0.0, 0.4));
 }
 
-/// Fishing line ribbon connecting the exact rod tip to the bobber.
-fn push_line(f: &mut Frame, tip: Vec3, bobber: Vec3, slack: f32, alpha: f32) {
+/// Fishing line from the tip of the rod as it is drawn, `at` in the hand's axes, to the bobber.
+fn push_line(f: &mut Frame, tip: Vec3, at: Vec3, bobber: Vec3, slack: f32, alpha: f32) {
     if alpha <= 0.01 {
         return;
     }
@@ -200,7 +207,7 @@ fn push_line(f: &mut Frame, tip: Vec3, bobber: Vec3, slack: f32, alpha: f32) {
         let p = tip.lerp(bobber, u) - vec3(0.0, sag, 0.0);
         points.push((p, 0.0045, col));
     }
-    f.fx.push(Fx::Ribbon(Ribbon { points, add: 0.45, weave: Weave::Soft, time: 0.0 }));
+    f.fx.push(Fx::Line(Ribbon { points, add: 0.45, weave: Weave::Soft, time: 0.0 }, Part::HandR, at));
 }
 
 fn set_hand_along_rod(f: &mut Frame, r_pos: Vec3, dir: Vec3, l_hold: f32, l_pos: Vec3, r_hold: f32) {
@@ -333,7 +340,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         let bob_y = if t < splash_t { tip.y.mix(0.015, cast_u) + arc_y } else { 0.015 - 0.028 * wobble(t - splash_t, 2.2, 0.35) };
         let bob_p = if t < splash_t { vec3(tip.x.mix(pool.x, cast_u), bob_y, tip.z.mix(pool.z, cast_u)) } else { vec3(pool.x, bob_y, pool.z) };
         push_bobber(&mut f, bob_p, 1.0);
-        push_line(&mut f, tip, bob_p + vec3(0.0, 0.06, 0.0), 0.04 * (1.0 - cast_u) + 0.015, 1.0);
+        push_line(&mut f, tip, rod_tip_local(ctx, 0.60 * flick), bob_p + vec3(0.0, 0.06, 0.0), 0.04 * (1.0 - cast_u) + 0.015, 1.0);
     }
 
     if t >= splash_t {
@@ -379,8 +386,24 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     f
 }
 
+/// What is on the hook this time: the person's own things in turn, or nothing.
+fn caught(ctx: &Ctx, turn: usize) -> Option<&Arc<Thing>> {
+    let there = ctx.ready.catch();
+    there.get(turn % there.len().max(1))
+}
+/// It hangs under the bobber, turns a little on the line, and is as large as there is room for over the water.
+fn hang_it(f: &mut Frame, thing: &Arc<Thing>, bobber: Vec3, t: f32, up: f32) {
+    let (half, swings) = (thing.shown.half, 7.0 * ((t - 3.3) * 3.6).sin() * (1.0 - span(t, 3.3, 6.2)));
+    let size = (bobber.y / (2.0 * half.y + 0.02)).clamp(0.0, 1.0) * smooth(up * 5.0);
+    let way = Quat::from_rotation_z(swings.to_radians());
+    let turns = Quat::from_rotation_y((30.0 * ((t - 3.3) * 1.5).sin()).to_radians());
+    f.meshes.push(thing.at(bobber - way * Vec3::Y * (half.y + 0.01) * size, way * turns * thing.shown.turn, size));
+}
+
 fn idle(t: f32, ctx: &Ctx) -> Frame {
     let mut f = Frame::new(ctx);
+    let own = caught(ctx, (t / CAST) as usize);
+    let t = t.rem_euclid(CAST);
     f.touched = TOUCHED;
     let pool = ripple_pos();
     f.root = mark();
@@ -389,19 +412,25 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     // Action 1 (2.2..4.8 s): Bobber dips twice, excited rod tug + splash, sheepish laugh.
     let bite_dip1 = window(t, 2.15, 2.55, 0.10);
     let bite_dip2 = window(t, 2.52, 2.92, 0.10);
-    let tug_pull = track(t, &[(2.62, 0.0, Ease::Linear), (3.12, 1.0, Ease::InOut), (3.55, 0.72, Ease::InOut), (4.35, 0.0, Ease::InOut)]);
-    let sheepish = window(t, 3.70, 4.95, 0.28);
+    // (With something of the person's own on the hook: up with it, a good look, to you with it, and back it goes.)
+    let tug = |u: f32| match own {
+        None => track(u, &[(2.62, 0.0, Ease::Linear), (3.12, 1.0, Ease::InOut), (3.55, 0.72, Ease::InOut), (4.35, 0.0, Ease::InOut)]),
+        Some(_) => track(u, &[(2.62, 0.0, Ease::Linear), (3.32, 1.0, Ease::InOut), (3.75, 0.88, Ease::InOut), (5.80, 0.88, Ease::Linear), (6.60, 0.0, Ease::InOut)]),
+    };
+    let tug_pull = tug(t);
+    let proud = if own.is_some() { window(t, 3.45, 6.05, 0.35) } else { 0.0 };
+    let sheepish = if own.is_some() { 0.0 } else { window(t, 3.70, 4.95, 0.28) };
 
     // Action 2 (7.4..10.6 s): Rests rod upward against right shoulder briefly while peeking curiously at Home.
     let sh_rest = window(t, 7.40, 10.60, 0.55);
 
-    let air = breath(t, IDLE, 3);
-    let sway = wave(t, IDLE, 1, 0.0);
+    let air = breath(t, CAST, 3);
+    let sway = wave(t, CAST, 1, 0.0);
 
     let body_at = |u: f32| -> Pose {
-        let tp = track(u, &[(2.62, 0.0, Ease::Linear), (3.12, 1.0, Ease::InOut), (3.55, 0.72, Ease::InOut), (4.35, 0.0, Ease::InOut)]);
+        let tp = tug(u);
         let sh = window(u, 7.40, 10.60, 0.55);
-        let sw = wave(u, IDLE, 1, 0.0);
+        let sw = wave(u, CAST, 1, 0.0);
         let mut p = rest_pose(ctx) + stand::shift(0.26 * sw + 0.40 * sh);
         p.hips += vec3(0.025, -0.02, -0.04) * tp + vec3(0.02, 0.02, -0.02) * sh;
         p = p.torso(j(-12.0 * tp - 5.0 * sh, 10.0 * tp - 10.0 * sh, 4.0 * sw));
@@ -421,7 +450,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
             };
             p.arm_l = p.arm_l.mix(casual_l, sh);
         }
-        p.tail += Tail::wave(4.5, 10.0, u / IDLE * 2.0, 0.8);
+        p.tail += Tail::wave(4.5, 10.0, u / CAST * 2.0, 0.8);
         p.tail.lift += 14.0 * tp;
         p
     };
@@ -441,21 +470,27 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         color: vec4(0.18, 0.82, 0.92, 0.50 + 0.22 * (bite_dip1 + bite_dip2)),
         add: 0.72,
         mark: Mark::Ripple,
-        angle: (t / IDLE) * 360.0,
-        grow: 0.85 + 0.15 * wave(t, IDLE, 2, 0.0),
+        angle: (t / CAST) * 360.0,
+        grow: 0.85 + 0.15 * wave(t, CAST, 2, 0.0),
         ..Decal::default()
     }));
 
     let tip = rod_tip_world(ctx, &f.root, r_pos, dir, 0.80 * tug_pull);
-    let gentle_bob = 0.008 * wave(t, IDLE, 4, 0.15);
+    let gentle_bob = 0.008 * wave(t, CAST, 4, 0.15);
     let bob_y = (0.015 + gentle_bob - 0.055 * (bite_dip1 + bite_dip2) + 0.16 * tug_pull).max(-0.025);
-    let bob_p = vec3(pool.x + 0.015 * wave(t, IDLE, 2, 0.0), bob_y, pool.z);
+    let mut bob_p = vec3(pool.x + 0.015 * wave(t, CAST, 2, 0.0), bob_y, pool.z);
+    if let Some(thing) = own.filter(|_| tug_pull > 0.0) {
+        // Up on the line, more and more under the rod's tip.
+        bob_p = bob_p.lerp(vec3(tip.x, bob_p.y, tip.z), 0.35 * tug_pull) + Vec3::Y * 0.98 * tug_pull;
+        hang_it(&mut f, thing, bob_p, t, tug_pull);
+    }
     push_bobber(&mut f, bob_p, 1.0);
-    push_line(&mut f, tip, bob_p + vec3(0.0, 0.06, 0.0), 0.022 * (1.0 - tug_pull * 0.85), 1.0);
+    push_line(&mut f, tip, rod_tip_local(ctx, 0.80 * tug_pull), bob_p + vec3(0.0, 0.06, 0.0), 0.022 * (1.0 - tug_pull * 0.85), 1.0);
 
-    if t >= 2.86 && t <= 4.10 {
+    // Out of the water, and what was on the hook into it again.
+    for (at, seed) in [(2.86, 202), (6.42, 203)].into_iter().take(if own.is_some() { 2 } else { 1 }).filter(|(at, _)| (0.0..=1.24).contains(&(t - at))) {
         f.fx.push(Fx::Emit(Emitter {
-            now: t - 2.86,
+            now: t - at,
             at: Anchor::At(pool + vec3(0.0, 0.02, 0.0)),
             born: Born::Circle(0.04),
             count: 16,
@@ -467,14 +502,14 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
             color: [vec4(0.70, 0.98, 1.0, 0.95), vec4(0.32, 0.88, 1.0, 0.65), vec4(0.2, 0.7, 1.0, 0.0)],
             dot: Dot::Bubble,
             floor: true,
-            seed: 202,
+            seed,
             ..Emitter::default()
         }));
     }
 
-    let mut face = Face::default().smile(0.45 + 0.30 * sheepish).grin(0.55 * tug_pull).blink(blinks(t, IDLE, 3, 17));
-    face.wide = 0.55 * (bite_dip1.max(bite_dip2) + tug_pull * 0.7).min(1.0);
-    face.jaw = 0.25 * tug_pull;
+    let mut face = Face::default().smile(0.45 + 0.30 * sheepish).grin(0.55 * tug_pull.max(proud)).blink(blinks(t, CAST, 3, 17));
+    face.wide = 0.55 * (bite_dip1.max(bite_dip2) + tug_pull * 0.7).min(1.0) * (1.0 - proud);
+    face.jaw = 0.25 * tug_pull * (1.0 - proud);
     face.squint = 0.42 * sheepish + 0.22 * sh_rest;
     face.ear_up_l = 0.38 * (bite_dip2 + tug_pull).min(1.0);
     face.ear_up_r = 0.38 * (bite_dip2 + tug_pull).min(1.0);
@@ -485,9 +520,10 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
 
     let watch_bobber = (bite_dip1 + bite_dip2 + tug_pull).clamp(0.0, 1.0);
     let bobber = pool + vec3(0.0, 0.15, 0.0);
-    let default_look = turns(t, IDLE, &[(0.0, bobber), (5.2, ctx.you()), (10.6, bobber)])
+    let default_look = turns(t, CAST, &[(0.0, bobber), (5.2, ctx.you()), (10.6, bobber)])
         .lerp(bobber, watch_bobber)
-        .lerp(ctx.you(), sheepish)
+        .lerp(bob_p - Vec3::Y * 0.12, proud)
+        .lerp(ctx.you(), sheepish.max(window(t, 4.35, 5.75, 0.25) * proud))
         .lerp(ctx.page(), sh_rest);
     toward_pointer(ctx, &mut f, default_look, 0.55);
     f

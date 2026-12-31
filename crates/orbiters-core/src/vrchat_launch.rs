@@ -330,6 +330,8 @@ pub struct LaunchSettings {
     pub mac_vr_link: Option<crate::mac_vr::Link>,
     /// How clear the picture in the headset is there.
     pub mac_vr_quality: crate::mac_vr::Quality,
+    /// The headset can reach this Mac while no game runs, and has Home there ([`crate::mac_vr::MacVr::wants_lobby`]): it opens a port, so off until the person turns it on.
+    pub mac_vr_lobby: bool,
     /// Home's Options, per VRChat profile, those that differ from the defaults alone, by profile. A list, not a map: a
     /// window's change of it replaces it whole (`Settings::patched` changes the keys a map already has, and adds none).
     pub options: Vec<ProfileOptions>,
@@ -370,6 +372,7 @@ impl Default for LaunchSettings {
             mac_vr: false,
             mac_vr_link: None,
             mac_vr_quality: Default::default(),
+            mac_vr_lobby: false,
             options: Vec::new(),
         }
     }

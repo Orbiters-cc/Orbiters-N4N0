@@ -2,3 +2,5 @@
 crates/orbiters-desktop/src/pages/launcher/mac_vr.rs
 crates/orbiters-desktop/src/controller/launcher/vr.rs
 crates/orbiters-desktop/src/controller/headset_words.rs
+crates/orbiters-desktop/src/overlay/headset.rs
+crates/orbiters-desktop/src/controller/headset_lobby.rs

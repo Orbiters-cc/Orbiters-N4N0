@@ -11,10 +11,11 @@ pub fn margin(effect: ClosingEffect, carried: bool) -> [f32; 4] {
     match effect {
         ClosingEffect::Fire if carried => [195.0, 185.0, 195.0, 195.0],
         ClosingEffect::Dust if carried => [135.0, 150.0, 230.0, 135.0],
-        ClosingEffect::None => [0.0; 4],
         ClosingEffect::Fire => [40.0, 110.0, 40.0, 16.0],
         ClosingEffect::Dust => [16.0, 110.0, 170.0, 50.0],
         ClosingEffect::Cells => [12.0; 4],
+        // (The fireworks are drawn all around the person, by `overlay::closing_fireworks`.)
+        _ => [0.0; 4],
     }
 }
 

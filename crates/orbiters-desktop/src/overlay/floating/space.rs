@@ -178,6 +178,17 @@ pub fn before_eyes_aside(head: &Matrix34, distance: f32, below: f32, right: f32)
     facing(at, eyes, [0.0, 1.0, 0.0]).unwrap_or_else(|| from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], at))
 }
 
+/// Whether what stands at `at` is out of the way of who looks from `head`: more than `degrees` to a side of where the head faces (its heading only), or
+/// more than `far` metres off on the floor. Never while they look far up or down: where the head faces says nothing then.
+pub fn left_behind(at: &Matrix34, head: &Matrix34, degrees: f32, far: f32) -> bool {
+    let (back, to) = (axis(head, 2), sub(position(at), position(head)));
+    if back[1].abs() > 0.8 {
+        return false;
+    }
+    let Some((ahead, way)) = unit([-back[0], 0.0, -back[2]]).zip(unit([to[0], 0.0, to[2]])) else { return false };
+    dot(ahead, way) < degrees.to_radians().cos() || to[0].hypot(to[2]) > far
+}
+
 /// A pose at `at` whose +Z looks at `eyes`, its +Y as near `up` as it can be.
 pub fn facing(at: V3, eyes: V3, up: V3) -> Option<Matrix34> {
     let z = unit(sub(eyes, at))?;

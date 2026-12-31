@@ -115,8 +115,8 @@ pub(crate) struct Bones {
     pub legs: [LegBones; 2],
     /// Chains from their base to their tip.
     pub tails: Vec<Vec<usize>>,
-    /// The tips.
-    pub ears: [Option<usize>; 2],
+    /// Where they begin, and their tips.
+    pub ears: [Option<(usize, usize)>; 2],
 }
 
 pub(crate) fn norm(s: &str) -> String {
@@ -270,9 +270,9 @@ impl Bones {
         chains
     }
 
-    fn find_ears(&self, c: &Character, s: &Skeleton) -> [Option<usize>; 2] {
+    fn find_ears(&self, c: &Character, s: &Skeleton) -> [Option<(usize, usize)>; 2] {
         let middle = s.world_pos(self.head).x;
-        let mut best: [Option<(bool, f32, usize)>; 2] = [None; 2];
+        let mut best: [Option<(bool, f32, (usize, usize))>; 2] = [None; 2];
         for i in (self.head + 1..s.len()).filter(|&i| s.under(i, self.head) && words(&s.names[i]).iter().any(|w| w == "ear" || w == "ears")) {
             // Its own farthest bone, on the side it is on. A PhysBone tells an ear from an earring's holder.
             let tip = (i..s.len()).rfind(|&b| s.under(b, i)).unwrap_or(i);
@@ -281,7 +281,7 @@ impl Bones {
             let moves = c.phys_bones.iter().any(|b| s.under(i, b.root) || s.under(b.root, i));
             let far = p.distance(s.world_pos(self.head));
             if best[k].is_none_or(|(m, d, _)| (moves, far) > (m, d)) {
-                best[k] = Some((moves, far, tip));
+                best[k] = Some((moves, far, (i, tip)));
             }
         }
         best.map(|b| b.map(|b| b.2))

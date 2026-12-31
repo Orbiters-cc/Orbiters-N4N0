@@ -2,7 +2,7 @@
 //!
 //! Its driver moves each pose after ours did, so what SteamVR shows is `theirs · ours · seen`. Both ends are known: what our
 //! driver saw and where SteamVR has the device now. At moments a device is still, however late one of the two is, what is
-//! between is theirs alone, and its inverse goes over ours. Nothing of the other program is read, asked or changed.
+//! between is theirs alone, and its inverse goes over ours. Nothing of the other program is asked or changed.
 
 use orbiters_smooth::calibrate::{angle, length, Rigid};
 use std::collections::VecDeque;
@@ -35,6 +35,9 @@ const CHANGES: (usize, f64) = (3, 40.0);
 pub struct Aside {
     lately: VecDeque<(f64, Rigid, [f64; 3])>,
     is: Option<Rigid>,
+    /// Since when it is that, and when it was last measured to be.
+    since: f64,
+    seen: f64,
     changed: VecDeque<f64>,
     /// What we send changed: what is shown follows a moment later.
     settle: f64,
@@ -53,6 +56,18 @@ impl Aside {
         self.is.as_ref()
     }
 
+    /// The same, and how long it has been that.
+    pub fn adds(&self) -> Option<super::space_beside::Adds> {
+        self.is.map(|is| super::space_beside::Adds { is, since: self.since, seen: self.seen })
+    }
+
+    /// The other one was calibrated anew: it is measured from the start, once that is on.
+    pub fn anew(&mut self, now: f64) {
+        self.sent_anew(now);
+        self.settle = now + 1.5;
+        (self.is, self.changed) = (None, VecDeque::new());
+    }
+
     /// It is another one again and again.
     pub fn changes(&self, now: f64) -> bool {
         self.changed.iter().filter(|t| now - **t < CHANGES.1).count() >= CHANGES.0
@@ -61,7 +76,7 @@ impl Aside {
     /// Our own part changed at `now`.
     pub fn sent_anew(&mut self, now: f64) {
         self.lately.clear();
-        self.settle = now + 0.3;
+        self.settle = self.settle.max(now + 0.3);
     }
 
     pub fn look(&mut self, now: f64, devices: impl IntoIterator<Item = Both>) {
@@ -93,14 +108,16 @@ impl Aside {
         }
         let (_, theirs, at) = self.lately[best];
         let theirs = if apart(&theirs, &Rigid::IDENTITY, at) < SAME { Rigid::IDENTITY } else { theirs };
+        self.seen = now;
         match &self.is {
             Some(is) if apart(is, &theirs, at) < SAME => {}
             was => {
-                if was.is_some() {
+                // (Taken off for a calibration and put on again, it is one other.)
+                if was.is_some_and(|was| was != Rigid::IDENTITY) && theirs != Rigid::IDENTITY {
                     self.changed.push_back(now);
                     self.changed.retain(|t| now - t < CHANGES.1);
                 }
-                self.is = Some(theirs);
+                (self.is, self.since) = (Some(theirs), now);
             }
         }
     }

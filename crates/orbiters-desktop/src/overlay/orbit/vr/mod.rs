@@ -257,6 +257,8 @@ pub struct OrbitVr {
     on_page: Option<super::super::worlds::PaneAsk>,
     /// The page where one chooses which menus N4N0 is round goes on in the menu asked for by itself: the one it was opened from was just turned off.
     keeps_page: bool,
+    /// VRChat is being started from one of our menus: they close at the next turn ([`Self::make_room`]).
+    room: bool,
     /// What stands there is the page of a code pressed in the view, alone, not the menu ([`Panels::page_from_view`]).
     web_stand: bool,
     stuck: Stuck,
@@ -499,6 +501,8 @@ struct Before {
     /// Our Quick Menu is up since then, for the log: how long it stood, and what it showed as it closed.
     since: Option<(Instant, Option<super::panels::Sheet>)>,
     asks: Vec<super::before::Ask>,
+    /// What the thumb or a trigger chose with no part of ours pressed clicks with this. (A part pressed has clicked by the turn its ask is said.)
+    clicks: bool,
     /// VRChat's setting that a flick of the stick chooses on its wheel.
     flick: bool,
 }
@@ -539,6 +543,14 @@ fn led_otherwise(steamvr: &vr::Client, leads: &riding::Leads, device: u32) -> Op
 }
 
 impl OrbitVr {
+    /// In a Mac's headset, where some tools have nothing to work on.
+    pub fn on_a_mac(mut self, yes: bool) -> Self {
+        if yes {
+            self.panels.in_a_macs_headset();
+        }
+        self
+    }
+
     pub fn new(overlay: &vr::Overlay, key: &str, backend: Ctl) -> anyhow::Result<Self> {
         let now = Instant::now();
         Ok(Self {
@@ -595,6 +607,7 @@ impl OrbitVr {
             standalone_asked: Instant::now(),
             on_page: None,
             keeps_page: false,
+            room: false,
             web_stand: false,
             stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
@@ -865,6 +878,16 @@ impl OrbitVr {
         self.standalone_asked = Instant::now();
     }
 
+    /// Play was pressed here and VRChat starts: every menu of ours that is open closes, as if its person had closed it.
+    pub(in crate::overlay) fn make_room(&mut self) {
+        self.room = true;
+    }
+
+    /// A menu of ours, or what goes round VRChat's, is open.
+    pub(in crate::overlay) fn menu_is_open(&self) -> bool {
+        self.standalone.is_open() || self.panels.open_menu().is_some()
+    }
+
     /// The menu asked for by itself is up (a code's page on that stand is not it).
     pub(in crate::overlay) fn stands_open(&self) -> bool {
         self.standalone.is_open() && !self.web_stand
@@ -1041,6 +1064,7 @@ impl OrbitVr {
         self.panels.stands_alone = self.stands_open();
         self.panels.report_menu();
         turn.asks = std::mem::take(&mut self.before.asks);
+        turn.clicked |= std::mem::take(&mut self.before.clicks);
         turn.wheel_thumb = self.before.wheel.map(|(hand, _)| hand);
         let after = (self.last_shown, self.panels.open_menu(), self.standalone.is_open(), self.buttons.open(), self.buttons.main_menu());
         if before != after {
@@ -1160,6 +1184,16 @@ impl OrbitVr {
             self.leave_before(&mut cx);
         }
         self.before.was = own.is_some();
+        if std::mem::take(&mut self.room) {
+            (self.standalone_ask, self.on_page, self.keeps_page) = (None, None, false);
+            self.standalone.close();
+            if !self.panels.is_empty() || self.panels.sheet_open() {
+                self.panels.close_sheet();
+            }
+            if own.is_some() {
+                self.buttons.reset_because("VRChat is being started from it"); // i18n: not shown (a menu mismatch report's line)
+            }
+        }
         // The menu this page was opened round has just been switched off on it: the page goes on by itself, before the person. Without that the press
         // that turned it off would also have taken away the switch to turn it back on (batch 1304).
         if self.panels.chooses_menus() && !self.standalone.is_open() && self.panels.open_menu().is_some_and(|menu| menu != Around::Camera) && switched_off(self.buttons.open(), &settings) {
@@ -3023,7 +3057,7 @@ impl OrbitVr {
         let parts: Vec<_> = gone.iter().filter_map(part).collect();
         if gone.is_empty() {
             self.pieces.clear();
-            if look.new_year {
+            if look.fireworks {
                 self.pieces.extend(self.panels.all().filter(|p| up.contains(&p.zone)).map(|p| (p.zone, crate::overlay::closing::pieces(p.items.iter().map(|i| i.rect), p.logical))));
             }
             if up.iter().any(|z| !Zone::CAMERA.contains(z)) {
@@ -3185,6 +3219,7 @@ impl OrbitVr {
             self.buttons.down = held;
             match line.step(triggers, held, worn.calibrating) {
                 Some(asks) => {
+                    self.before.clicks |= asks.first().is_some_and(|a| *a != super::before::Ask::Leave);
                     self.before.asks.extend(asks);
                     self.before.lining_up = None;
                     cx.actions.set_block([false; 2]);
@@ -3207,7 +3242,9 @@ impl OrbitVr {
                 let stick = cx.input_read.then(|| *cx.pads.get_or_insert_with(|| cx.actions.sticks(cx.steamvr))).flatten().map(|pads| [pads.sticks[hand].x, pads.sticks[hand].y]);
                 let flick = self.before.flick;
                 if let Some(pick) = stick.and_then(|stick| self.before.wheel.as_mut()?.1.step(&worn, stick, triggers[hand], flick, Instant::now())) {
+                    let asked = self.before.asks.len();
                     self.before_chosen(pick, worn, cx.snap);
+                    self.before.clicks |= self.before.asks.len() > asked;
                 }
             }
             _ => self.before.wheel = None,

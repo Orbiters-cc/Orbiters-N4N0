@@ -11,6 +11,12 @@ pub const VR_LINK: &str = "--vr-link";
 pub const VR_QUALITY: &str = "--vr-quality";
 /// What `status` names in `vr_features` when a start takes [`VR_WORDS`].
 pub const WORDS: &str = "words"; // i18n: not shown (a program's word)
+/// What it names there when it shows a panel of ours in the headset without a game (`vr lobby --panel`).
+pub const PANEL: &str = "panel"; // i18n: not shown (a program's word)
+/// What it names there when it shows N4N0's whole overlay in the headset, with a game and without one (its `common/vr_overlay.h`): a start and the lobby both take [`VR_PANEL`].
+pub const OVERLAY: &str = "overlay"; // i18n: not shown (a program's word)
+/// The option with the memory shared with that overlay, or with the one panel's file.
+pub const VR_PANEL: &str = "--panel";
 /// The option with the file of what the headset says before the game's first picture, in the person's language (the fork's `docs/PANEL.md`).
 pub const VR_WORDS: &str = "--vr-words";
 /// Where the address of the headset app's invitation is kept, so that it can change without a new N4N0 or a new program: a small file on the page of the releases both
@@ -362,6 +368,15 @@ impl VrStop {
     }
 }
 
+/// The headset without a game, while the person has that switched on (`vr lobby`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lobby {
+    /// A headset can connect.
+    Waiting,
+    Connected,
+}
+
 /// What Home knows of VR on this Mac ([`crate::launcher::LauncherState::vr`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -372,6 +387,13 @@ pub struct MacVr {
     pub knows_wifi: bool,
     /// Its picture's quality can be chosen ([`VR_QUALITY`]).
     pub knows_quality: bool,
+    /// It shows Home in the headset without a game ([`PANEL`]).
+    pub knows_panel: bool,
+    /// It shows N4N0's whole overlay there ([`OVERLAY`]).
+    pub knows_overlay: bool,
+    /// That runs now, and in the page's language why the last one ended by itself.
+    pub lobby: Option<Lobby>,
+    pub lobby_failed: Option<String>,
     /// Meta's page the headset's app is taken from ([`INVITATION`]), when there is one.
     pub invitation: Option<String>,
     /// That was looked up in this run, or is known from an earlier one: before that the page does not say there is none.
@@ -435,6 +457,30 @@ impl MacVr {
     /// Whether the headset's picture is a choice here.
     pub fn offers_quality(&self, launch: &crate::vrchat_launch::LaunchSettings) -> bool {
         self.offered && self.knows_quality && launch.mac_vr
+    }
+
+    /// Whether a headset can reach this Mac without a game: only the person's own switch says yes, for a headset that is paired and reached over Wi-Fi, by a program that
+    /// does it, and while nothing of VR is being changed.
+    pub fn wants_lobby(&self, launch: &crate::vrchat_launch::LaunchSettings) -> bool {
+        launch.mac_vr_lobby
+            && launch.mac_vr
+            && launch.mac_vr_link == Some(Link::Wifi)
+            && self.offered
+            && self.knows_wifi
+            && self.knows_panel
+            && self.status.as_ref().is_some_and(|status| status.lacks(Link::Wifi).is_none())
+            && self.job.is_none()
+            && self.pairing.is_none()
+            && self.forgetting.is_none()
+            && self.engine.is_none()
+    }
+
+    /// Whether N4N0's overlay belongs in the headset now, as SteamVR's does while SteamVR runs: from a start in the headset to the game's end, and while a headset is there
+    /// without a game. (`game`: as Home has it; `overlay`: the person's switch, which the headset without a game has one of its own beside.)
+    pub fn wants_overlay(&self, game: &crate::launcher::Game, overlay: bool) -> bool {
+        use crate::launcher::{Game, LaunchMode};
+        let plays = matches!(game, Game::Starting(LaunchMode::Vr) | Game::Running(LaunchMode::Vr));
+        self.knows_overlay && ((plays && overlay) || (!plays && self.lobby == Some(Lobby::Connected)))
     }
 
     /// Whether the person is asked how to connect before anything else: never chosen where there is a choice, or Wi-Fi chosen where it is none (any more). A start never

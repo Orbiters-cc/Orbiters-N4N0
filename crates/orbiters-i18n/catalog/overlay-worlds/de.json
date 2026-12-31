@@ -279,5 +279,6 @@
   "The VRChat on this computer is not known to be yours: its log cannot be read.": "Ob das VRChat auf diesem Computer deins ist, ist unklar: Sein Log ist nicht lesbar.",
   "The 3D view stopped. Show it again.": "Die 3D-Ansicht stoppte. Zeig sie noch einmal.",
   "tile\u0004Around me": "Um mich",
-  "instance\u0004Invite": "Einladung"
+  "instance\u0004Invite": "Einladung",
+  "3D captures do not show in the headset on a Mac yet.": "3D-Aufnahmen werden im Headset am Mac noch nicht angezeigt."
 }

@@ -18,8 +18,6 @@ pub struct NewYearSettings {
     pub off_in: i32,
     /// An owner of Orbiters has it now. It counts for nobody else, whatever this file says ([`State::of`]).
     pub trial: bool,
-    /// The one of the closings an owner who has it now wants every menu to close with, from 1; 0 is all of them in turn, as everybody has them.
-    pub only: u8,
     /// How often an owner asked to see the thanks (`crate::new_year_thanks`) at once: the headset shows them when this changes.
     pub thanks_asked: u32,
 }
@@ -42,16 +40,13 @@ pub struct State {
     pub here: bool,
     /// And it was not turned off: the fireworks are to be seen.
     pub on: bool,
-    /// Menus close with this one of the fireworks alone: [`NewYearSettings::only`], an owner's.
-    pub only: Option<u8>,
 }
 
 impl State {
     /// `owner`: Orbiters says the member signed in may have it before the day.
     pub fn of(settings: &Settings, owner: bool, now: NaiveDateTime) -> Self {
-        let tries = owner && settings.new_year.trial;
-        let here = is_day(now) || tries;
-        Self { here, on: here && settings.new_year.wanted(), only: settings.new_year.only.checked_sub(1).filter(|_| tries) }
+        let here = is_day(now) || (owner && settings.new_year.trial);
+        Self { here, on: here && settings.new_year.wanted() }
     }
 
     pub fn now(settings: &Settings, owner: bool) -> Self {
@@ -126,16 +121,13 @@ mod tests {
         let (before, day) = (at("2026-12-30 20:00:00"), at("2027-01-01 20:00:00"));
         let mut s = Settings::default();
         assert_eq!(State::of(&s, true, before), State::default(), "not asked for");
-        assert_eq!(State::of(&s, false, day), State { here: true, on: true, only: None });
+        assert_eq!(State::of(&s, false, day), State { here: true, on: true });
         s.new_year.trial = true;
         assert_eq!(State::of(&s, false, before), State::default(), "a file that says so gives it to nobody");
-        assert_eq!(State::of(&s, true, before), State { here: true, on: true, only: None });
+        assert_eq!(State::of(&s, true, before), State { here: true, on: true });
         s.new_year.want(false);
-        assert_eq!(State::of(&s, true, before), State { here: true, on: false, only: None });
-        assert_eq!(State::of(&s, false, day), State { here: true, on: false, only: None });
-        // One closing alone is an owner's to try, too.
-        s.new_year.only = 3;
-        assert_eq!((State::of(&s, true, before).only, State::of(&s, false, day).only), (Some(2), None));
+        assert_eq!(State::of(&s, true, before), State { here: true, on: false });
+        assert_eq!(State::of(&s, false, day), State { here: true, on: false });
         // Another year's day was turned off: not this one's.
         s.new_year.off_in = YEAR - 1;
         assert!(State::of(&s, false, day).on);

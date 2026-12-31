@@ -2259,6 +2259,12 @@ impl Gpu {
         self.splats.as_ref().map(|s| (&s.params, self.count))
     }
 
+    /// The sky map's texels as they are drawn (rgb and one unused each) and its width: what crate::change_gpu writes while one sky becomes
+    /// another. None without a map ([`Gpu::set_sky`]).
+    pub fn sky_buffer(&self) -> Option<(&wgpu::Buffer, u32)> {
+        self.sky.as_ref().map(|s| (&s.texels, s.width))
+    }
+
     /// Makes what a viewer's projection reads for the set's buffers, on a device that shows as one and has none yet (a
     /// training device whose guards came on since its buffers were made).
     fn ensure_viewer_buffers(&mut self) {

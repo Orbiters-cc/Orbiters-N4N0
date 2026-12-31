@@ -211,6 +211,7 @@ impl Controller {
         self.joining_goes(None);
         self.launcher_game(machine.as_ref());
         if why.kind == Kind::Cancelled {
+            self.launcher_start_fails("");
             return;
         }
         let words = if why.kind == Kind::Unloading && !again {
@@ -222,12 +223,16 @@ impl Controller {
             self.publish_machine(|m| m.start_held = Some(held));
             words
         };
+        self.launcher_start_fails(&words);
         self.launcher_say(Notice::Error(words));
     }
 
-    /// "Try again": the start that failed, as it was asked for.
+    /// "Try again": the start that failed, as it was asked for (Easy Anti-Cheat's, or the last one asked for here).
     pub(super) fn anticheat_again(self: &Shared) -> Option<Notice> {
-        let (errand, _) = self.launcher.locked().eac.held.take()?;
+        let errand = {
+            let mut rt = self.launcher.locked();
+            rt.eac.held.take().map(|(errand, _)| errand).or_else(|| rt.asked_last.clone())?
+        };
         self.anticheat_forget();
         Some(self.launcher_run(Errand { pressed: carry::is_pressed(), ..errand }))
     }

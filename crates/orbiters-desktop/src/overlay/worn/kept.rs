@@ -1,6 +1,7 @@
 //! The calibrations of the person's trackers, kept for the next time: past an avatar switch, a round of VRChat, and a restart of the overlay or of
 //! SteamVR. One for each set of trackers, whatever avatar is worn: it says how they sit on the person, which another avatar changes nothing of. It
-//! goes only when the person calibrates again, or when the trackers turn out to sit elsewhere (`orbiters_character::wear`).
+//! goes only when the person calibrates again. When the trackers turn out to sit elsewhere (`orbiters_character::wear`) it is not taken up again until
+//! SteamVR starts the next time: their last calibration is what they begin with.
 use orbiters_character::wear::Kept;
 use std::path::PathBuf;
 
@@ -13,6 +14,8 @@ pub struct Calibrations {
     file: Option<PathBuf>,
     /// The latest first.
     all: Vec<Kept>,
+    /// Those of them that did not hold since SteamVR started.
+    over: Vec<Kept>,
 }
 
 /// What the avatar worn says of them.
@@ -33,18 +36,18 @@ impl Calibrations {
         let read = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Vec<Kept>>(&b).map_err(|e| log_warn!("the trackers' calibrations were not read: {e}", e = e)).ok()); // i18n: not shown (the log)
         let mut all = read.unwrap_or_default();
         all.retain(sound);
-        Self { file, all }
+        Self { file, all, over: vec![] }
     }
 
     /// For the avatar that is made now, the likeliest first.
     pub fn all(&self) -> Vec<Kept> {
-        self.all.clone()
+        self.all.iter().filter(|k| !self.over.contains(k)).cloned().collect()
     }
 
     pub fn hear(&mut self, news: News) {
         match news {
             News::Is(mut kept) => {
-                if self.all.first() == Some(&kept) || !sound(&kept) {
+                if (self.all.first() == Some(&kept) && !self.over.contains(&kept)) || !sound(&kept) {
                     return;
                 }
                 // (One of these trackers and another more is another set: that one may be off today.)
@@ -61,12 +64,14 @@ impl Calibrations {
                     }
                 }
                 self.all.retain(|k| of(k) != set);
+                self.over.retain(|k| *k != kept);
                 self.all.insert(0, kept);
                 self.all.truncate(MOST);
             }
             News::Ended(kept) => {
                 let keys: Vec<u64> = kept.trackers.iter().map(|t| t.key).collect();
-                self.all.retain(|k| k.knows(&keys) == 0);
+                self.over = self.all.iter().filter(|k| self.over.contains(k) || k.knows(&keys) > 0).cloned().collect();
+                return;
             }
         }
         self.save();
@@ -115,9 +120,17 @@ mod tests {
         c.hear(News::Is(two_systems.clone()));
         c.hear(News::Is(again.clone()));
         assert_eq!(c.all(), [two_systems, two.clone()]);
-        // They sit elsewhere now: nothing of them is believed any more, the other set is.
-        c.hear(News::Ended(again));
-        assert_eq!(Calibrations::load(Some(file.clone())).all(), [two]);
+        // They sit elsewhere now: nothing of them is believed any more, the other set is. The next start of SteamVR begins with the last one all the
+        // same, until that turns out not to hold; and one that is made since is the one there is.
+        let last = c.all()[0].clone();
+        c.hear(News::Ended(again.clone()));
+        assert_eq!(c.all(), [two.clone()]);
+        assert_eq!(Calibrations::load(Some(file.clone())).all(), [last.clone(), two.clone()]);
+        let anew = kept(&[1, 2, 3], 1.7);
+        c.hear(News::Is(anew.clone()));
+        assert_eq!(c.all()[0].trackers, anew.trackers);
+        assert_eq!((c.all().len(), c.all()[1].clone()), (2, two));
+        assert_eq!(Calibrations::load(Some(file.clone())).all(), c.all());
         // A file nobody can read is none.
         std::fs::write(&file, b"{").unwrap();
         assert!(Calibrations::load(Some(file)).all().is_empty());

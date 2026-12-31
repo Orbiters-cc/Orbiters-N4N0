@@ -1,30 +1,28 @@
-//! The small panels where a person makes an animation of their avatar theirs (batch 1254): a pad on which they draw what it draws
-//! on the glass ("Hello in there"), the model it holds ("Best friend"), and up to three that come out of its hat ("Magic hat"). A second button beside "Change animation"
-//! (`figure::controls`) opens the one of the animation that plays; what comes of it shows on the avatar beside it at once, and is
+//! Where a person makes an animation of their avatar theirs (batch 1254), at the top of "Customize" ([`super::clothes`]): a pad on
+//! which they draw what it draws on the glass ("Hello in there"), the model it holds ("Best friend"), and up to three that come out of
+//! its hat ("Magic hat") or of the water ("Gone fishing"), and the
+//! picture on its phone ("Eyes on the phone"). What is there is of the animation that plays; what comes of it shows on the avatar beside it at once, and is
 //! kept on this computer (`crate::home_character::own`).
 
-use super::super::{Cx, Job};
+use super::super::Job;
+use crate::controller::invite_picture::{self, Problem};
 use crate::home_character::own::{Strokes, Whose};
-use crate::home_character::view::Lane;
 use crate::home_character::Host;
-use egui::{pos2, vec2, Align2, Color32, CursorIcon, Event, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Ui};
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Ui};
 use orbiters_character::extras::Drawing;
 use orbiters_character::hat::PLACES;
 use orbiters_character::model_file::{Unreadable, KINDS, LARGEST, MOST_TRIANGLES};
-use orbiters_i18n::{mark, tr, tr_ctx};
+use orbiters_i18n::{mark, tr};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Size};
 use orbiters_ui::{icons, paint};
 use std::path::PathBuf;
 
-const PAD: f32 = 20.0;
-const HEAD: f32 = 40.0;
 /// The pad's side, and the least it gets on a low page.
 const SIDE: f32 = 300.0;
 const SIDE_MIN: f32 = 220.0;
-/// Under the pad: its buttons, and a line where there is something to say.
+/// Under the pad: its buttons.
 const TOOLS: f32 = 44.0;
-const LINE: f32 = 26.0;
 /// The hand rests this long before the avatar draws it: another stroke may follow.
 const RESTS: f64 = 0.8;
 /// A stroke is as wide on the pad as on the glass (hip heights there: 0.014 of 0.19).
@@ -48,8 +46,15 @@ pub const SHARK: &str = mark("Back to the shark");
 pub const YOURS: &str = mark("Your own 3D model");
 pub const HAT: &str = mark("Choose what comes out of the hat");
 const OUT_OF_IT: &str = mark("What comes out of the hat");
+pub const CATCH: &str = mark("Choose what your avatar catches");
+const CAUGHT: &str = mark("What it catches");
+pub const PHONE: &str = mark("Choose a picture for the phone");
+const ON_IT: &str = mark("What the phone shows");
+pub const PICTURE: &str = mark("Your own picture");
+const ITS_OWN: &str = mark("Back to its own screen");
 pub const ADD: &str = mark("Add a 3D model");
 pub const TAKE_OUT: &str = mark("Take it out of the hat");
+const OFF_THE_HOOK: &str = mark("Take it off the hook");
 const UNSAVED: &str = mark("It shows now, but it could not be saved on this computer.");
 
 /// What a person can make theirs.
@@ -58,6 +63,8 @@ pub enum Kind {
     Drawing,
     Friend,
     Hat,
+    Catch,
+    Phone,
 }
 
 impl Kind {
@@ -67,47 +74,49 @@ impl Kind {
             "hello-in-there" => Some(Self::Drawing),
             "best-friend" => Some(Self::Friend),
             "magic-hat" => Some(Self::Hat),
+            "pond-angler" => Some(Self::Catch),
+            "eyes-on-phone" => Some(Self::Phone),
             _ => None,
         }
     }
-    /// On its button: in a word, and in full.
-    pub fn words(self) -> (&'static str, &'static str) {
+    /// What the button does with it, in full.
+    pub fn says(self) -> &'static str {
         match self {
-            Self::Drawing => (tr_ctx("home", "Draw"), tr(DRAW)),
-            Self::Friend => (tr_ctx("home", "Model"), tr(MODEL)),
-            Self::Hat => (tr_ctx("home", "Models"), tr(HAT)),
+            Self::Drawing => tr(DRAW),
+            Self::Friend => tr(MODEL),
+            Self::Hat => tr(HAT),
+            Self::Catch => tr(CATCH),
+            Self::Phone => tr(PHONE),
         }
     }
-    /// Over its panel.
-    fn title(self) -> &'static str {
+    /// Over it.
+    pub fn title(self) -> &'static str {
         match self {
             Self::Drawing => tr(DRAWN),
             Self::Friend => tr(HELD),
             Self::Hat => tr(OUT_OF_IT),
+            Self::Catch => tr(CAUGHT),
+            Self::Phone => tr(ON_IT),
         }
     }
     /// These files are for it: as many as there is room for.
     fn give(self, ctx: &egui::Context, host: &mut Host, paths: Vec<PathBuf>) {
-        let places: Vec<Whose> = match self {
-            Self::Drawing => vec![],
-            Self::Friend => [Whose::Friend].into_iter().filter(|w| host.own().coming(*w).is_none()).collect(),
-            Self::Hat => free(host),
-        };
+        let free = |w: &Whose| host.own().coming(*w).is_none() && (matches!(w, Whose::Friend | Whose::Phone) || host.own().name(*w).is_none());
+        let places: Vec<Whose> = self.places().into_iter().filter(free).collect();
         for (whose, path) in places.into_iter().zip(paths) {
             host.bring(ctx, whose, path);
         }
     }
-    pub fn glyph(self) -> &'static str {
+    /// Where its files go.
+    fn places(self) -> Vec<Whose> {
         match self {
-            Self::Drawing => icons::PENCIL_SIMPLE,
-            Self::Friend | Self::Hat => icons::CUBE,
+            Self::Drawing => vec![],
+            Self::Friend => vec![Whose::Friend],
+            Self::Phone => vec![Whose::Phone],
+            Self::Hat => (0..PLACES).map(Whose::Hat).collect(),
+            Self::Catch => (0..PLACES).map(Whose::Catch).collect(),
         }
     }
-}
-
-/// The places in the hat nothing is in or on its way to.
-fn free(host: &Host) -> Vec<Whose> {
-    (0..PLACES).map(Whose::Hat).filter(|w| host.own().name(*w).is_none() && host.own().coming(*w).is_none()).collect()
 }
 
 /// What is on the pad.
@@ -186,42 +195,98 @@ impl Pad {
     }
 }
 
-/// The panel that is open, in one window.
+/// What of it is open, in one window.
 #[derive(Default)]
 pub struct State {
     open: Option<Kind>,
-    /// Closed, on its way back to its button.
-    closing: Option<Kind>,
     pad: Pad,
     /// The file dialog is up, and for which of them.
     picking: Job<Option<Vec<PathBuf>>>,
     picking_for: Option<Kind>,
-    /// How tall what is in the models' panel was.
-    tall: f32,
 }
 
 impl State {
-    pub fn is_open(&self) -> bool {
-        self.open.is_some()
-    }
-
-    pub fn open(&mut self, kind: Kind, host: &Host) {
-        if self.open.or(self.closing) != Some(kind) {
-            self.tall = 0.0;
-        }
-        (self.open, self.closing) = (Some(kind), None);
-        if kind == Kind::Drawing {
-            self.pad = Pad::of(host.own().strokes().clone());
-        }
-    }
-
     /// What is on the pad goes to the avatar as it is.
-    pub fn close(&mut self, host: &mut Host) {
-        let Some(kind) = self.open.take() else { return };
-        self.closing = Some(kind);
+    pub fn settle(&mut self, host: &mut Host) {
         self.pad.end(0.0);
         if let Some(strokes) = self.pad.new_for_it(0.0, true) {
             host.draw(strokes);
+        }
+    }
+
+    /// This is what shows from now on.
+    pub fn show(&mut self, kind: Option<Kind>, host: &mut Host) {
+        if self.open == kind {
+            return;
+        }
+        self.settle(host);
+        self.open = kind;
+        self.pad = if kind == Some(Kind::Drawing) { Pad::of(host.own().strokes().clone()) } else { Pad::default() };
+    }
+
+    /// A press beside it is no stroke that left the pad.
+    pub fn draws(&self) -> bool {
+        self.pad.drawing.is_some()
+    }
+
+    /// What was chosen in the file dialog, whatever is open by now.
+    pub fn take(&mut self, ctx: &egui::Context, host: &mut Host) {
+        host.take_own();
+        if let Some((kind, paths)) = self.picking_for.zip(self.picking.take().flatten()) {
+            kind.give(ctx, host, paths);
+        }
+    }
+
+    /// The keys, the hand that rests, and files dropped on the window, while it is open.
+    pub fn follow(&mut self, ctx: &egui::Context, host: &mut Host) {
+        let now = ctx.input(|i| i.time);
+        match self.open {
+            Some(Kind::Drawing) => {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+                    self.pad.undo(now);
+                }
+                if let Some(strokes) = self.pad.new_for_it(now, false) {
+                    host.draw(strokes);
+                    ctx.request_repaint();
+                } else if let Some(at) = self.pad.changed {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((at + RESTS - now).clamp(0.0, RESTS)));
+                }
+            }
+            Some(kind) => {
+                let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+                kind.give(ctx, host, dropped);
+            }
+            None => {}
+        }
+    }
+
+    /// All of it, one under the other. `room`: how much of the window's height there is; `on`: not on its way out.
+    pub fn rows(&mut self, ui: &mut Ui, host: &mut Host, room: f32, on: bool) {
+        match self.open {
+            Some(Kind::Drawing) => self.drawing(ui, host, room, on),
+            Some(Kind::Friend) => one(ui, host, self, Kind::Friend, Whose::Friend, (icons::HEART, tr("A plush shark")), tr(YOURS), tr(SHARK)),
+            Some(Kind::Phone) => one(ui, host, self, Kind::Phone, Whose::Phone, (icons::DEVICE_MOBILE, tr("A smiling face")), tr(PICTURE), tr(ITS_OWN)),
+            Some(Kind::Hat) => in_turn(ui, host, self, Kind::Hat, (icons::SPARKLE, tr("Stars, a bow and a heart")), TAKE_OUT, tr("The hat is full")),
+            Some(Kind::Catch) => in_turn(ui, host, self, Kind::Catch, (icons::FISH, tr("Nothing yet")), OFF_THE_HOOK, tr("No room for more")),
+            None => {}
+        }
+    }
+
+    fn drawing(&mut self, ui: &mut Ui, host: &mut Host, room: f32, on: bool) {
+        let now = ui.input(|i| i.time);
+        let side = (room - TOOLS).clamp(SIDE_MIN, SIDE).min(ui.available_width());
+        let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), side + TOOLS), Sense::hover());
+        let paper = Rect::from_min_size(pos2((all.center().x - side * 0.5).round(), all.top()), vec2(side, side));
+        pad(ui, &mut self.pad, paper, now, on);
+        tools(ui, host, &mut self.pad, Rect::from_min_size(pos2(paper.left(), paper.bottom() + 12.0), vec2(side, 32.0)), now);
+        let says = if host.own().drawing_unsaved() {
+            Some((tr(UNSAVED), theme::WARN))
+        } else {
+            (self.pad.full() && self.pad.drawing.is_none()).then(|| (tr("That's as many lines as it can draw."), theme::fg_2()))
+        };
+        if let Some((words, color)) = says {
+            ui.add_space(10.0);
+            line(ui, words, color);
         }
     }
 
@@ -237,115 +302,6 @@ impl State {
 
 pub fn pad_id() -> Id {
     Id::unique("home-drawing-pad")
-}
-
-/// The open panel, over the content beside the character. `anchor`: its button, where the animation that plays has one.
-pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, lane: Lane, anchor: Option<(Kind, Rect)>) {
-    let ctx = ui.ctx().clone();
-    host.take_own();
-    if let Some((kind, paths)) = state.picking_for.zip(state.picking.take().flatten()) {
-        kind.give(&ctx, host, paths);
-    }
-    if state.open.is_some() && state.open != anchor.map(|a| a.0) {
-        // Another animation was chosen: its button is gone.
-        state.close(host);
-        state.closing = None;
-    }
-    let (Some(kind), Some((_, anchor))) = (state.open.or(state.closing), anchor) else { return };
-    let on = state.open.is_some();
-    let area = Rect::from_min_max(pos2(lane.right, page.top() + cx.top), page.max);
-    let most = area.height() - 24.0;
-    let own = host.own();
-    let says = match kind {
-        Kind::Drawing => {
-            if own.drawing_unsaved() {
-                Some((tr(UNSAVED), theme::WARN))
-            } else if state.pad.full() && state.pad.drawing.is_none() {
-                Some((tr("That's as many lines as it can draw."), theme::fg_2()))
-            } else {
-                None
-            }
-        }
-        Kind::Friend | Kind::Hat => None,
-    };
-    let around = 2.0 * PAD + HEAD;
-    let side = (most - around - TOOLS - LINE).clamp(SIDE_MIN, SIDE);
-    let size = match kind {
-        Kind::Drawing => vec2(side + 2.0 * PAD, around + side + TOOLS + if says.is_some() { LINE } else { 0.0 }),
-        Kind::Friend | Kind::Hat => vec2(SIDE + 2.0 * PAD, around + if state.tall > 0.0 { state.tall } else { 150.0 }),
-    };
-    let base = Rect::from_min_size(pos2(area.left() + 6.0, (area.bottom() - 12.0 - size.y).max(area.top() + 8.0).round()), size);
-    let id = Id::unique(("home-own", kind));
-    let pop = orbiters_ui::popup::popover(&ctx, id, anchor, base, on);
-    if !on && (pop.gone || pop.opacity < 0.02) {
-        state.closing = None;
-        return;
-    }
-    let now = ctx.input(|i| i.time);
-    let mut close = false;
-    let shown = orbiters_ui::front::area(&ctx, id.with("panel"), Order::Foreground, on).fixed_pos(pop.rect.min).show(&ctx, |ui| {
-        ui.set_min_size(pop.rect.size());
-        ui.multiply_opacity(pop.opacity);
-        ui.interact(pop.rect, id.with("ground"), Sense::click());
-        // The same surface as every other window's.
-        orbiters_ui::paint::shadow(ui.painter(), pop.rect, 22.0, vec2(0.0, 14.0), 34.0, -8.0, theme::black(0.45 * pop.opacity));
-        let pane = orbiters_ui::glass::pane_over(ui.painter(), id.with("glass"), pop.rect, 22.0, theme::surface_strong());
-        pane.outline(ui.painter(), pop.rect, theme::squircle(22.0));
-        let _words = theme::wear(&pane.tokens());
-        let inner = pop.rect.shrink(PAD);
-        let title = Txt::new(kind.title(), 17.0).weight(weight::SEMIBOLD).tracking(-0.01);
-        widgets::text_truncated(ui.painter(), pos2(inner.left() + 2.0, inner.top() + 12.0), Align2::LEFT_CENTER, &title, inner.width() - 44.0);
-        let corner = Rect::from_center_size(pos2(inner.right() - 13.0, inner.top() + 12.0), vec2(30.0, 30.0));
-        close = widgets::activated(&IconButton::new(icons::X, mark("Close")).size(30.0, 13.0).id_salt("home-own-close").show_at(ui, corner));
-        let rest = Rect::from_min_max(pos2(inner.left(), inner.top() + HEAD), inner.max);
-        match kind {
-            Kind::Drawing => {
-                let paper = Rect::from_min_size(rest.min, vec2(inner.width(), side * inner.width() / (size.x - 2.0 * PAD)));
-                pad(ui, &mut state.pad, paper, now, on);
-                tools(ui, host, &mut state.pad, Rect::from_min_size(pos2(rest.left(), paper.bottom() + 12.0), vec2(rest.width(), 32.0)), now);
-                if let Some((words, color)) = says {
-                    widgets::text_truncated(ui.painter(), pos2(rest.left(), paper.bottom() + TOOLS + LINE * 0.5 + 6.0), Align2::LEFT_CENTER, &Txt::new(words, 12.5).color(color), rest.width());
-                }
-            }
-            Kind::Friend | Kind::Hat => {
-                let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(rest.min, vec2(rest.width(), 600.0))).id_salt("home-models"));
-                inside.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                if kind == Kind::Friend {
-                    friend(&mut inside, host, state);
-                } else {
-                    out_of_the_hat(&mut inside, host, state);
-                }
-                let tall = inside.min_rect().height().ceil();
-                if tall != state.tall {
-                    state.tall = tall;
-                    ctx.request_repaint();
-                }
-            }
-        }
-    });
-    if on {
-        if kind == Kind::Drawing {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
-                state.pad.undo(now);
-            }
-            if let Some(strokes) = state.pad.new_for_it(now, false) {
-                host.draw(strokes);
-                ctx.request_repaint();
-            } else if let Some(at) = state.pad.changed {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64((at + RESTS - now).clamp(0.0, RESTS)));
-            }
-        } else {
-            // Files dropped on the window, while this is what it is for.
-            let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
-            kind.give(&ctx, host, dropped);
-        }
-        close |= ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        close |= state.pad.drawing.is_none() && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p) && !anchor.contains(p)));
-    }
-    if close {
-        state.close(host);
-        ctx.request_repaint();
-    }
 }
 
 /// The glass one draws on.
@@ -459,13 +415,17 @@ fn line(ui: &mut Ui, text: &str, color: Color32) {
     ui.painter().galley(r.min, lines, color);
 }
 
-fn dialog() -> rfd::FileDialog {
+fn dialog(kind: Kind) -> rfd::FileDialog {
+    if kind == Kind::Phone {
+        return rfd::FileDialog::new().set_title(tr("Choose a picture")).add_filter(tr("Pictures"), &invite_picture::KINDS);
+    }
     rfd::FileDialog::new().set_title(tr("Choose a 3D model")).add_filter(tr("3D models"), &KINDS)
 }
 
 /// A model of the person's own, the one being read in its place, or `without`: what there is without any. `end`: what stays free at
 /// its right end. Where it is.
 fn model_row(ui: &mut Ui, coming: Option<&str>, name: Option<&str>, without: (&str, &str), end: f32) -> Rect {
+    let theirs = if without.0 == icons::DEVICE_MOBILE { icons::IMAGE } else { icons::CUBE };
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(row, theme::radius(14.0), theme::control());
@@ -474,7 +434,7 @@ fn model_row(ui: &mut Ui, coming: Option<&str>, name: Option<&str>, without: (&s
     if coming.is_some() {
         orbiters_ui::feedback::spinner(p, mid, 7.0, 2.0, theme::fg_2());
     } else {
-        widgets::icon(p, mid, if name.is_some() { icons::CUBE } else { without.0 }, 16.0, theme::fg_2());
+        widgets::icon(p, mid, if name.is_some() { theirs } else { without.0 }, 16.0, theme::fg_2());
     }
     let words = coming.as_deref().or(name).unwrap_or(without.1);
     widgets::text_truncated(p, pos2(row.left() + 42.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(words, 13.5).weight(weight::MEDIUM), row.width() - 42.0 - end);
@@ -487,6 +447,7 @@ fn warnings(ui: &mut Ui, host: &Host, of: &[Whose]) {
     let mut said: Vec<String> = vec![];
     for w in of {
         let one = match own.why_not(*w) {
+            Some(why) if *w == Whose::Phone => no_picture(why),
             Some(why) => why_not(why),
             None if own.unsaved(*w) => tr(UNSAVED).to_string(),
             None => continue,
@@ -499,13 +460,13 @@ fn warnings(ui: &mut Ui, host: &Host, of: &[Whose]) {
     }
 }
 
-/// What comes out of its hat: up to three models, and the way to put one in.
-fn out_of_the_hat(ui: &mut Ui, host: &mut Host, state: &mut State) {
-    let all: [Whose; PLACES] = std::array::from_fn(Whose::Hat);
-    let there: Vec<Whose> = all.into_iter().filter(|w| host.own().name(*w).is_some() || host.own().coming(*w).is_some()).collect();
+/// What comes out of its hat, or of the water: up to three models, and the way to add one. `without`: what there is without any.
+fn in_turn(ui: &mut Ui, host: &mut Host, state: &mut State, kind: Kind, without: (&str, &str), take_out: &'static str, is_full: &str) {
+    let all = kind.places();
+    let there: Vec<Whose> = all.iter().copied().filter(|w| host.own().name(*w).is_some() || host.own().coming(*w).is_some()).collect();
     let mut out = None;
     if there.is_empty() {
-        model_row(ui, None, None, (icons::SPARKLE, tr("Stars, a bow and a heart")), 14.0);
+        model_row(ui, None, None, without, 14.0);
     }
     for (i, w) in there.iter().enumerate() {
         if i > 0 {
@@ -513,7 +474,7 @@ fn out_of_the_hat(ui: &mut Ui, host: &mut Host, state: &mut State) {
         }
         let row = model_row(ui, host.own().coming(*w), host.own().name(*w), (icons::CUBE, ""), 48.0);
         let end = Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(30.0, 30.0));
-        if widgets::activated(&IconButton::new(icons::X, TAKE_OUT).size(30.0, 12.0).id_salt(("home-hat-out", *w)).show_at(ui, end)) {
+        if widgets::activated(&IconButton::new(icons::X, take_out).size(30.0, 12.0).id_salt(("home-hat-out", *w)).show_at(ui, end)) {
             out = Some(*w);
         }
     }
@@ -521,42 +482,54 @@ fn out_of_the_hat(ui: &mut Ui, host: &mut Host, state: &mut State) {
     ui.add_space(12.0);
     let full = there.len() == PLACES;
     let wide = ui.available_width();
-    if Button::new(if full { tr("The hat is full") } else { tr(ADD) }).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!full && !state.picking.running()).id_salt("home-hat-add").show(ui).clicked() {
-        state.picking_for = Some(Kind::Hat);
-        state.picking = Job::spawn(&ui.ctx().clone(), || dialog().pick_files());
+    if Button::new(if full { is_full } else { tr(ADD) }).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!full && !state.picking.running()).id_salt("home-hat-add").show(ui).clicked() {
+        state.picking_for = Some(kind);
+        state.picking = Job::spawn(&ui.ctx().clone(), move || dialog(kind).pick_files());
     }
     ui.add_space(10.0);
     line(ui, &orbiters_i18n::tr!("Up to {count}, which come out in turn.", count = PLACES), theme::fg_2());
-    kinds(ui);
+    kinds(ui, kind);
     if let Some(w) = out {
         host.take_out(w);
     }
 }
 
-/// Who it holds, and the way to another.
-fn friend(ui: &mut Ui, host: &mut Host, state: &mut State) {
+/// Who it holds, or what its phone shows, and the way to another. `without`: what that is by itself.
+#[allow(clippy::too_many_arguments)]
+fn one(ui: &mut Ui, host: &mut Host, state: &mut State, kind: Kind, whose: Whose, without: (&str, &str), yours: &str, back: &str) {
     let own = host.own();
     let wide = ui.available_width();
-    model_row(ui, own.coming(Whose::Friend), own.name(Whose::Friend), (icons::HEART, tr("A plush shark")), 14.0);
-    let (busy, theirs) = (state.picking.running() || own.coming(Whose::Friend).is_some(), own.name(Whose::Friend).is_some());
-    warnings(ui, host, &[Whose::Friend]);
+    model_row(ui, own.coming(whose), own.name(whose), without, 14.0);
+    let (busy, theirs) = (state.picking.running() || own.coming(whose).is_some(), own.name(whose).is_some());
+    warnings(ui, host, &[whose]);
     ui.add_space(12.0);
-    if Button::new(tr(YOURS)).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!busy).id_salt("home-friend-yours").show(ui).clicked() {
-        state.picking_for = Some(Kind::Friend);
-        state.picking = Job::spawn(&ui.ctx().clone(), || dialog().pick_file().map(|p| vec![p]));
+    if Button::new(yours).icon(icons::FOLDER_OPEN).size(Size::Sm).width(wide).enabled(!busy).id_salt(("home-own-yours", whose)).show(ui).clicked() {
+        state.picking_for = Some(kind);
+        state.picking = Job::spawn(&ui.ctx().clone(), move || dialog(kind).pick_file().map(|p| vec![p]));
     }
     if theirs {
         ui.add_space(8.0);
-        if Button::new(tr(SHARK)).icon(icons::ARROW_COUNTER_CLOCKWISE).size(Size::Sm).width(wide).enabled(!busy).id_salt("home-friend-shark").show(ui).clicked() {
-            host.take_out(Whose::Friend);
+        if Button::new(back).icon(icons::ARROW_COUNTER_CLOCKWISE).size(Size::Sm).width(wide).enabled(!busy).id_salt(("home-own-back", whose)).show(ui).clicked() {
+            host.take_out(whose);
         }
     }
     ui.add_space(10.0);
-    kinds(ui);
+    kinds(ui, kind);
 }
 
-fn kinds(ui: &mut Ui) {
-    line(ui, &orbiters_i18n::tr!("{kinds}, up to {mb} MB. It stays on this computer.", kinds = KINDS.map(|k| format!(".{k}")).join(", "), mb = LARGEST >> 20), theme::fg_2());
+fn kinds(ui: &mut Ui, kind: Kind) {
+    let (kinds, most) = if kind == Kind::Phone { (&invite_picture::KINDS[..], invite_picture::MAX_FILE) } else { (&KINDS[..], LARGEST) };
+    let kinds: Vec<String> = kinds.iter().map(|k| format!(".{k}")).collect();
+    line(ui, &orbiters_i18n::tr!("{kinds}, up to {mb} MB. It stays on this computer.", kinds = kinds.join(", "), mb = most >> 20), theme::fg_2());
+}
+
+/// The same of a picture.
+fn no_picture(why: Unreadable) -> String {
+    invite_picture::problem_text(match why {
+        Unreadable::Gone => Problem::Missing,
+        Unreadable::TooLarge => Problem::TooLarge,
+        _ => Problem::NotPicture,
+    })
 }
 
 /// Why a file is not what it holds now, in a line.
@@ -610,9 +583,9 @@ mod tests {
     }
 
     #[test]
-    fn the_button_is_there_for_the_three_animations_alone() {
+    fn the_button_is_there_for_the_five_animations_alone() {
         let of: Vec<_> = orbiters_character::ANIMATIONS.iter().filter_map(|a| Kind::of(a.id)).collect();
-        assert_eq!(of.len(), 3);
-        assert!([Kind::Drawing, Kind::Friend, Kind::Hat].iter().all(|k| of.contains(k)));
+        assert_eq!(of.len(), 5);
+        assert!([Kind::Drawing, Kind::Friend, Kind::Hat, Kind::Catch, Kind::Phone].iter().all(|k| of.contains(k)));
     }
 }

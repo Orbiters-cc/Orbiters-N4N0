@@ -50,7 +50,8 @@ impl LauncherPage {
         orbiters_ui::install(&ctx);
         let repaint = Repaint::of(&ctx);
         Self {
-            tab: Tab::of(px, Self::zoom(px)),
+            // (A Mac's headset has Play first, and what opens outside it opens on the Mac.)
+            tab: if cfg!(target_os = "macos") { Tab::of(px, Self::zoom(px)).in_headset() } else { Tab::of(px, Self::zoom(px)) },
             ctx,
             repaint,
             painter: Software::new(px[0], px[1]),

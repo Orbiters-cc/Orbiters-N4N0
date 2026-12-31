@@ -247,5 +247,6 @@
   "VRChat could not be started there: {error}": "无法在那里启动 VRChat：{error}",
   "The instance could not be made: {e}": "无法创建房间：{e}",
   "The VRChat on this computer is not known to be yours: its log cannot be read.": "无法确认这台电脑上的 VRChat 是你的：读不到它的日志。",
-  "The 3D view stopped. Show it again.": "3D 视图已停止。请重新显示。"
+  "The 3D view stopped. Show it again.": "3D 视图已停止。请重新显示。",
+  "3D captures do not show in the headset on a Mac yet.": "在 Mac 上，3D 拍摄内容暂时无法在头显中显示。"
 }

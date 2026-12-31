@@ -32,5 +32,6 @@
   "{computer} couldn't read its Unity project.": "{computer} でUnityプロジェクトを読み込めませんでした。",
   "{computer} has it. It comes when the game there is over.": "{computer} にあります。そちらのゲームが終わると届きます。",
   "Force show": "それでも表示",
-  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "VRChatの起動中も、アバターをここに表示します。グラフィックボードを少し使います。"
+  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "VRChatの起動中も、アバターをここに表示します。グラフィックボードを少し使います。",
+  "Show or hide parts of your avatar, and change this animation": "アバターのパーツを表示・非表示にしたり、このアニメーションを変えたりします"
 }

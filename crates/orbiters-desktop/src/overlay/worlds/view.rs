@@ -16,6 +16,7 @@ use super::opening::Opening;
 use crate::overlay::slots;
 use super::budget::Budget;
 use super::pacing::{Kind, Pacer};
+use orbiters_reconstruct::change_gpu::{Pace, Wave};
 use super::render::FaceRenderer;
 use super::stereo::{self, Cube, Placement, PlayCamera, V3};
 use orbiters_openvr::{self as vr, compositor::Eye, overlay_flag, Pose, Universe, MAX_DEVICES};
@@ -255,7 +256,44 @@ enum Ask {
     /// The wide views' largest size (the chosen quality's density) with the faces' width, and the edge lift of the next batches (batch 1229
     /// budget: [`FaceRenderer::wide_room`], [`FaceRenderer::sharpen`]).
     Density { room: (u32, u32), face_width: u32, sharpen: f32 },
-    Render(Job),
+    /// A batch, with how the change of what is loaded is now ([`View::change_to`]).
+    Render(Job, Option<Wave>),
+}
+
+/// How long one picture takes to give way to the next, from the wave's start at the feet to its end.
+pub const CHANGE: Duration = Duration::from_millis(3000);
+/// The first picture after a press comes faster: it is what the person waits for.
+pub const FIRST_CHANGE: Duration = Duration::from_millis(1100);
+/// The most a change goes on by between two drawings of it: after a slow one it goes on from where it was seen, and never jumps.
+const CHANGE_STEP: Duration = Duration::from_millis(50);
+
+/// One picture giving way to another: how far it is (0 to 1), once the pictures are loaded, and when that was.
+#[derive(Clone, Copy, Debug)]
+struct Change {
+    at: f32,
+    since: Option<Instant>,
+    takes: Duration,
+    pace: Pace,
+    light: [f32; 3],
+}
+
+impl Change {
+    fn of(both: &Capture, takes: Duration, light: [f32; 3]) -> Option<Self> {
+        both.change.as_ref().map(|c| Self { at: 0.0, since: None, takes, pace: c.pace, light })
+    }
+
+    /// Time goes on for it: asked each time it is about to be drawn.
+    fn goes_on(&mut self, now: Instant) {
+        if let Some(since) = self.since.as_mut() {
+            let gone = now.saturating_duration_since(*since).min(CHANGE_STEP);
+            *since = now;
+            self.at = (self.at + gone.as_secs_f32() / self.takes.as_secs_f32()).min(1.0);
+        }
+    }
+
+    fn wave(&self) -> Wave {
+        Wave::at(self.at, &self.pace, self.light)
+    }
 }
 
 /// Structured failure reason for the 3D worlds render path (N21): carries closed-set stage/kind words for the log
@@ -441,7 +479,8 @@ impl Thread {
                     #[cfg(not(windows))]
                     let _ = width;
                 }
-                Ask::Render(job) => {
+                Ask::Render(job, wave) => {
+                    renderer.change(wave.as_ref());
                     #[cfg(windows)]
                     {
                         let Some((side, width)) = side.as_ref().filter(|(_, width)| *width == job.cube.width()) else {
@@ -619,6 +658,16 @@ pub struct View {
     density_sent: Option<((u32, u32), u32, f32)>,
     /// This process's GPU scheduling class is below normal while a picture shows (batch 1229 budget).
     gpu_class_low: bool,
+    /// How far its faces are, and their sort order: [`HALF_M`] for a picture somebody looks at, further for the show while VRChat starts,
+    /// which everything else stands in front of ([`View::far`]).
+    half: f32,
+    order: u32,
+    /// What is loaded is two pictures, the first giving way to the second.
+    change: Option<Change>,
+    /// Its end was drawn.
+    change_seen: bool,
+    /// Nothing is drawn before then: the last batch was dear ([`Budget::rest`]).
+    rests_until: Option<Instant>,
 }
 
 /// A batch's kind, its wall time and its passes' GPU time.
@@ -715,7 +764,65 @@ impl View {
             budget: Budget::shipped(),
             density_sent: None,
             gpu_class_low: false,
+            half: HALF_M,
+            order: 2,
+            change: None,
+            change_seen: false,
+            rests_until: None,
         }
+    }
+
+    /// One far around the person, behind everything of ours: SteamVR draws overlays by their distance, whatever their sort order says.
+    pub fn far(key: &str, half: f32) -> Self {
+        Self { half, order: 1, small_on: false, quality: Quality::Performance, budget: Budget::beside_a_start(), ..Self::new(key) }
+    }
+
+    /// Shows two pictures in one ([`super::light::both`]): the first as it is, until [`View::change_starts`].
+    pub fn show_changing(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, both: Arc<Capture>, light: [f32; 3]) {
+        self.small_on = false;
+        self.change_seen = false;
+        self.change = Change::of(&both, FIRST_CHANGE, light);
+        self.show(overlay, steamvr, both);
+    }
+
+    /// Whether [`View::change_to`] can put another in the place of what shows.
+    pub fn takes_next(&self) -> bool {
+        matches!(self.phase, Phase::Shown { .. }) && self.thread.is_some() && self.loaded
+    }
+
+    /// The next two take the place of what shows, once they are loaded: what shows now is the first of them, so nothing is seen of it.
+    pub fn change_to(&mut self, both: Arc<Capture>, light: [f32; 3]) -> bool {
+        if !self.takes_next() {
+            return false;
+        }
+        self.change_seen = false;
+        self.change = Change::of(&both, CHANGE, light);
+        self.load_in_place(both, false);
+        true
+    }
+
+    /// The change runs from now, if what it needs is there and shows. Whether it does.
+    pub fn change_starts(&mut self) -> bool {
+        let ready = self.loaded && matches!(self.phase, Phase::Shown { .. });
+        if let Some(change) = self.change.as_mut().filter(|c| ready && c.since.is_none()) {
+            change.since = Some(Instant::now());
+        }
+        ready
+    }
+
+    /// The change is over, and what is seen is the second picture alone.
+    pub fn changed(&self) -> bool {
+        self.change.is_some_and(|c| c.at >= 1.0) && self.change_seen
+    }
+
+    /// What was asked to show shows, faded in.
+    pub fn shows_whole(&self) -> bool {
+        self.loaded && matches!(self.phase, Phase::Shown { since } if since.elapsed() >= FADE_IN)
+    }
+
+    /// Nothing shows and nothing fades: it may be let go of whole.
+    pub fn off(&self) -> bool {
+        matches!(self.phase, Phase::Off) && self.room.is_none()
     }
 
     /// Hidden, shown with the head still, or shown with the head moving.
@@ -785,7 +892,7 @@ impl View {
             None
         };
         let Some(luid) = found else {
-            self.error = Some(tr("SteamVR did not say which graphics card the headset uses.").into());
+            self.error = Some(if cfg!(target_os = "macos") { tr("3D captures do not show in the headset on a Mac yet.") } else { tr("SteamVR did not say which graphics card the headset uses.") }.into());
             return;
         };
         #[cfg(windows)]
@@ -1091,6 +1198,7 @@ impl View {
     /// Its fade out is over: nothing shows, and the next capture starts afresh.
     fn gone(&mut self) {
         self.phase = Phase::Off;
+        self.change = None;
         self.replacing = None;
         self.replaced = false;
         self.capture = None;
@@ -1187,7 +1295,7 @@ impl View {
             // A capture all around is opaque and this changes nothing; small, what is around it shows the room.
             let _ = overlay.set_flag(h, overlay_flag::IS_PREMULTIPLIED, true);
             // Under N4N0's menu (10) and the pill, and over what lies under it: a panel's pane, its plate.
-            let _ = overlay.set_sort_order(h, 2);
+            let _ = overlay.set_sort_order(h, self.order);
         }
         Ok(out)
     }
@@ -1300,7 +1408,7 @@ impl View {
             return;
         }
         self.pacer.configure(now, self.budget.rate(self.quality.rate(), self.refresh_hz));
-        if self.in_flight.is_some() || !self.pacer.due(now) {
+        if self.in_flight.is_some() || !self.pacer.due(now) || self.rests_until.is_some_and(|t| now < t) {
             return;
         }
         if self.eyes_read.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
@@ -1348,6 +1456,9 @@ impl View {
         }
         let head = predicted.device_to_absolute;
         let views = [stereo::compose(&head, &self.eye_to_head[0]), stereo::compose(&head, &self.eye_to_head[1])];
+        if let Some(change) = self.change.as_mut() {
+            change.goes_on(now);
+        }
         if let Some(mut job) = self.plan(overlay, &head, &views, now) {
             let horizon = if job.work.kind() == Kind::Face {
                 let h = self.pacer.horizon(Kind::Face, self.refresh_hz, steamvr.time_since_vsync().unwrap_or(0.0), self.photons, false);
@@ -1360,6 +1471,11 @@ impl View {
                 horizon
             };
             self.in_flight = Some(job.id);
+            let wave = self.change.map(|c| c.wave());
+            if self.change.is_some_and(|c| c.at >= 1.0) && job.work.kind() != Kind::Face && !std::mem::replace(&mut self.change_seen, true) {
+                // Drawn while it ran, from the side or behind: each face is due once more.
+                self.drawn.iter_mut().for_each(|d| d.count = 0);
+            }
             if job.work.kind() != Kind::Face {
                 self.planned_turn = Some((job.id, self.world_turn));
             }
@@ -1367,7 +1483,7 @@ impl View {
             self.trace.admitted(now, horizon);
             self.asked_at = Some(now);
             if let Some(thread) = &self.thread {
-                thread.tx.send(Ask::Render(job)).or_log("what a worker was asked did not reach it");
+                thread.tx.send(Ask::Render(job, wave)).or_log("what a worker was asked did not reach it");
             }
         }
     }
@@ -1390,7 +1506,8 @@ impl View {
         if self.in_flight.is_some() {
             Some(Duration::from_millis(1))
         } else {
-            self.pacer.wake_after(now)
+            let rests = self.rests_until.map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
+            self.pacer.wake_after(now).map(|wake| wake.max(rests))
         }
     }
 
@@ -1491,7 +1608,11 @@ impl View {
         let capture = self.capture.clone()?;
         let placement = self.placement?;
         let eyes = [stereo::position(&views[0]), stereo::position(&views[1])];
+        // (Two pictures in one are whole from the first: the wave does the showing.)
+        // (Until its end was drawn: with a still head nothing else asks for that.)
+        let running = self.change.is_some_and(|c| c.since.is_some()) && !self.change_seen;
         let count = match self.phase {
+            _ if self.change.is_some() => capture.gaussians.len(),
             Phase::Shown { since } if since.elapsed() < REVEAL => {
                 capture.within(stereo::reveal_radius(since.elapsed().as_secs_f32(), REVEAL.as_secs_f32(), capture.farthest()))
             }
@@ -1519,7 +1640,7 @@ impl View {
             // the same size shows.
             let soft = self.cubes[self.active].is_some_and(|c| c.pixels == pixels);
             let next = if self.cubes[self.active].is_none() { self.active } else { 1 - self.active };
-            let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
+            let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: self.half, pixels, margin: MARGIN };
             self.cubes[next] = Some(cube);
             self.switching = Some(next);
             if let Some(handles) = &self.handles {
@@ -1562,6 +1683,7 @@ impl View {
             None => true,
             Some((from, look, drawn)) => {
                 drawn != count
+                    || running
                     || self.wide_placement != Some(placement)
                     || self.wide_opening != opening
                     || (0..2).any(|e| super::pacing::translation_due(stereo::length(stereo::sub(eyes[e], from[e])), self.moving, self.still, self.settling))
@@ -1749,6 +1871,7 @@ impl View {
                         // No GPU timestamps on this device: the chosen density, always.
                         None => self.budget.on = false,
                     }
+                    self.rests_until = gpu.as_ref().and_then(|times| self.budget.rest(times.busy_ms)).map(|rest| Instant::now() + rest);
                     if let Some(times) = gpu.filter(|_| self.thread_timed && self.gpu_batches.len() < GPU_BATCHES_KEPT) {
                         self.gpu_batches.push(GpuBatch { kind: work.kind(), wall_ms: ms, times });
                     }
@@ -1953,6 +2076,30 @@ fn tracked_head(steamvr: &vr::Client, seconds: f32) -> Pose {
 
 #[cfg(test)]
 mod tests {
+    /// A change takes its three seconds drawn at any usual rate, and after a slow frame goes on from where it was seen: no jump of more than a sixtieth of it.
+    #[test]
+    fn a_change_never_jumps_after_a_slow_frame() {
+        let g = orbiters_reconstruct::gaussians::Gaussians::default();
+        let pace = super::Pace::of([0.0; 3], 1.6, [(&g, 0..0), (&g, 0..0)]);
+        let begin = std::time::Instant::now();
+        let of = |gaps: &[u64]| {
+            let (mut change, mut now, mut largest) = (super::Change { at: 0.0, since: Some(begin), takes: super::CHANGE, pace, light: [1.0; 3] }, begin, 0.0f32);
+            for gap in gaps {
+                now += std::time::Duration::from_millis(*gap);
+                let before = change.at;
+                change.goes_on(now);
+                largest = largest.max(change.at - before);
+            }
+            (change.at, largest)
+        };
+        assert!((of(&[40; 75]).0 - 1.0).abs() < 1e-3);
+        let (at, largest) = of(&[33, 33, 700, 33]);
+        assert!(largest <= 0.0168 && at < 0.06, "{at} {largest}");
+        let mut waits = super::Change { at: 0.0, since: None, takes: super::CHANGE, pace, light: [1.0; 3] };
+        waits.goes_on(begin + std::time::Duration::from_secs(9));
+        assert_eq!(waits.at, 0.0, "not before the pictures are there");
+    }
+
     /// verify2-r15 blocker 1: a capture around the person no longer the person's to see goes at the next update, not after a fade that still draws it.
     #[test]
     fn a_view_hidden_now_is_gone_at_the_next_update() {

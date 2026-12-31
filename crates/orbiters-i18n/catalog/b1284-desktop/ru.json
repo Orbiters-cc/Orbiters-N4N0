@@ -10,5 +10,6 @@
   "Push windows": "Двигать окна",
   "Moves your windows a little now and then. They go back when it goes home.": "Иногда немного сдвигает окна. Они вернутся на место, когда аватар уйдёт домой.",
   "Put windows back": "Вернуть окна на место",
-  "Bring your avatar home to change this.": "Верни аватар домой, чтобы это изменить."
+  "Bring your avatar home to change this.": "Верни аватар домой, чтобы это изменить.",
+  "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "Пока запущена игра, он остаётся на панели задач и не трогает твои окна и мышь."
 }

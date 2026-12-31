@@ -400,6 +400,9 @@ use std::f32::consts::TAU;
 const OWN: &[Reaction] = &[
     Reaction::click("blows-snow-at-you", &[], Arms::Busy, 2.8, blows).with(flurry),
     Reaction::click("makes-a-snowball", &[], Arms::Busy, 3.5, kneads).with(ball),
+    Reaction::click("a-snowball-hits-it", &[], Arms::None, 3.4, is_hit).with(snowball).eased(0.05, 0.5),
+    // (Whoever goes on: the next one is a snowball.)
+    Reaction::click("a-snowball-hits-it", &[], Arms::None, 3.4, is_hit).with(snowball).eased(0.05, 0.5).nth(2, 3),
     Reaction::click("one-on-its-tongue", &[], Arms::None, 2.9, tastes).with(falls_on),
     Reaction::click("into-its-scarf", &[], Arms::None, 2.6, snuggles),
     Reaction::pulled("shakes-the-snow-off", &[], Arms::None, 2.3, shakes).with(snow_off),
@@ -487,6 +490,49 @@ fn ball(m: &Moment, w: f32, f: &mut Frame) {
     }
     // Pressed a little too hard.
     flakes(m, w, f, t - 2.62, Anchor::At(at), vec3(0.0, 0.25, 0.05), 26);
+}
+/// When the ball that is thrown at it lands on its nose, and when what stays there is shaken off.
+const HIT: f32 = 0.42;
+const OFF: f32 = 1.72;
+fn is_hit(m: &Moment) -> Does {
+    let t = m.t;
+    let hit = window(t, HIT - 0.04, 1.02, 0.14);
+    let sees = window(t, 0.98, 1.52, 0.16);
+    let shake = window(t, 1.50, 2.12, 0.16);
+    let laugh = smooth((t - 2.05) / 0.25);
+    let nose = own(m, vec3(0.0, m.ctx.body.eyes - 0.06 * m.ctx.body.head_up / crate::measure::Body::REFERENCE.head_up, m.ctx.body.head_front));
+    let face = Face { wide: 0.6 * sees, cheek_puff: 0.5 * hit, squint: 0.35 * laugh, ..Face::default() }
+        .blink((0.95 * hit).max(0.9 * shake))
+        .smile(0.8 * laugh)
+        .grin(0.7 * laugh)
+        .ears(0.6 * hit, 0.0, 0.5 * sees + 0.4 * laugh);
+    Does { head: 0.5, cross: sees, ..Does::at(m.you.lerp(nose, sees), face) }
+        .gaze(j(-15.0 * hit + 3.0 * sees, 17.0 * (t * 3.4 * TAU).sin() * shake, 5.0 * hit * m.side))
+        .torso(j(-7.0 * hit, 5.0 * (t * 3.4 * TAU - 0.6).sin() * shake, 0.0))
+        .hips(0.0, -0.012 * hit, -0.025 * hit)
+        .shrug(9.0 * hit)
+        .tail(wag(t, 0.7 * laugh))
+}
+fn snowball(m: &Moment, w: f32, f: &mut Frame) {
+    let t = m.t;
+    let nose = m.ctx.nose();
+    let snow = |at: Vec3, size: Vec3| Prop::new(Solid::Sphere, at, size).color(vec3(0.42, 0.48, 0.56)).metal(0.0, 0.88).glowing(vec3(0.04, 0.07, 0.12)).worn(Part::Head);
+    if t < HIT {
+        // From before it, low on one side: thrown by whoever is at the screen.
+        let x = (t / HIT).clamp(0.0, 1.0);
+        let from = nose + vec3(0.40 * m.side, -0.30, 1.35);
+        f.props.push(snow(from.lerp(nose, x) + Vec3::Y * 0.60 * x * (1.0 - x), Vec3::splat(0.095) * smooth(x * 6.0)));
+        return;
+    }
+    // What stays on its nose, until it is shaken off.
+    let left = (1.0 - smooth((t - OFF) / 0.10)) * w;
+    if left > 0.02 {
+        for (at, size) in [(vec3(0.0, 0.018, 0.0), vec3(0.074, 0.050, 0.060)), (vec3(0.022, 0.034, -0.012), vec3(0.040, 0.034, 0.038)), (vec3(-0.024, 0.026, -0.006), vec3(0.036, 0.030, 0.036))] {
+            f.props.push(snow(nose + at, size * left));
+        }
+    }
+    flakes(m, w, f, t - HIT, Anchor::On(Part::Head, nose), vec3(0.0, 0.30, 0.25), 38);
+    flakes(m, w, f, t - OFF, Anchor::On(Part::Head, nose), vec3(0.0, 0.18, 0.15), 22);
 }
 fn tastes(m: &Moment) -> Does {
     let t = m.t;

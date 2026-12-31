@@ -127,6 +127,8 @@ mod mac_b1221_ui2;
 mod mac_b1222;
 mod mac_b1253_vr;
 mod mac_b1268_vr_wifi;
+#[cfg(target_os = "macos")]
+mod mac_headset_panel;
 mod b1227_guide;
 mod b1218_link;
 mod capture_3d_window;
@@ -136,6 +138,7 @@ pub(crate) mod b1233_groups_3d;
 pub(crate) mod b1260_graph;
 mod b1299_morph;
 mod b1310_popup;
+mod b1308_launching;
 mod b1233_rows;
 mod b1234_rows;
 mod b1292_small;
@@ -449,6 +452,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return orbit::b1213_social_media_shots(&out);
     }
     // Batch 1218: the VRChat link question over the game, headset and desktop overlay, every language.
+    if only.as_deref() == Some("b1308-cards") {
+        return b1308_launching::cards(&out);
+    }
     if only.as_deref() == Some("vrchat-link") {
         return b1218_link::shots(&out);
     }
@@ -3868,6 +3874,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1291-menus") {
         return b1291_menus::shots(&out, &scenarios);
     }
+    // Home as the headset of a Mac gets it, through the panel's own file.
+    #[cfg(target_os = "macos")]
+    if only.as_deref() == Some("mac-headset") {
+        return mac_headset_panel::shots(&out, &scenarios);
+    }
     if let (Some("b1237-morphs"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         let list = scenarios.iter().find(|s| s.name == "b1237-automation-list").context("the list's scene")?.snapshot.clone();
         return b1237_automation::morphs(gpu, &out, &settings, scale, vec2(width, height), list);
@@ -5534,6 +5545,12 @@ fn with_account(base: &Snapshot, state: crate::state::AccountState, error: Optio
     s.account.state = state;
     s.account.error = error.map(str::to_string);
     s
+}
+
+/// Home as a Mac's headset has it without a game, all of it made up (`--headset-overlay-run`, and the tests of its order).
+#[cfg(target_os = "macos")]
+pub(crate) fn headset_home() -> Snapshot {
+    mac_b1268_vr_wifi::home(idle_snapshot(&Settings::default(), &[]))
 }
 
 pub(crate) fn idle_snapshot(settings: &Settings, sessions: &[orbiters_core::bundle::SessionSummary]) -> Snapshot {

@@ -1450,7 +1450,9 @@ fn await_steamvr(expected: bool) -> anyhow::Result<Option<vr::Client>> {
     if HEADSET.get().is_some() {
         return connect_steamvr();
     }
-    let Some(server) = crate::steamvr_start::arrives(if expected { COMES_WITHIN } else { Duration::ZERO }) else { return Ok(None) };
+    use crate::steamvr_start::app_quits;
+    crate::steamvr_start::hear_quit();
+    let Some(server) = crate::steamvr_start::arrives(if expected { COMES_WITHIN } else { Duration::ZERO }, app_quits) else { return Ok(None) };
     // (One started for a SteamVR that was there: as it was started.)
     let now = std::time::SystemTime::now();
     #[cfg(windows)]
@@ -1459,6 +1461,9 @@ fn await_steamvr(expected: bool) -> anyhow::Result<Option<vr::Client>> {
     std::thread::sleep(crate::steamvr_start::admission(server));
     let began = Instant::now();
     loop {
+        if app_quits() {
+            return Ok(None);
+        }
         match ask_steamvr()? {
             Asked::Answers(client) => return Ok(Some(client)),
             Asked::NotYet if began.elapsed() < TAKES_US_WITHIN => std::thread::sleep(Duration::from_millis(250)),
@@ -1818,6 +1823,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // Before anything else: what an overlay that died left in SteamVR's settings comes back.
     if orbiters_core::here::HERE.steam_vr {
         booster::recover_first(&steamvr);
+    }
+    // The app quits meanwhile: what it had to put back is back, and SteamVR is let go of as this returns.
+    if crate::steamvr_start::app_quits() {
+        return Ok(Ended::Closed);
     }
     // Apart from the link to the service, which comes next: "linked" 2 s late could be either (59123).
     orbiters_core::start_trace::stage("restored");

@@ -1,6 +1,8 @@
 //! Passive admission is only a load-reduction hint. Background Init is the authoritative,
 //! non-launching usability check. No log file is required or read.
 use orbiters_core::locks::*;
+use orbiters_core::app_log::OrLog as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -32,8 +34,29 @@ pub fn on_begin(name: &str, begins: impl Fn() + Send + 'static) -> bool {
     folder.filter(|f| f.join("openvrpaths.vrpath").is_file()).is_some_and(|f| orbiters_core::folder_watch::watch(name, vec![f], begins))
 }
 
-/// The person's SteamVR: the one that runs, or the one that begins `within` this.
-pub fn arrives(within: Duration) -> Option<Session> {
+static QUITS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the app was heard to quit ([`hear_quit`]).
+pub fn app_quits() -> bool {
+    QUITS.load(Ordering::Relaxed)
+}
+
+/// An overlay without a link to the service yet hears on its input that the app quits.
+pub fn hear_quit() {
+    std::thread::Builder::new().name("app-quits".into()).spawn(|| {
+        if quit_said(&mut std::io::stdin().lock()) {
+            QUITS.store(true, Ordering::Relaxed);
+        }
+    }).or_log("a thread could not be started");
+}
+
+/// Returns once `input` says a word (true) or is over without one: an overlay started by hand, or beside a Mac's headset, has none.
+pub(crate) fn quit_said(input: &mut impl std::io::Read) -> bool {
+    input.read_exact(&mut [0]).is_ok()
+}
+
+/// The person's SteamVR: the one that runs, or the one that begins `within` this. None as soon as it `leaves`.
+pub fn arrives(within: Duration, leaves: impl Fn() -> bool) -> Option<Session> {
     let until = Instant::now() + within;
     let (tell, told) = std::sync::mpsc::channel();
     if !within.is_zero() {
@@ -45,16 +68,19 @@ pub fn arrives(within: Duration) -> Option<Session> {
             return Some(server);
         }
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        // (`tell` is held here: without Windows' word it is looked for at this pace alone.)
+        let look = Instant::now() + left.min(LOOKS_EVERY);
+        while !leaves() && Instant::now() < look && told.recv_timeout(HEARS_EVERY).is_err() {}
+        if left.is_zero() || leaves() {
             return None;
         }
-        // (`tell` is held here: without Windows' word it is looked for at this pace alone.)
-        let _ = told.recv_timeout(left.min(LOOKS_EVERY));
     }
 }
 
 /// While SteamVR is waited for and Windows has said nothing.
 const LOOKS_EVERY: Duration = Duration::from_secs(2);
+/// The app that quits waits for this one ([`app_quits`]).
+const HEARS_EVERY: Duration = Duration::from_millis(100);
 
 /// How long until `server` may be asked ([`admitted`]).
 pub fn admission(server: Session) -> Duration {
@@ -123,6 +149,15 @@ mod tests {
         assert!(!sandbox_in_vrpath(persons, vd), "the person's own drivers");
         assert!(!sandbox_in_vrpath(r#"{"runtime":["C:\\Steam"]}"#, manifest), "no external driver");
         assert!(!sandbox_in_vrpath("not json", manifest));
+    }
+    /// 60358: an overlay that waits for SteamVR leaves as the app quits, long before its two minutes are over.
+    #[test]
+    fn the_wait_for_steamvr_ends_as_the_app_quits() {
+        assert!(quit_said(&mut &b"q"[..]));
+        assert!(!quit_said(&mut &b""[..]), "an input that is over says nothing");
+        let began = Instant::now();
+        arrives(Duration::from_secs(60), || began.elapsed() > Duration::from_millis(200));
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
     }
     /// Whoever sleeps for so long finds it admitted, and a clock that was put back holds nobody up.
     #[test]

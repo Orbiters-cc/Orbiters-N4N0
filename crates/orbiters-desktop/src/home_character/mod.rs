@@ -365,6 +365,14 @@ pub fn for_vr_alone(avatar: &str, user: Option<String>) -> impl FnOnce(Arc<Atomi
     read_for_vr(avatar.to_string(), user, None, false)
 }
 
+/// Why an avatar could not be read, with a reason the log can say (60364: none was said).
+fn said(why: anyhow::Error) -> anyhow::Error {
+    if why.is::<orbiters_projects::scene::TooLong>() {
+        return fault("it took too long to read", None, why); // i18n: not shown (the log)
+    }
+    orbiters_core::app_log::readable(why)
+}
+
 fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>>, stands_in: bool) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
     move |cancel| {
         if let Some(c) = from_file() {
@@ -381,7 +389,7 @@ fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>
                 Ok((d.character, hidden))
             }
             // (With its own reason: "it could not be read" was all three people's reports said, 60213.)
-            Found::Failed(why) => Err(orbiters_core::app_log::readable(why)),
+            Found::Failed(why) => Err(said(why)),
             Found::Nowhere if stands_in => {
                 log_info!("the avatar in the headset has no files here: a plain figure stands in for it"); // i18n: not shown (the log)
                 Ok((stand_in::character(), vec![]))
@@ -740,7 +748,7 @@ impl Host {
                 // (The one before it stands on while it is not known whether another computer has this one: Home's columns stay.)
                 Found::Nowhere => self.leaves = self.has.is_some(),
                 Found::Failed(why) => {
-                    log_info!("home character: the avatar worn is not shown: {why:#}", why = orbiters_core::app_log::readable(why)); // i18n: not shown (the log)
+                    log_info!("home character: the avatar worn is not shown: {why:#}", why = said(why)); // i18n: not shown (the log)
                     // Caught while Unity was writing it: the one shown stays, and it is looked at again.
                     if !looked_again {
                         self.unreadable = true;

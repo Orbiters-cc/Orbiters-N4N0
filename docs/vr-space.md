@@ -29,8 +29,13 @@ it is switched off: whoever walked somewhere stands there. It is given back
 **A recenter saves what it finds.** SteamVR's `IVRChaperone::ResetZeroPose` "overrides the user's previously saved zero pose" (Valve's `openvr.h`), and what it
 finds is the headset as our driver tells it, walked distance included: a restart would not take that back. SteamVR tells of a recenter only afterwards, and
 with the same event when another program moves the play space. So a jump of the play space by 0.3 m or more with the head at its centre, looking ahead, is
-taken for one: the distance is given back, and the recenter asked again once the headset's poses show it. That the saved file holds the distance is Valve's
-word and our reading of it; no run has shown it yet (`batch-1315/turn`, the first step of that sandbox turn).
+taken for one: the distance is given back, and the recenter asked again once the headset's poses show it. In the VR sandbox (31 December 2026) a
+driver's offset of 1000 / -500 mm became a centre of 997 / -498 mm in SteamVR's setup. Its chaperone file had not been written three seconds later.
+
+**Hiding a preview reads that file again** (batch 1316), so a recenter made under our preview is lost with it (the head was 503 mm from the centre):
+it is asked again once the poses show the preview gone, a second at most, and then counts (the head 0.7 mm from the centre, simulator).
+**Known limit:** through the play space, a recenter made before the walk and not in SteamVR's file yet is lost when the walk is given back or N4N0
+ends: the person stands where the centre was before that recenter, until they recenter again.
 
 ## Walking and turning before there is a world
 

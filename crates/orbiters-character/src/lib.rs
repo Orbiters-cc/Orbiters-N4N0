@@ -11,6 +11,7 @@ pub mod anim;
 pub mod chase;
 pub mod check;
 mod bytes;
+mod calm;
 pub mod clock;
 pub mod cloth;
 pub mod ctx;

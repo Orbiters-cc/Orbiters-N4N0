@@ -7,6 +7,7 @@
 //! collider, radius, stretch motion, `is_animated`. Written from the documentation and not compared: bones with several
 //! children, hinge and polar limits, sphere and capsule colliders, curves other than those chains', stretch and squish
 //! under a grab, and the grab itself.
+use crate::calm::Calm;
 use crate::physdata::{ColliderSettings, PhysBoneSettings};
 use crate::skeleton::Skeleton;
 use crate::tail::{Capsule, ROUND};
@@ -61,6 +62,7 @@ pub struct PhysBoneChain {
     phase: f32,
     grab: Option<(usize, Vec3)>,
     meets: Option<Meets>,
+    calm: Calm,
 }
 /// What a chain does not go through where it has no collider for it: the ground and the avatar itself.
 #[derive(Clone, Debug)]
@@ -164,6 +166,7 @@ impl PhysBoneChain {
                 links[j].seen = before * 1.5 / long[j];
             }
         }
+        let calm = Calm::new(links.len());
         let mut c = Self {
             settings,
             colliders,
@@ -176,6 +179,7 @@ impl PhysBoneChain {
             phase: 0.,
             grab: None,
             meets: None,
+            calm,
         };
         c.reset(sk);
         c
@@ -193,6 +197,7 @@ impl PhysBoneChain {
     pub fn reset(&mut self, sk: &Skeleton) {
         self.phase = 0.;
         self.grab = None;
+        self.calm.forget();
         self.anchor = self.anchor(sk);
         self.origin = sk.world_pos(0);
         self.tick_origin = self.origin;
@@ -223,6 +228,10 @@ impl PhysBoneChain {
             (l.i, l.parent.map(|p| self.links[p].i), sk.world_pos(l.i), end)
         })
     }
+    /// How often it went wild and was calmed, since it was made.
+    pub fn calmed(&self) -> usize {
+        self.calm.times()
+    }
     /// Whether a hand has it.
     pub(crate) fn is_held(&self) -> bool {
         self.grab.is_some()
@@ -237,6 +246,7 @@ impl PhysBoneChain {
             l.tip += by;
             l.base.p += by;
         }
+        self.calm.carry(by);
         for p in [&mut self.tick_anchor.p, &mut self.tick_origin, &mut self.anchor.p, &mut self.origin] {
             *p += by;
         }
@@ -305,7 +315,7 @@ impl PhysBoneChain {
                 let immobile = (s.immobile * s.immobile_curve.eval(u)).clamp(0., 1.);
                 let delta = if s.immobile_type == 1 { here - last_origin } else { now.p + dq * (l.tip - prev.p) - l.tip };
                 let old = l.tip + delta * immobile;
-                let spring = (s.spring * s.spring_curve.eval(u)).clamp(0., 1.);
+                let spring = (s.spring * s.spring_curve.eval(u)).clamp(0., 1.) * self.calm.keeps;
                 let mut pull = (s.pull * s.pull_curve.eval(u)).clamp(0., 1.);
                 let stiffness = if s.integration_type == 0 {
                     pull *= 1. - spring;
@@ -357,6 +367,14 @@ impl PhysBoneChain {
                 if let Some(m) = &self.meets {
                     dir = m.turn(j, start, dir, len * l.seen);
                 }
+                // As the animation alone would have it.
+                let way = base.q * (offset * scale) / length;
+                if self.calm.led > 1e-3 && self.grab.is_none() {
+                    dir = dir.lerp(way, self.calm.led).try_normalize().unwrap_or(way);
+                }
+                if k < n {
+                    self.calm.look(j, base.p, way, length, dir, self.grab.is_some());
+                }
                 let turn = arc(ref_dir, dir);
                 l.solved = (turn * rot).normalize();
                 l.axis = (turn * axis) * l.stretch;
@@ -366,6 +384,9 @@ impl PhysBoneChain {
             if k < n {
                 prev = now;
                 last_origin = here;
+                if self.calm.stops(1. / HZ) {
+                    self.links.iter_mut().for_each(|l| l.velocity = Vec3::ZERO);
+                }
             }
         }
         self.tick_anchor = prev;

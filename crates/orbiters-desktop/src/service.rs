@@ -848,6 +848,9 @@ impl Service {
             log_info!("service quit waiting for child processes");
             for (pid, what) in crate::children::end_all(leave_within) {
                 log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
+                if what == crate::controller::kept_projects::ROLE {
+                    log_warn!("quitting: the round was at: {at}", at = orbiters_core::app_log::Word(crate::controller::kept_projects::was_making())); // i18n: not shown (a log's line)
+                }
             }
             crate::quit_times::step("the programs"); // i18n: not shown (the log)
             crate::quit_times::done(programs.map(crate::children::Following::seen).unwrap_or_default());

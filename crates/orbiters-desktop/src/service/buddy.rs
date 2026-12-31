@@ -5,7 +5,8 @@
 use super::Service;
 use crate::controller::buddy::{is_due, may_be_ahead, rests, wanted, ROLE};
 use crate::ipc::Role;
-use crate::state::{BuddyStage, BuddyWord, Snapshot};
+use crate::state::{BuddyHeld, BuddyStage, BuddyWord, Snapshot};
+use orbiters_core::app_log::Word;
 use orbiters_core::games::{self, Library, Runs};
 use orbiters_core::locks::*;
 use orbiters_core::{log_info, log_warn};
@@ -181,6 +182,27 @@ fn end(ended: Option<Option<i32>>, goes: bool, told: bool, called: Option<Durati
     }
 }
 
+/// How far one got that was called home and did not come, for the log and the reports.
+fn how_far(goes: bool, stage: BuddyStage) -> &'static str {
+    match stage {
+        _ if goes => "it was home and did not end", // i18n: not shown (the log)
+        BuddyStage::In => "it was not ready yet", // i18n: not shown (the log)
+        BuddyStage::Ready => "it had not come out", // i18n: not shown (the log)
+        BuddyStage::Out => "it was out", // i18n: not shown (the log)
+        BuddyStage::Landed => "it stood in its place", // i18n: not shown (the log)
+    }
+}
+/// What went on beside it then.
+fn beside(s: &Snapshot) -> &'static str {
+    match s.buddy.held {
+        Some(BuddyHeld::Full) => "something filled the display", // i18n: not shown (the log)
+        Some(BuddyHeld::Dark) => "the display was locked or off", // i18n: not shown (the log)
+        None if rests(s) => "it rested", // i18n: not shown (the log)
+        None if s.buddy.game => "a game ran", // i18n: not shown (the log)
+        None => "nothing kept it", // i18n: not shown (the log)
+    }
+}
+
 /// Whether the account is still there it went out with.
 #[derive(Debug, PartialEq)]
 enum Account {
@@ -298,6 +320,8 @@ impl Service {
                     return out;
                 }
                 End::Fell(fall) => {
+                    // (What a report of it has to say: 60468 left open whether it was on its way, or the computer had slept.)
+                    let late = (b.goes, b.called.map_or(0, |c| c.elapsed().as_secs()));
                     if let Some(child) = b.child.as_mut() {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -312,7 +336,7 @@ impl Service {
                         match fall {
                             Fall::Told => log_info!("the avatar on the desktop is home again: its process said why"), // i18n: not shown (the log)
                             Fall::Ended(code) => log_warn!("the avatar on the desktop is home again: its process ended with {code}", code = code.unwrap_or(-1)),
-                            Fall::Late => log_warn!("the avatar on the desktop is home again: its process did not come when it was called"),
+                            Fall::Late => log_warn!("the avatar on the desktop is home again: its process did not come when it was called ({at}, {beside}, {s} s)", at = Word(how_far(late.0, snap.buddy.stage)), beside = Word(beside(&snap)), s = late.1),
                             Fall::Stuck => log_warn!("the avatar did not go out on the desktop: its process was not ready after {s} s", s = OUT_BY.as_secs()),
                         }
                         self.ctl.buddy_fell();
@@ -460,6 +484,17 @@ mod tests {
         assert_eq!(end(Some(Some(1)), false, false, secs(1), None), End::Went);
         assert_eq!(end(Some(Some(5)), false, false, None, None), End::Fell(Fall::Ended(Some(5))));
         assert_eq!(end(Some(Some(0)), true, true, None, None), End::Fell(Fall::Told));
+    }
+
+    /// A report of one that did not come says how far it was, and what went on.
+    #[test]
+    fn what_is_said_of_one_that_did_not_come() {
+        let mut s = Snapshot::new(orbiters_core::settings::Settings::default());
+        assert_eq!((how_far(true, BuddyStage::In), how_far(false, BuddyStage::Out), beside(&s)), ("it was home and did not end", "it was out", "nothing kept it"));
+        s.buddy.game = true;
+        assert_eq!(beside(&s), "a game ran");
+        s.buddy.held = Some(BuddyHeld::Dark);
+        assert_eq!(beside(&s), "the display was locked or off");
     }
 
     /// It is told at once what it acts on, and sleeps through the rest.

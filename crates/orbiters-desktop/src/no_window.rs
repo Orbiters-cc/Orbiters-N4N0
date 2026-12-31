@@ -3,7 +3,7 @@
 //!
 //! - [`Sign`]: after [`LONG`] without a window, a small notice that it is being opened. It takes neither the keyboard nor the screen of a game.
 //! - [`ask`]: no window came in any of the ways there are (`service/window_watch.rs`), or the app itself could not start: a message box says
-//!   what to do, and tries again when it is told to or when the app is opened once more. While something fills the screen, a notification says it.
+//!   what to do, and tries again when it is told to or when the app is opened once more. While something fills the screen, a notification says it, and the message box comes after it.
 
 use orbiters_i18n::tr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,12 +50,18 @@ impl Case {
     }
 }
 
-/// A test's app (its own folders) speaks up only where nobody is: never on the desktop of whoever sits at this computer.
+/// A test's app (its own folders) speaks up only where nobody is: never on the desktop of whoever sits at this computer, and without the sound
+/// Windows plays with a message box.
 fn may_speak() -> bool {
     #[cfg(windows)]
-    return crate::children::sandboxed_service().is_none() || win::desktop().is_some_and(|name| name != "Default"); // i18n: not shown (a name of Windows')
+    return !crate::children::sandboxed() || win::desktop().is_some_and(|name| name != "Default") && orbiters_ui::no_beep::silence(); // i18n: not shown (a name of Windows')
     #[cfg(not(windows))]
-    crate::children::sandboxed_service().is_none()
+    !crate::children::sandboxed()
+}
+
+/// Something fills the person's screen: nothing is put over it. (A test's app is not on that screen, `may_speak`.)
+fn in_the_way() -> bool {
+    !crate::children::sandboxed() && crate::away::full_screen()
 }
 
 /// Says that `case` happened and what to do; whether to try again now. Until it is answered, or `opened_again` (the app was opened once
@@ -71,13 +77,37 @@ pub fn ask(case: &Case, opened_again: impl Fn() -> bool, leaves: impl Fn() -> bo
 }
 
 fn asked(case: &Case, opened_again: impl Fn() -> bool, leaves: impl Fn() -> bool) -> bool {
-    #[cfg(windows)]
-    if !crate::away::full_screen() {
-        return win::ask(&case.asked(), opened_again, leaves);
+    if in_the_way() {
+        // Windows shows no banner over a game: it is in its list. So the message comes too, once the screen is free.
+        crate::system_notice::told("no window", case.what(), case.what_to_do()); // i18n: not shown (the log)
+        if let Some(again) = until_free(in_the_way, &opened_again, &leaves, Duration::from_secs(2)) {
+            return again;
+        }
     }
-    let _ = (opened_again, leaves);
-    crate::system_notice::told("no window", case.what(), case.what_to_do()); // i18n: not shown (the log)
-    false
+    #[cfg(windows)]
+    return win::ask(&case.asked(), opened_again, leaves);
+    #[cfg(not(windows))]
+    {
+        crate::system_notice::told("no window", case.what(), case.what_to_do()); // i18n: not shown (the log)
+        false
+    }
+}
+
+/// Waits until nothing is in the way for two looks in a row, `apart` from each other (between two games, or a film's end): none. What answered
+/// meanwhile, otherwise.
+fn until_free(in_the_way: impl Fn() -> bool, opened_again: impl Fn() -> bool, leaves: impl Fn() -> bool, apart: Duration) -> Option<bool> {
+    let mut free = 0;
+    while free < 2 {
+        if leaves() {
+            return Some(false);
+        }
+        if opened_again() {
+            return Some(true);
+        }
+        std::thread::sleep(apart);
+        free = if in_the_way() { 0 } else { free + 1 };
+    }
+    None
 }
 
 /// The app was opened by the person and ended before it was there, on `why`: says so, and starts it again when told to.
@@ -87,7 +117,9 @@ pub fn the_app_did_not_start(why: Option<String>) {
         return;
     }
     crate::language::follow(&orbiters_core::settings::Settings::load());
-    if !ask(&Case::App(why), || false, || false) {
+    // (behind a game this process waits for it, and not for good)
+    let begun = std::time::Instant::now();
+    if !ask(&Case::App(why), || false, || in_the_way() && begun.elapsed() > Duration::from_secs(1800)) {
         return;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -157,7 +189,7 @@ impl Sign {
                 return;
             }
             self.looked = waited + Duration::from_secs(1);
-            if seen() || !may_speak() || crate::away::full_screen() {
+            if seen() || !may_speak() || in_the_way() {
                 return;
             }
             self.given = true;
@@ -270,17 +302,35 @@ mod tests {
         assert!(Left::of("anything else").is_none() && Left::of("hung card soon 3 x").is_none() && Left::of("").is_none());
     }
 
+    /// A notification behind a game is seen by nobody: the message is there once the game is over.
+    #[test]
+    fn behind_a_game_the_message_waits_for_its_end() {
+        use std::cell::Cell;
+        let looks = Cell::new(0);
+        // A game, a moment between two, the second one, and its end.
+        let in_the_way = || {
+            looks.set(looks.get() + 1);
+            [true, true, false, true, false, false][looks.get() - 1]
+        };
+        assert_eq!(until_free(in_the_way, || false, || false, Duration::ZERO), None);
+        assert_eq!(looks.get(), 6);
+        assert_eq!(until_free(|| true, || true, || false, Duration::ZERO), Some(true), "opened again meanwhile");
+        assert_eq!(until_free(|| true, || false, || true, Duration::ZERO), Some(false), "the app ends");
+    }
+
     /// The box is closed by what answers it from outside too: the app opened again, or its end.
     #[cfg(windows)]
     #[test]
     fn a_box_is_answered_by_opening_the_app_again_and_leaves_with_it() {
         crate::test_desktop::on_its_own("no-window", || {
             assert_ne!(win::desktop().as_deref(), Some("Default"), "never on the desktop of whoever sits here");
+            assert!(may_speak() && orbiters_ui::no_beep::silence(), "and without a sound");
             let begun = std::time::Instant::now();
             let due = move || begun.elapsed() > Duration::from_millis(700);
             assert!(win::ask("again", due, || false), "opened once more: that is trying again");
             assert!(begun.elapsed() > Duration::from_millis(700), "the box stood until then");
             assert!(!win::ask("over", || false, || true), "the app ends");
+            assert_eq!(orbiters_ui::no_beep::held(), 2, "the sound of each was held back");
         });
     }
 }

@@ -163,7 +163,6 @@ pub struct NotShown {
 }
 
 impl NotShown {
-    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
     fn chosen(why: &'static str) -> Self {
         Self { why: Fault { what: why, code: None }, chosen: true }
     }
@@ -197,7 +196,7 @@ pub fn told_on(who: &'static str, title: &str, body: &str, route: &str, sounded:
     #[cfg(test)]
     ROUTED.lock().unwrap().push((title.to_string(), route.to_string(), sounded));
     #[cfg(all(target_os = "macos", not(test)))]
-    let shown = || mac::post(title, body, !sounded, Some(route));
+    let shown = || out(|| mac::post(title, body, !sounded, Some(route)));
     #[cfg(not(all(target_os = "macos", not(test))))]
     let shown = || {
         let _ = (route, sounded);
@@ -222,6 +221,26 @@ fn said(who: &'static str, shown: Result<(), NotShown>) -> bool {
     }
 }
 
+/// The one way out to the person's own notifications, whatever asks and on every system: never for an app that is not theirs (a sandboxed
+/// one, a harness's, a test's). A sandbox's own troubles were in the person's list as their app's (31 December 2026).
+#[cfg_attr(test, allow(dead_code))]
+fn out(post: impl FnOnce() -> Result<(), NotShown>) -> Result<(), NotShown> {
+    let_out(crate::children::sandboxed(), post)
+}
+
+fn let_out(of_its_own: bool, post: impl FnOnce() -> Result<(), NotShown>) -> Result<(), NotShown> {
+    if of_its_own {
+        return Err(NotShown::chosen("an app in folders of its own shows the person none")); // i18n: not shown (the log)
+    }
+    post()
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn notify_send(title: &str, body: &str) -> Result<(), NotShown> {
+    let status = std::process::Command::new("notify-send").arg("--app-name=Orbiters - N4N0").arg("--").arg(title).arg(body).status().map_err(|e| NotShown::failed("notify-send did not start", e.raw_os_error().map(i64::from)))?; // i18n: not shown (a command)
+    if status.success() { Ok(()) } else { Err(NotShown::failed("notify-send ended with", status.code().map(i64::from))) } // i18n: not shown (the log)
+}
+
 /// `title` over `body`, as a notification of the system's.
 pub fn show(title: &str, body: &str) -> Result<(), NotShown> {
     #[cfg(test)]
@@ -234,18 +253,17 @@ pub fn show(title: &str, body: &str) -> Result<(), NotShown> {
     }
     #[cfg(all(windows, not(test)))]
     {
-        win::show(title, body)
+        out(|| win::show(title, body))
     }
     // macOS: Notification Center, as the app's own (UserNotifications).
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        mac::show(title, body)
+        out(|| mac::show(title, body))
     }
     // Linux: the desktop's notifications through `notify-send` (libnotify), where it is installed; else the window's.
     #[cfg(all(target_os = "linux", not(test)))]
     {
-        let status = std::process::Command::new("notify-send").arg("--app-name=Orbiters - N4N0").arg("--").arg(title).arg(body).status().map_err(|e| NotShown::failed("notify-send did not start", e.raw_os_error().map(i64::from)))?; // i18n: not shown (a command)
-        if status.success() { Ok(()) } else { Err(NotShown::failed("notify-send ended with", status.code().map(i64::from))) } // i18n: not shown (the log)
+        out(|| notify_send(title, body))
     }
     #[cfg(all(not(any(windows, target_os = "macos", target_os = "linux")), not(test)))]
     {
@@ -269,7 +287,7 @@ pub fn route_clicks(open: std::sync::Arc<dyn Fn(String) + Send + Sync>) {
 pub fn show_routed(title: &str, body: &str, route: &str) -> Result<(), NotShown> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        mac::post(title, body, false, Some(route))
+        out(|| mac::post(title, body, false, Some(route)))
     }
     #[cfg(not(all(target_os = "macos", not(test))))]
     {
@@ -646,6 +664,19 @@ mod tests {
     fn a_run_in_its_own_folders_names_no_app_in_the_registry() {
         assert!(orbiters_core::paths::roots().is_some(), "folders of its own (precondition)");
         assert!(!registers());
+    }
+
+    /// Three notifications of a sandboxed app were in the person's own list. Every call that shows one goes through the one door, and the
+    /// door is shut for an app that is not theirs.
+    #[test]
+    fn an_app_in_folders_of_its_own_never_shows_the_person_a_notification() {
+        assert!(crate::children::sandboxed(), "as a sandboxed app, a screenshot's and this test are (precondition)");
+        assert!(out(|| panic!("it got out")).is_err_and(|e| e.chosen), "and it is no fault");
+        assert!(let_out(false, || Ok(())).is_ok(), "the person's own app shows them");
+        for call in ["win::show(", "mac::show(", "mac::post(", "notify_send("] {
+            let beside = |line: &&str| line.contains(call) && !line.contains("fn ") && !line.contains('"') && !line.contains(&format!("out(|| {call}"));
+            assert_eq!(include_str!("system_notice.rs").lines().find(beside), None);
+        }
     }
 
     /// Why one was not shown is in the log's own words, a report's too; the person's own choice is no report.

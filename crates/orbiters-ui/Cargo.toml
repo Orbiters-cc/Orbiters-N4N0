@@ -39,6 +39,8 @@ windows = { workspace = true, features = [
     # What a process that does not answer did so far (at_work.rs).
     "Wdk_System_SystemInformation",
     "Win32_System_WindowsProgramming",
+    # A test's message box without its sound (no_beep.rs).
+    "Win32_System_Memory",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

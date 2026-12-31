@@ -501,6 +501,8 @@ pub fn options(on: On) -> WgpuConfiguration {
         if on == On::Software {
             // (no driver of a graphics card is touched)
             wgpu::hal::dx12::expose_only_once(|d| d.software);
+            // Direct3D's own checker, in development builds only, loses this device within a second of drawing.
+            setup.instance_descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
         } else if let Some(one) = Seen::to_list(&seen, kind).cloned() {
             if wgpu::Backends::from_env().is_none() {
                 LISTED_ONE.store(true, Ordering::Relaxed);

@@ -309,6 +309,14 @@ impl Tab {
         &mut self.keyboard
     }
 
+    /// What `f` draws, in the window's colours over the tab's background.
+    pub fn dressed<R>(&self, snap: &Snapshot, f: impl FnOnce() -> R) -> R {
+        let ground = self.backdrop.ground;
+        let tokens = look::Tokens::of(&crate::appearance::look(&snap.settings.appearance));
+        let tokens = ground.map_or(tokens, |g| tokens.over(g));
+        theme::in_tokens(&tokens, || theme::with_background(ground.is_some(), f))
+    }
+
     /// A frame of the tab: Home, as the window draws it, in the window's colours over the background's picture.
     pub fn show(&mut self, ui: &mut Ui, snap: &Snapshot, ctl: &Ctl) {
         let ctx = ui.ctx().clone();

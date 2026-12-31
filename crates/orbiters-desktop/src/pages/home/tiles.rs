@@ -4,9 +4,9 @@ use crate::overlay::menu_ui;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &mut super::super::network::State, launcher: &mut super::super::launcher::State, wearing: &mut super::wearing::State, said: crate::home_character::Said, acts: &mut Vec<Act>) {
     // Home begins with what is on it: no title (batch 1308, the owner: "Remove the vr settings tile and Home title at the top on the home page").
-    // Where the page's look is chosen (batch 1129 E2: Settings' Appearance) stands at the end of the first heading there is.
-    let look = || Button::new(tr("Customize")).icon(icons::PALETTE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-customize").hint(tr("The colors, the font and the background of Home and every page"));
-    let look_w = look().desired_width(ui);
+    // Where the page's look is chosen (batch 1129 E2: Settings' Appearance) and its panels are arranged (batch 1314) stands at the end of the first heading there is.
+    let ways = super::arranged::Ways::of(ui);
+    let look_w = ways.width();
 
     // In a Mac's headset what one comes for is first and whole, under no scrolling: Play, then Where, then Wearing.
     let play_first = super::super::in_headset();
@@ -66,8 +66,8 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
             end -= 8.0 + look_w;
             pos2(end + look_w, cap.top() + 15.0)
         });
-        if look().show_at(ui, Rect::from_min_size(pos2(at.x - look_w, at.y - 16.0), vec2(look_w, 32.0))).clicked() {
-            cx.go = Some(super::super::Go::Settings("appearance"));
+        if ways.show(ui, cx, at) {
+            acts.push(Act::Arrange);
         }
         if menu.listening {
             // N4N0 listens: its dot breathes, after its features' name.
@@ -354,6 +354,13 @@ pub(super) fn feature_compact(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Ico
     };
     let bg = anim::color(&ctx, id.with("chip-bg"), bg, Spring::SOFT);
     let fg = anim::color(&ctx, id.with("chip-fg"), fg, Spring::SOFT);
+    if r.width() < super::super::automation::card::SMALL {
+        // (A small panel of Home somebody arranged: its sign over its name.)
+        super::super::automation::card::small(&p, r, menu_ui::glyph(icon), fg, title, hover);
+        news_dot(&p, cx, target, Rect::from_center_size(pos2(r.center().x, r.center().y - 11.0), Vec2::splat(22.0)));
+        resp.on_hover_text(if state.soon { tr(CALLS_SOON_NOTE) } else { title });
+        return;
+    }
     let chip = Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 16.0), vec2(32.0, 32.0));
     p.rect_filled(chip, theme::radius(orbiters_ui::looks::inner_radius(14.0, 12.0, 10.0)), bg);
     widgets::icon(&p, chip.center(), menu_ui::glyph(icon), 15.0, fg);

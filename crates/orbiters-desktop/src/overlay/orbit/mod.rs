@@ -65,6 +65,8 @@ pub mod retro;
 pub mod sheet_view;
 mod closing_page;
 mod launcher;
+pub mod arrange_tools;
+mod widgets;
 #[cfg(target_os = "macos")]
 pub mod live_layer;
 mod clip;
@@ -424,6 +426,9 @@ pub struct Panels {
     /// physical key seen for it.
     avatars: crate::public_avatars::Gallery,
     avatar_pictures: Option<crate::worlds::Pictures>,
+    /// An arranged All tools: what its widgets show, and the pictures of the worlds and avatars on them (batch 1314).
+    widgets: widgets::Widgets,
+    widget_pictures: Option<crate::worlds::Pictures>,
     avatars_typing: bool,
     /// "Report a problem" as it is being written.
     problem: problem::Draft,
@@ -794,6 +799,8 @@ impl Panels {
             gun_choose_wait: None,
             avatars: crate::public_avatars::Gallery::default(),
             avatar_pictures: None,
+            widgets: Default::default(),
+            widget_pictures: None,
             avatars_typing: false,
             problem: Default::default(),
             avatar_favorites_asked: None,
@@ -1447,6 +1454,7 @@ impl Panels {
         }
         self.gun_pictures = None;
         self.avatar_pictures = None;
+        self.widget_pictures = None;
         self.launcher = None;
         if self.stage.worlds.is_none() {
             // Their textures went with it.
@@ -1584,7 +1592,7 @@ impl Panels {
             self.stop_sheet_view();
             self.closing_page = None;
             if let Some(page) = self.launcher.as_mut() {
-                page.hidden(&self.backend);
+                page.hidden(&self.backend, false);
             }
             self.facts.sheet = None;
             // The menu went: nothing of Worlds' page turns or loads behind it (the desktop's loop no longer calls `follow` with no menu up).
@@ -2292,17 +2300,32 @@ fn taken_when(at: u64, now: u64) -> String {
     format!("{day}, {:02}:{:02}", then.hour(), then.minute())
 }
 
+/// The day of the month and its month: "31 Dec".
+fn date_short(then: time::OffsetDateTime) -> String {
+    const MONTHS: [&str; 12] = [mark("Jan"), mark("Feb"), mark("Mar"), mark("Apr"), mark("May"), mark("Jun"), mark("Jul"), mark("Aug"), mark("Sep"), mark("Oct"), mark("Nov"), mark("Dec")];
+    tr!("{day} {month}", day = then.day(), month = tr_ctx("month", MONTHS[then.month() as usize - 1]))
+}
+
+fn weekday_short(then: time::OffsetDateTime) -> &'static str {
+    const WEEKDAYS: [&str; 7] = [mark("Mon"), mark("Tue"), mark("Wed"), mark("Thu"), mark("Fri"), mark("Sat"), mark("Sun")];
+    tr(WEEKDAYS[then.weekday().number_days_from_monday() as usize])
+}
+
+/// A day with its weekday: "Thu 31 Dec".
+fn day_short(at: u64) -> String {
+    let Ok(then) = time::OffsetDateTime::from_unix_timestamp(at as i64) else { return String::new() };
+    let then = then.to_offset(local_offset());
+    tr!("{weekday} {date}", weekday = weekday_short(then), date = date_short(then))
+}
+
 /// When a visit was, so that two are told apart: the day and time this week, the date before that.
 fn day_and_time(at: u64, now: u64) -> String {
-    let offset = local_offset();
     let Ok(then) = time::OffsetDateTime::from_unix_timestamp(at as i64) else { return String::new() };
-    let then = then.to_offset(offset);
+    let then = then.to_offset(local_offset());
     if now.saturating_sub(at) >= 6 * 86_400 {
-        const MONTHS: [&str; 12] = [mark("Jan"), mark("Feb"), mark("Mar"), mark("Apr"), mark("May"), mark("Jun"), mark("Jul"), mark("Aug"), mark("Sep"), mark("Oct"), mark("Nov"), mark("Dec")];
-        return tr!("{day} {month}", day = then.day(), month = tr_ctx("month", MONTHS[then.month() as usize - 1]));
+        return date_short(then);
     }
-    const WEEKDAYS: [&str; 7] = [mark("Mon"), mark("Tue"), mark("Wed"), mark("Thu"), mark("Fri"), mark("Sat"), mark("Sun")];
-    tr!("{weekday} {time}", weekday = tr(WEEKDAYS[then.weekday().number_days_from_monday() as usize]), time = format!("{:02}:{:02}", then.hour(), then.minute()))
+    tr!("{weekday} {time}", weekday = weekday_short(then), time = format!("{:02}:{:02}", then.hour(), then.minute()))
 }
 
 /// Where the person was, as the Instances sheet shows it: a row for each world, its last time first. `rows` come the newest first.
@@ -2420,9 +2443,10 @@ fn list_surface(sheet: Sheet) -> Option<Surface> {
         Sheet::AvatarGun => Surface::AvatarGun,
         Sheet::PublicAvatars => Surface::PublicAvatars,
         Sheet::Social => Surface::Talk,
+        Sheet::All => Surface::Tools,
         _ => return None,
     };
-    panels::scrolls(sheet).then_some(surface)
+    (sheet == Sheet::All || panels::scrolls(sheet)).then_some(surface)
 }
 
 /// How long what stopped a 3D picture stays said.
@@ -2525,6 +2549,7 @@ fn avatar_pictures_into(
     sheet: Sheet,
     gun_pictures: &mut Option<crate::worlds::Pictures>,
     avatar_pictures: &mut Option<crate::worlds::Pictures>,
+    widget_pictures: &mut Option<crate::worlds::Pictures>,
     backend: &Ctl,
     // The avatar the gun holds as the settings say (its address and picture), for when its tile is not in view.
     gun_chosen: Option<(String, String)>,
@@ -2535,10 +2560,15 @@ fn avatar_pictures_into(
     let set = match sheet {
         Sheet::AvatarGun => gun_pictures,
         Sheet::PublicAvatars => avatar_pictures,
+        Sheet::All if facts.widgets.is_some() => widget_pictures,
         _ => return,
     };
     let pictures = set.get_or_insert_with(|| crate::worlds::Pictures::with_backend(ctx, Some(backend.clone())).within(super::PICTURES_HOLD));
     let scroll = facts.gallery_scroll;
+    if sheet == Sheet::All {
+        facts.widget_pictures = widgets::pictures(facts.widgets.as_deref(), |picture| pictures.get_at(textures, now, picture).map(|t| t.id()));
+        return;
+    }
     if sheet == Sheet::AvatarGun {
         let gun = &mut facts.avatar_gun;
         let Some(scope) = gun.scope.clone() else { return };

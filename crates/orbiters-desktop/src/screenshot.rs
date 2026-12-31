@@ -138,6 +138,7 @@ pub(crate) mod b1233_groups_3d;
 pub(crate) mod b1260_graph;
 mod b1299_morph;
 mod b1310_popup;
+mod b1314_home;
 mod b1308_launching;
 mod b1233_rows;
 mod b1234_rows;
@@ -3849,6 +3850,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1299_morph::append(&mut scenarios);
     // Batch 1310: the desktop's cards.
     b1310_popup::append(&mut scenarios);
+    // Batch 1314: Home arranged, in the window.
+    b1314_home::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3873,6 +3876,12 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // The same Home as the first page of our own Quick Menu, before VRChat has an instance (batch 1291).
     if only.as_deref() == Some("b1291-menus") {
         return b1291_menus::shots(&out, &scenarios);
+    }
+    if only.as_deref() == Some("b1314-tools") {
+        return b1314_home::tools_shots(&out, &scenarios);
+    }
+    if only.as_deref() == Some("b1314-home") {
+        return b1314_home::shots(&out, &scenarios);
     }
     // Home as the headset of a Mac gets it, through the panel's own file.
     #[cfg(target_os = "macos")]
@@ -3927,6 +3936,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         vrchat_kept::prepare(&mut sc);
         b1215_misc::prepare(sc.name);
         let mut size = vec2(width, height);
+        if sc.name == "b1314-window-narrow" {
+            size.x = 900.0;
+        }
         if sc.name == "title-free-space-narrow" {
             size.x = 760.0;
         }
@@ -4230,6 +4242,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1260_avatar::stage(&ctx, &mut app, sc.name, f);
         b1284_desktop::stage(&ctx, &mut app, sc.name, f);
         b1306_hand::stage(&ctx, &mut app, sc.name, f);
+        b1314_home::stage(&ctx, &mut app, sc, f);
         input.events.extend(b1306_hand::events(&ctx, sc.name, f));
         b1292_small::still(&ctx, &mut app, sc.name, f);
         b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);

@@ -448,6 +448,10 @@ pub struct HomeSettings {
     pub pins: Vec<AccountPins>,
     /// The worlds pinned in Where, in the order pinned: this computer's, whatever account plays (a world is anyone's to go to).
     pub worlds: Vec<PinnedWorld>,
+    /// How this computer's person arranged Home's panels: their order, their sizes, those put away. Empty: as it comes (batch 1314).
+    pub panels: Vec<crate::board::Kept>,
+    /// The same of the overlay's All tools.
+    pub tools: crate::widget_grid::KeptPage,
 }
 
 impl Default for HomeSettings {
@@ -467,6 +471,8 @@ impl Default for HomeSettings {
             still_told: StillBy::default(),
             pins: Vec::new(),
             worlds: Vec::new(),
+            panels: Vec::new(),
+            tools: crate::widget_grid::KeptPage::default(),
         }
     }
 }

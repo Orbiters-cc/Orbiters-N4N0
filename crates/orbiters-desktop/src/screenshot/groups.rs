@@ -413,6 +413,17 @@ fn entry(scope: &Scope, op: &str, kind: Kind, state: Stands, made: Option<&str>)
     })
 }
 
+/// Several groups on Home, with their pictures (another file's scenes).
+pub(super) fn stand_in(ctx: &egui::Context, home: &mut crate::pages::home::State, snapshot: &Snapshot) {
+    let state = home.groups_mut();
+    stage::scope(state, Scope::of(snapshot));
+    for (i, c) in cards().iter().enumerate() {
+        stage::picture(ctx, state, &c.banner_url, color_image(&landscape(480, 270, i as u32)));
+        stage::picture(ctx, state, &c.icon_url, color_image(&icon(i as u32)));
+    }
+    stage::groups(state, cards());
+}
+
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &Snapshot, f: u32) {
     if !name.starts_with("groups-") || f != 0 {
         return;

@@ -112,6 +112,16 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Pictures if facts.no_camera() => (tr(MEDIA).into(), tr("Your pictures and 3D captures.").into()),
         Action::Pictures => (tr(MEDIA).into(), tr("Take a 3D picture, record a scene, see your captures.").into()),
         Action::All => (tr("All tools").into(), tr("Everything Orbiters can do from here.").into()),
+        Action::ArrangeTools => (tr(crate::arrange_map::ARRANGE).into(), tr(super::super::arrange_tools::WHY).into()),
+        Action::Arranging(does) => (does.words().into(), tr(match does {
+            ArrangeDo::Look => mark("Colors, glass and corners of the menus. Back leads here again."),
+            ArrangeDo::Undo => mark("Take the last change back."),
+            ArrangeDo::Done => mark("Keep it, and go back to All tools."),
+        }).into()),
+        Action::WidgetWorld(n) => (facts.widgets.as_ref()?.worlds.get(n as usize)?.name.clone(), tr("Its pictures, its instances, and the way there.").into()),
+        Action::WidgetRun(id) => (facts.widgets.as_ref()?.flows.iter().find(|f| f.id == id)?.name.clone(), tr("Run this automation now.").into()),
+        Action::WidgetAvatar(n) => (facts.widgets.as_ref()?.avatars.get(n as usize)?.name.clone(), tr("Put this avatar on.").into()),
+        Action::WidgetState(n) => (facts.widgets.as_ref()?.states.get(n as usize)?.1.clone(), tr("Put the avatar back as it was saved.").into()),
         Action::Launcher => (tr("Home").into(), tr("Start VRChat, see your friends, and set up your headset.").into()),
         Action::PictureTimer => timer_words(facts.timer),
         Action::PictureLength => (

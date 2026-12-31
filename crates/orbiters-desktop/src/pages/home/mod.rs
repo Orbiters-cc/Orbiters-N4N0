@@ -31,6 +31,7 @@ use std::time::Duration;
 
 
 pub(crate) mod feedback;
+pub mod arranged;
 mod bar;
 pub mod clothes;
 pub mod copies;
@@ -154,6 +155,8 @@ enum Act {
     PlayerStep(crate::hand_player::place::Step),
     /// Public Avatars opened (batch 1201 E).
     Avatars,
+    /// The map of Home's panels opened (batch 1314).
+    Arrange,
 }
 
 use crate::home_ways::ForTheMenus;
@@ -212,6 +215,9 @@ pub struct State {
     clothes: clothes::State,
     /// Why it stands still, under its feet (batch 1292).
     still: still_line::State,
+    /// Home's panels being arranged, and how high each was as it was drawn last (batch 1314).
+    arranging: Option<Box<arranged::Arranging>>,
+    heights: std::collections::HashMap<&'static str, f32>,
 }
 
 impl State {
@@ -229,7 +235,7 @@ impl State {
     /// Something on Home is in use (`crate::window_rest`): a profile's window open, the music page, which plays,
     /// pauses and sets the volume of what plays, or something being written to the Orbiters team.
     pub fn holds(&self) -> bool {
-        self.launcher.holds() || self.shown() == Some(Page::Music) || (matches!(self.shown(), Some(Page::Suggest | Page::Type)) && self.feedback.holds())
+        self.launcher.holds() || self.arranging.is_some() || self.shown() == Some(Page::Music) || (matches!(self.shown(), Some(Page::Suggest | Page::Type)) && self.feedback.holds())
     }
 
     /// A sheet or dialog of Home's is up over it (a profile, Previous instances, an edit of one's own card): it owns the
@@ -241,6 +247,7 @@ impl State {
     /// Back to Home itself (the sidebar's Home pressed on a feature's page, or on All tools).
     pub fn back_home(&mut self) {
         self.groups.close();
+        self.arranging = None;
         self.all_tools = false;
         self.avatars_open = false;
         if let Some(avatars) = self.avatars.as_mut() {
@@ -270,13 +277,13 @@ impl State {
     /// Groups, or All tools), so the cache lifecycle can immediately prune unused blur bands when switching back.
     pub fn subpage_key(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(&(self.shown, self.avatars_open, std::mem::discriminant(&self.groups.open), self.all_tools), &mut h);
+        std::hash::Hash::hash(&(self.shown, self.avatars_open, std::mem::discriminant(&self.groups.open), self.all_tools, self.arranging.is_some()), &mut h);
         std::hash::Hasher::finish(&h)
     }
 
     /// Home itself shows, not a page opened from it: as the last frame left it.
     fn itself(&self) -> bool {
-        self.holder.is_none() && !self.avatars_open && !self.all_tools && !self.groups.page_open() && self.shown.is_none_or(|p| p == Page::Home)
+        self.holder.is_none() && self.arranging.is_none() && !self.avatars_open && !self.all_tools && !self.groups.page_open() && self.shown.is_none_or(|p| p == Page::Home)
     }
 
     /// The avatar worn standing on Home, drawn before the side menu and the page so that both lie over it: read when it is one of
@@ -290,7 +297,10 @@ impl State {
             return;
         }
         let ctx = ui.ctx().clone();
-        let room = figure::place(page, self.launcher.shown());
+        let room = match arranged::friends(snap).filter(|_| self.launcher.shown()) {
+            Some(orbiters_core::board::Size::Left) => figure::place_after_friends(page).0,
+            at => figure::place(page, at == Some(orbiters_core::board::Size::Right)),
+        };
         // (While a game runs and it is shown all the same, the switch for that stands under its buttons.)
         let forced = snap.settings.home.force_show;
         let waits = self.character.waits(snap);
@@ -537,6 +547,12 @@ impl State {
         self.all_tools = true;
     }
 
+    /// The map of Home's panels shows in its place ("Arrange", the screenshot review).
+    pub fn open_arranging(&mut self, snap: &crate::state::Snapshot) -> &mut arranged::Arranging {
+        let aside = self.standing.map_or(0.0, |(at, moved)| at.aside * moved);
+        self.arranging.insert(Box::new(arranged::Arranging::new(snap, aside)))
+    }
+
     /// Public Avatars shows in Home's place (Home's button, the screenshot review).
     pub fn open_public_avatars(&mut self) -> &mut super::public_avatars::State {
         self.avatars_open = true;
@@ -658,7 +674,20 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, clothes, still } = state;
+    // And the map of its panels, over Home itself alone.
+    if state.arranging.is_some() && (state.all_tools || state.shown().is_some()) {
+        state.arranging = None;
+    }
+    if let Some(arranging) = state.arranging.as_mut() {
+        state.music.stop();
+        state.launcher.wire(&ctx, cx);
+        if arranging.show(ui, cx, &mut state.launcher, &mut state.wearing, &mut state.groups) {
+            state.arranging = None;
+            ctx.request_repaint();
+        }
+        return;
+    }
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, clothes, still, arranging, heights } = state;
     // The avatar worn stands beside Home itself alone.
     let standing = standing.filter(|_| holder.is_none());
     let host = wired(&ctx, cx, host, launcher, *holder);
@@ -719,20 +748,28 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // Home itself has the launcher on its right: the friends list (or its rail on a narrow window).
     let full = ui.max_rect();
     let standing = standing.filter(|_| page == Page::Home && !*all_tools);
-    let side = (page == Page::Home && launcher.shown()).then(|| match standing {
+    // (Where somebody who arranged Home put them: beside it, among its panels, or nowhere.)
+    let on_home = page == Page::Home && launcher.shown();
+    let friends = arranged::friends(snap).filter(|_| on_home);
+    let friends_left = friends == Some(orbiters_core::board::Size::Left);
+    let side = friends.filter(|at| at.at_side()).map(|_| match standing {
         Some((at, _)) if at.rail => super::launcher::Side::Rail,
         _ => super::launcher::side(full.width()),
     });
+    if on_home && friends.is_none() {
+        launcher.without_list();
+    }
     let aside = standing.map_or(0.0, |(at, moved)| (at.aside * moved).round());
     let (content, right_margin) = match side {
         Some(s) => {
-            let column = Rect::from_min_max(pos2(full.right() - super::launcher::GAP - s.width(), full.top() + cx.top + 8.0), pos2(full.right() - super::launcher::GAP, full.bottom() - super::launcher::GAP));
-            (Rect::from_min_max(full.min, pos2(column.left(), full.bottom())), Some(column))
+            let (content, column) = arranged::beside(full, cx.top, s, friends_left);
+            (content, Some(column))
         }
         None => (full, None),
     };
     let mut left = ui.new_child(UiBuilder::new().max_rect(content).id_salt("home-content"));
-    let margin_right = if right_margin.is_some() { 20 } else { 32 };
+    let margin_right = if right_margin.is_some() && !friends_left { 20 } else { 32 };
+    let margin_left = if friends_left && standing.is_none() { 20 } else { 32 };
     // A friend's instance just chosen with Select (REQUEST23): Home's top, where Where shows it chosen.
     // At once on a page that just came, a short scroll where Home was already in front.
     // (A conversation with the Orbiters team starts at its own top, and the list it was opened from stays where it was.)
@@ -757,7 +794,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         // Beside the character: the wheel still scrolls the page over it.
         let mut beside = ui.available_rect_before_wrap();
         beside.min.x += aside;
-        ui.scope_builder(UiBuilder::new().max_rect(beside).id_salt("home-beside"), |ui| egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: margin_right, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(beside).id_salt("home-beside"), |ui| egui::Frame::NONE.inner_margin(egui::Margin { left: margin_left, right: margin_right, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 20.0);
             // The hand player, playing, stays at the top of Home and of the music's page (YouTube's own page has it above its
             // results).
@@ -773,8 +810,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     if *all_tools {
                         tools(ui, cx, menu, copied_id, &mut acts)
                     } else {
-                        home(ui, cx, menu, copied_id, network, launcher, wearing, if card.is_some() { Said::Nothing } else { character.said() }, &mut acts);
-                        super::groups::home_section(ui, cx, groups);
+                        let said = if card.is_some() { Said::Nothing } else { character.said() };
+                        if snap.settings.home.panels.is_empty() {
+                            home(ui, cx, menu, copied_id, network, launcher, wearing, said, &mut acts);
+                            super::groups::home_section(ui, cx, groups);
+                        } else {
+                            let panels = orbiters_core::board::of(&arranged::pieces(), &snap.settings.home.panels);
+                            if panels.iter().any(|p| p.id == "groups" && p.hidden) {
+                                groups.hidden_on_home();
+                            }
+                            arranged::home(ui, cx, &panels, &mut arranged::Parts { menu, copied: copied_id, network, launcher, wearing, groups, said, heights, acts: &mut acts });
+                        }
                     }
                 }
                 Page::Instances | Page::AddFriend => instances(ui, cx, menu, snap.vrchat_login.user.is_some(), &mut acts),
@@ -813,6 +859,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if let (Some(column), Some(side)) = (right_margin, side) {
         let (mut cu, column) = super::launcher::steady_column(ui, cx.visit, column);
         super::launcher::side_panel(&mut cu, cx, launcher, column, side);
+    }
+    if on_home {
         super::launcher::over_page(ui, cx, launcher, full);
     }
     // Under the avatar's feet, over whatever of the page passes there; its gallery over all of it.
@@ -963,6 +1011,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
             Act::Avatars => *avatars_open = true,
+            Act::Arrange => *arranging = Some(Box::new(arranged::Arranging::new(snap, aside))),
         }
     }
     // It stays open here (nothing closes it): a close goes back to Home. A dropped card is on the avatar's screen: the

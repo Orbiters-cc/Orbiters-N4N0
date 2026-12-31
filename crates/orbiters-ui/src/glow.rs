@@ -150,7 +150,13 @@ pub struct GlowResources {
 
 /// Creates the pipeline for render targets of `format` (call once per renderer).
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters glow"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) }); // i18n: not shown (names a graphics debugger shows)
+    crate::tries::put(device, resources, WHAT, move |device| made(device, format, msaa_samples));
+}
+
+const WHAT: &str = "glow"; // i18n: not shown (the log)
+
+fn made(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32) -> GlowResources {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters glow"), source: crate::tries::text(SHADER.into()) }); // i18n: not shown (names a graphics debugger shows)
     let buffer = egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
         label: Some("orbiters glow uniforms"), // i18n: not shown (names a graphics debugger shows)
         contents: bytemuck::bytes_of(&Uniforms::zeroed_default()),
@@ -191,7 +197,7 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
         multiview_mask: None,
         cache: None,
     });
-    resources.insert(GlowResources { pipeline, buffer, bind_group, linear_target: format.is_srgb() });
+    GlowResources { pipeline, buffer, bind_group, linear_target: format.is_srgb() }
 }
 
 impl Uniforms {
@@ -238,6 +244,10 @@ fn srgb(c: u8) -> f32 {
 /// drift while the window is live.
 pub fn paint(painter: &Painter, rect: Rect, mood: Mood) {
     let ctx = painter.ctx();
+    if crate::tries::plain(ctx, WHAT) {
+        painter.rect_filled(rect, 0.0, crate::theme::ink_950());
+        return;
+    }
     // The drift is a few points per second: the decorations' shared frame rate is plenty.
     let t = anim::clock(ctx, anim::DECOR_FPS);
     let mut blob_pos = [[0.0f32; 4]; 3];

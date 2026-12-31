@@ -68,7 +68,7 @@ pub(super) fn make(device: &wgpu::Device, made: &mut std::collections::HashMap<&
     let one = |name: &'static str, entry: &str, targets: &[Option<wgpu::ColorTargetState>]| {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
-            source: wgpu::ShaderSource::Wgsl(source(name).into()),
+            source: crate::tries::text(source(name).into()),
         });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)

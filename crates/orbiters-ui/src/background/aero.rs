@@ -478,7 +478,7 @@ pub(super) fn make(device: &wgpu::Device, made: &mut std::collections::HashMap<&
     let build = |source: &str, vertex: &str, fragment: &str, buffers: &[Option<wgpu::VertexBufferLayout>], targets: &[Option<wgpu::ColorTargetState>], depth: Option<wgpu::DepthStencilState>| {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: crate::tries::text(source.into()),
         });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)

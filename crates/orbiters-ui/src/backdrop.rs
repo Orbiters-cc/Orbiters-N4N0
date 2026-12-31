@@ -15,6 +15,7 @@
 //! the window's pages (a moving background) is drawn into the copy from its own picture where that is asked for
 //! ([`BackdropCallback::ground`]): what is seen through [`crate::glass`] moves with it.
 
+use crate::tries::Tries;
 use crate::blur::{self, atlas_changing, hash_shape, sampler, Fingerprint, Source, Textures, OFFSCREEN};
 use crate::meter::Meter;
 use egui::emath::TSTransform;
@@ -64,7 +65,7 @@ const RAMP: f32 = 1.2;
 /// Paints, under what `painter` paints next, a blurred and dimmed copy of the shapes `from..` of the layer `source`
 /// that reach into `area`. `id` names the GPU objects of this backdrop: keep it stable. Nothing is drawn while the
 /// strength is about nothing. False when nothing could be painted (the first frame of a backdrop that falls when the
-/// font atlas is being replaced): the caller darkens the page instead, for that frame.
+/// font atlas is being replaced, or the GPU refused what it is drawn with): the caller darkens the page instead, for that frame.
 #[allow(clippy::too_many_arguments)]
 pub fn behind(painter: &Painter, id: Id, textures: &Textures, source: LayerId, from: ShapeIdx, area: Rect, look: Look) -> bool {
     let ctx = painter.ctx();
@@ -77,7 +78,7 @@ pub fn behind(painter: &Painter, id: Id, textures: &Textures, source: LayerId, f
     let (size, low) = copied(area, ppp, DENSITY);
     let full = [(area.width() * ppp).round(), (area.height() * ppp).round()];
     let composite = Composite::of(&look, area, ppp, full);
-    if atlas_changing(ctx, textures) && !is_held(textures, id) {
+    if !there(textures) || (atlas_changing(ctx, textures) && !is_held(textures, id)) {
         return false;
     }
     let to = ctx.graphics(|g| g.get(source).map_or(0, |l| l.next_idx().0));
@@ -650,8 +651,20 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
 }
 
 pub(crate) fn install_as(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources, dispatched: bool) {
+    crate::tries::put(device, resources, WHAT, move |device| made(device, format, msaa_samples, dispatched));
+}
+
+const WHAT: &str = "backdrop"; // i18n: not shown (the log)
+
+/// Whether a page can be copied and blurred: the pipelines are there, and a renderer for the next copy is not being waited for.
+pub(crate) fn there(textures: &Textures) -> bool {
+    let renderer = textures.read();
+    renderer.callback_resources.get::<BackdropResources>().is_some() && !renderer.callback_resources.get::<Tries>().is_some_and(|t| t.waits(WHAT))
+}
+
+fn made(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, dispatched: bool) -> BackdropResources {
     let visibility = if dispatched { wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE } else { wgpu::ShaderStages::FRAGMENT };
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters backdrop"), source: wgpu::ShaderSource::Wgsl(shader(if dispatched { DISPATCHED } else { DRAWN }).into()) }); // i18n: not shown (names a graphics debugger shows)
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters backdrop"), source: crate::tries::text(shader(if dispatched { DISPATCHED } else { DRAWN })) }); // i18n: not shown (names a graphics debugger shows)
     let texture = |binding| wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
@@ -729,7 +742,7 @@ pub(crate) fn install_as(device: &wgpu::Device, format: wgpu::TextureFormat, msa
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    resources.insert(BackdropResources {
+    BackdropResources {
         steps,
         composite,
         through,
@@ -742,7 +755,7 @@ pub(crate) fn install_as(device: &wgpu::Device, format: wgpu::TextureFormat, msa
         spare: None,
         made: 0,
         copies: 0,
-    });
+    }
 }
 
 impl BackdropResources {
@@ -752,13 +765,28 @@ impl BackdropResources {
         self.spare.get_or_insert(backdrop);
     }
 
-    /// The backdrop `id`, from the spare or made now.
-    fn take(&mut self, device: &wgpu::Device, id: Id) -> Backdrop {
-        self.backdrops.remove(&id).or_else(|| self.spare.take()).unwrap_or_else(|| {
-            self.made += 1;
-            Backdrop::new(device)
-        })
+    /// The backdrop `id`, or the spare.
+    fn take(&mut self, id: Id) -> Option<Backdrop> {
+        self.backdrops.remove(&id).or_else(|| self.spare.take())
     }
+}
+
+/// A new backdrop's renderer. None where it is refused (it compiles a pipeline of its own): what lies over the page is plain until there is one.
+fn renderer(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources) -> Option<Backdrop> {
+    if Tries::of(resources).waits(WHAT) {
+        return None;
+    }
+    let device = device.clone();
+    Tries::first(resources, WHAT, move || {
+        let backdrop = crate::tries::make(&device, || Backdrop::new(&device))?;
+        Ok(Box::new(move |r: &mut egui_wgpu::CallbackResources| {
+            if let Some(res) = r.get_mut::<BackdropResources>() {
+                res.made += 1;
+                res.spare = Some(backdrop);
+            }
+        }))
+    });
+    resources.get_mut::<BackdropResources>()?.spare.take()
 }
 
 impl Backdrop {
@@ -994,8 +1022,8 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
         let Some(res) = resources.get_mut::<BackdropResources>() else { return Vec::new() };
         res.meter.read(device, queue, self.pass);
         forget_old(res, self.pass);
-        let mut backdrop = res.take(device, self.id);
         let linear_target = res.linear_target;
+        let Some(mut backdrop) = res.take(self.id).or_else(|| renderer(device, resources)) else { return Vec::new() };
         backdrop.pass = self.pass;
         let composite = Composite { extra: [if linear_target { 1.0 } else { 0.0 }, self.composite.extra[1], self.composite.extra[2], 0.0], ..self.composite };
         queue.write_buffer(&backdrop.composite_uniforms, 0, bytemuck::bytes_of(&composite));

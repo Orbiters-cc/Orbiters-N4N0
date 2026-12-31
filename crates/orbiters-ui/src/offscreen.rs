@@ -133,6 +133,7 @@ impl Offscreen {
         crate::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
         crate::background::at_once(&mut renderer.callback_resources);
         crate::glass::at_once(&mut renderer.callback_resources);
+        crate::tries::at_once(&mut renderer.callback_resources);
         Ok(Self { adapter, device, queue, renderer: std::sync::Arc::new(egui::mutex::RwLock::new(renderer)), format })
     }
 
@@ -167,6 +168,7 @@ impl Offscreen {
     /// pixels (sRGB, opaque).
     pub fn frame(&mut self, ctx: &egui::Context, input: RawInput, ui: impl FnMut(&mut egui::Ui), capture: bool) -> anyhow::Result<Option<ColorImage>> {
         let screen = input.screen_rect.unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0)));
+        crate::tries::look(ctx, &self.renderer);
         let mut full = ctx.run_ui(input, ui);
         for (id, deltas) in full.textures_delta.set.drain() {
             for delta in deltas {

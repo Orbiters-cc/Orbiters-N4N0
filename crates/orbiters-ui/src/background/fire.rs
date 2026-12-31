@@ -10,6 +10,7 @@
 //!
 //! [`Night`] is when they rise: which one, how far it is, how it comes and goes. It asks for frames only while the background may move.
 
+use crate::tries::Tries;
 use super::{Backdrop, BackgroundResources, Motion, Scene};
 use crate::{anim, look, theme};
 use egui::{Color32, Id, Painter, Rect};
@@ -200,8 +201,8 @@ const PICTURE: usize = 2;
 type Slot<T> = Arc<OnceLock<Option<T>>>;
 
 /// What the fireworks keep on the graphics card, while there are any.
-#[derive(Default)]
 pub(super) struct Fires {
+    tries: Tries,
     engine: Slot<Engine>,
     /// By where the variant is in memory: they are there for as long as the program is.
     shows: HashMap<usize, Slot<Show>>,
@@ -231,6 +232,10 @@ fn key(v: &'static Variant) -> usize {
 }
 
 impl Fires {
+    pub(super) fn new(tries: Tries) -> Self {
+        Self { tries, engine: Slot::default(), shows: HashMap::new(), verified: HashSet::new(), refused: HashSet::new(), over: None }
+    }
+
     /// The programs of `fire`, once they are there: made on a thread of their own, `woken` when they come.
     fn show(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, window: Onto, at_once: bool, variant: &'static Variant, ctx: &egui::Context) -> Option<(Slot<Engine>, Slot<Show>)> {
         let k = key(variant);
@@ -238,13 +243,24 @@ impl Fires {
             return None;
         }
         let engine = self.engine.clone();
+        let tries = &self.tries;
         let slot = self.shows.entry(k).or_insert_with(|| {
             let slot: Slot<Show> = Slot::default();
-            let (d, q, to, engine, ctx) = (device.clone(), queue.clone(), slot.clone(), engine.clone(), ctx.clone());
-            let work = move || {
+            let (d, q, to, engine, ctx, tries) = (device.clone(), queue.clone(), slot.clone(), engine.clone(), ctx.clone(), tries.clone());
+            let make = move || {
                 let onto = [window, (crate::blur::OFFSCREEN, 1), (wgpu::TextureFormat::Rgba8Unorm, 1)];
-                let show = engine.get_or_init(|| Some(Engine::new(&d, &q, &onto))).as_ref().and_then(|e| e.make(variant).map_err(|e| refuse(&e)).ok());
-                let _ = to.set(show);
+                if engine.get().is_none() {
+                    let _ = engine.set(Some(crate::tries::make(&d, || Engine::new(&d, &q, &onto))?));
+                }
+                let Some(Some(e)) = engine.get() else { return Ok(crate::tries::done()) };
+                let show = crate::tries::make(&d, || e.make(variant)).inspect_err(|_| e.forget())?;
+                let _ = to.set(show.map_err(|e| refuse(&e)).ok());
+                Ok(crate::tries::done())
+            };
+            let work = move || {
+                if let Err(refusal) = make() {
+                    tries.put_off("fireworks", refusal, make); // i18n: not shown (the log)
+                }
                 ctx.request_repaint();
             };
             if at_once {

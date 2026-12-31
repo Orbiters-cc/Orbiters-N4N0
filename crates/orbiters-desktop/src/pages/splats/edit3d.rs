@@ -696,11 +696,8 @@ impl Show {
     }
 
     fn of<'a>(device: &wgpu::Device, resources: &'a mut egui_wgpu::CallbackResources) -> Option<&'a Show> {
-        if resources.get::<Show>().is_none() {
-            let target = resources.get::<orbiters_ui::RenderTarget>().copied()?;
-            resources.insert(Show::new(device, target));
-        }
-        resources.get::<Show>()
+        let target = resources.get::<orbiters_ui::RenderTarget>().copied()?;
+        orbiters_ui::tries::there(device, resources, "edit in 3D", move |d| Show::new(d, target)) // i18n: not shown (the log)
     }
 
     fn bind_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {

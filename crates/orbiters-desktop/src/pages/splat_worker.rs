@@ -400,8 +400,7 @@ impl egui_wgpu::CallbackTrait for FrameCallback {
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let Some(blit) = Blit::of(device, resources) else { return Vec::new() };
-        blit.follow(device, queue);
+        let Some(blit) = Blit::of(device, queue, resources) else { return Vec::new() };
         let Some((frame, of)) = self.shared.state.locked().frame.take() else { return Vec::new() };
         let mut shown = self.shown.locked();
         let (w, h) = frame.size;
@@ -434,7 +433,7 @@ impl egui_wgpu::CallbackTrait for FrameCallback {
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
         let (Some(blit), Ok(shown)) = (resources.get::<Blit>(), self.shown.lock()) else { return };
         let Some(s) = shown.as_ref() else { return };
-        blit.draw(pass, &s.bind_group);
+        blit.draw(pass, resources, &s.bind_group);
     }
 }
 

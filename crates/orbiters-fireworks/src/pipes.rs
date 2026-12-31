@@ -326,6 +326,11 @@ impl Engine {
         m
     }
 
+    /// Lets go of the programs made so far: some of them may be ones the graphics card refused.
+    pub fn forget(&self) {
+        self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     /// Makes one ready: some tenths of a second to some seconds, while its programs are made. An error names the line of its file.
     pub fn make(&self, v: &Variant) -> Result<Show, String> {
         let d = &self.device;

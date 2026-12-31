@@ -47,6 +47,47 @@ fn handle_gpu_error(role: &'static str, oom: &AtomicBool, count: &AtomicU64, e: 
     }
 }
 
+/// What of the window could not be made and is drawn plain until it can ([`orbiters_ui::tries`]): the first is a report, one a run of the window
+/// (when memory is short, it is short for all of them); what follows, and that it is there again, are lines of the log.
+pub fn say_tries(news: Vec<orbiters_ui::tries::News>) {
+    use orbiters_core::app_log::Word;
+    use orbiters_ui::tries::News;
+    static SAID: AtomicBool = AtomicBool::new(false);
+    for n in news {
+        match n {
+            News::Refused { what, short, code } => {
+                let why = Unmade { short, code };
+                if SAID.swap(true, Ordering::Relaxed) {
+                    log_info!("window: {what} could not be made either: {why}", what = Word(what), why = why); // i18n: not shown (the log)
+                } else {
+                    log_warn!("window: {what} could not be made, drawn plain: {why}", what = Word(what), why = why); // i18n: not shown (the log)
+                }
+            }
+            News::Still { what, times, next } => log_info!("window: {what} could not be made again ({times}), next in {s} s", what = Word(what), times = times, s = next.as_secs()), // i18n: not shown (the log)
+            News::Back { what, times } => log_info!("window: {what} is there again, asked for {times} times", what = Word(what), times = times), // i18n: not shown (the log)
+        }
+    }
+}
+
+/// Why something was not made: the kind and the system's code, never the driver's words (they are in the person's language).
+struct Unmade {
+    short: bool,
+    code: Option<u32>,
+}
+
+impl std::fmt::Display for Unmade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.short { "out of memory" } else { "refused" })?; // i18n: not shown (the log)
+        self.code.map_or(Ok(()), |c| write!(f, " {c:#010X}"))
+    }
+}
+
+impl orbiters_core::app_log::Plain for Unmade {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
 /// The kinds of error whose text this process's log has.
 static TOLD: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 

@@ -233,6 +233,7 @@ impl Service {
     /// Whether there is one to look after.
     fn see_to_buddy(self: &Arc<Self>) -> bool {
         self.see_to_games();
+        self.ctl.buddy_heavy(self.ctl.heavy_load());
         let mut snap = self.ctl.view();
         let near = self.buddy.locked().near;
         // Sent out, or nobody does: it is no more ahead.
@@ -350,6 +351,8 @@ impl Service {
             (Role::Buddy, BuddyWord::Failed) => self.buddy.locked().told = true,
             (Role::Window, BuddyWord::Door { at }) => ctl.buddy_door(at),
             (Role::Window, BuddyWord::Near) => {
+                // (Nobody follows it while there is none.)
+                ctl.buddy_heavy(ctl.heavy_load());
                 let vain = {
                     let mut b = self.buddy.locked();
                     b.near = Some(Instant::now());
@@ -396,6 +399,7 @@ mod tests {
         assert!(news(|s| s.buddy.left = true));
         assert!(news(|s| s.steamvr.running = true));
         assert!(news(|s| s.buddy.game = true));
+        assert!(news(|s| s.buddy.heavy = true));
         assert!(news(|s| s.settings.home.on_desktop = true));
     }
 

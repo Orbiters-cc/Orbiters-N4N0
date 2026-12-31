@@ -50,6 +50,8 @@ pub struct Recorder {
     gpu: Option<Gpu>,
     gpu_missing: Option<Instant>,
     mean: Mean,
+    /// Whether the computer has heavy work to do for others.
+    pub load: super::load::Load,
     /// What the points cost since the statistics last asked, and how many they were.
     spent: (Duration, u32),
     /// The same since the start.

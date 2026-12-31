@@ -2252,7 +2252,7 @@ pub(crate) mod tests {
             s.osc_routes_live = vec![Live { id: 3, count: 9, rate: 2, values: vec![Value { address: "/knob".into(), came: "0.5".into(), ..Default::default() }], more: 1, waits: false }];
         }
         s.new_year_trial = true;
-        s.buddy = crate::state::BuddyStatus { left: true, waited: Some(0.5), ahead: true, game: true, ..Default::default() };
+        s.buddy = crate::state::BuddyStatus { left: true, waited: Some(0.5), ahead: true, game: true, heavy: true, ..Default::default() };
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
         s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();
         s

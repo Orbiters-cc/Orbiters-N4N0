@@ -17,6 +17,7 @@
   "Avatars uploaded from it: {count}": "ここからアップロードされたアバター：{count}",
   "Let N4N0 choose": "N4N0に任せる",
   "Resting while VRChat runs": "VRChatの起動中は休憩中",
+  "Resting while your computer is busy": "パソコンの負荷が高いため休憩中",
   "What your avatar wears here": "ここでアバターが身につけるもの",
   "Show or hide parts of your avatar": "アバターのパーツを表示・非表示にします",
   "Undo my changes": "変更を元に戻す",
@@ -32,6 +33,6 @@
   "{computer} couldn't read its Unity project.": "{computer} でUnityプロジェクトを読み込めませんでした。",
   "{computer} has it. It comes when the game there is over.": "{computer} にあります。そちらのゲームが終わると届きます。",
   "Force show": "それでも表示",
-  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "VRChatの起動中も、アバターをここに表示します。グラフィックボードを少し使います。",
+  "Shows your avatar even while VRChat runs or your computer is busy. It takes a little of your graphics card.": "VRChatの起動中やパソコンの負荷が高いときも、アバターを表示します。グラフィックボードを少し使います。",
   "Show or hide parts of your avatar, and change this animation": "アバターのパーツを表示・非表示にしたり、このアニメーションを変えたりします"
 }

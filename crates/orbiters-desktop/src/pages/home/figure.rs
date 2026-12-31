@@ -31,6 +31,8 @@ const UNDER_FEET: f32 = 98.0;
 /// From where it stands to the bar: its toes come forward, and so lower.
 const TOES: f32 = 17.0;
 const SWITCH_ROW: f32 = 34.0;
+/// One line of why, over that switch.
+pub const WHY_ROW: f32 = 22.0;
 /// The avatar's name stands over its ears, which go this much of its height over the head, and never nearer to the page's top.
 const EARS: f32 = 0.11;
 const UNDER_TOP: f32 = 14.0;
@@ -57,13 +59,20 @@ pub const TITLE: &str = mark("How your avatar shows up");
 pub const STILL_WINDOWS: &str = mark("Your avatar stands still because Windows' animation effects are off.");
 pub const STILL_HERE: &str = mark("Your avatar stands still because Reduce motion is on in Settings.");
 pub const RESTS: &str = mark("Resting while VRChat runs");
+/// The same for the one out on the desktop, where it is not VRChat's doing.
+pub const BUSY: &str = mark("Resting while your computer is busy");
 pub const WORN: &str = mark("In your headset");
 pub const AWAY: &str = mark("Out on your desktop");
 /// The tip of what waits for it to be home.
 pub const OUT_RESTS: &str = mark("Bring your avatar home to change this.");
 pub const FELL: &str = mark("An error brought your avatar back home.");
 pub const FORCE: &str = mark("Force show");
-pub const FORCE_SAYS: &str = mark("Shows your avatar here while VRChat runs too. It takes a little of your graphics card.");
+pub const FORCE_SAYS: &str = mark("Shows your avatar even while VRChat runs or your computer is busy. It takes a little of your graphics card.");
+
+/// Why the one out on the desktop makes way ([`crate::controller::buddy::makes_way`]).
+pub fn resting(snap: &crate::state::Snapshot) -> &'static str {
+    if snap.vrchat.running { RESTS } else { BUSY }
+}
 
 /// An animation's name.
 pub fn name(id: &str) -> &'static str {

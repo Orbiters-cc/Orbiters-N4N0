@@ -17,6 +17,7 @@
   "Avatars uploaded from it: {count}": "Avatars uploaded from it: {count}",
   "Let N4N0 choose": "Let N4N0 pick",
   "Resting while VRChat runs": "Napping while VRChat runs",
+  "Resting while your computer is busy": "Napping while your computer is busy",
   "What your avatar wears here": "What your sona wears here",
   "Show or hide parts of your avatar": "Show or hide bits of your sona",
   "Undo my changes": "Undo my paw-work",
@@ -32,6 +33,6 @@
   "{computer} couldn't read its Unity project.": "{computer} couldn't sniff out its Unity den.",
   "{computer} has it. It comes when the game there is over.": "{computer} has it. It pads over once the game there is over.",
   "Force show": "Show my floof anyway",
-  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "Shows your sona here while VRChat runs too. It nibbles a little of your graphics card.",
+  "Shows your avatar even while VRChat runs or your computer is busy. It takes a little of your graphics card.": "Shows your sona even while VRChat runs or your computer is busy. It nibbles a little of your graphics card.",
   "Show or hide parts of your avatar, and change this animation": "Show or hide bits of your sona, and play with this animation"
 }

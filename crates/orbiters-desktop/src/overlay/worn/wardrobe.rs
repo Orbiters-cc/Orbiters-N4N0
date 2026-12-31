@@ -152,10 +152,24 @@ impl Wardrobe {
         self.bell.notify_all();
     }
 
-    /// The one asked for: it is worn from now on. None: it is on its way. An error: it cannot be had.
-    pub fn take(&self, avatar: &str) -> Option<anyhow::Result<Dress>> {
+    /// The one asked for, on the `card` it is to be drawn by: it is worn from now on. None: it is on its way. An error: it cannot be had.
+    ///
+    /// What was put on one device is unknown to every other: drawn there it ended the process's drawing (production 60535). One on another is let
+    /// go of, for [`Self::want`] to have it made anew; where `card` is the one that is over, whoever draws by it ends as with one the driver took,
+    /// and the next has both.
+    pub fn take(&self, avatar: &str, card: &Arc<Card>) -> Option<anyhow::Result<Dress>> {
         let mut i = self.inner.locked();
-        if let Some(k) = i.ready.iter().position(|d| d.avatar == avatar && !d.card.lost()) {
+        while let Some(k) = i.ready.iter().position(|d| d.avatar == avatar && !d.card.lost()) {
+            if !Arc::ptr_eq(&i.ready[k].card, card) {
+                if !card::there().is_some_and(|now| Arc::ptr_eq(&now, card)) {
+                    return Some(Err(orbiters_core::app_log::fault(card::LOST, None, card::LOST)));
+                }
+                log_info!("worn avatar: one that was ready is on another device of the card, and is made anew"); // i18n: not shown (the log)
+                let other = i.ready.remove(k);
+                i.gone.push(other);
+                self.bell.notify_all();
+                continue;
+            }
             let dress = i.ready.remove(k);
             i.out = Some(avatar.to_string());
             i.blank = dress.stands_in.then(|| (avatar.to_string(), Instant::now()));
@@ -175,6 +189,14 @@ impl Wardrobe {
     /// Something changed, or so long has passed.
     pub fn wait(&self, long: Duration) {
         drop(self.bell.wait_timeout(self.inner.locked(), long));
+    }
+
+    /// Whoever drew the one that is worn fell over, and it with them: it counts as worn no more, or it would never be made again.
+    pub fn lost_the_worn(&self) {
+        let mut i = self.inner.locked();
+        (i.out, i.blank) = (None, None);
+        drop(i);
+        self.bell.notify_all();
     }
 
     /// One that is worn no more: kept while there is room.
@@ -443,6 +465,7 @@ mod tests {
     fn an_avatar_not_found_before_the_service_spoke_is_looked_for_again() {
         // (The device is asked for with it.)
         let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let Ok(card) = card::of(None) else { return };
         let nowhere = || -> Load { Box::new(|_| Err(anyhow::anyhow!("no project of this computer has it"))) };
         for late in [false, true] {
             let w = Wardrobe::new(None);
@@ -458,7 +481,7 @@ mod tests {
             drop(go);
             told.recv_timeout(Duration::from_secs(20)).expect("it is had the other way");
             let e = loop {
-                match w.take("theirs") {
+                match w.take("theirs", &card) {
                     Some(Err(e)) => break e.to_string(),
                     Some(Ok(_)) => panic!("there is none"),
                     None if Instant::now() < until => w.wait(Duration::from_millis(5)),
@@ -477,6 +500,7 @@ mod tests {
         use orbiters_character::made_up::{character, Build};
         use orbiters_core::app_log::fault;
         let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let Ok(card) = card::of(None) else { return };
         let w = Wardrobe::new(None);
         let (there, tries) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
         let how = |id: &str, stands_in: bool| -> Load {
@@ -502,10 +526,10 @@ mod tests {
         let mut worn = None;
         w.want(&["theirs"], |id, _| how(id, false));
         until("it was tried", &mut || w.inner.locked().failed.len() == 1);
-        assert!(w.take("theirs").is_none());
+        assert!(w.take("theirs", &card).is_none());
         w.want(&["theirs"], how);
         until("a stand-in", &mut || {
-            worn = w.take("theirs");
+            worn = w.take("theirs", &card);
             worn.is_some()
         });
         let Some(Ok(plain)) = worn.take() else { return w.close() };
@@ -518,13 +542,13 @@ mod tests {
         later();
         w.want(&["theirs"], how);
         until("looked for again", &mut || tries.locked().len() == n + 1 && w.inner.locked().making.is_none());
-        assert!(w.take("theirs").is_none() && w.inner.locked().failed.is_empty());
+        assert!(w.take("theirs", &card).is_none() && w.inner.locked().failed.is_empty());
         // Now there is.
         there.store(true, Ordering::Relaxed);
         later();
         w.want(&["theirs"], how);
         until("it itself", &mut || {
-            worn = w.take("theirs");
+            worn = w.take("theirs", &card);
             worn.is_some()
         });
         let it = worn.take().unwrap().unwrap();
@@ -532,6 +556,56 @@ mod tests {
         assert!(!it.stands_in && w.wears().as_deref() == Some("theirs") && w.inner.locked().ready.iter().all(|d| !d.stands_in) && w.inner.locked().blank.is_none());
         w.give_back(it);
         assert!(w.wears().is_none());
+        w.close();
+    }
+
+    /// Production 60535: an avatar put on one device and drawn by another. It is never handed out for that: it is made anew on the one there is, and
+    /// whoever still draws by the older one ends for the next to begin.
+    #[test]
+    fn one_on_another_device_is_made_anew_and_never_handed_out() {
+        use orbiters_character::made_up::{character, Build};
+        let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let Ok(old) = card::of(None) else { return };
+        let w = Wardrobe::new(None);
+        let read = Arc::new(Mutex::new(0));
+        let ask = || {
+            let read = read.clone();
+            w.want(&["theirs"], |_, _| {
+                let read = read.clone();
+                Box::new(move |_| {
+                    *read.locked() += 1;
+                    Ok((Arc::new(character(Build::HUMAN)), vec![]))
+                })
+            })
+        };
+        let ready = |w: &Wardrobe| {
+            let since = Instant::now();
+            while w.inner.locked().ready.is_empty() {
+                assert!(since.elapsed() < Duration::from_secs(30), "it is made");
+                w.wait(Duration::from_millis(5));
+            }
+        };
+        ask();
+        ready(&w);
+        let new = card::another().unwrap();
+        // The one asking has the new one: what is on the old one is not for it, and is asked for again.
+        assert!(w.take("theirs", &new).is_none() && w.inner.locked().ready.is_empty());
+        ask();
+        ready(&w);
+        assert_eq!(*read.locked(), 2);
+        // Whoever draws by the old one still has to end; the avatar waits for the next.
+        let e = w.take("theirs", &old).unwrap().err().expect("not on the old one");
+        assert!(card_s_fault(&e) && !old.lost() && w.inner.locked().ready.len() == 1);
+        let it = w.take("theirs", &new).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&it.card, &new) && w.wears().as_deref() == Some("theirs"));
+        // Whoever drew it falls over: it goes with them, and is made once more.
+        drop(it);
+        ask();
+        assert!(w.inner.locked().wants.is_empty() && w.inner.locked().making.is_none(), "worn, as far as is known");
+        w.lost_the_worn();
+        ask();
+        ready(&w);
+        assert_eq!(*read.locked(), 3);
         w.close();
     }
 

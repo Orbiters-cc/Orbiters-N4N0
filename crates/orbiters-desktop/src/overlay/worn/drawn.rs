@@ -614,6 +614,7 @@ impl Cost {
 struct OnPanic<'a> {
     overlays: &'a vr::OverlaySource,
     handles: [vr::OverlayHandle; 2],
+    wardrobe: &'a Wardrobe,
 }
 impl Drop for OnPanic<'_> {
     fn drop(&mut self) {
@@ -623,6 +624,7 @@ impl Drop for OnPanic<'_> {
                     let _ = o.destroy(h);
                 }
             });
+            self.wardrobe.lost_the_worn();
         }
     }
 }
@@ -631,7 +633,7 @@ fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
     let Start { overlays, poses, luid, avatar: _, wardrobe, how, recall, face, lined, key, sight } = s;
     let s = Link { overlays, poses, lined };
     let Some(mut it) = Running::new(&s, luid, &wardrobe, how, face, &key, shared)? else { return Ok(()) };
-    let _left = OnPanic { overlays: &s.overlays, handles: it.boards.each_ref().map(|b| b.handle) };
+    let _left = OnPanic { overlays: &s.overlays, handles: it.boards.each_ref().map(|b| b.handle), wardrobe: &wardrobe };
     it.dress.wearer.recall(recall);
     it.surround = sight.and_then(|f| Surround::start(f).ok());
     let ended = it.go(&s, &wardrobe, shared);
@@ -874,7 +876,7 @@ impl Running {
                 return Ok(None);
             }
             let avatar = shared.ask.locked().avatar.clone();
-            match wardrobe.take(&avatar) {
+            match wardrobe.take(&avatar, &card) {
                 Some(dress) => break dress?,
                 None => wardrobe.wait(Duration::from_millis(50)),
             }
@@ -1032,7 +1034,7 @@ impl Running {
             }
             // (Until it is ready the one worn stays.)
             match other {
-                Some((avatar, since)) if !end => match wardrobe.take(&avatar) {
+                Some((avatar, since)) if !end => match wardrobe.take(&avatar, &self.card) {
                     Some(Ok(dress)) => {
                         self.refused = None;
                         self.put_on(dress, since, wardrobe);

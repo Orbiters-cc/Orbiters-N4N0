@@ -29,6 +29,8 @@ pub struct GpuNow {
     pub cards_mb: Vec<(String, f32)>,
     /// The cards' names (DXGI's), by card.
     pub names: Vec<(String, String)>,
+    /// The dedicated memory each card has in all (DXGI's), MB.
+    pub totals_mb: Vec<(String, f32)>,
 }
 
 /// The card shown beside VRChat: which, and the shares of N4N0's processes, of VRChat's and of all on it.
@@ -54,6 +56,14 @@ impl GpuNow {
     pub fn of(&self, pids: &[u32]) -> (f32, f32) {
         let mb = pids.iter().filter_map(|p| self.by_pid.get(p)).map(|(_, m)| m).sum();
         (busiest(self.engines.iter().filter(|(p, _, _)| pids.contains(p)), None), mb)
+    }
+
+    /// The dedicated memory of these processes together, MB; none where they claim more of a card than it has: Windows' counter for a
+    /// process goes on growing by a picture for every capture of a window that ended, and the card holds none of them (2026-12-30).
+    pub fn memory_of(&self, pids: &[u32]) -> Option<f32> {
+        let on = |card: &str| self.memory.iter().filter(|(p, c, _)| c == card && pids.contains(p)).map(|(_, _, mb)| mb).sum::<f32>();
+        let too_much = self.totals_mb.iter().any(|(card, total)| *total > 0.0 && on(card) > *total);
+        (!too_much).then(|| self.of(pids).1)
     }
 
     /// As [`Self::of`], on one card only.
@@ -182,9 +192,9 @@ pub fn now_of(engines: Vec<(u32, String, f32)>, process_memory: &[(String, f64)]
     now
 }
 
-/// The graphics cards' names by card (`luid_0x…_0x…_phys_0`), from DXGI: what the Live view says it shows.
+/// The graphics cards by `luid_0x…_0x…_phys_0`, from DXGI: the name the Live view says, and the dedicated memory it has in all, MB.
 #[cfg(windows)]
-fn card_names() -> Vec<(String, String)> {
+fn cards() -> Vec<(String, String, f32)> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     // SAFETY: a factory made here; each adapter and its description read and dropped here.
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return Vec::new() };
@@ -195,7 +205,7 @@ fn card_names() -> Vec<(String, String)> {
         let end = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
         let name = String::from_utf16_lossy(&desc.Description[..end]).trim().to_string();
         let card = format!("luid_0x{:08X}_0x{:08X}_phys_0", desc.AdapterLuid.HighPart as u32, desc.AdapterLuid.LowPart);
-        out.push((card, name));
+        out.push((card, name, (desc.DedicatedVideoMemory as f64 / 1048576.0) as f32));
     }
     out
 }
@@ -208,8 +218,8 @@ pub struct Gpu {
     shared_memory: windows::Win32::System::Performance::PDH_HCOUNTER,
     adapter_memory: windows::Win32::System::Performance::PDH_HCOUNTER,
     primed: bool,
-    /// The cards' names, read once.
-    names: Vec<(String, String)>,
+    /// The cards' names and memory, read once.
+    cards: Vec<(String, String, f32)>,
 }
 
 // SAFETY: the query's handles are used by one thread at a time (behind the owner's `&mut`).
@@ -240,7 +250,7 @@ impl Gpu {
                 PdhCloseQuery(query);
                 return None;
             }
-            Some(Self { query, engine, process_memory, shared_memory, adapter_memory, primed: false, names: card_names() })
+            Some(Self { query, engine, process_memory, shared_memory, adapter_memory, primed: false, cards: cards() })
         }
     }
 
@@ -283,7 +293,10 @@ impl Gpu {
         }
         // A failed or empty read of the engines is no reading (a gap), never a measured zero.
         let engines = engines(&self.read(self.engine))?;
-        Some(now_of(engines, &self.read(self.process_memory), &self.read(self.shared_memory), &self.read(self.adapter_memory), &self.names))
+        let names: Vec<_> = self.cards.iter().map(|(card, name, _)| (card.clone(), name.clone())).collect();
+        let mut now = now_of(engines, &self.read(self.process_memory), &self.read(self.shared_memory), &self.read(self.adapter_memory), &names);
+        now.totals_mb = self.cards.iter().map(|(card, _, mb)| (card.clone(), *mb)).collect();
+        Some(now)
     }
 }
 

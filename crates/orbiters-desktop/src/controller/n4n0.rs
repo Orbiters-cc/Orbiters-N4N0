@@ -405,7 +405,7 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
         }
     }
     // A row's share of the graphics card: its processes' together (none without the counters).
-    let on_gpu = |pids: &[u32]| gpu.map(|g| g.of(pids));
+    let on_gpu = |pids: &[u32]| gpu.map(|g| (g.of(pids).0, g.memory_of(pids)));
     let on_shared = |pids: &[u32]| gpu.map(|g| g.shared_of(pids));
     let row = |name: String, role: &str, cpu: f32, memory: f32, part: bool, pids: &[u32]| {
         let gpu = on_gpu(pids);
@@ -413,7 +413,7 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
         ProcessUsage {
             #[cfg(target_os = "macos")]
             threads: pids.iter().filter_map(|pid| threads.get(pid)).sum(),
-            name, cpu_percent: cpu, memory_mb: memory, part, role: role.to_string(), gpu_percent: gpu.map(|g| g.0), gpu_mb: gpu.map(|g| g.1), gpu_shared_mb: shared,
+            name, cpu_percent: cpu, memory_mb: memory, part, role: role.to_string(), gpu_percent: gpu.map(|g| g.0), gpu_mb: gpu.and_then(|g| g.1), gpu_shared_mb: shared,
         }
     };
     let mut usage = Vec::new();
@@ -1039,6 +1039,15 @@ mod footprint_tests {
             ]
         );
         assert_eq!(read.card.map(|c| (c.ours, c.vrchat, c.whole)), Some((Some(3.5), Some(55.0), 58.5)));
+        // More than the card has: a wrong count, of that program and of the whole it is in, and the others' stand.
+        let gpu = crate::perf::gpu::GpuNow {
+            by_pid: [(11, (3.0, 408_000.0)), (14, (0.5, 10.0)), (20, (55.0, 5000.0))].into_iter().collect(),
+            memory: vec![(11, card.to_string(), 408_000.0), (14, card.to_string(), 10.0), (20, card.to_string(), 5000.0)],
+            totals_mb: vec![(card.to_string(), 16_000.0)],
+            ..gpu
+        };
+        let rows = super::footprint(seen().into_iter(), 10, &started, Some(&gpu)).rows;
+        assert_eq!(rows.iter().map(|r| (r.gpu_percent.is_some(), r.gpu_mb)).collect::<Vec<_>>(), [(true, None), (true, None), (true, Some(0.0)), (true, Some(10.0)), (true, Some(5000.0))]);
         assert!(super::footprint(seen().into_iter(), 10, &started, None).rows.iter().all(|r| r.gpu_percent.is_none() && r.gpu_mb.is_none()));
     }
 

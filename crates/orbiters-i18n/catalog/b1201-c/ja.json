@@ -168,6 +168,7 @@
   "Windows' graphics counters do not answer here: no GPU figures.": "ここではWindowsのグラフィックカウンターが応答しません：GPUの数値はありません。",
   "GPU figures are given on Windows only.": "GPUの数値はWindowsでのみ表示されます。",
   "Measuring the graphics card…": "グラフィックカードを測定中…",
+  "“—”: this graphics memory could not be measured.": "「—」：このグラフィックメモリは測定できませんでした。",
   "This computer: {figures}": "このパソコン：{figures}",
   "RAM": "RAM",
   "CPU": "CPU",

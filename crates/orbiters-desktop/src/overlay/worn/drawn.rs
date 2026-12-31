@@ -609,10 +609,29 @@ impl Cost {
     }
 }
 
+/// Takes the overlays away where the thread panics: SteamVR kept them for as long as the process ran, and with their keys in use no
+/// avatar could be shown again (60535, then 60538).
+struct OnPanic<'a> {
+    overlays: &'a vr::OverlaySource,
+    handles: [vr::OverlayHandle; 2],
+}
+impl Drop for OnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.overlays.with(|o| {
+                for h in self.handles {
+                    let _ = o.destroy(h);
+                }
+            });
+        }
+    }
+}
+
 fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
     let Start { overlays, poses, luid, avatar: _, wardrobe, how, recall, face, lined, key, sight } = s;
     let s = Link { overlays, poses, lined };
     let Some(mut it) = Running::new(&s, luid, &wardrobe, how, face, &key, shared)? else { return Ok(()) };
+    let _left = OnPanic { overlays: &s.overlays, handles: it.boards.each_ref().map(|b| b.handle) };
     it.dress.wearer.recall(recall);
     it.surround = sight.and_then(|f| Surround::start(f).ok());
     let ended = it.go(&s, &wardrobe, shared);

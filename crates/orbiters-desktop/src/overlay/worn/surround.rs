@@ -66,10 +66,14 @@ pub struct Surround {
     last: Option<Instant>,
 }
 
+/// So many looks in a row without a picture are worth a report.
+const UNSEEN_LOOKS: u32 = 3;
+
 /// Why the eyes could not be read ([`orbiters_openvr::mirror`]'s words), for the log: which call, and its code.
 fn unseen(words: &str) -> orbiters_core::app_log::Reason<'_> {
     const PHRASES: &[&str] = &[
-        "GetMirrorTextureD3D11", "D3D11CreateDevice", "CreateTexture2D", "Map:", "mirror texture", // i18n: not shown (matched, for the log)
+        // (Without its last word: whole, the log takes it for a key and hides it, 60550.)
+        "GetMirrorTexture", "D3D11CreateDevice", "CreateTexture2D", "Map:", "mirror texture", // i18n: not shown (matched, for the log)
         "no mirror view", "no staging texture", "no device", "no context", // i18n: not shown (matched, for the log)
     ];
     orbiters_core::app_log::Reason { words, phrases: PHRASES }
@@ -82,7 +86,7 @@ impl Surround {
         let stops = stop.clone();
         let thread = std::thread::Builder::new().name("worn-light".into()).spawn(move || {
             crate::controller::social::lower_priority();
-            let (mut said, mut failed) = (false, false);
+            let (mut said, mut failed) = (false, 0);
             for look in asked {
                 let began = Instant::now();
                 match see(from, &look, &stops) {
@@ -90,13 +94,19 @@ impl Surround {
                         if !std::mem::replace(&mut said, true) {
                             log_info!("worn avatar: its light is of what is round the person, a look takes {ms} ms on a thread of its own, {waited} of them waiting for SteamVR to draw it", ms = began.elapsed().as_millis(), waited = waited.as_millis()); // i18n: not shown (the log)
                         }
+                        failed = 0;
                         if seen.send(all).is_err() {
                             return;
                         }
                     }
                     Ok(None) => {}
-                    Err(e) if !std::mem::replace(&mut failed, true) => log_warn!("worn avatar: what is round the person cannot be seen: {e}", e = unseen(&e)), // i18n: not shown (the log)
-                    Err(_) => {}
+                    Err(e) => {
+                        failed += 1;
+                        // (Right after its start SteamVR may have no picture yet: that is over by the next look.)
+                        if failed == UNSEEN_LOOKS {
+                            log_warn!("worn avatar: what is round the person cannot be seen: {e}", e = unseen(&e)); // i18n: not shown (the log)
+                        }
+                    }
                 }
             }
         })?;
@@ -171,6 +181,13 @@ fn see(from: Sight, look: &Look, stop: &AtomicBool) -> Result<Option<(Seen, Dura
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn why_the_eyes_were_not_read_is_in_the_log() {
+        use orbiters_core::app_log::Plain;
+        let told = orbiters_core::app_log::redacted(&unseen("GetMirrorTextureD3D11: compositor error 102").plain()); // i18n: not shown (a test)
+        assert_eq!(told, "GetMirrorTexture 102");
+    }
 
     #[test]
     fn each_place_of_the_picture_lies_where_it_is_seen_and_our_own_pictures_are_not_the_room() {

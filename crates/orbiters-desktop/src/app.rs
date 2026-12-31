@@ -3287,6 +3287,28 @@ mod tests {
         assert!(!app.projects.has_unseen_textures() && !app.chat.has_pictures());
     }
 
+    /// Beside VRChat it let go of the pages already; the chat's pictures, still seen then, go once it is hidden too.
+    #[test]
+    fn a_window_hidden_after_a_while_beside_vrchat_lets_go_of_the_rest() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(Arc::new(pages::capture::tests::Recorder::default()));
+        let face = ctx.load_texture("a-face", egui::ColorImage::filled([64, 64], egui::Color32::WHITE), egui::TextureOptions::LINEAR);
+        app.chat.keep_face_for_test(face);
+        let mut snap = Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.vrchat.running = true;
+        let start = std::time::Instant::now();
+        let mut away = |minimized: bool, after: std::time::Duration| {
+            let mut shed = false;
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shed = app.let_go_of_unseen_with(ctx, start + after, &snap, false, minimized, true).background_shed);
+            (shed, app.chat.has_pictures())
+        };
+        let (long, hidden) = (pages::lifecycle::BACKGROUND_SHED_FOR, pages::lifecycle::HIDDEN_SHED_FOR);
+        away(false, std::time::Duration::ZERO);
+        assert_eq!(away(false, long), (true, true), "seen beside the game");
+        assert_eq!(away(true, long * 2), (false, true));
+        assert_eq!(away(true, long * 2 + hidden), (true, false));
+    }
+
     /// Minimized while a pass was still owed (in the middle of a movement): that pass came sooner than the clean-up's look at its
     /// timers, and the wait for the clean-up was lost with it.
     #[test]

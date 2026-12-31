@@ -578,16 +578,17 @@ fn download_with_policy(
     name_it(|| std::fs::rename(&part, to), NAMING, stop, step)
 }
 
-/// How often, and how long apart, a checked download is given its name while another program has the file open.
-const NAMING: (u32, Duration) = (20, Duration::from_millis(500));
+/// How often, and how long apart, a checked download is given its name while another program has the file open, and the system's codes
+/// that say so: Windows' "access denied" and "in use". Elsewhere no open file keeps a name from being given, and 5 is a failing disk.
+const NAMING: (u32, Duration, &[i32]) = (20, Duration::from_millis(500), if cfg!(windows) { &[5, 32] } else { &[] });
 
 /// Gives a checked download its name (`rename`), again for about ten seconds while a virus scanner or an indexer reads the new
-/// file: Windows then refuses with "in use" (32) or "access denied" (5). Whatever comes of it, the part stays whole.
-fn name_it(mut rename: impl FnMut() -> std::io::Result<()>, (times, apart): (u32, Duration), stop: &AtomicBool, step: &mut Step) -> anyhow::Result<()> {
+/// file ([`NAMING`]). Whatever comes of it, the part stays whole.
+fn name_it(mut rename: impl FnMut() -> std::io::Result<()>, (times, apart, held): (u32, Duration, &[i32]), stop: &AtomicBool, step: &mut Step) -> anyhow::Result<()> {
     let mut left = times;
     loop {
         match rename() {
-            Err(e) if left > 0 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+            Err(e) if left > 0 && e.raw_os_error().is_some_and(|code| held.contains(&code)) => {
                 left -= 1;
                 if !wait_retry(apart, stop) {
                     *step = STOPPED;
@@ -1011,13 +1012,14 @@ mod tests {
         let (go_on, apart) = (AtomicBool::new(false), Duration::from_millis(1));
         let named = |code: i32, busy: u32, stop: &AtomicBool| {
             let (mut asked, mut step) = (0, Step(""));
-            let done = name_it(|| { asked += 1; if asked <= busy { Err(std::io::Error::from_raw_os_error(code)) } else { Ok(()) } }, (3, apart), stop, &mut step);
+            let done = name_it(|| { asked += 1; if asked <= busy { Err(std::io::Error::from_raw_os_error(code)) } else { Ok(()) } }, (3, apart, &[5, 32]), stop, &mut step);
             (done.is_ok(), asked, step == STOPPED)
         };
         assert_eq!((named(32, 2, &go_on), named(5, 3, &go_on)), ((true, 3, false), (true, 4, false)));
         assert_eq!(named(32, 9, &go_on), (false, 4, false), "not without end");
         assert_eq!(named(2, 1, &go_on), (false, 1, false), "a file that is gone does not come back");
         assert_eq!(named(32, 9, &AtomicBool::new(true)), (false, 1, true), "a stop is heard while it waits");
+        assert_eq!(NAMING.2.contains(&5), cfg!(windows), "a failing disk elsewhere: said at once");
     }
 
     /// Production 60176: a feed whose every connection brings 74 KB and then nothing. Each is cut long before its time is

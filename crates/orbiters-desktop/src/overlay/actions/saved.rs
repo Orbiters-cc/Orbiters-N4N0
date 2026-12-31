@@ -55,8 +55,8 @@ fn yours(dir: &Path, controller: &str) -> PathBuf {
 /// The action manifest, each controller's default being the person's own binding where there is one.
 pub(super) fn manifest(dir: &Path) -> String {
     let others = unknown::written(dir);
-    let more: String = others.iter().map(|c| format!(",\n    {{ \"controller_type\": \"{c}\", \"binding_url\": \"bindings_{c}.json\" }}")).collect();
-    let text = ACTIONS.replacen("\n  ],\n  \"actions\"", &format!("{more}\n  ],\n  \"actions\""), 1);
+    let more: String = others.iter().map(|c| format!(",\n    {{ \"controller_type\": \"{c}\", \"binding_url\": \"bindings_{c}.json\" }}")).collect(); // i18n: not shown (the manifest SteamVR reads)
+    let text = ACTIONS.replacen("\n  ],\n  \"actions\"", &format!("{more}\n  ],\n  \"actions\""), 1); // i18n: not shown (the manifest SteamVR reads)
     controllers(&others).filter(|controller| yours(dir, controller).is_file()).fold(text, |text, controller| {
         text.replace(&format!("\"bindings_{controller}.json\""), &format!("\"yours_{controller}.json\""))
     })

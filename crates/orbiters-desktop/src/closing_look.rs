@@ -15,6 +15,19 @@ pub mod render;
 use orbiters_core::settings::{ClosingEffect, MenuLook, OrbitSettings};
 use orbiters_i18n::{mark, tr, tr_ctx};
 
+/// What the graphics card, or its shaders' compiler, said against drawing them, for the log: the first of these words in it and its codes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn refusal(words: &str) -> orbiters_core::app_log::Reason<'_> {
+    // (wgpu's, Direct3D's and our own. The cause before where it came up.)
+    const PHRASES: &[&str] = &[
+        "No suitable graphics adapter found", "Unsupported features were requested", "is better than allowed", "ot enough memory", "Out of Memory", // i18n: not shown (matched, for the log)
+        "device is lost", "D3DCompile error", "backend-specific code", "matching shader requirements", "Downlevel flags", // i18n: not shown (matched, for the log)
+        "are required but not enabled", "Internal error", "create_compute_pipeline", "create_render_pipeline", "create_shader_module", // i18n: not shown (matched, for the log)
+        "create_pipeline_layout", "D3D11CreateDevice", "CreateTexture2D", "cannot be made", "it stopped", // i18n: not shown (matched, for the log)
+    ];
+    orbiters_core::app_log::Reason { words, phrases: PHRASES }
+}
+
 /// Whether this system draws them: with Direct3D, which Windows has.
 pub const DRAWN_HERE: bool = cfg!(windows);
 
@@ -78,6 +91,16 @@ pub fn says(effect: ClosingEffect) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 60355, 60363: "no fireworks, …". The cause and its codes are said, and never the rest (a card's name, a path).
+    #[test]
+    fn a_refusal_says_its_cause_and_codes_alone() {
+        use orbiters_core::app_log::Plain as _;
+        let compiler = "peony: In Device::create_compute_pipeline, label = 'work_sparks'\n  Internal error: FXC D3DCompile error (Mira's words (0x80004005)): C:\\Users\\Mira\\x.hlsl";
+        assert_eq!(refusal(compiler).plain(), "D3DCompile error 0x80004005");
+        assert_eq!(refusal("Limit 'max_buffer_size' value 9 is better than allowed 4").plain(), "is better than allowed");
+        assert_eq!(refusal("Mira's card").plain(), "other words");
+    }
 
     /// Each firework chosen is the one that plays: they are known by their place alone.
     #[test]

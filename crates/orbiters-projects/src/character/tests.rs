@@ -337,9 +337,15 @@ fn namespaces_sided_names_and_fingers() {
         .replace("LeftUpperLeg", "mixamorig:LeftUpLeg")
         .replace("RightUpperLeg", "Bip001 R Thigh")
         .replace("Hidden", "LeftHandPinky2");
-    fs::write(&file, text).unwrap();
+    fs::write(&file, &text).unwrap();
     let c = load(&s, &Limits::default()).unwrap();
     assert!(c.bone(HumanBone::FingerL(4, 1)).is_some());
+    // One without two of them is refused: a person reads that alone, the log which they are and where they were looked for.
+    fs::write(&file, text.replace("DEF-upper_arm.R", "Mira's arm").replace("Hips", "Mira")).unwrap();
+    let e = load(&s, &Limits::default()).unwrap_err();
+    assert_eq!(e.to_string(), "This avatar has no readable humanoid skeleton");
+    let said = orbiters_core::app_log::Plain::plain(&e);
+    assert!(said.ends_with("bones matched by name only, no hips, no right upper arm") && !said.contains("Mira"), "{said}");
 }
 
 #[test]

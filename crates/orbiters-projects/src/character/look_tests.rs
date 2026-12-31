@@ -732,3 +732,105 @@ fn no_link_keeps_an_avatar_away() {
     let ear = c.skeleton.world_pos(c.skeleton.find("Ear").unwrap());
     assert!(off < 1e-4 && rest.distance(ear) < 1e-4, "{rest} {off}");
 }
+
+/// A picture of its own for a test, 16 by 16, as the file `guid` of the project.
+fn draw(s: &Source, guid: &str, at: impl Fn(u32, u32) -> [u8; 4]) {
+    let file = s.project.join(format!("Assets/P{guid}.png"));
+    image::RgbaImage::from_fn(16, 16, |x, y| image::Rgba(at(x, y))).save(&file).unwrap();
+    fs::write(file.with_extension("png.meta"), format!("guid: {}\n", guid.repeat(32))).unwrap();
+}
+
+/// A lens before an eye: white, with no picture, thinner by a number alone, a dark ball with a bright window laid over it. It is seen
+/// through, whether what is animated on it has its shader's name for it or, locked, one of the material's own.
+#[test]
+fn a_lens_before_an_eye_is_seen_through() {
+    let white = "_Color: {r: 1, g: 1, b: 1, a: 1}";
+    let lens = |k: &str, more: &str, tags: &str| {
+        let has = format!("9.0.62: _AlphaMod{k} = 0, _MatcapEnable{k} = 0, _MatcapReplace = 1, _MatcapApplyToAlphaEnabled = 0, _MatcapApplyToAlphaBlendType = 0, _MatcapApplyToAlphaBlending = 1");
+        let floats = format!("_Mode: 2, _Cutoff: 0, _SrcBlend: 5, _DstBlend: 10, _ZWrite: 0, _AlphaMod{k}: -0.503, _MatcapEnable{k}: 1, _MatcapReplace: 1{more}");
+        let (_d, s) = project_by(POIYOMI, &has, &[("_Matcap", "b")], &floats, &format!("{white}{tags}"));
+        draw(&s, "b", |x, y| if (4..7).contains(&x) && (4..7).contains(&y) { [255; 4] } else { [10, 10, 10, 255] });
+        load(&s, &Limits::default()).unwrap().materials[0].clone()
+    };
+    let m = lens("", "", "");
+    assert!(m.alpha == Alpha::Blend && (m.color[3] - 0.497).abs() < 0.01, "{:?} {:?}", m.alpha, m.color);
+    let m = lens("_Surface", "", "\n  stringTagMap:\n    _AlphaModAnimated: 2\n    _MatcapEnableAnimated: 2");
+    assert!((m.color[3] - 0.497).abs() < 0.01 && m.color[0] < 0.1, "{:?}", m.color);
+    // As much of it as its matcap is bright: next to nothing but for the window.
+    let m = lens("", ", _MatcapApplyToAlphaEnabled: 1, _MatcapApplyToAlphaBlendType: 1", "");
+    assert!(m.color[3] < 0.02, "{:?}", m.color);
+}
+
+/// The window in a matcap is brighter than white in one place. Which is not known here, and all of the eye is not lit by it.
+#[test]
+fn a_glint_does_not_light_the_whole_eye() {
+    let (_d, s) = project_by(POIYOMI, "", &[("_MainTex", "5"), ("_Matcap", "b")], "_MatcapEnable: 1, _MatcapReplace: 0, _MatcapAddToLight: 1, _MatcapIntensity: 12", "");
+    draw(&s, "b", |x, y| if (4..7).contains(&x) && (4..7).contains(&y) { [255; 4] } else { [0, 0, 0, 255] });
+    let c = load(&s, &Limits::default()).unwrap();
+    assert!(glow(&c, 0.5) < 0.05 && close(base(&c, 0.5), RED), "{} {:?}", glow(&c, 0.5), base(&c, 0.5));
+}
+
+/// An eye whose shader lays a small iris in the middle and draws the white itself: the white is there, and the iris no larger.
+#[test]
+fn a_small_iris_is_not_all_of_the_eye() {
+    let colors = "_Scelera: {r: 0.8, g: 0.8, b: 0.8, a: 0}; _Blood: {r: 0.8, g: 0.8, b: 0.8, a: 0}; _IrisRing: {r: 0, g: 0, b: 0, a: 0}";
+    let left = "_IrisSize: 0.4, _IrisBlend: 0.02, _Metallic: 1, _Glossiness: 1";
+    let (_d, s) = project_by("Vilar/EyeV2", "", &[("_MainTex", "b"), ("_Albedo", "b")], left, colors);
+    // A wide pupil in a golden iris.
+    draw(&s, "b", |x, y| if (4..12).contains(&x) && (4..12).contains(&y) { [0, 0, 0, 255] } else { GOLD });
+    let c = load(&s, &Limits::default()).unwrap();
+    let at = [0.5, 0.36, 0.1].map(|x| base(&c, x));
+    assert!(close(at[0], [0; 4]) && close(at[1], GOLD) && close(at[2], [204, 204, 204, 255]), "{at:?}");
+    assert_eq!(c.materials[0].metallic, 0.);
+}
+
+/// What an eye's unknown shader is shown by comes out black, and its file names something that does not. Anything else that is black is so
+/// because somebody wants it: cloth, lashes, a glow that nobody switched on, a dark colour that was chosen.
+#[test]
+fn an_unknown_eye_is_not_black_when_it_has_more() {
+    let shown = |name: &str, properties: &str, floats: &str| {
+        let shader = format!("Mine/{name}\" {{ Properties {{\n_MainTex (\"Texture\", 2D) = \"white\" {{}}\n{properties}\n}} SubShader {{ }} }} // \"");
+        let (_d, s) = project_by(&shader, "", &[("_MainTex", "b"), ("_Lens", "8"), ("_Emission", "8")], floats, "");
+        draw(&s, "b", |_, _| [0, 0, 0, 255]);
+        load(&s, &Limits::default()).unwrap()
+    };
+    let lens = "_Lens (\"Front\", 2D) = \"white\" {}";
+    assert!(close(base(&shown("Eye Two", lens, "_X: 0"), 0.5), GOLD));
+    let power = "_Emission (\"Light\", 2D) = \"black\" {}\n_EmissionPower (\"Power\", Range(0, 1)) = 0";
+    let c = shown("Eye Three", power, "_EmissionPower: 0.5");
+    assert!((glow(&c, 0.5) - 0.5).abs() < 0.01, "{}", glow(&c, 0.5));
+    let switched = "[HDR]_EmissionColor (\"Colour\", Color) = (1,1,1,1)\n[Toggle(_EMISSION)] _Glows (\"Emission\", Float) = 0\n[Toggle(_EMISSION)] _EmissionOn (\"Lit\", Float) = 0";
+    for (name, properties, floats) in [("Cloth", lens, "_X: 0"), ("Eyelashes", lens, "_X: 0"), ("Eye Brow", lens, "_X: 0"), ("Greyed", lens, "_X: 0"), ("Leather", switched, "_X: 0"), ("Eye", switched, "_X: 0"), ("Eye", power, "_X: 0"), ("Cloth", power, "_EmissionPower: 0.5")] {
+        let c = shown(name, properties, floats);
+        assert!(close(base(&c, 0.5), [0; 4]) && c.materials[0].emission == [0.; 3], "{name} {:?} {:?}", base(&c, 0.5), c.materials[0].emission);
+    }
+}
+
+/// Locked for Poiyomi once, and drawn by another shader now: what was renamed for the locked one is nobody's any more.
+#[test]
+fn what_a_locked_shader_renamed_counts_for_it_alone() {
+    let red = |shader: &str| {
+        let tags = "_Color: {r: 1, g: 1, b: 1, a: 1}\n  stringTagMap:\n    _MetallicAnimated: 2";
+        let (_d, s) = project_by(shader, "", &[], "_Metallic: 0.1, _Metallic_Surface: 1", tags);
+        load(&s, &Limits::default()).unwrap().materials[0].metallic
+    };
+    assert!((red("Standard") - 0.1).abs() < 0.05, "{}", red("Standard"));
+}
+
+/// Numbers that are none, and hardly any: an avatar is drawn all the same, each of its corners somewhere and looking some way.
+#[test]
+fn numbers_that_are_none_do_no_harm() {
+    for side in [(0, 0), (0, 4), (4, 0)] {
+        assert_eq!([0u8; 4].get(soft::texel(Vec2::new(f32::NAN, 0.5), [1.; 2], [f32::INFINITY, 0.], side) + 64), None);
+    }
+    use orbiters_character::made_up::{character, Build};
+    let mut c = character(Build::HUMAN);
+    let m = &mut c.meshes[0];
+    m.normals[0] = Vec3::NAN;
+    m.normals[1] = Vec3::splat(1e-30);
+    let odd = |weight: f32, by: Vec3| orbiters_character::format::Shape { name: "Odd".into(), weight, offsets: vec![(0, by, by), (1, by, by)] };
+    m.shapes.extend([odd(f32::NAN, Vec3::X), odd(1e-30, Vec3::X), odd(1., Vec3::NAN), odd(1., Vec3::X), odd(f32::INFINITY, Vec3::X)]);
+    let mut worn = [c.meshes[0].clone()];
+    mesh::shape_normals(&mut worn, &[0], &Limits::default()).unwrap();
+    assert!(worn[0].shapes.iter().flat_map(|s| &s.offsets).all(|o| o.2.is_finite() && o.2.length() < 3e3));
+}

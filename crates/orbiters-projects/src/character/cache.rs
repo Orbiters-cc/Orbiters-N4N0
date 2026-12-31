@@ -13,7 +13,7 @@ use std::{
     time::SystemTime,
 };
 
-const READER: u32 = 15;
+const READER: u32 = 16;
 const BUDGET: u64 = 768 << 20;
 const HEADER: usize = 4 << 20;
 
@@ -216,6 +216,11 @@ struct Kept {
 }
 
 fn open(s: &Source, wearing: &Wearing) -> Option<Kept> {
+    open_any(s, wearing).filter(|k| k.head.reader == READER)
+}
+
+/// The same, whichever reader made it.
+fn open_any(s: &Source, wearing: &Wearing) -> Option<Kept> {
     let mut file = File::open(path(s, wearing)).ok()?;
     let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
     let mut len = [0; 4];
@@ -228,7 +233,7 @@ fn open(s: &Source, wearing: &Wearing) -> Option<Kept> {
     file.read_exact(&mut header).ok()?;
     let head: Header = serde_json::from_slice(&header).ok()?;
     let size = (size - n - 4).checked_sub(head.binds)?;
-    (head.reader == READER && head.version == VERSION && &head.source == s && !head.files.is_empty()).then_some(Kept { file, head, size })
+    (head.version == VERSION && &head.source == s && !head.files.is_empty()).then_some(Kept { file, head, size })
 }
 
 /// The files and the game's answers, in one number.
@@ -264,7 +269,22 @@ pub(super) fn is_current(s: &Source, wearing: &Wearing) -> bool {
 /// The character kept, when nothing it was read from changed since, with [`files_now`] and its parts.
 pub(super) fn read(s: &Source, wearing: &Wearing, limits: &Limits) -> Option<(Character, Option<u64>, Vec<Listed>)> {
     let t = takes("kept: head");
-    let Kept { mut file, head, size } = open(s, wearing)?;
+    let kept = open(s, wearing)?;
+    let read = whole(kept, wearing, limits, t)?;
+    let _ = disk::open(File::options().write(true), path(s, wearing)).and_then(|f| f.set_modified(SystemTime::now()));
+    Some(read)
+}
+
+/// The character another version of this program kept, when nothing else changed: right in all but what is read better now. To be looked
+/// at until it is read anew, and for nothing else.
+pub(super) fn read_before(s: &Source, wearing: &Wearing, limits: &Limits) -> Option<(Character, Vec<Listed>)> {
+    let t = takes("kept by another version: head");
+    let kept = open_any(s, wearing).filter(|k| k.head.reader != READER)?;
+    whole(kept, wearing, limits, t).map(|(c, _, listed)| (c, listed))
+}
+
+fn whole(kept: Kept, wearing: &Wearing, limits: &Limits, t: Takes) -> Option<(Character, Option<u64>, Vec<Listed>)> {
+    let Kept { mut file, head, size } = kept;
     let t = after(t, "kept: files looked at");
     if head.files.len() > limits.max_files || !head.is_worn(wearing) {
         return None;
@@ -285,7 +305,6 @@ pub(super) fn read(s: &Source, wearing: &Wearing, limits: &Limits) -> Option<(Ch
     {
         return None;
     }
-    let _ = disk::open(File::options().write(true), path(s, wearing)).and_then(|f| f.set_modified(SystemTime::now()));
     Some((c, files, head.listed))
 }
 
@@ -407,6 +426,17 @@ fn trim(dir: &Path, budget: u64) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Makes the kept file one of `reader`, with this character.
+#[cfg(test)]
+pub(super) fn rewritten(s: &Source, reader: u32, c: &Character) {
+    let Kept { mut file, mut head, size } = open(s, &Wearing::default()).unwrap();
+    let mut rest = vec![];
+    file.read_to_end(&mut rest).unwrap();
+    head.reader = reader;
+    let head = serde_json::to_vec(&head).unwrap();
+    fs::write(path(s, &Wearing::default()), [&(head.len() as u32).to_le_bytes()[..], &head, &c.write().unwrap(), &rest[size..]].concat()).unwrap();
 }
 
 /// How many of its meshes are kept to be used again.

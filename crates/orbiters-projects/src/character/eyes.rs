@@ -39,7 +39,7 @@ fn rand(p: Vec2) -> f32 {
     let v = (f64::from(p.x) * 12.9898 + f64::from(p.y) * 78.233).sin() * 43758.5453;
     (v - v.floor()) as f32
 }
-fn step(a: f32, b: f32, x: f32) -> f32 {
+pub(super) fn step(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }

@@ -10,8 +10,16 @@ use anyhow::{bail, ensure, Context as _};
 use orbiters_i18n::tr;
 use std::path::Path;
 
-pub fn read(path: &Path, file_id: i64, limits: &Limits) -> anyhow::Result<ModelMesh> {
+pub fn read(path: &Path, file_id: i64, limits: &Limits, meshes: &mut super::Meshes) -> anyhow::Result<ModelMesh> {
     let size = std::fs::metadata(path)?.len();
+    ensure!(size <= limits.max_scene_bytes, "{} MB", size >> 20);
+    if !limits.holds(size) {
+        // One mesh of a scene can be all that is wanted of hundreds of megabytes. (None: in Unity's binary format, below.)
+        if let Some((body, whole)) = meshes.text(path, file_id, limits)? {
+            ensure!(whole, "{} MB", size >> 20);
+            return parse(&yaml::Doc { class: 43, id: file_id, stripped: false, body: &body }.parse());
+        }
+    }
     ensure!(size <= limits.max_yaml_bytes, "{} MB", size >> 20);
     let bytes = std::fs::read(path)?;
     if super::serialized::is_serialized(&bytes) {
@@ -267,6 +275,55 @@ mod tests {
         assert_eq!(m.submeshes, [vec![0, 1, 2]]);
         assert!(m.skin.is_none());
         assert!(parse(yaml::parse("Mesh:\n  m_Name: Empty\n").get("Mesh")).is_err());
+    }
+
+    /// A mesh saved in a scene is looked for by its ID, and the first is taken where that is not there: in a large scene too.
+    #[test]
+    fn a_mesh_of_a_large_scene_is_found_as_in_a_small_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Scene.unity");
+        let mesh = |id: i64, name: &str| {
+            format!("--- !u!43 &{id}\nMesh:\n  m_Name: {name}\n  m_SubMeshes:\n  - firstByte: 0\n    indexCount: 3\n    topology: 0\n    baseVertex: 0\n  m_IndexFormat: 0\n  m_IndexBuffer: 000001000200\n  m_VertexData:\n    m_VertexCount: 3\n    m_Channels:\n    - stream: 0\n      offset: 0\n      format: 0\n      dimension: 3\n    m_DataSize: 36\n    _typelessdata: {}\n", "00".repeat(36))
+        };
+        let scene = |object: &str, meshes: [String; 2]| format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: {object}\n{}", meshes.concat());
+        for limits in [Limits::default(), Limits { max_yaml_bytes: 600, ..Limits::default() }] {
+            std::fs::write(&path, scene("A", [mesh(5, "First"), mesh(6, "Second")])).unwrap();
+            let mut meshes = super::super::Meshes::default();
+            let mut name = |id| read(&path, id, &limits, &mut meshes).unwrap().name;
+            assert_eq!([name(6), name(5), name(7)], ["Second", "First", "First"]);
+            // Saved anew, with each where the other one was.
+            std::fs::write(&path, scene("A longer name", [mesh(6, "Second"), mesh(5, "First")])).unwrap();
+            assert_eq!([name(6), name(5)], ["Second", "First"]);
+        }
+    }
+
+    /// Unity writes a large file while its meshes are looked for: that none is in it yet is no answer, and what is not where it was a
+    /// moment ago is not taken for the mesh.
+    #[test]
+    fn a_mesh_of_a_large_file_being_saved_is_looked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Scene.unity");
+        let object = |class: u32, id: i64| format!("--- !u!{class} &{id}\nMesh:\n  m_Name: {id}\n");
+        let scene = |objects: &[String]| format!("%YAML 1.1\n{}", objects.concat());
+        let (begun, whole) = (scene(&[object(23, 1)]), scene(&[object(23, 1), object(43, 5), object(43, 6)]));
+        let limits = Limits { max_yaml_bytes: 60, ..Limits::default() };
+        let mut meshes = super::super::Meshes::default();
+        std::fs::write(&path, "%YAML 1.1\n").unwrap();
+        let mut saves = vec![whole, begun];
+        super::super::tests::SAVING.set(Some(Box::new(move |path| {
+            if let Some(text) = saves.pop() {
+                std::fs::write(path, text).unwrap();
+            }
+        })));
+        let found = meshes.text(&path, 6, &limits);
+        super::super::tests::SAVING.set(None);
+        assert!(found.unwrap().unwrap().0.contains("m_Name: 6"));
+        // As long as before, and of the same time.
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, scene(&[object(43, 6), object(43, 5), object(23, 1)])).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        assert!(super::super::not_now(&meshes.text(&path, 6, &limits).unwrap_err()));
+        assert!(super::super::Meshes::default().text(&path, 6, &limits).unwrap().unwrap().0.contains("m_Name: 6"));
     }
 
     #[test]

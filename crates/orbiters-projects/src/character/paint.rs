@@ -143,8 +143,33 @@ enum Step {
     Dye { mask: Map, colors: [[f32; 4]; 4], adds: bool },
     /// `plus` is added to how much of it is there.
     Layer { map: Option<Map>, place: Option<Place>, clip: bool, color: [f32; 4], amount: f32, plus: f32, hue: Option<Hue>, mask: Mask, blend: Blend, of_base: f32 },
+    /// All of an eye but its iris ([`White`]).
+    White(White),
     /// Poiyomi's: one colour, of what was there before any of its blends, laid by each of them in turn ([`MATCAP`]).
     Matcap { map: Option<Map>, color: [f32; 4], hue: Option<Hue>, mask: Mask, amounts: [f32; 5], of_base: f32 },
+}
+
+/// An eye whose shader lays a small picture of an iris in the middle and draws the white round it by arithmetic ("EyeV2" of Vilar's
+/// published shaders, read from their text).
+#[derive(Clone, Debug, PartialEq)]
+struct White {
+    /// How much of the UV the picture of the iris takes, and how soft its edge is.
+    iris: f32,
+    soft: f32,
+    /// In the middle, towards the edge, and round the iris; linear.
+    white: [f32; 4],
+    blood: [f32; 4],
+    ring: [f32; 4],
+}
+
+impl White {
+    fn over(&self, uv: Vec2, base: Vec3) -> Vec3 {
+        let c = uv - uv.floor() - 0.5;
+        let k = eyes::step(0.45 - self.soft.max(1e-4), 0.45, c.length() / self.iris);
+        let white = Vec4::from(self.white).lerp(Vec4::from(self.blood), eyes::step(0., 0.5, c.length())).truncate();
+        let ring = (1. - (k * std::f32::consts::TAU).cos()) * 0.5 * self.ring[3];
+        base.lerp(white, k).lerp(Vec4::from(self.ring).truncate(), ring.clamp(0., 1.))
+    }
 }
 
 /// The blends of a matcap in their order, and what each is called.
@@ -233,7 +258,48 @@ pub(crate) struct Paint {
     post: Option<Post>,
     glow: Vec<Glow>,
     holes: Option<Holes>,
+    fade: Option<Fade>,
     pub(super) rims: Vec<rims::Rimmed>,
+}
+
+/// What Poiyomi does last to how much of a surface is there: a number added, then what its matcaps make of it. A lens before an eye is
+/// white and has no picture; this alone makes it one that is seen through.
+#[derive(Clone, Debug, PartialEq)]
+struct Fade {
+    /// It is seen through, and not cut out: what lies behind it must not be covered by a light that is in one place of a matcap only.
+    thin: bool,
+    add: f32,
+    caps: Vec<Cap>,
+}
+
+/// One matcap's part of it.
+#[derive(Clone, Debug, PartialEq)]
+struct Cap {
+    map: Option<Map>,
+    color: [f32; 4],
+    mask: Mask,
+    /// How far the matcap's own alpha counts.
+    own: f32,
+    /// How far its light counts: the brightest of its colours or their grey, times or added.
+    light: Option<(bool, bool, f32)>,
+}
+
+impl Fade {
+    fn at(&self, pics: &Pictures, uv: Vec2, alpha: f32) -> f32 {
+        let mut a = (alpha + self.add).clamp(0., 1.);
+        for c in &self.caps {
+            let m = c.map.as_ref().map_or([1.; 4], |m| pics.mostly(m));
+            if c.own != 0. {
+                a *= 1. + (m[3] * c.color[3] - 1.) * c.own * c.mask.at(pics, uv);
+            }
+            if let Some((brightest, times, much)) = c.light {
+                let light = Vec3::new(m[0] * c.color[0], m[1] * c.color[1], m[2] * c.color[2]);
+                let light = if brightest { light.max_element() } else { light.dot(Vec3::new(0.299, 0.587, 0.114)) };
+                a = if times { a * (1. + (light - 1.) * much) } else { (a + light * much).clamp(0., 1.) };
+            }
+        }
+        a.clamp(0., 1.)
+    }
 }
 
 /// A picture of what is there and what is not.
@@ -334,6 +400,45 @@ impl Paint {
             return None;
         };
         Some(paint)
+    }
+
+    /// Makes `look` that of an eye drawn by [`White`]'s shader, if `shader` is it; says whether.
+    pub(crate) fn of_an_eye(look: &mut scene::material::Look, shader: &str, p: &Props) -> bool {
+        if !shader.contains("vilar/") || !shader.contains("eyev2") || p.f("_IrisSize", 0.) <= 0. {
+            return false;
+        }
+        let iris = p.f("_IrisSize", 0.).max(0.02);
+        let eye = White {
+            iris,
+            soft: p.f("_IrisBlend", 0.),
+            white: p.linear("_Scelera", [0.647, 0.6185, 0.6185, 0.]),
+            blood: p.linear("_Blood", [0.4706, 0.3737, 0.3737, 0.]),
+            ring: p.linear("_IrisRing", [1., 0., 0., 1.]),
+        };
+        let mut s = Self::default();
+        s.base.push(Step::White(eye));
+        s.around = map(p, "_Albedo", "").map(|m| Map { scale: [1. / iris; 2], offset: [0.5 - 0.5 / iris; 2], ..m });
+        let place = Place { at: [0.5; 2], size: [iris; 2], turn: 0., sides: [0.; 4], symmetry: 0, tiled: false };
+        let (glows, strength) = (map(p, "_Emission", ""), p.f("_EmissionPower", 0.));
+        s.glow.extend(glows.filter(|_| strength > 0.).map(|m| Glow {
+            map: Some(m),
+            place: Some(place),
+            color: [1.; 3],
+            strength,
+            hue: None,
+            mask: Mask::default(),
+            of_base: 0.,
+            after: None,
+            over: Over::Nothing,
+        }));
+        (look.main_texture, look.normal_texture, look.emission_texture) = (None, None, None);
+        let m = &mut look.material;
+        (m.color, m.tiling, m.offset, m.emission) = ([1.; 4], [1.; 2], [0.; 2], [0.; 3]);
+        (m.alpha, m.shading) = (crate::preview::Alpha::Opaque, crate::preview::Shading::Lit);
+        (look.blends, look.crisp) = (None, None);
+        look.surface = Some(surface::Surface::even(0., if p.f("_Specular", 0.) > 0. { p.f("_Smooth", 0.) } else { 0. }));
+        look.paint = Some(s);
+        true
     }
 
     /// VRChat's own toon shader: only what its look does not already say.
@@ -489,6 +594,7 @@ impl Paint {
             }
             s.base.push(Step::Layer { map, place, clip: false, color: tint, amount, plus: 0., hue, mask, blend, of_base: 0. });
         }
+        let mut fade = Fade { thin: true, add: p.number("_AlphaMod", 0.), caps: vec![] };
         for (i, n) in ["", "2", "3", "4"].into_iter().enumerate() {
             let key = |k: &str| format!("_Matcap{n}{k}");
             if !on(&key("Enable")) {
@@ -507,6 +613,14 @@ impl Paint {
             let hue = on(&key("HueShiftEnabled")).then(|| hue(&key("HueShift"), &key("HueShiftColorSpace"), &key("HueSelectOrShift")));
             let picture = matcap(p, &format!("_Matcap{n}"));
             let of_base = p.f(&key("BaseColorMix"), 0.);
+            let own = p.number(&key("AlphaOverride"), 0.);
+            let light = p.switched(&key("ApplyToAlphaEnabled")).then(|| {
+                let f = |k: &str, otherwise: f32| p.number(&key(k), otherwise);
+                (f("ApplyToAlphaSourceBlend", 0.) > 0.5, f("ApplyToAlphaBlendType", 0.) > 0.5, f("ApplyToAlphaBlending", 1.))
+            });
+            if own != 0. || light.is_some() {
+                fade.caps.push(Cap { map: picture.clone(), color: tint, mask: mask.clone(), own, light });
+            }
             // "Unlit Add" is added to the light as it is, like what glows.
             let shine = (p.f(&key("EmissionStrength"), 0.) + p.f(&key("AddToLight"), 0.)) * tint[3];
             if shine > 0. {
@@ -598,6 +712,7 @@ impl Paint {
                 over: if on(&format!("_EmissionReplace{i}")) { Over::Bright } else { Over::Nothing },
             });
         }
+        s.fade = Some(fade).filter(|f| f.add != 0. || !f.caps.is_empty());
         if on("_PostProcess") {
             s.post = Post::read(p, Some(hue("_PPHue", "_PPHueShiftColorSpace", "_ppHueSelectOrShift")));
         }
@@ -795,6 +910,7 @@ impl Paint {
                 Step::Adjust { gamma, saturation, brightness, .. } => out.extend([gamma, saturation, brightness].into_iter().flat_map(|m| m.1.maps())),
                 Step::Detail { map, mask, .. } => out.extend(map.iter().chain(mask.maps())),
                 Step::Dye { mask, .. } => out.push(mask),
+                Step::White(_) => {}
                 Step::Layer { map, mask, .. } | Step::Matcap { map, mask, .. } => {
                     out.extend(map);
                     out.extend(mask.maps());
@@ -808,6 +924,10 @@ impl Paint {
         if let Some(h) = &self.holes {
             out.extend(h.mask.maps());
         }
+        for c in self.fade.iter().flat_map(|f| &f.caps) {
+            out.extend(&c.map);
+            out.extend(c.mask.maps());
+        }
         out.extend(self.post.iter().flat_map(|p| p.mask.maps()));
         out
     }
@@ -819,7 +939,7 @@ impl Paint {
 
     /// Its base colour is not the main picture as it is.
     fn covers(&self) -> bool {
-        self.around.is_some() || self.holes.is_some() || !self.first.is_empty() || !self.base.is_empty() || self.post.is_some() || self.glow.iter().any(|g| g.over != Over::Nothing)
+        self.around.is_some() || self.holes.is_some() || self.fade.is_some() || !self.first.is_empty() || !self.base.is_empty() || self.post.is_some() || self.glow.iter().any(|g| g.over != Over::Nothing)
     }
 }
 
@@ -865,6 +985,8 @@ pub(super) struct Decoded {
     colors: &'static [f32; 256],
     /// Linear, of all of it, and of the disc in its middle.
     mean: [[f32; 4]; 2],
+    /// Of that disc: its brightest place, and how much of its mean more than half of it has at the most.
+    disc: OnceLock<[f32; 2]>,
 }
 
 /// Of a byte that is sRGB, and of one that is not.
@@ -923,7 +1045,7 @@ impl Decoded {
         let image = if scale >= 1. { image.clone() } else { texture::thumbnail(image, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1)) };
         // Its import's own word; Unity's default is a colour picture.
         let srgb = srgb && std::fs::read_to_string(prefab::meta_path(path)).map_or(true, |t| !t.contains("sRGBTexture: 0"));
-        let mut d = Self { image, colors: linear(srgb), mean: [[0.; 4]; 2] };
+        let mut d = Self { image, colors: linear(srgb), mean: [[0.; 4]; 2], disc: OnceLock::new() };
         let (w, h) = d.image.dimensions();
         let (mut sums, mut counts) = ([[0f64; 4]; 2], [0f64; 2]);
         let step = (w.max(h) / 128).max(1);
@@ -939,6 +1061,20 @@ impl Decoded {
         }
         d.mean = std::array::from_fn(|k| sums[k].map(|v| (v / counts[k].max(1.)) as f32));
         d
+    }
+
+    /// See `disc`: little of a dark ball with a bright window on it is as bright as its mean, and all of an even one.
+    fn lights(&self) -> [f32; 2] {
+        *self.disc.get_or_init(|| {
+            let (w, h) = self.image.dimensions();
+            let step = (w.max(h) / 128).max(1) as usize;
+            let places = (0..h).step_by(step).flat_map(|y| (0..w).step_by(step).map(move |x| (x, y)));
+            let inside = places.filter(|&(x, y)| Vec2::new((x as f32 + 0.5) / w as f32 - 0.5, (y as f32 + 0.5) / h as f32 - 0.5).length() < 0.47);
+            let mut all: Vec<f32> = inside.map(|(x, y)| Vec3::from_slice(&self.texel(x, y)).max_element()).collect();
+            all.sort_unstable_by(f32::total_cmp);
+            let mean = all.iter().sum::<f32>() / all.len().max(1) as f32;
+            [all.last().copied().unwrap_or_default(), all.get(all.len() * 6 / 10).map_or(1., |v| (v / mean.max(1e-6)).min(1.))]
+        })
     }
 
     fn texel(&self, x: u32, y: u32) -> [f32; 4] {
@@ -992,6 +1128,13 @@ impl<'a> Pictures<'a> {
     fn at(&self, m: &Map, uv: Vec2) -> [f32; 4] {
         let Some(d) = self.of(m) else { return [1.; 4] };
         if m.mesh { d.sample(uv * Vec2::from(m.scale) + Vec2::from(m.offset)) } else { d.mean[usize::from(m.disc)] }
+    }
+
+    /// What most of a picture that is laid by the view gives: a glint in one place of it is not all of an eye.
+    fn mostly(&self, m: &Map) -> [f32; 4] {
+        let c = self.at(m, Vec2::splat(0.5));
+        let k = self.of(m).filter(|_| m.disc).map_or(1., |d| d.lights()[1]);
+        [c[0] * k, c[1] * k, c[2] * k, c[3]]
     }
 
     /// One channel of it.
@@ -1049,6 +1192,13 @@ impl Glow {
         let picture = self.map.as_ref().filter(|m| spread(m)).map_or(1., |m| Vec3::from_slice(&pics.at(m, Vec2::ZERO)).max_element());
         let mask = if self.mask.maps().any(spread) { self.mask.at(pics, Vec2::splat(0.5)) } else { 1. };
         let mean = picture * mask;
+        // A matcap's glints are brighter than white in their places, which are not known here: spread evenly they would light the whole eye.
+        if let Some(d) = self.map.as_ref().filter(|m| m.disc).and_then(|m| pics.of(m)) {
+            let [most, even] = d.lights();
+            if most * Vec3::from(self.color).max_element() * self.strength > 1. {
+                return self.strength * even;
+            }
+        }
         if mean < 0.9 { 0.25 / mean.max(1e-3) } else { f32::MAX }
     }
 
@@ -1170,7 +1320,7 @@ impl Job {
     }
 
     /// `base` with each of these done to it in turn.
-    fn laid(steps: &[Step], pics: &Pictures, uv: Vec2, mut base: Vec3) -> Vec3 {
+    fn laid(&self, steps: &[Step], pics: &Pictures, uv: Vec2, mut base: Vec3) -> Vec3 {
         for s in steps {
             match s {
                 Step::Hue { mask, hue, less } => {
@@ -1214,6 +1364,7 @@ impl Job {
                         base = base.lerp(if *adds { own + grey } else { own * grey }, m * c[3]);
                     }
                 }
+                Step::White(eye) => base = eye.over(uv, base),
                 Step::Tone { mask, hsvg } => {
                     let m = mask.as_ref().map_or(1., |m| pics.one(m, uv, 0));
                     if m == 0. {
@@ -1243,7 +1394,7 @@ impl Job {
                     if mask == 0. {
                         continue;
                     }
-                    let c = pics.layer(map, &None, false, uv);
+                    let c = if self.paint.fade.as_ref().is_some_and(|f| f.thin) { map.as_ref().map_or([1.; 4], |m| pics.mostly(m)) } else { pics.layer(map, &None, false, uv) };
                     let laid = Vec3::new(c[0] * color[0], c[1] * color[1], c[2] * color[2]) * Vec3::ONE.lerp(base, of_base.clamp(0., 1.));
                     let laid = hue.map_or(laid, |h| h.on(laid));
                     for ((_, how), amount) in MATCAP.iter().zip(amounts).filter(|(_, a)| **a > 0.) {
@@ -1282,11 +1433,16 @@ impl Job {
         if job.paint.holes.as_ref().is_some_and(|h| h.mask.lost(&pics)) {
             job.paint.holes = None;
         }
+        if let Some(f) = &mut job.paint.fade {
+            f.caps.retain(|c| !lost(&c.map) && !c.mask.lost(&pics));
+        }
         // (Asked of what the material has, not of what is left: its own picture was given up for this one, [`Jobs::add`].)
         let base = (self.rim || self.paint.covers()).then(|| {
             let mut base = Paint { glow: vec![], ..job.paint.clone() };
             base.glow.extend(job.paint.glow.iter().filter(|g| g.over != Over::Nothing).cloned());
-            Self::size(&pics, job.main.iter().chain(base.maps()), self.side)
+            let size = Self::size(&pics, job.main.iter().chain(base.maps()), self.side);
+            // (Its iris is only a part of it: as fine as may be.)
+            if base.base.iter().any(|s| matches!(s, Step::White(_))) { Some((self.side.min(1024), self.side.min(1024))) } else { size }
         });
         let of_base = job.paint.glow.iter().any(|g| g.of_base > 0.);
         let glow = (!job.paint.glow.is_empty()).then(|| {
@@ -1327,16 +1483,17 @@ impl Painting<'_> {
     /// Its own picture there in its colour, before any step of the base, and the picture as it is.
     fn bare(&self, uv: Vec2) -> (Vec3, [f32; 4]) {
         let c = self.job.main.as_ref().map_or([1.; 4], |m| self.pics.at(m, uv));
-        (Job::laid(&self.job.paint.first, &self.pics, uv, Vec3::new(c[0], c[1], c[2])) * self.color, c)
+        (self.job.laid(&self.job.paint.first, &self.pics, uv, Vec3::new(c[0], c[1], c[2])) * self.color, c)
     }
 
     /// The base colour at the mesh's UV, linear, and how much of it is there.
     fn base(&self, uv: Vec2) -> (Vec3, f32) {
         let (job, pics) = (&self.job, &self.pics);
         let (base, c) = self.bare(uv);
-        let base = Job::laid(&job.paint.base, pics, uv, base);
-        let alpha = job.paint.holes.as_ref().map_or(c[3], |h| h.at(pics, uv, c[3]));
-        (base.max(Vec3::ZERO), alpha)
+        let base = job.laid(&job.paint.base, pics, uv, base);
+        let alpha = if job.paint.fade.is_some() { c[3] * job.color[3] } else { c[3] };
+        let alpha = job.paint.holes.as_ref().map_or(alpha, |h| h.at(pics, uv, alpha));
+        (base.max(Vec3::ZERO), job.paint.fade.as_ref().map_or(alpha, |f| f.at(pics, uv, alpha)))
     }
 
     /// The base colour there that is left under what glows, and how much of it is there.
@@ -1364,7 +1521,7 @@ impl Painting<'_> {
         for g in &self.job.paint.glow {
             let to = g.after.unwrap_or(steps.len());
             if g.of_base > 0. && to > done {
-                base = Job::laid(&steps[done..to], &self.pics, uv, base);
+                base = self.job.laid(&steps[done..to], &self.pics, uv, base);
                 done = to;
             }
             let light = g.at(&self.pics, uv, base).0;
@@ -1401,7 +1558,8 @@ impl Painting<'_> {
 
     /// The base picture of its bands, and the colour the material has with it.
     pub(super) fn base_done(&self, bands: Vec<Vec<u8>>) -> Result<(Option<Picture>, Option<[f32; 4]>)> {
-        let alpha = self.job.color[3];
+        // (What is taken away from it is taken from both together.)
+        let alpha = if self.job.paint.fade.is_some() { 1. } else { self.job.color[3] };
         Ok(match self.base {
             None => (None, None),
             Some(None) => {
@@ -1475,6 +1633,10 @@ impl Jobs {
         if m.alpha == Alpha::Opaque {
             paint.holes = None;
         }
+        if !matches!(m.alpha, Alpha::Cutout | Alpha::Blend | Alpha::Soft) {
+            paint.fade = None;
+        }
+        paint.fade.iter_mut().for_each(|f| f.thin = m.alpha != Alpha::Cutout);
         for (i, rims::Rimmed { rim, main, color, hue, mask }) in std::mem::take(&mut paint.rims).into_iter().enumerate() {
             m.rims.push(rim);
             let base = hue.map(|hue| Step::Hue { mask: Mask::default(), hue, less: false }).into_iter().collect();

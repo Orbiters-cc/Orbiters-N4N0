@@ -99,7 +99,7 @@ const ACTIONS: &str = r#"{
     { "name": "/actions/panel", "usage": "leftright" }, { "name": "/actions/orbit", "usage": "leftright" }, { "name": "/actions/orbit_block", "usage": "leftright" },
     { "name": "/actions/grip", "usage": "leftright" }, { "name": "/actions/small_view", "usage": "leftright" }, { "name": "/actions/orbit_hold", "usage": "leftright" },
     { "name": "/actions/space", "usage": "leftright" }, { "name": "/actions/buttons", "usage": "leftright" } ],
-  "localization": [ { "language_tag": "en_US", "/actions/walk": "Walk boost",
+  "localization": [ { "language_tag": "en_US", "/actions/walk": "Fast walk",
     "/actions/walk/in/move_left": "Walking stick (left hand)", "/actions/walk/in/move_right": "Walking stick (right hand)",
     "/actions/menu": "N4N0's menu", "/actions/menu/in/open": "Open N4N0's menu (a press)",
     "/actions/menu/in/open_two_taps": "Open N4N0's menu (two quick taps on a touch sensor; a thumb passing over it can open it)",
@@ -186,7 +186,7 @@ fn bindings(controller: &str, input: &str, mode: &str) -> String {
     let orbit_hold = orbit_hold_bindings(controller);
     let buttons = button_bindings(controller, input);
     format!(
-        r#"{{ "controller_type": "{controller}", "name": "Orbiters", "description": "Walk boost's sticks; the triggers press on N4N0's screen and the Orbiters panel; the touchpads and sticks reach the avatar; the grips move the Orbiters panel",
+        r#"{{ "controller_type": "{controller}", "name": "Orbiters", "description": "Fast walk's sticks; the triggers press on N4N0's screen and the Orbiters panel; the touchpads and sticks reach the avatar; the grips move the Orbiters panel",
   "bindings": {{ "/actions/walk": {{ "sources": [ {}, {} ] }}, "/actions/menu": {{ "sources": [ {}, {} ] }}, "/actions/avatar": {{ "sources": [ {avatar} ] }}, "/actions/panel": {panel}, "/actions/orbit": {orbit}, "/actions/orbit_block": {orbit_block}, "/actions/grip": {grip}, "/actions/small_view": {small_view}, "/actions/orbit_hold": {orbit_hold}, "/actions/space": {{ "sources": [] }}, "/actions/buttons": {buttons} }} }}"#,
         source("left"),
         source("right"),

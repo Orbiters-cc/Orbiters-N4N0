@@ -156,15 +156,16 @@ pub struct LodGroup {
     pub lower: Vec<i64>,
 }
 
+/// (A file can have millions: the large kinds, of which there are fewer, are elsewhere, or each would be as large as they are.)
 #[derive(Clone, Debug)]
 pub enum Obj {
     GameObject(GameObject),
     Transform(Transform),
-    Renderer(Renderer),
+    Renderer(Box<Renderer>),
     Filter(Filter),
     Light(Light),
     Behaviour(Behaviour),
-    Terrain(TerrainObject),
+    Terrain(Box<TerrainObject>),
     Lod(LodGroup),
 }
 
@@ -310,6 +311,7 @@ pub struct Loader<'a> {
     pub artifact_models: usize,
     /// The scene file (a mesh saved in it is read from it).
     pub scene: Option<PathBuf>,
+    pub(super) large_meshes: super::Meshes,
     pub(crate) character: bool,
     pub(crate) character_source: Option<&'a crate::character::Source>,
     pub(crate) instance_roots: HashSet<i64>,
@@ -323,6 +325,28 @@ pub struct Loader<'a> {
 }
 
 const MAX_DEPTH: usize = 24;
+
+const TOO_LARGE: &str = "a file larger than is read, MB"; // i18n: not shown (the log)
+/// A later try may find the memory.
+pub const NO_ROOM: &str = "a file larger than the memory left, MB"; // i18n: not shown (the log)
+
+/// What an avatar's descriptor has.
+const AVATAR_FIELDS: [&str; 2] = ["\n  ViewPosition:", "\n  Animations:"]; // i18n: not shown (keys of Unity's YAML)
+/// The classes [`Loader::object`] asks for.
+const READ: [u32; 16] = {
+    use crate::character::follow::{PARENT, POSITION, ROTATION};
+    [1, 4, 224, 23, 137, 33, 108, 205, 218, 104, 157, 114, 95, PARENT, POSITION, ROTATION]
+};
+
+/// What a file is read into.
+#[derive(Default)]
+struct Reading {
+    graph: Graph,
+    instances: Vec<(i64, yaml::Instance)>,
+    aliases: HashMap<i64, i64>,
+    /// Text of the components whose fields are all kept.
+    kept: u64,
+}
 
 /// Whether the import `file` is of `path` as it is now: not older than it or its `.meta`.
 fn is_import_of(file: &Path, path: &Path) -> bool {
@@ -352,6 +376,7 @@ impl<'a> Loader<'a> {
             artifacts: HashMap::new(),
             artifact_models: 0,
             scene: None,
+            large_meshes: Default::default(),
             character: false,
             character_source: None,
             instance_roots: HashSet::new(),
@@ -422,112 +447,164 @@ impl<'a> Loader<'a> {
         self.file_at(path, 0)
     }
 
-    fn read_text(&mut self, path: &Path) -> anyhow::Result<String> {
+    /// The objects of a scene or prefab file, its instances not resolved yet.
+    fn read(&mut self, path: &Path) -> anyhow::Result<Reading> {
         let size = std::fs::metadata(path).with_context(|| tr!("{name} is missing", name = rel(self.assets, path)))?.len();
-        anyhow::ensure!(
-            size <= self.limits.max_yaml_bytes,
-            fault("a file larger than is read, MB", Some((size >> 20) as i64), tr!("{name} is {size} MB, more than a preview reads", name = rel(self.assets, path), size = size >> 20)) // i18n: not shown (the log)
-        );
-        let bytes = std::fs::read(path).with_context(|| tr!("reading {name}", name = rel(self.assets, path)))?;
-        self.files.push(path.to_path_buf());
-        let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        if !yaml::is_text(&text) {
-            let binary = "a file in Unity's binary format"; // i18n: not shown (the log)
-            return Err(fault(binary, None, tr!("{name} is saved in Unity's binary format (Asset Serialization is not Force Text)", name = rel(self.assets, path))));
+        let too_large = |what| fault(what, Some((size >> 20) as i64), tr!("{name} is {size} MB, more than a preview reads", name = rel(self.assets, path), size = size >> 20));
+        anyhow::ensure!(size <= self.limits.max_scene_bytes, too_large(TOO_LARGE));
+        if size > self.limits.max_yaml_bytes {
+            // (A failed allocation would end the app, and a full memory slow the whole computer.)
+            anyhow::ensure!((self.limits.memory_left)().is_none_or(|left| left >= size), too_large(NO_ROOM));
         }
-        Ok(text)
+        let reading = || tr!("reading {name}", name = rel(self.assets, path));
+        let read = if self.limits.holds(size) {
+            let bytes = std::fs::read(path).with_context(reading)?;
+            let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            yaml::is_text(&text).then(|| {
+                let mut read = Reading::default();
+                for doc in yaml::documents(&text) {
+                    if doc.class == 1001 && !doc.stripped {
+                        read.instances.push((doc.id, yaml::Instance::new(doc.body.to_string())));
+                    } else {
+                        self.object(&doc, &mut read);
+                    }
+                }
+                read
+            })
+        } else {
+            use crate::character::fields::{kept_whole, BUILD_TOOLS, RELEVANT};
+            let words = [&BUILD_TOOLS[..], &RELEVANT, &AVATAR_FIELDS].concat();
+            super::read_objects(
+                path,
+                self.limits,
+                |(class, _, stripped)| match class {
+                    // (It stays text.)
+                    1001 if !stripped => usize::MAX,
+                    _ if stripped || READ.contains(&class) => self.limits.max_yaml_bytes as usize,
+                    _ => 0,
+                },
+                &words,
+                |read: &mut Reading, (class, id, stripped), body, whole| {
+                    if class == 1001 && !stripped {
+                        // (A small one in a piece of memory of its own size, a large one without a second copy.)
+                        let body = if body.len() < 1 << 20 { body.as_str().into() } else { std::mem::take(body) };
+                        read.instances.push((id, yaml::Instance::new(body)));
+                        return Ok(true);
+                    }
+                    let doc = yaml::Doc { class, id, stripped, body };
+                    let component = matches!(class, 114 | 95) && !stripped;
+                    anyhow::ensure!(whole || component, too_large(TOO_LARGE));
+                    if self.character && component && (!whole || read.kept + body.len() as u64 > self.limits.max_yaml_bytes) {
+                        anyhow::ensure!(!kept_whole(&doc), too_large(TOO_LARGE));
+                    }
+                    // (Light maps' own list is parsed whole.)
+                    if whole || !doc.mentions(BAKERY_STORAGE) {
+                        self.object(&doc, read);
+                    }
+                    Ok(true)
+                },
+            )
+            .map_err(|e| if e.is::<std::io::Error>() { e.context(reading()) } else { e })?
+        };
+        self.files.push(path.to_path_buf());
+        read.ok_or_else(|| {
+            let binary = "a file in Unity's binary format"; // i18n: not shown (the log)
+            fault(binary, None, tr!("{name} is saved in Unity's binary format (Asset Serialization is not Force Text)", name = rel(self.assets, path)))
+        })
+    }
+
+    /// Reads one object of a file (not an instance).
+    fn object(&self, doc: &yaml::Doc, read: &mut Reading) {
+        let Reading { graph, aliases, kept, .. } = read;
+        if doc.stripped {
+            // A stand-in for an object of an instance: older files give it an ID of its own (the instance's plus
+            // one, …), newer ones the mixed ID. The file's own objects refer to it by that ID.
+            let v = doc.parse();
+            let source = v.get("m_CorrespondingSourceObject").as_ref().map_or(0, |r| r.file_id);
+            let instance = v.get("m_PrefabInstance").as_ref().map_or(0, |r| r.file_id);
+            let real = mixed(instance, source);
+            if source != 0 && instance != 0 && real != doc.id {
+                aliases.insert(doc.id, real);
+            }
+            return;
+        }
+        use crate::character::follow::{PARENT, POSITION, ROTATION};
+        match doc.class {
+            class @ (PARENT | POSITION | ROTATION) if self.character => {
+                let mut v = doc.parse();
+                if let Value::Map(fields) = &mut v {
+                    fields.push(("constraint".into(), Value::Str(class.to_string())));
+                }
+                let (game_object, enabled) = (go_of(&v), v.get("m_Enabled").as_bool().unwrap_or(true));
+                graph.objects.insert(doc.id, Obj::Behaviour(Behaviour { game_object, enabled, script: None, avatar_fields: false, properties: Some(Box::new(v)) }));
+            }
+            114 | 95 if doc.class==114 || self.character => {
+                // Only its first lines: behaviours can be megabytes of a tool's data.
+                let head: String = doc.body.lines().take(16).collect::<Vec<_>>().join("\n");
+                let v = yaml::parse(&head);
+                let v = v.entries().first().map(|(_, v)| v.clone()).unwrap_or_default();
+                let avatar_fields = AVATAR_FIELDS.iter().all(|key| doc.mentions(key));
+                let script = v.get("m_Script").as_ref();
+                let properties = if self.character { crate::character::fields::read(doc) } else { None };
+                if properties.as_ref().is_some_and(|p| p.entries().len() > 1) {
+                    *kept += doc.body.len() as u64;
+                }
+                if script.as_ref().and_then(|s| s.guid.as_deref()) == Some(BAKERY_STORAGE) {
+                    graph.bakery = bakery_of(&doc.parse());
+                }
+                graph.objects.insert(
+                    doc.id,
+                    Obj::Behaviour(Behaviour {
+                        game_object: go_of(&v),
+                        enabled: v.get("m_Enabled").as_bool().unwrap_or(true),
+                        script,
+                        avatar_fields,
+                        properties,
+                    }),
+                );
+            }
+            104 => {
+                let v = doc.parse();
+                graph.ambient = Some(Ambient {
+                    mode: v.get("m_AmbientMode").as_i64().unwrap_or(0),
+                    sky: v.get("m_AmbientSkyColor").color().unwrap_or([0.212, 0.227, 0.259, 1.0]),
+                    equator: v.get("m_AmbientEquatorColor").color().unwrap_or([0.114, 0.125, 0.133, 1.0]),
+                    ground: v.get("m_AmbientGroundColor").color().unwrap_or([0.047, 0.043, 0.035, 1.0]),
+                    intensity: v.get("m_AmbientIntensity").f32_or(1.0),
+                });
+                if v.get("m_Fog").as_bool().unwrap_or(false) {
+                    graph.settings.fog = Some(Fog {
+                        mode: v.get("m_FogMode").as_i64().unwrap_or(3),
+                        color: v.get("m_FogColor").color().unwrap_or([0.5, 0.5, 0.5, 1.0]),
+                        start: v.get("m_LinearFogStart").f32_or(0.0),
+                        end: v.get("m_LinearFogEnd").f32_or(300.0),
+                        density: v.get("m_FogDensity").f32_or(0.01),
+                    });
+                }
+                graph.settings.skybox = v.get("m_SkyboxMaterial").as_ref().filter(|r| !r.is_null());
+                graph.settings.reflection_intensity = v.get("m_ReflectionIntensity").as_f32();
+            }
+            157 => {
+                let v = doc.parse();
+                graph.settings.lighting_data = v.get("m_LightingDataAsset").as_ref().filter(|r| !r.is_null());
+            }
+            1 | 4 | 224 | 23 | 137 | 33 | 108 | 205 | 218 => {
+                if let Some(obj) = object_of(doc.class as i32, &doc.parse()) {
+                    graph.objects.insert(doc.id, obj);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn file_at(&mut self, path: &Path, depth: usize) -> anyhow::Result<Graph> {
         self.limits.check(tr("reading the scene"))?;
-        let text = self.read_text(path)?;
-        let mut graph = Graph::default();
-        let mut instances = Vec::new();
-        let mut aliases: HashMap<i64, i64> = HashMap::new();
-        for doc in yaml::documents(&text) {
-            if doc.stripped {
-                // A stand-in for an object of an instance: older files give it an ID of its own (the instance's plus
-                // one, …), newer ones the mixed ID. The file's own objects refer to it by that ID.
-                let v = doc.parse();
-                let source = v.get("m_CorrespondingSourceObject").as_ref().map_or(0, |r| r.file_id);
-                let instance = v.get("m_PrefabInstance").as_ref().map_or(0, |r| r.file_id);
-                let real = mixed(instance, source);
-                if source != 0 && instance != 0 && real != doc.id {
-                    aliases.insert(doc.id, real);
-                }
-                continue;
-            }
-            use crate::character::follow::{PARENT, POSITION, ROTATION};
-            match doc.class {
-                class @ (PARENT | POSITION | ROTATION) if self.character => {
-                    let mut v = doc.parse();
-                    if let Value::Map(fields) = &mut v {
-                        fields.push(("constraint".into(), Value::Str(class.to_string())));
-                    }
-                    let (game_object, enabled) = (go_of(&v), v.get("m_Enabled").as_bool().unwrap_or(true));
-                    graph.objects.insert(doc.id, Obj::Behaviour(Behaviour { game_object, enabled, script: None, avatar_fields: false, properties: Some(Box::new(v)) }));
-                }
-                114 | 95 if doc.class==114 || self.character => {
-                    // Only its first lines: behaviours can be megabytes of a tool's data.
-                    let head: String = doc.body.lines().take(16).collect::<Vec<_>>().join("\n");
-                    let v = yaml::parse(&head);
-                    let v = v.entries().first().map(|(_, v)| v.clone()).unwrap_or_default();
-                    let avatar_fields = doc.mentions("\n  ViewPosition:") && doc.mentions("\n  Animations:"); // i18n: not shown (a key of Unity's YAML)
-                    let script = v.get("m_Script").as_ref();
-                    if script.as_ref().and_then(|s| s.guid.as_deref()) == Some(BAKERY_STORAGE) {
-                        graph.bakery = bakery_of(&doc.parse());
-                    }
-                    graph.objects.insert(
-                        doc.id,
-                        Obj::Behaviour(Behaviour {
-                            game_object: go_of(&v),
-                            enabled: v.get("m_Enabled").as_bool().unwrap_or(true),
-                            script,
-                            avatar_fields,
-                            properties: if self.character { crate::character::fields::read(&doc) } else { None },
-                        }),
-                    );
-                }
-                104 => {
-                    let v = doc.parse();
-                    graph.ambient = Some(Ambient {
-                        mode: v.get("m_AmbientMode").as_i64().unwrap_or(0),
-                        sky: v.get("m_AmbientSkyColor").color().unwrap_or([0.212, 0.227, 0.259, 1.0]),
-                        equator: v.get("m_AmbientEquatorColor").color().unwrap_or([0.114, 0.125, 0.133, 1.0]),
-                        ground: v.get("m_AmbientGroundColor").color().unwrap_or([0.047, 0.043, 0.035, 1.0]),
-                        intensity: v.get("m_AmbientIntensity").f32_or(1.0),
-                    });
-                    if v.get("m_Fog").as_bool().unwrap_or(false) {
-                        graph.settings.fog = Some(Fog {
-                            mode: v.get("m_FogMode").as_i64().unwrap_or(3),
-                            color: v.get("m_FogColor").color().unwrap_or([0.5, 0.5, 0.5, 1.0]),
-                            start: v.get("m_LinearFogStart").f32_or(0.0),
-                            end: v.get("m_LinearFogEnd").f32_or(300.0),
-                            density: v.get("m_FogDensity").f32_or(0.01),
-                        });
-                    }
-                    graph.settings.skybox = v.get("m_SkyboxMaterial").as_ref().filter(|r| !r.is_null());
-                    graph.settings.reflection_intensity = v.get("m_ReflectionIntensity").as_f32();
-                }
-                157 => {
-                    let v = doc.parse();
-                    graph.settings.lighting_data = v.get("m_LightingDataAsset").as_ref().filter(|r| !r.is_null());
-                }
-                1 | 4 | 224 | 23 | 137 | 33 | 108 | 205 | 218 => {
-                    if let Some(obj) = object_of(doc.class as i32, &doc.parse()) {
-                        graph.objects.insert(doc.id, obj);
-                    }
-                }
-                1001 => instances.push((doc.id, doc.parse())),
-                _ => {}
-            }
-        }
-        drop(text);
+        let Reading { mut graph, mut instances, aliases, .. } = self.read(path)?;
         if let Some(source) = self.character_source.filter(|_| depth == 0) {
             crate::character::fields::restrict(source, &graph, &mut instances);
         }
         for (id, pi) in instances {
-            self.instantiate(id, &pi, &mut graph, depth)?;
+            self.instantiate(id, pi, &mut graph, depth)?;
         }
         if !aliases.is_empty() {
             // References to stand-ins (a parent, a GameObject, a bone, an instance's parent) lead to the real objects.
@@ -628,16 +705,21 @@ impl<'a> Loader<'a> {
         s
     }
 
-    fn instantiate(&mut self, instance: i64, pi: &Value, into: &mut Graph, depth: usize) -> anyhow::Result<()> {
+    fn instantiate(&mut self, instance: i64, changed: yaml::Instance, into: &mut Graph, depth: usize) -> anyhow::Result<()> {
         self.limits.check(tr("resolving prefabs"))?;
         self.prefab_instances += 1;
         anyhow::ensure!(self.prefab_instances <= self.limits.max_prefab_instances, "{}", tr!("more than {count} prefab instances", count = self.limits.max_prefab_instances));
+        let pi = &changed.fields;
         let Some(source) = pi.get("m_SourcePrefab").as_ref().and_then(|r| r.guid) else { return Ok(()) };
         let src = match self.source(&source, depth) {
             Ok(g) => g,
             Err(e) => {
                 // The time limit stops the whole preview; a missing or unreadable source only leaves its copy out.
                 self.limits.check(tr("resolving prefabs"))?;
+                // (Nor is one that may be read later kept as what the scene is without it.)
+                if super::not_now(&e) {
+                    return Err(e);
+                }
                 let name = self.assets.path(&source).map(|p| rel(self.assets, &p)).unwrap_or_else(|| tr!("a prefab ({guid})", guid = source));
                 self.note_missing(format!("{name}: {e:#}"));
                 return Ok(());
@@ -672,12 +754,18 @@ impl<'a> Loader<'a> {
         if !removed_gos.is_empty() {
             objects.retain(|id, o| !removed_gos.contains(id) && !o.game_object().is_some_and(|g| removed_gos.contains(&g)));
         }
-        for modification in m.get("m_Modifications").items() {
-            let Some(target) = modification.get("target").as_ref().filter(in_source) else { continue };
-            let Some(obj) = objects.get_mut(&mixed(instance, target.file_id)) else { continue };
-            let path = modification.get("propertyPath").str_or("");
-            apply(obj, path, modification.get("value"), modification.get("objectReference").as_ref());
-        }
+        let mut looked_at = 0u32;
+        changed.changes(|change| {
+            looked_at += 1;
+            if looked_at % 4096 == 0 {
+                self.limits.check(tr("resolving prefabs"))?;
+            }
+            let Some(target) = change.get("target").as_ref().filter(in_source) else { return Ok(()) };
+            let Some(obj) = objects.get_mut(&mixed(instance, target.file_id)) else { return Ok(()) };
+            let path = change.get("propertyPath").str_or("");
+            apply(obj, path, change.get("value"), change.get("objectReference").as_ref());
+            anyhow::Ok(())
+        })?;
         into.objects.extend(objects);
         if into.ambient.is_none() {
             into.ambient = src.ambient.clone();
@@ -708,7 +796,7 @@ pub fn object_of(class: i32, v: &Value) -> Option<Obj> {
         4 | 224 => Obj::Transform(transform_of(v)),
         23 | 137 => {
             let skinned = class == 137;
-            Obj::Renderer(Renderer {
+            Obj::Renderer(Box::new(Renderer {
                 game_object: go_of(v),
                 enabled: v.get("m_Enabled").as_bool().unwrap_or(true),
                 skinned,
@@ -720,7 +808,7 @@ pub fn object_of(class: i32, v: &Value) -> Option<Obj> {
                 lightmap_index: v.get("m_LightmapIndex").as_i64().unwrap_or(65535),
                 lightmap_st: scale_offset(v.get("m_LightmapTilingOffset")),
                 casts_shadows: v.get("m_CastShadows").as_i64().unwrap_or(1) != 0,
-            })
+            }))
         }
         33 => Obj::Filter(Filter { game_object: go_of(v), mesh: mesh_source(v.get("m_Mesh").as_ref()) }),
         108 => Obj::Light(Light {
@@ -742,7 +830,7 @@ pub fn object_of(class: i32, v: &Value) -> Option<Obj> {
             }
             Obj::Lod(LodGroup { game_object: go_of(v), lower })
         }
-        218 => Obj::Terrain(TerrainObject {
+        218 => Obj::Terrain(Box::new(TerrainObject {
             game_object: go_of(v),
             enabled: v.get("m_Enabled").as_bool().unwrap_or(true),
             data: v.get("m_TerrainData").as_ref().filter(|r| !r.is_null()),
@@ -750,7 +838,7 @@ pub fn object_of(class: i32, v: &Value) -> Option<Obj> {
             casts_shadows: v.get("m_CastShadows").as_i64().unwrap_or(1) != 0,
             lightmap_index: v.get("m_LightmapIndex").as_i64().unwrap_or(65535),
             lightmap_st: scale_offset(v.get("m_LightmapTilingOffset")),
-        }),
+        })),
         _ => return None,
     })
 }
@@ -985,7 +1073,7 @@ fn model_graph(guid: &str, m: &Model, path: &Path) -> Graph {
         let source = MeshSource::Model { guid: guid.to_string(), mesh };
         g.objects.insert(
             n.ids.renderer,
-            Obj::Renderer(Renderer {
+            Obj::Renderer(Box::new(Renderer {
                 game_object: n.ids.game_object,
                 enabled: n.visible,
                 skinned,
@@ -997,7 +1085,7 @@ fn model_graph(guid: &str, m: &Model, path: &Path) -> Graph {
                 lightmap_index: 65535,
                 lightmap_st: [1.0, 1.0, 0.0, 0.0],
                 casts_shadows: true,
-            }),
+            })),
         );
         if !skinned {
             g.objects.insert(n.ids.filter, Obj::Filter(Filter { game_object: n.ids.game_object, mesh: source }));
@@ -1188,6 +1276,70 @@ Material:
         assert_eq!(g.ambient.as_ref().map(|a| a.mode), Some(3));
         // The model was read once although two prefabs lead to it.
         assert_eq!(loader.models.len(), 1);
+    }
+
+    /// 60411, 60431, 60457: an avatar whose scene is past what is held whole was refused.
+    #[test]
+    fn a_large_scene_is_read_an_object_at_a_time_and_says_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = project(dir.path());
+        let scene = dir.path().join("Assets/Scene.unity");
+        let read = |limits: &Limits| {
+            let mut loader = Loader::new(&assets, limits);
+            loader.character = true;
+            let mut objects: Vec<_> = loader.file(&scene)?.objects.into_iter().collect();
+            objects.sort_by_key(|o| o.0);
+            anyhow::Ok(format!("{objects:?} {:?} {:?}", loader.missing, loader.files))
+        };
+        let large = Limits { max_yaml_bytes: 500, memory_left: || None, ..Limits::default() };
+        assert_eq!(read(&large).unwrap(), read(&Limits::default()).unwrap());
+        // Refused as before: one larger still, and one there is no memory for, a prefab in the scene too.
+        let refused = |limits: Limits| {
+            let e = read(&limits).unwrap_err();
+            assert!(e.to_string().contains(" MB, more than a preview reads"), "{e:#}");
+            orbiters_core::app_log::fault_of(&e).unwrap().what
+        };
+        assert_eq!(refused(Limits { max_scene_bytes: 500, ..large.clone() }), TOO_LARGE);
+        assert_eq!(refused(Limits { memory_left: || Some(500), ..large.clone() }), NO_ROOM);
+        let mut text = std::fs::read_to_string(&scene).unwrap();
+        std::fs::write(&scene, text.split_off(text.find("--- !u!1001").unwrap())).unwrap();
+        assert_eq!(refused(Limits { memory_left: || Some(500), ..large.clone() }), NO_ROOM);
+        // One in it that Unity saves again and again: all of it is read later, not kept without it.
+        let mut n = 0;
+        crate::scene::tests::SAVING.set(Some(Box::new(move |path| {
+            n += 1;
+            let more = std::fs::read_to_string(path).unwrap() + &" ".repeat(n);
+            if path.extension().is_some_and(|e| e == "prefab") {
+                std::fs::write(path, more).unwrap();
+            }
+        })));
+        let e = read(&large).unwrap_err();
+        crate::scene::tests::SAVING.set(None);
+        assert!(super::super::not_now(&e) && large.check("").is_ok(), "{e:#}");
+    }
+
+    /// A tool's component can be larger than all that is parsed: it is not gathered, and only one whose fields are needed is refused, though
+    /// what says so comes last.
+    #[test]
+    fn a_component_too_large_to_be_kept_is_refused_only_where_it_is_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = Assets::empty(dir.path());
+        let scene = dir.path().join("Scene.unity");
+        let limits = Limits { max_yaml_bytes: 1000, memory_left: || None, ..Limits::default() };
+        for (last, refused) in [("nothing", false), ("blueprintId", true), ("batchFolder", false)] {
+            let history = "  - some of its history\n".repeat(200);
+            std::fs::write(&scene, format!("%YAML 1.1\n--- !u!114 &5\nMonoBehaviour:\n  m_GameObject: {{fileID: 1}}\n  history:\n{history}  {last}: 1\n--- !u!1 &1\nGameObject:\n  m_Name: A\n")).unwrap();
+            let mut loader = Loader::new(&assets, &limits);
+            loader.character = true;
+            match loader.file(&scene) {
+                Ok(g) => {
+                    let Obj::Behaviour(b) = &g.objects[&5] else { panic!() };
+                    assert!(!refused && b.game_object == 1 && g.objects.len() == 2, "{last}");
+                    assert_eq!(b.properties.is_some(), last == "batchFolder", "{last}");
+                }
+                Err(e) => assert!(refused && orbiters_core::app_log::fault_of(&e).unwrap().what == TOO_LARGE, "{last}: {e:#}"),
+            }
+        }
     }
 
     #[test]

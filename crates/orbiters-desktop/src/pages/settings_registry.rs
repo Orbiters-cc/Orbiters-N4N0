@@ -681,16 +681,16 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.avatar-face", Vr, CARD_HEADSET, AVATAR_FACE, AVATAR_FACE_ABOUT, mark("avatar face eye tracking blink look Quest Pro Steam Link PICO ALVR Vive Beyond Babble VRCFaceTracking"))
         .gate(Gate::SteamVr).needs("vr.avatar", needs_avatar_in_vr).controls(&["avatar-in-vr-face"]),
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
-    e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))
+    e("vr.walk", Vr, CARD_HEADSET, mark("Fast walk"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("walk boost fast walk speed strength locomotion OVR Advanced Settings driver"))
         .gate(Gate::SteamVr).controls(&["walk-boost"]),
-    e("vr.walk-keep-on", Vr, CARD_HEADSET, mark("Keep Walk boost on next time"), mark("Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise."), mark("fast walk remember stay on session start"))
+    e("vr.walk-keep-on", Vr, CARD_HEADSET, mark("Keep Fast walk on next time"), mark("Off: Fast walk turns itself off each time SteamVR starts, so you never find it on by surprise."), mark("walk boost fast walk remember stay on session start"))
         .gate(Gate::SteamVr).controls(&["walk-keep-on"]),
     e("vr.walk-strength", Vr, CARD_HEADSET, mark("Strength"), mark("How much faster than VRChat's own walking."), mark("fast walk speed faster boost"))
         .gate(Gate::SteamVr)
-        .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Walk boost is on"))).controls(&["walk-strength"]),
+        .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Fast walk is on"))).controls(&["walk-strength"]),
     e("vr.walk-driver", Vr, CARD_HEADSET, mark("Through SteamVR's driver"), mark("Use the driver for new steps. Distance already in the play space can still be lost when OVR Advanced Settings moves it or Orbiters closes."), mark("driver OVR Advanced Settings play space"))
         .gate(Gate::SteamVr)
-        .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Walk boost is on"))).controls(&["walk-through-driver"]),
+        .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Fast walk is on"))).controls(&["walk-through-driver"]),
     e("vr.flight-recorder", Vr, CARD_HEADSET, FLIGHT_RECORDER, FLIGHT_RECORDER_ABOUT, mark("flight recorder motion log troubleshooting diagnostics disk record")).gate(Gate::SteamVr).controls(&["flight-recorder"]),
     e("vr.calibration-check", Vr, CARD_CALIBRATION, CALIBRATION_CHECK, CALIBRATION_CHECK_ABOUT, mark("calibration check record camera tools hand player translation turning drift offset frame rate diagnostics")).gate(Gate::SteamVr).controls(&["calibration-check"]),
     e("vr.frame-clock", Vr, CARD_CALIBRATION, FRAME_CLOCK, FRAME_CLOCK_ABOUT, mark("frame timing frame rate fps camera tools hand follow lag behind slow"))
@@ -1209,6 +1209,9 @@ mod tests {
         assert!(found[0].by_keyword);
         // The sub-tab's name.
         assert!(ids("overlay").contains(&"vr.wheel"));
+        // Fast walk by the name it had before, in the person's language too.
+        assert!(ids("walk boost").contains(&"vr.walk"));
+        in_language(Language::Fr, || assert!(ids("boost de marche").contains(&"vr.walk") && ids("pas rapide").contains(&"vr.walk")));
     }
 
     #[test]

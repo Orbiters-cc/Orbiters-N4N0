@@ -416,8 +416,12 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
         .filter(|(_, g)| loader.assets.path(g).is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx"))))
         .max()
         .map(|(_, g)| g.clone());
+    // For the log, when there is no skeleton: where its description came from.
+    let mut described = "no Animator and no FBX that could have a description"; // i18n: not shown (the log)
     if let Some(guid) = animator.clone().or(inherited) {
+        described = "the model with the description is not in the project"; // i18n: not shown (the log)
         if let Some(file) = loader.assets.path(&guid) {
+            described = "no description beside the model nor in Unity's import of it"; // i18n: not shown (the log)
             let meta = prefab::meta_path(&file);
             loader.files.push(meta.clone());
             if let Some(text) = meta.metadata().ok().filter(|m| m.len() <= loader.limits.max_yaml_bytes).and_then(|_| std::fs::read_to_string(meta).ok()) {
@@ -426,13 +430,20 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
                 ensure!(animator.is_none() || !matches!(model.get("animationType").as_i64(), Some(0..=2)), "This model is not a humanoid avatar");
                 let avatar = if file.extension().is_some_and(|x| x == "asset") && file.metadata().is_ok_and(|m| m.len() <= loader.limits.max_yaml_bytes) {
                     loader.files.push(file.clone());
+                    described = "no description in the avatar asset"; // i18n: not shown (the log)
                     std::fs::read_to_string(&file).ok().and_then(|text| yaml::documents(&text).iter().find(|doc| doc.class == 90).map(|d| d.parse()))
                 } else if model.at(&["humanDescription", "human"]).items().is_empty() {
                     loader.artifact(&guid, &file, false).and_then(|a| a.object(9000000, 90).ok())
                 } else {
                     None
                 };
-                for pair in avatar.as_ref().into_iter().flat_map(|v| v.at(&["m_HumanDescription", "m_Human"]).items()) {
+                let human = avatar.as_ref().map_or(&[][..], |v| v.at(&["m_HumanDescription", "m_Human"]).items());
+                if !human.is_empty() {
+                    described = "described by Unity's import or an avatar asset"; // i18n: not shown (the log)
+                } else if !model.at(&["humanDescription", "human"]).items().is_empty() {
+                    described = "described beside the model"; // i18n: not shown (the log)
+                }
+                for pair in human {
                     let Some(b) = bone(pair.get("m_HumanName").str_or("")) else { continue };
                     let name = pair.get("m_BoneName").str_or("");
                     if let Some(i) = named(name) {
@@ -449,7 +460,8 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
             }
         }
     }
-    if map.is_empty() {
+    let by_name = map.is_empty();
+    if by_name {
         c.left_out.push("No humanoid definition found, matched bones by name".into())
     }
     for i in candidates {
@@ -484,10 +496,22 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
             map.insert(mid, i);
         }
     }
-    ensure!(
-        [Hips, Head, Spine, UpperArmL, UpperArmR, UpperLegL, UpperLegR].iter().all(|b| map.contains_key(b)),
-        "This avatar has no readable humanoid skeleton"
-    );
+    let needed = [
+        (Hips, "no hips"), // i18n: not shown (the log)
+        (Head, "no head"), // i18n: not shown (the log)
+        (Spine, "no spine"), // i18n: not shown (the log)
+        (UpperArmL, "no left upper arm"), // i18n: not shown (the log)
+        (UpperArmR, "no right upper arm"), // i18n: not shown (the log)
+        (UpperLegL, "no left upper leg"), // i18n: not shown (the log)
+        (UpperLegR, "no right upper leg"), // i18n: not shown (the log)
+    ];
+    let missing: Vec<_> = needed.into_iter().filter(|(b, _)| !map.contains_key(b)).map(|(_, words)| words).collect();
+    if !missing.is_empty() {
+        // (60503: nobody could tell from the first words alone what the avatar lacks.)
+        let how = if by_name { "bones matched by name only" } else { "bones matched by the description, then by name" }; // i18n: not shown (the log)
+        let details = [vec![described, how], missing].concat();
+        return Err(orbiters_core::app_log::fault_with("This avatar has no readable humanoid skeleton", details));
+    }
     c.humanoid = map.into_iter().collect();
     // The builds take what is switched off as well: VRCFury and Modular Avatar ask for components on inactive objects too, and neither
     // looks at whether one is enabled (`VRCFuryBuilder.cs`, `VFGameObject.cs`; `MergeArmatureHook.cs`, `BoneProxyProcessor.cs`,

@@ -1,5 +1,5 @@
 //! Unity component properties travel through the same instance and alias maps as renderers.
-use crate::scene::yaml::{Ref, Value};
+use crate::scene::yaml::{Instance, Ref, Value};
 
 pub(crate) fn remap(v: &mut Value, k: &impl Fn(i64) -> i64) {
     match v {
@@ -102,7 +102,7 @@ pub(crate) fn apply(mut field: &mut Value, mut path: &str, value: &Value, refere
 /// On an unpacked avatar the parent chain of a sibling prefab is enough to
 /// rule it out without opening it. When a parent is a stripped object, let
 /// Unity's instance resolution decide. A variant may itself be the avatar.
-pub(crate) fn restrict(source: &super::Source, graph: &super::Graph, instances: &mut Vec<(i64, Value)>) {
+pub(crate) fn restrict(source: &super::Source, graph: &super::Graph, instances: &mut Vec<(i64, Instance)>) {
     use super::Obj;
     let mut roots = graph.objects.iter().filter_map(|(&id, obj)| {
         let Obj::Transform(t) = obj else { return None };
@@ -124,7 +124,7 @@ pub(crate) fn restrict(source: &super::Source, graph: &super::Graph, instances: 
         return;
     }
     instances.retain(|(_, pi)| {
-        let Some(parent) = pi.at(&["m_Modification", "m_TransformParent"]).as_ref() else { return true };
+        let Some(parent) = pi.fields.at(&["m_Modification", "m_TransformParent"]).as_ref() else { return true };
         let mut at = parent.file_id;
         for _ in 0..512 {
             if at == root {
@@ -143,30 +143,41 @@ pub(crate) fn restrict(source: &super::Source, graph: &super::Graph, instances: 
 /// Keep components used by the reader. A tool's undo history can be larger
 /// than the figure itself. Its generated meshes are normal renderers.
 pub(crate) fn read(doc: &super::yaml::Doc<'_>) -> Option<Box<Value>> {
-    for marker in ["mcbInstanceId:", "batchFolder:", "convertAtBuild:"] {
-        if doc.mentions(marker) {
-            return Some(Box::new(Value::Map(vec![("buildTool".into(), Value::Str(marker.into()))])));
-        }
+    if let Some(marker) = build_tool(doc) {
+        return Some(Box::new(Value::Map(vec![("buildTool".into(), Value::Str(marker.into()))])));
     }
-    let relevant = doc.class == 95
-        || [
-            "blueprintId:",
-            "ViewPosition:",
-            "integrationType:",
-            "bonesAsSpheres:",
-            "ArmatureLink",
-            "caleProxy:",
-            "mergeTarget:",
-            "boneReference:",
-            "TargetTransform:",
-            "GlobalWeight:",
-            "FreezeToWorld:",
-            "VRCFury",
-            "bonePathOnAvatar:",
-        ]
-        .iter()
-        .any(|key| doc.mentions(key));
-    relevant.then(|| Box::new(doc.parse()))
+    relevant(doc).then(|| Box::new(doc.parse()))
+}
+
+/// What says which components are kept, wherever it is in one.
+pub(crate) const BUILD_TOOLS: [&str; 3] = ["mcbInstanceId:", "batchFolder:", "convertAtBuild:"];
+pub(crate) const RELEVANT: [&str; 13] = [
+    "blueprintId:",
+    "ViewPosition:",
+    "integrationType:",
+    "bonesAsSpheres:",
+    "ArmatureLink",
+    "caleProxy:",
+    "mergeTarget:",
+    "boneReference:",
+    "TargetTransform:",
+    "GlobalWeight:",
+    "FreezeToWorld:",
+    "VRCFury",
+    "bonePathOnAvatar:",
+];
+
+fn build_tool(doc: &super::yaml::Doc<'_>) -> Option<&'static str> {
+    BUILD_TOOLS.into_iter().find(|marker| doc.mentions(marker))
+}
+
+/// Whether [`read`] keeps all of its fields.
+pub(crate) fn kept_whole(doc: &super::yaml::Doc<'_>) -> bool {
+    build_tool(doc).is_none() && relevant(doc)
+}
+
+fn relevant(doc: &super::yaml::Doc<'_>) -> bool {
+    doc.class == 95 || RELEVANT.iter().any(|key| doc.mentions(key))
 }
 
 #[cfg(test)]

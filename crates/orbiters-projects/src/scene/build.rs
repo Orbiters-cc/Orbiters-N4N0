@@ -178,6 +178,7 @@ pub fn build(project: &Path, scene: &SceneFile, assets: &Assets, limits: &Limits
             limits.check(tr("reading the meshes"))?;
             let m = match resolve_mesh(&mut loader, source) {
                 Ok(m) => Some(m),
+                Err(e) if super::not_now(&e) => return Err(e),
                 Err(e) => {
                     limits.check(tr("reading the meshes"))?;
                     let what = format!("{e:#}");
@@ -705,7 +706,7 @@ pub(crate) fn resolve_mesh(loader: &mut Loader, source: &MeshSource) -> anyhow::
             // A mesh saved in the scene itself (a tool's mesh, a ProBuilder shape).
             let Some(guid) = r.guid.as_deref() else {
                 let path = loader.scene.clone().with_context(|| tr("a mesh in the scene itself"))?;
-                return super::mesh_asset::read(&path, r.file_id, loader.limits).map(Arc::new).with_context(|| prefab::rel(loader.assets, &path));
+                return super::mesh_asset::read(&path, r.file_id, loader.limits, &mut loader.large_meshes).map(Arc::new).with_context(|| prefab::rel(loader.assets, &path));
             };
             if guid == "0000000000000000e000000000000000" {
                 return primitives::builtin(r.file_id).map(Arc::new).with_context(|| tr!("Unity's built-in mesh {id}", id = r.file_id));
@@ -726,7 +727,7 @@ pub(crate) fn resolve_mesh(loader: &mut Loader, source: &MeshSource) -> anyhow::
             match ext.as_str() {
                 "prefab" | "unity" => {
                     loader.files.push(path.clone());
-                    super::mesh_asset::read(&path, r.file_id, loader.limits).map(Arc::new).with_context(|| prefab::rel(loader.assets, &path))
+                    super::mesh_asset::read(&path, r.file_id, loader.limits, &mut loader.large_meshes).map(Arc::new).with_context(|| prefab::rel(loader.assets, &path))
                 }
                 "fbx" | "obj" => {
                     let m = loader.model(guid)?;
@@ -742,7 +743,7 @@ pub(crate) fn resolve_mesh(loader: &mut Loader, source: &MeshSource) -> anyhow::
                 }
                 "asset" | "mesh" => {
                     loader.files.push(path.clone());
-                    super::mesh_asset::read(&path, r.file_id, loader.limits).map(Arc::new).with_context(|| prefab::rel(loader.assets, &path))
+                    super::mesh_asset::read(&path, r.file_id, loader.limits, &mut loader.large_meshes).map(Arc::new).with_context(|| prefab::rel(loader.assets, &path))
                 }
                 other if prefab::only_unity_reads(other) => {
                     anyhow::bail!("{}", tr!("{name} is a .{other} model only Unity's import reads: open the project in Unity once", name = prefab::rel(loader.assets, &path), other = other))
@@ -800,7 +801,7 @@ pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_name
                         let (name, shader, mut props) = material::props_of(&v);
                         let of = shader.as_ref().and_then(|s| s.guid.clone());
                         let shader_name = shader_name_of(loader, shader, shader_names);
-                        props.says = of.and_then(|g| loader.says.get(&g).cloned());
+                        props.tell(&name, &shader_name, of.and_then(|g| loader.says.get(&g).cloned()));
                         return Ok(look_of(loader, &name, &shader_name, &props));
                     }
                 }
@@ -827,16 +828,16 @@ fn mat_file(loader: &mut Loader, path: &Path, shader_names: &mut HashMap<String,
         material::props(&text).with_context(|| tr!("{name} is not a material Unity saved as text", name = prefab::rel(loader.assets, path)))?;
     let of = shader.as_ref().and_then(|s| s.guid.clone());
     let shader_name = shader_name_of(loader, shader, shader_names);
-    props.says = of.and_then(|g| loader.says.get(&g).cloned());
+    props.tell(&name, &shader_name, of.and_then(|g| loader.says.get(&g).cloned()));
     Ok(look_of(loader, &name, &shader_name, &props))
 }
 
 fn look_of(loader: &Loader, name: &str, shader: &str, props: &material::Props) -> Look {
     let mut look = material::look(name, shader, props);
-    if loader.character && look.eye.is_none() {
+    if loader.character && look.eye.is_none() && !crate::character::paint::Paint::of_an_eye(&mut look, shader, props) {
         let laid = loader.laid.get(shader);
         if !material::is_known(shader, props) {
-            material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&vec![]), laid);
+            material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&Default::default()), laid);
         } else if let Some(laid) = laid.filter(|_| look.blends.is_none() && shader.contains("unlit") && !shader.starts_with("universal render pipeline/")) {
             // (One of somebody's own that is only called so.)
             laid.lay(&mut look, props);
@@ -1306,6 +1307,7 @@ fn add_terrains(
             if let Some(g) = p.guid.as_deref() {
                 match loader.source(g, 0) {
                     Ok(src) => parts = tree_parts(&src, loader),
+                    Err(e) if super::not_now(&e) => return Err(e),
                     Err(e) => {
                         let what = format!("{e:#}");
                         if !loader.missing.contains(&what) && loader.missing.len() < 64 {

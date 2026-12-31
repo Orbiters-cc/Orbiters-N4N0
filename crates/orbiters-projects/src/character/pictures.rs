@@ -53,7 +53,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
     let mut surfaces = vec![];
     let mut paints = paint::Jobs::default();
     let mut eyes = vec![];
-    let mut maybe = vec![];
+    let (mut maybe, mut dark) = (vec![], vec![]);
     let mut overlays = std::collections::HashSet::new();
     let mut jobs: Vec<(String, bool, u32)> = vec![];
     let principal = c.meshes.iter().max_by_key(|m| m.positions.len()).and_then(|m| m.submeshes.iter().max_by_key(|s| s.count)).map(|s| s.material);
@@ -138,6 +138,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             mat.alpha = if eye.see_through() { Alpha::Blend } else { Alpha::Opaque };
             eyes.push((i, eye));
         } else if let Some(surface) = look.surface {
+            dark.extend(Some((i, look.instead)).filter(|d| !d.1.is_empty()));
             surface.assign(&mut mat, &mut surfaces);
             maybe.extend(look.crisp.map(|crisp| soft::Maybe { material: i, crisp, least: look.least }));
         }
@@ -328,7 +329,12 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
         }
     }
     c.materials.iter_mut().for_each(|m| m.rims.retain(|r| r.color[3] > 0.004));
-    soft::settle(c, maybe, limits)?;
+    let mut seen = dark::Seen::new();
+    // (Not of the small ones: what they are shown for is soon over.)
+    if !quickly {
+        dark::settle(c, dark, loader, &mut seen)?;
+    }
+    soft::settle(c, maybe, limits, &mut seen)?;
     limits.check("finishing the avatar's pictures")?;
     Ok(true)
 }

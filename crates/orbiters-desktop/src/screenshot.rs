@@ -3353,12 +3353,16 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         }
         scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
-    for (name, unavailable) in [("settings-frame", Some(false)), ("settings-input-retry", Some(true)), ("settings-walk-safety", None)] {
+    for (name, unavailable) in [("settings-frame", Some(false)), ("settings-input-retry", Some(true)), ("settings-walk-safety", None), ("settings-walk-left", None)] {
         let mut snapshot = signed_in.clone();
         snapshot.steamvr.running = true;
         snapshot.settings.n4n0.enabled = true;
         snapshot.settings.walk_boost.enabled = true;
         snapshot.steamvr.walk_path = Some(crate::state::WalkPath::PlaySpace(crate::state::WhyPlaySpace::UnsafePreview));
+        // Switched off some metres from where the person stands.
+        if name == "settings-walk-left" {
+            (snapshot.settings.walk_boost.enabled, snapshot.steamvr.walk_path, snapshot.steamvr.walk_left) = (false, None, Some(12));
+        }
         let toasts = unavailable.map(|u| vec![(toast::Kind::Warning, crate::ipc::controller_warning(u))]).unwrap_or_default();
         scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts, pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
@@ -4134,7 +4138,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if matches!(sc.name, "settings-frame" | "settings-input-retry") {
                 app.open_settings("n4n0.menu-button", t);
             }
-            if sc.name == "settings-walk-safety" {
+            if matches!(sc.name, "settings-walk-safety" | "settings-walk-left") {
                 app.open_settings("vr.walk", t);
             }
             #[cfg(target_os = "macos")]

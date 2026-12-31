@@ -800,7 +800,7 @@ pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_name
                         let (name, shader, mut props) = material::props_of(&v);
                         let of = shader.as_ref().and_then(|s| s.guid.clone());
                         let shader_name = shader_name_of(loader, shader, shader_names);
-                        props.tell(&name, of.and_then(|g| loader.says.get(&g).cloned()));
+                        props.tell(&name, &shader_name, of.and_then(|g| loader.says.get(&g).cloned()));
                         return Ok(look_of(loader, &name, &shader_name, &props));
                     }
                 }
@@ -827,7 +827,7 @@ fn mat_file(loader: &mut Loader, path: &Path, shader_names: &mut HashMap<String,
         material::props(&text).with_context(|| tr!("{name} is not a material Unity saved as text", name = prefab::rel(loader.assets, path)))?;
     let of = shader.as_ref().and_then(|s| s.guid.clone());
     let shader_name = shader_name_of(loader, shader, shader_names);
-    props.tell(&name, of.and_then(|g| loader.says.get(&g).cloned()));
+    props.tell(&name, &shader_name, of.and_then(|g| loader.says.get(&g).cloned()));
     Ok(look_of(loader, &name, &shader_name, &props))
 }
 

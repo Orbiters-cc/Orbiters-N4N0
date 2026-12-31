@@ -163,9 +163,10 @@ impl Model {
                         vertex.slot = out.morphs.slots as u32;
                     }
                     // (A mesh in centimetres, or an avatar made larger: its normals are one long whatever it is, and what turns them with them.)
-                    let long = m.transform_vector3(mesh.normals[*v as usize]).length();
-                    let long = if (long - 1.0).abs() < 1e-3 || long < 1e-9 { 1.0 } else { long };
-                    list.push((vertex.slot - 1, m.transform_vector3(*p), m.transform_vector3(*n) / long));
+                    let long = m.transform_vector3(mesh.normals[*v as usize].normalize_or(Vec3::Y)).length();
+                    let long = if (long - 1.0).abs() < 1e-3 || !(1e-6..1e6).contains(&long) { 1.0 } else { long };
+                    let sound = |v: Vec3| if v.is_finite() { v } else { Vec3::ZERO };
+                    list.push((vertex.slot - 1, sound(m.transform_vector3(*p)), sound(m.transform_vector3(*n) / long)));
                 }
             }
             let start = out.indices.len() as u32;

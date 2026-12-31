@@ -329,8 +329,12 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
         }
     }
     c.materials.iter_mut().for_each(|m| m.rims.retain(|r| r.color[3] > 0.004));
-    dark::settle(c, dark, loader)?;
-    soft::settle(c, maybe, limits)?;
+    let mut seen = dark::Seen::new();
+    // (Not of the small ones: what they are shown for is soon over.)
+    if !quickly {
+        dark::settle(c, dark, loader, &mut seen)?;
+    }
+    soft::settle(c, maybe, limits, &mut seen)?;
     limits.check("finishing the avatar's pictures")?;
     Ok(true)
 }

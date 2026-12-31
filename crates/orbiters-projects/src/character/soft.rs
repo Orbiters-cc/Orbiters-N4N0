@@ -18,20 +18,16 @@ const NOTHING: f32 = 0.01;
 const ALL: f32 = 0.9;
 
 /// Seen through is what is neither there nor gone over more than half of what one sees of it.
-pub(super) fn settle(c: &mut Character, maybe: Vec<Maybe>, limits: &Limits) -> Result<()> {
+pub(super) fn settle(c: &mut Character, maybe: Vec<Maybe>, limits: &Limits, pictures: &mut dark::Seen) -> Result<()> {
     let _t = takes("    seen through or cut out");
     // (One that does not hold together is refused in a moment, and why is said there.)
     if maybe.is_empty() || c.check().is_err() {
         return Ok(());
     }
-    let mut pictures = HashMap::<usize, Option<(Vec<u8>, (u32, u32))>>::new();
     for x in maybe {
         limits.check("looking at what is seen through")?;
         let m = &c.materials[x.material];
-        let picture = match m.picture {
-            Some(p) => pictures.entry(p).or_insert_with(|| orbiters_character::stage::decoded(&c.pictures[p].data, u32::MAX)).as_ref(),
-            None => None,
-        };
+        let picture = m.picture.and_then(|p| dark::looked(pictures, c, p));
         let (between, all) = seen(c, x.material, picture);
         let m = &mut c.materials[x.material];
         if between > all {
@@ -44,11 +40,11 @@ pub(super) fn settle(c: &mut Character, maybe: Vec<Maybe>, limits: &Limits) -> R
 }
 
 /// How much of what a material is on, in its triangles' size, is half there, and how much is all there.
-fn seen(c: &Character, material: usize, picture: Option<&(Vec<u8>, (u32, u32))>) -> (f32, f32) {
+fn seen(c: &Character, material: usize, picture: Option<(&[u8], (u32, u32))>) -> (f32, f32) {
     let m = &c.materials[material];
     let (mut between, mut all) = (0., 0.);
     places(c, material, |uv, size| {
-        let there = picture.map_or(1., |(pixels, side)| pixels.get(texel(uv, m.tiling, m.offset, *side) + 3).map_or(1., |a| f32::from(*a) / 255.));
+        let there = picture.map_or(1., |(pixels, side)| pixels.get(texel(uv, m.tiling, m.offset, side) + 3).map_or(1., |a| f32::from(*a) / 255.));
         match there * m.color[3] {
             ALL.. => all += size,
             NOTHING.. => between += size,
@@ -62,7 +58,7 @@ fn seen(c: &Character, material: usize, picture: Option<&(Vec<u8>, (u32, u32))>)
 pub(super) fn texel(uv: Vec2, tiling: [f32; 2], offset: [f32; 2], (w, h): (u32, u32)) -> usize {
     // (Pictures' rows run down, Unity's v up.)
     let at = Vec2::new(uv.x * tiling[0] + offset[0], 1. - (uv.y * tiling[1] + offset[1]));
-    let along = |x: f32, n: u32| ((x.rem_euclid(1.) * n as f32) as u32).min(n - 1);
+    let along = |x: f32, n: u32| ((x.rem_euclid(1.) * n as f32) as u32).min(n.saturating_sub(1));
     (along(at.y, h) * w + along(at.x, w)) as usize * 4
 }
 

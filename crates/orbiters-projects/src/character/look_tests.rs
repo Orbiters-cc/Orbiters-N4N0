@@ -784,7 +784,8 @@ fn a_small_iris_is_not_all_of_the_eye() {
     assert_eq!(c.materials[0].metallic, 0.);
 }
 
-/// What an unknown shader is shown by comes out black, and its file names something that does not. Cloth may be black.
+/// What an eye's unknown shader is shown by comes out black, and its file names something that does not. Anything else that is black is so
+/// because somebody wants it: cloth, lashes, a glow that nobody switched on, a dark colour that was chosen.
 #[test]
 fn an_unknown_eye_is_not_black_when_it_has_more() {
     let shown = |name: &str, properties: &str, floats: &str| {
@@ -795,10 +796,41 @@ fn an_unknown_eye_is_not_black_when_it_has_more() {
     };
     let lens = "_Lens (\"Front\", 2D) = \"white\" {}";
     assert!(close(base(&shown("Eye Two", lens, "_X: 0"), 0.5), GOLD));
-    assert!(close(base(&shown("Cloth", lens, "_X: 0"), 0.5), [0; 4]));
-    let c = shown("Cloth", "_Emission (\"Light\", 2D) = \"black\" {}\n_EmissionPower (\"Power\", Range(0, 1)) = 0", "_EmissionPower: 0.5");
+    let power = "_Emission (\"Light\", 2D) = \"black\" {}\n_EmissionPower (\"Power\", Range(0, 1)) = 0";
+    let c = shown("Eye Three", power, "_EmissionPower: 0.5");
     assert!((glow(&c, 0.5) - 0.5).abs() < 0.01, "{}", glow(&c, 0.5));
-    // Switched off, or with no strength: black it is.
-    let c = shown("Cloth", "_Emission (\"Light\", 2D) = \"black\" {}\n_EmissionPower (\"Power\", Range(0, 1)) = 0", "_X: 0");
-    assert_eq!(c.materials[0].emission, [0.; 3]);
+    let switched = "[HDR]_EmissionColor (\"Colour\", Color) = (1,1,1,1)\n[Toggle(_EMISSION)] _Glows (\"Emission\", Float) = 0\n[Toggle(_EMISSION)] _EmissionOn (\"Lit\", Float) = 0";
+    for (name, properties, floats) in [("Cloth", lens, "_X: 0"), ("Eyelashes", lens, "_X: 0"), ("Eye Brow", lens, "_X: 0"), ("Greyed", lens, "_X: 0"), ("Leather", switched, "_X: 0"), ("Eye", switched, "_X: 0"), ("Eye", power, "_X: 0"), ("Cloth", power, "_EmissionPower: 0.5")] {
+        let c = shown(name, properties, floats);
+        assert!(close(base(&c, 0.5), [0; 4]) && c.materials[0].emission == [0.; 3], "{name} {:?} {:?}", base(&c, 0.5), c.materials[0].emission);
+    }
+}
+
+/// Locked for Poiyomi once, and drawn by another shader now: what was renamed for the locked one is nobody's any more.
+#[test]
+fn what_a_locked_shader_renamed_counts_for_it_alone() {
+    let red = |shader: &str| {
+        let tags = "_Color: {r: 1, g: 1, b: 1, a: 1}\n  stringTagMap:\n    _MetallicAnimated: 2";
+        let (_d, s) = project_by(shader, "", &[], "_Metallic: 0.1, _Metallic_Surface: 1", tags);
+        load(&s, &Limits::default()).unwrap().materials[0].metallic
+    };
+    assert!((red("Standard") - 0.1).abs() < 0.05, "{}", red("Standard"));
+}
+
+/// Numbers that are none, and hardly any: an avatar is drawn all the same, each of its corners somewhere and looking some way.
+#[test]
+fn numbers_that_are_none_do_no_harm() {
+    for side in [(0, 0), (0, 4), (4, 0)] {
+        assert_eq!([0u8; 4].get(soft::texel(Vec2::new(f32::NAN, 0.5), [1.; 2], [f32::INFINITY, 0.], side) + 64), None);
+    }
+    use orbiters_character::made_up::{character, Build};
+    let mut c = character(Build::HUMAN);
+    let m = &mut c.meshes[0];
+    m.normals[0] = Vec3::NAN;
+    m.normals[1] = Vec3::splat(1e-30);
+    let odd = |weight: f32, by: Vec3| orbiters_character::format::Shape { name: "Odd".into(), weight, offsets: vec![(0, by, by), (1, by, by)] };
+    m.shapes.extend([odd(f32::NAN, Vec3::X), odd(1e-30, Vec3::X), odd(1., Vec3::NAN), odd(1., Vec3::X), odd(f32::INFINITY, Vec3::X)]);
+    let mut worn = [c.meshes[0].clone()];
+    mesh::shape_normals(&mut worn, &[0], &Limits::default()).unwrap();
+    assert!(worn[0].shapes.iter().flat_map(|s| &s.offsets).all(|o| o.2.is_finite() && o.2.length() < 3e3));
 }

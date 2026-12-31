@@ -1,5 +1,5 @@
 //! `b1284-*` scenes (batch 1284): the bar under the avatar's feet on Home, its three parts at rest, with its avatar out, under the
-//! mouse, beside a game, on a light picture and in Retro, with what an animation adds under it, and while the headset has it. Any size, any language.
+//! mouse, beside a game, under heavy load, on a light picture and in Retro, with what an animation adds under it, and while the headset has it. Any size, any language.
 //! Made-up avatars only.
 
 use super::{b1252_figure, b1252_home, Scenario};
@@ -8,7 +8,7 @@ use egui::Rect;
 use orbiters_character::made_up::{character, dressed, Build};
 use std::sync::Arc;
 
-const SCENES: [&str; 10] = ["b1284-bar", "b1284-bar-on", "b1284-bar-hover", "b1284-bar-light", "b1284-bar-on-light", "b1284-bar-retro", "b1284-bar-own", "b1284-bar-on-game", "b1284-bar-fell", "b1284-bar-on-play"];
+const SCENES: [&str; 13] = ["b1284-bar", "b1284-bar-on", "b1284-bar-hover", "b1284-bar-light", "b1284-bar-on-light", "b1284-bar-retro", "b1284-bar-own", "b1284-bar-on-game", "b1284-bar-fell", "b1284-bar-on-play", "b1284-bar-on-busy", "b1284-bar-on-busy-seen", "b1284-bar-waits-busy"];
 
 /// Before frame `f` of a scene.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
@@ -37,7 +37,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     for name in SCENES {
         let mut snapshot = home.clone();
         let out = name.starts_with("b1284-bar-on");
-        snapshot.settings.home.on_desktop = out;
+        // (The computer is busy: out there, seen all the same, and not out yet.)
+        snapshot.buddy.heavy = name.contains("busy");
+        snapshot.settings.home.force_show = name.ends_with("busy-seen");
+        snapshot.settings.home.on_desktop = out || snapshot.buddy.heavy;
         snapshot.buddy.stage = if out { crate::state::BuddyStage::Out } else { crate::state::BuddyStage::In };
         snapshot.buddy.fell = name.ends_with("fell");
         // (In the headset; and beside a game on the display.)

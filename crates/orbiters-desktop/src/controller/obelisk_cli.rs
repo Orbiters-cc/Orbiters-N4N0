@@ -824,7 +824,7 @@ fn engine_runs(library: &Path) -> bool {
     let text = library.to_string_lossy();
     let mut system = sysinfo::System::new();
     let kind = sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always).with_cmd(sysinfo::UpdateKind::Always);
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, kind);
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, kind); // not on Windows
     system.processes().values().any(|p| p.exe().is_some_and(|e| e.starts_with(library)) || p.cmd().iter().any(|a| a.to_string_lossy().contains(&*text)))
 }
 

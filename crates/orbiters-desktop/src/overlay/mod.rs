@@ -1525,9 +1525,7 @@ impl Server {
         #[cfg(windows)]
         {
             use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
-            let mut system = sysinfo::System::new();
-            system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
-            let pid = system.processes().values().find(|p| p.name().eq_ignore_ascii_case("vrserver.exe")).map(|p| p.pid().as_u32());
+            let pid = crate::perf::running::programs().into_iter().find(|p| p.is_one_of(&["vrserver.exe"])).map(|p| p.pid);
             // SAFETY: a handle that can only be waited on, closed when dropped.
             let process = pid.and_then(|pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok());
             Self { process }

@@ -292,7 +292,14 @@ impl State {
         let ctx = ui.ctx().clone();
         let room = figure::place(page, self.launcher.shown());
         // (While a game runs and it is shown all the same, the switch for that stands under its buttons.)
-        let room = if snap.settings.home.force_show && self.character.plays() { room.map(figure::Place::over_switch) } else { room };
+        let forced = snap.settings.home.force_show;
+        let room = match self.character.may_be_forced(snap) {
+            // (On its way out and the computer is busy: it stands here meanwhile, with why under its buttons too.)
+            true if !forced && !self.character.is_out() => room.map(|at| at.over_switch().raised(figure::WHY_ROW)),
+            true => room.map(figure::Place::over_switch),
+            false if forced && self.character.plays() => room.map(figure::Place::over_switch),
+            false => room,
+        };
         // (And why it stands still, where it does: right under its feet.)
         let there = self.character.ready() && !self.character.stands_still() && !self.character.is_out();
         let room = room.map(|at| at.raised(self.still.follow(ui, snap, at.lane, page.left(), there)));
@@ -808,7 +815,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         let under = card.as_ref().map(|(picture, _)| figure::portrait(ui, at.lane, picture, moved));
         if character.is_out() {
             // (Beside VRChat on this display it is on the taskbar; in the headset nobody would see it.)
-            let (words, more) = if cx.snap.vrchat.running && crate::controller::buddy::rests(cx.snap) { (figure::RESTS, "") } else { (figure::AWAY, tr(figure::BESIDE_A_GAME)) };
+            let rests = crate::controller::buddy::rests(cx.snap) && (cx.snap.vrchat.running || !cx.snap.steamvr.running);
+            let (words, more) = if rests { (figure::resting(cx.snap), "") } else { (figure::AWAY, tr(figure::BESIDE_A_GAME)) };
             figure::away(ui, at.lane, wearing.name_worn(cx.snap), tr(words), more, moved);
         } else {
             figure::called(ui, at.lane, full.top() + cx.top, card.is_some(), wearing.name_worn(cx.snap), moved);
@@ -840,7 +848,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             still.show(ui, cx, at.lane, moved);
             let under = crate::home_character::view::Lane { floor: at.lane.floor + still.lift(), ..at.lane };
             let buttons = figure::controls(ui, cx, character, clothes, under, moved);
-            if character.plays() && !character.is_out() {
+            if character.may_be_forced(cx.snap) {
+                let end = match character.is_out() || cx.snap.settings.home.force_show {
+                    true => buttons.bottom,
+                    false => figure::waits(ui, at.lane, Some(buttons.bottom - 4.0), tr(figure::resting(cx.snap)), None, moved).1,
+                };
+                figure::force(ui, cx, at.lane, end + 6.0, moved);
+            } else if character.plays() && !character.is_out() {
                 figure::force(ui, cx, at.lane, buttons.bottom + 6.0, moved);
             } else if cx.snap.buddy.fell && !cx.snap.settings.home.on_desktop {
                 figure::waits(ui, at.lane, Some(buttons.bottom - 4.0), tr(figure::FELL), None, moved);

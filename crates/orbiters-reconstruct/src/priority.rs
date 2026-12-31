@@ -20,11 +20,6 @@
 /// decides by the same two what may start (`Snapshot::playing`). "VRChat" stands for both of them in this crate's words on pacing.
 pub const GAMES: [&str; 2] = ["vrchat.exe", "vrserver.exe"];
 
-#[cfg(any(windows, test))]
-fn is_game(name: &std::ffi::OsStr) -> bool {
-    GAMES.iter().any(|g| name.eq_ignore_ascii_case(g))
-}
-
 /// Most keyframe-decoding threads while VRChat runs.
 pub const VRCHAT_LOADING_THREADS: usize = 4;
 
@@ -43,10 +38,9 @@ mod imp {
 
     static VRCHAT: OnceLock<AtomicBool> = OnceLock::new();
 
-    fn vrchat_running(system: &mut sysinfo::System) -> bool {
-        // Names only: the default refresh also reads every process's command line and environment.
-        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
-        system.processes().values().any(|p| super::is_game(p.name()))
+    /// (By name, and none of them opened: this is asked every three seconds beside the game.)
+    fn vrchat_running() -> bool {
+        orbiters_core::win_process::runs(&super::GAMES)
     }
 
     fn set_class(class: PROCESS_CREATION_FLAGS) {
@@ -68,12 +62,11 @@ mod imp {
         VRCHAT.get_or_init(|| {
             // Normal first: looking for VRChat below normal can itself take seconds on a busy machine.
             set_class(NORMAL_PRIORITY_CLASS);
-            let mut system = sysinfo::System::new();
-            let running = vrchat_running(&mut system);
+            let running = vrchat_running();
             set_class(class_for(running));
             let _ = std::thread::Builder::new().name("priority".into()).spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(3));
-                let running = vrchat_running(&mut system);
+                let running = vrchat_running();
                 if let Some(flag) = VRCHAT.get() {
                     if flag.swap(running, Ordering::SeqCst) != running {
                         set_class(class_for(running));

@@ -72,8 +72,8 @@ pub fn program_in_identifier(identifier: &str) -> Option<String> {
 pub trait Mixer {
     /// The sounds on every output device that is on, as they are now (those that ended left out).
     fn sounds(&mut self) -> Vec<Sound>;
-    /// The processes running now.
-    fn processes(&mut self) -> Vec<Process>;
+    /// The processes running now, for app `id`: their packages are only wanted for a store app's.
+    fn processes(&mut self, id: &str) -> Vec<Process>;
     /// The processes with a window that says it is app `id`'s (asked only when no program has its name).
     fn windows_of(&mut self, id: &str) -> Vec<u32>;
     /// Sets the `index`-th of the last [`Mixer::sounds`]: its level (0 to 1) and whether it is muted, each when given.
@@ -210,7 +210,7 @@ impl<M: Mixer> AppVolume<M> {
         if sounds.iter().all(|s| s.pid == 0 && s.program.is_none()) {
             return Vec::new();
         }
-        let processes = self.mixer.processes();
+        let processes = self.mixer.processes(id);
         let mixer = &mut self.mixer;
         let pids = app_pids(id, &processes, || mixer.windows_of(id));
         // The app's programs: its id's, and those of the processes found to be its (a window's app, a package's).
@@ -342,7 +342,7 @@ impl Mixer for StandIn {
         self.sounds.clone()
     }
 
-    fn processes(&mut self) -> Vec<Process> {
+    fn processes(&mut self, _id: &str) -> Vec<Process> {
         self.processes.clone()
     }
 

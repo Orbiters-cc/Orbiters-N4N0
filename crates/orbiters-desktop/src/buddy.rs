@@ -4,7 +4,9 @@
 //!
 //! It takes no keyboard, presses nothing, and nothing of it stays: closed, crashed or ended, the avatar is on Home again.
 
+mod makes_way;
 mod menu;
+mod popup;
 
 use crate::backend::Ctl;
 use crate::controller::buddy::{rests, wanted};
@@ -62,6 +64,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 Says::Landed => ctl.buddy(BuddyWord::Landed),
                 Says::Home => ctl.buddy(BuddyWord::Home),
                 Says::Failed(e) => fell(&ctl, e),
+                Says::Rests { at } => makes_way::say(at, ctl.clone()),
                 Says::Menu { at, stays, moved } => menu::open(at, stays, moved, ctl.clone(), asker.clone()),
             })
         },
@@ -74,7 +77,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
             let snap = hearing.snapshot();
             crate::language::follow(&snap.settings);
-            hears.news(&snap, Instant::now()).into_iter().for_each(|a| asker.ask(a));
+            let rested = hears.rests;
+            let news = hears.news(&snap, Instant::now());
+            if hears.rests != rested {
+                match (hears.rests, snap.steamvr.running) {
+                    (true, true) => log_info!("the avatar on the desktop rests: SteamVR runs"), // i18n: not shown (the log)
+                    (true, false) => log_info!("the avatar on the desktop makes way: the computer is under heavy load"), // i18n: not shown (the log)
+                    (false, _) => log_info!("the avatar on the desktop is wanted again"), // i18n: not shown (the log)
+                }
+            }
+            news.into_iter().for_each(|a| asker.ask(a));
             BELL.wait_until(Instant::now() + if hears.nobody.is_some() { NOBODY } else { Duration::from_secs(3600) });
         }
     })?;
@@ -200,6 +212,27 @@ mod tests {
         assert_eq!(h.news(&s, now), vec![Ask::Game(false)]);
         s.steamvr.running = true;
         assert_eq!(h.news(&s, now), vec![Ask::Rest(true)]);
+    }
+
+    /// The computer has enough to do: it makes way, and is there again once that is over, or the person asks to see it all the same.
+    #[test]
+    fn it_makes_way_for_a_heavy_load() {
+        let now = Instant::now();
+        let mut s = worn();
+        s.buddy.stage = BuddyStage::Out;
+        let mut h = Hears::new(&s);
+        h.out = true;
+        s.buddy.heavy = true;
+        assert_eq!(h.news(&s, now), vec![Ask::Rest(true)]);
+        assert_eq!(h.news(&s, now), vec![]);
+        assert!(Hears::new(&s).rests, "started meanwhile, it waits");
+        s.settings.home.force_show = true;
+        assert_eq!(h.news(&s, now), vec![Ask::Rest(false)]);
+        s.settings.home.force_show = false;
+        s.buddy.heavy = false;
+        assert_eq!(h.news(&s, now), vec![]);
+        (s.buddy.heavy, s.settings.home.force_show, s.steamvr.running) = (true, true, true);
+        assert_eq!(h.news(&s, now), vec![Ask::Rest(true)], "in the headset nobody sees the desktop, whatever they asked for");
     }
 
     /// It comes out where Home says, rests while SteamVR runs, follows what is worn and chosen, and goes home once.

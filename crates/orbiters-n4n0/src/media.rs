@@ -668,8 +668,8 @@ mod tests {
         fn sounds(&mut self) -> Vec<app_sound::Sound> {
             self.0.lock().unwrap().sounds()
         }
-        fn processes(&mut self) -> Vec<app_sound::Process> {
-            self.0.lock().unwrap().processes()
+        fn processes(&mut self, id: &str) -> Vec<app_sound::Process> {
+            self.0.lock().unwrap().processes(id)
         }
         fn windows_of(&mut self, id: &str) -> Vec<u32> {
             self.0.lock().unwrap().windows_of(id)

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// Sessions under `root`, newest first ([`bundle::list_sessions`]), each session's size kept from the last listing
@@ -797,10 +797,41 @@ const UNLISTED_FOR: u64 = 86_400;
 /// Each environment's pages apart (in memory and on disk, a folder each): one server's page is never shown for the
 /// other, and a request goes to the server of the environment it was made in.
 pub struct Infos {
-    known: Arc<Mutex<[HashMap<String, Info>; 2]>>,
+    known: Arc<Known>,
     asked: [HashSet<String>; 2],
     tx: mpsc::Sender<(Server, String)>,
     ctx: egui::Context,
+    /// Goes with the list: its readers ask nothing more then.
+    _here: Arc<()>,
+}
+
+type Known = Mutex<[Pages; 2]>;
+
+/// An environment's pages.
+#[derive(Default)]
+struct Pages {
+    /// What Orbiters answered, or this computer keeps of it.
+    answers: HashMap<String, Info>,
+    /// Orbiters' older copies ([`show_copies`]): on show while there is no answer, and never one.
+    copies: HashMap<String, Arc<WorldPage>>,
+}
+
+impl Pages {
+    /// The answer for world `id`. When Orbiters could not say, its older copy stays on show.
+    fn settle(&mut self, id: String, info: Info) {
+        if info != Info::Unknown {
+            self.copies.remove(&id);
+        }
+        self.answers.insert(id, info);
+    }
+
+    /// What a card of world `id` shows.
+    fn shown(&self, id: &str) -> Option<Info> {
+        match self.answers.get(id) {
+            None | Some(Info::Unknown) if self.copies.contains_key(id) => Some(Info::Listed(self.copies[id].clone())),
+            answer => answer.cloned(),
+        }
+    }
 }
 
 /// Where an environment's pages are in [`Infos`].
@@ -824,14 +855,14 @@ fn kept_info(server: Server, id: &str) -> (Option<CachedInfo>, bool) {
 }
 
 /// A fresh kept page into `known`.
-fn store_kept(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, id: String, cached: Option<CachedInfo>) {
+fn store_kept(known: &Known, server: Server, id: String, cached: Option<CachedInfo>) {
     let info = cached.and_then(|c| c.page).map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)));
-    known.locked()[env_index(server)].insert(id, info);
+    known.locked()[env_index(server)].settle(id, info);
 }
 
 /// What Orbiters answered for world `id` (its page, none: not listed), kept, into `known`; when it could not answer, the
 /// older answer when there is one (offline).
-fn store_info(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, id: String, cached: Option<CachedInfo>, answer: Result<Option<WorldPage>, ()>) {
+fn store_info(known: &Known, server: Server, id: String, cached: Option<CachedInfo>, answer: Result<Option<WorldPage>, ()>) {
     let (_, keep) = public_api_of(server);
     let info = match answer {
         Ok(page) => {
@@ -845,7 +876,7 @@ fn store_info(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, id: Str
         }
         Err(()) => cached.and_then(|c| c.page).map_or(Info::Unknown, |p| Info::Listed(Arc::new(p))),
     };
-    known.locked()[env_index(server)].insert(id, info);
+    known.locked()[env_index(server)].settle(id, info);
 }
 
 /// The servers (by address) found not to answer several worlds' pages in one request ([`orbiters_core::account::Api::worlds`]),
@@ -858,26 +889,66 @@ fn answers_many(server: Server) -> bool {
     !ONE_BY_ONE.locked().contains(&address)
 }
 
+fn ids_of(worlds: &[(String, Option<CachedInfo>)]) -> Vec<String> {
+    worlds.iter().map(|(id, _)| id.clone()).collect()
+}
+
+/// What Orbiters answered for some of `worlds`, which are then done with ([`store_info`]).
+fn store_answers(known: &Known, server: Server, worlds: &mut Vec<(String, Option<CachedInfo>)>, answers: Vec<(String, orbiters_core::maps::Answered)>) {
+    for (id, answer) in answers {
+        let Some(at) = worlds.iter().position(|(w, _)| *w == id) else { continue };
+        let (id, cached) = worlds.swap_remove(at);
+        let answer = match answer {
+            orbiters_core::maps::Answered::Page(page) => Ok(Some(*page)),
+            orbiters_core::maps::Answered::Unlisted => Ok(None),
+            orbiters_core::maps::Answered::Failed => Err(()),
+            orbiters_core::maps::Answered::Withdrawn => {
+                known.locked()[env_index(server)].copies.remove(&id);
+                Err(())
+            }
+        };
+        store_info(known, server, id, cached, answer);
+    }
+}
+
+/// Orbiters' older copies, shown where nothing shows yet until it answers for these worlds. Such a world may have become
+/// private since: its copy is no answer, and is never written on this computer.
+fn show_copies(known: &Known, server: Server, worlds: &[(String, Option<CachedInfo>)], old: Vec<(String, WorldPage)>) {
+    let mut known = known.locked();
+    for (id, page) in old {
+        if worlds.iter().any(|(w, _)| *w == id) {
+            known[env_index(server)].copies.insert(id, Arc::new(page));
+        }
+    }
+}
+
 /// Reads the pages of several worlds none of which is kept fresh (with what is kept of each): in one request from a
 /// server that answers several at once; from a server from before, each on its own, [`INFO_READERS`] at once as the
-/// readers do.
-fn read_infos(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, mut worlds: Vec<(String, Option<CachedInfo>)>, ctx: &egui::Context) {
+/// readers do. With `old`, what Orbiters has of them shows first ([`show_copies`]). Once `list` is gone, nothing more is asked.
+fn read_infos(known: &Known, server: Server, mut worlds: Vec<(String, Option<CachedInfo>)>, ctx: &egui::Context, old: bool, list: &Weak<()>) {
+    use orbiters_core::maps::AtOnce;
     if worlds.len() > 1 && answers_many(server) {
-        let ids: Vec<String> = worlds.iter().map(|(id, _)| id.clone()).collect();
-        match public_api_of(server).0.worlds(&ids) {
-            Ok(Some(answers)) => {
-                for (id, answer) in answers {
-                    let Some(at) = worlds.iter().position(|(w, _)| *w == id) else { continue };
-                    let (id, cached) = worlds.swap_remove(at);
-                    let answer = match answer {
-                        orbiters_core::maps::Answered::Page(page) => Ok(Some(*page)),
-                        orbiters_core::maps::Answered::Unlisted => Ok(None),
-                        orbiters_core::maps::Answered::Failed => Err(()),
-                    };
-                    store_info(known, server, id, cached, answer);
+        let api = public_api_of(server).0;
+        let ask = |worlds: &[(String, Option<CachedInfo>)]| api.worlds(&ids_of(worlds));
+        let answer = match old.then(|| api.worlds_known(&ids_of(&worlds))) {
+            None => ask(&worlds),
+            Some(Ok(Some(AtOnce::Copies { settled, old }))) => {
+                store_answers(known, server, &mut worlds, settled);
+                show_copies(known, server, &worlds, old);
+                orbiters_ui::anim::wake(ctx);
+                if worlds.is_empty() || list.strong_count() == 0 {
+                    return;
                 }
-                return;
+                ask(&worlds)
             }
+            // A server from before the question waited for VRChat and answered in full: nothing is asked again.
+            Some(Ok(Some(AtOnce::Whole(answers)))) => Ok(Some(answers)),
+            Some(Ok(None)) => Ok(None),
+            // It may have failed waiting for VRChat (a server from before): not sent a second time.
+            Some(Err(e)) => Err(e),
+        };
+        match answer {
+            Ok(Some(answers)) => return store_answers(known, server, &mut worlds, answers),
             // A server from before: one by one, now and for the rest of the run.
             Ok(None) => ONE_BY_ONE.locked().push(public_api_of(server).0.url("maps/worlds")),
             // Offline: the older answers.
@@ -906,6 +977,9 @@ fn read_infos(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, mut wor
                         // Gentle on Orbiters (and on VRChat behind it).
                         std::thread::sleep(Duration::from_millis(50));
                     }
+                    if list.strong_count() == 0 {
+                        return;
+                    }
                     let answer = public_api_of(server).0.world(&id).map_err(drop);
                     store_info(known, server, id, cached, answer);
                     orbiters_ui::anim::wake(ctx);
@@ -923,8 +997,20 @@ const GATHER: Duration = Duration::from_millis(16);
 pub static ONE_FRAME: Mutex<()> = Mutex::new(());
 
 impl Infos {
+    /// For who keeps the first page it gets: only pages Orbiters answers for.
     pub fn new(ctx: &egui::Context) -> Self {
-        let known: Arc<Mutex<[HashMap<String, Info>; 2]>> = Arc::default();
+        Self::reading(ctx, false)
+    }
+
+    /// For cards that look at every frame ([`Infos::get`]): a page Orbiters has from before shows at once, until its answer
+    /// takes its place or says that the world is no longer public.
+    pub fn showing_old(ctx: &egui::Context) -> Self {
+        Self::reading(ctx, true)
+    }
+
+    fn reading(ctx: &egui::Context, old: bool) -> Self {
+        let known: Arc<Known> = Arc::default();
+        let here = Arc::new(());
         let (tx, rx) = mpsc::channel::<(Server, String)>();
         let clock = ctx.clone();
         // What is asked goes through one thread, which gathers the cards of a frame: the ones kept fresh go to the page
@@ -933,14 +1019,18 @@ impl Infos {
         let (jobs, todo) = mpsc::channel::<(Server, Vec<(String, Option<CachedInfo>)>)>();
         let todo = Arc::new(Mutex::new(todo));
         for n in 0..INFO_READERS {
-            let (k, ctx, todo) = (known.clone(), ctx.clone(), todo.clone());
+            let (k, ctx, todo, list) = (known.clone(), ctx.clone(), todo.clone(), Arc::downgrade(&here));
             std::thread::Builder::new()
                 .name(format!("world-infos-{n}"))
                 .spawn(move || {
                     loop {
                         let next = todo.locked().recv();
                         let Ok((server, worlds)) = next else { return };
-                        read_infos(&k, server, worlds, &ctx);
+                        // The list is gone: what still waits is asked by the next one that shows it.
+                        if list.strong_count() == 0 {
+                            return;
+                        }
+                        read_infos(&k, server, worlds, &ctx, old, &list);
                         orbiters_ui::anim::wake(&ctx);
                         // Gentle on Orbiters (and on VRChat behind it).
                         std::thread::sleep(Duration::from_millis(50));
@@ -952,7 +1042,7 @@ impl Infos {
         std::thread::Builder::new()
             .name("world-infos-asked".into())
             .spawn(move || {
-                // Ends when the page's `Infos` goes (and with it the readers, their work done).
+                // Ends when the page's `Infos` goes (and with it the readers).
                 while let Ok(first) = rx.recv() {
                     let mut asked = vec![first];
                     if answers_many(asked[0].0) {
@@ -991,7 +1081,7 @@ impl Infos {
                 }
             })
             .expect("world infos thread");
-        Self { known, asked: Default::default(), tx, ctx: clock }
+        Self { known, asked: Default::default(), tx, ctx: clock, _here: here }
     }
 
     /// The world's page once fetched; asks for it the first time.
@@ -1009,17 +1099,23 @@ impl Infos {
                 keep.then(|| std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<CachedInfo>(&b).ok())).flatten()?.page
             });
             if let Some(Some(page)) = kept {
-                self.known.locked()[e].entry(id.to_string()).or_insert_with(|| Info::Listed(Arc::new(page)));
+                self.known.locked()[e].answers.entry(id.to_string()).or_insert_with(|| Info::Listed(Arc::new(page)));
             }
             note_outbound(id);
             self.tx.send((server, id.to_string())).or_log("what a worker was asked did not reach it");
         }
-        self.known.locked()[e].get(id).cloned()
+        self.known.locked()[e].shown(id)
     }
 
     /// The world's page when it was fetched already; asks for nothing.
     pub fn known(&self, id: &str) -> Option<Info> {
-        self.known.locked()[env_index(Server::current())].get(id).cloned()
+        self.known.locked()[env_index(Server::current())].shown(id)
+    }
+
+    /// Tests: what is held as Orbiters' answer, whatever shows.
+    #[cfg(test)]
+    pub(crate) fn answered(&self, id: &str) -> Option<Info> {
+        self.known.locked()[env_index(Server::current())].answers.get(id).cloned()
     }
 
     /// Fetches it again (after sharing something there).
@@ -1277,11 +1373,22 @@ impl Pictures {
                         return Some(texture);
                     }
                 }
+                let interim = interim.or_else(|| self.at_its_last_address(picture));
                 self.slots.insert(picture.clone(), Kept { slot: Slot::Loading { tries: 0 }, used: now, interim: interim.clone() });
                 self.ask(picture);
                 interim
             }
         }
+    }
+
+    /// The picture on screen until now of what `picture` shows at a new address (a world whose page changed it).
+    fn at_its_last_address(&self, picture: &Picture) -> Option<TextureHandle> {
+        let Picture::Remote { world_id, large, .. } = picture else { return None };
+        let before = self.slots.iter().filter(|(p, k)| k.used >= self.frame_before && matches!(p, Picture::Remote { world_id: w, large: l, .. } if w == world_id && l == large));
+        before.max_by(|a, b| a.1.used.total_cmp(&b.1.used)).and_then(|(_, k)| match &k.slot {
+            Slot::Ready(t) => Some(t.clone()),
+            _ => k.interim.clone(),
+        })
     }
 
     /// Where `picture` stands, asking nothing.

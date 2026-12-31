@@ -1875,7 +1875,7 @@ pub(super) fn world_picture(state: &mut State, world_id: &str) -> Option<egui::T
         return None;
     }
     let ctx = state.ctx.clone()?;
-    let infos = state.places.infos.get_or_insert_with(|| crate::worlds::Infos::new(&ctx));
+    let infos = state.places.infos.get_or_insert_with(|| crate::worlds::Infos::showing_old(&ctx));
     let url = page_url(&infos.get(world_id)?)?;
     remote_picture(state, world_id, url)
 }

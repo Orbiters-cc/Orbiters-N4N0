@@ -174,7 +174,7 @@ impl State {
 
     /// What the Map explorer says of world `id` (its VRChat picture, author), asked for as it comes into view.
     pub(super) fn info(&mut self, ctx: &egui::Context, id: &str) -> Option<Info> {
-        self.infos.get_or_insert_with(|| Infos::new(ctx)).get(id)
+        self.infos.get_or_insert_with(|| Infos::showing_old(ctx)).get(id)
     }
 
     /// Whether a share is being prepared (the visits' Share stays greyed meanwhile).
@@ -398,7 +398,7 @@ pub(super) fn show_over(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> f32 {
         state.worlds = Some(list.into_iter().map(Arc::new).collect());
         state.worlds_serial += 1;
     }
-    state.infos.get_or_insert_with(|| Infos::new(&ctx));
+    state.infos.get_or_insert_with(|| Infos::showing_old(&ctx));
     state.pictures.get_or_insert_with(|| Pictures::new(&ctx));
     // A world a card of N4N0's answers asked for, as a visit here opens it (from the middle of the page).
     if let Some(list) = state.worlds.as_ref() {

@@ -98,6 +98,7 @@ mod menu_host;
 mod mismatch;
 mod problem_report;
 mod mixer_inbox;
+mod no_window;
 #[cfg(windows)]
 mod overlay_soak;
 #[cfg(windows)]
@@ -313,6 +314,8 @@ pub fn main() -> anyhow::Result<()> {
     if role == "service" {
         ram_alloc::dump_every("service", String::new);
     }
+    // The person opened the app, and it ended before it was there.
+    let mut opened = false;
     let result = match args.first().map(String::as_str) {
         Some("--screenshot") => {
             // On a thread of its own: its table of scenarios and a page's frames outgrow the main thread's 1 MB stack in
@@ -401,7 +404,15 @@ pub fn main() -> anyhow::Result<()> {
         }
         _ => {
             let start = relaunch::Relaunch::parse(&args);
-            service::run(start.hidden, start.page)
+            opened = !start.hidden;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service::run(start.hidden, start.page))).unwrap_or_else(|panic| {
+                // (noted already, `panic_log`)
+                if opened && !service::was_there() {
+                    orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
+                    no_window::the_app_did_not_start(None);
+                }
+                std::panic::resume_unwind(panic)
+            })
         }
     };
     if let Err(e) = &result {
@@ -414,6 +425,9 @@ pub fn main() -> anyhow::Result<()> {
         orbiters_core::diagnostics::ended_on_error(e);
     }
     orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
+    if let Some(e) = result.as_ref().err().filter(|_| opened && !service::was_there()) {
+        no_window::the_app_did_not_start(Some(format!("{e:#}")));
+    }
     if let Some(private_roots) = private_roots { private_roots.cleanup()?; }
     // The window is over and all of it saved. Going on to the end of `main`, Windows would stop every other thread first (the one that sees
     // to it that a closed window is gone too, `ipc::leave_from_now`) and then tell each library: a graphics driver held there kept the

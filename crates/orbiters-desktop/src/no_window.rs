@@ -1,0 +1,286 @@
+//! What the person sees when the window they asked for takes long, or does not come at all (batch 1318): the app was opened, nothing came,
+//! and nothing said why (45 reports in four weeks). All of it is Windows' own drawing: a graphics card that fails is the reason to be here.
+//!
+//! - [`Sign`]: after [`LONG`] without a window, a small notice that it is being opened. It takes neither the keyboard nor the screen of a game.
+//! - [`ask`]: no window came in any of the ways there are (`service/window_watch.rs`), or the app itself could not start: a message box says
+//!   what to do, and tries again when it is told to or when the app is opened once more. While something fills the screen, a notification says it.
+
+use orbiters_i18n::tr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// Without a window for this long, a sign of life.
+const LONG: Duration = Duration::from_secs(5);
+
+/// What did not come.
+#[derive(Clone, Debug)]
+pub enum Case {
+    /// The window, in every way there is.
+    Window,
+    /// The same: Windows does not let its program run.
+    Blocked,
+    /// The app: what stopped it, when it said so.
+    App(Option<String>),
+}
+
+impl Case {
+    fn what(&self) -> &'static str {
+        match self {
+            Case::Window | Case::Blocked => tr("The window of Orbiters - N4N0 could not open."),
+            Case::App(_) => tr("Orbiters - N4N0 could not start."),
+        }
+    }
+
+    fn what_to_do(&self) -> &'static str {
+        match self {
+            Case::Window => tr("Restart this computer. If it happens again, update the driver of your graphics card."),
+            Case::Blocked => tr("Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it."),
+            Case::App(_) => tr("Restart this computer. If it happens again, install Orbiters - N4N0 again: your captures and settings stay."),
+        }
+    }
+
+    /// The message box's text.
+    fn asked(&self) -> String {
+        let mut said = vec![self.what().to_string()];
+        if let Case::App(Some(why)) = self {
+            said.push(why.clone());
+        }
+        said.extend([self.what_to_do().to_string(), tr("Try again now?").to_string()]);
+        said.join("\n\n")
+    }
+}
+
+/// A test's app (its own folders) speaks up only where nobody is: never on the desktop of whoever sits at this computer.
+fn may_speak() -> bool {
+    #[cfg(windows)]
+    return crate::children::sandboxed_service().is_none() || win::desktop().is_some_and(|name| name != "Default"); // i18n: not shown (a name of Windows')
+    #[cfg(not(windows))]
+    crate::children::sandboxed_service().is_none()
+}
+
+/// Says that `case` happened and what to do; whether to try again now. Until it is answered, or `opened_again` (the app was opened once
+/// more: that is an answer too) or `leaves` (the app ends). Never two at once.
+pub fn ask(case: &Case, opened_again: impl Fn() -> bool, leaves: impl Fn() -> bool) -> bool {
+    static ASKS: AtomicBool = AtomicBool::new(false);
+    if !may_speak() || ASKS.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let again = asked(case, opened_again, leaves);
+    ASKS.store(false, Ordering::Release);
+    again
+}
+
+fn asked(case: &Case, opened_again: impl Fn() -> bool, leaves: impl Fn() -> bool) -> bool {
+    #[cfg(windows)]
+    if !crate::away::full_screen() {
+        return win::ask(&case.asked(), opened_again, leaves);
+    }
+    let _ = (opened_again, leaves);
+    crate::system_notice::told("no window", case.what(), case.what_to_do()); // i18n: not shown (the log)
+    false
+}
+
+/// The app was opened by the person and ended before it was there, on `why`: says so, and starts it again when told to.
+pub fn the_app_did_not_start(why: Option<String>) {
+    // (a test's app that refuses to start is waited for by whoever started it)
+    if crate::children::sandboxed_service().is_some() && !crate::window_up::may_go_wrong() {
+        return;
+    }
+    crate::language::follow(&orbiters_core::settings::Settings::load());
+    if !ask(&Case::App(why), || false, || false) {
+        return;
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    use orbiters_core::app_log::OrLog as _;
+    std::env::current_exe().and_then(|exe| crate::relaunch::start_detached(&exe, &args)).or_log("the app could not start again"); // i18n: not shown (the log)
+}
+
+/// The setup's windows that did not come up (`orbiters-setup`, `watch`: a line each), said in this app's log, and gone.
+#[cfg(windows)]
+pub fn what_the_setup_left() {
+    let file = orbiters_core::paths::logs_dir().join("setup.log");
+    let Ok(text) = std::fs::read_to_string(&file) else { return };
+    let _ = std::fs::remove_file(&file);
+    for left in text.lines().take(6).filter_map(Left::of) {
+        orbiters_core::log_warn!(
+            "the setup's window drawn by {way} {how} {after} ms after it was opened, after {stage}; nothing of its process ran for {idle} ms", // i18n: not shown (the log)
+            way = left.way, how = left.how, after = left.after, stage = left.stage, idle = left.idle
+        );
+    }
+}
+
+/// A line the setup left, in words of the log's own only.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Left {
+    how: orbiters_core::app_log::Word,
+    way: orbiters_core::app_log::Word,
+    after: u64,
+    idle: u64,
+    stage: orbiters_core::app_log::Word,
+}
+
+impl Left {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn of(line: &str) -> Option<Self> {
+        use orbiters_core::app_log::Word;
+        let mut words = line.splitn(5, ' ');
+        let how = match words.next()? {
+            "hung" => Word("hung"), // i18n: not shown (the log)
+            "ended" => Word("ended by itself"), // i18n: not shown (the log)
+            _ => return None,
+        };
+        let way = Word(match words.next()? {
+            "software" => "Windows itself", // i18n: not shown (the log)
+            _ => "a graphics card", // i18n: not shown (the log)
+        });
+        let (after, idle) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+        Some(Self { how, way, after, idle, stage: crate::window_up::stage_word(words.next().unwrap_or_default()) })
+    }
+}
+
+/// The sign of life of one opening: gone when it is dropped.
+#[derive(Default)]
+pub struct Sign {
+    given: bool,
+    #[cfg(windows)]
+    notice: Option<orbiters_ui::first_window::Notice>,
+    #[cfg(windows)]
+    looked: Duration,
+}
+
+impl Sign {
+    /// The window was asked for `waited` ago and is not up. `seen`: the person sees one that has something in it.
+    pub fn follow(&mut self, waited: Duration, seen: impl FnOnce() -> bool) {
+        #[cfg(windows)]
+        {
+            if self.given || waited < LONG.max(self.looked) {
+                return;
+            }
+            self.looked = waited + Duration::from_secs(1);
+            if seen() || !may_speak() || crate::away::full_screen() {
+                return;
+            }
+            self.given = true;
+            let text = tr("Orbiters - N4N0 is opening. This takes longer than usual.");
+            self.notice = notice("Orbiters - N4N0", text, [560.0, 170.0], true);
+            orbiters_core::log_info!("no window after {ms} ms: a notice says that it is being opened", ms = waited.as_millis() as u64); // i18n: not shown (the log)
+        }
+        #[cfg(not(windows))]
+        let _ = (waited, seen, self.given, LONG);
+    }
+}
+
+/// `text` in a small window of Windows' own drawing, in the app's colours and language.
+#[cfg(windows)]
+pub fn notice(title: &str, text: &str, size: [f32; 2], aside: bool) -> Option<orbiters_ui::first_window::Notice> {
+    use orbiters_ui::first_window::{Notice, Said};
+    let look = orbiters_ui::look::Tokens::of(&crate::appearance::look(&orbiters_core::settings::Settings::load().appearance));
+    Notice::show(Said { title: title.into(), text: text.into(), size, ground: look.ink_950, words: look.fg, accent: look.accent, aside })
+}
+
+#[cfg(windows)]
+mod win {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use windows::core::{w, BOOL, HSTRING};
+    use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, SetThreadDesktop, HDESK, UOI_NAME};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, MessageBoxW, PostMessageW, IDCANCEL, IDRETRY, MB_ICONWARNING, MB_RETRYCANCEL, MB_SETFOREGROUND, WM_COMMAND,
+    };
+
+    /// The name of the desktop this process is on (the person's is "Default").
+    pub fn desktop() -> Option<String> {
+        let mut name = [0u16; 128];
+        // SAFETY: the calling thread's own desktop, a handle nobody closes; a query into this frame's buffer.
+        unsafe {
+            let desktop = GetThreadDesktop(GetCurrentThreadId()).ok()?;
+            GetUserObjectInformationW(HANDLE(desktop.0), UOI_NAME, Some(name.as_mut_ptr().cast()), size_of_val(&name) as u32, None).ok()?;
+        }
+        Some(String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(name.len())]))
+    }
+
+    /// Windows' message box with `text`, on a thread of its own: whether to try again.
+    pub fn ask(text: &str, opened_again: impl Fn() -> bool, leaves: impl Fn() -> bool) -> bool {
+        let text = HSTRING::from(text);
+        let (tx, rx) = mpsc::channel();
+        // SAFETY: a query of the calling thread.
+        let here = unsafe { GetThreadDesktop(GetCurrentThreadId()) }.map_or(0, |desktop| desktop.0 as usize);
+        let asks = move || {
+            // SAFETY: a plain call; the texts outlive it.
+            unsafe {
+                // (a new thread is on its process's desktop, which is not that of whoever asks in a test)
+                let _ = SetThreadDesktop(HDESK(here as *mut _));
+                let _ = tx.send(Err(GetCurrentThreadId()));
+                let answer = MessageBoxW(None, &text, w!("Orbiters - N4N0"), MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND);
+                let _ = tx.send(Ok(answer == IDRETRY));
+            }
+        };
+        if std::thread::Builder::new().name("no-window".into()).spawn(asks).is_err() {
+            return false;
+        }
+        let Ok(Err(thread)) = rx.recv() else { return false };
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(Ok(again)) => return again,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                _ => {}
+            }
+            // (the box says so itself, and is gone)
+            if opened_again() {
+                press(thread, IDRETRY.0);
+            } else if leaves() {
+                press(thread, IDCANCEL.0);
+            }
+        }
+    }
+
+    /// Presses the button `id` of the message box of `thread`.
+    fn press(thread: u32, id: i32) {
+        unsafe extern "system" fn each(hwnd: HWND, id: LPARAM) -> BOOL {
+            // SAFETY: a message to a window of ours.
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(id.0 as usize), LPARAM(0)) };
+            true.into()
+        }
+        // SAFETY: the callback only posts.
+        let _ = unsafe { EnumThreadWindows(thread, Some(each), LPARAM(id as isize)) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_says_what_happened_why_when_it_is_known_and_what_to_do() {
+        let window = Case::Window.asked();
+        assert!(window.starts_with("The window of Orbiters - N4N0 could not open.\n\nRestart this computer."), "{window}");
+        assert!(window.ends_with("Try again now?"));
+        let app = Case::App(Some("no room (os error 112)".into())).asked();
+        assert_eq!(app.split("\n\n").nth(1), Some("no room (os error 112)"));
+        assert_eq!(Case::App(None).asked().split("\n\n").count(), 3);
+    }
+
+    #[test]
+    fn what_the_setup_left_is_said_in_words_of_the_log() {
+        let left = Left::of("hung card 15230 11004 device").unwrap();
+        assert_eq!((left.how.0, left.way.0, left.after, left.idle, left.stage.0), ("hung", "a graphics card", 15230, 11004, "device"));
+        assert_eq!(Left::of("ended software 40 0 C:/Users/somebody").unwrap().stage.0, "another step", "nothing else of the file is said");
+        assert!(Left::of("anything else").is_none() && Left::of("hung card soon 3 x").is_none() && Left::of("").is_none());
+    }
+
+    /// The box is closed by what answers it from outside too: the app opened again, or its end.
+    #[cfg(windows)]
+    #[test]
+    fn a_box_is_answered_by_opening_the_app_again_and_leaves_with_it() {
+        crate::test_desktop::on_its_own("no-window", || {
+            assert_ne!(win::desktop().as_deref(), Some("Default"), "never on the desktop of whoever sits here");
+            let begun = std::time::Instant::now();
+            let due = move || begun.elapsed() > Duration::from_millis(700);
+            assert!(win::ask("again", due, || false), "opened once more: that is trying again");
+            assert!(begun.elapsed() > Duration::from_millis(700), "the box stood until then");
+            assert!(!win::ask("over", || false, || true), "the app ends");
+        });
+    }
+}

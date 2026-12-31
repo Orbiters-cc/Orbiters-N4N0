@@ -21,9 +21,10 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumThreadWindows, EnumWindows, GetClientRect, GetMessageW, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, MSG, SW_SHOW, SW_SHOWMAXIMIZED,
-    SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_POPUP,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetTimer, SetWindowLongPtrW, ShowWindow, ShowWindowAsync, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, MSG, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// A colour as GDI takes it.
@@ -88,6 +89,29 @@ pub fn is_shown(pid: Option<u32>, title: Option<&str>) -> bool {
         let _ = EnumWindows(Some(each), LPARAM(&mut looked as *mut Looked as isize));
     }
     looked.found
+}
+
+/// The minimized windows of the process `pid` are brought back; whether there was any.
+pub fn bring_back(pid: u32) -> bool {
+    unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> BOOL {
+        // SAFETY: `out` is the pair of the call below, alive while it runs; the rest are queries, and a wish posted to the window's thread.
+        unsafe {
+            let (pid, found) = &mut *(out.0 as *mut (u32, bool));
+            let mut of = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut of));
+            if of == *pid && IsWindowVisible(hwnd).as_bool() && IsIconic(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+                *found = true;
+            }
+            true.into()
+        }
+    }
+    let mut looked = (pid, false);
+    // SAFETY: the callback writes only into `looked` while this call runs.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut looked as *mut (u32, bool) as isize));
+    }
+    looked.1
 }
 
 /// Pixels per point of the screen `hwnd` is on.
@@ -160,6 +184,9 @@ pub struct Said {
     pub words: egui::Color32,
     /// The colour of the bar that says it goes on.
     pub accent: egui::Color32,
+    /// It comes up beside what the person does meanwhile: it does not take the keyboard, is before the windows that are not ready, and goes
+    /// at a click on it.
+    pub aside: bool,
 }
 
 /// The message that ends a notice's window.
@@ -227,7 +254,8 @@ fn run(said: Said, tx: &std::sync::mpsc::Sender<Option<isize>>) {
         // (0 when it is registered already: a second notice of this process uses it.)
         RegisterClassW(&class);
         let title = HSTRING::from(said.title.as_str());
-        let made = CreateWindowExW(WS_EX_APPWINDOW, class.lpszClassName, &title, WS_POPUP, at[0], at[1], w, h, None, None, Some(module.into()), None);
+        let (style, show) = if said.aside { (WS_EX_APPWINDOW | WS_EX_TOPMOST, SW_SHOWNOACTIVATE) } else { (WS_EX_APPWINDOW, SW_SHOW) };
+        let made = CreateWindowExW(style, class.lpszClassName, &title, WS_POPUP, at[0], at[1], w, h, None, None, Some(module.into()), None);
         let Ok(hwnd) = made else {
             let _ = tx.send(None);
             return;
@@ -236,7 +264,7 @@ fn run(said: Said, tx: &std::sync::mpsc::Sender<Option<isize>>) {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*shown as *const Shown as isize);
         round(hwnd);
         cloak(hwnd, true);
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = ShowWindow(hwnd, show);
         let dc = GetDC(Some(hwnd));
         paint(hwnd, dc, &shown);
         let _ = GdiFlush();
@@ -269,6 +297,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     paint(hwnd, dc, shown);
                 }
                 let _ = EndPaint(hwnd, &ps);
+                return LRESULT(0);
+            }
+            // (one aside is out of the way at once)
+            WM_LBUTTONUP | WM_CLOSE if (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shown).as_ref().is_some_and(|s| s.said.aside) => {
+                let _ = ShowWindow(hwnd, SW_HIDE);
                 return LRESULT(0);
             }
             // What it says goes on whether it is closed or not: it leaves when it is over.

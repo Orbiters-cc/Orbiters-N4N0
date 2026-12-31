@@ -36,6 +36,8 @@ mod trace;
 mod ui;
 #[cfg(windows)]
 mod uninstall;
+#[cfg(windows)]
+mod watch;
 
 #[cfg(windows)]
 use orbiters_i18n::{tr, Language};
@@ -179,6 +181,11 @@ fn main() {
         eprintln!("the setup sandbox could not open: {e:#}"); // i18n: not shown (a test's log line)
         std::process::exit(1);
     }
+    // Whether a setup's window comes up, seen from beside it.
+    if raw.first().map(String::as_str) == Some(watch::ARGUMENT) {
+        speak();
+        std::process::exit(watch::run(&raw[1..]));
+    }
     // Said before anything else: the app that quits leaves once it hears it, and one started from then on waits for this.
     let at_quit = raw.iter().any(|a| a == orbiters_update::at_quit::ARGUMENT).then(at_quit::Update::begin);
     // What an uninstall left to do at the next sign-in, from a copy of this program: no window, and nothing else.
@@ -230,7 +237,8 @@ fn main() {
         }
         return;
     }
-    let mut args = Args::parse(raw);
+    let way = watch::Way::of(&raw);
+    let mut args = Args::parse(raw.iter().cloned());
     if args.recover {
         std::process::exit(recover(&args));
     }
@@ -246,14 +254,17 @@ fn main() {
     } else if args.silent {
         silent(&args, payload)
     } else {
-        match ui::run(args.clone(), payload, notice) {
-            Ok(code) => code,
-            // No window (no usable graphics): Windows' own message boxes instead.
-            Err(e) => {
-                eprintln!("the setup's window could not open: {e:#}");
-                fallback(&args, payload)
-            }
-        }
+        let shown = if way == watch::Way::Boxes {
+            drop(notice);
+            None
+        } else {
+            watch::begin(&raw);
+            let shown = ui::run(args.clone(), payload, notice, way == watch::Way::Software).map_err(|e| eprintln!("the setup's window could not open: {e:#}")).ok();
+            watch::over();
+            shown
+        };
+        // No window (no usable graphics): Windows' own message boxes instead.
+        shown.unwrap_or_else(|| fallback(&args, payload))
     };
     std::process::exit(code);
 }

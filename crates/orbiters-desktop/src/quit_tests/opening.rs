@@ -37,6 +37,40 @@ fn hwnd(pid: u32) -> Option<HWND> {
     found.1
 }
 
+/// Windows' message box of process `pid`, and what it says.
+fn message_box(pid: u32) -> Option<(HWND, String)> {
+    use windows::core::BOOL;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetDlgItem, GetWindowTextW};
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: queries of a window Windows handed over; `found` is the caller's, alive for the enumeration.
+        unsafe {
+            let found = &mut *(found.0 as *mut (u32, Option<(HWND, String)>));
+            let (mut owner, mut class, mut text) = (0, [0u16; 16], [0u16; 600]);
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            let n = GetClassNameW(hwnd, &mut class) as usize;
+            if owner == found.0 && String::from_utf16_lossy(&class[..n]) == "#32770" && IsWindowVisible(hwnd).as_bool() {
+                // (0xFFFF: the text of a message box)
+                let n = GetDlgItem(Some(hwnd), 0xFFFF).map_or(0, |text_of| GetWindowTextW(text_of, &mut text));
+                found.1 = Some((hwnd, String::from_utf16_lossy(&text[..n.max(0) as usize])));
+            }
+        }
+        true.into()
+    }
+    let mut found = (pid, None);
+    // SAFETY: the callback writes only into `found` while this call runs.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
+    }
+    found.1
+}
+
+/// Presses the button `id` of a message box.
+fn press(message: HWND, id: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::WM_COMMAND;
+    // SAFETY: posted to a window of the process this test started.
+    unsafe { PostMessageW(Some(message), WM_COMMAND, WPARAM(id as usize), LPARAM(0)).unwrap() };
+}
+
 fn word(run: &Run, word: &str) {
     std::fs::write(run.root.join("window-word"), word).unwrap();
 }
@@ -139,7 +173,140 @@ fn a_window_whose_start_stands_still_is_replaced() {
     run.ask("--show");
     assert!(until(Duration::from_secs(30), || !run.root.join("window-word").exists()), "it starts");
     let old = window(&run);
-    another_comes(&run, old, Duration::from_secs(75));
+    // (nothing of its process runs: it is not looked at for 45 s, batch 1318)
+    another_comes(&run, old, Duration::from_secs(30));
+    assert!(log(&run).contains("a notice says that it is being opened"), "{}", log(&run));
+}
+
+/// 60522, and the first report with addresses (0.3.20-nightly.3): minimized before its first frame, it is given none, turns no more, and
+/// rests between two frames that never come. It was ended after 45 s, and the one after it too.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn a_window_minimized_before_its_first_frame_is_brought_back() {
+    let run = started();
+    word(&run, "small");
+    run.ask("--show");
+    let up = || window(&run).and_then(hwnd).is_some_and(|hwnd| {
+        // SAFETY: a query.
+        !unsafe { IsIconic(hwnd) }.as_bool()
+    });
+    assert!(until(Duration::from_secs(20), || log(&run).contains("minimized before it drew anything")), "{}", log(&run));
+    let pid = window(&run);
+    assert!(until(Duration::from_secs(5), up), "it is not brought back: {}", log(&run));
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(up() && window(&run) == pid, "the same window stays: {}", log(&run));
+    assert!(!log(&run).contains("did not come up"), "{}", log(&run));
+}
+
+/// 60388 and 60389: the process of the window that was ended is there for seconds more (a graphics driver lets go of it), and no other
+/// window started meanwhile. A debugger that holds its last event keeps it there here.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn another_window_opens_though_the_process_of_the_first_is_not_gone() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::Foundation::DBG_CONTINUE;
+    use windows::Win32::System::Diagnostics::Debug::{ContinueDebugEvent, DebugActiveProcess, DebugSetProcessKillOnExit, WaitForDebugEvent, DEBUG_EVENT, EXIT_PROCESS_DEBUG_EVENT};
+    let run = started();
+    word(&run, "silent");
+    run.ask("--show");
+    assert!(until(Duration::from_secs(30), || !run.root.join("window-word").exists()), "it starts");
+    let old = window(&run).unwrap();
+    let (held, over) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicBool::new(false)));
+    let holds = {
+        let (held, over) = (held.clone(), over.clone());
+        std::thread::spawn(move || {
+            // SAFETY: the debugger of a process this test's app started; every event is answered on the thread that asked for it.
+            unsafe {
+                DebugActiveProcess(old).unwrap();
+                let _ = DebugSetProcessKillOnExit(false);
+                let mut event = DEBUG_EVENT::default();
+                while WaitForDebugEvent(&mut event, 60_000).is_ok() {
+                    let last = event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT;
+                    if last {
+                        held.store(true, Ordering::Release);
+                        while !over.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    }
+                    let _ = ContinueDebugEvent(event.dwProcessId, event.dwThreadId, DBG_CONTINUE);
+                    if last {
+                        return;
+                    }
+                }
+            }
+        })
+    };
+    let new = || window_other_than(&run, old).is_some_and(|pid| hwnd(pid).is_some());
+    let came = until(Duration::from_secs(75), new);
+    let was_held = held.load(Ordering::Acquire);
+    over.store(true, Ordering::Release);
+    let _ = holds.join();
+    assert!(was_held, "the first one's process was still there (precondition)");
+    assert!(came, "no other window: {:?}\n{}", tree(run.service.id()), log(&run));
+}
+
+fn window_other_than(run: &Run, old: u32) -> Option<u32> {
+    tree(run.service.id()).into_iter().find(|(pid, c)| *pid != old && c.contains("--window")).map(|(pid, _)| pid)
+}
+
+/// Two windows end before they are up: the third draws without the graphics card, and says so.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn where_no_graphics_card_opens_a_window_it_is_drawn_without_one() {
+    let run = started();
+    word(&run, "card 9");
+    run.ask("--show");
+    another_comes(&run, None, Duration::from_secs(60));
+    let drawn = tree(run.service.id()).into_values().find(|c| c.contains("--window")).unwrap();
+    assert!(drawn.contains("--gpu software"), "{drawn}");
+    assert!(log(&run).contains("the window came up without a graphics card, 2 before it had not"), "{}", log(&run));
+}
+
+/// No way brings a window up: a message box says so. Opening the app again is an answer to it, and so is its own button.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn when_no_window_opens_a_message_box_says_so_and_tries_again() {
+    let run = started();
+    let service = run.service.id();
+    let told = || message_box(service);
+    word(&run, "fail 6");
+    run.ask("--show");
+    assert!(until(Duration::from_secs(30), || told().is_some()), "nothing is said: {}", log(&run));
+    let (first, text) = told().unwrap();
+    assert!(text.starts_with("The window of Orbiters - N4N0 could not open.") && text.contains("Restart this computer."), "{text}");
+    assert!(window(&run).is_none(), "nothing goes on behind it");
+    // Opened again: three more that fail, and one box again, not two.
+    run.ask("--show");
+    assert!(until(Duration::from_secs(30), || told().is_some_and(|(hwnd, _)| hwnd != first)), "{}", log(&run));
+    assert!(!run.root.join("window-word").exists(), "six windows ended");
+    press(told().unwrap().0, 4); // IDRETRY
+    another_comes(&run, None, Duration::from_secs(30));
+    assert!(told().is_none());
+}
+
+/// The app itself ends as it is opened: said too. (A hidden start says nothing: nobody waits for it.)
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn an_app_that_cannot_start_says_so() {
+    let run = started();
+    run.ask("--quit");
+    assert!(until(Duration::from_secs(30), || tree(run.service.id()).is_empty()), "it quits");
+    word(&run, "app");
+    let mut cmd = Command::new(&run.exe);
+    cmd.arg("--sandbox").arg(&run.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    sandboxed(&mut cmd, &run.root, None);
+    let mut app = cmd.spawn().unwrap();
+    let told = until(Duration::from_secs(30), || message_box(app.id()).is_some());
+    let text = message_box(app.id()).map(|(hwnd, text)| {
+        press(hwnd, 2); // IDCANCEL
+        text
+    });
+    let left = until(Duration::from_secs(10), || matches!(app.try_wait(), Ok(Some(_))));
+    let _ = app.kill();
+    assert!(told, "nothing is said: {}", log(&run));
+    let text = text.unwrap();
+    assert!(text.starts_with("Orbiters - N4N0 could not start.") && text.contains("made to end"), "{text}");
+    assert!(left, "it ends once it is answered");
 }
 
 /// One that is well is only brought back: from the taskbar, from where no screen is, and asked for many times.

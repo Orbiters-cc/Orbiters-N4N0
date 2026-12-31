@@ -298,6 +298,13 @@ pub mod win {
         }
     }
 
+    /// The window to the taskbar (a made-up fault: `window_up::test_word`).
+    pub fn minimize(hwnd: isize) {
+        use windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE;
+        // SAFETY: our own window, from its own thread.
+        let _ = unsafe { ShowWindow(HWND(hwnd as *mut _), SW_MINIMIZE) };
+    }
+
     /// Puts the window (not yet shown) where `placement` says. Twice: the first move may take it to a screen of another scale,
     /// whose own resize then follows; the second sets the size in that scale. Maximised, it is maximised there (and hidden again
     /// at once: it shows with its first frame, as always).

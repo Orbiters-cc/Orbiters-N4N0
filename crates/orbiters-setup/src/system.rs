@@ -43,6 +43,25 @@ impl Drop for Owned {
     }
 }
 
+/// Another process of this program, held by its handle: its number may be another's once it is gone.
+pub struct Watched(Owned);
+
+impl Watched {
+    pub fn open(pid: u32) -> Option<Self> {
+        // SAFETY: the handle is closed when this goes.
+        unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) }.ok().map(|h| Self(Owned(h)))
+    }
+
+    /// Ends it if it is there yet, and gives it a moment to be gone.
+    pub fn end(&self) {
+        // SAFETY: a handle of ours, open while this runs.
+        unsafe {
+            let _ = TerminateProcess(self.0 .0, 1);
+            let _ = WaitForSingleObject(self.0 .0, 2000);
+        }
+    }
+}
+
 /// A path as Windows compares them: absolute, lower case, `\` between folders.
 fn key(path: &Path) -> String {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());

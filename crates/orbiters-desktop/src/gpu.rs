@@ -293,13 +293,23 @@ pub struct Adapter {
     pub name: String,
     pub integrated: bool,
     pub choice: bool,
+    /// No graphics card at all: Windows draws on the processor ([`On::Software`]).
+    pub software: bool,
 }
 
 impl Adapter {
     fn of(adapter: &wgpu::Adapter, available: &[wgpu::Adapter]) -> Self {
         let info = adapter.get_info();
-        Self { name: info.name, integrated: info.device_type == wgpu::DeviceType::IntegratedGpu, choice: both_kinds(available) || BOTH_KINDS.load(Ordering::Relaxed) }
+        Self { name: info.name, integrated: info.device_type == wgpu::DeviceType::IntegratedGpu, choice: both_kinds(available) || BOTH_KINDS.load(Ordering::Relaxed), software: info.device_type == wgpu::DeviceType::Cpu }
     }
+}
+
+/// What the person reads of a window without a graphics card ([`On::Software`]): in its title, and in full in Settings and as it opens.
+pub fn without_a_card() -> (&'static str, &'static str) {
+    (
+        orbiters_i18n::tr("Without the graphics card: slower"),
+        orbiters_i18n::tr("The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card."),
+    )
 }
 
 /// What the window's adapter selector saw ([`options`]): this computer has an integrated GPU and a graphics card. The
@@ -385,11 +395,20 @@ fn dx12_presentation_system(from_env: Option<wgpu::Dx12SwapchainKind>) -> wgpu::
     from_env.unwrap_or(wgpu::Dx12SwapchainKind::DxgiFromVisual)
 }
 
-/// The kind of adapter the window draws on for `gpu`.
-fn kind_of(gpu: WindowGpu) -> wgpu::DeviceType {
-    match gpu {
-        WindowGpu::IntegratedGpu => wgpu::DeviceType::IntegratedGpu,
-        WindowGpu::GraphicsCard => wgpu::DeviceType::DiscreteGpu,
+/// What the window draws on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    Gpu(WindowGpu),
+    /// Windows' own drawing on the processor (WARP): what is left when the window opened on no graphics card. The same picture, slower.
+    Software,
+}
+
+/// The kind of adapter the window draws on for `on`.
+fn kind_of(on: On) -> wgpu::DeviceType {
+    match on {
+        On::Gpu(WindowGpu::IntegratedGpu) => wgpu::DeviceType::IntegratedGpu,
+        On::Gpu(WindowGpu::GraphicsCard) => wgpu::DeviceType::DiscreteGpu,
+        On::Software => wgpu::DeviceType::Cpu,
     }
 }
 
@@ -428,7 +447,7 @@ pub fn room_for_nvidias_shaders() {
 pub fn make_device_early(gpu: WindowGpu) {
     #[cfg(windows)]
     if plain_dx12_instance() {
-        if let Some(one) = Seen::to_list(&Seen::load(), kind_of(gpu)).cloned() {
+        if let Some(one) = Seen::to_list(&Seen::load(), kind_of(On::Gpu(gpu))).cloned() {
             wgpu::hal::dx12::make_device_early(move |d| d.vendor == one.vendor && d.device == one.device);
         }
     }
@@ -456,8 +475,8 @@ pub fn say_what_was_compiled() {
     orbiters_core::start_trace::compiled(wgpu::hal::dx12::compiled_anew());
 }
 
-/// The window's GPU setup, on the kind of GPU `gpu` asks for (see the module).
-pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
+/// The window's GPU setup, on what `on` asks for (see the module).
+pub fn options(on: On) -> WgpuConfiguration {
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backend_options = orbiters_ui::offscreen::backend_options();
     if wgpu::Backends::from_env().is_none() {
@@ -474,12 +493,15 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         setup.instance_descriptor.backend_options.dx12.presentation_system =
             dx12_presentation_system(wgpu::Dx12SwapchainKind::from_env());
     }
-    let kind = kind_of(gpu);
+    let kind = kind_of(on);
     // One GPU listed, not every one (batch 1230, [`Seen`]); and what FXC compiles kept for the next start.
     #[cfg(windows)]
     let seen = {
         let seen = Seen::load();
-        if let Some(one) = Seen::to_list(&seen, kind).cloned() {
+        if on == On::Software {
+            // (no driver of a graphics card is touched)
+            wgpu::hal::dx12::expose_only_once(|d| d.software);
+        } else if let Some(one) = Seen::to_list(&seen, kind).cloned() {
             if wgpu::Backends::from_env().is_none() {
                 LISTED_ONE.store(true, Ordering::Relaxed);
                 wgpu::hal::dx12::expose_only_once(move |d| !d.software && d.vendor == one.vendor && d.device == one.device);
@@ -539,7 +561,7 @@ pub fn prepare() -> anyhow::Result<()> {
     use anyhow::Context as _;
     use eframe::egui_wgpu::WgpuSetup;
     use orbiters_reconstruct::gpu::block_on;
-    let config = options(orbiters_core::settings::Settings::load().window_gpu);
+    let config = options(On::Gpu(orbiters_core::settings::Settings::load().window_gpu));
     let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { anyhow::bail!("the window's setup makes its own device") }; // i18n: not shown (a developer's command line)
     let instance = block_on(config.wgpu_setup.new_instance());
     let adapters = block_on(instance.enumerate_adapters(setup.instance_descriptor.backends));
@@ -749,7 +771,7 @@ mod tests {
     /// Production 60075: an old `dxcompiler.dll` of another program's compiled the window's shaders, and refused the avatar's.
     #[test]
     fn another_programs_shader_compiler_is_not_taken() {
-        let config = super::options(WindowGpu::IntegratedGpu);
+        let config = super::options(super::On::Gpu(WindowGpu::IntegratedGpu));
         let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { unreachable!() };
         assert!(matches!(setup.instance_descriptor.backend_options.dx12.shader_compiler, wgpu::Dx12Compiler::Fxc));
     }
@@ -813,7 +835,7 @@ mod tests {
     #[test]
     fn the_window_keeps_only_the_gpu_it_draws_on() {
         let _gpu = super::testing::lock();
-        let config = super::options(WindowGpu::GraphicsCard);
+        let config = super::options(super::On::Gpu(WindowGpu::GraphicsCard));
         let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { unreachable!() };
         let instance = orbiters_reconstruct::gpu::block_on(config.wgpu_setup.new_instance());
         let every = orbiters_reconstruct::gpu::block_on(instance.enumerate_adapters(setup.instance_descriptor.backends));
@@ -844,7 +866,7 @@ mod tests {
         );
         if wgpu::Dx12SwapchainKind::from_env().is_none() {
             for gpu in [WindowGpu::GraphicsCard, WindowGpu::IntegratedGpu] {
-                let config = super::options(gpu);
+                let config = super::options(super::On::Gpu(gpu));
                 let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { unreachable!() };
                 assert_eq!(
                     setup.instance_descriptor.backend_options.dx12.presentation_system,

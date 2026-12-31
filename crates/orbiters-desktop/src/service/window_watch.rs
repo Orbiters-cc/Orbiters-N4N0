@@ -2,14 +2,59 @@
 //! comes to [`Service::show_window`] or [`Service::show_page`], and from then on one thread sees to it that the window is there
 //! ([`Service::see_to_the_window`]): it asks the window whether it is up, and hears where its own thread stands until it is
 //! ([`crate::window_up`]). A window that is stuck is ended by its own handle and another one opens on the page it had; one whose process
-//! ended before it was up (its graphics card failed, it was closing when it was asked) is followed by another one. Once for each time the
-//! window is asked for, never in a circle: a computer where the second one does not come up either is left alone, and the log says why.
+//! ended before it was up (its graphics card failed, it was closing when it was asked) is followed by another one.
+//!
+//! What follows is not the same once more (batch 1318, [`Draws`]): the computer's other graphics card, then none at all. It never goes in a
+//! circle, and it never ends in nothing: when no way brings a window up, the person is told, and what to do ([`crate::no_window`]).
 
 use super::*;
-use crate::window_up::{judge, stood, Stands, Verdict, Why};
+use crate::gpu::On;
+use crate::window_up::{judge, never_links, stood, Stands, Verdict, Why};
+use orbiters_core::settings::WindowGpu;
 
-/// A window's process that has not linked after this long is not going to.
-const LINKS_WITHIN: Duration = Duration::from_secs(60);
+/// What a window draws on: each that does not come up is followed by one that starts in the next way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Draws {
+    /// What the settings choose.
+    #[default]
+    AsChosen,
+    /// The graphics card they do not (the same one again, where there is no other), its device made in another order.
+    OtherCard,
+    /// No graphics card: Windows' own drawing, slower. It says so ([`crate::app`]).
+    Software,
+}
+
+impl Draws {
+    const WAYS: [Draws; 3] = [Draws::AsChosen, Draws::OtherCard, Draws::Software];
+
+    /// The first way not among `tried`.
+    fn after(tried: &[Draws]) -> Option<Draws> {
+        Self::WAYS.into_iter().find(|way| !tried.contains(way))
+    }
+
+    pub(super) fn on(self, chosen: WindowGpu) -> On {
+        match (self, chosen) {
+            (Draws::Software, _) => On::Software,
+            (Draws::OtherCard, WindowGpu::IntegratedGpu) => On::Gpu(WindowGpu::GraphicsCard),
+            (Draws::OtherCard, WindowGpu::GraphicsCard) => On::Gpu(WindowGpu::IntegratedGpu),
+            (Draws::AsChosen, chosen) => On::Gpu(chosen),
+        }
+    }
+
+    fn said(self) -> &'static str {
+        match self {
+            Draws::AsChosen => "as the settings choose",   // i18n: not shown (the log)
+            Draws::OtherCard => "on the other graphics card", // i18n: not shown (the log)
+            Draws::Software => "without a graphics card",  // i18n: not shown (the log)
+        }
+    }
+}
+
+/// The way that brought a window up after others had not is the first for this long: each of the others may take most of a minute. Not for
+/// good: what held the graphics card may be over.
+const KEPT: Duration = Duration::from_secs(3600);
+/// Between two starts of one opening that both end at once.
+const APART: Duration = Duration::from_millis(300);
 const LOOK: Duration = Duration::from_millis(100);
 /// Between two looks, this long says that nothing of the computer ran.
 const NOTHING_RAN: Duration = Duration::from_secs(5);
@@ -17,6 +62,33 @@ const NOTHING_RAN: Duration = Duration::from_secs(5);
 const SAYS_WITHIN: Duration = Duration::from_secs(2);
 /// A window that took this long to be up is said in the log.
 const WORTH_SAYING: Duration = Duration::from_secs(3);
+
+/// The way of a window that took so long to come up, those before it included, is worth keeping ([`KEPT`]).
+const WORTH_KEEPING: Duration = Duration::from_secs(10);
+
+/// For how long a window's process that does not answer has done nothing, seen from here.
+#[derive(Default)]
+struct Quiet {
+    #[cfg(windows)]
+    idle: orbiters_ui::at_work::Idle,
+    last: Duration,
+}
+
+impl Quiet {
+    fn of(&mut self, pid: u32) -> Duration {
+        #[cfg(windows)]
+        {
+            self.last = self.idle.of(pid, None);
+        }
+        #[cfg(not(windows))]
+        let _ = pid;
+        self.last
+    }
+
+    fn last(&self) -> u64 {
+        self.last.as_millis() as u64
+    }
+}
 
 /// What is known of the window asked for.
 #[derive(Default)]
@@ -29,6 +101,12 @@ pub(super) struct Asked {
     page: Option<String>,
     /// The link that answered last, when, and what.
     said: Option<(u64, Instant, Stands)>,
+    /// How the last window started draws.
+    draws: Draws,
+    /// The way that worked when others had not, what the settings chose then, and when.
+    works: Option<(Draws, WindowGpu, Instant)>,
+    /// Windows did not let the window's program run.
+    blocked: bool,
 }
 
 /// The window's process, for the log: whether it ever linked, how old it is, and how it ended if it did (60195, 60252: windows that ended or
@@ -103,22 +181,27 @@ impl Service {
     }
 
     fn see_until_up(self: &Arc<Self>) {
-        let begun = Instant::now();
+        let mut begun = Instant::now();
         // The link asked, and when: a window that links while this looks is asked then.
         let mut asked: Option<(u64, Instant)> = None;
-        let mut replaced = false;
+        // The ways a window did not come up in, and whether one that had been up went wrong: that says nothing of its way.
+        let (mut tried, mut went_wrong) = (Vec::new(), false);
+        let mut sign = crate::no_window::Sign::default();
+        let mut idle = Quiet::default();
         let mut looked = Instant::now();
         while !self.quitting.load(Ordering::Relaxed) {
             // The computer slept, or nothing ran for a while: what the window did not do meanwhile says nothing of it.
             if std::mem::replace(&mut looked, Instant::now()).elapsed() > NOTHING_RAN {
                 asked = None;
+                idle = Quiet::default();
             }
-            let look = self.look_at_the_window(&mut asked);
+            let look = self.look_at_the_window(&mut asked, &mut idle);
             // (looked at before anything of it is ended here)
             let process = matches!(look, Look::Gone | Look::Stuck { .. }).then(|| self.window_process(asked.is_some()));
             let process = process.unwrap_or(Process { linked: false, ours: None });
-            let (why, pid) = match look {
+            let (why, pid, drew) = match look {
                 Look::Wait => {
+                    sign.follow(begun.elapsed(), || self.is_seen());
                     std::thread::sleep(LOOK);
                     continue;
                 }
@@ -127,43 +210,96 @@ impl Service {
                     if took >= WORTH_SAYING {
                         log_info!("the window was up {ms} ms after it was asked for", ms = took.as_millis() as u64); // i18n: not shown (the log)
                     }
+                    if !tried.is_empty() {
+                        let chosen = self.ctl.view().settings.window_gpu;
+                        let mut now = self.asked.locked();
+                        log_warn!("the window came up {how}, {n} before it had not", how = Word(now.draws.said()), n = tried.len()); // i18n: not shown (the log)
+                        if took >= WORTH_KEEPING {
+                            now.works = Some((now.draws, chosen, Instant::now()));
+                        }
+                    }
                     return;
                 }
-                Look::Gone => (None, 0),
+                Look::Gone => (None, 0, false),
                 Look::Stuck { link, pid, why } => {
                     self.asked_where_it_stands(link, why);
                     let said = self.asked.locked().said.take().filter(|s| Some(s.0) == link).map(|s| s.2);
                     let (place, stage, waits, turns, still, frozen) = stood(said.as_ref());
                     log_warn!(
-                        "the window asked for did not come up: {why}; its own thread is {place}, after {stage} (waits {waits}, turns {turns}, still for {still} ms, not run for {frozen} ms); its process {process}; it stood at {calls}; it is ended", // i18n: not shown (the log)
+                        "the window asked for did not come up: {why}; its own thread is {place}, after {stage} (waits {waits}, turns {turns}, still for {still} ms, not run for {frozen} ms, nothing of its process ran for {idle} ms); its process {process}; it stood at {calls}; it is ended", // i18n: not shown (the log)
                         why = Word(why.said()), place = place, stage = stage, waits = waits, turns = turns, still = still, frozen = frozen,
-                        process = process, calls = said.as_ref().and_then(|s| s.calls.clone()).unwrap_or_default()
+                        idle = said.as_ref().map_or(idle.last(), |s| s.idle_ms), process = process, calls = said.as_ref().and_then(|s| s.calls.clone()).unwrap_or_default()
                     );
+                    let drew = said.as_ref().map_or(link.is_some(), |s| s.drew);
                     if let Some(page) = said.and_then(|s| s.page) {
                         crate::window_rest::resume::save(&page);
                     }
-                    (Some(why), pid)
+                    (Some(why), pid, drew)
                 }
             };
+            // One that was up, or that was closing when it was asked: its way is as good as it was.
+            let was_up = drew && !matches!(why, Some(Why::NotShown | Why::NoSurface)) || self.was_closing(why);
             if let Some(link) = asked.take().map(|a| a.0) {
                 self.forget_window(link);
             }
             if pid != 0 {
                 crate::children::end(pid);
             }
-            if std::mem::replace(&mut replaced, true) {
-                log_warn!("a second window did not come up either (its process {process}): it is left at that until the app is opened again", process = process); // i18n: not shown (the log)
-                return;
-            }
-            // Drawing is what failed, or nothing says otherwise: the next one draws on the computer's other graphics card, if it has one.
-            let other = matches!(why, None | Some(Why::Start | Why::NoSurface | Why::NotShown)) && !self.was_closing(why);
+            self.forget_the_process(pid);
+            idle = Quiet::default();
+            let draws = self.asked.locked().draws;
+            let next = if was_up && !std::mem::replace(&mut went_wrong, true) {
+                Some(draws)
+            } else {
+                tried.push(draws);
+                Draws::after(&tried)
+            };
             if why.is_none() {
                 log_info!("the window asked for had ended before it was up (its process {process}): another one opens", process = process); // i18n: not shown (the log)
+                std::thread::sleep(APART);
             }
+            let next = match next {
+                Some(next) => next,
+                None => {
+                    log_warn!("no window came up in any way (the last one's process {process}): the person is told", process = process); // i18n: not shown (the log)
+                    drop(std::mem::take(&mut sign));
+                    let (times, blocked) = {
+                        let asked = self.asked.locked();
+                        (asked.times, asked.blocked)
+                    };
+                    let case = if blocked { crate::no_window::Case::Blocked } else { crate::no_window::Case::Window };
+                    if !crate::no_window::ask(&case, || self.asked.locked().times != times, || self.quitting.load(Ordering::Relaxed)) {
+                        return;
+                    }
+                    log_info!("the window is tried again"); // i18n: not shown (the log)
+                    (begun, went_wrong) = (Instant::now(), false);
+                    tried.clear();
+                    Draws::AsChosen
+                }
+            };
             if let Some(page) = self.asked.locked().page.clone() {
                 *self.page_for_window.locked() = Some(page);
             }
-            self.start_window_if_none(other);
+            self.start_window_if_none(Some(next));
+        }
+    }
+
+    /// The person sees a window of the app's that has drawn.
+    fn is_seen(&self) -> bool {
+        let link = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.id, l.pid));
+        let drew = |id| self.asked.locked().said.as_ref().is_some_and(|(link, _, s)| *link == id && s.drew);
+        #[cfg(windows)]
+        return link.is_some_and(|(id, pid)| drew(id) && orbiters_ui::first_window::is_shown(Some(pid), None));
+        #[cfg(not(windows))]
+        link.is_some_and(|(id, _)| drew(id))
+    }
+
+    /// The window's process `pid`, ended here (0: ended by itself), is nobody's window any more, though it may be there for a while: a
+    /// graphics driver takes seconds to let go of one, and the next window did not start as long as it did.
+    fn forget_the_process(&self, pid: u32) {
+        let mut window = self.window.locked();
+        if window.as_mut().is_some_and(|(child, _)| child.id() == pid || crate::children::over(child)) {
+            *window = None;
         }
     }
 
@@ -191,7 +327,7 @@ impl Service {
         why.is_none() && self.asked.locked().said.take().is_some_and(|(_, _, s)| s.drew || s.leaving.is_some())
     }
 
-    fn look_at_the_window(&self, asked: &mut Option<(u64, Instant)>) -> Look {
+    fn look_at_the_window(&self, asked: &mut Option<(u64, Instant)>, quiet: &mut Quiet) -> Look {
         let linked = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.id, l.pid, l.mailbox.clone()));
         let Some((link, pid, mailbox)) = linked else {
             if asked.is_some() {
@@ -199,8 +335,9 @@ impl Service {
             }
             let mut window = self.window.locked();
             if let Some((child, started)) = window.as_mut() {
-                if matches!(child.try_wait(), Ok(None)) {
-                    return match started.elapsed() >= LINKS_WITHIN {
+                if !crate::children::over(child) {
+                    let age = started.elapsed();
+                    return match never_links(age, if age > NOTHING_RAN { quiet.of(child.id()) } else { Duration::ZERO }) {
                         true => Look::Stuck { link: None, pid: child.id(), why: Why::Silent },
                         false => Look::Wait,
                     };
@@ -243,26 +380,44 @@ impl Service {
         }
     }
 
-    /// A window's process, unless one runs or starts. `other_gpu`: on the graphics card the settings do not choose.
-    pub(super) fn start_window_if_none(&self, other_gpu: bool) {
+    /// A window's process, unless one runs or starts; one that has ended, or was ended, is none, whether Windows let go of it yet or not.
+    /// It draws as `draws` says, else in the way that worked lately ([`KEPT`]), else as the settings choose.
+    pub(super) fn start_window_if_none(&self, draws: Option<Draws>) {
         let mut window = self.window.locked();
-        if self.linked(Role::Window) > 0 || window.as_mut().is_some_and(|(child, _)| matches!(child.try_wait(), Ok(None))) {
+        if self.linked(Role::Window) > 0 || window.as_mut().is_some_and(|(child, _)| !crate::children::over(child)) {
             return;
         }
         let snap = self.ctl.view();
-        let child = if other_gpu {
-            use orbiters_core::settings::WindowGpu;
-            let mut settings = (*snap.settings).clone();
-            settings.window_gpu = match settings.window_gpu {
-                WindowGpu::IntegratedGpu => WindowGpu::GraphicsCard,
-                WindowGpu::GraphicsCard => WindowGpu::IntegratedGpu,
-            };
-            start_window(&self.exe, &self.endpoint, &settings)
-        } else {
-            start_window(&self.exe, &self.endpoint, &snap.settings)
-        };
-        if let Some(child) = child {
+        let known = || self.asked.locked().works.filter(|(_, chosen, at)| *chosen == snap.settings.window_gpu && at.elapsed() < KEPT).map(|(way, ..)| way);
+        let draws = draws.or_else(known).unwrap_or_default();
+        let started = start_window(&self.exe, &self.endpoint, &snap.settings, draws);
+        {
+            let mut asked = self.asked.locked();
+            asked.draws = draws;
+            asked.blocked = started.as_ref().is_err_and(crate::children::blocked_by_windows);
+        }
+        if let Ok(child) = started {
             *window = Some((child, Instant::now()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 60195, 60341, 60388: the second window was the first one again, and then there was nothing.
+    #[test]
+    fn each_window_that_did_not_come_up_is_followed_by_one_that_starts_differently() {
+        let mut tried = Vec::new();
+        let mut on = Vec::new();
+        while let Some(way) = Draws::after(&tried) {
+            on.push(way.on(WindowGpu::IntegratedGpu));
+            tried.push(way);
+        }
+        assert_eq!(on, [On::Gpu(WindowGpu::IntegratedGpu), On::Gpu(WindowGpu::GraphicsCard), On::Software]);
+        assert_eq!(Draws::OtherCard.on(WindowGpu::GraphicsCard), On::Gpu(WindowGpu::IntegratedGpu));
+        // One that had worked lately and does not now is not the end of it.
+        assert_eq!(Draws::after(&[Draws::Software]), Some(Draws::AsChosen));
     }
 }

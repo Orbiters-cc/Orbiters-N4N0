@@ -190,6 +190,10 @@ impl App {
         if crate::window_up::test_word("start") {
             crate::children::hang_here();
         }
+        #[cfg(windows)]
+        if crate::window_up::test_word("small") {
+            crate::window_place::win::minimize(app.hwnd);
+        }
         // Where the person left it, before it first shows (batch 1228 N5); the first start ever opens as it always did.
         #[cfg(windows)]
         {
@@ -207,6 +211,9 @@ impl App {
         }
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
+        if app.gpu.as_ref().is_some_and(|gpu| gpu.adapter.software) {
+            app.toasts.push(&cc.egui_ctx, toast::Kind::Warning, crate::gpu::without_a_card().1.to_string());
+        }
         crate::cleared_memory::after_a_new_device();
         crate::perf::held::watch("window");
         app.opening_frames = OPENING_FRAMES;
@@ -1073,9 +1080,11 @@ impl App {
             Some(fs) => crate::chat_bar::layout::Strip::new(window_rect, TITLE_H, r.right(), fs.left()),
             None => base_strip,
         };
+        let no_card = self.gpu.as_ref().is_some_and(|gpu| gpu.adapter.software);
         let (sub_kind, sub_raw): (u8, &str) = match snap.capture.state {
             CaptureState::Recording => (1, tr("Recording")),
             CaptureState::Importing => (2, tr("Importing")),
+            _ if no_card => (4, crate::gpu::without_a_card().0),
             _ => match snap.vrchat.world.world_name.as_deref() {
                 Some(name) => (3, name),
                 None => (0, ""),
@@ -1123,6 +1132,10 @@ impl App {
             &Txt::new("", 12.0).color(theme::fg_3()),
             sub_room,
         );
+        if self.cached_subtitle.0 == 4 {
+            let at = Rect::from_min_max(pos2(r.right() + 8.0, rect.top()), pos2(r.right() + 8.0 + sub_room, rect.bottom()));
+            ui.interact(at, id.with("no-card"), Sense::hover()).on_hover_text(crate::gpu::without_a_card().1);
+        }
         if let Some(at) = points_at {
             self.explorer_window.at(at);
             if open_points && self.explorer_window.pressed(at) {

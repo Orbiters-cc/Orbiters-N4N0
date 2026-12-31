@@ -9,6 +9,7 @@
 //!
 //! It is drawn far away ([`FAR_M`]), behind everything of ours, by a renderer of its own that goes with it, device and all.
 
+use crate::controller::streak::any_or_log_unless_passing;
 use orbiters_core::app_log::OrLog as _;
 use super::cache::Disk;
 use super::catalog::Capture;
@@ -33,7 +34,7 @@ pub fn light_copies_from_before() {
     std::thread::Builder::new().name("3d-worlds-lights-due".into()).spawn(|| {
         let source = super::catalog::Source::current();
         if source.light_copies_wait() {
-            source.listing().or_log("the list for the light copies was not read");
+            any_or_log_unless_passing(source.listing(), "the list for the light copies was not read"); // i18n: not shown (the log)
         }
     }).or_log("a thread could not be started");
 }
@@ -64,7 +65,8 @@ pub fn light_copies_before_vr(busy: impl Fn() -> Option<bool> + Send + 'static, 
             if let Ok(true) = made {
                 return;
             }
-            made.or_log("the light copies were not made");
+            // (Orbiters away for a moment is no fault: they are tried again, 60346, 60350.)
+            any_or_log_unless_passing(made, "the light copies were not made"); // i18n: not shown (the log)
             calm = 0;
             std::thread::sleep(AGAIN);
         }

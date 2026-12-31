@@ -177,6 +177,16 @@ pub(crate) fn or_log_unless_passing<T>(result: Result<T, ureq::Error>, what: &'s
     }
 }
 
+/// [`or_log_unless_passing`] of what may fail in other ways too.
+#[track_caller]
+pub(crate) fn any_or_log_unless_passing<T>(result: anyhow::Result<T>, what: &'static str) {
+    use orbiters_core::app_log::OrLog as _;
+    match result {
+        Err(e) if passing(&e) => orbiters_core::log_info!("{what}: {e:#}", what = orbiters_core::app_log::Word(what), e = e),
+        result => result.or_log(what),
+    }
+}
+
 /// A live connection to Orbiters (an event stream, a presence, a status read) that is opened again quietly: failures that
 /// are [`passing`] are said only once they lasted [`LIVE_SAID_AFTER`], once per streak with their count; any other is said
 /// at once (once per streak). A streak that was said ends with a line.

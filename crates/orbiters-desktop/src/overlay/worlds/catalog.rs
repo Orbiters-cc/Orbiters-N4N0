@@ -528,7 +528,7 @@ impl Source {
                 if stop() {
                     break;
                 }
-                self.fetch_light(e).or_log("a picture for the launch screen was not fetched");
+                crate::controller::streak::any_or_log_unless_passing(self.fetch_light(e), "a picture for the launch screen was not fetched"); // i18n: not shown (the log)
             }
         }
         Ok(lights.names().len() >= super::light::STARTERS)

@@ -38,6 +38,8 @@ struct Link {
     along: f32,
     parent: Option<usize>,
     offset: Vec3,
+    /// How much of it there is anything of: it may end in a point set by hand, and that far off in the open.
+    seen: f32,
     tip: Vec3,
     velocity: Vec3,
     axis: Vec3,
@@ -136,6 +138,7 @@ impl PhysBoneChain {
                 depth,
                 parent,
                 offset,
+                seen: 1.,
                 along: 0.,
                 tip: Vec3::ZERO,
                 velocity: Vec3::ZERO,
@@ -149,6 +152,17 @@ impl PhysBoneChain {
         let depth = links.iter().map(|l| l.depth).max().unwrap_or(1).max(1);
         for l in &mut links {
             l.along = l.depth as f32 / depth as f32;
+        }
+        let long: Vec<f32> = links.iter().map(|l| sk.world[l.i].transform_vector3(l.offset).length()).collect();
+        for j in 0..links.len() {
+            if sk.children(links[j].i).next().is_some() {
+                continue;
+            }
+            // Nothing says where it ends: about as far on as the bones before it are long.
+            let before = std::iter::successors(links[j].parent, |&p| links[p].parent).filter(|&p| !links[p].rigid).map(|p| long[p]).fold(0., f32::max);
+            if before > 0. && long[j] > before * 1.5 {
+                links[j].seen = before * 1.5 / long[j];
+            }
         }
         let mut c = Self {
             settings,
@@ -165,6 +179,13 @@ impl PhysBoneChain {
         };
         c.reset(sk);
         c
+    }
+    /// What is seen of a bone that ends in a point set by hand is no longer than this, metres: where it is alone, no bone before it says
+    /// how long that may be. In the pose it was made in.
+    pub(crate) fn ends_within(&mut self, most: f32) {
+        for l in self.links.iter_mut().filter(|l| l.child.is_none() && !l.rigid) {
+            l.seen = l.seen.min(most / l.axis.length().max(1e-6));
+        }
     }
     fn anchor(&self, sk: &Skeleton) -> Pose {
         Pose::of(sk, sk.parent(self.settings.root).unwrap_or(self.settings.root))
@@ -194,10 +215,11 @@ impl PhysBoneChain {
     pub fn grabbable(&self) -> bool {
         self.settings.enabled && self.settings.allow_grabbing != 0
     }
-    /// The bones it moves, from the root on: (bone, bone it hangs from in this chain, where it begins and ends).
+    /// The bones it moves, from the root on: (bone, bone it hangs from in this chain, where it begins and where what is seen of
+    /// it ends).
     pub fn bones<'a>(&'a self, sk: &'a Skeleton) -> impl DoubleEndedIterator<Item = (usize, Option<usize>, Vec3, Vec3)> + 'a {
         self.links.iter().filter(|l| !l.rigid).map(|l| {
-            let end = l.child.map_or_else(|| sk.world[l.i].transform_point3(l.offset), |c| sk.world_pos(c));
+            let end = l.child.map_or_else(|| sk.world[l.i].transform_point3(l.offset * l.seen), |c| sk.world_pos(c));
             (l.i, l.parent.map(|p| self.links[p].i), sk.world_pos(l.i), end)
         })
     }
@@ -310,7 +332,8 @@ impl PhysBoneChain {
                 }
                 let grabbed = self.grab.filter(|(bone, _)| *bone == i);
                 if let Some((_, target)) = grabbed {
-                    dir = dir.lerp(target - start, s.grab_movement.clamp(0., 1.));
+                    // (Held where it is seen to end.)
+                    dir = dir.lerp((target - start) / l.seen, s.grab_movement.clamp(0., 1.));
                 }
                 let motion = if grabbed.is_some() {
                     1.
@@ -332,7 +355,7 @@ impl PhysBoneChain {
                     dir = limit(s, u, rot, ref_dir, dir);
                 }
                 if let Some(m) = &self.meets {
-                    dir = m.turn(j, start, dir, len);
+                    dir = m.turn(j, start, dir, len * l.seen);
                 }
                 let turn = arc(ref_dir, dir);
                 l.solved = (turn * rot).normalize();

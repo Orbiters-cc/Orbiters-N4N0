@@ -137,3 +137,22 @@ fn hinge_and_polar_limits_hold_and_colliders_keep_out() {
     let p = pull(&PhysBoneSettings { colliders: vec![0], ..cfg.clone() }, vec![ball.clone()], None);
     assert!(p.distance(ball.position) > 0.45, "{p}");
 }
+
+/// Its last bone ends in a point set by hand, 20 metres off: a hand has it where there is something of it.
+#[test]
+fn a_far_end_is_held_near() {
+    let (mut sk, mut cfg) = rig();
+    cfg.endpoint_position = Vec3::Y * 20.;
+    let mut c = PhysBoneChain::new(cfg, Arc::new([]), &sk);
+    let ends: Vec<_> = c.bones(&sk).map(|b| b.3.distance(b.2)).collect();
+    assert_eq!(ends.len(), 2);
+    assert!((ends[0] - 1.).abs() < 1e-5 && (ends[1] - 1.5).abs() < 1e-5, "{ends:?}");
+    let to = sk.world_pos(2) + Vec3::new(1.2, 0.9, 0.);
+    c.grab(Some((2, to)));
+    for _ in 0..30 {
+        sk.reset_pose();
+        c.step(&mut sk, 1. / 60.);
+    }
+    let (_, _, from, end) = c.bones(&sk).last().unwrap();
+    assert!(((end - from).normalize() - (to - from).normalize()).length() < 1e-3 && end.distance(to) < 0.01, "{end} is not at {to}");
+}

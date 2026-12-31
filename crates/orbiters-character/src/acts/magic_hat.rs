@@ -165,6 +165,16 @@ fn wand_rest(ctx: &Ctx, root: &Root) -> Right {
     Right::wand(ctx, root, root.point(vec3(b.waist_side * 1.10 + 0.05, 1.07, b.chest_front + 0.20)), root.rot() * vec3(-0.40, 0.10, 0.90))
 }
 
+/// The right hand with the wand's tip before the brim, and on it for a tap. `over`: the hand's place before it.
+fn at_the_brim(ctx: &Ctx, root: &Root, over: Vec3) -> [Right; 2] {
+    // (Longer arms have a longer wand: the hand is as much further off.)
+    let held = |at: Vec3, way: Vec3| {
+        let way = root.rot() * way.normalize();
+        Right { high: (2.3 * (ctx.reach() - 1.0)).clamp(0.0, 0.8), ..Right::wand(ctx, root, at - way * make::TIP * (ctx.reach() - 1.0), way) }
+    };
+    [held(over, vec3(-0.80, -0.22, 0.10)), held(over - Vec3::Y * 0.075, vec3(-0.80, -0.52, 0.06))]
+}
+
 /// Puts it all into the frame. `left`: how much the left hand holds the hat, `right`: how much the right hand is where it says.
 /// The left hand under the hat's brim, from the ground under it.
 fn at_brim(ctx: &Ctx, root: &Root, hat: &Place) -> Hand {
@@ -352,13 +362,7 @@ fn scene(ctx: &Ctx, root: &Root, t: f32) -> Scene {
     let rest = wand_rest(ctx, root).by(air);
     // Over the brim, its tip at the near edge; down on it for a tap.
     let over = hat.point(vec3(0.17, 0.30, 0.10)) + turn * vec3(0.13, 0.05, 0.02);
-    // (Longer arms have a longer wand: the hand is as much further off.)
-    let held = |at: Vec3, way: Vec3| {
-        let way = turn * way.normalize();
-        Right { high: (2.3 * (ctx.reach() - 1.0)).clamp(0.0, 0.8), ..Right::wand(ctx, root, at - way * make::TIP * (ctx.reach() - 1.0), way) }
-    };
-    let aims = held(over, vec3(-0.80, -0.22, 0.10));
-    let taps = held(over - Vec3::Y * 0.075, vec3(-0.80, -0.52, 0.06));
+    let [aims, taps] = at_the_brim(ctx, root, over);
     let mut keys = vec![(0.0, rest, io), (0.95, rest, io), (1.50, aims, io)];
     for at in TAPS {
         keys.push((at, taps, Ease::In));
@@ -804,13 +808,13 @@ const TOUCHED: Touched = Touched {
     hangs: &[Hang::held(Part::HandL, 0.55)],
     temper: Temper::Proud,
     reactions: &[
-        Reaction::click("hat-tip-flourish", &[Spot::Head, Spot::EarL, Spot::EarR, Spot::Nose], Arms::None, 2.2, rx_hat_tip).with(rx_hat_stars),
-        Reaction::click("hat-wand-zap", &[Spot::Chest, Spot::ShoulderL, Spot::ShoulderR], Arms::None, 2.1, rx_wand_zap).with(rx_hat_stars),
+        Reaction::click("hat-tip-flourish", &[Spot::Head, Spot::EarL, Spot::EarR, Spot::Nose], Arms::None, 2.6, rx_hat_tip),
+        Reaction::click("hat-wand-zap", &[Spot::Chest, Spot::ShoulderL, Spot::ShoulderR], Arms::Right, 2.7, rx_wand_zap).with(rx_zap_wand).eased(0.3, 0.5),
         Reaction::click("hat-clutch-peek", &[Spot::Back, Spot::Tail], Arms::None, 2.2, rx_clutch_peek),
-        Reaction::click("hat-wand-twirl", &[Spot::HandL, Spot::HandR, Spot::ArmL, Spot::ArmR], Arms::None, 2.1, rx_wand_zap).with(rx_hat_stars),
+        Reaction::click("hat-wand-twirl", &[Spot::HandL, Spot::HandR, Spot::ArmL, Spot::ArmR], Arms::None, 2.4, rx_wand_twirl).with(rx_wand_stars),
         Reaction::pulled("hat-confetti-bow", &[Spot::HandL, Spot::HandR, Spot::ArmL, Spot::ArmR], Arms::None, 2.3, rx_confetti_bow).with(rx_hat_stars),
-        Reaction::pulled("hat-magic-save", &[Spot::Chest, Spot::Head, Spot::Back], Arms::None, 2.3, rx_clutch_peek).with(rx_hat_stars),
-        Reaction::pulled("hat-tail-star", &[Spot::Tail, Spot::EarL, Spot::EarR], Arms::None, 2.2, rx_hat_tip).with(rx_hat_stars),
+        Reaction::pulled("hat-magic-save", &[Spot::Chest, Spot::Head, Spot::Back], Arms::None, 2.4, rx_nearly_dropped),
+        Reaction::pulled("hat-tail-star", &[Spot::Tail, Spot::EarL, Spot::EarR], Arms::None, 2.8, rx_out_of_there),
         // Shared ones.
         recycled::TEETH,
         recycled::BOWS,
@@ -819,55 +823,147 @@ const TOUCHED: Touched = Touched {
     ],
 };
 
+/// The hat goes up high, the wand out wide, and under them a small bow.
 fn rx_hat_tip(m: &Moment) -> Does {
     let t = m.t;
-    let k = on(t, 0.05, 1.85, 0.28);
-    let face = Face::default().smile(0.76).grin(0.45 * k).brows(0.35 * k).ears(0.0, 0.0, 0.5 * k);
+    let up = on(t, 0.0, 2.05, 0.42);
+    let bow = on(t, 0.5, 1.65, 0.36);
+    let face = Face::default().smile(0.76).grin(0.6 * up).brows(0.5 * up).blink(0.9 * on(t, 0.75, 1.35, 0.14)).ears(0.0, 0.0, 0.5 * up);
     Does::at(m.you, face)
-        .nudge(0, vec3(-0.04 * k, 0.14 * k, 0.08 * k))
-        .nudge(1, vec3(0.05 * k, 0.10 * k, 0.04 * k))
-        .torso(j(8.0 * k, 0.0, 0.0))
-        .tail(wag(t, 0.85 * k))
+        .nudge(0, vec3(-0.10 * up, 0.27 * up, 0.02 * up))
+        .nudge(1, vec3(0.17 * up, -0.15 * up, 0.0))
+        .torso(j(-4.0 * up + 17.0 * bow, 0.0, -4.0 * up))
+        .gaze(j(9.0 * bow, 0.0, 0.0))
+        .tail(wag(t, 0.7 * up))
 }
 
+/// The wand on the brim: once, twice. Something comes out.
+const ZAPS: [f32; 2] = [0.66, 1.06];
+fn zap_hand(m: &Moment) -> (Right, f32) {
+    let tap: f32 = ZAPS.iter().map(|&at| on(m.t, at - 0.17, at + 0.17, 0.17)).sum();
+    // (The hat is where the hand under its brim has it.)
+    let hat = m.palms[0] + hat_rest(m.ctx, &m.root).turn * vec3(0.32, 0.25, 0.055);
+    let [aims, taps] = at_the_brim(m.ctx, &m.root, hat + m.root.rot() * vec3(0.13, 0.05, 0.02));
+    (aims.to(taps, tap), on(m.t, 0.0, 1.62, 0.44))
+}
 fn rx_wand_zap(m: &Moment) -> Does {
     let t = m.t;
-    let k = on(t, 0.05, 1.75, 0.26);
-    let face = Face { squint: 0.3 * k, ..Face::default() }.smile(0.75).grin(0.45 * k).ears(0.0, 0.0, 0.5 * k);
-    Does::at(m.you, face)
-        .nudge(1, vec3(-0.06 * k, 0.12 * k, 0.14 * k))
-        .torso(j(4.0 * k, -10.0 * k, 0.0))
+    let (hand, k) = zap_hand(m);
+    let after = on(t, ZAPS[1] + 0.08, 2.4, 0.22);
+    let goal = hand_at(m.ctx, 1, Space::Stage, hand.at, hand.fingers, hand.palm, m.root.rot() * vec3(0.62, -0.85, -0.25).lerp(vec3(0.85, 0.42, 0.10), hand.high));
+    let hat = m.palms[0] + m.root.rot() * vec3(0.12, 0.12, 0.0);
+    let face = Face { squint: 0.35 * k * (1.0 - after), wide: 0.4 * on(t, ZAPS[1] + 0.08, 1.6, 0.14), ..Face::default() }.smile(0.6 + 0.2 * after).grin(0.8 * after).brows(0.6 * after).ears(0.0, 0.0, 0.5 * k.max(after));
+    Does { head: 0.8, ..Does::at(m.you.lerp(hat, k * (1.0 - after)), face) }
+        .arm(1, k, HOLDS_WAND, Space::Stage, goal)
+        .torso(j(3.0 * k - 5.0 * after, -7.0 * k, 0.0))
+        .tail(wag(t, 0.8 * after))
+}
+
+/// The wand goes round twice in the air, and leaves stars there.
+fn rx_wand_twirl(m: &Moment) -> Does {
+    let t = m.t;
+    let k = on(t, 0.0, 1.95, 0.36);
+    let a = 2.0 * std::f32::consts::TAU * Ease::InOut.over(t, 0.18, 1.70);
+    let face = Face::default().smile(0.76).grin(0.55 * k).brows(0.45 * k).ears(0.0, 0.0, 0.5 * k);
+    Does { head: 0.7, ..Does::at(m.you.lerp(m.palms[1] + vec3(0.0, 0.2, 0.0), 0.7 * on(t, 0.1, 1.5, 0.25)), face) }
+        .nudge(1, vec3(0.03 + 0.11 * a.sin(), 0.05 + 0.11 * (1.0 - a.cos()) - 0.08, 0.06) * k)
+        .torso(j(-2.0 * k, 4.0 * a.sin() * k, 3.0 * a.sin() * k))
         .tail(wag(t, 0.8 * k))
 }
 
+/// Its hat: close to the chest with it, half away from you, and a look over it.
 fn rx_clutch_peek(m: &Moment) -> Does {
     let t = m.t;
-    let k = on(t, 0.06, 1.85, 0.28);
-    let mut face = Face::default().smile(0.68).ears(0.0, 0.0, 0.45 * k);
-    face.brow_up_r = 0.65 * k;
+    let k = on(t, 0.02, 1.75, 0.34);
+    let mut face = Face { squint: 0.25 * k, ..Face::default() }.smile(0.62).ears(0.0, 0.5 * k, 0.2 * k);
+    face.brow_up_r = 0.75 * k;
     Does::at(m.you, face)
-        .nudge(0, vec3(0.05 * k, 0.06 * k, -0.05 * k))
-        .torso(j(6.0 * k, m.side * 16.0 * k, 0.0))
-        .gaze(j(0.0, -m.side * 10.0 * k, 0.0))
+        .nudge(0, vec3(0.13, 0.10, -0.05) * k)
+        .nudge(1, vec3(-0.10, -0.12, 0.03) * k)
+        .torso(j(5.0 * k, 20.0 * k, 0.0))
+        .gaze(j(4.0 * k, 0.0, -5.0 * k))
+        .shrug(8.0 * k)
 }
 
+/// A bow as after the last trick of the evening, everything out to the sides.
 fn rx_confetti_bow(m: &Moment) -> Does {
     let t = m.t;
-    let k = on(t, 0.06, 1.95, 0.28);
-    let face = Face::default().smile(0.80).grin(0.50 * k).ears(0.0, 0.0, 0.55 * k);
-    Does::at(m.you, face)
-        .nudge(0, vec3(-0.06 * k, -0.06 * k, 0.08 * k))
-        .nudge(1, vec3(0.08 * k, 0.14 * k, 0.06 * k))
-        .torso(j(16.0 * k, 0.0, 0.0))
-        .hips(0.0, -0.05 * k, 0.0)
+    let out = on(t, 0.0, 1.95, 0.36);
+    let k = on(t, 0.30, 1.65, 0.36);
+    let face = Face::default().smile(0.80).grin(0.60 * out).blink(0.9 * on(t, 0.6, 1.3, 0.15)).ears(0.0, 0.3 * k, 0.3 * out);
+    Does { look_k: 1.0 - 0.8 * k, ..Does::at(m.you, face) }
+        .nudge(0, vec3(-0.12 * out, 0.05 * out, 0.02 * out))
+        .nudge(1, vec3(0.18 * out, -0.10 * out, 0.02 * out))
+        .torso(j(27.0 * k, 0.0, 0.0))
+        .gaze(j(12.0 * k, 0.0, 0.0))
+        .hips(0.0, -0.04 * k, -0.04 * k)
         .tail(wag(t, 0.9 * k))
 }
 
+/// Oh, oh: the hat hops in its hand, once, twice, less. It has it.
+fn rx_nearly_dropped(m: &Moment) -> Does {
+    let t = m.t;
+    let k = on(t, 0.0, 1.25, 0.16);
+    let hop = (t * 9.5).sin().powi(2) * (-t * 1.6).exp();
+    let phew = on(t, 1.25, 2.2, 0.25);
+    let face = Face { wide: 0.7 * k * (1.0 - phew), ..Face::default() }.smile(0.45 + 0.3 * phew).grin(0.7 * phew).brows(0.8 * k).ears(0.0, 0.0, 0.6 * k);
+    Does { head: 0.85, ..Does::at(m.you.lerp(m.palms[0], k), face) }
+        .nudge(0, vec3(0.05 * (t * 9.5).sin() * (-t * 1.6).exp(), 0.17 * hop, 0.02) * k)
+        .nudge(1, vec3(0.06 * k, 0.06 * k * hop, 0.0))
+        .torso(j(-3.0 * k, 0.0, 6.0 * (t * 9.5).sin() * (-t * 1.6).exp()))
+        .hips(0.0, -0.03 * k, 0.0)
+        .tail(wag(t, 0.8 * phew))
+}
+
+/// Did that come out of there? A look into the hat. No. And one at you: you, then.
+fn rx_out_of_there(m: &Moment) -> Does {
+    let t = m.t;
+    let looks = on(t, 0.02, 1.5, 0.36);
+    let you = on(t, 1.45, 2.45, 0.25);
+    let deeper = on(t, 0.65, 1.35, 0.2);
+    let hat = m.palms[0] + m.root.rot() * vec3(0.12, 0.03, 0.0);
+    let mut face = Face { squint: 0.4 * you, wide: 0.35 * deeper, ..Face::default() }.smile(0.5 + 0.25 * you).ears(0.0, 0.0, 0.6 * looks);
+    face.brow_up_r = 0.7 * you;
+    Does { head: 0.95, ..Does::at(m.you.lerp(hat, looks), face) }
+        .nudge(0, vec3(0.11, 0.09 + 0.03 * deeper, -0.01) * looks)
+        .gaze(j(6.0 * deeper, 0.0, 6.0 * you))
+        .torso(j(6.0 * looks + 4.0 * deeper, 0.0, 0.0))
+        .tail(wag(t, 0.7 * you))
+}
+
+/// Behind the wand's tip while that goes round.
+fn rx_wand_stars(m: &Moment, share: f32, f: &mut Frame) {
+    if share > 0.05 && m.t > 0.18 {
+        stars(m.t - 0.18, Anchor::On(Part::HandR, vec3(-0.06, 0.10, 0.12)), share, f);
+    }
+}
+/// The wand leans in the hand as it does for the animation's own taps, and with the second one there are the stars.
+fn rx_zap_wand(m: &Moment, share: f32, f: &mut Frame) {
+    let (hand, k) = zap_hand(m);
+    let k = smooth(k) * share;
+    for w in f.meshes.iter_mut().filter(|w| w.on == Some(Part::HandR) && w.key == 2) {
+        let (was, to) = (w.turn, w.turn.slerp(Quat::from_rotation_x(hand.leans.to_radians()), k));
+        for x in &mut f.fx {
+            if let Fx::Sprite(Sprite { at: Anchor::On(Part::HandR, at), .. }) = x {
+                *at = w.pos + to * was.inverse() * (*at - w.pos);
+            }
+        }
+        w.turn = to;
+    }
+    rx_hat_stars(m, share, f);
+}
 fn rx_hat_stars(m: &Moment, share: f32, f: &mut Frame) {
-    if share > 0.05 && m.t < 1.3 {
+    // (Where the wand taps it: with the second one.)
+    let since = m.t - ZAPS[1];
+    if share > 0.05 && since > 0.0 {
+        stars(since, Anchor::On(Part::HandL, vec3(0.06, 0.14, 0.04)), share, f);
+    }
+}
+fn stars(since: f32, at: Anchor, share: f32, f: &mut Frame) {
+    if since < 1.3 {
         f.fx.push(Fx::Emit(Emitter {
-            now: m.t,
-            at: Anchor::On(Part::HandL, vec3(0.06, 0.14, 0.04)),
+            now: since,
+            at,
             born: Born::Circle(0.08),
             count: 16,
             life: [0.45, 0.90],

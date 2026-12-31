@@ -120,9 +120,12 @@ fn all(build: Build) {
                                 let away = |t: &(String, bool, Vec3, Quat, Vec3), p: Vec3| ((t.3.inverse() * (p - t.2)).abs() - t.4).max(Vec3::ZERO).length();
                                 // (One that only touches things has none in it: a card on the wall stays there.)
                                 let empty = |hand: Part| q.frame.touched.hangs.iter().any(|h| h.by == hand && h.how == How::Own && h.within == 0.0);
-                                for hand in [Part::HandL, Part::HandR].into_iter().filter(|h| !empty(*h)) {
+                                // (What one sits on stays under one, its stirrups at the feet, whatever becomes of the hand on it.)
+                                let seat = q.frame.touched.hangs.iter().any(|h| h.how == How::Seat);
+                                let by = if seat { [Part::FootL, Part::FootR] } else { [Part::HandL, Part::HandR] };
+                                for hand in by.into_iter().filter(|h| !empty(*h)) {
                                     let (was, is) = (away(b, part(&q, hand).0), away(a, part(&p, hand).0));
-                                    if was < 0.02 && b.2.y > 0.93 {
+                                    if was < 0.02 && (seat || b.2.y > 0.93) {
                                         seen[0] += 1;
                                         off.push(is - was);
                                         say(0, is - was, HELD, &format!("{} {:.2} in {hand:?}", a.0, a.4));

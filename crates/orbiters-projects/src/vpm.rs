@@ -526,7 +526,7 @@ async fn change_when(
     openings: &crate::starting::Openings,
     closed: Option<&(dyn Fn(&Path) -> bool + Sync)>,
 ) -> anyhow::Result<()> {
-    use crate::starting::Waiting;
+    use crate::starting::{Making, Waiting};
     let still_closed = || match closed {
         Some(open) if open(path) || openings.opening(system, path) => Err(anyhow::Error::from(OpenInUnity)),
         _ => Ok(()),
@@ -575,7 +575,9 @@ async fn change_when(
     if let Change::Plan { install, remove, prerelease } = &action {
         let _making = request.making().await;
         request.go_on(Waiting::ForUnity)?;
-        return apply_plan(root, &io, &client, &packages, path, project, install, remove, *prerelease, &plan_journals(root), request).await;
+        let made = apply_plan(root, &io, &client, &packages, path, project, install, remove, *prerelease, &plan_journals(root), request).await;
+        request.makes(Making::Nothing);
+        return made;
     }
     let mut asked: Vec<(String, String)> = vec![];
     let changes = match &action {
@@ -646,6 +648,7 @@ async fn apply_plan(
     journals: &Path,
     request: &crate::starting::Request,
 ) -> anyhow::Result<()> {
+    use crate::starting::Making;
     let go_on = || request.go_on(crate::starting::Waiting::ForUnity);
     // Every version asked for is looked up before anything changes: one gone from the repositories changes nothing.
     let mut requested = vec![];
@@ -671,8 +674,10 @@ async fn apply_plan(
         if !remove.is_empty() {
             let names: Vec<&str> = remove.iter().map(String::as_str).collect();
             let changes = project.remove_request(&names).await?;
+            request.makes(Making::Copies);
             kept.take(&affected(&changes), &go_on)?;
             ready(root, path, &changes)?;
+            request.makes(Making::Installs);
             project.apply_pending_changes(&stoppable, changes).await?;
             project.save().await?;
             project = UnityProject::load(crate::disk::project_io(path)?).await?;
@@ -682,19 +687,23 @@ async fn apply_plan(
             let names = crate::coherent::solve_with(&project, packages, install, &[], prerelease).await.who();
             bail!("{}", tr!("The plan conflicts again with: {names} (the repositories changed since it was made).", names = names));
         }
+        request.makes(Making::Copies);
         kept.take(&affected(&changes), &go_on)?;
         kept.journal.last = true;
         kept.write()?;
         ready(root, path, &changes)?;
         go_on()?;
+        request.makes(Making::Installs);
         project.apply_pending_changes(&stoppable, changes).await?;
         project.save().await?;
         Ok(())
     }
     .await;
     let Err(e) = result else {
+        request.makes(Making::Clears);
         return kept.commit();
     };
+    request.makes(Making::PutsBack);
     // Most often nothing of the project was touched, or the library moved it back: seen, not made again.
     match kept.settle() {
         Ok(Settled::AsBefore) => {

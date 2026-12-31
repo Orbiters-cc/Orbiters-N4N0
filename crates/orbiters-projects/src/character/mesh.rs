@@ -272,7 +272,12 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         parts.owners.push(k);
     }
     drop(kept);
-    cling(c);
+    // (For the log alone: where something should have held them, that is what to look for.)
+    let human: HashSet<usize> = c.humanoid.iter().map(|h| h.1).collect();
+    let loose = c.meshes.iter().filter(|m| m.skin_bones.iter().all(|&b| !held(&c.skeleton, &human, b))).count();
+    if loose > 0 {
+        c.left_out.push(format!("{loose} parts that hang from nothing are left where they rest"));
+    }
     let _t = takes("  expression normals");
     shape_normals(&mut c.meshes, &fresh, loader.limits)?;
     drop(_t);
@@ -469,64 +474,6 @@ fn held(s: &Skeleton, human: &HashSet<usize>, b: usize) -> bool {
 fn seen_from(c: &Character) -> (Vec3, f32) {
     let eyes = c.skeleton.world[0].transform_point3(c.view_position);
     (eyes, (eyes.y - c.skeleton.world_pos(0).y).abs())
-}
-
-/// What still hangs from nothing and lies on the body goes with the bone under it: something held it there that this cannot read, and a
-/// tuft must not stay in the air when its ear bends. What lies elsewhere stays.
-fn cling(c: &mut Character) {
-    /// As many corners of a part are asked, and of the whole body.
-    const ASKED: usize = 24;
-    const BODY: usize = 40_000;
-    let s = &c.skeleton;
-    let human: HashSet<usize> = c.humanoid.iter().map(|h| h.1).collect();
-    let tall = seen_from(c).1;
-    let on: Vec<Vec<bool>> = c.meshes.iter().map(|m| m.skin_bones.iter().map(|&b| held(s, &human, b)).collect()).collect();
-    if tall < 1e-3 || on.iter().flatten().all(|on| *on) {
-        return;
-    }
-    // A corner where it rests, by the bone that has the most of it.
-    let most = |m: &Mesh, v: usize| (0..4).max_by(|a, b| m.weights[v][*a].total_cmp(&m.weights[v][*b])).map_or(0, |k| usize::from(m.joints[v][k]));
-    let at = |m: &Mesh, v: usize, j: usize| (s.world[m.skin_bones[j]] * m.bind_poses[j]).transform_point3(m.positions[v]);
-    let step = c.meshes.iter().map(|m| m.positions.len()).sum::<usize>() / BODY + 1;
-    let (mut body, mut loose) = (vec![], std::collections::BTreeMap::<(usize, usize), Vec<Vec3>>::new());
-    for (k, m) in c.meshes.iter().enumerate() {
-        for v in 0..m.positions.len() {
-            let j = most(m, v);
-            if !on[k][j] {
-                loose.entry((k, j)).or_default().push(at(m, v, j));
-            } else if v % step == 0 {
-                body.push((at(m, v, j), m.skin_bones[j]));
-            }
-        }
-    }
-    let near = (tall * 0.03).powi(2);
-    let (mut hung, mut left) = (vec![], 0);
-    for ((k, j), corners) in loose {
-        let asked: Vec<Vec3> = corners.iter().step_by(corners.len().div_ceil(ASKED)).copied().collect();
-        let mut found = HashMap::<usize, usize>::new();
-        for p in &asked {
-            let closest = body.iter().map(|(q, b)| (p.distance_squared(*q), *b)).min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, b)) = closest.filter(|n| n.0 < near) {
-                *found.entry(b).or_default() += 1;
-            }
-        }
-        let touch: usize = found.values().sum();
-        match found.into_iter().max_by_key(|&(b, n)| (n, std::cmp::Reverse(b))).filter(|_| touch * 2 >= asked.len()) {
-            Some((b, _)) => hung.push((k, j, b)),
-            None => left += 1,
-        }
-    }
-    for &(k, j, b) in &hung {
-        let rest = s.world[c.meshes[k].skin_bones[j]] * c.meshes[k].bind_poses[j];
-        c.meshes[k].bind_poses[j] = s.world[b].inverse() * rest;
-        c.meshes[k].skin_bones[j] = b;
-    }
-    if !hung.is_empty() {
-        c.left_out.push(format!("{} parts on the body that hang from nothing go with the body", hung.len()));
-    }
-    if left > 0 {
-        c.left_out.push(format!("{left} parts that hang from nothing are left where they rest"));
-    }
 }
 
 /// What lies in the head, or on a bone that is not there, and hangs from nothing of the body goes with the head, or with the

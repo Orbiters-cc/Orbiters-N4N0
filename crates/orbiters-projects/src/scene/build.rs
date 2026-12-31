@@ -837,8 +837,9 @@ fn look_of(loader: &Loader, name: &str, shader: &str, props: &material::Props) -
         let laid = loader.laid.get(shader);
         if !material::is_known(shader, props) {
             material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&vec![]), laid);
-        } else if look.blends.is_none() {
-            look.blends = laid.and_then(|l| l.over(props));
+        } else if let Some(laid) = laid.filter(|_| look.blends.is_none() && shader.contains("unlit") && !shader.starts_with("universal render pipeline/")) {
+            // (One of somebody's own that is only called so.)
+            laid.lay(&mut look, props);
         }
     }
     look

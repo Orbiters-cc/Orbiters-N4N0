@@ -218,6 +218,37 @@ fn links(v: &Value) -> impl Iterator<Item = &Value> {
     fields::referenced(v).filter(|r| r.1 == "ArmatureLink").map(|r| r.2)
 }
 
+/// What a name has before or after `bone`, where that is a word of its own that says no side: `Tuft` of `TuftHead`, nothing of `EarL`.
+fn beside<'a>(name: &'a str, bone: &str) -> Option<&'a str> {
+    let more = [name.strip_suffix(bone), name.strip_prefix(bone)].into_iter().flatten().find(|m| without(name, m) == Some(bone))?;
+    let mut words = vec![String::new()];
+    let mut last = ' ';
+    for c in more.chars() {
+        if parted(last, c) {
+            words.push(String::new());
+        }
+        if c.is_alphanumeric() {
+            words.last_mut()?.extend(c.to_lowercase());
+        }
+        last = c;
+    }
+    let side = words.iter().any(|w| matches!(w.as_str(), "l" | "r" | "left" | "right"));
+    // (A number alone is which of several it is.)
+    (!side && more.chars().any(char::is_alphabetic)).then_some(more)
+}
+
+/// `name` without `more` at its start or its end, where that is a whole word of it.
+fn without<'a>(name: &'a str, more: &str) -> Option<&'a str> {
+    let meet = |a: &str, b: &str| a.chars().next_back().zip(b.chars().next()).is_some_and(|(a, b)| parted(a, b));
+    let end = name.strip_suffix(more).filter(|n| meet(n, more));
+    end.or_else(|| name.strip_prefix(more).filter(|n| meet(more, n)))
+}
+
+/// A word ends between these two.
+fn parted(a: char, b: char) -> bool {
+    !a.is_alphanumeric() || !b.is_alphanumeric() || (!a.is_uppercase() && b.is_uppercase())
+}
+
 /// The figure's bone for this part of the body, or the nearest it has to it.
 fn nearest(c: &Character, mut b: HumanBone) -> Option<usize> {
     use HumanBone::*;
@@ -458,9 +489,13 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
         "This avatar has no readable humanoid skeleton"
     );
     c.humanoid = map.into_iter().collect();
-    for &(_, o, enabled, v) in components {
-        // A build takes what is off as well, and what it moves may be on.
-        if let Some(b) = v.get("boneReference").as_i64().filter(|_| rig.active[o]) {
+    // The builds take what is switched off as well: VRCFury and Modular Avatar ask for components on inactive objects too, and neither
+    // looks at whether one is enabled (`VRCFuryBuilder.cs`, `VFGameObject.cs`; `MergeArmatureHook.cs`, `BoneProxyProcessor.cs`,
+    // `ScaleAdjusterPass.cs`). One after another as they stand in the avatar, and what is on first: of two for one thing the first holds.
+    let mut built: Vec<_> = components.iter().collect();
+    built.sort_by_key(|c| (!c.2, c.1));
+    for &&(_, o, enabled, v) in &built {
+        if let Some(b) = v.get("boneReference").as_i64() {
             let sub = v.get("subPath").str_or("");
             let target = match (b, sub) {
                 (_, "$$AVATAR") => Some(0),
@@ -490,7 +525,7 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
             c.left_out.push("VRCFury features other than Armature Link use their saved scene appearance".into());
         }
         let ma = v.get("mergeTarget");
-        if !ma.is_null() && rig.active[o] {
+        if !ma.is_null() {
             let dest = rig.objects.get(&id(ma.get("targetObject"))).copied().or_else(|| path(&c.skeleton, 0, ma.get("referencePath").as_str()?));
             let (prefix, suffix) = (v.get("prefix").str_or(""), v.get("suffix").str_or(""));
             let plain = |n: &str| {
@@ -504,9 +539,6 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
                 c.left_out.push("VRCFury Armature Link without its source".into());
                 continue;
             };
-            if !rig.active[src] {
-                continue;
-            }
             let skins = || {
                 let within = |t: &i64| rig.transforms.get(t).is_some_and(|&b| c.skeleton.under(b, src));
                 graph.objects.values().any(|obj| {
@@ -516,12 +548,12 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
             };
             let as_built = Link::read(link, c, rig, skins);
             // What its name has beside the bone's, those under it have too.
-            let mut more = link.get("removeBoneSuffix").str_or("").to_owned();
-            if let Some(dst) = as_built.target.filter(|_| more.trim().is_empty()) {
-                let (own, bone) = (&c.skeleton.names[src], &c.skeleton.names[dst]);
-                more = if own != bone && own.contains(bone.as_str()) { own.replace(bone.as_str(), "") } else { String::new() };
-            }
-            let plain = |n: &str| if more.trim().is_empty() { n.to_owned() } else { n.replace(&more, "") };
+            let told = link.get("removeBoneSuffix").str_or("");
+            let own = as_built.target.filter(|_| told.trim().is_empty()).and_then(|dst| beside(&c.skeleton.names[src], &c.skeleton.names[dst])).unwrap_or("").to_owned();
+            let plain = |n: &str| {
+                let less = if own.is_empty() { n.strip_suffix(told).or_else(|| n.strip_prefix(told)) } else { without(n, &own) };
+                less.unwrap_or(n).to_owned()
+            };
             let align = as_built.align(&c.skeleton, src);
             merge(c, rig, src, as_built.target, as_built.recursive, &plain, align);
         }
@@ -597,23 +629,32 @@ fn resting(c: &Character, name: &str, i: usize, src: usize) -> Option<usize> {
 /// `plain`: a bone's name as the figure's has it.
 fn merge(c: &mut Character, rig: &mut Rig, src: usize, dst: Option<usize>, recursive: bool, plain: &dyn Fn(&str) -> String, how: Align) {
     let s = &c.skeleton;
-    let Some(dst) = dst.filter(|&x| !s.under(x, src)) else {
+    // (Nor what hangs from it by another link already: two that name each other.)
+    let Some(dst) = dst.filter(|&x| !s.under(x, src) && !rig.chain(s, x).contains(&src)) else {
         c.left_out.push(format!("Armature target missing for {}", s.names[src]));
         return;
     };
+    if rig.target[src] != src {
+        c.left_out.push(format!("Armature target missing for {}: it has one", s.names[src]));
+        return;
+    }
     rig.target[src] = dst;
-    let mut on = |i: usize, bone: usize| {
+    let on = |rig: &mut Rig, i: usize, bone: usize| {
         if how != Align::default() {
             rig.places.push((i, follow::Place::On { bone, how }));
         }
     };
-    on(src, dst);
+    on(rig, src, dst);
     if !recursive {
         return;
     }
     let mut mapped = HashMap::from([(src, dst)]);
     for i in src + 1..s.len() {
         let Some(&p) = mapped.get(&(s.parents[i] as usize)) else { continue };
+        // (Another link took it, and all under it.)
+        if rig.target[i] != i {
+            continue;
+        }
         let name = &plain(&s.names[i]);
         // A garment may omit intermediate bones that carry no weights.
         // Never guess between two same-named descendants.
@@ -624,15 +665,29 @@ fn merge(c: &mut Character, rig: &mut Rig, src: usize, dst: Option<usize>, recur
             candidates.next().is_none().then_some(x)
         });
         let target = target.or_else(|| resting(c, name, i, src));
-        if let Some(j) = target {
+        if let Some(j) = target.filter(|&j| !rig.chain(s, j).contains(&i)) {
             mapped.insert(i, j);
             rig.target[i] = j;
-            on(i, j);
+            on(rig, i, j);
         } else if ["ChestUp", "TopFut_L", "TopFut_R", "HeadGRP"].contains(&s.names[i].as_str()) {
             // One the clothing has between two of the figure's (VRCFury passes over the same ones).
             mapped.insert(i, p);
         }
     }
+}
+
+/// All that hangs from the first, each after its parent.
+fn down(parents: &[i32]) -> Vec<usize> {
+    let mut children = vec![vec![]; parents.len()];
+    for (i, &p) in parents.iter().enumerate().skip(1) {
+        children[p as usize].push(i)
+    }
+    let (mut order, mut pending) = (vec![], vec![0]);
+    while let Some(i) = pending.pop() {
+        order.push(i);
+        pending.extend(children[i].iter().rev().copied());
+    }
+    order
 }
 
 // Keep accessory children, cloth-only bones and their physics attached to
@@ -643,7 +698,6 @@ pub(super) fn attach(c: &mut Character, rig: &mut Rig, components: &mut [Compone
     if rig.target.iter().enumerate().all(|(i, &t)| i == t) && rig.hung.is_empty() && rig.places.is_empty() {
         return Ok(());
     }
-    let mut children = vec![vec![]; s.len()];
     let mut parents = s.parents.clone();
     let (mut pos, mut rot, mut scale) = (s.rest_pos.clone(), s.rest_rot.clone(), s.rest_scale.clone());
     let world = follow::placed(s, &rig.places);
@@ -663,16 +717,18 @@ pub(super) fn attach(c: &mut Character, rig: &mut Rig, components: &mut [Compone
             parents[i] = j as i32;
         }
     }
-    for (i, &p) in parents.iter().enumerate().skip(1) {
-        children[p as usize].push(i)
+    // Whatever is said of a link, a ring of them stops no avatar: what hangs in one hangs where its file has it.
+    let mut order = down(&parents);
+    if order.len() < s.len() {
+        c.left_out.push("Armature target missing for some: they hang from each other".into());
+        let mut there = vec![false; s.len()];
+        order.iter().for_each(|&i| there[i] = true);
+        for i in (0..s.len()).filter(|&i| !there[i]) {
+            (parents[i], rig.target[i]) = (s.parents[i], i);
+            (pos[i], rot[i], scale[i]) = (s.rest_pos[i], s.rest_rot[i], s.rest_scale[i]);
+        }
+        order = down(&parents);
     }
-    let mut order = vec![];
-    let mut pending = vec![0];
-    while let Some(i) = pending.pop() {
-        order.push(i);
-        pending.extend(children[i].iter().rev().copied());
-    }
-    ensure!(order.len() == s.len(), "A clothing link would create a loop in the skeleton");
     let mut idx = vec![0; order.len()];
     for (new, &old) in order.iter().enumerate() {
         idx[old] = new

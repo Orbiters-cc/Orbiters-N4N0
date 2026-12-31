@@ -26,6 +26,11 @@ pub struct Vertex {
     pub weights: [u16; 4],
 }
 
+/// Pieces are drawn by this: those one can see through last, after the soft ones.
+pub(crate) fn turn(a: Alpha) -> (bool, bool) {
+    (a.through(), a != Alpha::Soft)
+}
+
 /// Triangles of one material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {
@@ -175,10 +180,7 @@ impl Model {
         if out.pieces.is_empty() {
             return Err(Missing::Mesh);
         }
-        out.pieces.sort_by_key(|p| {
-            let alpha = c.materials[p.material].alpha;
-            (alpha.through(), alpha != Alpha::Soft)
-        });
+        out.pieces.sort_by_key(|p| turn(c.materials[p.material].alpha));
         out.morphs.shapes = used;
         Ok(out)
     }

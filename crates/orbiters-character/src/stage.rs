@@ -611,6 +611,13 @@ struct Cut {
     seen: crate::format::Seen,
 }
 
+impl Cut {
+    /// Its material lies like this over what is behind it.
+    fn lies(&mut self, alpha: Alpha) {
+        (self.through, self.soft, self.whole) = (alpha.through(), alpha == Alpha::Soft, alpha == Alpha::Opaque);
+    }
+}
+
 /// Which pipeline draws a piece: `kind` where all are drawn alike, none for the body as it is; `entire` while nothing of the body is
 /// gone.
 fn pipe_for(kind: Option<Pipe>, c: &Cut, entire: bool) -> (Pipe, usize) {
@@ -720,7 +727,7 @@ fn target(d: &wgpu::Device, label: &str, [w, h]: [u32; 2], samples: u32, format:
 }
 
 /// A picture's pixels, no side longer than `largest`.
-fn decoded(data: &[u8], largest: u32) -> Option<(Vec<u8>, (u32, u32))> {
+pub fn decoded(data: &[u8], largest: u32) -> Option<(Vec<u8>, (u32, u32))> {
     let (mut pixels, (mut w, mut h)) = match crate::packed::pictures::pixels(data) {
         Some(both) => both.ok()?,
         None => {
@@ -828,6 +835,7 @@ fn sent(d: &wgpu::Device, upload: &Upload, c: &Character, made: &Made, stop: &(d
 /// An avatar's materials on the graphics card, which [`Stage::wear`] puts in the place of those it has.
 pub struct Clothes {
     materials: Vec<wgpu::BindGroup>,
+    alphas: Vec<Alpha>,
     shines: bool,
     /// How much of the graphics card the pictures take.
     bytes: u64,
@@ -852,7 +860,7 @@ impl Clothes {
         };
         // (A picture and its smaller ones are a third more.)
         let seen = |v: &wgpu::TextureView| u64::from(v.texture().width()) * u64::from(v.texture().height()) * 16 / 3;
-        Self { materials: c.materials.iter().map(one).collect(), shines: c.materials.iter().any(glows), bytes: pictures.iter().flatten().map(seen).sum() }
+        Self { materials: c.materials.iter().map(one).collect(), alphas: c.materials.iter().map(|m| m.alpha).collect(), shines: c.materials.iter().any(glows), bytes: pictures.iter().flatten().map(seen).sum() }
     }
 }
 
@@ -903,7 +911,7 @@ impl Stage {
         }
         drop(t);
         let t = takes("stage: buffers");
-        let Clothes { materials, shines, bytes } = Clothes::of(d, upload, &pipes, c, &pictures);
+        let Clothes { materials, shines, bytes, .. } = Clothes::of(d, upload, &pipes, c, &pictures);
         let bones = model.binds.len();
         // (Ears that a face puts up are taller than they were made.)
         let moved = model.morphs.farthest();
@@ -924,8 +932,9 @@ impl Stage {
         let (reach, casts) = (boxes(13_000), boxes(0));
         let cut = |p: &Piece| {
             let m = &c.materials[p.material];
-            let whole = m.alpha == Alpha::Opaque;
-            Cut { piece: *p, eyes: [p.first, p.count], cull: cull_at(m.cull), through: m.alpha.through(), soft: m.alpha == Alpha::Soft, whole, seen: m.seen }
+            let mut cut = Cut { piece: *p, eyes: [p.first, p.count], cull: cull_at(m.cull), through: false, soft: false, whole: false, seen: m.seen };
+            cut.lies(m.alpha);
+            cut
         };
         // (Where there is no mirror, what is there for one never shows.)
         let mut pieces: Vec<_> = model.pieces.iter().map(cut).filter(|p| told || p.seen.shows(false)).collect();
@@ -949,6 +958,9 @@ impl Stage {
     pub fn wear(&mut self, c: Clothes) {
         if c.materials.len() == self.materials.len() {
             (self.materials, self.shines, self.bytes) = (c.materials, c.shines, c.bytes + self.vertices.size() + self.indices.size());
+            // (How one lies over what is behind it is by its picture, and a small one may say something else.)
+            self.pieces.iter_mut().for_each(|p| p.lies(c.alphas[p.piece.material]));
+            self.pieces.sort_by_key(|p| (crate::mesh::turn(c.alphas[p.piece.material]), p.piece.first));
         }
     }
 

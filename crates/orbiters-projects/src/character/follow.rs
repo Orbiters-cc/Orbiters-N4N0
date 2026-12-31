@@ -139,8 +139,7 @@ pub(super) fn read(c: &mut Character, rig: &mut Rig, components: &[Component]) {
             rest += 1;
             continue;
         }
-        // (An ear is not a part of the figure, and what follows it does more than go with the head.)
-        if part(rig, i) == part(rig, to) && !f.parent && (human.contains(&to) || rig.chain(s, i).contains(&to)) {
+        if part(rig, i) == part(rig, to) && !f.parent {
             rest += 1;
             continue;
         }

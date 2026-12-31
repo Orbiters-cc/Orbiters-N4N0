@@ -26,6 +26,7 @@ mod quick;
 mod rig;
 pub(crate) mod rims;
 mod shop;
+mod soft;
 pub(crate) mod surface;
 use crate::scene::{
     self, build,

@@ -26,6 +26,10 @@ pub struct Look {
     pub(crate) eye: Option<crate::character::eyes::Eye>,
     /// Of an avatar: how it lies over what is behind it, where its shader says more of that than its queue.
     pub(crate) blends: Option<orbiters_character::format::Alpha>,
+    /// What it is instead where its picture is all or nothing ([`crate::character::rims::crisp`]).
+    pub(crate) crisp: Option<orbiters_character::format::Alpha>,
+    /// Its shader draws nothing of it below this alpha, where it is mixed; nought: it leaves nothing out.
+    pub(crate) least: f32,
     /// What of its shader is not drawn as it is, for the log: the shader's name, and none of the project's own.
     pub(crate) note: Option<String>,
 }
@@ -268,6 +272,8 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
     look.surface = Some(crate::character::surface::Surface::read(shader,p));
     look.paint = crate::character::paint::Paint::read(shader, p);
     look.blends = crate::character::rims::blends(shader, p, m.alpha);
+    look.crisp = crate::character::rims::crisp(shader, p, look.blends, m.alpha);
+    look.least = if poi || is_lil_toon(shader, p) { p.f("_Cutoff", 0.0) } else { 0.0 };
     look.eye = crate::character::eyes::Eye::read(shader, p);
     look.material = m;
     look
@@ -297,12 +303,15 @@ pub(crate) struct Laid {
     /// `Blend`'s two and `ZWrite`, each a word of Unity's or a property in brackets.
     blend: [String; 2],
     depth: String,
+    /// It has a cut-off of its own.
+    cuts: bool,
 }
 
 impl Laid {
     /// `None` for one that hides what is behind it.
     pub(crate) fn read(text: &str) -> Option<Self> {
-        let text = text[text.find("SubShader")?..].to_ascii_lowercase();
+        let (says, text) = text.split_at(text.find("SubShader")?);
+        let (cuts, text) = (says.contains("_Cutoff"), text.to_ascii_lowercase());
         let head = &text[..["cgprogram", "hlslprogram"].iter().filter_map(|w| text.find(w)).min().unwrap_or(text.len())];
         let head: String = head.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join(" ");
         let queue = head.split_once("\"queue\"").and_then(|(_, q)| q.split('"').nth(1)).map_or(2000, |q| {
@@ -318,16 +327,24 @@ impl Laid {
         });
         let words: Vec<&str> = head.split(|c: char| c.is_whitespace() || matches!(c, ',' | '{' | '}')).filter(|w| !w.is_empty()).collect();
         let after = |k: &str, n: usize| words.iter().position(|w| *w == k).and_then(|i| words.get(i + n)).map_or(String::new(), |w| w.to_string());
-        let mut laid = Self { queue, blend: [after("blend", 1), after("blend", 2)], depth: after("zwrite", 1) };
+        let mut laid = Self { queue, blend: [after("blend", 1), after("blend", 2)], depth: after("zwrite", 1), cuts };
         // A surface shader's own word for it.
         let surface = text.lines().map(str::trim).filter(|l| l.starts_with("#pragma surface"));
         if surface.flat_map(str::split_whitespace).any(|w| matches!(w, "alpha" | "alpha:fade" | "alpha:blend" | "alpha:premul")) {
-            laid = Self { queue, blend: ["srcalpha".into(), "oneminussrcalpha".into()], depth: "off".into() };
+            laid = Self { queue, blend: ["srcalpha".into(), "oneminussrcalpha".into()], depth: "off".into(), cuts };
         }
         (!laid.blend[1].is_empty()).then_some(laid)
     }
 
-    pub(crate) fn over(&self, p: &Props) -> Option<orbiters_character::format::Alpha> {
+    /// The material lies as this says.
+    pub(crate) fn lay(&self, look: &mut Look, p: &Props) -> Option<orbiters_character::format::Alpha> {
+        look.blends = self.over(p);
+        look.crisp = crate::character::rims::crisp(&look.shader, p, look.blends, look.material.alpha);
+        look.least = if self.cuts { p.f("_Cutoff", 0.0) } else { 0.0 };
+        look.blends
+    }
+
+    fn over(&self, p: &Props) -> Option<orbiters_character::format::Alpha> {
         use orbiters_character::format::Alpha;
         const MODES: [&str; 11] =
             ["zero", "one", "dstcolor", "srccolor", "oneminusdstcolor", "srcalpha", "oneminussrccolor", "dstalpha", "oneminusdstalpha", "srcalphasaturate", "oneminussrcalpha"];
@@ -380,10 +397,10 @@ pub(crate) fn public_name(shader: &str) -> &str {
 /// declares, rather than what another shader left in the material, or nothing at all.
 pub(crate) fn unknown_shader(look: &mut Look, p: &Props, declared: &Declared, laid: Option<&Laid>) {
     unknown_picture(look, p, declared);
-    let Some(over) = laid.and_then(|l| l.over(p)) else { return };
-    look.blends = Some(over);
-    // Where it is to be seen is not known: nowhere, and never a plain sheet over what it lies on.
-    if look.main_texture.is_none() && look.material.color[3] > 0.99 {
+    let Some(over) = laid.and_then(|l| l.lay(look, p)) else { return };
+    // Where it is to be seen is not known: nowhere, and never a plain sheet over what it lies on. (What hides what is behind it is more
+    // than a sheet.)
+    if look.main_texture.is_none() && look.material.color[3] > 0.99 && over != orbiters_character::format::Alpha::Soft {
         look.material.color = [0.0; 4];
     }
 }

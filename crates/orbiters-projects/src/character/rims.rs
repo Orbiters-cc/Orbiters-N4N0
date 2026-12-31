@@ -182,6 +182,26 @@ pub(crate) fn mixed(source: i64, behind: i64, hides: bool) -> Option<Alpha> {
     }
 }
 
+/// Poiyomi's preset of that name.
+const TRANS_CLIPPING: i64 = 9;
+
+/// What a material was drawn as before its mixing was read, and is again where its picture is all or nothing ([`super::soft`]); `None`
+/// for one that is seen through whatever its picture says.
+pub(crate) fn crisp(shader: &str, p: &Props, over: Option<Alpha>, by_queue: crate::preview::Alpha) -> Option<Alpha> {
+    use crate::preview::Alpha as Queue;
+    let queue = match by_queue {
+        Queue::Opaque => Alpha::Opaque,
+        Queue::Cutout => Alpha::Cutout,
+        Queue::Blend => Alpha::Blend,
+    };
+    match over? {
+        Alpha::Soft | Alpha::Blend if is_poiyomi(shader, p) => (p.f("_Mode", -1.).round() as i64 == TRANS_CLIPPING).then_some(Alpha::Cutout),
+        Alpha::Soft => Some(queue),
+        Alpha::Blend => (queue == Alpha::Cutout).then_some(queue),
+        _ => None,
+    }
+}
+
 /// How a material lies over what is behind it, where that is not what its queue makes one think (`by_queue`): the way its shader mixes
 /// the two. A glint over an eye is white on black, added; taken for a picture one sees through, its black hid the eye.
 pub(crate) fn blends(shader: &str, p: &Props, by_queue: crate::preview::Alpha) -> Option<Alpha> {
@@ -195,19 +215,25 @@ pub(crate) fn blends(shader: &str, p: &Props, by_queue: crate::preview::Alpha) -
             0 => Some(Alpha::Opaque),
             1 => Some(Alpha::Cutout),
             // "TransClipping": among the cut-out ones, and mixed.
-            9 => mixed.or(Some(Alpha::Soft)),
+            TRANS_CLIPPING => mixed.or(Some(Alpha::Soft)),
             2 | 3 => Some(Alpha::Blend),
             _ => None,
         });
     }
     let named = |k: &str| shader.contains(k);
-    // lilToon keeps its see-through materials among the cut-out ones, and so does whoever moves one of Unity's own there.
+    // lilToon keeps its see-through materials among the cut-out ones, and so does whoever moves one of Unity's own there. The numbers
+    // alone are no proof: a material that was see-through once may have kept them, and its shader gives no alpha any more.
     let lil = is_lil_toon(shader, p);
+    let through = if lil {
+        shader.is_empty() || ["transparent", "overlay", "fakeshadow"].iter().any(|k| named(k)) || named("liltoonmulti") && mode("_TransparentMode") == 2
+    } else {
+        ["_ALPHABLEND_ON", "_ALPHAPREMULTIPLY_ON", "_SURFACE_TYPE_TRANSPARENT"].iter().any(|k| p.keyword(k))
+    };
     if lil || named("standard") || named("universal render pipeline/") || (p.has("_ShadeToony") && p.has("_ShadeColor")) {
         return match by_queue {
             Queue::Blend => light.filter(|_| lil || named("particles/standard")),
-            Queue::Cutout => mixed,
-            Queue::Opaque => mixed.filter(|a| lil && *a == Alpha::Soft),
+            Queue::Cutout => mixed.filter(|_| through),
+            Queue::Opaque => None,
         };
     }
     if named("additive") {

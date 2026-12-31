@@ -5,6 +5,8 @@
 //! So whatever draws into the window's own frame is made here ([`make`]). Refused, it is not kept: that part of the window is drawn in its plain
 //! way, as where the effect is off, and it is asked for again on a thread of its own after a pause that grows ([`look`]). Once it is there, the
 //! part looks as it always does. What was refused for another reason than memory stays plain.
+//!
+//! On a Mac such a part stays plain until the next start: how Metal says that memory is short is not known to us, so it is taken for another reason.
 
 use egui::Context;
 use egui_wgpu::{CallbackResources, wgpu};
@@ -20,18 +22,30 @@ pub struct Refusal {
     pub code: Option<u32>,
     /// What was said, in the driver's own words (a developer's console).
     pub said: String,
+    /// The window's log hears of it in another way.
+    pub told: bool,
 }
 
 impl Refusal {
     fn of(e: &wgpu::Error) -> Self {
-        let said = e.to_string();
+        let r = Self::from_words(e.to_string());
+        Self { short: r.short || matches!(e, wgpu::Error::OutOfMemory { .. }), ..r }
+    }
+
+    /// From what was said of it alone.
+    pub(crate) fn from_words(said: String) -> Self {
         let code = code_in(&said);
         let words = said.to_ascii_lowercase();
         // (The compiler's words are in the language of the system: the code tells.)
-        let short = matches!(e, wgpu::Error::OutOfMemory { .. }) || code == Some(E_OUTOFMEMORY) || ["out of memory", "outofmemory", "not enough memory"].iter().any(|w| words.contains(w)); // i18n: not shown (matched)
+        let short = code == Some(E_OUTOFMEMORY) || ["out of memory", "outofmemory", "not enough memory"].iter().any(|w| words.contains(w)); // i18n: not shown (matched)
         #[cfg(test)]
         let short = short || seam::spoilt();
-        Self { short, code, said }
+        Self { short, code, said, told: false }
+    }
+
+    /// No thread was to be had to make it on: that is no memory either.
+    fn no_thread(e: &std::io::Error) -> Self {
+        Self { short: true, code: None, said: e.to_string(), told: false }
     }
 }
 
@@ -137,13 +151,35 @@ impl Tries {
         } else {
             all.gone.push(what);
         }
-        all.news.push(News::Refused { what, short: refusal.short, code: refusal.code });
+        if !refusal.told {
+            all.news.push(News::Refused { what, short: refusal.short, code: refusal.code });
+        }
         let ctx = all.ctx.clone();
         drop(all);
         // (Its plain way is drawn in the next frame.)
         if let Some(ctx) = ctx {
             ctx.request_repaint();
         }
+    }
+
+    /// Makes `what` for the first time, on a thread called `thread` (here where `at_once`), then `woken`; put off where it is refused. False where
+    /// there was no thread to be had: put off as well.
+    pub fn start(&self, what: &'static str, thread: &str, at_once: bool, make: impl Fn() -> Result<Put, Refusal> + Send + Sync + 'static, woken: impl FnOnce() + Send + 'static) -> bool {
+        let make = Arc::new(make);
+        let (tries, first) = (self.clone(), make.clone());
+        let work = move || {
+            if let Err(refusal) = first() {
+                tries.put_off(what, refusal, move || first());
+            }
+            woken();
+        };
+        if at_once {
+            work();
+            return true;
+        }
+        let Err(e) = std::thread::Builder::new().name(thread.into()).spawn(work) else { return true };
+        self.put_off(what, Refusal::no_thread(&e), move || make());
+        false
     }
 
     /// Whether `what` is to be drawn plain: it was refused, and is not there yet.
@@ -178,6 +214,13 @@ pub(crate) fn put<T: Send + Sync + 'static>(device: &wgpu::Device, resources: &m
     });
 }
 
+/// For what is drawn on its own beside the window's frame and keeps its refused pipelines itself: `why` it was refused is said, and `again` asks
+/// for them after the same pauses, on the same thread. To call once for a refusal that is new.
+pub fn wait_for(textures: &crate::blur::Textures, what: &'static str, why: &wgpu::Error, again: impl Fn() -> Result<(), wgpu::Error> + Send + Sync + 'static) {
+    let tries = Tries::of(&mut textures.write().callback_resources);
+    tries.put_off(what, Refusal::of(why), move || again().map(|()| done()).map_err(|e| Refusal::of(&e)));
+}
+
 /// Every frame is kept (pictures, the bench).
 pub(crate) fn at_once(resources: &mut CallbackResources) {
     Tries::of(resources).all().at_once = true;
@@ -194,27 +237,55 @@ pub(crate) fn plain(ctx: &Context, what: &str) -> bool {
 
 /// To call once each frame, before anything of it is drawn: asks again for what is due, takes what has come, and says what became of it.
 pub fn look(ctx: &Context, textures: &crate::blur::Textures) -> Vec<News> {
-    let known = textures.read().callback_resources.get::<Tries>().cloned();
-    let tries = known.unwrap_or_else(|| Tries::of(&mut textures.write().callback_resources));
+    // (Whoever draws or makes something meanwhile is held up by writing only: each frame, it is read.)
+    let known = {
+        let renderer = textures.read();
+        renderer.callback_resources.get::<Tries>().cloned().filter(|_| !renderer.has_mono_news())
+    };
+    let (tries, mono) = known.map_or_else(
+        || {
+            let mut renderer = textures.write();
+            (Tries::of(&mut renderer.callback_resources), renderer.take_mono_news(|e| Refusal::of(e).short))
+        },
+        |tries| (tries, None),
+    );
+    let new = tries.all().ctx.as_ref() != Some(ctx);
+    if new {
+        let ctx = ctx.clone();
+        textures.write().on_mono_news(move || ctx.request_repaint());
+    }
     let mut all = tries.all();
-    if all.ctx.as_ref() != Some(ctx) {
+    if new {
         all.ctx = Some(ctx.clone());
         ctx.data_mut(|d| d.insert_temp(id(), tries.clone()));
     }
-    if let Some((what, refusal)) = egui_wgpu::mono::take_refused() {
-        let refusal = Refusal::of(&refusal);
-        all.news.push(News::Refused { what, short: refusal.short, code: refusal.code });
+    // (It asks again by itself, in the frame that is due.)
+    if let Some(n) = mono {
+        let what = "one colour"; // i18n: not shown (the log)
+        let refusal = n.error.map(|e| Refusal::of(&e));
+        if refusal.as_ref().is_some_and(|r| r.short) {
+            ctx.request_repaint_after(n.next);
+        }
+        all.news.push(match refusal {
+            None => News::Back { what, times: n.times },
+            Some(r) if r.short && n.times > 0 => News::Still { what, times: n.times, next: n.next },
+            Some(r) => News::Refused { what, short: r.short, code: r.code },
+        });
     }
     let mut puts = Vec::new();
     if !all.waiting.is_empty() {
         let (now, at_once) = (now(), all.at_once);
         let All { waiting, gone, news, .. } = &mut *all;
+        // (One at a time: where memory is short, many compilers side by side would each take of it.)
+        let mut busy = waiting.iter().any(|w| w.coming.is_some());
         waiting.retain_mut(|w| {
-            if w.coming.is_none() && now >= w.at {
+            if !busy && now >= w.at {
                 w.coming = Some(ask(w.again.clone(), at_once, ctx));
+                busy = true;
             }
             let Some(answer) = w.coming.as_ref().and_then(|c| c.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()) else { return true };
             w.coming = None;
+            busy = false;
             w.times += 1;
             match answer {
                 Ok(put) => {
@@ -230,13 +301,15 @@ pub fn look(ctx: &Context, textures: &crate::blur::Textures) -> Vec<News> {
                 }
                 Err(refusal) => {
                     gone.push(w.what);
-                    news.push(News::Refused { what: w.what, short: false, code: refusal.code });
+                    if !refusal.told {
+                        news.push(News::Refused { what: w.what, short: false, code: refusal.code });
+                    }
                     false
                 }
             }
         });
-        // (A window nothing moves in draws no frame by itself.)
-        if let Some(at) = waiting.iter().filter(|w| w.coming.is_none()).map(|w| w.at).min() {
+        // (A window nothing moves in draws no frame by itself. The one in the making asks for one when it is done.)
+        if let Some(at) = waiting.iter().filter(|_| !busy).map(|w| w.at).min() {
             ctx.request_repaint_after(at.saturating_duration_since(now));
         }
     }
@@ -254,19 +327,38 @@ pub fn look(ctx: &Context, textures: &crate::blur::Textures) -> Vec<News> {
 /// Asks once more, on a thread of its own.
 fn ask(again: Again, at_once: bool, ctx: &Context) -> Answer {
     let answer = Answer::default();
-    let (to, ctx) = (answer.clone(), ctx.clone());
+    let leaves = Leaves { to: answer.clone(), ctx: ctx.clone() };
     let work = move || {
         let made = again();
-        *to.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(made);
-        ctx.request_repaint();
+        leaves.answer(made);
     };
     if at_once {
         work();
-    } else if let Err(e) = std::thread::Builder::new().name("orbiters-again".into()).spawn(work) {
-        // (No thread to be had is no memory either.)
-        *answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Err(Refusal { short: true, code: None, said: e.to_string() }));
+    } else {
+        // (No thread to be had is no memory either: `leaves` says so.)
+        let _ = std::thread::Builder::new().name("orbiters-again".into()).spawn(work);
     }
     answer
+}
+
+/// Leaves an answer in every case, and has a frame take it: a retry that panicked, or never began, would hold up all the others for as long as
+/// the window lives. It counts as short of memory, and is asked for again.
+struct Leaves {
+    to: Answer,
+    ctx: Context,
+}
+
+impl Leaves {
+    fn answer(&self, made: Result<Put, Refusal>) {
+        self.to.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(made);
+    }
+}
+
+impl Drop for Leaves {
+    fn drop(&mut self) {
+        self.answer(Err(Refusal { short: true, code: None, said: String::new(), told: false }));
+        self.ctx.request_repaint();
+    }
 }
 
 /// A shader's text as it is compiled.
@@ -283,20 +375,24 @@ pub(crate) mod seam {
     use std::time::Duration;
 
     thread_local! {
-        static SPOILT: Cell<bool> = const { Cell::new(false) };
+        static SPOILT: Cell<Option<&str>> = const { Cell::new(None) };
         static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
         static ASKED: Cell<u32> = const { Cell::new(0) };
     }
 
     /// Every shader is refused from now on, as where memory is short; or none is.
     pub fn short(on: bool) {
-        SPOILT.set(on);
+        SPOILT.set(on.then_some(""));
+    }
+    /// Only those with `words` in their text are.
+    pub fn short_for(words: &'static str) {
+        SPOILT.set(Some(words));
     }
     pub fn spoilt() -> bool {
-        SPOILT.get()
+        SPOILT.get().is_some()
     }
     pub fn spoil(source: String) -> String {
-        if spoilt() { source + "\nfn refused() -> nothing_of_this_name {}\n" } else { source }
+        if SPOILT.get().is_some_and(|w| source.contains(w)) { source + "\nfn refused() -> nothing_of_this_name {}\n" } else { source }
     }
     pub fn pass(time: Duration) {
         LATER.set(LATER.get() + time);
